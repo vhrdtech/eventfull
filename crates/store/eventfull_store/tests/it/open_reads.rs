@@ -2,11 +2,14 @@
 //! in them (CORE-225).
 
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
-use eventfull_core::{CallOwned, PutOwned, RunId};
+use eventfull_core::{CallOwned, Ends, EventsDef, PutOwned, RunId};
 use eventfull_store::{
-    ChainReader, CloseAs, Follow, LiveClock, ProjectFile, ProjectLayout, ProjectOptions, ReadMode, ReadTimes, RunOptions, RunReader, Store,
-    StoreOptions, TrackOwner, count_read_times, default_codec,
+    ChainReader, CloseAs, Follow, LiveClock, LiveLog, ProjectFile, ProjectLayout, ProjectOptions, ReadMode, ReadTimes, RunOptions,
+    RunReader, Store, StoreOptions, TrackOwner, count_read_times, default_codec,
 };
 use eventfull_time::Tick;
 use ww_tape::{Element, ElementDesc};
@@ -154,4 +157,162 @@ fn bytes_in(path: &Path) -> u64 {
         return len(path);
     }
     std::fs::read_dir(path).expect("a folder").map(|e| len(&e.expect("an entry").path())).sum()
+}
+
+/// Events tracks of each run of [recorded].
+const EVENT_TRACKS: u32 = 6;
+/// Items of each of them, in chunks of [CHUNK_ITEMS].
+const ITEMS: usize = 600;
+const CHUNK_ITEMS: u32 = 200;
+
+/// The events track `n` of a run of [recorded].
+fn events_def(n: u32) -> ww_tape::TrackDefOwned {
+    common::track(20 + n, 1 + n % 2, &format!("bus.{n}"), "a", EventsDef { ends: Ends::Spans, flags: true })
+}
+
+/// The payload of item `i` of track `n` of run `seed`, which no codec makes much smaller.
+fn payload(seed: u64, n: u32, i: usize) -> Vec<u8> {
+    let mut x = seed << 32 | u64::from(n) << 24 | i as u64;
+    let mut word = || {
+        x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let z = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z ^ (z >> 27)
+    };
+    (0..4).flat_map(|_| word().to_le_bytes()).collect()
+}
+
+/// A closed run as a recorder leaves it: [EVENT_TRACKS] events tracks written side by side with their open items logged, a
+/// state track and a series, on two clocks with a map, put on the timeline.
+fn recorded(project: &ProjectFile, seed: u64) -> RunId {
+    let now = Arc::new(AtomicU64::new(0));
+    let log = LiveLog {
+        latency: Duration::from_millis(1),
+        clock: LiveClock::Manual(Arc::clone(&now)),
+    };
+    let options = RunOptions {
+        live_log: Some(log),
+        chunk_items: CHUNK_ITEMS,
+        ..RunOptions::deterministic()
+    };
+    let mut w = W::begin_in(project, &common::run_record(seed), options).expect("begun");
+    w.chain = eventfull_store::SeriesChain::Shared;
+    common::add_clocks(&mut w);
+    let state = common::state_track();
+    w.add_events_track(&state).expect("a track");
+    let mut tracks = vec![id(&state)];
+    for n in 0..EVENT_TRACKS {
+        let def = events_def(n);
+        w.add_events_track(&def).expect("a track");
+        tracks.push(id(&def));
+    }
+    let def = voltage();
+    w.add_series_track(&def, Tick(0), default_codec(ElementDesc::of(Element::I32))).expect("a track");
+    tracks.push(id(&def));
+    for i in 0..ITEMS {
+        let at = Tick(i64::try_from(i).expect("few") * 1000);
+        for n in 0..EVENT_TRACKS {
+            w.push(20 + n, at, Tick(at.0 + 10), 0, &payload(seed, n, i)).expect("an item");
+        }
+        if i % 60 == 0 {
+            w.push(2, at, at, 0, &payload(seed, 9, i)).expect("a state");
+            w.push_samples(10, &(0..500).map(|s| s * 7919 % 10_007).collect::<Vec<i32>>()).expect("samples");
+            now.fetch_add(2_000_000, Ordering::Release);
+            w.tick().expect("the log written");
+        }
+    }
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("closed");
+    project
+        .call(CallOwned::Put(PutOwned { run, tracks, range: None, over: Vec::new(), from: None }))
+        .expect("a put");
+    run
+}
+
+/// The items of every events track of the runs `runs`, asked as an overview asks: each run opened, each track searched.
+fn count_items(store: &Store, runs: &[RunId]) -> u64 {
+    let mut items = 0;
+    for run in runs {
+        let r = store.read_run(*run).expect("a run");
+        for n in 0..EVENT_TRACKS {
+            let reads = r.events.event_reads(id(&events_def(n))).expect("reads");
+            items += reads.lower_bound(i64::MAX).expect("a search") - reads.lower_bound(0).expect("a search");
+        }
+    }
+    items
+}
+
+/// A project of many closed runs, as a recorder leaves them: what each run's reader needs of the index is read once for
+/// all of them, a run's own log blocks once with the index, and an open to write reads each place once, ww_tape's part of
+/// it included.
+#[test]
+fn opening_a_project_of_many_runs_reads_each_place_once() {
+    const RUNS: u64 = 60;
+    let root = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(root.path());
+    let project = common::project(root.path());
+    let runs: Vec<RunId> = (0..RUNS).map(|seed| recorded(&project, seed)).collect();
+    project.close().expect("closed");
+    // another file: this process keeps the index of the one it wrote
+    let copy = |name: &str| {
+        let to = root.path().join(name);
+        std::fs::copy(&path, &to).expect("copied");
+        to
+    };
+    let most = bytes_in(&path) / BYTES_PER_READ + READS_MORE;
+    let store = Store::open_read(&copy("read.wwt"), StoreOptions::deterministic(), Follow::OnRefresh).expect("a store");
+    let (items, read) = read_by(|| count_items(&store, &runs));
+    assert_eq!(items, RUNS * u64::from(EVENT_TRACKS) * ITEMS as u64);
+    // a search reads the top of its track's tree; the index's pages are bounded by the file's bytes
+    let searched = RUNS * u64::from(EVENT_TRACKS);
+    assert!(read.reads <= searched + most, "{} reads for {searched} tracks, at most {most} more", read.reads);
+    assert!(read.jumps <= most, "{} jumps, at most {most}", read.jumps);
+    let ((), read) = read_by(|| runs.iter().for_each(|run| drop(store.read_run(*run).expect("a run"))));
+    assert_eq!(read.reads, 0, "a run opens from the index");
+
+    let to_write = copy("write.wwt");
+    let (store, read) = read_by(|| Store::open(&to_write, StoreOptions::deterministic()).expect("a store"));
+    assert!(read.reads <= most, "{} reads to open to write, at most {most}", read.reads);
+    assert!(read.jumps <= most, "{} jumps to open to write, at most {most}", read.jumps);
+    let most = 2 * bytes_in(&path);
+    assert!(read.read_bytes <= most, "{} bytes read to open to write, at most {most}", read.read_bytes);
+    assert_eq!(count_items(&store, &runs), items, "the store that writes reads the same");
+}
+
+/// A project whose writer died, its end torn, opens to write from the bytes that stay, and goes on.
+#[test]
+fn a_torn_project_opened_to_write_goes_on_from_what_stays() {
+    const OF_RUN: u64 = EVENT_TRACKS as u64 * ITEMS as u64;
+    for (layout, cut) in [ProjectLayout::File, ProjectLayout::Pieces]
+        .into_iter()
+        .flat_map(|l| [1, 100, 5_000, 70_000].map(|c| (l, c)))
+    {
+        let root = tempfile::tempdir().expect("scratch");
+        let path = root.path().join("p");
+        let options = || ProjectOptions { layout, ..ProjectOptions::deterministic() };
+        let project = ProjectFile::create(&path, options()).expect("created");
+        let runs: Vec<RunId> = (0..5).map(|seed| recorded(&project, seed)).collect();
+        project.close().expect("closed");
+        let newest = if path.is_dir() {
+            std::fs::read_dir(&path)
+                .expect("a folder")
+                .map(|e| e.expect("an entry").path())
+                .max()
+                .expect("a piece")
+        } else {
+            path.clone()
+        };
+        let file = std::fs::OpenOptions::new().write(true).open(&newest).expect("the newest piece");
+        file.set_len(file.metadata().expect("its length").len() - cut).expect("cut");
+        drop(file);
+
+        let store = Store::open(&path, StoreOptions::deterministic()).expect("a store");
+        assert_eq!(count_items(&store, runs.get(..4).expect("five runs")), 4 * OF_RUN, "{layout:?} cut {cut}");
+        drop(store);
+        let project = ProjectFile::open(&path, options()).expect("opened again");
+        let more = recorded(&project, 9);
+        project.close().expect("closed");
+        let store = Store::open_read(&path, StoreOptions::deterministic(), Follow::OnRefresh).expect("a store");
+        assert!(store.follow_damage().is_empty(), "{layout:?} cut {cut}: {:?}", store.follow_damage());
+        assert_eq!(count_items(&store, &[more]), OF_RUN, "{layout:?} cut {cut}");
+    }
 }

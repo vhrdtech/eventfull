@@ -711,12 +711,12 @@ checked against the code on 3 Dec 2026.
   - Tested: `tests/it/read_id.rs`.
 - ✅ **CORE-140 follow-open-cost**
   - A store open to read follows from the newest checkpoint and takes what lies before from a shared project file index.
-  - Where: `eventfull_store/src/read/project_index.rs`; benches `store-open-file`, `store-open-runs`, `store-open`;
+  - Where: `eventfull_store/src/read/project_index/`; benches `store-open-file`, `store-open-runs`, `store-open`;
     CHANGELOG CORE-140.
   - Open: an open to write is CORE-142.
 - ✅ **CORE-141 follow-memory**
   - What a store open to read keeps while followed stays bounded: growing chunk lists (`Held`), closed runs let go.
-  - Where: `eventfull_store/src/read/held.rs`, `read/project_index.rs`, `follow.rs`.
+  - Where: `eventfull_store/src/read/held.rs`, `read/project_index/`, `follow.rs`.
   - Tested: `tests/it/follow.rs` (`a_reader_of_a_short_run_holds_little`,
     `a_catalogue_of_many_closed_runs_keeps_little_per_run`).
 - ✅ **CORE-142 write-open-cost**
@@ -744,7 +744,7 @@ checked against the code on 3 Dec 2026.
     `compact::a_follower_in_another_process_follows_a_compact` (CORE-144).
 - ✅ **CORE-146 refresh-growth**
   - What a store open to read keeps stays flat as a writer appends runs; the process keeps only the newest file index.
-  - Where: `eventfull_store/src/read/project_index.rs`, `follow.rs`.
+  - Where: `eventfull_store/src/read/project_index/`, `follow.rs`.
   - Tested: `read::project_index::tests::the_index_of_a_grown_file_takes_the_place_of_the_older`,
     `follow::a_catalogue_refreshed_while_runs_are_appended_stays_flat`.
 - ✅ **CORE-147 run-defs-once**
@@ -1323,8 +1323,8 @@ checked against the code on 3 Dec 2026.
   - Bundles and other shared items go to every reader, a clock and its maps to the run that owns it (CORE-235). A track number that changes owner within a file does
     too: the first run lets it go.
   - Not covered: a project kept as a folder of pieces, a memory project and pieces added while followed read whole indexes.
-  - Where: `eventfull_store/src/read/project_index.rs` (`ByOwner`, `Filed::file_shared`), `read/work.rs` (`indexed`).
-  - Tested: `eventfull_store/tests/it/project_index.rs`, unit tests of `read/project_index.rs`.
+  - Where: `eventfull_store/src/read/project_index/` (`ByOwner`, `Filed::file_shared`), `read/work.rs` (`indexed`).
+  - Tested: `eventfull_store/tests/it/project_index.rs`, unit tests of `read/project_index/`.
 - ✅ **CORE-210 state-checked-rewrite**
   - A compact, self-contain or transfer first checks the state (CORE-207); one lacking calls is refused, nothing written.
   - A trim compares only the entries: calls the pieces hold and the state lacks refuse it.
@@ -1357,9 +1357,9 @@ checked against the code on 3 Dec 2026.
     piece's index (P2646#12dec-2213). Less needs a new entry kind or file format.
   - A compact starts no new piece at its end: an undo of an entry before it would be refused (`Missing::BeforeSnapshot`).
   - Where: `eventfull_store/src/project/compact.rs` (`SlotPuts`), `project/state.rs` (`applied_at_end`), `follow.rs`,
-    `read/project_index.rs` (`Bundles`).
+    `read/project_index/` (`Bundles`).
   - Tested: `project/tests.rs` (`a_compact_keeps_the_newest_put_of_each_slot`), `tests/it/follow.rs`
-    (`closed_runs_take_no_shared_definitions_as_a_project_opens_to_read`), unit tests of `read/project_index.rs`.
+    (`closed_runs_take_no_shared_definitions_as_a_project_opens_to_read`), unit tests of `read/project_index/`.
 - ✅ **CORE-213 layers-near-linear**
   - A track's layers take steps near linear in its puts: each put asks its direct neighbours only, not every put it
     reaches. Bench (`history`, release): 400 puts 527 to 1.0 ms; 800 puts 1.4 ms.
@@ -1450,8 +1450,15 @@ checked against the code on 3 Dec 2026.
   - A file still written, cut short or with bytes after its close starts at its newest checkpoint, else at its first block.
   - The index of each piece file is read once per process for all its readers, also in a folder and by
     `ChainReader::open_as`: 256 indexes at most, 64 MiB beyond the newest four.
-  - The first write after an open reads the newest piece back once more, about four reads a run: ww_tape's writer.
-  - Where: `eventfull_store/src/file_hold.rs`, `sources.rs`, `read/project_index.rs`, `follow.rs`.
+  - A closed run opens from that index without a read. Its live log's records were read and checked with the index; an index
+    page is read and checked once for all runs (`read/shared_pages.rs`, 32 MiB). One that doesn't read is told by every reader.
+  - A run not closed reads its log records again: their items are in no chunk.
+  - An open to write holds the project file, or a folder's newest piece, once its writer has the lock: ww_tape's resume and
+    the read of the entries take the bytes from there (`held_open.rs`). A file the resume cuts is read anew.
+  - 700 closed runs of 225 MB: opening and searching every run takes 4,464 reads, not 528,500; an open to write 1,049, not 22,853.
+  - `ReadTimes` counts jumps too, and the reads of ww_tape's writer.
+  - Open: the index of a file that grew is read whole again. A folder's older pieces are read by the resume a block at a time.
+  - Where: `eventfull_store/src/file_hold.rs`, `held_open.rs`, `sources.rs`, `read/project_index/`, `follow.rs`.
   - Tested: `eventfull_store/tests/it/open_reads.rs`, `follow.rs`, `check.rs`.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
@@ -2196,7 +2203,7 @@ checked against the code on 3 Dec 2026.
     leaf nodes come per group from the item tree (`event_nodes.rs`).
   - Benches `event_reads` (10 M items, warm) and `store_open` (1 h, 4 h) show no change past their run-to-run noise:
     bursty get 257 to 435 ns before, 322 to 795 ns after; closed open_read 1.0 ms both.
-  - Where: `eventfull_store/src/read/chunk_list.rs` (`paged_entries`, `summary_refs_in`), `project_index.rs`,
+  - Where: `eventfull_store/src/read/chunk_list.rs` (`paged_entries`, `summary_refs_in`), `project_index/`,
     `refresh.rs` (`log_pages`). Tested: `tests/it/chunk_list.rs` (`an_events_open_reads_no_chunk_entries`),
     `tests/it/recover.rs`.
   - Cold first look (bench `series-open`, `events-open`; build-1, 7 Dec 2026): a cold cache is each project file
@@ -2755,7 +2762,7 @@ checked against the code on 3 Dec 2026.
     don't overlap the others'. Puts that disagree with their rows are damage, and the track takes the whole order
     from then on, as where a put is lost or not known. The store timeline still takes the whole order (TL-196).
   - Where: `eventfull_store/src/read/state_puts.rs`, `state_ordinals.rs`, `events/open.rs`, `mod.rs`
-    (`index_piece`), `refresh.rs`, `project_index.rs` (`state_owners`). Tested: `tests/it/state_ordinals.rs`,
+    (`index_piece`), `refresh.rs`, `project_index/` (`state_owners`). Tested: `tests/it/state_ordinals.rs`,
     `tests/it/chunk_list.rs` (`an_open_reads_no_block_of_puts`,
     `a_state_at_reads_only_the_block_of_the_put_in_force`, `a_lane_reads_the_blocks_of_the_items_it_shows`,
     `a_state_at_reads_only_the_pages_reaching_its_tick`, `a_page_of_puts_that_does_not_read_is_damage`),

@@ -21,6 +21,7 @@ use eventfull_core::RunId;
 use crate::error::{StoreError, fs_err};
 use crate::file_hold::{self, HeldBytes, Hold};
 use crate::head::{HeadError, HeadImage};
+use crate::read_times::ReadEnd;
 use crate::sink::{Found, MemTapes};
 use crate::spill_file::SpilledPiece;
 use crate::sync::Guarded;
@@ -627,6 +628,7 @@ pub struct PieceFile {
     live: Arc<AtomicUsize>,
     /// What is kept of its bytes while an open holds it
     held: Mutex<HeldBytes>,
+    read_to: ReadEnd,
 }
 
 impl Drop for PieceFile {
@@ -726,7 +728,7 @@ impl PieceFile {
     fn read_file(&self, offset: u64, buf: &mut [u8]) -> Result<(), FsError> {
         let t = crate::read_times::Timer::start();
         let read = self.source.read_at(offset, buf);
-        t.read(buf.len());
+        self.read_to.read(t, offset, buf.len());
         read
     }
 }
@@ -803,7 +805,12 @@ impl OpenFiles {
         drop(evicted);
         let source = FileSource::open(path)?;
         self.live.fetch_add(1, Ordering::Relaxed);
-        let file = Arc::new(PieceFile { source, live: Arc::clone(&self.live), held: Mutex::default() });
+        let file = Arc::new(PieceFile {
+            source,
+            live: Arc::clone(&self.live),
+            held: Mutex::default(),
+            read_to: ReadEnd::default(),
+        });
         self.peak.fetch_max(self.live.load(Ordering::Relaxed), Ordering::Relaxed);
         let evicted = {
             let mut open = self.lock();

@@ -27,6 +27,8 @@
 //! the index: the blocks of definitions and entries ([ProjectIndex::shared_before]), and the blocks of the runs not
 //! closed there ([ProjectIndex::owned_before]), their events pages read then.
 
+mod resume;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -37,11 +39,13 @@ use ww_tape::index::{IndexEntry, STATE_TRACK_ID};
 use ww_tape::{Block, BlockKind, ByteSource, DescribeOwned, ItemHash, OwnerId, PieceInfo, ReadError, RecordTrack, Slot, TapeReader};
 use ww_tape_fs::follow::FollowFrom;
 
+use super::shared_pages::SharedPages;
 use super::{
     Ahead, Damage, KeptPiece, PieceFound, SourceFound, kept_pieces, opened_blocks, piece_found, piece_owner, read_err, source_err,
 };
-use crate::describe::{Defined, Described, ItemOf, Passed, TrackOwner, Wires, item_of, tracks_defined_by};
+use crate::describe::{Defined, Described, ItemOf, Logged, Passed, TrackOwner, Wires, item_of, tracks_defined_by};
 use crate::error::StoreError;
+use crate::livelog::{LIVE_LOG_TRACK, LogStep, LogSteps, LoggedBlocks};
 use crate::sources::{OpenFiles, PieceFile, PieceFiles, PieceSources};
 use crate::sync::Guarded;
 use crate::verdicts::PieceId;
@@ -52,6 +56,9 @@ pub const PROJECT_INDEXES_MAX: usize = 256;
 /// Bytes of the indexes the process keeps, about: past it the least recently used are let go, down to
 /// [PROJECT_INDEXES_KEPT].
 pub const PROJECT_INDEXES_BYTES_MAX: usize = 64 << 20;
+
+/// About how many bytes a block of live log records takes beside its steps.
+const LOGGED_BLOCK_BYTES: usize = 32;
 
 /// Indexes kept whatever their size: those of the projects open together.
 const PROJECT_INDEXES_KEPT: usize = 4;
@@ -69,6 +76,8 @@ pub(crate) struct ProjectIndex {
     in_order: bool,
     /// Where a follower of the file starts: right after its last piece's newest checkpoint, or its last close
     from: Option<FollowFrom>,
+    /// The pages of chunks and summaries its readers read
+    pages: Arc<SharedPages>,
 }
 
 /// Whether a reader of the pieces `infos` refuses none of them and takes them in this order.
@@ -214,7 +223,15 @@ impl ProjectIndex {
         }
         let from = start_of(&t).map_err(read_err)?;
         let in_order = in_order(&infos);
-        Ok(Self { infos, len: t.len(), damage, pieces, in_order, from })
+        Ok(Self {
+            infos,
+            len: t.len(),
+            damage,
+            pieces,
+            in_order,
+            from,
+            pages: Arc::default(),
+        })
     }
 
     /// [Self::read_with], nothing read ahead.
@@ -229,6 +246,11 @@ impl ProjectIndex {
     /// About how many bytes it holds.
     fn bytes(&self) -> usize {
         self.pieces.iter().flatten().map(Filed::bytes).sum()
+    }
+
+    /// The pages of chunks and summaries read of the file, shared by its readers.
+    pub(crate) fn pages(&self) -> Arc<SharedPages> {
+        Arc::clone(&self.pages)
     }
 
     /// The pieces as found.
@@ -279,9 +301,9 @@ impl ProjectIndex {
             let own = owners.iter().filter_map(|o| f.pages.of.get(o)).flatten();
             let pages = own.filter_map(|n| f.found.pages.pages.get(*n as usize)).filter(|p| p.key.kind == BlockKind::Events);
             for page in pages {
-                match page.read_entries(src, info) {
+                match self.pages.read(src, info, page) {
                     Ok(entries) => {
-                        let before = entries.into_iter().filter(|e| info.start.saturating_add(e.offset) < at);
+                        let before = entries.iter().copied().filter(|e| info.start.saturating_add(e.offset) < at);
                         out.extend(before.map(|e| (piece, e)));
                     }
                     Err(ReadError::Source(e)) => return Err(source_err(e)),
@@ -417,6 +439,7 @@ impl ProjectIndex {
                 lost: Arc::clone(&f.found.lost),
                 partial: f.found.partial,
                 check: Arc::clone(&f.found.check),
+                logged: Arc::clone(&f.found.logged),
             })
         });
         (Arc::clone(&self.infos), self.len, found.collect())
@@ -446,6 +469,7 @@ impl ProjectIndex {
                         lost: Arc::clone(&f.found.lost),
                         partial: f.found.partial,
                         check: Arc::clone(&f.found.check),
+                        logged: Arc::clone(&f.found.logged),
                     }
                 })
             })
@@ -497,7 +521,8 @@ impl Filed {
     fn bytes(&self) -> usize {
         let definitions: usize = self.found.definitions.iter().map(|d| d.len()).sum();
         let pages = self.found.pages.pages.len() + self.found.pages.puts.len();
-        definitions + self.found.entries.len() * size_of::<IndexEntry>() + pages * size_of::<ww_tape::IndexPage>()
+        let logged: usize = self.found.logged.values().map(|s| LOGGED_BLOCK_BYTES + s.len() * size_of::<LogStep>()).sum();
+        definitions + logged + self.found.entries.len() * size_of::<IndexEntry>() + pages * size_of::<ww_tape::IndexPage>()
     }
 
     /// File the definitions and the pages of puts of a piece `piece` owns, by the owners `numbers` gives the file's
@@ -590,6 +615,19 @@ fn classify(found: &mut PieceFound) -> Vec<Defined> {
     defined
 }
 
+/// What the live log's records of each track of `defined` are, by its number; None for a track it holds none of, and where
+/// two definitions of the number differ.
+fn logs_of(defined: &[Defined]) -> BTreeMap<u32, Option<Logged>> {
+    let mut logs = BTreeMap::from([(LIVE_LOG_TRACK, Some(Logged::Marks))]);
+    for t in defined {
+        let known = logs.entry(t.number).or_insert(t.logged);
+        if *known != t.logged {
+            *known = None;
+        }
+    }
+    logs
+}
+
 /// Piece `info` of `src` as `found` lists it, its definitions classified and its entries filed by owner. Its tracks'
 /// numbers go to `numbers`; [Filed::file_shared] files the rest by them.
 fn file<S: ByteSource + ?Sized>(src: &S, info: &PieceInfo, mut found: PieceFound, numbers: &mut Numbers) -> Result<Filed, StoreError>
@@ -597,6 +635,8 @@ where
     S::Error: core::fmt::Debug + Send + Sync + 'static,
 {
     let defined = classify(&mut found);
+    let logs = logs_of(&defined);
+    let mut logged = LoggedBlocks::new();
     let piece = piece_owner(info);
     // whose each track number is, by the definitions in force at the piece's end, as a reader holds them
     let mut tracks: BTreeMap<u32, Whose> = BTreeMap::new();
@@ -657,7 +697,13 @@ where
                     .count();
                 let (whose, is_shared) = match entries.get(n..end) {
                     Some(listed) if e.track_id == STATE_TRACK_ID && !found.lost.contains(&e.offset) => state_owners(listed, &of_track),
-                    _ => block_owners(src, info, e, &found.lost, &of_track, &mut buf)?,
+                    _ => {
+                        let owners = block_owners(src, info, e, &found.lost, (&of_track, &logs), &mut buf)?;
+                        if let Some(steps) = owners.steps {
+                            logged.insert(e.offset, steps);
+                        }
+                        (owners.whose, owners.shared)
+                    }
                 };
                 for m in n..end {
                     put(m, &whose);
@@ -677,6 +723,7 @@ where
             _ => n += 1,
         }
     }
+    found.logged = Arc::new(logged);
     let (definitions, pages, puts) = Default::default();
     Ok(Filed {
         found,
@@ -694,19 +741,18 @@ where
 
 /// Whose the records of the block of entry `e` of piece `info` are: the owners of their tracks, or every reader
 /// where the block doesn't read, is a lost block of definitions, or holds a record of a track no definition names.
-/// With it, whether the block holds a definition, or a record of a track no run's reader takes (an entry).
 fn block_owners<S: ByteSource + ?Sized>(
     src: &S,
     info: &PieceInfo,
     e: &IndexEntry,
     lost: &[u64],
-    of_track: &impl Fn(u32) -> Whose,
+    (of_track, logs): (&impl Fn(u32) -> Whose, &BTreeMap<u32, Option<Logged>>),
     buf: &mut Vec<u8>,
-) -> Result<(Vec<Whose>, bool), StoreError>
+) -> Result<BlockOwners, StoreError>
 where
     S::Error: core::fmt::Debug + Send + Sync + 'static,
 {
-    let every = (vec![Whose::Every], true);
+    let every = BlockOwners { whose: vec![Whose::Every], shared: true, steps: None };
     if lost.contains(&e.offset) {
         return Ok(every);
     }
@@ -721,10 +767,17 @@ where
     };
     let mut whose = Vec::new();
     let mut shared = false;
+    let mut steps = Some(LogSteps::default());
     for r in block.records() {
         let Ok(r) = r else { return Ok(every) };
         match r.track {
             RecordTrack::Data(track) => {
+                match (&mut steps, logs.get(&track.get()).copied().flatten()) {
+                    // a record without a tick is no item to any reader
+                    (Some(_), _) if r.at.is_none() => {}
+                    (Some(s), Some(logged)) => s.push(track.get(), logged, r.item),
+                    _ => steps = None,
+                }
                 let w = of_track(track.get());
                 shared |= w == Whose::Nobody;
                 if !whose.contains(&w) {
@@ -734,7 +787,16 @@ where
             RecordTrack::Definitions => shared = true,
         }
     }
-    Ok((whose, shared))
+    Ok(BlockOwners { whose, shared, steps: steps.map(LogSteps::into_steps) })
+}
+
+/// What [block_owners] tells of a block of records.
+struct BlockOwners {
+    whose: Vec<Whose>,
+    /// Whether it holds a definition, or a record of a track no run's reader takes (an entry)
+    shared: bool,
+    /// What its records did to the live log; None for a block that doesn't read or holds a record of another kind
+    steps: Option<Box<[LogStep]>>,
 }
 
 /// Whose the records of a block of state records are, by its index entries `listed`, one per record, as
@@ -829,6 +891,8 @@ pub(crate) fn indexes_of(sources: &impl PieceSources, newest: bool) -> Vec<Optio
 }
 
 #[cfg(test)]
+mod logged_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -841,7 +905,7 @@ mod tests {
     }
 
     /// The record of a run of these tests.
-    fn record() -> eventfull_core::RunRecordOwned {
+    pub(super) fn record() -> eventfull_core::RunRecordOwned {
         eventfull_core::RunRecordOwned {
             producer: eventfull_core::ProducerOwned {
                 id: "grow".into(),
@@ -902,6 +966,7 @@ mod tests {
             lost: Arc::from([]),
             partial: false,
             check: Arc::from([]),
+            logged: Arc::default(),
         }
     }
 
@@ -961,6 +1026,7 @@ mod tests {
             damage: Vec::new(),
             pieces: filed.into_iter().map(Some).collect(),
             from: None,
+            pages: Arc::default(),
         };
         for (owner, expected) in [(A, [vec![5, 6], vec![6], vec![5, 6]]), (B, [vec![7], vec![5, 7], vec![7]])] {
             let (_, _, given) = index.of(owner);
