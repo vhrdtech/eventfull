@@ -84,7 +84,7 @@ fn a_run_holds_its_looks_once_and_no_other_runs() {
     assert_eq!(lines(&store, run_a), ["received", "sent"], "while it is written");
     a.close(CloseAs::Closed).expect("closes");
     b.close(CloseAs::Closed).expect("closes");
-    drop(store);
+    store.close().expect("closes");
     let store = open(dir.path());
     assert_eq!(lines(&store, run_a), ["received", "sent"], "from the file");
     assert_eq!(lines(&store, run_b), ["other"], "the other run of the file");
@@ -145,7 +145,7 @@ fn the_looks_survive_a_crash_and_a_reopening() {
     let run = w.id();
     // no close
     drop(w);
-    drop(store);
+    store.close().expect("closes");
     let store = open(dir.path());
     assert_eq!(lines(&store, run), ["first"], "recovered");
     // the new session gives no bundles of its own
@@ -153,7 +153,7 @@ fn the_looks_survive_a_crash_and_a_reopening() {
     w.typed_item(&look(1, "first")).expect("the one it holds");
     w.typed_item(&look(2, "second")).expect("another");
     w.close(CloseAs::Closed).expect("closes");
-    drop(store);
+    store.close().expect("closes");
     let store = open(dir.path());
     assert_eq!(lines(&store, run), ["first", "second"], "both sessions'");
     let described = store.described(run).expect("reads");
