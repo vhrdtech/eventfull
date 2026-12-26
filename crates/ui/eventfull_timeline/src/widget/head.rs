@@ -188,7 +188,12 @@ impl Content<'_, '_> {
             Orientation::Vertical => rect.width(),
         };
         self.plan(t, thick);
-        let badge = self.sources.badge(t);
+        // a track without a lane of its items shows its sources at its first graph (TRK-9)
+        let tracks = &self.list.tracks;
+        let first = tracks.field(t).filter(|f| f.index == 0 && tracks.split(f.of) != Some(true));
+        let shows_sources = tracks.field(t).is_none() || first.is_some();
+        let sources_of = tracks.track_of(t);
+        let badge = shows_sources.then(|| self.sources.badge(sources_of)).flatten();
         let (status, missing) = self.lane_status(t);
         let state = HeadState::of(&status, missing);
         let band = self.sources.band(t);
@@ -289,7 +294,7 @@ impl Content<'_, '_> {
         }
         if let Some((r, text)) = painted.badge {
             own.push(r);
-            self.sources.badge_painted(t, r, text);
+            self.sources.badge_painted(sources_of, r, text);
         }
         self.sources.unsaved().painted(t, painted.grid.rail);
         if rail != Rail::None {

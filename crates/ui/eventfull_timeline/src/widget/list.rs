@@ -8,6 +8,8 @@
 //! A frame whose request is the one laid out last, with no change in the store and no bins to build, keeps its list:
 //! a still frame lays nothing out, and a warm frame allocates nothing.
 
+mod number;
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,7 +21,7 @@ use web_time::Instant;
 use egui::{Context, FontId};
 use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_store::LaneTrack;
-use eventfull_store::{Apart, Catalogue, LayerPlace, Store, StoreError, Subscription, TrackFacts, TrackShape, Tracks};
+use eventfull_store::{Apart, Catalogue, FieldFacts, LayerPlace, Store, StoreError, Subscription, TrackFacts, TrackShape, Tracks};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, Tick, TickSpan};
 use eventfull_view::decode::{Decoders, ItemLooks, LaneDecoder, LayerDecoders};
 use eventfull_view::events::{
@@ -31,8 +33,8 @@ use eventfull_view::icons::{IconKey, IconLane, IconLaneInput, IconSource, IconSt
 use eventfull_view::jump::{Neighbours, Step, StepClock};
 use eventfull_view::packets::{LaneLook, PacketLane, PacketLaneInput, RowRule};
 use eventfull_view::series::{
-    AutoRange, Channels, CursorReadout, Digits, DigitsFrom, DisplayUnit, NumberWidth, RangeRule, SeriesBudget, SeriesLane, SeriesLaneInput,
-    ValueAxisState,
+    AutoRange, Channels, CursorReadout, Digits, DigitsFrom, DisplayUnit, NumberBlocks, NumberWidth, RangeRule, SeriesBudget, SeriesLane,
+    SeriesLaneError, SeriesLaneInput, ValueAxisState,
 };
 use eventfull_view::status::StoreFacts;
 use eventfull_view::tape::Tape;
@@ -53,6 +55,7 @@ use super::ranges::{RangeKey, share_ranges, share_shown};
 use super::reads::{Edge, LaneError, Readers, Runs, StateReads};
 use super::routes::Routes;
 use super::settings::SnapAsk;
+use super::splits::{HeldNumbers, Splits, graphs_of};
 use super::tape::{self, TapeFinder};
 use super::unrecorded::{UnrecordedScratch, unrecorded};
 use crate::wake::Waker;
@@ -95,6 +98,8 @@ pub(crate) struct LaneAsk {
     pub auto: AutoRange,
     /// Its value range keeps zero in its middle (TL-308).
     pub symmetric: bool,
+    /// Its value range always has zero in it (TRK-9).
+    pub with_zero: bool,
     /// Where its packet rows merge (S8).
     pub rows: RowRule,
     /// Where its glyph lane draws an item alone: where it shows, or at its start (TL-142).
@@ -139,6 +144,7 @@ impl LaneAsk {
             follow: def.map_or_else(RangeRule::default, |d| d.range),
             auto: def.map_or(AutoRange::Off, |d| d.auto_range),
             symmetric: def.is_some_and(|d| d.symmetric),
+            with_zero: def.is_some_and(|d| d.with_zero),
             rows: def.map_or(RowRule::Line, |d| d.rows),
             time: def.map_or(ItemTime::Shown, |d| d.time),
             digits: def.map_or(Digits::DEFAULT, LaneDef::digits),
@@ -354,6 +360,8 @@ pub(crate) struct TrackWords {
     pub states: bool,
     /// No icon says anything of its values: its lane draws them as its kind does, whatever its form.
     pub no_icon: bool,
+    /// The numbers its items hold, which can draw as graphs (TRK-9); those of its track for the lane of one.
+    pub numbers: HeldNumbers,
 }
 
 /// The lanes of one request, laid out.
@@ -514,6 +522,8 @@ pub(crate) struct ListLayout {
     /// How many times [Self::follow] took in a change.
     changes: u64,
     catalogue: Catalogue,
+    /// The tracks that open into graphs of their numbers (TRK-9).
+    splits: Splits,
     epoch: Epoch,
     /// The runs of a hidden layer a lane peeks at (TRK-23), opened alongside the catalogue's own: a lane's own ask
     /// is never one of these.
@@ -574,6 +584,7 @@ impl ListLayout {
             changed,
             changes: 0,
             catalogue,
+            splits: Splits::default(),
             epoch,
             pinned,
             pins_changed: false,
@@ -626,6 +637,12 @@ impl ListLayout {
         }
     }
 
+    /// Opens tracks into graphs of their numbers as `layout` says from the next look on (TRK-9), their types known to
+    /// `decoders`; `alone` is the one lane shown, if one is.
+    pub(crate) fn split(&mut self, layout: &LayoutOwned, decoders: &DecodersRef, alone: Option<LaneTrack>) {
+        self.splits.ask(layout, decoders, alone);
+    }
+
     /// Takes in what the store changed since the last look: new items and samples of the runs being written, the
     /// catalogue's tracks, and the runs opened anew when their files or the puts moved. `list` takes the tracks.
     pub(crate) fn follow(&mut self, store: &Store, list: &mut DrawList) {
@@ -645,14 +662,18 @@ impl ListLayout {
                 self.quiet.changed();
             }
         }
-        let tracks = self.catalogue.tracks();
-        if !Arc::ptr_eq(&list.tracks, tracks) {
-            list.tracks = Arc::clone(tracks);
-            list.lanes.retain(|t, _| tracks.get(*t).is_some());
-            list.icon_rows.retain(|t, _| tracks.get(*t).is_some());
-            list.words.retain(|t, _| tracks.get(*t).is_some());
-            list.lane_kinds.retain(|t, _| tracks.get(*t).is_some());
-            self.bins.retain(|t, _| tracks.get(*t).is_some());
+        let Self { epoch, catalogue, splits, .. } = self;
+        let tracks = epoch.with_dependent_mut(|_, readers| splits.follow(store, readers, catalogue.tracks()));
+        if !Arc::ptr_eq(&list.tracks, &tracks) {
+            // a lane that draws items one frame and a graph of them the next keeps its id, not what was drawn
+            let was = core::mem::replace(&mut list.tracks, Arc::clone(&tracks));
+            let kept = |t: LaneTrack| tracks.get(t).is_some() && tracks.field(t).is_some() == was.field(t).is_some();
+            list.lanes.retain(|t, _| kept(*t));
+            list.icon_rows.retain(|t, _| kept(*t));
+            list.words.retain(|t, _| kept(*t));
+            list.lane_kinds.retain(|t, _| kept(*t));
+            self.bins.retain(|t, _| kept(*t));
+            self.stale = true;
         }
     }
 
@@ -887,7 +908,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     }
     for ask in &r.lanes {
         let Some(facts) = tracks.get(ask.track) else { continue };
-        name_lane(store, readers, facts, &r.decoders.0, list);
+        name_lane(store, readers, (tracks, facts), &r.decoders.0, list);
         note_fault(store, readers, (facts, ask.digits), &r.decoders.0, &mut list.show_faults);
         let started = Instant::now();
         let body = list.lanes.entry(ask.track).or_default();
@@ -899,7 +920,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         };
         // a lane of the view's group on another clock is drawn through its route to the view's clock
         let to = if ask.clock.is_none() { r.clock.key() } else { facts.clock };
-        if ask.icons_px > 0.0 {
+        if ask.icons_px > 0.0 && tracks.field(ask.track).is_none() {
             let row = list.icon_rows.entry(ask.track).or_default();
             // without the lane's clock the data row shows why; the icon row stays empty
             match on {
@@ -924,12 +945,9 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
             LaneBody::Events(l) => l.bins_pending || l.rows_pending,
             LaneBody::Packets(l) => l.events().bins_pending,
             LaneBody::Heatmap(l) => l.pending,
-            LaneBody::Series(_)
-            | LaneBody::Icons(_)
-            | LaneBody::Pictures(_)
-            | LaneBody::Clips(_)
-            | LaneBody::Empty
-            | LaneBody::Failed(_) => false,
+            // a graph of items' numbers reads on in the next list
+            LaneBody::Series(_) => bins.get(&ask.track).is_some_and(|b| b.number.pending()),
+            LaneBody::Icons(_) | LaneBody::Pictures(_) | LaneBody::Clips(_) | LaneBody::Empty | LaneBody::Failed(_) => false,
         };
     }
     statuses(store, (readers, tracks), r, &mut list.statuses);
@@ -945,25 +963,30 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
 }
 
 /// Says in `list` what the track of `facts` is, once for each track and set of `decoders`.
-fn name_lane(store: &Store, readers: &mut Readers, facts: &TrackFacts, decoders: &Decoders, list: &mut DrawList) {
+fn name_lane(store: &Store, readers: &mut Readers, (tracks, facts): (&Tracks, &TrackFacts), decoders: &Decoders, list: &mut DrawList) {
     let lane = facts.lane();
+    let number = tracks.field(lane);
+    let facts = number.map_or(facts, FieldFacts::stored);
     if !list.words.contains_key(&lane)
         && let Ok(d) = readers.described(store, facts.run)
         && let Some(def) = d.track_by_id(facts.id)
     {
         let clock = d.clocks.values().find(|k| k.key() == facts.clock);
+        let item = eventfull_view::inspect::words::item_type_name(def);
         let words = TrackWords {
-            kind: format!(
-                "{} · {}",
-                eventfull_view::inspect::words::kind_name(def),
-                eventfull_view::inspect::words::item_type_name(def)
-            ),
+            kind: match number {
+                Some(f) if f.path.is_empty() => format!("graph · {item}"),
+                Some(f) => format!("graph · {} of {item}", f.path),
+                None => format!("{} · {item}", eventfull_view::inspect::words::kind_name(def)),
+            },
             facts: eventfull_view::inspect::words::facts_line(def, clock),
-            states: def.repeat.state().is_some(),
-            no_icon: !icons_fit(decoders, facts, IconTrack::of_def(def)),
+            states: number.is_none() && def.repeat.state().is_some(),
+            no_icon: number.is_some() || !icons_fit(decoders, facts, IconTrack::of_def(def)),
+            numbers: HeldNumbers::from(&graphs_of(decoders, (def, &d))),
         };
         list.words.insert(lane, words);
         let items = match def.repeat.state() {
+            _ if number.is_some() => LaneKind::Graph,
             _ if eventfull_view::clips::is_clip_track(def) => LaneKind::Clips,
             Some(_) => LaneKind::States,
             None => LaneKind::Events,
@@ -1018,7 +1041,7 @@ fn statuses(store: &Store, (readers, tracks): (&mut Readers, &Tracks), r: &Reque
     };
     let besides = r.folded.iter().chain(&r.inspected).copied();
     for t in r.lanes.iter().map(|a| a.track).chain(besides) {
-        let Some(facts) = tracks.get(t) else { continue };
+        let Some(facts) = tracks.stored(t) else { continue };
         let f = readers.store_facts(store, tracks, facts, unsaved.contains_key(&facts.id));
         if f == StoreFacts::default() {
             out.remove(&t);
@@ -1031,7 +1054,7 @@ fn statuses(store: &Store, (readers, tracks): (&mut Readers, &Tracks), r: &Reque
 /// The sample or item start of `track` nearest `t` of `clock`, the view's; none when the track counts another clock,
 /// has none or does not read (TL-156).
 fn snap(store: &Store, (readers, tracks): (&mut Readers, &Tracks), clock: &Clock, (track, t, _): SnapAsk) -> Option<Tick> {
-    let facts = tracks.parts(track).next().filter(|f| f.clock == clock.key())?;
+    let facts = tracks.stored_parts(track).next().filter(|f| f.clock == clock.key())?;
     readers.nearest(store, facts, t.0).ok().flatten()
 }
 
@@ -1044,7 +1067,7 @@ fn jump(
     ask: Option<JumpAsk>,
 ) -> Option<Jump> {
     let ask = ask?;
-    let facts = tracks.get(ask.track)?;
+    let facts = tracks.stored(ask.track)?;
     let ends = step(store, (readers, tracks), (r, own), routes, (facts, ask.from));
     Some(Jump { ask, ends })
 }
@@ -1108,6 +1131,9 @@ fn run_end(readers: &Readers<'_>, c: &Common<'_>, (facts, main): (&TrackFacts, b
     }
 }
 
+/// Layouts a graph alone takes at most to be read whole: a longer one is a picture of what they read (TRK-9).
+const ALONE_LAYOUTS_MAX: usize = 4096;
+
 /// The lane of `facts` alone along the axis `main`, `across_px` thick, for a picture of its track: its marks as glyphs, its
 /// channels in one lane, its bins built whole. `r` has the decoders and the font; `width` measures its texts.
 pub(super) fn lay_out_alone(
@@ -1133,7 +1159,8 @@ pub(super) fn lay_out_alone(
         value: &ValueAxisState::default(),
         series: SeriesBudget::default(),
     };
-    let (mut body, mut bins, mut budget) = (LaneBody::Empty, BTreeMap::new(), u64::MAX);
+    let (mut body, mut bins, mut budget) = (LaneBody::Empty, BTreeMap::<LaneTrack, LayerBins>::new(), u64::MAX);
+    let mut layouts = 0_usize;
     loop {
         lay_out_lane(
             store,
@@ -1143,9 +1170,15 @@ pub(super) fn lay_out_alone(
             (&mut body, &mut bins, &mut budget),
         )?;
         // a heat map reads a frame's budget of blocks a layout: no frame waits here, so it goes on until it is whole
-        if !matches!(&body, LaneBody::Heatmap(l) if l.pending && l.blocks > 0) {
+        let more = match &body {
+            LaneBody::Heatmap(l) => l.pending && l.blocks > 0,
+            LaneBody::Series(_) => layouts < ALONE_LAYOUTS_MAX && bins.get(&ask.track).is_some_and(|b| b.number.pending()),
+            _ => false,
+        };
+        if !more {
             return Ok(body);
         }
+        layouts += 1;
     }
 }
 
@@ -1159,6 +1192,9 @@ fn lay_out_lane(
     ((facts, across_px, value), ask): ((&TrackFacts, f64, Option<&ValueAxisState>), &LaneAsk),
     (body, bins, budget): (&mut LaneBody, &mut BTreeMap<LaneTrack, LayerBins>, &mut u64),
 ) -> Result<(), LaneError> {
+    if let Some(field) = c.tracks.field(ask.track) {
+        return number::lay_out_number(store, readers, (c, axis, map), (field, across_px, ask), (value, body, bins));
+    }
     let described = readers.described(store, facts.run)?;
     let clock = described.clocks.values().find(|k| k.key() == facts.clock).ok_or(LaneError::NoClock)?;
     let pinned = ask.track.run.or_else(|| c.r.instead.iter().find(|(t, _)| *t == ask.track).map(|(_, run)| *run));
@@ -1220,6 +1256,7 @@ fn lay_out_lane(
             let own = ValueAxisState {
                 auto: ask.auto,
                 symmetric: ask.symmetric,
+                with_zero: ask.with_zero,
                 ..look.as_ref().map_or_else(|| c.value.clone(), |l| l.value.clone())
             };
             let input = SeriesLaneInput {
@@ -1391,7 +1428,9 @@ fn lay_out_icons(
         _ => read_states(store, readers, (facts, decoders), |layers, states| lane.layout_states(layers, &input, states))?,
     }
     for (k, (input_track, bound)) in inputs.iter().enumerate() {
-        let Some(f) = bound.and_then(|id| c.tracks.get(id)) else { continue };
+        let Some(f) = bound.and_then(|id| c.tracks.stored(id)) else {
+            continue;
+        };
         let at = (cursor, run_end(readers, c, (f, main)));
         match (f.kind, input_track.source) {
             (TrackShape::Series { .. }, _) => readers.icon_input(store, f, (k, at), lane)?,
@@ -1441,7 +1480,7 @@ fn bind_inputs(
     let mut found: Vec<(IconTrack, Option<LaneTrack>)> = keys.iter().map(|_| (IconTrack::default(), None)).collect();
     // a lane kept apart binds its own project's tracks (TRK-21)
     let mut candidates: Vec<&TrackFacts> = tracks
-        .facts()
+        .stored_tracks()
         .filter(|f| f.id != facts.id && f.clock == facts.clock && f.project == facts.project)
         .collect();
     // a track of the lane's own run before one of another
@@ -1549,7 +1588,11 @@ fn around_damage<'r>(
     let mut laid = lay_out(readers);
     for _ in 0..DAMAGE_FOUND_MAX {
         let damage = match &laid {
-            Err(LaneError::Store(StoreError::Damaged(d)) | LaneError::Events(EventLaneError::Store(StoreError::Damaged(d)))) => *d,
+            Err(
+                LaneError::Store(StoreError::Damaged(d))
+                | LaneError::Events(EventLaneError::Store(StoreError::Damaged(d)))
+                | LaneError::Series(SeriesLaneError::Store(StoreError::Damaged(d))),
+            ) => *d,
             _ => break,
         };
         if !readers.forget_damaged(lane, &damage) {
@@ -1964,6 +2007,8 @@ pub(crate) struct LayerBins {
     failed: bool,
     /// Each item's row where the lane's items overlap (TL-199).
     rows: RowIndex,
+    /// The numbers read of a lane that graphs one (TRK-9).
+    number: NumberBlocks,
 }
 
 impl LayerBins {
@@ -1998,6 +2043,7 @@ impl LayerBins {
         if changed {
             self.looks.get_mut().clear();
             self.rows.clear();
+            self.number.clear();
             self.decoders = Arc::downgrade(decoders);
             self.digits = digits;
             self.failed = failed;

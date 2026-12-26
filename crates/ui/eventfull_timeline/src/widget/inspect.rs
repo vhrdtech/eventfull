@@ -19,7 +19,8 @@ impl Timeline {
     /// Opens the inspector of `track` at `section`, in a window of its own; one open already goes there and comes to the
     /// front. Several tracks have theirs open side by side.
     pub fn inspect(&mut self, track: LaneTrack, section: Section) {
-        self.inspector.open(track, section);
+        // a graph is of its track's items: the inspector is the track's
+        self.inspector.open(self.shown.tracks.track_of(track), section);
     }
 
     /// The tracks whose inspector is open and the section each shows, in the order opened.

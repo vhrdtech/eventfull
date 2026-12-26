@@ -124,7 +124,7 @@ impl Inspector {
         let mut asks = Vec::new();
         let mut at = 0_usize;
         self.windows.retain_mut(|w| {
-            let Some(facts) = shown.tracks.get(w.lane) else { return false };
+            let Some(facts) = shown.tracks.stored(w.lane) else { return false };
             let (keep, ask) = w.show(ctx, (shown, facts), at);
             at += 1;
             asks.extend(ask.map(|a| (facts.run, a)));

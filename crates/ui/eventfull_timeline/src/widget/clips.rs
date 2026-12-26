@@ -94,12 +94,12 @@ fn shows(store: &Store, readers: &mut Readers, input: &ClipInput<'_>, on: &ClipO
     }
     let map = source_map(source, on.span, input.view.key()).map_err(LaneError::Clip)?;
     if input.framed.binary_search(&LaneTrack::of(source.track)).is_ok() {
-        let facts = input.tracks.parts(source.track).next().ok_or(LaneError::NotReadable)?;
+        let facts = input.tracks.stored_parts(source.track).next().ok_or(LaneError::NotReadable)?;
         let clock = clock_of(store, readers, facts)?;
         return Ok(Shows::Pictures { source: source.track, clock: Box::new(clock), map: Arc::new(map) });
     }
     let drawn = input.waveforms.get(&source.track).copied().unwrap_or(source.track);
-    let Some(facts) = input.tracks.parts(drawn).next().filter(|f| matches!(f.kind, TrackShape::Series { .. })) else {
+    let Some(facts) = input.tracks.stored_parts(drawn).next().filter(|f| matches!(f.kind, TrackShape::Series { .. })) else {
         return Ok(Shows::Nothing);
     };
     let clock = clock_of(store, readers, facts)?;

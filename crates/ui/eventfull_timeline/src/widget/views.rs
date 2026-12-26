@@ -497,9 +497,11 @@ impl super::Timeline {
             Some(h) if !h.items.is_empty() => eventfull_view::Selection::new(h.items.iter().copied(), None),
             Some(ViewHit { span: Some(span), .. }) => match (mods.shift, sources.is_empty()) {
                 (true, true) => current.with_range(current.range().map_or(*span, |r| r.hull(*span))),
-                (true, false) => current.extended_to(span.end(), span.start(), sources.iter().map(|l| l.track)),
+                (true, false) => {
+                    current.extended_to(span.end(), span.start(), sources.iter().map(|l| self.shown.tracks.track_of(*l).track))
+                }
                 (false, true) => eventfull_view::Selection::range_only(*span),
-                (false, false) => eventfull_view::Selection::range_on(*span, sources.iter().map(|l| l.track)),
+                (false, false) => eventfull_view::Selection::range_on(*span, sources.iter().map(|l| self.shown.tracks.track_of(*l).track)),
             },
             _ if mods.shift || mods.command => return,
             _ => eventfull_view::Selection::default(),

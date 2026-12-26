@@ -57,6 +57,7 @@ mod select;
 mod settings;
 mod shape;
 mod sources;
+mod splits;
 mod status;
 mod strip;
 mod tape;
@@ -984,6 +985,12 @@ impl Timeline {
         let host = host.into();
         self.instead.remove(&host);
         self.peek.remove(&host);
+        // a track that shows graphs alone has no lane of items to put another under: its graphs show the run
+        let mode = if self.shown.tracks.split(host) == Some(false) {
+            PeekMode::Instead
+        } else {
+            mode
+        };
         match mode {
             PeekMode::Instead => self.instead.insert(host, run),
             PeekMode::Extra => self.peek.insert(host, run),
@@ -1120,10 +1127,12 @@ impl Timeline {
     ) -> Result<TimelineResponse, WindowError> {
         self.list_layout.keep_apart(&layout.apart());
         self.list_layout.set_pinned(&self.pinned_runs());
+        self.list_layout.split(layout, &self.request.decoders, self.alone);
         self.list_layout.follow(&self.store, &mut self.shown);
         view.follow_names(self.shown.tracks.clock_graph().names());
         view.set_quiet(self.list_layout.quiet(view.clock().key()));
-        let picked = self.picked_tracks();
+        // where a graph has data its track has
+        let picked: Vec<LaneTrack> = self.picked_tracks().into_iter().map(|t| self.shown.tracks.track_of(t)).collect();
         let (stretches, edges) = self.list_layout.stretches(layout, &picked, frame.run);
         view.set_stretches(stretches);
         view.set_lane_edges(edges);
@@ -1259,6 +1268,7 @@ impl Timeline {
             settings: true,
             strips: &self.strips,
             transport: transport_bar.as_ref(),
+            tracks: Some(&tracks),
         };
         let cursor = view.cursor().and_then(|t| axis.offset_of(view.clock(), t)).and_then(|s| axis.along_at(s));
         // placed before all that sits on the heads, which keeps its own clicks (TL-18)
@@ -1383,6 +1393,8 @@ impl Timeline {
             kind: LaneKind::shown(t, &self.shown.lane_kinds, &self.pictures),
             packets: matches!(lanes.get(&t), Some(LaneBody::Packets(_))),
             no_icon: self.shown.words.get(&t).is_some_and(|w| w.no_icon),
+            numbers: self.shown.words.get(&t).map(|w| (w.numbers, self.shown.tracks.track_of(t))),
+            split: self.shown.tracks.split(t) == Some(true),
             colour: colours.get(&t).map(|h| h.colour),
             thick: thick(t),
             icons: icons(t),
@@ -1407,7 +1419,7 @@ impl Timeline {
             writes_lock: self.editing.as_ref().is_some_and(|e| e.writer.is_some()),
             hidden: self.hidden.list(),
         };
-        let on_selection = |p| shape::over_selection(view, (rect.min, &a, &axis), p);
+        let on_selection = |p| shape::over_selection((view, &tracks), (rect.min, &a, &axis), p);
         let body = heads::body_click(ui, (w.hover.as_ref(), &a), on_selection);
         let (lane_action, lock, view_action) = self.heads.frame(
             ui,
@@ -1461,7 +1473,7 @@ impl Timeline {
         };
         let asked = self.info.frame(ui, (theme, &self.shown.tracks), &self.info_buttons, &shown);
         if let Some((track, section)) = asked.inspect {
-            self.inspector.open(track, section);
+            self.inspect(track, section);
         }
         self.heads.hold(ui, asked.focused.or(arrow));
         let clocks = |key| {
@@ -2119,7 +2131,7 @@ impl Timeline {
         Some(jump::JumpLane {
             track,
             body: window::rect(min, s.body),
-            stops: jump::StopKind::of(self.shown.tracks.get(track).map(|f| &f.kind)),
+            stops: jump::StopKind::of(self.shown.tracks.stored(track).map(|f| &f.kind)),
         })
     }
 

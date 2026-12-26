@@ -218,7 +218,7 @@ pub(super) fn hover(
     out.group = None;
     out.ask = ask.cloned();
     let (Some(ask), Some(at)) = (ask, at) else { return };
-    let Some(facts) = tracks.get(ask.track) else { return };
+    let Some(facts) = tracks.stored(ask.track) else { return };
     let Ok(described) = readers.described(store, facts.run) else {
         return;
     };

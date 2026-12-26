@@ -1192,7 +1192,7 @@ impl<'r> Readers<'r> {
 
     /// The decoder of track `track` in run `run` from `decoders`: a type decoded per run by the decoder made for the
     /// run, read as its reader here holds it, else as its files hold it.
-    fn choose(&mut self, store: &Store, (run, track): (RunId, TrackId), decoders: &Decoders) -> Result<TrackDecoder, LaneError> {
+    pub(crate) fn choose(&mut self, store: &Store, (run, track): (RunId, TrackId), decoders: &Decoders) -> Result<TrackDecoder, LaneError> {
         let described = self.described(store, run)?;
         let Some(def) = described.track_by_id(track) else {
             return Ok(decoders.for_type(None));

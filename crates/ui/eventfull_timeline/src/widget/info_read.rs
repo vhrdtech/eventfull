@@ -125,7 +125,7 @@ impl InfoReader {
         let (store, tracks, lineage) = (Arc::clone(from.store), Arc::clone(from.tracks), Arc::clone(from.lineage));
         let (decoders, font, fonts) = (from.decoders.clone(), from.font.clone(), ctx.clone());
         self.reader.get(ctx, at, move || {
-            let facts = tracks.get(lane).ok_or("the track is gone")?;
+            let shown = tracks.get(lane).ok_or("the track is gone")?;
             let mut lineage = Lineage::clone(&lineage);
             lineage.reread(&store, &tracks);
             let look = Look {
@@ -135,7 +135,7 @@ impl InfoReader {
                 pixels_per_point: at.pixels_per_point,
                 size: at.size,
             };
-            read(&store, &tracks, facts, &lineage, look).map_err(|e| e.to_string())
+            read(&store, &tracks, shown, &lineage, look).map_err(|e| e.to_string())
         })
     }
 
@@ -165,8 +165,9 @@ struct Look {
     size: (f32, f32),
 }
 
-/// Reads the info of `facts`' track.
-fn read(store: &Store, tracks: &Tracks, facts: &TrackFacts, lineage: &Lineage, look: Look) -> Result<TrackInfo, LaneError> {
+/// Reads the info of the track the lane `shown` draws, or whose items hold the number it graphs, with a picture of the lane.
+fn read(store: &Store, tracks: &Tracks, shown: &TrackFacts, lineage: &Lineage, look: Look) -> Result<TrackInfo, LaneError> {
+    let facts = tracks.stored(shown.lane()).unwrap_or(shown);
     let runs = Runs::open_one_track(store, tracks, facts);
     let mut readers = Readers::new(&runs);
     // everything below holds to one edge of a run being written
@@ -181,7 +182,7 @@ fn read(store: &Store, tracks: &Tracks, facts: &TrackFacts, lineage: &Lineage, l
     let size = look.size;
     let decoders = look.decoders.clone();
     let picture = Picture::of(def, clock, &figures, f64::from(size.0)).map(|p| {
-        let body = lay_out(store, &mut readers, tracks, (facts, clock), (&p, edges, look));
+        let body = lay_out(store, &mut readers, tracks, (shown, clock), (&p, edges, look));
         (p, body.unwrap_or_else(|e| LaneBody::Failed(Arc::new(e))))
     });
     let (measured, damage) = measure(store, &mut readers, facts, clock)?;

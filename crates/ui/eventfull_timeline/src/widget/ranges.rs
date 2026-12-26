@@ -11,15 +11,16 @@ pub(crate) type RangeKey = (LaneTrack, u8);
 
 /// Holds each value range the lanes `asks` share at the bounds of its first lane defined with some
 /// ([RangeRule::Bounds]): every lane on the range follows that rule. A range follows the window as its first lane that
-/// does, and is symmetric where one of its lanes is (TL-308).
+/// does, and is symmetric, or has zero in it, where one of its lanes is (TL-308).
 pub(crate) fn hold_shared(asks: &mut [LaneAsk]) {
     for i in 0..asks.len() {
-        if let Some(LaneAsk { range: Some(key), auto, symmetric, .. }) = asks.get(i)
-            && (auto.follows() || *symmetric)
+        if let Some(LaneAsk { range: Some(key), auto, symmetric, with_zero, .. }) = asks.get(i)
+            && (auto.follows() || *symmetric || *with_zero)
         {
-            let (key, auto, symmetric) = (*key, *auto, *symmetric);
+            let (key, auto, symmetric, with_zero) = (*key, *auto, *symmetric, *with_zero);
             for a in asks.iter_mut().filter(|a| a.range == Some(key)) {
                 a.symmetric |= symmetric;
+                a.with_zero |= with_zero;
                 if !a.auto.follows() {
                     a.auto = auto;
                 }
@@ -61,7 +62,7 @@ pub(crate) fn share_ranges(
             ranges.len() - 1
         });
         if let Some((_, v)) = ranges.get_mut(at) {
-            (v.auto, v.symmetric) = (ask.auto, ask.symmetric);
+            (v.auto, v.symmetric, v.with_zero) = (ask.auto, ask.symmetric, ask.with_zero);
         }
         if ask.auto.follows() {
             continue;
