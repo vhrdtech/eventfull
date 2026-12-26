@@ -16,8 +16,8 @@ use egui::text::FontDefinitions;
 use egui::{Align2, Color32, Context, FontId, Mesh, Painter, Pos2, RawInput, Rect, Shape, Stroke, StrokeKind, Theme, Ui, Vec2, pos2, vec2};
 use egui_wgpu::{Callback, CallbackResources, CallbackTrait, ScreenDescriptor, wgpu};
 use eventfull_export_picture::{
-    Drawing, ExportError, MissingPixels, Offscreen, PICTURE_REGIONS_MAX, PICTURE_SIDE_MAX, PictureError, PictureFact, PictureSize,
-    Pictured, Pixels, Progress, Readiness, SVG_SHAPES_MAX, save_png, write_png, write_svg,
+    Drawing, ExportError, FrameRing, MissingPixels, Offscreen, PICTURE_REGIONS_MAX, PICTURE_SIDE_MAX, PictureError, PictureFact,
+    PictureSize, Pictured, Pixels, Progress, Readiness, SVG_SHAPES_MAX, save_png, write_png, write_svg,
 };
 use usvg::roxmltree::Document;
 
@@ -347,6 +347,50 @@ fn what_the_gpu_draws_gets_ready_in_every_pass() {
     let painted = (0u8..10).find_map(|at| offscreen.layout(Duration::from_secs(u64::from(at)), &mut view).expect("the view is laid out"));
     assert!(painted.is_some(), "the view gets ready");
     assert_eq!(prepared.load(Ordering::Relaxed), 4, "the last is left to the drawing");
+}
+
+/// A film goes on with one context and one ring, and each frame shows its own moment.
+#[test]
+fn a_film_goes_on_from_frame_to_frame() {
+    const FRAMES: u8 = 8;
+    let (_, state) = eventfull_headless::gpu_harness::<()>();
+    let app = Context::default();
+    app.run_ui(RawInput::default(), |_| {}).drop_without_applying_deltas();
+    let mut offscreen = Offscreen::new(&app, &state, size(PAGE, 1.0), None, String::new()).expect("a small picture");
+    let mut ring = FrameRing::new();
+    let mut seen = Vec::new();
+    let mut bytes = Vec::new();
+    let mut take = |ring: &mut FrameRing| {
+        while ring.take(|pixels| pixels.copy_to(&mut bytes)).expect("the frame is drawn").is_none() {
+            ring.wait(Duration::from_secs(1)).expect("the GPU is there");
+        }
+        assert_eq!(bytes.len(), (PAGE.x * PAGE.y) as usize * 4, "no gaps between the rows");
+        seen.push(*bytes.first().expect("a pixel"));
+    };
+    let mut passes = Vec::new();
+    for number in 0..FRAMES {
+        let mut of_frame = 0;
+        let mut view = |ui: &mut Ui, _: &egui_wgpu::RenderState| {
+            of_frame += 1;
+            ui.painter().rect_filled(ui.max_rect(), 0.0, Color32::from_gray(number * 20));
+            Readiness::Ready
+        };
+        let since = Duration::from_millis(u64::from(number) * 40);
+        let painted = (0..5).find_map(|_| offscreen.layout(since, &mut view).expect("laid out")).expect("ready");
+        passes.push(of_frame);
+        if !ring.has_room() {
+            let refused = offscreen.render_into(&mut ring, Vec::new(), Color32::BLACK);
+            assert!(refused.is_err(), "a full ring takes no frame");
+            take(&mut ring);
+        }
+        offscreen.render_into(&mut ring, painted.shapes, painted.ground).expect("there is room");
+        offscreen.next_frame();
+    }
+    while !ring.is_empty() {
+        take(&mut ring);
+    }
+    assert_eq!(seen, (0..FRAMES).map(|number| number * 20).collect::<Vec<_>>(), "in their order, none twice");
+    assert_eq!(passes, [3, 1, 1, 1, 1, 1, 1, 1], "a frame that is ready takes one pass");
 }
 
 #[test]
