@@ -786,10 +786,16 @@ pub(crate) struct Watched {
     folders: PrivateFolder,
     /// `None`: the system itself keeps the module from writing any file.
     counting: Option<Counting>,
+    /// The look at its size ends when this closes.
+    #[cfg(target_os = "macos")]
+    _sized: Option<SyncSender<()>>,
 }
 
 /// What a module may use, as far as the host sees to it.
 pub(crate) struct Limits {
+    /// Its memory, held from outside where the system has no limit for it.
+    #[cfg(target_os = "macos")]
+    pub(crate) memory: Option<Bytes<u64>>,
     /// What its files may take together, 0 without the permission.
     pub(crate) files: Bytes<u64>,
     /// Its working folder.
@@ -824,6 +830,20 @@ impl Counting {
         // it says nothing, and the module is gone
         drop(self.thread.join());
     }
+}
+
+/// Ends `process` once it takes more memory than `max`, until what this gives drops.
+#[cfg(target_os = "macos")]
+fn hold_size(process: &Arc<Process>, max: Bytes<u64>) -> io::Result<SyncSender<()>> {
+    let process = Arc::clone(process);
+    let (alive, ends) = sync_channel(1);
+    thread::Builder::new().name("module size".into()).spawn(move || {
+        let runs = || (!lock(&process.group).has_ended()).then_some(process.id);
+        if crate::size::grows_past(max, runs, &ends) {
+            process.end_for(EndReason::TooMuchMemory { limit: max });
+        }
+    })?;
+    Ok(alive)
 }
 
 /// Counts the files in `work` again and again, until they take more than `max` or can't be counted: gives why the module must
@@ -889,11 +909,24 @@ pub(crate) fn launch(command: Command, name: String, limits: Limits, folders: Pr
     } else {
         Counting::start(&process, limits.work).map(Some)
     };
+    #[cfg(target_os = "macos")]
+    let (counting, sized) = match limits.memory.map(|max| hold_size(&process, max)).transpose() {
+        Ok(sized) => (counting, sized),
+        Err(cause) => (Err(cause), None),
+    };
     let (counting, uncounted) = match counting {
         Ok(counting) => (counting, None),
         Err(cause) => (None, Some(cause)),
     };
-    let watched = Watched { child, process, stage, folders, counting };
+    let watched = Watched {
+        child,
+        process,
+        stage,
+        folders,
+        counting,
+        #[cfg(target_os = "macos")]
+        _sized: sized,
+    };
     if let Some(cause) = uncounted {
         drop(handle);
         watched.run();
@@ -921,7 +954,7 @@ pub(crate) fn launch(command: Command, name: String, limits: Limits, folders: Pr
 impl Watched {
     /// Waits for the end of the module, then ends the programs it left and removes its folders.
     pub(crate) fn run(self) {
-        let Self { mut child, process, stage, folders, counting } = self;
+        let Self { mut child, process, stage, folders, counting, .. } = self;
         let status = Group::wait(&process.group, &mut child);
         stage.send_replace(Stage::Exited(status));
         // or it would find the folders half removed
@@ -1085,6 +1118,12 @@ pub enum EndReason {
         /// What it may write.
         limit: Bytes<u64>,
     },
+    /// It took more memory than it may, on a system that has no limit for that (macOS). Elsewhere it gets no more, and as a rule
+    /// ends [by itself](Self::ByItself).
+    TooMuchMemory {
+        /// What it may take.
+        limit: Bytes<u64>,
+    },
     /// What it wrote can't be counted: it closed a folder, or made too many files or too deep folders.
     Uncountable {
         /// What stopped the count.
@@ -1108,6 +1147,7 @@ impl fmt::Display for Ended {
             },
             EndReason::LinkLost => f.write_str("the link to the module broke, and it was ended"),
             EndReason::TooMuchWritten { limit } => write!(f, "the module wrote more than {} bytes of files and was ended", limit.get()),
+            EndReason::TooMuchMemory { limit } => write!(f, "the module took more than {} bytes of memory and was ended", limit.get()),
             EndReason::IgnoredCancel { call, limit } => {
                 write!(f, "the module still worked on {call} {} ms after it was cancelled and was ended", limit.as_millis())
             }
@@ -1229,7 +1269,13 @@ mod tests {
         let own = folders.path().join("work");
         std::fs::create_dir(&own).expect("its working folder");
         command.current_dir(&own).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let limits = Limits { files, work: own, files_closed: false };
+        let limits = Limits {
+            #[cfg(target_os = "macos")]
+            memory: None,
+            files,
+            work: own,
+            files_closed: false,
+        };
         launch(command, "plain".into(), limits, folders).expect("it starts")
     }
 

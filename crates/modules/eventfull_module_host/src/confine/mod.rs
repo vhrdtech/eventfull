@@ -7,7 +7,8 @@
 //! macOS closes neither files nor network here. What Apple offers other programs than those of its store for that is
 //! deprecated (`sandbox_init`, `sandbox-exec`) or needs the program itself signed for it (the App Sandbox), which a module
 //! of others is not. So there the relay sets what the system documents: limits on memory, open files and the size of a
-//! file, no core dumps, nothing of the app left open, and a process group that ends together. The rest is named as open.
+//! file, no core dumps, nothing of the app left open, and a process group that ends together. As it holds no program to a
+//! limit of memory, the host looks at the size of a module and ends one that takes too much. The rest is named as open.
 
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod calls;

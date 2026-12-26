@@ -5489,10 +5489,10 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - An app container and no restricted token: every folder a module gets is the host's own, so a rule for the container can open it.
   - A module on Windows still reads Windows itself and as a rule installed programs, and has a small store of its own that goes with it.
   - macOS closes neither files nor network: Apple's calls for that are deprecated or need the program signed for it. The limits are
-    set.
+    set, and the host ends a module whose size grows past its memory (`grows_past`, `EndReason::TooMuchMemory`).
   - Open: the macOS part was compiled and never run.
   - `stays_open`: what this system leaves open, for the dialog that allows a module.
-  - Where: `eventfull_module_host/src/confine/`.
+  - Where: `eventfull_module_host/src/{confine/,size.rs}`.
   - Tested: `eventfull_module_trial/tests/it/{confine,hostile}.rs`.
 - ✅ **MOD-6 module-settings**
   - `GroupModel::merge`: this use over project over program over the module's defaults, field by field, with the source of each field.

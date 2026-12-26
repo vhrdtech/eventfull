@@ -33,6 +33,8 @@ mod model;
 #[cfg(not(target_family = "wasm"))]
 mod reports;
 mod shape_file;
+#[cfg(unix)]
+mod size;
 #[cfg(not(target_family = "wasm"))]
 mod start;
 
@@ -54,5 +56,7 @@ pub use model::{GroupModel, ModelError};
 #[cfg(not(target_family = "wasm"))]
 pub use reports::ShownReport;
 pub use shape_file::{ModuleFile, ModuleFileError, ModuleHash, path_text, read_module};
+#[cfg(unix)]
+pub use size::grows_past;
 #[cfg(not(target_family = "wasm"))]
 pub use start::{ClientError, LinkError, ModuleClient, StartError, Started, Starter, start};

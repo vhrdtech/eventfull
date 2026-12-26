@@ -304,6 +304,8 @@ fn supervise(module: &Allowed, contract: &Contract, starter: &Starter, reply: Re
     let Prepared { command, confinement, work, folders } = prepared;
     let open = stays_open(&confinement);
     let limits = Limits {
+        #[cfg(target_os = "macos")]
+        memory: confinement.memory,
         files: module.grants.temporary_files.unwrap_or(Bytes::new(0)),
         work,
         files_closed: closes_files(),
