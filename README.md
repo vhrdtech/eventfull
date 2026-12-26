@@ -74,6 +74,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_chart_host`](crates/modules/eventfull_chart_host) | modules | The app's side of charts from modules of eventfull: drawn and checked beside the pointer's thread, the last good picture kept, clicks asked for their right |
 | [`eventfull_chart_module`](crates/modules/eventfull_chart_module) | modules | The author's kit for chart modules of eventfull: a chart as one async function that takes rows and gives marks on scales |
 | [`eventfull_chart_program`](crates/modules/eventfull_chart_program) | modules | The main of a chart module of eventfull that is a program of its own: serves it to an app, and writes its shape file |
+| [`eventfull_export_arrow`](crates/modules/eventfull_export_arrow) | modules | Arrow files for the exports of eventfull: samples as they were recorded and events with typed columns, runs and gaps told |
 | [`eventfull_export_can`](crates/modules/eventfull_export_can) | modules | CAN logs for the exports of eventfull: frames of one or more buses as candump, ASC and pcapng |
 | [`eventfull_export_client`](crates/modules/eventfull_export_client) | modules | Export modules of eventfull that are programs of their own, called by an app as those built in: started, each call with a limit, ended |
 | [`eventfull_export_host`](crates/modules/eventfull_export_host) | modules | The app's side of an export of eventfull: tracks read in blocks, the module that writes them, its answers checked, files that are whole or not there, progress, preview |

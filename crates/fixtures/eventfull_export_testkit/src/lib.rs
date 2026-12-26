@@ -79,7 +79,16 @@ pub fn with<G: Group>(mut order: Order, group: &G) -> Order {
 ///
 /// Why the format does not take it.
 pub fn check<'a>(module: &Module, order: &Order, source: impl Source + 'a) -> Result<VerdictOwned, ExportError> {
-    block_on(Exporter::new(module, &CallContext::local()).check(order, &[Box::new(source)]))
+    check_of(module, order, &[Box::new(source)])
+}
+
+/// What `module` says of an export of several tracks before it.
+///
+/// # Errors
+///
+/// What the check ends with.
+pub fn check_of<'a>(module: &Module, order: &Order, sources: &[Box<dyn Source + 'a>]) -> Result<VerdictOwned, ExportError> {
+    block_on(Exporter::new(module, &CallContext::local()).check(order, sources))
 }
 
 /// The files of `source` as `module` writes them.
@@ -88,9 +97,17 @@ pub fn check<'a>(module: &Module, order: &Order, source: impl Source + 'a) -> Re
 ///
 /// When the export fails.
 pub fn files<'a>(module: &Module, order: &Order, source: impl Source + 'a) -> Vec<Vec<u8>> {
+    files_of(module, order, vec![Box::new(source)])
+}
+
+/// The files of several tracks as `module` writes them.
+///
+/// # Panics
+///
+/// When the export fails.
+pub fn files_of<'a>(module: &Module, order: &Order, mut sources: Vec<Box<dyn Source + 'a>>) -> Vec<Vec<u8>> {
     let cx = CallContext::local();
     let exporter = Exporter::new(module, &cx);
-    let mut sources: [Box<dyn Source + '_>; 1] = [Box::new(source)];
     let verdict = block_on(exporter.check(order, &sources)).expect("a request the format takes");
     let mut files: Vec<Cursor<Vec<u8>>> = verdict.files.iter().map(|_| Cursor::default()).collect();
     let outputs = files.iter_mut().map(|file| -> Box<dyn Output + '_> { Box::new(file) }).collect();

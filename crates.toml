@@ -330,6 +330,9 @@ eventfull_chart_program = { layer = "modules", desc = "The main of a chart modul
     "eventfull_module_api",
     "eventfull_table_api",
 ] }
+eventfull_export_arrow = { layer = "modules", wasm = true, desc = "Arrow files for the exports of eventfull: samples as they were recorded and events with typed columns, runs and gaps told", deps = [
+    "eventfull_export_module",
+] }
 eventfull_export_can = { layer = "modules", wasm = true, desc = "CAN logs for the exports of eventfull: frames of one or more buses as candump, ASC and pcapng", deps = [
     "eventfull_export_module",
     "eventfull_time",
