@@ -97,6 +97,12 @@ pub trait BlockModule {
     /// Its calls.
     fn calls(&self) -> &dyn ExportModuleDyn;
 
+    /// The time since some moment that stays the same, to notice a program that stands still. None for a module in the app,
+    /// which is trusted as the app is.
+    fn now(&self) -> Option<Duration> {
+        None
+    }
+
     /// Brings one input to the module. It ends once the module has taken all of it.
     fn feed<'a>(&'a self, cx: &'a CallContext, feeding: Feeding<'a>) -> Pin<Box<dyn Future<Output = Result<(), ExportError>> + 'a>>;
 }
@@ -160,9 +166,18 @@ impl BlockModule for Module {
 pub struct BlockExporter<'a> {
     pub(crate) exporter: Exporter<'a>,
     pub(crate) module: &'a dyn BlockModule,
+    /// How long nothing may move before the module counts as stuck.
+    pub(crate) idle_max: Duration,
 }
 
 impl BlockExporter<'_> {
+    /// The same, taking a program for stuck when for `idle_max` it neither takes a block that waits for it nor gives a byte.
+    /// It is a minute otherwise.
+    #[must_use]
+    pub const fn with_idle_max(self, idle_max: Duration) -> Self {
+        Self { idle_max, ..self }
+    }
+
     /// As [`Exporter::check`].
     ///
     /// # Errors
@@ -173,8 +188,8 @@ impl BlockExporter<'_> {
         self.exporter.verdict(request, sources.iter().map(|source| source.losses())).await
     }
 
-    /// As [`Exporter::export`]. A module that neither takes a block nor gives a byte for about a minute, though blocks wait for
-    /// it, ends the export too.
+    /// As [`Exporter::export`]. A program that neither takes a block nor gives a byte for a minute, though blocks wait for it,
+    /// ends the export too.
     ///
     /// # Errors
     ///

@@ -14,10 +14,6 @@ use super::{BlockExporter, BlockModule, BlockSource, Feeding, inputs};
 use crate::job::{Files, Running, Told};
 use crate::{Done, ExportError, answer};
 
-/// The answers in a row in which nothing moved after which a module counts as stuck. An honest one waits about a second
-/// before it answers without bytes.
-const STUCK_ANSWERS: u32 = 60;
-
 type Given = Result<StepOwned, CallError<ExportErrorOwned>>;
 
 /// A call of `give` on its way, or its answer.
@@ -51,7 +47,7 @@ pub(super) async fn carry(
         broken: None,
         giving: VecDeque::new(),
     };
-    let (mut nth, mut taken, mut idle) = (0_u32, 0, 0);
+    let (mut nth, mut taken, mut moved_at) = (0_u32, 0, module.now());
     loop {
         told.go_on()?;
         while work.giving.len() < GIVES_MAX as usize {
@@ -67,7 +63,10 @@ pub(super) async fn carry(
         let now = moved.taken();
         files.grant((now - taken).saturating_mul(lanes), 0);
         let is_moving = now > taken || pieces.iter().any(|piece| !piece.bytes.is_empty()) || moved.waits();
-        idle = if is_moving { 0 } else { idle + 1 };
+        let time = module.now();
+        if is_moving {
+            moved_at = time;
+        }
         taken = now;
         files.write(pieces)?;
         told.set(taken.saturating_add(if moved.ended() == all_inputs { missing } else { 0 }));
@@ -80,15 +79,17 @@ pub(super) async fn carry(
                 });
             }
             NextOwned::Done { .. } => {
-                return Err(work.broken.unwrap_or_else(|| ExportError::Answer("it ends before its last block".into())));
+                // the feed may have failed too, as it finds no export any more
+                return Err(ExportError::Answer("it ends before its last block".into()));
             }
             NextOwned::Take { .. } => {}
             _ => return Err(ExportError::Answer("it asks for blocks of columns".into())),
         }
-        if idle > 0 && let Some(broken) = work.broken.take() {
+        if !is_moving && let Some(broken) = work.broken.take() {
             return Err(broken);
         }
-        if idle >= STUCK_ANSWERS {
+        let idle = time.zip(moved_at).map(|(time, moved_at)| time.saturating_sub(moved_at));
+        if idle.is_some_and(|idle| idle >= exporter.idle_max) {
             return Err(ExportError::Answer("it stopped to take blocks and to give bytes".into()));
         }
     }

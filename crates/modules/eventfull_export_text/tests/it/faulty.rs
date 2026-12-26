@@ -1,7 +1,7 @@
 //! Modules that answer against the contract: the export ends, and no file of it stays.
 
 use eventfull_export_host::{ExportError, Exporter, Source};
-use eventfull_export_module::Module;
+use eventfull_export_module::{Module, NoFeed};
 use eventfull_export_module::api::{
     BlockOwned, ExportErrorOwned, ExportModule, FilePlanOwned, JobId, LossKind, LossOwned, NextOwned, PieceOwned, Place, RequestOwned,
     SENTENCE_MAX, STEP_BYTES_MAX, StepOwned, VerdictOwned,
@@ -26,9 +26,13 @@ type Answer<T> = Result<T, CallError<ExportErrorOwned>>;
 
 impl ExportModule for Twisted {
     type Module<'a> = <Module as ExportModule>::Module<'a>;
+    type Feed<'a> = NoFeed;
 
     fn module(&self) -> Self::Module<'_> {
         self.honest.module()
+    }
+    fn feed(&self) -> NoFeed {
+        NoFeed
     }
     async fn check(&self, cx: &CallContext, request: RequestOwned) -> Answer<VerdictOwned> {
         let mut verdict = self.honest.check(cx, request).await?;
@@ -53,6 +57,9 @@ impl ExportModule for Twisted {
             Some(taken) => Ok(taken()),
             None => self.honest.take(cx, job).await,
         }
+    }
+    async fn give(&self, cx: &CallContext, job: JobId, nth: u32) -> Answer<StepOwned> {
+        self.honest.give(cx, job, nth).await
     }
     async fn cancel(&self, cx: &CallContext, job: JobId) -> Result<(), wire_weaver::call::Error> {
         self.honest.cancel(cx, job).await
@@ -148,7 +155,7 @@ fn the_names_of_files_cannot_leave_the_folder() {
         |verdict| verdict.files = vec![plan("/../x", "csv")],
         |verdict| verdict.files = vec![plan("", "../x")],
         |verdict| verdict.files = vec![plan("-a", "csv")],
-        |verdict| verdict.files.push(plan("", "txt")),
+        |verdict| verdict.files.push(plan("", "CSV")),
         |verdict| verdict.files = vec![plan("", "EXE")],
         |verdict| verdict.files.push(plan("-a", "csv.desktop")),
         |verdict| verdict.files.extend([plan("-a", "txt"), plan("-A", "TXT")]),

@@ -21,7 +21,7 @@ eventfull_module = { workspace = true }
 # named by the code generated from the contract
 eventfull_module_api = { workspace = true, features = ["local"] }
 # how long a call waits for bytes
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["sync", "time"] }
 wire_weaver = { workspace = true, features = ["std"] }
 wire_weaver_server = { workspace = true }
 ww_stream = { workspace = true }

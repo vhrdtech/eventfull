@@ -286,6 +286,9 @@ eventfull_export_host = { layer = "modules", wasm = true, desc = "The app's side
     "eventfull_feed_api",
     "eventfull_module_api",
 ] }
+eventfull_export_iq = { layer = "modules", wasm = true, desc = "Raw IQ for the exports of eventfull: samples as they were recorded, one after the other, with a SigMF description beside them", deps = [
+    "eventfull_export_module",
+] }
 eventfull_export_json = { layer = "modules", wasm = true, desc = "JSON for the exports of eventfull: a table as one object with its facts and columns, written in pieces", deps = [
     "eventfull_export_module",
 ] }
@@ -417,12 +420,17 @@ eventfull_example_step = { layer = "fixtures", desc = "The example step of the g
     "eventfull_table_program",
 ] }
 eventfull_export_testkit = { layer = "fixtures", desc = "What the export formats of eventfull are tested with: the check of the contract, tracks of every shape, golden files", deps = [
+    "eventfull_core",
     "eventfull_export_client",
     "eventfull_export_host",
     "eventfull_export_module",
+    "eventfull_feed_store",
     "eventfull_program_testkit",
+    "eventfull_store",
+    "eventfull_time",
 ] }
 eventfull_export_trial = { layer = "fixtures", desc = "Tests only: export modules as programs of their own, an honest one and one that never answers, started as an app does", deps = [
+    "eventfull_export_iq",
     "eventfull_export_module",
     "eventfull_export_program",
     "eventfull_export_text",

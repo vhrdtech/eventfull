@@ -43,6 +43,12 @@ impl FrameGrid {
         self.first
     }
 
+    /// The tick of frame `frame`, rounded down. None where the numbers are too large.
+    pub fn tick(&self, frame: u64) -> Option<i64> {
+        let ticks = i128::from(frame).checked_mul(self.num)?.div_euclid(self.den);
+        i64::try_from(i128::from(self.first).checked_add(ticks)?).ok()
+    }
+
     /// The frame of an unbroken stretch of samples whose first is at `tick`: the nearest one, and none before `end`, the
     /// frame after the stretch before. So a grid that drifted by under a frame never takes a sample's place from another.
     /// None where the numbers are too large.
@@ -83,6 +89,7 @@ mod tests {
         assert_eq!(grid.place(100, 0), Some(0));
         assert_eq!(grid.place(100 + 333_333_333, 0), Some(1));
         assert_eq!(grid.place(100 + 2_000_000_000, 0), Some(6));
+        assert_eq!([0, 1, 6].map(|frame| grid.tick(frame)), [100, 333_333_433, 2_000_000_100].map(Some));
         assert_eq!(grid.place(0, 0), Some(0), "never before frame 0");
         assert_eq!(grid.place(100, 4), Some(4), "never over the stretch before");
         assert_eq!([100, 101, 333_333_433, 333_333_434].map(|tick| grid.frames_before(tick)), [0, 1, 1, 2].map(Some));

@@ -53,6 +53,7 @@ impl ExportModule for ExportProgram {
     }
 
     async fn give(&self, cx: &CallContext, job: JobId, nth: u32) -> Answer<StepOwned> {
+        let _held = self.0.waiting_call().await;
         self.0.call("give", ExportModule::give(self.0.client(), cx, job, nth)).await
     }
 

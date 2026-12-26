@@ -4,6 +4,7 @@
 use core::cell::Cell;
 use core::ops::ControlFlow;
 use std::io::SeekFrom;
+use std::time::Duration;
 use std::path::{Path, PathBuf};
 
 use eventfull_export_api::{
@@ -95,6 +96,9 @@ impl Order {
     }
 }
 
+/// How long nothing may move before a program that takes blocks counts as stuck.
+const IDLE_MAX: Duration = Duration::from_mins(1);
+
 impl<'a> Exporter<'a> {
     /// Exports through `module`, called with `cx`.
     pub const fn new(module: &'a dyn ExportModuleDyn, cx: &'a CallContext) -> Self {
@@ -132,6 +136,7 @@ impl<'a> Exporter<'a> {
         BlockExporter {
             exporter: Self { module: module.calls(), ..self },
             module,
+            idle_max: IDLE_MAX,
         }
     }
 

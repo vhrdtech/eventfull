@@ -1,14 +1,16 @@
 //! What the export formats are tested with (CORE-222): [check_module], which every format passes, [check_program], the same for a program of its own, a table with a
-//! column of every kind, samples of every type with a gap, CAN frames, levels, a spectrogram, exports in memory and golden files. For tests
+//! column of every kind, samples of every type with a gap, CAN frames, levels, a spectrogram, exports in memory and golden files. [check_blocks] is the test of formats that take recorded blocks, and [Take] records them in a store. For tests
 //! only: it panics where a test should fail.
 
 mod buses;
 mod cases;
 mod check;
+mod check_blocks;
 mod clip;
 mod grid;
 mod program;
 mod recorded;
+mod stored;
 mod table;
 
 use core::ops::ControlFlow;
@@ -25,10 +27,12 @@ use wire_weaver::CallContext;
 
 pub use buses::{Frame, bus, frames, pins};
 pub use check::check_module;
+pub use check_blocks::check_blocks;
 pub use clip::{channel, clip, samples};
 pub use grid::{grid, spectrogram};
 pub use program::check_program;
 pub use recorded::Recorded;
+pub use stored::{StoredTrack, Take};
 pub use table::{Table, clock, column, every_kind, fact};
 
 /// A pace that never stops.

@@ -38,6 +38,7 @@ eventfull_export = { path = "crates/view/eventfull_export" }
 eventfull_export_api = { path = "crates/model/eventfull_export_api" }
 eventfull_export_client = { path = "crates/modules/eventfull_export_client" }
 eventfull_export_host = { path = "crates/modules/eventfull_export_host" }
+eventfull_export_iq = { path = "crates/modules/eventfull_export_iq" }
 eventfull_export_module = { path = "crates/modules/eventfull_export_module" }
 eventfull_export_program = { path = "crates/modules/eventfull_export_program" }
 eventfull_export_testkit = { path = "crates/fixtures/eventfull_export_testkit" }

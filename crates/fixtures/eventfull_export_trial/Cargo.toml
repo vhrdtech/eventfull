@@ -11,6 +11,7 @@ include.workspace = true
 publish = false
 
 [dependencies]
+eventfull_export_iq = { workspace = true }
 eventfull_export_module = { workspace = true }
 eventfull_export_program = { workspace = true }
 eventfull_export_text = { workspace = true }
@@ -21,7 +22,11 @@ eventfull_export_client = { workspace = true }
 eventfull_export_host = { workspace = true }
 eventfull_export_testkit = { workspace = true }
 eventfull_module_host = { workspace = true }
+eventfull_store = { workspace = true }
 futures-lite = { workspace = true }
+tempfile = { workspace = true }
+# the timers of a program's client
+tokio = { workspace = true, features = ["rt", "time"] }
 wire_weaver = { workspace = true, features = ["std"] }
 
 [lints]

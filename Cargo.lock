@@ -2047,6 +2047,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_export_iq"
+version = "0.132.0"
+dependencies = [
+ "eventfull_export_host",
+ "eventfull_export_module",
+ "eventfull_export_testkit",
+ "futures-lite",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "wire_weaver",
+ "ww_tape",
+]
+
+[[package]]
 name = "eventfull_export_json"
 version = "0.132.0"
 dependencies = [
@@ -2144,13 +2159,20 @@ dependencies = [
 name = "eventfull_export_testkit"
 version = "0.132.0"
 dependencies = [
+ "eventfull_core",
  "eventfull_export_client",
  "eventfull_export_host",
  "eventfull_export_module",
+ "eventfull_feed_store",
  "eventfull_program_testkit",
+ "eventfull_store",
+ "eventfull_time",
  "futures-lite",
  "shrink_wrap",
+ "tokio",
  "wire_weaver",
+ "ww_tape",
+ "ww_version",
 ]
 
 [[package]]
@@ -2173,13 +2195,17 @@ version = "0.132.0"
 dependencies = [
  "eventfull_export_client",
  "eventfull_export_host",
+ "eventfull_export_iq",
  "eventfull_export_module",
  "eventfull_export_program",
  "eventfull_export_testkit",
  "eventfull_export_text",
  "eventfull_module_host",
  "eventfull_program_testkit",
+ "eventfull_store",
  "futures-lite",
+ "tempfile",
+ "tokio",
  "wire_weaver",
 ]
 

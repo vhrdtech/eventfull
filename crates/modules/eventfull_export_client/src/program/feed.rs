@@ -3,6 +3,7 @@
 use core::future::poll_fn;
 use core::pin::{Pin, pin};
 use core::task::Poll;
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use eventfull_export_api::{ExportErrorOwned, ExportModule, ExportModuleDyn, feed_run};
@@ -22,6 +23,11 @@ const DELAY: Duration = Duration::from_millis(20);
 impl BlockModule for ExportProgram {
     fn calls(&self) -> &dyn ExportModuleDyn {
         self
+    }
+
+    fn now(&self) -> Option<Duration> {
+        static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+        Some(START.elapsed())
     }
 
     fn feed<'a>(&'a self, cx: &'a CallContext, feeding: Feeding<'a>) -> Pin<Box<dyn Future<Output = Result<(), ExportError>> + 'a>> {
@@ -45,6 +51,7 @@ impl ExportProgram {
             limits: Limits { tracks: exact_units::Count::new(0), ..Limits::DEFAULT },
             delay_max: DELAY_MAX,
         };
+        let opening = self.0.opening_streams().await;
         // the call's limit takes the error of a call: the attach's own stands beside it
         let attached = self.0.call("attach", async {
             let attached = async {
@@ -60,6 +67,7 @@ impl ExportProgram {
             Ok::<_, Error>(attached.await)
         });
         let (answer, carrier) = attached.await.map_err(ExportError::Call)??;
+        drop(opening);
         let mut sender = Sender::new(source);
         // an input is sent whole and once: a link that breaks ends the export
         let begin = Begin { go_on: Vec::new(), limits: answer.limits, delay_max: DELAY };

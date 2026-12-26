@@ -1,0 +1,28 @@
+[package]
+name = "eventfull_export_iq"
+description = "Raw IQ for the exports of eventfull: samples as they were recorded, one after the other, with a SigMF description beside them"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_export_module = { workspace = true }
+# the hash of the samples in the description
+sha2 = { workspace = true }
+
+[dev-dependencies]
+eventfull_export_host = { workspace = true }
+eventfull_export_testkit = { workspace = true }
+futures-lite = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+wire_weaver = { workspace = true, features = ["std"] }
+ww_tape = { workspace = true }
+
+[lints]
+workspace = true
