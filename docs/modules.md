@@ -825,7 +825,7 @@ A **sheet** collects the columns of numbers, and a mark names them. The same col
 
 The click selects the row of the frame in the app's table. A click can also show a track, filter a table, or copy a line of the card. The app does what the click says, and the card tells the person what that is before they click.
 
-A click can set a property of a device only where the person allowed it, both for charts in general and for this module. `may_set` in the request says so. A chart that was not allowed must leave such a click out, or the app refuses the drawing. An overlay can never set anything.
+A click can set a property of a device only where the person allowed it, both for charts in general and for this module. `may_set` in the request says so, and without it the request names no property. A chart that was not allowed must leave such a click out, or the app refuses the drawing. An overlay can never set anything.
 
 ### Test a chart
 
