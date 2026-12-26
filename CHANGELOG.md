@@ -357,6 +357,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- `Store::read_relations` gives a run's late items after the project was opened again; they were left out unsaid (CORE-245).
 - `items!` names a type by its public path, so items of a private module show by look and fields (MOD-18).
 - `stop` ends a pipeline program's job that waits for a silent input (MOD-20).
 - A pipeline program cannot put out a track it did not plan, or hang a job before its feed (MOD-20).
