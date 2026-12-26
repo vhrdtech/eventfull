@@ -7,15 +7,18 @@ mod numbers;
 mod record;
 mod structure;
 
+use std::sync::Arc;
+
 use egui::Ui;
 use eventfull_core::RunId;
+use eventfull_store::describe::Described;
 use eventfull_view::group_digits;
 use eventfull_view::inspect::section::Section;
 use eventfull_view::inspect::type_tree::{FoundIn, SavedType, TypeError, TypeTree};
 use eventfull_view::inspect::words::unit_symbol;
 use eventfull_view::known_types::{Differs, KnownTypes};
 use ve_theme::segments::{Segment, Segments};
-use ww_tape::{ForeignOwned, ItemsOwned, TrackDefOwned, TrackKindOwned, TypeRefOwned};
+use ww_tape::{ForeignOwned, ItemsOwned, TrackDefOwned, TrackKindOwned};
 
 use self::numbers::NumbersPage;
 use self::record::RecordPage;
@@ -43,14 +46,16 @@ enum Tab {
 enum Read {
     /// The type and its tree.
     Found(Box<(SavedType, TypeTree)>),
+    /// The track names no type, and no definition of the run tells it by the track's path.
+    Untold,
     /// The run keeps no definition of the type, nor does the program.
     NoDefinition,
     /// The run keeps no definition of the type, and the program knows its crate at other versions only.
     Differs(Box<Differs>),
 }
 
-/// What a read was asked for: the run, the type, and whether the run held its definition then.
-type Key = (RunId, TypeRefOwned, bool);
+/// What a read was asked for: the run, the items, and whether the run held the definition of their type then.
+type Key = (RunId, ItemsOwned, bool);
 
 /// The Type section of one window.
 #[derive(Debug, Default)]
@@ -59,7 +64,7 @@ pub(super) struct TypeSection {
     read: Reader<Key, Read>,
     /// The pages over the type read.
     pages: Option<Pages>,
-    /// The page of a track whose items name no type, for a run and its number of clocks.
+    /// The page of a track whose items have no type to show, for a run and its number of clocks.
     numbers: Option<((RunId, usize), NumbersPage)>,
 }
 
@@ -112,40 +117,28 @@ impl InspectorSection for TypeSection {
             parts::quiet(ui, theme, "The run shown does not define this track.");
             return None;
         };
-        let own = match &def.items {
-            ItemsOwned::Numbers { .. } => None,
-            items => type_of(items),
-        };
-        if own.is_none() && self.tab == Tab::Structure {
-            let key = (cx.run, described.clocks.len());
-            if self.numbers.as_ref().is_none_or(|(k, _)| *k != key) {
-                self.numbers = Some((key, NumbersPage::new(def, described.clocks.get(&def.clock.0.0))));
-            }
-            if let Some((_, page)) = &mut self.numbers {
-                page.ui(ui, theme);
-            }
-            return None;
-        }
-        let Some(ty) = type_of(&def.items) else {
-            parts::quiet(ui, theme, "The items name no type, so the file keeps no definition of one.");
+        let of = type_of(&def.items);
+        let Some(of) = of.filter(|_| self.tab == Tab::Record || !matches!(def.items, ItemsOwned::Numbers { .. })) else {
+            self.untyped_ui(ui, cx, (def, described));
             return None;
         };
-        let key: Key = (cx.run, ty.clone(), described.bundles.contains_key(&ty.bundle));
-        let (asked, described, known) = (ty.clone(), std::sync::Arc::clone(described), cx.known.clone());
-        self.read.get(ui.ctx(), key, move || read(&asked, &described.bundles, &known));
+        let key: Key = (cx.run, def.items.clone(), described.bundles.contains_key(of.bundle));
+        let (asked, held, known) = (def.items.clone(), Arc::clone(described), cx.known.clone());
+        self.read.get(ui.ctx(), key, move || read(&asked, &held.bundles, &known));
         let nth = self.read.taken();
         match self.read.reading() {
             Reading::Waiting => parts::quiet(ui, theme, "Reading the definition of the type."),
             Reading::Failed(why) => {
-                parts::heading(ui, theme, last_name(&ty.path), &ty.krate.crate_id);
+                parts::heading(ui, theme, of.name, of.krate);
                 parts::trouble(ui, theme, &format!("The definition could not be read: {why}"));
             }
+            Reading::Ready(Read::Untold) => self.untyped_ui(ui, cx, (def, described)),
             Reading::Ready(Read::NoDefinition) => {
-                parts::heading(ui, theme, last_name(&ty.path), &ty.krate.crate_id);
+                parts::heading(ui, theme, of.name, of.krate);
                 parts::quiet(ui, theme, &nowhere_text(cx.known.host()));
             }
             Reading::Ready(Read::Differs(differs)) => {
-                parts::heading(ui, theme, last_name(&ty.path), &ty.krate.crate_id);
+                parts::heading(ui, theme, of.name, of.krate);
                 parts::quiet(ui, theme, &differs_text(differs));
             }
             Reading::Ready(Read::Found(found)) => {
@@ -169,6 +162,23 @@ impl InspectorSection for TypeSection {
             }
         }
         None
+    }
+}
+
+impl TypeSection {
+    /// Draws the page of `def`, whose items have no type to show, by what the track itself says.
+    fn untyped_ui(&mut self, ui: &mut Ui, cx: &SectionCx<'_>, (def, described): (&TrackDefOwned, &Described)) {
+        if self.tab == Tab::Record {
+            parts::quiet(ui, cx.theme, "The items name no type, so the file keeps no definition of one.");
+            return;
+        }
+        let key = (cx.run, described.clocks.len());
+        if self.numbers.as_ref().is_none_or(|(k, _)| *k != key) {
+            self.numbers = Some((key, NumbersPage::new(def, described.clocks.get(&def.clock.0.0))));
+        }
+        if let Some((_, page)) = &mut self.numbers {
+            page.ui(ui, cx.theme);
+        }
     }
 }
 
@@ -206,29 +216,44 @@ fn differs_text(differs: &Differs) -> String {
     )
 }
 
-/// Reads the type `ty` names from `bundles`, else from `known`, off the UI's thread.
-fn read(
-    ty: &TypeRefOwned,
-    bundles: &std::collections::BTreeMap<Vec<u8>, std::sync::Arc<[u8]>>,
-    known: &KnownTypes,
-) -> Result<Read, String> {
+/// Reads the type of `items` from `bundles`, else from `known`, off the UI's thread.
+fn read(items: &ItemsOwned, bundles: &std::collections::BTreeMap<Vec<u8>, Arc<[u8]>>, known: &KnownTypes) -> Result<Read, String> {
     let why = |e: TypeError| match std::error::Error::source(&e) {
         Some(source) => format!("{e}: {source}"),
         None => e.to_string(),
     };
-    let saved = match SavedType::read(ty, bundles, known) {
+    let saved = match SavedType::of_items(items, bundles, known) {
+        Ok(None) => return Ok(Read::Untold),
+        Ok(Some(saved)) => saved,
         Err(TypeError::NoBundle) => return Ok(Read::NoDefinition),
         Err(TypeError::Differs(differs)) => return Ok(Read::Differs(differs)),
-        read => read.map_err(why)?,
+        Err(e) => return Err(why(e)),
     };
     let tree = saved.structure(&|version| known.resolve(version)).map_err(why)?;
     Ok(Read::Found(Box::new((saved, tree))))
 }
 
-/// The type the items name: their own, or the unit of plain numbers.
-fn type_of(items: &ItemsOwned) -> Option<&TypeRefOwned> {
+/// Where the type of a track's items is asked for.
+struct TypeOf<'d> {
+    /// The hash of the bundle that defines it.
+    bundle: &'d Vec<u8>,
+    /// What a page without its definition is headed: its name, else its API's crate.
+    name: &'d str,
+    /// The crate it is of.
+    krate: &'d str,
+}
+
+/// The type of `items`: their own, the one their path in an API tells, or the unit of plain numbers.
+fn type_of(items: &ItemsOwned) -> Option<TypeOf<'_>> {
     match items {
-        ItemsOwned::ShrinkWrap(t) | ItemsOwned::WireWeaver { item: Some(t), .. } | ItemsOwned::Numbers { unit: Some(t), .. } => Some(t),
+        ItemsOwned::ShrinkWrap(t) | ItemsOwned::WireWeaver { item: Some(t), .. } | ItemsOwned::Numbers { unit: Some(t), .. } => {
+            Some(TypeOf {
+                bundle: &t.bundle,
+                name: last_name(&t.path),
+                krate: &t.krate.crate_id,
+            })
+        }
+        ItemsOwned::WireWeaver { api, bundle, item: None, .. } => Some(TypeOf { bundle, name: &api.crate_id, krate: "" }),
         _ => None,
     }
 }
@@ -259,7 +284,7 @@ fn fact_of(def: &TrackDefOwned) -> String {
                 _ => format!("{element}{unit}"),
             }
         }
-        ItemsOwned::WireWeaver { api, .. } => format!("a stream of {}", api.crate_id),
+        ItemsOwned::WireWeaver { api, .. } => format!("defined by {}", api.crate_id),
         ItemsOwned::RawBytes => "raw bytes".to_owned(),
         ItemsOwned::Foreign(f) => foreign_name(f).to_owned(),
         ItemsOwned::Unknown(_) => "unknown to this build".to_owned(),

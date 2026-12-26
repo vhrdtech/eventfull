@@ -25,6 +25,10 @@
 //! track: it means the lane of the same project, else the merged lane, else the only lane of that track. A group a
 //! person made, and a fold under a lane, name tracks: they hold every lane of each.
 //!
+//! Graphs of the numbers in a track's items (TRK-9): each is a lane, in the order the type declares them, in a group with
+//! the track's name, which its items' lane leads where they have one. They go where the track goes: into its group and
+//! its place in the order, until a person moves one out. Those past [GRAPHS_SHOWN_MAX] wait under a fold of their own.
+//!
 //! Rows are no lanes (DATA-2): a track whose clock counts places, a column of a table, gets no lane, no group and no
 //! place among the hidden, also where the layout names it. [Lanes::rows] lists those it names, for a view to say
 //! [ROWS_NOT_TIME].
@@ -33,10 +37,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use eventfull_core::{PlaceHint, ProjectId, TrackHints, TrackId};
-use eventfull_store::{Apart, LaneTrack, TrackFacts, TrackShape, ValueType};
+use eventfull_store::{Apart, LaneTrack, TrackFacts, TrackShape, Tracks, ValueType};
 use eventfull_time::ClockKey;
 
 use crate::layout::{GroupKeyOwned, LaneDef, LayerRef, LayoutOwned, OverlayDefOwned};
+use crate::numbers::GRAPHS_SHOWN_MAX;
 
 /// What every place says of a track whose clock counts the rows of a table and no time (DATA-2).
 pub const ROWS_NOT_TIME: &str = "Rows, not time. Open it on the Data page.";
@@ -73,6 +78,29 @@ pub struct TrackInfo {
     pub values: Option<ValueType>,
     /// Its values per sample, each a channel of its lane with a colour of its own (TL-161); 1 for an events track.
     pub channels: usize,
+    /// What it is among the graphs of an events track's numbers (TRK-9); none for any other track.
+    pub graph: Option<GraphInfo>,
+}
+
+/// What a lane is among the graphs of an events track's numbers (TRK-9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphInfo {
+    /// The track itself, its numbers in lanes of their own.
+    Items {
+        /// Whether its items keep a lane.
+        shown: bool,
+    },
+    /// The track itself, whose items are a number each: its lane is the graph.
+    Whole,
+    /// One of the numbers.
+    Number {
+        /// The track whose items hold it.
+        of: TrackId,
+        /// Its place among them, from 0.
+        index: usize,
+        /// The segments of the track's own path, which the number's follows.
+        under: usize,
+    },
 }
 
 impl TrackInfo {
@@ -89,12 +117,53 @@ impl TrackInfo {
             hints: TrackHints::default(),
             values: None,
             channels: 1,
+            graph: None,
         }
     }
 
     /// The lane it makes.
     pub fn lane(&self) -> LaneTrack {
         LaneTrack { track: self.id, project: self.project, run: None }
+    }
+
+    /// What is known of `facts`, one of `tracks`, with what it is among the graphs of an events track's numbers.
+    pub fn of(facts: &TrackFacts, tracks: &Tracks) -> Self {
+        let lane = facts.lane();
+        let graph = match (tracks.split(lane), tracks.field(lane)) {
+            (Some(shown), _) => Some(GraphInfo::Items { shown }),
+            (None, Some(f)) if f.path.is_empty() => Some(GraphInfo::Whole),
+            (None, Some(f)) => Some(GraphInfo::Number { of: f.of.track, index: f.index, under: f.under }),
+            (None, None) => None,
+        };
+        let info = Self::from(facts);
+        // the graphs of a child stand in one group under its parent's lane, not each nested in it
+        let (parent, source) = match graph {
+            Some(GraphInfo::Number { .. }) => (None, info.parent.or(info.source)),
+            _ => (info.parent, info.source),
+        };
+        Self { graph, parent, source, ..info }
+    }
+
+    /// The lane of the track whose number it graphs; none for any other lane.
+    fn number_of(&self) -> Option<LaneTrack> {
+        match self.graph {
+            Some(GraphInfo::Number { of, .. }) => Some(LaneTrack { track: of, project: self.project, run: None }),
+            _ => None,
+        }
+    }
+
+    /// The segments of its path up to and with its track's name: all of them, but for a number of a track's items.
+    fn own_segments(&self) -> usize {
+        match self.graph {
+            Some(GraphInfo::Number { under, .. }) => under.min(self.path.len()),
+            _ => self.path.len(),
+        }
+    }
+
+    /// Its path among the graphs of its track, whose items' lane is in the group of the track's name with them.
+    fn grouped_path(&self) -> Vec<String> {
+        let items = matches!(self.graph, Some(GraphInfo::Items { .. }));
+        self.path.iter().chain(self.path.last().filter(|_| items)).cloned().collect()
     }
 }
 
@@ -116,6 +185,7 @@ impl From<&TrackFacts> for TrackInfo {
                 TrackShape::Series { channels } => usize::from(channels),
                 TrackShape::Events { .. } | TrackShape::Grid { .. } => 1,
             },
+            graph: None,
         }
     }
 }
@@ -364,9 +434,13 @@ fn after(entries: &[Entry], track: TrackId) -> Option<(usize, u8)> {
 /// `has_path(from, to)` tells whether clock `from` has a map path to `to`. A lane listed twice counts once. A track that counts no time is in no lane group: at most
 /// [Lanes::rows] names it.
 pub fn build(tracks: &[TrackInfo], layout: &LayoutOwned, reference: ClockKey, has_path: impl Fn(ClockKey, ClockKey) -> bool) -> Lanes {
-    let cx = Cx::new(layout);
+    let cx = Cx::with_graphs(layout, tracks);
     let regrouped = regrouped(tracks, layout);
-    let order = ordered(tracks, layout).into_iter().map(|t| regrouped.get(&t.lane()).unwrap_or(t));
+    let needed = needed(tracks, &cx);
+    let order = ordered(tracks, layout)
+        .into_iter()
+        .filter(|t| t.graph != Some(GraphInfo::Items { shown: false }) || needed.contains(&t.id))
+        .map(|t| regrouped.get(&t.lane()).unwrap_or(t));
 
     let mut lanes = Lanes { rows: named_rows(tracks, &cx), ..Lanes::default() };
     let mut mapped: BTreeMap<ClockKey, bool> = BTreeMap::new();
@@ -455,7 +529,26 @@ pub(crate) fn merged(first: &[LaneTrack], more: &[LaneTrack]) -> Vec<LaneTrack> 
     out
 }
 
-/// The tracks `layout` puts in another path group than their own (TL-18), with the path that puts them there.
+/// The tracks whose items take a lane though only the graphs of their numbers are asked for: a person pinned it, or
+/// another track's lane hangs under it.
+fn needed(tracks: &[TrackInfo], cx: &Cx) -> BTreeSet<TrackId> {
+    let split = |t: &TrackInfo| matches!(t.graph, Some(GraphInfo::Items { shown: false }));
+    let mut out: BTreeSet<TrackId> = tracks.iter().filter(|t| split(t) && cx.pinned(t.lane())).map(|t| t.id).collect();
+    if tracks.iter().any(split) {
+        out.extend(
+            tracks
+                .iter()
+                .filter(|t| !cx.hidden(t))
+                .flat_map(|t| wanted(t, cx))
+                .flatten()
+                .map(|(track, _)| track),
+        );
+    }
+    out
+}
+
+/// The tracks `layout` puts in another path group than their own (TL-18), and those with graphs of their numbers, whose
+/// group is their own name, each with the path that puts them there. A number goes with its track.
 fn regrouped(tracks: &[TrackInfo], layout: &LayoutOwned) -> BTreeMap<LaneTrack, TrackInfo> {
     let groups: BTreeMap<LaneTrack, &[String]> = layout
         .order
@@ -463,21 +556,64 @@ fn regrouped(tracks: &[TrackInfo], layout: &LayoutOwned) -> BTreeMap<LaneTrack, 
         .rev()
         .filter_map(|p| Some((p.lane(), p.group.as_ref()?.segments.as_slice())))
         .collect();
-    if groups.is_empty() {
+    if groups.is_empty() && tracks.iter().all(|t| t.graph.is_none()) {
         return BTreeMap::new();
     }
     let moved = |t: &TrackInfo| {
-        let path = groups.get(&t.lane())?.iter().chain(t.path.last()).cloned().collect();
-        Some((t.lane(), TrackInfo { path, ..t.clone() }))
+        let own = groups.get(&t.lane());
+        let with = t.number_of().and_then(|of| groups.get(&of));
+        let path: Vec<String> = match (own, with) {
+            (Some(group), _) if t.number_of().is_some() => group.iter().chain(t.path.last()).cloned().collect(),
+            (Some(group), _) | (None, Some(group)) => {
+                let name = t.own_segments().saturating_sub(1);
+                let path = t.grouped_path();
+                group.iter().chain(path.get(name..).unwrap_or_default()).cloned().collect()
+            }
+            (None, None) if matches!(t.graph, Some(GraphInfo::Items { .. })) => t.grouped_path(),
+            (None, None) => return None,
+        };
+        let graph = match t.graph {
+            // moved out by a person: a lane like any other
+            Some(GraphInfo::Number { .. }) if own.is_some() => None,
+            Some(GraphInfo::Number { of, index, .. }) => {
+                let under = with.map_or(t.own_segments(), |group| group.len() + 1);
+                Some(GraphInfo::Number { of, index, under })
+            }
+            graph => graph,
+        };
+        Some((t.lane(), TrackInfo { path, graph, ..t.clone() }))
     };
     tracks.iter().filter_map(moved).collect()
 }
 
+/// The path group that holds the graphs of `t`'s track and the lane of its items, as `layout` has the track; none for a
+/// lane that is not among them.
+pub(crate) fn graph_home(t: &TrackInfo, layout: &LayoutOwned) -> Option<Vec<String>> {
+    let track = match t.graph {
+        Some(GraphInfo::Items { .. }) => t.lane(),
+        Some(GraphInfo::Number { .. }) => t.number_of()?,
+        Some(GraphInfo::Whole) | None => return None,
+    };
+    let own = t.own_segments().saturating_sub(1);
+    let moved = layout.order.iter().find(|p| p.lane() == track).and_then(|p| p.group.as_ref());
+    let around = moved.map_or(t.path.get(..own).unwrap_or_default(), |g| g.segments.as_slice());
+    let path = t.grouped_path();
+    let within = path.get(own..path.len().saturating_sub(1)).unwrap_or_default();
+    Some(around.iter().chain(within).take(usize::from(layout.depth_max)).cloned().collect())
+}
+
+/// Where a lane sorts among the others.
+type Order<'a> = (&'a [String], TrackId, Option<usize>, Option<ProjectId>, usize);
+
 /// Where `t`'s lane sorts: path, then id, then a kept-apart project by `apart`'s order (never its id's own, random
-/// bytes, TRK-21), the merged lane first.
-pub(crate) fn lane_order<'a>(t: &'a TrackInfo, apart: &Apart) -> (&'a [String], TrackId, Option<usize>, Option<ProjectId>) {
+/// bytes, TRK-21), the merged lane first; a number of a track's items right after the track, in the type's order.
+pub(crate) fn lane_order<'a>(t: &'a TrackInfo, apart: &Apart) -> Order<'a> {
     let rank = t.project.map(|p| apart.rank(p).unwrap_or(usize::MAX));
-    (&t.path, t.id, rank, t.project)
+    let (id, place) = match t.graph {
+        Some(GraphInfo::Number { of, index, .. }) => (of, index + 1),
+        _ => (t.id, 0),
+    };
+    (t.path.get(..t.own_segments()).unwrap_or(&t.path), id, rank, t.project, place)
 }
 
 /// The lane of `track` that a lane of `project` means when it names `track`: the same project's, else the merged one,
@@ -520,9 +656,7 @@ fn lane_group(clock: ClockKey, main: bool, tracks: &[&TrackInfo], cx: &Cx) -> La
             key,
         });
         if !collapsed {
-            for t in members {
-                emit.lane(t, Hang::ROOT, 1, &mut out.entries);
-            }
+            emit.members(&members, &mut out.entries);
         }
     }
     let rest: Vec<&TrackInfo> = roots.into_iter().filter(|t| !cx.pinned(t.lane()) && cx.group(t.lane()).is_none()).collect();
@@ -633,11 +767,65 @@ struct Prefix {
     segment: usize,
     keys: Vec<String>,
     left: u8,
+    /// Inside the fold of a track's graphs past the first ones
+    more: bool,
 }
 
 impl Prefix {
     fn root(depth_max: u8) -> Self {
-        Self { segment: 0, keys: Vec::new(), left: depth_max }
+        Self { segment: 0, keys: Vec::new(), left: depth_max, more: false }
+    }
+}
+
+/// What stands at one level of a path grouping.
+enum Slot<'a> {
+    Track(&'a TrackInfo),
+    /// The tracks with the same next segment
+    Group(String, Vec<&'a TrackInfo>),
+    /// The graphs of a track's numbers past the first ones
+    More(TrackId, Vec<&'a TrackInfo>),
+}
+
+/// `tracks` as they stand under `prefix`, each group at its first track.
+fn slots<'a>(tracks: &[&'a TrackInfo], prefix: &Prefix) -> Vec<Slot<'a>> {
+    let mut slots: Vec<Slot<'a>> = Vec::new();
+    for &t in tracks {
+        if let Some(of) = waits(t, prefix) {
+            let found = slots.iter_mut().find_map(|s| match s {
+                Slot::More(track, members) if *track == of => Some(members),
+                _ => None,
+            });
+            match found {
+                Some(members) => members.push(t),
+                None => slots.push(Slot::More(of, vec![t])),
+            }
+            continue;
+        }
+        let segment = t.path.get(prefix.segment).filter(|_| prefix.left > 0 && t.path.len() > prefix.segment + 1);
+        let Some(segment) = segment else {
+            slots.push(Slot::Track(t));
+            continue;
+        };
+        let found = slots.iter_mut().find_map(|s| match s {
+            Slot::Group(name, members) if name == segment => Some(members),
+            _ => None,
+        });
+        match found {
+            Some(members) => members.push(t),
+            None => slots.push(Slot::Group(segment.clone(), vec![t])),
+        }
+    }
+    slots
+}
+
+/// The track whose graphs `t` waits under the fold of: a number past the first [GRAPHS_SHOWN_MAX], once the grouping is
+/// at its track's name or makes no more levels.
+fn waits(t: &TrackInfo, prefix: &Prefix) -> Option<TrackId> {
+    match t.graph {
+        Some(GraphInfo::Number { of, index, under }) => {
+            (index >= GRAPHS_SHOWN_MAX && !prefix.more && (prefix.segment >= under || prefix.left == 0)).then_some(of)
+        }
+        _ => None,
     }
 }
 
@@ -684,59 +872,94 @@ impl Emit<'_, '_> {
             segment,
             keys: derived.first().map(|d| d.path.iter().take(segment).cloned().collect()).unwrap_or_default(),
             left: self.cx.layout.depth_max,
+            more: false,
         };
         let under = Some(Under { track: t.lane(), relation: Relation::Source });
         self.by_prefix(&derived, prefix, Hang { under, level, nest: 0 }, depth, out);
     }
 
-    /// Lanes for `tracks`, which share the path segments before `prefix.segment`: a group per next segment while
-    /// levels are left, in the order of each group's first track.
-    fn by_prefix(&self, tracks: &[&TrackInfo], mut prefix: Prefix, hang: Hang, depth: u8, out: &mut Vec<Entry>) {
-        enum Slot<'a> {
-            Track(&'a TrackInfo),
-            Group(String, Vec<&'a TrackInfo>),
-        }
-        let mut slots: Vec<Slot> = Vec::new();
-        for &t in tracks {
-            let segment = t.path.get(prefix.segment).filter(|_| prefix.left > 0 && t.path.len() > prefix.segment + 1);
-            let Some(segment) = segment else {
-                slots.push(Slot::Track(t));
+    /// The lanes of `tracks`, the members of a group a person made: one after the other, a track's graphs in the group of
+    /// its name.
+    fn members(&self, tracks: &[&TrackInfo], out: &mut Vec<Entry>) {
+        // one a person put in the group by itself stands alone in it
+        let of = |t: &TrackInfo| match t.graph {
+            Some(GraphInfo::Items { .. }) => Some(t.lane()),
+            _ => t.number_of().filter(|_| !self.cx.def(t.lane()).is_some_and(|d| d.detach)),
+        };
+        let mut done = BTreeSet::new();
+        for &first in tracks {
+            let Some(track) = of(first) else {
+                self.lane(first, Hang::ROOT, 1, out);
                 continue;
             };
-            let found = slots.iter_mut().find_map(|s| match s {
-                Slot::Group(name, members) if name == segment => Some(members),
-                _ => None,
-            });
-            match found {
-                Some(members) => members.push(t),
-                None => slots.push(Slot::Group(segment.clone(), vec![t])),
+            if !done.insert(track) {
+                continue;
             }
+            let graphs: Vec<&TrackInfo> = tracks.iter().copied().filter(|t| of(t) == Some(track)).collect();
+            // an items' lane has the track's name twice in its path, a number the track's segments before its own
+            let named = if first.number_of().is_some() {
+                first.own_segments()
+            } else {
+                first.path.len().saturating_sub(1)
+            };
+            let segment = named.saturating_sub(1);
+            let prefix = Prefix {
+                segment,
+                keys: first.path.iter().take(segment).cloned().collect(),
+                left: self.cx.layout.depth_max.max(1),
+                more: false,
+            };
+            self.by_prefix(&graphs, prefix, Hang::ROOT, 1, out);
         }
-        for slot in slots {
+    }
+
+    /// Lanes for `tracks`, which share the path segments before `prefix.segment`: a group per next segment while
+    /// levels are left, in the order of each group's first track. A track's graphs past the first ones are a group too.
+    fn by_prefix(&self, tracks: &[&TrackInfo], mut prefix: Prefix, hang: Hang, depth: u8, out: &mut Vec<Entry>) {
+        for slot in slots(tracks, &prefix) {
             match slot {
                 Slot::Track(t) => self.lane(t, hang, depth, out),
                 Slot::Group(segment, members) => {
                     prefix.keys.push(segment.clone());
                     let key = GroupKeyOwned::Path { segments: prefix.keys.clone() };
-                    let collapsed = self.cx.layout.is_collapsed(&key);
-                    out.push(Entry::Group {
-                        key,
-                        label: segment,
-                        depth,
-                        collapsed,
-                        members: self.all(&members),
-                    });
-                    if !collapsed {
-                        let inner = Prefix {
-                            segment: prefix.segment + 1,
-                            keys: prefix.keys.clone(),
-                            left: prefix.left.saturating_sub(1),
-                        };
-                        self.by_prefix(&members, inner, hang, depth.saturating_add(1), out);
-                    }
+                    let inner = Prefix {
+                        segment: prefix.segment + 1,
+                        keys: prefix.keys.clone(),
+                        left: prefix.left.saturating_sub(1),
+                        more: prefix.more,
+                    };
+                    self.group((key, segment), (&members, inner), (hang, depth), out);
                     prefix.keys.pop();
                 }
+                Slot::More(track, members) => {
+                    let label = match members.len() {
+                        1 => "1 more field".to_owned(),
+                        n => format!("{n} more fields"),
+                    };
+                    let inner = Prefix {
+                        segment: prefix.segment,
+                        keys: prefix.keys.clone(),
+                        left: prefix.left,
+                        more: true,
+                    };
+                    self.group((GroupKeyOwned::MoreFields { track }, label), (&members, inner), (hang, depth), out);
+                }
             }
+        }
+    }
+
+    /// The header of group `key` and, unless it is folded, the lanes of `members` under it.
+    fn group(
+        &self,
+        (key, label): (GroupKeyOwned, String),
+        (members, inner): (&[&TrackInfo], Prefix),
+        (hang, depth): (Hang, u8),
+        out: &mut Vec<Entry>,
+    ) {
+        let collapsed = self.cx.layout.is_collapsed(&key);
+        out.push(Entry::Group { key, label, depth, collapsed, members: self.all(members) });
+        if !collapsed {
+            self.by_prefix(members, inner, hang, depth.saturating_add(1), out);
         }
     }
 
@@ -784,6 +1007,8 @@ pub enum LayerRefused {
     Full,
     /// The layer's values are of a third type: a lane draws at most [SCALES_MAX] value ranges.
     ThirdScale(TrackId),
+    /// The host or the layer graphs a number of a track's items (TRK-9): such a lane draws alone.
+    Graph(TrackId),
     /// The host's or the layer's track counts the rows of a table and no time: it has no lane (DATA-2).
     Rows(TrackId),
 }
@@ -799,6 +1024,7 @@ impl fmt::Display for LayerRefused {
             Self::Taken(t) => write!(f, "track {:016x} is in another overlay", t.0),
             Self::Full => write!(f, "a lane draws at most {LAYERS_MAX} layers"),
             Self::ThirdScale(t) => write!(f, "track {:016x} would need a third value range", t.0),
+            Self::Graph(_) => write!(f, "a graph of a track's numbers draws alone; show the track as items to overlay it"),
             Self::Rows(_) => f.write_str(ROWS_NOT_TIME),
         }
     }
@@ -977,6 +1203,9 @@ impl Overlays {
         if lane != host.lane() && (self.taken.contains(&lane) || self.layers.contains_key(&lane)) {
             return Err(LayerRefused::Taken(layer.track));
         }
+        if let Some(graph) = [host, t].into_iter().find(|i| i.graph.is_some()) {
+            return Err(LayerRefused::Graph(graph.id));
+        }
         if kept.len() >= LAYERS_MAX {
             return Err(LayerRefused::Full);
         }
@@ -1025,6 +1254,21 @@ impl<'a> Cx<'a> {
             }
         }
         Self { layout, defs, groups }
+    }
+
+    /// As [Self::new], the numbers of `tracks`' items in the group of their track until a person takes one out
+    /// ([LaneDef::detach]).
+    fn with_graphs(layout: &'a LayoutOwned, tracks: &[TrackInfo]) -> Self {
+        let mut cx = Self::new(layout);
+        for t in tracks {
+            if let Some(of) = t.number_of()
+                && let Some(&group) = cx.groups.get(&of.track)
+                && !cx.def(t.lane()).is_some_and(|d| d.detach)
+            {
+                cx.groups.entry(t.id).or_insert(group);
+            }
+        }
+        cx
     }
 
     fn def(&self, lane: LaneTrack) -> Option<&LaneDef> {

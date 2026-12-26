@@ -3,13 +3,14 @@
 use std::cell::RefCell;
 use std::ops::Range;
 
+use eventfull_show_api::{BATCH_BYTES_MAX, ITEMS_MAX};
 use eventfull_store::StoreError;
 use eventfull_time::Tick;
 
-use crate::events::EventLayers;
+use crate::events::{EventLayers, Keyed, Severity};
 
 use super::LayerDecoders;
-use super::group::{GROUP_BYTES_MAX, GROUP_ITEMS_MAX, Group};
+use super::group::{GROUP_BYTES_MAX, GROUP_ITEMS_MAX, Group, GroupItems};
 use super::looks::{ItemLooks, Look};
 use super::tooltip::Tooltip;
 use crate::texts::Texts;
@@ -52,7 +53,7 @@ impl<'r, 'a> LaneDecoder<'r, 'a> {
     }
 
     /// What `f` makes of the look of item `ordinal`, kept or read now; None for an item without a kept place
-    /// (open, or no looks), or one that fails to read.
+    /// (open, or no looks), one whose decoder still waits for an answer, or one that fails to read.
     fn kept_look<R>(&self, ordinal: u64, flags: Option<u32>, f: impl FnOnce(Look, &Texts) -> R) -> Option<R> {
         let looks = self.looks?;
         let key = self.reads.sealed_at(ordinal)?;
@@ -65,10 +66,14 @@ impl<'r, 'a> LaneDecoder<'r, 'a> {
             self.reads
                 .with_layer_payload(ordinal, |layer, p| {
                     let d = self.decoders.of(layer);
+                    if !d.ready(p, flags) {
+                        return None;
+                    }
                     d.labels(p, flags, texts);
-                    (d.category(p, flags), d.shown_at(p, flags))
+                    Some((d.category(p, flags), d.shown_at(p, flags)))
                 })
                 .ok()?
+                .flatten()
         })?;
         Some(f(look, texts))
     }
@@ -102,6 +107,23 @@ impl<'r, 'a> LaneDecoder<'r, 'a> {
             .flatten())
     }
 
+    /// How bad item `ordinal` is by its payload, where its decoder has a lane draw that
+    /// ([Decoder::marks_severity](super::Decoder::marks_severity)); normal where it does not, or the item does not read.
+    pub fn severity(&self, ordinal: u64) -> Severity {
+        let Ok(Some(t)) = self.reads.times(ordinal) else {
+            return Severity::Normal;
+        };
+        let read = self.reads.with_layer_payload(ordinal, |layer, p| {
+            let d = self.decoders.of(layer);
+            if d.marks_severity() {
+                d.severity(p, t.flags)
+            } else {
+                Severity::Normal
+            }
+        });
+        read.ok().flatten().unwrap_or(Severity::Normal)
+    }
+
     /// Whether an item may show elsewhere than its start ([Decoder::moves](super::Decoder::moves)).
     pub fn moves(&self) -> bool {
         self.decoders.moves()
@@ -128,17 +150,44 @@ impl<'r, 'a> LaneDecoder<'r, 'a> {
     }
 
     /// Writes the key of item `ordinal`, its flags `flags`, into `out`, cleared: the shape of
-    /// [KeyOf](crate::events::KeyOf). False for an item without one, or one no chunk has.
+    /// [KeyOf](crate::events::KeyOf). [Keyed::No] for an item without one, or one no chunk has. [Keyed::Later] while the
+    /// decoder waits for an answer; it is asked for the items after it too, which a walk comes to next.
     ///
     /// # Errors
     ///
     /// The store failed to read the item.
-    pub fn key(&self, ordinal: u64, flags: u32, out: &mut String) -> Result<bool, StoreError> {
+    pub fn key(&self, ordinal: u64, flags: u32, out: &mut String) -> Result<Keyed, StoreError> {
         out.clear();
-        Ok(self
-            .reads
-            .with_layer_payload(ordinal, |layer, p| self.decoders.of(layer).key(p, flags, out))?
-            .unwrap_or(false))
+        let keyed = self.reads.with_layer_payload(ordinal, |layer, p| {
+            let d = self.decoders.of(layer);
+            if d.ready(p, flags) {
+                Keyed::from(d.key(p, flags, out))
+            } else {
+                Keyed::Later
+            }
+        })?;
+        if keyed == Some(Keyed::Later) {
+            self.ask_ahead(ordinal.saturating_add(1))?;
+        }
+        Ok(keyed.unwrap_or(Keyed::No))
+    }
+
+    /// Has the decoder ask for the lane's first item: it tells whether its items name rows, also where the lane draws none
+    /// of them alone.
+    pub fn ask_first(&self) {
+        let Some(ordinal) = self.reads.first_ordinal() else { return };
+        let Ok(Some(t)) = self.reads.times(ordinal) else { return };
+        // an item that does not read is shown as such by the lane
+        let _ready = self.reads.with_layer_payload(ordinal, |layer, p| self.decoders.of(layer).ready(p, t.flags));
+    }
+
+    /// Has the decoder ask for the items from `ordinal` on, as many as one batch holds.
+    fn ask_ahead(&self, ordinal: u64) -> Result<(), StoreError> {
+        for next in (ordinal..self.reads.end_ordinal()).take(ITEMS_MAX) {
+            let Some(t) = self.reads.times(next)? else { continue };
+            self.reads.with_layer_payload(next, |layer, p| self.decoders.of(layer).ready(p, t.flags))?;
+        }
+        Ok(())
     }
 
     /// Fills `out` with the tooltip of the items `ordinals`, a lone item's or a group's: those [listed_near] item
@@ -218,6 +267,7 @@ impl<'r, 'a> LaneDecoder<'r, 'a> {
             let at = if moves { self.shown_at(o) } else { None };
             let read = self.reads.with_layer_payload(o, |layer, p| {
                 let d = self.decoders.of(layer);
+                out.waits |= !d.ready(p, t.flags);
                 let named = d.item_kind(p, t.flags, out.kind_buffer());
                 out.count(named, (d.severity(p, t.flags), d.category(p, t.flags)));
                 if let Some(level) = d.level(p, t.flags) {
@@ -247,6 +297,32 @@ impl<'r, 'a> LaneDecoder<'r, 'a> {
                 level.unit.push_str(key.unit);
             }
         }
+    }
+
+    /// Adds to `out`, filled by [Self::group] of the same `ordinals`, what the decoder says of the items together (TL-375):
+    /// from the first of them, as many as one batch holds. Items of several layers are summed up by the first one's decoder.
+    pub fn summary(&self, ordinals: &Range<u64>, out: &mut Group) {
+        out.summary.clear();
+        let decoder = self.reads.with_layer_payload(ordinals.start, |layer, _| self.decoders.of(layer));
+        let Ok(Some(decoder)) = decoder else { return };
+        if !decoder.summarises() {
+            return;
+        }
+        let count = ordinals.end.saturating_sub(ordinals.start);
+        let (mut group, mut bytes) = (GroupItems { count, first: Vec::new() }, 0_usize);
+        for o in ordinals.clone().take(ITEMS_MAX) {
+            // an item that does not read is left out, as it is of the kinds
+            let Ok(Some(t)) = self.reads.times(o) else { continue };
+            let Ok(Some(payload)) = self.reads.with_layer_payload(o, |_, p| p.to_vec()) else {
+                continue;
+            };
+            bytes = bytes.saturating_add(payload.len());
+            if bytes > BATCH_BYTES_MAX {
+                break;
+            }
+            group.first.push((t.flags, payload));
+        }
+        out.waits |= !decoder.summary(group, &mut out.summary);
     }
 
     /// Where item `ordinal` shows: its own place, else its start.

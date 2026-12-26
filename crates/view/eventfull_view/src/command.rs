@@ -10,6 +10,7 @@ use crate::icons::LaneForm;
 use crate::input::{WIDGET, default_chord};
 use crate::lanes::TrackInfo;
 use crate::layout::{GroupKeyOwned, LayoutOwned};
+use crate::numbers::LaneNumbers;
 use crate::overlay::OverlayStyle;
 use crate::selection::Selection;
 use crate::series::{AutoRange, Channels, CursorReadout, Digits, DigitsFrom, NumberWidth};
@@ -51,6 +52,8 @@ pub enum ArgKind {
     Channels,
     /// Whether a series lane's value range follows the window (TL-308).
     AutoRange,
+    /// How the numbers in a track's items are drawn (TRK-9).
+    LaneNumbers,
 }
 
 /// One argument value, as a palette or a script passes it.
@@ -86,6 +89,8 @@ pub enum CommandArg {
     Channels(Channels),
     /// Whether a series lane's value range follows the window (TL-308).
     AutoRange(AutoRange),
+    /// How the numbers in a track's items are drawn (TRK-9).
+    LaneNumbers(LaneNumbers),
 }
 
 /// A command as a palette lists it.
@@ -288,6 +293,10 @@ commands! {
     SetLaneAutoRange(Track: TrackId, "track"; AutoRange: AutoRange, "range") => "lanes.auto_range", "Lane value range", "Ranges a series lane's values by the whole track, or by the samples in the window: their min and max, or round values.", None;
     /// Keeps zero in the middle of a track's series lane, or gives each side the room it needs (TL-308).
     SetLaneSymmetric(Track: TrackId, "track"; Bool: bool, "on") => "lanes.symmetric", "Symmetric value range", "Keeps zero in the middle of a series lane so negative and positive values take the same scale, or gives each side the room it needs.", None;
+    /// Keeps zero in the value range of a track's series lane, wherever its values lie.
+    SetLaneWithZero(Track: TrackId, "track"; Bool: bool, "on") => "lanes.with_zero", "Zero in value range", "Takes zero into a series lane's value range wherever its values lie, or gives the values the whole lane.", None;
+    /// Sets whether the numbers in a track's items draw as graphs (TRK-9).
+    SetLaneNumbers(Track: TrackId, "track"; LaneNumbers: LaneNumbers, "numbers") => "lanes.numbers", "Lane numbers", "Draws the numbers in a track's items as a graph each, with the items beside them or alone, or the items as they are.", None;
     /// Turns a track's sync lock on or off: whether a ripple on an edit track moves its clips too (TL-165).
     SetLaneSyncLock(Track: TrackId, "track"; Bool: bool, "on") => "lanes.sync_lock", "Sync lock", "Moves a lane's clips with a ripple on another edit track so they stay in sync, or keeps them in place.", None;
     /// Sets where the pointer puts the cursor: on any tick, a track's samples or a period's multiples (TL-156).
@@ -513,6 +522,8 @@ fn run(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env: &dyn 
         Command::SetLaneChannels(t, c) => layout.lane_mut(*t).channels = *c,
         Command::SetLaneAutoRange(t, r) => layout.lane_mut(*t).auto_range = *r,
         Command::SetLaneSymmetric(t, on) => layout.lane_mut(*t).symmetric = *on,
+        Command::SetLaneWithZero(t, on) => layout.lane_mut(*t).with_zero = *on,
+        Command::SetLaneNumbers(t, n) => layout.lane_mut(*t).numbers = *n,
         Command::SetLaneSyncLock(t, on) => layout.lane_mut(*t).sync_off = !*on,
         Command::PlayPause => view.toggle_through(),
         Command::Pause => view.pause(),

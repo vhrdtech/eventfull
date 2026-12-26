@@ -67,6 +67,11 @@ targets = [
     "wasm32-unknown-unknown",
 ]
 
+[advisories]
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono via arrow-array: an unmaintained notice, no vulnerability; reached only for times as text, which nothing here asks for" },
+]
+
 [sources]
 # Sibling repos come by git (shrink_wrap, exact_units, wire_weaver, ww_base, ww_tape, vhrd_egui, egui_tabular, and
 # rvariant and napier's si_dynamic under it); every other crate from crates.io.

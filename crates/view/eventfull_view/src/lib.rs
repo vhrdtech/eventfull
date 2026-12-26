@@ -97,6 +97,7 @@ pub mod lanes;
 mod layout;
 pub mod lineage;
 pub mod no_data;
+pub mod numbers;
 pub mod overlay;
 pub mod packets;
 pub mod reorder;

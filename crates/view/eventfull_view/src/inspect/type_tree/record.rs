@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::fmt::{self, Write as _};
 
+use eventfull_field::StreamItem;
 use exact_units::{Count, units};
 use shrink_wrap::ElementSize;
 use ww_numeric::NumericAnyTypeOwned;
@@ -115,6 +116,17 @@ pub struct Kept {
     pub parts: Vec<KeptPart>,
     /// Whether it goes on past [KEPT_TYPES_MAX] types.
     pub cut: bool,
+}
+
+/// A stream or property of an API as it is kept, the type of its items with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptItem {
+    /// Its name.
+    pub name: String,
+    /// The type of its items as kept.
+    pub kept: Kept,
+    /// That type as it reads in code.
+    pub reads_as: String,
 }
 
 /// A piece of a [Kept].
@@ -248,6 +260,20 @@ pub(super) fn around(bundle: &ApiBundleOwned) -> Around {
             .map(|(index, krate)| KeptCrate { krate: krate.clone(), wire: bundle.crate_wire(index) })
             .collect(),
         cut: bundle.ext_crates.len() > CRATES_MAX,
+    }
+}
+
+pub(super) fn item(bundle: &ApiBundleOwned, item: StreamItem<'_>) -> KeptItem {
+    let mut reader = Reader {
+        bundle,
+        rows_left: RECORD_ROWS_MAX,
+        names: BTreeSet::new(),
+        cut: false,
+    };
+    KeptItem {
+        name: item.name.to_owned(),
+        kept: reader.kept(item.ty, &[]),
+        reads_as: name_of(item.ty, bundle, &[]),
     }
 }
 

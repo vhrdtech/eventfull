@@ -84,6 +84,8 @@ pub struct RowIndex {
     reached: bool,
     /// The last walk walked items past the last sealed one: the next walks them again.
     past_sealed: bool,
+    /// The last walk stopped before an item whose key is not known yet.
+    waits: bool,
     /// A key's text, kept for its room.
     key: String,
 }
@@ -105,14 +107,31 @@ impl Default for RowIndex {
             done: false,
             reached: false,
             past_sealed: false,
+            waits: false,
             key: String::new(),
         }
     }
 }
 
-/// The key of an item by its lane ordinal and flags, its text written into the string given, cleared: false for an
-/// item without one.
-pub type KeyOf<'a> = &'a dyn Fn(u64, u32, &mut String) -> Result<bool, StoreError>;
+/// Whether an item has a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Keyed {
+    /// It has.
+    Yes,
+    /// It has none.
+    No,
+    /// Not known yet: the walk stops before the item, and goes on from it the next time.
+    Later,
+}
+
+impl From<bool> for Keyed {
+    fn from(has: bool) -> Self {
+        if has { Self::Yes } else { Self::No }
+    }
+}
+
+/// The key of an item by its lane ordinal and flags, its text written into the string given, cleared.
+pub type KeyOf<'a> = &'a dyn Fn(u64, u32, &mut String) -> Result<Keyed, StoreError>;
 
 impl RowIndex {
     /// Asks for the packed rows: the next [Self::walk] walks the lane's items.
@@ -182,6 +201,7 @@ impl RowIndex {
         if self.walk.next < first {
             self.walk.next = first;
         }
+        self.waits = false;
         let cost = if key.is_some() { KEYED_ITEM_COST } else { 1 };
         let mut left = self.budget.div_ceil(cost);
         for part in layers.parts() {
@@ -203,7 +223,13 @@ impl RowIndex {
                 let row = match (t, key) {
                     // an item its layer's route places nowhere shows nowhere: row 0 keeps the walk going
                     (None, _) => 0,
-                    (Some(t), Some(k)) => self.key_row((o, t.flags), k)?,
+                    (Some(t), Some(k)) => match self.key_row((o, t.flags), k)? {
+                        Some(row) => row,
+                        None => {
+                            self.waits = true;
+                            break;
+                        }
+                    },
                     (Some(t), None) => {
                         let row = self.packed_row(t.start);
                         self.walk.active.push(Reverse((t.end.max(t.start), row)));
@@ -215,7 +241,7 @@ impl RowIndex {
                 left -= 1;
             }
             if self.walk.next < to {
-                // fewer items than the layer said: walked again next time
+                // a key to come, or fewer items than the layer said: walked again next time
                 break;
             }
         }
@@ -260,6 +286,11 @@ impl RowIndex {
     /// Whether the last walk reached the lane's last item.
     pub fn done(&self) -> bool {
         self.done
+    }
+
+    /// Whether the last walk stopped before an item whose key is not known yet: walking on is of no use before it is.
+    pub fn waits(&self) -> bool {
+        self.waits
     }
 
     /// Rows given: keys, or the most items lasting at once.
@@ -389,12 +420,17 @@ impl RowIndex {
     }
 
     /// The row of the key of the item at `o` with `flags`: its key's, or a new one in order; items without a key
-    /// share the row of the key "".
-    fn key_row(&mut self, (o, flags): (u64, u32), key: KeyOf<'_>) -> Result<u16, StoreError> {
+    /// share the row of the key "". None for an item whose key is not known yet.
+    fn key_row(&mut self, (o, flags): (u64, u32), key: KeyOf<'_>) -> Result<Option<u16>, StoreError> {
         let mut k = std::mem::take(&mut self.key);
         k.clear();
-        if !key(o, flags, &mut k)? {
-            k.clear();
+        match key(o, flags, &mut k)? {
+            Keyed::Yes => {}
+            Keyed::No => k.clear(),
+            Keyed::Later => {
+                self.key = k;
+                return Ok(None);
+            }
         }
         cut(&mut k, KEY_BYTES_MAX);
         let row = match self.key_rows.get(&k) {
@@ -410,7 +446,7 @@ impl RowIndex {
             None => u16::try_from(KEYS_MAX - 1).unwrap_or(u16::MAX),
         };
         self.key = k;
-        Ok(row)
+        Ok(Some(row))
     }
 
     /// Sets the row of the lane's ordinal `o`, the next to walk; `first` the lane's first ordinal.

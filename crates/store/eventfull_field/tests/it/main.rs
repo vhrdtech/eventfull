@@ -11,6 +11,7 @@ use eventfull_field::{Field, FieldError, FilterOwned, NumberAt, Reading, numbers
 use exact_units::Fixed;
 use shrink_wrap::prelude::*;
 use ww_self::signature::no_resolve;
+use ww_self::{ApiItemKindOwned, ApiItemOwned, Multiplicity, PropertyAccess, TypeOwned};
 use ww_tape::{ClockNum, Ends, ItemsOwned, TrackDefOwned, TrackKey, TrackKindOwned, TrackNum, TrackRepeat};
 
 fn track() -> TrackDefOwned {
@@ -46,6 +47,48 @@ fn a_variant_of_one_number_stands_for_it() {
     assert_eq!(standard.read(&msg(Id::Extended(0x123))), Reading::Absent, "an extended ID holds no standard one");
     assert_eq!(standard.read(&msg(Id::Remote { len: 3 })), Reading::Absent);
     assert_eq!(standard.read(&[0xff]), Reading::Unread, "a payload that does not decode");
+}
+
+/// A property's track names no item type: its path in the bundle of its API tells it.
+#[test]
+fn the_type_of_a_property_is_told_by_its_path() {
+    let saved = eventfull_datagen::revised::encoded(|b| {
+        b.root.items = vec![ApiItemOwned {
+            id: UNib32(3),
+            kind: ApiItemKindOwned::Property {
+                ty: TypeOwned::OutOfLine { type_idx: UNib32(0) },
+                access: PropertyAccess::ReadOnly { observe: true },
+                write_err_ty: None,
+                errors: None,
+                batched: None,
+            },
+            multiplicity: Multiplicity::Flat,
+            since: None,
+            ident: "last".into(),
+            docs: vec![],
+            optional: None,
+            meta: None,
+            identity: None,
+        }];
+    });
+    let at = |id| TrackDefOwned {
+        items: ItemsOwned::WireWeaver {
+            api: type_ref().krate,
+            bundle: HASH.to_vec(),
+            path: vec![UNib32(id)],
+            keys: vec![],
+            item: None,
+            wire: None,
+        },
+        ..track()
+    };
+    let bundles = BTreeMap::from([(HASH.to_vec(), Arc::<[u8]>::from(saved))]);
+    let level = Field::new(&at(3), &bundles, "level", &no_resolve).expect("a field of its value");
+    assert_eq!(level.read(&bytes(&Msg { id: Id::Standard(1), level: 0.25 })), Reading::Number(0.25));
+    let numbers = numbers_of(&at(3), &bundles, &no_resolve).expect("a type");
+    assert!(numbers.iter().any(|n| n.path == "level"));
+    assert!(matches!(numbers_of(&at(4), &bundles, &no_resolve), Err(FieldError::NoType)), "nothing at the path");
+    assert!(matches!(numbers_of(&at(3), &BTreeMap::new(), &no_resolve), Err(FieldError::NoBundle)));
 }
 
 #[test]

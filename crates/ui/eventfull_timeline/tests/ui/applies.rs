@@ -28,7 +28,8 @@ const CHOICES: [&str; 11] = [
 ];
 
 /// The names of the settings only some kinds of lane have, as the line of what this one never uses writes them.
-const NAMES: [&str; 12] = [
+const NAMES: [&str; 13] = [
+    "Numbers as",
     "Draw as",
     "Row sizes",
     "Channels",
@@ -93,12 +94,13 @@ fn a_lanes_menu_offers_only_what_its_kind_takes() {
         ["Symmetric about zero", "Value digits +", COUNT_OVER, "\u{b7}\u{b7}7.5"],
         "a series of one channel"
     );
-    assert_eq!(never, ["Rows", "Placed at", "Levels", "Low end"], "a series");
+    assert_eq!(never, ["Numbers as", "Rows", "Placed at", "Levels", "Low end"], "a series");
     let (on, never) = offered_by("mic0");
     assert_eq!(on, ["Levels shown", "Top"], "a spectrogram");
     assert_eq!(
         never,
         [
+            "Numbers as",
             "Draw as",
             "Row sizes",
             "Channels",

@@ -16,6 +16,7 @@ use ww_self::{ApiBundleOwned, FieldsOwned, FieldsValueOwned, NumericBaseType, Ty
 use super::ItemType;
 use super::cells::Cells;
 use super::fallback::{Hex, LABEL_CHARS_MAX};
+use super::graph::GraphFields;
 use super::lacking::leave_out_lacking;
 use super::number::NumberField;
 use super::packet::Packet;
@@ -39,7 +40,7 @@ const DEPTH_MAX: usize = 6;
 pub(super) struct Fields {
     bundle: Arc<ApiBundleOwned>,
     ty: TypeOwned,
-    /// The type's path, or the name of the stream of a type without one.
+    /// The type's path, or the name of the stream or property of a type without one.
     path: String,
     /// The revision the items are of, where `bundle` is not the one they name.
     stored_at: Option<StoredAt>,
@@ -50,7 +51,7 @@ impl Fields {
         Self { bundle, ty, path: path.to_owned(), stored_at }
     }
 
-    /// The items of the stream `item`, called by their type's name where it has one, else by the stream's.
+    /// The items of the stream or property `item`, called by their type's name where it has one, else by its own.
     pub(super) fn of_stream(bundle: Arc<ApiBundleOwned>, item: StreamItem<'_>, stored_at: Option<StoredAt>) -> Self {
         let mut fields = Self::new(bundle, item.ty.clone(), item.name, stored_at);
         if let Some(ty) = fields.item_type() {
@@ -134,22 +135,31 @@ impl Fields {
         }
     }
 
-    /// The number at `path` of `payload`: a field's names joined by dots, empty for the item itself.
+    /// The number at `path` of `payload`: a field's names joined by dots, empty for the item itself, an element of an
+    /// array or a tuple by its index. None where an `Option` on the way holds nothing.
     pub(super) fn number(&self, payload: &[u8], path: &str) -> Option<f64> {
+        self.number_with_unit(payload, path).map(|(x, _)| x)
+    }
+
+    /// The number at `path` of `payload` as [Self::number], and what it is: its unit where it has one.
+    pub(super) fn number_with_unit(&self, payload: &[u8], path: &str) -> Option<(f64, NumberField)> {
         let root = self.decode(payload)?;
         let cx = Cx::new(&self.bundle, 0);
-        let (mut v, mut ty) = (&root, Some(&self.ty));
+        let mut at = cx.filled((&root, Some(&self.ty)))?;
         for name in path.split('.').filter(|n| !n.is_empty()).take(DEPTH_MAX) {
-            let (ValueOwned::Struct { fields: FieldsValueOwned::Named(f) } | ValueOwned::Enum { fields: FieldsValueOwned::Named(f), .. }) =
-                v
-            else {
-                return None;
-            };
-            let defs = cx.fields_of(ty, variant_of(v));
-            v = &f.iter().find(|(n, _)| n == name)?.1;
-            ty = named(defs, name);
+            at = cx.filled(cx.part(at, name)?)?;
         }
-        number_of(v, ty, &self.bundle).map(|(x, _)| x)
+        let (x, unit) = number_of(at.0, at.1, &self.bundle)?;
+        let field = match unit {
+            Some((symbol, kind)) => NumberField { path: path.to_owned(), symbol, kind },
+            None => NumberField::plain(path),
+        };
+        Some((x, field))
+    }
+
+    /// The numbers of the type that draw as graphs (TRK-9).
+    pub(super) fn graphs(&self) -> GraphFields {
+        GraphFields::of(&self.ty, &self.bundle)
     }
 
     /// Fills `out` with `payload` as a packet: the type's or variant's name, each top-level field by name with its
@@ -434,6 +444,50 @@ impl<'b> Cx<'b> {
         }
     }
 
+    /// `v` of type `ty`, or what the options around it hold; None where one is empty.
+    fn filled<'t>(self, (mut v, mut ty): Typed<'t>) -> Option<Typed<'t>>
+    where
+        'b: 't,
+    {
+        for _ in 0..DEPTH_MAX {
+            let ValueOwned::Option(held) = v else { return Some((v, ty)) };
+            v = held.as_deref()?;
+            ty = match self.inline(ty) {
+                Some(TypeOwned::Option { some_ty }) => Some(some_ty),
+                _ => None,
+            };
+        }
+        None
+    }
+
+    /// The part `name` of `v` of type `ty`: a named field, or by its index an unnamed field or an element.
+    fn part<'t>(self, (v, ty): Typed<'t>, name: &str) -> Option<Typed<'t>>
+    where
+        'b: 't,
+    {
+        let defs = self.fields_of(ty, variant_of(v));
+        match v {
+            ValueOwned::Struct { fields } | ValueOwned::Enum { fields, .. } => match fields {
+                FieldsValueOwned::Named(f) => Some((&f.iter().find(|(n, _)| n == name)?.1, named(defs, name))),
+                FieldsValueOwned::Unnamed(f) => {
+                    let k = name.parse().ok()?;
+                    Some((f.get(k)?, unnamed(defs, k)))
+                }
+                FieldsValueOwned::Unit => None,
+            },
+            ValueOwned::Array(e) => Some((e.get(name.parse::<usize>().ok()?)?, self.element_of(ty))),
+            ValueOwned::Tuple(e) => {
+                let k: usize = name.parse().ok()?;
+                let ty = match self.inline(ty) {
+                    Some(TypeOwned::Tuple(types)) => types.get(k),
+                    _ => None,
+                };
+                Some((e.get(k)?, ty))
+            }
+            _ => None,
+        }
+    }
+
     /// The type of the elements of a sequence `ty`.
     fn element_of<'t>(self, ty: Option<&'t TypeOwned>) -> Option<&'t TypeOwned>
     where
@@ -473,6 +527,9 @@ fn numbers_in((v, ty): (&ValueOwned, Option<&TypeOwned>), cx: Cx<'_>, (path, dep
         path.truncate(len);
     }
 }
+
+/// A value and its type, where known.
+type Typed<'t> = (&'t ValueOwned, Option<&'t TypeOwned>);
 
 /// A quantity's unit: its symbol and, where known, its kind.
 type Unit = (String, Option<exact_units::DimOwned>);

@@ -1,4 +1,5 @@
-//! The type of a stream's items told by its path in its API's bundle, for a track that names no item type.
+//! The type of the items of a stream or a property told by its path in its API's bundle, for a track that names no
+//! item type.
 
 use eventfull_core::reads_wire;
 use shrink_wrap::UNib32;
@@ -7,18 +8,18 @@ use ww_tape::{FullVersionOwned, WireVersion};
 
 use crate::StoredAt;
 
-/// A stream of an API as its bundle defines it.
+/// A stream or a property of an API as its bundle defines it.
 #[derive(Debug, Clone, Copy)]
 pub struct StreamItem<'b> {
-    /// The stream's name.
+    /// Its name.
     pub name: &'b str,
-    /// The type of its items.
+    /// The type of its items: a property's are its values.
     pub ty: &'b TypeOwned,
 }
 
-/// The stream at `path` (item ids and array indices, as a track's) in `bundle`, the bundle its track names.
+/// The stream or property at `path` (item ids and array indices, as a track's) in `bundle`, the bundle its track names.
 ///
-/// None where the bundle holds no stream there: a path through a mount slot leaves the API.
+/// None where the bundle holds neither there: a path through a mount slot leaves the API.
 pub fn stream_item<'b>(bundle: &'b ApiBundleOwned, path: &[UNib32]) -> Option<StreamItem<'b>> {
     let mut level = &bundle.root;
     let mut rest = path;
@@ -27,9 +28,13 @@ pub fn stream_item<'b>(bundle: &'b ApiBundleOwned, path: &[UNib32]) -> Option<St
         let item = level.items.iter().find(|item| item.id == *id)?;
         rest = if item.is_array() { after.split_first()?.1 } else { after };
         let (name, ty) = match (&item.kind, rest) {
-            (ApiItemKindOwned::Stream { ty, .. } | ApiItemKindOwned::StreamFn { ty, .. } | ApiItemKindOwned::FlowSink { ty, .. }, []) => {
-                (&item.ident, ty)
-            }
+            (
+                ApiItemKindOwned::Stream { ty, .. }
+                | ApiItemKindOwned::StreamFn { ty, .. }
+                | ApiItemKindOwned::FlowSink { ty, .. }
+                | ApiItemKindOwned::Property { ty, .. },
+                [],
+            ) => (&item.ident, ty),
             (ApiItemKindOwned::Keys { event_ty, .. }, [UNib32(keys::KEYS)]) => (&item.ident, event_ty),
             _ => {
                 level = item.get_as_level(bundle).ok()?;

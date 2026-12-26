@@ -26,6 +26,9 @@ pub(super) const MISSING_TIP: &str = "a layer's data is missing: see the source 
 /// What a head says first of a lane whose saved form is icons, where none fits its track.
 pub(super) const NO_ICON: &str = "no icon fits";
 
+/// What a head says first of a lane whose items are shown by their plain fields because what shows them failed.
+pub(super) const SHOW_FAULT: &str = "plain fields";
+
 /// A chip as painted: its lane's track, its layer's, and its value at the cursor.
 pub(super) struct ChipAt {
     pub(super) host: LaneTrack,
@@ -185,7 +188,12 @@ impl Content<'_, '_> {
             Orientation::Vertical => rect.width(),
         };
         self.plan(t, thick);
-        let badge = self.sources.badge(t);
+        // a track without a lane of its items shows its sources at its first graph (TRK-9)
+        let tracks = &self.list.tracks;
+        let first = tracks.field(t).filter(|f| f.index == 0 && tracks.split(f.of) != Some(true));
+        let shows_sources = tracks.field(t).is_none() || first.is_some();
+        let sources_of = tracks.track_of(t);
+        let badge = shows_sources.then(|| self.sources.badge(sources_of)).flatten();
         let (status, missing) = self.lane_status(t);
         let state = HeadState::of(&status, missing);
         let band = self.sources.band(t);
@@ -238,6 +246,10 @@ impl Content<'_, '_> {
         let no_icon = words.is_some_and(|w| w.no_icon) && icons_asked();
         let without = no_icon.then(|| format!("{NO_ICON} \u{b7} {facts_said}"));
         let facts_said = without.as_deref().unwrap_or(facts_said);
+        // items shown by their plain fields where a script or a module should show them (TL-375)
+        let fault = self.list.show_faults.get(&t);
+        let faulted = fault.map(|why| format!("{SHOW_FAULT} \u{b7} {why}"));
+        let facts_said = faulted.as_deref().unwrap_or(facts_said);
         let kind = icon(self.pictures.has(t), chips.len(), body, (facts, words));
         let head = LaneHead {
             colour: self.colours.get(&t).map(|h| self.theme.colors.lane(h.colour)),
@@ -256,7 +268,7 @@ impl Content<'_, '_> {
         };
         let mut painted = head::paint(painter, self.theme, &head, (rect, o));
         // the facts a card explains carry their words for assistive tools, cut or not
-        if let Some(rect) = painted.facts.filter(|_| no_icon || host_facts.is_some())
+        if let Some(rect) = painted.facts.filter(|_| no_icon || fault.is_some() || host_facts.is_some())
             && painted.cuts.iter().all(|c| c.rect != rect)
         {
             painted.cuts.push(Cut { rect, shown: facts_said.to_owned(), full: facts_said.to_owned() });
@@ -282,7 +294,7 @@ impl Content<'_, '_> {
         }
         if let Some((r, text)) = painted.badge {
             own.push(r);
-            self.sources.badge_painted(t, r, text);
+            self.sources.badge_painted(sources_of, r, text);
         }
         self.sources.unsaved().painted(t, painted.grid.rail);
         if rail != Rail::None {
@@ -309,7 +321,7 @@ impl Content<'_, '_> {
     /// The state of `t`'s lane as the store and the host say it, and whether a layer's data is missing.
     pub(super) fn lane_status(&mut self, t: LaneTrack) -> (LaneStatus, bool) {
         let missing = self.sources.badge(t).is_some_and(|b| b.tone == Tone::Missing);
-        (self.lights.status(t, self.list.statuses.get(&t)), missing)
+        (self.lights.status(self.list.tracks.track_of(t), self.list.statuses.get(&t)), missing)
     }
 
     /// The chips of the lane planned: one per layer, none for a lane of one track.

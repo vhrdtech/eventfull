@@ -218,7 +218,7 @@ pub(super) fn hover(
     out.group = None;
     out.ask = ask.cloned();
     let (Some(ask), Some(at)) = (ask, at) else { return };
-    let Some(facts) = tracks.get(ask.track) else { return };
+    let Some(facts) = tracks.stored(ask.track) else { return };
     let Ok(described) = readers.described(store, facts.run) else {
         return;
     };
@@ -265,10 +265,11 @@ pub(super) fn hover(
         let ends = ItemTimes { ordinal: 0, start: t.start().0, end: t.end().0, flags: 0 };
         placed(place, ends).and_then(|t| TickSpan::new(Tick(t.start), Tick(t.end)))
     };
-    let whole = out.whole.take().filter(|w| w.track == ask.track && w.ordinals == ask.ordinals);
+    let whole = out.whole.take().filter(|w| w.track == ask.track && w.ordinals == ask.ordinals && !w.group.waits);
     let whole = whole.unwrap_or_else(|| {
         let mut group = Group::default();
         lane.group(&ask.ordinals, &mut group);
+        lane.summary(&ask.ordinals, &mut group);
         WholeRead { track: ask.track, ordinals: ask.ordinals.clone(), group }
     });
     // rates and gaps count the track's own ticks

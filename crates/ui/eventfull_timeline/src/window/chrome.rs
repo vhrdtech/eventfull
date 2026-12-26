@@ -87,8 +87,9 @@ fn along_span(o: Orientation, body: Rect, along0: f32, along1: f32) -> Rect {
 
 /// The selection's wash with dashed edges and the cursor's line, over the lanes and the marker column; a shaped
 /// selection washes the marker column only.
-pub(super) fn marks(painter: &Painter, origin: Pos2, theme: &Theme, (a, selection): (&Arrangement, &Selection), ruler: &RulerLayout) {
+pub(super) fn marks(painter: &Painter, origin: Pos2, theme: &Theme, (input, selection): (&WindowInput, &Selection), ruler: &RulerLayout) {
     let c = &theme.colors;
+    let a = input.arrangement;
     let o = a.orientation;
     for part in [a.body, a.pinned, a.markers] {
         let body = rect(origin, part);
@@ -99,7 +100,7 @@ pub(super) fn marks(painter: &Painter, origin: Pos2, theme: &Theme, (a, selectio
         {
             let (a0, a1) = (sel.along0 as f32, sel.along1 as f32);
             let stroke = Stroke::new(theme.sizes.hairline_px, c.accent);
-            washed(origin, (a, selection), (part == a.markers, body), |across| {
+            washed(origin, (input, selection), (part == a.markers, body), |across| {
                 clip.rect_filled(along_span(o, across, a0, a1), 0.0, c.wash);
                 for edge in [a0, a1] {
                     let line = across_line(o, across, edge.round() + 0.5);
@@ -121,13 +122,14 @@ pub(super) fn marks(painter: &Painter, origin: Pos2, theme: &Theme, (a, selectio
 
 /// Calls `each` where the selected range washes `body`: all of it for the marker column (`markers`) or a range over every track, else
 /// the body of each visible lane showing a track it covers.
-fn washed(origin: Pos2, (a, selection): (&Arrangement, &Selection), (markers, body): (bool, Rect), mut each: impl FnMut(Rect)) {
+fn washed(origin: Pos2, (input, selection): (&WindowInput, &Selection), (markers, body): (bool, Rect), mut each: impl FnMut(Rect)) {
     if markers || selection.tracks().is_none() {
         each(body);
         return;
     }
+    let a = input.arrangement;
     a.visible_slots()
-        .filter(|(_, s)| s.tracks().iter().any(|t| selection.covers(t.track)))
+        .filter(|(_, s)| s.tracks().iter().any(|t| selection.covers(input.track_of(*t))))
         .for_each(|(_, s)| each(rect(origin, s.body)));
 }
 

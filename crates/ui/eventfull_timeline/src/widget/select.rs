@@ -60,13 +60,14 @@ impl Timeline {
         let Some(s) = a.slots.get(slot) else { return };
         let mods = ui.input(|i| i.modifiers);
         let current = view.selection();
+        let tracks = &self.shown.tracks;
         let next = match self.under(a, hit) {
             Some(under) => match self.mark_span(&under) {
                 Some(span) if mods.shift => current.extended_to(span.end(), span.start(), [under.track.track]),
                 Some(span) => Selection::range_on(span, [under.track.track]),
                 None => self.items_click((mods.shift, mods.command), current, &under),
             },
-            None if mods.shift => current.extended_to(tick, before.unwrap_or(tick), s.tracks().iter().map(|l| l.track)),
+            None if mods.shift => current.extended_to(tick, before.unwrap_or(tick), s.tracks().iter().map(|l| tracks.track_of(*l).track)),
             None if mods.command => return,
             None => {
                 self.anchor_item = None;

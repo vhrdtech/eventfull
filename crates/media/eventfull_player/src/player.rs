@@ -245,7 +245,7 @@ impl Player {
         let has_sound = sound.is_some() && shape.is_some();
         let feed = shape
             .filter(|_| has_sound)
-            .map(|shape| SoundFeed::new(shape, ahead_samples(shape, settings.sound_ahead)));
+            .map(|shape| SoundFeed::new(shape, samples_in(shape, settings.sound_ahead).max(1), samples_in(shape, settings.hole_fade)));
         let shared = Arc::new(Shared::new(feed.clone(), repaint));
         shared.set_edge(extent.live.then_some(extent.span.end()));
         let mut player = Self {
@@ -571,7 +571,7 @@ impl Player {
             let times = speed.magnitude();
             let extent = self.reach.extent();
             // the edge for this speed before the reader starts: a loop's end bounds the sound from its first read
-            self.shared.set_edge(self.edge(extent));
+            self.tell_edge(extent);
             let ahead_s = self.latency().as_secs_f64() * f64::from(times);
             let ahead = (ahead_s * TICKS_PER_SECOND as f64).round() as i64;
             let end = self
@@ -598,7 +598,7 @@ impl Player {
     /// extent: there the playhead stands until the end moves on, still playing.
     pub fn position(&mut self) -> Tick {
         let extent = self.reach.extent();
-        self.shared.set_edge(self.edge(extent));
+        self.tell_edge(extent);
         let t = match self.base {
             TimeBase::Still(t) => t,
             TimeBase::Sound { from, generation, heard, times, join } => {
@@ -637,6 +637,15 @@ impl Player {
         }
     }
 
+    /// Tells the sound reader where it stops, and the feed whether a wait there is one to smooth: at the end of a live
+    /// `extent`, not where play wraps or pauses.
+    fn tell_edge(&self, extent: Extent) {
+        self.shared.set_edge(self.edge(extent));
+        if let Some(feed) = &self.shared.feed {
+            feed.set_smooths(extent.live && !self.stop_edge());
+        }
+    }
+
     /// Where forward play wraps or pauses, short of the extent's end: the loop's end, else [Self::set_until]'s.
     fn stop_ahead(&self) -> Option<Tick> {
         let ends = self.looped.map(TickSpan::end).or(self.until);
@@ -671,7 +680,7 @@ impl Player {
         if self.looped != span {
             self.looped = span;
             let extent = self.reach.extent();
-            self.shared.set_edge(self.edge(extent));
+            self.tell_edge(extent);
         }
     }
 
@@ -681,7 +690,7 @@ impl Player {
         if self.until != until {
             self.until = until;
             let extent = self.reach.extent();
-            self.shared.set_edge(self.edge(extent));
+            self.tell_edge(extent);
         }
     }
 
@@ -1048,10 +1057,10 @@ fn check(s: &PlayerSettings) -> Result<(), PlayerError> {
     }
 }
 
-/// Samples of `ahead` at `shape`'s rate, at least one.
-fn ahead_samples(shape: SoundShape, ahead: Millis<u32>) -> usize {
-    let n = u64::from(shape.rate.get()) * u64::from(ahead.get()) / 1000;
-    usize::try_from(n).unwrap_or(usize::MAX).max(1)
+/// Samples of `time` at `shape`'s rate, rounded down.
+fn samples_in(shape: SoundShape, time: Millis<u32>) -> usize {
+    let n = u64::from(shape.rate.get()) * u64::from(time.get()) / 1000;
+    usize::try_from(n).unwrap_or(usize::MAX)
 }
 
 /// The tick of sample `k` from `from`, the clock's last tick past its range.

@@ -42,6 +42,7 @@ eventfull_testalloc = { workspace = true }
 eventfull_datagen = { workspace = true }
 # the look that a run keeps of its items (tests/ui/run_look.rs)
 eventfull_look = { workspace = true, features = ["std"] }
+eventfull_show_api = { workspace = true, features = ["std"] }
 # The frame index and pictures of a frame source that decodes late (tests/ui/media.rs)
 eventfull_picture = { workspace = true }
 eventfull_sample_decoders = { workspace = true }
@@ -58,6 +59,7 @@ shrink_wrap = { workspace = true, features = ["std"] }
 # The definitions a program embeds, and a type named without one (tests/ui/inspector.rs)
 ww_api = { workspace = true, features = ["std"] }
 ww_snapshots = { workspace = true }
+ww_self = { workspace = true }
 ww_version = { workspace = true, features = ["std"] }
 
 [lints]

@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use eventfull_core::{EventsDef, ItemRef, RunId, TrackId};
 use eventfull_store::{
-    ChunkCache, CloseAs, EventItem, ItemName, ItemRule, LiveClock, LiveLog, Neighbour, Placed, ProjectFile, ProjectOptions, ReadMode,
-    Refused, Related, Relations, RunOptions, RunReader, RunSnapshot, Scanned, Store, StoreError, StoreOptions, TrackSnapshot,
+    ChunkCache, CloseAs, EventItem, Follow, ItemName, ItemRule, LiveClock, LiveLog, Neighbour, Placed, ProjectFile, ProjectOptions,
+    ReadMode, Refused, Related, Relations, RunOptions, RunReader, RunSnapshot, Scanned, Store, StoreError, StoreOptions, TrackSnapshot,
 };
 use eventfull_time::Tick;
 use proptest::prelude::*;
@@ -789,4 +789,53 @@ fn a_chunk_found_bad_after_a_lookup_read_it_is_refused() {
         rel.find(PARENT, 4, 5).expect("a chunk not reached").items.iter().map(ord).collect::<Vec<_>>(),
         [4, 5]
     );
+}
+
+/// How many items `held` reads of the track of [crate::straighten::begin], its run's and the late ones.
+fn read_counts(held: &eventfull_store::HeldRelations) -> (usize, Option<usize>) {
+    let count = |r: &RunReader| r.events.items(crate::live::track_id(), None).expect("items").items.len();
+    (count(held.run()), held.backfill().map(count))
+}
+
+/// A project opened again gives a run's late items with the run, to write and to read only, as the store that wrote them
+/// did; a run without late items has no backfill run.
+#[test]
+fn a_reopened_store_reads_a_runs_late_items() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(root.path());
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("open");
+    let begin = |seed, items: &[(i64, i64)]| crate::straighten::begin(&store, &common::run_record(seed), items);
+    // the last two start before items that are final by then
+    let late = begin(1, &[(0, 1), (100, 101), (200, 201), (300, 301), (5, 6), (7, 8)]);
+    let (with_late, writing) = (late.id(), store.read_relations(late.id()).expect("reads while written"));
+    assert!(writing.backfill().is_some(), "the run being written has its backfill run");
+    drop(writing);
+    let done = late.close(CloseAs::Closed).expect("close");
+    let backfill = done.backfill.as_ref().expect("late items").id;
+    let plain = begin(2, &[(0, 1), (100, 101)]);
+    let without = plain.id();
+    let writing = store.read_relations(without).expect("reads while written");
+    assert!(writing.backfill().is_none(), "none late");
+    drop(writing);
+    plain.close(CloseAs::Closed).expect("close");
+    let counts = |store: &Store| {
+        let read = |run| read_counts(&store.read_relations(run).expect("reads"));
+        (read(with_late), read(without))
+    };
+    let want = ((4, Some(2)), (2, None));
+    assert_eq!(counts(&store), want, "the store that wrote them");
+    store.close().expect("closed");
+    drop(store);
+
+    let again = Store::open(&path, StoreOptions::deterministic()).expect("opened again");
+    assert_eq!(counts(&again), want, "opened again to write");
+    let held = again.read_relations(with_late).expect("reads");
+    let relations = held.relations(crate::live::track_id()).expect("relations");
+    assert!(relations.name(Placed::Late(0)).is_some_and(|n| n.run() == backfill), "lookups reach the late ones");
+    again.close().expect("closed");
+    drop(relations);
+    drop((held, again));
+
+    let reader = Store::open_read(&path, StoreOptions::deterministic(), Follow::OnRefresh).expect("open to read");
+    assert_eq!(counts(&reader), want, "opened to read");
 }

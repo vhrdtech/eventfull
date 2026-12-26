@@ -24,6 +24,7 @@ use eventfull_store::{LaneTrack, TrackFacts, TrackShape};
 use eventfull_view::colour::LaneColour;
 use eventfull_view::heatmap::{ColourMap, LevelsShown};
 use eventfull_view::icons::LaneForm;
+use eventfull_view::numbers::LaneNumbers;
 use eventfull_view::status::LaneStatus;
 use eventfull_view::{LaneDef, LayoutOwned, Orientation};
 use ve_theme::menu::{Header, IconButton, LinkButton, NotFor, PANEL_WIDTH, footer, menu_panel};
@@ -34,6 +35,7 @@ use super::applies::{LaneKind, NO_ICON_WHY, Setting};
 use super::heads::LaneAction;
 use super::hidden::Hidden;
 use super::lane_id::LaneId;
+use super::splits::HeldNumbers;
 use super::status::state_mark;
 use crate::theme::Theme;
 use host::Holds;
@@ -60,6 +62,10 @@ pub(super) struct Laid {
     pub packets: bool,
     /// Whether no icon says anything of its values: it has no form but its kind's.
     pub no_icon: bool,
+    /// The numbers its track's items hold and that track, whose graphs they draw as (TRK-9); None before its first layout.
+    pub numbers: Option<(HeldNumbers, LaneTrack)>,
+    /// Graphs of its items' numbers stand beside it.
+    pub split: bool,
     /// The colour the view gave it (TL-161); None before its first layout.
     pub colour: Option<LaneColour>,
     /// Its size across in points as last drawn, its icon row's included.
@@ -154,6 +160,8 @@ pub(super) fn show(
     .inner
 }
 
+/// What Hide does on the lane of items whose numbers have graphs beside it.
+const HIDE_ITEMS: &str = "Hide lane: the graphs of its numbers stay. Numbers as, in the menu of one of them, brings it back: Both.";
 /// Why a view lane has no sync lock.
 const SYNC_LOCK_OFF: &str = "Only an edit track has clips a ripple could move.";
 
@@ -184,10 +192,18 @@ fn header(
     }
     let cursor = theme.colors.accent;
     header.show(ui, |ui| {
-        let hide = IconButton::new(LanePicture::HIDE.picture(cursor), "Hide lane")
-            .tooltip("Hide lane: left out until it is shown again, from Hidden at the bottom of any lane's menu.");
+        // the graphs of its numbers are the same track: they stay
+        let beside = track.filter(|menu| menu.laid.split);
+        let hide = IconButton::new(LanePicture::HIDE.picture(cursor), "Hide lane").tooltip(if beside.is_some() {
+            HIDE_ITEMS
+        } else {
+            "Hide lane: left out until it is shown again, from Hidden at the bottom of any lane's menu."
+        });
         if ui.add(hide).clicked() {
-            lane.hide(layout);
+            match beside {
+                Some(menu) => layout.lane_mut(menu.track).numbers = LaneNumbers::GraphsOnly,
+                None => lane.hide(layout),
+            }
             ui.close();
         }
         let folded = lane.folded(layout);
@@ -277,6 +293,10 @@ impl TrackMenu<'_> {
 
     /// What the track holds, as an analysis takes it.
     fn holds(&self) -> Holds {
+        // a graph of the items' numbers has the shape of a series, its track holds events (TRK-9)
+        if self.laid.kind == Some(LaneKind::Graph) {
+            return Holds::Input(LaneInput::Events);
+        }
         match self.facts.map(|f| f.kind) {
             Some(TrackShape::Series { .. }) => Holds::Input(LaneInput::Samples),
             Some(TrackShape::Events { .. }) => Holds::Input(LaneInput::Events),
@@ -309,6 +329,7 @@ impl TrackMenu<'_> {
     fn off_by_state(&self, setting: Setting, layout: &LayoutOwned) -> Option<&'static str> {
         let laid = &self.laid;
         match setting {
+            Setting::ShownAs => self.numbers_off(layout),
             Setting::DrawAs | Setting::IconRows if laid.no_icon => Some(NO_ICON_WHY),
             Setting::IconRows if laid.thick.is_none() => Some(NOT_LAID_OUT),
             Setting::IconRows => laid
@@ -338,6 +359,19 @@ impl TrackMenu<'_> {
             | Setting::Readout
             | Setting::Colour
             | Setting::FixedAxis => None,
+        }
+    }
+
+    /// Why the items' numbers cannot draw as graphs, or no other way.
+    fn numbers_off(&self, layout: &LayoutOwned) -> Option<&'static str> {
+        match self.laid.numbers {
+            None => Some(NOT_LAID_OUT),
+            Some((HeldNumbers::None, _)) => Some("Its items hold no numbers to draw as graphs."),
+            Some(_) if self.laid.packets => Some("Packet rows show each item whole."),
+            Some(_) if layout.overlay_of(self.track).is_some_and(|o| !o.layers.is_empty()) => {
+                Some("Tracks are drawn over this lane: take them out for a graph of each number.")
+            }
+            Some(_) => None,
         }
     }
 
