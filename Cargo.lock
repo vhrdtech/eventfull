@@ -3322,6 +3322,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_show_api"
+version = "0.132.0"
+dependencies = [
+ "eventfull_look",
+ "eventfull_module_api",
+ "eventfull_show_api",
+ "shrink_wrap",
+ "wire_weaver",
+ "ww_api",
+ "ww_tape",
+ "ww_version",
+]
+
+[[package]]
 name = "eventfull_sound"
 version = "0.132.0"
 dependencies = [
@@ -3599,6 +3613,7 @@ dependencies = [
  "eventfull_picture",
  "eventfull_sample_decoders",
  "eventfull_samples",
+ "eventfull_show_api",
  "eventfull_spread",
  "eventfull_store",
  "eventfull_testalloc",
@@ -3634,6 +3649,7 @@ dependencies = [
  "eventfull_rate",
  "eventfull_samples",
  "eventfull_series_op",
+ "eventfull_show_api",
  "eventfull_spectrogram",
  "eventfull_spread",
  "eventfull_store",

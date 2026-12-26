@@ -64,6 +64,7 @@ mod selection;
 mod selection_move;
 mod settings;
 mod shapes;
+mod shown;
 mod sources;
 mod status;
 mod tape;

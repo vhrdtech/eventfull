@@ -2697,6 +2697,17 @@ checked against the code on 3 Dec 2026.
     lines; the few strokes of every frame); kittests `eventfull_timeline/tests/ui/xy_long.rs`; `xy::beam::tests`;
     `eventfull_view/tests/it/xy.rs`.
   - Open: the frame time on a fast GPU is not measured.
+- ✅ **TL-375 shown-by-host**
+  - A track is shown by whatever the host asks: a script, a module, a decoder built in (`Decoders::show_track`, `ShownBy`, `ShowHost`). It
+    speaks the contract of MOD-26.
+  - The items a lane wants to draw are gathered and asked for in one call per batch. Answers are kept by the bytes and flags of an item.
+  - Drawing never waits: an item without an answer has its plain fields, and the lane is laid out again when the answer is there.
+  - The answer gives a lane its labels, colours, severities of items drawn alone, and rows by name; the cards their title, value and rows.
+    A group's card has the host's summary of its first 256 items.
+  - The first failure ends it: all items have their plain fields again, and the lane's head says `plain fields` with the reason.
+  - Open: a severity from an answer shows only where an item is drawn alone; zoomed out, the item's own flags tell the errors.
+  - Where: `eventfull_view/src/decode/shown/`, `decode/lane.rs`; `eventfull_timeline/src/widget/{list,head,hovered}.rs`.
+  - Tested: `decode::shown::tests`; `eventfull_view/tests/it/{shown,rows}.rs`; kittests `eventfull_timeline/tests/ui/shown.rs`.
 - ✅ **TL-154 speed-sound**
   - Forward play above real time plays the sound at its own pitch: WSOLA in pure Rust, 40 ms frames, a 10 ms seek.
   - The sound clock counts the samples heard times the speed, so the picture keeps to the sound; backward has none.
@@ -5635,6 +5646,15 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
     `eventfull_export_program/src/over_link.rs`, `eventfull_export_client/src/program/feed.rs`, `eventfull_export_iq/`.
   - Tested: `eventfull_export_testkit/src/check_blocks.rs`, which every such format passes; `eventfull_export_iq/tests/it/`, read back by the
     Python package `sigmf` where it is; `eventfull_export_trial/tests/it/blocks.rs` through a confined program, honest and hostile.
+- ✅ **MOD-26 show-contract**
+  - `eventfull_show_api`: how the items of a track are shown, asked in batches. A batch of at most 256 items with their type goes in. For
+    each item its label, short label, colour, severity, row, value and card rows come out. A second call sums up a group for its card.
+  - A decoder built in, a script and a module speak the same contract. The answer hangs on the items alone, so the app keeps it.
+  - Colours are names of the theme's six categories, never values.
+  - An answer is not trusted: `cleaned` refuses a wrong number of items or too many rows, and makes each text one line of a bounded length.
+  - Where: `eventfull_show_api/src/`; the app's side is TL-375.
+  - Tested: `eventfull_show_api/tests/it/`.
+  - Open: no kit and no client for modules that are programs yet; `ShowModuleApi` is their contract.
 
 ## Block feed (`FEED`)
 

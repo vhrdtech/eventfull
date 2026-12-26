@@ -2009,6 +2009,7 @@ impl Timeline {
             r.pointed_beside.extend(std::iter::once(host).chain(drawn).filter(|t| *t != track));
         }
         r.selected = self.selected;
+        r.answered = r.decoders.0.answered();
         if r.clock != *view.clock() {
             r.clock.clone_from(view.clock());
         }

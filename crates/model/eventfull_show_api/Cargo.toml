@@ -1,0 +1,40 @@
+[package]
+name = "eventfull_show_api"
+description = "The contract for showing the items of a track in eventfull: a batch of items with their type in, a label, a colour, a row, a value and details for each out, and the summary of a group"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+# Wire version of the types: line 0, a design still open. The app and its own modules are built together
+[package.metadata.wire_weaver]
+wire = "w0.0"
+
+[features]
+# The owned types, and an answer made safe to show
+std = ["eventfull_look/std", "eventfull_module_api/std", "shrink_wrap/std", "ww_api/std", "ww_tape/std", "ww_version/std"]
+# `ShowModule`, the contract as an async trait
+local = ["std", "dep:wire_weaver", "eventfull_module_api/local"]
+
+[dependencies]
+# how bad an item is
+eventfull_look = { workspace = true }
+# the shape every module answers with, and its rule for texts shown to a person
+eventfull_module_api = { workspace = true }
+shrink_wrap = { workspace = true }
+wire_weaver = { workspace = true, features = ["std"], optional = true }
+ww_api = { workspace = true }
+# the type of the items
+ww_tape = { workspace = true }
+# the contract's wire version
+ww_version = { workspace = true }
+
+[dev-dependencies]
+eventfull_show_api = { workspace = true, features = ["local"] }
+
+[lints]
+workspace = true

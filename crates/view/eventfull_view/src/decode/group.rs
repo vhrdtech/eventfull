@@ -50,6 +50,26 @@ pub struct Level {
     pub unit: String,
 }
 
+/// A row that a decoder adds to the card of a group: what its items are together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SummaryRow {
+    /// What it is.
+    pub name: String,
+    /// Its value.
+    pub value: String,
+    /// The value's unit; empty for none.
+    pub unit: String,
+}
+
+/// The items of a group as [Decoder::summary](super::Decoder::summary) takes them.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GroupItems {
+    /// How many the group has.
+    pub count: u64,
+    /// The first of them in order, each with its flags and its bytes.
+    pub first: Vec<(u32, Vec<u8>)>,
+}
+
 /// What the items of a group are in all, filled by [LaneDecoder::group](super::LaneDecoder::group).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Group {
@@ -67,6 +87,10 @@ pub struct Group {
     pub gaps: Option<Gaps>,
     /// Its strongest and its weakest item read; None where its items have no level.
     pub levels: [Option<Level>; 2],
+    /// What its decoder says of its items together ([LaneDecoder::summary](super::LaneDecoder::summary)).
+    pub summary: Vec<SummaryRow>,
+    /// An answer is on its way that says more of its items: read it again once it is there.
+    pub waits: bool,
     /// The kind being counted.
     pub(crate) kind: String,
     /// Where each item read shows, and the latest end of them.

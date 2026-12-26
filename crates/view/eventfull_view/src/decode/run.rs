@@ -124,6 +124,16 @@ impl<'a> LayerDecoders<'a> {
         self.all().any(TrackDecoder::packets)
     }
 
+    /// Why the items of a layer are shown by their plain fields only, the first layer's that says ([TrackDecoder::fault]).
+    pub fn fault(self) -> Option<Arc<str>> {
+        self.all().find_map(TrackDecoder::fault)
+    }
+
+    /// Whether a lane draws a lone item by its severity ([TrackDecoder::marks_severity]).
+    pub fn marks_severity(self) -> bool {
+        self.all().any(TrackDecoder::marks_severity)
+    }
+
     /// Whether a registered decoder or a look decodes any layer's items ([super::DecoderKind::Registered]): the only kind
     /// that gives colour categories.
     pub fn registered(self) -> bool {

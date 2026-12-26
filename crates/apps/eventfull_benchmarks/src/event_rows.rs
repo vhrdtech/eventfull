@@ -19,7 +19,7 @@ use eventfull_samples::pieces;
 use eventfull_store::{EventReads, StoreError};
 use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_view::events::{
-    CountScale, EventLane, EventLaneInput, EventLayers, FlagTable, GroupGlyph, KeyOf, LaneRows, ROW_PX, ROWS_WALK_DEFAULT, RowIndex,
+    CountScale, EventLane, EventLaneInput, EventLayers, FlagTable, GroupGlyph, KeyOf, Keyed, LaneRows, ROW_PX, ROWS_WALK_DEFAULT, RowIndex,
     layout, layout_into,
 };
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, Texts, TimeAxis, Viewport, Window};
@@ -89,8 +89,9 @@ fn pieces_track() -> Res<()> {
         pieces::PIECES,
         start.elapsed().as_secs_f64()
     );
-    let key = |o: u64, _: u32, out: &mut String| -> Result<bool, StoreError> {
-        Ok(reads.with_payload(o, |p| pieces::key_of(p).map(|k| out.push_str(k)).is_some())?.unwrap_or(false))
+    let key = |o: u64, _: u32, out: &mut String| -> Result<Keyed, StoreError> {
+        let has = reads.with_payload(o, |p| pieces::key_of(p).map(|k| out.push_str(k)).is_some())?;
+        Ok(Keyed::from(has.unwrap_or(false)))
     };
     let packed = walk_all(&reads, None)?;
     let keyed = walk_all(&reads, Some(&key))?;
