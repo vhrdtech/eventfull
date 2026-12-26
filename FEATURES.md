@@ -5518,6 +5518,25 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
     the guide's code with them, and CI checks the shape file of each program.
   - Where: `docs/modules.md`, `crates/fixtures/eventfull_example_{step,reader}/`, `.github/workflows/ci.yml`.
   - Tested: `eventfull_example_reader/tests/it/` (the reader, the guide), `eventfull_example_step/tests/it/`.
+- ✅ **MOD-24 block-exports**
+  - An export format says per shape which way its samples come: `ShapeKind::Samples` as columns in calls, `ShapeKind::SampleBlocks` as
+    recorded blocks over the block feed. Formats that take columns are unchanged.
+  - A `BlockFormat` is one async function over a `BlockJob`: `samples` gives stretches of samples at their frames with what is missing before
+    them, `OutFile` takes bytes. The same code reads the store directly in the app and the feed in a program.
+  - The kit cuts the chosen span, places the runs on the frames of the track, picks channels, scales where asked, and fails on missing
+    frames that the request did not count, with their range and why: deleted, damaged, dropped or too large.
+  - The bytes come out by numbered calls of `give`, two under way. The app alone opens, writes, syncs and renames files.
+  - Both programs hold a few blocks, however long the recording is.
+  - `Exporter::over_blocks` checks each answer as for columns: place and size of the bytes, files, order, an end before the last block.
+    A module that neither takes nor gives for a minute (`with_idle_max`) is stopped.
+  - The first real format is raw IQ, `sigmf`: `.sigmf-data` in ci8, ci16, ci32, cf32 or cf64, or their real and unsigned forms, and
+    `.sigmf-meta` after SigMF 1.2.6 with a capture per unbroken stretch. The element of the track says whether samples are I/Q pairs.
+  - The check names before the start what SigMF does not keep: a scale, a unit, a rate that is no exact number.
+  - `eventfull_benchmarks -- export-blocks` measures it against columns, with the peak memory of both programs.
+  - Where: `eventfull_export_api/src/{recorded,grid}.rs`, `eventfull_export_module/src/recorded/`, `eventfull_export_host/src/{blocks.rs,recorded/}`,
+    `eventfull_export_program/src/over_link.rs`, `eventfull_export_client/src/program/feed.rs`, `eventfull_export_iq/`.
+  - Tested: `eventfull_export_testkit/src/check_blocks.rs`, which every such format passes; `eventfull_export_iq/tests/it/`, read back by the
+    Python package `sigmf` where it is; `eventfull_export_trial/tests/it/blocks.rs` through a confined program, honest and hostile.
 
 ## Block feed (`FEED`)
 

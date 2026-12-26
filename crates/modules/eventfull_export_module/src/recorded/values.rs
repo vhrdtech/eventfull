@@ -29,7 +29,9 @@ impl Picks {
 
     fn of<'a, T: Copy>(&'a self, values: &'a [T]) -> impl Iterator<Item = T> + 'a {
         // the picks are below the lanes, and the values whole frames
-        values.chunks_exact(self.lanes).flat_map(|frame| self.picked.iter().filter_map(|n| frame.get(*n).copied()))
+        values
+            .chunks_exact(self.lanes)
+            .flat_map(|frame| self.picked.iter().filter_map(|n| frame.get(*n).copied()))
     }
 }
 
@@ -103,7 +105,11 @@ pub(super) fn picked(values: SampleValues, frames: &Range<usize>, picks: &Picks,
 }
 
 fn plain<T: FeedSample + Copy>(values: &[T], picks: &Picks) -> SampleValues {
-    let values: Vec<T> = if picks.is_all() { values.to_vec() } else { picks.of(values).collect() };
+    let values: Vec<T> = if picks.is_all() {
+        values.to_vec()
+    } else {
+        picks.of(values).collect()
+    };
     values.into()
 }
 

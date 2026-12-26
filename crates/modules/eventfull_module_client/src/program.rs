@@ -65,7 +65,15 @@ impl<C: ModuleClient + WwClient> Program<C> {
         let answer_max = contract.answer_max;
         async move {
             let Started { client, running, open } = started.await?;
-            Ok(Self { client, running, open, answer_max, runtime: Handle::current(), attaches: Mutex::new(0), waiting_calls: RwLock::new(()) })
+            Ok(Self {
+                client,
+                running,
+                open,
+                answer_max,
+                runtime: Handle::current(),
+                attaches: Mutex::new(0),
+                waiting_calls: RwLock::new(()),
+            })
         }
     }
 }

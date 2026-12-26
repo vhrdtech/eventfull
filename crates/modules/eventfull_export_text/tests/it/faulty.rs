@@ -1,11 +1,11 @@
 //! Modules that answer against the contract: the export ends, and no file of it stays.
 
 use eventfull_export_host::{ExportError, Exporter, Source};
-use eventfull_export_module::{Module, NoFeed};
 use eventfull_export_module::api::{
     BlockOwned, ExportErrorOwned, ExportModule, FilePlanOwned, JobId, LossKind, LossOwned, NextOwned, PieceOwned, Place, RequestOwned,
     SENTENCE_MAX, STEP_BYTES_MAX, StepOwned, VerdictOwned,
 };
+use eventfull_export_module::{Module, NoFeed};
 use eventfull_export_testkit::{every_kind, on};
 use futures_lite::future::block_on;
 use wire_weaver::CallContext;

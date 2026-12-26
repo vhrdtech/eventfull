@@ -193,7 +193,10 @@ impl Plan {
         for (part, channel) in (0..).zip(&self.channels) {
             let place = Place::Part { track: 0, part };
             if channel.scale.is_some() {
-                losses.push(losses::not_held(place, "the scale. The samples are the stored numbers, and the description names it"));
+                losses.push(losses::not_held(
+                    place,
+                    "the scale. The samples are the stored numbers, and the description names it",
+                ));
             }
             if !channel.unit.is_empty() {
                 losses.push(losses::not_held(place, "the unit, which only the description names"));

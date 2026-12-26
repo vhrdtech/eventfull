@@ -1,8 +1,8 @@
 //! The checks every request passes before its format sees it.
 
 use eventfull_export_api::{
-    AxisOwned, BLOCK_BYTES_MAX, COLUMNS_MAX, ChannelOwned, Clock, FACTS_MAX, FactOwned, FormatInfoOwned, FrameGrid, INPUTS_MAX, Kind, Place, Ratio, RecordedOwned, RequestOwned,
-    ScalarOwned, ShapeKind, ShapeOwned, Stored, TRACKS_MAX, TrackOwned,
+    AxisOwned, BLOCK_BYTES_MAX, COLUMNS_MAX, ChannelOwned, Clock, FACTS_MAX, FactOwned, FormatInfoOwned, FrameGrid, INPUTS_MAX, Kind,
+    Place, Ratio, RecordedOwned, RequestOwned, ScalarOwned, ShapeKind, ShapeOwned, Stored, TRACKS_MAX, TrackOwned,
 };
 
 use crate::{Result, unfit};
@@ -106,7 +106,10 @@ fn recorded(of: &RecordedOwned, (channels, stored): (usize, Stored), place: Plac
         return Err(unfit(place, "Scaled samples go out as 64-bit floats only."));
     }
     if of.inputs.is_empty() || of.inputs.len() > INPUTS_MAX {
-        let reason = format!("The samples come from 1 to {INPUTS_MAX} parts of runs, not {}. Choose a shorter span.", of.inputs.len());
+        let reason = format!(
+            "The samples come from 1 to {INPUTS_MAX} parts of runs, not {}. Choose a shorter span.",
+            of.inputs.len()
+        );
         return Err(unfit(place, reason));
     }
     if of.inputs.iter().any(|input| input.first_item >= input.end_item) {

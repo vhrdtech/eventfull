@@ -8,10 +8,10 @@ use super::{gaps, written};
 const READ: &str = "
 import sys
 import sigmf
-f = sigmf.fromfile(sys.argv[1])
+f = sigmf.fromfile(sys.argv[1], autoscale=False)
 f.validate()
 print(f.datatype, f.sample_count, int(f.sample_rate), len(f.get_captures()))
-x = f.read_samples(autoscale=False)
+x = f.read_samples()
 print(int(x[0].real), int(x[0].imag), int(x[-1].real), int(x[-1].imag))
 ";
 

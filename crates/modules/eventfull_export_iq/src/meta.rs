@@ -43,7 +43,10 @@ impl Plan {
         for (n, capture) in captures.iter().enumerate() {
             let Capture { sample_start, frame } = capture;
             let comma = if n == 0 { "" } else { "," };
-            put(&mut out, format_args!("{comma}\n    {{\"core:sample_start\": {sample_start}, \"core:global_index\": {frame}"));
+            put(
+                &mut out,
+                format_args!("{comma}\n    {{\"core:sample_start\": {sample_start}, \"core:global_index\": {frame}"),
+            );
             let tick = self.grid.tick(*frame).filter(|_| self.clock.wall_zero.is_some());
             if let Some(time) = tick.and_then(|tick| words.text(Cell::Time(tick))) {
                 put(&mut out, format_args!(", \"core:datetime\": \"{time}\""));

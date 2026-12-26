@@ -42,7 +42,12 @@ fn export(track: &StoredTrack) -> Result<Written, ExportError> {
     let files = targets(&folder.path().join("take 1.sigmf-data"), &verdict);
     block_on(exporter.export(&order, &mut sources, &files, &|_| ControlFlow::Continue(())))?;
     let read = |n: usize| std::fs::read(&files[n]).unwrap();
-    Ok(Written { data: read(0), meta: serde_json::from_slice(&read(1)).unwrap(), files, folder })
+    Ok(Written {
+        data: read(0),
+        meta: serde_json::from_slice(&read(1)).unwrap(),
+        files,
+        folder,
+    })
 }
 
 fn written(track: &StoredTrack) -> Written {
@@ -55,7 +60,10 @@ fn gaps() -> Take {
     let at = |frame: i64| 5_000 + frame * 1000;
     Take {
         chunk: 2,
-        runs: vec![vec![(at(0), iq(1, 5)), (at(7), iq(6, 3))], vec![(at(11), iq(9, 4)), (at(17), iq(13, 1))]],
+        runs: vec![
+            vec![(at(0), iq(1, 5)), (at(7), iq(6, 3))],
+            vec![(at(11), iq(9, 4)), (at(17), iq(13, 1))],
+        ],
         ..Take::of(Parts::Iq, 1, 1_000_000, Vec::<i16>::new())
     }
 }
@@ -106,17 +114,21 @@ fn the_description_names_the_version_the_hash_and_the_origin() {
 fn each_unbroken_stretch_is_a_capture() {
     let Written { data, meta, .. } = written(&gaps().in_memory());
     assert_eq!(data, bytes((1..14).flat_map(|n| [n, -n])), "missing frames are left out, not filled");
-    let capture = |start: u64, frame: u64, time: &str| {
-        json!({"core:sample_start": start, "core:global_index": frame, "core:datetime": format!("2025-11-15T09:46:40.{time}Z")})
-    };
-    let captures = [capture(0, 0, "000005"), capture(5, 7, "000012"), capture(8, 11, "000016"), capture(12, 17, "000022")];
+    let capture = |start: u64, frame: u64, time: &str| json!({"core:sample_start": start, "core:global_index": frame, "core:datetime": format!("2025-11-15T09:46:40.{time}Z")});
+    let captures = [
+        capture(0, 0, "000005"),
+        capture(5, 7, "000012"),
+        capture(8, 11, "000016"),
+        capture(12, 17, "000022"),
+    ];
     assert_eq!(meta["captures"], json!(captures));
 }
 
 #[test]
 fn a_chosen_span_of_several_runs_and_a_channel_are_cut_out() {
     // two channels, of which the second is wanted: 10n and its negative
-    let pairs = |from: i16, count: i16| SampleValues::from((from..from + count).flat_map(|n| [n, -n, 10 * n, -10 * n]).collect::<Vec<i16>>());
+    let pairs =
+        |from: i16, count: i16| SampleValues::from((from..from + count).flat_map(|n| [n, -n, 10 * n, -10 * n]).collect::<Vec<i16>>());
     let take = Take {
         chunk: 3,
         runs: vec![vec![(0, pairs(1, 8))], vec![(10_000, pairs(9, 8))]],
@@ -129,7 +141,9 @@ fn a_chosen_span_of_several_runs_and_a_channel_are_cut_out() {
     // frames 4 to 13 of the recording, of which 8 and 9 lie between the runs
     (recorded.inputs[0].first_item, recorded.inputs[1].end_item) = (4, 3);
     (*frames, *missing) = (Some(9), Some(2));
-    let ShapeOwned::SampleBlocks { first, .. } = &mut track.track.shape else { panic!() };
+    let ShapeOwned::SampleBlocks { first, .. } = &mut track.track.shape else {
+        panic!()
+    };
     *first = 4000;
     let Written { data, meta, .. } = written(&track);
     assert_eq!(data, bytes((5..12).flat_map(|n| [10 * n, -10 * n])));
@@ -152,7 +166,9 @@ fn what_the_file_does_not_keep_is_said_before() {
     let channel = &mut track.shape().2[0];
     channel.scale = Some(Scale { factor_num: 1, factor_den: 1000, offset_num: 0, offset_den: 1 });
     "V".clone_into(&mut channel.unit);
-    let ShapeOwned::SampleBlocks { rate, .. } = &mut track.track.shape else { panic!() };
+    let ShapeOwned::SampleBlocks { rate, .. } = &mut track.track.shape else {
+        panic!()
+    };
     rate.den = 3;
     let module = module();
     let sources: [Box<dyn BlockSource>; 1] = [Box::new(track)];
@@ -161,13 +177,26 @@ fn what_the_file_does_not_keep_is_said_before() {
     let verdict = block_on(exporter.check(&order(&module, "sigmf", ""), &sources)).unwrap();
     let losses: Vec<_> = verdict.losses.iter().map(|loss| (loss.place, loss.kind)).collect();
     let part = Place::Part { track: 0, part: 0 };
-    assert_eq!(losses, [(Place::Track(0), LossKind::Rounded), (part, LossKind::NotHeld), (part, LossKind::NotHeld)]);
+    assert_eq!(
+        losses,
+        [
+            (Place::Track(0), LossKind::Rounded),
+            (part, LossKind::NotHeld),
+            (part, LossKind::NotHeld)
+        ]
+    );
 }
 
 #[test]
 fn a_scale_for_each_run_goes_out_as_floats() {
-    let mut track = Take { scales: vec![Magnitude::pow10(-3), Magnitude::pow10(-6)], ..gaps() }.in_memory();
-    let ShapeOwned::SampleBlocks { stored, recorded, .. } = &mut track.track.shape else { panic!() };
+    let mut track = Take {
+        scales: vec![Magnitude::pow10(-3), Magnitude::pow10(-6)],
+        ..gaps()
+    }
+    .in_memory();
+    let ShapeOwned::SampleBlocks { stored, recorded, .. } = &mut track.track.shape else {
+        panic!()
+    };
     (*stored, recorded.is_scaled) = (Stored::F64, true);
     let Written { data, meta, .. } = written(&track);
     let values: Vec<f64> = data.as_chunks().0.iter().map(|bytes| f64::from_le_bytes(*bytes)).collect();
@@ -180,6 +209,8 @@ fn a_scale_for_each_run_goes_out_as_floats() {
 fn integers_of_64_bits_are_refused_with_a_reason() {
     let track = Take::of(Parts::Real, 1, 1000, vec![1_i64, 2]).in_memory();
     let answered = export(&track).map(|_| ());
-    let Err(ExportError::Module(ExportErrorOwned::Unfit { reason, .. })) = answered else { panic!("{answered:?}") };
+    let Err(ExportError::Module(ExportErrorOwned::Unfit { reason, .. })) = answered else {
+        panic!("{answered:?}")
+    };
     assert!(reason.contains("64-bit"), "{reason}");
 }

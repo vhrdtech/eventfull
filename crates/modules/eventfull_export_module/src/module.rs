@@ -5,8 +5,8 @@ use core::pin::pin;
 use core::task::Poll;
 
 use eventfull_export_api::{
-    BlockOwned, CONTRACT, ExportErrorOwned, ExportModule, FILES_MAX, FormatInfoOwned, FormatsOwned, JobId, LOSSES_MAX, LossKind, LossOwned, NextOwned,
-    Place, RequestOwned, STEP_BYTES_MAX, ShapeKind, StepOwned, TrackOwned, VerdictOwned, sentence,
+    BlockOwned, CONTRACT, ExportErrorOwned, ExportModule, FILES_MAX, FormatInfoOwned, FormatsOwned, JobId, LOSSES_MAX, LossKind, LossOwned,
+    NextOwned, Place, RequestOwned, STEP_BYTES_MAX, ShapeKind, StepOwned, TrackOwned, VerdictOwned, sentence,
 };
 use eventfull_module_api::{NeedsOwned, PermissionKindOwned, ShapeOwned};
 use eventfull_module_kit::{About, Describes, JOBS_MAX, Jobs, Level};
@@ -179,7 +179,10 @@ impl Module {
     }
 
     fn checked(&self, request: &RequestOwned) -> Result<(Any<'_>, VerdictOwned)> {
-        let format = self.every_format().find(|format| format.info().id == request.format).ok_or(ExportErrorOwned::NoFormat)?;
+        let format = self
+            .every_format()
+            .find(|format| format.info().id == request.format)
+            .ok_or(ExportErrorOwned::NoFormat)?;
         request::check(&format.info(), request)?;
         let is_block = |track: &TrackOwned| track.shape.kind() == Some(ShapeKind::SampleBlocks);
         if request.tracks.iter().any(|track| is_block(track) != matches!(format, Any::Blocks(_))) {

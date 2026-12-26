@@ -4,8 +4,8 @@
 use core::cell::Cell;
 use core::ops::ControlFlow;
 use std::io::SeekFrom;
-use std::time::Duration;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use eventfull_export_api::{
     BLOCK_BYTES_MAX, BlockOwned, DataOwned, ExportErrorOwned, ExportModuleDyn, FactOwned, JobId, LossOwned, NextOwned, Place, RequestOwned,
@@ -163,9 +163,7 @@ impl<'a> Exporter<'a> {
         }
         let answered = self.module.check(self.cx, request.clone()).await;
         let mut verdict = answer::verdict(answered.map_err(|e| refused(e, &request))?, &request)?;
-        let own = (0_u16..)
-            .zip(losses)
-            .flat_map(|(n, losses)| losses.into_iter().map(move |loss| of_track(loss, n)));
+        let own = (0_u16..).zip(losses).flat_map(|(n, losses)| losses.into_iter().map(move |loss| of_track(loss, n)));
         verdict.losses.splice(0..0, own);
         Ok(verdict)
     }

@@ -119,13 +119,7 @@ impl BlockJob {
                 inputs.extend(recorded.inputs.iter().map(|input| (n, *input)));
             }
         }
-        Self {
-            request: Arc::new(request),
-            files,
-            desk,
-            inputs,
-            reading: None,
-        }
+        Self { request: Arc::new(request), files, desk, inputs, reading: None }
     }
 
     /// What is exported.
@@ -194,7 +188,9 @@ impl BlockJob {
     ///
     /// The host brings something else.
     pub async fn next_input(&mut self) -> Result<Option<InputItems>> {
-        let Some((track, input)) = self.inputs.pop_front() else { return Ok(None) };
+        let Some((track, input)) = self.inputs.pop_front() else {
+            return Ok(None);
+        };
         let items = poll_fn(|cx| self.desk.poll_take(cx)).await;
         Ok(Some(InputItems { track, input, items, files: self.files.clone() }))
     }
@@ -210,7 +206,10 @@ pub struct InputItems {
 
 impl fmt::Debug for InputItems {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("InputItems").field("track", &self.track).field("input", &self.input).finish_non_exhaustive()
+        f.debug_struct("InputItems")
+            .field("track", &self.track)
+            .field("input", &self.input)
+            .finish_non_exhaustive()
     }
 }
 

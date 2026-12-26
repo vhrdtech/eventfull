@@ -42,7 +42,12 @@ impl BlockWork {
     }
 
     /// The answer to call `nth`, once there are enough bytes for it, or once its `patience` is over.
-    pub(crate) fn poll_give(&mut self, cx: &mut Context<'_>, nth: u32, patience: impl FnOnce(&mut Context<'_>) -> Poll<()>) -> Poll<Result<StepOwned>> {
+    pub(crate) fn poll_give(
+        &mut self,
+        cx: &mut Context<'_>,
+        nth: u32,
+        patience: impl FnOnce(&mut Context<'_>) -> Poll<()>,
+    ) -> Poll<Result<StepOwned>> {
         match nth.checked_sub(self.next) {
             Some(0) => {}
             Some(ahead) if ahead < GIVES_MAX => {
