@@ -8,6 +8,8 @@
 //! - [HeldTable]: a table whose rows are in memory: a cut through a grid, a difference of two tables, a paste.
 //! - [GridSource]: a grid to read: its [Axis]es, its quantity, and its cells by [CellBox].
 //! - [stored]: what a project keeps at a path under `data/`: the run with the cells, the columns and the conditions.
+//! - [TableWriter] and [write_grid]: a table and a grid put into a store.
+//! - [open]: a table or grid kept in a project.
 //! - [RowSet]: rows picked, as few ranges as they need.
 //!
 //! # Rows
@@ -52,8 +54,13 @@ pub use held::HeldTable;
 #[cfg(feature = "fakes")]
 pub use memory::{MemoryGrid, MemoryTable};
 pub use model::{COLUMNS_MAX, Column, ColumnKind, Columns, NAME_BYTES_MAX, Role};
-pub use page::{CELLS_MAX, Page};
+pub use page::{CELLS_MAX, Page, READ_BYTES_MAX};
+pub use read::{OpenDataset, StoredCells, StoredRows, open, open_version, unlisted_runs};
 pub use rows::RowSet;
 pub use source::{SCAN_ROWS, TableSource, TableState, scan};
 pub use unit::Unit;
 pub use values::{Cell, Date, Values};
+pub use write::{
+    GRID_CELLS_MAX, MISSING_FLAG, NewGrid, NewTable, TEXT_BYTES_MAX, TableDraft, TableWriter, WholeTable, WriteError, list_tables,
+    write_grid,
+};

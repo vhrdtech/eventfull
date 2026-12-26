@@ -12,12 +12,13 @@ use ww_tape::chunk::{chunk_len, write_chunk};
 use ww_tape::payloads::EncodedPayloads;
 use ww_tape::times::{EncodedRelation, EncodedTimes};
 use ww_tape::{
-    BlockId, BlockKind, ChunkError, ChunkHead, Codec, ColumnKind, ColumnSpec, EndMode, ItemNum, RelationSet, SampleError, SeriesError,
-    SeriesGrid, SessionTag, TileCoords, TrackNum,
+    BlockId, BlockKind, ChunkError, ChunkHead, Codec, ColumnKind, ColumnSpec, EndMode, ItemNum, Ratio64, RelationSet, SampleError,
+    SampleShape, SeriesError, SeriesGrid, SessionTag, TileCoords, TrackNum,
 };
 
 use crate::batch::{EventItems, News};
 use crate::error::Wrong;
+use crate::flags::SampleFlags;
 use crate::form::{TrackForm, TrackShape};
 use crate::receiver::check;
 use crate::sender::frame_max;
@@ -27,6 +28,9 @@ use crate::values::{FeedSample, SampleValues, with_values};
 /// The items of one block, at most: a series chunk counts them in 16 bits, and an events block of as many still
 /// unpacks in a blink.
 const BLOCK_ITEMS_MAX: usize = 65_535;
+
+/// The most that the head and the ends of a block with one item take, in bytes, or those of a block of samples.
+pub(crate) const BLOCK_HEAD_MAX: usize = 1024;
 
 /// The most one block may be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -220,60 +224,94 @@ impl Cutter {
         Ok(cutting.out)
     }
 
-    /// `values`, whole samples on `grid`, the first numbered `first_item`, as blocks of raw columns.
-    pub fn samples<T: FeedSample>(
+    /// [flagged](Self::flagged) samples without flags.
+    pub fn samples<T: FeedSample>(&mut self, form: &TrackForm, at: (ItemNum, SeriesGrid), values: &[T]) -> Result<Cut, CutError> {
+        self.flagged(form, at, values, &SampleFlags::default())
+    }
+
+    /// `values`, whole samples on `grid`, the first numbered `first_item`, as blocks of raw columns, each block with the
+    /// `flags` of its samples.
+    ///
+    /// A block ends before a run of flags that a chunk has no room for. A sample that fits a block, but not beside its
+    /// flags, is too large.
+    pub fn flagged<T: FeedSample>(
         &mut self,
         form: &TrackForm,
         (first_item, grid): (ItemNum, SeriesGrid),
         values: &[T],
+        flags: &SampleFlags,
     ) -> Result<Cut, CutError> {
-        let TrackShape::Series { shape, period } = &form.shape else {
-            return Err(CutError::Kind(form.number));
-        };
+        let (shape, _, lanes) = series_of(form)?;
         if shape.element.scalar() != T::SCALAR {
             return Err(CutError::Kind(form.number));
         }
-        let lanes = shape.lanes().and_then(|n| usize::try_from(n).ok()).filter(|n| *n > 0);
-        let lanes = lanes.ok_or(CutError::Kind(form.number))?;
-        if !values.len().is_multiple_of(lanes) {
+        let count = values.len() / lanes;
+        if !values.len().is_multiple_of(lanes) || flags.end() > count {
             return Err(CutError::Uneven(form.number));
         }
-        // a sample takes no more raw than unpacked, and the head of a block takes less than 1 KiB
+        // a sample takes no more raw than unpacked
         let sample = lanes.saturating_mul(size_of::<T>()).max(1);
-        let most = (self.limits.block_max.saturating_sub(1024).min(self.limits.unpacked_max) / sample).min(BLOCK_ITEMS_MAX);
-        if most == 0 && !values.is_empty() {
-            let items = first_item..numbered(form, first_item, values.len() / lanes)?;
-            return Ok(vec![CutPart::TooLarge { track: form.number, items }]);
-        }
-        let mut out = Vec::new();
-        let mut at = first_item;
-        for part in values.chunks(most.saturating_mul(lanes).max(1)) {
-            let count = u32::try_from(part.len() / lanes).unwrap_or(u32::MAX);
-            let mut column = vec![0; ww_tape::samples::max_encoded_len(Codec::RAW, *shape, part.len() / lanes).map_err(CutError::Samples)?];
-            let len = ww_tape::samples::encode(Codec::RAW, *shape, part, &mut column).map_err(CutError::Samples)?;
-            column.truncate(len);
-            let (first_tick, last_tick) = grid.chunk_ticks(*period, at, count).map_err(CutError::Grid)?;
-            let head = ChunkHead {
-                kind: BlockKind::Series,
-                track_id: form.id,
-                track_number: form.number,
-                first_item: at,
-                count,
-                first_tick,
-                last_tick,
-                latest_end: last_tick,
-                time_mode: 0,
-                end_mode: EndMode::Absent,
-                grid: Some(grid),
-                tile: TileCoords::NONE,
-                level: 0,
+        let room = self.limits.block_max.saturating_sub(BLOCK_HEAD_MAX);
+        let most = (room.min(self.limits.unpacked_max) / sample).min(BLOCK_ITEMS_MAX);
+        let mut out = Cut::new();
+        let mut from = 0;
+        while from < count {
+            let end = if most == 0 {
+                from
+            } else {
+                flags.block_end(from..from.saturating_add(most).min(count), room, sample)
             };
-            let spec = ColumnSpec { kind: ColumnKind::Samples, codec: Codec::RAW, param: 0, len };
-            let block = self.block(&head, &[(spec, &column)])?;
-            at = block.next_item;
+            let at = numbered(form, first_item, from)?;
+            if end == from {
+                // neither does the rest of its run fit, or any sample
+                from = if most == 0 { count } else { flags.run_end(from) };
+                too_large(&mut out, form.number, at..numbered(form, first_item, from)?);
+                continue;
+            }
+            let part = values.get(from.saturating_mul(lanes)..end.saturating_mul(lanes)).unwrap_or_default();
+            let block = self.series_block(form, (at, grid), part, &flags.column(from..end))?;
             out.push(CutPart::Block(block));
+            from = end;
         }
         Ok(out)
+    }
+
+    /// The block of the samples `part`, the first numbered `at` on `grid`, with the flags column `flags`, empty for none.
+    fn series_block<T: FeedSample>(
+        &mut self,
+        form: &TrackForm,
+        (at, grid): (ItemNum, SeriesGrid),
+        part: &[T],
+        flags: &[u8],
+    ) -> Result<SupplyBlock, CutError> {
+        let (shape, period, lanes) = series_of(form)?;
+        let samples = part.len() / lanes;
+        let count = u32::try_from(samples).unwrap_or(u32::MAX);
+        let mut column = vec![0; ww_tape::samples::max_encoded_len(Codec::RAW, shape, samples).map_err(CutError::Samples)?];
+        let len = ww_tape::samples::encode(Codec::RAW, shape, part, &mut column).map_err(CutError::Samples)?;
+        column.truncate(len);
+        let (first_tick, last_tick) = grid.chunk_ticks(period, at, count).map_err(CutError::Grid)?;
+        let head = ChunkHead {
+            kind: BlockKind::Series,
+            track_id: form.id,
+            track_number: form.number,
+            first_item: at,
+            count,
+            first_tick,
+            last_tick,
+            latest_end: last_tick,
+            time_mode: 0,
+            end_mode: EndMode::Absent,
+            grid: Some(grid),
+            tile: TileCoords::NONE,
+            level: 0,
+        };
+        let spec = |kind, codec, len| ColumnSpec { kind, codec, param: 0, len };
+        let mut columns = vec![(spec(ColumnKind::Samples, Codec::RAW, len), column.as_slice())];
+        if !flags.is_empty() {
+            columns.push((spec(ColumnKind::Flags, Codec::FLAG_RUNS, flags.len()), flags));
+        }
+        self.block(&head, &columns)
     }
 
     /// `items` of `chunk`, as blocks. The chunk is of the track of `form`, whatever number it gives it.
@@ -316,17 +354,25 @@ impl Cutter {
                 let rest = batch.items.part(skip..batch.items.len()).ok_or_else(not_items)?;
                 self.events(form, items.start, &rest)
             }
-            News::Samples(batch) => {
-                let lanes = usize::try_from(batch.shape.lanes().unwrap_or(0)).unwrap_or(usize::MAX);
-                self.values(form, (items.start, batch.grid), &batch.values, skip.saturating_mul(lanes))
-            }
+            News::Samples(batch) => self.values(form, (items.start, batch.grid), (&batch.values, &batch.flags), skip),
             _ => Err(not_items()),
         }
     }
 
-    /// [samples](Self::samples) of the numbers of `values` from `skip` on.
-    pub fn values(&mut self, form: &TrackForm, at: (ItemNum, SeriesGrid), values: &SampleValues, skip: usize) -> Result<Cut, CutError> {
-        with_values!(values, v => self.samples(form, at, v.get(skip..).unwrap_or_default()))
+    /// [flagged](Self::flagged) samples of `values` with their `flags`, from sample `skip` on, which `at` is of.
+    pub fn values(
+        &mut self,
+        form: &TrackForm,
+        at: (ItemNum, SeriesGrid),
+        (values, flags): (&SampleValues, &SampleFlags),
+        skip: usize,
+    ) -> Result<Cut, CutError> {
+        if skip == 0 {
+            return with_values!(values, v => self.flagged(form, at, v, flags));
+        }
+        let (_, _, lanes) = series_of(form)?;
+        let flags = flags.part(skip..flags.end().max(skip));
+        with_values!(values, v => self.flagged(form, at, v.get(skip.saturating_mul(lanes)..).unwrap_or_default(), &flags))
     }
 
     /// The block of `head` and `columns`.
@@ -382,10 +428,7 @@ impl EventCut<'_> {
         }
         if range.len() < 2 {
             let (item, next) = (self.number(range.start)?, self.number(range.end)?);
-            match self.out.last_mut() {
-                Some(CutPart::TooLarge { items, .. }) => items.end = next,
-                _ => self.out.push(CutPart::TooLarge { track: self.form.number, items: item..next }),
-            }
+            too_large(&mut self.out, self.form.number, item..next);
             return Ok(());
         }
         let mid = range.start + range.len() / 2;
@@ -438,6 +481,23 @@ impl EventCut<'_> {
     fn number(&self, item: usize) -> Result<ItemNum, CutError> {
         numbered(self.form, self.first_item, item)
     }
+}
+
+/// Says after `out` that each of `items` of `track` is too large, neighbours together.
+fn too_large(out: &mut Cut, track: TrackNum, items: Range<ItemNum>) {
+    match out.last_mut() {
+        Some(CutPart::TooLarge { items: before, .. }) => before.end = items.end,
+        _ => out.push(CutPart::TooLarge { track, items }),
+    }
+}
+
+/// The shape and the period of a series track and the numbers of one of its samples, never 0.
+fn series_of(form: &TrackForm) -> Result<(SampleShape, Ratio64, usize), CutError> {
+    let TrackShape::Series { shape, period } = &form.shape else {
+        return Err(CutError::Kind(form.number));
+    };
+    let lanes = shape.lanes().and_then(|n| usize::try_from(n).ok()).filter(|n| *n > 0);
+    Ok((*shape, *period, lanes.ok_or(CutError::Kind(form.number))?))
 }
 
 /// The number of item `at` of those from `first_item` on.

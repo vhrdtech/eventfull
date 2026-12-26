@@ -30,6 +30,8 @@ mod replay;
 mod scan;
 mod shared;
 
+use replay::Undos;
+
 pub use refuse::{StateRefused, UnsureState};
 
 /// How far a [check] is, in bytes of the project.
@@ -59,6 +61,9 @@ pub struct Check {
     /// Places in the file with bytes that are no good block, where the entries around them show that none is missing:
     /// recorded data is damaged there
     pub damaged_data: u64,
+    /// Bytes of attachments no entry names: of puts a crash or a cancel ended before their entry, or that are still under
+    /// way, and of bytes put again. No damage: the next compact frees them
+    pub unnamed_bytes: u64,
     /// Runs of an older build that share a clock with other runs, where the clock or a map from it was defined
     /// differently again: their times may be read by what another run said. A definition replaced is still in the
     /// file, as long as the piece it lies in: the newest of its number before the first track of the run
@@ -71,6 +76,9 @@ pub struct Check {
     pub since_piece: Option<usize>,
     /// The objects of a state that are not what the entries make them
     pub differs: Vec<Differs>,
+    /// The objects of a state that are what an older build made of the entries, where this one makes something else:
+    /// after an undo of what was undone and redone before. No damage; the state holds every call
+    pub made_by_older: Vec<Differs>,
     /// Calls that name others in a way that can't be told, or that the full state refuses: made on a poorer state.
     /// A person decides about them
     pub conflicts: Vec<Conflict>,
@@ -144,7 +152,7 @@ impl ObjectKind {
             SlotKey::Reference(_) => Some(Self::Reference),
             SlotKey::Absorbed(_) => Some(Self::Copy),
             SlotKey::Blob(_) => Some(Self::Attachment),
-            SlotKey::Path(_) => Some(Self::Path),
+            SlotKey::PathVersion(_) => Some(Self::Path),
             _ => None,
         }
     }
@@ -224,6 +232,8 @@ pub struct Conflict {
 pub enum Undecided {
     /// The project's first pieces are gone, their entries with them: trimmed or pruned
     FirstPiecesGone,
+    /// Of the state that is all there is of those pieces, slots that don't read or break a rule: an open leaves them out
+    SlotsLost { slots: u64 },
     /// Bytes that are no good block, with good ones after them
     Damage { places: u64, first: String },
     /// Entries of a newer eventfull, which this one doesn't read
@@ -300,10 +310,17 @@ fn compare(
         ProjectModel::new(project)
     } else {
         undecided.push(Undecided::FirstPiecesGone);
-        let slots = decoded(scan.before.as_ref().unwrap_or(&scan.slots));
-        ProjectModel::from_slots(project, slots).map_err(|_unlike| StoreError::Refused(Refused::StateNotHeld))?
+        let raw = scan.before.as_ref().unwrap_or(&scan.slots);
+        let slots = decoded(raw);
+        let unread = raw.len().saturating_sub(slots.len()) as u64;
+        let start = ProjectModel::from_held_slots(project, slots);
+        let slots = start.slots_left_out().saturating_add(unread);
+        if slots > 0 {
+            undecided.push(Undecided::SlotsLost { slots });
+        }
+        start
     };
-    let replay = replay::replay(scan, start, resolver);
+    let replay = replay::replay(scan, start.clone(), resolver, Undos::AsOpened);
     let damaged = scan.damaged_entries();
     if let Some(first) = damaged.first() {
         undecided.push(Undecided::Damage { places: damaged.len() as u64, first: first.what.clone() });
@@ -339,8 +356,10 @@ fn compare(
         runs: scan.entries.iter().filter(|e| matches!(e.entry.call, CallOwned::Began(_))).count() as u64,
         runs_when_opened: opened.as_ref().map_or(0, |m| m.state.runs.len() as u64),
         damaged_data: (scan.damage.len() - damaged.len()) as u64,
+        unnamed_bytes: scan.parts.unnamed_bytes(replay.model.state.blobs.values()),
         clocks_redefined: scan.shared.redefined(),
         differs: Vec::new(),
+        made_by_older: Vec::new(),
         conflicts: replay
             .unsettled
             .iter()
@@ -360,7 +379,11 @@ fn compare(
             .map(|(i, e)| call_at(i, e))
             .collect(),
     };
-    let differs = differs(&replay, in_file, opened.as_ref());
+    let mut differs = differs(&replay, in_file.as_ref(), opened.as_ref());
+    if !differs.is_empty() {
+        let older = replay::replay(scan, start, resolver, Undos::AsOlderBuilds);
+        (check.made_by_older, differs) = split_older(differs, &self::differs(&older, in_file.as_ref(), opened.as_ref()));
+    }
     // what an open lacks for want of another project is not lost, and what the state holds of entries the file lost
     // is no fault of the state
     let refused: BTreeSet<u64> = check.conflicts.iter().map(|c| c.call.entry).collect();
@@ -401,7 +424,10 @@ fn decoded(raw: &BTreeMap<Vec<u8>, Vec<u8>>) -> BTreeMap<SlotKey, SlotOwned> {
 fn objects(made: &ProjectModel, in_file: Option<&BTreeMap<SlotKey, SlotOwned>>, opened: Option<&ProjectModel>) -> Vec<Objects> {
     let count = |keys: &mut dyn Iterator<Item = SlotKey>| -> BTreeMap<ObjectKind, u64> {
         let mut n = BTreeMap::new();
-        keys.filter_map(|k| ObjectKind::of(&k)).for_each(|k| *n.entry(k).or_insert(0) += 1);
+        // a path has a slot for each of its versions
+        let mut paths = BTreeSet::new();
+        let first = |k: &SlotKey| !matches!(k, SlotKey::PathVersion(v) if !paths.insert(v.path));
+        keys.filter(first).filter_map(|k| ObjectKind::of(&k)).for_each(|k| *n.entry(k).or_insert(0) += 1);
         n
     };
     let of_model = |m: &ProjectModel| count(&mut m.slots().into_iter().map(|(k, _)| k));
@@ -511,8 +537,18 @@ impl CallAt {
     }
 }
 
+/// `differs` parted into the objects that are as older builds make them and the others; `from_older` are those not as
+/// older builds make them.
+fn split_older(differs: Vec<Differs>, from_older: &[Differs]) -> (Vec<Differs>, Vec<Differs>) {
+    let from_older: BTreeMap<SlotKey, &Differs> = from_older.iter().map(|d| (d.object, d)).collect();
+    differs.into_iter().partition(|d| {
+        let unlike_both = |o: &Differs| (d.in_file && o.in_file) || (d.when_opened && o.when_opened);
+        !from_older.get(&d.object).is_some_and(|o| unlike_both(o))
+    })
+}
+
 /// The objects of the state in the file and of the one an open reads that are not as `replay` makes them.
-fn differs(replay: &replay::Replay, in_file: Option<BTreeMap<SlotKey, SlotOwned>>, opened: Option<&ProjectModel>) -> Vec<Differs> {
+fn differs(replay: &replay::Replay, in_file: Option<&BTreeMap<SlotKey, SlotOwned>>, opened: Option<&ProjectModel>) -> Vec<Differs> {
     // places are counted anew where a writer's model lacked calls: they say nothing of the state then
     let normal = |slots: BTreeMap<SlotKey, SlotOwned>| -> BTreeMap<SlotKey, SlotOwned> {
         if replay.places_again {
@@ -528,7 +564,7 @@ fn differs(replay: &replay::Replay, in_file: Option<BTreeMap<SlotKey, SlotOwned>
         state.retain(|_, v| !is_empty(v));
         made.keys().chain(state.keys()).filter(|k| made.get(k) != state.get(k)).copied().collect()
     };
-    let file = in_file.map(unlike).unwrap_or_default();
+    let file = in_file.cloned().map(unlike).unwrap_or_default();
     let open = opened.map(|m| unlike(m.slots().into_iter().collect())).unwrap_or_default();
     file.union(&open)
         .map(|k| Differs {
@@ -560,6 +596,7 @@ fn without_places(mut slot: SlotOwned) -> SlotOwned {
             i.versions.iter_mut().for_each(|v| clear(&mut v.by));
         }
         SlotOwned::Pin(p) => clear(&mut p.by),
+        SlotOwned::PathVersion(v) => clear(&mut v.by),
         SlotOwned::Reference(r) => r.first = r.first.map(|_| 0),
         _ => {}
     }

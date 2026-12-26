@@ -2,6 +2,7 @@
 //! bytes they name; the wire version their file states.
 
 use eventfull_core::*;
+use shrink_wrap::SerializeShrinkWrapOwned;
 
 use crate::entries::{ACTOR, PROJECT};
 use crate::model::{assert_same, begun};
@@ -181,6 +182,29 @@ fn a_run_a_path_names_is_not_deleted() {
     assert_eq!(m.apply(Tick(0), ACTOR, &again).expect_err("hidden"), Refusal::Hidden { run: run(1) });
 }
 
+/// A run that only an older version names is needed, also of a removed path and after a cut; one of a put taken back is not.
+#[test]
+fn a_run_of_every_version_is_needed() {
+    let mut m = begun();
+    apply(&mut m, &CallOwned::Began(TracksOwned { run: run(4), tracks: Vec::new() }));
+    for (path, n) in [("data/a", 1), ("data/a", 2), ("data/b", 3)] {
+        apply(&mut m, &edit(vec![put_value(path, typed_value(n, vec![run(n)]))]));
+    }
+    apply(&mut m, &edit(vec![remove("data/b")]));
+    let of = apply(&mut m, &edit(vec![put_value("data/c", typed_value(4, vec![run(4)]))]));
+    let needed = |m: &ProjectModel| m.runs_of_paths().into_iter().collect::<Vec<_>>();
+    assert_eq!(needed(&m), [run(1), run(2), run(3), run(4)]);
+    let paths = |m: &ProjectModel| [1, 2, 3, 4].map(|n| m.path_needing_run(run(n)).map(str::to_owned));
+    let named = |path: &str| Some(path.to_owned());
+    assert_eq!(paths(&m), [named("data/a"), named("data/a"), named("data/b"), named("data/c")]);
+    let with: Vec<Option<String>> = m.runs_with_paths().into_values().map(|path| Some(path.to_owned())).collect();
+    assert_eq!(with, paths(&m), "the same paths, all at once");
+    apply(&mut m, &CallOwned::Undo(Undo { of }));
+    assert_eq!(needed(&m), [run(1), run(2), run(3)]);
+    assert_eq!(paths(&m), [named("data/a"), named("data/a"), named("data/b"), None]);
+    assert_eq!(needed(&m.compacted()), [run(1), run(2), run(3)], "after a cut");
+}
+
 #[test]
 fn a_value_names_only_runs_and_bytes_the_project_holds_or_those_it_named() {
     let mut m = begun();
@@ -189,7 +213,7 @@ fn a_value_names_only_runs_and_bytes_the_project_holds_or_those_it_named() {
     assert_eq!(m.check_attachments(&of_run(9)), Err(Refusal::Missing(Missing::Run(run(9)))));
     let file = edit(vec![put_value("files/a", of_blob(1))]);
     assert_eq!(m.check_attachments(&file), Err(Refusal::Missing(Missing::Blob(blob(1)))));
-    apply(&mut m, &CallOwned::PutBlob(StoredBlob { blob: blob(1), value: 0, parts: 2 }));
+    apply(&mut m, &CallOwned::PutBlob(StoredBlob { blob: blob(1), value: 0, parts: 2, lane: 0 }));
     assert_eq!(m.check_attachments(&file), Ok(()));
     apply(&mut m, &file);
     apply(&mut m, &CallOwned::DropBlobs(DropBlobsOwned { hashes: vec![blob(1).hash] }));
@@ -207,7 +231,7 @@ fn a_value_names_only_runs_and_bytes_the_project_holds_or_those_it_named() {
 fn bytes_of_every_version_are_needed() {
     let mut m = ProjectModel::new(PROJECT);
     for n in 1..=3 {
-        apply(&mut m, &CallOwned::PutBlob(StoredBlob { blob: blob(n), value: u64::from(n), parts: 2 }));
+        apply(&mut m, &CallOwned::PutBlob(StoredBlob { blob: blob(n), value: u64::from(n), parts: 2, lane: 0 }));
     }
     apply(&mut m, &edit(vec![put_value("files/a", of_blob(1))]));
     let beside = PathValueOwned { blobs: vec![blob(3)], ..of_blob(2) };
@@ -228,23 +252,128 @@ fn a_file_with_a_path_states_the_newest_wire() {
     let of = apply(&mut m, &call);
     assert_eq!(m.wire(), VERSION);
     apply(&mut m, &CallOwned::Undo(Undo { of }));
-    assert_eq!(m.compacted().wire(), VERSION, "an older reader knows no slot of a path");
+    assert_eq!(m.wire(), VERSION, "its entries are of the newest wire");
+    assert_eq!(m.compacted().wire(), WIRE_WITHOUT_BLOBS, "no slot is of a path no entry in force changed");
 }
 
 /// A slot that names another path than its key, or a path no call could put, is refused with its key.
 #[test]
 fn a_slot_of_another_path_is_refused() {
-    let slot = |key: &str, path: &str| {
-        let slot = PathSlotOwned {
-            path: path.into(),
-            value: Some(typed_value(1, Vec::new())),
-            by: None,
-        };
-        (SlotKey::Path(PathKey::of(key)), SlotOwned::Path(slot))
+    let mut m = ProjectModel::new(PROJECT);
+    apply(&mut m, &edit(vec![put("files/a", 1)]));
+    let made = |key: &str, path: &str| {
+        let mut slots = m.slots();
+        let mut of = None;
+        for (k, slot) in &mut slots {
+            if let (SlotKey::PathVersion(k), SlotOwned::PathVersion(v)) = (k, slot) {
+                (k.path, v.path) = (PathKey::of(key), path.to_owned());
+                of = Some(*k);
+            }
+        }
+        let made = ProjectModel::from_slots(PROJECT, slots).map(|m| m.path_versions(path).count());
+        (made, SlotKey::PathVersion(of.expect("a version")))
     };
-    let made = |s| ProjectModel::from_slots(PROJECT, vec![s]).map(|m| m.state.paths.len());
-    assert_eq!(made(slot("files/a", "files/a")), Ok(1));
+    assert_eq!(made("files/b", "files/b").0, Ok(1));
     for (key, path) in [("files/a", "files/b"), ("etc/a", "etc/a"), ("files/../a", "files/../a")] {
-        assert_eq!(made(slot(key, path)), Err(SlotKey::Path(PathKey::of(key))), "{path}");
+        let (made, of) = made(key, path);
+        assert_eq!(made, Err(of), "{path}");
     }
+}
+
+/// Each version of an entry with the most paths is found by its own path, whichever place its edit has.
+#[test]
+fn every_path_of_a_full_entry_has_its_own_version() {
+    let mut m = ProjectModel::new(PROJECT);
+    let name = |n: usize| format!("files/{n}");
+    let of = |n: usize| u8::try_from(n % 251).expect("small");
+    let at = apply(&mut m, &edit((0..EDIT_PATHS_MAX).map(|n| put(&name(n), of(n))).collect()));
+    for n in 0..EDIT_PATHS_MAX {
+        let versions: Vec<_> = m.path_versions(&name(n)).map(|v| (v.by.at, v.value.cloned())).collect();
+        assert_eq!(versions, [(at, Some(typed_value(of(n), Vec::new())))], "{n}");
+    }
+}
+
+/// Where the slots are all there is of a state, one that breaks a rule is left out and counted, and costs no other.
+#[test]
+fn a_held_slot_that_breaks_a_rule_is_left_out() {
+    let mut m = begun();
+    apply(&mut m, &edit(vec![put("files/a", 1), put("files/b", 1)]));
+    apply(&mut m, &edit(vec![put("files/b", 2)]));
+    let mut slots = m.slots();
+    let mut key = None;
+    for (k, slot) in &mut slots {
+        if let SlotOwned::PathVersion(v) = slot
+            && v.path == "files/a"
+        {
+            v.path = "files/../a".into();
+            key = Some(*k);
+        }
+    }
+    assert_eq!(ProjectModel::from_slots(m.project, slots.clone()).map(|_| ()), Err(key.expect("its version")));
+    let held = ProjectModel::from_held_slots(m.project, slots);
+    assert_eq!(held.slots_left_out(), 1);
+    assert_eq!(held.state.paths.keys().collect::<Vec<_>>(), ["files/b"]);
+    assert_eq!(held.path_versions("files/b").count(), 2);
+    assert_eq!(held.state.runs, m.state.runs);
+    // a run whose own slot is gone takes its tracks along
+    let no_run: Vec<_> = m.slots().into_iter().filter(|(k, _)| !matches!(k, SlotKey::Run(_))).collect();
+    let of_tracks: Vec<_> = no_run
+        .iter()
+        .map(|(k, _)| *k)
+        .filter(|k| matches!(k, SlotKey::Tracks(_) | SlotKey::Track(_)))
+        .collect();
+    let held = ProjectModel::from_held_slots(m.project, no_run);
+    assert!(!of_tracks.is_empty(), "the run has tracks");
+    assert_eq!(held.slots_left_out(), of_tracks.len() as u64);
+    assert!(of_tracks.iter().all(|k| held.is_slot_left_out(*k)), "each is told by its key");
+    assert_eq!((held.state.runs.len(), held.state.paths.len()), (0, 2));
+}
+
+/// A path has a slot for each version and no other: the newest one says what is there.
+#[test]
+fn a_value_lies_in_the_slots_once() {
+    let mut m = ProjectModel::new(PROJECT);
+    apply(&mut m, &edit(vec![put("files/a", 1), put("files/b", 1)]));
+    apply(&mut m, &edit(vec![put("files/a", 2), remove("files/b")]));
+    let of_paths = m.slots().into_iter().filter(|(_, s)| matches!(s, SlotOwned::PathVersion(_))).count();
+    assert_eq!(of_paths, 4, "four versions");
+    let again = ProjectModel::from_slots(PROJECT, m.slots()).expect("reads");
+    assert_same(&m.state, &again.state, "from the slots");
+    assert_eq!(again.state.paths.get("files/a"), Some(&typed_value(2, Vec::new())));
+    assert_eq!(again.state.paths.get("files/b"), None, "the newest version is a removal");
+}
+
+/// The bytes said to undo a call are never fewer than those that do, for paths, items with children, and undos of them.
+#[test]
+fn the_undo_of_a_call_takes_no_more_than_said() {
+    let mut m = begun();
+    let made = |m: &mut ProjectModel, call: CallOwned| {
+        let max = m.undo_bytes_max(&call).expect("encodes");
+        let before = m.state.clone();
+        let (at, inverse) = m.apply(Tick(0), ACTOR, &call).unwrap_or_else(|r| panic!("{call:?} refused: {r:?}"));
+        let bytes: usize = inverse.iter().map(|c| c.to_ww_bytes_owned().expect("encodes").len()).sum();
+        assert!(bytes <= max, "{bytes} bytes undo {call:?}, {max} said");
+        assert!(!inverse.is_empty() || before == m.state, "{call:?} says what undoes it");
+        at
+    };
+    let long = |n: usize| typed_value(0, vec![run(1); n]);
+    made(&mut m, edit(vec![put_value("files/a", long(200)), put("files/b", 1)]));
+    let replaced = made(&mut m, edit(vec![put("files/a", 1), remove("files/b"), put("files/c", 1)]));
+    let undo = made(&mut m, CallOwned::Undo(Undo { of: replaced }));
+    made(&mut m, CallOwned::Redo(Redo { of: undo }));
+    let next = |m: &ProjectModel| match m.next_ref(EntryTrack::Project) {
+        EntryRef::Project(at) => at.ordinal,
+        EntryRef::Fact(_) => panic!("a user item is the project's"),
+    };
+    let first = next(&m);
+    let comment = |n: u64, parent: Option<u64>| CallOwned::PutItem(crate::thread::comment(n, parent, &"x".repeat(300)));
+    let root = crate::thread::id(first);
+    made(&mut m, comment(first, None));
+    for n in first + 1..first + 4 {
+        made(&mut m, comment(n, Some(first)));
+    }
+    let gone = made(&mut m, CallOwned::DeleteItem(DeleteItem { id: root }));
+    made(&mut m, CallOwned::Undo(Undo { of: gone }));
+    let edits = vec![ItemEditOwned::Delete(DeleteItem { id: root })];
+    made(&mut m, CallOwned::EditItems(EditItemsOwned { edits }));
 }

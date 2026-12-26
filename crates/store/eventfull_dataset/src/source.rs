@@ -4,7 +4,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::ops::{ControlFlow, Range};
 
 use crate::page::{check_cells, held};
-use crate::{ColumnFacts, ColumnIndex, Columns, Conditions, DatasetError, Page, RowCount, RowIndex, RowSet, Values};
+use crate::{ColumnFacts, ColumnIndex, Columns, Conditions, DatasetError, Page, READ_BYTES_MAX, RowCount, RowIndex, RowSet, Values};
 
 /// The rows a scan reads at a time, of [TableSource::reduced] and its like as this trait gives them.
 pub const SCAN_ROWS: RowCount = RowCount::new(4096);
@@ -90,10 +90,11 @@ pub trait TableSource: Send + Sync {
         let mut gathered = Gathered::new(self, columns)?;
         let mut from = 0;
         while let Some(part) = rows.within(from, SCAN_ROWS) {
-            let page = self.rows(columns, part.clone())?;
-            let places = page.rows().iter().enumerate().filter(|(_, row)| rows.contains(**row)).map(|(at, _)| at);
-            gathered.add(&page, &places.collect::<Vec<_>>())?;
             from = part.end.get();
+            gathered.scan(self, columns, part, |page| {
+                let places = page.rows().iter().enumerate().filter(|(_, row)| rows.contains(**row));
+                places.map(|(at, _)| at).collect()
+            })?;
         }
         gathered.page()
     }
@@ -127,8 +128,11 @@ pub trait TableSource: Send + Sync {
     }
 }
 
-/// Reads `rows` of `source` a part at a time, [SCAN_ROWS] rows but for the last, and shows each to `each`: how to look
-/// at a whole table of any length. `each` breaks to stop, once it knows enough or was cancelled.
+/// Reads `rows` of `source` a part at a time and shows each to `each`.
+///
+/// A part has [SCAN_ROWS] rows, or fewer where their texts are long: how to look at a whole table of any length. `each` breaks to
+/// stop, once it knows enough or was cancelled. Refused where the texts of one row of `columns` are longer than one read
+/// gives: read fewer columns.
 ///
 /// ```
 /// # #[cfg(feature = "fakes")] {
@@ -153,10 +157,18 @@ pub fn scan<S: TableSource + ?Sized>(
     mut each: impl FnMut(&Page) -> ControlFlow<()>,
 ) -> Result<(), DatasetError> {
     let all = held(&rows, source.row_count());
-    let mut from = all.start;
+    let (mut from, mut step) = (all.start, SCAN_ROWS.get());
     while from < all.end {
-        let to = from.saturating_add(SCAN_ROWS.get()).min(all.end);
-        if each(&source.rows(columns, RowIndex::new(from)..RowIndex::new(to))?).is_break() {
+        let to = from.saturating_add(step).min(all.end);
+        let page = match source.rows(columns, RowIndex::new(from)..RowIndex::new(to)) {
+            // long texts: fewer rows from here on, one at least
+            Err(DatasetError::TooLong { .. }) if to - from > 1 => {
+                step = (to - from) / 2;
+                continue;
+            }
+            page => page?,
+        };
+        if each(&page).is_break() {
             return Ok(());
         }
         from = to;
@@ -169,19 +181,10 @@ fn gather<S: TableSource + ?Sized>(
     source: &S,
     columns: &[ColumnIndex],
     rows: Range<RowIndex>,
-    mut pick: impl FnMut(&Page) -> Vec<usize>,
+    pick: impl FnMut(&Page) -> Vec<usize>,
 ) -> Result<Page, DatasetError> {
     let mut gathered = Gathered::new(source, columns)?;
-    let mut fits = Ok(());
-    scan(source, columns, rows, |page| {
-        fits = gathered.add(page, &pick(page));
-        if fits.is_ok() {
-            ControlFlow::Continue(())
-        } else {
-            ControlFlow::Break(())
-        }
-    })?;
-    fits?;
+    gathered.scan(source, columns, rows, pick)?;
     gathered.page()
 }
 
@@ -189,14 +192,37 @@ fn gather<S: TableSource + ?Sized>(
 struct Gathered {
     rows: Vec<RowIndex>,
     cells: Vec<(ColumnIndex, Values)>,
+    /// The bytes of the texts among them
+    bytes: u64,
 }
 
 impl Gathered {
+    /// Takes the rows that `pick` chose of `rows`, by their place in the part it is shown.
+    fn scan<S: TableSource + ?Sized>(
+        &mut self,
+        source: &S,
+        columns: &[ColumnIndex],
+        rows: Range<RowIndex>,
+        mut pick: impl FnMut(&Page) -> Vec<usize>,
+    ) -> Result<(), DatasetError> {
+        let mut fits = Ok(());
+        scan(source, columns, rows, |page| {
+            fits = self.add(page, &pick(page));
+            if fits.is_ok() {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
+        })?;
+        fits
+    }
+
     fn new<S: TableSource + ?Sized>(source: &S, columns: &[ColumnIndex]) -> Result<Self, DatasetError> {
         let kinds = columns.iter().map(|at| Ok((*at, Values::of(&source.columns().get(*at)?.kind))));
         Ok(Self {
             rows: Vec::new(),
             cells: kinds.collect::<Result<_, DatasetError>>()?,
+            bytes: 0,
         })
     }
 
@@ -204,6 +230,15 @@ impl Gathered {
     fn add(&mut self, page: &Page, places: &[usize]) -> Result<(), DatasetError> {
         self.rows.extend(places.iter().filter_map(|at| page.row(*at)));
         check_cells(self.rows.len() as u64, self.cells.len())?;
+        for (_, values) in page.columns() {
+            if let Values::Texts(texts) = values {
+                let taken = places.iter().filter_map(|at| texts.get(*at)?.as_ref());
+                self.bytes = taken.fold(self.bytes, |bytes, text| bytes.saturating_add(text.len() as u64));
+            }
+        }
+        if self.bytes > READ_BYTES_MAX.get() {
+            return Err(DatasetError::TooLong { max: READ_BYTES_MAX });
+        }
         for ((_, cells), (_, more)) in self.cells.iter_mut().zip(page.columns()) {
             if !cells.extend_from(more, places.iter().copied()) {
                 return Err(DatasetError::Damaged("a read gave cells of another kind than its column".into()));
@@ -221,15 +256,18 @@ impl Gathered {
 /// a few rows more, none lost.
 struct Picker {
     /// The least and the greatest number of each column in the bucket, with their places in the part
-    extremes: Vec<Extremes>,
+    extremes: Vec<Extremes<usize>>,
 }
 
-/// What one column shows in one bucket.
-#[derive(Clone, Copy, Default)]
-struct Extremes {
-    least: Option<(f64, usize)>,
-    most: Option<(f64, usize)>,
-    missing: Option<usize>,
+/// What a column of numbers shows in a stretch of rows, each found at a `P`: a place in a page, or a row.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Extremes<P> {
+    /// The least finite number, and the first place it is at
+    pub least: Option<(f64, P)>,
+    /// The greatest finite number, and the first place it is at
+    pub most: Option<(f64, P)>,
+    /// The first place where a number is missing
+    pub missing: Option<P>,
 }
 
 impl Picker {
@@ -252,9 +290,7 @@ impl Picker {
             let start = places.len();
             places.extend([from, to - 1]);
             for seen in &self.extremes {
-                places.extend(seen.least.map(|(_, at)| at));
-                places.extend(seen.most.map(|(_, at)| at));
-                places.extend(seen.missing);
+                places.extend(seen.places());
             }
             if let Some(new) = places.get_mut(start..) {
                 new.sort_unstable();
@@ -266,8 +302,9 @@ impl Picker {
     }
 }
 
-impl Extremes {
-    fn see(&mut self, at: usize, v: f64) {
+impl<P: Copy> Extremes<P> {
+    /// Takes in the number `v` at `at`, after every place before it.
+    pub(crate) fn see(&mut self, at: P, v: f64) {
         if v.is_nan() {
             self.missing.get_or_insert(at);
         } else if v.is_finite() {
@@ -278,5 +315,10 @@ impl Extremes {
                 self.most = Some((v, at));
             }
         }
+    }
+
+    /// Where they are, in no order.
+    pub(crate) fn places(&self) -> impl Iterator<Item = P> + use<P> {
+        [self.least.map(|(_, at)| at), self.most.map(|(_, at)| at), self.missing].into_iter().flatten()
     }
 }

@@ -60,6 +60,7 @@ use crate::describe::TrackOwner;
 use crate::describe::{DescribeState, Scope, Seen};
 use crate::error::{FirstError, Refused, StoreError};
 use crate::events::{EventTrack, EventsWriter};
+use crate::grid_tiles::GridTiles;
 use crate::grid_writer::{AnyGrid, GridValue, GridWriter};
 use crate::input::{InputOptions, InputReader, InputRefused, InputSource, LINEAGE_CLOCK, LINEAGE_TRACK, LineageOptions};
 use crate::live::{LiveRun, LogAt};
@@ -1769,6 +1770,18 @@ impl RunWriter {
         codec: Option<Codec>,
     ) -> Result<GridWriter<S>, StoreError> {
         GridWriter::add(&self.shared, def, first_tick, codec)
+    }
+
+    /// Add a grid track of one time step, at `tick`, whose cells come a tile at a time, and get its handle: memory holds one
+    /// tile. The tiles are those of the definition's axes. Refused as [Self::add_grid_track] refuses, and for tiles larger
+    /// than a chunk. The run closes as [CloseAs::Closed] once every tile is written and [GridTiles::finish] said so.
+    pub fn add_grid_tiles<S: GridValue>(
+        &mut self,
+        def: &TrackDefOwned,
+        tick: Tick,
+        codec: Option<Codec>,
+    ) -> Result<GridTiles<S>, StoreError> {
+        GridTiles::add(&self.shared, def, tick, codec)
     }
 
     /// The handle of grid track `number` again, after the one before was dropped; None while one is held, for no such

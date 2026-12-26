@@ -14,11 +14,45 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `ChainReader::visit_flags`: a series' flags are kept in its chunks and read back as runs (CORE-242).
+- `ChainReader::visit_flags` reads a grid's flags too, as runs of time steps (CORE-242).
+- Sound recordings keep the flags of their samples: gaps, silence, padding and wrong device times (CORE-242).
+- The block feed carries the flags of samples, so a copy of a run keeps them (CORE-242).
+- The newest samples of a zoomed-out live series tell their flags, before their summaries are stored (CORE-242).
+- `AllowList::others` tells which other files of a module may run, and `forget_others` takes them back (MOD-3).
 - `Store::edit_paths` puts, moves and removes named values of a project by one entry, which one undo takes back (CORE-236).
 - `Store::path_value`, `paths_below` and `path_versions` read a path, list a folder by pages and tell older versions (CORE-236).
-- `Store::blob_writer` and `blob_reader` put and read bytes in parts (CORE-237).
+- `StoreOptions::with_path_types` says which types go at which paths; an edit of another is refused, `StoreError::PathType` (CORE-238).
+- `Store::path_entry` tells whether the application reads a value: known, newer or another type (CORE-238).
+- `Store::watch_paths` tells each change of the paths below a folder once, in order (CORE-238).
+- `Store::blob_writer` and `blob_reader` put and read files of any length a part at a time, in little memory (CORE-237).
+- `StoredBlob::lane` and `blob_track`: up to 16 attachments are put side by side, each on its own track (CORE-237).
+- `Check::unnamed_bytes`: bytes of attachments no entry names, which the next compact frees (CORE-237).
+- `Undecided::SlotsLost`: a check of a trimmed project tells how many state slots it could not read (CORE-236).
+- `Refused::TooManyPaths` and `EntryTooLong` say how much one entry takes, in place of `Refused::TooMany` there (CORE-236).
+- `Store::move_paths`, `restore_path`, `path_trail` and `paths_changed_by` (CORE-236).
+- `ProjectOptions::state_bytes_max`: past it a call that adds is refused, `Refused::StateFull` (CORE-236).
+- A compact or trim keeps the tables any version of a path names; `Store::store_of` reads another project's paths (CORE-236).
+- `Store::memory_kept` tells which path keeps a memory project's oldest pieces, before data is refused (CORE-236).
+- `Store::undo_by` and `redo_by` step over entries of chosen kinds and tell which (CORE-239).
+- Tables and grids kept in a project open for reading, also while written (DATA-1).
 - `ProjectModel::undo_kinds`, `undo_step` and `redo_step`: the kinds of an entry, and an undo that steps over some (CORE-239).
 - `Clock::places`: a clock that counts places in an order, not time (CORE-236).
+- `ef runs` and `ef run` list a table under its path with its rows and columns (DATA-2).
+- A track of rows gets no lane; `Lanes::rows` lists those a layout names, `ROWS_NOT_TIME` says why (DATA-2).
+- The timeline says in one line under its lanes that a layout names a table's tracks (DATA-2).
+- `TrackFacts::counts_time` and `TrackInfo::counts_time`: whether a track's clock counts time (DATA-2).
+- `eventfull_dataset::TableWriter` and `write_grid` write tables by rows and grids by tiles into a store (DATA-1).
+- `RunWriter::add_grid_tiles`: a grid track of one time step written a tile at a time (DATA-1).
+- `TableDraft` and `list_tables`: tables of one import are listed by one entry once all are whole, or hidden (DATA-1).
+- `NewTable::replace` and `NewGrid::replace`: a path in use is refused without it, `WriteError::Taken` (DATA-1).
+- `StoredTable::limits`: what the columns of a table may hold, on wire `w1.1` (DATA-1).
+- `unlisted_runs`: tables and grids whose cells a project holds and no path names, such as a killed import left (DATA-1).
+- `Store::runs_of_paths`: the runs whose data a path or an older version of one needs (CORE-236).
+- `READ_BYTES_MAX`: one read of several rows gives at most 64 MiB of texts, else `DatasetError::TooLong` (DATA-1).
+- Core wire `w4.20`: `Missing::EntriesBefore` and `Missing::Inverse` (CORE-236).
+- `StoreWriter::hide` hides a closed run that nothing names (DATA-1).
+- `StoreWriter::edit_paths_made_as`: a run's writer changes paths by what the project holds then (CORE-236).
 - `eventfull_dataset::stored`: the saved description of a table or grid at a path under `data/` (DATA-1).
 - A feed that brings a clock of places is refused, `ClockRefused::Places` (CORE-236).
 - Wire `w4.19` of `eventfull_core`: `Call::EditPaths`; older builds refuse a file with a path (CORE-236).
@@ -165,6 +199,18 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- An undo or redo that names a run whose data was pruned or dropped since is refused (CORE-236).
+- A value under `data/` that does not name the run of its cells is refused as damaged (DATA-1).
+- A regular axis whose neighbouring places are the same number is refused (DATA-1).
+- The state of a memory project takes at most a quarter of its `MemoryBound`; past it edits are refused (CORE-236).
+- A compact, a trim and a prune are refused while the open left out state slots, `Refused::SlotsLeftOut` (CORE-236).
+- A check names objects an older build made differently, without damage; a cut redone there may read as undone (CORE-243).
+- Breaking: `WriteItems::push_flagged` replaces `push_samples` as the method to implement; `SampleBatch` has `flags` (CORE-242).
+- Breaking: `Cutter::values` takes the samples' flags beside the values (CORE-242).
+- `Compacted` has `kept`, `Trimmed` has `held_by`; a trim may stop early (CORE-236).
+- `prune_track` refuses a run that any version of a path names; copies take such runs of referenced projects (CORE-236).
+- Breaking: `BLOB_BYTES_MAX` is gone. An attachment has no length limit unless a host sets `AttachmentLimits` (CORE-237).
+- A file with an attachment above 64 MiB states wire `w4.19`; older builds refuse it (CORE-237).
 - Breaking: `Clock::rate`, `resolution` and `ticks_per_second` are `None` for a clock that counts places (CORE-236).
 - Breaking: `Clock::to_def` and `ClockDefOwned` from a clock are refused for one that counts places (CORE-236).
 - Breaking: `sample_rate` of `eventfull_view` and `time::seconds` of `eventfull_export` give an `Option` (CORE-236).
@@ -238,6 +284,26 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A project past about 60 000 versions of paths is cut again, with every version carried (CORE-236).
+- A state slot other than its entries say no longer stands over a later value; it is told (CORE-236).
+- Places and counts of a file that no project reaches are told as lost, and the rest opens (CORE-236).
+- What undoes the entries of a file takes bounded memory, whatever the file leaves out (CORE-236).
+- Records in a coded block are told as damage, never passed over in silence (CORE-121).
+- A grid tile whose head differs from the index is refused before memory is taken for it (DATA-1).
+- A grid with a tile told twice and one missing is refused, not read as whole (DATA-1).
+- A grid beside a rerun with other axes reads its own cells, no longer as empty (DATA-1).
+- A table has no more rows than its cells stand for, so reading it ends (DATA-1).
+- A memory project keeps the cells of a table being imported until it is listed (DATA-1).
+- A read of one row is held to 64 MiB of texts too (DATA-1).
+- Giving up an import is no edit of the person: their undo takes back their own edit (DATA-1).
+- A regular axis whose rounded places are the same number is refused (DATA-1).
+- A path naming a run with removed rows is refused; the run of its clock may lose data (CORE-236).
+- An edit past the last place a project has is refused, never lost at the next open (CORE-236).
+- A call too long for its entry is refused before it is applied, and the project stays open (CORE-236).
+- A damaged state slot in a trimmed project is left out and counted, `EntriesLost::slots` (CORE-236).
+- The undo of a keep joins its cut again; undoing the cut then brings everything back (CORE-243).
+- An undo or redo that needs a trimmed run is refused (CORE-239).
+- An undo after a redo takes a cut or value back; a refused undo of several items changes nothing (CORE-239).
 - A crafted entry that repeats runs, tracks or stretches no longer takes seconds or gigabytes to read (CORE-241).
 - The last report of a long call always arrives before its answer, also from a busy PC (MOD-15).
 - `clear_work` no longer fails on Windows when another app uses a module folder at that moment (MOD-4).

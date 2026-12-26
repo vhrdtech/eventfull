@@ -9,6 +9,7 @@
 //! it is one of these, is in force again. An actor's undo takes back its newest edit in force
 //! ([ProjectModel::undo_next]), its redo its newest undo in force since its last edit ([ProjectModel::redo_next]).
 //! An entry is undone only while nothing in force after it changed what it changed ([Refusal::ChangedSince]).
+//! An edit undone and redone is taken back by the inverse of its redo, which knows the state the redo met.
 //!
 //! User items form threads one level deep: an item's parent has no parent of its own. A delete of an item takes its
 //! children with it in the same entry, and its inverse puts every one back.
@@ -20,23 +21,25 @@ use std::vec::Vec;
 
 use eventfull_time::{ClockKey, ClockMap, ClockSpan, MapError, MapSegment, Tick, TickSpan};
 
+use shrink_wrap::SerializeShrinkWrapOwned;
+
 use crate::blobs::{ATTACHMENTS_MAX, StoredBlob};
 use crate::carry::CarriedItem;
 use crate::clocks::{KEPT_CLOCKS_MAX, KeptClocks};
 use crate::entry::Actor;
 use crate::entry::{
-    AttachOwned, CallOwned, CutOwned, DeleteItem, DropMapSegment, EditItemsOwned, EndMirrorOwned, EntryRef, EntryTrack, EvictedOwned,
-    Eviction, FactRef, FileId, Frontier, Gap, HeadRef, ItemEditOwned, KeepOwned, KeptClock, Pin, ProjectId, ProjectRef, PruneTrack,
-    PutItemsOwned, PutMapSegment, PutOwned, Reach, RelinkOwned, RunOnly, SetMirrorOwned, Stretch, Unpin, WithdrawOwned,
+    AttachOwned, CallOwned, CutOwned, DeleteItem, DropMapSegment, EditItemsOwned, EndMirrorOwned, EntryOwned, EntryRef, EntryTrack,
+    EvictedOwned, Eviction, FactRef, FileId, Frontier, Gap, HeadRef, ItemEditOwned, KeepOwned, KeptClock, Pin, ProjectId, ProjectRef,
+    PruneTrack, PutItemsOwned, PutMapSegment, PutOwned, Reach, RelinkOwned, RunOnly, SetMirrorOwned, Stretch, Unpin, WithdrawOwned,
 };
 use crate::ids::{ClockRef, ContentHash, RunId, TrackId};
 use crate::layers::Made;
-use crate::paths::{KnownPaths, PathKey, PathValueOwned};
+use crate::paths::{KnownPaths, PathFault, PathKey, PathValueOwned};
 use crate::project::{Limit, Missing, Refusal, UserRefusal};
 use crate::refs::{AbsorbedState, Contributed, Foreign, ReferenceState};
 use crate::slots::EntryMark;
 use crate::stretches::cut_again;
-use crate::undo_kinds::UndoKinds;
+use crate::undo_kinds::{Turns, UndoKinds};
 use crate::user::{
     ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDefOwned, ActorId, AnchorOwned, CLIP_EFFECTS_MAX, CLIP_NAME_BYTES_MAX, CLIP_SOURCES_MAX,
     ClipOwned, ClipSource, EDIT_ITEMS_MAX, OnOwned, PUT_ITEMS_MAX, Place, TAG_BYTES_MAX, TAGS_MAX, TEXT_BYTES_MAX, UserItemOwned,
@@ -287,6 +290,8 @@ pub struct ProjectModel {
     order: Vec<EntryRef>,
     /// Entries in force no more, each with the undo, redo or revert in force that took it back.
     negated: BTreeMap<EntryRef, EntryRef>,
+    /// Which entry last took each edit out of force or into it.
+    pub(crate) turns: Turns,
     /// The entries that changed each subject, in file order; undos, redos and reverts are not listed.
     pub(crate) touched: BTreeMap<Subject, Vec<EntryRef>>,
     /// Who makes the entry being applied.
@@ -299,6 +304,8 @@ pub struct ProjectModel {
     pub(crate) applied: u64,
     /// An undo or a redo applies an entry's inverse: a put of a withdrawn put's tracks puts them back on that put.
     replaying: bool,
+    /// How the undo, redo or revert being applied takes its edit back.
+    turning: Turning,
     /// The user items whose parent each item is, for those that have any.
     pub(crate) children: BTreeMap<EntryRef, BTreeSet<EntryRef>>,
     /// The base its newest [Create](crate::Create) names.
@@ -323,6 +330,33 @@ pub struct ProjectModel {
     pub(crate) paths: KnownPaths,
     /// Clocks not kept for want of room ([Self::kept_clocks_over]).
     pub(crate) clocks_over: u64,
+    /// The keys of slots the model was made without ([Self::is_slot_left_out]).
+    pub(crate) left_out: BTreeSet<crate::slots::SlotKey>,
+    /// Slots the model was made without whose bytes did not decode ([Self::leave_out_slots]).
+    pub(crate) slots_unread: u64,
+    /// The keys of slots the model was made without that name an entry not made yet.
+    pub(crate) ahead: BTreeSet<crate::slots::SlotKey>,
+    /// Bytes of what undoes the entries applied beyond what their file says of them ([UNSTATED_INVERSE_BYTES_MAX]).
+    unstated: usize,
+    /// The entries applied whose inverse had no room there.
+    unheld: BTreeSet<EntryRef>,
+}
+
+/// The most bytes that what undoes the entries of a file takes beyond what the file says of them: 8 MiB.
+///
+/// A writer states what undoes each entry, so the two are the same; a file that leaves it out could make a few bytes hold megabytes.
+pub const UNSTATED_INVERSE_BYTES_MAX: usize = 8 << 20;
+
+/// How an undo, a redo or a revert takes its edit back.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Turning {
+    /// By what undoes the edit's last turn; a keep taken back joins what it kept to its cut
+    #[default]
+    Joined,
+    /// Likewise, but a keep taken back becomes a cut of the entry's own: an entry an older build wrote so
+    OwnCut,
+    /// By what undoes the entry it names, as older builds did
+    Older,
 }
 
 /// Undos, redos and reverts in one chain, each taking back the one before it.
@@ -345,12 +379,14 @@ impl ProjectModel {
             order: Vec::new(),
             keepers: BTreeMap::new(),
             negated: BTreeMap::new(),
+            turns: Turns::default(),
             touched: BTreeMap::new(),
             actor: ActorId(0),
             made: BTreeMap::new(),
             wall: Tick(0),
             applied: 0,
             replaying: false,
+            turning: Turning::default(),
             children: BTreeMap::new(),
             base: None,
             offered: BTreeMap::new(),
@@ -363,6 +399,11 @@ impl ProjectModel {
             horizon: BTreeMap::new(),
             paths: KnownPaths::default(),
             clocks_over: 0,
+            left_out: BTreeSet::new(),
+            slots_unread: 0,
+            ahead: BTreeSet::new(),
+            unstated: 0,
+            unheld: BTreeSet::new(),
         }
     }
 
@@ -415,6 +456,19 @@ impl ProjectModel {
         call: &CallOwned,
         clocks: &[KeptClock],
     ) -> Result<(EntryRef, Vec<CallOwned>), Refusal> {
+        self.apply_stating(wall, actor, (call, None), clocks)
+    }
+
+    /// [Self::apply_keeping] of a call whose entry, read from a file, says that `stated` undoes it. What undoes it in
+    /// truth and takes more is held up to [UNSTATED_INVERSE_BYTES_MAX] in all; past that the entry applies and can't be
+    /// taken back.
+    fn apply_stating(
+        &mut self,
+        wall: Tick,
+        actor: Actor,
+        (call, stated): (&CallOwned, Option<&[CallOwned]>),
+        clocks: &[KeptClock],
+    ) -> Result<(EntryRef, Vec<CallOwned>), Refusal> {
         let track = call.track();
         if let EntryTrack::Facts(run) = track
             && self.is_foreign(run)
@@ -446,27 +500,70 @@ impl ProjectModel {
                 self.remerge();
             }
             CallOwned::DefineActor(a) => self.owns_actor(a.id),
+            CallOwned::EditPaths(_) => self.paths.note_edits(at, call),
             _ => {}
         }
         let kept = self.keep_clocks(call, clocks);
         if !kept.is_empty() {
             self.keepers.insert(at, kept);
         }
+        let held = if stated.is_some_and(|stated| !self.has_room_for(&inverse, stated)) {
+            self.unheld.insert(at);
+            Vec::new()
+        } else {
+            inverse.clone()
+        };
         let place = self.applied;
         self.applied += 1;
         self.next.insert(track, ordinal + 1);
         self.order.push(at);
-        self.entries.insert(
-            at,
-            EntryApplied {
-                call: call.clone(),
-                inverse: inverse.clone(),
-                actor: actor.id,
-                wall,
-                place,
-            },
-        );
+        self.entries
+            .insert(at, EntryApplied { call: call.clone(), inverse: held, actor: actor.id, wall, place });
         Ok((at, inverse))
+    }
+
+    /// Whether what `inverse` takes beyond `stated` still has room; it is counted then.
+    fn has_room_for(&mut self, inverse: &[CallOwned], stated: &[CallOwned]) -> bool {
+        // as every writer states it: nothing to measure
+        if inverse == stated {
+            return true;
+        }
+        let bytes = |calls: &[CallOwned]| {
+            // one that does not encode is longer than any entry
+            let each = calls.iter().map(|c| c.to_ww_bytes_owned().map_or(usize::MAX, |b| b.len()));
+            each.fold(0usize, usize::saturating_add)
+        };
+        let unstated = self.unstated.saturating_add(bytes(inverse).saturating_sub(bytes(stated)));
+        if unstated > UNSTATED_INVERSE_BYTES_MAX {
+            return false;
+        }
+        self.unstated = unstated;
+        true
+    }
+
+    /// Apply an entry read back from a file, written at `wall`: [Self::apply_keeping] of its call and its clocks.
+    ///
+    /// An undo of a [Keep](crate::Keep) by an older build made a cut of its own, where one of this build joins the kept
+    /// stretch to its cut again. What `entry` says undoes it tells which, and it does the same again: an entry after
+    /// it may name that cut.
+    pub fn apply_written(&mut self, wall: Tick, entry: &EntryOwned) -> Result<(EntryRef, Vec<CallOwned>), Refusal> {
+        let at = self.next_ref(entry.call.track());
+        let own = |c: &CallOwned| matches!(c, CallOwned::Keep(k) if EntryRef::Fact(k.of) == at);
+        let own_cut = entry.call.of().is_some() && entry.inverse.iter().any(own);
+        self.apply_turning(if own_cut { Turning::OwnCut } else { Turning::Joined }, wall, entry)
+    }
+
+    /// [Self::apply_written] by the rule of older builds: an undo, a redo or a revert applies what undoes the entry it
+    /// names, also where that edit was undone and redone since. Only a check asks for it, to know a state they made.
+    pub fn apply_as_older_builds(&mut self, wall: Tick, entry: &EntryOwned) -> Result<(EntryRef, Vec<CallOwned>), Refusal> {
+        self.apply_turning(Turning::Older, wall, entry)
+    }
+
+    fn apply_turning(&mut self, turning: Turning, wall: Tick, entry: &EntryOwned) -> Result<(EntryRef, Vec<CallOwned>), Refusal> {
+        self.turning = turning;
+        let applied = self.apply_stating(wall, entry.actor, (&entry.call, Some(&entry.inverse)), &entry.clocks);
+        self.turning = Turning::Joined;
+        applied
     }
 
     /// The entry the next call on `track` becomes: the id of a user item that call creates.
@@ -825,7 +922,8 @@ impl ProjectModel {
     }
 
     /// A keep; a new cut undoes it, with the frontier the cut had: of what the keep kept that no earlier keep did, or,
-    /// where the keep fixed an open frontier, of all the cut still removed.
+    /// where the keep fixed an open frontier, of all the cut still removed. Its [Undo](crate::Undo) joins it to its cut
+    /// instead ([Self::join]).
     fn keep(&mut self, k: &KeepOwned) -> Applied {
         let cut = self.state.cuts.get_mut(&k.of).ok_or(Refusal::Missing(Missing::Entry(EntryRef::Fact(k.of))))?;
         let again = cut_again(cut, &k.stretches);
@@ -1186,7 +1284,8 @@ impl ProjectModel {
         Ok(newest_first(undo))
     }
 
-    /// The edits of a refused [EditItems](crate::EditItems) taken back by `undo`, their inverses, newest first.
+    /// The edits of user items a refused entry made before the one refused, taken back by `undo`, their inverses, newest
+    /// first.
     fn roll_back(&mut self, undo: &[CallOwned]) {
         for call in undo {
             let back = match call {
@@ -1239,14 +1338,114 @@ impl ProjectModel {
             return Err(Refusal::OtherActor { of });
         }
         let undoes = matches!(a.call, CallOwned::Undo(_) | CallOwned::Revert(_));
-        if a.inverse.is_empty() || !self.in_force(of) || (redo && !undoes) {
+        let (edit, leaves) = self.turned_by(of);
+        let nothing = self.entries.get(&edit).is_some_and(|e| e.inverse.is_empty());
+        if nothing || !self.in_force(of) || (redo && !undoes) {
             return Err(Refusal::NotUndoable { of });
         }
         self.check_chain(of)?;
-        let inverse = a.inverse.clone();
-        let undoes = self.apply_all(at, &inverse)?;
+        if self.turning != Turning::Older && self.in_force(edit) != leaves {
+            // an undo and a revert both took the edit back, or both brought it back: the state is as this call wants it
+            self.flip(of, at);
+            return Ok(Vec::new());
+        }
+        let from = if self.turning == Turning::Older {
+            of
+        } else {
+            self.turns.last(edit)
+        };
+        if self.unheld.contains(&from) {
+            return Err(Refusal::Missing(Missing::Inverse(from)));
+        }
+        let undoes = if let Some(undoes) = self.keep_applied(from).cloned().and_then(|k| self.join(k)) {
+            undoes
+        } else {
+            let (_, inverse) = self.call_and_inverse(from).expect("an edit is turned only by entries the model applied");
+            let inverse = inverse.to_vec();
+            self.apply_all(at, &inverse).map_err(|r| self.earlier_gone(of, edit, &r).unwrap_or(r))?
+        };
         self.flip(of, at);
+        self.turns.turn(edit, at);
         Ok(undoes)
+    }
+
+    /// The calls an undo, a redo or a revert of entry `of` would apply now; none where the state is already as it wants
+    /// it. Whether it goes is asked by applying it.
+    pub(crate) fn taking_back(&self, of: EntryRef) -> &[CallOwned] {
+        let (edit, leaves) = self.turned_by(of);
+        if self.in_force(edit) != leaves {
+            return &[];
+        }
+        self.call_and_inverse(self.turns.last(edit)).map_or(&[], |(_, inverse)| inverse)
+    }
+
+    /// The keep that taking entry `of` back joins to its cut; none where it takes back none.
+    pub(crate) fn keep_joined(&self, of: EntryRef) -> Option<&KeepOwned> {
+        self.keep_applied(self.turns.last(self.turned_by(of).0))
+    }
+
+    /// The keep that entry `from` made: by its own call, or as the undo or the redo of another; none where it made none.
+    fn keep_applied(&self, from: EntryRef) -> Option<&KeepOwned> {
+        let (call, _) = self.call_and_inverse(from)?;
+        let made = if call.of().is_some() {
+            let (_, applied) = self.call_and_inverse(self.turns.applied_by(from)?)?;
+            applied
+        } else {
+            core::slice::from_ref(call)
+        };
+        match made {
+            [CallOwned::Keep(k)] => Some(k),
+            _ => None,
+        }
+    }
+
+    /// The stretches `k` kept removed by their cut again, as if it had not been made; the keep again undoes that. None
+    /// where the cut has no such keep, and for an entry that took it back by a cut of its own.
+    fn join(&mut self, k: KeepOwned) -> Option<Vec<CallOwned>> {
+        if self.turning != Turning::Joined {
+            return None;
+        }
+        let keeps = &mut self.state.cuts.get_mut(&k.of)?.keeps;
+        let i = keeps.iter().rposition(|kept| *kept == k.stretches)?;
+        keeps.remove(i);
+        Some(vec![CallOwned::Keep(k)])
+    }
+
+    /// The edit at the end of the chain of entries `of` names, and whether it leaves force when `of` is taken back.
+    pub(crate) fn turned_by(&self, of: EntryRef) -> (EntryRef, bool) {
+        let (mut x, mut leaves) = (of, true);
+        while let Some(t) = self.entries.get(&x).and_then(|a| a.call.of()) {
+            (x, leaves) = (t, !leaves);
+        }
+        (x, leaves)
+    }
+
+    /// The refusal that names why edit `edit` can't come back by taking `of` back: since it left, an entry took back an
+    /// earlier change of the same, which `edit` was made on. None where no entry did, and where `why`, the refusal of
+    /// the change itself, is not that something is missing.
+    fn earlier_gone(&self, of: EntryRef, edit: EntryRef, why: &Refusal) -> Option<Refusal> {
+        let missing = match why {
+            Refusal::Missing(Missing::Entry(_) | Missing::Track { .. } | Missing::File(_) | Missing::Reference(_))
+            | Refusal::User(UserRefusal::ParentGone { .. }) => true,
+            Refusal::User(UserRefusal::Path(p)) => p.why == PathFault::NotThere,
+            _ => false,
+        };
+        if !missing || self.in_force(edit) {
+            return None;
+        }
+        let e = self.entries.get(&edit)?;
+        let left = self.entries.get(&self.turns.last(edit))?.place;
+        let subjects = subjects(edit, &e.call, &e.inverse);
+        let earlier = subjects.iter().filter_map(|s| self.touched.get(s)).flatten();
+        let gone = earlier
+            .filter(|at| self.entries.get(*at).is_some_and(|a| a.place < e.place))
+            .filter_map(|at| self.negated.get(at));
+        let by = gone
+            .filter_map(|by| Some((self.entries.get(by)?.place, *by)))
+            .filter(|(place, _)| *place > left)
+            .max()?
+            .1;
+        Some(Refusal::ChangedSince { of, by })
     }
 
     /// Refused where taking `of` back changes back what a later entry in force changed: along the chain of entries
@@ -1296,7 +1495,8 @@ impl ProjectModel {
         }
     }
 
-    /// Apply `calls` in order as parts of the entry at `at`; the calls that undo them all, in the order to apply.
+    /// Apply `calls` in order as parts of the entry at `at`, all or none; the calls that undo them all, in the order to
+    /// apply.
     fn apply_all(&mut self, at: EntryRef, calls: &[CallOwned]) -> Applied {
         let replaying = core::mem::replace(&mut self.replaying, true);
         let mut undoes = Vec::new();
@@ -1304,6 +1504,8 @@ impl ProjectModel {
             match self.take(at, c) {
                 Ok(u) => undoes.push(u),
                 Err(r) => {
+                    // more than one call undoes only an edit of user items
+                    self.roll_back(&newest_first(undoes));
                     self.replaying = replaying;
                     return Err(r);
                 }

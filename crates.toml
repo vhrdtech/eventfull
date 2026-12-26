@@ -48,7 +48,7 @@ allow = ["model", "store", "view", "media", "modules", "ui", "fixtures", "apps"]
 # --- model
 eventfull_audio_in = { layer = "model", desc = "The audio input contract of eventfull: formats, probes, device state, blocks and events as wire_weaver types, the source traits", deps = [
 ] }
-eventfull_core = { layer = "model", desc = "The contract of eventfull: track identity and definitions, runs, run records, user items and ops as wire_weaver types", deps = [
+eventfull_core = { layer = "model", no_std = true, wasm = true, desc = "The contract of eventfull: track identity and definitions, runs, run records, user items and ops as wire_weaver types", deps = [
     "eventfull_time",
 ] }
 eventfull_curve = { layer = "model", no_std = true, wasm = true, desc = "Steps on curves for eventfull: spikes, baseline, smoothing, ripple, normalising, cutting, resampling, and a fit of bands with errors", deps = [
@@ -202,6 +202,7 @@ eventfull_export = { layer = "view", desc = "Comment threads of an eventfull pro
 ] }
 eventfull_query = { layer = "view", wasm = true, desc = "Typed questions over an eventfull project or a single tape, with serialisable answers: what it holds, how it was made, what is stale and why", deps = [
     "eventfull_core",
+    "eventfull_dataset",
     "eventfull_dsp",
     "eventfull_export",
     "eventfull_spread",

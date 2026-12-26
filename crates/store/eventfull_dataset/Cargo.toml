@@ -13,7 +13,7 @@ publish = false
 # Wire version of what a path under `data/` holds: saved data. A change follows wire_weaver's evolution rules and bumps
 # it (AGENTS.md); `just lint` checks it against api_snapshots/
 [package.metadata.wire_weaver]
-wire = "w1.0"
+wire = "w1.1"
 
 [features]
 # MemoryTable and MemoryGrid: a sweep and a map made up in memory, which grow, break and count their reads on demand

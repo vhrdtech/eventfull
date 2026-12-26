@@ -2,11 +2,12 @@
 
 use std::ops::Range;
 
-use eventfull_feed::{CutError, CutLimits, CutPart, Cutter, EventItems, Look, News, Receiver, SupplyBlock, TrackForm};
+use eventfull_feed::{CutError, CutLimits, CutPart, Cutter, EventItems, Look, News, Receiver, SampleFlags, SupplyBlock, TrackForm};
 use eventfull_feed_api::{BlockPartOwned, DefinePartOwned, FrameOwned, Input, Limits, RunId};
 use exact_units::Fixed;
 use shrink_wrap::prelude::*;
 use ww_tape::chunk::{chunk_len, write_chunk};
+use ww_tape::flag_runs::FLAG_RUNS_MAX;
 use ww_tape::{Block, BlockId, ColumnSpec, DescribeOwned, Ends, EventsDef, ItemNum, SessionTag, TrackKindOwned};
 
 use crate::made::{EVENTS, IQ, STRETCH, blocks_of, grid_of, made, record, track};
@@ -30,6 +31,9 @@ fn cutter(block_max: usize) -> Cutter {
     Cutter::new(CutLimits { block_max, unpacked_max: 1 << 20 })
 }
 
+/// Bytes of a block sent in one frame.
+const FRAME_BYTES: usize = 60_000;
+
 /// What the other side reads from `blocks` of the track that `definition` defines.
 fn read_back(definition: &DescribeOwned, blocks: &[SupplyBlock]) -> Vec<News> {
     let DescribeOwned::Track(def) = definition else { panic!("a track") };
@@ -47,9 +51,22 @@ fn read_back(definition: &DescribeOwned, blocks: &[SupplyBlock]) -> Vec<News> {
     for block in blocks {
         assert_eq!((block.track, block.first_item), (def.number, next), "blocks follow on");
         next = block.next_item;
-        let (at, len, bytes) = whole(&block.bytes);
-        let part = BlockPartOwned { track: block.track, first_item: block.first_item, at, len, bytes };
-        out.push(receiver.take(FrameOwned::Block(part)).expect("a block that is taken").expect("its items"));
+        // in as many frames as it needs
+        let len = Fixed::new(u32::try_from(block.bytes.len()).expect("small"));
+        let mut news = None;
+        for (i, part) in block.bytes.chunks(FRAME_BYTES).enumerate() {
+            assert!(news.is_none(), "a whole block gives its items at its last frame");
+            let at = Fixed::new(u32::try_from(i * FRAME_BYTES).expect("small"));
+            let part = BlockPartOwned {
+                track: block.track,
+                first_item: block.first_item,
+                at,
+                len,
+                bytes: part.to_vec(),
+            };
+            news = receiver.take(FrameOwned::Block(part)).expect("a frame that is taken");
+        }
+        out.push(news.expect("its items"));
     }
     out
 }
@@ -76,6 +93,17 @@ fn samples_back(definition: &DescribeOwned, blocks: &[SupplyBlock]) -> Vec<i16> 
         _ => panic!("samples"),
     });
     values.copied().collect()
+}
+
+/// The flags of the samples read from `blocks`, counted from the first of them.
+fn flags_back(definition: &DescribeOwned, blocks: &[SupplyBlock]) -> SampleFlags {
+    let (mut all, mut at) = (SampleFlags::default(), 0);
+    for news in read_back(definition, blocks) {
+        let News::Samples(batch) = news else { panic!("samples") };
+        batch.flags.runs().for_each(|(run, flags)| all.push(at + run.start..at + run.end, flags));
+        at += batch.values.len() / 2;
+    }
+    all
 }
 
 /// Items `from..to`.
@@ -106,6 +134,60 @@ fn blocks_keep_the_limit_and_hold_every_item() {
         assert_eq!(samples_back(&iq, &blocks), samples, "every sample in blocks of {block_max}");
     }
     assert!(counts[0] > counts[1] && counts[1] > counts[2], "a smaller limit takes more blocks: {counts:?}");
+}
+
+#[test]
+fn blocks_hold_the_flags_of_their_samples() {
+    let iq = definition(IQ, IQ);
+    let samples = &made().samples[..1000];
+    let mut flags = SampleFlags::default();
+    // over the ends of small blocks, and two that touch
+    for (run, word) in [(0..3, 1), (90..260, 5), (260..261, 1 << 31), (499..500, 2)] {
+        flags.push(run, word);
+    }
+    for block_max in [1500, 4096, 60_000] {
+        let cut = cutter(block_max).flagged(&form(&iq), (ItemNum::ZERO, grid_of(0)), samples, &flags);
+        let blocks = blocks_of(cut.expect("samples that cut"));
+        assert!(blocks.iter().all(|b| b.bytes.len() <= block_max), "within {block_max}");
+        assert_eq!(samples_back(&iq, &blocks), samples, "every sample in blocks of {block_max}");
+        assert_eq!(flags_back(&iq, &blocks), flags, "every flag in blocks of {block_max}");
+    }
+
+    let cut = cutter(60_000).flagged(&form(&iq), (ItemNum::ZERO, grid_of(0)), samples, &flags);
+    let chunk = blocks_of(cut.expect("samples that cut")).remove(0);
+    let within = cutter(1500).chunk(&form(&iq), numbers(100, 500), &chunk.bytes, Look::Head);
+    let within = blocks_of(within.expect("a start within"));
+    assert_eq!(samples_back(&iq, &within), samples[200..], "the samples from there on");
+    let mut rest = SampleFlags::default();
+    for (run, word) in [(0..160, 5), (160..161, 1 << 31), (399..400, 2)] {
+        rest.push(run, word);
+    }
+    assert_eq!(flags_back(&iq, &within), rest, "with their flags");
+}
+
+/// A chunk holds a bounded number of runs, so flags that change at every sample take more blocks.
+#[test]
+fn flags_that_change_often_take_more_blocks() {
+    let iq = definition(IQ, IQ);
+    let count = FLAG_RUNS_MAX + 10;
+    let samples = vec![7_i16; count * 2];
+    let mut flags = SampleFlags::default();
+    (0..count).zip([1, 2].into_iter().cycle()).for_each(|(i, word)| flags.push(i..i + 1, word));
+    let cut = cutter(1 << 20).flagged(&form(&iq), (ItemNum::ZERO, grid_of(0)), &samples, &flags);
+    let blocks = blocks_of(cut.expect("samples that cut"));
+    let ends: Vec<u64> = blocks.iter().map(|b| b.next_item.get()).collect();
+    let wide = |n: usize| u64::try_from(n).expect("small");
+    assert_eq!(ends, [wide(FLAG_RUNS_MAX), wide(count)], "a block of as many runs as go in one");
+    assert_eq!(flags_back(&iq, &blocks), flags, "every flag");
+}
+
+#[test]
+fn flags_of_more_samples_than_there_are_are_refused() {
+    let iq = definition(IQ, IQ);
+    let mut flags = SampleFlags::default();
+    flags.push(3..6, 1);
+    let cut = cutter(4096).flagged(&form(&iq), (ItemNum::ZERO, grid_of(0)), &[0_i16; 10], &flags);
+    assert!(matches!(cut, Err(CutError::Uneven(of)) if of == track(IQ)), "{cut:?}");
 }
 
 /// A block in several frames is unfinished until its last one, so the smaller limit holds.
@@ -186,6 +268,27 @@ fn samples_too_wide_for_a_block_are_named() {
     let cut = cutter(4096).samples(&form(&wide), (ItemNum::new(5), grid_of(0)), &[0_i16; 6000]);
     let expected = CutPart::TooLarge { track: track(IQ), items: numbers(5, 7) };
     assert_eq!(cut.expect("samples that are named"), [expected], "both samples");
+
+    // 3000 bytes go in a block with its head, 12 bytes of flags beside them do not
+    let mut wide = definition(IQ, IQ);
+    let DescribeOwned::Track(def) = &mut wide else { panic!("a track") };
+    let TrackKindOwned::Series(grid) = &mut def.kind else {
+        panic!("a series")
+    };
+    grid.channels = UNib32(1500);
+    let mut flags = SampleFlags::default();
+    flags.push(1..3, 1);
+    let cut = cutter(4030).flagged(&form(&wide), (ItemNum::new(5), grid_of(0)), &[0_i16; 6000], &flags);
+    let cut = cut.expect("samples that cut");
+    let [CutPart::Block(first), CutPart::TooLarge { items, .. }, CutPart::Block(last)] = cut.as_slice() else {
+        panic!("a block on each side of what is named: {cut:?}");
+    };
+    let (before, after) = (first.next_item, last.first_item);
+    assert_eq!(
+        (before, items.clone(), after),
+        (ItemNum::new(6), numbers(6, 8), ItemNum::new(8)),
+        "both flagged samples"
+    );
 }
 
 /// Left out, they would be lost without a word: the other side gets instants, and none marked.

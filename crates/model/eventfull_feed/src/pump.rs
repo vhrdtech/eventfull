@@ -166,7 +166,7 @@ impl Pump {
                     t.early = early;
                     t.anew = false;
                 }
-                writer.push_values(batch.track, &batch.values)
+                writer.push_batch(batch)
             }
             News::Gap(gap) => {
                 let (t, shift) = self.begin(gap.track, gap.first_item, writer)?;

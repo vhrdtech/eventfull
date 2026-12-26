@@ -952,7 +952,7 @@ impl WriteItems for StoreSink {
         Ok(())
     }
 
-    fn push_samples<T: FeedSample>(&mut self, track: TrackNum, values: &[T]) -> Result<(), SinkError> {
+    fn push_flagged<T: FeedSample>(&mut self, track: TrackNum, values: &[T], flags: u32) -> Result<(), SinkError> {
         let t = going(&mut self.tracks, track)?;
         let Some(Items::Series(series)) = &mut t.items else {
             return Err(SinkError::NoTrack(track));
@@ -982,7 +982,7 @@ impl WriteItems for StoreSink {
         let Some(Items::Series(series)) = &mut t.items else {
             return Err(SinkError::NoTrack(track));
         };
-        series.writer.push_samples(values)?;
+        series.writer.push_flagged(values, flags)?;
         t.numbers.add(count);
         t.last = series.tick(t.numbers.stored().checked_sub(1));
         Ok(())

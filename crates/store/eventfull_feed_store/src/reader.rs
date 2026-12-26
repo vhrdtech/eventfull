@@ -64,7 +64,7 @@ fn news(step: Step) -> Result<News, SourceError> {
         Step::Define(record) => News::Define(Box::new(DescribeOwned::from_ww_bytes_owned(&record).map_err(SourceError::Record)?)),
         Step::Chunk { form, from, next_item, bytes } => chunk(&form, (from, next_item), &bytes),
         Step::Events { form, first_item, items } => News::Events(EventBatch { track: form.number, first_item, items }),
-        Step::Samples { form, first_item, grid, values } => {
+        Step::Samples { form, first_item, grid, values, flags } => {
             let TrackShape::Series { shape, period } = &form.shape else {
                 return Err(SourceError::Cut(CutError::Kind(form.number)));
             };
@@ -76,6 +76,7 @@ fn news(step: Step) -> Result<News, SourceError> {
                 grid,
                 shape: *shape,
                 values,
+                flags,
             })
         }
         Step::Gap(gap) => News::Gap(gap),

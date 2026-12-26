@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use eventfull_core::{ClockKey, ClockRef, Element, RunId, TrackId};
-use eventfull_dataset::stored::{DatasetOwned, StoredGridOwned, StoredTableOwned};
+use eventfull_dataset::stored::{DatasetOwned, StoredGridOwned, StoredLimitOwned, StoredTableOwned};
 use eventfull_dataset::{Column, ColumnKind, Columns, Condition, Conditions, DatasetError, Quantity, Role, Unit};
 
 const RUN: RunId = RunId { record: [7; 16], nonce: 3 };
@@ -48,7 +48,13 @@ fn key(clock: ClockRef) -> Result<ClockKey, DatasetError> {
 
 #[test]
 fn a_table_reads_back_as_it_was_described() {
-    let table = StoredTableOwned { rows: Some(401), note: "bench 2".into(), ..table() };
+    let limit = StoredLimitOwned { column: "efficiency".into(), lower: Some(80.0), upper: None };
+    let table = StoredTableOwned {
+        rows: Some(401),
+        note: "bench 2".into(),
+        limits: vec![limit],
+        ..table()
+    };
     let item = DatasetOwned::Table(table.clone()).to_item().expect("written");
     let read = DatasetOwned::from_item(&item).expect("read");
     assert_eq!((read.run(), &read), (Some(RUN), &DatasetOwned::Table(table)));

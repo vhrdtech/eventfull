@@ -69,10 +69,8 @@ pub enum SlotKey {
     /// The clocks of a run that entries name, kept for when it is gone ([ClocksSlot]).
     #[since = "w4.18"]
     Clocks(RunId),
-    /// A path ever put, removed ones included, by its hash ([PathSlot]).
-    #[since = "w4.19"]
-    Path(PathKey),
-    /// One version of a path ([PathVersionSlot]): each its own slot, so a change writes no older value again.
+    /// One version of a path, removals included ([PathVersionSlot]): each its own slot, so a change writes no older value
+    /// again.
     #[since = "w4.19"]
     PathVersion(PathVersionKey),
 }
@@ -158,8 +156,6 @@ pub enum Slot<'i> {
     #[since = "w4.18"]
     Clocks(ClocksSlot<'i>),
     #[since = "w4.19"]
-    Path(PathSlot<'i>),
-    #[since = "w4.19"]
     PathVersion(PathVersionSlot<'i>),
 }
 
@@ -170,17 +166,12 @@ pub struct PathVersionKey {
     pub by: EntryRef,
 }
 
-/// A path: its name, what is there now, none once removed, and the entry in force that made it so.
-#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
-pub struct PathSlot<'i> {
-    pub path: &'i str,
-    pub value: Option<PathValue<'i>>,
-    pub by: Option<EntryMark>,
-}
-
-/// A version of a path in force: the value its entry put, none where it removed one.
+/// A version of a path in force: the value its entry put, none where it removed one. The one of the latest place says
+/// what is at the path now, so each value lies in the slots once. A path no entry in force changed has no slot.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
 pub struct PathVersionSlot<'i> {
+    /// The path, whose hash the key has.
+    pub path: &'i str,
     pub by: EntryMark,
     pub value: Option<PathValue<'i>>,
     /// The path the value was at before ([PutPath::moved_from](crate::PutPath::moved_from)).
@@ -204,6 +195,21 @@ pub struct EntryMark {
     pub wall: Tick,
     pub place: u64,
     pub in_force: bool,
+}
+
+#[cfg(feature = "std")]
+impl SlotOwned {
+    /// The entries the slot names as those that made what it holds.
+    pub(crate) fn marks(&self) -> Vec<EntryMark> {
+        match self {
+            Self::Put(p) => vec![p.by],
+            Self::Cut(c) => vec![c.by],
+            Self::Pin(p) => vec![p.by],
+            Self::PathVersion(v) => vec![v.by],
+            Self::Item(i) => i.made.into_iter().chain(i.versions.iter().map(|v| v.by)).chain(i.gone_by).collect(),
+            _ => Vec::new(),
+        }
+    }
 }
 
 /// The project as a whole.

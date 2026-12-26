@@ -224,7 +224,7 @@ pub(crate) struct Inner {
     pub(crate) cache: Arc<ChunkCache>,
     /// What checks found of every chunk read, for every reader, snapshot and opened run
     pub(crate) verdicts: Arc<VerdictTable>,
-    hub: Arc<Hub>,
+    pub(crate) hub: Arc<Hub>,
     /// Tasks waiting for item counts of runs not made yet
     pub(crate) others: FollowedWaits,
     /// Each run closed in this process: its tracks' counts at the close, so a wait answers without reading the file.
@@ -892,7 +892,9 @@ impl Store {
     /// [RunRefused::Writing](crate::RunRefused::Writing) while a writer holds the run,
     /// [RunRefused::NotFound](crate::RunRefused::NotFound) for a run this store doesn't know, and
     /// [RunRefused::NoStreamFile](crate::RunRefused::NoStreamFile) for a track in the project file or a memory
-    /// project. [Refused::ReadOnly] in a store open to read.
+    /// project; [RunRefused::NamedByPath](crate::RunRefused::NamedByPath) for a run that a path or an older version of
+    /// one names. [Refused::SlotsLeftOut] where the open left out slots, which may name it too. [Refused::ReadOnly] in a store
+    /// open to read.
     pub fn prune_track(&self, run: RunId, track: TrackId) -> Result<EntryRef, StoreError> {
         if self.is_read_only() {
             return Err(StoreError::Refused(Refused::ReadOnly));
