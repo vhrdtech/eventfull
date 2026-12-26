@@ -24,9 +24,9 @@ eventfull_spread = { workspace = true }
 eventfull_view = { workspace = true }
 # Ticks and tick spans of the window's markers, cursor and run (window)
 eventfull_time = { workspace = true }
-# The runs opened and the reads kept over them, owned together across frames (widget/list.rs)
+# The runs opened and the reads kept over them, owned together across frames (widget/list/mod.rs)
 self_cell = { workspace = true }
-# The time a frame's reads take, in a browser too (widget/list.rs, xy)
+# The time a frame's reads take, in a browser too (widget/list/mod.rs, xy)
 web-time = { workspace = true }
 rayon = { workspace = true }
 # The lane info window with the compact header of every vhrd_egui window (widget/info.rs)

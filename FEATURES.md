@@ -313,7 +313,7 @@ checked against the code on 3 Dec 2026.
 - 🚧 **CORE-54 bucket-representative**
   - Zoomed-out groups (`Segment::Group`) carry count, first start, latest end and flags OR, in nesting `2^k` blocks
     (CORE-4).
-  - Where: eventfull_timeline `widget/list.rs`.
+  - Where: eventfull_timeline `widget/list/mod.rs`.
   - Open: a representative item per segment (longest or most severe) and its rate; drawn by TL-42.
 - ✅ **CORE-55 last-at-or-before**
   - `EventReads::last_at_or_before` gives a track's last event at or before a time (CORE-77); feeds TRK-2 and IX-15.
@@ -1783,7 +1783,7 @@ checked against the code on 3 Dec 2026.
     texts, the cursor and the live edge draw over it. Its word is drawn after them, at the band's top or else its
     foot, clear of the icon row and of the lane's texts, whole or not at all (TL-337). A band under one point is left out.
   - Where: `eventfull_view/src/unrecorded.rs` (`spans`, `marks`), `eventfull_timeline/src/widget/reads.rs`
-    (`Runs::held_to`, `Runs::recorded`), `widget/list.rs` (`unrecorded`), `src/unrecorded.rs` (the painter),
+    (`Runs::held_to`, `Runs::recorded`), `widget/list/mod.rs` (`unrecorded`), `src/unrecorded.rs` (the painter),
     `widget/unrecorded.rs` (`set_now`, `unrecorded`).
   - Tested: view `tests/it/unrecorded.rs`; timeline `tests/ui/run_end.rs`
     (`the_gap_between_two_runs_is_marked_not_recording` with snapshot `not_recording`,
@@ -2107,7 +2107,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-94 bins-first-build**
   - `BinCache::set_budget` limits a first build; lanes with tiles pending draw store segments
     (`EventLane::bins_pending`).
-  - Where: `eventfull_view/src/events/bins.rs`; `eventfull_timeline/src/widget/list.rs`.
+  - Where: `eventfull_view/src/events/bins.rs`; `eventfull_timeline/src/widget/list/mod.rs`.
   - Tested: `a_budget_spreads_the_first_build_over_layouts`; `tests/ui/widget.rs`
     `a_small_bin_budget_builds_over_several_lists`.
 - ✅ **TL-95 gpu-lane-bodies**
@@ -2829,7 +2829,7 @@ checked against the code on 3 Dec 2026.
     unrolled too, since they map the pointer as in a plain window.
   - Where: `eventfull_view/src/transport.rs` (`FollowStyle`), `layout.rs`, `series/mod.rs`
     (`DOTS_MOVE_SPACING_MAX`), `sweep.rs`, `state/mod.rs` (`ViewState::sweep`, the page), `arrange/mod.rs`;
-    `eventfull_timeline/src/widget/motion.rs` (`MotionWatch`), `widget/settings.rs`, `widget/list.rs`, `window/sweep.rs`
+    `eventfull_timeline/src/widget/motion.rs` (`MotionWatch`), `widget/settings.rs`, `widget/list/mod.rs`, `window/sweep.rs`
     (`Swept`), `surface.rs`; `eventfull_gpu/src/lib.rs`, `pictures/mod.rs`, `series.rs`.
   - Tested: `eventfull_timeline/tests/ui/follow_style.rs` (the gear; the dots out under a followed pan and zoom; a sweep's wrap, the ruler's pixels still, the
     pointer on both sides of the write point and in the gap, a pan unrolling it); `eventfull_gpu/tests/it/live.rs`
@@ -2850,7 +2850,7 @@ checked against the code on 3 Dec 2026.
   - Zoomed out, a group spans the rows its items lie in, its count on it. Hover and tooltips take the row under the
     pointer; snapping and the overview read items by time and take every row. With time down a row is 64 points wide.
   - Where: `eventfull_view/src/events/rows.rs`, `events/mod.rs` (`LaneRows`, `RowMark`, `Mark::band`, `row_px`),
-    `decode/mod.rs`, `layout.rs`; `eventfull_timeline/src/events.rs` (heads), `widget/list.rs`, `widget/mod.rs`,
+    `decode/mod.rs`, `layout.rs`; `eventfull_timeline/src/events.rs` (heads), `widget/list/mod.rs`, `widget/mod.rs`,
     `widget/lane_menu/look.rs`; `eventfull_gpu/src/events.rs`; gallery page "Overlapping items in rows"; benchmark
     `event-rows`.
   - Tested: `eventfull_view/tests/it/rows.rs` (packing, budget, pan and zoom, keys, the fold, zoomed out, no overlaps,
@@ -2915,7 +2915,7 @@ checked against the code on 3 Dec 2026.
     waveform. For a wave around zero, such as sound, a column's mean is what is left of the periods it cuts: the line
     wiggles and takes another shape at every zoom. Other tracks draw it as before.
   - Where: `eventfull_view/src/series/mod.rs` (`MeanLine`, `SeriesLane::mean`), `eventfull_gpu/src/series.rs`
-    (`envelope`), `eventfull_timeline/src/widget/list.rs`, `widget/clips.rs`.
+    (`envelope`), `eventfull_timeline/src/widget/list/mod.rs`, `widget/clips.rs`.
   - Tested: `eventfull_timeline/tests/ui/widget.rs` (`a_look_hides_the_mean_line`).
 - ✅ **TL-220 unbroken-coarse-envelope**
   - Where the finest summary nodes are wider than a point and the samples pass the raw bound, an envelope's columns are
@@ -2930,7 +2930,7 @@ checked against the code on 3 Dec 2026.
   - The card is of a mark by its first item: while its group grows, it keeps its size and shows each frame's count.
   - A pointer that moves over the lanes reads the items under it and lays no lane out again.
   - Measured (`CASE=live`, a pointer moving over a group of 16 384): layout from 0.47 to 0.03 ms at p50.
-  - Where: `eventfull_view/src/decode/lane.rs` (`listed_near`), `eventfull_timeline/src/widget/list.rs`
+  - Where: `eventfull_view/src/decode/lane.rs` (`listed_near`), `eventfull_timeline/src/widget/list/mod.rs`
     (`HoverAsk::subject`, `only_hover_moved`, `item_at`), `card.rs` (`rest_text`).
   - Tested: `eventfull_timeline/tests/ui/hover.rs` (`a_group_s_card_lists_the_items_at_the_pointer`,
     `the_card_follows_a_group_that_grows`), `eventfull_view/tests/it/decode.rs`
@@ -3101,7 +3101,7 @@ checked against the code on 3 Dec 2026.
   - Measured (bench `widget`, 24 threads): warm pans 0.3 ms (10 M events), 0.4 ms (packets), 0.8 ms (10 h series),
     8.7 ms (100 tracks, 65 lanes) a frame at the 95th percentile. 100 tracks open cold in one 44 ms frame
     (bins 21 ms on the pool; 96 ms on one thread).
-  - Where: `eventfull_timeline/src/widget/list.rs` (`ListLayout`, `build_bins`), `widget/mod.rs`; bench `widget`.
+  - Where: `eventfull_timeline/src/widget/list/mod.rs` (`ListLayout`, `build_bins`), `widget/mod.rs`; bench `widget`.
   - Tested: `eventfull_timeline/tests/ui/live.rs` `every_frame_of_a_live_run_draws_the_store_s_newest_sample`;
     `eventfull_view/tests/it/bins.rs` `bins_built_ahead_on_a_thread_leave_the_layout_nothing_to_build`.
   - Open: a 10 h series opens in one frame of 0.2 to 3.4 s, read from disk (TL-98).
@@ -3238,7 +3238,7 @@ checked against the code on 3 Dec 2026.
     the track holds: a needle for an angle (the unit through exact_units, or the look's wrap), a dot in a box for x
     and y, a pose's heading as a tick, bits as dots, a state as its colour and name. A plain number has none (TL-341).
   - Where: `eventfull_view/src/icons/` (`lane.rs` sampling, `defaults.rs`, `paint.rs`), `series/units.rs`
-    (`radians_per`); `eventfull_timeline/src/icons.rs` (egui painter), `widget/list.rs`, `widget/lane_menu/look.rs`;
+    (`radians_per`); `eventfull_timeline/src/icons.rs` (egui painter), `widget/list/mod.rs`, `widget/lane_menu/look.rs`;
     gallery page "Icons along a lane".
   - Tested: view `tests/it/icons.rs` (step, pan, held value, live edge, cursor, states, registration, defaults,
     units, saved form), `commands.rs` (`a_lanes_form_is_set_by_command`); timeline kittest
@@ -3258,7 +3258,7 @@ checked against the code on 3 Dec 2026.
   - Each row's size is a setting: the icon row's `LaneDef::icons_px` (default the theme's medium lane), the data row
     the rest of the lane's size; the menu sets both, disabled with a reason for a lane drawn otherwise. The data row
     keeps at least `PAIR_DATA_MIN_PX`.
-  - Where: `eventfull_view/src/icons/mod.rs`, `layout.rs`; `eventfull_timeline/src/widget/list.rs` (`icon_rows`,
+  - Where: `eventfull_view/src/icons/mod.rs`, `layout.rs`; `eventfull_timeline/src/widget/list/mod.rs` (`icon_rows`,
     `lay_out_icon_row`), `widget/mod.rs` (`icon_row_px`, `Content::icon_row`, `Timeline::icon_row`), `layers.rs`
     (`plan` after the icon row), `widget/lane_menu/look.rs` (`rows`).
   - Tested: view `tests/it/icons.rs` (`a_pair_and_its_icon_row_are_saved`); timeline kittest `tests/ui/pair.rs`
@@ -3270,7 +3270,7 @@ checked against the code on 3 Dec 2026.
   - A series of plain numbers has no icon that says anything of it: "Icons" and "Both" are off in its menu, with the
     reason. A layout saved with either draws the lane as lines, and its head says "no icon fits".
   - A renderer registered for its label or type turns both on (`IconRenderers::fit`, `Decoders::icons_fit`).
-  - Where: `eventfull_view/src/icons/mod.rs`; `eventfull_timeline/src/widget/list.rs` (`icons_fit`), `applies.rs`,
+  - Where: `eventfull_view/src/icons/mod.rs`; `eventfull_timeline/src/widget/list/mod.rs` (`icons_fit`), `applies.rs`,
     `head.rs`, `lane_menu/mod.rs`.
   - Tested: `eventfull_view/tests/it/icons.rs`; `eventfull_timeline/tests/ui/applies.rs`.
 - ✅ **TL-203 event-icons**
@@ -3279,7 +3279,7 @@ checked against the code on 3 Dec 2026.
   - Each icon has the room up to the next one (`Icon::room_px`, at most `ICON_ROOM_MAX_PX`), given to its renderer as `IconStyle::beside`: an amount beside a coin. The icon at the cursor is the nearest whose square holds the cursor, else the last whose item does; it shows its own item.
   - A renderer's inputs may be events tracks of no states: each icon reads the item that holds at its tick, a span to its end (`IconLane::read_input_events`).
   - An edit track draws its clips: its menu names the choice as not for it, saying why.
-  - Where: `eventfull_view/src/icons/lane.rs` (`layout_events`, `read_input_events`), `icons/mod.rs` (`IconSource::Events`, `IconTrack::drawable`), `icons/paint.rs` (`IconStyle::beside`); `eventfull_timeline/src/icons.rs` (fold frame, room), `widget/list.rs`, `widget/lane_menu/look.rs`.
+  - Where: `eventfull_view/src/icons/lane.rs` (`layout_events`, `read_input_events`), `icons/mod.rs` (`IconSource::Events`, `IconTrack::drawable`), `icons/paint.rs` (`IconStyle::beside`); `eventfull_timeline/src/icons.rs` (fold frame, room), `widget/list/mod.rs`, `widget/lane_menu/look.rs`.
   - Tested: view `tests/it/event_icons.rs`; timeline kittests `the_lane_menu_draws_events_as_icons_and_back`; `tests/ui/applies.rs`.
 - ✅ **TL-163 clip-tracks**
   - An edit track (an events track of `Clip` items) holds clips as user items: a `Clip` plays ranges of source tracks
@@ -3376,7 +3376,7 @@ checked against the code on 3 Dec 2026.
     `raw_bytes_per_px` bytes of raw samples (512), counted as the track stores a sample.
   - A host sets it in `TimelineOptions::series_budget`; layouts take it in `SeriesLaneInput::budget`.
   - Where: `eventfull_view/src/series/mod.rs` (`SeriesBudget`, `SeriesTrack::sample_bytes`),
-    `eventfull_timeline/src/widget/list.rs`.
+    `eventfull_timeline/src/widget/list/mod.rs`.
   - Tested: `eventfull_view/tests/it/series.rs` (`the_raw_bound_counts_the_samples_bytes`).
 - ✅ **TL-290 wave-reaches-newest**
   - A zoomed-out series lane of a run being written draws to its newest sample, first takes too. Its stored summaries
@@ -3553,7 +3553,7 @@ checked against the code on 3 Dec 2026.
     hundredth) before, 13/8/7 ms of CPU after; the first frame still builds the grid index, some 0.5 s.
   - Where: `eventfull_view/src/heatmap/strip.rs` (`Strips`), `heatmap/mod.rs` (`fill`, `HeatmapBudget`);
     `eventfull_store/src/read/grid/mod.rs` (`GridBlocks`, `GridIndex::whole_end`, `blocks_meeting`);
-    `eventfull_timeline/src/heatmap.rs` (`raster`), `widget/list.rs` (pending heat maps).
+    `eventfull_timeline/src/heatmap.rs` (`raster`), `widget/list/mod.rs` (pending heat maps).
   - Tested: `eventfull_view/tests/it/heatmap.rs` (`a_pan_or_a_zoom_within_what_was_read_reads_nothing`,
     `a_layout_past_its_budget_shows_a_preview_and_reads_on`, `a_grid_opened_at_once_fills_column_by_column`);
     `eventfull_timeline/tests/ui/grid_follow.rs` (`a_spectrogram_being_computed_draws_each_new_column_whole`,
@@ -3603,7 +3603,7 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/placed.rs` (`LayerPlace`), `timeline.rs` (`TimelineTrack::place`, `Timeline::place`,
     `RunAt::grid`); `eventfull_view/src/events/layer_reads.rs` (`LayerReads`), `events/layers.rs`
     (`EventLayer::placed`), `heatmap/layers.rs` (`LayerClock`); `eventfull_timeline/src/widget/reads.rs`
-    (`layer_clock`, `peek_place`), `widget/list.rs` (`lay_out_peek`); `eventfull_samples` (`placed_events`,
+    (`layer_clock`, `peek_place`), `widget/list/mod.rs` (`lay_out_peek`); `eventfull_samples` (`placed_events`,
     `placed_series`, `LayeredGrid::placed`).
   - Tested: `eventfull_store/tests/it/layer_clocks.rs` `a_grid_on_another_clock_is_placed_by_its_route`;
     `eventfull_timeline/tests/ui/layer_clocks.rs` `an_events_layer_on_another_clock_draws_at_its_mapped_ticks`,
@@ -3657,7 +3657,7 @@ checked against the code on 3 Dec 2026.
     and lays it out once more, at most `DAMAGE_FOUND_MAX` times a layout. Packet and state lanes read around it too;
     a state lane marks no hole, as with every hole kind, and a peeked hidden layer still fails on it.
   - Where: `eventfull_store/src/read/events/damaged.rs`; `eventfull_view/src/events/layers.rs` (`Part::cut`);
-    `eventfull_timeline/src/widget/reads.rs` (`layer_holes`, `forget_damaged`), `widget/list.rs` (`around_damage`).
+    `eventfull_timeline/src/widget/reads.rs` (`layer_holes`, `forget_damaged`), `widget/list/mod.rs` (`around_damage`).
   - Tested: `eventfull_store/tests/it/verdicts.rs` (`found_damaged_gives_the_chunks_a_read_found`);
     `eventfull_timeline/tests/ui/hover.rs` (`a_damaged_chunk_is_a_hole_and_the_lane_goes_on`).
 - ✅ **TL-235 head-cell-title**
@@ -3832,7 +3832,7 @@ checked against the code on 3 Dec 2026.
   - A derived run being written draws the stretch still to compute over its lane, its edge marked, "computing N %"
     where it fits. The spectrogram producer moves its run's edge on each `seal`.
   - A stale mark says which input or setting changed, and offers to compute again (TL-338).
-  - Where: `eventfull_view/src/status.rs`; `eventfull_timeline/src/widget/status.rs`, `widget/list.rs` (`statuses`),
+  - Where: `eventfull_view/src/status.rs`; `eventfull_timeline/src/widget/status.rs`, `widget/list/mod.rs` (`statuses`),
     `widget/reads.rs` (`store_facts`); `eventfull_store/src/lineage.rs` (`progress`); `eventfull_spectrogram/src/producer.rs`.
   - Tested: `eventfull_timeline/tests/ui/status.rs` (snapshots `status_*.png`), `eventfull_view/tests/it/status.rs`,
     `eventfull_store/tests/it/timeline.rs`, `eventfull_spectrogram/tests/it/main.rs`; sample `eventfull_samples::status`.
@@ -3849,7 +3849,7 @@ checked against the code on 3 Dec 2026.
     put ends has stopped, though its run is written on: no light, "closed" in its window, and its card says so too. An
     open put lights it again. A computed run fills the span its put names, so it says "computing" until it closes.
   - The window reads its track's state from the store as the lane does, also for a track in no lane in sight.
-  - Where: `eventfull_timeline/src/widget/reads.rs` (`stopped`, `Readers::light_facts`), `widget/list.rs`
+  - Where: `eventfull_timeline/src/widget/reads.rs` (`stopped`, `Readers::light_facts`), `widget/list/mod.rs`
     (`statuses`), `widget/inspect.rs`.
   - Tested: `eventfull_timeline/tests/ui/status.rs` `a_track_that_stopped_before_its_run_is_not_live`,
     `a_run_computed_over_a_span_still_says_computing`; `inspector.rs` `the_head_says_live_until_the_track_stops`;
@@ -3907,7 +3907,7 @@ checked against the code on 3 Dec 2026.
   - Off decibels, volts say, a range spans a thousandth of its greatest value at least, around its middle: values around
     a constant are no picture of their rounding. Counts start at none as before.
   - Where: `eventfull_view/src/heatmap/colour.rs` (`LevelRange::at_least`), `heatmap/range.rs` (`HeatmapFloor::least`);
-    `eventfull_timeline/src/widget/list.rs` (`LaneAsk::of`).
+    `eventfull_timeline/src/widget/list/mod.rs` (`LaneAsk::of`).
   - Tested: `colour.rs` `a_narrow_range_goes_on_above_its_top`; `eventfull_view/tests/it/heatmap_levels.rs`
     `noise_alone_stays_dark`; `eventfull_timeline/tests/ui/heatmap.rs`
     `a_host_sets_the_least_span_of_a_lane_without_a_choice`.
@@ -3984,7 +3984,7 @@ checked against the code on 3 Dec 2026.
     sample, a lane shared with overlaid tracks, events and heat-map lanes. Stereo sound is a plain series track and
     goes the same way. The gallery's Series channels page shows it over a stereo and an eight-channel series.
   - Where: `eventfull_view/src/command.rs` (`SetLaneChannels`), `series/mod.rs` (`Channels::name`);
-    `eventfull_timeline/src/widget/lane_menu/look.rs` (`channels`), `widget/list.rs` (`LaneAsk::channels`);
+    `eventfull_timeline/src/widget/lane_menu/look.rs` (`channels`), `widget/list/mod.rs` (`LaneAsk::channels`);
     `eventfull_samples/src/store.rs` (`SampleStore::with_stereo`); `eventfull_gallery/src/pages/store.rs`.
   - Tested: `eventfull_timeline/tests/ui/widget.rs` `the_lane_menu_sets_how_a_series_lane_draws_its_channels`.
 
@@ -4058,7 +4058,7 @@ checked against the code on 3 Dec 2026.
     the lane shows stays inside from the first frame, so a live peak is never cut off.
   - The bounds written are those it moves to, from the first frame. Lanes on one range move alike. Bounds a person
     holds, a change between linear and log and a lane's first range are there at once.
-  - Where: `eventfull_view/src/series/ease.rs` (`SeriesLane::ease_range`); `eventfull_timeline/src/widget/list.rs`.
+  - Where: `eventfull_view/src/series/ease.rs` (`SeriesLane::ease_range`); `eventfull_timeline/src/widget/list/mod.rs`.
   - Tested: `ease::tests`; `eventfull_timeline/tests/ui/lane_range.rs`.
 - ✅ **TL-310 segmented-controls**
   - Every group of buttons is vhrd_egui's segmented control (`ve_theme::segments`): time across, down and the gear; the ruler
@@ -4531,7 +4531,7 @@ that model; the new viewer starts here.
   - The values keep one side of the cursor, sample, held or missing alike: after it, before it only near the lanes'
     far end, back after with hysteresis.
   - Where: `eventfull_view/src/series/cursor.rs`, `eventfull_timeline/src/series.rs`, `src/widget/layers.rs`,
-    `src/widget/lane_menu/numbers.rs`, `src/widget/reads.rs` (`Pin`), `src/widget/list.rs` (`Request::edges`).
+    `src/widget/lane_menu/numbers.rs`, `src/widget/reads.rs` (`Pin`), `src/widget/list/mod.rs` (`Request::edges`).
   - Tested: `eventfull_view/tests/it/series.rs` (`the_value_at_the_cursor_is_a_sample_or_between_two`,
     `the_cursor_between_samples_reads_as_the_lane_says`, `the_cursor_past_the_last_sample_holds_it_up_to_the_run_s_end`,
     `the_cursor_on_a_sample_s_tick_takes_that_sample`, `a_track_held_to_an_edge_shows_nothing_past_it`,

@@ -212,7 +212,7 @@ Each step fits one session and lands alone. The numbers come first.
 | T10 | Heat map and histogram cards | `eventfull_view`: `heatmap`, `histogram`; `eventfull_timeline`: `widget/reads.rs` | T9 |
 | T11 | A card for every empty stretch | `eventfull_view`: `holes.rs`, `unrecorded.rs`, `status.rs`, `tape.rs` | T5 |
 | T12 | Reasons of jobs and sources for those cards | Scopewright: its jobs and sources | T11 |
-| T13 | Dense groups by kind (Q265) | `eventfull_view`: `events`; `eventfull_timeline`: `widget/list.rs` | T6 |
+| T13 | Dense groups by kind (Q265) | `eventfull_view`: `events`; `eventfull_timeline`: `widget/list/mod.rs` | T6 |
 | T14 | Pointer's time on the ruler | `eventfull_view`: `ruler`; `eventfull_timeline`: `ruler/` | N5 |
 | T15 | Where a lane's value stands, as a pure function with tests (Q263) | `eventfull_view`: new `value_place.rs` | N4 |
 | T16 | Resting on the ruler writes the value on every lane in view (Q263) | `eventfull_timeline`: new `widget/values.rs`, `ruler/` | T10, T11, T14, T15 |
