@@ -249,6 +249,14 @@ checked against the code on 3 Dec 2026.
     spectrogram, as an array of time and frequency with the places of both axes.
   - Where: `crates/modules/eventfull_export_npy`.
   - Tested: `eventfull_export_npy/tests/it/`, read back by another parser.
+- ✅ **CORE-244 export-arrow**
+  - Samples or events as an Arrow IPC file, not compressed, so Polars, pandas and DuckDB can map it into memory.
+  - Stored numbers stay as they are, with the scale and unit in the field's metadata; 24 bits are in 32.
+  - Runs stand apart: a column says the run, no batch holds two, and runs with other columns are refused. A gap is a jump of
+    the frame's number, and the footer lists it.
+  - Batches have at most 65,536 rows. The metadata names the runs, their devices, clocks and facts.
+  - Where: `crates/modules/eventfull_export_arrow`; its README lists the metadata.
+  - Tested: `eventfull_export_arrow/tests/it/`, read back by the reader of the arrow crates.
 - ✅ **CORE-230 export-modules**
   - One contract for every export format, in the app or in a program of its own: `check` names files and losses, `begin`,
     `write` a block, `finish`, `take`, `cancel`. A module answers with bytes; the app alone touches files.

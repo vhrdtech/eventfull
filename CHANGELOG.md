@@ -14,6 +14,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `eventfull_export_arrow` writes samples or events as an Arrow IPC file, with scale, unit, runs and gaps (CORE-244).
+- `files_of` and `check_of` in `eventfull_export_testkit` take an export of several tracks (CORE-244).
 - `check_steps_but` checks a module whose steps need more than the fewest columns, such as three scans (DATA-9).
 - `combine_scans` makes one curve of repeated scans, with an error at each point and without cosmic rays (DATA-9).
 - `known_band` gives the height of a band at a known place, or the greatest height that can hide there (DATA-9).

@@ -1,0 +1,28 @@
+[package]
+name = "eventfull_export_arrow"
+description = "Arrow files for the exports of eventfull: samples as they were recorded and events with typed columns, runs and gaps told"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+# the columns and their types
+arrow-array = { workspace = true }
+arrow-schema = { workspace = true }
+# the file around them
+arrow-ipc = { workspace = true }
+eventfull_export_module = { workspace = true }
+# the lists of runs and gaps in the file's metadata
+serde_json = { workspace = true }
+
+[dev-dependencies]
+eventfull_export_host = { workspace = true }
+eventfull_export_testkit = { workspace = true }
+
+[lints]
+workspace = true
