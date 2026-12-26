@@ -144,7 +144,10 @@ fn a_run_keeps_every_look_of_the_longest_description() {
     for key in (0..).take(RUN_LOOKS_MAX) {
         w.typed_item(&look(key, &line)).expect("within the limit");
     }
-    assert_eq!(lines(&store, w.id()).len(), RUN_LOOKS_MAX);
+    // a line this long only fills the space: no reader takes it, so the items are counted as they are kept
+    let described = store.described(w.id()).expect("reads");
+    let kept = described.items.iter().filter(|item| item.ty.path == RUN_LOOK_PATH);
+    assert_eq!(kept.count(), RUN_LOOKS_MAX);
 }
 
 #[test]
