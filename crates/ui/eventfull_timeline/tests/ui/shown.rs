@@ -15,7 +15,7 @@ use eventfull_view::decode::{Decoders, ShowAsk, ShowHost, ShowReply, ShowWhat, S
 use eventfull_view::events::Severity;
 use eventfull_view::{ViewState, Window};
 
-use crate::widget::{State, harness_of, settle, state_of};
+use crate::widget::{State, harness_of, lane_frames, settle, state_of};
 
 /// Keeps what it is asked until the test answers.
 #[derive(Default)]
@@ -62,8 +62,22 @@ fn marks() -> (Harness<'static, State>, TrackId, Arc<Held>) {
     let mut decoders = Decoders::default();
     decoders.show_track(marks, ShownBy::new(Arc::clone(&host) as Arc<dyn ShowHost>, || {}));
     h.state_mut().timeline.as_mut().expect("timeline").set_decoders(Arc::new(decoders));
-    settle(&mut h, 8);
+    rest_while_asking(&mut h, 8);
     (h, marks, host)
+}
+
+/// Steps until the timeline asks for no frame though its host has not answered, at most `max` frames past the lanes'
+/// motion: a slow host must not keep the window drawing.
+fn rest_while_asking(h: &mut Harness<'_, State>, max: usize) {
+    for _ in 0..max + lane_frames() {
+        h.step();
+        if !h.ctx.has_requested_repaint() {
+            let timeline = h.state().timeline.as_ref().expect("timeline");
+            assert!(!timeline.settled(), "a picture waits for the host");
+            return;
+        }
+    }
+    panic!("the timeline asks for frames while it waits for the host");
 }
 
 /// The labels of the lane of `track`, and how many of its marks are errors.
@@ -83,7 +97,6 @@ fn a_lane_shows_plain_fields_then_the_answer() {
     assert!(!plain.is_empty(), "nothing waits for the host");
     assert!(!plain.iter().any(|label| label == "shown"), "{plain:?}");
     assert_eq!(errors, 0);
-    assert!(!h.state().timeline.as_ref().expect("timeline").settled(), "a picture waits for the host");
     host.answer("shown");
     settle(&mut h, 8);
     assert!(h.state().timeline.as_ref().expect("timeline").settled());
