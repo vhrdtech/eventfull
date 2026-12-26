@@ -17,6 +17,8 @@ wire = "w1.0"
 
 [dependencies]
 eventfull_core = { workspace = true, features = ["std"] }
+# the type of an item found in the definitions it came with
+eventfull_look = { workspace = true, features = ["std"] }
 shrink_wrap = { workspace = true, features = ["std"] }
 ww_tape = { workspace = true, features = ["std"] }
 ww_version = { workspace = true, features = ["std"] }

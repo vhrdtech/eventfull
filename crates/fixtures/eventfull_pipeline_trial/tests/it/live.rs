@@ -652,7 +652,11 @@ fn an_item_put_out_at_a_gap_is_numbered_before_it() {
         let after = usize::try_from(gap.before.get()).expect("small");
         // the items are one tick apart
         let apart = came[after].0 - came[after - 1].0;
-        assert_eq!(u64::try_from(apart).expect("in order"), gap.items + 1, "the gap is where the items are missing: {gap:?}");
+        assert_eq!(
+            u64::try_from(apart).expect("in order"),
+            gap.items + 1,
+            "the gap is where the items are missing: {gap:?}"
+        );
     }
 }
 

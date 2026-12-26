@@ -102,12 +102,8 @@ impl Rules {
         if look.severities.is_empty() {
             return Ok(None);
         }
-        let faulty = |why: &dyn Display| {
-            failed(format!(
-                "The module is faulty: nobody can tell which items of `{}` are errors: {why}.",
-                port.name
-            ))
-        };
+        let faulty =
+            |why: &dyn Display| failed(format!("The module is faulty: nobody can tell which items of `{}` are errors: {why}.", port.name));
         let bundle = info.bundles.iter().find(|bundle| bundle.hash == ty.bundle);
         let bundle = bundle.ok_or_else(|| faulty(&"their type has no definition"))?;
         let bundle = ww_self::snapshot::decode(&bundle.bytes).map_err(|e| faulty(&e))?;

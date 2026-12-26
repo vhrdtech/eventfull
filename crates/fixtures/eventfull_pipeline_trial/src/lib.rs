@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod hostile;
+mod judge;
 
 use eventfull_pipeline::{
     Cause, Events, Gap, Group, Info, Look, Module, Outputs, Pipeline, Port, Result, Samples, Tracks, failed, iq, items,
@@ -9,6 +10,8 @@ use eventfull_pipeline::{
 use eventfull_pipeline_testkit::Outcome;
 use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
+
+pub use judge::{Judge, NO_ITEM};
 
 /// A number.
 #[derive_shrink_wrap(owned, derive(Debug, Clone, Copy, PartialEq, Eq))]
@@ -120,7 +123,7 @@ impl Pipeline for Trial {
 
 /// The module.
 pub fn module() -> Module {
-    Module::new("org.example.trial", "Trial", "1.0.0", "MIT").pipeline::<Trial>()
+    Module::new("org.example.trial", "Trial", "1.0.0", "MIT").pipeline::<Trial>().pipeline::<Judge>()
 }
 
 /// The start and the number of each item of the output `label`.

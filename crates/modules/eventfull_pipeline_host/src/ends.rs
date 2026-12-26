@@ -698,7 +698,12 @@ mod tests {
 
     /// `items` that the source left out before the item `first_item` of the pipeline.
     fn lose(ends: &mut Ends<Written>, track: TrackNum, first_item: u64, items: u64) {
-        let gap = Gap { track, first_item: ItemNum::new(first_item), items, cause: GapCause::FellBehind };
+        let gap = Gap {
+            track,
+            first_item: ItemNum::new(first_item),
+            items,
+            cause: GapCause::FellBehind,
+        };
         ends.gap(gap).expect("it is told");
     }
 

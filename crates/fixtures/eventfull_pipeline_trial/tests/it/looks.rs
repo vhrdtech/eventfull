@@ -59,7 +59,11 @@ impl<const JUDGES: bool> Pipeline for Undefined<JUDGES> {
 
     fn info() -> Info {
         let look = Look::line("{value}");
-        let look = if JUDGES { look.severity("value", "7", Severity::Error) } else { look };
+        let look = if JUDGES {
+            look.severity("value", "7", Severity::Error)
+        } else {
+            look
+        };
         let mut ty = Seen::ty().reference();
         ty.bundle = vec![1; 8];
         Info::new("undefined", "Undefined", "Gives items that nothing defines.")
@@ -78,7 +82,10 @@ fn a_definition_is_read_for_severities_alone_and_its_fault_is_told_before_the_st
     let made = || Module::new("org.example.undefined", "Undefined", "1.0.0", "MIT");
     let error = made().pipeline::<Undefined<true>>().check(&request).expect_err("nobody can tell its errors");
     assert!(error.to_string().contains("`items`"), "it names the output: {error}");
-    made().pipeline::<Undefined<false>>().check(&request).expect("an output without severities needs nothing read");
+    made()
+        .pipeline::<Undefined<false>>()
+        .check(&request)
+        .expect("an output without severities needs nothing read");
 }
 
 #[test]

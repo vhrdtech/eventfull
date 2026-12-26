@@ -19,10 +19,10 @@ use wire_weaver::CallContext;
 use wire_weaver::call::CallError;
 use ww_tape::{ItemNum, Segment, TrackDefOwned, TrackNum, api_root_id, track_key};
 
+use crate::begun::Begun;
 use crate::ends::{Earlier, Ends};
 use crate::job::timer::{Alarm, Timer, TokioTimer, within};
 use crate::job::why;
-use crate::linked::Begun;
 use crate::{HostError, Policy, same_tracks};
 
 /// How long the output is still read after the link takes no more input: the program may have said its last already.
@@ -315,7 +315,11 @@ impl<R: Runs> Remote<R> {
                     Err(e @ (SendError::Source(_) | SendError::Supply(_))) => return Poll::Ready(Err(HostError::Items(Box::new(e)))),
                 }
             }
-            let received = if self.received { Poll::Pending } else { self.pump.poll(cx, &mut self.reader, &mut self.writer) };
+            let received = if self.received {
+                Poll::Pending
+            } else {
+                self.pump.poll(cx, &mut self.reader, &mut self.writer)
+            };
             if let Some(breach) = self.writer.breach() {
                 return Poll::Ready(Err(HostError::Module(breach)));
             }
@@ -387,8 +391,18 @@ mod tests {
             done: vec![Position { track: TRACK, run: RUN, next_item: ItemNum::new(item) }],
             ..StatusOwned::idle()
         };
-        let input = Input { track: TRACK, run: RUN, first_item: ItemNum::new(5), by_module: false };
-        let gap = Gap { track: TRACK, first_item: ItemNum::new(5), items: 3, cause: GapCause::Removed };
+        let input = Input {
+            track: TRACK,
+            run: RUN,
+            first_item: ItemNum::new(5),
+            by_module: false,
+        };
+        let gap = Gap {
+            track: TRACK,
+            first_item: ItemNum::new(5),
+            items: 3,
+            cause: GapCause::Removed,
+        };
         let end = EndOwned { track: TRACK, items: ItemNum::new(20), how: HowOwned::Finished };
         let mut source = Counted::new(Given(vec![Supply::End(end), Supply::Gap(gap)]), &[input]);
         let mut cx = Context::from_waker(std::task::Waker::noop());
@@ -430,7 +444,10 @@ mod tests {
         let nameless = TrackDefOwned { dimensions: Vec::new(), ..further(10, "") };
         assert_eq!(allowed.check(&nameless), Err(Breach::Twice(What::Track)), "nothing tells it apart");
         let nowhere = Err(Breach::NoPlace(What::Track));
-        let foreign = TrackDefOwned { key: track_key(1, &[Segment::Name("opened")]), ..further(10, "0x71") };
+        let foreign = TrackDefOwned {
+            key: track_key(1, &[Segment::Name("opened")]),
+            ..further(10, "0x71")
+        };
         assert_eq!(allowed.check(&foreign), nowhere, "of no output");
 
         let closed = PlanOwned { more: false, ..plan };

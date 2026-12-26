@@ -2142,6 +2142,8 @@ dependencies = [
 name = "eventfull_example_pipeline"
 version = "0.132.0"
 dependencies = [
+ "eventfull_feed",
+ "eventfull_feed_api",
  "eventfull_pipeline",
  "eventfull_pipeline_client",
  "eventfull_pipeline_program",
@@ -2149,6 +2151,7 @@ dependencies = [
  "eventfull_program_testkit",
  "eventfull_time",
  "exact_units",
+ "futures-lite",
  "shrink_wrap",
  "ww_api",
  "ww_tape",
@@ -2507,6 +2510,7 @@ version = "0.132.0"
 dependencies = [
  "eventfull_core",
  "eventfull_datagen",
+ "eventfull_look",
  "exact_units",
  "shrink_wrap",
  "ww_quantity",
@@ -2877,6 +2881,7 @@ dependencies = [
  "eventfull_time",
  "exact_units",
  "shrink_wrap",
+ "ww_self",
  "ww_tape",
  "ww_version",
 ]
@@ -3597,6 +3602,7 @@ dependencies = [
  "eventfull_core",
  "eventfull_datagen",
  "eventfull_headless",
+ "eventfull_look",
  "eventfull_picture",
  "eventfull_sample_decoders",
  "eventfull_samples",

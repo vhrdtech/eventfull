@@ -1,7 +1,7 @@
 //! What a job has written: the runs it began, and how much is in the newest.
 
-use std::sync::{Arc, Mutex, PoisonError};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 
 use eventfull_feed::{EventItems, EventRef, FeedSample, RunTrack, Runs, RunsError, SampleBatch, WriteItems};

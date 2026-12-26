@@ -55,11 +55,20 @@ fn write(sample: &SampleStore) -> TrackId {
     let mut w = store.begin_run(&record, options).expect("a run");
     let clock = w.add_clock(&ns_clock().expect("a clock")).expect("added");
     w.typed_item(&look()).expect("kept");
-    let def = TrackDefOwned { key: TrackKey::new(KEY), label: "messages".into(), ..frames::frames_def(clock) };
+    let def = TrackDefOwned {
+        key: TrackKey::new(KEY),
+        label: "messages".into(),
+        ..frames::frames_def(clock)
+    };
     let mut track = w.add_events_track(&def).expect("a track");
-    let items = [(Msg { id: Id::Standard(5), level: 0.25 }, 0), (Msg { id: Id::Remote { len: 3 }, level: 0.75 }, FLAG_ERROR)];
+    let items = [
+        (Msg { id: Id::Standard(5), level: 0.25 }, 0),
+        (Msg { id: Id::Remote { len: 3 }, level: 0.75 }, FLAG_ERROR),
+    ];
     for (at, (msg, flags)) in [0, 1000].into_iter().zip(items) {
-        track.push(Tick(at), Tick(at + 10), flags, &msg.to_ww_bytes_owned().expect("writes")).expect("an item");
+        track
+            .push(Tick(at), Tick(at + 10), flags, &msg.to_ww_bytes_owned().expect("writes"))
+            .expect("an item");
     }
     drop(track);
     let run = w.close(CloseAs::Closed).expect("closed").id;

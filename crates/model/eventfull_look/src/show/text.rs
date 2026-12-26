@@ -139,11 +139,20 @@ struct Key {
 
 impl Key {
     fn new() -> Self {
-        Self { text: String::new(), left: TEXT_CHARS_MAX, hash: 0xcbf2_9ce4_8422_2325, cut: false }
+        Self {
+            text: String::new(),
+            left: TEXT_CHARS_MAX,
+            hash: 0xcbf2_9ce4_8422_2325,
+            cut: false,
+        }
     }
 
     fn finish(self) -> String {
-        if self.cut { format!("{}..{:016x}", self.text, self.hash) } else { self.text }
+        if self.cut {
+            format!("{}..{:016x}", self.text, self.hash)
+        } else {
+            self.text
+        }
     }
 }
 

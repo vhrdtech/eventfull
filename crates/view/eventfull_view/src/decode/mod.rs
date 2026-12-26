@@ -116,7 +116,7 @@ use ww_self::{ApiBundleOwned, TypeOwned};
 use ww_tape::{ItemsOwned, TrackDefOwned, TypeRefOwned};
 
 use crate::digits::StackText;
-use crate::events::Severity;
+use crate::events::{FlagTable, Severity};
 use crate::icons::{IconKey, IconRenderer, IconRenderers, IconTrack};
 use crate::known_types::{self, KnownTypes};
 use crate::series::{Digits, LaneDigits, SeriesLook};
@@ -499,7 +499,8 @@ impl Decoders {
     }
 
     /// [Self::for_described_track] of the track `def`: where the run keeps a look for each of several outputs of one
-    /// type, the track is shown by that of its own.
+    /// type, the track is shown by that of its own. It also tells the errors and warnings among its items
+    /// ([TrackDecoder::flags]).
     pub fn for_described_def(&self, def: &TrackDefOwned, described: &Described) -> TrackDecoder {
         self.choose_described(&def.items, RunLooks::new(described, Some(def.key)), described)
     }
@@ -515,7 +516,7 @@ impl Decoders {
     }
 
     /// [Self::for_run_track] of the track `def`: where the run keeps a look for each of several outputs of one type, the
-    /// track is shown by that of its own.
+    /// track is shown by that of its own. It also tells the errors and warnings among its items ([TrackDecoder::flags]).
     pub fn for_run_def(&self, def: &TrackDefOwned, run: RunAt<'_>) -> TrackDecoder {
         self.choose_run(&def.items, RunLooks::new(run.reader().events.described(), Some(def.key)), run)
     }
@@ -535,17 +536,22 @@ impl Decoders {
             Some(Registered::PerRun(f)) => run.and_then(|r| f.for_run(r)),
             None => None,
         };
+        let look = looks.and_then(|looks| Some((looks, looks.look(item_type(items)?)?)));
+        // what wrote the items set their flags, whatever decodes them
+        let flags = look.as_ref().and_then(|(looks, look)| looks.flags(look));
         let by_look = || {
             let ty = item_type(items)?;
-            looks?.decoder(ty, || self.exact(&ty.bundle, of_run))
+            let (_, look) = look?;
+            run_look::decoder(look, ty, || self.exact(&ty.bundle, of_run))
         };
-        if let Some(d) = made.or_else(by_look) {
-            return TrackDecoder::of(Chosen::Registered(d));
-        }
-        match stream.or_else(|| self.type_fields(item_type(items)?, of_run)) {
-            Some(f) => TrackDecoder::of(Chosen::Fields(Arc::new(f))),
-            None => TrackDecoder::of(Chosen::Bytes),
-        }
+        let chosen = match made.or_else(by_look) {
+            Some(d) => Chosen::Registered(d),
+            None => {
+                let fields = stream.or_else(|| self.type_fields(item_type(items)?, of_run));
+                fields.map_or(Chosen::Bytes, |f| Chosen::Fields(Arc::new(f)))
+            }
+        };
+        TrackDecoder { flags, ..TrackDecoder::of(chosen) }
     }
 
     /// The decoder of items of type `ty` when the track's crate version is not at hand: a registered decoder, else
@@ -615,6 +621,7 @@ fn item_type(items: &ItemsOwned) -> Option<&TypeRefOwned> {
 pub struct TrackDecoder {
     chosen: Chosen,
     digits: Digits,
+    flags: Option<Arc<FlagTable>>,
 }
 
 #[derive(Clone)]
@@ -643,10 +650,10 @@ impl fmt::Debug for TrackDecoder {
 
 impl TrackDecoder {
     /// Text when the payload is UTF-8, else hex.
-    pub(crate) const BYTES: Self = Self { chosen: Chosen::Bytes, digits: Digits::DEFAULT };
+    pub(crate) const BYTES: Self = Self { chosen: Chosen::Bytes, digits: Digits::DEFAULT, flags: None };
 
     fn of(chosen: Chosen) -> Self {
-        Self { chosen, digits: Digits::DEFAULT }
+        Self { chosen, digits: Digits::DEFAULT, flags: None }
     }
 
     /// The decoder writing floats to `digits`, a lane's ([crate::LaneDef::digits]).
@@ -659,6 +666,12 @@ impl TrackDecoder {
     /// The significant digits its labels write floats to: [Digits::DEFAULT] unless set.
     pub fn digits(&self) -> Digits {
         self.digits
+    }
+
+    /// What the bits in the flags of its items mean, for a lane: where the look its run keeps of the track says which items
+    /// are errors or warnings. None where the run does not say.
+    pub fn flags(&self) -> Option<&FlagTable> {
+        self.flags.as_deref()
     }
 
     /// Which way it decodes.

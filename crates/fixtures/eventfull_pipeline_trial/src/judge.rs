@@ -20,7 +20,11 @@ impl Pipeline for Judge {
     type Settings = NoSettings;
 
     fn info() -> Info {
-        let judged = || Look::line("{value}").severity("value", "5", Severity::Warning).severity("value", "7", Severity::Error);
+        let judged = || {
+            Look::line("{value}")
+                .severity("value", "5", Severity::Warning)
+                .severity("value", "7", Severity::Error)
+        };
         Info::new("judge", "Judge", "Says how bad a number is.")
             .takes::<Number>("numbers", "Numbers")
             .gives::<Seen>("judged", "Judged", judged())

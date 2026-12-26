@@ -9,9 +9,10 @@ use std::time::Duration;
 use eventfull_feed::{Runs, RunsError};
 use eventfull_feed_api::{HowOwned, RunId};
 use eventfull_pipeline::{Control, Engine, EngineError, Module, Now, Step};
-use eventfull_pipeline_api::{PipelineInfoOwned, PlanOwned, RequestOwned};
+use eventfull_pipeline_api::{PlanOwned, RequestOwned};
 
-use crate::{HostError, keep_looks, same_tracks};
+use crate::begun::Begun;
+use crate::{HostError, same_tracks};
 
 /// Wakes the thread that runs a job.
 struct Unpark(Thread);
@@ -19,40 +20,6 @@ struct Unpark(Thread);
 impl Wake for Unpark {
     fn wake(self: Arc<Self>) {
         self.0.unpark();
-    }
-}
-
-/// A run that began before its job did. Dropped before the job has it, also as the person stops the start, it is closed and
-/// taken back: nothing is in it.
-pub(crate) struct Begun<R: Runs> {
-    pub run: RunId,
-    open: Option<(R, R::Writer)>,
-}
-
-impl<R: Runs> Begun<R> {
-    /// Begins the run, and keeps in it how its outputs are shown.
-    pub fn new(runs: R, outputs: (&PipelineInfoOwned, &PlanOwned)) -> Result<Self, HostError> {
-        let (run, writer) = runs.begin()?;
-        let mut begun = Self { run, open: Some((runs, writer)) };
-        if let Some((_, writer)) = &mut begun.open {
-            keep_looks(run, outputs, writer)?;
-        }
-        Ok(begun)
-    }
-
-    /// The job has it from now on.
-    pub fn keep(mut self) -> (R, R::Writer) {
-        self.open.take().expect("only this and the drop take it, and each is the last")
-    }
-}
-
-impl<R: Runs> Drop for Begun<R> {
-    fn drop(&mut self) {
-        if let Some((runs, writer)) = self.open.take() {
-            // why the job did not start is the error to tell
-            drop(runs.end(writer, &HowOwned::Cancelled));
-            drop(runs.take_back(self.run));
-        }
     }
 }
 
@@ -205,7 +172,6 @@ pub(crate) mod tests {
     use eventfull_feed_api::{Gap, Input, Late, Position};
     use eventfull_pipeline::{Info, Look, NoSettings, Pipeline, Planning, Port, Tracks};
     use eventfull_time::Tick;
-    use shrink_wrap::prelude::*;
     use ww_tape::{DescribeOwned, ItemNum, SeriesGrid, TrackNum, TypeRefOwned};
 
     use super::*;

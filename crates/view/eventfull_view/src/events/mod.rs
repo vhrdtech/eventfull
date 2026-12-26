@@ -165,7 +165,7 @@ impl FlagMasks {
 pub struct FlagBit {
     /// The bit, 0 to 31.
     pub bit: u8,
-    /// Its short name: "CRC", "stuff".
+    /// Its short name: "CRC", "stuff". Empty where the bit says how bad an item is and not what is wrong with it.
     pub name: String,
     /// What it says of an item.
     pub severity: Severity,
@@ -254,12 +254,13 @@ impl FlagTable {
         self.masks
     }
 
-    /// The names of the error bits set in `flags`, in bit order.
+    /// The names of the error bits set in `flags`, in bit order; none for a bit without a name.
     pub fn error_names(&self, flags: u32) -> impl Iterator<Item = &str> + Clone {
         self.bits
             .iter()
             .filter(move |b| b.severity == Severity::Error && 1u32.checked_shl(u32::from(b.bit)).is_some_and(|m| flags & m != 0))
             .map(|b| b.name.as_str())
+            .filter(|name| !name.is_empty())
     }
 }
 

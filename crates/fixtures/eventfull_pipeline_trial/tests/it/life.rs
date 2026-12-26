@@ -251,7 +251,11 @@ impl Runs for Noted {
         // only noted: the test still looks into it
         let mut asked = lock(&self.asked);
         asked.taken_back.push(run);
-        if asked.keeps_all { Err(RunsError("the test keeps it".into())) } else { Ok(()) }
+        if asked.keeps_all {
+            Err(RunsError("the test keeps it".into()))
+        } else {
+            Ok(())
+        }
     }
 
     fn left_over(&self) -> Result<Vec<RunId>, RunsError> {
@@ -295,14 +299,7 @@ impl Trials {
             memory_max: Bytes::new(1 << 30),
             start_max: Starter::START_MAX,
         };
-        Self {
-            list,
-            file,
-            starter,
-            started,
-            hang: 0,
-            _folders: [modules, work],
-        }
+        Self { list, file, starter, started, hang: 0, _folders: [modules, work] }
     }
 }
 
@@ -838,7 +835,10 @@ fn a_module_that_breaks_the_contract_fails_the_job() {
             assert!(matches!(&ended, Err(HostError::Module(e)) if *e == breach), "{lie:?}: {ended:?}");
             assert_eq!(bench.starts(), 1, "{lie:?}: it would do the same again");
             let state = bench.handle.view().state;
-            assert!(matches!(&state, State::Over(HowOwned::Failed(why)) if why.contains("broke the contract")), "{lie:?}: {state:?}");
+            assert!(
+                matches!(&state, State::Over(HowOwned::Failed(why)) if why.contains("broke the contract")),
+                "{lie:?}: {state:?}"
+            );
             let ended = lock(&bench.asked).ended.clone();
             assert!(matches!(ended.as_slice(), [HowOwned::Failed(_)]), "{lie:?}: its run is closed as failed: {ended:?}");
         }

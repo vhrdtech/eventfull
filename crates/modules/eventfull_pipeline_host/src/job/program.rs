@@ -379,12 +379,7 @@ impl<R: Runs, P: Programs> ProgramJob<R, P> {
     /// Asks a program whose feed is over for its last status. One that is dead or silent leaves the last one as it is.
     ///
     /// By `&mut`, so the task of the job can go to another thread though the runs are for one at a time.
-    async fn hear_last(
-        &mut self,
-        program: &PipelineProgram,
-        remote: &mut Remote<R>,
-        status: &mut StatusOwned,
-    ) -> Result<(), HostError> {
+    async fn hear_last(&mut self, program: &PipelineProgram, remote: &mut Remote<R>, status: &mut StatusOwned) -> Result<(), HostError> {
         let mut alarm = Alarm::new(Arc::clone(&self.timer));
         let until = alarm.now().saturating_add(STOP_MAX);
         let new = {

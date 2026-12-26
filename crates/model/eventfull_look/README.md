@@ -5,6 +5,7 @@ without code of the module: the line in a lane, a short label, the details, the 
 
 - `Look`: the texts name the fields of an item by path, as `{address:x}`.
 - `Look::check`: what an app asks before it uses the `Look` of a module nobody vouches for.
-- Red comes from `severity` alone, never from a class.
+- Red comes from `severity` alone, never from a class. Who writes the items sets `FLAG_ERROR` and `FLAG_WARNING` by it, so a
+  lane shows an error at any zoom.
 
 The crate does no I/O, is `no_std` and builds for `wasm32-unknown-unknown`. Feature `std` adds the owned types.

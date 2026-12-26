@@ -412,7 +412,12 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
         }
         if let Some(lost) = self.lost.take() {
             owe(&mut self.numbers, &self.outputs, &lost);
-            let events = self.outputs.tracks.iter().zip(&mut self.numbers).filter(|(track, _)| series_of(&track.def).is_none());
+            let events = self
+                .outputs
+                .tracks
+                .iter()
+                .zip(&mut self.numbers)
+                .filter(|(track, _)| series_of(&track.def).is_none());
             for (track, numbers) in events {
                 numbers.write_gaps(track.def.number, GAPS_MAX, &mut self.writer)?;
             }

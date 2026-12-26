@@ -5592,13 +5592,15 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - Where: `eventfull_pipeline_host/src/`, `eventfull_feed/src/runs.rs`, `eventfull_feed_store/src/runs/`.
   - Tested: `eventfull_example_pipeline/tests/it/`, `eventfull_pipeline_trial/tests/it/{life,live,replace}.rs`, `eventfull_feed_store/tests/it/runs.rs`.
   - Open: the share of a recording that is done, before its end: `Runs` does not say how many items an input has.
-  - Open: `replace` is several entries of the project. A crash between them leaves both results whole and in view, until `replace` is called again.
+  - Open: `replace` is several entries of the project. A crash between them leaves old and new both in view, or a correction hidden under the new run; the same replace again hides the old run but does not bring the correction back.
+  - Open: a recorded job that fails or is stopped after a restart lists its last run only, and broken ones stay in the store.
   - Open: an output whose writer went before it defined a track is found only from the next open on.
 - ✅ **MOD-21 item-look**
   - `eventfull_look`: how items of a type are shown, as data that travels with the module: line, label, details, class, severity, fields.
   - `Shower` reads an item from its bytes and a bundle, and gives its line, label, class, severity, rows and fields with units. A look that names a field which the type lacks is not used: the item is shown field by field.
-  - A run keeps the look of each output as a typed item, at most 64 and 1 MiB of them. The lane reads it from the file alone, after a decoder the app registered.
-  - The kit sets the error or warning flag of an item from its look's severity when it is written, so a lane and its groups draw it so at any zoom.
+  - A run keeps the look of each output as a typed item, at most 64, of 1 MiB and 64 KiB together. The lane reads it from the file alone, after a decoder the app registered.
+  - `Outputs` sets the flags of an error and a warning by the look's severities, and the lane reads them, at any zoom.
+  - Open: a hidden layer peeked at and lanes of states or icons do not take the flags of a look.
   - Where: `eventfull_look/src/`, `eventfull_pipeline_host/src/looks.rs`, `eventfull_store/src/describe/looks.rs`, `eventfull_view/src/decode/run_look.rs`.
   - Tested: `eventfull_look/tests/it/`, `eventfull_store/tests/it/typed_item.rs`, `eventfull_view/tests/it/run_look.rs`.
 - ✅ **MOD-22 pipeline-testkit**

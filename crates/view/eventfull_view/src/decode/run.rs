@@ -8,6 +8,7 @@ use eventfull_store::RunReader;
 use eventfull_store::describe::track_def_id;
 
 use super::{Decoder, TrackDecoder};
+use crate::events::FlagTable;
 
 /// The run a [DecoderFactory] makes a decoder for: its id and its reader.
 ///
@@ -100,6 +101,12 @@ impl<'a> LayerDecoders<'a> {
             Self::Each(ds) => (None, ds),
         };
         one.into_iter().chain(each)
+    }
+
+    /// What the bits in the flags of the lane's items mean ([TrackDecoder::flags]): that of the first layer that says. The
+    /// layers of a track are outputs of one name, whose bits have one meaning.
+    pub fn flags(self) -> Option<&'a FlagTable> {
+        self.all().find_map(TrackDecoder::flags)
     }
 
     /// Whether an item may show elsewhere than its start ([TrackDecoder::moves]).

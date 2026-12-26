@@ -6,9 +6,12 @@
 //! A text names a field of the item by its path in braces, as `{address}` or `{status.code:x}`. `{{` and `}}` are the
 //! braces themselves. After the colon stands how a number is written: `x` in hex, `b` in binary, a digit for the
 //! decimals. A unit comes from the type of the field.
+//! In hex and in binary a quantity is its stored number, without a unit.
 #![cfg_attr(not(feature = "std"), no_std)]
 
 mod check;
+#[cfg(feature = "std")]
+mod find;
 #[cfg(feature = "std")]
 mod make;
 mod run_look;
@@ -19,8 +22,10 @@ use shrink_wrap::prelude::*;
 
 pub use check::{LookError, LookPart, PATH_MAX, ROWS_MAX, TEXT_MAX, TextPart, VALUES_MAX, parts};
 #[cfg(feature = "std")]
+pub use find::find_stored;
+#[cfg(feature = "std")]
 pub use run_look::RunLookOwned;
-pub use run_look::{CRATE, RUN_LOOK_PATH, RunLook, is_run_look};
+pub use run_look::{CRATE, FLAG_ERROR, FLAG_WARNING, RUN_LOOK_PATH, RunLook, is_run_look};
 #[cfg(feature = "std")]
 pub use show::{ShowError, Shower, Shown, ShownField, ShownRow, ShownValue};
 

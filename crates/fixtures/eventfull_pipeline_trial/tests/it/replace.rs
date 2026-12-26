@@ -454,12 +454,7 @@ impl Bench {
     }
 
     /// The same under another policy, whose times go by the clock of the test.
-    fn begin_with<R: Runs>(
-        &self,
-        old: Vec<RunId>,
-        first: Change<R, Installed>,
-        policy: Policy,
-    ) -> (Work, ReplacingHandle<R, Installed>) {
+    fn begin_with<R: Runs>(&self, old: Vec<RunId>, first: Change<R, Installed>, policy: Policy) -> (Work, ReplacingHandle<R, Installed>) {
         let (replacing, handle) = Replacing::new(old, first, policy);
         (Box::pin(replacing.with_timer(self.hands.timer()).run()), handle)
     }
@@ -852,7 +847,11 @@ fn a_change_takes_the_place_of_one_that_waits_for_the_stop() {
             bench.until(&mut work, || bench.book.len(1) > 0).await;
             let without = Module::new("org.example.trial", "Trial", "2.0.0", "MIT");
             let third = bench.change(3, &TrialSettings::default());
-            let place = if is_refused { Place::Linked(Arc::new(without)) } else { Place::Linked(Arc::new(module())) };
+            let place = if is_refused {
+                Place::Linked(Arc::new(without))
+            } else {
+                Place::Linked(Arc::new(module()))
+            };
             let third = Change { place, ..third };
             // the first job is told to stop for the second change, and the third comes before it is over
             at_end.set({
@@ -926,7 +925,11 @@ fn in_a_store_the_old_result_is_shown_until_the_new_one_is() {
         let store = Arc::new(Store::memory(StoreOptions::deterministic(), MemoryBound::default()).expect("a store in memory"));
         let change = || {
             let of_book = bench.change(1, &TrialSettings::default());
-            Change { place: of_book.place, request: of_book.request, runs: bench.tape.runs(&store) }
+            Change {
+                place: of_book.place,
+                request: of_book.request,
+                runs: bench.tape.runs(&store),
+            }
         };
         let stored = |run: RunId| StoredRun { record: run.record, nonce: run.nonce };
         let (work, _handle) = bench.begin(vec![], change());

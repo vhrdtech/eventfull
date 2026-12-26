@@ -158,6 +158,7 @@ eventfull_feed_store = { layer = "store", desc = "Joins a block feed of eventful
 ] }
 eventfull_field = { layer = "store", deterministic = true, desc = "A numeric field of a track's items read by its path through their type's API bundle, and a filter on it", deps = [
     "eventfull_core",
+    "eventfull_look",
 ] }
 eventfull_filter = { layer = "store", deterministic = true, desc = "The filter producer: the items of an events track whose field passes a filter, copied into an events track of a run of its own", deps = [
     "eventfull_core",

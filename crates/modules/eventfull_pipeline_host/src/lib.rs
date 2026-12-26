@@ -1,6 +1,7 @@
 //! The app's side of a pipeline (MOD-20): one job, linked in or in a program of its own.
 #![forbid(unsafe_code)]
 
+mod begun;
 #[cfg(feature = "program")]
 mod ends;
 mod error;

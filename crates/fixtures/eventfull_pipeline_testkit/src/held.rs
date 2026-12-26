@@ -32,6 +32,8 @@ pub struct Held {
 pub struct HeldItem {
     /// Its start and its end, in ticks.
     pub span: (i64, i64),
+    /// Its flags: those of an error and of a warning, by the look of its output.
+    pub flags: u32,
     /// Its bytes.
     pub payload: Vec<u8>,
 }
@@ -99,12 +101,13 @@ pub fn held(store: &Arc<Store>, run: RunId) -> Vec<Held> {
         };
         match news {
             News::Events(batch) => {
-                let spans = batch.items.starts.iter().zip(&batch.items.ends);
-                held.items.extend(
-                    spans
-                        .zip(batch.items.payloads())
-                        .map(|((start, end), payload)| HeldItem { span: (*start, *end), payload: payload.to_vec() }),
-                );
+                let times = batch.items.starts.iter().zip(&batch.items.ends).zip(&batch.items.flags);
+                held.items
+                    .extend(times.zip(batch.items.payloads()).map(|(((start, end), flags), payload)| HeldItem {
+                        span: (*start, *end),
+                        flags: *flags,
+                        payload: payload.to_vec(),
+                    }));
             }
             News::Samples(batch) => {
                 let period = period(&held.def);
