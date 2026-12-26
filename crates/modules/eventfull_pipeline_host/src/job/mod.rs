@@ -48,7 +48,7 @@ pub enum Place<P> {
 
 /// A job from its first start to its end, whatever its program does meanwhile.
 ///
-/// - A program that dies or hangs is started again. Recorded inputs are worked off again from the first item, into a new
+/// - A program that dies, hangs, or does not answer as the job starts is started again. Recorded inputs are worked off again from the first item, into a new
 ///   run, and the broken run is taken back once the new one is whole. With a live input the job goes on after the last item
 ///   whose output arrived, in a new run: no item is in both.
 /// - The second death at the same item, and one more than the [Policy] allows within its time, end the job.
@@ -62,11 +62,14 @@ pub struct Job<R: Runs, P> {
     desk: Arc<Desk>,
 }
 
-/// The run that came out last, and how it ended.
+/// The runs that came out, and how the job ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ended {
-    /// The run; None when none began.
-    pub run: Option<RunId>,
+    /// The runs, oldest first; none when none began. Together they are the output, and no item is in two of them.
+    ///
+    /// A job that went on after its program died has one for each start. One that began again has the last only: those
+    /// before it hold the same items, and are taken back once it is whole.
+    pub runs: Vec<RunId>,
     /// How.
     pub how: HowOwned,
 }

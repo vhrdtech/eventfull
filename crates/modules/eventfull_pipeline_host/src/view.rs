@@ -15,14 +15,15 @@ pub struct View {
     pub status: StatusOwned,
     /// How far it is behind the newest item of its inputs; None where that is not known.
     pub behind: Option<Duration>,
-    /// The share of the recorded inputs that is worked off; None while one is live.
+    /// How much of the recorded inputs is worked off: all of it once the job finished. None before, and where one is live.
     pub done: Option<Permille<u16>>,
     /// How often it was started again.
     pub restarts: u32,
-    /// Why it was started again last: a sentence for the person.
+    /// Why it was started again last, or what else went wrong beside its work: a sentence for the person.
     pub last_fault: Option<String>,
-    /// The run that comes out now.
-    pub run: Option<RunId>,
+    /// The runs that came out, oldest first; the last one is written now. A job that goes on after its program died has
+    /// several, and no item is in two of them.
+    pub runs: Vec<RunId>,
 }
 
 /// What a job does.

@@ -8,9 +8,12 @@ use std::task::{Context, Poll};
 
 use eventfull_feed::{EventRef, FeedSample, TrackForm, TrackShape, WriteItems};
 use eventfull_feed_api::{Gap, GapCause, HowOwned, Late};
+use eventfull_pipeline_api::Breach;
 use eventfull_time::Tick;
 use wire_weaver::shrink_wrap::prelude::*;
 use ww_tape::{DescribeOwned, ItemNum, Ratio64, SeriesGrid, TrackId, TrackNum};
+
+use crate::remote::Allowed;
 
 /// The most items at one start that are known by what they hold.
 const SAME_MAX: usize = 1024;
@@ -152,6 +155,10 @@ pub struct Ends<W> {
     earlier: Earlier,
     tracks: BTreeMap<TrackNum, Track>,
     home: Home<W>,
+    /// The tracks that may come; None where nobody checks them
+    allowed: Option<Allowed>,
+    /// What came against them first. Nothing is written after it
+    breach: Option<Breach>,
 }
 
 /// A track that is written.
@@ -204,7 +211,7 @@ impl Track {
             series,
             next: ItemNum::ZERO,
             left_out: 0,
-            again: reached.last.is_some().then(|| Again { of: reached.clone(), is_whole }),
+            again: (reached != Reached::default()).then(|| Again { of: reached.clone(), is_whole }),
             owed: Vec::new(),
             known_gaps: reached.gaps.clone(),
             reached,
@@ -261,8 +268,8 @@ impl Track {
     /// Whether nothing that the runs before have can come again once the track is complete up to `until`. A sample may lie
     /// one tick before its time.
     fn is_past(&self, until: Tick) -> bool {
-        let last = self.again.as_ref().and_then(|again| again.of.last);
-        last.is_some_and(|last| last.saturating_add(1) < until.0)
+        let is_before = |last: i64| last.saturating_add(1) < until.0;
+        self.again.as_ref().is_some_and(|again| again.of.last.is_none_or(is_before))
     }
 
     /// How many of the next samples `values` the runs before have: they come first.
@@ -270,7 +277,10 @@ impl Track {
         let (Some(again), Some(series)) = (&mut self.again, &self.series) else {
             return 0;
         };
-        let (Some(grid), Some(last)) = (series.grid, again.of.last) else { return 0 };
+        let (Some(grid), Some(last)) = (series.grid, again.of.last) else {
+            self.again = None;
+            return 0;
+        };
         let (next, period) = (self.next, series.period);
         let tick = |n: u64| next.checked_add(n).and_then(|item| grid.tick(period, item));
         let before = how_many(count, |n| tick(n).is_some_and(|tick| tick < last));
@@ -348,7 +358,22 @@ impl<W> Ends<W> {
             earlier,
             tracks: BTreeMap::new(),
             home,
+            allowed: None,
+            breach: None,
         }
+    }
+
+    /// The same, and it takes only the tracks that are `allowed`. At another one it stands still and tells the
+    /// [breach](Self::breach).
+    #[must_use]
+    pub fn only(mut self, allowed: Allowed) -> Self {
+        self.allowed = Some(allowed);
+        self
+    }
+
+    /// What is wrong with a track that came and is not allowed.
+    pub fn breach(&self) -> Option<Breach> {
+        self.breach
     }
 
     /// The writer, how the job ended (finished when no track says otherwise), and how far each track came by now.
@@ -365,6 +390,19 @@ impl<W> Ends<W> {
     }
 }
 
+impl<W: WriteItems> Ends<W> {
+    /// The job broke off: tells the gaps of which the next item would have said whether the runs before have them. Told
+    /// here, they are not told again when they come once more.
+    ///
+    /// # Errors
+    ///
+    /// They cannot be written.
+    pub fn break_off(&mut self) -> Result<(), W::Error> {
+        let writer = self.writer.as_mut().expect("it is given away only at the end");
+        self.tracks.values_mut().try_for_each(|track| track.tell_gaps(writer))
+    }
+}
+
 impl<W> Drop for Ends<W> {
     fn drop(&mut self) {
         if let Some(writer) = self.writer.take() {
@@ -378,10 +416,21 @@ impl<W: WriteItems> WriteItems for Ends<W> {
     type Error = W::Error;
 
     fn poll_room(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), W::Error>> {
+        if self.breach.is_some() {
+            // nobody wakes it: who feeds it asks for the breach
+            return Poll::Pending;
+        }
         self.writer().poll_room(cx)
     }
 
     fn define(&mut self, definition: &DescribeOwned) -> Result<(), W::Error> {
+        if let DescribeOwned::Track(def) = definition
+            && let Some(allowed) = &mut self.allowed
+            && let Err(breach) = allowed.check(def)
+        {
+            self.breach.get_or_insert(breach);
+            return Ok(());
+        }
         self.writer().define(definition)?;
         if let DescribeOwned::Track(def) = definition
             // the writer took it, so it reads; a track that would not is written as it comes
@@ -724,6 +773,36 @@ mod tests {
         lose(&mut second, track, 5, 6);
         second.end(track, &HowOwned::Finished).expect("it ends");
         assert_eq!(second.into_parts().0.gaps, [(0, 6)], "the end tells the other");
+    }
+
+    #[test]
+    fn a_gap_that_waits_as_the_job_breaks_off_is_told_once() {
+        let (mut first, track) = ends(&events(1), Earlier::new());
+        put(&mut first, track, &[10]);
+        let reached = first.into_parts().2;
+        let (mut second, track) = ends(&events(1), reached);
+        lose(&mut second, track, 0, 7);
+        second.break_off().expect("it is told");
+        let (written, _, reached) = second.into_parts();
+        assert_eq!(written.gaps, [(0, 7)], "though no item came after it");
+        let (mut third, track) = ends(&events(1), reached);
+        lose(&mut third, track, 0, 7);
+        put(&mut third, track, &[30]);
+        let written = third.into_parts().0;
+        assert_eq!((written.gaps, written.starts), (vec![], vec![30]), "and not again");
+    }
+
+    #[test]
+    fn a_gap_before_the_first_item_is_told_once() {
+        let (mut first, track) = ends(&events(1), Earlier::new());
+        lose(&mut first, track, 0, 7);
+        let reached = first.into_parts().2;
+        let (mut second, track) = ends(&events(1), reached);
+        lose(&mut second, track, 0, 7);
+        put(&mut second, track, &[10]);
+        lose(&mut second, track, 8, 2);
+        let written = second.into_parts().0;
+        assert_eq!((written.gaps, written.starts), (vec![(1, 2)], vec![10]));
     }
 
     #[test]

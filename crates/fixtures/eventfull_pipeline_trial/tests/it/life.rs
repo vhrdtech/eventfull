@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
@@ -15,10 +16,12 @@ use eventfull_feed::{Begin, RunTrack, Runs, RunsError, Source, Supply};
 use eventfull_feed_api::{HowOwned, Input, Position, RunId};
 use eventfull_feed_store::StoreRuns;
 use eventfull_module_host::{AllowList, Grants, ModuleFile, PersonsAct, Relay, Starter, read_module};
-use eventfull_pipeline_api::{At, PipelineErrorOwned, RequestOwned};
+use eventfull_pipeline::NoSettings;
+use eventfull_pipeline_api::{At, Breach, PipelineErrorOwned, RequestOwned, What};
 use eventfull_pipeline_client::PipelineProgram;
 use eventfull_pipeline_host::{Ended, HostError, Job, JobHandle, Place, Policy, Programs, Sleeping, State, Timer, View};
 use eventfull_pipeline_testkit::{Outcome, Recording, Tape, held, job, linked, output, stored};
+use eventfull_pipeline_trial::hostile::Lie;
 use eventfull_pipeline_trial::{EXTRA, Number, TrialSettings, module, seen};
 use eventfull_store::Store;
 use eventfull_time::Tick;
@@ -141,6 +144,8 @@ struct Asked {
     begun: Vec<RunId>,
     ended: Vec<HowOwned>,
     taken_back: Vec<RunId>,
+    /// None can be taken back
+    keeps_all: bool,
 }
 
 type StoreSource = <StoreRuns as Runs>::Source;
@@ -238,14 +243,15 @@ impl Runs for Noted {
         self.runs.newest()
     }
 
-    fn replace(&self, old: RunId, new: RunId) -> Result<(), RunsError> {
+    fn replace(&self, old: &[RunId], new: &[RunId]) -> Result<(), RunsError> {
         self.runs.replace(old, new)
     }
 
     fn take_back(&self, run: RunId) -> Result<(), RunsError> {
         // only noted: the test still looks into it
-        lock(&self.asked).taken_back.push(run);
-        Ok(())
+        let mut asked = lock(&self.asked);
+        asked.taken_back.push(run);
+        if asked.keeps_all { Err(RunsError("the test keeps it".into())) } else { Ok(()) }
     }
 
     fn left_over(&self) -> Result<Vec<RunId>, RunsError> {
@@ -259,16 +265,23 @@ struct Trials {
     file: ModuleFile,
     starter: Starter,
     started: Arc<Mutex<Vec<String>>>,
+    /// How many of them hang as soon as they are up
+    hang: usize,
     _folders: [TempDir; 2],
 }
 
 impl Trials {
     fn new(started: Arc<Mutex<Vec<String>>>) -> Self {
+        Self::of(PROGRAM.module, started)
+    }
+
+    /// The same with the module `program`.
+    fn of(program: &str, started: Arc<Mutex<Vec<String>>>) -> Self {
         let folder = || tempfile::tempdir().expect("a temporary folder");
         let (modules, work) = (folder(), folder());
-        let name = Path::new(PROGRAM.module).file_name().expect("a program has a name");
+        let name = Path::new(program).file_name().expect("a program has a name");
         let installed = modules.path().join(name);
-        std::fs::copy(PROGRAM.module, &installed).expect("a copy of the program");
+        std::fs::copy(program, &installed).expect("a copy of the program");
         let written = Command::new(&installed).arg("--shape").status().expect("the program runs");
         assert!(written.success(), "--shape: {written}");
         let file = read_module(&installed).unwrap_or_else(|e| panic!("the shape file: {e}"));
@@ -282,7 +295,14 @@ impl Trials {
             memory_max: Bytes::new(1 << 30),
             start_max: Starter::START_MAX,
         };
-        Self { list, file, starter, started, _folders: [modules, work] }
+        Self {
+            list,
+            file,
+            starter,
+            started,
+            hang: 0,
+            _folders: [modules, work],
+        }
     }
 }
 
@@ -290,13 +310,18 @@ impl Programs for Trials {
     async fn start(&mut self) -> Result<PipelineProgram, HostError> {
         let started = PipelineProgram::start(&self.list, &self.file, &self.starter).await;
         let program = started.map_err(|e| HostError::Program(Box::new(e)))?;
-        lock(&self.started).push(process(&program));
+        let process = process(&program);
+        if self.hang > 0 {
+            self.hang -= 1;
+            send(&process, "STOP");
+        }
+        lock(&self.started).push(process);
         Ok(program)
     }
 }
 
 /// The id of the process of `program`, which only its text for a developer has.
-fn process(program: &PipelineProgram) -> String {
+pub(crate) fn process(program: &PipelineProgram) -> String {
     let text = format!("{:?}", program.program());
     let (_, id) = text.split_once("id: ").expect("the text has the id");
     let id: String = id.chars().skip_while(|c| !c.is_ascii_digit()).take_while(char::is_ascii_digit).collect();
@@ -304,11 +329,18 @@ fn process(program: &PipelineProgram) -> String {
     id
 }
 
-/// Programs that never come up.
-struct Stuck;
+/// Sends the signal `name` to the process `process`.
+fn send(process: &str, name: &str) {
+    let sent = Command::new("sh").args(["-c", &format!("kill -{name} {process}")]).status().expect("a shell");
+    assert!(sent.success(), "kill -{name} {process}: {sent}");
+}
+
+/// Programs that never come up. It says when one is to start.
+struct Stuck(Arc<AtomicBool>);
 
 impl Programs for Stuck {
     async fn start(&mut self) -> Result<PipelineProgram, HostError> {
+        self.0.store(true, Ordering::SeqCst);
         std::future::pending().await
     }
 }
@@ -361,8 +393,18 @@ fn request(plan: &Plan, tape: &Recording) -> RequestOwned {
 impl Bench {
     /// Starts the job of `plan` over `tape` at `place`, on the runtime that this runs in.
     fn start<P: Programs>(plan: Plan, tape: &Recording, place: Place<P>, started: Arc<Mutex<Vec<String>>>) -> Self {
+        Self::start_request(request(&plan, tape), plan, tape, place, started)
+    }
+
+    /// The same with a request of its own.
+    fn start_request<P: Programs>(
+        request: RequestOwned,
+        plan: Plan,
+        tape: &Recording,
+        place: Place<P>,
+        started: Arc<Mutex<Vec<String>>>,
+    ) -> Self {
         let (into, clock) = (output(), Arc::new(Hand::default()));
-        let request = request(&plan, tape);
         let asked = Arc::new(Mutex::new(Asked { gates: plan.gates, ..Asked::default() }));
         let runs = Noted {
             runs: tape.runs(&into),
@@ -399,8 +441,17 @@ impl Bench {
     /// Sends the signal `name` to the program that was started last.
     fn signal(&self, name: &str) {
         let process = lock(&self.started).last().expect("a program was started").clone();
-        let sent = Command::new("sh").args(["-c", &format!("kill -{name} {process}")]).status().expect("a shell");
-        assert!(sent.success(), "kill -{name} {process}: {sent}");
+        send(&process, name);
+    }
+
+    /// Moves the clock until the job was started again.
+    async fn pass_until_restarted(&self) {
+        while self.handle.view().restarts == 0 {
+            let restarted = async {
+                self.handle.wait_for(|view| view.restarts > 0).await;
+            };
+            or(restarted, self.clock.pass()).await;
+        }
     }
 
     async fn ended(&mut self) -> Ended {
@@ -418,6 +469,14 @@ impl Bench {
     fn outcome(&self, run: RunId, how: HowOwned) -> Outcome {
         Outcome { how, tracks: held(&self.into, stored(run)) }
     }
+}
+
+/// The one run of a job that did not go on.
+fn only_run(ended: &Ended) -> RunId {
+    let [run] = ended.runs.as_slice() else {
+        panic!("one run: {ended:?}")
+    };
+    *run
 }
 
 /// The items worked off for good.
@@ -458,7 +517,7 @@ fn a_killed_program_does_a_recorded_run_again() {
         let [broken, whole] = begun.as_slice() else {
             panic!("two runs: {begun:?}")
         };
-        assert_eq!(ended, Ended { run: Some(*whole), how: HowOwned::Finished });
+        assert_eq!(ended, Ended { runs: vec![*whole], how: HowOwned::Finished });
         assert_eq!(lock(&bench.asked).taken_back, [*broken], "the broken run goes, and no other");
         let undisturbed = linked(&module(), &request(&Plan::default(), &tape), &tape).expect("it runs");
         assert_eq!(bench.outcome(*whole, ended.how), undisturbed, "as if nothing had happened");
@@ -466,6 +525,7 @@ fn a_killed_program_does_a_recorded_run_again() {
         let view = bench.handle.view();
         assert_eq!(view.state, State::Over(HowOwned::Finished));
         assert_eq!((view.restarts, view.done), (1, Some(Permille::new(1000))));
+        assert_eq!(view.runs, [*whole]);
         assert!(view.last_fault.is_some_and(|fault| fault.contains("module")), "it names the fault");
     });
 }
@@ -483,7 +543,7 @@ fn a_killed_program_goes_on_with_a_live_run() {
         let [first, second] = begun.as_slice() else {
             panic!("two runs: {begun:?}")
         };
-        assert_eq!(ended, Ended { run: Some(*second), how: HowOwned::Finished });
+        assert_eq!(ended, Ended { runs: vec![*first, *second], how: HowOwned::Finished });
         assert!(lock(&bench.asked).taken_back.is_empty(), "what was made stays");
         let of = |run: &RunId| seen(&bench.outcome(*run, HowOwned::Finished), "Seen");
         let (mut both, rest) = (of(first), of(second));
@@ -493,6 +553,7 @@ fn a_killed_program_goes_on_with_a_live_run() {
         assert_eq!(both, seen(&whole, "Seen"), "no item twice and none left out");
 
         let view = bench.handle.view();
+        assert_eq!(view.runs, begun, "both are the output");
         assert_eq!((view.restarts, view.done), (1, None), "a live input has no end to count to");
         assert!(view.last_fault.is_some_and(|fault| fault.contains("module")), "it names the fault");
     });
@@ -517,7 +578,7 @@ fn the_second_death_at_the_same_item_ends_the_job() {
         assert!(asked.taken_back.is_empty(), "what was made stays");
         assert_eq!(asked.ended.len(), 2, "both runs are closed");
         drop(asked);
-        let kept = seen(&bench.outcome(ended.run.expect("a run"), ended.how), "Seen");
+        let kept = seen(&bench.outcome(only_run(&ended), ended.how), "Seen");
         assert_eq!(kept.len(), 384, "all that came before the batch");
     });
 }
@@ -569,12 +630,7 @@ fn a_silent_program_is_ended() {
         bench.worked(0, 5 * CHUNK).await;
         // it has nothing to do, so only a question shows that it does not answer
         bench.signal("STOP");
-        while bench.handle.view().restarts == 0 {
-            let restarted = async {
-                bench.handle.wait_for(|view| view.restarts > 0).await;
-            };
-            or(restarted, bench.clock.pass()).await;
-        }
+        bench.pass_until_restarted().await;
         let fault = bench.handle.view().last_fault.expect("a fault");
         assert!(fault.contains("said nothing for 30 s"), "{fault}");
         assert_eq!(bench.ended().await.how, HowOwned::Finished, "the next program does it");
@@ -616,7 +672,7 @@ fn a_panic_of_a_linked_pipeline_ends_the_job_and_not_the_app() {
         assert_eq!((&view.state, view.restarts), (&State::Over(ended.how.clone()), 0));
         let at = place(&view);
         assert_eq!(at.track, TrackNum::new(11));
-        let kept = seen(&bench.outcome(ended.run.expect("a run"), ended.how), "Seen");
+        let kept = seen(&bench.outcome(only_run(&ended), ended.how), "Seen");
         assert_eq!(u64::try_from(kept.len()).expect("few"), at.item.get(), "what came before the batch is kept");
         assert!(!kept.is_empty());
     });
@@ -630,7 +686,7 @@ fn a_linked_job_gives_the_same_as_a_program() {
         let mut bench = Bench::start(Plan::default(), &tape, place_of, Arc::default());
         let ended = bench.ended().await;
         let whole = linked(&module(), &request(&Plan::default(), &tape), &tape).expect("it runs");
-        assert_eq!(bench.outcome(ended.run.expect("a run"), ended.how), whole);
+        assert_eq!(bench.outcome(only_run(&ended), ended.how), whole);
         assert_eq!(bench.handle.view().done, Some(Permille::new(1000)));
     });
 }
@@ -652,7 +708,7 @@ fn a_switch_and_a_stop_hold_over_a_restart() {
         let ended = bench.ended().await;
         assert_eq!(ended.how, HowOwned::Cancelled);
         assert_eq!(bench.starts(), 2, "a job that was stopped is not started again");
-        let given = bench.outcome(ended.run.expect("a run"), ended.how);
+        let given = bench.outcome(only_run(&ended), ended.how);
         assert_eq!(seen(&given, "Seen").len(), 320);
         assert_eq!(seen(&given, "Extra"), seen(&given, "Seen"), "the output is on from the first item");
         let late = bench.handle.switch(EXTRA.0, false).await;
@@ -663,10 +719,15 @@ fn a_switch_and_a_stop_hold_over_a_restart() {
 #[test]
 fn a_stop_ends_a_job_whose_program_does_not_come_up() {
     runtime().block_on(async {
+        let starts = Arc::new(AtomicBool::new(false));
         let tape = numbers();
-        let mut bench = Bench::start(Plan::default(), &tape, Place::Program(Stuck), Arc::default());
+        let mut bench = Bench::start(Plan::default(), &tape, Place::Program(Stuck(Arc::clone(&starts))), Arc::default());
+        // the job sleeps on the start by then, so only the stop wakes it
+        while !starts.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
         bench.handle.stop();
-        assert_eq!(bench.ended().await, Ended { run: None, how: HowOwned::Cancelled });
+        assert_eq!(bench.ended().await, Ended { runs: Vec::new(), how: HowOwned::Cancelled });
         assert!(lock(&bench.asked).begun.is_empty());
     });
 }
@@ -691,5 +752,97 @@ fn the_delay_of_the_policy_reaches_the_inputs_at_each_start() {
         }
         bench.ended().await;
         assert_eq!(lock(&bench.asked).delays, [Duration::from_millis(7); 2]);
+    });
+}
+
+#[test]
+fn a_program_that_hangs_before_its_feed_is_killed() {
+    runtime().block_on(async {
+        let tape = numbers();
+        let started = Arc::default();
+        let programs = Trials { hang: 1, ..Trials::new(Arc::clone(&started)) };
+        let mut bench = Bench::start(Plan::default(), &tape, Place::Program(programs), started);
+        bench.pass_until_restarted().await;
+        let fault = bench.handle.view().last_fault.expect("a fault");
+        assert!(fault.contains("did not answer within 30s"), "{fault}");
+        let ended = bench.ended().await;
+        assert_eq!(ended.how, HowOwned::Finished, "the next program does it");
+        assert_eq!(bench.starts(), 2);
+        assert_eq!(lock(&bench.asked).begun, ended.runs, "the first had no run yet");
+    });
+}
+
+#[test]
+fn a_program_that_hangs_twice_before_its_feed_ends_the_job() {
+    runtime().block_on(async {
+        let tape = numbers();
+        let started = Arc::default();
+        let programs = Trials { hang: 2, ..Trials::new(Arc::clone(&started)) };
+        let mut bench = Bench::start(Plan::default(), &tape, Place::Program(programs), started);
+        while !matches!(bench.handle.view().state, State::Over(_)) {
+            let over = async {
+                bench.handle.wait_for(|_| false).await;
+            };
+            or(over, bench.clock.pass()).await;
+        }
+        let ended = bench.ended().await;
+        let why = failure(&ended.how);
+        assert!(why.contains("a second time at its start"), "it names no item: {why}");
+        assert_eq!((bench.starts(), ended.runs), (2, Vec::new()));
+    });
+}
+
+#[test]
+fn broken_runs_that_stay_do_not_fail_the_job() {
+    runtime().block_on(async {
+        let tape = numbers();
+        let gates = vec![5 * CHUNK, 6 * CHUNK];
+        let mut bench = Bench::in_programs(Plan { gates: gates.clone(), ..Plan::default() }, &tape);
+        lock(&bench.asked).keeps_all = true;
+        for (restarts, gate) in (0..).zip(&gates) {
+            bench.worked(restarts, *gate).await;
+            bench.signal("KILL");
+        }
+        let ended = bench.ended().await;
+        let begun = lock(&bench.asked).begun.clone();
+        let [first, second, whole] = begun.as_slice() else {
+            panic!("three runs: {begun:?}")
+        };
+        assert_eq!(ended, Ended { runs: vec![*whole], how: HowOwned::Finished });
+        assert_eq!(lock(&bench.asked).taken_back, [*first, *second], "each was tried");
+        let view = bench.handle.view();
+        assert_eq!(view.state, State::Over(HowOwned::Finished));
+        assert!(view.last_fault.is_some_and(|fault| fault.contains("could not be taken back")), "it is told");
+    });
+}
+
+/// How the job of the hostile module that does `lie` goes.
+async fn lied(lie: Lie) -> (Bench, Result<Ended, HostError>) {
+    let tape = numbers();
+    let started = Arc::default();
+    let programs = Trials::of(env!("CARGO_BIN_EXE_hostile_pipeline"), Arc::clone(&started));
+    let request = job(lie.id(), &NoSettings {}, (&tape, &[1]), &[true, true]);
+    let mut bench = Bench::start_request(request, Plan::default(), &tape, Place::Program(programs), started);
+    let ended = (&mut bench.working).await.expect("the job does not panic");
+    (bench, ended)
+}
+
+#[test]
+fn a_module_that_breaks_the_contract_fails_the_job() {
+    runtime().block_on(async {
+        for (lie, breach) in [
+            (Lie::StatusOfUnknown, Breach::NoPlace(What::Position)),
+            (Lie::TrackNotPlanned, Breach::NoPlace(What::Track)),
+        ] {
+            let (bench, ended) = lied(lie).await;
+            assert!(matches!(&ended, Err(HostError::Module(e)) if *e == breach), "{lie:?}: {ended:?}");
+            assert_eq!(bench.starts(), 1, "{lie:?}: it would do the same again");
+            let state = bench.handle.view().state;
+            assert!(matches!(&state, State::Over(HowOwned::Failed(why)) if why.contains("broke the contract")), "{lie:?}: {state:?}");
+            let ended = lock(&bench.asked).ended.clone();
+            assert!(matches!(ended.as_slice(), [HowOwned::Failed(_)]), "{lie:?}: its run is closed as failed: {ended:?}");
+        }
+        let (_, honest) = lied(Lie::None).await;
+        assert_eq!(honest.expect("it runs").how, HowOwned::Finished);
     });
 }

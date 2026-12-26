@@ -67,7 +67,7 @@ impl<R: Runs> Runs for Lent<R> {
         self.runs.newest()
     }
 
-    fn replace(&self, old: RunId, new: RunId) -> Result<(), RunsError> {
+    fn replace(&self, old: &[RunId], new: &[RunId]) -> Result<(), RunsError> {
         self.runs.replace(old, new)
     }
 
@@ -119,7 +119,7 @@ pub async fn run<R: Runs>(
         Ok(begun) => begun?,
         Err(panic) => {
             let how = panicked(desk, &inputs, StatusOwned::idle(), words(panic.as_ref()));
-            return Ok(Ended { run: None, how });
+            return Ok(Ended { runs: Vec::new(), how });
         }
     };
     let run = job.run_id();
@@ -127,7 +127,7 @@ pub async fn run<R: Runs>(
     desk.works_linked(&control);
     desk.tell(|view| {
         view.state = State::Runs;
-        view.run = Some(run);
+        view.runs = vec![run];
     });
     let mut teller = Teller { own, control: control.clone(), desk };
     let mut alarm = Alarm::new(timer);
@@ -181,7 +181,7 @@ pub async fn run<R: Runs>(
     if how == HowOwned::Finished && !request.tracks.iter().any(|track| track.live) {
         desk.tell(|view| view.done = Some(exact_units::Permille::new(1000)));
     }
-    Ok(Ended { run: Some(run), how })
+    Ok(Ended { runs: vec![run], how })
 }
 
 /// The pipeline panicked after `status` and `said` why: how the job ends.
