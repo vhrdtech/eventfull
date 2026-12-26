@@ -571,10 +571,19 @@ fn an_item_of_too_many_fields_says_how_many_are_left_out() {
     };
     let value = values(40, &values(30, &ValueOwned::Bool(true)));
     let payload = value.ser_shrink_wrap_dyn(&out_of_line(1), &bundle).expect("encodes");
-    let shower = Shower::new(Arc::new(bundle), out_of_line(1), None).expect("a type of the bundle");
-    let shown = shower.show(&payload, 3).expect("an item");
-    assert_eq!((shown.fields.len(), shown.rows.len()), (1024, 1025));
-    assert_eq!(shown.rows.last(), Some(&row("..", "176 more fields")));
+    let bundle = Arc::new(bundle);
+    let shown = |look| {
+        let shower = Shower::new(Arc::clone(&bundle), out_of_line(1), look).expect("a type of the bundle");
+        shower.show(&payload, 3).expect("an item")
+    };
+    let plain = shown(None);
+    assert_eq!((plain.fields.len(), plain.more_fields, plain.rows.len()), (1024, 176, 1025));
+    assert_eq!(plain.rows.last(), Some(&row("..", "176 more fields")));
+    let own_rows = shown(Some(LookOwned::line("x").row("First", "{f0.f0}")));
+    assert_eq!((own_rows.fields.len(), own_rows.more_fields), (1024, 176));
+    assert_eq!(own_rows.rows, [row("First", "true")], "the rows of the look are all there");
+    let few = shower("Call", None).show(&bytes(&call()), 3).expect("an item");
+    assert_eq!(few.more_fields, 0, "every field is listed");
 }
 
 /// An item that is one value, as a stream of texts sends, is that value.
