@@ -111,8 +111,8 @@ pub use merge::{READ_ALLOC_BYTES_MAX_DEFAULT, ReadStats};
 pub use open_series::OpenSeries;
 pub use parts::RUN_READERS_MAX;
 pub use paths::{
-    PathChange, PathEntry, PathPage, PathReads, PathStep, PathTrail, PathType, PathTypeRefused, PathWatch, RootTypes, StoredPathVersion,
-    ValueType,
+    PathChange, PathEntry, PathPage, PathReads, PathStep, PathTrail, PathType, PathTypeRefused, PathValueType, PathWatch, RootTypes,
+    StoredPathVersion,
 };
 pub use placed::LayerPlace;
 pub use project::blob_parts::{BLOB_PART_BYTES, BlobReader, BlobWriter};

@@ -9,7 +9,7 @@ use std::time::Duration;
 use eventfull_core::{
     EntryRef, PathContentOwned, PathEditOwned, PathValueOwned, PutPathOwned, TypedItemOwned, WIRE_WITHOUT_BLOBS, WireVersion,
 };
-use eventfull_store::paths::{PathChange, PathReads, PathType, RootTypes, ValueType};
+use eventfull_store::paths::{PathChange, PathReads, PathType, PathValueType, RootTypes};
 use eventfull_store::{Follow, Store, StoreError, StoreOptions};
 
 use crate::common::project_path;
@@ -79,7 +79,7 @@ fn a_wrong_type_refuses_the_whole_edit_and_is_named() {
         (why.path.as_str(), why.folder.as_str(), why.allowed.as_slice()),
         ("data/b/c", "data", &[marker()][..])
     );
-    assert!(matches!(&why.ty, ValueType::Typed(ty) if ty.path == "Comment"), "{why:?}");
+    assert!(matches!(&why.ty, PathValueType::Typed(ty) if ty.path == "Comment"), "{why:?}");
     let told = StoreError::PathType(why).to_string();
     for name in ["data/b/c", "eventfull_core::Comment", "eventfull_core::Marker"] {
         assert!(told.contains(name), "{told}");
@@ -153,7 +153,7 @@ fn a_value_of_a_later_version_stays_and_shows_as_such() {
     assert_eq!(reads(&store, "data/known"), PathReads::Known);
     assert_eq!(reads(&store, "data/newer"), PathReads::Newer { wire: newer });
     assert_eq!(reads(&store, "data/line"), PathReads::Newer { wire: next_line });
-    assert!(matches!(reads(&store, "data/other"), PathReads::Other { ty: ValueType::Typed(ty) } if ty.path == "Comment"));
+    assert!(matches!(reads(&store, "data/other"), PathReads::Other { ty: PathValueType::Typed(ty) } if ty.path == "Comment"));
     assert_eq!(store.path_entry("data/newer").map(|e| e.value), Some(typed("Marker", newer)));
     assert_eq!(store.path_entry("data/none"), None);
     let refused = store.edit_paths(vec![put("data/new", typed("Marker", newer))]);

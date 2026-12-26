@@ -20,7 +20,7 @@ mod write;
 
 pub(crate) use watch::Watches;
 
-pub use typed::{PathEntry, PathReads, PathType, PathTypeRefused, RootTypes, ValueType};
+pub use typed::{PathEntry, PathReads, PathType, PathTypeRefused, PathValueType, RootTypes};
 pub use watch::{PathChange, PathWatch};
 
 use core::ops::Bound;

@@ -53,7 +53,7 @@ impl fmt::Display for PathType {
 
 /// What a value at a path is.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ValueType {
+pub enum PathValueType {
     /// Bytes in the project file.
     Bytes,
     /// A value of this type.
@@ -62,7 +62,7 @@ pub enum ValueType {
     Unknown,
 }
 
-impl ValueType {
+impl PathValueType {
     fn of(content: &PathContentOwned) -> Self {
         match content {
             PathContentOwned::Blob(_) => Self::Bytes,
@@ -72,7 +72,7 @@ impl ValueType {
     }
 }
 
-impl fmt::Display for ValueType {
+impl fmt::Display for PathValueType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Bytes => write!(f, "bytes"),
@@ -153,7 +153,7 @@ impl RootTypes {
             }
             return Err(StoreError::PathType(Box::new(PathTypeRefused {
                 path: put.path.clone(),
-                ty: ValueType::of(&put.value.content),
+                ty: PathValueType::of(&put.value.content),
                 folder: folder.to_owned(),
                 allowed: allowed.to_vec(),
             })));
@@ -174,9 +174,9 @@ impl RootTypes {
 
 /// How an application that takes `allowed` reads `content`.
 fn reads(allowed: &[PathType], content: &PathContentOwned) -> PathReads {
-    let ty = ValueType::of(content);
-    let ValueType::Typed(stored) = &ty else {
-        let is_known = ty == ValueType::Bytes && allowed.contains(&PathType::Bytes);
+    let ty = PathValueType::of(content);
+    let PathValueType::Typed(stored) = &ty else {
+        let is_known = ty == PathValueType::Bytes && allowed.contains(&PathType::Bytes);
         return if is_known { PathReads::Known } else { PathReads::Other { ty } };
     };
     let by: Vec<WireVersion> = allowed.iter().filter_map(|t| t.reads_of(stored)).collect();
@@ -200,7 +200,7 @@ pub enum PathReads {
     /// The type is one it takes, stored on `wire`, which only a newer version of the application reads.
     Newer { wire: WireVersion },
     /// It is `ty`, which the application does not take there.
-    Other { ty: ValueType },
+    Other { ty: PathValueType },
 }
 
 /// What is at a path, and whether the application reads it.
@@ -216,7 +216,7 @@ pub struct PathTypeRefused {
     /// The first path at fault
     pub path: String,
     /// What the edit puts there
-    pub ty: ValueType,
+    pub ty: PathValueType,
     /// The folder whose types hold for the path
     pub folder: String,
     /// The types taken there

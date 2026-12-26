@@ -2648,6 +2648,7 @@ name = "eventfull_query"
 version = "0.132.0"
 dependencies = [
  "eventfull_core",
+ "eventfull_dataset",
  "eventfull_dsp",
  "eventfull_export",
  "eventfull_samples",
