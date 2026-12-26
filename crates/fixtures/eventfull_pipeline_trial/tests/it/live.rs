@@ -146,6 +146,81 @@ impl Work for PassAtWork {
     }
 }
 
+/// Puts out what goes in, the last of it only once it knows what follows: more, a gap or the end.
+struct Tail {
+    /// Of samples, else of items
+    samples: bool,
+}
+
+#[derive(Default)]
+struct TailAtWork {
+    item: Option<(Tick, u16)>,
+    sample: Option<(Tick, i16)>,
+}
+
+impl TailAtWork {
+    /// Puts out what was kept.
+    fn close(&mut self, out: &mut Outputs) -> Result<()> {
+        if let Some((at, value)) = self.item.take() {
+            out.put(PORT, at, &Number { value })?;
+        }
+        if let Some((at, value)) = self.sample.take() {
+            out.samples(PORT, at, &[value])?;
+        }
+        Ok(())
+    }
+}
+
+impl Make for Tail {
+    fn info(&self) -> Info {
+        let info = Info::new("tail", "Tail", "Puts its input out again, the last of it later.");
+        if self.samples {
+            info.takes_samples("in", "In", samples_of(vec![ElementDesc::of_scalar(Scalar::I16, 1)], 1))
+                .gives_samples("out", "Out")
+        } else {
+            info.takes::<Number>("in", "In").gives::<Number>("out", "Out", Look::line("{value}"))
+        }
+    }
+
+    fn plan(&self, _: &[GroupValueOwned], tracks: &Tracks, plan: &mut Planning) -> Result<()> {
+        if self.samples {
+            plan.samples::<i16>(PORT, 1, tracks.first(PORT)?.period()?, None)?;
+        }
+        Ok(())
+    }
+
+    fn start(&self, _: &[GroupValueOwned], _: &Tracks) -> Result<Box<dyn Work>> {
+        Ok(Box::new(TailAtWork::default()))
+    }
+}
+
+impl Work for TailAtWork {
+    fn events(&mut self, _: Port, items: Events<'_>, out: &mut Outputs) -> Result<()> {
+        for item in items.read::<Number>() {
+            self.close(out)?;
+            self.item = Some((item.start, item.value.value));
+        }
+        self.item.map_or(Ok(()), |(at, _)| out.hold(PORT, at))
+    }
+
+    fn samples(&mut self, _: Port, samples: Samples<'_>, out: &mut Outputs) -> Result<()> {
+        self.close(out)?;
+        if let Some((last, rest)) = samples.values::<i16>()?.split_last() {
+            out.samples(PORT, samples.tick(0)?, rest)?;
+            self.sample = Some((samples.tick(rest.len())?, *last));
+        }
+        Ok(())
+    }
+
+    fn gap(&mut self, _: Gap, out: &mut Outputs) -> Result<()> {
+        self.close(out)
+    }
+
+    fn finish(mut self: Box<Self>, out: &mut Outputs) -> Result<()> {
+        self.close(out)
+    }
+}
+
 fn module(pipeline: impl Make) -> Module {
     Module::new("org.example.live", "Live", "1.0.0", "MIT").made(pipeline)
 }
@@ -507,12 +582,12 @@ fn keeping_up_gives_a_gap_to_the_pipeline_and_to_the_output() {
     assert_eq!(came.last().map(|(start, _)| *start), Some(499), "it goes on at the newest");
 }
 
-/// Lets `pipeline` keep up with samples, each the number of its place: the items left out, and the tick and the value of
-/// each that came.
-fn keeps_up_with_samples(pipeline: Pass) -> (Vec<(LeftOutCause, u64)>, Vec<(i64, i16)>) {
+/// Lets `pipeline`, named `name`, keep up with samples, each the number of its place: the items left out, and the tick and
+/// the value of each that came.
+fn keeps_up_with_samples(name: &str, pipeline: impl Make) -> (Vec<(LeftOutCause, u64)>, Vec<(i64, i16)>) {
     let (mut live, into) = (Live::samples(), memory());
     let runs = live.runs(Pressure::RealTime { behind_max: Behind::Items(20) }, &into);
-    let request = request("pass", &runs, None);
+    let request = request(name, &runs, None);
     let mut job = Linked::begin(&module(pipeline), &request, runs, Time::default().now()).expect("it begins");
     let run = run_of(&job);
     for part in [0..5, 5..500, 500..510] {
@@ -538,7 +613,7 @@ fn keeps_up_with_samples(pipeline: Pass) -> (Vec<(LeftOutCause, u64)>, Vec<(i64,
 
 #[test]
 fn samples_after_a_gap_keep_their_time_and_their_number() {
-    let (left_out, came) = keeps_up_with_samples(Pass { closes_up: false });
+    let (left_out, came) = keeps_up_with_samples("pass", Pass { closes_up: false });
     assert!(!left_out.is_empty(), "495 samples behind, 20 allowed");
     assert!(left_out.iter().all(|(cause, _)| *cause == LeftOutCause::FellBehind), "{left_out:?}");
     let lost: u64 = left_out.iter().map(|(_, items)| items).sum();
@@ -547,8 +622,43 @@ fn samples_after_a_gap_keep_their_time_and_their_number() {
 }
 
 #[test]
+fn samples_put_out_at_a_gap_lie_before_it() {
+    let (left_out, came) = keeps_up_with_samples("tail", Tail { samples: true });
+    let lost: u64 = left_out.iter().map(|(_, items)| items).sum();
+    assert!(lost > 0, "495 samples behind, 20 allowed, and the output says so");
+    assert_eq!(u64::try_from(came.len()).expect("small") + lost, 510, "each came or is in a gap");
+    assert!(came.iter().all(|(tick, value)| *tick == i64::from(*value) * PERIOD), "at its own time: {came:?}");
+}
+
+#[test]
+fn an_item_put_out_at_a_gap_is_numbered_before_it() {
+    let (mut live, into) = (Live::numbers(&["a"]), memory());
+    let runs = live.runs(Pressure::RealTime { behind_max: Behind::Items(20) }, &into);
+    let request = request("tail", &runs, None);
+    let mut job = Linked::begin(&module(Tail { samples: false }), &request, runs, Time::default().now()).expect("it begins");
+    let run = run_of(&job);
+    for part in [0..5, 5..500] {
+        part.for_each(|n| live.push(0, n, 1));
+        assert_eq!(settle(&mut job), None);
+    }
+    live.close();
+    assert_eq!(settle(&mut job), Some(HowOwned::Finished));
+
+    let came = put_out(&into, run);
+    let numbers = FeedNumbers::read(&into, run, outputs(&into, run)[0].id).expect("the numbers of the output");
+    let missing = numbers.missing();
+    assert!(!missing.is_empty(), "495 items behind, 20 allowed");
+    for gap in missing {
+        let after = usize::try_from(gap.before.get()).expect("small");
+        // the items are one tick apart
+        let apart = came[after].0 - came[after - 1].0;
+        assert_eq!(u64::try_from(apart).expect("in order"), gap.items + 1, "the gap is where the items are missing: {gap:?}");
+    }
+}
+
+#[test]
 fn samples_that_go_on_without_a_hole_have_no_gap() {
-    let (left_out, came) = keeps_up_with_samples(Pass { closes_up: true });
+    let (left_out, came) = keeps_up_with_samples("pass", Pass { closes_up: true });
     assert!(left_out.is_empty(), "the output lacks nothing: {left_out:?}");
     assert!(came.len() < 510, "the input did");
     let ticks: Vec<i64> = came.iter().map(|(tick, _)| *tick).collect();

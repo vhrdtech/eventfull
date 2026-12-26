@@ -58,6 +58,8 @@ pub struct Engine<R, W> {
     wake_at: Option<Duration>,
     /// For each track of the outputs, in their order
     numbers: Vec<Numbers>,
+    /// What the input in work lost: the outputs are told once what came before it is written
+    lost: Option<FeedGap>,
     over: Option<HowOwned>,
 }
 
@@ -194,6 +196,7 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
             wait_max,
             wake_at: None,
             numbers: Vec::new(),
+            lost: None,
             over: None,
         }
     }
@@ -337,9 +340,10 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
             News::Samples(batch) => {
                 let period = input.period.ok_or_else(|| failed("The app sends samples of a track of items."))?;
                 if pending.done == 0 && input.breaks(batch, period) {
-                    out.break_samples();
                     let gap = gap(Cause::Break, None, input);
                     control.batch(|| work.gap(gap, out)).map_err(|e| e.at(input.first()))?;
+                    // what it put there belongs to the stretch before
+                    out.break_samples();
                 }
                 let end = pending.done.saturating_add(self.batch.samples).min(batch.len());
                 let samples = Samples::of(batch, period, &(pending.done..end));
@@ -355,18 +359,18 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
             }
             News::Gap(lost) => {
                 input.grid = None;
-                out.break_samples();
-                owe(&mut self.numbers, out, lost);
+                self.lost = Some(*lost);
                 let gap = gap(Cause::Lost(lost.cause), Some(lost.items), input);
                 control.batch(|| work.gap(gap, out)).map_err(|e| e.at(input.first()))?;
+                out.break_samples();
                 let next = lost.first_item.checked_add(lost.items).unwrap_or(lost.first_item);
                 input.position.next_item = input.position.next_item.max(next);
             }
             News::Restart(_) => {
                 input.grid = None;
-                out.break_samples();
                 let gap = gap(Cause::Restarted, None, input);
                 control.batch(|| work.gap(gap, out)).map_err(|e| e.at(input.first()))?;
+                out.break_samples();
             }
             News::Mark(mark) => input.until = input.until.max(Some(mark.until)),
             News::End(_) => input.ended = true,
@@ -404,6 +408,16 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
             for piece in track.pieces.drain(..) {
                 numbers.write(number, series, piece, &mut self.writer)?;
             }
+        }
+        if let Some(lost) = self.lost.take() {
+            owe(&mut self.numbers, &self.outputs, &lost);
+            let events = self.outputs.tracks.iter().zip(&mut self.numbers).filter(|(track, _)| series_of(&track.def).is_none());
+            for (track, numbers) in events {
+                numbers.write_gaps(track.def.number, GAPS_MAX, &mut self.writer)?;
+            }
+        }
+        for track in &mut self.outputs.tracks {
+            let number = track.def.number;
             let (late, told) = track.late;
             if late != told {
                 self.writer.late(Late { track: number, items: late })?;
@@ -467,6 +481,8 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
             }
         };
         for (track, numbers) in self.outputs.tracks.iter().zip(&mut self.numbers) {
+            // samples too: none goes on after the loss, so nothing shows that they lack none, and it is told once too often
+            // rather than not at all
             numbers.write_gaps(track.def.number, usize::MAX, &mut self.writer)?;
             self.writer.end(track.def.number, &how)?;
         }
