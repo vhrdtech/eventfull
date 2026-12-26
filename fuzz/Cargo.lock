@@ -540,7 +540,6 @@ dependencies = [
  "eventfull_module_api",
  "eventfull_module_kit",
  "eventfull_table_api",
- "exact_units",
  "shrink_wrap",
  "wire_weaver",
 ]

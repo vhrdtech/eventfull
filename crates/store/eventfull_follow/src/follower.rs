@@ -13,6 +13,10 @@ pub trait Sink {
     /// The error of [Self::read]: a store's error among them.
     type Error: From<StoreError>;
 
+    /// The samples given next lie in `stretch`: called before the [Self::restart] at each stretch's first read, for a sink
+    /// that needs its scale.
+    fn stretch(&mut self, _stretch: &SeriesStretch) {}
+
     /// The samples from input sample `first` on do not continue those before: a stretch starts (the first read, a gap,
     /// another scale) or samples were lost inside one.
     fn restart(&mut self, first: u64);
@@ -112,6 +116,7 @@ impl Follower {
             }
             if self.stretch != Some(stretch.first_item.get()) {
                 self.stretch = Some(stretch.first_item.get());
+                sink.stretch(&stretch);
                 sink.restart(self.next);
                 self.fed = self.next;
             }

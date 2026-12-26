@@ -92,8 +92,15 @@ pub struct SeriesInput {
     pub(crate) lane: usize,
 }
 
+/// Whether a producer reads a series of bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bits {
+    Refused,
+    Read,
+}
+
 /// The series `def` describes, how its samples' parts are stored and the parts of a sample.
-fn series_of(def: &TrackDefOwned) -> Result<(&GridDefOwned, ElementDesc, u32), InputError> {
+fn series_of(def: &TrackDefOwned, bits: Bits) -> Result<(&GridDefOwned, ElementDesc, u32), InputError> {
     let TrackKindOwned::Series(series) = &def.kind else {
         return Err(InputError::NotSeries);
     };
@@ -107,7 +114,7 @@ fn series_of(def: &TrackDefOwned) -> Result<(&GridDefOwned, ElementDesc, u32), I
         return Err(InputError::NotNumbers);
     };
     let parts = element.parts.0;
-    if element.scalar() == Scalar::Bool {
+    if bits == Bits::Refused && element.scalar() == Scalar::Bool {
         return Err(InputError::SampleType);
     }
     if !(1..=2).contains(&parts) {
@@ -124,9 +131,27 @@ impl SeriesInput {
     ///
     /// Never: a sample's parts on all channels fit a `usize`.
     pub fn of<P: PieceSources>(reader: &ChainReader<P>, track: TrackId, channel: u32) -> Result<Self, InputError> {
+        Self::read(reader, (track, channel), Bits::Refused)
+    }
+
+    /// As [Self::of], a series of bits taken too: a bit is read as 0 or 1 ([Self::is_bits]).
+    ///
+    /// # Panics
+    ///
+    /// Never: a sample's parts on all channels fit a `usize`.
+    pub fn of_numbers_or_bits<P: PieceSources>(reader: &ChainReader<P>, track: TrackId, channel: u32) -> Result<Self, InputError> {
+        Self::read(reader, (track, channel), Bits::Read)
+    }
+
+    /// Whether the samples are bits.
+    pub fn is_bits(&self) -> bool {
+        self.element.scalar() == Scalar::Bool
+    }
+
+    fn read<P: PieceSources>(reader: &ChainReader<P>, (track, channel): (TrackId, u32), bits: Bits) -> Result<Self, InputError> {
         let described = reader.described();
         let def = described.track_by_id(track).ok_or(InputError::NoTrack)?.clone();
-        let (series, element, parts) = series_of(&def)?;
+        let (series, element, parts) = series_of(&def, bits)?;
         if channel >= series.channels.0 {
             return Err(InputError::Channel);
         }
@@ -211,10 +236,19 @@ mod tests {
         }
     }
 
+    /// Bits are read only where the producer asks for them.
+    #[test]
+    fn bits_are_refused_unless_asked_for() {
+        let mut def = series(None, Vec::new());
+        def.items = ItemsOwned::Numbers { element: ElementDesc::of(Element::Bool), unit: None };
+        assert_eq!(series_of(&def, Bits::Refused).err(), Some(InputError::SampleType));
+        assert_eq!(series_of(&def, Bits::Read).err(), None);
+    }
+
     /// A series in chunks is read; a grid and a series in a media file are refused, each with its reason.
     #[test]
     fn a_grid_and_a_media_files_samples_are_refused() {
-        assert_eq!(series_of(&series(None, Vec::new())).err(), None);
+        assert_eq!(series_of(&series(None, Vec::new()), Bits::Refused).err(), None);
         let axis = FixedAxisOwned {
             name: "x".into(),
             extent: UNib32(4),
@@ -224,8 +258,8 @@ mod tests {
             coords: AxisCoordsOwned::Regular { origin: 0, step: 1 },
             downsample: false,
         };
-        assert_eq!(series_of(&series(None, vec![axis])).err(), Some(InputError::Grid));
+        assert_eq!(series_of(&series(None, vec![axis]), Bits::Refused).err(), Some(InputError::Grid));
         let media = MediaStreamOwned { media: vec![0; 32], stream: UNib32(0) };
-        assert_eq!(series_of(&series(Some(media), Vec::new())).err(), Some(InputError::Media));
+        assert_eq!(series_of(&series(Some(media), Vec::new()), Bits::Refused).err(), Some(InputError::Media));
     }
 }

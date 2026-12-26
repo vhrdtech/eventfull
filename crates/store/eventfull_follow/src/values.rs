@@ -4,7 +4,9 @@ use std::ops::Range;
 
 use eventfull_dsp::Complex;
 use eventfull_store::{ChainReader, NumberBufs, PieceSources, StoreError, zero_of};
+use exact_units::Magnitude;
 use ww_tape::ElementDesc;
+use ww_tape::samples::Scalar;
 
 use crate::SeriesInput;
 
@@ -28,6 +30,8 @@ impl FullScale {
     pub(crate) fn of(element: &ElementDesc) -> Self {
         let halved = element.signed || element.zero.is_some();
         let bits = match element.exponent_bits {
+            // a bit is 0 or 1 as it is
+            _ if element.scalar() == Scalar::Bool => 0,
             0 => i32::from(element.bits) - i32::from(halved),
             _ => 0,
         };
@@ -46,6 +50,12 @@ impl FullScale {
 }
 
 impl SeriesInput {
+    /// `value` in the unit of the track, where a stored number is worth `scale` of it, at full scale 1: what
+    /// [Self::visit] gives for a sample of that value.
+    pub fn at_full_scale(&self, value: f64, scale: Magnitude) -> f64 {
+        value / scale.to_f64() * FullScale::of(&self.element).gain
+    }
+
     /// The samples `range` of the channel read, at full scale 1, handed to `f` part by part in sample order: the first
     /// sample's index and [Self::parts] values a sample. A part that does not follow the one before has lost samples
     /// before it.
@@ -98,6 +108,7 @@ mod tests {
         assert_eq!(of(Element::U8, 128.0), 0.5);
         assert_eq!(of(Element::U64, 2.0_f64.powi(63)), 0.5);
         assert_eq!(of(Element::F32, 1.5), 1.5);
+        assert_eq!(of(Element::Bool, 1.0), 1.0, "a bit has no scale");
         let twelve = ElementDesc { bits: 12, ..ElementDesc::of(Element::I16) };
         assert_eq!(FullScale::of(&twelve).unit(1024.0), 0.5);
         let offset = ElementDesc { zero: Ratio64::new(255, 2), ..ElementDesc::of(Element::U8) };
