@@ -272,6 +272,9 @@ eventfull_export_can = { layer = "modules", wasm = true, desc = "CAN logs for th
 ] }
 eventfull_export_client = { layer = "modules", desc = "Export modules of eventfull that are programs of their own, called by an app as those built in: started, each call with a limit, ended", deps = [
     "eventfull_export_api",
+    "eventfull_export_host",
+    "eventfull_feed",
+    "eventfull_feed_api",
     "eventfull_module_api",
     "eventfull_module_client",
     "eventfull_module_host",
@@ -279,6 +282,8 @@ eventfull_export_client = { layer = "modules", desc = "Export modules of eventfu
 eventfull_export_host = { layer = "modules", wasm = true, desc = "The app's side of an export of eventfull: tracks read in blocks, the module that writes them, its answers checked, files that are whole or not there, progress, preview", deps = [
     "eventfull_export_api",
     "eventfull_export_module",
+    "eventfull_feed",
+    "eventfull_feed_api",
     "eventfull_module_api",
 ] }
 eventfull_export_json = { layer = "modules", wasm = true, desc = "JSON for the exports of eventfull: a table as one object with its facts and columns, written in pieces", deps = [
@@ -290,6 +295,8 @@ eventfull_export_mf4 = { layer = "modules", desc = "ASAM MDF 4 for the exports o
 ] }
 eventfull_export_module = { layer = "modules", wasm = true, desc = "The author's kit for export modules of eventfull: a format and its writer as two plain traits, output files to write and seek in, shared settings, exact numbers as text", deps = [
     "eventfull_export_api",
+    "eventfull_feed",
+    "eventfull_feed_api",
     "eventfull_module_api",
     "eventfull_module_kit",
     "eventfull_time",
@@ -303,6 +310,8 @@ eventfull_export_picture = { layer = "modules", wasm = true, desc = "A view of e
 eventfull_export_program = { layer = "modules", desc = "The main of an export module of eventfull that is a program of its own: serves its formats to an app, and writes its shape file", deps = [
     "eventfull_export_api",
     "eventfull_export_module",
+    "eventfull_feed",
+    "eventfull_feed_api",
     "eventfull_module",
     "eventfull_module_api",
 ] }

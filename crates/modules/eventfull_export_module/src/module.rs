@@ -1,8 +1,12 @@
 //! Formats served as the contract.
 
+use core::future::{pending, poll_fn};
+use core::pin::pin;
+use core::task::Poll;
+
 use eventfull_export_api::{
-    BlockOwned, CONTRACT, ExportErrorOwned, ExportModule, FILES_MAX, FormatsOwned, JobId, LOSSES_MAX, LossKind, LossOwned, NextOwned,
-    Place, RequestOwned, StepOwned, VerdictOwned, sentence,
+    BlockOwned, CONTRACT, ExportErrorOwned, ExportModule, FILES_MAX, FormatInfoOwned, FormatsOwned, JobId, LOSSES_MAX, LossKind, LossOwned, NextOwned,
+    Place, RequestOwned, STEP_BYTES_MAX, ShapeKind, StepOwned, TrackOwned, VerdictOwned, sentence,
 };
 use eventfull_module_api::{NeedsOwned, PermissionKindOwned, ShapeOwned};
 use eventfull_module_kit::{About, Describes, JOBS_MAX, Jobs, Level};
@@ -10,16 +14,47 @@ use wire_weaver::CallContext;
 use wire_weaver::call::{CallError, Error};
 
 use crate::block::Blocks;
+use crate::recorded::{BlockFormat, BlockWork, Items, NoFeed};
 use crate::settings::{self, Group};
 use crate::{End, Files, Format, Result, Writer, bad_block, failed, request};
 
 /// The formats of a module, served as the contract.
 ///
-/// An app calls it as it is. Every call answers at once, so the futures never wait.
+/// An app calls it as it is. Every call answers at once, so the futures never wait, but for `give`: it waits for the recording.
 pub struct Module {
     about: About,
     formats: Vec<Box<dyn Format>>,
-    jobs: Jobs<Job>,
+    block_formats: Vec<Box<dyn BlockFormat>>,
+    jobs: Jobs<Running>,
+}
+
+/// A format of either kind.
+#[derive(Clone, Copy)]
+enum Any<'a> {
+    Columns(&'a dyn Format),
+    Blocks(&'a dyn BlockFormat),
+}
+
+impl Any<'_> {
+    fn info(&self) -> FormatInfoOwned {
+        match self {
+            Self::Columns(format) => format.info(),
+            Self::Blocks(format) => format.info(),
+        }
+    }
+
+    fn check(&self, request: &RequestOwned) -> Result<VerdictOwned> {
+        match self {
+            Self::Columns(format) => format.check(request),
+            Self::Blocks(format) => format.check(request),
+        }
+    }
+}
+
+/// An export of either kind.
+enum Running {
+    Columns(Job),
+    Blocks(BlockWork),
 }
 
 /// An export being written.
@@ -46,6 +81,7 @@ impl Module {
         Self {
             about: About::new(id, label, version, licence),
             formats: Vec::new(),
+            block_formats: Vec::new(),
             jobs: Jobs::default(),
         }
     }
@@ -53,6 +89,12 @@ impl Module {
     /// The module with `format`. Its id must be unique in the module.
     pub fn format(mut self, format: impl Format) -> Self {
         self.formats.push(Box::new(format));
+        self
+    }
+
+    /// The module with `format`, which takes its samples as recorded blocks. Its id must be unique in the module.
+    pub fn block_format(mut self, format: impl BlockFormat) -> Self {
+        self.block_formats.push(Box::new(format));
         self
     }
 
@@ -76,7 +118,7 @@ impl Module {
     /// What its formats are.
     pub fn formats(&self) -> FormatsOwned {
         FormatsOwned {
-            formats: self.formats.iter().map(|format| format.info()).collect(),
+            formats: self.every_format().map(|format| format.info()).collect(),
         }
     }
 
@@ -91,10 +133,58 @@ impl Module {
         self.about.shape(&CONTRACT, &formats, named, settings::shared)
     }
 
-    fn checked(&self, request: &RequestOwned) -> Result<(&dyn Format, VerdictOwned)> {
-        let mut formats = self.formats.iter().map(Box::as_ref);
-        let format = formats.find(|format| format.info().id == request.format).ok_or(ExportErrorOwned::NoFormat)?;
+    fn every_format(&self) -> impl Iterator<Item = Any<'_>> {
+        let columns = self.formats.iter().map(|format| Any::Columns(format.as_ref()));
+        columns.chain(self.block_formats.iter().map(|format| Any::Blocks(format.as_ref())))
+    }
+
+    /// Gives `items` as input `input` to an export over recorded blocks, counted over all its tracks from 0: the next one, or
+    /// an error that ends the export. A host in the same program brings each input so, straight from its store.
+    ///
+    /// # Errors
+    ///
+    /// There is no such export, or it is another input's turn.
+    pub fn feed(&self, job: JobId, input: u32, items: Items) -> Result<()> {
+        let fed = self.jobs.step(job.0, |running| {
+            let fed = match running {
+                Running::Blocks(work) => work.feed(input, items),
+                Running::Columns(_) => Err(other_way()),
+            };
+            let goes_on = fed.is_ok();
+            (fed, goes_on)
+        });
+        fed.unwrap_or(Err(ExportErrorOwned::NoJob))
+    }
+
+    /// The next bytes of an export over recorded blocks, as `give` of the contract, which waits for as long as they take.
+    /// This one answers without them once `patience` is over; it is asked for its end only when it is this call's turn.
+    ///
+    /// # Errors
+    ///
+    /// Whatever ended the export.
+    pub async fn give_within(&self, job: JobId, nth: u32, patience: impl Future<Output = ()>) -> Result<StepOwned> {
+        let mut patience = pin!(patience);
+        poll_fn(|cx| {
+            let given = self.jobs.step(job.0, |running| {
+                let given = match running {
+                    Running::Blocks(work) => work.poll_give(cx, nth, |cx| patience.as_mut().poll(cx)),
+                    Running::Columns(_) => Poll::Ready(Err(other_way())),
+                };
+                let goes_on = !matches!(given, Poll::Ready(Err(_) | Ok(StepOwned { next: NextOwned::Done { .. }, .. })));
+                (given, goes_on)
+            });
+            given.unwrap_or(Poll::Ready(Err(ExportErrorOwned::NoJob)))
+        })
+        .await
+    }
+
+    fn checked(&self, request: &RequestOwned) -> Result<(Any<'_>, VerdictOwned)> {
+        let format = self.every_format().find(|format| format.info().id == request.format).ok_or(ExportErrorOwned::NoFormat)?;
         request::check(&format.info(), request)?;
+        let is_block = |track: &TrackOwned| track.shape.kind() == Some(ShapeKind::SampleBlocks);
+        if request.tracks.iter().any(|track| is_block(track) != matches!(format, Any::Blocks(_))) {
+            return Err(failed("The format lists a kind of track that it was not made for."));
+        }
         let mut verdict = format.check(request)?;
         if verdict.files.is_empty() || verdict.files.len() > FILES_MAX {
             return Err(failed(format!("The format names {} files, not 1 to {FILES_MAX}.", verdict.files.len())));
@@ -109,17 +199,25 @@ impl Module {
         if self.jobs.is_full() {
             return Err(busy);
         }
-        let blocks = Blocks::new(&request);
-        let files = Files::new(verdict.files.len());
-        let writer = format.begin(request, files.clone())?;
-        let job = Job { writer, files, blocks, at: At::Blocks { taken: true } };
+        let files = verdict.files.len();
+        let job = match format {
+            Any::Columns(format) => {
+                let (blocks, files) = (Blocks::new(&request), Files::new(files, STEP_BYTES_MAX));
+                let writer = format.begin(request, files.clone())?;
+                Running::Columns(Job { writer, files, blocks, at: At::Blocks { taken: true } })
+            }
+            Any::Blocks(format) => Running::Blocks(BlockWork::new(format, request, files)),
+        };
         self.jobs.start(job).map(JobId).ok_or(busy)
     }
 
     /// Lets `job` go on by `act`. An error or its end takes it off the list.
     fn step(&self, job: JobId, act: impl FnOnce(&mut Job) -> Result<StepOwned>) -> Result<StepOwned> {
-        let step = self.jobs.step(job.0, |job| {
-            let step = act(job);
+        let step = self.jobs.step(job.0, |running| {
+            let step = match running {
+                Running::Columns(job) => act(job),
+                Running::Blocks(_) => Err(other_way()),
+            };
             let goes_on = matches!(step, Ok(StepOwned { next: NextOwned::Block | NextOwned::Take { .. }, .. }));
             (step, goes_on)
         });
@@ -195,8 +293,13 @@ impl Job {
     }
 }
 
+/// A call for the other kind of export.
+fn other_way() -> ExportErrorOwned {
+    bad_block("A call that is not for this export: recorded blocks come over the feed, and their files by `give`.")
+}
+
 /// Cuts `losses` to what an answer holds, and says so. Names in their texts come from outside, so the texts are made to show.
-fn showable(losses: &mut Vec<LossOwned>) {
+pub(crate) fn showable(losses: &mut Vec<LossOwned>) {
     if losses.len() > LOSSES_MAX {
         let more = losses.len() - LOSSES_MAX + 1;
         losses.truncate(LOSSES_MAX - 1);
@@ -218,12 +321,17 @@ fn answered(error: ExportErrorOwned) -> CallError<ExportErrorOwned> {
     CallError::Api(error.with_sentences())
 }
 
-#[expect(clippy::unused_async_trait_impl, reason = "the contract is async; these calls answer at once")]
+#[expect(clippy::unused_async_trait_impl, reason = "the contract is async; all but `give` answer at once")]
 impl ExportModule for Module {
     type Module<'a> = Level<'a, Self>;
+    type Feed<'a> = NoFeed;
 
     fn module(&self) -> Level<'_, Self> {
         Level(self)
+    }
+
+    fn feed(&self) -> NoFeed {
+        NoFeed
     }
 
     async fn check(&self, _: &CallContext, request: RequestOwned) -> Answer<VerdictOwned> {
@@ -244,6 +352,10 @@ impl ExportModule for Module {
 
     async fn take(&self, _: &CallContext, job: JobId) -> Answer<StepOwned> {
         self.step(job, Job::take).map_err(answered)
+    }
+
+    async fn give(&self, _: &CallContext, job: JobId, nth: u32) -> Answer<StepOwned> {
+        self.give_within(job, nth, pending()).await.map_err(answered)
     }
 
     async fn cancel(&self, _: &CallContext, job: JobId) -> core::result::Result<(), Error> {

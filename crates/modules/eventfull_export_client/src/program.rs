@@ -1,5 +1,7 @@
 //! A started program as a module.
 
+mod feed;
+
 use eventfull_export_api::{BlockOwned, CONTRACT, ExportErrorOwned, ExportModule, JobId, RequestOwned, StepOwned, VerdictOwned};
 use wire_weaver::CallContext;
 use wire_weaver::call::{CallError, Error};
@@ -20,9 +22,14 @@ type Answer<T> = Result<T, CallError<ExportErrorOwned>>;
 
 impl ExportModule for ExportProgram {
     type Module<'a> = Level<'a>;
+    type Feed<'a> = <ExportClient as ExportModule>::Feed<'a>;
 
     fn module(&self) -> Level<'_> {
         self.0.level()
+    }
+
+    fn feed(&self) -> Self::Feed<'_> {
+        ExportModule::feed(self.0.client())
     }
 
     async fn check(&self, cx: &CallContext, request: RequestOwned) -> Answer<VerdictOwned> {
@@ -43,6 +50,10 @@ impl ExportModule for ExportProgram {
 
     async fn take(&self, cx: &CallContext, job: JobId) -> Answer<StepOwned> {
         self.0.call("take", ExportModule::take(self.0.client(), cx, job)).await
+    }
+
+    async fn give(&self, cx: &CallContext, job: JobId, nth: u32) -> Answer<StepOwned> {
+        self.0.call("give", ExportModule::give(self.0.client(), cx, job, nth)).await
     }
 
     async fn cancel(&self, cx: &CallContext, job: JobId) -> Result<(), Error> {

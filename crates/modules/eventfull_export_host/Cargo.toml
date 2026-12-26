@@ -14,9 +14,14 @@ publish = false
 eventfull_export_api = { workspace = true, features = ["local"] }
 # cells as writers read them, and the usual losses
 eventfull_export_module = { workspace = true }
+# recorded samples, as blocks for a feed or as items for a module in the same program
+eventfull_feed = { workspace = true }
+eventfull_feed_api = { workspace = true, features = ["std"] }
 eventfull_module_api = { workspace = true, features = ["std"] }
 # the calls of the contract's local trait
 wire_weaver = { workspace = true, features = ["std"] }
+# the numbers of recorded items
+ww_tape = { workspace = true, features = ["std"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # the free space of the disk an export goes to

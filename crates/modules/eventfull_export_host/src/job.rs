@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use eventfull_export_api::{
     BLOCK_BYTES_MAX, BlockOwned, DataOwned, ExportErrorOwned, ExportModuleDyn, FactOwned, JobId, LossOwned, NextOwned, Place, RequestOwned,
-    STEP_BYTES_MAX, StepOwned, VerdictOwned,
+    STEP_BYTES_MAX, StepOwned, TrackOwned, VerdictOwned,
 };
 use eventfull_module_api::GroupValueOwned;
 use wire_weaver::CallContext;
@@ -19,6 +19,7 @@ use crate::disk::Disk;
 use crate::file::Part;
 use crate::keep::{keep, refuse_others};
 use crate::mark::mark_outside;
+use crate::recorded::{BlockExporter, BlockModule};
 use crate::{ExportError, Output, Source, answer, held, split_off};
 
 /// The bytes a module may write for no row at all: heads, facts, tables of contents.
@@ -70,7 +71,7 @@ pub type Pace<'a> = &'a dyn Fn(Progress) -> ControlFlow<()>;
 #[derive(Clone, Copy)]
 pub struct Exporter<'a> {
     module: &'a dyn ExportModuleDyn,
-    cx: &'a CallContext,
+    pub(crate) cx: &'a CallContext,
     replace: &'a [PathBuf],
     is_origin_kept_back: bool,
     is_from_outside: bool,
@@ -78,12 +79,17 @@ pub struct Exporter<'a> {
 
 impl Order {
     pub(crate) fn request(&self, sources: &[Box<dyn Source + '_>]) -> RequestOwned {
+        self.request_of(sources.iter().map(|source| source.track()))
+    }
+
+    /// The request for `tracks`.
+    pub(crate) fn request_of<'t>(&self, tracks: impl Iterator<Item = &'t TrackOwned>) -> RequestOwned {
         RequestOwned {
             format: self.format.clone(),
             title: self.title.clone(),
             program: self.program.clone(),
             facts: self.facts.clone(),
-            tracks: sources.iter().map(|source| source.track().clone()).collect(),
+            tracks: tracks.cloned().collect(),
             settings: self.settings.clone(),
         }
     }
@@ -121,6 +127,14 @@ impl<'a> Exporter<'a> {
         Self { is_from_outside: true, ..self }
     }
 
+    /// Exports of samples as recorded blocks through `module`, with what this exporter was told.
+    pub fn over_blocks(self, module: &'a dyn BlockModule) -> BlockExporter<'a> {
+        BlockExporter {
+            exporter: Self { module: module.calls(), ..self },
+            module,
+        }
+    }
+
     /// Whether `sources` can be exported as `order` says, what the files would not keep and which files there are; see
     /// [targets](crate::targets). Reads nothing from the sources but what they are.
     ///
@@ -128,7 +142,15 @@ impl<'a> Exporter<'a> {
     ///
     /// [ExportError::Module] with why the format does not take them; else what failed.
     pub async fn check(&self, order: &Order, sources: &[Box<dyn Source + '_>]) -> Result<VerdictOwned, ExportError> {
-        let mut request = order.request(sources);
+        self.verdict(order.request(sources), sources.iter().map(|source| source.losses())).await
+    }
+
+    /// The verdict on `request`, with what the source of each track loses itself.
+    pub(crate) async fn verdict(
+        &self,
+        mut request: RequestOwned,
+        losses: impl Iterator<Item = Vec<LossOwned>>,
+    ) -> Result<VerdictOwned, ExportError> {
         if self.is_origin_kept_back {
             request.title.clear();
             request.facts.clear();
@@ -137,8 +159,8 @@ impl<'a> Exporter<'a> {
         let answered = self.module.check(self.cx, request.clone()).await;
         let mut verdict = answer::verdict(answered.map_err(|e| refused(e, &request))?, &request)?;
         let own = (0_u16..)
-            .zip(sources)
-            .flat_map(|(n, source)| source.losses().into_iter().map(move |loss| of_track(loss, n)));
+            .zip(losses)
+            .flat_map(|(n, losses)| losses.into_iter().map(move |loss| of_track(loss, n)));
         verdict.losses.splice(0..0, own);
         Ok(verdict)
     }
@@ -162,15 +184,27 @@ impl<'a> Exporter<'a> {
         targets: &[PathBuf],
         pace: Pace<'_>,
     ) -> Result<Done, ExportError> {
+        let (request, told) = (order.request(sources), Told::new(total(sources), pace));
+        let carry = async |running: &Running, files: &mut Files<'_>, told: &Told<'_>| self.carry(running, sources, files, told).await;
+        self.to_targets(request, targets, &told, carry).await
+    }
+
+    /// Writes `request` to the files `targets`, its data brought by `carry`.
+    pub(crate) async fn to_targets(
+        &self,
+        request: RequestOwned,
+        targets: &[PathBuf],
+        told: &Told<'_>,
+        carry: impl AsyncFnOnce(&Running, &mut Files<'_>, &Told<'_>) -> Result<Done, ExportError>,
+    ) -> Result<Done, ExportError> {
         refuse_others(targets, self.replace)?;
-        let told = Told::new(total(sources), pace);
-        let running = self.begin(order, sources, &told).await?;
+        let running = self.begin(request, told).await?;
         let written = match targets.iter().map(|target| self.part(target)).collect::<Result<Vec<_>, _>>() {
             Ok(parts) => {
                 let outputs = parts.iter().map(|part| -> Box<dyn Output + '_> { Box::new(part.file()) });
                 // the targets are in one folder, so on one disk
                 let mut files = Files::new(outputs, targets.first().map(|target| Disk::of(target)));
-                let done = self.carry(&running, sources, &mut files, &told).await;
+                let done = carry(&running, &mut files, told).await;
                 drop(files);
                 done.map(|done| (parts, done))
             }
@@ -195,9 +229,21 @@ impl<'a> Exporter<'a> {
         outputs: Vec<Box<dyn Output + '_>>,
         pace: Pace<'_>,
     ) -> Result<Done, ExportError> {
-        let told = Told::new(total(sources), pace);
-        let running = self.begin(order, sources, &told).await?;
-        let written = self.carry(&running, sources, &mut Files::new(outputs.into_iter(), None), &told).await;
+        let (request, told) = (order.request(sources), Told::new(total(sources), pace));
+        let carry = async |running: &Running, files: &mut Files<'_>, told: &Told<'_>| self.carry(running, sources, files, told).await;
+        self.to_outputs(request, outputs, &told, carry).await
+    }
+
+    /// Writes `request` to `outputs`, its data brought by `carry`.
+    pub(crate) async fn to_outputs(
+        &self,
+        request: RequestOwned,
+        outputs: Vec<Box<dyn Output + '_>>,
+        told: &Told<'_>,
+        carry: impl AsyncFnOnce(&Running, &mut Files<'_>, &Told<'_>) -> Result<Done, ExportError>,
+    ) -> Result<Done, ExportError> {
+        let running = self.begin(request, told).await?;
+        let written = carry(&running, &mut Files::new(outputs.into_iter(), None), told).await;
         self.ended(&running, written).await
     }
 
@@ -210,9 +256,8 @@ impl<'a> Exporter<'a> {
         Ok(part)
     }
 
-    async fn begin(&self, order: &Order, sources: &[Box<dyn Source + '_>], told: &Told<'_>) -> Result<Running, ExportError> {
+    async fn begin(&self, request: RequestOwned, told: &Told<'_>) -> Result<Running, ExportError> {
         told.go_on()?;
-        let request = order.request(sources);
         match self.module.begin(self.cx, request.clone()).await {
             Ok(job) => Ok(Running { job, request }),
             Err(e) => Err(refused(e, &request)),
@@ -310,14 +355,14 @@ impl<'a> Exporter<'a> {
 }
 
 /// An export the module has begun.
-struct Running {
-    job: JobId,
-    request: RequestOwned,
+pub(crate) struct Running {
+    pub(crate) job: JobId,
+    pub(crate) request: RequestOwned,
 }
 
 impl Running {
     /// `step`, not larger than the contract allows.
-    fn step(&self, step: Result<StepOwned, CallError<ExportErrorOwned>>) -> Result<StepOwned, ExportError> {
+    pub(crate) fn step(&self, step: Result<StepOwned, CallError<ExportErrorOwned>>) -> Result<StepOwned, ExportError> {
         let step = step.map_err(|e| refused(e, &self.request))?;
         if step.size() > STEP_BYTES_MAX {
             return Err(ExportError::Answer(format!("it gives {} bytes at once, more than {STEP_BYTES_MAX}", step.size())));
@@ -349,7 +394,7 @@ fn total(sources: &[Box<dyn Source + '_>]) -> Option<u64> {
 }
 
 /// The files being written.
-struct Files<'a> {
+pub(crate) struct Files<'a> {
     files: Vec<OutFile<'a>>,
     /// The bytes the module may still write. A faulty one that never ends would fill the disk.
     room: u64,
@@ -374,12 +419,12 @@ impl<'a> Files<'a> {
     }
 
     /// Makes room for what `values` in a block of `bytes` can become.
-    fn grant(&mut self, values: u64, bytes: u64) {
+    pub(crate) fn grant(&mut self, values: u64, bytes: u64) {
         let more = values.saturating_mul(ROOM_VALUE_BYTES).saturating_add(bytes.saturating_mul(ROOM_BYTE_BYTES));
         self.room = self.room.saturating_add(more);
     }
 
-    fn write(&mut self, pieces: Vec<eventfull_export_api::PieceOwned>) -> Result<(), ExportError> {
+    pub(crate) fn write(&mut self, pieces: Vec<eventfull_export_api::PieceOwned>) -> Result<(), ExportError> {
         for piece in pieces {
             let Some(file) = self.files.get_mut(usize::from(piece.file)) else {
                 return Err(ExportError::Answer(format!("it writes to file {}, which it did not name", piece.file)));
@@ -402,7 +447,7 @@ impl<'a> Files<'a> {
         Ok(())
     }
 
-    fn flush(&mut self) -> Result<(), ExportError> {
+    pub(crate) fn flush(&mut self) -> Result<(), ExportError> {
         self.files.iter_mut().try_for_each(|file| Ok(file.out.flush()?))
     }
 }
@@ -418,6 +463,11 @@ pub(crate) struct Told<'a> {
 impl<'a> Told<'a> {
     pub(crate) const fn new(total: Option<u64>, pace: Pace<'a>) -> Self {
         Self { rows: Cell::new(0), total, end_permille: Cell::new(None), pace }
+    }
+
+    /// Sets the rows done, where they are counted elsewhere.
+    pub(crate) fn set(&self, rows: u64) {
+        self.rows.set(rows);
     }
 
     fn add(&self, rows: u64) {

@@ -13,8 +13,11 @@
 //!
 //! All calls share one thread. That is enough: an export is many short calls. A block is small, and an end that takes long
 //! is written in parts, with [End::More](eventfull_export_module::End::More) between them. Each part has the limit of one
-//! call, and tells the person how far it is.
+//! call, and tells the person how far it is. A [BlockFormat](eventfull_export_module::BlockFormat) works within the calls that
+//! take its bytes.
 #![forbid(unsafe_code)]
+
+mod over_link;
 
 use std::io::Write as _;
 use std::process::ExitCode;
@@ -27,7 +30,7 @@ eventfull_module::serve! {
     local: "eventfull_export_api::ExportModule",
     id: eventfull_export_api::EXPORT_MODULE_API_FULL_GID,
     wire: eventfull_export_api::EXPORT_MODULE_API_WIRE_VERSION,
-    module: eventfull_export_module::Module,
+    module: crate::over_link::Linked,
 }
 
 /// Runs the program: serves `module` on standard input and output until the app closes them.
@@ -38,7 +41,7 @@ eventfull_module::serve! {
 /// An error goes to standard error, which the app shows to the person, and the exit code is 1.
 pub fn run(module: Module) -> ExitCode {
     match module.shape() {
-        Ok(shape) => served::run(module, &shape),
+        Ok(shape) => served::run(over_link::Linked::new(module), &shape),
         Err(error) => {
             // nobody listens: the exit code still says it
             drop(writeln!(std::io::stderr(), "the shape of the module cannot be written: {error:?}"));

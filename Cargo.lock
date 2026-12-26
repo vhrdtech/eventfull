@@ -2020,9 +2020,14 @@ name = "eventfull_export_client"
 version = "0.132.0"
 dependencies = [
  "eventfull_export_api",
+ "eventfull_export_host",
+ "eventfull_feed",
+ "eventfull_feed_api",
  "eventfull_module_api",
  "eventfull_module_client",
  "eventfull_module_host",
+ "exact_units",
+ "tokio",
  "wire_weaver",
  "wire_weaver_client",
 ]
@@ -2033,9 +2038,12 @@ version = "0.132.0"
 dependencies = [
  "eventfull_export_api",
  "eventfull_export_module",
+ "eventfull_feed",
+ "eventfull_feed_api",
  "eventfull_module_api",
  "fs4",
  "wire_weaver",
+ "ww_tape",
 ]
 
 [[package]]
@@ -2067,12 +2075,16 @@ name = "eventfull_export_module"
 version = "0.132.0"
 dependencies = [
  "eventfull_export_api",
+ "eventfull_feed",
+ "eventfull_feed_api",
  "eventfull_module_api",
  "eventfull_module_kit",
  "eventfull_time",
+ "exact_units",
  "shrink_wrap",
  "wire_weaver",
  "ww_api",
+ "ww_tape",
 ]
 
 [[package]]
@@ -2106,11 +2118,15 @@ version = "0.132.0"
 dependencies = [
  "eventfull_export_api",
  "eventfull_export_module",
+ "eventfull_feed",
+ "eventfull_feed_api",
  "eventfull_module",
  "eventfull_module_api",
+ "tokio",
  "wire_weaver",
  "wire_weaver_server",
  "ww_client_server",
+ "ww_stream",
 ]
 
 [[package]]

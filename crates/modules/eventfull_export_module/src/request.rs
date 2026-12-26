@@ -1,7 +1,7 @@
 //! The checks every request passes before its format sees it.
 
 use eventfull_export_api::{
-    AxisOwned, BLOCK_BYTES_MAX, COLUMNS_MAX, ChannelOwned, Clock, FACTS_MAX, FactOwned, FormatInfoOwned, Kind, Place, Ratio, RequestOwned,
+    AxisOwned, BLOCK_BYTES_MAX, COLUMNS_MAX, ChannelOwned, Clock, FACTS_MAX, FactOwned, FormatInfoOwned, FrameGrid, INPUTS_MAX, Kind, Place, Ratio, RecordedOwned, RequestOwned,
     ScalarOwned, ShapeKind, ShapeOwned, Stored, TRACKS_MAX, TrackOwned,
 };
 
@@ -46,6 +46,7 @@ const fn name(kind: ShapeKind) -> &'static str {
         ShapeKind::CanFrames => "CAN frames",
         ShapeKind::Levels => "digital signals",
         ShapeKind::Grid => "values over time and another axis",
+        ShapeKind::SampleBlocks => "recorded samples",
         ShapeKind::Unknown(_) => "this kind of data",
     }
 }
@@ -65,7 +66,8 @@ fn check_track(track: &TrackOwned, n: u16) -> Result<()> {
                 kind(column.kind, Place::Part { track: n, part })?;
             }
         }
-        ShapeOwned::Samples { channels, stored, rate, frames, missing, .. } => {
+        ShapeOwned::Samples { channels, stored, rate, frames, missing, .. }
+        | ShapeOwned::SampleBlocks { channels, stored, rate, frames, missing, .. } => {
             above_zero(*rate, place, "sample rate")?;
             if matches!(stored, Stored::Unknown(_)) {
                 return Err(unfit(place, "The module is too old for this type of samples."));
@@ -81,6 +83,34 @@ fn check_track(track: &TrackOwned, n: u16) -> Result<()> {
         }
         ShapeOwned::Grid { cell, stored, axis, .. } => grid((cell, *stored), axis, n)?,
         _ => {}
+    }
+    if let ShapeOwned::SampleBlocks { channels, stored, rate, first, recorded: of, .. } = &track.shape {
+        recorded(of, (channels.len(), *stored), place)?;
+        if FrameGrid::new(ticks_per_second, *rate, *first).is_none() {
+            return Err(unfit(place, "The sample rate or the clock has too many digits to place the frames by."));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `of` can be read as `channels` channels that go out as `stored`.
+fn recorded(of: &RecordedOwned, (channels, stored): (usize, Stored), place: Place) -> Result<()> {
+    if of.parts.count().is_none() {
+        return Err(unfit(place, "The module is too old for this kind of channel."));
+    }
+    let is_rising = of.picked.is_sorted_by(|a, b| a < b);
+    if of.picked.len() != channels || !is_rising || of.picked.last().is_some_and(|last| *last >= of.held) {
+        return Err(unfit(place, "The channels to write are not among those recorded, each once and in order."));
+    }
+    if of.is_scaled && stored != Stored::F64 {
+        return Err(unfit(place, "Scaled samples go out as 64-bit floats only."));
+    }
+    if of.inputs.is_empty() || of.inputs.len() > INPUTS_MAX {
+        let reason = format!("The samples come from 1 to {INPUTS_MAX} parts of runs, not {}. Choose a shorter span.", of.inputs.len());
+        return Err(unfit(place, reason));
+    }
+    if of.inputs.iter().any(|input| input.first_item >= input.end_item) {
+        return Err(unfit(place, "A part of a run holds no samples."));
     }
     Ok(())
 }
