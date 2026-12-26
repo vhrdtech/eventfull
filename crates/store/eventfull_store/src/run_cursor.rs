@@ -948,6 +948,47 @@ impl RunCursor {
     }
 }
 
+impl Store {
+    /// The start of the newest final item of `track` of run `run`, written now or closed; None while it has none.
+    ///
+    /// It is what a [RunCursor] would give last of all there is now, without a cursor: a display may ask often. Of a run
+    /// being written the open items answer from memory; the files are read only for samples whose last chunk was sealed a
+    /// moment ago, and once for a closed run.
+    ///
+    /// # Errors
+    ///
+    /// The run is not in the store or does not read, or it does not define the track.
+    pub fn newest_final(&self, run: RunId, track: TrackId) -> Result<Option<Tick>, StoreError> {
+        // the open items before the files, so a seal between leaves none out
+        if let Some(live) = self.inner.live_of(run) {
+            if let Some(events) = live.track(track) {
+                // nothing comes any more that could move an item once the writer went
+                let left = live.is_left();
+                let now = events.snapshot();
+                let end = if left { now.len() } else { now.stable_items() };
+                let open = end.checked_sub(now.sealed_items()).and_then(|open| open.checked_sub(1));
+                let start = match open {
+                    Some(at) => usize::try_from(at).ok().and_then(|at| now.open.starts.get(at).copied()),
+                    None => now.sealed.last_tick(),
+                };
+                return Ok(start.map(Tick));
+            }
+            if let Some(open) = live.series_open_of(track)
+                && let Some(TrackKindOwned::Series(series)) = live.described()?.track_by_id(track).map(|def| &def.kind)
+            {
+                let last = ItemNum::new(open.samples().end.saturating_sub(1));
+                return Ok(open.grid().tick(series.period, last).map(Tick));
+            }
+        }
+        let index = self.inner.run_index(run)?;
+        let chain = index.reader.chain_of(track);
+        if chain.described().track_by_id(track).is_none() {
+            return Err(StoreError::Refused(Refused::UnknownTrackId { id: track }));
+        }
+        Ok(chain.last_chunk(track)?.map(|chunk| Tick(chunk.last_tick)))
+    }
+}
+
 /// Refused when `track` of `held`, run `run`, has a stream file of its own that is gone or does not read.
 fn has_file(held: &mut RunReader, run: RunId, track: TrackId) -> Result<(), StoreError> {
     let chain = ChainRef::Stream(track);
