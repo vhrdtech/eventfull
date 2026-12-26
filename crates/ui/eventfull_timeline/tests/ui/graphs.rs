@@ -1,7 +1,7 @@
 //! The numbers in a track's items as graphs (TRK-9): a struct opens into a lane per number, a lane's menu goes back to the
 //! items, the store keeps one track and a selection on a graph is of that track.
 
-use egui::{Modifiers, pos2};
+use egui::{Modifiers, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 use eventfull_core::TrackId;
@@ -180,7 +180,8 @@ fn a_host_is_asked_for_the_track_of_a_graph() {
 fn an_area_over_a_graph_tells_the_values_of_its_track() {
     let (h, track) = meter();
     let vbus = number(&h, "vbus");
-    let area = lane_rect(&h, vbus).shrink(1.0);
+    // the first reading is a dot on the lane's very start: a stream's number does not hold on to the reading without one
+    let area = lane_rect(&h, vbus).shrink2(vec2(0.0, 1.0));
     let t = h.state().timeline.as_ref().expect("timeline");
     let under = t.under_area(area, &|r| r.intersects(area));
     let [one] = under.tracks.as_slice() else {
