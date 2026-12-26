@@ -47,6 +47,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_dataset::stored`: the saved description of a table or grid at a path under `data/` (DATA-1).
 - A feed that brings a clock of places is refused, `ClockRefused::Places` (CORE-236).
 - Wire `w4.19` of `eventfull_core`: `Call::EditPaths`; older builds refuse a file with a path (CORE-236).
+- A guide for authors of step and reader modules, with an example of each (`docs/modules.md`, MOD-16).
 - `eventfull_step_module`: a step as one async function that takes rows, gives rows and says how far it is (DATA-9).
 - `eventfull_reader_module`: a reader as one async function that asks for bytes and gives rows (DATA-10).
 - `eventfull_table_host` runs steps and readers, checks every answer and limits what comes out (DATA-9, DATA-10).

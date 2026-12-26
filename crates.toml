@@ -398,6 +398,14 @@ eventfull_timeline = { layer = "ui", desc = "egui painters of the eventfull time
 eventfull_datagen = { layer = "fixtures", deterministic = true, desc = "Seeded synthetic event workloads (bursty traffic, jittered and exact periods, sparse events, spans) for tests, demos and benches", deps = [
     "eventfull_time",
 ] }
+eventfull_example_reader = { layer = "fixtures", desc = "The example reader of the guide to modules: temperature logs in a made format, in the app and as a program", deps = [
+    "eventfull_reader_module",
+    "eventfull_table_program",
+] }
+eventfull_example_step = { layer = "fixtures", desc = "The example step of the guide to modules: a running mean over rows, in the app and as a program", deps = [
+    "eventfull_step_module",
+    "eventfull_table_program",
+] }
 eventfull_export_testkit = { layer = "fixtures", desc = "What the export formats of eventfull are tested with: the check of the contract, tracks of every shape, golden files", deps = [
     "eventfull_export_client",
     "eventfull_export_host",

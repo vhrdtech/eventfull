@@ -1948,6 +1948,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_example_reader"
+version = "0.132.0"
+dependencies = [
+ "eventfull_reader_module",
+ "eventfull_table_program",
+ "eventfull_table_testkit",
+ "shrink_wrap",
+ "wire_weaver",
+ "ww_api",
+]
+
+[[package]]
+name = "eventfull_example_step"
+version = "0.132.0"
+dependencies = [
+ "eventfull_step_module",
+ "eventfull_table_program",
+ "eventfull_table_testkit",
+ "exact_units",
+ "shrink_wrap",
+ "wire_weaver",
+ "ww_api",
+]
+
+[[package]]
 name = "eventfull_export"
 version = "0.132.0"
 dependencies = [

@@ -12,6 +12,8 @@ split out once a second app, RockFace, needed the same storage and timeline widg
 It targets protocol analyzers and debuggers that record millions of events and need fast queries plus a zoomable
 timeline. It also targets any app that wants a live or recorded event timeline in egui.
 
+Steps on tables and readers of files can be modules of your own: [Write a module](docs/modules.md).
+
 ## Crates
 
 <!-- spirit-level:crates -->
@@ -89,6 +91,8 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_table`](crates/ui/eventfull_table) | ui | The instance table of eventfull: an events track's rows and their fields, shown by egui_tabular and linked to the timeline |
 | [`eventfull_timeline`](crates/ui/eventfull_timeline) | ui | egui painters of the eventfull timeline: ruler, event and series rows, and the theme |
 | [`eventfull_datagen`](crates/fixtures/eventfull_datagen) | fixtures | Seeded synthetic event workloads (bursty traffic, jittered and exact periods, sparse events, spans) for tests, demos and benches |
+| [`eventfull_example_reader`](crates/fixtures/eventfull_example_reader) | fixtures | The example reader of the guide to modules: temperature logs in a made format, in the app and as a program |
+| [`eventfull_example_step`](crates/fixtures/eventfull_example_step) | fixtures | The example step of the guide to modules: a running mean over rows, in the app and as a program |
 | [`eventfull_export_testkit`](crates/fixtures/eventfull_export_testkit) | fixtures | What the export formats of eventfull are tested with: the check of the contract, tracks of every shape, golden files |
 | [`eventfull_export_trial`](crates/fixtures/eventfull_export_trial) | fixtures | Tests only: export modules as programs of their own, an honest one and one that never answers, started as an app does |
 | [`eventfull_headless`](crates/fixtures/eventfull_headless) | fixtures | egui_kittest harnesses that render on a CPU rasteriser, so a picture is the same on every PC |
