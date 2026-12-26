@@ -8,12 +8,14 @@ mod define;
 mod numbering;
 mod numbers;
 mod reader;
+mod runs;
 mod sink;
 mod source;
 mod steps;
 
 pub use numbers::{FEED_DIMENSION, FeedNumbers, Missing, StoredItem};
 pub use reader::StoreReader;
+pub use runs::{BeginRun, StoreRuns};
 pub use sink::{
     ClockRefused, FeedEnd, ItemRefused, ListLimit, MODULE_CLOCKS_MAX, ORIGIN_ROWS_MAX, OUTPUT_BYTES_MAX, SinkError, StoreSink, TrackRefused,
 };

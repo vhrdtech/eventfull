@@ -104,7 +104,7 @@ impl Definer {
     }
 
     /// The clocks, maps and bundles of `run` and its `tracks`, with the numbers of the feed.
-    fn records(&mut self, run: RunId, tracks: &[StoreTrack], described: &Described) -> Result<Vec<DescribeOwned>, SourceError> {
+    pub(crate) fn records(&mut self, run: RunId, tracks: &[StoreTrack], described: &Described) -> Result<Vec<DescribeOwned>, SourceError> {
         let mut records = Vec::new();
         let key = |number: u32| described.clocks.get(&number).map(Clock::key);
         for clock in described.clocks.values() {
