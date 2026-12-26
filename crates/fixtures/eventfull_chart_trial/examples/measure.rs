@@ -28,7 +28,7 @@ fn middle<T>(what: &str, mut step: impl FnMut() -> T) -> T {
 fn way(what: &str, sent: &Sent) {
     let offered = offered(false);
     println!("{what}");
-    let messages = middle("encode", || sent.messages());
+    let messages = middle("encode", || sent.messages().expect("a drawing has a wire form"));
     let bytes: usize = messages.iter().map(Vec::len).sum();
     println!("  {:<28} {:>9} in {} messages", "bytes", bytes, messages.len());
     let (whole, blocks) = messages.split_first().expect("a drawing comes first");

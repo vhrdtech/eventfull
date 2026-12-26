@@ -71,7 +71,8 @@ pub enum Click<'i> {
         /// Its place in [Layer::card](crate::Layer::card).
         field: u16,
     },
-    /// Sets one property of one device, both named by the app. Only where [Offered::may_set](crate::Offered::may_set).
+    /// Sets one property of one device, both named by the app. Only where [Offered::may_set](crate::Offered::may_set), and
+    /// never in an [Overlay](crate::Overlay).
     Set {
         /// The property, as the app offered it.
         property: u16,

@@ -1,12 +1,12 @@
 //! What a request, a plan and an answer must be, checked on both sides.
 
 use eventfull_table_api::{
-    Breach, ColumnAt, KindOwned, NAME_MAX, Places, ROWS_MAX, Role, Stored, TABLES_MAX, Tally, What, at_most, require,
+    Breach, ColumnAt, KindOwned, NAME_MAX, Places, ROWS_MAX, Role, TABLES_MAX, Tally, What, at_most, check_inputs, check_settings, require,
 };
 
 use crate::{
-    BANDS_MAX, FIGURES_MAX, FindingsOwned, InputInfoOwned, InputOwned, KindNeeded, MARKS_MAX, OutputColumnOwned, OutputOwned, PlanOwned,
-    Relation, RequestOwned, Rows, StepInfoOwned,
+    BANDS_MAX, FIGURES_MAX, FindingsOwned, MARKS_MAX, OutputColumnOwned, OutputOwned, PlanOwned, Relation, RequestOwned, Rows,
+    StepInfoOwned,
 };
 
 impl RequestOwned {
@@ -17,54 +17,14 @@ impl RequestOwned {
     ///
     /// The first thing that is wrong with it.
     pub fn check(&self, info: &StepInfoOwned) -> Result<(), Breach> {
-        at_most(What::Table, self.tables.len(), TABLES_MAX)?;
-        require(self.tables.is_sorted_by_key(|table| table.input), Breach::Unfit(What::Table))?;
-        let known = self.tables.last().is_none_or(|table| usize::from(table.input) < info.inputs.len());
-        require(known, Breach::NoPlace(What::Table))?;
-        for (n, input) in info.inputs.iter().enumerate() {
-            let tables = self.tables.iter().filter(|table| usize::from(table.input) == n).count();
-            require(tables >= usize::from(input.tables_min), Breach::TooFew(What::Table))?;
-            at_most(What::Table, tables, usize::from(input.tables_max))?;
-        }
-        let mut tally = Tally::default();
-        for table in &self.tables {
-            let input = info.inputs.get(usize::from(table.input)).ok_or(Breach::NoPlace(What::Table))?;
-            table.check(input, &mut tally)?;
-        }
-        require(self.settings.len() == info.settings.len(), Breach::Unfit(What::Setting))?;
-        let given = |id: &String| self.settings.iter().any(|group| group.group == *id);
-        require(info.settings.iter().all(given), Breach::NoPlace(What::Setting))
+        check_inputs(&self.tables, &info.inputs)?;
+        check_settings(&self.settings, &info.settings)
     }
 
     /// The column at `at`, if there is one.
     pub fn column(&self, at: ColumnAt) -> Option<&eventfull_table_api::ColumnOwned> {
         let table = self.tables.get(usize::from(at.table))?;
         table.columns.get(usize::from(at.column)).map(|column| &column.column)
-    }
-}
-
-impl InputOwned {
-    fn check(&self, info: &InputInfoOwned, tally: &mut Tally) -> Result<(), Breach> {
-        tally.text(What::Table, &self.name, NAME_MAX)?;
-        tally.columns(&self.columns.iter().map(|column| &column.column).collect::<Vec<_>>())?;
-        tally.conditions(&self.conditions)?;
-        require(self.rows <= ROWS_MAX, Breach::TooMany { what: What::Row, has: self.rows, max: ROWS_MAX })?;
-        require(self.columns.is_sorted_by_key(|column| column.need), Breach::Unfit(What::Column))?;
-        for column in &self.columns {
-            let need = info.needs.get(usize::from(column.need)).ok_or(Breach::NoPlace(What::Column))?;
-            let right = match (need.kind, &column.column.kind) {
-                (KindNeeded::Number, KindOwned::Number { stored }) => *stored == Stored::F64,
-                (KindNeeded::Date, KindOwned::Date) | (KindNeeded::Text, KindOwned::Text | KindOwned::Choice { .. }) => true,
-                _ => false,
-            };
-            require(right, Breach::Unfit(What::Column))?;
-        }
-        for (n, need) in info.needs.iter().enumerate() {
-            let columns = self.columns.iter().filter(|column| usize::from(column.need) == n).count();
-            require(columns >= usize::from(need.columns_min), Breach::TooFew(What::Column))?;
-            at_most(What::Column, columns, usize::from(need.columns_max))?;
-        }
-        Ok(())
     }
 }
 

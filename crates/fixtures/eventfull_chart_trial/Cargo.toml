@@ -13,6 +13,7 @@ publish = false
 [dependencies]
 eventfull_chart_api = { workspace = true, features = ["std"] }
 eventfull_chart_draw = { workspace = true }
+eventfull_chart_module = { workspace = true }
 eventfull_table_api = { workspace = true, features = ["std"] }
 # the curves of the charts, the same bits on every PC
 libm = { workspace = true }

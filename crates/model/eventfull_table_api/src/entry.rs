@@ -2,10 +2,12 @@
 
 use core::fmt;
 
-use eventfull_module_api::{ABOUT_MAX, Contract, GROUPS_MAX, ID_MAX, Shape, is_id};
+use eventfull_module_api::{ABOUT_MAX, Contract, GROUPS_MAX, ID_MAX, LABEL_MAX, Shape, is_id};
 use shrink_wrap::prelude::*;
 
-use crate::{ENTRIES_MAX, ENTRY_ABOUT_MAX, is_text};
+use crate::{
+    COLUMNS_MAX, ENTRIES_MAX, ENTRY_ABOUT_MAX, INPUTS_MAX, InputInfo, KindNeeded, NEEDS_MAX, Need, RoleNeeded, TABLES_MAX, is_text,
+};
 
 /// A part of what a module says about a step or a reader, as an error names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -29,6 +31,8 @@ pub enum EntryPart {
     Extensions,
     /// The first bytes a reader knows.
     Signatures,
+    /// What a chart is, and what it asks to be offered.
+    Offered,
 }
 
 impl fmt::Display for EntryPart {
@@ -43,6 +47,7 @@ impl fmt::Display for EntryPart {
             Self::Drawn => "drawn settings",
             Self::Extensions => "file extensions",
             Self::Signatures => "first bytes",
+            Self::Offered => "kind or what it asks for",
         })
     }
 }
@@ -124,7 +129,7 @@ impl Entry<'_, '_> {
     /// The part that has not.
     pub fn check(&self, at: usize) -> Result<(), EntriesError> {
         ensure(is_entry_id(self.id), at, EntryPart::Id)?;
-        ensure(is_text(self.label, eventfull_module_api::LABEL_MAX), at, EntryPart::Label)?;
+        ensure(is_text(self.label, LABEL_MAX), at, EntryPart::Label)?;
         ensure(is_text(self.about, ENTRY_ABOUT_MAX), at, EntryPart::About)?;
         ensure(self.settings.len() <= GROUPS_MAX, at, EntryPart::Settings)?;
         for (n, group) in self.settings.iter().enumerate() {
@@ -147,6 +152,46 @@ impl Entry<'_, '_> {
             ensure(known, at, EntryPart::Settings)?;
         }
         Ok(())
+    }
+}
+
+/// Whether the `inputs` of the entry at `at` are at most [INPUTS_MAX], each one right: texts, counts and kinds.
+///
+/// # Errors
+///
+/// They are not.
+pub fn check_inputs(inputs: &RefVec<'_, InputInfo<'_>>, at: usize) -> Result<(), EntriesError> {
+    ensure(inputs.len() <= INPUTS_MAX, at, EntryPart::Inputs)?;
+    let mut tables = 0_usize;
+    for input in inputs.iter() {
+        let input = input?;
+        tables = tables.saturating_add(usize::from(input.tables_max));
+        ensure(input.is_right()?, at, EntryPart::Inputs)?;
+    }
+    ensure(tables <= TABLES_MAX, at, EntryPart::Inputs)
+}
+
+impl InputInfo<'_> {
+    fn is_right(&self) -> Result<bool, EntriesError> {
+        let mut right = is_text(self.label, LABEL_MAX)
+            && self.tables_max > 0
+            && self.tables_min <= self.tables_max
+            && (1..=NEEDS_MAX).contains(&self.needs.len());
+        for need in self.needs.iter() {
+            right = right && need?.is_right();
+        }
+        Ok(right)
+    }
+}
+
+impl Need<'_> {
+    fn is_right(&self) -> bool {
+        is_text(self.label, LABEL_MAX)
+            && !matches!(self.kind, KindNeeded::Unknown(_))
+            && !matches!(self.role, RoleNeeded::Unknown(_))
+            && self.columns_max > 0
+            && self.columns_min <= self.columns_max
+            && usize::from(self.columns_max) <= COLUMNS_MAX
     }
 }
 

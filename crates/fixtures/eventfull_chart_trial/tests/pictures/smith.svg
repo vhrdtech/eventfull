@@ -82,12 +82,10 @@
 <path d="M258.34 320.12L253.07 310.49L248.81 300.67L245.53 290.76L243.18 280.89L241.72 271.14L241.09 261.6L241.21 252.33L242.01 243.4L243.43 234.84L245.4 226.69L247.84 218.97L250.69 211.7L252.24 208.23" fill="none" stroke="#714ca6" stroke-width="1.5" stroke-linejoin="round"/>
 </g>
 <text x="263.34" y="298.4" font-size="12" textLength="50.76" lengthAdjust="spacingAndGlyphs" fill="#3a3a3c" stroke="#ffffff" stroke-width="3" stroke-linejoin="round" paint-order="stroke">800 MHz</text>
-<path d="M258.34 320.12L263.34 301.2" fill="none" stroke="#3a3a3c" stroke-width="1" stroke-linejoin="round"/>
-<text x="202.33" y="179.93" font-size="12" textLength="33.72" lengthAdjust="spacingAndGlyphs" fill="#3a3a3c" stroke="#ffffff" stroke-width="3" stroke-linejoin="round" paint-order="stroke">1 GHz</text>
-<path d="M241.05 259.25L236.05 182.73" fill="none" stroke="#3a3a3c" stroke-width="1" stroke-linejoin="round"/>
-<text x="202.84" y="143.31" font-size="12" textLength="44.4" lengthAdjust="spacingAndGlyphs" fill="#3a3a3c" stroke="#ffffff" stroke-width="3" stroke-linejoin="round" paint-order="stroke">1.2 GHz</text>
-<path d="M252.24 208.23L247.24 146.11" fill="none" stroke="#3a3a3c" stroke-width="1" stroke-linejoin="round"/>
-<text x="295.72" y="240.7" font-size="12" textLength="37.8" lengthAdjust="spacingAndGlyphs" fill="#3a3a3c" stroke="#ffffff" stroke-width="3" stroke-linejoin="round" paint-order="stroke">SWR 2</text>
+<path d="M258.34 320.12L263.34 300.2" fill="none" stroke="#3a3a3c" stroke-width="1" stroke-linejoin="round"/>
+<text x="224.19" y="251.93" font-size="12" textLength="33.72" lengthAdjust="spacingAndGlyphs" fill="#3a3a3c" stroke="#ffffff" stroke-width="3" stroke-linejoin="round" paint-order="stroke">1 GHz</text>
+<text x="202.84" y="157.71" font-size="12" textLength="44.4" lengthAdjust="spacingAndGlyphs" fill="#3a3a3c" stroke="#ffffff" stroke-width="3" stroke-linejoin="round" paint-order="stroke">1.2 GHz</text>
+<text x="186.48" y="226.3" font-size="12" textLength="37.8" lengthAdjust="spacingAndGlyphs" fill="#3a3a3c" stroke="#ffffff" stroke-width="3" stroke-linejoin="round" paint-order="stroke">SWR 2</text>
 <text x="284.89" y="123.28" font-size="12" textLength="66.6" lengthAdjust="spacingAndGlyphs" fill="#008081" stroke="#ffffff" stroke-width="3" stroke-linejoin="round" paint-order="stroke">noise figure</text>
-<text x="240.96" y="238.33" font-size="12" textLength="22.56" lengthAdjust="spacingAndGlyphs" fill="#714ca6" stroke="#ffffff" stroke-width="3" stroke-linejoin="round" paint-order="stroke">S11</text>
+<text x="240.96" y="200.93" font-size="12" textLength="22.56" lengthAdjust="spacingAndGlyphs" fill="#714ca6" stroke="#ffffff" stroke-width="3" stroke-linejoin="round" paint-order="stroke">S11</text>
 </svg>

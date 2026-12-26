@@ -1,0 +1,27 @@
+[package]
+name = "eventfull_example_chart"
+description = "The example chart of the guide to modules: a protocol ladder, in the app and as a program"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[[bin]]
+name = "ladder_chart"
+path = "src/bin/ladder_chart.rs"
+
+[dependencies]
+eventfull_chart_module = { workspace = true }
+eventfull_chart_program = { workspace = true }
+
+[dev-dependencies]
+eventfull_chart_host = { workspace = true }
+eventfull_chart_testkit = { workspace = true }
+ve_chart = { workspace = true }
+
+[lints]
+workspace = true

@@ -17,6 +17,8 @@ fn every_seed_is_drawn_or_refused() {
             assert_eq!(seen, Seen { edits: 0, read: true, checked: true, drawn: true, pictured: true }, "{name}");
         } else if name.starts_with("raw-") {
             assert!(seen.pictured, "{name}: {seen:?}");
+        } else if name.starts_with("list-") {
+            assert!(seen.read, "{name}: {seen:?}");
         } else if name.starts_with("refused-") {
             assert!(!seen.checked, "{name}: {seen:?}");
         }

@@ -42,6 +42,14 @@ pub enum What {
     Progress,
     /// The guesses about a file.
     Guess,
+    /// The tracks a chart is told of.
+    Track,
+    /// The properties a chart is told of.
+    Property,
+    /// The panes under an overlay.
+    Ground,
+    /// The size and the zoomed panes of a picture.
+    View,
 }
 
 impl fmt::Display for What {
@@ -65,6 +73,10 @@ impl fmt::Display for What {
             Self::Block => "bytes of a block",
             Self::Progress => "progress",
             Self::Guess => "guesses",
+            Self::Track => "tracks",
+            Self::Property => "properties",
+            Self::Ground => "panes of the app",
+            Self::View => "the size or the zoom",
         })
     }
 }

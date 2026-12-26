@@ -1,0 +1,26 @@
+[package]
+name = "eventfull_chart_host"
+description = "The app's side of charts from modules of eventfull: drawn and checked beside the pointer's thread, the last good picture kept, clicks asked for their right"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_chart_api = { workspace = true, features = ["local"] }
+eventfull_chart_draw = { workspace = true }
+eventfull_table_api = { workspace = true, features = ["std"] }
+# why a run of a module ends early
+eventfull_table_host = { workspace = true }
+# how much of a work is done
+exact_units = { workspace = true, features = ["std", "dimensionless"] }
+futures-lite = { workspace = true }
+ve_chart = { workspace = true }
+wire_weaver = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

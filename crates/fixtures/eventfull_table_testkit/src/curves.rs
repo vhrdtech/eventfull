@@ -8,14 +8,16 @@ const ROWS: usize = 240;
 
 /// A table for an input, with its rows.
 #[derive(Debug, Clone)]
-pub(crate) struct Table {
-    pub(crate) input: InputOwned,
-    pub(crate) cells: Vec<CellsOwned>,
+pub struct Table {
+    /// What a request says of it.
+    pub input: InputOwned,
+    /// Its columns.
+    pub cells: Vec<CellsOwned>,
 }
 
 /// What is unlike a plain table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Twist {
+pub enum Twist {
     /// Nothing.
     Plain,
     /// No row.
@@ -42,7 +44,7 @@ pub(crate) enum Twist {
 
 impl Twist {
     /// All that are awkward.
-    pub(crate) const AWKWARD: [Self; 10] = [
+    pub const AWKWARD: [Self; 10] = [
         Self::Empty,
         Self::One,
         Self::Two,
@@ -75,7 +77,7 @@ impl Twist {
 }
 
 /// The tables for the inputs of a step: as few as it needs, or as many as it takes up to two each.
-pub(crate) fn tables(inputs: &[InputInfoOwned], twist: Twist, most: bool) -> Vec<Table> {
+pub fn tables(inputs: &[InputInfoOwned], twist: Twist, most: bool) -> Vec<Table> {
     let mut tables = Vec::new();
     for (info, input) in inputs.iter().zip(0_u16..) {
         let count = if most {
