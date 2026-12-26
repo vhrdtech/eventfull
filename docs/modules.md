@@ -945,6 +945,8 @@ items!(Pulse, Burst, Pause);
 
 A saved type follows the rules of the section "Change the settings later": add fields only at the end, with a default value, and raise the wire version. Never rename, remove, or retype a field.
 
+An item that holds a text or a list has two types: `Named<'i>`, which borrows the text, and its twin `NamedOwned`, which owns it. The twin is the item. The section "Take a text as a setting" shows both.
+
 The settings are a group, as in a step:
 
 <!-- whole: crates/fixtures/eventfull_example_pipeline/src/bursts.rs -->
@@ -1211,6 +1213,22 @@ pub struct NameSettings<'i> {
 }
 ```
 
+`Group` is implemented for the twin. `MODEL` still names the type that you wrote, `type_bundle!(crate::NameSettings)`.
+
+The same holds for an item with a text. You write the borrowed type, and `items!`, `gives`, `put`, and `read` take the twin:
+
+<!-- from: crates/fixtures/eventfull_example_pipeline/src/names.rs -->
+```rust
+/// A pulse with a name.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq, Eq))]
+pub struct Named<'i> {
+    /// The name that the rules give it.
+    pub name: &'i str,
+}
+
+items!(NamedOwned);
+```
+
 A person makes mistakes in a text, and must find them. So an error in a text setting has a **spot**: its line and its column, both counted from 1. An app can then mark the place in its editor. `Error::setting` takes the group, the field, the reason, and the spot.
 
 <!-- from: crates/fixtures/eventfull_example_pipeline/src/names.rs -->
@@ -1240,7 +1258,9 @@ For the rule `low = x..99` the person sees the reason "A height is a whole numbe
 
 ### Test a pipeline
 
-`check_pipeline` runs a pipeline over a recording that your test makes. It runs it in the app in large batches, then in small ones, and then as a program. Every item and every sample must be the same each time, bit for bit. It gives back what came out, so the same test also compares your numbers.
+`check_pipeline` runs a pipeline over a recording that your test makes. It runs it in the app in large batches, then in small ones, and then as a program. Every item and every sample must be the same each time, bit for bit. It does the same with copies of the recording that miss some items, so your function `gap` is called too. It also stops the job early at many places: what came out until then must be a part of the whole result.
+
+The function gives back what came out, so the same test also compares your numbers.
 
 <!-- from: crates/fixtures/eventfull_example_pipeline/tests/it/bursts.rs -->
 ```rust
