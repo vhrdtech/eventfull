@@ -376,3 +376,24 @@ fn past_the_most_paths_an_answer_says_that_it_is_cut() {
     sample.store.edit_paths(vec![edit(LOOKED_AT)]).expect("put");
     told(true);
 }
+
+/// A value that does not read is listed under each run it names, up to the most an answer holds.
+#[test]
+fn values_that_name_many_runs_are_listed_up_to_a_limit() {
+    const PATHS: usize = 5001;
+    const LISTED_MAX: usize = 10_000;
+    let (sample, table) = with_table();
+    let item = TypedItemOwned { ty: eventfull_core::type_ref_owned("Marker"), value: vec![1] };
+    let edit = |n: usize| {
+        let value = PathValueOwned {
+            content: PathContentOwned::Typed(item.clone()),
+            runs: vec![table.run, sample.run],
+            blobs: Vec::new(),
+        };
+        PathEditOwned::Put(PutPathOwned { path: format!("data/x{n:05}"), value, moved_from: None })
+    };
+    sample.store.edit_paths((0..PATHS).map(edit).collect()).expect("put");
+    let runs = ask(&Source::of(sample.store.clone()), r#"{"question": "runs"}"#);
+    let listed: usize = rows(&runs, "runs").iter().map(|run| run["data"].as_array().map_or(0, Vec::len)).sum();
+    assert_eq!((listed, &runs["data_cut"]), (LISTED_MAX, &json!(true)));
+}

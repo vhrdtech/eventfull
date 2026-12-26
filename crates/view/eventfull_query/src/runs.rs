@@ -182,6 +182,8 @@ pub(crate) struct Datasets {
     loose: Vec<Described>,
     /// How many of them are past [LOOSE_MAX]
     loose_left: u64,
+    /// How many are in `by_run`, at most [DATA_PATHS_MAX]
+    kept: usize,
     /// There are more paths than [DATA_PATHS_MAX]
     cut: bool,
 }
@@ -224,7 +226,14 @@ impl Datasets {
         let mut known = false;
         for run in runs.into_iter().filter(|r| has(*r)) {
             known = true;
-            if wanted(run) {
+            if !wanted(run) {
+                continue;
+            }
+            if self.kept == DATA_PATHS_MAX {
+                // a path that does not read is listed under each run it names, which may be very many
+                self.cut = true;
+            } else {
+                self.kept += 1;
                 self.by_run.entry(run).or_default().push(Described::of(path, &read));
             }
         }
