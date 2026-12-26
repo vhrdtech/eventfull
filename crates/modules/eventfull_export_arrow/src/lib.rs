@@ -7,7 +7,7 @@
 //! | Samples | Events |
 //! |---|---|
 //! | `run`: the number of the run | `run`: the number of the run |
-//! | `frame`: the number of the frame in its run, those not recorded counted | `start`, `duration`: from the start of the run |
+//! | `frame`: counts from the run's first frame in the file, those not recorded too | `start`, `duration`: from the start of the run |
 //! | a column per channel in the stored type | a column per field |
 //!
 //! Stored numbers stay as they are: the field's metadata has the scale. A frame not recorded has no row, so a gap is a jump

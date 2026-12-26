@@ -108,7 +108,7 @@ fn fields(track: &TrackOwned, n: u16) -> Result<Vec<Field>> {
     let run = own(RUN, DataType::UInt16, "The number of the run in eventfull.runs, from 0.");
     match &track.shape {
         ShapeOwned::Samples { channels, stored, .. } => {
-            let frame = own(FRAME, DataType::UInt64, "The number of the frame in its run, those not recorded counted.");
+            let frame = own(FRAME, DataType::UInt64, "Counts from the first frame of the run in this file, those not recorded too.");
             let kind =
                 samples::type_of(*stored).ok_or_else(|| unfit(Place::Track(n), "The module is too old for this type of samples."))?;
             let mut names = Names::new(&[RUN, FRAME]);
