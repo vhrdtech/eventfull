@@ -31,41 +31,41 @@ items! {
     use exact_units::units::Volt;
     use ww_api::prelude::*;
 
-    #[derive_shrink_wrap(owned, ww_repr = unib32)]
+    #[derive_shrink_wrap(borrowed, owned, ww_repr = unib32)]
     pub enum Kind {
         Read,
         Write { len: u8 },
         Raw(u16),
     }
 
-    #[derive_shrink_wrap(owned)]
+    #[derive_shrink_wrap(borrowed, owned)]
     pub struct Status {
         pub ok: bool,
         pub code: Option<u16>,
     }
 
-    #[derive_shrink_wrap(owned)]
-    pub struct Call {
+    #[derive_shrink_wrap(borrowed, owned)]
+    pub struct Call<'i> {
         pub address: u16,
         pub kind: Kind,
         pub status: Status,
-        pub data: Vec<u8>,
-        pub note: String,
+        pub data: RefVec<'i, u8>,
+        pub note: &'i str,
         pub supply: Fixed<Volt, Milli, u16>,
         pub offset: Fixed<Meter, One, f64>,
         pub number: Seq<Frame, u32>,
         pub gain: f32,
-        pub points: Vec<i32>,
+        pub points: RefVec<'i, i32>,
     }
 
-    #[derive_shrink_wrap(owned)]
+    #[derive_shrink_wrap(borrowed, owned)]
     pub struct Span {
         pub took: Fixed<Second, One, f64>,
         pub count: u64,
     }
 }
 
-use items::{Call, Kind, Span, Status};
+use items::{CallOwned, Kind, Span, Status};
 
 /// The bundle of [SOURCE], walked as a module's build walks its own, with the definitions of exact_units in it: that at the
 /// commit which Cargo.lock locks, from cargo's cache.
@@ -112,8 +112,8 @@ fn shower(name: &str, look: Option<LookOwned>) -> Shower {
     Shower::new(bundle(), type_of(name), look).expect("a type of the bundle")
 }
 
-fn call() -> Call {
-    Call {
+fn call() -> CallOwned {
+    CallOwned {
         address: 0x1A3,
         kind: Kind::Write { len: 3 },
         status: Status { ok: false, code: Some(7) },
@@ -127,7 +127,7 @@ fn call() -> Call {
     }
 }
 
-fn bytes(item: &Call) -> Vec<u8> {
+fn bytes(item: &CallOwned) -> Vec<u8> {
     item.to_ww_bytes_owned().expect("encodes")
 }
 
@@ -138,7 +138,7 @@ fn line(shower: &Shower, payload: &[u8], digits: u8) -> String {
 }
 
 /// The line of `item` by the text `text` alone, with 3 digits.
-fn by_line(text: &str, item: &Call) -> String {
+fn by_line(text: &str, item: &CallOwned) -> String {
     line(&shower("Call", Some(LookOwned::line(text))), &bytes(item), 3)
 }
 
@@ -201,7 +201,7 @@ fn an_item_that_no_rule_fits_is_usual_and_an_absent_row_is_left_out() {
         .row("Code", "{status.code}")
         .row("Length", "{kind.len} of {address}");
     let shower = shower("Call", Some(look));
-    let item = Call {
+    let item = CallOwned {
         kind: Kind::Read,
         status: Status { ok: true, code: None },
         ..call()
@@ -254,7 +254,7 @@ fn numbers_take_the_digits_given_in() {
     let payload = bytes(&call());
     assert_eq!(line(&shower, &payload, 3), "0.561 12.5 mm 2.50 V");
     assert_eq!(line(&shower, &payload, 6), "0.561234 12.5000 mm 2.500 V", "whole millivolts are stored");
-    let zero = Call { supply: exact_units::Fixed::new(0), ..call() };
+    let zero = CallOwned { supply: exact_units::Fixed::new(0), ..call() };
     assert_eq!(by_line("{supply}", &zero), "0 mV");
 }
 
@@ -277,7 +277,7 @@ fn a_text_says_how_a_number_is_written() {
     assert_eq!(by_line("{gain:1} {supply:1} {offset:2}", &item), "0.6 2.5 V 12.50 mm");
     assert_eq!(by_line("{data:b}", &item), "00000001 10100000 11111111");
     assert_eq!(by_line("{{{points.1}}} {points.9} {data.1:x}", &item), "{1\u{2009}200} \u{2013} A0");
-    let raw = Call { kind: Kind::Raw(5), ..call() };
+    let raw = CallOwned { kind: Kind::Raw(5), ..call() };
     assert_eq!(by_line("{kind} {kind.0}", &raw), "Raw(5) 5");
 }
 
@@ -338,9 +338,9 @@ fn damaged_bytes_never_panic() {
 
 #[test]
 fn a_text_that_misleads_is_escaped_and_a_long_one_is_cut() {
-    let item = Call { note: "a\u{202e}b\nc".to_owned(), ..call() };
+    let item = CallOwned { note: "a\u{202e}b\nc".to_owned(), ..call() };
     assert_eq!(by_line("{note}", &item), "a\\u{202e}b\\nc");
-    let long = Call { note: "\u{e9}".repeat(5000), data: vec![0xAB; 300], ..call() };
+    let long = CallOwned { note: "\u{e9}".repeat(5000), data: vec![0xAB; 300], ..call() };
     let note = by_line("{note}", &long);
     assert_eq!((note.chars().count(), note.ends_with("\u{e9}..")), (1026, true));
     let data = by_line("{data}", &long);

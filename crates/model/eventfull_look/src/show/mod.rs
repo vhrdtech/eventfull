@@ -7,7 +7,6 @@ mod place;
 mod text;
 
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
 use std::sync::Arc;
 
 use shrink_wrap::prelude::*;

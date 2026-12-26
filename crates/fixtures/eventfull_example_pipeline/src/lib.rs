@@ -7,7 +7,7 @@ mod names;
 
 pub use bursts::{Burst, BurstSettings, Bursts, Pause, Pulse};
 pub use level::{Above, Level, LevelSettings};
-pub use names::{NameSettings, Named, Names};
+pub use names::{NameSettings, NameSettingsOwned, Named, NamedOwned, Names};
 
 use eventfull_pipeline::Module;
 

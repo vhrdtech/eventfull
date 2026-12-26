@@ -11,29 +11,29 @@ use crate::Pulse;
 const RULES_MAX: usize = 100;
 
 /// A pulse with a name.
-#[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq, Eq))]
-pub struct Named {
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq, Eq))]
+pub struct Named<'i> {
     /// The name that the rules give it.
-    pub name: String,
+    pub name: &'i str,
 }
 
-items!(Named);
+items!(NamedOwned);
 
 /// Which pulse has which name.
-#[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq, Eq))]
-pub struct NameSettings {
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq, Eq))]
+pub struct NameSettings<'i> {
     /// One rule in a line: a name, `=`, and the lowest and the highest height, as in `low = 0..999`. The first rule that
     /// fits counts. A line that starts with `#` is a comment.
-    pub rules: String,
+    pub rules: &'i str,
 }
 
-impl Default for NameSettings {
+impl Default for NameSettingsOwned {
     fn default() -> Self {
         Self { rules: "low = 0..999\nhigh = 1000..65535\n".to_owned() }
     }
 }
 
-impl Group for NameSettings {
+impl Group for NameSettingsOwned {
     const ID: &'static str = "org.example.pipelines.names";
     const LABEL: &'static str = "Names";
     const MODEL: &'static [u8] = ww_api::type_bundle!(crate::NameSettings);
@@ -48,28 +48,28 @@ pub struct Names {
 }
 
 impl Pipeline for Names {
-    type Settings = NameSettings;
+    type Settings = NameSettingsOwned;
 
     fn info() -> Info {
         Info::new("names", "Names", "Names pulses by their height. A pulse that no rule fits is left out.")
             .menu("Examples")
             .takes::<Pulse>("pulses", "Pulses")
-            .gives::<Named>("names", "Names", Look::line("{name}"))
+            .gives::<NamedOwned>("names", "Names", Look::line("{name}"))
     }
 
-    fn plan(settings: &NameSettings, _tracks: &Tracks, _plan: &mut Planning) -> Result<()> {
+    fn plan(settings: &NameSettingsOwned, _tracks: &Tracks, _plan: &mut Planning) -> Result<()> {
         // a mistake in the text is told before anything runs
         rules(&settings.rules).map(drop)
     }
 
-    fn start(settings: NameSettings, _tracks: &Tracks) -> Result<Self> {
+    fn start(settings: NameSettingsOwned, _tracks: &Tracks) -> Result<Self> {
         Ok(Self { rules: rules(&settings.rules)? })
     }
 
     fn events(&mut self, _from: Port, items: Events<'_>, out: &mut Outputs) -> Result<()> {
         for item in items.read::<Pulse>() {
             if let Some(rule) = self.rules.iter().find(|rule| rule.heights.contains(&item.value.height)) {
-                out.put(NAMES, item.start..item.end, &Named { name: rule.name.clone() })?;
+                out.put(NAMES, item.start..item.end, &NamedOwned { name: rule.name.clone() })?;
             }
         }
         Ok(())
@@ -139,6 +139,6 @@ impl Line<'_> {
         // a person counts characters from 1, not bytes from 0
         let before = self.text.char_indices().take_while(|(byte, _)| *byte < at).count();
         let column = u32::try_from(before).map_or(u32::MAX, |before| before.saturating_add(1));
-        Error::setting(NameSettings::ID, "rules", reason, Some(Spot { line: self.number, column }))
+        Error::setting(NameSettingsOwned::ID, "rules", reason, Some(Spot { line: self.number, column }))
     }
 }

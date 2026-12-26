@@ -2917,6 +2917,7 @@ dependencies = [
  "eventfull_pipeline_client",
  "eventfull_time",
  "exact_units",
+ "futures-lite",
  "shrink_wrap",
  "tokio",
  "wire_weaver",
@@ -2934,12 +2935,14 @@ dependencies = [
  "eventfull_module_kit",
  "eventfull_pipeline",
  "eventfull_pipeline_api",
+ "exact_units",
  "futures-lite",
  "tokio",
  "wire_weaver",
  "wire_weaver_server",
  "ww_client_server",
  "ww_stream",
+ "ww_tape",
 ]
 
 [[package]]

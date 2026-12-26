@@ -8,7 +8,6 @@ use eventfull_feed_api::Position;
 use eventfull_pipeline_api::{PipelineModule, StatusOwned};
 use eventfull_pipeline_client::PipelineProgram;
 use exact_units::Micros;
-use futures_lite::Stream;
 use wire_weaver::CallContext;
 use wire_weaver::call::{BoxFuture, Error, ItemStream};
 

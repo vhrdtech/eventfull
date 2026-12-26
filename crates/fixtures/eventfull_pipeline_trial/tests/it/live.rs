@@ -8,7 +8,7 @@ use std::time::Duration;
 use eventfull_core::{LeftOutCause, ProducerOwned, RunId, RunRecordOwned};
 use eventfull_feed::{News, ReadItems as _, RunTrack, Runs, RunsError};
 use eventfull_feed_api::{GapCause, HowOwned, Input, Position};
-use eventfull_feed_store::{FeedNumbers, StoreReader, StoreRuns, StoreSink, StoreSource, StoreTrack};
+use eventfull_feed_store::{FeedNumbers, StoreOutput, StoreReader, StoreRuns, StoreSource, StoreTrack};
 use eventfull_module_api::GroupValueOwned;
 use eventfull_pipeline::{
     Cause, Control, Events, Gap, Info, Item as _, Look, Make, Module, Outputs, Planning, Port, Result, Samples, Tracks, Work, samples_of,
@@ -676,7 +676,7 @@ struct Known {
 impl Runs for Known {
     type Source = StoreSource;
     type Reader = StoreReader;
-    type Writer = StoreSink;
+    type Writer = StoreOutput;
 
     fn tracks(&self) -> Result<Vec<RunTrack>, RunsError> {
         self.runs.tracks()
@@ -694,11 +694,11 @@ impl Runs for Known {
         self.runs.reader()
     }
 
-    fn begin(&self) -> Result<(eventfull_feed_api::RunId, StoreSink), RunsError> {
+    fn begin(&self) -> Result<(eventfull_feed_api::RunId, StoreOutput), RunsError> {
         self.runs.begin()
     }
 
-    fn end(&self, writer: StoreSink, how: &HowOwned) -> Result<(), RunsError> {
+    fn end(&self, writer: StoreOutput, how: &HowOwned) -> Result<(), RunsError> {
         self.runs.end(writer, how)
     }
 

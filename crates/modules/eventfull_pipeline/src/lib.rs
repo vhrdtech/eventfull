@@ -30,6 +30,8 @@ pub use eventfull_module_kit::{Group, Refused};
 pub use eventfull_pipeline_api::{PipelineErrorOwned as Error, Spot};
 pub use info::{Info, iq, samples_of};
 pub use input::{Cause, EVENTS_MAX, Event, Events, Gap, SAMPLES_MAX, Samples};
+#[doc(hidden)]
+pub use item::type_name;
 pub use item::{Item, ItemType};
 pub use module::{Job, Make, Module};
 pub use no_settings::NoSettings;

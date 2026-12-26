@@ -1,6 +1,6 @@
 //! Pulses named by the rules of a text.
 
-use eventfull_example_pipeline::{NameSettings, Named, Pulse, module};
+use eventfull_example_pipeline::{NameSettingsOwned, NamedOwned, Pulse, module};
 use eventfull_pipeline::{Error, Spot};
 use eventfull_pipeline_testkit::{Recording, Tape, check_pipeline, job};
 use eventfull_time::Tick;
@@ -13,8 +13,8 @@ fn pulses(heights: &[u16]) -> Recording {
     Tape::new().items("pulses", (0..).step_by(50_000).zip(heights).map(pulse)).closed()
 }
 
-fn settings(rules: &str) -> NameSettings {
-    NameSettings { rules: rules.to_owned() }
+fn settings(rules: &str) -> NameSettingsOwned {
+    NameSettingsOwned { rules: rules.to_owned() }
 }
 
 /// Why the rules cannot be used, and the line and the column of the mistake.
@@ -35,7 +35,7 @@ fn the_first_rule_that_fits_names_a_pulse() {
     let tape = pulses(&[0, 99, 100, 150, 201, 500]);
     let rules = settings("# in steps of the converter\nlow = 0..99\n\n  mid=100 .. 200\nrest = 0..400");
     let given = check_pipeline(&module(), "names", &rules, (&tape, &[1]), &[true], Some(PROGRAM));
-    let names = given.track("Names").read::<Named>();
+    let names = given.track("Names").read::<NamedOwned>();
     let names: Vec<_> = names.iter().map(|((start, end), named)| (*start, *end, named.name.as_str())).collect();
     let expected = [
         (0, 10_000, "low"),

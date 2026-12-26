@@ -46,11 +46,24 @@ impl ItemType {
     }
 }
 
+/// The name in the definitions of the type `written` in Rust: an owned form has that of the type it belongs to.
+#[doc(hidden)]
+pub const fn type_name(written: &'static str) -> &'static str {
+    let Some(len) = written.len().checked_sub("Owned".len()) else {
+        return written;
+    };
+    match written.split_at_checked(len) {
+        Some((name, ending)) if matches!(ending.as_bytes(), b"Owned") && len > 0 => name,
+        _ => written,
+    }
+}
+
 /// Makes types of this crate items of a track, with their definitions made from the source: `items!(Burst, Pulse);`, in the
 /// module that defines them, once in a crate.
 ///
 /// The crate depends on `ww_api` and `ww_version` and has a wire version in `[package.metadata.wire_weaver]`, `w1.0` or
-/// later: the items are saved data. Each type is shrink_wrap's, with its owned form where it borrows none.
+/// later: the items are saved data. Each type is shrink_wrap's, with its owned form. For a type that holds a text or a
+/// list, `Name<'i>`, it is the owned form that is an item: `items!(NameOwned);`. Its definition is that of `Name`.
 #[macro_export]
 macro_rules! items {
     ($($name:ident),+ $(,)?) => {
@@ -65,7 +78,7 @@ macro_rules! items {
                     krate: ::core::env!("CARGO_PKG_NAME"),
                     version: ::core::env!("CARGO_PKG_VERSION"),
                     module: ::core::module_path!(),
-                    name: ::core::stringify!($name),
+                    name: $crate::type_name(::core::stringify!($name)),
                     wire: item_types::SOURCE_WIRE,
                     hash: &item_types::SOURCE_API_HASH,
                     bundle: item_types::SOURCE_BUNDLE,

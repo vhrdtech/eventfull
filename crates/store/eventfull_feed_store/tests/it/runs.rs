@@ -488,7 +488,7 @@ fn room(max: u64) -> (Arc<AtomicU64>, Arc<AtomicU32>, impl Fn(Bytes<u64>) -> boo
     let (l, a) = (Arc::clone(&left), Arc::clone(&asked));
     let may_write = move |bytes: Bytes<u64>| {
         a.fetch_add(1, Ordering::Relaxed);
-        l.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(bytes.get())).is_ok()
+        l.try_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(bytes.get())).is_ok()
     };
     (left, asked, may_write)
 }

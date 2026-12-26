@@ -2,7 +2,6 @@
 
 mod change;
 mod handle;
-mod timer;
 mod written;
 
 use std::error::Error;
@@ -16,7 +15,8 @@ use eventfull_feed::Runs;
 use eventfull_feed_api::{HowOwned, RunId};
 use exact_units::Bytes;
 
-use crate::job::{Ended, Job, JobHandle, Programs};
+use crate::job::timer::TokioTimer;
+use crate::job::{Ended, Job, JobHandle, Programs, Sleeping, Timer};
 use crate::{HostError, Policy};
 use change::{Checked, check};
 use handle::{News, Shared};
@@ -24,7 +24,6 @@ use written::{Counting, Written};
 
 pub use change::Change;
 pub use handle::{ReplacingHandle, ReplacingView, TooLate, Waits};
-pub use timer::{Timer, Wait};
 
 /// How long a change waits for the next one, so that typing gives one run.
 pub const CHANGE_WAIT: Duration = Duration::from_millis(300);
@@ -67,7 +66,7 @@ impl<R: Runs, P: Programs> Replacing<R, P> {
         let replacing = Self {
             shared,
             policy,
-            timer: Arc::new(tokio::time::sleep),
+            timer: Arc::new(TokioTimer::start()),
             stands: old,
             written: None,
             last: None,
@@ -76,10 +75,10 @@ impl<R: Runs, P: Programs> Replacing<R, P> {
         (replacing, handle)
     }
 
-    /// The same with waits timed by `timer` in place of tokio's.
+    /// The same by the clock `timer`, and its jobs by it too.
     #[must_use]
-    pub fn with_timer(mut self, timer: impl Timer) -> Self {
-        self.timer = Arc::new(timer);
+    pub fn with_timer(mut self, timer: Arc<dyn Timer>) -> Self {
+        self.timer = timer;
         self
     }
 
@@ -103,7 +102,7 @@ impl<R: Runs, P: Programs> Replacing<R, P> {
                 Act::Check(change) => works.next = Some(Next::Checks(Box::pin(check(change)))),
                 Act::Begin(checked) => {
                     self.take_left_over(&checked.runs)?;
-                    let job = begin(checked, &self.policy)?;
+                    let job = begin(checked, &self.policy, Arc::clone(&self.timer))?;
                     self.shared.show_job(job.handle.clone());
                     works.job = Some(job);
                 }
@@ -130,7 +129,10 @@ impl<R: Runs, P: Programs> Replacing<R, P> {
                 if self.begins_at_once(works) {
                     return Ok(Act::Check(change));
                 }
-                works.next = Some(Next::Waits { wait: self.timer.after(CHANGE_WAIT), change });
+                works.next = Some(Next::Waits {
+                    wait: self.timer.sleep_until(self.timer.now().saturating_add(CHANGE_WAIT)),
+                    change,
+                });
             }
             Event::Waited(change) => return Ok(Act::Check(change)),
             Event::Checked(Ok(checked)) => match &works.job {
@@ -237,10 +239,12 @@ impl<R: Runs, P: Programs> Drop for Replacing<R, P> {
 fn begin<R: Runs, P: Programs>(
     checked: Checked<R, P>,
     policy: &Policy,
+    timer: Arc<dyn Timer>,
 ) -> Result<Running<impl Future<Output = Result<Ended, HostError>> + use<R, P>, R>, HostError> {
     let Checked { place, request, runs } = checked;
     let runs = Counting::new(runs);
     let (job, handle) = Job::new(place, request, runs.after(&[])?, policy.clone());
+    let job = job.with_timer(timer);
     Ok(Running { future: Box::pin(job.run()), handle, runs })
 }
 
@@ -263,7 +267,7 @@ struct Works<J, C, R, P> {
 
 /// A change on its way.
 enum Next<C, R, P> {
-    Waits { wait: Wait, change: Change<R, P> },
+    Waits { wait: Sleeping, change: Change<R, P> },
     Checks(Pin<Box<C>>),
 }
 

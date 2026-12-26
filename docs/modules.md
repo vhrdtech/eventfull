@@ -1198,16 +1198,16 @@ low = 0..999
 high = 1000..65535
 ```
 
-The setting is a field of the type `String`:
+The setting is a text. A type that holds a text borrows it, and `owned` makes its twin that owns it, `NameSettingsOwned` here. The code of a pipeline uses the twin:
 
 <!-- from: crates/fixtures/eventfull_example_pipeline/src/names.rs -->
 ```rust
 /// Which pulse has which name.
-#[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq, Eq))]
-pub struct NameSettings {
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq, Eq))]
+pub struct NameSettings<'i> {
     /// One rule in a line: a name, `=`, and the lowest and the highest height, as in `low = 0..999`. The first rule that
     /// fits counts. A line that starts with `#` is a comment.
-    pub rules: String,
+    pub rules: &'i str,
 }
 ```
 
@@ -1220,7 +1220,7 @@ A person makes mistakes in a text, and must find them. So an error in a text set
         // a person counts characters from 1, not bytes from 0
         let before = self.text.char_indices().take_while(|(byte, _)| *byte < at).count();
         let column = u32::try_from(before).map_or(u32::MAX, |before| before.saturating_add(1));
-        Error::setting(NameSettings::ID, "rules", reason, Some(Spot { line: self.number, column }))
+        Error::setting(NameSettingsOwned::ID, "rules", reason, Some(Spot { line: self.number, column }))
     }
 ```
 
@@ -1230,7 +1230,7 @@ Read the text in `plan`, so that the person sees the mistake before the job star
 
 <!-- from: crates/fixtures/eventfull_example_pipeline/src/names.rs -->
 ```rust
-    fn plan(settings: &NameSettings, _tracks: &Tracks, _plan: &mut Planning) -> Result<()> {
+    fn plan(settings: &NameSettingsOwned, _tracks: &Tracks, _plan: &mut Planning) -> Result<()> {
         // a mistake in the text is told before anything runs
         rules(&settings.rules).map(drop)
     }

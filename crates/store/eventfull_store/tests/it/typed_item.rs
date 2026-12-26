@@ -75,7 +75,7 @@ fn lines(store: &Store, run: RunId) -> Vec<String> {
 fn a_run_holds_its_looks_once_and_no_other_runs() {
     let dir = tempfile::tempdir().expect("scratch");
     let store = open(dir.path());
-    let (a, b) = (begin(&store, 1), begin(&store, 2));
+    let (mut a, mut b) = (begin(&store, 1), begin(&store, 2));
     a.typed_item(&look(1, "sent")).expect("kept");
     a.typed_item(&look(2, "received")).expect("kept");
     a.typed_item(&look(2, "received")).expect("again");
@@ -93,7 +93,7 @@ fn a_run_holds_its_looks_once_and_no_other_runs() {
 #[test]
 fn a_run_takes_no_typed_item_but_a_look() {
     let store = memory();
-    let w = begin(&store, 1);
+    let mut w = begin(&store, 1);
     let refused = |item: TypedItemOwned| w.typed_item(&item).expect_err("refused");
     let of_store = TypedItemOwned { ty: eventfull_core::type_ref_owned("RunDescribe"), value: vec![] };
     let why = refused(of_store);
@@ -149,7 +149,7 @@ fn the_looks_survive_a_crash_and_a_reopening() {
     let store = open(dir.path());
     assert_eq!(lines(&store, run), ["first"], "recovered");
     // the new session gives no bundles of its own
-    let w = store.reopen(run, embedding()).expect("reopens");
+    let mut w = store.reopen(run, embedding()).expect("reopens");
     w.typed_item(&look(1, "first")).expect("the one it holds");
     w.typed_item(&look(2, "second")).expect("another");
     w.close(CloseAs::Closed).expect("closes");
@@ -197,7 +197,7 @@ fn times_in_file(root: &std::path::Path, text: &str) -> usize {
 fn a_compact_removes_the_looks_of_a_removed_run_alone() {
     let dir = tempfile::tempdir().expect("scratch");
     let store = open(dir.path());
-    let (gone, stays) = (begin(&store, 1), begin(&store, 2));
+    let (mut gone, mut stays) = (begin(&store, 1), begin(&store, 2));
     gone.typed_item(&look(1, "look that goes")).expect("kept");
     stays.typed_item(&look(1, "look that stays")).expect("kept");
     let (gone_run, stays_run) = (gone.id(), stays.id());
