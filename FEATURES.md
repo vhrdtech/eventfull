@@ -152,7 +152,7 @@ checked against the code on 3 Dec 2026.
   - `MapFit` fits pairs of ticks seen on both clocks (a capture's frames and their arrival) into continuous segments
     within an error bound, the nominal rate kept where the pairs allow; a producer pushes them to a map track.
     Where: `eventfull_time/src/map/fit.rs`. Tested: its unit tests; `eventfull_packets/tests/it/host_map.rs`.
-  - Where: `eventfull_store/src/catalogue.rs`, `timeline.rs`; eventfull_view `ruler/clock.rs`; TL-23 the widget side.
+  - Where: `eventfull_store/src/catalogue/mod.rs`, `timeline.rs`; eventfull_view `ruler/clock.rs`; TL-23 the widget side.
   - A series lane draws through a map from its clock to the axis' (`SeriesLaneInput::map`), each piece by its own
     segment, a replay twice (`eventfull_view/src/series/through.rs`, tested in `tests/it/series_through.rs`).
   - Event and state lanes draw through a two-way map to the axis' clock (`EventLaneInput::map`); an item in a gap of
@@ -565,7 +565,7 @@ checked against the code on 3 Dec 2026.
     the newest defining layer.
   - A lane's name says what tells it from others of its label: a result has the input's own dimension, `(file=ice.wav)`, and
     the input's key only where nothing else differs.
-  - Where: `eventfull_store/src/catalogue.rs`.
+  - Where: `eventfull_store/src/catalogue/mod.rs`.
   - Tested: `tests/it/catalogue.rs`.
 - ✅ **CORE-112 producer-hints**
   - `RunWriter::hint` gives a track `TrackHints` (place, shown, size class) before it is added, written as a
@@ -3434,7 +3434,7 @@ checked against the code on 3 Dec 2026.
     reads, so its badge never draws and its missing project shows only in another lane's opener (TL-204).
   - Plan: a lane for it as an expected lane is drawn (TL-171), its head named from the project's entries, with the
     badge; and a project-level list of references outside any lane.
-  - Where: `eventfull_store/src/catalogue.rs` (`refresh`), `eventfull_timeline/src/widget/expected.rs`.
+  - Where: `eventfull_store/src/catalogue/mod.rs` (`refresh`), `eventfull_timeline/src/widget/expected.rs`.
 - ✅ **TL-206 hover-pick**
   - Zoomed in, the pointer picks the one item drawn under it: an item alone drawn at least the pick length long (6 pt,
     `Layout::pick_min_px`, set in the view settings) lights alone, its card and the host's links (`Timeline::hovered`)
@@ -3525,7 +3525,7 @@ checked against the code on 3 Dec 2026.
   - Why: spectrograms of ice-crackle recordings (P2654) over time and frequency (P2555#6dec-1723b).
   - Where: `eventfull_view/src/heatmap/` (`layout_into`, `HeatmapLane`, `LevelRange`, `ColourMap`, `grid_neighbours`,
     `grid_nearest`); `eventfull_timeline/src/heatmap.rs` (texture, head axis), `widget/heat.rs` (head axis, hover),
-    `widget/reads.rs` (`Readers::heatmap`); `eventfull_store/src/catalogue.rs` (`TrackShape::Grid`).
+    `widget/reads.rs` (`Readers::heatmap`); `eventfull_store/src/catalogue/mod.rs` (`TrackShape::Grid`).
   - Tested: `eventfull_view/tests/it/heatmap.rs` over `eventfull_samples::grid::chirp_run`; `heatmap_levels.rs`
     `a_short_spectrogram_takes_its_range_from_its_levels` (live and closed, both precisions);
     `eventfull_timeline/tests/ui/heatmap.rs` over `SampleStore::with_spectrogram` (snapshots `heatmap_lane`,
@@ -5313,7 +5313,7 @@ the same name was dropped (see below).
   - Open: a growing track; several tracks; filters; a "races" column of relations between rows; striping; comments per event or kind; back and forward (TL-27).
 - 📋 **TBL-2 track-overview-table**
   - A table and tree of the tracks: sizes, counts, errors, saving state, a blink on new events, data sources.
-  - Where: `TrackFacts` (`eventfull_store/src/catalogue.rs`) has kinds, clocks, relations; `EventReads::len` counts.
+  - Where: `TrackFacts` (`eventfull_store/src/catalogue/mod.rs`) has kinds, clocks, relations; `EventReads::len` counts.
 - 📋 **TBL-3 table-timeline-link**
   - Table and timeline linked both ways through API-1: select, reveal, hover, follow the view; tabs per item kind.
 - 📋 **TBL-4 fixed-position-table**
