@@ -1,0 +1,30 @@
+[package]
+name = "eventfull_chart_testkit"
+description = "What chart modules of eventfull are tested with: made tables of every kind cut in every way, charts of the app to draw over, runs stopped at every call"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_chart_api = { workspace = true, features = ["local"] }
+eventfull_chart_client = { workspace = true }
+eventfull_chart_draw = { workspace = true }
+eventfull_chart_host = { workspace = true }
+eventfull_module_api = { workspace = true, features = ["local"] }
+eventfull_program_testkit = { workspace = true }
+eventfull_table_api = { workspace = true, features = ["std"] }
+eventfull_table_host = { workspace = true }
+eventfull_table_testkit = { workspace = true }
+# how much of a work is done
+exact_units = { workspace = true, features = ["std", "dimensionless"] }
+futures-lite = { workspace = true }
+ve_chart = { workspace = true }
+wire_weaver = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

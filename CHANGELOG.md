@@ -16,7 +16,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `eventfull_chart_api`: the contract by which a module sends a chart as marks on scales, checked against limits (DATA-13).
 - `eventfull_chart_draw`: a module's checked chart as a chart of `ve_chart`, or as layers over one of the app (DATA-14).
-- `eventfull_chart_module`: the kit for authors of chart modules (DATA-13).
+- `eventfull_chart_module`: the kit for authors of chart modules; `eventfull_chart_program` serves one as a program (DATA-13).
+- `eventfull_chart_host`: tiles for charts from modules, which a hanging module never blocks; `eventfull_chart_client` starts programs (DATA-15).
+- `eventfull_chart_testkit::check_charts`: the test every chart module passes (DATA-13).
 - Chart axes have fine lines and numbers by their length, also inside a log axis' decade (AX-2, DATA-3).
 - The histogram shows a card with the count, range and share of the bar under the pointer (AX-2).
 - The histogram's value axis zooms and moves by the timeline's wheel preset; Show all resets it (AX-2, IX-23).

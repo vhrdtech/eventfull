@@ -65,8 +65,11 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_player`](crates/media/eventfull_player) | media | A media player for eventfull: decode ahead on threads, the sound device as the clock, seek, scrub, J/K/L speeds, reverse |
 | [`eventfull_pulse`](crates/media/eventfull_pulse) | media | A small client of PulseAudio's native protocol, which PipeWire serves too: sources listed, one recorded shared, every length from the server bounded |
 | [`eventfull_symphonia`](crates/media/eventfull_symphonia) | media | Sound files in pure Rust for eventfull: WAV and FLAC through symphonia as a SoundRead, any SoundRead resampled to a player's shape |
+| [`eventfull_chart_client`](crates/modules/eventfull_chart_client) | modules | Chart modules of eventfull that are programs of their own, called by an app as those built in |
 | [`eventfull_chart_draw`](crates/modules/eventfull_chart_draw) | modules | The marks that a module of eventfull puts on scales, as a chart of ve_chart: a chart of its own, or layers over one of the app |
+| [`eventfull_chart_host`](crates/modules/eventfull_chart_host) | modules | The app's side of charts from modules of eventfull: drawn and checked beside the pointer's thread, the last good picture kept, clicks asked for their right |
 | [`eventfull_chart_module`](crates/modules/eventfull_chart_module) | modules | The author's kit for chart modules of eventfull: a chart as one async function that takes rows and gives marks on scales |
+| [`eventfull_chart_program`](crates/modules/eventfull_chart_program) | modules | The main of a chart module of eventfull that is a program of its own: serves it to an app, and writes its shape file |
 | [`eventfull_export_can`](crates/modules/eventfull_export_can) | modules | CAN logs for the exports of eventfull: frames of one or more buses as candump, ASC and pcapng |
 | [`eventfull_export_client`](crates/modules/eventfull_export_client) | modules | Export modules of eventfull that are programs of their own, called by an app as those built in: started, each call with a limit, ended |
 | [`eventfull_export_host`](crates/modules/eventfull_export_host) | modules | The app's side of an export of eventfull: tracks read in blocks, the module that writes them, its answers checked, files that are whole or not there, progress, preview |
@@ -93,6 +96,8 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_locations_ui`](crates/ui/eventfull_locations_ui) | ui | The storage locations widget of eventfull: drives online or why not, free space, projects per location, moves with progress and cancel |
 | [`eventfull_table`](crates/ui/eventfull_table) | ui | The instance table of eventfull: an events track's rows and their fields, shown by egui_tabular and linked to the timeline |
 | [`eventfull_timeline`](crates/ui/eventfull_timeline) | ui | egui painters of the eventfull timeline: ruler, event and series rows, and the theme |
+| [`eventfull_chart_module_trial`](crates/fixtures/eventfull_chart_module_trial) | fixtures | Tests only: chart modules of eventfull, honest ones and ones that break the contract, in the app and as programs of their own |
+| [`eventfull_chart_testkit`](crates/fixtures/eventfull_chart_testkit) | fixtures | What chart modules of eventfull are tested with: made tables of every kind cut in every way, charts of the app to draw over, runs stopped at every call |
 | [`eventfull_chart_trial`](crates/fixtures/eventfull_chart_trial) | fixtures | Tests only: charts written by hand in the chart contract, hostile ones, and the body of its fuzz target |
 | [`eventfull_datagen`](crates/fixtures/eventfull_datagen) | fixtures | Seeded synthetic event workloads (bursty traffic, jittered and exact periods, sparse events, spans) for tests, demos and benches |
 | [`eventfull_example_reader`](crates/fixtures/eventfull_example_reader) | fixtures | The example reader of the guide to modules: temperature logs in a made format, in the app and as a program |

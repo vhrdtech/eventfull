@@ -269,14 +269,34 @@ eventfull_symphonia = { layer = "media", wasm = true, desc = "Sound files in pur
 ] }
 
 # --- modules
+eventfull_chart_client = { layer = "modules", desc = "Chart modules of eventfull that are programs of their own, called by an app as those built in", deps = [
+    "eventfull_chart_api",
+    "eventfull_module_api",
+    "eventfull_module_client",
+    "eventfull_module_host",
+    "eventfull_table_api",
+] }
 eventfull_chart_draw = { layer = "modules", wasm = true, desc = "The marks that a module of eventfull puts on scales, as a chart of ve_chart: a chart of its own, or layers over one of the app", deps = [
     "eventfull_chart_api",
     "eventfull_table_api",
+] }
+eventfull_chart_host = { layer = "modules", wasm = true, desc = "The app's side of charts from modules of eventfull: drawn and checked beside the pointer's thread, the last good picture kept, clicks asked for their right", deps = [
+    "eventfull_chart_api",
+    "eventfull_chart_draw",
+    "eventfull_table_api",
+    "eventfull_table_host",
 ] }
 eventfull_chart_module = { layer = "modules", wasm = true, desc = "The author's kit for chart modules of eventfull: a chart as one async function that takes rows and gives marks on scales", deps = [
     "eventfull_chart_api",
     "eventfull_module_api",
     "eventfull_module_kit",
+    "eventfull_table_api",
+] }
+eventfull_chart_program = { layer = "modules", desc = "The main of a chart module of eventfull that is a program of its own: serves it to an app, and writes its shape file", deps = [
+    "eventfull_chart_api",
+    "eventfull_chart_module",
+    "eventfull_module",
+    "eventfull_module_api",
     "eventfull_table_api",
 ] }
 eventfull_export_can = { layer = "modules", wasm = true, desc = "CAN logs for the exports of eventfull: frames of one or more buses as candump, ASC and pcapng", deps = [
@@ -409,6 +429,24 @@ eventfull_timeline = { layer = "ui", desc = "egui painters of the eventfull time
 ] }
 
 # --- fixtures
+eventfull_chart_module_trial = { layer = "fixtures", desc = "Tests only: chart modules of eventfull, honest ones and ones that break the contract, in the app and as programs of their own", deps = [
+    "eventfull_chart_api",
+    "eventfull_chart_module",
+    "eventfull_chart_program",
+    "eventfull_chart_trial",
+    "eventfull_program_testkit",
+] }
+eventfull_chart_testkit = { layer = "fixtures", desc = "What chart modules of eventfull are tested with: made tables of every kind cut in every way, charts of the app to draw over, runs stopped at every call", deps = [
+    "eventfull_chart_api",
+    "eventfull_chart_client",
+    "eventfull_chart_draw",
+    "eventfull_chart_host",
+    "eventfull_module_api",
+    "eventfull_program_testkit",
+    "eventfull_table_api",
+    "eventfull_table_host",
+    "eventfull_table_testkit",
+] }
 eventfull_chart_trial = { layer = "fixtures", desc = "Tests only: charts written by hand in the chart contract, hostile ones, and the body of its fuzz target", deps = [
     "eventfull_chart_api",
     "eventfull_chart_draw",
