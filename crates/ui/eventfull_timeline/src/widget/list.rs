@@ -1860,7 +1860,9 @@ fn build_bins(
             continue;
         };
         let lane = bins.entry(facts.lane()).or_default();
-        lane.sync(readers.layer_runs(facts), (&c.r.decoders.0, ask.digits));
+        // whether the decoders gave up is told by the lane's own layout; warming keeps what it said
+        let failed = lane.failed;
+        lane.sync(readers.layer_runs(facts), (&c.r.decoders.0, ask.digits, failed));
         let now = Built { s_per_px: axis.s_per_px(), list };
         let warm = lane.built.is_some_and(|b| b.s_per_px == now.s_per_px && b.list + 1 >= list);
         lane.built = Some(now);
