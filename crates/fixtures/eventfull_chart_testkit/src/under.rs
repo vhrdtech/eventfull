@@ -4,6 +4,10 @@ use ve_chart as ve;
 
 /// A chart with a pane of each plane: a voltage and a current over time, a Smith chart, a polar plane in degrees and a
 /// triangle.
+///
+/// # Panics
+///
+/// Never: its columns are as long as each other.
 pub fn under() -> ve::Chart {
     let volts = ve::Series::new(
         ve::Column::Even { start: 0.0, step: 0.1, len: 101 },

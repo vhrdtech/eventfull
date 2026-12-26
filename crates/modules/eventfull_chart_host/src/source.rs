@@ -1,6 +1,7 @@
 //! A module that draws the charts of tiles, one picture at a time.
 
 use core::any::Any;
+use core::mem::ManuallyDrop;
 use core::time::Duration;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -86,7 +87,7 @@ impl Source {
 pub(crate) fn caught<T>(work: impl FnOnce() -> T) -> Option<T> {
     let forget = |payload: Box<dyn Any + Send>| {
         // it is of the code that panicked, and dropping it may panic again
-        core::mem::forget(payload);
+        let _kept = ManuallyDrop::new(payload);
     };
     catch_unwind(AssertUnwindSafe(work)).map_err(forget).ok()
 }

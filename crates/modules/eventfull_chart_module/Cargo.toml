@@ -16,8 +16,6 @@ eventfull_module_api = { workspace = true, features = ["local"] }
 # settings, jobs, the module's own description and works, as every kit has them
 eventfull_module_kit = { workspace = true }
 eventfull_table_api = { workspace = true, features = ["std"] }
-# how much of a work is done
-exact_units = { workspace = true, features = ["std", "dimensionless"] }
 shrink_wrap = { workspace = true, features = ["std"] }
 wire_weaver = { workspace = true, features = ["std"] }
 

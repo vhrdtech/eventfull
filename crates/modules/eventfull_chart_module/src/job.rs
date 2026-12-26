@@ -1,19 +1,19 @@
 //! A chart being drawn, between the host's calls and its work.
 
+use core::convert::Infallible;
 use std::collections::VecDeque;
 
 use eventfull_chart_api::{AnswerOwned, ChartKind, DrawnOwned, JobCheck, Keys, Next, Refused, RequestOwned, Tables, VALUES_MAX, Why};
-use eventfull_module_kit::{Result, Talk, Turn, failed, own_fault, too_large};
+use eventfull_module_kit::{Question, Reply, Result, Talk, Turn, failed, own_fault, too_large};
 use eventfull_table_api::{BlockOwned, ValuesOwned};
 
-use crate::desk::{Question, Reply};
 use crate::sheet::filled;
 use crate::{Chart, Desk, Sent};
 
 /// A running work.
 #[derive(Debug)]
 pub(crate) struct Job {
-    talk: Talk<Question, Reply, Result<Sent>>,
+    talk: Talk<Question<Infallible>, Reply, Result<Sent>>,
     check: JobCheck,
     kind: ChartKind,
     request: RequestOwned,
@@ -43,8 +43,9 @@ enum At {
 
 impl Job {
     pub(crate) fn new(chart: &dyn Chart, kind: ChartKind, request: RequestOwned) -> Self {
+        let tables = request.tables.iter().map(|table| (table.columns.len(), table.rows)).collect();
         let talk = Talk::new(|line| {
-            let desk = Desk::new(&request, line);
+            let desk = Desk::new(tables, line);
             chart.draw(request.clone(), desk)
         });
         Self {

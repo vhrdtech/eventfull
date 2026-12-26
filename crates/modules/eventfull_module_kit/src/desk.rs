@@ -1,43 +1,45 @@
-//! The work's end of the app.
+//! The end of the app that a work over rows has.
 
-use eventfull_module_kit::{Line, Numbers, Result};
-use eventfull_step_api::RequestOwned;
+use core::convert::Infallible;
+
 use eventfull_table_api::{BlockOwned, CellsOwned, blocks};
 use exact_units::Ppm;
 
-/// What a work asks.
+use crate::{Line, Numbers, Result};
+
+/// What a work over rows asks. `G` is what it gives on its way.
 #[derive(Debug)]
-pub(crate) enum Question {
+pub enum Question<G> {
     /// The next block.
     Next,
-    /// To take these rows.
-    Give(BlockOwned),
+    /// To take this.
+    Give(G),
     /// To go on.
     Rest(Option<Ppm<u32>>),
 }
 
 /// What it is answered.
 #[derive(Debug)]
-pub(crate) enum Answer {
+pub enum Reply {
     /// The block; none where all came.
     Block(Option<BlockOwned>),
     /// Go on.
     GoOn,
 }
 
-/// The desk of a running step: rows come in, rows go out.
+/// The desk of a work: rows come in, and `G` goes out on the way.
 #[derive(Debug)]
-pub struct Desk {
-    line: Line<Question, Answer>,
+pub struct Desk<G = Infallible> {
+    line: Line<Question<G>, Reply>,
     /// The columns and rows of each table that comes in.
     tables: Vec<(usize, u64)>,
     /// Every block came.
     is_over: bool,
 }
 
-impl Desk {
-    pub(crate) fn new(request: &RequestOwned, line: Line<Question, Answer>) -> Self {
-        let tables = request.tables.iter().map(|table| (table.columns.len(), table.rows)).collect();
+impl<G> Desk<G> {
+    /// For a work that gets `tables`: the columns and rows of each.
+    pub const fn new(tables: Vec<(usize, u64)>, line: Line<Question<G>, Reply>) -> Self {
         Self { line, tables, is_over: false }
     }
 
@@ -48,16 +50,16 @@ impl Desk {
             return None;
         }
         match self.line.ask(Question::Next).await {
-            Answer::Block(Some(block)) => Some(block),
-            Answer::Block(None) | Answer::GoOn => {
+            Reply::Block(Some(block)) => Some(block),
+            Reply::Block(None) | Reply::GoOn => {
                 self.is_over = true;
                 None
             }
         }
     }
 
-    /// All rows of all tables, for a step whose every column is of numbers: a list per column per table, NaN where a number
-    /// is missing. For a step that needs the whole curve at once.
+    /// All rows of all tables, for a work whose every column is of numbers: a list per column per table, NaN where a number
+    /// is missing. For one that needs the whole curve at once.
     ///
     /// # Errors
     ///
@@ -70,16 +72,18 @@ impl Desk {
         Ok(numbers.into_tables())
     }
 
+    /// Rests, with how much of the work is [done](crate::share) where that is known. The app shows it, and may stop the work here.
+    pub async fn rest(&mut self, done: Option<Ppm<u32>>) {
+        self.line.ask(Question::Rest(done)).await;
+    }
+}
+
+impl Desk<BlockOwned> {
     /// Gives the next rows of the table at `table` of the plan, a list of cells per column. Any number of rows: the kit cuts
     /// them. Tables come whole and in the order of the plan.
     pub async fn give(&mut self, table: u16, columns: Vec<CellsOwned>) {
         for block in blocks(table, columns) {
             self.line.ask(Question::Give(block)).await;
         }
-    }
-
-    /// Rests, with how much of the work is [done](crate::share) where that is known. The app shows it, and may stop the work here.
-    pub async fn rest(&mut self, done: Option<Ppm<u32>>) {
-        self.line.ask(Question::Rest(done)).await;
     }
 }

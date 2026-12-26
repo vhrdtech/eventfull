@@ -83,20 +83,15 @@ impl<'a> Drafter<'a> {
             }
             // asked before the next call: a call may take long
             go_on(pace, share)?;
-            let answer = match next {
-                Next::Block => {
-                    if let Some(block) = rows.next() {
-                        check.write(&block).map_err(Failure::request)?;
-                        module.write(cx, job, block).await
-                    } else {
-                        check.finish().map_err(Failure::request)?;
-                        module.finish(cx, job).await
-                    }
-                }
-                _ => {
-                    check.take().map_err(Failure::request)?;
-                    module.take(cx, job).await
-                }
+            let answer = if !matches!(next, Next::Block) {
+                check.take().map_err(Failure::request)?;
+                module.take(cx, job).await
+            } else if let Some(block) = rows.next() {
+                check.write(&block).map_err(Failure::request)?;
+                module.write(cx, job, block).await
+            } else {
+                check.finish().map_err(Failure::request)?;
+                module.finish(cx, job).await
             };
             let answer = answer.map_err(RunError::from).map_err(Failure::Run)?;
             check.answer(&answer).map_err(Failure::answer)?;

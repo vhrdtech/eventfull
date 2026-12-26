@@ -1914,7 +1914,6 @@ dependencies = [
  "eventfull_module_api",
  "eventfull_module_kit",
  "eventfull_table_api",
- "exact_units",
  "shrink_wrap",
  "wire_weaver",
 ]
@@ -3119,7 +3118,6 @@ dependencies = [
  "eventfull_module_kit",
  "eventfull_step_api",
  "eventfull_table_api",
- "exact_units",
  "shrink_wrap",
  "wire_weaver",
 ]

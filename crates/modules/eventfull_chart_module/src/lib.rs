@@ -60,7 +60,6 @@
 #![forbid(unsafe_code)]
 
 mod chart;
-mod desk;
 mod job;
 mod module;
 mod parts;
@@ -74,8 +73,10 @@ pub use eventfull_module_api as module_api;
 pub use eventfull_table_api as tables;
 
 pub use chart::{Chart, need};
-pub use desk::Desk;
 pub use eventfull_module_kit::{Group, JOBS_MAX, Refused, Result, Work, failed, read as settings, share, too_large, unfit, value};
 pub use module::Module;
 pub use parts::{axis, choice, even, is_place, layer, names_axis, number, or_gap, own, pane, series, xy};
 pub use sheet::{Sent, Sheet};
+
+/// The desk of a chart being drawn: rows come in.
+pub type Desk = eventfull_module_kit::Desk;

@@ -1,16 +1,15 @@
 //! A step that runs, between the host's calls and its work.
 
-use eventfull_module_kit::{Result, Talk, Turn, failed, own_fault};
+use eventfull_module_kit::{Question, Reply, Result, Talk, Turn, failed, own_fault};
 use eventfull_step_api::{FindingsOwned, JobCheck, NextOwned, PlanOwned, RequestOwned, StepOwned};
 use eventfull_table_api::{BlockOwned, name, sentence};
 
-use crate::desk::{Answer, Question};
 use crate::{Desk, Step};
 
 /// A running step.
 #[derive(Debug)]
 pub(crate) struct Job {
-    talk: Talk<Question, Answer, Result<FindingsOwned>>,
+    talk: Talk<Question<BlockOwned>, Reply, Result<FindingsOwned>>,
     check: JobCheck,
     /// A block the work has not taken yet.
     input: Option<BlockOwned>,
@@ -35,8 +34,9 @@ enum At {
 impl Job {
     pub(crate) fn new(step: &dyn Step, request: RequestOwned, plan: PlanOwned) -> Result<Self> {
         let check = JobCheck::new(request.clone(), plan).map_err(own_fault)?;
+        let tables = request.tables.iter().map(|table| (table.columns.len(), table.rows)).collect();
         let talk = Talk::new(|line| {
-            let desk = Desk::new(&request, line);
+            let desk = Desk::new(tables, line);
             step.run(request, desk)
         });
         Ok(Self { talk, check, input: None, is_whole: false, at: At::Start })
@@ -75,10 +75,10 @@ impl Job {
         loop {
             match &mut self.at {
                 At::Start => {}
-                At::Resting => self.talk.answer(Answer::GoOn),
+                At::Resting => self.talk.answer(Reply::GoOn),
                 At::Hungry => match self.input.take() {
-                    Some(block) => self.talk.answer(Answer::Block(Some(block))),
-                    None if self.is_whole => self.talk.answer(Answer::Block(None)),
+                    Some(block) => self.talk.answer(Reply::Block(Some(block))),
+                    None if self.is_whole => self.talk.answer(Reply::Block(None)),
                     None => return Ok(StepOwned { block: None, next: NextOwned::Block }),
                 },
                 At::Over(findings) => {

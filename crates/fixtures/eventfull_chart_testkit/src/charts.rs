@@ -91,8 +91,9 @@ fn charts_of(shape: &ShapeOwned) -> ChartsOwned {
     ChartsOwned::from_ww_bytes_owned(&served.about).expect("the charts, read before")
 }
 
-/// An ask for the chart `info` of `tables`, in a tile `width` points wide and 480 high. It names as many tracks and properties as the
-/// chart takes, up to 20 each: track `n` has the key `1000 + n`, property `n` goes from 0 to 10 V and has the key `2000 + n`.
+/// An ask for the chart `info` of `tables`, in a tile `width` points wide and 480 high.
+///
+/// It names as many tracks and properties as the chart takes, up to 20 each: track `n` has the key `1000 + n`, property `n` goes from 0 to 10 V and has the key `2000 + n`.
 /// The keys of the tables are their places.
 pub fn asked(info: &ChartInfoOwned, tables: &[Table], settings: Vec<GroupValueOwned>, width: f32) -> Ask {
     let property = |n: u16| PropertyInfoOwned {

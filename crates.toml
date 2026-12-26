@@ -697,7 +697,8 @@ example_capture = { git = "https://github.com/vhrdtech/ww_tape", role = "store" 
 example_drive = { git = "https://github.com/vhrdtech/ww_tape", role = "store" }
 example_rf = { git = "https://github.com/vhrdtech/ww_tape", role = "store" }
 ve_alloc_count = { git = "https://github.com/vhrdtech/vhrd_egui", role = "store" }
-ve_chart = { git = "https://github.com/vhrdtech/vhrd_egui", role = "view" }
+# pure code: scales, marks and a layout, no egui and no I/O
+ve_chart = { git = "https://github.com/vhrdtech/vhrd_egui", role = "model" }
 ve_gpu = { git = "https://github.com/vhrdtech/vhrd_egui", role = "ui" }
 ve_theme = { git = "https://github.com/vhrdtech/vhrd_egui", role = "ui" }
 ve_dash = { git = "https://github.com/vhrdtech/vhrd_egui", role = "ui" }

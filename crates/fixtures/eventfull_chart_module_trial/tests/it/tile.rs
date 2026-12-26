@@ -35,7 +35,7 @@ fn source(module: Arc<dyn ChartModuleDyn>, clock: &Clock) -> (Arc<Source>, Recei
     let port = Port {
         now: Box::new(move || Duration::from_millis(clock.millis.fetch_add(clock.step, Ordering::Relaxed))),
         // the test may be over by then
-        wake: Box::new(move || drop(sender.lock().unwrap().send(()))),
+        wake: Box::new(move || _ = sender.lock().unwrap().send(())),
     };
     (Source::new(module, "Trial charts".to_owned(), port), woken)
 }
@@ -228,7 +228,16 @@ fn a_click_sets_only_with_both_rights_on_the_newest_picture() {
     assert_eq!(tile.deed(&picture, mark(0), &SET, &NOW), Err(Why::Unfit(What::Click)));
     assert!(tile.deed(&picture, mark(4), &Deed::Set { property: 2000, value: 5.0 }, &NOW).is_err());
     assert!(tile.deed(&picture, mark(1), &SET, &Offered { properties: &[], ..NOW }).is_err());
+}
 
+#[test]
+fn a_right_taken_back_or_a_picture_gone_sets_nothing() {
+    let info = chart("supply");
+    let (mut tile, woken) = tile(Arc::new(honest()), &info, &Clock::default());
+    tile.allow(MAY_SET);
+    tile.ask(ask(&info, 510.0));
+    woken.recv().unwrap();
+    let picture = tile.show().picture.unwrap();
     // a right that is taken back holds for the picture that is there
     for rights in ONE_MISSING {
         tile.allow(rights);
@@ -272,7 +281,7 @@ fn a_module_hears_of_properties_only_with_the_right() {
     assert!(without.request().properties.is_empty() && without.keys().properties.is_empty());
     let with = without.allow(MAY_SET);
     assert_eq!(with.request().properties.len(), 1);
-    assert!(with.allow(Rights::default()).request().properties.is_empty());
+    assert_eq!(with.allow(Rights::default()).request().properties, []);
 }
 
 /// More tiles than a module may have jobs: each gets its picture, one after the other.
