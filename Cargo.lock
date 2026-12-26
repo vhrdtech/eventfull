@@ -2078,6 +2078,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_example_chart"
+version = "0.132.0"
+dependencies = [
+ "eventfull_chart_host",
+ "eventfull_chart_module",
+ "eventfull_chart_program",
+ "eventfull_chart_testkit",
+ "ve_chart",
+]
+
+[[package]]
 name = "eventfull_example_reader"
 version = "0.132.0"
 dependencies = [

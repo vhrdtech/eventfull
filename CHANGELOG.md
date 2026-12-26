@@ -19,6 +19,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_chart_module`: the kit for authors of chart modules; `eventfull_chart_program` serves one as a program (DATA-13).
 - `eventfull_chart_host`: tiles for charts from modules, which a hanging module never blocks; `eventfull_chart_client` starts programs (DATA-15).
 - `eventfull_chart_testkit::check_charts`: the test every chart module passes (DATA-13).
+- `docs/modules.md` shows how to write a chart, with a ladder of frames as the example (MOD-16).
 - Chart axes have fine lines and numbers by their length, also inside a log axis' decade (AX-2, DATA-3).
 - The histogram shows a card with the count, range and share of the bar under the pointer (AX-2).
 - The histogram's value axis zooms and moves by the timeline's wheel preset; Show all resets it (AX-2, IX-23).

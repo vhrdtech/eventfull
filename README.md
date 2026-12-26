@@ -100,6 +100,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_chart_testkit`](crates/fixtures/eventfull_chart_testkit) | fixtures | What chart modules of eventfull are tested with: made tables of every kind cut in every way, charts of the app to draw over, runs stopped at every call |
 | [`eventfull_chart_trial`](crates/fixtures/eventfull_chart_trial) | fixtures | Tests only: charts written by hand in the chart contract, hostile ones, and the body of its fuzz target |
 | [`eventfull_datagen`](crates/fixtures/eventfull_datagen) | fixtures | Seeded synthetic event workloads (bursty traffic, jittered and exact periods, sparse events, spans) for tests, demos and benches |
+| [`eventfull_example_chart`](crates/fixtures/eventfull_example_chart) | fixtures | The example chart of the guide to modules: a protocol ladder, in the app and as a program |
 | [`eventfull_example_reader`](crates/fixtures/eventfull_example_reader) | fixtures | The example reader of the guide to modules: temperature logs in a made format, in the app and as a program |
 | [`eventfull_example_step`](crates/fixtures/eventfull_example_step) | fixtures | The example step of the guide to modules: a running mean over rows, in the app and as a program |
 | [`eventfull_export_testkit`](crates/fixtures/eventfull_export_testkit) | fixtures | What the export formats of eventfull are tested with: the check of the contract, tracks of every shape, golden files |

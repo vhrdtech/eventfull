@@ -456,6 +456,10 @@ eventfull_chart_trial = { layer = "fixtures", desc = "Tests only: charts written
 eventfull_datagen = { layer = "fixtures", deterministic = true, desc = "Seeded synthetic event workloads (bursty traffic, jittered and exact periods, sparse events, spans) for tests, demos and benches", deps = [
     "eventfull_time",
 ] }
+eventfull_example_chart = { layer = "fixtures", desc = "The example chart of the guide to modules: a protocol ladder, in the app and as a program", deps = [
+    "eventfull_chart_module",
+    "eventfull_chart_program",
+] }
 eventfull_example_reader = { layer = "fixtures", desc = "The example reader of the guide to modules: temperature logs in a made format, in the app and as a program", deps = [
     "eventfull_reader_module",
     "eventfull_table_program",
