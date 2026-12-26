@@ -5,7 +5,7 @@ use eventfull_table_api::{
 };
 
 use crate::{
-    BANDS_MAX, FIGURES_MAX, FindingsOwned, MARKS_MAX, OutputColumnOwned, OutputOwned, PlanOwned, Relation, RequestOwned, Rows,
+    BANDS_MAX, FIGURES_MAX, FindingsOwned, LIMITS_MAX, MARKS_MAX, OutputColumnOwned, OutputOwned, PlanOwned, Relation, RequestOwned, Rows,
     StepInfoOwned,
 };
 
@@ -115,6 +115,7 @@ impl FindingsOwned {
         at_most(What::Band, self.bands.len(), BANDS_MAX)?;
         at_most(What::Mark, self.marks.len(), MARKS_MAX)?;
         at_most(What::Figure, self.figures.len(), FIGURES_MAX)?;
+        at_most(What::Limit, self.limits.len(), LIMITS_MAX)?;
         let mut tally = Tally::default();
         for band in &self.bands {
             band.check(&mut tally, |at| is_number(request, at))?;
@@ -130,9 +131,19 @@ impl FindingsOwned {
             places.check(What::Figure, figure.place)?;
             require(figure.number.is_right(), Breach::Number(What::Figure))?;
         }
+        for limit in &self.limits {
+            tally.text(What::Limit, &limit.name, NAME_MAX)?;
+            tally.unit(&limit.unit)?;
+            places.check(What::Limit, limit.place)?;
+            let is_share = (1..CERTAIN_PPM).contains(&limit.confidence.get());
+            require(limit.at_most.is_finite() && is_share, Breach::Number(What::Limit))?;
+        }
         tally.notes(&self.notes, places)
     }
 }
+
+/// All, in ppm: no limit is that sure.
+const CERTAIN_PPM: u32 = 1_000_000;
 
 /// Whether a column of numbers went in at `at`.
 fn is_number(request: &RequestOwned, at: ColumnAt) -> bool {

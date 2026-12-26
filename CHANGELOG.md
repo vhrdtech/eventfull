@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `known_band` gives the height of a band at a known place, or the greatest height that can hide there (DATA-9).
 - An export format may take samples as recorded blocks over the feed: `BlockFormat`, `Module::block_format`, `Exporter::over_blocks` (MOD-24).
 - `eventfull_export_iq` writes raw IQ and real samples with a SigMF 1.2.6 description beside them (MOD-24).
 - `check_blocks` tests a format over recorded blocks; `eventfull_benchmarks -- export-blocks` measures one (MOD-24).
@@ -234,6 +235,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** `Findings` of a step has `limits`: the most a number that did not show can be, with its confidence (DATA-9).
 - `ExportModule` has a feed and the call `give`; `Shape` and `ShapeKind` have `SampleBlocks`: a match needs an arm (MOD-24).
 - `CursorHeld::Pruned` is new: a match on `CursorHeld` needs an arm for it (FEED-4).
 - The lock takes vhrd_egui at `c8bf7fd`, whose `ve_chart` has bars on bars, boxes, shaded marks and notes (DATA-14).

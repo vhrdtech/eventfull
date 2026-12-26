@@ -103,6 +103,8 @@ pub struct Findings<'i> {
     pub marks: RefVec<'i, Mark<'i>>,
     /// Single numbers with a name. At most [FIGURES_MAX](crate::FIGURES_MAX).
     pub figures: RefVec<'i, Figure<'i>>,
+    /// What was looked for and did not show, each with the greatest it can be. At most [LIMITS_MAX](crate::LIMITS_MAX).
+    pub limits: RefVec<'i, Limit<'i>>,
     /// What the person should know now. Their places count in the plan's tables and in [bands](Self::bands).
     pub notes: RefVec<'i, Note<'i>>,
 }
@@ -118,4 +120,21 @@ pub struct Figure<'i> {
     pub place: Place,
     /// The number.
     pub number: Measure,
+}
+
+/// The greatest a number can be that was looked for and did not show: the height of a band at a known place.
+///
+/// It is no [Figure] of 0: the number is not known, only that it is not above this.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, PartialEq))]
+pub struct Limit<'i> {
+    /// The name of the number: `Height at 1590 1/cm`.
+    pub name: &'i str,
+    /// Its unit, empty for none.
+    pub unit: &'i str,
+    /// What it is about. The places count in the plan's tables and in the bands beside it.
+    pub place: Place,
+    /// The number is at most this.
+    pub at_most: f64,
+    /// The chance that this is so, more than 0 and less than all: 950000 ppm for 95 %.
+    pub confidence: Ppm<u32>,
 }

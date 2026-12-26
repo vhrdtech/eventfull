@@ -5834,9 +5834,10 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
   - Where: `eventfull_curve/src/{find,faddeeva,shape}.rs`, `src/fit/`. Tested: `eventfull_curve/tests/it/{find,fit}.rs`.
 
 - 🚧 **DATA-9 step-contract**
-  - What makes a better table of a table is a module (MOD-1). It says before it runs which tables come out and whether each
-    column replaces one of the input, is taken from it or lies over it. Bands and figures come with errors. A mask, a place
-    or a band is a setting drawn in the plot. A module that breaks the contract is stopped with the first thing that is wrong.
+  - What makes a better table of a table is a module (MOD-1). It says before it runs which tables come out and whether
+    each column replaces one of the input, is taken from it or lies over it. Bands and figures come with errors, and
+    what did not show with a limit. A mask, a place or a band is a setting drawn in the plot. A module that breaks the
+    contract is stopped with the first thing that is wrong.
   - An author writes a step as one async function that takes rows, gives rows and rests (`eventfull_step_module`). An app runs it
     by `Stepper`, in itself or as a program, with a limit on what comes out. `check_steps` is the test every module passes.
   - Open: the kept results of an app, the steps themselves.

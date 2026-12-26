@@ -9,6 +9,7 @@
 //! | [remove_ripple] | the ripple with period and amplitude |
 //! | [normalise], [cut], [resample] | the divisor, the rows kept, what was lost |
 //! | [find_bands], [fit_bands] | bands, their errors, correlations and ratios, the residuals |
+//! | [known_band] | the height of a band at a known place, or the greatest that can hide there |
 //!
 //! x may be uneven; a missing cell of y is NaN and stays missing. Widths of windows and spikes are in rows, all else is
 //! in the unit of x and y. Limits are named constants, and what is past one is refused with a [CurveError], never cut
@@ -16,7 +17,7 @@
 //!
 //! A step that can take long also runs in short turns ([Run]), so that a caller can show how far it is and stop it:
 //! [fit_bands_in_turns], [remove_ripple_in_turns], [remove_baseline_in_turns], [smooth_in_turns],
-//! [find_bands_in_turns], [remove_spikes_in_turns].
+//! [find_bands_in_turns], [remove_spikes_in_turns], [known_band_in_turns].
 //!
 //! Results have the same bits on every platform: transcendental functions come from libm, sums run in one fixed order,
 //! nothing is random. no_std with alloc; no I/O, no threads.
@@ -34,6 +35,7 @@ mod error;
 mod faddeeva;
 mod find;
 pub mod fit;
+pub mod known;
 mod linalg;
 mod noise;
 mod polynomial;
@@ -43,6 +45,7 @@ mod scale;
 mod shape;
 mod smooth;
 pub mod spikes;
+mod student;
 mod turns;
 
 pub use baseline::{
@@ -56,6 +59,7 @@ pub use fit::{
     BANDS_MAX, Bound, Caution, Estimate, FIT_BASELINE_DEGREE_MAX, FIT_ITERATIONS_MAX, FIT_POINTS_MAX, Fit, FitSettings, Fitted, FittedBand,
     Noise, NoiseUsed, Outcome, fit_bands, fit_bands_in_turns,
 };
+pub use known::{Answer, Judged, KnownBand, KnownBandSettings, SURROUNDINGS_MAX, SURROUNDINGS_MIN, known_band, known_band_in_turns};
 pub use noise::noise_of;
 pub use resample::{Between, ResampleSettings, Resampled, resample};
 pub use ripple::{

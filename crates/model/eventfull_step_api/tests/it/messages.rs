@@ -2,12 +2,14 @@
 
 use eventfull_module_api::GroupValueOwned;
 use eventfull_step_api::{
-    BANDS_MAX, FIGURES_MAX, FigureOwned, FindingsOwned, MARKS_MAX, OutputColumnOwned, OutputOwned, PlanOwned, Relation, RequestOwned, Rows,
+    BANDS_MAX, FIGURES_MAX, FigureOwned, FindingsOwned, LIMITS_MAX, LimitOwned, MARKS_MAX, OutputColumnOwned, OutputOwned, PlanOwned,
+    Relation, RequestOwned, Rows,
 };
 use eventfull_table_api::{
     BandOwned, Breach, ColumnAt, ConditionOwned, ConditionValueOwned, KindOwned, MarkAt, MarkOwned, Measure, NoteLevel, NoteOwned, Place,
     ROWS_MAX, Region, Role, Stored, What,
 };
+use exact_units::Ppm;
 
 use crate::baseline::{Baseline, output};
 use crate::host::{Curve, numbers};
@@ -118,6 +120,13 @@ fn found(change: impl FnOnce(&mut FindingsOwned)) -> Result<(), Breach> {
         bands: vec![band],
         marks: vec![mark],
         figures: vec![figure],
+        limits: vec![LimitOwned {
+            name: "Height at 1590 1/cm".to_owned(),
+            unit: "counts".to_owned(),
+            place: Place::Table(0),
+            at_most: 12.5,
+            confidence: Ppm::new(950_000),
+        }],
         notes: vec![note],
     };
     change(&mut findings);
@@ -155,6 +164,18 @@ fn a_figure_has_a_name_and_is_about_what_is_there() {
 }
 
 #[test]
+fn a_limit_is_a_number_with_a_confidence_that_is_not_all() {
+    assert_eq!(found(|f| f.limits[0].name.clear()), Err(Breach::Text(What::Limit)));
+    assert_eq!(found(|f| f.limits[0].unit.clear()), Ok(()));
+    assert_eq!(found(|f| f.limits[0].place = Place::Band(1)), Err(Breach::NoPlace(What::Limit)));
+    let number = Err(Breach::Number(What::Limit));
+    assert_eq!(found(|f| f.limits[0].at_most = f64::NAN), number);
+    for confidence in [0, 1_000_000, u32::MAX] {
+        assert_eq!(found(|f| f.limits[0].confidence = Ppm::new(confidence)), number, "{confidence}");
+    }
+}
+
+#[test]
 fn the_number_of_findings_is_bounded() {
     let bands = Breach::TooMany {
         what: What::Band,
@@ -174,4 +195,10 @@ fn the_number_of_findings_is_bounded() {
         max: FIGURES_MAX as u64,
     };
     assert_eq!(found(|f| f.figures = vec![f.figures[0].clone(); FIGURES_MAX + 1]), Err(figures));
+    let limits = Breach::TooMany {
+        what: What::Limit,
+        has: LIMITS_MAX as u64 + 1,
+        max: LIMITS_MAX as u64,
+    };
+    assert_eq!(found(|f| f.limits = vec![f.limits[0].clone(); LIMITS_MAX + 1]), Err(limits));
 }
