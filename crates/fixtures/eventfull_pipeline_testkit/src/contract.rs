@@ -8,7 +8,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
-use eventfull_feed::{Begin, Carrier, FeedReader, News, ReadError, ReadItems, Receiver, Runs as _, Sender, Source, go_on};
+use eventfull_feed::{Begin, Carrier, FeedReader, News, ReadError, ReadItems, Receiver, Runs as _, SendError, Sender, Source, go_on};
 use eventfull_feed_api::{AttachOwned, HowOwned, Limits, RunId};
 use eventfull_module_api::{Module as _, Shape, ShapeOwned};
 use eventfull_pipeline_api::{
@@ -136,7 +136,7 @@ fn causes(error: &(dyn Error + 'static)) -> String {
 ///
 /// # Panics
 ///
-/// When it does otherwise, with a sentence that says what it did.
+/// When it does otherwise, with a sentence that says what it did, and when the recording cannot be sent.
 pub fn check_module(program: Program<'_>, request: &RequestOwned, recording: &Recording) -> HowOwned {
     let bench = Bench::new(program.module, program.relay, PipelineProgram::start);
     let shape = bench.run(async |program: &PipelineProgram| shape(program).await);
@@ -156,7 +156,7 @@ pub fn check_module(program: Program<'_>, request: &RequestOwned, recording: &Re
 ///
 /// # Panics
 ///
-/// When the program does not start.
+/// When the program does not start, or the recording cannot be sent.
 pub fn module_fault(
     program: Program<'_>,
     request: &RequestOwned,
@@ -317,6 +317,33 @@ async fn fed(program: &PipelineProgram, recording: &Recording, output_of: Output
     feed.run(patience).await
 }
 
+/// Calls `step` until it says that nothing follows. False when it is pending for `patience` before that: the patience counts
+/// from the last thing that came.
+async fn told_all<E>(patience: Duration, mut step: impl FnMut(&mut Context<'_>) -> Poll<Result<bool, E>>) -> Result<bool, E> {
+    loop {
+        match timeout(patience, poll_fn(&mut step)).await {
+            Err(_) => return Ok(false),
+            Ok(goes_on) => {
+                if !goes_on? {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+}
+
+/// Looks at how the sending of the inputs ended. Where the link broke, the reader says it: a pipeline may end before its
+/// input does.
+///
+/// # Panics
+///
+/// When the recording itself cannot be sent, which is no fault of the module.
+fn went_in<E: Error + 'static>(sent: Result<(), SendError<E>>) {
+    if let Err(error @ (SendError::Source(_) | SendError::Supply(_))) = sent {
+        panic!("the recording cannot go into the module: {}", causes(&error));
+    }
+}
+
 /// The feed of a job at work, and its status.
 struct Feed<'a, C, S: Source> {
     /// None once all went in, or the module takes no more
@@ -331,19 +358,14 @@ struct Feed<'a, C, S: Source> {
     output: Output<'a>,
 }
 
-impl<C: Carrier, S: Source> Feed<'_, C, S> {
+impl<C: Carrier, S: Source<Error: Error + 'static>> Feed<'_, C, S> {
     async fn run(mut self, patience: Duration) -> Result<HowOwned, ModuleFault> {
-        loop {
-            // the patience counts from the last thing that came
-            let next = timeout(patience, poll_fn(|cx| self.poll(cx))).await;
-            match next {
-                Err(_) if self.output.is_ended() => return Err(ModuleFault::Unfinished),
-                Err(_) => return Err(ModuleFault::Silent { missing: "item and no end", patience }),
-                Ok(news) => match news? {
-                    Some(news) => self.output.take(news)?,
-                    None => break,
-                },
-            }
+        if !told_all(patience, |cx| self.poll_take(cx)).await? {
+            return Err(if self.output.is_ended() {
+                ModuleFault::Unfinished
+            } else {
+                ModuleFault::Silent { missing: "item and no end", patience }
+            });
         }
         let how = self.output.finished()?;
         if !self.told {
@@ -357,15 +379,24 @@ impl<C: Carrier, S: Source> Feed<'_, C, S> {
         Ok(how)
     }
 
+    /// Takes the next of what comes out. False once the module says that nothing follows.
+    fn poll_take(&mut self, cx: &mut Context<'_>) -> Poll<Result<bool, ModuleFault>> {
+        let Some(news) = ready!(self.poll(cx))? else {
+            return Poll::Ready(Ok(false));
+        };
+        self.output.take(news)?;
+        Poll::Ready(Ok(true))
+    }
+
     /// The next of what comes out. None once the module says that nothing follows.
     fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<News>, ModuleFault>> {
         loop {
             self.poll_status(cx)?;
             if let Some(sender) = &mut self.sender
-                && sender.poll_send(cx, self.started.elapsed(), self.reader.carrier_mut()).is_ready()
+                && let Poll::Ready(sent) = sender.poll_send(cx, self.started.elapsed(), self.reader.carrier_mut())
             {
-                // where the link broke, the reader says it: a pipeline may end before its input does
                 self.sender = None;
+                went_in(sent);
             }
             if let Poll::Ready(news) = self.reader.poll_next(cx) {
                 return Poll::Ready(news.map_err(|error| match error {
@@ -398,6 +429,12 @@ impl<C: Carrier, S: Source> Feed<'_, C, S> {
     }
 }
 
+/// Whether nothing is missing but the word that nothing follows: the tracks of the plan are all `defined`, and what is
+/// defined has `ended`.
+fn all_ended(mut planned: impl Iterator<Item = TrackNum>, defined: &BTreeSet<TrackNum>, ended: &BTreeSet<TrackNum>) -> bool {
+    !defined.is_empty() && planned.all(|number| defined.contains(&number)) && defined == ended
+}
+
 /// What comes out, against the plan.
 struct Output<'a> {
     info: PipelineInfoOwned,
@@ -409,9 +446,9 @@ struct Output<'a> {
 }
 
 impl Output<'_> {
-    /// Whether every track that came has ended.
+    /// Whether every track that was planned came, and all that came have ended.
     fn is_ended(&self) -> bool {
-        !self.defined.is_empty() && self.defined == self.ended
+        all_ended(self.plan.tracks.iter().map(|planned| planned.def.number), &self.defined, &self.ended)
     }
 
     fn take(&mut self, news: News) -> Result<(), ModuleFault> {
@@ -458,5 +495,58 @@ impl Output<'_> {
             Some(number) => Err(ModuleFault::NoTrack(number)),
             None => Ok(self.how.clone()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::convert::Infallible;
+
+    use tokio::runtime::Builder;
+
+    use super::*;
+
+    #[test]
+    fn a_module_is_silent_only_when_nothing_comes_for_the_whole_patience() {
+        let patience = Duration::from_secs(60);
+        // `count` things, each `apart` after the one before, by a clock that waits for nobody
+        let told = |apart: Duration, count: usize| {
+            let runtime = Builder::new_current_thread().enable_time().start_paused(true).build().expect("a runtime");
+            runtime.block_on(async {
+                let (mut timer, mut left) = (Box::pin(sleep(apart)), count);
+                let step = |cx: &mut Context<'_>| {
+                    ready!(timer.as_mut().poll(cx));
+                    timer = Box::pin(sleep(apart));
+                    left -= 1;
+                    Poll::Ready(Ok::<_, Infallible>(left > 0))
+                };
+                told_all(patience, step).await.expect("no step fails")
+            })
+        };
+        assert!(told(Duration::from_secs(59), 5), "slow, and longer than the patience in all");
+        assert!(!told(Duration::from_secs(61), 5), "nothing comes in time");
+    }
+
+    #[test]
+    fn a_feed_is_only_unfinished_once_every_planned_track_ended() {
+        let tracks = |numbers: &[u32]| numbers.iter().copied().map(TrackNum::new).collect::<BTreeSet<_>>();
+        let ended = |defined: &[u32], ended: &[u32]| all_ended(tracks(&[1, 2]).into_iter(), &tracks(defined), &tracks(ended));
+        assert!(ended(&[1, 2], &[1, 2]));
+        assert!(!ended(&[1], &[1]), "the second did not come yet");
+        assert!(!ended(&[1, 2], &[1]));
+        assert!(!ended(&[1, 2, 3], &[1, 2]), "one more came and goes on");
+        assert!(!ended(&[], &[]));
+    }
+
+    #[test]
+    #[should_panic(expected = "the recording cannot go into the module: the source of the feed failed")]
+    fn a_recording_that_does_not_read_is_no_silence_of_the_module() {
+        went_in(Err(SendError::Source(fmt::Error)));
+    }
+
+    #[test]
+    fn a_module_that_takes_no_more_input_is_right() {
+        went_in::<fmt::Error>(Err(SendError::Stopped));
+        went_in::<fmt::Error>(Ok(()));
     }
 }

@@ -233,7 +233,7 @@ impl Recording {
     }
 
     /// A copy that misses items at places that `seed` chooses, as after a store that fell behind. The same seed gives the
-    /// same copy.
+    /// same copy. Every track misses some, but for one of a few items or samples that all came at once.
     ///
     /// # Panics
     ///
@@ -272,4 +272,25 @@ pub fn output() -> Arc<Store> {
 /// The id of a run as the store has it.
 pub fn stored(run: eventfull_feed_api::RunId) -> RunId {
     RunId { record: run.record, nonce: run.nonce }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::held::held;
+
+    #[test]
+    fn a_copy_with_gaps_misses_samples_of_every_track() {
+        let ten = Ratio64::new(10, 1).expect("a period");
+        let tape = Tape::new()
+            .samples("long", 1, ten, &[(Tick(0), vec![7_i16; 5000])])
+            .samples("short", 2, ten, &[(Tick(0), vec![7_i16; 40])])
+            .closed();
+        for seed in 0..20 {
+            let copy = tape.with_gaps(seed);
+            let run = copy.tracks.first().expect("two tracks").run;
+            let counts: Vec<_> = held(&copy.store, run).iter().map(|track| track.samples.len()).collect();
+            assert!(matches!(counts[..], [1..5000, 1..40]), "seed {seed}: {counts:?} numbers");
+        }
+    }
 }

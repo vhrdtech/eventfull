@@ -143,7 +143,8 @@ fn a_status_about_unknown_tracks_is_named() {
 
 #[test]
 fn silence_is_named() {
-    // the module never sends anything, so any patience ends the same way, and none is the shortest
+    // This module never sends anything, so every patience ends the same way, and none is the shortest. That a slow module is
+    // not silent is a test of the kit, by a clock of its own.
     let fault = found(Lie::Silent, Duration::ZERO);
     assert!(matches!(fault, ModuleFault::Silent { .. }), "{fault:?}");
     assert!(fault.to_string().contains("the module is silent"), "{fault}");
@@ -165,6 +166,15 @@ fn an_app_ends_the_job_of_a_module_that_lies() {
         let error = run(lie);
         assert!(matches!(error, HostError::Program(_)), "{lie:?}: {error:?}");
     }
+    works_on(&tape);
+}
+
+#[test]
+#[ignore = "MOD-20: Remote takes a track that was not planned"]
+fn an_app_refuses_a_track_that_was_not_planned() {
+    let tape = numbers();
+    let given = in_program(HOSTILE, &lying(Lie::TrackNotPlanned, &tape), &tape);
+    assert!(given.is_err(), "the run of the person has a track that nobody planned: {given:?}");
     works_on(&tape);
 }
 
@@ -192,6 +202,12 @@ fn a_pipeline_whose_result_hangs_on_the_batch_size_fails_the_check() {
 #[should_panic(expected = "with items missing (seed 1): the result depends on how many items a batch has")]
 fn a_pipeline_that_counts_batches_at_a_gap_fails_the_check() {
     checked("batches_at_gap");
+}
+
+#[test]
+#[should_panic(expected = "with items missing (seed 1): the pipeline cannot go on after a gap")]
+fn a_pipeline_that_fails_at_a_gap_fails_the_check() {
+    checked("fails_at_gap");
 }
 
 #[test]
