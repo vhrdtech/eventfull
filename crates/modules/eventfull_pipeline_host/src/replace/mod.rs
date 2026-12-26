@@ -41,6 +41,8 @@ pub const WRITTEN_SMALL_MAX: Bytes<u64> = Bytes::new(1 << 20);
 ///   not become whole is taken back, and the old one stands on.
 /// - Where nothing older stands, what the first job wrote does, whole or not.
 /// - Changes that follow each other within [CHANGE_WAIT] give one job.
+/// - A change is looked at between two batches of a linked pipeline. One batch that never ends holds it off for ever:
+///   [ReplacingHandle::stop] still ends that, from another thread. A program never holds a change off.
 ///
 /// Dropped before its end, its job ends as a dropped [Job] does.
 pub struct Replacing<R: Runs, P: Programs> {
