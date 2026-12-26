@@ -22,6 +22,7 @@ const ITEM: usize = 1 << 20;
 /// - `random`: it puts out random numbers.
 /// - `batch_size`: it puts out how many items came in the batch.
 /// - `batches_at_gap`: after a gap it puts out how many batches came before.
+/// - `fails_at_gap`: it cannot go on after a gap.
 /// - `off_the_grid`: its samples go on within a period.
 /// - `too_much`: it puts out more than 64 MiB in one batch.
 pub fn careless() -> Module {
@@ -29,6 +30,7 @@ pub fn careless() -> Module {
         .pipeline::<Random>()
         .pipeline::<BatchSize>()
         .pipeline::<BatchesAtGap>()
+        .pipeline::<FailsAtGap>()
         .pipeline::<OffTheGrid>()
         .pipeline::<TooMuch>()
 }
@@ -118,6 +120,32 @@ impl Pipeline for BatchesAtGap {
     fn gap(&mut self, _gap: Gap, _out: &mut Outputs) -> Result<()> {
         self.gap = true;
         Ok(())
+    }
+}
+
+/// Puts out its input, and fails at a gap.
+struct FailsAtGap;
+
+impl Pipeline for FailsAtGap {
+    type Settings = NoSettings;
+
+    fn info() -> Info {
+        gives_seen("fails_at_gap", "Fails where items are missing.")
+    }
+
+    fn start(_settings: NoSettings, _tracks: &Tracks) -> Result<Self> {
+        Ok(Self)
+    }
+
+    fn events(&mut self, _from: Port, items: Events<'_>, out: &mut Outputs) -> Result<()> {
+        for item in items.read::<Number>() {
+            out.put(OUT, item.start, &Seen { from: 0, value: item.value.value })?;
+        }
+        Ok(())
+    }
+
+    fn gap(&mut self, _gap: Gap, _out: &mut Outputs) -> Result<()> {
+        Err(failed("Nobody thought of a gap."))
     }
 }
 

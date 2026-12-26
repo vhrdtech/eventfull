@@ -52,9 +52,11 @@ impl Outcome {
 /// Checks that `pipeline` of `module` gives the same over `recording` in every way it can run.
 ///
 /// The ways are: on this thread, twice; in short turns with batches of several sizes; and in `program` where there is one.
-/// The same is checked of copies of the recording that miss items at seeded places. A job stopped after a turn ends as
-/// cancelled and puts out nothing that the whole job does not: so for every turn, or evenly spread ones of a job of
-/// more than [STOPS_MAX].
+/// The same is checked of copies of the recording that miss items at seeded places, in batches of one and of a few. Where
+/// the job over the whole recording finishes, so does that over a copy.
+///
+/// A job stopped after a turn ends as cancelled and puts out nothing that the whole job does not: so for every turn, or
+/// evenly spread ones of a job of more than [STOPS_MAX].
 ///
 /// `inputs` says how many tracks each input gets, `on` is the switch of each output. Gives what came out of the whole
 /// recording.
@@ -75,8 +77,13 @@ pub fn check_pipeline<G: Group>(
     for seed in GAP_SEEDS {
         let gappy = recording.with_gaps(seed);
         let request = job(pipeline, settings, (&gappy, inputs), on);
-        let same = same_everywhere(module, &request, &gappy, &BATCHES[1..2], program);
-        drop(same.unwrap_or_else(|why| panic!("with items missing (seed {seed}): {why}")));
+        let same = same_everywhere(module, &request, &gappy, &BATCHES[..2], program);
+        let same = same.unwrap_or_else(|why| panic!("with items missing (seed {seed}): {why}"));
+        assert!(
+            whole.how != HowOwned::Finished || same.how == HowOwned::Finished,
+            "with items missing (seed {seed}): the pipeline cannot go on after a gap, it ends as {:?}",
+            same.how
+        );
     }
     stopped_anywhere(module, &request, recording, &whole).unwrap_or_else(|why| panic!("{why}"));
     whole
