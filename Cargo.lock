@@ -1941,6 +1941,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_edges"
+version = "0.132.0"
+dependencies = [
+ "eventfull_core",
+ "eventfull_dsp",
+ "eventfull_follow",
+ "eventfull_store",
+ "eventfull_time",
+ "exact_units",
+ "shrink_wrap",
+ "tempfile",
+ "ww_api",
+ "ww_tape",
+ "ww_version",
+]
+
+[[package]]
 name = "eventfull_evolution"
 version = "0.132.0"
 dependencies = [

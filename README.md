@@ -38,6 +38,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_bursts`](crates/store/eventfull_bursts) | store | The burst detector: bursts of a series (cracks, clicks, hits) as events with peak, energy, rise time and spectral centroid |
 | [`eventfull_dataset`](crates/store/eventfull_dataset) | store | Tables and grids that have no place in time: columns with units and roles, conditions, and the traits their rows and cells are read through |
 | [`eventfull_dataset_blocks`](crates/store/eventfull_dataset_blocks) | store | Tables of eventfull_dataset as the steps and readers of eventfull send them, and back: columns, conditions and cells in blocks |
+| [`eventfull_edges`](crates/store/eventfull_edges) | store | The edges producer: where a series crosses a level, or a bit changes, as events with their direction and the fraction of a tick |
 | [`eventfull_feed_store`](crates/store/eventfull_feed_store) | store | Joins a block feed of eventfull to a store: sends the tracks of its runs, and writes what a feed brings into a run |
 | [`eventfull_field`](crates/store/eventfull_field) | store | A numeric field of a track's items read by its path through their type's API bundle, and a filter on it |
 | [`eventfull_filter`](crates/store/eventfull_filter) | store | The filter producer: the items of an events track whose field passes a filter, copied into an events track of a run of its own |

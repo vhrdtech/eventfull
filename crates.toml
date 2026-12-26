@@ -117,6 +117,13 @@ eventfull_dataset_blocks = { layer = "store", wasm = true, desc = "Tables of eve
     "eventfull_dataset",
     "eventfull_table_api",
 ] }
+eventfull_edges = { layer = "store", deterministic = true, desc = "The edges producer: where a series crosses a level, or a bit changes, as events with their direction and the fraction of a tick", deps = [
+    "eventfull_core",
+    "eventfull_dsp",
+    "eventfull_follow",
+    "eventfull_store",
+    "eventfull_time",
+] }
 eventfull_feed_store = { layer = "store", desc = "Joins a block feed of eventfull to a store: sends the tracks of its runs, and writes what a feed brings into a run", deps = [
     "eventfull_core",
     "eventfull_feed",

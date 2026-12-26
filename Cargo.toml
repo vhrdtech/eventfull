@@ -27,6 +27,7 @@ eventfull_audio_check = { path = "crates/apps/eventfull_audio_check" }
 eventfull_audio_check_args = { path = "crates/apps/eventfull_audio_check_args" }
 eventfull_audio_out = { path = "crates/media/eventfull_audio_out" }
 eventfull_bursts = { path = "crates/store/eventfull_bursts" }
+eventfull_edges = { path = "crates/store/eventfull_edges" }
 eventfull_core = { path = "crates/model/eventfull_core" }
 eventfull_datagen = { path = "crates/fixtures/eventfull_datagen" }
 eventfull_curve = { path = "crates/model/eventfull_curve" }

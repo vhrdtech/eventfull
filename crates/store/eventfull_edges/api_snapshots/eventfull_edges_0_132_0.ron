@@ -1,0 +1,174 @@
+// eventfull_edges 0.132.0 traits and types, saved by `ww api save`.
+// Do not edit, bump the crate version and save a new snapshot instead.
+// shrink_wrap sha256: 061443926d0231bd5f7657141b2230d427effe97bc21522b3ccfc477840e82a5
+(magic: 2837124336, ww_self_version: (major: 0, minor: 17, patch: 0), root: (docs: [
+    "The edges producer: where a series track crosses a level, or a bit changes, found and written as an events track of",
+    "a run of its own, each edge an instant with its direction and the part of a tick after it ([Edge]).",
+    "",
+    "- [Settings]: the level with its hysteresis, the direction, the channel, the span. A rerun with other settings is a",
+    "  new run.",
+    "- [Detector]: the arithmetic over one channel\'s values, no store.",
+    "- [Producer]: reads an input\'s sealed chunks through [eventfull_follow], live or after the recording, and writes",
+    "  the result\'s run through the store.",
+    "",
+    "An edge is known once the signal has gone from one side of the hysteresis band to the other. It lies where the",
+    "signal last crossed the level on the way, on the straight line between the two samples around it.",
+], crate_idx: 0, trait_name: "eventfull_edges", items: [], compact_id: None, meta: None), types: [
+    InLine(ty: Enum((size: Unsized, repr: ByteAlignedU8, crate_idx: 0, docs: [
+        "Which edges are written.",
+    ], ident: "Direction", generics: [], variants: [
+        (docs: [
+            "Those where the signal rises.",
+        ], ident: "Rising", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "Those where the signal falls.",
+        ], ident: "Falling", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "All.",
+        ], ident: "Both", fields: Unit, discriminant: 2, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "An edge of a series, the item of an edges track: its instant is the last whole tick at or before the edge.",
+    ], ident: "Edge", generics: [], fields: Named([
+        (ident: Some("rest"), default: None, since: None, ty: Instance(type_idx: 2, args: [
+            Type(OutOfLine(type_idx: 3)),
+            Type(OutOfLine(type_idx: 4)),
+            Type(NumericAny(Base(F32))),
+            Type(OutOfLine(type_idx: 5)),
+        ]), docs: [
+            "The part of a tick from the item\'s instant to the edge, from 0 to under 1.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("rising"), default: None, since: None, ty: Bool, docs: [
+            "Whether the signal rises there; else it falls.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 1, type_name: "Fixed", signature: [
+        244,
+        201,
+        75,
+        251,
+        204,
+        140,
+        90,
+        75,
+        106,
+        240,
+        174,
+        92,
+        64,
+        247,
+        118,
+        202,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "units::Ratio", signature: [
+        189,
+        224,
+        201,
+        23,
+        243,
+        225,
+        114,
+        2,
+        120,
+        87,
+        221,
+        92,
+        125,
+        197,
+        237,
+        162,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "prefix::One", signature: [
+        222,
+        78,
+        125,
+        35,
+        12,
+        36,
+        248,
+        157,
+        61,
+        166,
+        103,
+        253,
+        227,
+        246,
+        39,
+        16,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "Unbounded", signature: [
+        16,
+        246,
+        101,
+        129,
+        127,
+        35,
+        67,
+        173,
+        135,
+        78,
+        192,
+        216,
+        76,
+        87,
+        116,
+        214,
+    ]),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The level a signal crosses at an edge, in the unit of the track: volts on a lane of volts.",
+    ], ident: "Level", generics: [], fields: Named([
+        (ident: Some("at"), default: None, since: None, ty: NumericAny(Base(F64)), docs: [
+            "The value an edge crosses.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("hysteresis"), default: None, since: None, ty: NumericAny(Base(F64)), docs: [
+            "How far past the level the signal goes on either side before an edge counts, so that noise on a slope makes one",
+            "edge; 0: any crossing counts.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The settings of one edges result: a rerun with other settings is another run.",
+    ], ident: "Settings", generics: [], fields: Named([
+        (ident: Some("channel"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "The input\'s channel read, from 0.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("level"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 6)), docs: [
+            "The level crossed. None: the input is a series of bits, whose edges are where a bit differs from the one before.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("direction"), default: None, since: None, ty: OutOfLine(type_idx: 0), docs: [
+            "Which edges are written.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("instance"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "Which of several edges results of one input this is: 0 the first, any other number an events track of its own",
+            "beside it ([derived_dimensions](eventfull_store::describe::derived_dimensions)).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("span"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 8)), docs: [
+            "The stretch of the input read, on its clock: only samples whose ticks lie in it. None: all of it.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 2, type_name: "TickSpan", signature: [
+        52,
+        132,
+        7,
+        219,
+        90,
+        150,
+        246,
+        95,
+        43,
+        106,
+        190,
+        173,
+        245,
+        19,
+        9,
+        227,
+    ]),
+], traits: [], ext_crates: [
+    (crate_id: "eventfull_edges", version: (major: 0, minor: 132, patch: 0, pre: None, build: None)),
+    (crate_id: "exact_units", version: (major: 0, minor: 2, patch: 0, pre: None, build: None)),
+    (crate_id: "eventfull_time", version: (major: 0, minor: 132, patch: 0, pre: None, build: None)),
+], root_omitted: None, wire: Some((line: 1, revision: 0)), ext_wire: Some([
+    Some((line: 1, revision: 0)),
+    None,
+    Some((line: 1, revision: 1)),
+]), settings: None, moved_types: None, detail: None, short_name: None, bus: None)
