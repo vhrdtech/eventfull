@@ -164,7 +164,8 @@ struct Head {
 enum Ahead {
     /// Nothing until the run grows
     Nothing,
-    /// Items nobody gets, and why: [CursorHeld::Dropped], [CursorHeld::Skipped] or [CursorHeld::Missing]
+    /// Items nobody gets, and why: [CursorHeld::Dropped], [CursorHeld::Pruned], [CursorHeld::Skipped] or
+    /// [CursorHeld::Missing]
     Gap(Range<u64>, CursorHeld),
     Chunk(ChunkRef),
     /// Open items whose numbers change no more
@@ -227,6 +228,8 @@ pub enum CursorHeld {
     Skipped,
     /// Nothing: the memory limit of the run dropped them.
     Dropped,
+    /// Nothing: the track was pruned ([Store::prune_track]), so its items were deleted on purpose.
+    Pruned,
     /// Nothing: the files have no chunk of them.
     Missing,
     /// Nothing: the track ended before them. The range is empty.
@@ -751,7 +754,12 @@ impl RunCursor {
             match items.what {
                 CursorHeld::Skipped => lag.skipped += count,
                 CursorHeld::Dropped => lag.dropped += count,
-                _ => {}
+                CursorHeld::Pruned
+                | CursorHeld::Missing
+                | CursorHeld::End
+                | CursorHeld::Chunk(_)
+                | CursorHeld::Events(_)
+                | CursorHeld::Samples(_) => {}
             }
         }
     }
@@ -795,6 +803,10 @@ impl RunCursor {
             return Ok(Next::of(Ahead::Gap(next..items.end, CursorHeld::Dropped)));
         }
         let sealed = self.sealed_items(track)?;
+        if chain.is_pruned() && next < sealed {
+            // its stream file is gone, and with it whatever its chunks were
+            return Ok(Next::of(Ahead::Gap(next..sealed, CursorHeld::Pruned)));
+        }
         let mut first = None;
         if next < sealed {
             first = chain.chunks_in(track, next..next + 1)?.first().copied();

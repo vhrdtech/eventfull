@@ -5564,13 +5564,14 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
   - `Store::readers` lists each cursor with its policy, how far it is behind, and what it skipped or lost.
   - `late_items` gives how many items of a track went to the backfill run.
   - Items the memory limit dropped, items the files lack and the end of a track are given as such.
+  - The items of a pruned track are named as one range, `CursorHeld::Pruned`, which a feed sends as a gap of cause `Removed`.
   - A writer that goes without closing its run ends the tracks for every reader.
   - A cursor that is stuck costs the writer nothing measurable: 58 ns per item pushed with it and without (release, quiet PC).
   - Time covered is said per track (`RunWriter::cover_track_to`, `end_track`): a mark of one track says nothing of another on its clock.
   - An item at the last tick is read, live and closed; samples past it are refused when pushed. A track that cannot be finished does not keep
     its run from closing.
   - Where: `eventfull_store/src/{run_cursor,readers}.rs`.
-  - Tested: `eventfull_store/tests/it/{run_cursor,coverage,last_tick}.rs`; the first has the measurement too.
+  - Tested: `eventfull_store/tests/it/{run_cursor,coverage,last_tick}.rs`, the first has the measurement too; `eventfull_feed_store/tests/it/pruned.rs`.
 - 🚧 **FEED-5 store-source**
   - `StoreSource` sends tracks of runs with the definitions they need, clocks and tracks renumbered for the feed; the numbers hold
     over a resume, and a source made after a restart gives the same.

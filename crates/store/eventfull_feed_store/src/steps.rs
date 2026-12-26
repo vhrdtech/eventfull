@@ -316,6 +316,7 @@ impl Steps {
         let left_out = match &items.what {
             CursorHeld::Skipped => Some(GapCause::FellBehind),
             CursorHeld::Dropped => Some(GapCause::MemoryLimit),
+            CursorHeld::Pruned => Some(GapCause::Removed),
             CursorHeld::Missing => Some(GapCause::Damaged),
             CursorHeld::End | CursorHeld::Chunk(_) | CursorHeld::Events(_) | CursorHeld::Samples(_) => None,
         };
@@ -414,7 +415,7 @@ fn held(form: &Arc<TrackForm>, items: CursorItems, first_item: ItemNum) -> Resul
             let grid = move_grid(open.grid(), by, &form)?;
             Step::Samples { form, first_item, grid, values, flags }
         }
-        CursorHeld::End | CursorHeld::Skipped | CursorHeld::Dropped | CursorHeld::Missing => {
+        CursorHeld::End | CursorHeld::Skipped | CursorHeld::Dropped | CursorHeld::Pruned | CursorHeld::Missing => {
             unreachable!("they hold no items, and were given before")
         }
     })
