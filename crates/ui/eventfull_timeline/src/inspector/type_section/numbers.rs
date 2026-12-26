@@ -1,4 +1,4 @@
-//! The Structure tab of a track whose items name no type of their own: the numbers of a series or a grid, bytes, a
+//! The Structure tab of a track whose items have no type to show: the numbers of a series or a grid, bytes, a
 //! format of another program.
 
 use egui::Ui;
@@ -45,7 +45,10 @@ impl NumbersPage {
             }
             ItemsOwned::RawBytes => (("raw bytes".to_owned(), "the track names no type"), Vec::new()),
             ItemsOwned::WireWeaver { api, .. } => (
-                (api.crate_id.clone(), "a stream of this crate's API: the track does not name the type of an item"),
+                (
+                    api.crate_id.clone(),
+                    "the track does not name the type of an item, and no definition here tells it by its path",
+                ),
                 Vec::new(),
             ),
             ItemsOwned::Foreign(f) => {

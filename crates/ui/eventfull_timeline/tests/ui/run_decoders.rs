@@ -57,11 +57,10 @@ fn a_lane_of_two_runs_names_each_mark_from_its_run() {
     assert_eq!(counted.0.load(Ordering::Relaxed), 2, "not again on the frames after");
 }
 
-/// The host gives no bundle and the track names no item type: the run's bundle and the track's path tell it.
-#[test]
-fn a_recorded_streams_values_show_by_its_runs_bundle() {
+/// The texts of the lane of the track `write` writes, its first items in the window.
+fn lane_texts(write: impl FnOnce(&eventfull_store::Store) -> TrackId) -> Vec<String> {
     let sample = SampleStore::new(2).expect("sample store");
-    let (_, level) = eventfull_samples::streams::write_run(&sample.store).expect("the run");
+    let track = write(&sample.store);
     let mut state = state_of(sample);
     let clock = eventfull_samples::ns_clock().expect("clock");
     let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(-5e-9), FloatSecs::of(130e-9)).expect("window");
@@ -70,9 +69,23 @@ fn a_recorded_streams_values_show_by_its_runs_bundle() {
     settle(&mut h, 8);
 
     let t = h.state().timeline.as_ref().expect("timeline");
-    let Some(Body::Events(lane)) = t.body(level) else {
-        panic!("laid out: {:?}", t.lane_error(level))
+    let Some(Body::Events(lane)) = t.body(track) else {
+        panic!("laid out: {:?}", t.lane_error(track))
     };
-    let texts: Vec<&str> = lane.labels.iter().map(|l| lane.text(l)).collect();
+    lane.labels.iter().map(|l| lane.text(l).to_owned()).collect()
+}
+
+/// The host gives no bundle and the track names no item type: the run's bundle and the track's path tell it.
+#[test]
+fn a_recorded_streams_values_show_by_its_runs_bundle() {
+    let texts = lane_texts(|store| eventfull_samples::streams::write_run(store).expect("the run").1);
     assert_eq!(texts, ["level 300", "level 301", "level 65\u{2009}535"]);
+}
+
+/// The same for a property: an observed voltage reads in volts, not as bytes.
+#[test]
+fn a_recorded_propertys_values_show_with_their_unit() {
+    let units = crate::inspector::exact_units();
+    let texts = lane_texts(|store| eventfull_samples::streams::write_voltages(store, units).expect("the run").1);
+    assert_eq!(texts, ["3.30 V", "3.25 V", "\u{2212}1.50 V"]);
 }

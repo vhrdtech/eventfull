@@ -208,7 +208,7 @@ fn a_burst_has_units_and_places() {
 #[test]
 fn a_burst_is_kept_with_the_numbers_it_names() {
     let burst = burst();
-    let record = burst.record(burst.entry()).expect("its entry");
+    let record = burst.record(burst.entry().expect("an entry")).expect("its entry");
     assert_eq!((record.name.as_str(), record.krate), ("Burst", 0));
     assert!(matches!(
         record.kind,
@@ -240,11 +240,11 @@ fn a_burst_is_kept_with_the_numbers_it_names() {
     assert!(around.types.get() > 100);
 
     let index = record_fields(&record).iter().position(|f| f.name.as_deref() == Some("energy")).expect("above");
-    let text = burst.field_text(burst.entry(), FieldAt::Struct(index)).expect("its text");
+    let text = burst.field_text(burst.entry().expect("an entry"), FieldAt::Struct(index)).expect("its text");
     assert!(text.text.contains("ident: Some(") && text.text.contains("\"energy\"") && !text.cut, "{}", text.text);
     assert!(
         burst
-            .entry_text(burst.entry())
+            .entry_text(burst.entry().expect("an entry"))
             .is_some_and(|whole| whole.text.contains("\"Burst\"") && whole.text.len() > text.text.len())
     );
 }
@@ -346,16 +346,21 @@ fn an_enum_shows_its_variants() {
         "both take two bytes"
     );
 
-    let record = differ.record(differ.entry()).expect("its entry");
+    let record = differ.record(differ.entry().expect("an entry")).expect("its entry");
     let RecordKind::Enum { repr, variants, .. } = &record.kind else {
         panic!("no enum")
     };
     assert_eq!(*repr, Repr::UNib32);
     let kept: Vec<_> = variants.iter().flat_map(|v| &v.fields).map(|f| (f.name.clone(), f.kept.to_string())).collect();
     assert_eq!(kept, [(None, "U16".to_owned()), (Some("len".to_owned()), "U8".to_owned())]);
-    let text = differ.field_text(differ.entry(), FieldAt::Variant { variant: 1, field: 0 }).expect("its text");
+    let text = differ
+        .field_text(differ.entry().expect("an entry"), FieldAt::Variant { variant: 1, field: 0 })
+        .expect("its text");
     assert!(text.text.contains("\"len\""));
-    assert!(differ.field_text(differ.entry(), FieldAt::Struct(0)).is_none(), "an enum has no fields of its own");
+    assert!(
+        differ.field_text(differ.entry().expect("an entry"), FieldAt::Struct(0)).is_none(),
+        "an enum has no fields of its own"
+    );
 }
 
 #[test]
@@ -390,7 +395,7 @@ fn an_optional_field_says_what_it_holds_and_since_when() {
     assert_eq!((gap.since, gap.default.as_deref()), (Some(WireVersion::new(1, 3)), Some("None")));
     assert_eq!(gap.docs, ["Time to the one before."]);
 
-    let record = saved.record(saved.entry()).expect("its entry");
+    let record = saved.record(saved.entry().expect("an entry")).expect("its entry");
     let kept = record_fields(&record).last().expect("gap");
     assert_eq!(
         (kept.kept.to_string().as_str(), kept.reads_as.as_str(), kept.since),
@@ -509,8 +514,8 @@ fn a_recursive_type_ends_where_it_repeats() {
     };
     assert_eq!((again.name.as_str(), &again.shape), ("Node", &Shape::Recursive));
     assert!(!tree.cut, "nothing is missing");
-    let record = saved.record(saved.entry()).expect("its entry");
-    assert_eq!(record.names.iter().map(|n| n.no).collect::<Vec<_>>(), [saved.entry()]);
+    let record = saved.record(saved.entry().expect("an entry")).expect("its entry");
+    assert_eq!(record.names.iter().map(|n| n.no).collect::<Vec<_>>(), [saved.entry().expect("an entry")]);
 }
 
 #[test]
@@ -751,15 +756,15 @@ fn a_huge_record_is_cut() {
         .map(|i| field(&format!("a_field_with_a_long_name_to_fill_the_text_{i:0200}"), TypeOwned::Bool))
         .collect();
     let of_many = saved("Many", vec![TypeOwned::Struct(structure("Many", many))], &[]);
-    let record = of_many.record(of_many.entry()).expect("its entry");
+    let record = of_many.record(of_many.entry().expect("an entry")).expect("its entry");
     assert!(record.cut);
     assert_eq!(record_fields(&record).len(), RECORD_ROWS_MAX);
-    let text = of_many.entry_text(of_many.entry()).expect("its text");
+    let text = of_many.entry_text(of_many.entry().expect("an entry")).expect("its text");
     assert_eq!((text.cut, text.text.len()), (true, RECORD_TEXT_BYTES_MAX));
 
     let wide = TypeOwned::Tuple(vec![TypeOwned::Bool; KEPT_TYPES_MAX + 10]);
     let of_wide = saved("Wide", vec![TypeOwned::Struct(structure("Wide", vec![field("all", wide)]))], &[]);
-    let record = of_wide.record(of_wide.entry()).expect("its entry");
+    let record = of_wide.record(of_wide.entry().expect("an entry")).expect("its entry");
     let kept = &record_fields(&record).first().expect("all").kept;
     assert!(record.cut && kept.cut && kept.to_string().ends_with(".."));
     assert!(of_wide.record(EntryNo(99)).is_none());

@@ -3769,6 +3769,7 @@ dependencies = [
  "ve_theme",
  "web-time",
  "ww_api",
+ "ww_self",
  "ww_snapshots",
  "ww_tape",
  "ww_version",

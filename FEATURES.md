@@ -2084,12 +2084,15 @@ checked against the code on 3 Dec 2026.
     `Described`. The host's bundles serve a run that carries none, by hash, then by wire version (CORE-211).
   - A stream track that names no item type decodes too: its path finds the stream in the bundle, array indices stepped
     over. A bare value reads by the stream's name, "level 300"; a named type takes its registered decoder.
+  - The track of an observed property is read the same way: its items are the property's values, "3.30 V".
+  - The inspector's Type section, the query and a field (`eventfull_field::Field`) find the type by the path too.
   - A run's bundle is decoded once and shared by the `Decoders`' clones, told apart by its bytes, not its hash alone.
   - Where: `eventfull_field/src/stream.rs` (`stream_item`, `known_stream`); `eventfull_view/src/decode/mod.rs`,
-    `run_bundles.rs`; `eventfull_timeline/src/widget/reads.rs`; sample `eventfull_samples/src/streams.rs`.
+    `run_bundles.rs`; `SavedType::of_items` in `inspect/type_tree/mod.rs`; `eventfull_timeline/src/widget/reads.rs`; sample `eventfull_samples/src/streams.rs`.
   - Tested: `eventfull_view/src/decode/stream_tests.rs`; `eventfull_timeline/tests/ui/run_decoders.rs`
-    (`a_recorded_streams_values_show_by_its_runs_bundle`).
-  - Open: a filter, rate or histogram over a field (`eventfull_field::Field`) still refuses a track without an item type.
+    (`a_recorded_streams_values_show_by_its_runs_bundle`, `a_recorded_propertys_values_show_with_their_unit`),
+    `inspector.rs` (`a_propertys_type_is_told_by_its_path_on_both_tabs`).
+  - Open: a filter, rate or histogram has no field for an item that is a number itself.
 - ✅ **TL-94 bins-first-build**
   - `BinCache::set_budget` limits a first build; lanes with tiles pending draw store segments
     (`EventLane::bins_pending`).

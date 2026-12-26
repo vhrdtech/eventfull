@@ -265,6 +265,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - Breaking: `KeyOf` and `LaneDecoder::key` answer `Keyed` in place of `bool`; use `Keyed::from(bool)` (TL-375).
 - Breaking: `Group` has `summary` and `waits`, `GroupCard` has `summary`; literals without `..Default` need them (TL-375).
+- **Breaking:** `SavedType::entry` is None for a built-in type; `SavedType::of_items` finds a type by name or path (TL-93).
 - `Runs::replace` takes lists of runs; `Ended::runs` and `View::runs` replace `run` (MOD-20).
 - `StoreRuns` writes with `StoreOutput` instead of `StoreSink`; name the outputs' store by `with_output` where it is another (MOD-20).
 - A pipeline program's status counts an item as done only once its output arrived (MOD-20).
@@ -366,6 +367,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- The track of an observed property shows its values with their unit, not as bytes, in old projects too (TL-93).
+- The inspector shows a type told by the track's path, on both tabs (TL-93).
+- `Field` and `numbers_of` read the items of a track whose type is told by its path (TL-93).
 - `items!` names a type by its public path, so items of a private module show by look and fields (MOD-18).
 - `stop` ends a pipeline program's job that waits for a silent input (MOD-20).
 - A pipeline program cannot put out a track it did not plan, or hang a job before its feed (MOD-20).

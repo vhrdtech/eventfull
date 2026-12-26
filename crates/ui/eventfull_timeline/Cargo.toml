@@ -59,6 +59,7 @@ shrink_wrap = { workspace = true, features = ["std"] }
 # The definitions a program embeds, and a type named without one (tests/ui/inspector.rs)
 ww_api = { workspace = true, features = ["std"] }
 ww_snapshots = { workspace = true }
+ww_self = { workspace = true }
 ww_version = { workspace = true, features = ["std"] }
 
 [lints]

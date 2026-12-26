@@ -39,7 +39,7 @@ const DEPTH_MAX: usize = 6;
 pub(super) struct Fields {
     bundle: Arc<ApiBundleOwned>,
     ty: TypeOwned,
-    /// The type's path, or the name of the stream of a type without one.
+    /// The type's path, or the name of the stream or property of a type without one.
     path: String,
     /// The revision the items are of, where `bundle` is not the one they name.
     stored_at: Option<StoredAt>,
@@ -50,7 +50,7 @@ impl Fields {
         Self { bundle, ty, path: path.to_owned(), stored_at }
     }
 
-    /// The items of the stream `item`, called by their type's name where it has one, else by the stream's.
+    /// The items of the stream or property `item`, called by their type's name where it has one, else by its own.
     pub(super) fn of_stream(bundle: Arc<ApiBundleOwned>, item: StreamItem<'_>, stored_at: Option<StoredAt>) -> Self {
         let mut fields = Self::new(bundle, item.ty.clone(), item.name, stored_at);
         if let Some(ty) = fields.item_type() {

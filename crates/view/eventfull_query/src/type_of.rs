@@ -91,7 +91,7 @@ pub(crate) fn answer(view: &View<'_>, args: &TypeArgs) -> Result<TypeAnswer, Que
         track: chosen.name.clone(),
     };
     let known = view.decoders().known_types();
-    let saved = ty.map(|ty| SavedType::read(ty, &chosen.described.bundles, known)).transpose();
+    let saved = SavedType::of_items(&chosen.def.items, &chosen.described.bundles, known);
     let saved = saved.map_err(|e| QueryError::Nothing(text::line(&format!("the type does not read: {e}"))));
     let Some(saved) = saved? else {
         return match args.record {
@@ -103,7 +103,7 @@ pub(crate) fn answer(view: &View<'_>, args: &TypeArgs) -> Result<TypeAnswer, Que
         FoundIn::Project(_) => "file",
         FoundIn::Known(_) => "program",
     });
-    out.entry = Some(saved.entry().0);
+    out.entry = saved.entry().map(|no| no.0);
     if let Some(no) = args.record {
         let kept = saved.entry_text(EntryNo(no));
         let kept = kept.ok_or_else(|| QueryError::Argument {
