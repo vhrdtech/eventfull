@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use eventfull_core::{ShownHint, TrackId};
-use ww_tape::{Dimension, track_id};
+use ww_tape::{Dimension, TrackKey, track_id};
 
 use super::{TrackFacts, TrackShape, Tracks};
 use crate::apart::LaneTrack;
@@ -55,7 +55,7 @@ pub(crate) fn field_id(track: TrackId, path: &str) -> TrackId {
     if path.is_empty() {
         track
     } else {
-        TrackId(track_id(track.0, [Dimension { name: FIELD_DIMENSION, value: path }]))
+        TrackId(track_id(TrackKey::new(track.0), [Dimension { name: FIELD_DIMENSION, value: path }]).get())
     }
 }
 
