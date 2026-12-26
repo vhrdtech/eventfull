@@ -430,6 +430,18 @@ fn length_number(input: &OverviewInput<'_>, totals: &Totals) -> Number {
     }
 }
 
+/// `line` with what is in an item of type `tree`: the names of its parts, else the type's own.
+fn tree_line(tree: &TypeTree, line: Line) -> Line {
+    match parts_of(tree) {
+        Some((names, ..)) if !names.is_empty() => Line {
+            note: more_text(names.len()).unwrap_or_default(),
+            badges: names.into_iter().take(NAMES_MAX).map(str::to_owned).collect(),
+            ..line
+        },
+        _ => Line { value: tree.root.name.clone(), ..line },
+    }
+}
+
 /// The names of the parts of an item, and what one and many are called; None for a type without named parts.
 fn parts_of(tree: &TypeTree) -> Option<(Vec<&str>, &'static str, &'static str)> {
     match &tree.root.shape {
@@ -545,15 +557,10 @@ fn type_line(input: &OverviewInput<'_>, absent: &mut Vec<String>) -> Line {
                 absent.push(format!("The file does not hold the definition of {}.", type_name(t)));
                 return Line { value: last_name(&t.path).to_owned(), ..line };
             };
-            match parts_of(tree) {
-                Some((names, ..)) if !names.is_empty() => Line {
-                    note: more_text(names.len()).unwrap_or_default(),
-                    badges: names.into_iter().take(NAMES_MAX).map(str::to_owned).collect(),
-                    ..line
-                },
-                _ => Line { value: tree.root.name.clone(), ..line },
-            }
+            tree_line(tree, line)
         }
+        // told by its path
+        ItemsOwned::WireWeaver { .. } if let Some(tree) = input.tree => tree_line(tree, line),
         _ => Line { value: super::words::item_type_name(input.def), ..line },
     }
 }

@@ -292,6 +292,17 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     Ok((texts.list_since(start), held))
 }
 
+/// The text of a lane's one `value` at the cursor, a dash in its place without one, into `texts`; its reading into
+/// `reads`. A whole number without a unit takes the lane's digits too: a field says nothing of what it counts.
+pub(super) fn one_text(value: Option<f64>, forms: &mut Forms<'_>, (texts, reads): (&mut Texts, &mut Vec<Reading>)) -> TextList {
+    let start = texts.list_start();
+    let digits = forms.of(0, [value, None], None);
+    reads.clear();
+    reads.push(Reading { value, digits: Some((digits, digits)) });
+    texts.list_fmt(format_args!("{}", digits.maybe_shown(value, forms.unit)));
+    texts.list_since(start)
+}
+
 /// A lane of bits' value at the cursor: the sample `a`, or `a` and `b` where the cursor lies between the two; a dash
 /// without one.
 fn bits_shown(a: Option<f64>, b: Option<f64>) -> impl fmt::Display {

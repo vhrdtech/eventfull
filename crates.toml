@@ -94,6 +94,10 @@ eventfull_reader_api = { layer = "model", no_std = true, wasm = true, desc = "Th
     "eventfull_module_api",
     "eventfull_table_api",
 ] }
+eventfull_show_api = { layer = "model", no_std = true, wasm = true, desc = "The contract for showing the items of a track in eventfull: a batch of items with their type in, a label, a colour, a row, a value and details for each out, and the summary of a group", deps = [
+    "eventfull_look",
+    "eventfull_module_api",
+] }
 eventfull_sound = { layer = "model", no_std = true, wasm = true, desc = "Sound for eventfull: interleaved sound buffers, their shape, audio stream info and the SoundRead contract", deps = [
     "eventfull_time",
 ] }
@@ -254,6 +258,7 @@ eventfull_view = { layer = "view", desc = "The view model of eventfull without e
     "eventfull_field",
     "eventfull_look",
     "eventfull_picture",
+    "eventfull_show_api",
     "eventfull_spread",
     "eventfull_store",
     "eventfull_time",
@@ -331,6 +336,9 @@ eventfull_chart_program = { layer = "modules", desc = "The main of a chart modul
     "eventfull_module",
     "eventfull_module_api",
     "eventfull_table_api",
+] }
+eventfull_export_arrow = { layer = "modules", wasm = true, desc = "Arrow files for the exports of eventfull: samples as they were recorded and events with typed columns, runs and gaps told", deps = [
+    "eventfull_export_module",
 ] }
 eventfull_export_can = { layer = "modules", wasm = true, desc = "CAN logs for the exports of eventfull: frames of one or more buses as candump, ASC and pcapng", deps = [
     "eventfull_export_module",

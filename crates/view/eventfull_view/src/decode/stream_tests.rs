@@ -1,16 +1,27 @@
-//! Items of a WireWeaver stream whose track names no item type, decoded by its path in a bundle.
+//! Items of a WireWeaver stream or property whose track names no item type, decoded by its path in a bundle.
 
 use std::sync::Arc;
 
 use eventfull_datagen::{bundled, revised};
 use eventfull_samples::store::SampleStore;
-use eventfull_samples::streams::{LEVEL, LEVELS, MSGS, bundle, items, write_run};
+use eventfull_samples::streams::{
+    COUNT, LEVEL, LEVELS, MICROVOLTS, MSGS, VOLTAGE, bundle, items, metered, metered_items, write_run, write_voltages,
+};
 use shrink_wrap::prelude::*;
+use ww_self::ApiBundleOwned;
 use ww_self::signature::api_hash;
 use ww_tape::{ItemsOwned, WireVersion};
 
 use super::{DecoderKind, Decoders, ItemType, RunAt, TrackDecoder};
 use crate::Texts;
+
+static SNAPSHOTS: ww_snapshots::Set = ww_api::snapshot_set!();
+
+/// The definitions of `exact_units`.
+fn units() -> &'static ApiBundleOwned {
+    let version = SNAPSHOTS.versions().find(|v| v.crate_id == "exact_units").expect("built with exact_units");
+    SNAPSHOTS.get(&version).expect("its bundle")
+}
 
 const WIRE: Option<WireVersion> = Some(bundled::WIRE);
 
@@ -121,4 +132,34 @@ fn two_runs_bundles_of_one_hash_stay_apart() {
     assert_eq!(kind(bundle(WIRE)), DecoderKind::Fields);
     assert_eq!(kind(bundled::bundle()), DecoderKind::Bytes, "no streams in this one");
     assert_eq!(kind(b"no bundle".to_vec()), DecoderKind::Bytes);
+}
+
+/// A property's items are its values, told by its path as a stream's are: a quantity with its unit, a plain number.
+#[test]
+fn a_property_decodes_by_its_path() {
+    let bytes = metered(units());
+    let decoders = given(&bytes);
+    let of = |path: &[u32]| decoders.for_track(&metered_items(&api_hash(&bytes), path));
+    let volts = MICROVOLTS[0].to_ww_bytes_owned().expect("encodes");
+    assert_eq!(of(&VOLTAGE).kind(), DecoderKind::Fields);
+    assert_eq!(label(&of(&VOLTAGE), &volts), "3.30 V");
+    let mut card = super::Tooltip::default();
+    of(&VOLTAGE).tooltip(&volts, 0, &mut card);
+    assert!(card.items().any(|item| item.lines().any(|(_, value)| value == "3.300 V")), "the card says volts");
+    assert_eq!(of(&VOLTAGE).number(&volts, 0, ""), Some(3.3));
+    assert_eq!(label(&of(&COUNT), &level()), "count 300");
+    assert_eq!(of(&[0, 2]).kind(), DecoderKind::Bytes, "a channel is no property");
+}
+
+/// A project of before holds the bundle and the path, so its voltages read as they are.
+#[test]
+fn a_recorded_propertys_values_decode_by_its_runs_bundle() {
+    let s = SampleStore::new(1).expect("a store");
+    let (run, track) = write_voltages(&s.store, units()).expect("the run");
+    let held = s.store.read_run(run).expect("opens");
+    let described = s.store.described(run).expect("described");
+    let d = Decoders::default().for_run_track(&described.track_by_id(track).expect("the track").items, RunAt::new(run, &held));
+    let reads = held.chain_of(track).event_reads(track).expect("events");
+    let volts: Vec<_> = reads.iter_items(0..3).map(|i| d.number(&i.expect("an item").payload, 0, "")).collect();
+    assert_eq!(volts, [Some(3.3), Some(3.25), Some(-1.5)]);
 }

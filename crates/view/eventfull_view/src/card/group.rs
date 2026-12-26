@@ -10,7 +10,7 @@ use eventfull_time::{Clock, TickSpan};
 use super::text::apart;
 use super::{Mark, Tone};
 use crate::amount::item_rate;
-use crate::decode::{Group, GroupKind};
+use crate::decode::{Group, GroupKind, SummaryRow};
 use crate::digits::group_digits;
 use crate::events::Severity;
 use crate::time_text::duration_on;
@@ -62,6 +62,8 @@ pub struct GroupCard {
     pub kinds: Vec<KindRow>,
     /// The gaps or the levels of a group of one kind.
     pub fields: Vec<GroupField>,
+    /// What the decoder says of the items together, of the whole group also where the card tells a part (TL-375).
+    pub summary: Vec<SummaryRow>,
     /// The whole group, where the card tells the part of it at the pointer ([Self::lit]).
     pub whole: Option<WholeGroup>,
     /// How far the item nearest the pointer is, where none is in its reach: "3.2 ms earlier"; empty where one is.
@@ -98,6 +100,7 @@ impl GroupCard {
                 time,
                 kinds: Vec::new(),
                 fields: fields(group, clock),
+                summary: group.summary.clone(),
                 ..Self::default()
             };
         }
@@ -109,6 +112,7 @@ impl GroupCard {
                 key,
                 time,
                 fields: fields(group, clock),
+                summary: group.summary.clone(),
                 ..Self::default()
             };
         }
@@ -117,6 +121,7 @@ impl GroupCard {
             key: kinds_text(group),
             time,
             kinds: rows(&group.kinds, at_least(group), |k| k.count),
+            summary: group.summary.clone(),
             ..Self::default()
         }
     }
@@ -160,6 +165,8 @@ impl GroupCard {
                 says: format!("of {}{long}", group_digits(whole.count)),
                 time: whole.span,
             }),
+            // of the whole group: an answer for each move of the pointer would come too late
+            summary: whole.summary.clone(),
             far: String::new(),
         }
     }

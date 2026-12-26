@@ -101,6 +101,7 @@ eventfull_scenarios_ui = { path = "crates/apps/eventfull_scenarios_ui" }
 eventfull_samples = { path = "crates/fixtures/eventfull_samples" }
 eventfull_series_op = { path = "crates/store/eventfull_series_op" }
 eventfull_selfperf = { path = "crates/store/eventfull_selfperf" }
+eventfull_show_api = { path = "crates/model/eventfull_show_api" }
 eventfull_sound = { path = "crates/model/eventfull_sound" }
 eventfull_spread = { path = "crates/store/eventfull_spread" }
 eventfull_step_api = { path = "crates/model/eventfull_step_api" }
@@ -152,6 +153,10 @@ flate2 = { version = "1.1", default-features = false, features = ["rust_backend"
 calamine = { version = "0.40", default-features = false }
 # FLAC written in pure Rust, in eventfull_export_sound only
 flac-codec = { version = "1.3", default-features = false }
+# Arrow IPC files (eventfull_export_arrow only), pure Rust, not compressed. The version is the one of the consumers' Python package
+arrow-array = { version = "60.3", default-features = false }
+arrow-ipc = { version = "60.3", default-features = false }
+arrow-schema = { version = "60.3", default-features = false }
 # Reads the NumPy export back in its tests, as another implementation
 npyz = { version = "0.9", default-features = false }
 # Reads the value change dump back in its tests, as another implementation

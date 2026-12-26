@@ -154,7 +154,7 @@ checked against the code on 3 Dec 2026.
   - `MapFit` fits pairs of ticks seen on both clocks (a capture's frames and their arrival) into continuous segments
     within an error bound, the nominal rate kept where the pairs allow; a producer pushes them to a map track.
     Where: `eventfull_time/src/map/fit.rs`. Tested: its unit tests; `eventfull_packets/tests/it/host_map.rs`.
-  - Where: `eventfull_store/src/catalogue.rs`, `timeline.rs`; eventfull_view `ruler/clock.rs`; TL-23 the widget side.
+  - Where: `eventfull_store/src/catalogue/mod.rs`, `timeline.rs`; eventfull_view `ruler/clock.rs`; TL-23 the widget side.
   - A series lane draws through a map from its clock to the axis' (`SeriesLaneInput::map`), each piece by its own
     segment, a replay twice (`eventfull_view/src/series/through.rs`, tested in `tests/it/series_through.rs`).
   - Event and state lanes draw through a two-way map to the axis' clock (`EventLaneInput::map`); an item in a gap of
@@ -251,6 +251,14 @@ checked against the code on 3 Dec 2026.
     spectrogram, as an array of time and frequency with the places of both axes.
   - Where: `crates/modules/eventfull_export_npy`.
   - Tested: `eventfull_export_npy/tests/it/`, read back by another parser.
+- ✅ **CORE-244 export-arrow**
+  - Samples or events as an Arrow IPC file, not compressed, so Polars, pandas and DuckDB can map it into memory.
+  - Stored numbers stay as they are, with the scale and unit in the field's metadata; 24 bits are in 32.
+  - Runs stand apart: a column says the run, no batch holds two, and runs with other columns are refused. A gap is a jump of
+    the frame's number, and the footer lists it.
+  - Batches have at most 65,536 rows. The metadata names the runs, their devices, clocks and facts.
+  - Where: `crates/modules/eventfull_export_arrow`; its README lists the metadata.
+  - Tested: `eventfull_export_arrow/tests/it/`, read back by the reader of the arrow crates.
 - ✅ **CORE-230 export-modules**
   - One contract for every export format, in the app or in a program of its own: `check` names files and losses, `begin`,
     `write` a block, `finish`, `take`, `cancel`. A module answers with bytes; the app alone touches files.
@@ -559,7 +567,7 @@ checked against the code on 3 Dec 2026.
     the newest defining layer.
   - A lane's name says what tells it from others of its label: a result has the input's own dimension, `(file=ice.wav)`, and
     the input's key only where nothing else differs.
-  - Where: `eventfull_store/src/catalogue.rs`.
+  - Where: `eventfull_store/src/catalogue/mod.rs`.
   - Tested: `tests/it/catalogue.rs`.
 - ✅ **CORE-112 producer-hints**
   - `RunWriter::hint` gives a track `TrackHints` (place, shown, size class) before it is added, written as a
@@ -1509,6 +1517,10 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/series.rs`, `open_series.rs`, `read/series_flags.rs`, `read/grid/flags.rs`; `eventfull_feed/src/flags.rs`.
   - Tested: `eventfull_store/tests/it/series_flags.rs`; `eventfull_feed/tests/it/` (`cut.rs`, `writer.rs`, `pump.rs`,
     `refuse/blocks.rs`); `eventfull_feed_store/tests/it/reader.rs`.
+- ✅ **CORE-245 late-items-after-a-reopen**
+  - `Store::read_relations` finds a run's backfill run in a project opened again, to write or to read, by the id its
+    record gives and the store's note. One that does not read is an error.
+  - Where: `eventfull_store/src/store.rs` (`backfill_run_of`); CORE-71. Tested: `eventfull_store/tests/it/relations.rs`.
 
 ## Timeline widget (`TL`)
 
@@ -2078,12 +2090,15 @@ checked against the code on 3 Dec 2026.
     `Described`. The host's bundles serve a run that carries none, by hash, then by wire version (CORE-211).
   - A stream track that names no item type decodes too: its path finds the stream in the bundle, array indices stepped
     over. A bare value reads by the stream's name, "level 300"; a named type takes its registered decoder.
+  - The track of an observed property is read the same way: its items are the property's values, "3.30 V".
+  - The inspector's Type section, the query and a field (`eventfull_field::Field`) find the type by the path too.
   - A run's bundle is decoded once and shared by the `Decoders`' clones, told apart by its bytes, not its hash alone.
   - Where: `eventfull_field/src/stream.rs` (`stream_item`, `known_stream`); `eventfull_view/src/decode/mod.rs`,
-    `run_bundles.rs`; `eventfull_timeline/src/widget/reads.rs`; sample `eventfull_samples/src/streams.rs`.
+    `run_bundles.rs`; `SavedType::of_items` in `inspect/type_tree/mod.rs`; `eventfull_timeline/src/widget/reads.rs`; sample `eventfull_samples/src/streams.rs`.
   - Tested: `eventfull_view/src/decode/stream_tests.rs`; `eventfull_timeline/tests/ui/run_decoders.rs`
-    (`a_recorded_streams_values_show_by_its_runs_bundle`).
-  - Open: a filter, rate or histogram over a field (`eventfull_field::Field`) still refuses a track without an item type.
+    (`a_recorded_streams_values_show_by_its_runs_bundle`, `a_recorded_propertys_values_show_with_their_unit`),
+    `inspector.rs` (`a_propertys_type_is_told_by_its_path_on_both_tabs`).
+  - Open: a filter, rate or histogram has no field for an item that is a number itself.
 - ✅ **TL-94 bins-first-build**
   - `BinCache::set_budget` limits a first build; lanes with tiles pending draw store segments
     (`EventLane::bins_pending`).
@@ -2699,6 +2714,18 @@ checked against the code on 3 Dec 2026.
     lines; the few strokes of every frame); kittests `eventfull_timeline/tests/ui/xy_long.rs`; `xy::beam::tests`;
     `eventfull_view/tests/it/xy.rs`.
   - Open: the frame time on a fast GPU is not measured.
+- ✅ **TL-375 shown-by-host**
+  - A track is shown by whatever the host asks: a script, a module, a decoder built in (`Decoders::show_track`, `ShownBy`, `ShowHost`). It
+    speaks the contract of MOD-26.
+  - The items a lane wants to draw are gathered and asked for in one call per batch. Answers are kept by the bytes and flags of an item.
+  - Drawing never waits: an item without an answer has its plain fields, and the lane is laid out again when the answer is there.
+    `Timeline::settled` is false until then, so a picture waits.
+  - The answer gives a lane its labels, colours, severities of items drawn alone, and rows by name; the cards their title, value and rows.
+    A group's card has the host's summary of its first 256 items.
+  - The first failure ends it: all items have their plain fields again, and the lane's head says `plain fields` with the reason.
+  - Open: a severity from an answer shows only where an item is drawn alone; zoomed out, the item's own flags tell the errors.
+  - Where: `eventfull_view/src/decode/shown/`, `decode/lane.rs`; `eventfull_timeline/src/widget/{list,head,hovered}.rs`.
+  - Tested: `decode::shown::tests`; `eventfull_view/tests/it/{shown,rows}.rs`; kittests `eventfull_timeline/tests/ui/shown.rs`.
 - ✅ **TL-154 speed-sound**
   - Forward play above real time plays the sound at its own pitch: WSOLA in pure Rust, 40 ms frames, a 10 ms seek.
   - The sound clock counts the samples heard times the speed, so the picture keeps to the sound; backward has none.
@@ -2707,6 +2734,12 @@ checked against the code on 3 Dec 2026.
   - Tested: `stretch.rs` unit tests (period, level, channels, chunking); `tests/it/play.rs`
     `sound_faster_than_real_time_is_heard_at_the_clock`,
     `each_speed_keeps_the_picture_on_the_clock_and_forward_the_sound`.
+- ✅ **TL-376 wait-without-a-click**
+  - Play that waits at a live extent's end lets the last sample die away over 5 ms, and comes back over 5 ms.
+  - The fades are no sound heard: the playhead stands. A loop's end and a pause at a stretch's end have none.
+  - Where: `eventfull_player/src/audio.rs` (`Smooth`), `player.rs` (`tell_edge`); `PlayerSettings::hole_fade`.
+  - Tested: `eventfull_player/tests/it/live.rs`
+    `a_wait_at_the_live_edge_dies_away_and_comes_back_without_a_step`.
 - ✅ **TL-190 play-from-the-press**
   - Play on the sound moves the playhead on the wall clock from the press and joins the sound heard without a step.
   - The sound starts the device's latency ahead (`AudioOut::latency`, `Player::latency`); a gap closes at 10 %.
@@ -3403,7 +3436,7 @@ checked against the code on 3 Dec 2026.
     reads, so its badge never draws and its missing project shows only in another lane's opener (TL-204).
   - Plan: a lane for it as an expected lane is drawn (TL-171), its head named from the project's entries, with the
     badge; and a project-level list of references outside any lane.
-  - Where: `eventfull_store/src/catalogue.rs` (`refresh`), `eventfull_timeline/src/widget/expected.rs`.
+  - Where: `eventfull_store/src/catalogue/mod.rs` (`refresh`), `eventfull_timeline/src/widget/expected.rs`.
 - ✅ **TL-206 hover-pick**
   - Zoomed in, the pointer picks the one item drawn under it: an item alone drawn at least the pick length long (6 pt,
     `Layout::pick_min_px`, set in the view settings) lights alone, its card and the host's links (`Timeline::hovered`)
@@ -3494,7 +3527,7 @@ checked against the code on 3 Dec 2026.
   - Why: spectrograms of ice-crackle recordings (P2654) over time and frequency (P2555#6dec-1723b).
   - Where: `eventfull_view/src/heatmap/` (`layout_into`, `HeatmapLane`, `LevelRange`, `ColourMap`, `grid_neighbours`,
     `grid_nearest`); `eventfull_timeline/src/heatmap.rs` (texture, head axis), `widget/heat.rs` (head axis, hover),
-    `widget/reads.rs` (`Readers::heatmap`); `eventfull_store/src/catalogue.rs` (`TrackShape::Grid`).
+    `widget/reads.rs` (`Readers::heatmap`); `eventfull_store/src/catalogue/mod.rs` (`TrackShape::Grid`).
   - Tested: `eventfull_view/tests/it/heatmap.rs` over `eventfull_samples::grid::chirp_run`; `heatmap_levels.rs`
     `a_short_spectrogram_takes_its_range_from_its_levels` (live and closed, both precisions);
     `eventfull_timeline/tests/ui/heatmap.rs` over `SampleStore::with_spectrogram` (snapshots `heatmap_lane`,
@@ -4526,8 +4559,16 @@ that model; the new viewer starts here.
   - Where: `eventfull_view/src/lanes.rs`, `layout.rs`.
   - Tested: `eventfull_view/tests/it/placement.rs` (`child_levels_past_nest_max_fold_into_the_deepest_shown`).
   - Open: a depth control, folded error flags, compound items stepped into (CORE-7, CORE-38, CORE-47), layer selector.
-- 💡 **TRK-9 field-sub-lanes**
-  - A frame track opens into a sub-lane per decoded field; generalises TL-31.
+- 🚧 **TRK-9 field-sub-lanes**
+  - Numbers in the items of an events track draw as graphs, each a lane with its own unit and scale: a struct opens into
+    a group, a track of one number draws as its graph. Only a view splits (`Tracks::with_fields`); the store keeps one track.
+  - `Layout::numbers` asks for it (`Items` until a host sets it), `LaneDef::numbers` per track, "Numbers as" in the menu.
+  - Limits: `GRAPH_FIELDS_MAX` (64), `ARRAY_GRAPHS_MAX` (16); past `GRAPHS_SHOWN_MAX` (8) under a counted fold.
+  - `layout_items_into` lays a graph out from items and a path, without a timeline; it holds to the live edge.
+  - Where: `eventfull_store/src/catalogue/fields.rs`, `eventfull_view/src/{numbers,lanes}.rs`, `decode/graph.rs`,
+    `series/of_items/`, `eventfull_timeline/src/widget/{splits.rs,list/number.rs}`.
+  - Tested: `eventfull_view/tests/it/graphs.rs`, `eventfull_timeline/tests/ui/graphs.rs`; neither has run yet.
+  - Open: overlays with a graph (refused with the reason), a shape selected on a graph names the graph's lane.
 - 🚧 **TRK-10 layers-in-a-lane**
   - Overlay lanes (TRK-18, TL-97) draw other tracks' layers over a host, at most `SCALES_MAX` (2) scales.
   - Open: generic layer kinds with CSV import and export, a blend slider, hiding a layer in place. Would unify TL-20,
@@ -5274,7 +5315,7 @@ the same name was dropped (see below).
   - Open: a growing track; several tracks; filters; a "races" column of relations between rows; striping; comments per event or kind; back and forward (TL-27).
 - 📋 **TBL-2 track-overview-table**
   - A table and tree of the tracks: sizes, counts, errors, saving state, a blink on new events, data sources.
-  - Where: `TrackFacts` (`eventfull_store/src/catalogue.rs`) has kinds, clocks, relations; `EventReads::len` counts.
+  - Where: `TrackFacts` (`eventfull_store/src/catalogue/mod.rs`) has kinds, clocks, relations; `EventReads::len` counts.
 - 📋 **TBL-3 table-timeline-link**
   - Table and timeline linked both ways through API-1: select, reveal, hover, follow the view; tabs per item kind.
 - 📋 **TBL-4 fixed-position-table**
@@ -5637,6 +5678,15 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
     `eventfull_export_program/src/over_link.rs`, `eventfull_export_client/src/program/feed.rs`, `eventfull_export_iq/`.
   - Tested: `eventfull_export_testkit/src/check_blocks.rs`, which every such format passes; `eventfull_export_iq/tests/it/`, read back by the
     Python package `sigmf` where it is; `eventfull_export_trial/tests/it/blocks.rs` through a confined program, honest and hostile.
+- ✅ **MOD-26 show-contract**
+  - `eventfull_show_api`: how the items of a track are shown, asked in batches. A batch of at most 256 items with their type goes in. For
+    each item its label, short label, colour, severity, row, value and card rows come out. A second call sums up a group for its card.
+  - A decoder built in, a script and a module speak the same contract. The answer hangs on the items alone, so the app keeps it.
+  - Colours are names of the theme's six categories, never values.
+  - An answer is not trusted: `cleaned` refuses a wrong number of items or too many rows, and makes each text one line of a bounded length.
+  - Where: `eventfull_show_api/src/`; the app's side is TL-375.
+  - Tested: `eventfull_show_api/tests/it/`.
+  - Open: no kit and no client for modules that are programs yet; `ShowModuleApi` is their contract.
 - ✅ **MOD-27 film-export**
   - Frames and sound become an MP4 film with H.264 and AAC-LC in pure Rust. It grows on disk second by second, and `repair` finishes it after a crash.
     Data sound and voice are mixed for players and kept as tracks of their own. `Movie` reads single frames, `copy_with_mix` makes a copy to send.

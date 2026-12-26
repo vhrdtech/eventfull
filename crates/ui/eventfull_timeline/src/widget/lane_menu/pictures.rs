@@ -460,6 +460,16 @@ impl LanePicture {
             Line(&[[53, 85], [70, 102], [87, 85]]),
         ],
     );
+    /// A value axis that stands on zero.
+    pub(super) const WITH_ZERO: Self = Self::new(
+        [14, 14],
+        &[
+            Line(&[[20, 120], [120, 120]]),
+            Faint(&[[20, 20], [120, 20]]),
+            Line(&[[70, 105], [70, 32]]),
+            Line(&[[50, 50], [70, 30], [90, 50]]),
+        ],
+    );
     /// A value axis with zero in its middle.
     pub(super) const SYMMETRIC: Self = Self::new(
         [14, 14],

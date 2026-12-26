@@ -10,7 +10,7 @@ use ww_self::{ApiBundleOwned, FieldOwned, ItemEnumOwned, ItemStructOwned, TypeOw
 use ww_version::{FullVersionOwned, WireVersion};
 
 use super::layout::{Bits, Layout, Loose, Pos, Size, fields_of, has_flag_before, type_args};
-use super::record::{EntryNo, debug_text};
+use super::record::debug_text;
 use super::{NAME_BYTES_MAX, name_of};
 
 /// The most nodes of one tree.
@@ -170,11 +170,11 @@ impl At {
     }
 }
 
-/// The type at `entry` of `bundle`, a prepared one.
+/// The type `ty` of `bundle`, a prepared one.
 ///
 /// `stored` is the revision of the file's values where the bundle is a later one, and `named` the entries the bundle
 /// kept by name alone before the resolver.
-pub(super) fn tree(bundle: &ApiBundleOwned, entry: EntryNo, (stored, named): (Option<StoredAt>, BTreeSet<u32>)) -> TypeTree {
+pub(super) fn tree(bundle: &ApiBundleOwned, ty: &TypeOwned, (stored, named): (Option<StoredAt>, BTreeSet<u32>)) -> TypeTree {
     let mut builder = Builder {
         bundle,
         layout: Layout::new(bundle, stored),
@@ -186,9 +186,8 @@ pub(super) fn tree(bundle: &ApiBundleOwned, entry: EntryNo, (stored, named): (Op
         named,
         filled: false,
     };
-    let ty = TypeOwned::OutOfLine { type_idx: UNib32(entry.0) };
-    let item = builder.layout.item_size(&ty);
-    let root = builder.node(&ty, Some(At { base: 0, pos: Pos::default(), flagged: false }), 0);
+    let item = builder.layout.item_size(ty);
+    let root = builder.node(ty, Some(At { base: 0, pos: Pos::default(), flagged: false }), 0);
     TypeTree { root, item, cut: builder.cut, filled: builder.filled }
 }
 

@@ -10,6 +10,7 @@ use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::comments::CommentView;
+use eventfull_view::numbers::LaneNumbers;
 use eventfull_view::{LayoutOwned, ViewState, Window};
 
 // Linked so its scenarios register.
@@ -324,7 +325,8 @@ fn shown(store: Arc<eventfull_store::Store>, stage: &Stage, ctx: &egui::Context)
     if stage.comments {
         timeline.set_comments(Some(CommentView::new(view.clock().key())));
     }
-    Ok(Shown { store, timeline, view, layout: LayoutOwned::new("scenario") })
+    let layout = LayoutOwned { numbers: LaneNumbers::Graphs, ..LayoutOwned::new("scenario") };
+    Ok(Shown { store, timeline, view, layout })
 }
 
 fn set(states: &mut [StepState], i: usize, s: StepState) {

@@ -117,6 +117,40 @@ pub(super) fn pointed<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     Ok(Some(p))
 }
 
+/// What the card of the graph `out` of one number of a track's items says at `out.hover`; None without a pointer over
+/// data.
+pub(super) fn pointed_item(input: &SeriesLaneInput<'_>, zoomed_out: bool, out: &SeriesLane) -> Option<Pointed> {
+    let hover = out.hover.as_ref()?;
+    let r = out.scratch.at_pointer.first()?;
+    let (digits, mean_digits) = r.digits?;
+    let column = zoomed_out.then(|| column_at(out, 0, hover.along)).flatten();
+    let number = |d: LaneDigits, v: Option<f64>| d.number(v, input.unit).value;
+    let value = match column {
+        Some(m) => LaneValue::Spread {
+            least: number(digits, Some(m.min)),
+            mean: number(mean_digits, Some(m.mean)),
+            most: number(digits, Some(m.max)),
+        },
+        None => LaneValue::One(number(digits, r.value)),
+    };
+    let line = column.map(|m| m.mean).or(r.value);
+    let across = out.scratch.maps.first().zip(line).map(|(m, v)| m.across(v)).filter(|a| a.is_finite());
+    Some(Pointed {
+        tick: hover.tick,
+        beside: None,
+        samples: column.map(|m| m.last.saturating_sub(m.first) + 1),
+        since_cursor: since_cursor(input, out, column.is_some()),
+        rows: vec![LaneRow {
+            value,
+            unit: digits.unit_alone(input.unit).to_string(),
+            channel: Some(0),
+            ..LaneRow::default()
+        }],
+        lines: vec![across],
+        levels: Vec::new(),
+    })
+}
+
 /// How far a lane of one channel's value at the pointer is from its value at the cursor: "+0.112 A". None zoomed out,
 /// for an angle that wraps, and without a cursor over data.
 fn since_cursor(input: &SeriesLaneInput<'_>, out: &SeriesLane, zoomed_out: bool) -> Option<String> {

@@ -128,8 +128,12 @@ impl Typed {
         known: (&[u8], &[u8]),
         resolve: Resolve<'_, '_>,
     ) -> Result<Self, FieldError> {
-        let (ItemsOwned::ShrinkWrap(ty) | ItemsOwned::WireWeaver { item: Some(ty), .. }) = &def.items else {
-            return Err(FieldError::Untyped);
+        let ty = match &def.items {
+            ItemsOwned::ShrinkWrap(ty) | ItemsOwned::WireWeaver { item: Some(ty), .. } => ty,
+            ItemsOwned::WireWeaver { bundle, path, item: None, .. } => {
+                return Self::at_path(bundles.get(bundle).ok_or(FieldError::NoBundle)?, path, resolve);
+            }
+            _ => return Err(FieldError::Untyped),
         };
         let exact = bundles.get(&ty.bundle).map(|b| &**b).or_else(|| (ty.bundle == known.0).then_some(known.1));
         // a bundle without a wire version is its crate version's own; one with another reads the file's or does not
@@ -140,11 +144,7 @@ impl Typed {
             Some(bundle) => bundle.clone(),
             None => ww_self::snapshot::decode(exact.unwrap_or(known.1)).map_err(|e| FieldError::Bundle(e.into()))?,
         };
-        // those left out are checked by the caller: only the item's own need them
-        let _left = ww_self::inline::inline_skipped(&mut bundle, resolve);
-        define_by_name(&mut bundle);
-        // a field of a generic type (Fixed<Ratio, One, f32>) decodes once its uses are instantiated
-        crate::known::instantiate(&mut bundle).map_err(FieldError::Bundle)?;
+        prepare(&mut bundle, resolve)?;
         let (index, stored_at) = if own {
             (find_stored(&bundle, &ty.krate, &ty.path).ok_or(FieldError::NoType)?, None)
         } else {
@@ -154,6 +154,14 @@ impl Typed {
         Ok(Self { bundle, root, stored_at })
     }
 
+    /// The type of the items of the stream or property at `path` of the API `saved`, whose track names no item type.
+    fn at_path(saved: &[u8], path: &[UNib32], resolve: Resolve<'_, '_>) -> Result<Self, FieldError> {
+        let mut bundle = ww_self::snapshot::decode(saved).map_err(|e| FieldError::Bundle(e.into()))?;
+        prepare(&mut bundle, resolve)?;
+        let root = crate::stream_item(&bundle, path).ok_or(FieldError::NoType)?.ty.clone();
+        Ok(Self { bundle, root, stored_at: None })
+    }
+
     /// Refuses a type that needs a definition the bundle leaves out: no value of it decodes.
     fn whole(self) -> Result<Self, FieldError> {
         match ww_self::inline::skipped_reached(&self.root, &self.bundle) {
@@ -161,6 +169,15 @@ impl Typed {
             None => Ok(self),
         }
     }
+}
+
+/// Puts the definitions `bundle` leaves out back through `resolve`, and makes its generic types decode.
+fn prepare(bundle: &mut ApiBundleOwned, resolve: Resolve<'_, '_>) -> Result<(), FieldError> {
+    // those still left out are checked by the caller: only the item's own need them
+    let _left = ww_self::inline::inline_skipped(bundle, resolve);
+    define_by_name(bundle);
+    // a field of a generic type (Fixed<Ratio, One, f32>) decodes once its uses are instantiated
+    crate::known::instantiate(bundle).map_err(FieldError::Bundle)
 }
 
 /// The fields of the items of track `def` that read as numbers, in the order of their type.

@@ -145,7 +145,7 @@ fn taken(origin: Pos2, view: &ViewState, input: &WindowInput, p: Pos2) -> Option
     let a = input.arrangement;
     let washed = selection.tracks().is_none()
         || a.visible_slots()
-            .any(|(_, s)| rect(origin, s.body).contains(p) && s.tracks().iter().any(|t| selection.covers(t.track)));
+            .any(|(_, s)| rect(origin, s.body).contains(p) && s.tracks().iter().any(|t| selection.covers(input.track_of(*t))));
     if !washed {
         return None;
     }
@@ -319,7 +319,7 @@ pub(super) fn drag(ui: &Ui, origin: Pos2, view: &mut ViewState, input: &WindowIn
     let selection = if base.range().is_some() && base.tracks().is_none() {
         base.with_range(span)
     } else {
-        base.with_range_on(span, base.tracks().unwrap_or_default().iter().copied().chain(crossed.map(|l| l.track)))
+        base.with_range_on(span, base.tracks().unwrap_or_default().iter().copied().chain(crossed.map(|l| input.track_of(l))))
     };
     ui.data_mut(|d| d.insert_temp(key, drag));
     if *view.selection() == selection {

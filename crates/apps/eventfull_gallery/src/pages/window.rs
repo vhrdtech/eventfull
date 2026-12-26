@@ -379,6 +379,7 @@ impl WindowPage {
             settings: false,
             strips: &[],
             transport: None,
+            tracks: None,
         };
         let mut content = Samples {
             theme,

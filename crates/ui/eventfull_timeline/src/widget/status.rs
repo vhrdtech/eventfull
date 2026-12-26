@@ -9,7 +9,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use egui::{CursorIcon, Painter, Pos2, Rect, Sense, Stroke, Ui, WidgetInfo, WidgetType};
-use eventfull_store::LaneTrack;
+use eventfull_store::{LaneTrack, Tracks};
 use eventfull_time::Clock;
 use eventfull_view::card::Tone;
 use eventfull_view::status::{LaneState, LaneStatus, Progress, StateKind, StoreFacts};
@@ -178,14 +178,14 @@ impl Lights {
     /// The lights, named for assistive tools by the line of the most pressing state. A click on a stale lane's gives the
     /// entry of `actions` that computes it again, unless that says why it can't now (TL-338); [the card](super::thing)
     /// over it says which.
-    pub(super) fn frame(&self, ui: &Ui, actions: Option<&LaneActions>) -> Option<LaneActionChosen> {
+    pub(super) fn frame(&self, ui: &Ui, tracks: &Tracks, actions: Option<&LaneActions>) -> Option<LaneActionChosen> {
         let mut chosen = None;
         for (i, p) in self.painted.iter().enumerate() {
             // a strip's head and the full one open beside it each have the lane's light (TL-314)
             let twin = self.painted.iter().take(i).any(|q| (q.track, q.group) == (p.track, p.group));
             let again = actions
                 .filter(|_| p.stale() && !p.group)
-                .and_then(|f| f(p.track).into_iter().find(|a| a.recompute && a.off.is_none()));
+                .and_then(|f| f(tracks.track_of(p.track)).into_iter().find(|a| a.recompute && a.off.is_none()));
             let sense = if again.is_some() { Sense::click() } else { Sense::hover() };
             let resp = ui.interact(p.rect, ui.id().with(("eventfull-lane-light", p.track, p.group, twin)), sense);
             let label = p.status.top().map(LaneState::line).or(p.besides.as_deref().map(str::to_owned)).unwrap_or_default();

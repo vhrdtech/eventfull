@@ -33,6 +33,7 @@ impl Request {
             pointed: None,
             pointed_beside: Vec::new(),
             decoders: DecodersRef::default(),
+            answered: 0,
             selected: None,
             jump: None,
             empty: None,

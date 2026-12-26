@@ -1,11 +1,13 @@
 //! Look in a lane's menu: how the lane draws its track.
 //!
+//! - Numbers as (TRK-9): the items themselves, a graph of each number in them, or both.
 //! - Draw as (TL-162): as its kind draws it, as icons of its value at regular times, or as both in two rows, whose sizes
 //!   share the lane's (TL-186).
 //! - Channels (TL-292): overlaid on one scale, a lane each, or as their count picks.
 //! - Rows (TL-199): how many rows of overlapping items show before the rest fold into the last, or all.
 //! - Placed at (TL-142): where an item shows, a packet at its presentation time, or at its start, in decode order.
-//! - Value range (TL-308): fixed, or by the values the window shows, and whether zero stays in the middle.
+//! - Value range (TL-308): fixed, or by the values the window shows, whether zero stays in the middle, and whether it
+//!   is always in the range.
 //! - Colour (TL-161): a palette entry or a colour of its own; a click on the one its name picks goes back to it. A heat
 //!   map has its colour map instead (TL-258), its levels (TL-294) and which end of its fixed axis is low (TL-270).
 
@@ -15,6 +17,7 @@ use eventfull_view::colour::{HUES, LaneColour, PALETTE};
 use eventfull_view::events::{ItemTime, ROWS_MAX};
 use eventfull_view::heatmap::{AxisDirection, ColourMap, LEVEL_SPANS, LevelsShown};
 use eventfull_view::icons::{ICON_MIN_PX, LaneForm};
+use eventfull_view::numbers::LaneNumbers;
 use eventfull_view::series::{AutoRange, Channels};
 use ve_theme::menu::{
     ColorMap, ColorMapRow, ColorPick, ColorRow, CountField, Group, IconButton, Level, LevelBar, LinkButton, Row, SplitBar, Swatch,
@@ -23,6 +26,7 @@ use ve_theme::menu::{
 use super::{Choice, LaneKind, LanePicture, Setting, TrackMenu, choice, choose, gradient};
 use crate::widget::PAIR_DATA_MIN_PX;
 use crate::widget::lane_id::LaneId;
+use crate::widget::splits::HeldNumbers;
 
 /// The side of an icon button beside a choice and its gap, in points.
 const TOGGLE_PX: f32 = 32.0;
@@ -82,6 +86,7 @@ impl TrackMenu<'_> {
                 let off = self.off(setting, layout);
                 let row = Row::new(self.label(setting)).disabled_because(off);
                 match setting {
+                    Setting::ShownAs => _ = row.show(ui, |ui| self.shown_as(ui, layout)),
                     Setting::DrawAs => _ = row.show(ui, |ui| self.form(ui, layout)),
                     Setting::IconRows => _ = row.show(ui, |ui| self.icon_rows(ui, layout)),
                     Setting::Channels => _ = row.show(ui, |ui| self.channels(ui, layout)),
@@ -103,6 +108,40 @@ impl TrackMenu<'_> {
         match setting {
             Setting::Colour if self.laid.kind == Some(LaneKind::HeatMap) => "Colours",
             _ => setting.name(),
+        }
+    }
+
+    /// How the numbers in the track's items draw (TRK-9). A graph's menu sets it for its whole track: the way back to one
+    /// lane.
+    fn shown_as(&self, ui: &mut Ui, layout: &mut LayoutOwned) {
+        let (held, track) = self.laid.numbers.unwrap_or((HeldNumbers::None, self.track));
+        let mut choices = vec![choice(
+            LaneNumbers::Items,
+            Some(LanePicture::MARKS),
+            "Items",
+            "One lane of the items as they are: marks, or a band from each state to the next.",
+        )];
+        if held != HeldNumbers::One {
+            choices.push(choice(
+                LaneNumbers::Graphs,
+                Some(LanePicture::BOTH),
+                "Both",
+                "A graph for each number, with its own unit and scale, and beside them the items' lane where they hold more \
+                 than numbers.",
+            ));
+        }
+        choices.push(choice(
+            LaneNumbers::GraphsOnly,
+            Some(LanePicture::LINE),
+            "Graphs",
+            "A graph for each number, with its own unit and scale, and no lane of the items.",
+        ));
+        let now = match layout.numbers(track) {
+            LaneNumbers::Graphs if held == HeldNumbers::One => LaneNumbers::GraphsOnly,
+            now => now,
+        };
+        if let Some(numbers) = choose(ui, self.theme, &now, choices) {
+            layout.lane_mut(track).numbers = numbers;
         }
     }
 
@@ -232,11 +271,20 @@ impl TrackMenu<'_> {
                 "The round range around the values in the window, as it pans, zooms and grows.",
             ),
         ];
-        let (auto, symmetric) = layout.lane(self.track).map_or((AutoRange::Off, false), |d| (d.auto_range, d.symmetric));
-        let room = vec2(ui.available_width() - TOGGLE_PX, CHOICE_PX);
+        let def = layout.lane(self.track);
+        let auto = def.map_or(AutoRange::Off, |d| d.auto_range);
+        let (symmetric, with_zero) = def.map_or((false, false), |d| (d.symmetric, d.with_zero));
+        let room = vec2(ui.available_width() - 2.0 * TOGGLE_PX, CHOICE_PX);
         let picked = ui.allocate_ui(room, |ui| choose(ui, self.theme, &auto, choices)).inner;
         if let Some(auto) = picked {
             layout.lane_mut(self.track).auto_range = auto;
+        }
+        let include = IconButton::new(LanePicture::WITH_ZERO.picture(self.theme.colors.accent), "Zero in range")
+            .on(with_zero)
+            .tooltip("Zero in range: the range always reaches zero, so a small change looks small. Off, it fits the values.")
+            .disabled_because(symmetric.then_some("Symmetric about zero keeps zero in the range already."));
+        if ui.add(include).clicked() {
+            layout.lane_mut(self.track).with_zero = !with_zero;
         }
         let zero = IconButton::new(LanePicture::SYMMETRIC.picture(self.theme.colors.accent), "Symmetric about zero")
             .on(symmetric)

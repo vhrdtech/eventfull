@@ -7,7 +7,8 @@
 //!   a producer chose as it ran is found in a list of named values.
 //! - [numbers_of]: every field of a track's items that reads as a number, with its unit ([FieldUnit]).
 //! - [known_type]: that second choice, for any reader of stored types; [StoredAt] tells the fields the file may lack.
-//! - [stream_item], [known_stream]: the same two choices for a stream whose track names no item type, by its path.
+//! - [stream_item], [known_stream]: the same two choices for a stream or property whose track names no item type, by its
+//!   path.
 
 mod field;
 mod filter;

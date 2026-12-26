@@ -35,6 +35,8 @@ const TRAIL_MAX: usize = 64;
 pub(super) struct RecordPage {
     /// The entries gone through to the one shown, the last one before it at the end.
     trail: Vec<(EntryNo, String)>,
+    /// The stream or property whose path told the type; None for a type the track names.
+    item: Option<(String, Table)>,
     around: Around,
     crates: Table,
     /// The entry shown; None where the definition has no such entry.
@@ -69,7 +71,15 @@ impl RecordPage {
         Self {
             trail: Vec::new(),
             crates: Table::new([""; 2], None, crate_rows(&around)),
-            shown: Shown::new(saved, saved.entry(), &around),
+            item: saved.item().map(|item| {
+                let row = Row::plain([
+                    Cell::new("kept as", Look::Words),
+                    kept_cell(&item.kept),
+                    Cell::new(item.reads_as, Look::Dim),
+                ]);
+                (item.name, Table::new([""; 3], None, vec![row]))
+            }),
+            shown: saved.entry().and_then(|no| Shown::new(saved, no, &around)),
             around,
         }
     }
@@ -82,6 +92,12 @@ impl RecordPage {
             let back = Segment::text(format!("Back to {} {name}", no.0), "The entry shown before this one");
             let back = Segments::new("inspector-record-back").actions([((), back)]).look(theme.segment_look());
             go = back.show(ui).picked.map(|()| Go::Back);
+        }
+        if let Some((name, table)) = &mut self.item {
+            parts::heading(ui, theme, name, "as its API keeps it");
+            if let Some(TableClick::Link(no)) = table.show(ui, theme, "record-item") {
+                go = Some(Go::To(EntryNo(no)));
+            }
         }
         if let Some(shown) = &mut self.shown {
             let (title, beside) = title_of(&shown.record);
@@ -123,7 +139,13 @@ impl RecordPage {
                 parts::quiet(ui, theme, &cut_text());
             }
         } else {
-            parts::quiet(ui, theme, "The definition has no entry of this number.");
+            let why = if self.item.is_some() && self.trail.is_empty() {
+                "A built-in type: no entry defines it."
+            } else {
+                "The definition has no entry of this number."
+            };
+            parts::quiet(ui, theme, why);
+            around_ui(ui, theme, (&self.around, &mut self.crates));
         }
         parts::quiet(ui, theme, "Every name and number here is the record's own. A number leads to its entry.");
         if let Some(go) = go {

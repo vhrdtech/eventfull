@@ -561,7 +561,7 @@ impl Timeline {
     /// The tracks the lanes are built from: the catalogue's, and those the host expects.
     pub(super) fn lane_infos(&self) -> Vec<TrackInfo> {
         let tracks = &self.shown.tracks;
-        let mut infos: Vec<TrackInfo> = tracks.facts().map(TrackInfo::from).collect();
+        let mut infos: Vec<TrackInfo> = tracks.facts().map(|f| TrackInfo::of(f, tracks)).collect();
         infos.extend(self.expected.missing(tracks).map(|e| e.info.clone()));
         infos
     }

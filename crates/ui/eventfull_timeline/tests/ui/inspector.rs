@@ -301,6 +301,12 @@ fn a_run_with_another_type_replaces_the_page() {
 
 static SNAPSHOTS: ww_snapshots::Set = ww_api::snapshot_set!();
 
+/// The definitions of `exact_units`.
+pub(crate) fn exact_units() -> &'static ww_self::ApiBundleOwned {
+    let version = SNAPSHOTS.versions().find(|v| v.crate_id == "exact_units").expect("built with exact_units");
+    SNAPSHOTS.get(&version).expect("its bundle")
+}
+
 /// A series of eight levels in `unit`, which its run names and does not define.
 fn levels(sample: &SampleStore, unit: TypeRefOwned) -> TrackId {
     let (mut w, d) = sample.begin_states("level", 0).expect("a run");
@@ -384,6 +390,35 @@ fn a_run_with_a_type_replaces_the_page_of_one_without() {
     on_top(&h.state().sample, ("robot.mode", 1), (eventfull_core::KEY_PATH, &a_key()));
     until_label(&mut h, OF_A_KEY);
     assert!(!has(&h, "the track names no type"));
+}
+
+/// The page of a recorded property that names no item type, once `ready` stands in it.
+fn voltages(ready: &str) -> Harness<'static, State> {
+    let sample = SampleStore::short(1).expect("samples");
+    let (_, track) = eventfull_samples::streams::write_voltages(&sample.store, exact_units()).expect("the run");
+    page(sample, (track, Section::Type), ready)
+}
+
+/// Its path in the run's bundle tells the type, which both tabs show.
+#[test]
+fn a_propertys_type_is_told_by_its_path_on_both_tabs() {
+    let mut h = voltages("8 bytes before compression");
+    assert!(has(&h, "its value") && has(&h, "i64"), "one row, by the number it is stored as");
+    assert!(!has(&h, "does not name the type"));
+    click(&mut h, "ww_self");
+    assert!(has(&h, "From this file."));
+    assert!(has(&h, "voltage") && has(&h, "Fixed"), "the property and the type's own entry");
+    assert!(!has(&h, "name no type"));
+}
+
+/// A stream that names no item type is told the same way; a built-in type has no entry.
+#[test]
+fn a_streams_type_is_told_by_its_path_on_both_tabs() {
+    let sample = SampleStore::short(1).expect("samples");
+    let (_, track) = eventfull_samples::streams::write_run(&sample.store).expect("the run");
+    let mut h = page(sample, (track, Section::Type), "2 bytes before compression");
+    click(&mut h, "ww_self");
+    assert!(has(&h, "A built-in type: no entry defines it."));
 }
 
 /// A click on a field of the record shows its text alone, a second one the whole entry again; Copy all copies it.

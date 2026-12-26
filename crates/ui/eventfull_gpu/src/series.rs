@@ -204,7 +204,9 @@ fn trace(b: &mut Batch, f: &Frame, (theme, c): (&Theme, Color32), t: &Trace, dra
         line(b, [p, edge(e)], Stroke::new(LINE_PX, c));
     }
     if drawn.dots {
-        for p in (0..n).filter_map(at) {
+        // a held number goes on past its item: the corner there is of the same item, and no other
+        let new = |k: &usize| *k == 0 || points.get(k - 1).map(|p| p.index) != points.get(*k).map(|p| p.index);
+        for p in (0..n).filter(new).filter_map(at) {
             ring(b, p, theme.colors.bg, Stroke::new(DOT_STROKE_PX, c));
         }
     }

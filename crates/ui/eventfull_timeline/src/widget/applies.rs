@@ -20,6 +20,8 @@ pub(crate) enum LaneKind {
     States,
     /// Samples as lines and envelopes.
     Series,
+    /// A number in the items of an events track, as a line and envelopes (TRK-9).
+    Graph,
     /// A grid track's heat map, such as a spectrogram (TL-223).
     HeatMap,
     /// An edit track's clips (TL-163).
@@ -58,6 +60,7 @@ impl LaneKind {
             Self::Events => "an events lane",
             Self::States => "a state lane",
             Self::Series => "a series lane",
+            Self::Graph => "a graph of a number",
             Self::HeatMap => "a heat map",
             Self::Clips => "an edit track",
             Self::Pictures => "a picture lane",
@@ -74,6 +77,8 @@ pub(super) enum Setting {
     DrawAs,
     /// The sizes of its icon row and data row (TL-186).
     IconRows,
+    /// Its items, a graph of each number in them, or both (TRK-9).
+    ShownAs,
     /// Its rows of overlapping items (TL-199).
     Fold,
     /// Where its items show (TL-142).
@@ -100,7 +105,8 @@ pub(super) enum Setting {
 
 impl Setting {
     /// The settings of Look in the menu, top to bottom.
-    pub(super) const LOOK: [Self; 9] = [
+    pub(super) const LOOK: [Self; 10] = [
+        Self::ShownAs,
         Self::DrawAs,
         Self::IconRows,
         Self::Channels,
@@ -119,6 +125,7 @@ impl Setting {
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::SyncLock => "Sync lock",
+            Self::ShownAs => "Numbers as",
             Self::DrawAs => "Draw as",
             Self::IconRows => "Row sizes",
             Self::Fold => "Rows",
@@ -137,27 +144,35 @@ impl Setting {
 
     /// Why no lane of `kind` can use it; None where one can.
     pub(super) fn why_never(self, kind: LaneKind) -> Option<&'static str> {
-        use LaneKind::{Clips, Events, HeatMap, Pictures, Series, States};
+        use LaneKind::{Clips, Events, Graph, HeatMap, Pictures, Series, States};
         let why = match (self, kind) {
             (Self::SyncLock | Self::Colour, Clips)
-            | (Self::DrawAs | Self::IconRows | Self::Digits | Self::Colour, Events | States | Series)
+            | (Self::DrawAs | Self::IconRows, Events | States | Series)
+            | (Self::Digits | Self::Colour, Events | States | Series | Graph)
+            | (Self::ShownAs, Events | States | Graph)
             | (Self::Fold | Self::ItemTime, Events)
-            | (Self::ValueRange | Self::DigitsFrom | Self::NumberWidth | Self::Readout | Self::Channels, Series)
+            | (Self::ValueRange | Self::DigitsFrom | Self::NumberWidth | Self::Readout, Series | Graph)
+            | (Self::Channels, Series)
             | (Self::Colour | Self::Levels | Self::FixedAxis, HeatMap) => return None,
 
             (Self::SyncLock, _) => "Only an edit track has clips a ripple could move.",
 
+            (Self::ShownAs, _) => "Only an events track has items whose numbers draw as graphs.",
+
+            (Self::DrawAs | Self::IconRows, Graph) => NO_ICON_WHY,
             (Self::DrawAs | Self::IconRows, HeatMap) => "A heat map has a column of levels at each time, not one value an icon could show.",
             (Self::DrawAs | Self::IconRows, Clips) => "An edit track draws its clips, not icons.",
             (Self::DrawAs | Self::IconRows, Pictures) => "A picture lane draws its frames, not icons.",
 
             (Self::Fold, States) => "A state lane shows one state at a time: nothing overlaps.",
+            (Self::Fold, Graph) => "A graph is one line: nothing overlaps.",
             (Self::Fold, Series) => "Only events overlap: a series lane has no rows of items.",
             (Self::Fold, HeatMap) => "Only events overlap: a heat map has no rows of items.",
             (Self::Fold, Clips) => "An edit track draws its clips in one row.",
             (Self::Fold, Pictures) => "A picture lane draws its frames in one row.",
 
             (Self::ItemTime, States) => "A state shows from its start to the next state's.",
+            (Self::ItemTime, Graph) => "A graph draws each number at its item's start.",
             (Self::ItemTime, Series) => "A series lane draws samples at their ticks.",
             (Self::ItemTime, HeatMap) => "A heat map draws its columns at their ticks.",
             (Self::ItemTime, Clips) => "A clip shows where it stands on the timeline.",
@@ -182,6 +197,7 @@ impl Setting {
             (Self::Readout, Pictures) => "A picture lane has frames, not samples.",
 
             (Self::Channels, HeatMap) => "A heat map draws its channels as cells.",
+            (Self::Channels, Graph) => "A graph draws one number.",
             (Self::Channels, Events | States | Clips | Pictures) => "Only a series lane has channels.",
 
             (Self::Colour, Pictures) => "A picture lane draws its frames in their own colours.",
@@ -195,7 +211,8 @@ impl Setting {
     pub(super) fn off_as_icons(self, form: LaneForm) -> Option<&'static str> {
         let data = matches!(
             self,
-            Self::Fold
+            Self::ShownAs
+                | Self::Fold
                 | Self::ItemTime
                 | Self::ValueRange
                 | Self::Digits

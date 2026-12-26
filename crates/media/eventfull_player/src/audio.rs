@@ -93,6 +93,8 @@ struct FeedInner {
     shape: SoundShape,
     /// Values the feed holds at most.
     room_values: usize,
+    /// Samples the sound takes to die away where play waits at a live extent's end, and to come back; 0 for none.
+    fade: usize,
     state: Mutex<FeedState>,
     /// Room freed, a new generation or a stop: the reader waits on it.
     room: Condvar,
@@ -115,7 +117,65 @@ struct FeedState {
     /// The reader read up to a live extent's end in this generation and waits for it to move on: the feed holds all
     /// there is until the end moves.
     at_edge: bool,
+    /// Whether a hole in the sound is smoothed: the extent is live and play neither wraps nor pauses at the edge.
+    smooths: bool,
+    smooth: Smooth,
     stopped: bool,
+}
+
+/// How the sound goes over a hole in it, where the device found the feed empty mid-play: it dies away from the last
+/// sample and comes back from silence, so neither edge of the hole clicks.
+#[derive(Debug, Default)]
+struct Smooth {
+    /// The last sample given to the device before the hole, a value a channel.
+    last: Vec<f32>,
+    /// Samples the last one still dies away for.
+    tail: usize,
+    /// Samples the sound still comes back for.
+    rise: usize,
+    /// The device plays the hole now.
+    in_hole: bool,
+}
+
+impl Smooth {
+    /// A new generation's sound: no hole yet.
+    fn reset(&mut self) {
+        self.last.clear();
+        self.tail = 0;
+        self.rise = 0;
+        self.in_hole = false;
+    }
+
+    /// Smooths `out`, whose first `sound` samples of `channels` are the feed's and the rest silence, over `fade` samples.
+    /// `hole` says whether that silence is one; without it, sound that ended stays as it is.
+    fn apply(&mut self, out: &mut [f32], channels: usize, (sound, hole): (usize, bool), fade: usize) {
+        let level = |left: usize| left as f32 / fade.max(1) as f32;
+        for (k, frame) in out.chunks_exact_mut(channels).enumerate() {
+            let is_sound = k < sound;
+            if is_sound && self.in_hole {
+                self.in_hole = false;
+                self.rise = fade;
+            } else if !is_sound && hole && !self.in_hole && !self.last.is_empty() {
+                self.in_hole = true;
+                self.tail = fade;
+            }
+            if is_sound && self.rise > 0 {
+                let up = 1.0 - level(self.rise);
+                frame.iter_mut().for_each(|v| *v *= up);
+                self.rise -= 1;
+            }
+            if self.tail > 0 {
+                self.tail -= 1;
+                let down = level(self.tail);
+                frame.iter_mut().zip(&self.last).for_each(|(v, last)| *v += last * down);
+            }
+            // what the device heard last is where the next hole starts from
+            if is_sound && self.tail == 0 {
+                self.last.clear();
+                self.last.extend_from_slice(frame);
+            }
+        }
+    }
 }
 
 /// The feed's state for the player's clock.
@@ -130,11 +190,12 @@ pub(crate) struct FeedPosition {
 }
 
 impl SoundFeed {
-    pub(crate) fn new(shape: SoundShape, room_samples: usize) -> Self {
+    pub(crate) fn new(shape: SoundShape, room_samples: usize, fade: usize) -> Self {
         let room_values = room_samples.max(1) * usize::from(shape.channels.get());
         let inner = FeedInner {
             shape,
             room_values,
+            fade,
             state: Mutex::new(FeedState::default()),
             room: Condvar::new(),
             filled: Condvar::new(),
@@ -152,8 +213,13 @@ impl SoundFeed {
     }
 
     /// Fills `out` with the next samples, channels interleaved, and silence after them: the samples of sound
-    /// written and their generation, the rest of `out` zero. A device calls it from its own thread as it plays and
-    /// books the [Taken] with the time it plays it: [AudioOut::heard] counts from there.
+    /// written and their generation, the rest of `out` zero.
+    ///
+    /// Where play waits at a live extent's end, the last sample dies away into that silence and the sound comes back
+    /// from it over [HOLE_FADE](crate::HOLE_FADE), so the wait does not click; [Taken] counts none of the fade.
+    ///
+    /// A device calls it from its own thread as it plays and books the [Taken] with the time it plays it:
+    /// [AudioOut::heard] counts from there.
     pub fn fill(&self, out: &mut [f32]) -> Taken {
         let channels = usize::from(self.inner.shape.channels.get());
         let mut s = self.lock();
@@ -166,6 +232,10 @@ impl SoundFeed {
         let samples = n / channels;
         s.taken += samples as u64;
         let generation = s.generation;
+        if self.inner.fade > 0 && s.smooths {
+            let hole = s.active && !s.ended;
+            s.smooth.apply(out, channels, (samples, hole), self.inner.fade);
+        }
         drop(s);
         if n > 0 {
             self.inner.room.notify_all();
@@ -205,6 +275,7 @@ impl SoundFeed {
         s.added = 0;
         s.ended = false;
         s.at_edge = false;
+        s.smooth.reset();
         drop(s);
         self.inner.room.notify_all();
         self.inner.filled.notify_all();
@@ -253,6 +324,11 @@ impl SoundFeed {
         }
         drop(s);
         self.inner.filled.notify_all();
+    }
+
+    /// Whether holes in the sound are smoothed from now: at a live extent's end, not where play wraps or pauses.
+    pub(crate) fn set_smooths(&self, smooths: bool) {
+        self.lock().smooths = smooths;
     }
 
     /// The live extent's end moved: the reader reads on, so the feed no longer holds all there is.
