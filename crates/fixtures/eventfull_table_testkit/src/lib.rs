@@ -13,4 +13,4 @@ mod steps;
 pub use curves::{Table, Twist, tables};
 pub use readers::{Sample, check_readers, check_readers_program, read_all};
 pub use refusal::{is_bad_call, is_gone, refusal};
-pub use steps::{Made, check_steps, check_steps_program, given_settings, run_step};
+pub use steps::{Made, check_steps, check_steps_but, check_steps_program, given_settings, run_step};

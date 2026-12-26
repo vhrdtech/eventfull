@@ -64,12 +64,30 @@ impl Made {
 ///
 /// When the module does otherwise, with what it did.
 pub fn check_steps(module: &dyn StepModuleDyn, settings: &[GroupValueOwned]) {
+    check_steps_but(module, settings, &[]);
+}
+
+/// [check_steps] for a module with steps that need more than the fewest tables and columns of their needs, such as three
+/// scans, be they in tables or in columns of one.
+///
+/// Those with an id in `need_more` must refuse the fewest with a reason. All else is checked with two tables and columns
+/// wherever they take so many.
+///
+/// # Panics
+///
+/// As [check_steps], and when `need_more` names a step that is not there or takes the fewest.
+pub fn check_steps_but(module: &dyn StepModuleDyn, settings: &[GroupValueOwned], need_more: &[&str]) {
     let cx = CallContext::local();
     let shape = block_on(module.module().shape(&cx)).expect("the shape of the module");
     check_shape(&shape);
-    for info in steps_of(&shape).steps {
+    let steps = steps_of(&shape).steps;
+    for id in need_more {
+        assert!(steps.iter().any(|info| info.id == *id), "there is no step {id}");
+    }
+    for info in steps {
         let settings = given_settings(&shape, &info.settings, settings);
-        Checked { module, cx: &cx, info, settings }.all();
+        let needs_more = need_more.contains(&info.id.as_str());
+        Checked { module, cx: &cx, info, settings, needs_more }.all();
     }
 }
 
@@ -175,17 +193,25 @@ struct Checked<'a> {
     cx: &'a CallContext,
     info: StepInfoOwned,
     settings: Vec<GroupValueOwned>,
+    /// Whether the fewest tables and columns are too few for it.
+    needs_more: bool,
 }
 
 impl Checked<'_> {
     fn all(&self) {
-        let plain = tables(&self.info.inputs, Twist::Plain, false);
+        if self.needs_more {
+            let fewest = self.made("the fewest columns", &tables(&self.info.inputs, Twist::Plain, false), usize::MAX);
+            let is_unfit = matches!(fewest, Err(JobErrorOwned::Unfit { .. }));
+            assert!(is_unfit, "{}: the fewest columns are not refused as unfit: {fewest:?}", self.info.id);
+        }
+        let plain = tables(&self.info.inputs, Twist::Plain, self.needs_more);
         let made = self.same_however_cut("a plain curve", &plain);
         let made = made.unwrap_or_else(|e| panic!("{}: a plain curve is refused: {e:?}", self.info.id));
         self.same_however_cut("as many tables and columns as it takes, to two", &tables(&self.info.inputs, Twist::Plain, true))
             .ok();
         for twist in Twist::AWKWARD {
-            self.same_however_cut(&format!("{twist:?}"), &tables(&self.info.inputs, twist, false)).ok();
+            self.same_however_cut(&format!("{twist:?}"), &tables(&self.info.inputs, twist, self.needs_more))
+                .ok();
         }
         self.wrong_calls(&plain);
         self.stopped(&plain, &made);
