@@ -155,3 +155,32 @@ fn a_name_the_producer_chose_is_found_in_the_list_of_named_values() {
     let broken = Field::new(&def, &bundles, "rail", &no_resolve).expect("a name").read(&[]);
     assert_eq!(broken, Reading::Unread);
 }
+
+/// A partner of a message is named by an enum, a text or a number, whichever the item holds.
+#[test]
+fn a_field_is_read_in_words() {
+    let bundles = BTreeMap::from([(HASH.to_vec(), Arc::<[u8]>::from(bundle()))]);
+    let words = |path: &str| Field::in_words(&track(), &bundles, path, &no_resolve).expect("a path with words");
+    let msg = |id| bytes(&Msg { id, level: 0.5 });
+    assert_eq!(words("id").read_text(&msg(Id::Standard(7))).as_deref(), Some("Standard"));
+    assert_eq!(words("id").read_text(&msg(Id::Remote { len: 7 })).as_deref(), Some("Remote"));
+    assert_eq!(words("id.Standard").read_text(&msg(Id::Standard(7))).as_deref(), Some("7"));
+    assert_eq!(words("id.Standard").read_text(&msg(Id::Extended(7))), None, "another variant holds none");
+    assert_eq!(words("level").read_text(&msg(Id::Standard(7))).as_deref(), Some("0.5"));
+    assert_eq!(words("").read_text(&msg(Id::Standard(7))), None, "a struct has no words");
+    assert_eq!(words("id").read_text(&[0xff]), None);
+    assert!(matches!(Field::in_words(&track(), &bundles, "nope", &no_resolve), Err(FieldError::NoField)));
+}
+
+#[test]
+fn a_named_value_is_read_in_words() {
+    let def = TrackDefOwned { items: ItemsOwned::ShrinkWrap(named::type_ref()), ..track() };
+    let bundles = BTreeMap::from([(named::HASH.to_vec(), Arc::<[u8]>::from(named::bundle()))]);
+    let words = |path: &str| Field::in_words(&def, &bundles, path, &no_resolve).expect("a name is taken");
+    let value = |name: &str, value| NamedValueOwned { name: name.into(), value };
+    let values = vec![value("who", HeldOwned::Text("source".into())), value("nack", HeldOwned::Flag(true))];
+    let item = SheetOwned { row: 1, values }.to_ww_bytes_owned().expect("a sheet encodes");
+    assert_eq!(words("who").read_text(&item).as_deref(), Some("source"));
+    assert_eq!(words("nack").read_text(&item).as_deref(), Some("true"));
+    assert_eq!(words("other").read_text(&item), None);
+}

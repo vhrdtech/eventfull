@@ -290,6 +290,18 @@ impl Field {
         Self::among(def, bundles, (&eventfull_core::SNAPSHOT_API_HASH, eventfull_core::SNAPSHOT_BUNDLE), path, resolve)
     }
 
+    /// As [Self::new], for a field read as words ([Self::read_text]): the path may end at a text or at an enum, whose
+    /// words are the variant's name. An empty path is the item itself.
+    pub fn in_words(
+        def: &TrackDefOwned,
+        bundles: &BTreeMap<Vec<u8>, Arc<[u8]>>,
+        path: &str,
+        resolve: Resolve<'_, '_>,
+    ) -> Result<Self, FieldError> {
+        let known: (&[u8], &[u8]) = (&eventfull_core::SNAPSHOT_API_HASH, eventfull_core::SNAPSHOT_BUNDLE);
+        Self::ending(def, bundles, (known, Ends::Words), path, resolve)
+    }
+
     /// [Self::new] with `known`, a bundle at hand and its hash, in place of `eventfull_core`'s.
     fn among(
         def: &TrackDefOwned,
@@ -298,8 +310,23 @@ impl Field {
         path: &str,
         resolve: Resolve<'_, '_>,
     ) -> Result<Self, FieldError> {
+        Self::ending(def, bundles, (known, Ends::Number), path, resolve)
+    }
+
+    /// [Self::among] at a path that ends as `ends` says.
+    fn ending(
+        def: &TrackDefOwned,
+        bundles: &BTreeMap<Vec<u8>, Arc<[u8]>>,
+        (known, ends): ((&[u8], &[u8]), Ends),
+        path: &str,
+        resolve: Resolve<'_, '_>,
+    ) -> Result<Self, FieldError> {
         let typed = Typed::of(def, bundles, known, resolve)?;
-        let (leaf, steps) = walk(&typed.bundle, &typed.root, path, typed.stored_at)?;
+        let (leaf, steps) = if path.is_empty() && ends == Ends::Words {
+            (typed.root.clone(), Vec::new())
+        } else {
+            walk((&typed.bundle, ends), &typed.root, path, typed.stored_at)?
+        };
         let Typed { bundle, root, .. } = typed.whole()?;
         let leaf = Leaf::of(leaf, &bundle);
         Ok(Self { bundle, root, leaf, steps })
@@ -307,30 +334,92 @@ impl Field {
 
     /// What the item `payload` holds at the field's path.
     pub fn read(&self, payload: &[u8]) -> Reading {
-        let Ok(value) = ValueOwned::des_shrink_wrap_dyn(payload, &self.root, &self.bundle) else {
+        let Some(value) = self.decoded(payload) else {
             return Reading::Unread;
         };
-        let mut at = &value;
+        match self.find(&value) {
+            Ok(At::Value(at)) => self.leaf.number(at, &self.bundle).map_or(Reading::Unread, Reading::Number),
+            Ok(At::Named(list, name)) => named::read(list, name),
+            Err(reading) => reading,
+        }
+    }
+
+    /// What the item `payload` holds at the field's path, in words: a text as it is, an enum's variant by its name, a
+    /// number in decimal, a bool as `true` or `false`.
+    ///
+    /// None where the item holds no such field, the payload does not decode or what is there has no words, as a struct.
+    pub fn read_text(&self, payload: &[u8]) -> Option<String> {
+        let value = self.decoded(payload)?;
+        match self.find(&value).ok()? {
+            At::Value(at) => self.words(at),
+            At::Named(list, name) => named::find(list, name).and_then(|value| match value {
+                ValueOwned::Enum { .. } => self.words(named::held(value)?),
+                value => self.words(value),
+            }),
+        }
+    }
+
+    fn decoded(&self, payload: &[u8]) -> Option<ValueOwned> {
+        ValueOwned::des_shrink_wrap_dyn(payload, &self.root, &self.bundle).ok()
+    }
+
+    /// The words of `value`.
+    fn words(&self, value: &ValueOwned) -> Option<String> {
+        match value {
+            ValueOwned::String(text) => Some(text.clone()),
+            ValueOwned::Char(one) => Some(one.to_string()),
+            ValueOwned::Bool(is) => Some(is.to_string()),
+            ValueOwned::Enum { variant, .. } => Some(variant.clone()),
+            ValueOwned::Option(Some(one)) => self.words(one),
+            value => self.leaf.number(value, &self.bundle).map(|number| number.to_string()),
+        }
+    }
+
+    /// Where in the item `value` the path ends; what to answer where it holds no such field.
+    fn find<'v>(&'v self, value: &'v ValueOwned) -> Result<At<'v>, Reading> {
+        let mut at = value;
         for step in &self.steps {
             if let Step::Named { name } = step {
-                return named::read(at, name);
+                return Ok(At::Named(at, name));
             }
             let next = match (step, at) {
                 (Step::Some, ValueOwned::Option(None))
-                | (Step::Field { held: false, .. }, ValueOwned::Struct { .. } | ValueOwned::Enum { .. }) => return Reading::Absent,
+                | (Step::Field { held: false, .. }, ValueOwned::Struct { .. } | ValueOwned::Enum { .. }) => return Err(Reading::Absent),
                 (Step::Field { name, .. }, ValueOwned::Struct { fields } | ValueOwned::Enum { fields, .. }) => field_named(fields, name),
-                (Step::Variant { name, .. }, ValueOwned::Enum { variant, .. }) if variant != name => return Reading::Absent,
-                (Step::Variant { held: false, .. }, ValueOwned::Enum { .. }) => return Reading::Absent,
+                (Step::Variant { name, .. }, ValueOwned::Enum { variant, .. }) if variant != name => return Err(Reading::Absent),
+                (Step::Variant { held: false, .. }, ValueOwned::Enum { .. }) => return Err(Reading::Absent),
                 (Step::Variant { into: false, .. }, ValueOwned::Enum { .. }) => Some(at),
                 (Step::Some, ValueOwned::Option(Some(one))) => Some(&**one),
                 (Step::Variant { into: true, .. }, ValueOwned::Enum { fields: FieldsValueOwned::Unnamed(one), .. }) => one.first(),
                 _ => None,
             };
-            let Some(next) = next else { return Reading::Unread };
-            at = next;
+            at = next.ok_or(Reading::Unread)?;
         }
-        let number = self.leaf.number(at, &self.bundle);
-        number.map_or(Reading::Unread, Reading::Number)
+        Ok(At::Value(at))
+    }
+}
+
+/// Where a path ends in an item.
+enum At<'v> {
+    /// At this value.
+    Value(&'v ValueOwned),
+    /// In this list of named values, at the one of this name.
+    Named(&'v ValueOwned, &'v str),
+}
+
+/// What a path may end at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ends {
+    /// A number, or a type that may read as one.
+    Number,
+    /// Whatever has words: an enum too.
+    Words,
+}
+
+impl Ends {
+    /// Whether a path may end at a value of type `leaf`.
+    fn may_be(self, leaf: &TypeOwned, bundle: &ApiBundleOwned) -> bool {
+        self == Self::Words || !matches!(leaf.get_in_line(bundle), Ok(TypeOwned::Enum(_)))
     }
 }
 
@@ -349,7 +438,12 @@ fn into_some(leaf: &mut TypeOwned, steps: &mut Vec<Step>) {
 }
 
 /// The type at `path` from `root`, and the steps there; `stored_at`: the file's revision where `bundle` is not its own.
-fn walk(bundle: &ApiBundleOwned, root: &TypeOwned, path: &str, stored_at: Option<StoredAt>) -> Result<(TypeOwned, Vec<Step>), FieldError> {
+fn walk(
+    (bundle, ends): (&ApiBundleOwned, Ends),
+    root: &TypeOwned,
+    path: &str,
+    stored_at: Option<StoredAt>,
+) -> Result<(TypeOwned, Vec<Step>), FieldError> {
     let mut leaf = root.clone();
     // the named fields of a variant just stepped into, which the next name picks from
     let mut in_variant: Option<(UNib32, Vec<FieldOwned>)> = None;
@@ -402,7 +496,7 @@ fn walk(bundle: &ApiBundleOwned, root: &TypeOwned, path: &str, stored_at: Option
         steps.push(Step::Field { name: name.to_owned(), held: held(owner, found) });
     }
     into_some(&mut leaf, &mut steps);
-    if in_variant.is_some() || matches!(leaf.get_in_line(bundle), Ok(TypeOwned::Enum(_))) {
+    if in_variant.is_some() || !ends.may_be(&leaf, bundle) {
         return Err(FieldError::NoField);
     }
     Ok((leaf, steps))

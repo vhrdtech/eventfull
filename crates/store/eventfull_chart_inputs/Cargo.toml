@@ -1,0 +1,34 @@
+[package]
+name = "eventfull_chart_inputs"
+description = "Tracks read as the numbers charts take: edge times, messages between partners with their answers, frames on a bus, each with its item"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_core = { workspace = true, features = ["std"] }
+# the item type of an edges track, whose direction and part of a tick are read
+eventfull_edges = { workspace = true }
+# the fields of the items that hold sender, receiver, name and the rest
+eventfull_field = { workspace = true }
+eventfull_follow = { workspace = true }
+eventfull_store = { workspace = true }
+eventfull_time = { workspace = true, features = ["std"] }
+ww_tape = { workspace = true, features = ["std"] }
+# the snapshot resolver a field takes
+ww_self = { workspace = true }
+
+[dev-dependencies]
+eventfull_datagen = { workspace = true }
+exact_units = { workspace = true }
+shrink_wrap = { workspace = true, features = ["std"] }
+tempfile = { workspace = true }
+ww_version = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true
