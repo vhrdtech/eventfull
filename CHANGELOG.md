@@ -20,6 +20,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - An export's file extension may have hyphens within, such as `sigmf-data` (MOD-24).
 - A client of a module can keep waiting calls off it while a feed opens: `Program::waiting_call`, `opening_streams` (MOD-24).
 - A pruned track no longer stops a feed: its items are one gap of cause `Removed` (FEED-4).
+- `eventfull_chart_api`: the contract by which a module sends a chart as marks on scales, checked against limits (DATA-13).
+- `eventfull_chart_draw`: a module's checked chart as a chart of `ve_chart`, or as layers over one of the app (DATA-14).
 - Chart axes have fine lines and numbers by their length, also inside a log axis' decade (AX-2, DATA-3).
 - The histogram shows a card with the count, range and share of the bar under the pointer (AX-2).
 - The histogram's value axis zooms and moves by the timeline's wheel preset; Show all resets it (AX-2, IX-23).
@@ -37,6 +39,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Store::path_entry` tells whether the application reads a value: known, newer or another type (CORE-238).
 - `Store::watch_paths` tells each change of the paths below a folder once, in order (CORE-238).
 - `Store::blob_writer` and `blob_reader` put and read files of any length a part at a time, in little memory (CORE-237).
+- `Store::blob_at` reads a kept file from any byte on, without reading what lies before (CORE-237).
+- `Store::drops_oldest` tells whether a memory store drops its oldest pieces at its bound now (CORE-236).
+- `BlobWriter` borrows the store no more, so a file's parts may come call by call (CORE-237).
 - `StoredBlob::lane` and `blob_track`: up to 16 attachments are put side by side, each on its own track (CORE-237).
 - `Check::unnamed_bytes`: bytes of attachments no entry names, which the next compact frees (CORE-237).
 - `Undecided::SlotsLost`: a check of a trimmed project tells how many state slots it could not read (CORE-236).
@@ -212,6 +217,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `ExportModule` has a feed and the call `give`; `Shape` and `ShapeKind` have `SampleBlocks`: a match needs an arm (MOD-24).
 - `CursorHeld::Pruned` is new: a match on `CursorHeld` needs an arm for it (FEED-4).
+- The lock takes vhrd_egui at `c8bf7fd`, whose `ve_chart` has bars on bars, boxes, shaded marks and notes (DATA-14).
 - A plot of a new table puts a frequency on a log axis (DATA-3).
 - `histogram::Axis::ticks` takes the axis' direction and unit, and gives fine lines too; `tick_texts` is gone (AX-2).
 - Numbers on chart axes share one prefix, with the unit at the highest: "1.0 MHz", never "1e6" (AX-2, DATA-3).

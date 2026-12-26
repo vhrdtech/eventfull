@@ -48,7 +48,7 @@ fn count_into(out: &mut [u8], at: u64) {
 }
 
 /// `bytes` put in parts of `part` bytes, not ended.
-fn begun<'s>(store: &'s Store, bytes: &[u8], part: usize) -> BlobWriter<'s> {
+fn begun(store: &Store, bytes: &[u8], part: usize) -> BlobWriter {
     let mut writer = store.blob_writer();
     for part in bytes.chunks(part) {
         writer.write(part).expect("a part");
@@ -578,4 +578,41 @@ fn a_put_into_a_full_memory_stores_nothing() {
     assert!(matches!(full, StoreError::Refused(Refused::MemoryFull { .. })), "{full:?}");
     assert!(writer.write(&[]).is_err() && writer.finish().is_err(), "given up");
     assert_eq!(places(&store), Vec::new());
+}
+
+/// Parts that come from calls of their own: the writer goes on without the store at hand, and a closed project takes none.
+#[test]
+fn a_put_goes_on_between_calls_until_the_project_closes() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(&project_path(root.path()));
+    let bytes = noise(1, 2 * PART);
+    let mut held: Vec<BlobWriter> = [&bytes[..PART], &[1, 2, 3]].iter().map(|part| begun(&store, part, PART)).collect();
+    held[0].write(&bytes[PART..]).expect("the next call's part");
+    let blob = held.remove(0).finish().expect("stored");
+    assert_eq!(read(&store, &blob), bytes);
+    let mut late = begun(&store, &bytes, PART);
+    store.close().expect("closed");
+    drop(store);
+    assert!(late.write(&bytes).is_err() && late.finish().is_err(), "nothing of a put comes after the close");
+    let small = held.remove(0);
+    assert!(small.finish().is_err(), "nor of one whose bytes waited in memory");
+}
+
+/// Any place of a value is read by the part it lies in, whatever the parts it was put in; of a value nobody holds, nothing.
+#[test]
+fn a_value_is_read_from_any_place() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(&project_path(root.path()));
+    let bytes = noise(1, 2 * PART + 5);
+    let blob = begun(&store, &bytes, PART / 3).finish().expect("stored");
+    let at = |at: usize| store.blob_at(&blob, exact_units::Bytes::new(at as u64)).expect("read");
+    for from in [0, 1, PART - 1, PART, PART + 7, 2 * PART, 2 * PART + 4] {
+        let to = ((from / PART + 1) * PART).min(bytes.len());
+        assert_eq!(at(from), bytes[from..to], "from {from}");
+    }
+    for past in [bytes.len(), 3 * PART, usize::MAX] {
+        assert_eq!(at(past), Vec::<u8>::new(), "past the end at {past}");
+    }
+    let other = BlobRef { len: 4 * PART as u64, ..blob };
+    assert!(store.blob_at(&other, exact_units::Bytes::new(3 * PART as u64)).is_err(), "no such length");
 }

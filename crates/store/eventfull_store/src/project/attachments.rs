@@ -12,7 +12,7 @@
 //! ([super::blob_parts]).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use eventfull_core::{
     Actor, BLOB_LANES_MAX, BlobRef, CallOwned, ContentHash, DropBlobsOwned, EntryRef, EntryTrack, ItemEditOwned, StoredBlob,
@@ -297,29 +297,29 @@ impl OpenValue {
 }
 
 /// Bytes being put in parts ([crate::BlobWriter]). Dropped, its parts stay in the file and nothing names them.
-pub(super) struct BlobPut<'p> {
-    project: &'p ProjectInner,
+pub(super) struct BlobPut {
+    project: Arc<ProjectInner>,
     value: OpenValue,
     /// Its number among those under way
     number: u64,
 }
 
-impl Drop for BlobPut<'_> {
+impl Drop for BlobPut {
     fn drop(&mut self) {
         self.project.puts.end(self.number);
     }
 }
 
-impl BlobPut<'_> {
+impl BlobPut {
     /// Add `bytes`; a failure gives the put up.
     pub(super) fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
-        self.value.write(self.project, bytes).map_err(|e| self.project.let_go(e))
+        self.value.write(&self.project, bytes).map_err(|e| self.project.let_go(e))
     }
 
     /// Seal the value, make it durable, then name it by an entry, durable too; or name nothing where the project holds the
     /// same bytes and they still read.
     pub(super) fn finish(mut self) -> Result<BlobRef, StoreError> {
-        let project = self.project;
+        let project = Arc::clone(&self.project);
         let stored = self.value.seal().map_err(|e| project.let_go(e))?;
         let blob = stored.blob;
         let mut lost = None;
@@ -381,7 +381,7 @@ impl ProjectInner {
         if self.tracks.is_none() {
             return Err(StoreError::Refused(Refused::ReadOnly));
         }
-        if self.drops_attachments() {
+        if self.drops_oldest() {
             let what = "an attachment in a project that drops its oldest";
             return Err(StoreError::Refused(Refused::InMemory { what }));
         }
@@ -411,7 +411,7 @@ impl ProjectInner {
 
     /// Begin a put in parts on a lane of the host's no other value is being written to ([Refused::BlobLanesHeld] when there
     /// is none).
-    pub(super) fn begin_blob(&self) -> Result<BlobPut<'_>, StoreError> {
+    pub(super) fn begin_blob(self: &Arc<Self>) -> Result<BlobPut, StoreError> {
         let mux = self.mux()?;
         let mut w = self.lock();
         if w.unwritten {
@@ -420,11 +420,11 @@ impl ProjectInner {
         let value = self.open_value(&mux, &mut w, BLOB_PUTS_MAX)?;
         // noted under the lock: a trim from here on sees it
         let number = self.puts.begin(value.lane, value.id.0.get());
-        Ok(BlobPut { project: self, value, number })
+        Ok(BlobPut { project: Arc::clone(self), value, number })
     }
 
     /// Store `bytes` as an attachment, once: see [Store::put_attachment](crate::Store::put_attachment).
-    pub(crate) fn put_attachment(&self, bytes: &[u8]) -> Result<BlobRef, StoreError> {
+    pub(crate) fn put_attachment(self: &Arc<Self>, bytes: &[u8]) -> Result<BlobRef, StoreError> {
         let blob = BlobRef {
             hash: ContentHash(*blake3::hash(bytes).as_bytes()),
             len: bytes.len() as u64,
@@ -489,7 +489,7 @@ impl ProjectInner {
         actor: Actor,
         call: &CallOwned,
     ) -> Result<Vec<StoredBlob>, StoreError> {
-        let Some(beneath) = self.resolver.as_deref().filter(|_| !self.drops_attachments()) else {
+        let Some(beneath) = self.resolver.as_deref().filter(|_| !self.drops_oldest()) else {
             return Ok(Vec::new());
         };
         let max = self.options.attachments.total.get();
@@ -608,7 +608,7 @@ impl ProjectInner {
     }
 
     /// Whether a memory bound would drop attachments with the project's oldest pieces: not once it lies on disk.
-    fn drops_attachments(&self) -> bool {
+    pub(crate) fn drops_oldest(&self) -> bool {
         let dropping = self.memory_bound().is_some_and(|b| b.when_full == WhenFull::DropOldest);
         dropping && self.ring().is_none_or(|r| r.tapes.file().is_none())
     }

@@ -1473,6 +1473,8 @@ checked against the code on 3 Dec 2026.
   - Tested: `paths.rs` in `tests/it/` of both, `eventfull_store/tests/it/paths_carry.rs`.
 - ✅ **CORE-237 streamed-blobs**
   - An attached file of any size is written and read a piece at a time, with progress and cancel, never whole in memory.
+  - `Store::blob_at` reads from any byte, up to the end of its 1 MiB part, checked by the part's own CRC.
+  - A `BlobWriter` is kept between calls; once the project is closed it takes no more.
   - `Store::blob_writer` and `blob_reader` take and give parts, a few MiB in memory whatever the length; no cap.
   - The parts lie in the file before the entry that names them: a kill or a cancel leaves bytes nothing names, which
     `check` tells as such and the next compact frees. Bytes held already are not named twice.
@@ -5775,6 +5777,21 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
   - A table of `eventfull_dataset` goes into a step and comes back from a step or a reader: columns, conditions and cells, a part at a
     time. A column of times is refused by its name.
   - Where: `eventfull_dataset_blocks/src/`. Tested: `eventfull_dataset_blocks/tests/it/`.
+- 🚧 **DATA-13 chart-contract**
+  - A module sends a chart as marks on scales: panes, axes, 15 kinds of marks, looks by role, a card per mark. The app draws them.
+    It sends no picture, font, colour, link or command. An overlay lies on a chart of the app and must mean the
+    same plane, units and scales.
+  - A layer has at most one click: show a track, select a row, filter a table, copy a field. Setting a property of a device is
+    refused unless a person allowed it, when the drawing comes and again at the click. Things are found by key.
+  - Every limit is a constant. A refusal says which mark and why. 100 000 boxes with colours, ids, cards and clicks are encoded,
+    checked and converted in about 20 ms.
+  - Open: the host and the kit of a module's author, handles that are dragged.
+  - Where: `eventfull_chart_api/src/`. Tested: `eventfull_chart_trial/tests/it/`, fuzz target `chart-drawing`.
+- ✅ **DATA-14 chart-draw**
+  - A checked drawing becomes a chart of `ve_chart`, or layers over one of the app, which says first what its panes mean (`Grounds`).
+    An overlay moves no axis of the app, and its marks lie under the app's lines, which win a click.
+  - Where: `eventfull_chart_draw/src/`. Tested: `eventfull_chart_trial/tests/it/pictures.rs` (a Smith chart, a ladder, a pack, every mark),
+    `overlays.rs`.
 
 ## Survey of other timelines (13 Oct 2026)
 

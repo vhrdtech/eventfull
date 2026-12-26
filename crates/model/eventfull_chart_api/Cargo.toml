@@ -1,0 +1,32 @@
+[package]
+name = "eventfull_chart_api"
+description = "The contract by which a module of eventfull puts marks on scales: panes, axes, layers and marks that the app draws, cards and one click a layer, all checked"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+# Wire version of the types: line 0, a design still open. The app and its own modules are built together
+[package.metadata.wire_weaver]
+wire = "w0.0"
+
+[features]
+# The owned types, the columns as they come and the check of their values, for the author's kit and the host
+std = ["eventfull_module_api/std", "eventfull_table_api/std", "shrink_wrap/std", "ww_api/std", "ww_version/std"]
+
+[dependencies]
+# the longest message of a module, and what a text must not have
+eventfull_module_api = { workspace = true }
+# columns of numbers, regions and texts, as steps and readers have them
+eventfull_table_api = { workspace = true }
+shrink_wrap = { workspace = true }
+ww_api = { workspace = true }
+# the contract's wire version
+ww_version = { workspace = true }
+
+[lints]
+workspace = true
