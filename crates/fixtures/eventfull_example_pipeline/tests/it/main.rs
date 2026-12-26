@@ -2,6 +2,7 @@
 
 mod bursts;
 mod guide;
+mod items;
 mod level;
 mod names;
 

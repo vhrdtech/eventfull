@@ -1,6 +1,7 @@
 //! Types that are items of a track.
 
 use shrink_wrap::prelude::*;
+use ww_self::{TypeLocationOwned, TypeOwned};
 use ww_tape::{FullVersionOwned, TypeRefOwned};
 use ww_version::{VersionOwned, WireVersion};
 
@@ -30,19 +31,48 @@ pub struct ItemType {
 }
 
 impl ItemType {
-    /// The type as the definition of a track names it.
+    /// The type as the definition of a track names it: by the path under which the definitions have it, which for a type
+    /// of a private module is where the crate exports it again.
     pub fn reference(&self) -> TypeRefOwned {
         let mut parts = self.version.split(['.', '-', '+']).map(|part| part.parse().unwrap_or_default());
         let mut part = || parts.next().unwrap_or_default();
         let version = VersionOwned::new(part(), part(), part());
+        let krate = FullVersionOwned { crate_id: self.krate.to_owned(), version };
+        let path = self.path(&krate);
+        TypeRefOwned { bundle: self.hash.to_vec(), krate, path, wire: self.wire }
+    }
+
+    /// The path under which the definitions have the type.
+    fn path(&self, krate: &FullVersionOwned) -> String {
         // the crate's own name is not part of the path
         let modules = self.module.split_once("::").map(|(_, modules)| modules);
-        TypeRefOwned {
-            bundle: self.hash.to_vec(),
-            krate: FullVersionOwned { crate_id: self.krate.to_owned(), version },
-            path: modules.map_or_else(|| self.name.to_owned(), |modules| format!("{modules}::{}", self.name)),
-            wire: self.wire,
-        }
+        let written = modules.map_or_else(|| self.name.to_owned(), |modules| format!("{modules}::{}", self.name));
+        let Ok(bundle) = ww_self::snapshot::decode(self.bundle) else {
+            return written;
+        };
+        let defined = bundle.types.iter().filter_map(|kept| {
+            let TypeLocationOwned::InLine { ty, crate_idx } = kept else {
+                return None;
+            };
+            let (ident, name) = match ty {
+                TypeOwned::Struct(def) if def.instance_of.is_none() => (&def.ident, def.qualified_name()),
+                TypeOwned::Enum(def) if def.instance_of.is_none() => (&def.ident, def.qualified_name()),
+                _ => return None,
+            };
+            let is_own = bundle.crate_version(crate_idx.0).is_ok_and(|of| of == krate);
+            (is_own && ident == self.name).then_some(name)
+        });
+        defined_as(written, defined)
+    }
+}
+
+/// Which of the paths `defined` is that of the type `written` by the module it is in: the same one, else the only one.
+fn defined_as(written: String, defined: impl Iterator<Item = String>) -> String {
+    let mut defined: Vec<String> = defined.collect();
+    if defined.len() == 1 && !defined.contains(&written) {
+        defined.remove(0)
+    } else {
+        written
     }
 }
 
@@ -86,4 +116,21 @@ macro_rules! items {
             }
         })+
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::defined_as;
+
+    fn chosen(defined: &[&str]) -> String {
+        defined_as("bursts::Pulse".to_owned(), defined.iter().map(|path| (*path).to_owned()))
+    }
+
+    #[test]
+    fn a_type_has_the_path_of_its_definition() {
+        assert_eq!(chosen(&["Pulse"]), "Pulse", "exported again at the root");
+        assert_eq!(chosen(&["bursts::Pulse"]), "bursts::Pulse", "in a public module");
+        assert_eq!(chosen(&["Pulse", "bursts::Pulse"]), "bursts::Pulse", "two of one name");
+        assert_eq!(chosen(&[]), "bursts::Pulse", "not defined");
+    }
 }
