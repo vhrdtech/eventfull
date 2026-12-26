@@ -1,0 +1,34 @@
+[package]
+name = "eventfull_example_step"
+description = "The example step of the guide to modules: a running mean over rows, in the app and as a program"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+# The settings are wire types: their models go into the module's shape
+[package.metadata.wire_weaver]
+wire = "w0.0"
+
+[[bin]]
+name = "smoothing_step"
+path = "src/bin/smoothing_step.rs"
+
+[dependencies]
+eventfull_step_module = { workspace = true }
+eventfull_table_program = { workspace = true }
+# the unit and the range of the setting
+exact_units = { workspace = true, features = ["std", "shrink_wrap", "counting"] }
+shrink_wrap = { workspace = true, features = ["std"] }
+wire_weaver = { workspace = true, features = ["std"] }
+ww_api = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+eventfull_table_testkit = { workspace = true }
+
+[lints]
+workspace = true

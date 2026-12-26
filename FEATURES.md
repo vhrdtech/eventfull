@@ -5469,6 +5469,13 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - A job whose code panics gives its place free.
   - Where: `eventfull_module_kit/src/`, `eventfull_module_client/src/`, `eventfull_program_testkit/src/`.
   - Tested: `eventfull_module_kit/src/{jobs,talk}.rs`, `eventfull_export_trial/tests/it/`, `eventfull_table_trial/tests/it/`.
+- ✅ **MOD-16 module-guide**
+  - A guide for authors of step and reader modules: a new crate, settings with units and ranges, the check, the work with
+    progress, the tests, the program, the shape file, the module folder, allowing, limits and changing settings later.
+  - Two example modules that the guide shows: a running mean over rows, and a reader of a made temperature log. A test compares
+    the guide's code with them, and CI checks the shape file of each program.
+  - Where: `docs/modules.md`, `crates/fixtures/eventfull_example_{step,reader}/`, `.github/workflows/ci.yml`.
+  - Tested: `eventfull_example_reader/tests/it/` (the reader, the guide), `eventfull_example_step/tests/it/`.
 
 ## Block feed (`FEED`)
 

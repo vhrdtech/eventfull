@@ -124,6 +124,10 @@ impl Run<'_> {
         let mut rows = Rows { sources, at: 0, waiting: Vec::new() };
         let mut next = NextOwned::Block;
         loop {
+            // told before the next call: a call may take long
+            if let NextOwned::Take { done } = next {
+                self.progress.done = done.or(self.progress.done);
+            }
             go_on(self.pace, self.progress)?;
             let answer = match next {
                 NextOwned::Block => {
@@ -137,8 +141,7 @@ impl Run<'_> {
                         module.finish(cx, self.job).await
                     }
                 }
-                NextOwned::Take { done } => {
-                    self.progress.done = done.or(self.progress.done);
+                NextOwned::Take { .. } => {
                     self.check.take().map_err(RunError::request)?;
                     module.take(cx, self.job).await
                 }
