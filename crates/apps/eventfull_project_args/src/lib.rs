@@ -229,6 +229,8 @@ command! {
         #[arg(long, value_name = "TEXT")] contains: Option<String>,
         /// Only the first of the items that match one after another
         #[arg(long)] edges: bool,
+        /// The least time between two rows, 5ms: matches nearer to each other are one row
+        #[arg(long, value_name = "TIME")] gap: Option<String>,
         #[command(flatten)] page: PageArgs,
     }
 }

@@ -27,6 +27,7 @@ use super::attachments::{BlobPut, blob_track};
 use crate::attachments::AttachmentError;
 use crate::read::read_err;
 use crate::sources::{PieceError, PieceSources, ProjectPiece, ProjectPieces};
+use crate::store::Inner;
 use crate::sync::Shared as _;
 use crate::{Refused, Store, StoreError};
 
@@ -39,13 +40,14 @@ pub(crate) const BLOB_TURN_BYTES: Bytes<u32> = Bytes::new(4 << 20);
 /// Why a value's bytes don't read, as [StoreError::Read] holds it.
 pub(crate) type ValueFault = ValueError<PieceError, AttachmentError>;
 
-/// Bytes being put in parts, see [Store::blob_writer].
-pub struct BlobWriter<'s> {
-    store: &'s Store,
+/// Bytes being put in parts, see [Store::blob_writer]. It outlives the borrow of the store, so parts may come call by call;
+/// once the project is closed each fails.
+pub struct BlobWriter {
+    inner: Arc<Inner>,
     /// The bytes while they are fewer than one part: put whole at the end, so equal ones are not written again
     first: Vec<u8>,
     /// Once there are more
-    put: Option<BlobPut<'s>>,
+    put: Option<BlobPut>,
     written: u64,
     /// A write failed: a part is missing, so the put never ends
     given_up: bool,
@@ -64,13 +66,13 @@ fn given_up() -> StoreError {
     StoreError::Mux(MuxError::Bytes(BytesError::NoValue))
 }
 
-impl core::fmt::Debug for BlobWriter<'_> {
+impl core::fmt::Debug for BlobWriter {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("BlobWriter").field("written", &self.written).finish_non_exhaustive()
     }
 }
 
-impl BlobWriter<'_> {
+impl BlobWriter {
     /// Add `part` after those written. Refused above the project's limits ([Refused::AttachmentAboveMax],
     /// [Refused::AttachmentsFull] once they alone are above the limit of all together), with `part` left out; when every
     /// lane is taken by another put ([Refused::BlobLanesHeld]), with `part` left out too.
@@ -90,7 +92,7 @@ impl BlobWriter<'_> {
     }
 
     fn take(&mut self, part: &[u8]) -> Result<(), StoreError> {
-        let project = self.store.inner.project.inner();
+        let project = self.inner.project.inner();
         let bytes = self.written.saturating_add(part.len() as u64);
         project.takes_blob(bytes)?;
         let first_max = BLOB_PART_BYTES.get() as usize;
@@ -128,10 +130,12 @@ impl BlobWriter<'_> {
             return Err(given_up());
         }
         let Some(put) = self.put else {
-            return self.store.put_attachment(&self.first);
+            let blob = self.inner.project.inner().put_attachment(&self.first)?;
+            self.inner.raise();
+            return Ok(blob);
         };
         let blob = put.finish()?;
-        self.store.inner.raise();
+        self.inner.raise();
         Ok(blob)
     }
 }
@@ -335,13 +339,29 @@ impl ValueReader {
         }
     }
 
-    /// Find the first part, so its piece is held open from here on.
-    pub(crate) fn begin(&mut self) -> Result<(), StoreError> {
-        if self.stored.blob.len > 0 {
+    /// Find part `part`, 0 the first, and go on from it, so its piece is held open from here on.
+    fn begin_at(&mut self, part: u64) -> Result<(), StoreError> {
+        self.next = self.stored.value.saturating_add(part);
+        self.len = part.saturating_mul(u64::from(BLOB_PART_BYTES.get()));
+        if self.len < self.stored.blob.len {
             let first = self.next_entry()?;
             self.parts.push_front(first);
         }
         Ok(())
+    }
+
+    /// The one part begun at, whose length its place gives; the hash of all is not checked.
+    fn one_part(mut self) -> Result<Vec<u8>, StoreError> {
+        let left = self.stored.blob.len.saturating_sub(self.len);
+        let mut out = Vec::new();
+        if left > 0 {
+            let entry = self.next_entry()?;
+            self.read(&entry, &mut out)?;
+        }
+        if out.len() as u64 != left.min(u64::from(BLOB_PART_BYTES.get())) {
+            return Err(self.changed());
+        }
+        Ok(out)
     }
 
     /// Bytes read so far.
@@ -507,17 +527,22 @@ impl ValueReader {
 impl super::ProjectInner {
     /// A reader of `blob`, its first part found; None when this project doesn't hold it.
     pub(crate) fn blob_reader(&self, blob: &BlobRef) -> Result<Option<BlobReader>, StoreError> {
+        Ok(self.value_at(blob, 0)?.map(BlobReader::new))
+    }
+
+    /// `blob` with its part `part` found; None when this project doesn't hold it.
+    fn value_at(&self, blob: &BlobRef, part: u64) -> Result<Option<ValueReader>, StoreError> {
         // held until the first piece is open: a compact waits, and the file it replaces reads on
         let _writer = self.mux.reading("no panic holds the project's writer");
         let mut stored = self.stored_blob(blob);
         while let Some(s) = stored {
             let begun = self.pieces().and_then(|pieces| {
                 let mut value = ValueReader::new(pieces, s);
-                value.begin()?;
+                value.begin_at(part)?;
                 Ok(value)
             });
             match begun {
-                Ok(value) => return Ok(Some(BlobReader::new(value))),
+                Ok(value) => return Ok(Some(value)),
                 Err(e) => {
                     // a trim stored it again before it removed the pieces it lay in
                     stored = self.stored_blob(blob);
@@ -536,13 +561,42 @@ impl Store {
     /// [BlobWriter::finish], it stores nothing that is listed.
     ///
     /// Refused as [Store::put_attachment], at the first part.
-    pub fn blob_writer(&self) -> BlobWriter<'_> {
+    pub fn blob_writer(&self) -> BlobWriter {
         BlobWriter {
-            store: self,
+            inner: Arc::clone(&self.inner),
             first: Vec::new(),
             put: None,
             written: 0,
             given_up: false,
+        }
+    }
+
+    /// The bytes of `blob` from byte `at` to the end of the stored part it lies in, at most [BLOB_PART_BYTES], without a read
+    /// of those before; none from its end on.
+    ///
+    /// The part's own check is made. That of the hash of all takes a read of all: [Store::blob_reader]. A copy that fails gives
+    /// way to that of a project this one references, as there.
+    pub fn blob_at(&self, blob: &BlobRef, at: Bytes<u64>) -> Result<Vec<u8>, StoreError> {
+        let part_bytes = u64::from(BLOB_PART_BYTES.get());
+        let mut failed = None;
+        let mut look = |store: &Self| {
+            let found = store.inner.project.inner().value_at(blob, at.get() / part_bytes);
+            match found.and_then(|value| value.map(ValueReader::one_part).transpose()) {
+                Ok(part) => part,
+                Err(e) => {
+                    failed.get_or_insert(e);
+                    None
+                }
+            }
+        };
+        let part = look(self).or_else(|| {
+            let references = self.references();
+            references.iter().filter_map(|r| self.referenced(r.project)).find_map(|store| look(&store))
+        });
+        match part {
+            // below one part, which fits a usize
+            Some(mut part) => Ok(part.split_off(part.len().min((at.get() % part_bytes) as usize))),
+            None => Err(failed.unwrap_or(StoreError::Refused(Refused::NoAttachment { blob: *blob }))),
         }
     }
 

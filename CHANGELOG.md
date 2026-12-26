@@ -21,6 +21,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Runs` in `eventfull_feed` and `StoreRuns` in `eventfull_feed_store`: a job's input tracks and output run (MOD-20).
 - `eventfull_look`: how items of a type are shown, as data that travels with a module (MOD-21).
 - `eventfull_pipeline_testkit::check_pipeline` compares a job linked, in turns and as a program, bit for bit (MOD-22).
+- Chart axes have fine lines and numbers by their length, also inside a log axis' decade (AX-2, DATA-3).
+- The histogram shows a card with the count, range and share of the bar under the pointer (AX-2).
+- The histogram's value axis zooms and moves by the timeline's wheel preset; Show all resets it (AX-2, IX-23).
+- `histogram::Settings::fine_lines` turns the fine lines of the histogram off; it has a button (AX-2).
+- `card::value::ValueCard` and `input::ChartTurn`: the value card and the wheel for a host's own charts (AX-2, IX-23).
 - `ChainReader::visit_flags`: a series' flags are kept in its chunks and read back as runs (CORE-242).
 - `ChainReader::visit_flags` reads a grid's flags too, as runs of time steps (CORE-242).
 - Sound recordings keep the flags of their samples: gaps, silence, padding and wrong device times (CORE-242).
@@ -33,6 +38,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Store::path_entry` tells whether the application reads a value: known, newer or another type (CORE-238).
 - `Store::watch_paths` tells each change of the paths below a folder once, in order (CORE-238).
 - `Store::blob_writer` and `blob_reader` put and read files of any length a part at a time, in little memory (CORE-237).
+- `Store::blob_at` reads a kept file from any byte on, without reading what lies before (CORE-237).
+- `Store::drops_oldest` tells whether a memory store drops its oldest pieces at its bound now (CORE-236).
+- `BlobWriter` borrows the store no more, so a file's parts may come call by call (CORE-237).
 - `StoredBlob::lane` and `blob_track`: up to 16 attachments are put side by side, each on its own track (CORE-237).
 - `Check::unnamed_bytes`: bytes of attachments no entry names, which the next compact frees (CORE-237).
 - `Undecided::SlotsLost`: a check of a trimmed project tells how many state slots it could not read (CORE-236).
@@ -202,9 +210,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_pulse`: a small client of PulseAudio's native protocol, every length from the server bounded (AUD-17).
 - `eventfull-audio-check shared` prints an endpoint's levels without taking it from other programs (AUD-17).
 - `in_use` names the programs that record through the sound server, not the server (AUD-16).
+- `search` takes `gap`, the least time between two rows: a click that rings around the level is one row (QRY-2).
 
 ### Changed
 
+- A plot of a new table puts a frequency on a log axis (DATA-3).
+- `histogram::Axis::ticks` takes the axis' direction and unit, and gives fine lines too; `tick_texts` is gone (AX-2).
+- Numbers on chart axes share one prefix, with the unit at the highest: "1.0 MHz", never "1e6" (AX-2, DATA-3).
+- `histogram::Settings` has two new fields, `shown` and `fine_lines`; `PlotAxis` has `fine` (AX-2, DATA-3).
 - An undo or redo that names a run whose data was pruned or dropped since is refused (CORE-236).
 - A value under `data/` that does not name the run of its cells is refused as damaged (DATA-1).
 - A regular axis whose neighbouring places are the same number is refused (DATA-1).

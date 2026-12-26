@@ -1473,6 +1473,8 @@ checked against the code on 3 Dec 2026.
   - Tested: `paths.rs` in `tests/it/` of both, `eventfull_store/tests/it/paths_carry.rs`.
 - ✅ **CORE-237 streamed-blobs**
   - An attached file of any size is written and read a piece at a time, with progress and cancel, never whole in memory.
+  - `Store::blob_at` reads from any byte, up to the end of its 1 MiB part, checked by the part's own CRC.
+  - A `BlobWriter` is kept between calls; once the project is closed it takes no more.
   - `Store::blob_writer` and `blob_reader` take and give parts, a few MiB in memory whatever the length; no cap.
   - The parts lie in the file before the entry that names them: a kill or a cancel leaves bytes nothing names, which
     `check` tells as such and the next compact frees. Bytes held already are not named twice.
@@ -4762,9 +4764,14 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - A drag across the bars selects whole bins; their items become the context's `Highlight` (ordinals), which a linked
     timeline takes and its event lanes outline. Another view's highlight ends the selection; new items in the
     selected range join it.
+  - The axes have numbers by their length, fine lines between them (a button turns those off) and one SI prefix each; a
+    log axis has numbers inside a decade too. The bar under the pointer has a card: count, range, share, share at or
+    above. The wheel zooms and moves the value axis by the preset (IX-23), Show all and a double click reset it.
   - Where: `eventfull_view/src/histogram/` (`mod.rs` bins and settings, `fit.rs`, `plot.rs` the layout in points,
+    `ticks.rs` an axis' numbers and fine lines,
     `values.rs` `TrackValues`), `decode/number.rs`, `decode/burst.rs`, `context.rs` (`Highlight`);
-    `eventfull_timeline/src/histogram.rs` (`HistogramView`); `eventfull_gpu/src/events.rs` (the outline);
+    `eventfull_timeline/src/histogram.rs` (`HistogramView`), `card/value.rs` (`ValueCard`), `input.rs` (`ChartTurn`);
+    `eventfull_gpu/src/events.rs` (the outline);
     `eventfull_samples/src/bursts.rs`; the gallery's *Distribution of a field* page.
   - Tested: `eventfull_view/tests/it/histogram.rs` (binning, CCDF, percentiles, the fit on synthetic power-law data,
     the plot), `histogram_track.rs` (numbers, batched reads, durations and gaps, the highlight through a link);
@@ -5251,6 +5258,7 @@ the same name was dropped (see below).
 - ✅ **QRY-2 range-analysis**
   - Questions over a range: `buckets` (count, least, most, mean, RMS), `histogram` (also of lengths and intervals),
     `spectrum` with its peaks, floor and bands, `search` by level, value or text, `compare` of two tracks, runs or ranges.
+    `search` takes a least `gap`: matches nearer to each other are one row, so a click that rings is found once.
   - Times are read and told on any clock of the project, or on the asking program's own (`Source::on_clock`).
     Reads and replies are bounded; a cut answer says where, and a caller sets lower limits or stops a question
     (`Budget`). Live and unsaved data of an open store is included.
@@ -5718,6 +5726,8 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
   - A line breaks at a missing cell, and a log axis says how many values it has no place for.
   - A zoom reads the rows of a range of the axis across, and those just outside (`PlotData::zoomed`, `read_range`). A
     column that rises or falls is searched; any other is read whole, and rows that are no neighbours are never joined.
+  - Numbers by the length of an axis in one SI prefix each, fine lines between them (`PlotAxis::fine`), and a frequency
+    on a log axis from the start.
   - Open: ticks for rows of long labels, points of a cloud too dense to draw one by one, a whole linear sweep on a log
     axis (its rows are reduced evenly, so the low decades show few until a zoom reads them).
   - Where: `eventfull_dataset_view/src/plot/`. Tested: `eventfull_dataset_view/tests/it/plot.rs`.

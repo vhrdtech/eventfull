@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use eventfull_dataset::{Axis, CellCount, PlaceIndex, Unit};
+use eventfull_view::histogram::Lies;
 
 use crate::place::ticks_of;
 use crate::{Scale, Tick, ValueAxis, ValueRange, ViewError};
@@ -190,12 +191,12 @@ impl AxisData {
     }
 
     /// The axis `len_px` long over `range`, or over all of the grid's places.
-    pub(super) fn place(&self, range: Option<ValueRange>, len_px: f64, stands: bool) -> Result<MapAxis, ViewError> {
+    pub(super) fn place(&self, range: Option<ValueRange>, len_px: f64, lies: Lies) -> Result<MapAxis, ViewError> {
         let values = ValueAxis::new(self.scale, range.unwrap_or(self.whole), len_px).ok_or(ViewError::NoRoom)?;
         Ok(MapAxis {
             title: self.title.clone(),
             unit: self.unit.clone(),
-            ticks: ticks_of(&values, stands),
+            ticks: ticks_of(&values, &self.unit, lies).main,
             edges: self.edges.iter().map(|e| values.px(*e).unwrap_or(0.0).clamp(0.0, len_px)).collect(),
             values,
             cells: self.cells.clone(),

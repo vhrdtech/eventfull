@@ -11,9 +11,9 @@
 use std::sync::Arc;
 
 use egui::{Context, Id, Key, Modifiers, Ui, Vec2};
-use eventfull_view::arrange::{FAST_WHEEL, StripAction, StripWheel, strip_wheel};
+use eventfull_view::arrange::{self, FAST_WHEEL, StripAction, StripWheel, Wheel, WheelAction, strip_wheel};
 use eventfull_view::edit::KeyChord;
-use eventfull_view::{InputMap, StripKeys, ViewState, Viewport, WheelKey, WindowError};
+use eventfull_view::{InputMap, Orientation, StripKeys, ViewState, Viewport, WheelKey, WindowError};
 
 /// Points of wheel scroll that zoom a picture or a plane by a factor of e.
 const WHEEL_ZOOM_PX: f32 = 200.0;
@@ -148,6 +148,48 @@ impl StripTurn {
             view.pan_px(f64::from(self.time_px), vp)?;
         }
         Ok(())
+    }
+}
+
+/// What this frame's wheel and pinch do over a chart (IX-23): the axis across is what time is to a timeline.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChartTurn {
+    /// Points to move along the axis across: positive shows greater values.
+    pub across_px: f32,
+    /// Points to move down the chart: positive shows smaller values.
+    pub down_px: f32,
+    /// The factor to zoom the axis across by about the pointer: above 1 zooms in.
+    pub zoom: f64,
+}
+
+impl ChartTurn {
+    /// This frame's turn over a chart, the widget `id` under the pointer, with the wheel's keys of the map: the zoom key
+    /// zooms, the along key and a sideways turn move across.
+    ///
+    /// Takes the scroll it uses. A plain turn is left to what is around the chart unless the chart `moves_down` too.
+    pub fn take(ui: &Ui, id: Id, moves_down: bool) -> Self {
+        let keys = input_map(ui.ctx()).wheel;
+        let turn = WheelTurn::read(ui, id);
+        let (zooms, along) = (holds(turn.modifiers, keys.zoom()), holds(turn.modifiers, keys.along()));
+        let WheelAction { time, across } = arrange::wheel(Wheel {
+            dx: turn.delta.x,
+            dy: turn.delta.y,
+            along,
+            fast: holds(turn.modifiers, keys.fast()),
+            zoom: zooms,
+            orientation: Orientation::Horizontal,
+        });
+        ui.input_mut(|i| {
+            i.smooth_scroll_delta.x = 0.0;
+            if zooms || along || moves_down {
+                i.smooth_scroll_delta.y = 0.0;
+            }
+        });
+        Self {
+            across_px: time,
+            down_px: if moves_down { across } else { 0.0 },
+            zoom: if zooms { turn.zoom() } else { f64::from(turn.pinch) },
+        }
     }
 }
 

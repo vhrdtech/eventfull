@@ -62,6 +62,12 @@ impl Store {
         Some(ring.held())
     }
 
+    /// Whether the store drops its oldest pieces at its bound now: until it is spilled. What a path keeps there takes the
+    /// room of what is still to come, so an app may refuse to put more at paths.
+    pub fn drops_oldest(&self) -> bool {
+        self.inner.project.inner().drops_oldest()
+    }
+
     /// What a memory store that drops its oldest pieces keeps for a path instead, and how much more than its bound that
     /// is; None while no path needs a piece it holds, for a store kept whole, or one of a file or a folder.
     /// [MemoryHeld::warned](crate::MemoryHeld::warned) says when to ask: data is refused once it is over the bound

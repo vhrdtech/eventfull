@@ -80,14 +80,13 @@ pub struct PlotSpec {
 impl PlotSpec {
     /// The first plot of a table nobody described: along the first column that was set, else along the rows; the
     /// first measured column at the left, and the first that does not go with its unit at the right. Lines along a
-    /// column, bars along the rows, where the first measured column stands alone.
+    /// column, bars along the rows, where the first measured column stands alone. A frequency lies on a log axis.
     ///
     /// An error where the table has no column of numbers to draw: a register dump, which shows as rows alone.
     pub fn first(columns: &Columns) -> Result<Self, ViewError> {
-        let across = match columns.independent() {
-            Some(at) => Across::Column(columns.get(at)?.name.clone()),
-            None => Across::Rows,
-        };
+        let column = columns.independent().map(|at| columns.get(at)).transpose()?;
+        let is_frequency = column.is_some_and(|column| column.unit.factor_to(&Unit::from("Hz")).is_some());
+        let across = column.map_or(Across::Rows, |column| Across::Column(column.name.clone()));
         let mut measured = columns.iter().filter(|c| c.is_number() && c.role == Role::Measured);
         let left = measured.next().ok_or(ViewError::Nothing)?;
         let drawn = if across == Across::Rows { Drawn::Bars } else { Drawn::Line };
@@ -95,7 +94,11 @@ impl PlotSpec {
         if let Some(right) = measured.find(|c| c.unit.factor_to(&left.unit).is_none()).filter(|_| drawn == Drawn::Line) {
             curves.push(CurveSpec { column: right.name.clone(), side: Side::Right, drawn });
         }
-        Ok(Self { across, curves, ..Self::default() })
+        let bottom = AxisLook {
+            scale: if is_frequency { Scale::Log } else { Scale::Linear },
+            range: None,
+        };
+        Ok(Self { across, curves, bottom, ..Self::default() })
     }
 
     /// Whether a table of `columns` can be drawn so: the columns are there and hold numbers, those on one axis go

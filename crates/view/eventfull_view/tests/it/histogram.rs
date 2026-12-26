@@ -6,7 +6,9 @@
 use std::num::NonZeroU16;
 
 use eventfull_datagen::Rng;
-use eventfull_view::histogram::{Axis, Bins, Distribution, FIT_POINTS, Fraction, Measure, Plot, Range, Scale, Settings, TICKS_MAX};
+use eventfull_view::histogram::{
+    Axis, Bins, Distribution, FIT_POINTS, Fraction, Lies, Measure, Measured, Plot, Range, Scale, Settings, TICKS_MAX,
+};
 
 fn settings(bins: u16, value_scale: Scale) -> Settings {
     Settings {
@@ -220,22 +222,61 @@ fn a_plot_places_its_bars_and_finds_them_again() {
     for p in &plot.percentiles {
         assert!((plot.x.value(p.x) - p.value).abs() < 1e-9);
     }
-    let ticks = plot.x.ticks();
-    assert!(ticks.len() >= 3 && ticks.len() <= TICKS_MAX + 1, "{ticks:?}");
-    assert!(ticks.iter().all(|t| plot.x.range.contains(*t)));
+    let ticks = numbered(&plot.x);
+    assert!(ticks.len() >= 3 && ticks.len() <= TICKS_MAX, "{ticks:?}");
+    assert!(ticks.iter().all(|(t, _)| plot.x.range.contains(*t)));
+}
+
+/// The numbers of an axis that lies across, without a unit.
+fn numbered(axis: &Axis) -> Vec<(f64, String)> {
+    axis.ticks(Lies::Across, Measured::In("".into())).main
 }
 
 #[test]
-fn a_log_log_plot_drops_empty_bins_and_ticks_decades() {
+fn a_part_of_the_value_axis_is_shown_and_then_all_of_it() {
+    let d = Distribution::new((0..1000).map(f64::from));
+    let mut s = settings(10, Scale::Linear);
+    let b = Bins::new(&d, &s).expect("bins");
+    let plot = |s: &Settings| Plot::new(&d, &b, s, None, [500.0, 200.0]).expect("a plot");
+    let all = plot(&s);
+    let whole = all.x.range;
+    // twice as close about the middle, then as far to the left as it goes
+    s.shown = all.x.turned((250.0, 2.0, 0.0), whole);
+    let part = plot(&s);
+    assert!(
+        (part.x.range.lo - 249.75).abs() < 1.0 && (part.x.range.hi - 749.25).abs() < 1.0,
+        "{:?}",
+        part.x.range
+    );
+    assert!(part.bars.len() < 10, "bars off the plot are left out");
+    s.shown = part.x.turned((0.0, 1.0, -9000.0), whole);
+    let left = plot(&s);
+    assert!(
+        (left.x.range.lo - whole.lo).abs() < 1e-6 && (left.x.range.hi - 499.5).abs() < 1.0,
+        "{:?}",
+        left.x.range
+    );
+    assert_eq!(left.x.turned((100.0, 0.1, 0.0), whole), None, "zoomed out past the ends is all of it");
+    // a range the scale has no place for shows every bin
+    s.shown = Range::new(-5.0, 10.0);
+    let log = Settings { shown: s.shown, ..settings(10, Scale::Log) };
+    let bins = Bins::new(&d, &log).expect("bins");
+    assert_eq!(Plot::new(&d, &bins, &log, None, [500.0, 200.0]).expect("a plot").bars.len(), 10);
+}
+
+#[test]
+fn a_log_log_plot_drops_empty_bins_and_ticks_every_decade_alike() {
     let d = Distribution::new(power_law(20_000, 1.0, 2.0, 21));
     let s = Settings { bins: NonZeroU16::new(30).expect("bins"), ..Settings::log_log() };
     let b = Bins::new(&d, &s).expect("bins");
     let plot = Plot::new(&d, &b, &s, None, [600.0, 300.0]).expect("a plot");
     let empty = b.counts().iter().filter(|&&c| c == 0).count();
     assert_eq!(plot.bars.len(), 30 - empty, "a bin of no count has no bar on a log axis");
-    let ticks = plot.x.ticks();
-    assert!(ticks.iter().all(|t| (t.log10() - t.log10().round()).abs() < 1e-12), "decades: {ticks:?}");
-    assert!(ticks.starts_with(&[10.0, 100.0]), "the values start just above 1: {ticks:?}");
+    let ticks: Vec<f64> = numbered(&plot.x).into_iter().map(|(t, _)| t).collect();
+    assert!(
+        ticks.starts_with(&[3.0, 10.0, 30.0, 100.0]),
+        "every decade alike, the values start just above 1: {ticks:?}"
+    );
 }
 
 #[test]
@@ -274,7 +315,7 @@ fn tick_value(text: &str) -> f64 {
 fn a_linear_axis_writes_its_ticks_alike() {
     for (hi, decimals) in [(1.0, 1), (0.05, 2), (50.0, 0), (50_000.0, 0)] {
         let axis = Axis::new(Scale::Linear, Range::new(0.0, hi).expect("range"), 500.0).expect("an axis");
-        let ticks = axis.tick_texts();
+        let ticks = numbered(&axis);
         assert!(ticks.len() >= 3, "{ticks:?}");
         for (v, text) in &ticks {
             assert_eq!(text.split_once('.').map_or(0, |(_, d)| d.len()), decimals, "{text:?} of {ticks:?}");
@@ -290,7 +331,7 @@ fn a_linear_axis_writes_its_ticks_alike() {
 #[test]
 fn a_log_axis_writes_each_tick_short() {
     let axis = Axis::new(Scale::Log, Range::new(0.01, 1000.0).expect("range"), 500.0).expect("an axis");
-    let ticks = axis.tick_texts();
+    let ticks = numbered(&axis);
     assert!(ticks.len() >= 3, "{ticks:?}");
     for (v, text) in &ticks {
         assert!((tick_value(text) / v - 1.0).abs() < 1e-9, "{text:?} is {v}");
