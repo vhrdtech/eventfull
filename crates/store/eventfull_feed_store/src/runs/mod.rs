@@ -241,10 +241,15 @@ impl Runs for StoreRuns {
         Ok(newest)
     }
 
-    /// Shows `new` over each track where `old` is shown, then hides `old`: at no moment is neither shown. The same call
-    /// again changes nothing. Refused, with nothing changed, where `new` is not whole or a named path holds `old`.
-    fn replace(&self, old: eventfull_feed_api::RunId, new: eventfull_feed_api::RunId) -> Result<(), RunsError> {
-        shown::replace(&self.output, of_store(old), of_store(new))
+    /// Shows `new` over each track where a run of `old` is shown, below what lies above that one, then hides `old`: at no
+    /// moment is neither shown. Where an item of two parts starts at one tick, that of the later part shows.
+    ///
+    /// The same call again changes nothing. Refused where the last of `new` is not whole or a named path holds a run of
+    /// `old`. After an error nothing is changed. The project takes one entry per call, so a crash in between can leave both
+    /// in view.
+    fn replace(&self, old: &[eventfull_feed_api::RunId], new: &[eventfull_feed_api::RunId]) -> Result<(), RunsError> {
+        let of_stores = |ids: &[eventfull_feed_api::RunId]| ids.iter().copied().map(of_store).collect::<Vec<_>>();
+        shown::replace(&self.output, &of_stores(old), &of_stores(new))
     }
 
     /// Hides `run`, and ends it first where a crash of its job left it open. The same call again changes nothing. Refused

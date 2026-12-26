@@ -3,19 +3,20 @@
 
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Poll, Wake, Waker};
 
 use eventfull_core::{
-    Actor, ActorId, CallOwned, EntryRef, FactRef, ProjectState, RunId, TRACK_ORIGIN_VALUE_MAX, TrackId, TypedItemOwned, UserItemOwned,
+    Actor, ActorId, CallOwned, ClockSpan, EntryRef, FactRef, Pin, ProjectState, RunId, TRACK_ORIGIN_VALUE_MAX, TrackId, TypedItemOwned,
+    UserItemOwned,
 };
 use eventfull_feed::{EventRef, News, Pump, PumpError, ReadItems, Runs as _, WriteItems as _};
 use eventfull_feed_api::{Gap, GapCause, HowOwned, Input, Position, RunId as FeedRun};
 use eventfull_feed_store::{OutputError, StoreOutput, StoreReader, StoreRuns, StoreSink, StoreTrack};
 use eventfull_store::describe::{clock_to_tape, track_def_id};
-use eventfull_store::{CallHook, CloseAs, HookVerdict, Pressure, Refused, Store, StoreError, StoreOptions};
-use eventfull_time::Tick;
+use eventfull_store::{Aborted, CallHook, CloseAs, HookVerdict, Pressure, Refused, Store, StoreError, StoreOptions};
+use eventfull_time::{Tick, TickSpan};
 use exact_units::Bytes;
 use ww_tape::{DescribeOwned, ItemNum, TrackDefOwned, TrackNum};
 
@@ -199,7 +200,7 @@ fn a_replaced_run_is_hidden_its_bytes_count_and_no_undo_shows_it() {
     let bytes = bytes_of(&into, old);
     assert!(bytes > 0, "it holds something");
 
-    runs.replace(old, new).expect("replaced");
+    runs.replace(&[old], &[new]).expect("replaced");
     let only_new = |when: &str| {
         assert!(is_hidden(&into, old) && !is_hidden(&into, new), "{when}");
         for track in [input.events, input.iq] {
@@ -209,7 +210,7 @@ fn a_replaced_run_is_hidden_its_bytes_count_and_no_undo_shows_it() {
     only_new("replaced");
     assert_eq!(runs.hidden_bytes().expect("counted"), Bytes::new(bytes), "what a compact would free");
     let state = into.project().state();
-    runs.replace(old, new).expect("done already");
+    runs.replace(&[old], &[new]).expect("done already");
     assert_eq!(into.project().state(), state, "the same call again changes nothing");
 
     into.undo().expect("the second label goes");
@@ -243,13 +244,188 @@ fn while_a_run_is_replaced_one_of_the_two_is_always_shown() {
     });
     let hook: Arc<dyn CallHook> = Arc::<Watch>::clone(&watch);
     into.project().set_hook(Some(hook));
-    runs.replace(old, new).expect("replaced");
+    runs.replace(&[old], &[new]).expect("replaced");
     into.project().set_hook(None);
     let seen = watch.seen.lock().expect("no panic held it");
     assert!(seen.len() >= 3, "put, taken off, hidden: {seen:?}");
     assert!(seen.iter().all(|(_, is_shown)| *is_shown), "before each change one was shown: {seen:?}");
     assert!(seen.iter().all(|(actor, _)| *actor != PERSON.id), "no change is the person's: {seen:?}");
     assert_eq!(shown(&into, input.events), [stored(new)]);
+}
+
+/// Ticks `from..to` on the clock that `run` counts `track` by.
+fn ticks(store: &Store, run: FeedRun, track: TrackId, (from, to): (i64, i64)) -> ClockSpan {
+    let extent = store.timeline().expect("a timeline").run_extent(stored(run), track).expect("it reads");
+    let span = TickSpan::new(Tick(from), Tick(to)).expect("in order");
+    ClockSpan { span, ..extent.expect("it has items") }
+}
+
+/// The pins over `track`, oldest first.
+fn pins(store: &Store, track: TrackId) -> Vec<(RunId, Option<TickSpan>)> {
+    let pins = store.layers(track).into_iter().filter(|layer| layer.put().is_none());
+    pins.map(|layer| (layer.run, layer.range.map(|range| range.span))).collect()
+}
+
+#[test]
+fn a_run_that_the_person_put_over_the_old_one_stays_in_view() {
+    let (from, input) = recording();
+    let into = memory();
+    let runs = jobs(&from, tracks(&input), &into, "pipeline");
+    let (old, new, chosen) = (whole(&runs), whole(&runs), whole(&runs));
+    into.set_current(stored(old)).expect("shown");
+    into.set_current(stored(chosen)).expect("the person chose another");
+    runs.replace(&[old], &[new]).expect("replaced");
+    assert!(is_hidden(&into, old));
+    assert_eq!(shown(&into, input.events), [stored(chosen)], "the old one was not in view");
+    assert_eq!(shown(&into, input.iq), [stored(chosen)]);
+}
+
+#[test]
+fn a_correction_stays_above_the_new_output() {
+    let (from, input) = recording();
+    let into = memory();
+    let runs = jobs(&from, tracks(&input), &into, "pipeline");
+    let (old, new, correction) = (whole(&runs), whole(&runs), whole(&runs));
+    into.set_current(stored(old)).expect("shown");
+    let range = ticks(&into, correction, input.events, (100, 200));
+    into.put(stored(correction), &[input.events], Some(range), Aborted::Refuse)
+        .expect("over a part of it");
+    runs.replace(&[old], &[new]).expect("replaced");
+    let layers = into.layers(input.events);
+    let of: Vec<_> = layers.iter().map(|layer| (layer.run, layer.range.map(|range| range.span))).collect();
+    assert_eq!(of, [(stored(new), None), (stored(correction), Some(range.span))]);
+    assert!(layers.iter().all(|layer| !layer.concurrent), "their order is known");
+    assert_eq!(shown(&into, input.iq), [stored(new)], "it is over the events only");
+    into.undo().expect("the person's own step is not in the way");
+    assert!(is_hidden(&into, old) && !is_hidden(&into, new));
+}
+
+#[test]
+fn a_run_pinned_twice_is_replaced_and_taken_back() {
+    let (from, input) = recording();
+    let into = memory();
+    let runs = jobs(&from, tracks(&input), &into, "pipeline");
+    let (old, new) = (whole(&runs), whole(&runs));
+    let pin = |run: FeedRun, span| {
+        let range = Some(ticks(&into, run, input.events, span));
+        into.call(CallOwned::Pin(Pin { track: input.events, run: stored(run), range })).expect("pinned");
+    };
+    pin(old, (100, 200));
+    pin(old, (300, 400));
+    runs.replace(&[old], &[new]).expect("replaced");
+    assert!(is_hidden(&into, old));
+    let span = TickSpan::new(Tick(300), Tick(400));
+    assert_eq!(pins(&into, input.events), [(stored(new), span)], "over the range pinned last");
+
+    let other = whole(&runs);
+    pin(other, (100, 200));
+    pin(other, (300, 400));
+    runs.take_back(other).expect("taken back");
+    assert!(is_hidden(&into, other));
+    assert_eq!(pins(&into, input.events), [(stored(new), span)]);
+}
+
+/// Lets no run be hidden.
+struct KeepsRuns;
+
+impl CallHook for KeepsRuns {
+    fn check(&self, call: &CallOwned, _: Actor, _: &ProjectState) -> HookVerdict {
+        match call {
+            CallOwned::DeleteRun(_) => HookVerdict::Veto("every run stays"),
+            _ => HookVerdict::Accept,
+        }
+    }
+}
+
+#[test]
+fn a_replacement_that_is_refused_midway_changes_nothing() {
+    let (from, input) = recording();
+    let into = memory();
+    let runs = jobs(&from, tracks(&input), &into, "pipeline");
+    let (old, new) = (whole(&runs), whole(&runs));
+    into.set_current(stored(old)).expect("shown");
+    let range = Some(ticks(&into, old, input.events, (100, 200)));
+    into.call(CallOwned::Pin(Pin { track: input.events, run: stored(old), range })).expect("pinned");
+    let before = (into.layers(input.events).len(), pins(&into, input.events));
+    into.project().set_hook(Some(Arc::new(KeepsRuns)));
+    runs.replace(&[old], &[new]).expect_err("the app keeps the old run");
+    runs.take_back(old).expect_err("the same");
+    into.project().set_hook(None);
+    assert!(!is_hidden(&into, old) && !is_hidden(&into, new));
+    assert_eq!(shown(&into, input.iq), [stored(old)]);
+    assert_eq!(shown(&into, input.events), [stored(old), stored(old)], "its put and its pin");
+    assert_eq!((into.layers(input.events).len(), pins(&into, input.events)), before);
+    runs.replace(&[old], &[new]).expect("nothing is in the way of a later one");
+    assert_eq!(shown(&into, input.iq), [stored(new)]);
+}
+
+/// Whether a task was woken.
+#[derive(Default)]
+struct Woken(AtomicBool);
+
+impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// An output with what a live input has now. Its job died.
+fn died(runs: &StoreRuns) -> FeedRun {
+    let mut reader = runs.reader().expect("a reader");
+    let (run, mut output) = runs.begin().expect("an output");
+    let woken = Arc::new(Woken::default());
+    let waker = Waker::from(Arc::clone(&woken));
+    let mut pump = Pump::default();
+    loop {
+        let polled = pump.poll(&mut Context::from_waker(&waker), &mut reader, &mut output);
+        assert!(polled.is_pending(), "the input is live: {polled:?}");
+        if !woken.0.swap(false, Ordering::Relaxed) {
+            break;
+        }
+    }
+    runs.end(output, &HowOwned::Failed("the program died".into())).expect("it closes");
+    run
+}
+
+/// The starts of the events in view.
+fn events_shown(store: &Store, track: TrackId) -> Vec<i64> {
+    let track = store.timeline().expect("a timeline").track(track).expect("a track");
+    track.items(None).expect("it reads").items.iter().map(|item| item.start).collect()
+}
+
+#[test]
+fn the_parts_of_a_job_that_went_on_are_all_shown_and_all_replaced() {
+    let from = memory();
+    let mut input = Writing::begin(&from);
+    let into = memory();
+    let runs = jobs(&from, tracks(&input), &into, "pipeline");
+    (0..STEPS / 2).for_each(|_| input.step());
+    let first = died(&runs);
+    let done = held(&into, stored(first), (input.events, input.iq));
+    let events = u64::try_from(done.events.len()).expect("small");
+    let samples = u64::try_from(done.samples.iter().map(|(_, values)| values.len()).sum::<usize>()).expect("small") / 2;
+    assert!(events > 0 && samples > 0, "it wrote something of both");
+    (0..STEPS / 2).for_each(|_| input.step());
+    input.close(CloseAs::Closed);
+    let last = whole(&runs.after(&[at(7, input.run, events), at(3, input.run, samples)]).expect("goes on there"));
+    let again = [whole(&runs), whole(&runs)];
+
+    into.set_current(stored(again[0])).expect("shown");
+    let all = events_shown(&into, input.events);
+    assert_eq!(all.len(), usize::try_from(EVENTS).expect("small"));
+    runs.replace(&[again[0]], &[last, first]).expect_err("the last part was cut short");
+    runs.replace(&[again[0]], &[first, last]).expect("replaced");
+    assert!(is_hidden(&into, again[0]));
+    for track in [input.events, input.iq] {
+        assert_eq!(shown(&into, track), [stored(first), stored(last)]);
+    }
+    assert_eq!(events_shown(&into, input.events), all, "every item once, those before the death too");
+
+    runs.replace(&[first, last], &[again[1]]).expect("replaced");
+    assert!(is_hidden(&into, first) && is_hidden(&into, last), "no part is left beside it");
+    for track in [input.events, input.iq] {
+        assert_eq!(shown(&into, track), [stored(again[1])]);
+    }
 }
 
 #[test]
@@ -260,10 +436,10 @@ fn an_output_that_is_not_whole_replaces_nothing() {
     let old = whole(&runs);
     into.set_current(stored(old)).expect("shown");
     let (failed, output) = written(&runs);
-    runs.replace(old, failed).expect_err("it is still written");
+    runs.replace(&[old], &[failed]).expect_err("it is still written");
     runs.end(output, &HowOwned::Failed("no luck".into())).expect("closes");
-    runs.replace(old, failed).expect_err("it was cut short");
-    runs.replace(old, old).expect_err("itself");
+    runs.replace(&[old], &[failed]).expect_err("it was cut short");
+    runs.replace(&[old], &[old]).expect_err("itself");
     assert!(!is_hidden(&into, old));
     assert_eq!(shown(&into, input.events), [stored(old)], "nothing changed");
 }
