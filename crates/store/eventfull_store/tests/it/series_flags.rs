@@ -312,7 +312,7 @@ fn a_folded_tail_carries_the_flags_of_its_samples() {
     for node in &folded.nodes {
         let of = node.first_item..node.first_item + node.items;
         let want = all[of.start as usize..of.end as usize].iter().fold(0, |a, b| a | b);
-        assert_eq!(node.node.flags, want, "the samples {of:?}");
+        assert_eq!(node.node.channels[0].flags, want, "the samples {of:?}");
         flagged += usize::from(want != 0 && of.start >= stored_to);
     }
     assert!(flagged > 0, "flagged nodes past the stored ones, which end at {stored_to}");

@@ -560,7 +560,8 @@ fn an_overlay_hides_no_path_of_its_base() {
     );
     assert_eq!(stored(&store, &read(&theirs, &blob)), blob);
     store.edit_paths(vec![put(FILE, file(blob))]).expect("taken over");
-    drop((mine, theirs, store));
+    drop((mine, theirs));
+    drop(store);
     assert_eq!(std::fs::read(&base_path).expect("the base"), before, "nothing of the base was written");
 }
 

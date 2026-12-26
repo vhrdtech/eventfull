@@ -674,7 +674,10 @@ fn a_read_of_a_long_table_takes_few_of_its_chunks() {
     };
     let page = count(&|| {
         let page = table.rows(&all, span(500_000..500_100)).expect("rows");
-        assert_eq!((page.len(), page.numbers(at(0)).expect("numbers")[1]), (100, ((500_001 * 7919) % 10_007) as f64));
+        assert_eq!(
+            (page.len(), page.numbers(at(0)).expect("numbers")[1]),
+            (100, ((500_001_u64 * 7919) % 10_007) as f64)
+        );
     });
     assert!(page.parses > 0 && page.parses <= PARSES_PER_COLUMN_MAX * 3, "{page:?}");
     let reduced = count(&|| {
