@@ -12,6 +12,13 @@ use crate::{LookError, LookOwned};
 /// The path of [RunLook] in this crate, as a typed item names it.
 pub const RUN_LOOK_PATH: &str = "RunLook";
 
+/// The flag of an item that its look calls an error. Whoever writes an item by a look with severities sets it: a lane draws
+/// red by the flags alone, which it has at any zoom without a read of the items.
+pub const FLAG_ERROR: u32 = 1;
+
+/// The flag of an item that its look calls a warning, beside [FLAG_ERROR].
+pub const FLAG_WARNING: u32 = 2;
+
 /// This crate at its version, as a typed item names it.
 pub const CRATE: FullVersion<'static> = ww_api::full_version!();
 
