@@ -51,12 +51,17 @@ impl Outcome {
 
 /// Checks that `pipeline` of `module` gives the same over `recording` in every way it can run.
 ///
-/// The ways are: on this thread, in short turns with batches of several sizes, and in `program` where there is one. `inputs` says how many tracks each input gets,
-/// `on` is the switch of each output. Gives what came out.
+/// The ways are: on this thread, twice; in short turns with batches of several sizes; and in `program` where there is one.
+/// The same is checked of copies of the recording that miss items at seeded places. A job stopped after a turn ends as
+/// cancelled and puts out nothing that the whole job does not: so for every turn, or evenly spread ones of a job of
+/// more than [STOPS_MAX].
+///
+/// `inputs` says how many tracks each input gets, `on` is the switch of each output. Gives what came out of the whole
+/// recording.
 ///
 /// # Panics
 ///
-/// When a job does not run, or two ways differ.
+/// When a job does not run, or two ways differ. The sentence says what the pipeline does wrong, and the first difference.
 pub fn check_pipeline<G: Group>(
     module: &Module,
     pipeline: &str,
@@ -66,16 +71,124 @@ pub fn check_pipeline<G: Group>(
     program: Option<Program<'_>>,
 ) -> Outcome {
     let request = job(pipeline, settings, (recording, inputs), on);
-    let whole = linked(module, &request, recording).unwrap_or_else(|e| panic!("linked: {e}: {e:?}"));
-    for (events, samples) in [(1, 1), (7, 100), (64, 4096)] {
-        let turns = in_turns(module, &request, recording, (events, samples)).unwrap_or_else(|e| panic!("in turns: {e}: {e:?}"));
-        assert_eq!(turns, whole, "batches of {events} items and {samples} samples give something else");
+    let whole = same_everywhere(module, &request, recording, &BATCHES, program).unwrap_or_else(|why| panic!("{why}"));
+    for seed in GAP_SEEDS {
+        let gappy = recording.with_gaps(seed);
+        let request = job(pipeline, settings, (&gappy, inputs), on);
+        let same = same_everywhere(module, &request, &gappy, &BATCHES[1..2], program);
+        drop(same.unwrap_or_else(|why| panic!("with items missing (seed {seed}): {why}")));
+    }
+    stopped_anywhere(module, &request, recording, &whole).unwrap_or_else(|why| panic!("{why}"));
+    whole
+}
+
+/// The sizes of the batches tried, in items and in samples.
+const BATCHES: [(usize, usize); 3] = [(1, 1), (7, 100), (64, 4096)];
+/// What chooses the items that are missing.
+const GAP_SEEDS: [u64; 2] = [1, 2];
+/// The most turns after which a job is stopped, each in a run of its own.
+pub const STOPS_MAX: usize = 64;
+
+/// What the job puts out, the same in every way it runs; else what the pipeline does wrong.
+fn same_everywhere(
+    module: &Module,
+    request: &RequestOwned,
+    recording: &Recording,
+    batches: &[(usize, usize)],
+    program: Option<Program<'_>>,
+) -> Result<Outcome, String> {
+    let whole = linked(module, request, recording).map_err(|e| format!("linked: {e}: {e:?}"))?;
+    let again = linked(module, request, recording).map_err(|e| format!("linked again: {e}: {e:?}"))?;
+    if let Some(at) = difference(&again, &whole) {
+        return Err(format!(
+            "two runs over the same items differ, so the pipeline uses a random number, the time of day or the order of a hash map: {at}"
+        ));
+    }
+    for (events, samples) in batches {
+        let turns = in_turns(module, request, recording, (*events, *samples)).map_err(|e| format!("in turns: {e}: {e:?}"))?;
+        if let Some(at) = difference(&turns, &whole) {
+            return Err(format!(
+                "the result depends on how many items a batch has, here at most {events} items or {samples} samples: {at}"
+            ));
+        }
     }
     if let Some(program) = program {
-        let remote = in_program(program, &request, recording).unwrap_or_else(|e| panic!("as a program: {e}: {e:?}"));
-        assert_eq!(remote, whole, "the program gives something else");
+        let remote = in_program(program, request, recording).map_err(|e| format!("as a program: {e}: {e:?}"))?;
+        if let Some(at) = difference(&remote, &whole) {
+            return Err(format!("the program gives something else than the same pipeline in the app: {at}"));
+        }
     }
-    whole
+    Ok(whole)
+}
+
+/// Stops the job after each turn, or says what is wrong with what came out.
+fn stopped_anywhere(module: &Module, request: &RequestOwned, recording: &Recording, whole: &Outcome) -> Result<(), String> {
+    let batch = BATCHES[2];
+    let mut turns = 0;
+    in_turns_with(module, request, recording, batch, |turn, _| turns = turn).map_err(|e| format!("in turns: {e}: {e:?}"))?;
+    // the job is over after the last turn: nothing is left to stop
+    for stop in (1..turns).step_by(turns.div_ceil(STOPS_MAX).max(1)) {
+        let stopped = in_turns_with(module, request, recording, batch, |turn, control| {
+            if turn == stop {
+                control.stop();
+            }
+        });
+        let stopped = stopped.map_err(|e| format!("stopped after turn {stop}: {e}: {e:?}"))?;
+        if stopped.how != HowOwned::Cancelled {
+            return Err(format!("stopped after turn {stop} of {turns}, the job ends as {:?}", stopped.how));
+        }
+        if let Some(at) = stray(&stopped, whole) {
+            return Err(format!("stopped after turn {stop} of {turns}, the job puts out what the whole one does not: {at}"));
+        }
+    }
+    Ok(())
+}
+
+/// The first place where `one` is not `other`.
+fn difference(one: &Outcome, other: &Outcome) -> Option<String> {
+    if one == other {
+        return None;
+    }
+    if one.how != other.how {
+        return Some(format!("it ends as {:?} and as {:?}", one.how, other.how));
+    }
+    if one.tracks.len() != other.tracks.len() {
+        return Some(format!("{} and {} tracks come out", one.tracks.len(), other.tracks.len()));
+    }
+    let (a, b) = one.tracks.iter().zip(&other.tracks).find(|(a, b)| a != b)?;
+    let label = &a.def.label;
+    Some(if a.def != b.def {
+        format!("track {label:?} is defined as {:?} and as {:?}", a.def, b.def)
+    } else if let Some(at) = first_other(&a.items, &b.items) {
+        format!("item {at} of track {label:?} is {:?} and {:?}", a.items.get(at), b.items.get(at))
+    } else {
+        let at = first_other(&a.samples, &b.samples)?;
+        format!("number {at} of the samples of track {label:?} is {:?} and {:?}", a.samples.get(at), b.samples.get(at))
+    })
+}
+
+/// The first index at which two lists differ, one that is longer included.
+fn first_other<T: PartialEq>(one: &[T], other: &[T]) -> Option<usize> {
+    let same = one.iter().zip(other).take_while(|(a, b)| a == b).count();
+    (same < one.len().max(other.len())).then_some(same)
+}
+
+/// The first thing in `part` that is not in `whole`, or not in this order.
+fn stray(part: &Outcome, whole: &Outcome) -> Option<String> {
+    part.tracks.iter().find_map(|track| {
+        let label = &track.def.label;
+        let Some(of) = whole.tracks.iter().find(|of| of.def == track.def) else {
+            return Some(format!("track {label:?}"));
+        };
+        let item = first_stray(&track.items, &of.items).map(|item| format!("{item:?} of track {label:?}"));
+        item.or_else(|| first_stray(&track.samples, &of.samples).map(|sample| format!("{sample:?} of track {label:?}")))
+    })
+}
+
+/// The first of `part` that is not in `whole` after those before it.
+fn first_stray<'a, T: PartialEq>(part: &'a [T], whole: &[T]) -> Option<&'a T> {
+    let mut rest = whole.iter();
+    part.iter().find(|item| !rest.any(|of| of == *item))
 }
 
 /// The request of `pipeline` over `recording`: `inputs` says how many tracks each input gets, `on` is the switch of each
@@ -221,4 +334,29 @@ fn run_in(bench: &Bench<PipelineProgram>, request: &RequestOwned, recording: &Re
         Ok::<_, HostError>((run, job.run().await?))
     })?;
     Ok(Done { how, store, run, took: started.elapsed() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_part_in_order_has_nothing_stray() {
+        assert_eq!(first_stray(&[1, 3], &[1, 2, 3]), None);
+        assert_eq!(first_stray::<u8>(&[], &[]), None);
+    }
+
+    #[test]
+    fn what_the_whole_lacks_is_stray_and_so_is_another_order_or_one_more() {
+        assert_eq!(first_stray(&[1, 4], &[1, 2, 3]), Some(&4));
+        assert_eq!(first_stray(&[3, 1], &[1, 2, 3]), Some(&1));
+        assert_eq!(first_stray(&[2, 2], &[1, 2, 3]), Some(&2));
+    }
+
+    #[test]
+    fn lists_differ_where_one_is_over() {
+        assert_eq!(first_other(&[1, 2], &[1, 2]), None);
+        assert_eq!(first_other(&[1, 2], &[1]), Some(1));
+        assert_eq!(first_other(&[1, 2], &[2, 2]), Some(0));
+    }
 }

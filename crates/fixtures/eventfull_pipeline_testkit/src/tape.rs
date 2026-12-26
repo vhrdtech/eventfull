@@ -1,20 +1,25 @@
 //! Tracks made for a test.
 
+use std::future::poll_fn;
 use std::sync::Arc;
 
 use eventfull_core::{ProducerOwned, RunId, RunRecordOwned};
-use eventfull_feed::FeedSample;
+use eventfull_feed::{FeedSample, Pump, Runs as _};
+use eventfull_feed_api::HowOwned;
 use eventfull_feed_store::{StoreRuns, StoreTrack};
 use eventfull_pipeline::{Item, When};
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{CloseAs, EventsOptions, MemoryBound, Pressure, RunOptions, SeriesChain, Store, StoreOptions, StoreWriter};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
+use futures_lite::future::block_on;
 use shrink_wrap::prelude::*;
 use ww_tape::{
     ClockNum, ElementDesc, Ends, EventsDef, FullVersionOwned, GridDefOwned, ItemNum, ItemsOwned, Magnitude, Ratio64, Segment,
     TrackDefOwned, TrackKindOwned, TrackNum, TrackRepeat, track_key,
 };
 use ww_version::VersionOwned;
+
+use crate::gaps::Lossy;
 
 /// Items of a chunk and bytes of a chunk, small so that a short run has many.
 const CHUNK_ITEMS: u32 = 64;
@@ -222,6 +227,27 @@ impl Recording {
         StoreRuns::new(Arc::clone(&self.store), self.tracks.clone(), Pressure::Everything, move || {
             Ok(begin(&into, "pipeline", chunks)?)
         })
+    }
+
+    /// A copy that misses items at places that `seed` chooses, as after a store that fell behind. The same seed gives the
+    /// same copy.
+    ///
+    /// # Panics
+    ///
+    /// When the copy cannot be written.
+    #[must_use]
+    pub fn with_gaps(&self, seed: u64) -> Self {
+        let store = output();
+        let runs = self.runs(&store);
+        let (run, mut writer) = runs.begin().expect("a run begins");
+        let mut reader = Lossy::new(runs.reader().expect("the recording reads"), seed);
+        let mut pump = Pump::default();
+        let copied = block_on(poll_fn(|cx| pump.poll(cx, &mut reader, &mut writer)));
+        copied.expect("the recording copies");
+        runs.end(writer, &HowOwned::Finished).expect("the copy closes");
+        let run = stored(run);
+        let tracks = self.tracks.iter().map(|track| StoreTrack { run, first_item: ItemNum::ZERO, ..*track }).collect();
+        Self { store, tracks, chunks: self.chunks }
     }
 
     /// How many tracks it has.
