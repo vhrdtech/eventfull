@@ -19,6 +19,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `OpenPart::PlainDrives` and `OpenPart::Desktop` name drives without permissions, and the clipboard and screen on Windows (MOD-5).
 - Numbers in the items of an events track draw as graphs, each with its own unit and scale (TRK-9).
 - A lane's menu has "Numbers as": the items, their graphs, or both; `Layout::numbers` sets it for every track (TRK-9).
+- An index or a sequence number has no graph until "Counters too" in the lane's menu asks for it (TRK-9).
 - `layout_items_into` lays out a graph of one field from items alone, held up to the live edge (TRK-9).
 - "Zero in range" keeps zero in a lane's value range: `LaneDef::with_zero`, `lanes.with_zero` (TL-308).
 - Play waiting at the end of a run still written fades out and in, without a click: `PlayerSettings::hole_fade` (TL-376).

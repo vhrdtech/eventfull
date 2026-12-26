@@ -6,7 +6,9 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
-use eventfull_samples::streams::{READING_NUMBERS, READINGS_LABEL, VOLTAGE_LABEL, reading, write_readings, write_voltages};
+use eventfull_samples::streams::{
+    READING_NUMBERS, READINGS_LABEL, SAMPLED_LABEL, VOLTAGE_LABEL, reading, write_readings, write_sampled, write_voltages,
+};
 use eventfull_store::{LaneTrack, Store};
 use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::surface::Body;
@@ -147,6 +149,19 @@ fn a_track_of_one_number_draws_as_its_graph_in_its_unit() {
     settle(&mut h, 8);
     let t = h.state().timeline.as_ref().expect("timeline");
     assert!(matches!(t.body(track), Some(Body::Events(_))), "the values as marks again");
+}
+
+/// A sequence number has no graph until the menu of the lane asks for it.
+#[test]
+fn a_number_that_counts_items_has_a_graph_where_the_menu_asks() {
+    let (mut h, track) = over(|store| write_sampled(store, crate::inspector::exact_units()).expect("the run").1);
+    let named = |parts: &[&str]| parts.iter().map(|p| format!("{SAMPLED_LABEL}{p}")).collect::<Vec<_>>();
+    assert_eq!(names(&h), named(&["", ".level"]), "the items beside it tell the number");
+    open_menu(&mut h, track);
+    menu_click(&mut h, "Counters too");
+    settle(&mut h, 8);
+    assert_eq!(names(&h), named(&[".level", ".number"]), "nothing is left for a lane of the items");
+    assert_eq!(h.state().layout.lane(track).map(|d| d.counters), Some(true), "kept in the layout, by the track");
 }
 
 #[test]

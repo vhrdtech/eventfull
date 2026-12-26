@@ -4568,6 +4568,8 @@ that model; the new viewer starts here.
   - Numbers in the items of an events track draw as graphs, each a lane with its own unit and scale: a struct opens into
     a group, a track of one number draws as its graph. Only a view splits (`Tracks::with_fields`); the store keeps one track.
   - `Layout::numbers` asks for it (`Items` until a host sets it), `LaneDef::numbers` per track, "Numbers as" in the menu.
+  - An `Index`, `IndexFrom1` or `Seq` only counts items, so it has no graph until `LaneDef::counters` ("Counters too" in
+    the menu) asks for it. The type decides (`eventfull_field::is_counter`), not the name.
   - Limits: `GRAPH_FIELDS_MAX` (64), `ARRAY_GRAPHS_MAX` (16); past `GRAPHS_SHOWN_MAX` (8) under a counted fold.
   - `layout_items_into` lays a graph out from items and a path, without a timeline; it holds to the live edge.
   - Where: `eventfull_store/src/catalogue/fields.rs`, `eventfull_view/src/{numbers,lanes}.rs`, `decode/graph.rs`,

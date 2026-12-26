@@ -363,6 +363,11 @@ pub struct LaneDef {
     #[default = false]
     #[since = "w5.36"]
     pub with_zero: bool,
+    /// Whether the graphs of the track's numbers take in those that only count its items, an index or a sequence number
+    /// ([GraphFields::counters](crate::decode::GraphFields::counters)).
+    #[default = false]
+    #[since = "w5.36"]
+    pub counters: bool,
 }
 
 /// How many rows an event lane of overlapping items shows before the rest fold, where its [LaneDef] sets none (TL-199).
@@ -538,6 +543,7 @@ impl LaneDef {
             folded: false,
             numbers: LaneNumbers::Auto,
             with_zero: false,
+            counters: false,
         }
     }
 

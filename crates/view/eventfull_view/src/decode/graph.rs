@@ -4,7 +4,8 @@
 //! A number is a numeric or a quantity ([ww_quantity]), in the struct itself, in a struct inside it, in an array of a
 //! fixed length up to [ARRAY_GRAPHS_MAX], in a tuple, or in an `Option` of any of these: its lane has a gap where the
 //! option is empty. Everything else (text, enums, flags, lists, long arrays) stays in the lane of the items as they are
-//! ([GraphFields::rest]).
+//! ([GraphFields::rest]). A number that only counts items, an `Index` or a `Seq` of `exact_units`, says nothing as a graph:
+//! it is told apart by its type ([GraphFields::counters]) and draws where a lane asks for it.
 
 use ww_self::{ApiBundleOwned, FieldsOwned, Length, TypeOwned};
 
@@ -22,7 +23,10 @@ pub struct GraphFields {
     /// The path of each, in the order the type declares them, as [Decoder::number](super::Decoder::number) takes it:
     /// `meter.current`, `phases.0`. One empty path for an item that is a number itself.
     pub paths: Vec<String>,
-    /// Whether the items hold something no graph shows, so their own lane still says something.
+    /// The paths of the numbers that only count items, a graph each where a lane asks for them
+    /// ([LaneDef::counters](crate::LaneDef::counters)).
+    pub counters: Vec<String>,
+    /// Whether the items hold something no graph shows, [Self::counters] aside, so their own lane still says something.
     pub rest: bool,
     /// Numbers past [GRAPH_FIELDS_MAX].
     pub left_out: usize,
@@ -38,12 +42,24 @@ impl GraphFields {
 
     /// Whether the item is one number and nothing else: its own lane draws the graph.
     pub fn is_number(&self) -> bool {
-        matches!(self.paths.as_slice(), [path] if path.is_empty())
+        self.paths.iter().chain(&self.counters).any(String::is_empty)
     }
 
     /// Whether the items hold no number.
     pub fn is_empty(&self) -> bool {
-        self.paths.is_empty()
+        self.paths.is_empty() && self.counters.is_empty()
+    }
+
+    /// The paths that draw: the measured numbers, and after them the counters where `counters` asks for them, so a graph
+    /// keeps its place either way.
+    pub fn drawn(&self, counters: bool) -> Vec<String> {
+        let more = if counters { self.counters.as_slice() } else { &[] };
+        self.paths.iter().chain(more).cloned().collect()
+    }
+
+    /// Whether the items hold something the graphs of [Self::drawn] leave out.
+    pub fn rest_beside(&self, counters: bool) -> bool {
+        self.rest || (!counters && !self.counters.is_empty())
     }
 
     fn walk(&mut self, (ty, bundle): (&TypeOwned, &ApiBundleOwned), path: &mut String, depth: usize) {
@@ -51,8 +67,12 @@ impl GraphFields {
             self.rest = true;
             return;
         };
+        if eventfull_field::is_counter(ty, bundle) {
+            self.number(path, true);
+            return;
+        }
         if is_quantity(ty, bundle) || matches!(ty, TypeOwned::NumericAny(_)) {
-            self.number(path);
+            self.number(path, false);
             return;
         }
         if depth >= DEPTH_MAX {
@@ -102,9 +122,10 @@ impl GraphFields {
         path.truncate(len);
     }
 
-    fn number(&mut self, path: &str) {
-        if self.paths.len() < GRAPH_FIELDS_MAX {
-            self.paths.push(path.to_owned());
+    fn number(&mut self, path: &str, counts: bool) {
+        if self.paths.len() + self.counters.len() < GRAPH_FIELDS_MAX {
+            let list = if counts { &mut self.counters } else { &mut self.paths };
+            list.push(path.to_owned());
         } else {
             self.left_out += 1;
             self.rest = true;

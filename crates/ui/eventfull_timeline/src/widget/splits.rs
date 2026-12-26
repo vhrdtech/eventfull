@@ -31,7 +31,14 @@ pub(super) fn graphs_of(decoders: &Decoders, (def, described): (&TrackDefOwned, 
 
 /// The numbers a track's items hold, as its lane's menu tells them apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum HeldNumbers {
+pub(crate) struct HeldNumbers {
+    pub shape: NumberShape,
+    pub counters: HeldCounters,
+}
+
+/// Where the numbers are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum NumberShape {
     /// None a graph could draw.
     #[default]
     None,
@@ -41,14 +48,28 @@ pub(crate) enum HeldNumbers {
     Fields,
 }
 
+/// How many of the numbers only count items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum HeldCounters {
+    #[default]
+    None,
+    Some,
+    All,
+}
+
 impl From<&GraphFields> for HeldNumbers {
     fn from(graphs: &GraphFields) -> Self {
-        if graphs.is_empty() {
-            Self::None
-        } else if graphs.is_number() {
-            Self::One
-        } else {
-            Self::Fields
+        Self {
+            shape: match graphs {
+                g if g.is_empty() => NumberShape::None,
+                g if g.is_number() => NumberShape::One,
+                _ => NumberShape::Fields,
+            },
+            counters: match (graphs.counters.is_empty(), graphs.paths.is_empty()) {
+                (true, _) => HeldCounters::None,
+                (false, false) => HeldCounters::Some,
+                (false, true) => HeldCounters::All,
+            },
         }
     }
 }
@@ -61,6 +82,8 @@ struct LaneSays {
     hidden: bool,
     /// It draws in a way that shows each item: icons or packet rows.
     whole: bool,
+    /// Its graphs take in the numbers that only count items.
+    counters: bool,
 }
 
 impl LaneSays {
@@ -70,6 +93,7 @@ impl LaneSays {
             numbers: def.numbers,
             hidden: def.hidden,
             whole: def.form == LaneForm::Icons || def.look == LaneLook::Packets,
+            counters: def.counters,
         }
     }
 }
@@ -158,20 +182,22 @@ impl Splits {
             let TrackShape::Events { spans, flags } = facts.kind else {
                 continue;
             };
+            let counters = self.lanes.iter().any(|l| l.lane == lane && l.counters);
             let Some(choice) = self.choice(facts).filter(|_| host_of(facts).is_none() && !hosts.contains(&facts.id)) else {
                 continue;
             };
             let Some(graphs) = self.graphs(store, readers, (facts, &decoders)) else {
                 continue;
             };
-            if graphs.is_empty() || (alone == Some(lane) && !graphs.is_number()) {
+            let paths = graphs.drawn(counters);
+            if paths.is_empty() || (alone == Some(lane) && !graphs.is_number()) {
                 continue;
             }
             out.push(SplitTrack {
                 lane,
-                paths: graphs.paths.clone(),
+                paths,
                 // an end or a flag of an item is in no graph
-                items: choice != LaneNumbers::GraphsOnly && (graphs.rest || spans || flags),
+                items: choice != LaneNumbers::GraphsOnly && (graphs.rest_beside(counters) || spans || flags),
             });
         }
         out

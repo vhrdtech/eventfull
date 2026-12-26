@@ -5,7 +5,8 @@ use std::sync::Arc;
 use eventfull_datagen::{bundled, revised};
 use eventfull_samples::store::SampleStore;
 use eventfull_samples::streams::{
-    COUNT, LEVEL, LEVELS, MICROVOLTS, MSGS, VOLTAGE, bundle, items, metered, metered_items, write_run, write_voltages,
+    COUNT, LEVEL, LEVELS, MICROVOLTS, MSGS, SAMPLES, VOLTAGE, bundle, items, metered, metered_items, write_run, write_sampled,
+    write_voltages,
 };
 use shrink_wrap::prelude::*;
 use ww_self::ApiBundleOwned;
@@ -162,4 +163,23 @@ fn the_values_of_a_recorded_property_decode_by_its_runs_bundle() {
     let reads = held.chain_of(track).event_reads(track).expect("events");
     let volts: Vec<_> = reads.iter_items(0..3).map(|i| d.number(&i.expect("an item").payload, 0, "")).collect();
     assert_eq!(volts, [Some(3.3), Some(3.25), Some(-1.5)]);
+}
+
+/// A sequence number is told from a measured number by its type: no graph by default, and it reads where one is asked for.
+#[test]
+fn a_number_that_counts_items_is_told_apart_and_reads() {
+    let s = SampleStore::new(1).expect("a store");
+    let (run, track) = write_sampled(&s.store, units()).expect("the run");
+    let held = s.store.read_run(run).expect("opens");
+    let described = s.store.described(run).expect("described");
+    let d = Decoders::default().for_run_track(&described.track_by_id(track).expect("the track").items, RunAt::new(run, &held));
+    let graphs = d.graphs();
+    assert_eq!(
+        (graphs.drawn(false), graphs.drawn(true)),
+        (vec!["level".to_owned()], vec!["level".to_owned(), "number".to_owned()])
+    );
+    assert!(!graphs.rest && graphs.rest_beside(false) && !graphs.rest_beside(true), "{graphs:?}");
+    let reads = held.chain_of(track).event_reads(track).expect("events");
+    let numbers: Vec<_> = reads.iter_items(0..3).map(|i| d.number(&i.expect("an item").payload, 0, "number")).collect();
+    assert_eq!(numbers, SAMPLES.map(|s| Some(f64::from(s.number))));
 }

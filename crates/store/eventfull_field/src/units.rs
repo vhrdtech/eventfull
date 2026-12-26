@@ -78,6 +78,17 @@ pub(crate) fn quantity_of(ty: &TypeOwned, bundle: &ApiBundleOwned) -> Option<Qua
     Some(Quantity::Scaled(scale.into(), named_unit(&unit).and_then(FieldUnit::of)))
 }
 
+/// Whether `ty` only counts items: an `Index`, `IndexFrom1` or `Seq` of `exact_units`, a place or a running number. Its
+/// value says which item it is, nothing that was measured.
+pub fn is_counter(ty: &TypeOwned, bundle: &ApiBundleOwned) -> bool {
+    ww_quantity::count_of(ty, bundle).is_some() || by_name(ty, bundle).is_some_and(|(ident, _)| ident != "Fixed")
+}
+
+/// The number the counter `value` of type `ty` holds; None where `ty` is none ([is_counter]).
+pub fn counter_in(value: &ValueOwned, ty: &TypeOwned, bundle: &ApiBundleOwned) -> Option<f64> {
+    is_counter(ty, bundle).then(|| number_in(value))?
+}
+
 /// The name and arguments of `ty`, where [define_by_name] defined it.
 fn by_name<'b>(ty: &'b TypeOwned, bundle: &'b ApiBundleOwned) -> Option<(&'b str, &'b [GenericArgOwned])> {
     let TypeOwned::Struct(concrete) = ty.get_in_line(bundle).ok()? else {
