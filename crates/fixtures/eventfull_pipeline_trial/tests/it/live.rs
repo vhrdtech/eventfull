@@ -128,7 +128,11 @@ impl Work for PassAtWork {
     }
 
     fn samples(&mut self, _: Port, samples: Samples<'_>, out: &mut Outputs) -> Result<()> {
-        let at = if self.closes_up { Tick(self.count * PERIOD) } else { samples.tick(0)? };
+        let at = if self.closes_up {
+            Tick(self.count * PERIOD)
+        } else {
+            samples.tick(0)?
+        };
         self.count += i64::try_from(samples.len()).expect("few samples");
         out.samples(PORT, at, samples.values::<i16>()?)
     }
@@ -204,13 +208,7 @@ impl Live {
         let clock = Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "host".into());
         let number = writer.add_clock(&clock.expect("a clock")).expect("the first clock");
         assert_eq!(number, 1, "the number the tracks name");
-        Self {
-            store,
-            writer,
-            tracks: vec![],
-            numbers: vec![],
-            samples: None,
-        }
+        Self { store, writer, tracks: vec![], numbers: vec![], samples: None }
     }
 
     /// In a store in memory, with a track of numbers for each of `names`.
@@ -347,7 +345,12 @@ fn outputs(store: &Store, run: RunId) -> Vec<StoreTrack> {
     // the store's own lists of a run are no output
     let own = store.own_tracks(run).expect("the store's own tracks");
     let ids = described.tracks.values().map(track_def_id).filter(|id| !own.contains(id));
-    let track = |(number, id)| StoreTrack { number: TrackNum::new(number), run, id, first_item: ItemNum::ZERO };
+    let track = |(number, id)| StoreTrack {
+        number: TrackNum::new(number),
+        run,
+        id,
+        first_item: ItemNum::ZERO,
+    };
     (1..).zip(ids).map(track).collect()
 }
 
@@ -426,7 +429,11 @@ fn a_silent_input_holds_the_others_for_the_wait_and_no_longer() {
     live.close();
     assert_eq!(settle(&mut job), Some(HowOwned::Finished), "that is no fault of the pipeline");
     assert_eq!(job.control().status().out_of_order, 3, "the late one counts too");
-    assert_eq!(put_out(&into, run), [(10, 1), (20, 3), (30, 19), (40, 22)], "the pipeline saw it, the output is in order");
+    assert_eq!(
+        put_out(&into, run),
+        [(10, 1), (20, 3), (30, 19), (40, 22)],
+        "the pipeline saw it, the output is in order"
+    );
     assert_eq!(too_late(&into, run).as_deref(), Some("1"), "what came out of it too late is counted");
 }
 
@@ -488,7 +495,10 @@ fn keeping_up_gives_a_gap_to_the_pipeline_and_to_the_output() {
     assert!(gaps.iter().all(is_behind), "the pipeline sees why: {gaps:?}");
     let told: u64 = gaps.iter().filter_map(|gap| gap.items).sum();
     let left_out = left_out(&into, run);
-    assert!(left_out.iter().all(|(cause, _)| *cause == LeftOutCause::FellBehind), "so does the output: {left_out:?}");
+    assert!(
+        left_out.iter().all(|(cause, _)| *cause == LeftOutCause::FellBehind),
+        "so does the output: {left_out:?}"
+    );
     assert_eq!(left_out.iter().map(|(_, items)| items).sum::<u64>(), told, "with the same number");
     let came = put_out(&into, run);
     assert_eq!(u64::try_from(came.len()).expect("small") + told, 500, "each came or is in a gap");

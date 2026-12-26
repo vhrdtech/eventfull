@@ -25,7 +25,7 @@ eventfull_pipeline_client = { workspace = true, optional = true }
 eventfull_time = { workspace = true, features = ["std"] }
 exact_units = { workspace = true, features = ["std", "dimensionless", "information"] }
 shrink_wrap = { workspace = true, features = ["std"] }
-tokio = { workspace = true, features = ["time"], optional = true }
+tokio = { workspace = true, features = ["sync", "time"], optional = true }
 wire_weaver = { workspace = true, features = ["std"], optional = true }
 ww_tape = { workspace = true, features = ["std"] }
 

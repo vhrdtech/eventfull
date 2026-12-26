@@ -18,14 +18,14 @@ mod view;
 
 pub use error::HostError;
 #[cfg(feature = "program")]
-pub use job::{Ended, Job, JobHandle, Place, Programs};
+pub use job::{Ended, Job, JobHandle, Place, Programs, Sleeping, Timer};
 pub use lag::lag;
 pub use linked::Linked;
 pub use policy::{Policy, Recorded};
 #[cfg(feature = "program")]
 pub use remote::Remote;
 #[cfg(feature = "program")]
-pub use replace::{CHANGE_WAIT, Change, Replacing, ReplacingHandle, ReplacingView, Timer, TooLate, WRITTEN_SMALL_MAX, Wait, Waits};
+pub use replace::{CHANGE_WAIT, Change, Replacing, ReplacingHandle, ReplacingView, TooLate, WRITTEN_SMALL_MAX, Waits};
 pub use view::{State, View};
 
 use eventfull_feed::{Runs, WriteItems};

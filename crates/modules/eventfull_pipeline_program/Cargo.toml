@@ -32,5 +32,9 @@ ww_stream = { workspace = true }
 [package.metadata.cargo-machete]
 ignored = ["wire_weaver_server", "ww_client_server", "ww_stream"]
 
+[dev-dependencies]
+exact_units = { workspace = true, features = ["std"] }
+ww_tape = { workspace = true, features = ["std"] }
+
 [lints]
 workspace = true

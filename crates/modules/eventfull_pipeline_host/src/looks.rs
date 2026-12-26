@@ -19,7 +19,9 @@ use crate::HostError;
 pub(crate) fn looks(run: RunId, info: &PipelineInfoOwned, plan: &PlanOwned) -> Result<Vec<DescribeOwned>, HostError> {
     let mut items = Vec::new();
     for (place, port) in (0..).zip(&info.outputs) {
-        let (GivesOwned::Events(ty), Some(look)) = (&port.gives, &port.look) else { continue };
+        let (GivesOwned::Events(ty), Some(look)) = (&port.gives, &port.look) else {
+            continue;
+        };
         if !plan.more && !plan.tracks.iter().any(|track| track.output == place) {
             continue;
         }

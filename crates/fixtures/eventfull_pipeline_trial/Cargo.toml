@@ -55,9 +55,9 @@ eventfull_module_host = { workspace = true }
 eventfull_pipeline_client = { workspace = true }
 eventfull_pipeline_host = { workspace = true, features = ["program"] }
 eventfull_store = { workspace = true }
-exact_units = { workspace = true, features = ["std", "information"] }
+exact_units = { workspace = true, features = ["std", "dimensionless", "information"] }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["net", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["net", "rt", "rt-multi-thread", "time"] }
 ww_version = { workspace = true, features = ["std"] }
 
 # only the code that `serve!` generates names them

@@ -263,11 +263,11 @@ impl Recording {
 }
 
 /// A store in memory for what comes out.
-pub(crate) fn output() -> Arc<Store> {
+pub fn output() -> Arc<Store> {
     Arc::new(Store::memory(StoreOptions::deterministic(), MemoryBound::default()).expect("a store in memory"))
 }
 
 /// The id of a run as the store has it.
-pub(crate) fn stored(run: eventfull_feed_api::RunId) -> RunId {
+pub fn stored(run: eventfull_feed_api::RunId) -> RunId {
     RunId { record: run.record, nonce: run.nonce }
 }

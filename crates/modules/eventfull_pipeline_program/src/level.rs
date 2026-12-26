@@ -1,6 +1,7 @@
 //! The calls of the contract.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use eventfull_module::feed::Feeds;
 use eventfull_module_api::GroupValueOwned;
@@ -81,12 +82,13 @@ impl PipelineModule for Service {
     }
 
     async fn stop(&self, _: &CallContext) -> Result<(), LinkError> {
-        if let Some(control) = self.work.control() {
-            control.stop();
-        }
+        self.work.stop();
         Ok(())
     }
 }
+
+/// How often to look whether the output of a job that is over has arrived.
+const ARRIVE_EVERY: Duration = Duration::from_millis(5);
 
 /// What the app was told of the job.
 struct Told {
@@ -98,20 +100,21 @@ impl Told {
     /// The next status that says something new. None once no job can come.
     async fn next(&mut self) -> Option<StatusOwned> {
         let mut changes = self.work.changes();
-        let control = loop {
-            if let Some(control) = self.work.control() {
-                break control;
-            }
+        while self.work.control().is_none() {
             changes.changed().await.ok()?;
-        };
+        }
         if let Some((at, _)) = &self.last {
             sleep_until(*at + STATUS_EVERY_MIN).await;
+        } else {
+            self.arrive().await;
         }
         loop {
-            let status = control.status();
+            let status = self.work.status()?;
             let new = self.last.as_ref().is_none_or(|(at, last)| {
                 // how long a batch takes and the share of time change always: on their own they are told each second
-                let quiet = StatusOwned { working: last.working, busy: last.busy, ..status.clone() } == *last;
+                // the end of a batch is told at once: until then the app counts how long it takes
+                let ended = last.working.is_some() && status.working.is_none();
+                let quiet = !ended && StatusOwned { working: last.working, busy: last.busy, ..status.clone() } == *last;
                 !quiet || at.elapsed() >= STATUS_EVERY_MAX && (status.working.is_some() || status.busy != last.busy)
             });
             if new {
@@ -119,6 +122,14 @@ impl Told {
                 return Some(status);
             }
             sleep(STATUS_EVERY_MIN).await;
+        }
+    }
+
+    /// The first status after the end of a job says all of it: the app may ask while its last count is on the way.
+    async fn arrive(&self) {
+        let until = Instant::now() + STATUS_EVERY_MAX;
+        while self.work.is_on_its_way() && Instant::now() < until {
+            sleep(ARRIVE_EVERY).await;
         }
     }
 }

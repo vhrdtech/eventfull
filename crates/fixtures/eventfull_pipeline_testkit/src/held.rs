@@ -65,7 +65,7 @@ impl Held {
 }
 
 /// Every track of `run`, by the order of the definitions' labels.
-pub(crate) fn held(store: &Arc<Store>, run: RunId) -> Vec<Held> {
+pub fn held(store: &Arc<Store>, run: RunId) -> Vec<Held> {
     let described = store.described(run).expect("the definitions of the run");
     // the store's own lists of a run are no output
     let own = store.own_tracks(run).expect("the store's own tracks");

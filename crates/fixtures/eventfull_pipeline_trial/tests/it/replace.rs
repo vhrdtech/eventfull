@@ -244,7 +244,8 @@ impl WriteItems for Sheet {
 
     fn push(&mut self, _track: TrackNum, item: EventRef<'_>) -> Result<(), Self::Error> {
         let item = (item.start.0, item.payload.to_vec());
-        self.book.note(|pages| pages.items.get_mut(index(self.number)).expect("a run that began").push(item));
+        self.book
+            .note(|pages| pages.items.get_mut(index(self.number)).expect("a run that began").push(item));
         Ok(())
     }
 
@@ -605,7 +606,12 @@ impl Program {
             memory_max: Bytes::new(1 << 30),
             start_max: Starter::START_MAX,
         };
-        Installed { list: self.list.clone(), file: self.file(), starter, starts: Arc::clone(starts) }
+        Installed {
+            list: self.list.clone(),
+            file: self.file(),
+            starter,
+            starts: Arc::clone(starts),
+        }
     }
 }
 

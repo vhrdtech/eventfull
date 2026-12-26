@@ -150,7 +150,7 @@ impl Decoder for LookDecoder {
         match self.shower.severity(payload) {
             Ok(eventfull_look::Severity::Error) => Severity::Error,
             Ok(eventfull_look::Severity::Warning) => Severity::Warning,
-            Ok(eventfull_look::Severity::Normal) | Err(_) => Severity::Normal,
+            Ok(eventfull_look::Severity::Normal | eventfull_look::Severity::Unknown(_)) | Err(_) => Severity::Normal,
         }
     }
 
