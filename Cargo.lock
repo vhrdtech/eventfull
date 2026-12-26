@@ -1955,7 +1955,6 @@ dependencies = [
  "eventfull_table_program",
  "eventfull_table_testkit",
  "shrink_wrap",
- "wire_weaver",
  "ww_api",
 ]
 
@@ -1968,7 +1967,6 @@ dependencies = [
  "eventfull_table_testkit",
  "exact_units",
  "shrink_wrap",
- "wire_weaver",
  "ww_api",
 ]
 

@@ -22,7 +22,6 @@ path = "src/bin/thermolog_reader.rs"
 eventfull_reader_module = { workspace = true }
 eventfull_table_program = { workspace = true }
 shrink_wrap = { workspace = true, features = ["std"] }
-wire_weaver = { workspace = true, features = ["std"] }
 ww_api = { workspace = true, features = ["std"] }
 
 [dev-dependencies]

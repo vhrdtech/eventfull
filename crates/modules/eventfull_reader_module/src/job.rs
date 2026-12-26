@@ -135,6 +135,7 @@ fn shown_texts(notes: &mut [NoteOwned], left_out: &mut [LeftOutOwned]) {
 }
 
 #[cfg(test)]
+#[expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
 mod tests {
     use eventfull_reader_api::{
         FileHeadOwned, FileInfoOwned, FoundOwned, NextOwned, PartOwned, PartShapeOwned, ReaderInfoOwned, RequestOwned, RestOwned, Sure,
