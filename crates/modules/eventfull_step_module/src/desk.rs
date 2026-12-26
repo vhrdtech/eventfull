@@ -1,8 +1,8 @@
 //! The work's end of the app.
 
-use eventfull_module_kit::{Line, Result, too_large, unfit};
+use eventfull_module_kit::{Line, Numbers, Result};
 use eventfull_step_api::RequestOwned;
-use eventfull_table_api::{BlockOwned, CellsOwned, ColumnAt, Place, blocks};
+use eventfull_table_api::{BlockOwned, CellsOwned, blocks};
 use exact_units::Ppm;
 
 /// What a work asks.
@@ -63,20 +63,11 @@ impl Desk {
     ///
     /// The tables have more than `rows_max` rows together, or a column is not of numbers.
     pub async fn numbers(&mut self, rows_max: u64) -> Result<Vec<Vec<Vec<f64>>>> {
-        let rows = self.tables.iter().fold(0_u64, |sum, (_, rows)| sum.saturating_add(*rows));
-        if rows > rows_max {
-            return Err(too_large(format!("The step takes at most {rows_max} rows, and there are {rows}.")));
-        }
-        let mut tables: Vec<Vec<Vec<f64>>> = self.tables.iter().map(|(columns, _)| vec![Vec::new(); *columns]).collect();
+        let mut numbers = Numbers::new(&self.tables, rows_max)?;
         while let Some(block) = self.next().await {
-            let table = tables.get_mut(usize::from(block.table)).into_iter().flatten();
-            for ((column, cells), at) in table.zip(&block.columns).zip(0_u16..) {
-                let place = Place::Column(ColumnAt { table: block.table, column: at });
-                let numbers = cells.as_numbers().ok_or_else(|| unfit(place, "The step takes only numbers here."))?;
-                column.extend_from_slice(numbers);
-            }
+            numbers.take(&block)?;
         }
-        Ok(tables)
+        Ok(numbers.into_tables())
     }
 
     /// Gives the next rows of the table at `table` of the plan, a list of cells per column. Any number of rows: the kit cuts
@@ -87,14 +78,8 @@ impl Desk {
         }
     }
 
-    /// Rests, with how much of the work is [done](share) where that is known. The app shows it, and may stop the work here.
+    /// Rests, with how much of the work is [done](crate::share) where that is known. The app shows it, and may stop the work here.
     pub async fn rest(&mut self, done: Option<Ppm<u32>>) {
         self.line.ask(Question::Rest(done)).await;
     }
-}
-
-/// A share of 0 to 1 as [Desk::rest] takes it. What lies outside is the nearest of the two, and NaN is 0.
-pub fn share(done: f64) -> Ppm<u32> {
-    // a float cast keeps to the bounds of the integer
-    Ppm::new((done.clamp(0.0, 1.0) * 1e6) as u32)
 }

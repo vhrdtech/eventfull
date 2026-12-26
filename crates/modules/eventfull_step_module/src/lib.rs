@@ -71,7 +71,7 @@ pub use eventfull_step_api as api;
 /// Those of tables, notes and bands.
 pub use eventfull_table_api as tables;
 
-pub use desk::{Desk, share};
-pub use eventfull_module_kit::{Group, JOBS_MAX, Refused, Result, Work, failed, read as settings, too_large, unfit, value};
+pub use desk::Desk;
+pub use eventfull_module_kit::{Group, JOBS_MAX, Refused, Result, Work, failed, read as settings, share, too_large, unfit, value};
 pub use module::Module;
 pub use step::{Step, column, need};

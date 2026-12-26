@@ -4,6 +4,7 @@
 //! - [Group] is a group of settings.
 //! - [Jobs] are the works that run side by side.
 //! - [Talk] runs a work written as one async function, whose waits are the calls of the host.
+//! - [Numbers] gathers the rows that come in, and [share] says how much of a work is done.
 //! - [failed], [unfit], [too_large] and [own_fault] are the errors of steps and readers.
 #![forbid(unsafe_code)]
 
@@ -11,10 +12,12 @@ mod about;
 mod group;
 mod job_error;
 mod jobs;
+mod rows;
 mod talk;
 
 pub use about::{About, Describes, Level};
 pub use group::{Group, Refused, describe, read, value};
 pub use job_error::{Answer, Result, answer, failed, own_fault, too_large, unfit};
 pub use jobs::{JOBS_MAX, Jobs};
+pub use rows::{Numbers, share};
 pub use talk::{Line, Talk, Turn, Work};
