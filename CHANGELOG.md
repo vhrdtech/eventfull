@@ -26,6 +26,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Store::path_entry` tells whether the application reads a value: known, newer or another type (CORE-238).
 - `Store::watch_paths` tells each change of the paths below a folder once, in order (CORE-238).
 - `Store::blob_writer` and `blob_reader` put and read files of any length a part at a time, in little memory (CORE-237).
+- `Store::blob_at` reads a kept file from any byte on, without reading what lies before (CORE-237).
+- `Store::drops_oldest` tells whether a memory store drops its oldest pieces at its bound now (CORE-236).
+- `BlobWriter` borrows the store no more, so a file's parts may come call by call (CORE-237).
 - `StoredBlob::lane` and `blob_track`: up to 16 attachments are put side by side, each on its own track (CORE-237).
 - `Check::unnamed_bytes`: bytes of attachments no entry names, which the next compact frees (CORE-237).
 - `Undecided::SlotsLost`: a check of a trimmed project tells how many state slots it could not read (CORE-236).

@@ -1473,6 +1473,8 @@ checked against the code on 3 Dec 2026.
   - Tested: `paths.rs` in `tests/it/` of both, `eventfull_store/tests/it/paths_carry.rs`.
 - ✅ **CORE-237 streamed-blobs**
   - An attached file of any size is written and read a piece at a time, with progress and cancel, never whole in memory.
+  - `Store::blob_at` reads from any byte, up to the end of its 1 MiB part, checked by the part's own CRC.
+  - A `BlobWriter` is kept between calls; once the project is closed it takes no more.
   - `Store::blob_writer` and `blob_reader` take and give parts, a few MiB in memory whatever the length; no cap.
   - The parts lie in the file before the entry that names them: a kill or a cancel leaves bytes nothing names, which
     `check` tells as such and the next compact frees. Bytes held already are not named twice.
