@@ -5,6 +5,10 @@ use eventfull_module_api::GroupValue;
 use eventfull_module_api::GroupValueOwned;
 use shrink_wrap::prelude::*;
 
+use crate::Recorded;
+#[cfg(feature = "std")]
+use crate::RecordedOwned;
+
 /// An export to write.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, PartialEq))]
 pub struct Request<'i> {
@@ -152,6 +156,24 @@ pub enum Shape<'i> {
         axis: Axis<'i>,
         /// How many steps come.
         steps: Option<u64>,
+    },
+    /// Channels sampled together at one rate, taken as recorded blocks over the feed. All but `recorded` is as in
+    /// [`Shape::Samples`](crate::Shape::Samples).
+    SampleBlocks {
+        /// The channels written, one for an I/Q pair. At most [COLUMNS_MAX](crate::COLUMNS_MAX).
+        channels: RefVec<'i, Channel<'i>>,
+        /// The type the numbers go out in.
+        stored: Stored,
+        /// Frames per second.
+        rate: Ratio,
+        /// The tick of frame 0.
+        first: i64,
+        /// How many frames there are, the missing ones included.
+        frames: Option<u64>,
+        /// How many of them were not recorded.
+        missing: Option<u64>,
+        /// Where in the feed they are.
+        recorded: Recorded<'i>,
     },
 }
 

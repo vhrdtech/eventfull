@@ -1994,6 +1994,7 @@ name = "eventfull_export_api"
 version = "0.132.0"
 dependencies = [
  "eventfull_export_api",
+ "eventfull_feed_api",
  "eventfull_module_api",
  "shrink_wrap",
  "wire_weaver",

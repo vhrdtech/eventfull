@@ -16,11 +16,13 @@ wire = "w0.0"
 
 [features]
 # The owned types (RequestOwned and the others), for the author's kit and the host
-std = ["eventfull_module_api/std", "shrink_wrap/std", "ww_api/std", "ww_version/std"]
+std = ["eventfull_feed_api/std", "eventfull_module_api/std", "shrink_wrap/std", "ww_api/std", "ww_version/std"]
 # `ExportModule`, the contract as an async trait
-local = ["std", "dep:wire_weaver", "eventfull_module_api/local"]
+local = ["std", "dep:wire_weaver", "eventfull_feed_api/local", "eventfull_module_api/local"]
 
 [dependencies]
+# recorded blocks into a module, mounted in the contract
+eventfull_feed_api = { workspace = true }
 # the shape every module answers with, mounted in the contract
 eventfull_module_api = { workspace = true }
 shrink_wrap = { workspace = true }

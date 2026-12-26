@@ -56,6 +56,7 @@ eventfull_curve = { layer = "model", no_std = true, wasm = true, desc = "Steps o
 eventfull_dsp = { layer = "model", no_std = true, wasm = true, desc = "Signal processing for eventfull: a radix-2 FFT, windows and the windowed short-time power spectrum, the same bits everywhere", deps = [
 ] }
 eventfull_export_api = { layer = "model", no_std = true, wasm = true, desc = "The contract of the export modules of eventfull: formats, requests, blocks of tables, samples, CAN frames and levels, the bytes given back", deps = [
+    "eventfull_feed_api",
     "eventfull_module_api",
 ] }
 eventfull_feed = { layer = "model", wasm = true, desc = "A block feed of eventfull: sends and receives the tracks of a run as tape blocks, over any carrier, without I/O or a clock", deps = [
