@@ -30,6 +30,8 @@ pub enum What {
     Mark,
     /// The figures of an answer.
     Figure,
+    /// The limits of numbers in an answer.
+    Limit,
     /// The values of the settings groups.
     Setting,
     /// The texts of a message together.
@@ -67,6 +69,7 @@ impl fmt::Display for What {
             Self::Band => "bands",
             Self::Mark => "marks",
             Self::Figure => "figures",
+            Self::Limit => "limits",
             Self::Setting => "settings",
             Self::Texts => "bytes of text",
             Self::Row => "rows",

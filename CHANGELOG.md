@@ -235,6 +235,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** `Findings` of a step has `limits`: the most a number that did not show can be, with its confidence (DATA-9).
 - `ExportModule` has a feed and the call `give`; `Shape` and `ShapeKind` have `SampleBlocks`: a match needs an arm (MOD-24).
 - `CursorHeld::Pruned` is new: a match on `CursorHeld` needs an arm for it (FEED-4).
 - The lock takes vhrd_egui at `c8bf7fd`, whose `ve_chart` has bars on bars, boxes, shaded marks and notes (DATA-14).

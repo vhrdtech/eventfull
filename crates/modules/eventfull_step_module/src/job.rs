@@ -115,6 +115,7 @@ fn shown(mut findings: FindingsOwned) -> FindingsOwned {
     findings.bands.iter_mut().for_each(|band| band.name = name(&band.name));
     findings.marks.iter_mut().for_each(|mark| mark.name = name(&mark.name));
     findings.figures.iter_mut().for_each(|figure| figure.name = name(&figure.name));
+    findings.limits.iter_mut().for_each(|limit| limit.name = name(&limit.name));
     findings.notes.iter_mut().for_each(|note| note.text = sentence(&note.text));
     findings
 }

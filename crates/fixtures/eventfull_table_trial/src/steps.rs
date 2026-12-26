@@ -128,6 +128,7 @@ impl Step for Floor {
                     place: Place::Table(0),
                     number: measure,
                 }],
+                limits: vec![],
                 notes: vec![NoteOwned {
                     level: NoteLevel::Told,
                     place: Place::All,
