@@ -29,7 +29,7 @@ use eventfull_view::Texts;
 use eventfull_view::card::Mark;
 use eventfull_view::decode::{Decoder, Decoders, Direction, ItemType, Packet, Tooltip, TrackDecoder};
 use eventfull_view::events::Severity;
-use eventfull_view::events::{EventLayers, KeyOf, RowIndex};
+use eventfull_view::events::{EventLayers, KeyOf, Keyed, RowIndex};
 use eventfull_view::series::LaneDigits;
 
 /// The item type the CAN samples' frames are registered under: the type `SampleStore::with_packets`' `can1.frames`
@@ -56,8 +56,9 @@ pub fn decoders() -> Decoders {
 /// packed (TL-199).
 pub fn piece_rows(run: &EventsRun, keyed: bool) -> Result<RowIndex, StoreError> {
     let reads = run.reads()?;
-    let key = |o: u64, _: u32, out: &mut String| -> Result<bool, StoreError> {
-        Ok(reads.with_payload(o, |p| pieces::key_of(p).map(|k| out.push_str(k)).is_some())?.unwrap_or(false))
+    let key = |o: u64, _: u32, out: &mut String| -> Result<Keyed, StoreError> {
+        let has = reads.with_payload(o, |p| pieces::key_of(p).map(|k| out.push_str(k)).is_some())?;
+        Ok(Keyed::from(has.unwrap_or(false)))
     };
     let mut ix = RowIndex::default();
     ix.set_budget(u64::MAX);

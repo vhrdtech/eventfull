@@ -21,6 +21,8 @@ eventfull_core = { workspace = true, features = ["std"] }
 eventfull_field = { workspace = true }
 # items shown by the look their run keeps (MOD-21)
 eventfull_look = { workspace = true, features = ["std"] }
+# items shown by whatever a host asks, a batch at a time (TL-375)
+eventfull_show_api = { workspace = true, features = ["std"] }
 # a whole track counted, laid out for the inspector (TL-328)
 eventfull_spread = { workspace = true }
 # The frames' pictures and index (TL-38)

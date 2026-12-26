@@ -800,8 +800,8 @@ impl Timeline {
     }
 
     /// Whether the last frame kept its list: it asked what the frame before laid out, the store had not changed, every
-    /// lane's bins were built, no lane slides in, slides out or changes place, and no info or inspector window
-    /// waits for a read. The next frame lays nothing out unless the store, the view or the layout moves.
+    /// lane's bins were built, no lane slides in, slides out or changes place, no info or inspector window
+    /// waits for a read, and no host is asked how items are shown ([Decoders::show_track]). The next frame lays nothing out unless the store, the view or the layout moves.
     pub fn settled(&self) -> bool {
         self.still
             && !self.lane_motion.moving()
@@ -809,6 +809,7 @@ impl Timeline {
             && !self.organize.moving()
             && !self.inspector.is_reading()
             && !self.info.is_reading()
+            && !self.request.decoders.0.is_asking()
     }
 
     /// How long the list drawn took to lay out, in its frame: its lanes, their reads and the hover's.
@@ -2009,6 +2010,7 @@ impl Timeline {
             r.pointed_beside.extend(std::iter::once(host).chain(drawn).filter(|t| *t != track));
         }
         r.selected = self.selected;
+        r.answered = r.decoders.0.answered();
         if r.clock != *view.clock() {
             r.clock.clone_from(view.clock());
         }

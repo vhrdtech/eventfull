@@ -102,6 +102,7 @@ mod resolution;
 mod run;
 mod run_bundles;
 mod run_look;
+mod shown;
 mod tooltip;
 
 use std::collections::BTreeMap;
@@ -109,8 +110,9 @@ use std::error::Error;
 use std::fmt::{self, Write as _};
 use std::sync::Arc;
 
+use eventfull_core::TrackId;
 use eventfull_field::{find_stored, known_stream, known_type, stream_item};
-use eventfull_store::describe::Described;
+use eventfull_store::describe::{Described, track_def_id};
 use eventfull_time::Tick;
 use ww_self::{ApiBundleOwned, TypeOwned};
 use ww_tape::{ItemsOwned, TrackDefOwned, TypeRefOwned};
@@ -124,7 +126,7 @@ use crate::texts::Texts;
 
 pub use burst::{BURST_ENERGY_UNIT, burst_about, burst_type};
 pub use cells::{CELLS_MAX, Cell, CellValue, Cells, WHOLE_CHARS_MAX};
-pub use group::{GROUP_BYTES_MAX, GROUP_ITEMS_MAX, Gaps, Group, GroupKind, Level};
+pub use group::{GROUP_BYTES_MAX, GROUP_ITEMS_MAX, Gaps, Group, GroupItems, GroupKind, Level, SummaryRow};
 pub use lane::{LAST_OF_KIND_BYTES_MAX, LAST_OF_KIND_ITEMS_MAX, LaneDecoder, TOOLTIP_ITEMS_MAX, listed_near};
 pub use looks::{ItemLooks, LOOKS_ITEMS_MAX};
 use media::{KeyDecoder, PacketDecoder};
@@ -134,6 +136,10 @@ pub use packet::{Direction, FieldMut, PACKET_FIELDS_MAX, Packet, PacketField};
 pub use run::{DecoderFactory, LayerDecoders, RunAt};
 use run_bundles::RunBundles;
 use run_look::RunLooks;
+pub use shown::{
+    BuiltIn, SHOWN_KEPT_MAX, SUMMARY_KEPT_MAX, ShowAsk, ShowHost, ShowReply, ShowWhat, ShownBy, ShownType, WANTED_BYTES_MAX, WANTED_MAX,
+    show_items,
+};
 pub use tooltip::{RowMut, Tooltip, TooltipItem};
 
 /// An item type's identity: the crate defining it and its path in that crate, whatever bundle a track names it by.
@@ -273,6 +279,40 @@ pub trait Decoder: Send + Sync {
         None
     }
 
+    /// Whether a lane draws an item alone in the colour of its [Self::severity] where its flags say nothing of it. False by
+    /// default: the flags tell the errors at any zoom, this only where an item is drawn alone.
+    fn marks_severity(&self) -> bool {
+        false
+    }
+
+    /// Whether what the other calls say of the item stays so. False while an answer to come changes it: a lane keeps
+    /// nothing of the item then, and is laid out again at another [Decoders::answered] (TL-375). True by default.
+    fn ready(&self, _payload: &[u8], _flags: u32) -> bool {
+        true
+    }
+
+    /// The same decoder for a lane of `digits`, where what it gives hangs on them beyond the texts of a call. None, by
+    /// default, for one that takes them with each call.
+    fn at_digits(&self, _digits: Digits) -> Option<Arc<dyn Decoder>> {
+        None
+    }
+
+    /// Why it shows the plain fields of every item in place of what it is there for; the lane says so (TL-375). None by
+    /// default.
+    fn fault(&self) -> Option<Arc<str>> {
+        None
+    }
+
+    /// Whether it has something to say of a group's items together, by [Self::summary]. False by default.
+    fn summarises(&self) -> bool {
+        false
+    }
+
+    /// Adds to `out` what a group's card says of its items together (TL-375). False while the answer is on its way.
+    fn summary(&self, _group: GroupItems, _out: &mut Vec<SummaryRow>) -> bool {
+        true
+    }
+
     /// Adds to `out` the numbers the item carries (AX-2): what a histogram or a table column of its track may read,
     /// each by a path [Self::number] takes. None by default.
     fn numbers(&self, _payload: &[u8], _flags: u32, _out: &mut Vec<NumberField>) {}
@@ -345,6 +385,8 @@ pub struct Decoders {
     icons: IconRenderers,
     /// The definitions the program holds, for the types a run only names.
     known: KnownTypes,
+    /// What shows the items of single tracks (TL-375).
+    shown: BTreeMap<TrackId, ShownBy>,
 }
 
 impl fmt::Debug for Decoders {
@@ -355,6 +397,7 @@ impl fmt::Debug for Decoders {
             .field("series", &self.series.is_some())
             .field("icons", &self.icons)
             .field("known", &self.known)
+            .field("shown", &self.shown.keys().collect::<Vec<_>>())
             .finish_non_exhaustive()
     }
 }
@@ -368,6 +411,7 @@ impl Default for Decoders {
             series: None,
             icons: IconRenderers::default(),
             known: KnownTypes::default(),
+            shown: BTreeMap::new(),
         };
         d.register(packet_type(), Arc::new(PacketDecoder));
         d.register(burst_type(), Arc::new(burst::BurstDecoder));
@@ -396,6 +440,26 @@ impl Decoders {
     /// take a decoder by [Self::for_run_track]; without the run ([Self::for_track], [Self::for_type]) they fall back.
     pub fn register_per_run(&mut self, ty: ItemType, factory: Arc<dyn DecoderFactory>) {
         self.by_type.insert(ty, Registered::PerRun(factory));
+    }
+
+    /// Shows the items of the track `track` by `by`, in every run it has, in place of what shows them otherwise: the decoder
+    /// of their type, the look of their run, their fields (TL-375). Until `by` has an answer, and after it failed, an item
+    /// is shown as it is otherwise.
+    ///
+    /// It holds for a track taken with its definition: [Self::for_described_def], [Self::for_run_def].
+    pub fn show_track(&mut self, track: TrackId, by: ShownBy) {
+        self.shown.insert(track, by);
+    }
+
+    /// A number that is another one once an answer of [Self::show_track] came: what is laid out by these decoders is laid
+    /// out again then.
+    pub fn answered(&self) -> u64 {
+        self.shown.values().map(ShownBy::answered).fold(0, u64::wrapping_add)
+    }
+
+    /// Whether an answer of [Self::show_track] is under way: a picture waits for it.
+    pub fn is_asking(&self) -> bool {
+        self.shown.values().any(ShownBy::is_asking)
     }
 
     /// Whether the items of a track whose items are `items`, of a run whose definitions are `described`, decode by a
@@ -502,7 +566,20 @@ impl Decoders {
     /// type, the track is shown by that of its own. It also tells the errors and warnings among its items
     /// ([TrackDecoder::flags]).
     pub fn for_described_def(&self, def: &TrackDefOwned, described: &Described) -> TrackDecoder {
-        self.choose_described(&def.items, RunLooks::new(described, Some(def.key)), described)
+        let plain = self.choose_described(&def.items, RunLooks::new(described, Some(def.key)), described);
+        self.shown(def, plain, &|hash| self.of_runs.get(described, hash, &self.known))
+    }
+
+    /// The decoder of the track `def`: what the app shows it by, over `plain`, which shows it otherwise.
+    fn shown(&self, def: &TrackDefOwned, plain: TrackDecoder, of_run: OfRun<'_>) -> TrackDecoder {
+        let Some(by) = self.shown.get(&track_def_id(def)) else {
+            return plain;
+        };
+        let ty = item_type(&def.items).cloned();
+        let bundle = ty.as_ref().and_then(|ty| self.exact(&ty.bundle, of_run));
+        let flags = plain.flags.clone();
+        let decoder = by.decoder(ty, bundle, plain);
+        TrackDecoder { flags, ..TrackDecoder::of(Chosen::Registered(decoder)) }
     }
 
     fn choose_described(&self, items: &ItemsOwned, looks: RunLooks<'_>, described: &Described) -> TrackDecoder {
@@ -518,7 +595,9 @@ impl Decoders {
     /// [Self::for_run_track] of the track `def`: where the run keeps a look for each of several outputs of one type, the
     /// track is shown by that of its own. It also tells the errors and warnings among its items ([TrackDecoder::flags]).
     pub fn for_run_def(&self, def: &TrackDefOwned, run: RunAt<'_>) -> TrackDecoder {
-        self.choose_run(&def.items, RunLooks::new(run.reader().events.described(), Some(def.key)), run)
+        let described = run.reader().events.described();
+        let plain = self.choose_run(&def.items, RunLooks::new(described, Some(def.key)), run);
+        self.shown(def, plain, &|hash| self.of_runs.get(described, hash, &self.known))
     }
 
     fn choose_run(&self, items: &ItemsOwned, looks: RunLooks<'_>, run: RunAt<'_>) -> TrackDecoder {
@@ -659,7 +738,45 @@ impl TrackDecoder {
     #[must_use]
     pub fn with_digits(mut self, digits: Digits) -> Self {
         self.digits = digits;
+        if let Chosen::Registered(d) = &self.chosen
+            && let Some(d) = d.at_digits(digits)
+        {
+            self.chosen = Chosen::Registered(d);
+        }
         self
+    }
+
+    /// The decoder the app registered, or the look or the host that shows the items; None for a fallback.
+    fn registered(&self) -> Option<&Arc<dyn Decoder>> {
+        match &self.chosen {
+            Chosen::Registered(d) => Some(d),
+            Chosen::Fields(_) | Chosen::Bytes => None,
+        }
+    }
+
+    /// Whether what it says of an item stays so, as [Decoder::ready]; always for a fallback.
+    pub fn ready(&self, payload: &[u8], flags: u32) -> bool {
+        self.registered().is_none_or(|d| d.ready(payload, flags))
+    }
+
+    /// Why it shows plain fields only, as [Decoder::fault].
+    pub fn fault(&self) -> Option<Arc<str>> {
+        self.registered().and_then(|d| d.fault())
+    }
+
+    /// Whether a lane draws a lone item by its [Self::severity], as [Decoder::marks_severity].
+    pub fn marks_severity(&self) -> bool {
+        self.registered().is_some_and(|d| d.marks_severity())
+    }
+
+    /// Whether it has something to say of a group's items together, as [Decoder::summarises].
+    pub fn summarises(&self) -> bool {
+        self.registered().is_some_and(|d| d.summarises())
+    }
+
+    /// Adds what a group's card says of its items together to `out`, as [Decoder::summary].
+    pub fn summary(&self, group: GroupItems, out: &mut Vec<SummaryRow>) -> bool {
+        self.registered().is_none_or(|d| d.summary(group, out))
     }
 
     /// The significant digits its labels write floats to: [Digits::DEFAULT] unless set.

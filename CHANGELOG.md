@@ -17,6 +17,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Play waiting at the end of a run still written fades out and in, without a click: `PlayerSettings::hole_fade` (TL-376).
 - `eventfull_export_arrow` writes samples or events as an Arrow IPC file, with scale, unit, runs and gaps (CORE-244).
 - `files_of` and `check_of` in `eventfull_export_testkit` take an export of several tracks (CORE-244).
+- `eventfull_show_api`: the contract for showing a track's items in batches: label, colour, row, value, card rows, group summary (MOD-26).
+- `Decoders::show_track` shows a track by a script, module or decoder behind `ShowHost`; drawing never waits (TL-375).
+- `Timeline::settled` is false while such a host is asked, so a picture waits for its answer (TL-375).
+- A lane whose host failed shows plain fields, and its head says why (TL-375).
 - `check_steps_but` checks a module whose steps need more than the fewest columns, such as three scans (DATA-9).
 - `combine_scans` makes one curve of repeated scans, with an error at each point and without cosmic rays (DATA-9).
 - `known_band` gives the height of a band at a known place, or the greatest height that can hide there (DATA-9).
@@ -259,6 +263,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Breaking: `KeyOf` and `LaneDecoder::key` answer `Keyed` in place of `bool`; use `Keyed::from(bool)` (TL-375).
+- Breaking: `Group` has `summary` and `waits`, `GroupCard` has `summary`; literals without `..Default` need them (TL-375).
 - `Runs::replace` takes lists of runs; `Ended::runs` and `View::runs` replace `run` (MOD-20).
 - `StoreRuns` writes with `StoreOutput` instead of `StoreSink`; name the outputs' store by `with_output` where it is another (MOD-20).
 - A pipeline program's status counts an item as done only once its output arrived (MOD-20).

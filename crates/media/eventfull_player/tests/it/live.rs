@@ -359,7 +359,7 @@ fn a_wait_at_the_live_edge_dies_away_and_comes_back_without_a_step() {
     let loud = tick_value(sample(0, 24_000 - 1));
     assert!(loud.abs() > 0.02, "a hole cut there would click: {loud}");
     let smooth = loud.abs() / 100.0;
-    let hole = &played[before - 1..before + fade + 1];
+    let hole = &played[before - 1..=before + fade];
     assert!(largest_step(hole) < smooth, "dies away: a step of {}", largest_step(hole));
     assert!(played[before + fade..after].iter().all(|v| *v == 0.0), "then silence");
     let back = &played[after - 1..after + fade];

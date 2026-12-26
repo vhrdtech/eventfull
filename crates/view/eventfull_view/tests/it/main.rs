@@ -67,6 +67,7 @@ mod series_through;
 mod series_wrap;
 mod settings;
 mod shape;
+mod shown;
 mod snap;
 mod sources;
 mod states;

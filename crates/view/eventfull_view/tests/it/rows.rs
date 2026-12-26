@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use eventfull_samples::{EventsRun, Item, events_run, ns_clock, pieces};
 use eventfull_store::StoreError;
 use eventfull_time::Tick;
-use eventfull_view::events::{self, CountScale, EventLane, EventLaneInput, EventLayers, FlagTable, GroupGlyph, LaneRows, RowIndex};
+use eventfull_view::events::{self, CountScale, EventLane, EventLaneInput, EventLayers, FlagTable, GroupGlyph, Keyed, LaneRows, RowIndex};
 use eventfull_view::{Orientation, Texts};
 
 use crate::events::{LINE_PX, axis, width};
@@ -31,8 +31,9 @@ fn items() -> &'static [Item] {
 /// The index of `run`'s rows, keyed by piece or packed, walked to its end `budget` items at a time.
 fn index(run: &EventsRun, keyed: bool, budget: u64) -> RowIndex {
     let reads = run.reads().expect("reads");
-    let key = |o: u64, _: u32, out: &mut String| -> Result<bool, StoreError> {
-        Ok(reads.with_payload(o, |p| pieces::key_of(p).map(|k| out.push_str(k)).is_some())?.unwrap_or(false))
+    let key = |o: u64, _: u32, out: &mut String| -> Result<Keyed, StoreError> {
+        let has = reads.with_payload(o, |p| pieces::key_of(p).map(|k| out.push_str(k)).is_some())?;
+        Ok(Keyed::from(has.unwrap_or(false)))
     };
     let mut ix = RowIndex::default();
     ix.set_budget(budget);
@@ -239,5 +240,32 @@ fn a_live_track_walks_on_as_items_come() {
     assert_eq!(ix.rows(), whole.rows(), "as many rows walked on as at once");
     for o in 0..1500 {
         assert_eq!(ix.row(o), whole.row(o), "item {o}'s row walked on as at once");
+    }
+}
+
+#[test]
+fn keyed_rows_wait_for_a_key_to_come() {
+    let reads = run().reads().expect("reads");
+    let known = std::cell::Cell::new(100_u64);
+    let key = |o: u64, _: u32, out: &mut String| -> Result<Keyed, StoreError> {
+        if o >= known.get() {
+            return Ok(Keyed::Later);
+        }
+        let has = reads.with_payload(o, |p| pieces::key_of(p).map(|k| out.push_str(k)).is_some())?;
+        Ok(Keyed::from(has.unwrap_or(false)))
+    };
+    let mut ix = RowIndex::default();
+    ix.set_budget(u64::MAX);
+    let walk = |ix: &mut RowIndex| ix.walk(EventLayers::One(&reads), Some(&key as events::KeyOf<'_>)).expect("a walk");
+    assert!(!walk(&mut ix), "it stops before the first unknown key");
+    assert!(ix.waits(), "it says that it waits");
+    assert!(!ix.ready(), "no rows are drawn before all are known");
+    known.set(u64::MAX);
+    assert!(walk(&mut ix), "it goes on to the end");
+    assert!(!ix.waits(), "all are known");
+    assert!(ix.ready(), "and the rows drawn");
+    let whole = index(run(), true, u64::MAX);
+    for o in 0..PIECE_ITEMS as u64 {
+        assert_eq!(ix.row(o), whole.row(o), "item {o}'s row");
     }
 }

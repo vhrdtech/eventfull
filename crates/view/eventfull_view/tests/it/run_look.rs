@@ -23,7 +23,7 @@ use crate::events::{LANE_PX, LINE_PX, axis, width};
 use crate::heatmap_levels::record;
 
 /// The items of each track.
-const MSGS: [Msg; 3] = [
+pub(crate) const MSGS: [Msg; 3] = [
     Msg { id: Id::Standard(5), level: 0.25 },
     Msg { id: Id::Extended(0x1A3), level: 0.5 },
     Msg { id: Id::Remote { len: 3 }, level: 0.75 },
@@ -33,7 +33,7 @@ const MSGS: [Msg; 3] = [
 const BY_FIELD: &str = "Msg id=Standard(5) level=0.25";
 
 /// The look of the items of the tracks with the key `key`, the output at `place`.
-fn kept(key: u64, place: u16, look: LookOwned) -> TypedItemOwned {
+pub(crate) fn kept(key: u64, place: u16, look: LookOwned) -> TypedItemOwned {
     let ty = bundled::type_ref();
     let look = RunLookOwned {
         run_record: [0; 16],
@@ -55,7 +55,7 @@ fn kept(key: u64, place: u16, look: LookOwned) -> TypedItemOwned {
     TypedItemOwned { ty, value: look.to_ww_bytes_owned().expect("writes") }
 }
 
-fn full() -> LookOwned {
+pub(crate) fn full() -> LookOwned {
     LookOwned::line("{id} at {level}")
         .label("{id.0}")
         .title("Message")
@@ -69,13 +69,13 @@ fn full() -> LookOwned {
 }
 
 /// A closed project with a run that holds a track of [MSGS] for each key 1 to `tracks`, and `looks`.
-struct Project {
+pub(crate) struct Project {
     dir: tempfile::TempDir,
     run: RunId,
 }
 
 impl Project {
-    fn new(tracks: u32, looks: &[TypedItemOwned]) -> Self {
+    pub(crate) fn new(tracks: u32, looks: &[TypedItemOwned]) -> Self {
         Self::with_items(tracks, looks, &MSGS.each_ref().map(|msg| (msg, 0)))
     }
 
@@ -109,14 +109,14 @@ impl Project {
     }
 
     /// What the file says of its run, read by a program that knows nothing of the items.
-    fn read(&self) -> (Store, Arc<Described>) {
+    pub(crate) fn read(&self) -> (Store, Arc<Described>) {
         let store = open(self.dir.path());
         let described = store.described(self.run).expect("reads");
         (store, described)
     }
 
     /// The decoder of the track with the key `key`.
-    fn decoder(&self, decoders: &Decoders, key: u64) -> TrackDecoder {
+    pub(crate) fn decoder(&self, decoders: &Decoders, key: u64) -> TrackDecoder {
         let (_store, described) = self.read();
         decoders.for_described_def(def(&described, key), &described)
     }
@@ -126,15 +126,15 @@ fn open(dir: &Path) -> Store {
     Store::open(&dir.join("run.wwt"), StoreOptions::deterministic()).expect("opens")
 }
 
-fn def(described: &Described, key: u64) -> &TrackDefOwned {
+pub(crate) fn def(described: &Described, key: u64) -> &TrackDefOwned {
     described.tracks.values().find(|def| def.key == TrackKey::new(key)).expect("a track of the key")
 }
 
-fn bytes(msg: &Msg) -> Vec<u8> {
+pub(crate) fn bytes(msg: &Msg) -> Vec<u8> {
     msg.to_ww_bytes_owned().expect("encodes")
 }
 
-fn labels(d: &TrackDecoder, payload: &[u8]) -> Vec<String> {
+pub(crate) fn labels(d: &TrackDecoder, payload: &[u8]) -> Vec<String> {
     let mut texts = Texts::default();
     let start = texts.list_start();
     d.labels(payload, 0, &mut texts);

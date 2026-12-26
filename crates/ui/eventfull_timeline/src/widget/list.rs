@@ -24,7 +24,7 @@ use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, Tick, Tic
 use eventfull_view::decode::{Decoders, ItemLooks, LaneDecoder, LayerDecoders};
 use eventfull_view::events::{
     BinCache, CountScale, EventLane, EventLaneError, EventLaneInput, EventLayer, EventLayers, FlagTable, GroupGlyph, ItemTime, KeyOf,
-    LaneRows, RowIndex, StateLaneInput,
+    LaneRows, RowIndex, Severity, StateLaneInput,
 };
 use eventfull_view::heatmap::{AxisDirection, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput};
 use eventfull_view::icons::{IconKey, IconLane, IconLaneInput, IconSource, IconStates, IconTrack, LaneForm};
@@ -202,6 +202,8 @@ pub(crate) struct Request {
     pub pointed_beside: Vec<LaneTrack>,
     /// What decodes the items of event lanes.
     pub decoders: DecodersRef,
+    /// How many answers they had when the frame was built: one more lays the lanes out again (TL-375).
+    pub answered: u64,
     /// The selected item: its packet row is outlined and its card laid out.
     pub selected: Option<(LaneTrack, u64)>,
     /// The step along the lane under the pointer, for where its jump buttons go (TL-27).
@@ -293,6 +295,7 @@ impl Request {
         if self.decoders != other.decoders {
             self.decoders.clone_from(&other.decoders);
         }
+        self.answered = other.answered;
         self.selected = other.selected;
         self.jump = other.jump;
         self.empty = other.empty;
@@ -383,6 +386,8 @@ pub(crate) struct DrawList {
     words_of: DecodersRef,
     /// What each laid out track's lane draws, which its menu's settings follow (TL-298); kept like [Self::words].
     pub lane_kinds: BTreeMap<LaneTrack, LaneKind>,
+    /// Why the items of a laid out lane are shown by their plain fields only, where what shows them failed (TL-375).
+    pub show_faults: BTreeMap<LaneTrack, Arc<str>>,
     /// Where the jumps of the lane the request named go (TL-27).
     pub jump: Option<Jump>,
     /// The items on both sides of the empty point the request named (TL-325).
@@ -470,6 +475,7 @@ impl DrawList {
             words: BTreeMap::new(),
             words_of: DecodersRef::default(),
             lane_kinds: BTreeMap::new(),
+            show_faults: BTreeMap::new(),
             jump: None,
             empty: None,
             converted: None,
@@ -882,6 +888,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     for ask in &r.lanes {
         let Some(facts) = tracks.get(ask.track) else { continue };
         name_lane(store, readers, facts, &r.decoders.0, list);
+        note_fault(store, readers, (facts, ask.digits), &r.decoders.0, &mut list.show_faults);
         let started = Instant::now();
         let body = list.lanes.entry(ask.track).or_default();
         let value = ask.range.and_then(|k| ranges.iter().find(|(r, _)| *r == k)).map(|(_, v)| v);
@@ -962,6 +969,30 @@ fn name_lane(store: &Store, readers: &mut Readers, facts: &TrackFacts, decoders:
             None => LaneKind::Events,
         };
         list.lane_kinds.insert(lane, LaneKind::of(facts, items));
+    }
+}
+
+/// Notes in `faults` why the items of `facts`' track are shown by their plain fields only, where they are.
+fn note_fault(
+    store: &Store,
+    readers: &mut Readers,
+    (facts, digits): (&TrackFacts, Digits),
+    decoders: &Arc<Decoders>,
+    faults: &mut BTreeMap<LaneTrack, Arc<str>>,
+) {
+    let events = matches!(facts.kind, TrackShape::Events { .. });
+    // a lane without decoders says itself why it does not read
+    let fault = events
+        .then(|| readers.decoders(store, facts, (decoders, digits)).ok())
+        .flatten()
+        .and_then(|d| LayerDecoders::Each(&d).fault());
+    match fault {
+        Some(why) => {
+            faults.insert(facts.lane(), why);
+        }
+        None => {
+            faults.remove(&facts.lane());
+        }
     }
 }
 
@@ -1474,7 +1505,10 @@ fn lay_out_packets(
         unreachable!("set to a packet lane above")
     };
     let decoders = readers.decoders(store, facts, (&c.r.decoders.0, digits))?;
-    let runs = bins.entry(facts.lane()).or_default().sync(readers.layer_runs(facts), (&c.r.decoders.0, digits));
+    let runs = bins.entry(facts.lane()).or_default().sync(
+        readers.layer_runs(facts),
+        (&c.r.decoders.0, digits, LayerDecoders::Each(&decoders).fault().is_some()),
+    );
     let reads = readers.reads(store, facts)?;
     let input = PacketLaneInput {
         axis,
@@ -1543,7 +1577,10 @@ fn lay_out_events(
         unreachable!("set to an event lane above")
     };
     let decoders = readers.decoders(store, facts, (&c.r.decoders.0, digits))?;
-    let runs = bins.entry(facts.lane()).or_default().sync(readers.layer_runs(facts), (&c.r.decoders.0, digits));
+    let runs = bins.entry(facts.lane()).or_default().sync(
+        readers.layer_runs(facts),
+        (&c.r.decoders.0, digits, LayerDecoders::Each(&decoders).fault().is_some()),
+    );
     let edge = readers.edge(facts.run, facts.clock).filter(|_| facts.live);
     let (reads, holes) = readers.reads_with_holes(store, facts)?;
     // the lane's kept looks, out of its bins while the bins' caches are lent to the layout
@@ -1595,13 +1632,20 @@ fn lay_out_events(
                 m.category = lane_decoder.category(m.ordinals.start).ok().flatten();
             }
         }
+        if LayerDecoders::Each(&decoders).marks_severity() {
+            lane_decoder.ask_first();
+            for m in lane.marks.iter_mut().filter(|m| m.count == 1 && m.severity == Severity::Normal) {
+                m.severity = lane_decoder.severity(m.ordinals.start);
+            }
+        }
     }
     if laid.is_ok() {
         // a lane whose own items overlap asks for rows; the next list draws them once walked
         if lane.overlaps && !rows.wanted() {
             rows.want();
         }
-        lane.rows_pending = rows.wanted() && !rows.done();
+        // a walk that waits for an answer goes on once it is there, not with the next frame
+        lane.rows_pending = rows.wanted() && !rows.done() && !rows.waits();
     }
     let lane_bins = bins.entry(facts.lane()).or_default();
     lane_bins.looks = looks;
@@ -1914,6 +1958,8 @@ pub(crate) struct LayerBins {
     decoders: Weak<Decoders>,
     /// The digits the looks' floats were written to.
     digits: Digits,
+    /// What shows them had failed then, and they are those of the plain fields (TL-375).
+    failed: bool,
     /// Each item's row where the lane's items overlap (TL-199).
     rows: RowIndex,
 }
@@ -1921,10 +1967,10 @@ pub(crate) struct LayerBins {
 impl LayerBins {
     /// Takes the runs of the lane's layers, in order, and the decoders of the request with the lane's digits: a cache
     /// whose layer's run changed is emptied, one per layer kept; the looks are let go when any layer's run, the
-    /// decoders or the digits changed. Answers how many layers there are.
-    fn sync(&mut self, runs: impl Iterator<Item = RunId>, (decoders, digits): (&Arc<Decoders>, Digits)) -> usize {
+    /// decoders or the digits changed, or what shows the items `failed`. Answers how many layers there are.
+    fn sync(&mut self, runs: impl Iterator<Item = RunId>, (decoders, digits, failed): (&Arc<Decoders>, Digits, bool)) -> usize {
         let mut n = 0;
-        let mut changed = !std::ptr::eq(self.decoders.as_ptr(), Arc::as_ptr(decoders)) || self.digits != digits;
+        let mut changed = !std::ptr::eq(self.decoders.as_ptr(), Arc::as_ptr(decoders)) || (self.digits, self.failed) != (digits, failed);
         for run in runs {
             match self.runs.get_mut(n) {
                 Some(r) if *r == run => {}
@@ -1952,6 +1998,7 @@ impl LayerBins {
             self.rows.clear();
             self.decoders = Arc::downgrade(decoders);
             self.digits = digits;
+            self.failed = failed;
         }
         n
     }

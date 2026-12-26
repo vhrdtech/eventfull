@@ -49,6 +49,14 @@ pub(crate) fn group(ui: &mut Ui, theme: &Theme, group: &GroupCard, card: &ItemsC
             })
             .collect();
         c.fields(&fields);
+        let summary = group.summary.iter().map(|s| Row {
+            heading: None,
+            name: &s.name,
+            value: &s.value,
+            unit: &s.unit,
+            mark: Mark::None,
+        });
+        c.fields(&summary.collect::<Vec<_>>());
         nearest(c, card, &group.far);
         if let Some(read) = read_note(card.checked, card.unread) {
             c.text(&read, NOTE_LINES_MAX);

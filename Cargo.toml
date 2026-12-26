@@ -100,6 +100,7 @@ eventfull_scenarios_ui = { path = "crates/apps/eventfull_scenarios_ui" }
 eventfull_samples = { path = "crates/fixtures/eventfull_samples" }
 eventfull_series_op = { path = "crates/store/eventfull_series_op" }
 eventfull_selfperf = { path = "crates/store/eventfull_selfperf" }
+eventfull_show_api = { path = "crates/model/eventfull_show_api" }
 eventfull_sound = { path = "crates/model/eventfull_sound" }
 eventfull_spread = { path = "crates/store/eventfull_spread" }
 eventfull_step_api = { path = "crates/model/eventfull_step_api" }
