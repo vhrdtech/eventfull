@@ -353,7 +353,7 @@ fn bring(view: &View<'_>, (one, two): (&Chosen, &Chosen), (start, args): (TickSp
 }
 
 /// `typed` as a length in ticks of `chosen`.
-fn ticks_of(chosen: &Chosen, name: &'static str, typed: &str) -> Result<i64, QueryError> {
+pub(crate) fn ticks_of(chosen: &Chosen, name: &'static str, typed: &str) -> Result<i64, QueryError> {
     let read = chosen.clock.as_ref().and_then(|c| length(c, typed)).map(|t| t.0).or_else(|| typed.parse().ok());
     read.ok_or_else(|| QueryError::Argument {
         name,

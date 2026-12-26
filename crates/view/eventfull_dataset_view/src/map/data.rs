@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use eventfull_dataset::{CellCount, DatasetError, GridSource, Unit};
-use eventfull_view::histogram::Fraction;
+use eventfull_view::histogram::{Fraction, Lies};
 
 use super::axis::AxisData;
 use super::{ColourFit, Map, MapSpec, box_of, named, read_shown};
@@ -109,8 +109,8 @@ impl MapData {
         check_ranges(spec)?;
         Ok(Map {
             size,
-            across: self.across.place(spec.across_range, size.width, false)?,
-            up: self.up.place(spec.up_range, size.height, true)?,
+            across: self.across.place(spec.across_range, size.width, Lies::Across)?,
+            up: self.up.place(spec.up_range, size.height, Lies::Up)?,
             least: self.least.clone(),
             greatest: self.greatest.clone(),
             block: spec.block,

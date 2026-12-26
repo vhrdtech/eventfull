@@ -29,19 +29,19 @@ use eventfull_store::ItemTimes;
 use eventfull_store::LaneTrack;
 use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
 use eventfull_view::Orientation;
-use eventfull_view::arrange::Area;
 use eventfull_view::card::{CardClock, GroupCard, PairCard, PairTime};
-use eventfull_view::card_place::{CardAsk, Held, Near, place};
+use eventfull_view::card_place::{CardAsk, Near, place};
 use eventfull_view::colour::LaneColour;
 use eventfull_view::decode::Tooltip;
 use eventfull_view::events::Checked;
 use eventfull_view::lane_card::LaneCard;
 use eventfull_view::no_data::NoDataCard;
 
-use egui::{Align, Align2, Id, Order, Pos2, Rect, Vec2, pos2};
+use egui::{Align2, Id, Order, Pos2, Rect, Vec2, pos2};
 
 use ve_theme::menu::LinkButton;
 
+use crate::card::value::{area_of, edge};
 use crate::card::{self, ItemsCard};
 use crate::theme::{Motion, Theme};
 use crate::widget::heads::{LaneAction, LaneActionChosen};
@@ -581,19 +581,6 @@ pub(super) fn secs(d: core::time::Duration) -> FloatSecs {
 /// How long the pointer rests before a card opens over content that moves, or anew once it was put away.
 fn still(motion: &Motion) -> FloatSecs {
     secs(motion.card_rest.max(motion.still))
-}
-
-/// `r` as the view model's area.
-pub(super) fn area_of(r: Rect) -> Area {
-    Area::new(r.min.x, r.min.y, r.max.x, r.max.y)
-}
-
-/// The edge of the card that `held` holds, and where.
-pub(super) fn edge(held: Held) -> (Align, f32) {
-    match held {
-        Held::Start(at) => (Align::Min, at),
-        Held::End(at) => (Align::Max, at),
-    }
 }
 
 /// Asks `ctx` to repaint after `wait`, under a second, in egui's f32 seconds.
