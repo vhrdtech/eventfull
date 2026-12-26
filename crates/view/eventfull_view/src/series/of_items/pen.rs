@@ -201,7 +201,7 @@ mod tests {
     }
 
     fn line(chan: &Chan) -> Vec<Vec<(f64, f64)>> {
-        let run = |r| chan.points.get(r).expect("a run").iter().map(|p: &TracePoint| (p.along, p.value)).collect();
+        let run = |r: std::ops::Range<usize>| chan.points.get(r).expect("a run").iter().map(|p: &TracePoint| (p.along, p.value)).collect();
         chan.runs(chan.points.len()).map(run).collect()
     }
 
