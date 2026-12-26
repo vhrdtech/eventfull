@@ -11,6 +11,7 @@ use eventfull_feed_api::{Gap as FeedGap, GapCause, HowOwned, Input, Late, Positi
 use eventfull_pipeline_api::At;
 use eventfull_time::Tick;
 use exact_units::Bytes;
+use ww_tape::series::is_gap;
 use ww_tape::{ClockNum, DescribeOwned, ItemNum, ItemsOwned, Ratio64, SampleShape, SeriesGrid, TrackDefOwned, TrackKindOwned, TrackNum};
 
 use crate::control::{Control, Now};
@@ -546,6 +547,13 @@ impl Numbers {
         Ok(())
     }
 
+    /// Whether samples are missing between the last one and the next at `at`. By the rule of the tape for a new stretch, which
+    /// leaves room for the rounding of a grid that begins anew at a whole tick.
+    fn has_hole(&self, period: Ratio64, at: i64) -> bool {
+        let last = self.grid.zip(self.next.checked_sub(1)).and_then(|(grid, last)| grid.tick(period, last));
+        last.is_none_or(|last| is_gap(period, last, at))
+    }
+
     /// Writes `piece` of `track` under the numbers of the writer. `series` is the period and the numbers of one sample.
     fn write<W: WriteItems>(&mut self, track: TrackNum, series: Option<(Ratio64, usize)>, piece: Piece, writer: &mut W) -> Written<W> {
         match piece {
@@ -554,8 +562,7 @@ impl Numbers {
                 self.advance(items.len());
             }
             Piece::Grid(grid) => {
-                let expected = self.grid.zip(series).and_then(|(grid, (period, _))| grid.tick(period, self.next));
-                if expected.is_none_or(|expected| grid.grid_tick > expected) {
+                if series.is_none_or(|(period, _)| self.has_hole(period, grid.grid_tick)) {
                     self.write_gaps(track, GAPS_MAX, writer)?;
                 } else {
                     // they go on without a hole
@@ -616,5 +623,26 @@ impl InputTrack {
             return false;
         }
         next != batch.first_item || grid.tick(period, next) != Some(batch.first_tick)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ww_tape::Magnitude;
+
+    use super::*;
+
+    #[test]
+    fn a_grid_that_begins_anew_at_a_rounded_tick_is_no_hole() {
+        let period = Ratio64::new(1000, 3).expect("a period");
+        // sample 4 is at 1333 1/3, and its grid begins at 1333
+        let numbers = Numbers {
+            next: ItemNum::new(6),
+            grid: Some(SeriesGrid::start(4, 1333, Magnitude::ONE)),
+            ..Numbers::default()
+        };
+        assert!(!numbers.has_hole(period, 2000), "sample 6 is there, which its grid has at 1999 2/3");
+        assert!(numbers.has_hole(period, 2333), "sample 7 is there");
+        assert!(Numbers::default().has_hole(period, 0), "nothing says what came before the first");
     }
 }
