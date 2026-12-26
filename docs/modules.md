@@ -1069,9 +1069,14 @@ You may not see this error with a short recording, because it can fit into one b
 
 ### Close what is open at a gap and at the end
 
-A **gap** is a place where something is missing: the recording paused, items were lost, or the work goes on after a crash. The kit calls `gap` there. Nobody knows what happened in a gap, so do not join things across it. This pipeline closes the open burst and gives no pause.
+A **gap** is a place where something is missing: items or samples were lost, the time of samples makes a step because the recording paused, or another recording begins. The kit calls `gap` there. A pause between items is no gap, because items may come at any time. Nobody knows what happened in a gap, so do not join things across it. This pipeline closes the open burst and gives no pause.
 
 `finish` is called once, when the inputs are over. Put there what is still open, or the last burst is lost. A job that the person stops ends without it, and keeps what was put before.
+
+Two cases need care on a live track:
+
+- **The track goes quiet.** The kit calls your code only when something comes. The last burst stays open until the next pulse, a gap, or the end.
+- **The module crashes.** The app starts it again after the last items it worked off. Your pipeline begins anew with `start`, without a call of `gap`. What was open is lost, and a counter such as `after` begins at 0 again.
 
 <!-- whole: crates/fixtures/eventfull_example_pipeline/src/bursts.rs -->
 ```rust
@@ -1175,10 +1180,10 @@ A mean, a filter, or a Fourier transform needs a fixed number of samples at once
         }
         // an item may still begin at the start of what is open
         let above = self.gate.above.map(|(start, _)| start);
-        if let Some(open) = above.or(self.windows.open()) {
-            out.hold(ABOVE, open)?;
+        match above.or(self.windows.open()) {
+            Some(open) => out.hold(ABOVE, open),
+            None => out.release(ABOVE),
         }
-        Ok(())
     }
 
     fn gap(&mut self, _gap: Gap, out: &mut Outputs) -> Result<()> {
@@ -1190,7 +1195,7 @@ A mean, a filter, or a Fourier transform needs a fixed number of samples at once
 
 Each window has its `start`, its `end`, and its `values`. The first sample you put after the start or after a gap sets the time of the output. Each later one must follow at the planned distance, or the job ends with an error.
 
-`windows.open()` is the start of the oldest window that is not full yet. An item can still begin there, so it goes into `hold`. After a gap the windows begin anew by themselves. The call of `clear` in `gap` also makes `open` forget the time before the gap.
+`windows.open()` is the start of the oldest window that is not full yet. An item can still begin there, so it goes into `hold`. Where nothing is open, `release` takes the last hold back. Without that call the output would stay incomplete from there on, and a live view would wait. After a gap the windows begin anew by themselves. The call of `clear` in `gap` also makes `open` forget the time before the gap.
 
 ### Take a text as a setting
 
