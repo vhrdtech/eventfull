@@ -15,11 +15,12 @@ use arrow_ipc::reader::FileReader;
 use arrow_schema::{DataType, Schema, TimeUnit};
 use eventfull_export_arrow::{Arrow, BATCH_ROWS_MAX, RUN_FACT};
 use eventfull_export_host::{Cell, ExportError, Source};
-use eventfull_export_module::Module;
 use eventfull_export_module::api::{
-    ColumnOwned, DataOwned, ExportErrorOwned, Kind, LossKind, Role, ScalarOwned, Scale, ShapeOwned, Stored, ValuesOwned,
+    ColumnOwned, DataOwned, ExportErrorOwned, Kind, LossKind, RequestOwned, Role, SENTENCE_MAX, ScalarOwned, Scale, ShapeOwned, Stored,
+    ValuesOwned,
 };
 use eventfull_export_module::settings::OriginSettings;
+use eventfull_export_module::{Format as _, Module};
 use eventfull_export_testkit::{Recorded, Table, channel, check, check_of, clip, column, every_kind, fact, files_of, order, samples, with};
 use serde_json::{Value, json};
 
@@ -254,17 +255,17 @@ fn runs_with_other_columns_are_refused() {
 fn an_empty_range_is_a_file_with_its_columns() {
     let samples = read(mono(vec![]));
     assert_eq!(samples.names(), ["run", "frame", "A"]);
-    assert!(samples.batches.is_empty());
+    assert_eq!(samples.batches, Vec::<RecordBatch>::new());
     assert_eq!((samples.footer("rows"), samples.footer("gaps")), (json!([0]), json!([])));
     let events = read(Table::new(vec![column("Time", "", Kind::Time), end("End")], vec![]));
     assert_eq!(events.names(), ["run", "start", "duration"]);
-    assert!(events.batches.is_empty());
+    assert_eq!(events.batches, Vec::<RecordBatch>::new());
 }
 
 #[test]
 fn a_long_run_is_written_in_batches_of_a_bounded_size() {
     let count = BATCH_ROWS_MAX + 10;
-    let values: Vec<i16> = (0..count).map(|n| (n % 1000) as i16).collect();
+    let values: Vec<i16> = (0..1000_i16).cycle().take(count).collect();
     let blocks = values.chunks(50_000).map(|part| (0, part.to_vec())).collect();
     let read = read(mono(blocks));
     assert_eq!(read.batches.iter().map(RecordBatch::num_rows).collect::<Vec<_>>(), [BATCH_ROWS_MAX, 10]);
@@ -394,4 +395,27 @@ fn a_loss_is_named_before_the_export() {
     assert_eq!(kinds, [LossKind::AsText, LossKind::NotHeld]);
     let verdict = check(&module(), &order(&module(), "arrow", "Bench run"), clip(Stored::I24)).unwrap();
     assert!(verdict.losses.is_empty(), "samples are held as they are");
+}
+
+#[test]
+fn the_types_of_long_columns_are_told_in_a_text_that_can_be_shown() {
+    let channels = (0..20).map(|n| channel(&format!("{n}{}", "\u{b5}".repeat(100)), "V")).collect();
+    let source = samples(channels, Stored::I16, 1000, vec![(0, ValuesOwned::I16(vec![0; 20]))]);
+    let order = order(&module(), "arrow", "Bench run");
+    // asked without the host, which would cut the text itself
+    let request = RequestOwned {
+        format: order.format,
+        title: order.title,
+        program: order.program,
+        facts: order.facts,
+        tracks: vec![source.track().clone()],
+        settings: order.settings,
+    };
+    let about = Arrow.check(&request).unwrap().about;
+    let types = about.iter().find(|fact| fact.name == "Types").unwrap();
+    let ScalarOwned::Text(text) = &types.value else {
+        panic!("no text: {types:?}")
+    };
+    assert!(text.len() <= SENTENCE_MAX, "{} bytes", text.len());
+    assert!(text.starts_with("run UInt16, frame UInt64, 0\u{b5}") && text.ends_with('\u{2026}'), "{text}");
 }

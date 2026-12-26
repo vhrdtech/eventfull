@@ -5,7 +5,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use arrow_schema::{DataType, Field, Metadata, Schema, SchemaRef};
-use eventfull_export_module::api::{ChannelOwned, FactOwned, LossOwned, Place, RequestOwned, ScalarOwned, ShapeOwned, Stored, TrackOwned};
+use eventfull_export_module::api::{
+    ChannelOwned, FactOwned, LossOwned, Place, RequestOwned, ScalarOwned, ShapeOwned, Stored, TrackOwned, sentence,
+};
 use eventfull_export_module::settings::{OriginSettings, read};
 use eventfull_export_module::text::Wording;
 use eventfull_export_module::{Result, losses, unfit};
@@ -67,7 +69,7 @@ impl Plan {
         rounded.into_iter().chain(table::losses(columns)).collect()
     }
 
-    /// The columns with their types, for the person to see before.
+    /// The columns with their types, for the person to see before: cut where the names are long.
     pub(crate) fn about(&self) -> Vec<FactOwned> {
         let said = |name: &str, value| FactOwned { name: name.to_owned(), value, unit: String::new() };
         let kinds: Vec<String> = self
@@ -81,7 +83,7 @@ impl Plan {
         vec![
             said("Runs", count(self.runs.len())),
             said("Columns", count(self.schema.fields().len())),
-            said("Types", ScalarOwned::Text(kinds.join(", "))),
+            said("Types", ScalarOwned::Text(sentence(&kinds.join(", ")))),
         ]
     }
 }
@@ -108,7 +110,11 @@ fn fields(track: &TrackOwned, n: u16) -> Result<Vec<Field>> {
     let run = own(RUN, DataType::UInt16, "The number of the run in eventfull.runs, from 0.");
     match &track.shape {
         ShapeOwned::Samples { channels, stored, .. } => {
-            let frame = own(FRAME, DataType::UInt64, "Counts from the first frame of the run in this file, those not recorded too.");
+            let frame = own(
+                FRAME,
+                DataType::UInt64,
+                "Counts from the first frame of the run in this file, those not recorded too.",
+            );
             let kind =
                 samples::type_of(*stored).ok_or_else(|| unfit(Place::Track(n), "The module is too old for this type of samples."))?;
             let mut names = Names::new(&[RUN, FRAME]);
