@@ -12,6 +12,13 @@ use crate::{LookError, LookOwned};
 /// The path of [RunLook] in this crate, as a typed item names it.
 pub const RUN_LOOK_PATH: &str = "RunLook";
 
+/// The flag of an item that its look calls an error. Whoever writes an item by a look with severities sets it: a lane draws
+/// red by the flags alone, which it has at any zoom without a read of the items.
+pub const FLAG_ERROR: u32 = 1;
+
+/// The flag of an item that its look calls a warning, beside [FLAG_ERROR].
+pub const FLAG_WARNING: u32 = 2;
+
 /// This crate at its version, as a typed item names it.
 pub const CRATE: FullVersion<'static> = ww_api::full_version!();
 
@@ -65,8 +72,8 @@ impl RunLookOwned {
     }
 
     /// The look of the track with the key `track_key` whose items are of the type `path` of the bundle `bundle`, among
-    /// `looks` of one run. A track that none of them names, or None where the caller knows only the type, takes that of the
-    /// first output of the type.
+    /// `looks` of one run. None for a track that none of them names: its output states no look. A caller that knows only the
+    /// type gives no key, and gets the look of the first output of the type.
     pub fn of_track<'a>(
         looks: impl IntoIterator<Item = &'a Self>,
         track_key: Option<u64>,
@@ -77,10 +84,11 @@ impl RunLookOwned {
             if look.path != path || look.krate.crate_id != krate.crate_id || look.bundle != bundle {
                 continue;
             }
-            if track_key == Some(look.track_key) {
-                return Some(&look.look);
-            }
-            if first.is_none_or(|first| look.place < first.place) {
+            if let Some(key) = track_key {
+                if key == look.track_key {
+                    return Some(&look.look);
+                }
+            } else if first.is_none_or(|first| look.place < first.place) {
                 first = Some(look);
             }
         }
@@ -142,14 +150,14 @@ mod tests {
     }
 
     #[test]
-    fn a_track_is_shown_by_its_own_output_first() {
+    fn a_track_is_shown_by_its_own_output_alone() {
         // a file gives them in any order
         let looks = [of(6, "second"), of(5, "first")];
         let uart = krate("uart");
         let line = |key, ty| RunLookOwned::of_track(&looks, key, ty).map(|look| look.line.as_str());
         let byte = (&[1; 8][..], &uart, "Byte");
         assert_eq!(line(Some(6), byte), Some("second"));
-        assert_eq!(line(Some(9), byte), Some("first"), "a track of no output named");
+        assert_eq!(line(Some(9), byte), None, "a track whose output states no look");
         assert_eq!(line(None, byte), Some("first"), "only the type is known");
         assert_eq!(line(Some(6), (&[1; 8], &uart, "Frame")), None, "another type");
         assert_eq!(line(Some(6), (&[2; 8], &uart, "Byte")), None, "the type of another bundle");

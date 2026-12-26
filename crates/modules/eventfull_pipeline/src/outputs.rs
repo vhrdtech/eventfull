@@ -1,10 +1,15 @@
 //! What a pipeline puts out.
 
+use std::fmt::Display;
 use std::ops::Range;
+use std::sync::Arc;
 
 use eventfull_feed::{EventItems, FeedSample, SampleValues};
-use eventfull_pipeline_api::{GivesOwned, PlanOwned, TRACKS_OUT_MAX};
+use eventfull_look::{FLAG_ERROR, FLAG_WARNING, Severity, Shower, find_stored};
+use eventfull_pipeline_api::{GivesOwned, OutputPortOwned, PlanOwned, TRACKS_OUT_MAX};
 use eventfull_time::Tick;
+use shrink_wrap::UNib32;
+use ww_self::TypeOwned;
 use ww_tape::{ClockNum, DimensionOwned, ItemNum, ItemsOwned, Magnitude, Ratio64, SeriesGrid, TrackDefOwned, TrackKindOwned, TrackNum};
 
 use crate::control::Control;
@@ -65,12 +70,63 @@ pub struct Outputs {
     /// The clock of the tracks that are made while it runs
     clock: ClockNum,
     on: Vec<bool>,
+    rules: Rules,
     pub(crate) tracks: Vec<OutputTrack>,
     control: Control,
     /// The bytes put in this batch
     bytes: usize,
     /// The items in work are older than some before them, so what comes of them may be too late
     pub(crate) out_of_order: bool,
+}
+
+/// How bad the items of each output are, by the rules of its look. None for an output without such rules, whose items are
+/// never read for it.
+#[derive(Debug)]
+pub(crate) struct Rules(Vec<Option<Shower>>);
+
+impl Rules {
+    /// The rules of the outputs of `info`.
+    ///
+    /// # Errors
+    ///
+    /// The type of such an output is not in the definitions of the module, or its look cannot be used.
+    pub(crate) fn of(info: &Info) -> Result<Self> {
+        let showers: Result<_> = info.info.outputs.iter().map(|port| Self::of_port(info, port)).collect();
+        showers.map(Self)
+    }
+
+    fn of_port(info: &Info, port: &OutputPortOwned) -> Result<Option<Shower>> {
+        let (GivesOwned::Events(ty), Some(look)) = (&port.gives, &port.look) else {
+            return Ok(None);
+        };
+        if look.severities.is_empty() {
+            return Ok(None);
+        }
+        let faulty = |why: &dyn Display| {
+            failed(format!(
+                "The module is faulty: nobody can tell which items of `{}` are errors: {why}.",
+                port.name
+            ))
+        };
+        let bundle = info.bundles.iter().find(|bundle| bundle.hash == ty.bundle);
+        let bundle = bundle.ok_or_else(|| faulty(&"their type has no definition"))?;
+        let bundle = ww_self::snapshot::decode(&bundle.bytes).map_err(|e| faulty(&e))?;
+        let index = find_stored(&bundle, &ty.krate, &ty.path).ok_or_else(|| faulty(&"the definitions lack their type"))?;
+        let ty = TypeOwned::OutOfLine { type_idx: UNib32(index) };
+        Shower::new(Arc::new(bundle), ty, Some(look.clone())).map(Some).map_err(|e| faulty(&e))
+    }
+
+    /// The flags of the item `payload` of `output`. None are set where the bytes are no item of the type.
+    fn flags(&self, output: Port, payload: &[u8]) -> u32 {
+        let Some(Some(shower)) = self.0.get(output.index()) else {
+            return 0;
+        };
+        match shower.severity(payload) {
+            Ok(Severity::Error) => FLAG_ERROR,
+            Ok(Severity::Warning) => FLAG_WARNING,
+            Ok(Severity::Normal | Severity::Unknown(_)) | Err(_) => 0,
+        }
+    }
 }
 
 /// A track that comes out.
@@ -105,12 +161,13 @@ pub(crate) enum Piece {
 }
 
 impl Outputs {
-    pub(crate) fn new(info: Info, plan: PlanOwned, clock: ClockNum, on: Vec<bool>, control: Control) -> Self {
+    pub(crate) fn new((info, rules): (Info, Rules), plan: PlanOwned, clock: ClockNum, on: Vec<bool>, control: Control) -> Self {
         let tracks = plan.tracks.into_iter().map(|planned| OutputTrack::new(Port(planned.output), planned.def));
         Self {
             info,
             clock,
             on,
+            rules,
             tracks: tracks.collect(),
             control,
             bytes: 0,
@@ -119,7 +176,8 @@ impl Outputs {
     }
 
     /// Puts out an item: at a tick or over `start..end`, in ticks of the output's clock. An end before the start is moved
-    /// to the start. An item of an output that is off is dropped.
+    /// to the start. An item of an output that is off is dropped. One that the look of the output calls an error or a warning
+    /// is written with the flag of it, so that a lane shows it.
     ///
     /// # Errors
     ///
@@ -144,7 +202,7 @@ impl Outputs {
     ///
     /// # Errors
     ///
-    /// As [put](Self::put). The bytes are not checked.
+    /// As [put](Self::put). The bytes are not checked: those that are no item of the type are written, never as an error.
     pub fn put_bytes(&mut self, target: impl Target, when: impl Into<When>, payload: &[u8]) -> Result<()> {
         let index = self.target(target)?;
         self.push(index, when.into(), payload)
@@ -238,7 +296,7 @@ impl Outputs {
             return Err(failed(format!("It would make more than {TRACKS_OUT_MAX} tracks.")));
         }
         let items = ItemsOwned::ShrinkWrap(ty.clone());
-        let mut def = definition(&self.info, output, self.clock, dimensions, items, events())?;
+        let mut def = definition(&self.info, output, self.clock, dimensions, items, events(port.look.as_ref()))?;
         let number = self.tracks.iter().map(|track| track.def.number.get()).max().unwrap_or(0);
         def.number = TrackNum::new(number.saturating_add(1));
         self.tracks.push(OutputTrack::new(output, def));
@@ -359,6 +417,9 @@ impl Outputs {
             return Ok(());
         }
         let length = u32::try_from(payload.len()).map_err(failed)?;
+        let output = track.output;
+        let flags = self.rules.flags(output, payload);
+        let track = self.track_mut(index)?;
         track.last_start = Some(when.start);
         track.next_item = track.next_item.saturating_add(1);
         if !matches!(track.pieces.last(), Some(Piece::Events(_))) {
@@ -367,7 +428,7 @@ impl Outputs {
         if let Some(Piece::Events(items)) = track.pieces.last_mut() {
             items.starts.push(when.start.0);
             items.ends.push(when.end.0.max(when.start.0));
-            items.flags.push(0);
+            items.flags.push(flags);
             items.lengths.push(length);
             items.payload.extend_from_slice(payload);
         }

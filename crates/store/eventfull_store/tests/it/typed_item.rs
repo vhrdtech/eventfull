@@ -135,6 +135,18 @@ fn the_looks_of_a_run_have_a_limit() {
     w.typed_item(&look(1, "x")).expect("one that was refused takes no place");
 }
 
+/// Together they take 1 MiB as a module sends them, and some bytes more as the run keeps them.
+#[test]
+fn a_run_keeps_every_look_of_the_longest_description() {
+    let store = memory();
+    let w = begin(&store, 1);
+    let line = "x".repeat((1 << 20) / RUN_LOOKS_MAX);
+    for key in (0..).take(RUN_LOOKS_MAX) {
+        w.typed_item(&look(key, &line)).expect("within the limit");
+    }
+    assert_eq!(lines(&store, w.id()).len(), RUN_LOOKS_MAX);
+}
+
 #[test]
 fn the_looks_survive_a_crash_and_a_reopening() {
     let dir = tempfile::tempdir().expect("scratch");
