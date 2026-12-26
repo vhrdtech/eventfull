@@ -30,7 +30,7 @@ eventfull_bursts = { path = "crates/store/eventfull_bursts" }
 eventfull_edges = { path = "crates/store/eventfull_edges" }
 eventfull_chart_api = { path = "crates/model/eventfull_chart_api" }
 eventfull_chart_draw = { path = "crates/view/eventfull_chart_draw" }
-eventfull_core = { path = "crates/model/eventfull_core" }
+eventfull_core = { path = "crates/model/eventfull_core", default-features = false }
 eventfull_datagen = { path = "crates/fixtures/eventfull_datagen" }
 eventfull_curve = { path = "crates/model/eventfull_curve" }
 eventfull_dataset = { path = "crates/store/eventfull_dataset" }

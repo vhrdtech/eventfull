@@ -11,7 +11,7 @@ include.workspace = true
 publish = false
 
 [dependencies]
-eventfull_core = { workspace = true }
+eventfull_core = { workspace = true, features = ["std"] }
 eventfull_datagen = { workspace = true }
 eventfull_spectrogram = { workspace = true }
 eventfull_store = { workspace = true }

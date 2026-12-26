@@ -12,7 +12,7 @@ publish = false
 
 [dependencies]
 csv = { workspace = true }
-eventfull_core = { workspace = true }
+eventfull_core = { workspace = true, features = ["std"] }
 eventfull_store = { workspace = true }
 eventfull_time = { workspace = true, features = ["shrink_wrap", "std"] }
 eventfull_view = { workspace = true }

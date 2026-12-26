@@ -16,7 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 egui = { workspace = true }
-eventfull_core = { workspace = true }
+eventfull_core = { workspace = true, features = ["std"] }
 # The lane bodies, drawn on the GPU on the CPU rasteriser
 eventfull_gpu = { workspace = true }
 eventfull_headless = { workspace = true }

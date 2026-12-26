@@ -20,7 +20,7 @@ eventfull_view = { workspace = true }
 
 [dev-dependencies]
 # the run and track ids of the per-run decoders' tests
-eventfull_core = { workspace = true }
+eventfull_core = { workspace = true, features = ["std"] }
 
 [lints]
 workspace = true

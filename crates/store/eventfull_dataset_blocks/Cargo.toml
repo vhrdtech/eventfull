@@ -12,7 +12,7 @@ publish = false
 
 [dependencies]
 # the number a column is stored as
-eventfull_core = { workspace = true }
+eventfull_core = { workspace = true, features = ["std"] }
 eventfull_dataset = { workspace = true }
 eventfull_table_api = { workspace = true, features = ["std"] }
 

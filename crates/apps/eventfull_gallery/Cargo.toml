@@ -15,7 +15,7 @@ eframe = { workspace = true }
 egui = { workspace = true }
 # The render state the gallery's lane bodies draw through (eframe's wgpu renderer)
 egui-wgpu = { workspace = true }
-eventfull_core = { workspace = true }
+eventfull_core = { workspace = true, features = ["std"] }
 eventfull_audio_out = { workspace = true }
 eventfull_datagen = { workspace = true }
 # The Media page's decoders (the one native media crate), its player and the picture contract
