@@ -39,6 +39,8 @@ pub enum Words {
         /// Names in place of what the item says: an address as written by `digits`, and who has it.
         names: Vec<(String, String)>,
     },
+    /// The first of these that the item holds: an address of 7 bits or one of 10, each a variant of its own.
+    First(Vec<Self>),
 }
 
 /// Who sends or gets a message.
@@ -95,6 +97,7 @@ pub(crate) enum WordsAt {
         digits: Digits,
         names: BTreeMap<String, String>,
     },
+    First(Vec<Self>),
 }
 
 impl WordsAt {
@@ -106,6 +109,7 @@ impl WordsAt {
                 digits: *digits,
                 names: names.iter().cloned().collect(),
             },
+            Words::First(each) => Self::First(each.iter().map(|words| Self::of(words, open)).collect::<Result<_, _>>()?),
         })
     }
 
@@ -117,6 +121,7 @@ impl WordsAt {
                 let said = written(field, payload, *digits)?;
                 Some(cut(names.get(&said).cloned().unwrap_or(said)))
             }
+            Self::First(each) => each.iter().find_map(|words| words.read(payload)),
         }
     }
 }
@@ -195,6 +200,7 @@ impl FaultAt {
 }
 
 /// Names in the order they were first seen, each once.
+#[derive(Debug, Clone)]
 pub(crate) struct Names {
     list: Vec<String>,
     rows: BTreeMap<String, usize>,
@@ -220,8 +226,8 @@ impl Names {
         Ok(at)
     }
 
-    pub(crate) fn into_list(self) -> Vec<String> {
-        self.list
+    pub(crate) fn list(&self) -> &[String] {
+        &self.list
     }
 }
 

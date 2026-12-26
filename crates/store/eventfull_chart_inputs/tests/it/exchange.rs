@@ -187,3 +187,20 @@ fn what_makes_no_exchange_says_why() {
     let wrong = Source { name: field("row.x"), ..supply(made.tracks[0]) };
     assert!(matches!(read(&made, &[wrong], None, 1), Err(Error::Field(path, _)) if path == "row.x"));
 }
+
+#[test]
+fn the_first_words_an_item_holds_name_its_partner() {
+    let item = |start: i64, at: &'static str, id: u32| -> Item { ([start, start + 10], vec![(at, number(id))]) };
+    let made = Made::new(Ends::Spans, &[vec![item(0, "short", 0x48), item(100, "long", 0x148), item(200, "none", 1)]]);
+    let hex = |path: &str| Words::Field { path: path.into(), digits: Digits::Hex, names: Vec::new() };
+    let source = Source {
+        from: Words::Always("host".into()),
+        to: Receiver::One(Words::First(vec![hex("short"), hex("long")])),
+        name: Words::Always("call".into()),
+        fault: None,
+        ..supply(made.tracks[0])
+    };
+    let exchange = read(&made, &[source], None, MESSAGES_MAX).expect("an exchange");
+    assert_eq!(exchange.partners, ["host", "0x48", "0x148"]);
+    assert_eq!((exchange.messages.len(), exchange.unread), (2, 1), "an item with neither names no partner");
+}
