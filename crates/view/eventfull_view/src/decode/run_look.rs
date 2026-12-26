@@ -19,6 +19,9 @@ use crate::events::{FlagMasks, FlagTable, Severity};
 use crate::series::Digits;
 use crate::texts::Texts;
 
+#[cfg(test)]
+mod tests;
+
 /// Characters of a text and bytes of a field in a cell. The whole value stands beside it.
 const CELL_CHARS_MAX: usize = 120;
 const CELL_BYTES_MAX: usize = 32;
@@ -138,9 +141,9 @@ impl Decoder for LookDecoder {
         for row in shown.rows.iter().take(ROWS_MAX) {
             out.line(&row.name, format_args!("{}", row.text));
         }
-        // never of a look's own rows, which are no more than that
-        let more = shown.rows.len().saturating_sub(ROWS_MAX);
-        if more > 0 {
+        // never of a look's own rows, which are no more than that: here each field is a row
+        if shown.rows.len() > ROWS_MAX {
+            let more = shown.fields.len().saturating_sub(ROWS_MAX).saturating_add(shown.more_fields);
             out.line("..", format_args!("{more} more fields"));
         }
     }
