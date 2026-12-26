@@ -12,8 +12,9 @@ use crate::error::{Refused, StoreError};
 /// Most looks of one run: a module has at most as many outputs. Each is in every piece of the run.
 pub const RUN_LOOKS_MAX: usize = 64;
 
-/// Most bytes that the looks of one run take, encoded: 1 MiB, which is all that a module may say about itself, and 64 KiB for
-/// what a run adds to each. So a run holds the looks of every pipeline whose description an app takes.
+/// Most bytes that the looks of one run take, encoded.
+///
+/// 1 MiB is all that a module may say about itself, and 64 KiB are for what a run adds to each. So a run holds the looks of every pipeline whose description an app takes.
 pub const RUN_LOOKS_BYTES_MAX: usize = (1 << 20) + (64 << 10);
 
 /// The looks a run holds, for its limits.

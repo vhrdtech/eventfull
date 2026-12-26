@@ -339,7 +339,11 @@ impl Live {
     /// Writes `value` at `tick` into the track at `track`.
     fn push(&mut self, track: usize, tick: i64, value: u16) {
         let payload = Number { value }.to_ww_bytes_owned().expect("a number as bytes");
-        self.numbers[track].push(Tick(tick), Tick(tick), 0, &payload).expect("an item");
+        self.numbers
+            .get_mut(track)
+            .expect("a track of the test")
+            .push(Tick(tick), Tick(tick), 0, &payload)
+            .expect("an item");
     }
 
     fn close(&mut self) {
@@ -459,9 +463,14 @@ fn put_out(store: &Arc<Store>, run: RunId) -> Vec<(i64, u16)> {
     all
 }
 
+/// The one output in `run`, or its first.
+fn first_output(store: &Store, run: RunId) -> eventfull_core::TrackId {
+    outputs(store, run).first().expect("an output").id
+}
+
 /// The items that the output in `run` lacks, and why.
 fn left_out(store: &Store, run: RunId) -> Vec<(LeftOutCause, u64)> {
-    let track = outputs(store, run)[0].id;
+    let track = first_output(store, run);
     let numbers = FeedNumbers::read(store, run, track).expect("the numbers of the output");
     let missing = numbers.missing().iter().flat_map(|missing| &missing.left_out);
     missing.map(|left_out| (left_out.cause, left_out.items)).collect()
@@ -469,7 +478,7 @@ fn left_out(store: &Store, run: RunId) -> Vec<(LeftOutCause, u64)> {
 
 /// How many items came too late for the output in `run`, which is closed.
 fn too_late(store: &Store, run: RunId) -> Option<String> {
-    let track = outputs(store, run)[0].id;
+    let track = first_output(store, run);
     let described = store.described(run).expect("the definitions of the run");
     let rows = described.track_origins.get(&track)?;
     rows.iter().find(|(name, _)| name == "late").map(|(_, count)| count.clone())
@@ -582,9 +591,12 @@ fn keeping_up_gives_a_gap_to_the_pipeline_and_to_the_output() {
     assert_eq!(came.last().map(|(start, _)| *start), Some(499), "it goes on at the newest");
 }
 
+/// The items left out and why, and the tick and the value of each that came.
+type KeptUp = (Vec<(LeftOutCause, u64)>, Vec<(i64, i16)>);
+
 /// Lets `pipeline`, named `name`, keep up with samples, each the number of its place: the items left out, and the tick and
 /// the value of each that came.
-fn keeps_up_with_samples(name: &str, pipeline: impl Make) -> (Vec<(LeftOutCause, u64)>, Vec<(i64, i16)>) {
+fn keeps_up_with_samples(name: &str, pipeline: impl Make) -> KeptUp {
     let (mut live, into) = (Live::samples(), memory());
     let runs = live.runs(Pressure::RealTime { behind_max: Behind::Items(20) }, &into);
     let request = request(name, &runs, None);
@@ -645,13 +657,14 @@ fn an_item_put_out_at_a_gap_is_numbered_before_it() {
     assert_eq!(settle(&mut job), Some(HowOwned::Finished));
 
     let came = put_out(&into, run);
-    let numbers = FeedNumbers::read(&into, run, outputs(&into, run)[0].id).expect("the numbers of the output");
+    let numbers = FeedNumbers::read(&into, run, first_output(&into, run)).expect("the numbers of the output");
     let missing = numbers.missing();
     assert!(!missing.is_empty(), "495 items behind, 20 allowed");
     for gap in missing {
         let after = usize::try_from(gap.before.get()).expect("small");
         // the items are one tick apart
-        let apart = came[after].0 - came[after - 1].0;
+        let tick = |at: usize| came.get(at).expect("an item on each side of a gap").0;
+        let apart = tick(after) - tick(after - 1);
         assert_eq!(
             u64::try_from(apart).expect("in order"),
             gap.items + 1,
@@ -680,7 +693,7 @@ fn removed_items_are_a_gap_that_says_so() {
         live.push(1, n * 10 + 5, 2);
     }
     live.close();
-    let gone = live.tracks[0];
+    let gone = *live.tracks.first().expect("a track");
     live.store.prune_track(gone.run, gone.id).expect("pruned");
 
     let into = memory();
@@ -834,7 +847,7 @@ fn a_job_is_behind_by_the_time_from_its_next_item_to_the_newest() {
     let (mut live, into) = (Live::numbers(&["a"]), memory());
     (0..10).for_each(|n| live.push(0, n * MS, 1));
     let known = |newest| Known { runs: live.runs(Pressure::Everything, &into), newest };
-    let runs = known(vec![(live.tracks[0].number, Tick(9 * MS))]);
+    let runs = known(vec![(live.tracks.first().expect("a track").number, Tick(9 * MS))]);
     let behind = |status: &StatusOwned| lag(&runs, status).expect("the runs read");
     let ms = |time| Some(Duration::from_millis(time));
     assert_eq!(behind(&StatusOwned::idle()), ms(9), "nothing is worked off");
@@ -868,7 +881,7 @@ fn a_track_whose_newest_item_is_not_known_does_not_hide_the_lag() {
     live.push(0, 5 * MS, 1);
     let runs = Known {
         runs: live.runs(Pressure::Everything, &into),
-        newest: vec![(live.tracks[1].number, Tick(20 * MS))],
+        newest: vec![(live.tracks.get(1).expect("a second track").number, Tick(20 * MS))],
     };
     let behind = lag(&runs, &StatusOwned::idle()).expect("the runs read");
     assert_eq!(behind, Some(Duration::from_millis(10)), "from its first item to its newest");

@@ -217,7 +217,7 @@ fn a_replaced_run_is_hidden_its_bytes_count_and_no_undo_shows_it() {
     assert_eq!(labels(&into), [b"before".to_vec()]);
     only_new("after an Undo of something else");
     into.undo().expect("the first label goes: no step is about the replaced run");
-    assert!(labels(&into).is_empty());
+    assert_eq!(labels(&into).len(), 0);
     only_new("after the next Undo");
     let nothing = into.undo();
     assert!(

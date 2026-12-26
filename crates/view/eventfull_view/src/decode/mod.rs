@@ -544,12 +544,11 @@ impl Decoders {
             let (_, look) = look?;
             run_look::decoder(look, ty, || self.exact(&ty.bundle, of_run))
         };
-        let chosen = match made.or_else(by_look) {
-            Some(d) => Chosen::Registered(d),
-            None => {
-                let fields = stream.or_else(|| self.type_fields(item_type(items)?, of_run));
-                fields.map_or(Chosen::Bytes, |f| Chosen::Fields(Arc::new(f)))
-            }
+        let chosen = if let Some(d) = made.or_else(by_look) {
+            Chosen::Registered(d)
+        } else {
+            let fields = stream.or_else(|| self.type_fields(item_type(items)?, of_run));
+            fields.map_or(Chosen::Bytes, |f| Chosen::Fields(Arc::new(f)))
         };
         TrackDecoder { flags, ..TrackDecoder::of(chosen) }
     }

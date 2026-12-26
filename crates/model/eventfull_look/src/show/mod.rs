@@ -458,14 +458,15 @@ fn value_of(at: Place<'_>, digits: u8) -> (ShownValue, Option<String>) {
     let value = match at.value {
         ValueOwned::Bool(on) => ShownValue::Flag(*on),
         ValueOwned::Numeric(n) => whole(n.to_i128(), n.to_f64()),
-        _ => match at.bytes() {
-            Some(bytes) => ShownValue::Bytes(bytes),
-            None => {
+        _ => {
+            if let Some(bytes) = at.bytes() {
+                ShownValue::Bytes(bytes)
+            } else {
                 let mut text = String::new();
                 capped(&mut text, VALUE_CHARS_MAX, |w| write_value(w, at, Form::usual(digits).in_full()));
                 ShownValue::Text(text)
             }
-        },
+        }
     };
     (value, None)
 }

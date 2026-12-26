@@ -84,6 +84,12 @@ impl JobHandle {
     ///
     /// There is no such output or it can't be off, the job is over, or too many switches wait.
     pub async fn switch(&self, output: u16, on: bool) -> Result<(), HostError> {
+        let answered = self.order(output, on)?;
+        answered.await.unwrap_or_else(|_| Err(PipelineErrorOwned::NoJob.into()))
+    }
+
+    /// Hands the order to the job, which answers it.
+    fn order(&self, output: u16, on: bool) -> Result<oneshot::Receiver<Result<(), HostError>>, HostError> {
         let (answer, answered) = oneshot::channel();
         let mut orders = lock(&self.orders);
         if orders.over {
@@ -96,7 +102,7 @@ impl JobHandle {
         let job = orders.job.take();
         drop(orders);
         job.into_iter().for_each(Waker::wake);
-        answered.await.unwrap_or_else(|_| Err(PipelineErrorOwned::NoJob.into()))
+        Ok(answered)
     }
 }
 

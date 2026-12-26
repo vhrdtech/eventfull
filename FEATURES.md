@@ -5601,7 +5601,7 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - A run keeps the look of each output as a typed item, at most 64, of 1 MiB and 64 KiB together. The lane reads it from the file alone, after a decoder the app registered.
   - `Outputs` sets the flags of an error and a warning by the look's severities, and the lane reads them, at any zoom.
   - Open: a hidden layer peeked at and lanes of states or icons do not take the flags of a look.
-  - Where: `eventfull_look/src/`, `eventfull_pipeline_host/src/looks.rs`, `eventfull_store/src/describe/looks.rs`, `eventfull_view/src/decode/run_look.rs`.
+  - Where: `eventfull_look/src/`, `eventfull_pipeline_host/src/looks.rs`, `eventfull_store/src/describe/looks.rs`, `eventfull_view/src/decode/run_look/mod.rs`.
   - Tested: `eventfull_look/tests/it/`, `eventfull_store/tests/it/typed_item.rs`, `eventfull_view/tests/it/run_look.rs`.
 - ✅ **MOD-22 pipeline-testkit**
   - `check_pipeline` runs a job over made tracks linked, in short turns and as a program, and compares every item, sample and gap.

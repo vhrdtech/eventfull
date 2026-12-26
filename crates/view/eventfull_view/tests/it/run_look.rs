@@ -142,7 +142,10 @@ fn labels(d: &TrackDecoder, payload: &[u8]) -> Vec<String> {
 }
 
 /// The title of an item with its mark, and its rows.
-fn details(d: &TrackDecoder, payload: &[u8]) -> (Option<(String, Mark)>, Vec<(String, String)>) {
+type Details = (Option<(String, Mark)>, Vec<(String, String)>);
+
+/// The title of an item with its mark, and its rows.
+fn details(d: &TrackDecoder, payload: &[u8]) -> Details {
     let mut tip = Tooltip::default();
     tip.item(0);
     d.tooltip(payload, 0, &mut tip);
@@ -163,16 +166,19 @@ fn a_closed_file_alone_shows_line_details_and_severity() {
     let d = Decoders::default().for_run_def(def(&described, 1), RunAt::new(project.run, &reader));
     let track: TrackId = eventfull_store::describe::track_def_id(def(&described, 1));
     let reads = reader.chain_of(track).event_reads(track).expect("events");
-    let items: Vec<Vec<u8>> = reads.iter_items(0..3).map(|item| item.expect("an item").payload.to_vec()).collect();
-    let [standard, extended, remote] = items.as_slice() else {
-        panic!("three items: {items:?}");
-    };
+    let items: Vec<Vec<u8>> = reads.iter_items(0..3).map(|item| item.expect("an item").payload.clone()).collect();
+    let items: [Vec<u8>; 3] = items.try_into().expect("three items");
+    shows_all(&d, &items);
+    assert!(!d.keyed(), "one row for all, not one for each key");
+}
 
-    assert_eq!(labels(&d, standard), ["Standard(5) at 0.25", "5"], "the line, then the label");
-    let (title, rows) = details(&d, standard);
+/// Checks what `d` says of a standard, an extended and a remote message.
+fn shows_all(d: &TrackDecoder, [standard, extended, remote]: &[Vec<u8>; 3]) {
+    assert_eq!(labels(d, standard), ["Standard(5) at 0.25", "5"], "the line, then the label");
+    let (title, rows) = details(d, standard);
     assert_eq!(title, Some(("Message".to_owned(), Mark::None)));
     assert_eq!(rows, owned(&[("Loudness", "0.25"), ("Sender", "5")]));
-    let (title, rows) = details(&d, remote);
+    let (title, rows) = details(d, remote);
     assert_eq!(title, Some(("Message".to_owned(), Mark::None)));
     assert_eq!(rows, owned(&[("Loudness", "0.75")]), "no row of a field that is absent");
 
@@ -182,12 +188,11 @@ fn a_closed_file_alone_shows_line_details_and_severity() {
     assert_eq!(d.category(standard, 0), None, "class 0 is the lane's own colour");
     assert_eq!(d.category(extended, 0), Some(1), "class 1 has the first category");
     assert_eq!(d.category(remote, 0), None, "how bad it is gives no colour of a class");
-    assert_eq!(details(&d, extended).0, Some(("Message".to_owned(), Mark::Category(1))));
+    assert_eq!(details(d, extended).0, Some(("Message".to_owned(), Mark::Category(1))));
 
     let mut kind = String::new();
     assert!(d.item_kind(extended, 0, &mut kind));
     assert_eq!(kind, "1A3", "what the look calls alike");
-    assert!(!d.keyed(), "one row for all, not one for each key");
 }
 
 #[test]

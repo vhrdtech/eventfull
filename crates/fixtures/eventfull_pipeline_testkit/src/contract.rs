@@ -455,7 +455,7 @@ impl Output<'_> {
         match news {
             News::Define(definition) => {
                 if let DescribeOwned::Track(def) = *definition {
-                    self.define(def)?;
+                    self.define(&def)?;
                 }
             }
             News::End(end) => {
@@ -470,10 +470,10 @@ impl Output<'_> {
         Ok(())
     }
 
-    fn define(&mut self, def: TrackDefOwned) -> Result<(), ModuleFault> {
+    fn define(&mut self, def: &TrackDefOwned) -> Result<(), ModuleFault> {
         let number = def.number;
         match self.plan.tracks.iter().find(|planned| planned.def.number == number) {
-            Some(planned) if planned.def == def => {}
+            Some(planned) if planned.def == *def => {}
             Some(_) => return Err(ModuleFault::OtherTrack(number)),
             None if self.plan.more => {
                 let outputs = (0..).zip(&self.info.outputs).map(|(output, _)| output);

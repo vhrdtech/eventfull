@@ -301,6 +301,7 @@ enum Event<J, R, P> {
 }
 
 /// What is to be done.
+#[expect(clippy::large_enum_variant, reason = "one at a time, handed on at once")]
 enum Act<R, P> {
     Wait,
     Check(Change<R, P>),

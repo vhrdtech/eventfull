@@ -39,7 +39,7 @@ fn errors_and_warnings_reach_the_store_as_flags_in_the_app_and_as_a_program() {
     assert_eq!(flagged(judged), [(5, 2), (7, 1)], "a warning is bit 1, an error bit 0");
     assert!(has_flags(judged), "the definition says that items have flags");
     assert_eq!(flagged(given.track("Opened odd")), [(5, 2), (7, 1)], "a track that appears while it runs");
-    assert!(flagged(given.track("Opened even")).is_empty());
+    assert_eq!(flagged(given.track("Opened even")), []);
 }
 
 #[test]

@@ -110,7 +110,9 @@ fn same_samples<T: FeedSample>(values: &[T], lanes: usize, from: u64) -> impl It
     let from = usize::try_from(from).unwrap_or(usize::MAX);
     values.chunks_exact(lanes).skip(from).map(|sample| {
         let mut hash = DefaultHasher::new();
-        sample.iter().for_each(|value| value.to_bits().hash(&mut hash));
+        for value in sample {
+            value.to_bits().hash(&mut hash);
+        }
         hash.finish()
     })
 }
@@ -682,7 +684,9 @@ mod tests {
     }
 
     fn put(ends: &mut Ends<Written>, track: TrackNum, starts: &[i64]) {
-        starts.iter().for_each(|start| put_one(ends, track, *start, &[]));
+        for start in starts {
+            put_one(ends, track, *start, &[]);
+        }
     }
 
     fn put_one(ends: &mut Ends<Written>, track: TrackNum, start: i64, payload: &[u8]) {

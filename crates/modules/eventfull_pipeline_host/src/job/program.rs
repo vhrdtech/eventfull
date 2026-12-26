@@ -193,9 +193,9 @@ impl<R: Runs, P: Programs> ProgramJob<R, P> {
                 }
                 return self.over(left).map(Some);
             }
-            Turn::Forced => return self.cancelled(left).map(Some),
+            Turn::Forced => return cancelled(left).map(Some),
             // the program is killed as it is dropped
-            Turn::Hung(_) | Turn::Fed(Err(HostError::Program(_))) if is_stopped => return self.cancelled(left).map(Some),
+            Turn::Hung(_) | Turn::Fed(Err(HostError::Program(_))) if is_stopped => return cancelled(left).map(Some),
             Turn::Hung(fault) => {
                 drop(program);
                 fault
@@ -246,30 +246,19 @@ impl<R: Runs, P: Programs> ProgramJob<R, P> {
         Ok(left.how)
     }
 
-    fn cancelled(&self, left: Left<R>) -> Result<HowOwned, HostError> {
-        left.runs.end(left.writer, &HowOwned::Cancelled)?;
-        Ok(HowOwned::Cancelled)
-    }
-
     /// Counts a death of the program at `spot`. How the job ends, where it is not started again.
     fn died(&mut self, spot: &Spot, fault: &str) -> Option<HowOwned> {
         let end = self.deaths.died(self.timer.now(), spot);
         self.desk.tell(|view| {
             view.last_fault = Some(fault.to_owned());
             view.status.working = None;
-            match &end {
-                Some(end) => {
-                    let error = PipelineErrorOwned::failed(format!("{end}: {fault}"));
-                    let error = match spot.at() {
-                        Some(at) => error.at(at),
-                        None => error,
-                    };
-                    view.status.error = Some(error.shown());
-                }
-                None => {
-                    view.state = State::Starts;
-                    view.restarts = view.restarts.saturating_add(1);
-                }
+            if let Some(end) = &end {
+                let error = PipelineErrorOwned::failed(format!("{end}: {fault}"));
+                let error = if let Some(at) = spot.at() { error.at(at) } else { error };
+                view.status.error = Some(error.shown());
+            } else {
+                view.state = State::Starts;
+                view.restarts = view.restarts.saturating_add(1);
             }
         });
         end.map(|end| HowOwned::Failed(format!("{end}: {fault}")))
@@ -390,7 +379,7 @@ impl<R: Runs, P: Programs> ProgramJob<R, P> {
             });
             poll_fn(|cx| match asked.as_mut().poll(cx) {
                 Poll::Pending => alarm.poll_at(cx, Some(until)).map(|()| None),
-                ready => ready,
+                ready @ Poll::Ready(_) => ready,
             })
             .await
         };
@@ -425,4 +414,10 @@ async fn fault(program: PipelineProgram, error: Option<&HostError>) -> String {
         Some(error) => format!("{ended} ({})", told(error)),
         None => ended.to_string(),
     }
+}
+
+/// Closes the run of a job that the person ended by force.
+fn cancelled<R: Runs>(left: Left<R>) -> Result<HowOwned, HostError> {
+    left.runs.end(left.writer, &HowOwned::Cancelled)?;
+    Ok(HowOwned::Cancelled)
 }

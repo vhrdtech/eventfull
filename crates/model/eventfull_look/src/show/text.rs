@@ -161,16 +161,13 @@ impl Write for Key {
         for byte in text.bytes() {
             self.hash = (self.hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
         }
-        match text.char_indices().nth(self.left) {
-            Some((at, _)) => {
-                self.text.push_str(text.get(..at).unwrap_or_default());
-                self.left = 0;
-                self.cut = true;
-            }
-            None => {
-                self.left -= text.chars().count();
-                self.text.push_str(text);
-            }
+        if let Some((at, _)) = text.char_indices().nth(self.left) {
+            self.text.push_str(text.get(..at).unwrap_or_default());
+            self.left = 0;
+            self.cut = true;
+        } else {
+            self.left -= text.chars().count();
+            self.text.push_str(text);
         }
         Ok(())
     }

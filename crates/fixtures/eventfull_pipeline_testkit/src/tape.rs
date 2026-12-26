@@ -265,6 +265,10 @@ impl Recording {
 }
 
 /// A store in memory for what comes out.
+///
+/// # Panics
+///
+/// The store does not open.
 pub fn output() -> Arc<Store> {
     Arc::new(Store::memory(StoreOptions::deterministic(), MemoryBound::default()).expect("a store in memory"))
 }

@@ -114,7 +114,7 @@ mod tests {
     fn a_second_death_at_the_same_item_is_the_last() {
         let mut deaths = Deaths::new(&Policy::default());
         assert_eq!(deaths.died(Duration::ZERO, &spot(640)), None);
-        let end = deaths.died(Duration::from_secs(86_400), &spot(640)).expect("the same item");
+        let end = deaths.died(Duration::from_hours(24), &spot(640)).expect("the same item");
         assert!(end.contains("item 640 of track 11"), "{end}");
     }
 }

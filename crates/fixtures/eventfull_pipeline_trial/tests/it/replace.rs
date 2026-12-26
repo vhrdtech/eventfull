@@ -150,7 +150,9 @@ impl Gate {
 
 /// What a test does as a run ends: once, at the next end.
 #[derive(Clone, Default)]
-struct AtEnd(Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>);
+struct AtEnd(Arc<Mutex<Option<Does>>>);
+
+type Does = Box<dyn FnOnce() + Send>;
 
 impl AtEnd {
     fn set(&self, does: impl FnOnce() + Send + 'static) {
@@ -935,8 +937,9 @@ fn in_a_store_the_old_result_is_shown_until_the_new_one_is() {
         let (work, _handle) = bench.begin(vec![], change());
         let (old, how) = ended(work.await);
         assert_eq!((old.len(), how), (1, HowOwned::Finished));
-        let tracks = store.set_current(stored(old[0])).expect("the app shows it");
-        assert!(!tracks.is_empty());
+        let first = |runs: &[RunId]| stored(*runs.first().expect("one run"));
+        let tracks = store.set_current(first(&old)).expect("the app shows it");
+        assert_ne!(tracks.len(), 0);
 
         let shown = Arc::new(Shown::default());
         let hook: Arc<dyn CallHook> = Arc::<Shown>::clone(&shown);
@@ -949,9 +952,9 @@ fn in_a_store_the_old_result_is_shown_until_the_new_one_is() {
         assert_ne!(new, old);
         for track in tracks {
             let layers: Vec<StoredRun> = store.layers(track).iter().map(|layer| layer.run).collect();
-            assert_eq!(layers, [stored(new[0])], "the new one alone is shown");
+            assert_eq!(layers, [first(&new)], "the new one alone is shown");
         }
-        assert!(store.run_state(stored(old[0])).expect("it is there").hidden);
+        assert!(store.run_state(first(&old)).expect("it is there").hidden);
         let seen = shown.0.lock().expect("no test panics under the lock");
         assert!(!seen.is_empty(), "the project was changed");
         assert!(seen.iter().all(|runs| !runs.is_empty()), "one of them was shown before each change: {seen:?}");

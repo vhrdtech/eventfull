@@ -136,7 +136,10 @@ mod tests {
     fn a_look_that_nobody_could_show_is_refused() {
         let bytes = of(5, "{value").to_ww_bytes_owned().expect("writes");
         assert_eq!(RunLookOwned::read(&bytes), Err(LookError::Part(LookPart::Line)));
-        assert!(matches!(RunLookOwned::read(&bytes[..4]), Err(LookError::Malformed(_))), "cut short");
+        assert!(
+            matches!(RunLookOwned::read(bytes.get(..4).expect("longer")), Err(LookError::Malformed(_))),
+            "cut short"
+        );
     }
 
     #[test]

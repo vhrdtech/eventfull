@@ -463,14 +463,20 @@ impl DescribeState {
         for item in d.items.iter().filter(|i| is_of_eventfull(i) || own_items(record).any(|own| own == *i)) {
             s.push_typed(item)?;
         }
+        s.resume_looks(run, d, bundles.is_some())?;
+        Ok(Resumed { describe: s, tracks: added, clocks, maps, held_maps })
+    }
+
+    /// Takes over the looks of `run` from `d`, with their bundles where the run holds bundles.
+    fn resume_looks(&mut self, run: RunId, d: &Described, holds_bundles: bool) -> Result<(), StoreError> {
         for item in d.items.iter().filter(|i| looks::run_of(i) == Some(run)) {
             // no track names the bundle of a look, and the new session gives none
-            if let (Some(_), Some(bytes)) = (bundles, d.bundles.get(&item.ty.bundle)) {
-                s.add_bundle(&item.ty.bundle, bytes)?;
+            if let Some(bytes) = d.bundles.get(&item.ty.bundle).filter(|_| holds_bundles) {
+                self.add_bundle(&item.ty.bundle, bytes)?;
             }
-            s.add_look(item)?;
+            self.add_look(item)?;
         }
-        Ok(Resumed { describe: s, tracks: added, clocks, maps, held_maps })
+        Ok(())
     }
 
     /// Additions so far.

@@ -74,10 +74,9 @@ fn at(by: &mut ByTime<Script>, now: Duration, more: Vec<News>) -> Vec<(u32, i64)
             Poll::Ready(Ok(Some(News::Events(batch)))) => {
                 all.extend(batch.items.starts.iter().map(|start| (batch.track.get(), *start)));
             }
-            Poll::Ready(Ok(Some(_))) => {}
             Poll::Ready(Ok(None)) => break,
             Poll::Pending if by.reader.0.is_empty() && !by.has_more => break,
-            Poll::Pending => {}
+            Poll::Ready(Ok(Some(_))) | Poll::Pending => {}
         }
     }
     all

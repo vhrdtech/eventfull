@@ -663,7 +663,7 @@ fn a_panic_of_a_linked_pipeline_ends_the_job_and_not_the_app() {
         let mut bench = Bench::start(Plan { settings, ..Plan::default() }, &tape, place_of, Arc::default());
         let ended = bench.ended().await;
         assert!(failure(&ended.how).contains("the test's crash"), "{:?}", ended.how);
-        assert_eq!(lock(&bench.asked).ended, [ended.how.clone()], "the run is closed, once");
+        assert_eq!(lock(&bench.asked).ended, std::slice::from_ref(&ended.how), "the run is closed, once");
 
         let view = bench.handle.view();
         assert_eq!((&view.state, view.restarts), (&State::Over(ended.how.clone()), 0));
@@ -671,7 +671,7 @@ fn a_panic_of_a_linked_pipeline_ends_the_job_and_not_the_app() {
         assert_eq!(at.track, TrackNum::new(11));
         let kept = seen(&bench.outcome(only_run(&ended), ended.how), "Seen");
         assert_eq!(u64::try_from(kept.len()).expect("few"), at.item.get(), "what came before the batch is kept");
-        assert!(!kept.is_empty());
+        assert_ne!(kept.len(), 0);
     });
 }
 
@@ -725,7 +725,7 @@ fn a_stop_ends_a_job_whose_program_does_not_come_up() {
         }
         bench.handle.stop();
         assert_eq!(bench.ended().await, Ended { runs: Vec::new(), how: HowOwned::Cancelled });
-        assert!(lock(&bench.asked).begun.is_empty());
+        assert_eq!(lock(&bench.asked).begun, []);
     });
 }
 
