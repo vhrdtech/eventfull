@@ -2,7 +2,7 @@
 
 use eventfull_reader_module::tables::ValuesOwned;
 use eventfull_step_module::value;
-use eventfull_table_testkit::{Sample, check_readers, check_steps, read_all, run_step};
+use eventfull_table_testkit::{Sample, check_readers, check_steps, check_steps_but, read_all, run_step};
 use eventfull_table_trial::{CountsSettings, Order, ScaleSettings, readers, steps};
 
 use crate::{cells, file, request};
@@ -10,6 +10,14 @@ use crate::{cells, file, request};
 #[test]
 fn honest_steps_keep_the_contract() {
     check_steps(&steps(), &[]);
+}
+
+#[test]
+#[should_panic(expected = "the fewest columns are not refused as unfit")]
+fn a_step_that_takes_the_fewest_columns_needs_no_more() {
+    let steps = steps();
+    let id = steps.steps().steps[0].id.clone();
+    check_steps_but(&steps, &[], &[id.as_str()]);
 }
 
 #[test]

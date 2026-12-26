@@ -3,6 +3,7 @@
 What step and reader modules are tested with. Development dependency only.
 
 - `check_steps`: every step of a module over made curves, plain and awkward, whole and cut into rows, stopped at every call.
+- `check_steps_but`: the same where some steps need more than the fewest columns, such as three scans.
 - `check_readers`: every reader over given files, then over the same files cut short and damaged.
 - `check_steps_program` and `check_readers_program`: the same for a module that is a program of its own.
 
