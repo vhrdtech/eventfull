@@ -34,6 +34,7 @@ use ww_tape::{
 use ww_tape_fs::FilePieces;
 use ww_tape_mux::TapeMux;
 
+use super::attachments::NamedParts;
 use super::hook::HookVerdict;
 use super::{EntryTracks, Home, ProjectInner, RunHole, chain_options, entry_block};
 use crate::check::{StateRefused, Undecided, UnsureState, Verdict, check_open};
@@ -548,8 +549,7 @@ struct Removed {
 
 /// Which values of the attachments tracks a copy keeps: one track per lane, each numbering its items from 0.
 struct AttachmentsKept {
-    /// By track, the item numbers of their parts by the first
-    items: BTreeMap<TrackId, BTreeMap<u64, core::ops::Range<u64>>>,
+    parts: NamedParts,
     /// The tracks by number, once defined
     tracks: BTreeMap<u32, TrackId>,
 }
@@ -558,8 +558,7 @@ impl AttachmentsKept {
     /// Whether the chunk of track `track` starting at `item` is of no value kept.
     fn drops(&self, track: u32, item: u64) -> bool {
         let Some(id) = self.tracks.get(&track) else { return false };
-        let values = self.items.get(id).and_then(|items| items.range(..=item).next_back());
-        !values.is_some_and(|(_, parts)| parts.contains(&item))
+        !self.parts.holds(id.0, item)
     }
 }
 
@@ -576,12 +575,7 @@ impl Removed {
 
     /// With every attachment but `kept` removed too, and values a crash left that no entry names.
     fn attachments_but(mut self, kept: &BTreeMap<eventfull_core::ContentHash, eventfull_core::StoredBlob>) -> Self {
-        let mut items: BTreeMap<TrackId, BTreeMap<u64, core::ops::Range<u64>>> = BTreeMap::new();
-        for stored in kept.values() {
-            let of_track = items.entry(TrackId(super::attachments::blob_track(stored).get())).or_default();
-            of_track.insert(stored.value, stored.items());
-        }
-        self.attachments = Some(AttachmentsKept { items, tracks: BTreeMap::new() });
+        self.attachments = Some(AttachmentsKept { parts: NamedParts::of(kept.values()), tracks: BTreeMap::new() });
         self
     }
 
