@@ -5,10 +5,11 @@
 //! a bar after a size.
 //!
 //! [Card] draws a card's parts into a `Ui`. [quick] draws a card at a glance, [no_data] the one over a stretch without
-//! data, both in the one order of lines (TL-55). [items] is the tooltip over an event lane's items, [lane] over a lane
+//! data, both in the one order of lines (TL-55). [value::ValueCard] is the card of a value in a chart. [items] is the tooltip over an event lane's items, [lane] over a lane
 //! of values.
 
 pub mod lane;
+pub mod value;
 
 use std::sync::Arc;
 

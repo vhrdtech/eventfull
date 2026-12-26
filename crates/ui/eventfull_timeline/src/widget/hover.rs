@@ -584,12 +584,12 @@ fn still(motion: &Motion) -> FloatSecs {
 }
 
 /// `r` as the view model's area.
-pub(super) fn area_of(r: Rect) -> Area {
+pub(crate) fn area_of(r: Rect) -> Area {
     Area::new(r.min.x, r.min.y, r.max.x, r.max.y)
 }
 
 /// The edge of the card that `held` holds, and where.
-pub(super) fn edge(held: Held) -> (Align, f32) {
+pub(crate) fn edge(held: Held) -> (Align, f32) {
     match held {
         Held::Start(at) => (Align::Min, at),
         Held::End(at) => (Align::Max, at),

@@ -14,6 +14,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- The axes of charts have fine lines and numbers by their length, also inside a decade of a log axis (AX-2, DATA-3).
+- The histogram shows a card with the count, range and share of the bar under the pointer (AX-2).
+- The histogram's value axis zooms and moves with the wheel as the timeline's preset says; Show all resets it (AX-2, IX-23).
+- `histogram::Settings::fine_lines` turns the fine lines of the histogram off; it has a button (AX-2).
+- `card::value::ValueCard` and `input::ChartTurn`: the value card and the wheel for a host's own charts (AX-2, IX-23).
 - `Store::edit_paths` puts, moves and removes named values of a project by one entry, which one undo takes back (CORE-236).
 - `Store::path_value`, `paths_below` and `path_versions` read a path, list a folder by pages and tell older versions (CORE-236).
 - `Store::blob_writer` and `blob_reader` put and read bytes in parts (CORE-237).
@@ -164,6 +169,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- A plot of a new table puts a frequency on a log axis (DATA-3).
+- `histogram::Axis::ticks` takes how the axis lies and its unit, and gives numbers with fine lines; `tick_texts` is gone (AX-2).
+- Numbers on chart axes share one prefix, with the unit at the highest: "1.0 MHz", never "1e6" (AX-2, DATA-3).
+- `histogram::Settings` has two new fields, `shown` and `fine_lines`; `PlotAxis` has `fine` (AX-2, DATA-3).
 - Breaking: `Clock::rate`, `resolution` and `ticks_per_second` are `None` for a clock that counts places (CORE-236).
 - Breaking: `Clock::to_def` and `ClockDefOwned` from a clock are refused for one that counts places (CORE-236).
 - Breaking: `sample_rate` of `eventfull_view` and `time::seconds` of `eventfull_export` give an `Option` (CORE-236).

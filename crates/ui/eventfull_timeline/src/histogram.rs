@@ -11,18 +11,26 @@
 //! | Drag across the bars | selects the bins it covers: their items are highlighted in every linked view |
 //! | Click on a bar | selects its bin |
 //! | Click off the bars, Clear | ends the selection and the highlight |
+//! | Rest over a bar | a card with its count, its range and its share |
+//! | Zoom key and wheel, along key and wheel, a pinch | zooms and moves the value axis, as the timeline's preset says |
+//! | Wheel over the value axis | zooms it, as over a time ruler |
+//! | Double click, Show all | shows every bin again |
 //! | Fit selection | fits a power law over the selected bins' values |
-//! | Counts, CCDF, log x, log y, bins | change the settings |
+//! | Counts, CCDF, log x, log y, fine lines, bins | change the settings |
 //!
 //! A frame costs `O(bins * log n)` to bin and lays out bins, never values; a fit walks the values in its range once
 //! when the range or the values change.
 
 use egui::{Align2, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, UiBuilder, pos2, vec2};
-use eventfull_view::decode::float;
-use eventfull_view::histogram::{Bar, Bins, Measure, Plot, PowerLaw, Range, Scale, Settings, TrackValues};
+use eventfull_view::card::{KeyValue, Mark, Row, Tone};
+use eventfull_view::histogram::{
+    AxisTicks, Bar, Bins, Lies, Measure, Measured, Plot, PowerLaw, Range, Scale, Settings, TrackValues, raised, span_text,
+};
 use eventfull_view::{Highlight, ViewContext, ViewLink, group_digits};
 use ve_theme::segments::{self, Segment, SegmentValue, Segments};
 
+use crate::card::value::ValueCard;
+use crate::input::{ChartTurn, StripTurn};
 use crate::theme::Theme;
 
 /// The height of a row of the toolbar.
@@ -38,6 +46,11 @@ const BAR_GAP_PX: f32 = 1.0;
 const DIGITS: u8 = 3;
 /// The length of a tick mark.
 const TICK_PX: f32 = 4.0;
+/// Between two numbers of an axis, in points at least.
+const LABEL_GAP_PX: f32 = 6.0;
+/// How strong the lines at the numbers and the fine ones between them are over the background.
+const LINE_SHARE: f32 = 0.24;
+const FINE_LINE_SHARE: f32 = 0.09;
 
 /// What one frame of the view did.
 #[derive(Debug, Clone)]
@@ -127,12 +140,23 @@ impl HistogramView {
         });
         if let (Some(b), Some(p)) = (&bins, &plot) {
             changed |= self.input(ui, &response, plot_rect, (b, p), values);
+            self.turn(ui, &response, plot_rect, (b, p));
         }
         self.follow_growth(values);
         let painter = ui.painter_at(area);
         painter.rect_filled(area, 0.0, theme.colors.bg);
         match (&bins, &plot) {
-            (Some(b), Some(p)) => self.paint(&painter, theme, plot_rect, (b, p), values),
+            (Some(b), Some(p)) => {
+                self.paint(&painter, theme, plot_rect, (b, p), values);
+                let is_free = !response.is_pointer_button_down_on() && !egui::Popup::is_any_open(ui.ctx());
+                let pointer = response.hover_pos().filter(|at| is_free && plot_rect.contains(*at));
+                let under = pointer.and_then(|at| p.bars.iter().find(|bar| is_over(bar, at.x - plot_rect.left())));
+                if let Some(bar) = under {
+                    let column = f64::midpoint(bar.x.0.max(0.0), bar.x.1.min(p.x.len_px)) as f32;
+                    let about = pos2(plot_rect.left() + column, plot_rect.center().y);
+                    bar_card(ui, (response.id.with("value"), theme), (area, plot_rect), about, (b, bar.bin), values);
+                }
+            }
             _ => empty(&painter, theme, plot_rect, values, &self.settings),
         }
         HistogramResponse {
@@ -191,6 +215,32 @@ impl HistogramView {
         self.select(wanted, values)
     }
 
+    /// This frame's wheel and double click: what of the value axis is shown.
+    fn turn(&mut self, ui: &Ui, response: &Response, rect: Rect, (bins, plot): (&Bins, &Plot)) {
+        if response.double_clicked() {
+            self.settings.shown = None;
+            return;
+        }
+        let Some(at) = response.hover_pos() else { return };
+        let id = response.id.with("wheel");
+        let (zoom, by_px) = if at.y > rect.bottom() {
+            let turn = StripTurn::take(ui, id);
+            (turn.zoom, turn.time_px)
+        } else {
+            let turn = ChartTurn::take(ui, id, false);
+            (turn.zoom, turn.across_px)
+        };
+        let (Some(first), Some(last)) = (bins.edges().first(), bins.edges().last()) else {
+            return;
+        };
+        if (zoom != 1.0 || by_px != 0.0)
+            && let Some(whole) = Range::new(*first, *last)
+        {
+            self.settings.shown = plot.x.turned((f64::from(at.x - rect.left()), zoom, f64::from(by_px)), whole);
+            ui.ctx().request_repaint();
+        }
+    }
+
     /// Selects `range`, or nothing, and gives the context its items as the highlight; true when it changed.
     fn select(&mut self, range: Option<Range>, values: &TrackValues) -> bool {
         if range == self.selected {
@@ -238,8 +288,13 @@ impl HistogramView {
         let s = &mut self.settings;
         match tool {
             Tool::Measure(m) => s.measure = m,
-            Tool::LogX => s.value_scale = flipped(s.value_scale),
+            Tool::LogX => {
+                s.value_scale = flipped(s.value_scale);
+                s.shown = None;
+            }
             Tool::LogY => s.height_scale = flipped(s.height_scale),
+            Tool::FineLines => s.fine_lines = !s.fine_lines,
+            Tool::ShowAll => s.shown = None,
             Tool::Fit => s.fit = self.selected,
             Tool::NoFit => s.fit = None,
             Tool::Clear => return self.select(None, values),
@@ -258,25 +313,32 @@ impl HistogramView {
         piece("measure", theme).choice(&Tool::Measure(self.settings.measure), items)
     }
 
-    /// The scales of both axes and the number of bins.
+    /// The scales of both axes, their fine lines and the number of bins.
     fn scale_segments(&self, theme: &Theme) -> Segments<Tool> {
         let s = &self.settings;
         let log_x = Segment::text("log x", "Bins of equal ratio; values not above 0 are left out");
         let log_y = Segment::text("log y", "A log height axis; empty bins draw no bar");
+        let fine = Segment::text("fine lines", "Fine lines between the numbers of both axes");
         let most = f64::from(eventfull_view::histogram::BINS_MAX.get());
         let bins = SegmentValue::whole(f64::from(s.bins.get()), 1.0..=most, " bins");
         piece("scales", theme)
             .toggles([
                 (Tool::LogX, log_x, s.value_scale == Scale::Log),
                 (Tool::LogY, log_y, s.height_scale == Scale::Log),
+                (Tool::FineLines, fine, s.fine_lines),
             ])
             .value(Tool::Bins, Segment::text("", "How many bins: drag or type").named("bins"), bins)
     }
 
-    /// The fit and the selection.
+    /// What is shown, the fit and the selection.
     fn fit_segments(&self, theme: &Theme) -> Segments<Tool> {
         let none = |why: &'static str| self.selected.is_none().then_some(why);
+        let is_all = self.settings.shown.is_none().then_some("Every bin is shown");
         piece("fit", theme).actions([
+            (
+                Tool::ShowAll,
+                Segment::text("Show all", "Show every bin again; a double click does the same").off_because(is_all),
+            ),
             (
                 Tool::Fit,
                 Segment::text("Fit selection", "Fit a power law over the selected bins' values")
@@ -296,6 +358,14 @@ impl HistogramView {
     /// The bars, the selection over them, the axes, the percentiles and the fit.
     fn paint(&self, painter: &egui::Painter, theme: &Theme, rect: Rect, (bins, plot): (&Bins, &Plot), values: &TrackValues) {
         let c = &theme.colors;
+        let unit = values.quantity().unit();
+        let heights = match self.settings.measure {
+            Measure::Counts => Measured::Counts,
+            Measure::Ccdf => Measured::In("".into()),
+        };
+        let ticks = (plot.x.ticks(Lies::Across, Measured::In(unit)), plot.y.ticks(Lies::Up, heights));
+        let inside = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+        grid(&inside, theme, rect, plot, (&ticks, self.settings.fine_lines));
         let to = |x: f64, y: f64| pos2(rect.left() + x as f32, rect.top() + y as f32);
         let selected = self.selected.and_then(|r| bins.snap(r)).map(|(b, _)| b);
         for bar in &plot.bars {
@@ -305,22 +375,16 @@ impl HistogramView {
             let is_faded = selected.as_ref().is_some_and(|s| !s.contains(&bar.bin));
             let fill = if is_faded { c.ink4 } else { c.ink3 };
             let r = Rect::from_min_max(to(f64::from(l + gap), bar.top), to(f64::from(r - gap), f64::from(rect.height())));
-            painter.rect_filled(r, 0.0, fill);
+            inside.rect_filled(r, 0.0, fill);
         }
-        axes(painter, theme, rect, plot);
+        axes(painter, theme, rect, plot, ticks);
         if let Some(picked) = &selected {
-            pick_edge(painter, theme, rect, plot.bars.iter().filter(|b| picked.contains(&b.bin)));
+            pick_edge(&inside, theme, rect, plot.bars.iter().filter(|b| picked.contains(&b.bin)));
         }
-        for p in &plot.percentiles {
-            let x = rect.left() + p.x as f32;
-            let stroke = Stroke::new(theme.sizes.hairline_px, c.ink2);
-            painter.add(Shape::dashed_line(&[pos2(x, rect.top()), pos2(x, rect.bottom())], stroke, 4.0, 3.0));
-            let name = format!("p{}", float(p.q.get() * 100.0, DIGITS));
-            painter.text(pos2(x + 2.0, rect.top() + 1.0), Align2::LEFT_TOP, name, theme.caption_font(), c.ink2);
-        }
+        percentiles(painter, theme, rect, plot);
         if plot.fit.len() > 1 {
             let points: Vec<Pos2> = plot.fit.iter().map(|p| to(p[0], p[1])).collect();
-            painter.add(Shape::line(points, Stroke::new(theme.sizes.emphasis_px, c.ink)));
+            inside.add(Shape::line(points, Stroke::new(theme.sizes.emphasis_px, c.ink)));
         }
         let head = match (self.settings.fit, self.fit()) {
             (Some(_), Some(f)) => format!(
@@ -352,6 +416,58 @@ impl HistogramView {
     }
 }
 
+/// The percentiles in view: a dashed line each, its name in the first row where it has room.
+fn percentiles(painter: &egui::Painter, theme: &Theme, rect: Rect, plot: &Plot) {
+    let ink = theme.colors.ink2;
+    let stroke = Stroke::new(theme.sizes.hairline_px, ink);
+    // where the last name of each row ends
+    let mut rows: Vec<f32> = Vec::new();
+    for p in plot.percentiles.iter().filter(|p| (0.0..=plot.x.len_px).contains(&p.x)) {
+        let x = rect.left() + p.x as f32;
+        painter.add(Shape::dashed_line(&[pos2(x, rect.top()), pos2(x, rect.bottom())], stroke, 4.0, 3.0));
+        let name = painter.layout_no_wrap(format!("p{}", float(p.q.get() * 100.0, DIGITS)), theme.caption_font(), ink);
+        let row = rows.iter().position(|end| *end < x).unwrap_or(rows.len());
+        let end = x + name.size().x + LABEL_GAP_PX;
+        match rows.get_mut(row) {
+            Some(last) => *last = end,
+            None => rows.push(end),
+        }
+        painter.galley(pos2(x + 2.0, rect.top() + 1.0 + row as f32 * name.size().y), name, ink);
+    }
+}
+/// Whether `x`, in points from the plot's left, is in `bar`'s column.
+fn is_over(bar: &Bar, x: f32) -> bool {
+    (bar.x.0..=bar.x.1).contains(&f64::from(x))
+}
+
+/// The card of bin `at` of `bins`: its count, the values it covers, its share and the share at or above it.
+fn bar_card(ui: &Ui, look: (egui::Id, &Theme), room: (Rect, Rect), about: Pos2, (bins, at): (&Bins, usize), values: &TrackValues) {
+    let (Some(&n), Some(&lo), Some(&hi)) = (bins.counts().get(at), bins.edges().get(at), bins.edges().get(at + 1)) else {
+        return;
+    };
+    let unit = values.quantity().unit();
+    let (range, range_unit) = span_text(Range { lo, hi }, unit);
+    let share = |n: u64| float(n as f64 / bins.placed().max(1) as f64 * 100.0, DIGITS);
+    let above = bins.counts().iter().skip(at).sum();
+    let (here, above) = (share(n), share(above));
+    let row = |name, value, unit| Row { heading: None, name, value, unit, mark: Mark::None };
+    let counted = count(n);
+    let card = ValueCard {
+        title: values.quantity().name(),
+        key: Some(KeyValue {
+            value: &counted,
+            unit: if n == 1 { "value" } else { "values" },
+            tone: Tone::Plain,
+        }),
+        fields: &[
+            row("range", &range, &range_unit),
+            row("share", &here, "%"),
+            row("at or above", &above, "%"),
+        ],
+    };
+    card.show(ui, look, room, about);
+}
+
 /// The thin accent edge under the `picked` bars, along the bottom of `rect`.
 fn pick_edge<'b>(painter: &egui::Painter, theme: &Theme, rect: Rect, picked: impl Iterator<Item = &'b Bar>) {
     let ends = picked.fold(None, |ends: Option<(f64, f64)>, b| {
@@ -374,8 +490,12 @@ enum Tool {
     LogX,
     /// A log height axis.
     LogY,
+    /// Fine lines between the numbers of both axes.
+    FineLines,
     /// The number of bins.
     Bins,
+    /// Shows every bin again.
+    ShowAll,
     /// Fits a law over the selection.
     Fit,
     /// Drops the fitted law.
@@ -409,23 +529,64 @@ fn unit_text(values: &TrackValues) -> String {
     }
 }
 
-/// The axes' lines, ticks and labels.
-fn axes(painter: &egui::Painter, theme: &Theme, rect: Rect, plot: &Plot) {
+/// `v` with `digits` significant digits, a power of ten raised.
+fn float(v: f64, digits: u8) -> String {
+    raised(eventfull_view::decode::float(v, digits).to_string())
+}
+
+/// The lines across the plot at the numbers of both axes, and the fine ones between them where they are on.
+fn grid(painter: &egui::Painter, theme: &Theme, rect: Rect, plot: &Plot, ((x, y), is_fine): (&(AxisTicks, AxisTicks), bool)) {
+    let pixel = 1.0 / painter.pixels_per_point();
+    let stroke = |share| Stroke::new(pixel, theme.colors.ink2.gamma_multiply(share));
+    let down = |v: f64, stroke: Stroke| {
+        let at = plot.x.px(v).map(|px| painter.round_to_pixel_center(rect.left() + px as f32));
+        at.map(|at| Shape::vline(at, rect.y_range(), stroke))
+    };
+    let across = |v: f64, stroke: Stroke| {
+        let at = plot.y.px(v).map(|px| painter.round_to_pixel_center(rect.bottom() - px as f32));
+        at.map(|at| Shape::hline(rect.x_range(), at, stroke))
+    };
+    if is_fine {
+        let fine = stroke(FINE_LINE_SHARE);
+        painter.extend(x.fine.iter().filter_map(|v| down(*v, fine)));
+        painter.extend(y.fine.iter().filter_map(|v| across(*v, fine)));
+    }
+    let main = stroke(LINE_SHARE);
+    painter.extend(x.main.iter().filter_map(|(v, _)| down(*v, main)));
+    painter.extend(y.main.iter().filter_map(|(v, _)| across(*v, main)));
+}
+
+/// The axes' lines, ticks and labels. The number with the unit is placed first, and one that would touch another is left
+/// out.
+fn axes(painter: &egui::Painter, theme: &Theme, rect: Rect, plot: &Plot, (x, y): (AxisTicks, AxisTicks)) {
     let c = &theme.colors;
     let stroke = Stroke::new(theme.sizes.hairline_px, c.ink3);
     painter.line_segment([rect.left_bottom(), rect.right_bottom()], stroke);
     painter.line_segment([rect.left_top(), rect.left_bottom()], stroke);
-    for (t, text) in plot.x.tick_texts() {
-        let Some(px) = plot.x.px(t) else { continue };
+    let room = painter.clip_rect();
+    let mut taken: Vec<Rect> = Vec::new();
+    let mut label = |at: Pos2, anchor: Align2, text: String| {
+        let galley = painter.layout_no_wrap(text, theme.tick_font(), c.ink2);
+        let mut place = anchor.anchor_size(at, galley.size());
+        let over = (place.right() - room.right()).max(0.0);
+        place = place.translate(vec2(-over, 0.0));
+        place = place.translate(vec2((room.left() - place.left()).max(0.0), 0.0));
+        if taken.iter().all(|t| !t.expand2(vec2(LABEL_GAP_PX, 0.0)).intersects(place)) {
+            painter.galley(place.min, galley, c.ink2);
+            taken.push(place);
+        }
+    };
+    for (v, text) in x.main.into_iter().rev() {
+        let Some(px) = plot.x.px(v) else { continue };
         let x = rect.left() + px as f32;
         painter.line_segment([pos2(x, rect.bottom()), pos2(x, rect.bottom() + TICK_PX)], stroke);
-        painter.text(pos2(x, rect.bottom() + TICK_PX), Align2::CENTER_TOP, text, theme.tick_font(), c.ink2);
+        label(pos2(x, rect.bottom() + TICK_PX), Align2::CENTER_TOP, text);
     }
-    for (t, text) in plot.y.tick_texts() {
-        let Some(px) = plot.y.px(t) else { continue };
+    for (v, text) in y.main.into_iter().rev() {
+        let Some(px) = plot.y.px(v) else { continue };
         let y = rect.bottom() - px as f32;
         painter.line_segment([pos2(rect.left() - TICK_PX, y), pos2(rect.left(), y)], stroke);
-        painter.text(pos2(rect.left() - TICK_PX - 2.0, y), Align2::RIGHT_CENTER, text, theme.tick_font(), c.ink2);
+        label(pos2(rect.left() - TICK_PX - 2.0, y), Align2::RIGHT_CENTER, text);
     }
 }
 
