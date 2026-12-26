@@ -8,6 +8,7 @@ Steps on curves: y over a rising x, evenly spaced or not, such as a spectrum. Ea
 - `remove_ripple`: a periodic ripple in a region, with period and amplitude, both of which may change along x.
 - `normalise`, `area`, `cut`, `resample`.
 - `find_bands` and `fit_bands`: Lorentz, Gauss, pseudo-Voigt and Voigt bands with an optional baseline, standard errors, correlations, and ratios of heights and areas with their errors.
+- `known_band`: a band of a known place, shape and width. It gives the height with its error, or the greatest height that can hide in the curve there.
 
 A step that can take long also runs in short turns: `fit_bands_in_turns` and its like give a `Run`, which says how much is done and stops when it is dropped. The result has the same bits.
 
@@ -16,6 +17,17 @@ A missing cell is NaN and stays missing. Limits are named constants; a step refu
 ## Errors of a fit
 
 The errors hold for noise that is independent from point to point. Without a given noise the fit takes it from the residuals, and the result says so. Smoothed or resampled data gives errors that are too small; `Fit::cautions` says so where the residuals show it.
+
+## A band that hardly shows
+
+A search or a free fit finds nothing in a weak curve, or follows its noise. `known_band` asks a narrower question: how high is a band of this width at this place? Its answer is one of two:
+
+- `Answer::Stands`: the height with its error.
+- `Answer::AtMost`: a limit. A higher band would have shown, with the confidence asked for.
+
+The error comes from the noise and from the same question at places beside the band. The more cautious of the two counts. A ripple or smoothed noise therefore raises the limit and passes for no band. Other bands nearby have to be left out.
+
+The tests count over 1000 made curves how often a limit lies below the true height.
 
 ## Why the solvers are the crate's own
 

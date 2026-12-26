@@ -7,3 +7,5 @@ Tracks read as the numbers that charts of timing and of protocols take: plain st
 - `read_bus`: the frames of one track with their owner, an address or a message id.
 
 Every read has a limit, takes the first items of the span up to it, and says in `left` how many it left out. A read blocks on the store: call it on a worker thread.
+
+`EdgesRead`, `ExchangeRead` and `BusRead` are the same reads in steps: `step` reads the next items, and the rows so far can be shown in between. A view stops between two steps, and goes on with a new reader of the run when it has grown.

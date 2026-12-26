@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `known_band` gives the height of a band at a known place, or the greatest height that can hide there (DATA-9).
 - An export format may take samples as recorded blocks over the feed: `BlockFormat`, `Module::block_format`, `Exporter::over_blocks` (MOD-24).
 - `eventfull_export_iq` writes raw IQ and real samples with a SigMF 1.2.6 description beside them (MOD-24).
 - `check_blocks` tests a format over recorded blocks; `eventfull_benchmarks -- export-blocks` measures one (MOD-24).
@@ -34,7 +35,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `SeriesInput::of_numbers_or_bits` reads a series of bits too, and `at_full_scale` takes a value in the track's unit (AX-43).
 - `Sink::stretch` tells a sink the stretch it reads next, with its scale (AX-43).
 - `eventfull_chart_inputs`: edges, messages with their answers and frames on a bus, read for charts with their items (AX-44).
+- `EdgesRead`, `ExchangeRead` and `BusRead` read a chart's items in steps, and go on as a run grows (AX-45).
+- `Words::First` names a partner by the first of several fields that an item holds (AX-45).
 - `Field::in_words` and `read_text` read a text, an enum's variant or a number of an item as words (AX-44).
+- `PlotData::tables` gives the rows, values and errors that were read, for a painter that places them itself (DATA-3).
 - `eventfull_chart_api`: the contract by which a module sends a chart as marks on scales, checked against limits (DATA-13).
 - `eventfull_chart_draw`: a module's checked chart as a chart of `ve_chart`, or as layers over one of the app (DATA-14).
 - `eventfull_chart_module`: the kit for authors of chart modules; `eventfull_chart_program` serves one as a program (DATA-13).
@@ -234,10 +238,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** `Findings` of a step has `limits`: the most a number that did not show can be, with its confidence (DATA-9).
 - `ExportModule` has a feed and the call `give`; `Shape` and `ShapeKind` have `SampleBlocks`: a match needs an arm (MOD-24).
 - `CursorHeld::Pruned` is new: a match on `CursorHeld` needs an arm for it (FEED-4).
 - The lock takes vhrd_egui at `c8bf7fd`, whose `ve_chart` has bars on bars, boxes, shaded marks and notes (DATA-14).
 - The lock takes vhrd_egui at `0e2da98`, whose `ve_chart` has bars on bars, boxes, shaded marks and notes (DATA-14).
+- **Breaking:** `input::chart_turn`, `strip_turn` and `move_by_strip` replace `ChartTurn::take`, `StripTurn::take` and `StripTurn::apply` (IX-23).
+- `WheelKeys`, `StripKeys`, `WheelPreset` and `strip_wheel` are `ve_chart`'s, `WheelTurn` is `ve_chart_ui`'s, under the same names here (IX-23).
+- The lock takes vhrd_egui at `b35e1fa`, whose `ve_chart` has bars on bars, boxes, shaded marks and notes (DATA-14).
 - A plot of a new table puts a frequency on a log axis (DATA-3).
 - `histogram::Axis::ticks` takes the axis' direction and unit, and gives fine lines too; `tick_texts` is gone (AX-2).
 - Numbers on chart axes share one prefix, with the unit at the highest: "1.0 MHz", never "1e6" (AX-2, DATA-3).

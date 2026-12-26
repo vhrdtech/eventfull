@@ -6,12 +6,13 @@
 mod bus;
 mod edges;
 mod exchange;
+mod steps;
 
 use std::path::PathBuf;
 
 use eventfull_core::{EventsDef, ProducerOwned, RunId, RunRecordOwned, TrackId};
 use eventfull_datagen::named::{self, HeldOwned, NamedValueOwned, SheetOwned};
-use eventfull_store::{CloseAs, ReadMode, RunOptions, RunReader, Store, StoreOptions};
+use eventfull_store::{CloseAs, EventsWriter, ReadMode, RunOptions, RunReader, Store, StoreOptions};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::*;
@@ -74,6 +75,19 @@ fn track_def(key: u64, ends: Ends) -> TrackDefOwned {
     }
 }
 
+/// Writes `items` to `events`.
+fn push(events: &mut EventsWriter, items: &[Item]) {
+    for (row, ([start, end], values)) in items.iter().enumerate() {
+        let named = |(name, value): &(&str, HeldOwned)| NamedValueOwned { name: (*name).into(), value: value.clone() };
+        let sheet = SheetOwned {
+            row: u16::try_from(row).expect("few items"),
+            values: values.iter().map(named).collect(),
+        };
+        let bytes = sheet.to_ww_bytes_owned().expect("an item encodes");
+        events.push(Tick(*start), Tick(*end), 0, &bytes).expect("pushed");
+    }
+}
+
 /// A project of one closed run, a track for each list of items.
 struct Made {
     _root: tempfile::TempDir,
@@ -95,15 +109,7 @@ impl Made {
         for (key, items) in (1..).zip(tracks) {
             let def = track_def(key, ends);
             let mut events = run.add_events_track(&def).expect("events");
-            for (row, ([start, end], values)) in items.iter().enumerate() {
-                let named = |(name, value): &(&str, HeldOwned)| NamedValueOwned { name: (*name).into(), value: value.clone() };
-                let sheet = SheetOwned {
-                    row: u16::try_from(row).expect("few items"),
-                    values: values.iter().map(named).collect(),
-                };
-                let bytes = sheet.to_ww_bytes_owned().expect("an item encodes");
-                events.push(Tick(*start), Tick(*end), 0, &bytes).expect("pushed");
-            }
+            push(&mut events, items);
             ids.push(eventfull_store::describe::track_def_id(&def));
         }
         let id = run.id();

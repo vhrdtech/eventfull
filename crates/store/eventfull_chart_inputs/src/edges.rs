@@ -10,7 +10,7 @@ use ww_self::signature::Resolve;
 use ww_tape::{ItemsOwned, TrackDefOwned};
 
 use crate::Error;
-use crate::take::{Seconds, each, within};
+use crate::take::{Place, Seconds, Step, each, next};
 
 /// Edges one read takes at most: 16 MB with their item numbers.
 pub const EDGES_MAX: usize = 1_000_000;
@@ -57,6 +57,93 @@ impl EdgeFields {
     }
 }
 
+/// The edges of a track read a step at a time: a view stops between two steps, and goes on as the run grows.
+pub struct EdgesRead {
+    track: TrackId,
+    direction: Direction,
+    span: Option<TickSpan>,
+    fields: Option<EdgeFields>,
+    place: Place,
+    /// None before the first edge: seconds from it, and its part of a tick
+    clock: Option<(Seconds, f64)>,
+    edges: Edges,
+}
+
+impl EdgesRead {
+    /// A read of the edges [read_edges] takes, which has read nothing yet.
+    ///
+    /// # Errors
+    ///
+    /// For a track that is no events track, or a direction its items do not tell.
+    pub fn new<P: PieceSources>(
+        reader: &ChainReader<P>,
+        track: TrackId,
+        (direction, span): (Direction, Option<TickSpan>),
+        resolve: Resolve<'_, '_>,
+    ) -> Result<Self, Error> {
+        let input = EventsInput::of(reader, track).map_err(|e| Error::Input(track, e))?;
+        let fields = EdgeFields::of(reader, &input.def, resolve)?;
+        if fields.is_none() && direction != Direction::Both {
+            return Err(Error::NoDirection);
+        }
+        let edges = Edges {
+            origin: Tick(0),
+            times: Vec::new(),
+            ordinals: Vec::new(),
+            left: 0,
+            unread: 0,
+        };
+        Ok(Self {
+            track,
+            direction,
+            span,
+            fields,
+            place: Place::default(),
+            clock: None,
+            edges,
+        })
+    }
+
+    /// Reads the next `items` items that `reader`, a new one of the same run, has sealed.
+    ///
+    /// # Errors
+    ///
+    /// For a track without a time, or the store's.
+    pub fn step<P: PieceSources + Sync>(&mut self, reader: &ChainReader<P>, items: usize) -> Result<Step, Error> {
+        let input = EventsInput::of(reader, self.track).map_err(|e| Error::Input(self.track, e))?;
+        let taken = next(reader, &input, (self.span, EDGES_MAX), (&mut self.place, items))?;
+        self.edges.left = self.place.left;
+        each(reader, &input, &taken, |item| {
+            let read = match &self.fields {
+                Some(fields) => fields.read(&item.payload),
+                None => Some((0.0, true)),
+            };
+            let Some((rest, rising)) = read else {
+                self.edges.unread += 1;
+                return Ok(());
+            };
+            if !self.direction.takes(rising) {
+                return Ok(());
+            }
+            let (seconds, first) = if let Some(clock) = self.clock {
+                clock
+            } else {
+                self.edges.origin = Tick(item.start);
+                *self.clock.insert((Seconds::from(&input.clock, self.track, item.start)?, rest))
+            };
+            self.edges.times.push(seconds.at(item.start, rest - first));
+            self.edges.ordinals.push(item.ordinal);
+            Ok(())
+        })?;
+        Ok(taken.step())
+    }
+
+    /// The edges read so far.
+    pub fn edges(&self) -> &Edges {
+        &self.edges
+    }
+}
+
 /// The edges of `direction` of events track `track` that start in `span`, or all, the first [EDGES_MAX] items of them.
 ///
 /// An edges track gives each edge finer than a tick. Of any other track each item's start is an edge, and only
@@ -71,41 +158,7 @@ pub fn read_edges<P: PieceSources + Sync>(
     (direction, span): (Direction, Option<TickSpan>),
     resolve: Resolve<'_, '_>,
 ) -> Result<Edges, Error> {
-    let input = EventsInput::of(reader, track).map_err(|e| Error::Input(track, e))?;
-    let fields = EdgeFields::of(reader, &input.def, resolve)?;
-    if fields.is_none() && direction != Direction::Both {
-        return Err(Error::NoDirection);
-    }
-    let taken = within(reader, &input, span, EDGES_MAX)?;
-    let mut edges = Edges {
-        origin: Tick(0),
-        times: Vec::new(),
-        ordinals: Vec::new(),
-        left: taken.left,
-        unread: 0,
-    };
-    let mut clock: Option<(Seconds, f64)> = None;
-    each(reader, &input, &taken, |item| {
-        let read = match &fields {
-            Some(fields) => fields.read(&item.payload),
-            None => Some((0.0, true)),
-        };
-        let Some((rest, rising)) = read else {
-            edges.unread += 1;
-            return Ok(());
-        };
-        if !direction.takes(rising) {
-            return Ok(());
-        }
-        let (seconds, first) = if let Some(clock) = clock {
-            clock
-        } else {
-            edges.origin = Tick(item.start);
-            *clock.insert((Seconds::from(&input.clock, track, item.start)?, rest))
-        };
-        edges.times.push(seconds.at(item.start, rest - first));
-        edges.ordinals.push(item.ordinal);
-        Ok(())
-    })?;
-    Ok(edges)
+    let mut read = EdgesRead::new(reader, track, (direction, span), resolve)?;
+    read.step(reader, EDGES_MAX)?;
+    Ok(read.edges)
 }

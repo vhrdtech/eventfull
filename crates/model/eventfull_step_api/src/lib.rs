@@ -47,13 +47,13 @@ pub use eventfull_table_api::{INPUTS_MAX, Input, InputColumn, InputInfo, KindNee
 pub use eventfull_table_api::{InputColumnOwned, InputInfoOwned, InputOwned, NeedOwned};
 use ww_api::prelude::*;
 
-pub use answer::{Figure, Findings, Next, Output, OutputColumn, Plan, Relation, Rows, Step};
+pub use answer::{Figure, Findings, Limit, Next, Output, OutputColumn, Plan, Relation, Rows, Step};
 #[cfg(feature = "std")]
-pub use answer::{FigureOwned, FindingsOwned, NextOwned, OutputColumnOwned, OutputOwned, PlanOwned, StepOwned};
+pub use answer::{FigureOwned, FindingsOwned, LimitOwned, NextOwned, OutputColumnOwned, OutputOwned, PlanOwned, StepOwned};
 pub use info::{Drawn, DrawnAs, StepInfo, Steps};
 #[cfg(feature = "std")]
 pub use info::{DrawnOwned, StepInfoOwned, StepsOwned};
-pub use limits::{BANDS_MAX, DRAWN_SETTINGS_MAX, FIELD_MAX, FIGURES_MAX, MARKS_MAX};
+pub use limits::{BANDS_MAX, DRAWN_SETTINGS_MAX, FIELD_MAX, FIGURES_MAX, LIMITS_MAX, MARKS_MAX};
 #[cfg(feature = "local")]
 pub use local::{StepModule, StepModuleDyn};
 pub use request::Request;

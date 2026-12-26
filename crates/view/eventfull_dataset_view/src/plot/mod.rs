@@ -34,7 +34,7 @@ mod layout;
 mod range;
 mod spec;
 
-pub use data::{PlotData, Table};
+pub use data::{CurveData, PlotData, Table, TableData};
 pub use layout::{Curve, Near, Plot, PlotAxis, PlotPoint};
 pub(crate) use spec::check_range;
 pub use spec::{Across, AxisLook, CurveSpec, Drawn, PlotSpec, Side};

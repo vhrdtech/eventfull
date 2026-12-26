@@ -686,7 +686,7 @@ fn wheel(ui: &Ui, (origin, timed): (Pos2, Rect), view: &mut ViewState, input: &W
     if over_strip(a, input.strips, p - origin) {
         // no lanes to scroll across there: the plain wheel zooms (IX-26)
         let at = f64::from(a.along_at(p.x - origin.x, p.y - origin.y));
-        return input::StripTurn::take(ui, turn_id).apply(view, at, vp);
+        return input::move_by_strip(view, input::strip_turn(ui, turn_id), at, vp);
     }
     let keys = input::input_map(ui.ctx()).wheel;
     let turn = WheelTurn::read(ui, turn_id);

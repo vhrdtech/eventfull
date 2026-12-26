@@ -3,11 +3,11 @@
 use eventfull_core::TrackId;
 use eventfull_follow::EventsInput;
 use eventfull_store::{ChainReader, PieceSources};
-use eventfull_time::{Tick, TickSpan};
+use eventfull_time::{Clock, Tick, TickSpan};
 use ww_self::signature::Resolve;
 
 use crate::pairs::{Pairs, Told};
-use crate::take::{ItemAt, Seconds, each, within};
+use crate::take::{ItemAt, Place, Seconds, Step, each, next};
 use crate::words::{Fault, FaultAt, Names, Open, PARTNERS_MAX, Party, When, WhenAt, Words, WordsAt};
 use crate::{Digits, Error};
 
@@ -196,6 +196,7 @@ impl Reads {
 }
 
 /// What an item says of its message.
+#[derive(Clone)]
 struct Said {
     from: String,
     to: Option<String>,
@@ -211,6 +212,128 @@ struct Row {
     ticks: [i64; 2],
     item: ItemAt,
     said: Said,
+}
+
+/// A source on its way.
+struct Reader {
+    track: TrackId,
+    reads: Reads,
+    place: Place,
+}
+
+/// Messages read a step at a time: a view stops between two steps, and goes on as the runs grow.
+///
+/// Items are decoded once. Answers and tries are matched anew by each [Self::exchange], as one source may be read
+/// ahead of another.
+pub struct ExchangeRead {
+    sources: Vec<Reader>,
+    span: Option<TickSpan>,
+    max: usize,
+    clock: Clock,
+    /// The partners the sources name for every item
+    named: Names,
+    rows: Vec<Row>,
+    unread: u64,
+}
+
+impl ExchangeRead {
+    /// A read of the messages [read_exchange] takes, which has read nothing yet.
+    ///
+    /// # Errors
+    ///
+    /// For no source or too many, a track that is no events track, a field its items lack, sources on two clocks, or
+    /// more than [PARTNERS_MAX] partners.
+    pub fn new<P: PieceSources>(
+        reader: &ChainReader<P>,
+        sources: &[Source],
+        (span, max): (Option<TickSpan>, usize),
+        resolve: Resolve<'_, '_>,
+    ) -> Result<Self, Error> {
+        let mut named = Names::new(PARTNERS_MAX);
+        let mut opened = Vec::new();
+        let mut clock: Option<Clock> = None;
+        if sources.len() > SOURCES_MAX {
+            return Err(Error::Sources(sources.len()));
+        }
+        for source in sources {
+            let input = EventsInput::of(reader, source.track).map_err(|e| Error::Input(source.track, e))?;
+            if clock.get_or_insert_with(|| input.clock.clone()).key() != input.clock.key() {
+                return Err(Error::OtherClock(source.track));
+            }
+            let reads = Reads::of(source, &Open { reader, def: &input.def, resolve })?;
+            reads.place_named(&mut named)?;
+            opened.push(Reader { track: source.track, reads, place: Place::default() });
+        }
+        Ok(Self {
+            sources: opened,
+            span,
+            max: max.min(MESSAGES_MAX),
+            clock: clock.ok_or(Error::Sources(0))?,
+            named,
+            rows: Vec::new(),
+            unread: 0,
+        })
+    }
+
+    /// Reads the next `items` items of each source that `reader`, a new one of the same run, has sealed.
+    ///
+    /// # Errors
+    ///
+    /// The store's.
+    pub fn step<P: PieceSources + Sync>(&mut self, reader: &ChainReader<P>, items: usize) -> Result<Step, Error> {
+        let mut done = Step::default();
+        for source in &mut self.sources {
+            let track = source.track;
+            let input = EventsInput::of(reader, track).map_err(|e| Error::Input(track, e))?;
+            let taken = next(reader, &input, (self.span, self.max), (&mut source.place, items))?;
+            each(reader, &input, &taken, |item| {
+                match source.reads.read(&item.payload) {
+                    Some(said) => self.rows.push(Row {
+                        ticks: [item.start, item.end],
+                        item: ItemAt { track, ordinal: item.ordinal },
+                        said,
+                    }),
+                    None => self.unread += 1,
+                }
+                Ok(())
+            })?;
+            let step = taken.step();
+            done.read += step.read;
+            done.ahead += step.ahead;
+        }
+        Ok(done)
+    }
+
+    /// The messages read so far, the first of them up to the limit, merged and matched.
+    ///
+    /// # Errors
+    ///
+    /// For a clock without a rate, or more than [PARTNERS_MAX] partners.
+    pub fn exchange(&self) -> Result<Exchange, Error> {
+        let mut rows: Vec<&Row> = self.rows.iter().collect();
+        let place = |row: &Row| self.sources.iter().position(|source| source.track == row.item.track);
+        // of messages that start together the earlier source's comes first
+        rows.sort_by_key(|row| (row.ticks[0], place(row), row.item.ordinal));
+        let left = self.sources.iter().map(|source| source.place.left).sum::<u64>() + rows.len().saturating_sub(self.max) as u64;
+        rows.truncate(self.max);
+        let origin = self.span.map(|s| s.start().0).or(rows.first().map(|row| row.ticks[0])).unwrap_or(0);
+        let mut messages = Vec::with_capacity(rows.len());
+        let mut partners = self.named.clone();
+        if let Some(first) = self.sources.first() {
+            let seconds = Seconds::from(&self.clock, first.track, origin)?;
+            let mut pairs = Pairs::default();
+            for row in rows {
+                messages.push(message(row, seconds, (messages.len(), &mut partners, &mut pairs))?);
+            }
+        }
+        Ok(Exchange {
+            origin: Tick(origin),
+            partners: partners.list().to_vec(),
+            messages,
+            left,
+            unread: self.unread,
+        })
+    }
 }
 
 /// The messages the items of `sources` make that start in `span`, or all, the first `max` of them and no more than
@@ -230,60 +353,15 @@ pub fn read_exchange<P: PieceSources + Sync>(
     (span, max): (Option<TickSpan>, usize),
     resolve: Resolve<'_, '_>,
 ) -> Result<Exchange, Error> {
-    if !(1..=SOURCES_MAX).contains(&sources.len()) {
-        return Err(Error::Sources(sources.len()));
-    }
-    let max = max.min(MESSAGES_MAX);
-    let mut partners = Names::new(PARTNERS_MAX);
-    let mut rows: Vec<Row> = Vec::new();
-    let (mut left, mut unread) = (0, 0);
-    let mut clock = None;
-    for source in sources {
-        let input = EventsInput::of(reader, source.track).map_err(|e| Error::Input(source.track, e))?;
-        if clock.get_or_insert_with(|| input.clock.clone()).key() != input.clock.key() {
-            return Err(Error::OtherClock(source.track));
-        }
-        let reads = Reads::of(source, &Open { reader, def: &input.def, resolve })?;
-        reads.place_named(&mut partners)?;
-        let taken = within(reader, &input, span, max)?;
-        left += taken.left;
-        each(reader, &input, &taken, |item| {
-            match reads.read(&item.payload) {
-                Some(said) => rows.push(Row {
-                    ticks: [item.start, item.end],
-                    item: ItemAt { track: source.track, ordinal: item.ordinal },
-                    said,
-                }),
-                None => unread += 1,
-            }
-            Ok(())
-        })?;
-    }
-    // stable: of messages that start together the earlier source's comes first
-    rows.sort_by_key(|row| row.ticks[0]);
-    left += rows.len().saturating_sub(max) as u64;
-    rows.truncate(max);
-    let origin = span.map(|s| s.start().0).or(rows.first().map(|row| row.ticks[0])).unwrap_or(0);
-    let mut messages = Vec::with_capacity(rows.len());
-    if let (Some(clock), Some(first)) = (clock, sources.first()) {
-        let seconds = Seconds::from(&clock, first.track, origin)?;
-        let mut pairs = Pairs::default();
-        for row in rows {
-            messages.push(message(row, seconds, (messages.len(), &mut partners, &mut pairs))?);
-        }
-    }
-    Ok(Exchange {
-        origin: Tick(origin),
-        partners: partners.into_list(),
-        messages,
-        left,
-        unread,
-    })
+    let mut read = ExchangeRead::new(reader, sources, (span, max), resolve)?;
+    read.step(reader, MESSAGES_MAX)?;
+    read.exchange()
 }
 
 /// The message of `row`, the next one: number `at`.
-fn message(row: Row, seconds: Seconds, (at, partners, pairs): (usize, &mut Names, &mut Pairs)) -> Result<Message, Error> {
+fn message(row: &Row, seconds: Seconds, (at, partners, pairs): (usize, &mut Names, &mut Pairs)) -> Result<Message, Error> {
     let Row { ticks, item, said } = row;
+    let said = said.clone();
     let told = Told {
         from: partners.place(said.from)?,
         to: said.to.map(|to| partners.place(to)).transpose()?,
@@ -302,6 +380,6 @@ fn message(row: Row, seconds: Seconds, (at, partners, pairs): (usize, &mut Names
         answers: belongs.answers,
         repeats: belongs.repeats,
         fault: said.fault,
-        item,
+        item: *item,
     })
 }

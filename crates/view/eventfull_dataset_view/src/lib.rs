@@ -30,4 +30,6 @@ pub use family::{Candidate, Difference, Family, Member, Method};
 pub use limits::{ColumnLimit, Found, Limits, Mask, Outside};
 pub use map::{BlockShown, CellPlaces, ColourFit, HeldPlace, Map, MapAxis, MapCell, MapData, MapSpec, Shown};
 pub use place::{Area, Place, Size, Tick};
-pub use plot::{Across, AxisLook, Curve, CurveSpec, Drawn, Near, Plot, PlotAxis, PlotData, PlotPoint, PlotSpec, Side, Table};
+pub use plot::{
+    Across, AxisLook, Curve, CurveData, CurveSpec, Drawn, Near, Plot, PlotAxis, PlotData, PlotPoint, PlotSpec, Side, Table, TableData,
+};
