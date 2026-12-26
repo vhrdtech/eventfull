@@ -7,7 +7,6 @@ use eventfull_pipeline::{
     Events, Gap, Info, Look, Module, NoSettings, OUTPUT_BYTES_MAX, Outputs, Pipeline, Planning, Port, Result, Tracks, failed,
 };
 use eventfull_time::Tick;
-use ww_tape::Ratio64;
 
 use super::PERIOD;
 use crate::{Number, Seen};
@@ -160,8 +159,7 @@ impl Pipeline for OffTheGrid {
     }
 
     fn plan(_settings: &NoSettings, _tracks: &Tracks, plan: &mut Planning) -> Result<()> {
-        let period = Ratio64::new(PERIOD, 1).ok_or_else(|| failed("a period of no ticks"))?;
-        plan.samples::<f32>(OUT, 1, period, None)
+        plan.samples::<f32>(OUT, 1, PERIOD, None)
     }
 
     fn start(_settings: NoSettings, _tracks: &Tracks) -> Result<Self> {

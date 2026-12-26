@@ -32,7 +32,7 @@ const SEEN: Port = Port(0);
 /// The output of samples.
 const LEVEL: Port = Port(1);
 /// Ticks between two samples of [LEVEL].
-const PERIOD: u64 = 10;
+const PERIOD: Ratio64 = Ratio64::new(10, 1).expect("ticks that are not none");
 
 /// What a pipeline of [module] does wrong.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -105,8 +105,7 @@ impl Make for Posing {
     }
 
     fn plan(&self, _settings: &[GroupValueOwned], _tracks: &Tracks, plan: &mut Planning) -> Result<()> {
-        let period = Ratio64::new(PERIOD, 1).ok_or_else(|| failed("a period of no ticks"))?;
-        plan.samples::<f32>(LEVEL, 1, period, None)
+        plan.samples::<f32>(LEVEL, 1, PERIOD, None)
     }
 
     fn start(&self, _settings: &[GroupValueOwned], _tracks: &Tracks) -> Result<Box<dyn Work>> {

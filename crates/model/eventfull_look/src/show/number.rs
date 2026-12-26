@@ -4,7 +4,7 @@ use std::fmt::{self, Write};
 
 use exact_units::format::{Decimals, FIGURE_SPACE, Field, Held, NoUnit, SignPlace, THIN_SPACE, Value};
 use exact_units::tree::{Node, Tree};
-use exact_units::{Prefix, SIExprOwned};
+use exact_units::{Prefix, SIExprOwned, Secs};
 use ww_quantity::{DynQuantity, DynUnit};
 
 use super::text::{How, Plain};
@@ -12,7 +12,7 @@ use super::text::{How, Plain};
 /// The spaces that exact_units puts in the place of a sign, a digit or a point.
 const FILL: [char; 3] = [FIGURE_SPACE, THIN_SPACE, '\u{2008}'];
 /// From here on a time stays in seconds: nobody reads "3.6 ks".
-const LONG_SECONDS: f64 = 1000.0;
+const LONG_MIN: Secs<u16> = Secs::new(1000);
 
 /// The unit of a number, as exact_units writes it with a prefix.
 #[derive(Clone, Copy)]
@@ -113,7 +113,7 @@ pub(super) fn write_quantity(w: &mut dyn Write, q: &DynQuantity, how: How, digit
         Some(unit) => Unit::Known(unit),
         None => Unit::Symbol(&symbol),
     };
-    let prefix = (x.abs() >= LONG_SECONDS && is_second(&q.unit)).then_some(Prefix::Unit);
+    let prefix = (x.abs() >= f64::from(LONG_MIN.get()) && is_second(&q.unit)).then_some(Prefix::Unit);
     let step = step_of(q);
     let (about, (number, unit)) = match (how, step) {
         (How::Places(places), _) => ("", lone(x.into(), x.into(), (Decimals::Places(places), prefix), &unit)),

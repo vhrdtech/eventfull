@@ -15,6 +15,7 @@ use std::sync::Arc;
 use eventfull_feed::Runs;
 use eventfull_feed_api::{HowOwned, RunId};
 use eventfull_pipeline::Module;
+use eventfull_pipeline::private::said;
 use eventfull_pipeline_api::RequestOwned;
 use eventfull_pipeline_client::PipelineProgram;
 
@@ -133,6 +134,5 @@ pub(crate) fn why(error: &HostError) -> HowOwned {
 
 /// What a panic says.
 fn words(panic: &(dyn Any + Send)) -> String {
-    let said = panic.downcast_ref::<&str>().copied().or_else(|| panic.downcast_ref::<String>().map(String::as_str));
-    format!("the pipeline panicked: {}", said.unwrap_or("it did not say why"))
+    format!("the pipeline panicked: {}", said(panic))
 }

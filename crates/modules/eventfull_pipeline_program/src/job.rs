@@ -1,6 +1,5 @@
 //! The one job of the program: ready, attached, over.
 
-use std::any::Any;
 use std::future::ready as now;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,6 +11,7 @@ use std::time::{Duration, Instant};
 use eventfull_feed::{Broken, Carrier, CarrierHalf, FeedReader, FeedWriter, Receiver, WriteItems as _, halves};
 use eventfull_feed_api::{AttachOwned, AttachedOwned, FeedErrorOwned, FrameOwned, Input, Limits, Position};
 use eventfull_module::feed::{FeedModule, ModuleCarrier};
+use eventfull_pipeline::private::said;
 use eventfull_pipeline::{Control, Engine, Error, Job, Step};
 use eventfull_pipeline_api::{At, StatusOwned};
 use tokio::sync::watch;
@@ -210,7 +210,7 @@ impl Running {
                         self.sleep(&awake, None);
                     }
                     self.progress.stepped();
-                    let said = words(panic.as_ref());
+                    let said = format!("The pipeline panicked: {}", said(panic.as_ref()));
                     self.progress.lock().fault = Some(self.fault(&said));
                     let Self { engine, .. } = self;
                     // the author's code runs here too
@@ -295,12 +295,6 @@ impl Running {
         let next = done.iter().find(|done| done.track == input.track).map_or(input.first_item, |done| done.next_item);
         error.at(At { track: input.track, item: next })
     }
-}
-
-/// What a panic says.
-fn words(panic: &(dyn Any + Send)) -> String {
-    let said = panic.downcast_ref::<&str>().copied().or_else(|| panic.downcast_ref::<String>().map(String::as_str));
-    format!("The pipeline panicked: {}", said.unwrap_or("it did not say why"))
 }
 
 /// The carrier of the feed, which counts what goes out.

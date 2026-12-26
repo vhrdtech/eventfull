@@ -8,5 +8,5 @@ fn main() -> std::process::ExitCode {
 }
 ```
 
-It serves the module on standard input and output, and runs its one job on a thread of its own: the calls of the app are
-answered also while a batch is at work. The engine is that of `eventfull_pipeline`, as in an app.
+It serves the module on standard input and output, and runs its one job on a thread of its own. So it
+answers the calls of the app also while a batch is at work. The engine is that of `eventfull_pipeline`, as in an app.

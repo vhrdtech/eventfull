@@ -91,20 +91,11 @@ fn chunk(form: &TrackForm, (from, next_item): (ItemNum, ItemNum), bytes: &[u8]) 
     let items = next_item.get().saturating_sub(from.get());
     let cause = match News::of_chunk(form, from, bytes) {
         // the store counts the items of the chunk too
-        Ok(news) if count(&news) == items => return news,
+        Ok(news) if news.items_len() == items => return news,
         Err(Wrong::Frame(Bad::TooLarge { .. })) => GapCause::TooLarge,
         Ok(_) | Err(_) => GapCause::Damaged,
     };
     News::Gap(Gap { track: form.number, first_item: from, items, cause })
-}
-
-fn count(news: &News) -> u64 {
-    let count = match news {
-        News::Events(batch) => batch.items.len(),
-        News::Samples(batch) => batch.len(),
-        _ => 0,
-    };
-    u64::try_from(count).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]

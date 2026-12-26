@@ -5,8 +5,8 @@ same contract serves a pipeline built into the app and one in a program of its o
 
 - `PipelineModuleApi`: `describe`, `check`, `start`, `switch`, `stop` and the stream `status`. The items go both ways over
   the block feed it mounts.
-- `Pipelines`: the pipelines of a module, as its shape carries them: the tracks each takes, the outputs it gives with their
-  types and how their items are shown. `Pipelines::of` reads them from a shape and checks them.
+- `Pipelines`: the pipelines of a module, as its shape carries them. Each says the tracks it takes, the outputs it gives
+  with their types, and how their items are shown. `Pipelines::of` reads them from a shape and checks them.
 - `Plan`: which tracks come out, said before anything runs.
 - `Status`: how far the work is, what it refused, how long it is at the batch in work.
 - `CONTRACT`: the contract's id, wire version and time limits. The other limits are constants too.
