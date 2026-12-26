@@ -39,6 +39,8 @@ pub const WRITTEN_SMALL_MAX: Bytes<u64> = Bytes::new(1 << 20);
 /// - An old result stands until the new one is whole, and is replaced in one call of [Runs::replace]. A new one that does
 ///   not become whole is taken back, and the old one stands on.
 /// - Where nothing older stands, what the first job wrote does, whole or not.
+/// - A job whose program was started again may leave a run for each start, such as the parts of a live recording. They stay
+///   beside the one that stands, and are taken back once a new result has replaced it.
 /// - Changes that follow each other within [CHANGE_WAIT] give one job.
 /// - A change is looked at between two batches of a linked pipeline. One batch that never ends holds it off for ever:
 ///   [ReplacingHandle::stop] still ends that, from another thread. A program never holds a change off.
@@ -50,6 +52,8 @@ pub struct Replacing<R: Runs, P: Programs> {
     timer: Arc<dyn Timer>,
     /// The run that counts
     stands: Option<RunId>,
+    /// Runs of the same job beside it, from starts before its last: they go with it
+    beside: Vec<RunId>,
     /// What the job wrote that ended last; None before one did
     written: Option<Written>,
     /// How the last job ended, or why there was none
@@ -68,6 +72,7 @@ impl<R: Runs, P: Programs> Replacing<R, P> {
             policy,
             timer: Arc::new(TokioTimer::start()),
             stands: old,
+            beside: Vec::new(),
             written: None,
             last: None,
             is_begun: false,
@@ -185,18 +190,23 @@ impl<R: Runs, P: Programs> Replacing<R, P> {
     /// Puts the output of `job`, which is over, in the place of the one that stands, or takes it back.
     fn settle<J>(&mut self, job: &Running<J, R>, ended: Result<Ended, HostError>) -> Result<(), HostError> {
         self.written = Some(job.runs.written.clone());
+        let mut made = job.runs.made();
         let (run, is_whole) = match &ended {
             Ok(ended) => (ended.run, ended.how == HowOwned::Finished),
-            Err(_) => (job.handle.view().run, false),
+            Err(_) => (made.last().copied(), false),
         };
+        made.retain(|one| Some(*one) != run);
         let changed = match (self.stands, run) {
-            (Some(old), Some(new)) if old != new && is_whole => self.replace(&job.runs, old, new),
-            (Some(old), Some(new)) if old != new => job.runs.take_back(new).map_err(HostError::from),
-            (None, Some(new)) => {
-                self.stands = Some(new);
+            (Some(old), Some(new)) if old != new && is_whole => self.replace(&job.runs, (old, new), made),
+            (Some(old), _) => {
+                made.extend(run.filter(|new| *new != old));
+                take_back(&job.runs, made)
+            }
+            (None, _) => {
+                self.stands = run;
+                self.beside = made;
                 Ok(())
             }
-            _ => Ok(()),
         };
         // of a job that did not run, its own error is the one to tell, and a change may still come after it
         let changed = if ended.is_ok() { changed } else { Ok(()) };
@@ -204,14 +214,17 @@ impl<R: Runs, P: Programs> Replacing<R, P> {
         changed
     }
 
-    fn replace(&mut self, runs: &Counting<R>, old: RunId, new: RunId) -> Result<(), HostError> {
+    /// The run `new`, with the runs `made` beside it, takes the place of `old` and of those beside that one.
+    fn replace(&mut self, runs: &Counting<R>, (old, new): (RunId, RunId), mut made: Vec<RunId>) -> Result<(), HostError> {
         if let Err(error) = runs.replace(old, new) {
             // both would count
-            drop(runs.take_back(new));
+            made.push(new);
+            drop(take_back(runs, made));
             return Err(error.into());
         }
         self.stands = Some(new);
-        Ok(())
+        // only now: a part that goes before the new one stands would be missing
+        take_back(runs, std::mem::replace(&mut self.beside, made))
     }
 
     /// Takes back what an earlier start of the app left without an end, before the first job.
@@ -233,6 +246,16 @@ impl<R: Runs, P: Programs> Drop for Replacing<R, P> {
     fn drop(&mut self) {
         self.shared.end();
     }
+}
+
+/// Takes all of `gone` back, also where one of them fails. The first error is the one to tell.
+fn take_back<R: Runs>(runs: &Counting<R>, gone: Vec<RunId>) -> Result<(), HostError> {
+    let mut all = Ok(());
+    for run in gone {
+        let taken = runs.take_back(run).map_err(HostError::from);
+        all = all.and(taken);
+    }
+    all
 }
 
 /// Begins the job of `checked`.

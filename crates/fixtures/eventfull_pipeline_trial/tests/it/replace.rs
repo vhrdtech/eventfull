@@ -679,6 +679,62 @@ fn a_rebuilt_program_that_is_allowed_makes_the_result_again() {
     });
 }
 
+/// A job whose program dies at the same number again has left a run for each start.
+#[test]
+fn the_runs_of_all_starts_go_with_the_result_that_is_replaced() {
+    run(async {
+        let bench = Bench::new(COUNT);
+        let program = Program::new();
+        let starts = Arc::new(AtomicUsize::new(0));
+        let crashes = TrialSettings { crashes_at: 700, ..TrialSettings::default() };
+        let first = Change {
+            place: Place::Program(program.installed(&starts)),
+            ..bench.change(1, &crashes)
+        };
+        let (mut work, handle) = bench.begin(None, first);
+        bench.until(&mut work, || bench.book.began() == [1]).await;
+        // it waits by the clock of the test, so the job comes to its own end first
+        handle.change(bench.change(2, &TrialSettings::default())).expect("it runs");
+        let is_over = || bench.book.done().iter().any(|done| matches!(done, Done::Ended(2, _)));
+        bench.until(&mut work, is_over).await;
+        assert_eq!(starts.load(Ordering::Relaxed), 2, "it was started again once");
+        let taken = |done: &Done| matches!(done, Done::TakenBack(_));
+        assert!(!bench.book.done().iter().any(taken), "nothing whole is there, so all of it stays");
+        bench.let_begin(&mut work, &handle).await;
+        let new = run_id(3, 2);
+        assert_eq!(ended(work.await), (Some(new), HowOwned::Finished));
+        let done = [
+            Done::Began(3, 2),
+            Done::Ended(3, HowOwned::Finished),
+            Done::Replaced(run_id(2, 1), new),
+            Done::TakenBack(run_id(1, 1)),
+        ];
+        assert!(bench.book.done().ends_with(&done), "the first start's run goes too: {:?}", bench.book.done());
+    });
+}
+
+/// The same job beside an older result: none of its runs stays.
+#[test]
+fn the_runs_of_all_starts_go_where_an_older_result_stands() {
+    run(async {
+        let bench = Bench::new(COUNT);
+        let program = Program::new();
+        let starts = Arc::new(AtomicUsize::new(0));
+        let crashes = TrialSettings { crashes_at: 700, ..TrialSettings::default() };
+        let first = Change {
+            place: Place::Program(program.installed(&starts)),
+            ..bench.change(1, &crashes)
+        };
+        let (mut work, handle) = bench.begin(Some(OLD), first);
+        bench.let_begin(&mut work, &handle).await;
+        let (run, how) = ended(work.await);
+        assert_eq!(run, Some(OLD));
+        assert!(matches!(how, HowOwned::Failed(_)), "it says why: {how:?}");
+        let taken = [Done::TakenBack(run_id(1, 1)), Done::TakenBack(run_id(2, 1))];
+        assert!(bench.book.done().ends_with(&taken), "{:?}", bench.book.done());
+    });
+}
+
 #[test]
 fn changes_that_follow_each_other_give_one_run() {
     run(async {
