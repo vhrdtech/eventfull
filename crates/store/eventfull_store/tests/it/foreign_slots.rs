@@ -284,11 +284,11 @@ fn the_value_of_an_entry_stands_over_that_of_a_slot() {
 #[test]
 fn an_edit_after_an_open_puts_its_own_slots_alone() {
     let root = tempfile::tempdir().expect("scratch");
-    let (path, _) = project(root.path());
+    let path = project_path(root.path());
     let store = open(&path);
-    for n in 0..200 {
-        store.edit_paths(vec![put(&format!("scripts/{n}"), value(1))]).expect("an edit");
-    }
+    store
+        .edit_paths((0..4000).map(|n| put(&format!("scripts/{n}"), value(1))).collect())
+        .expect("many paths");
     store.close().expect("closes");
     let before = std::fs::metadata(&path).expect("there").len();
     let store = open(&path);

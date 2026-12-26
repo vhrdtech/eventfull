@@ -78,12 +78,19 @@ fn put(n: u64, value: u8) -> PathEditOwned {
     PathEditOwned::Put(PutPathOwned { path: name(n), value, moved_from: None })
 }
 
+/// Options with the most room for the state: by default a million paths are refused.
+fn options() -> StoreOptions {
+    let mut options = StoreOptions::deterministic();
+    options.project.state_bytes_max = eventfull_store::STATE_BYTES_CEILING;
+    options
+}
+
 /// The rows of a project of `count` paths in a scratch folder: before a cut, after it. Says how long the fill and the
 /// cut took.
 fn stored(scratch: &Path, count: u64) -> Result<String, Box<dyn Error>> {
     let dir = tempfile::tempdir_in(scratch)?;
     let path = project_path(dir.path());
-    let store = Store::open(&path, StoreOptions::deterministic())?;
+    let store = Store::open(&path, options())?;
     let start = Instant::now();
     let mut reached = 0;
     while reached < count && start.elapsed() < FILL_MAX {
@@ -94,7 +101,7 @@ fn stored(scratch: &Path, count: u64) -> Result<String, Box<dyn Error>> {
     drop(store);
     row(&path, reached, "filled")?;
 
-    let store = Store::open(&path, StoreOptions::deterministic())?;
+    let store = Store::open(&path, options())?;
     let start = Instant::now();
     store.cut()?;
     let cut = start.elapsed();
@@ -126,7 +133,7 @@ fn row(path: &Path, reached: u64, state: &str) -> Result<(), Box<dyn Error>> {
 /// The cells of one open of the project at `path`. Its edits change paths that are there, each to a value of its own.
 fn opened(path: &Path) -> Result<(), Box<dyn Error>> {
     let start = Instant::now();
-    let store = Store::open(path, StoreOptions::deterministic())?;
+    let store = Store::open(path, options())?;
     let open = start.elapsed();
     let resident = status_bytes("VmRSS");
     let mut pages = Vec::new();

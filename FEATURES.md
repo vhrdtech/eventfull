@@ -1460,7 +1460,9 @@ checked against the code on 3 Dec 2026.
   - Open: a table's data written anew at the end of a memory project's chain would let its old pieces go.
   - Open: every open to write reads all versions and every cut writes them again: both grow with versions, not with paths. A
     limit of versions a path, or old ones left to the entries, would bound it. `eventfull_benchmarks paths-open` measures it.
-  - Open: a removal keeps the versions, so only a higher `state_bytes_max` frees a full state (384 MiB or 2 Mi slots by
+  - Open: a path takes over 4 KiB of memory while the project is open: 100 000 take 0.5 GiB, a million 4.3 GiB.
+  - Open: opening reads each slot by itself: 7 s for 100 000 paths after a cut, over 3 minutes for a million.
+  - Open: a removal keeps the versions, so only a higher `state_bytes_max` frees a full state (192 MiB or 2 Mi slots by
     default, a quarter of its bound for a memory project).
   - A state slot of a file that names an entry not made yet is left out and told; the entry's own value stands.
   - Open: one bad path in an entry leaves out the whole entry, its good paths too.

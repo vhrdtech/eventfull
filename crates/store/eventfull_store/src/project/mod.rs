@@ -77,9 +77,10 @@ pub const PRUNE_ADJUSTED: &str = "a prune is made as asked or vetoed, never adju
 /// Past it the current piece is closed, so an open to write after a stopped writer replays about this much.
 pub const PROJECT_CUT_BYTES_DEFAULT: exact_units::Bytes<u64> = exact_units::Bytes::new(64 << 20);
 
-/// Bytes of the project's state its pieces carry at most by default ([ProjectOptions::state_bytes_max]): 384 MiB, a
-/// million paths of a small value each.
-pub const STATE_BYTES_DEFAULT: exact_units::Bytes<u64> = exact_units::Bytes::new(384 << 20);
+/// Bytes of the project's state its pieces carry at most by default ([ProjectOptions::state_bytes_max]).
+///
+/// 192 MiB are half a million paths of a small value each. A project that full takes 2 to 3 GiB of memory while open.
+pub const STATE_BYTES_DEFAULT: exact_units::Bytes<u64> = exact_units::Bytes::new(192 << 20);
 
 /// The most [ProjectOptions::state_bytes_max] may ask for: a lookup of the whole state reads and holds at most 1 GiB
 /// ([STATE_READ_MAX](ww_tape::reader::STATE_READ_MAX)).

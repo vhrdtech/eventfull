@@ -133,6 +133,7 @@ impl EntryRef {
     }
 
     /// The `k` [EntryRef::item_id] gave `id` from this entry; none for another id.
+    #[cfg(feature = "std")]
     pub(crate) fn item_k(&self, id: Self) -> Option<usize> {
         let Self::Project(i) = id else { return None };
         let k = usize::try_from(i.ordinal >> SHIFT).ok()?.checked_sub(1)?;

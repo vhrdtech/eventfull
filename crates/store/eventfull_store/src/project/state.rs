@@ -424,7 +424,9 @@ fn are_of_model(model: &ProjectModel, slots: &BTreeMap<Vec<u8>, crate::read::Key
             return Ok(false);
         }
     }
-    Ok(missing.into_iter().all(|key| model.slot(key).is_none()))
+    // a project that never had a mirror has no slot that says so
+    let is_empty = |slot: &SlotOwned| matches!(slot, SlotOwned::Mirrors(m) if m.mirrors.is_empty());
+    Ok(missing.into_iter().all(|key| model.slot(key).is_none_or(|slot| is_empty(&slot))))
 }
 
 /// The place after the entries the slots at the chain's end are the state of, by the head slot, the only one read.
