@@ -5375,6 +5375,7 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - `read_module`: the shape file read up to its limit; the SHA-256 of program and shape file together.
   - `AllowList`: new, overlapping, changed, lacking or allowed. Kept as text by the app; an entry it can't read allows nothing
     and its id stays known.
+  - `AllowList::others`: the other files of a module that may run, such as older versions; `forget_others` takes them back.
   - `AllowList::group_owner`: of two ids of the list that begin alike, the longer one owns a settings group, also while its module
     can't be started.
   - Where: `eventfull_module_host/src/{find,shape_file,allow,groups}.rs`.

@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `AllowList::others` tells which other files of a module may run, and `forget_others` takes them back (MOD-3).
 - `Store::edit_paths` puts, moves and removes named values of a project by one entry, which one undo takes back (CORE-236).
 - `Store::path_value`, `paths_below` and `path_versions` read a path, list a folder by pages and tell older versions (CORE-236).
 - `Store::blob_writer` and `blob_reader` put and read bytes in parts (CORE-237).
