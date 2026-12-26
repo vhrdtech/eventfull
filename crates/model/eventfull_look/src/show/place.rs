@@ -197,7 +197,8 @@ impl<'a> Place<'a> {
             return of_bytes.then(Vec::new);
         }
         let byte = |value: &ValueOwned| match value {
-            ValueOwned::Numeric(n) if n.ty() == NumericBaseType::U8 => u8::try_from(n.to_i128()?).ok(),
+            // the type is asked of a number that has one: UN and IN are no whole numbers yet
+            ValueOwned::Numeric(n) => n.to_i128().filter(|_| n.ty() == NumericBaseType::U8).and_then(|n| u8::try_from(n).ok()),
             _ => None,
         };
         values.iter().map(byte).collect()
@@ -218,14 +219,14 @@ impl<'a> Place<'a> {
     /// its variants, a quantity its number in its unit, a result that is wrong `Err`.
     pub(super) fn is(self, text: &str) -> bool {
         if let Some(q) = self.quantity() {
-            return is_number((None, q.to_f64()), text);
+            return is_number((None, q.to_f64()), is_single(q.value.is_float(), || q.value.ty()), text);
         }
         if let Some(count) = self.count() {
-            return is_number((count.value.to_i128(), count.value.to_f64()), text);
+            return is_number((count.value.to_i128(), count.value.to_f64()), false, text);
         }
         match self.value {
             ValueOwned::Bool(on) => text == if *on { "true" } else { "false" },
-            ValueOwned::Numeric(n) => is_number((n.to_i128(), n.to_f64()), text),
+            ValueOwned::Numeric(n) => is_number((n.to_i128(), n.to_f64()), is_single(n.is_float(), || n.ty()), text),
             ValueOwned::String(own) => own == text,
             ValueOwned::Char(own) => text.chars().eq([*own]),
             ValueOwned::Enum { variant, .. } => variant == text,
@@ -236,9 +237,16 @@ impl<'a> Place<'a> {
     }
 }
 
-fn is_number((whole, number): (Option<i128>, f64), text: &str) -> bool {
+/// Whether a number is stored in an f32. Its type is asked of a float only: that of some others is not known.
+fn is_single(is_float: bool, ty: impl FnOnce() -> NumericBaseType) -> bool {
+    is_float && ty() == NumericBaseType::F32
+}
+
+/// Whether `text` is this number. One stored in an f32 is compared as an f32: 0.1 has other digits there.
+fn is_number((whole, number): (Option<i128>, f64), is_single: bool, text: &str) -> bool {
     match (whole, text.parse::<i128>()) {
         (Some(own), Ok(asked)) => own == asked,
+        _ if is_single => text.parse::<f32>().is_ok_and(|asked| asked == number as f32),
         _ => text.parse::<f64>().is_ok_and(|asked| asked == number),
     }
 }
