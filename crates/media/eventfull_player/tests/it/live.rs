@@ -12,7 +12,7 @@ use eventfull_player::{AudioOut, Extent, ExtentSource, FakeAudioOut, NoVideo, Pl
 use eventfull_sound::{AudioInfo, SoundRead, SoundShape, SoundStream};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, FloatSecs, Rate, Tick, TickSpan};
 use eventfull_view::{ManualPlayClock, PlaySource, Speed, ViewState, Window};
-use exact_units::Magnitude;
+use exact_units::{Magnitude, Millis};
 
 use crate::fakes::{RATE, Refused, tick_value, value_tick};
 
@@ -133,7 +133,14 @@ struct Rig {
 
 /// A sound-only player over a run covered up to `covered`, on a device without latency: the sample heard is the last
 /// one taken.
+///
+/// The sound is bare, without the fades of a wait at the edge, so every value heard tells its tick.
 fn rig(covered: i64) -> Rig {
+    rig_with(covered, PlayerSettings { hole_fade: Millis::new(0), ..PlayerSettings::default() })
+}
+
+/// [rig] with `settings`.
+fn rig_with(covered: i64, settings: PlayerSettings) -> Rig {
     let run = Run::new(covered);
     let out = Arc::new(FakeAudioOut::new(shape(), 0, WAIT));
     let wall = ManualPlayClock::new();
@@ -148,7 +155,7 @@ fn rig(covered: i64) -> Rig {
         wall: Arc::new(wall.clone()),
         clock: ClockKey(1),
         extent: Some(Arc::clone(&run) as Arc<dyn ExtentSource>),
-        settings: PlayerSettings::default(),
+        settings,
         repaint: None,
     })
     .expect("a player with sound only");
@@ -327,4 +334,40 @@ fn a_sound_only_player_drives_a_view_over_a_growing_run() {
     }
     // 36 000 samples from a quarter second reach the old edge
     assert_eq!(view.cursor(), Some(sample(S / 4, 36_000 + 6 * 400)), "the view follows play past the old edge");
+}
+
+/// The most two samples in a row differ by.
+fn largest_step(played: &[f32]) -> f32 {
+    played.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+}
+
+#[test]
+fn a_wait_at_the_live_edge_dies_away_and_comes_back_without_a_step() {
+    let mut r = rig_with(S / 2, PlayerSettings::default());
+    r.player.play(Speed::FORWARD);
+    // 0.5 s is 60 steps: ten more play the wait, the hole begins between two callbacks
+    r.steps(70);
+    assert_eq!(r.player.position(), Tick(S / 2 - 1), "the fade is no sound heard");
+    r.run.cover_to(S);
+    r.player.update();
+    r.steps(30);
+    assert_eq!(r.player.position(), sample(0, 24_000 + 30 * 400), "nor is it on the way back");
+
+    let played = r.out.played();
+    let (before, after) = (24_000, 70 * STEP_SAMPLES);
+    let fade = 240;
+    let loud = tick_value(sample(0, 24_000 - 1));
+    assert!(loud.abs() > 0.02, "a hole cut there would click: {loud}");
+    let smooth = loud.abs() / 100.0;
+    let hole = &played[before - 1..before + fade + 1];
+    assert!(largest_step(hole) < smooth, "dies away: a step of {}", largest_step(hole));
+    assert!(played[before + fade..after].iter().all(|v| *v == 0.0), "then silence");
+    let back = &played[after - 1..after + fade];
+    assert!(largest_step(back) < smooth, "comes back: a step of {}", largest_step(back));
+    let whole = after + fade;
+    assert_eq!(
+        played[whole],
+        tick_value(sample(0, 24_000 + i64::try_from(fade).expect("small"))),
+        "and is the bare sound again"
+    );
 }

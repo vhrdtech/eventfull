@@ -2705,6 +2705,12 @@ checked against the code on 3 Dec 2026.
   - Tested: `stretch.rs` unit tests (period, level, channels, chunking); `tests/it/play.rs`
     `sound_faster_than_real_time_is_heard_at_the_clock`,
     `each_speed_keeps_the_picture_on_the_clock_and_forward_the_sound`.
+- ✅ **TL-376 wait-without-a-click**
+  - Play that waits at a live extent's end lets the last sample die away over 5 ms, and comes back over 5 ms.
+  - The fades are no sound heard: the playhead stands. A loop's end and a pause at a stretch's end have none.
+  - Where: `eventfull_player/src/audio.rs` (`Smooth`), `player.rs` (`tell_edge`); `PlayerSettings::hole_fade`.
+  - Tested: `eventfull_player/tests/it/live.rs`
+    `a_wait_at_the_live_edge_dies_away_and_comes_back_without_a_step`.
 - ✅ **TL-190 play-from-the-press**
   - Play on the sound moves the playhead on the wall clock from the press and joins the sound heard without a step.
   - The sound starts the device's latency ahead (`AudioOut::latency`, `Player::latency`); a gap closes at 10 %.

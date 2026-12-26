@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- Play waiting at the end of a run still written fades out and in, without a click: `PlayerSettings::hole_fade` (TL-376).
 - `check_steps_but` checks a module whose steps need more than the fewest columns, such as three scans (DATA-9).
 - `combine_scans` makes one curve of repeated scans, with an error at each point and without cosmic rays (DATA-9).
 - `known_band` gives the height of a band at a known place, or the greatest height that can hide there (DATA-9).

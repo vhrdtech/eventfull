@@ -34,6 +34,11 @@ pub const STRETCH_FRAME: Millis<u32> = Millis::new(40);
 /// How far a frame of the sound played faster may move either way to match the frame before it in phase.
 pub const STRETCH_SEEK: Millis<u32> = Millis::new(10);
 
+/// How long the sound takes to die away where play waits at a live extent's end, and to come back once the end moved.
+///
+/// Short enough to pass unheard, long enough for the edge of the sound not to click.
+pub const HOLE_FADE: Millis<u32> = Millis::new(5);
+
 /// The player's limits, each defaulting to its constant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlayerSettings {
@@ -61,6 +66,8 @@ pub struct PlayerSettings {
     pub stretch_frame: Millis<u32>,
     /// [STRETCH_SEEK].
     pub stretch_seek: Millis<u32>,
+    /// [HOLE_FADE]; 0 for the bare sound.
+    pub hole_fade: Millis<u32>,
 }
 
 impl Default for PlayerSettings {
@@ -78,6 +85,7 @@ impl Default for PlayerSettings {
             scrub_settle: SCRUB_SETTLE,
             stretch_frame: STRETCH_FRAME,
             stretch_seek: STRETCH_SEEK,
+            hole_fade: HOLE_FADE,
         }
     }
 }
