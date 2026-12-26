@@ -511,6 +511,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_chart_api"
+version = "0.132.0"
+dependencies = [
+ "eventfull_module_api",
+ "eventfull_table_api",
+ "shrink_wrap",
+ "ww_api",
+ "ww_version",
+]
+
+[[package]]
+name = "eventfull_chart_draw"
+version = "0.132.0"
+dependencies = [
+ "eventfull_chart_api",
+ "eventfull_table_api",
+ "ve_chart",
+]
+
+[[package]]
+name = "eventfull_chart_trial"
+version = "0.132.0"
+dependencies = [
+ "eventfull_chart_api",
+ "eventfull_chart_draw",
+ "eventfull_table_api",
+ "libm",
+ "shrink_wrap",
+ "ve_chart",
+]
+
+[[package]]
 name = "eventfull_core"
 version = "0.132.0"
 dependencies = [
@@ -568,6 +600,7 @@ dependencies = [
 name = "eventfull_fuzz_targets"
 version = "0.0.0"
 dependencies = [
+ "eventfull_chart_trial",
  "eventfull_module_trial",
  "eventfull_pulse",
  "eventfull_store_ops",
@@ -718,6 +751,17 @@ dependencies = [
  "shrink_wrap",
  "tempfile",
  "ww_tape",
+ "ww_version",
+]
+
+[[package]]
+name = "eventfull_table_api"
+version = "0.132.0"
+dependencies = [
+ "eventfull_module_api",
+ "exact_units",
+ "shrink_wrap",
+ "ww_api",
  "ww_version",
 ]
 
@@ -1613,6 +1657,15 @@ name = "unicode-segmentation"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
+
+[[package]]
+name = "ve_chart"
+version = "0.82.0"
+source = "git+https://github.com/vhrdtech/vhrd_egui#c8bf7fd420782f15bed17e3c6bba7712568a0b71"
+dependencies = [
+ "exact_units",
+ "libm",
+]
 
 [[package]]
 name = "void"

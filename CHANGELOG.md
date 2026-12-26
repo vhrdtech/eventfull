@@ -14,6 +14,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `eventfull_chart_api`: the contract by which a module sends a chart as marks on scales, checked against limits (DATA-13).
+- `eventfull_chart_draw`: a module's checked chart as a chart of `ve_chart`, or as layers over one of the app (DATA-14).
 - Chart axes have fine lines and numbers by their length, also inside a log axis' decade (AX-2, DATA-3).
 - The histogram shows a card with the count, range and share of the bar under the pointer (AX-2).
 - The histogram's value axis zooms and moves by the timeline's wheel preset; Show all resets it (AX-2, IX-23).
@@ -207,6 +209,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- The lock takes vhrd_egui at `c8bf7fd`, whose `ve_chart` has bars on bars, boxes, shaded marks and notes (DATA-14).
 - A plot of a new table puts a frequency on a log axis (DATA-3).
 - `histogram::Axis::ticks` takes the axis' direction and unit, and gives fine lines too; `tick_texts` is gone (AX-2).
 - Numbers on chart axes share one prefix, with the unit at the highest: "1.0 MHz", never "1e6" (AX-2, DATA-3).

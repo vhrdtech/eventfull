@@ -62,7 +62,7 @@ fuzz_limits := "-rss_limit_mb=1024 -malloc_limit_mb=128 -timeout=10"
 # under the sanitizer, so only what takes far longer hangs
 fuzz_limits_feed_store := "-rss_limit_mb=1024 -malloc_limit_mb=128 -timeout=120"
 
-# Every fuzz target for 300 runs (the slow ones 30) from the seeds, new inputs in fuzz/smoke, emptied first: a smoke run, part of `just test` (eventfull_store_ops, eventfull_module_trial and eventfull_pulse replay every seed)
+# Every fuzz target for 300 runs (the slow ones 30) from the seeds, new inputs in fuzz/smoke, emptied first: a smoke run, part of `just test` (eventfull_store_ops, eventfull_module_trial, eventfull_chart_trial and eventfull_pulse replay every seed)
 [working-directory('fuzz')]
 fuzz-smoke:
     rm -rf smoke && mkdir smoke
@@ -83,6 +83,8 @@ fuzz-smoke:
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-store smoke-store ../crates/fixtures/eventfull_module_trial/seeds-store -- -runs=30 -max_len=512 {{ fuzz_limits_feed_store }}
     rm -rf smoke-pulse && mkdir smoke-pulse
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} pulse-messages smoke-pulse ../crates/media/eventfull_pulse/seeds -- -runs=300 -max_len=1024 {{ fuzz_limits }}
+    rm -rf smoke-drawing && mkdir smoke-drawing
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} chart-drawing smoke-drawing ../crates/fixtures/eventfull_chart_trial/seeds -- -runs=300 -max_len=1024 {{ fuzz_limits }}
 
 # Fuzz the store: a memory store and a file store against the model, operations from bytes (CORE-129). The corpus
 # grows in fuzz/corpus, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
@@ -158,6 +160,13 @@ fuzz-feed-store-deep *args:
 fuzz-pulse-messages *args:
     mkdir -p corpus-pulse
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} pulse-messages corpus-pulse ../crates/media/eventfull_pulse/seeds -- -max_len=4096 {{ fuzz_limits }} {{ args }}
+
+# Fuzz a chart that a module sends: checked, drawn and clicked on (DATA-13). The corpus grows in fuzz/corpus-drawing,
+# a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
+[working-directory('fuzz')]
+fuzz-chart-drawing *args:
+    mkdir -p corpus-drawing
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} chart-drawing corpus-drawing ../crates/fixtures/eventfull_chart_trial/seeds -- -max_len=4096 {{ fuzz_limits }} {{ args }}
 
 # Where the coverage build goes; the CLI tests find their binaries there by CARGO_TARGET_DIR
 cov_target := justfile_directory() / "target/llvm-cov-target"
