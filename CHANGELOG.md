@@ -32,7 +32,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A run keeps the look of each output's items, so its file shows them without the module: `RunLook`, `RunWriter::typed_item` (MOD-21).
 - `Decoders::for_run_def` and `for_described_def` show a track by its own output's look, after a registered decoder (MOD-21).
 - `StoreSink` takes a look of its own run as a typed item; a feed still carries none (MOD-21).
-- An output whose look has severities flags its items: a lane draws errors red and warnings amber at any zoom (MOD-21).
+- An output whose look has severities flags its items: lanes draw errors red, warnings amber, at any zoom (MOD-21).
 - `FLAG_ERROR`, `FLAG_WARNING` and `find_stored` in `eventfull_look`; `TrackDecoder::flags` and `LayerDecoders::flags` in `eventfull_view` (MOD-21).
 - `eventfull_look::Shower` shows an item by its look, or field by field, from its bytes and a bundle (MOD-21).
 - `eventfull_pipeline_testkit::check_pipeline` compares a job linked, in turns and as a program, bit for bit (MOD-22).
@@ -260,7 +260,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `StoreRuns` writes with `StoreOutput` instead of `StoreSink`; name the outputs' store by `with_output` where it is another (MOD-20).
 - A pipeline program's status counts an item as done only once its output arrived (MOD-20).
 - A flag bit without a name draws as "errors" alone: `FlagTable::error_names` leaves it out (TL-42).
-- **Breaking:** `Findings` of a step has `limits`: the most a number that did not show can be, with its confidence (DATA-9).
+- **Breaking:** `Findings` of a step has `limits`: the most a number not shown can be, with its confidence (DATA-9).
 - `ExportModule` has a feed and the call `give`; `Shape` and `ShapeKind` have `SampleBlocks`: a match needs an arm (MOD-24).
 - `CursorHeld::Pruned` is new: a match on `CursorHeld` needs an arm for it (FEED-4).
 - The lock takes vhrd_egui at `c8bf7fd`, whose `ve_chart` has bars on bars, boxes, shaded marks and notes (DATA-14).
@@ -359,8 +359,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `items!` names a type by its public path, so items of a private module show by look and fields (MOD-18).
 - `stop` ends a pipeline program's job that waits for a silent live input (MOD-20).
-- A pipeline program cannot put out a track that it did not plan, or hang a job before its feed (MOD-20).
-- A track whose output states no look is no longer shown by the look of another output of its type (MOD-21).
+- A pipeline program cannot put out a track it did not plan, or hang a job before its feed (MOD-20).
+- A track whose output states no look no longer takes the look of another output of its type (MOD-21).
 - A linked job whose looks cannot be kept leaves no empty run behind (MOD-21).
 - A run holds the looks of every description an app takes: 1 MiB and 64 KiB (MOD-21).
 - The reason with which a step or reader denies a call is cleaned before it is shown (DATA-9).
