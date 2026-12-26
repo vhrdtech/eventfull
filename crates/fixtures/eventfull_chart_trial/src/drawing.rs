@@ -6,7 +6,7 @@ use eventfull_table_api::{Stored, ValuesOwned};
 use shrink_wrap::prelude::*;
 use ve_chart::{Canvas, Layout, Palette, Words, describe, svg};
 
-use crate::charts::{all_marks, ladder, overlay, pack, smith, under};
+use crate::charts::{all_marks, ladder, overlay, pack, smith, supply, under};
 use crate::sheet::offered;
 
 /// Numbers that are given to a drawing at most: what comes out of more is a matter of the limits, not of the bytes.
@@ -42,7 +42,7 @@ impl Tables for Made {
 /// Takes `input` as a drawing.
 ///
 /// Byte 0 says how: its low 3 bits which honest drawing is changed by the rest, a place (2 bytes) and a new byte at a
-/// time; 5 is a drawing as the rest is, 6 one block after the honest ladder. Bit 3 allows to set properties. Byte 1
+/// time; 5 is a drawing as the rest is, 6 one block after the honest ladder, 7 an honest drawing that sets a property. Bit 3 allows to set properties. Byte 1
 /// picks the numbers of the columns.
 ///
 /// # Panics
@@ -52,16 +52,16 @@ pub fn drawing(input: &[u8]) -> Seen {
     let mut seen = Seen::default();
     let [how, numbers, rest @ ..] = input else { return seen };
     let offered = offered(how & 8 != 0);
-    let honest = [smith, ladder, pack, all_marks, overlay];
     let how = usize::from(how & 7);
-    let sent = honest.get(how).unwrap_or(&(ladder as fn() -> _))();
-    let mut messages = sent.messages();
+    let honest = [smith, ladder, pack, all_marks, overlay, ladder, ladder, supply];
+    let sent = honest.get(how).expect("there are 8")();
+    let mut messages = sent.messages().expect("a drawing has a wire form");
     let bytes = match how {
         5 => rest.to_vec(),
         _ => messages.swap_remove(0),
     };
     let mut bytes = bytes;
-    if how < 5 {
+    if how < 5 || how == 7 {
         for edit in rest.as_chunks::<3>().0 {
             let [low, high, new] = *edit;
             let at = usize::from(u16::from_le_bytes([low, high]));

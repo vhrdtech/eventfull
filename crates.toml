@@ -273,6 +273,12 @@ eventfull_chart_draw = { layer = "modules", wasm = true, desc = "The marks that 
     "eventfull_chart_api",
     "eventfull_table_api",
 ] }
+eventfull_chart_module = { layer = "modules", wasm = true, desc = "The author's kit for chart modules of eventfull: a chart as one async function that takes rows and gives marks on scales", deps = [
+    "eventfull_chart_api",
+    "eventfull_module_api",
+    "eventfull_module_kit",
+    "eventfull_table_api",
+] }
 eventfull_export_can = { layer = "modules", wasm = true, desc = "CAN logs for the exports of eventfull: frames of one or more buses as candump, ASC and pcapng", deps = [
     "eventfull_export_module",
     "eventfull_time",
@@ -406,6 +412,7 @@ eventfull_timeline = { layer = "ui", desc = "egui painters of the eventfull time
 eventfull_chart_trial = { layer = "fixtures", desc = "Tests only: charts written by hand in the chart contract, hostile ones, and the body of its fuzz target", deps = [
     "eventfull_chart_api",
     "eventfull_chart_draw",
+    "eventfull_chart_module",
     "eventfull_table_api",
 ] }
 eventfull_datagen = { layer = "fixtures", deterministic = true, desc = "Seeded synthetic event workloads (bursty traffic, jittered and exact periods, sparse events, spans) for tests, demos and benches", deps = [

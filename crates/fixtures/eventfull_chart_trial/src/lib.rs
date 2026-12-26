@@ -4,6 +4,9 @@ mod charts;
 mod drawing;
 mod sheet;
 
-pub use charts::{Many, all_marks, ladder, many, many_boxes, overlay, pack, smith, under};
+/// The kit writes them.
+pub use eventfull_chart_module::{Sent, Sheet, axis, layer, own, series};
+
+pub use charts::{Many, all_marks, ladder, many, many_boxes, overlay, pack, smith, supply, under};
 pub use drawing::{Seen, drawing};
-pub use sheet::{FRAMES, LIMIT, POINTS, Sent, Sheet, TRACKS, axis, counted, layer, offered, own, series};
+pub use sheet::{Change, FRAMES, LIMIT, POINTS, TRACKS, counted, offered};

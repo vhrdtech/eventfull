@@ -188,6 +188,38 @@ pub struct Counted<'i> {
     pub names: u64,
 }
 
+#[cfg(feature = "std")]
+impl On<'_> {
+    /// The same with texts of its own.
+    pub fn to_on(&self) -> OnOwned {
+        let of = |of: &Counted<'_>| CountedOwned { unit: of.unit.to_owned(), scale: of.scale, names: of.names };
+        match self {
+            Self::Xy { x, y, right } => OnOwned::Xy { x: of(x), y: of(y), right: right.as_ref().map(of) },
+            Self::Smith { reference } => OnOwned::Smith { reference: *reference },
+            Self::Polar { angle, zero, radius } => OnOwned::Polar { angle: *angle, zero: *zero, radius: of(radius) },
+            Self::Triangle { whole } => OnOwned::Triangle { whole: *whole },
+            Self::Unknown(kind) => OnOwned::Unknown(*kind),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl OnOwned {
+    /// The same with borrowed texts.
+    pub fn as_on(&self) -> On<'_> {
+        const fn of(of: &CountedOwned) -> Counted<'_> {
+            Counted { unit: of.unit.as_str(), scale: of.scale, names: of.names }
+        }
+        match self {
+            Self::Xy { x, y, right } => On::Xy { x: of(x), y: of(y), right: right.as_ref().map(of) },
+            Self::Smith { reference } => On::Smith { reference: *reference },
+            Self::Polar { angle, zero, radius } => On::Polar { angle: *angle, zero: *zero, radius: of(radius) },
+            Self::Triangle { whole } => On::Triangle { whole: *whole },
+            Self::Unknown(kind) => On::Unknown(*kind),
+        }
+    }
+}
+
 /// One number for the names of an axis in their order, so that a layer for other names is refused.
 ///
 /// It guards against a mistake: an axis that was sorted anew. It is no proof against somebody who looks for two lists

@@ -2,37 +2,12 @@
 
 use eventfull_chart_api::{
     AngleUnit, Arrows, AxisOfOwned, AxisOwned, Band, Bars, Boxes, CellsOwned, Circles, ClickOwned, ContoursOwned, CountedOwned, Dash, Data,
-    Error, FieldOwned, FieldValuesOwned, Gap, GapWhy, Grow, LayerOwned, MarkOwned, NamesOwned, OnOwned, OverOwned, OverlayOwned, PaneOwned,
-    PlaneOwned, PolarOwned, RegionMark, Relation, Role, Rule, Scale, SecondOwned, SeriesOwned, ShadesOwned, Shown, Side, Smith, Symbol,
-    TimeOrigin, Track, TriangleOwned, XyOwned, Zero,
+    Error, Gap, GapWhy, Grow, MarkOwned, NamesOwned, OnOwned, OverOwned, PlaneOwned, PolarOwned, RegionMark, Relation, Role, Rule, Scale,
+    SecondOwned, SeriesOwned, ShadesOwned, Shown, Side, Smith, Symbol, TimeOrigin, Track, TriangleOwned, XyOwned, Zero,
 };
 use eventfull_table_api::{ColumnAt, Region, ValuesOwned};
 
-use crate::sheet::{Sent, Sheet, axis, layer, own, series};
-
-fn number(name: &str, unit: &str, values: Data) -> FieldOwned {
-    FieldOwned {
-        name: name.to_owned(),
-        values: FieldValuesOwned::Number { unit: unit.to_owned(), values },
-    }
-}
-
-fn named(title: &str, names: &[&str]) -> AxisOwned {
-    let names = names.iter().map(|name| (*name).to_owned()).collect();
-    AxisOwned { scale: Scale::Names, names, ..axis(title, "") }
-}
-
-const fn even(start: f64, step: f64, rows: u32) -> Data {
-    Data::Even { start, step, rows }
-}
-
-const fn xy(x: AxisOwned, y: AxisOwned) -> PlaneOwned {
-    PlaneOwned::Xy(XyOwned { x: own(x), y: own(y), right: None, square: false })
-}
-
-const fn pane(plane: PlaneOwned, layers: Vec<LayerOwned>) -> PaneOwned {
-    PaneOwned { plane, layers, share: 1.0 }
-}
+use eventfull_chart_module::{Sent, Sheet, axis, choice, even, layer, names_axis, number, own, pane, series, xy};
 
 /// A number from -1 to 1 for each `i`, all over the range.
 fn noise(i: u32) -> f64 {
@@ -118,15 +93,9 @@ pub fn ladder() -> Sent {
         let mut layer = layer(name, MarkOwned::Arrows(mark), role);
         // a request and its answer are the same exchange
         layer.ids = Some(sheet.whole(frames().map(|frame| frame / 2)));
-        let kind = FieldValuesOwned::Text {
-            texts: kinds.map(str::to_owned).into(),
-            which: even(of.into(), 0.0, frames().count() as u32),
-        };
+        let kind = choice("Frame", kinds, even(of.into(), 0.0, frames().count() as u32));
         let took = sheet.numbers(frames().map(takes));
-        layer.card = vec![
-            FieldOwned { name: "Frame".to_owned(), values: kind },
-            number("On the way", "s", took),
-        ];
+        layer.card = vec![kind, number("On the way", "s", took)];
         layer.click = Some(ClickOwned::Select { table: 0, rows: sheet.whole(frames()) });
         layer
     };
@@ -137,7 +106,7 @@ pub fn ladder() -> Sent {
         folds: vec![Region { from: 0.012, to: 2.499 }],
         ..axis("Time", "s")
     };
-    sheet.chart(vec![pane(xy(named("", &["host", "left arm", "right arm"]), time), layers.into())], &[])
+    sheet.chart(vec![pane(xy(names_axis("", ["host", "left arm", "right arm"]), time), layers.into())], &[])
 }
 
 /// 96 cells of a battery pack from above, in millimetres, each in the colour of its temperature. A click shows its lane.
@@ -309,7 +278,19 @@ pub fn under() -> ve_chart::Chart {
     ve::Chart::new([ve::Pane::new(plane, layers), ve::Pane::new(ve::Smith::in_ohms(50.0), [])])
 }
 
-/// Limits and what was found, over the chart [under] it. A click on a place sets the limit of the supply.
+/// The current of a supply over its limit, in steps. A click on a step sets that limit, where a person allowed it.
+pub fn supply() -> Sent {
+    let mut sheet = Sheet::default();
+    let current = sheet.numbers([0.4, 0.9, 1.3, 1.4, 1.4]);
+    let limits = even(0.5, 0.25, 5);
+    let mut steps = layer("measured", MarkOwned::Points(series(limits, current)), Role::Series(0));
+    steps.card = vec![number("Limit", "A", limits), number("Current", "A", current)];
+    steps.click = Some(ClickOwned::Set { property: 0, unit: "A".to_owned(), values: limits });
+    let plane = xy(axis("Limit", "A"), axis("Current", "A"));
+    sheet.chart(vec![pane(plane, vec![steps])], &[])
+}
+
+/// Limits and what was found, over the chart [under] it. A click on the limit copies it.
 pub fn overlay() -> Sent {
     let mut sheet = Sheet::default();
     let dips = Circles {
@@ -323,7 +304,8 @@ pub fn overlay() -> Sent {
     found.look.size = 9.0;
     let mut limit = layer("limit", MarkOwned::Rule(Rule::Y(0.5)), Role::Fault);
     limit.side = Side::Right;
-    limit.click = Some(ClickOwned::Set { property: 0, unit: "A".to_owned(), values: even(0.5, 0.0, 1) });
+    limit.card = vec![number("Limit", "A", even(0.5, 0.0, 1))];
+    limit.click = Some(ClickOwned::Copy { field: 0 });
     let noise = layer("noise figure", MarkOwned::Circles(dips), Role::Series(2));
     let counted = |unit: &str, scale| CountedOwned { unit: unit.to_owned(), scale, names: 0 };
     let volts = OnOwned::Xy {
@@ -339,7 +321,7 @@ pub fn overlay() -> Sent {
             layers: vec![noise],
         },
     ];
-    sheet.overlay(OverlayOwned { over })
+    sheet.overlay(over)
 }
 
 /// `count` boxes, each with a colour, an id, two lines on its card and a click: as much as a mark can have.
@@ -360,7 +342,7 @@ pub fn many_boxes(count: u32) -> Sent {
     let ticks = sheet.column(ValuesOwned::I64((0..i64::from(count)).map(|i| i * 100_000).collect()));
     boxes.click = Some(ClickOwned::Show { track: Track::Same(3), at: Some(ticks) });
     let time = AxisOwned { scale: Scale::Time(TimeOrigin::Start), ..axis("Time", "s") };
-    let names = named("", &["host", "motor", "gripper", "camera", "lidar"]);
+    let names = names_axis("", ["host", "motor", "gripper", "camera", "lidar"]);
     sheet.chart(vec![pane(xy(time, names), vec![boxes])], &[])
 }
 

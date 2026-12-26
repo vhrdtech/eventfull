@@ -5,7 +5,7 @@
 //! - [Jobs] are the works that run side by side.
 //! - [Talk] runs a work written as one async function, whose waits are the calls of the host.
 //! - [Numbers] gathers the rows that come in, and [share] says how much of a work is done.
-//! - [failed], [unfit], [too_large] and [own_fault] are the errors of steps and readers.
+//! - [failed], [unfit], [too_large] and [own_fault] are the errors of steps, readers and charts.
 #![forbid(unsafe_code)]
 
 mod about;

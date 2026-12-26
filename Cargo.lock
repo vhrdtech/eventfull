@@ -1863,7 +1863,9 @@ version = "0.132.0"
 dependencies = [
  "eventfull_module_api",
  "eventfull_table_api",
+ "exact_units",
  "shrink_wrap",
+ "wire_weaver",
  "ww_api",
  "ww_version",
 ]
@@ -1878,11 +1880,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_chart_module"
+version = "0.132.0"
+dependencies = [
+ "eventfull_chart_api",
+ "eventfull_module_api",
+ "eventfull_module_kit",
+ "eventfull_table_api",
+ "exact_units",
+ "shrink_wrap",
+ "wire_weaver",
+]
+
+[[package]]
 name = "eventfull_chart_trial"
 version = "0.132.0"
 dependencies = [
  "eventfull_chart_api",
  "eventfull_chart_draw",
+ "eventfull_chart_module",
  "eventfull_table_api",
  "eventfull_testalloc",
  "libm",

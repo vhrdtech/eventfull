@@ -31,6 +31,8 @@ pub enum EntryPart {
     Extensions,
     /// The first bytes a reader knows.
     Signatures,
+    /// What a chart is, and what it asks to be offered.
+    Offered,
 }
 
 impl fmt::Display for EntryPart {
@@ -45,6 +47,7 @@ impl fmt::Display for EntryPart {
             Self::Drawn => "drawn settings",
             Self::Extensions => "file extensions",
             Self::Signatures => "first bytes",
+            Self::Offered => "kind or what it asks for",
         })
     }
 }

@@ -16,14 +16,19 @@ wire = "w0.0"
 
 [features]
 # The owned types, the columns as they come and the check of their values, for the author's kit and the host
-std = ["eventfull_module_api/std", "eventfull_table_api/std", "shrink_wrap/std", "ww_api/std", "ww_version/std"]
+std = ["eventfull_module_api/std", "eventfull_table_api/std", "shrink_wrap/std", "ww_api/std", "ww_version/std", "exact_units/std"]
+# `ChartModule`, the contract as an async trait
+local = ["std", "dep:wire_weaver", "eventfull_module_api/local"]
 
 [dependencies]
 # the longest message of a module, and what a text must not have
 eventfull_module_api = { workspace = true }
 # columns of numbers, regions and texts, as steps and readers have them
 eventfull_table_api = { workspace = true }
+# how much of a long work is done
+exact_units = { workspace = true, features = ["shrink_wrap", "dimensionless"] }
 shrink_wrap = { workspace = true }
+wire_weaver = { workspace = true, features = ["std"], optional = true }
 ww_api = { workspace = true }
 # the contract's wire version
 ww_version = { workspace = true }

@@ -5,7 +5,7 @@ use eventfull_chart_api::{
     SecondOwned, Shown, TimeOrigin, VALUE_MAX, VALUE_MIN,
 };
 use eventfull_chart_draw::DrawError;
-use eventfull_chart_trial::{Sent, Sheet, axis, layer, offered, own, pack, series};
+use eventfull_chart_trial::{Change as _, Sent, Sheet, axis, layer, offered, own, pack, series};
 use eventfull_table_api::Region;
 use ve_chart::{Canvas, ChartError, Layout, Palette, Words, describe, svg};
 

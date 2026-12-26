@@ -1,7 +1,7 @@
 # eventfull_module_kit
 
-What the authors' kits of all contracts share: `eventfull_export_module`, `eventfull_step_module` and
-`eventfull_reader_module`. An author uses one of those, which give the names of this crate on.
+What the authors' kits of all contracts share: `eventfull_export_module`, `eventfull_step_module`,
+`eventfull_reader_module` and `eventfull_chart_module`. An author uses one of those, which give the names of this crate on.
 
 - `About`: a module's id, name, version, licence, settings groups and needs. `Level` answers with them for any contract.
 - `Group`: a group of settings, one struct with an id. `describe`, `value` and `read` turn it into bytes and back.
