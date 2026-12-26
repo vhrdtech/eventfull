@@ -43,19 +43,47 @@ impl Seconds {
     }
 }
 
-/// The items a read takes.
-pub(crate) struct Taken {
-    pub ordinals: Range<u64>,
-    /// Items of the span past the limit
+/// What one step of a read did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Step {
+    /// Items it read.
+    pub read: u64,
+    /// Sealed items the next step finds; 0: the read has all there is now, and a run still written may bring more.
+    pub ahead: u64,
+}
+
+/// How far a read of one track has come.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Place {
+    /// The first item read; None before the first step that found one
+    first: Option<u64>,
+    /// The item the next step starts at
+    next: u64,
+    /// Items of the span past the limit, at the last step
     pub left: u64,
 }
 
-/// The sealed items of events track `input` that start in `span`, or all, the first `max` of them.
-pub(crate) fn within<P: PieceSources + Sync>(
+/// The items a step takes.
+pub(crate) struct Taken {
+    pub ordinals: Range<u64>,
+    /// Items within the limit that later steps read
+    ahead: u64,
+}
+
+impl Taken {
+    /// What a step that read these did.
+    pub(crate) fn step(&self) -> Step {
+        Step { read: self.ordinals.end - self.ordinals.start, ahead: self.ahead }
+    }
+}
+
+/// The next `items` sealed items of events track `input` from `place` on that start in `span`, or in all of it, within
+/// the first `max` of them. `place` moves past them.
+pub(crate) fn next<P: PieceSources + Sync>(
     reader: &ChainReader<P>,
     input: &EventsInput,
-    span: Option<TickSpan>,
-    max: usize,
+    (span, max): (Option<TickSpan>, usize),
+    (place, items): (&mut Place, usize),
 ) -> Result<Taken, Error> {
     let sealed = reader.sealed_end(input.track)?.items;
     let reads = reader.event_reads(input.track)?;
@@ -64,10 +92,17 @@ pub(crate) fn within<P: PieceSources + Sync>(
         Some(span) => (reads.lower_bound(span.start().0)?, reads.lower_bound(span.end().0)?),
         None => (first, sealed),
     };
-    let from = from.max(first);
+    let from = place.first.unwrap_or(from.max(first));
     let to = to.min(sealed).max(from);
     let end = to.min(from.saturating_add(max as u64));
-    Ok(Taken { ordinals: from..end, left: to - end })
+    let start = if place.first.is_some() { place.next.min(end) } else { from };
+    let stop = end.min(start.saturating_add(items as u64));
+    if to > from {
+        place.first = Some(from);
+        place.next = stop;
+    }
+    place.left = to - end;
+    Ok(Taken { ordinals: start..stop, ahead: end - stop })
 }
 
 /// Hands the items `taken` of `input` to `f` in order.

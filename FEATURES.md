@@ -5100,6 +5100,14 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Tested: `eventfull_chart_inputs/tests/it/` (exchanges like USB PD, I2C and CAN with known answer times, a load, jitter
     a day into a recording, spans, limits, refusals); unit tests of the matching; `eventfull_field/tests/it/`.
   - Open: messages of tracks on different clocks; stretches a bus was not recorded in; samples for an eye diagram.
+- ✅ **AX-45 chart-inputs-in-steps**
+  - `EdgesRead`, `ExchangeRead` and `BusRead` make the reads of AX-44 a step at a time. A view shows what is read so
+    far, stops between two steps, and goes on with a new reader of the same run as it grows. No item is decoded twice.
+  - `ExchangeRead::exchange` merges and matches the messages anew, so an answer read later still finds its question.
+  - `Words::First` takes the first of several paths that an item holds, as an address of 7 bits or of 10.
+  - `Step` says how many items a step read and how many sealed ones the next finds. The limits are those of AX-44.
+  - Where: `eventfull_chart_inputs/src/take.rs`, `edges.rs`, `exchange.rs`, `bus.rs`.
+  - Tested: `eventfull_chart_inputs/tests/it/steps.rs` (a cut at every place against one read, a run that grows between two steps), `exchange.rs`.
 
 ## Widget API (`API`)
 
