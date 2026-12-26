@@ -125,12 +125,7 @@ impl Tile {
         }
         drop(work);
         let turn: Arc<dyn Turn> = Arc::<Shared>::clone(&self.shared);
-        if let Err(cause) = self.source.push(turn) {
-            let mut work = lock(&self.shared.work);
-            work.is_queued = false;
-            work.waiting = None;
-            work.failure = Some(Arc::new(Failure::Thread(cause)));
-        }
+        self.source.push(turn);
     }
 
     /// What there is to show now.
@@ -237,6 +232,13 @@ impl Turn for Shared {
             }
             Err(failure) => work.failure = Some(Arc::new(failure)),
         }
+    }
+
+    fn fail(&self, cause: &Arc<std::io::Error>) {
+        let mut work = lock(&self.work);
+        work.is_queued = false;
+        work.waiting = None;
+        work.failure = Some(Arc::new(Failure::Thread(Arc::clone(cause))));
     }
 }
 

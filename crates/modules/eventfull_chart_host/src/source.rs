@@ -33,6 +33,8 @@ pub struct Source {
 /// Draws what one tile asks for.
 pub(crate) trait Turn: Send + Sync {
     fn draw(&self, source: &Source);
+    /// There is no thread to draw on.
+    fn fail(&self, cause: &Arc<std::io::Error>);
 }
 
 #[derive(Default)]
@@ -53,17 +55,26 @@ impl Source {
         &self.name
     }
 
-    /// Puts `turn` at the end. An error: there is no thread, and `turn` is not kept.
-    pub(crate) fn push(self: &Arc<Self>, turn: Arc<dyn Turn>) -> std::io::Result<()> {
-        let mut queue = lock(&self.queue);
-        if !queue.has_thread {
-            let source = Arc::clone(self);
-            let thread = std::thread::Builder::new().name("module charts".to_owned());
-            thread.spawn(move || source.draw_all())?;
-            queue.has_thread = true;
+    /// Puts `turn` at the end. Without a thread to draw on, each turn that waits is told so.
+    pub(crate) fn push(self: &Arc<Self>, turn: Arc<dyn Turn>) {
+        let has_thread = {
+            let mut queue = lock(&self.queue);
+            queue.turns.push_back(turn);
+            std::mem::replace(&mut queue.has_thread, true)
+        };
+        if has_thread {
+            return;
         }
-        queue.turns.push_back(turn);
-        Ok(())
+        let source = Arc::clone(self);
+        let thread = std::thread::Builder::new().name("module charts".to_owned());
+        if let Err(cause) = thread.spawn(move || source.draw_all()) {
+            // another tile may have come meanwhile, for the same thread
+            let turns = core::mem::take(&mut *lock(&self.queue)).turns;
+            let cause = Arc::new(cause);
+            for turn in turns {
+                turn.fail(&cause);
+            }
+        }
     }
 
     fn draw_all(&self) {

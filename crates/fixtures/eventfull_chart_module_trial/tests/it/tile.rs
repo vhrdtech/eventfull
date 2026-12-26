@@ -94,9 +94,7 @@ fn a_module_that_hangs_never_holds_the_tile() {
     arrived.recv().unwrap();
     assert!(matches!(tile.show().state, State::Waiting));
     clock.forward(LATE + Duration::from_millis(1));
-    for width in [520.0, 530.0, 540.0] {
-        tile.ask(ask(&info, width));
-    }
+    tile.ask(ask(&info, 520.0));
     let shown = tile.show();
     assert!(shown.state.is_old(), "{:?}", shown.state);
     assert!(Arc::ptr_eq(&first, shown.picture.as_ref().unwrap()));
@@ -105,8 +103,18 @@ fn a_module_that_hangs_never_holds_the_tile() {
     let select = Deed::Select { table: 0, row: 3 };
     assert_eq!(tile.deed(&first, mark(3), &select, &NOW), Ok(select));
     assert_eq!(tile.deed(&first, mark(4), &select, &NOW), Err(Why::Unfit(What::Click)));
+}
 
-    // of the asks meanwhile only the newest is drawn
+#[test]
+fn of_the_asks_that_wait_only_the_newest_is_drawn() {
+    let (gated, open, arrived) = Gated::new();
+    let info = chart("points");
+    let (tile, woken) = tile(Arc::new(gated), &info, &Clock::default());
+    tile.ask(ask(&info, 510.0));
+    arrived.recv().unwrap();
+    for width in [520.0, 530.0, 540.0] {
+        tile.ask(ask(&info, width));
+    }
     open.send(()).unwrap();
     woken.recv().unwrap();
     assert_eq!(arrived.recv().unwrap().view.width, 540.0);

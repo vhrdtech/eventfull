@@ -2,6 +2,7 @@
 
 use core::fmt;
 use core::time::Duration;
+use std::sync::Arc;
 
 use eventfull_chart_api::Refused;
 use eventfull_chart_draw::DrawError;
@@ -26,7 +27,7 @@ pub enum Failure {
     /// The module panicked inside the app.
     Panicked,
     /// The system gave no thread to draw on.
-    Thread(std::io::Error),
+    Thread(Arc<std::io::Error>),
 }
 
 impl Failure {
