@@ -1,6 +1,6 @@
 //! How far a job is behind its inputs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -26,7 +26,8 @@ pub fn lag<R: Runs>(runs: &R, status: &StatusOwned) -> Result<Option<Duration>, 
     if newest.is_empty() {
         return Ok(None);
     }
-    let (left, is_whole) = first_left(runs.after(&status.done)?.reader()?, newest.len())?;
+    let known = newest.iter().map(|(number, _)| *number).collect();
+    let (left, is_whole) = first_left(runs.after(&status.done)?.reader()?, &known)?;
     let tracks = runs.tracks()?;
     let behind = newest.into_iter().filter_map(|(number, newest)| {
         let from = match left.get(&number) {
@@ -40,16 +41,16 @@ pub fn lag<R: Runs>(runs: &R, status: &StatusOwned) -> Result<Option<Duration>, 
     Ok(behind.max())
 }
 
-/// The start of the next item of each track that has one, of `count` tracks at most, and whether every item that is there
-/// was looked at or none is needed any more.
-fn first_left<R>(mut reader: R, count: usize) -> Result<(BTreeMap<TrackNum, Tick>, bool), RunsError>
+/// The start of the next item of each of `tracks` that has one, and whether every item that is there was looked at or none
+/// is needed any more. Another track may have got its first item since the newest ones were asked for: it does not count.
+fn first_left<R>(mut reader: R, tracks: &BTreeSet<TrackNum>) -> Result<(BTreeMap<TrackNum, Tick>, bool), RunsError>
 where
     R: ReadItems<Error: std::error::Error + Send + Sync + 'static>,
 {
     let mut first = BTreeMap::new();
     let mut cx = Context::from_waker(Waker::noop());
     for _ in 0..LOOKS_MAX {
-        if first.len() >= count {
+        if first.len() >= tracks.len() {
             return Ok((first, true));
         }
         // pending: what is there was read, and nobody waits for more
@@ -62,7 +63,7 @@ where
             Some(_) => continue,
             None => return Ok((first, true)),
         };
-        if let Some(start) = start {
+        if let Some(start) = start.filter(|_| tracks.contains(&track)) {
             first.entry(track).or_insert(Tick(start));
         }
     }

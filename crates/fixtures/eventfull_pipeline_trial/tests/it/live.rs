@@ -856,6 +856,21 @@ fn a_job_is_behind_by_the_time_from_its_next_item_to_the_newest() {
 }
 
 #[test]
+fn a_track_whose_newest_item_is_not_known_does_not_hide_the_lag() {
+    const MS: i64 = 1_000_000;
+    let (mut live, into) = (Live::numbers(&["b", "a"]), memory());
+    (10..=20).for_each(|n| live.push(1, n * MS, 1));
+    // the first item of this one came after the newest ones were asked for, and it is the older one
+    live.push(0, 5 * MS, 1);
+    let runs = Known {
+        runs: live.runs(Pressure::Everything, &into),
+        newest: vec![(live.tracks[1].number, Tick(20 * MS))],
+    };
+    let behind = lag(&runs, &StatusOwned::idle()).expect("the runs read");
+    assert_eq!(behind, Some(Duration::from_millis(10)), "from its first item to its newest");
+}
+
+#[test]
 fn a_job_that_cannot_keep_its_looks_leaves_no_run() {
     let (live, into) = (Live::numbers(&["a"]), memory());
     let full = live.runs(Pressure::Everything, &into).with_output(Arc::clone(&into)).with_room(|_| false);
