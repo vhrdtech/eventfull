@@ -469,7 +469,9 @@ impl<C: Carrier> Progress<C> {
 
     /// Whether output of a job that goes on waits for room in the link.
     fn waits_for_room(&self) -> bool {
-        lock(&self.link).full && !self.lock().over
+        // one lock after the other, never both
+        let is_full = lock(&self.link).full;
+        is_full && !self.lock().over
     }
 
     /// Whether all of the output was sent and taken.
