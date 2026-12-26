@@ -265,6 +265,8 @@ serde_json = { version = "1", default-features = false, features = ["std"] }
 ve_alloc_count = { git = "https://github.com/vhrdtech/vhrd_egui", default-features = false }
 # Charts without egui: scales, ticks, marks, a scene, SVG (eventfull_chart_draw)
 ve_chart = { git = "https://github.com/vhrdtech/vhrd_egui", default-features = false }
+# the wheel over a view (eventfull_timeline), read as a chart reads it
+ve_chart_ui = { git = "https://github.com/vhrdtech/vhrd_egui", default-features = false }
 # The lane bodies' wgpu batch (eventfull_gpu): instanced shapes and range columns in one egui paint callback
 ve_gpu = { git = "https://github.com/vhrdtech/vhrd_egui", default-features = false }
 # The lane info window (eventfull_timeline): vhrd_egui's window with the compact header; no fonts or icons

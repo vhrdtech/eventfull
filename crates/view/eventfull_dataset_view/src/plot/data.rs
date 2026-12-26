@@ -33,9 +33,9 @@ pub struct PlotData {
     range: Option<ValueRange>,
 }
 
-/// What a plot needs of one table.
+/// What a plot needs of one table: its rows as they were read, for a painter that places them itself.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct TableData {
+pub struct TableData {
     pub(super) name: String,
     /// The rows read, and how many the table had
     pub(super) rows: Vec<RowIndex>,
@@ -52,7 +52,7 @@ pub(super) struct TableData {
 
 /// One curve of one table, in the unit of its axis.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct CurveData {
+pub struct CurveData {
     pub(super) numbers: Vec<f64>,
     /// How far each may be off, plus and minus; empty without a column that says it
     pub(super) errors: Vec<f64>,
@@ -61,7 +61,61 @@ pub(super) struct CurveData {
     pub(super) factor: f64,
 }
 
+impl TableData {
+    /// The name a legend gives it.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The rows that were read, rising.
+    pub fn rows(&self) -> &[RowIndex] {
+        &self.rows
+    }
+
+    /// The places among [Self::rows], rising, where a line begins anew: rows between were left out.
+    pub fn starts(&self) -> &[usize] {
+        &self.starts
+    }
+
+    /// What lies across, per row read, in the unit of the axis; the rows' own places where the rows do.
+    pub fn across(&self) -> &[f64] {
+        &self.across
+    }
+
+    /// Its curves, in the plot's order.
+    pub fn curves(&self) -> &[CurveData] {
+        &self.curves
+    }
+
+    /// The label of each row read, where the rows lie across and a column names them; else empty.
+    pub fn labels(&self) -> &[Option<String>] {
+        &self.labels
+    }
+}
+
+impl CurveData {
+    /// The value of each row read; not a number where the table has none.
+    pub fn numbers(&self) -> &[f64] {
+        &self.numbers
+    }
+
+    /// How far each may be off, plus and minus; empty without a column that says it.
+    pub fn errors(&self) -> &[f64] {
+        &self.errors
+    }
+}
+
 impl PlotData {
+    /// The tables that were read, in the order given.
+    pub fn tables(&self) -> &[TableData] {
+        &self.tables
+    }
+
+    /// The name and the unit of what lies across; both empty for the rows.
+    pub fn across_named(&self) -> (&str, &Unit) {
+        (&self.across.0, &self.across.1)
+    }
+
     /// Reads what `spec` draws of `tables`, the first the plot's own, those of [PlotSpec::overlay] after it, for a
     /// plot `width` points wide. It may wait for a disk.
     ///
@@ -246,7 +300,7 @@ impl PlotData {
     }
 
     /// The unit of the axis at `side`.
-    pub(super) fn unit(&self, side: Side) -> &Unit {
+    pub fn unit(&self, side: Side) -> &Unit {
         let [left, right] = &self.units;
         match side {
             Side::Left => left,

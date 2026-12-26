@@ -44,6 +44,8 @@ ww_numeric = { workspace = true }
 ww_snapshots = { workspace = true }
 # the play clock, in a browser too (transport.rs)
 web-time = { workspace = true }
+# the wheel's keys, one type for the timeline and for every chart of a host
+ve_chart = { workspace = true }
 
 [dev-dependencies]
 # the test binary's allocator, counting allocations per thread
