@@ -897,6 +897,8 @@ eventfull_time = { git = "https://github.com/vhrdtech/eventfull", features = ["s
 exact_units = { git = "https://github.com/romixlab/exact_units", default-features = false, features = ["std", "shrink_wrap", "counting"] }
 shrink_wrap = { git = "https://github.com/romixlab/shrink_wrap", default-features = false, features = ["std"] }
 ww_api = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false, features = ["std"] }
+# the rate and the type of samples
+ww_tape = { git = "https://github.com/vhrdtech/ww_tape", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 eventfull_pipeline_testkit = { git = "https://github.com/vhrdtech/eventfull" }
@@ -944,6 +946,8 @@ items!(Pulse, Burst, Pause);
 ```
 
 A saved type follows the rules of the section "Change the settings later": add fields only at the end, with a default value, and raise the wire version. Never rename, remove, or retype a field.
+
+An item that holds a text or a list has two types: `Named<'i>`, which borrows the text, and its twin `NamedOwned`, which owns it. The twin is the item. The section "Take a text as a setting" shows both.
 
 The settings are a group, as in a step:
 
@@ -1065,9 +1069,14 @@ You may not see this error with a short recording, because it can fit into one b
 
 ### Close what is open at a gap and at the end
 
-A **gap** is a place where something is missing: the recording paused, items were lost, or the work goes on after a crash. The kit calls `gap` there. Nobody knows what happened in a gap, so do not join things across it. This pipeline closes the open burst and gives no pause.
+A **gap** is a place where something is missing: items or samples were lost, the time of samples makes a step because the recording paused, or another recording begins. The kit calls `gap` there. A pause between items is no gap, because items may come at any time. Nobody knows what happened in a gap, so do not join things across it. This pipeline closes the open burst and gives no pause.
 
 `finish` is called once, when the inputs are over. Put there what is still open, or the last burst is lost. A job that the person stops ends without it, and keeps what was put before.
+
+Two cases need care on a live track:
+
+- **The track goes quiet.** The kit calls your code only when something comes. The last burst stays open until the next pulse, a gap, or the end.
+- **The module crashes.** The app starts it again after the last items it worked off. Your pipeline begins anew with `start`, without a call of `gap`. What was open is lost, and a counter such as `after` begins at 0 again.
 
 <!-- whole: crates/fixtures/eventfull_example_pipeline/src/bursts.rs -->
 ```rust
@@ -1171,10 +1180,10 @@ A mean, a filter, or a Fourier transform needs a fixed number of samples at once
         }
         // an item may still begin at the start of what is open
         let above = self.gate.above.map(|(start, _)| start);
-        if let Some(open) = above.or(self.windows.open()) {
-            out.hold(ABOVE, open)?;
+        match above.or(self.windows.open()) {
+            Some(open) => out.hold(ABOVE, open),
+            None => out.release(ABOVE),
         }
-        Ok(())
     }
 
     fn gap(&mut self, _gap: Gap, out: &mut Outputs) -> Result<()> {
@@ -1186,7 +1195,7 @@ A mean, a filter, or a Fourier transform needs a fixed number of samples at once
 
 Each window has its `start`, its `end`, and its `values`. The first sample you put after the start or after a gap sets the time of the output. Each later one must follow at the planned distance, or the job ends with an error.
 
-`windows.open()` is the start of the oldest window that is not full yet. An item can still begin there, so it goes into `hold`. After a gap the windows begin anew by themselves. The call of `clear` in `gap` also makes `open` forget the time before the gap.
+`windows.open()` is the start of the oldest window that is not full yet. An item can still begin there, so it goes into `hold`. Where nothing is open, `release` takes the last hold back. Without that call the output would stay incomplete from there on, and a live view would wait. After a gap the windows begin anew by themselves. The call of `clear` in `gap` also makes `open` forget the time before the gap.
 
 ### Take a text as a setting
 
@@ -1209,6 +1218,22 @@ pub struct NameSettings<'i> {
     /// fits counts. A line that starts with `#` is a comment.
     pub rules: &'i str,
 }
+```
+
+`Group` is implemented for the twin. `MODEL` still names the type that you wrote, `type_bundle!(crate::NameSettings)`.
+
+The same holds for an item with a text. You write the borrowed type, and `items!`, `gives`, `put`, and `read` take the twin:
+
+<!-- from: crates/fixtures/eventfull_example_pipeline/src/names.rs -->
+```rust
+/// A pulse with a name.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq, Eq))]
+pub struct Named<'i> {
+    /// The name that the rules give it.
+    pub name: &'i str,
+}
+
+items!(NamedOwned);
 ```
 
 A person makes mistakes in a text, and must find them. So an error in a text setting has a **spot**: its line and its column, both counted from 1. An app can then mark the place in its editor. `Error::setting` takes the group, the field, the reason, and the spot.
@@ -1240,7 +1265,9 @@ For the rule `low = x..99` the person sees the reason "A height is a whole numbe
 
 ### Test a pipeline
 
-`check_pipeline` runs a pipeline over a recording that your test makes. It runs it in the app in large batches, then in small ones, and then as a program. Every item and every sample must be the same each time, bit for bit. It gives back what came out, so the same test also compares your numbers.
+`check_pipeline` runs a pipeline over a recording that your test makes. It runs it in the app in large batches, then in small ones, and then as a program. Every item and every sample must be the same each time, bit for bit. It does the same with copies of the recording that miss some items, so your function `gap` is called too. It also stops the job early at many places: what came out until then must be a part of the whole result.
+
+The function gives back what came out, so the same test also compares your numbers.
 
 <!-- from: crates/fixtures/eventfull_example_pipeline/tests/it/bursts.rs -->
 ```rust
@@ -1288,6 +1315,29 @@ fn main() -> ExitCode {
 ```
 
 Do not copy it into the module folder.
+
+One mistake stays hidden from `check_pipeline`. Without a function `gap`, a pipeline joins things over a gap in the same way every time, so nothing differs. Test that with your own numbers. `with_gaps` gives a copy of a recording that misses some items, and its number chooses which ones:
+
+<!-- from: crates/fixtures/eventfull_example_pipeline/tests/it/bursts.rs -->
+```rust
+#[test]
+fn no_burst_goes_on_over_a_gap() {
+    // one long burst, but for the pulses that the copy misses
+    let tape = Tape::new().items("pulses", pulses(1000, 1000)).closed().with_gaps(1);
+    let settings = BurstSettings { pause_max: Micros::new(1_000_000) };
+    let request = job("bursts", &settings, (&tape, &[1]), &[true, true]);
+    let given = linked(&module(), &request, &tape).expect("the job runs");
+    let bursts = given.track("Bursts").read::<Burst>();
+    assert!(bursts.len() > 1, "{bursts:?}");
+    for ((start, end), burst) in &bursts {
+        let whole = (end - start - 10_000) / 50_000 + 1;
+        assert_eq!(i64::from(burst.pulses), whole, "no pulse is missing in the burst at {start}");
+    }
+    assert!(given.track("Pauses").items.is_empty(), "nobody knows how long these pauses are");
+}
+```
+
+Here `linked` runs the job once, in the app. Every burst must have all the pulses that fit between its start and its end, so none of them reaches over a missing pulse.
 
 ### What a first pipeline gets wrong
 

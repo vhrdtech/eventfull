@@ -114,10 +114,10 @@ impl Pipeline for Level {
         }
         // an item may still begin at the start of what is open
         let above = self.gate.above.map(|(start, _)| start);
-        if let Some(open) = above.or(self.windows.open()) {
-            out.hold(ABOVE, open)?;
+        match above.or(self.windows.open()) {
+            Some(open) => out.hold(ABOVE, open),
+            None => out.release(ABOVE),
         }
-        Ok(())
     }
 
     fn gap(&mut self, _gap: Gap, out: &mut Outputs) -> Result<()> {
