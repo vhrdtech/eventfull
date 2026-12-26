@@ -1390,7 +1390,7 @@ fn the_cursor_value_holds_over_random_windows() {
         for _ in 0..60 {
             let span = 120.0 * 10f64.powf(-4.0 * rng.unit());
             let start = rng.unit() * 130.0 - span / 2.0;
-            let (n, d) = p.0.clock().ticks_per_second().parts();
+            let (n, d) = p.0.clock().ticks_per_second().expect("a clock of time").parts();
             let ticks = |s: f64| (s * n as f64 / d as f64).round() as i64;
             let t = ticks(start + span * rng.unit());
             let a = axis(p.0.clock(), start, span, 800.0);

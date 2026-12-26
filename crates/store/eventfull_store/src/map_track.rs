@@ -58,9 +58,10 @@ impl MapTrackWriter {
 impl RunWriter {
     /// Add the map track from clock `from`, added to this run before, to clock `to`, as the next track number; a
     /// `one_way` map converts forward only ([ClockMap::one_way](eventfull_time::ClockMap::one_way)).
-    /// [Refused::UnknownClock] when `from` was not added.
+    /// [Refused::UnknownClock] when `from` was not added, [Refused::MapOfPlaces] when one of the two counts no time.
     pub fn add_map_track(&mut self, from: &Clock, to: ClockKey, one_way: bool) -> Result<MapTrackWriter, StoreError> {
         let clock = self.clock_number(from).ok_or(StoreError::Refused(Refused::UnknownClock { key: from.key() }))?;
+        self.check_mapped([from.key(), to])?;
         let def = map_track_def(self.next_track_number()?, clock, from.key(), to);
         Ok(MapTrackWriter { events: self.add_events_track(&def)?, one_way })
     }

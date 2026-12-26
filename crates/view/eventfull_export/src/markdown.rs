@@ -171,7 +171,7 @@ impl Page<'_> {
         {
             time::utc(at)
         } else {
-            format!("{} s", time::seconds(clock, tick))
+            time::seconds(clock, tick).map_or_else(|| format!("tick {}", tick.0), |s| format!("{s} s"))
         }
     }
 

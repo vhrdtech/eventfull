@@ -68,7 +68,7 @@ pub(crate) fn call_of((kind, a, b, c, x, y): (u8, u8, u8, u8, i8, i8)) -> CallOw
     let file = FileId([b % 2; 32]);
     let item_id = EntryRef::Project(ProjectRef { project: PROJECT, ordinal: u64::from(b % 2) });
     let stretch = Stretch { track, reach: reach(x, y), frontier: frontier(y) };
-    match kind % 23 {
+    match kind % 24 {
         0 => CallOwned::Began(TracksOwned { run: r, tracks }),
         1 => CallOwned::TracksAdded(TracksOwned { run: r, tracks }),
         2 | 3 => CallOwned::Put(PutOwned {
@@ -128,6 +128,28 @@ pub(crate) fn call_of((kind, a, b, c, x, y): (u8, u8, u8, u8, i8, i8)) -> CallOw
                     ItemEditOwned::Delete(DeleteItem { id: item_id }),
                 ],
             })
+        }
+        22 => {
+            let path = |n: u8| {
+                let name = match n % 4 {
+                    0 => "files/a",
+                    1 => "data/a",
+                    2 => "scripts/a",
+                    _ => "settings/a",
+                };
+                name.to_owned()
+            };
+            let put =
+                |path, moved_from| PathEditOwned::Put(PutPathOwned { path, value: crate::paths::typed_value(c, vec![r]), moved_from });
+            let edits = match x.rem_euclid(3) {
+                0 => vec![put(path(b), None)],
+                1 => vec![PathEditOwned::Remove(RemovePathOwned { path: path(b) })],
+                _ => vec![
+                    put(path(b.wrapping_add(1)), Some(path(b))),
+                    PathEditOwned::Remove(RemovePathOwned { path: path(b) }),
+                ],
+            };
+            CallOwned::EditPaths(EditPathsOwned { edits })
         }
         _ => match y % 8 {
             0 => CallOwned::Undo(Undo { of: entry }),

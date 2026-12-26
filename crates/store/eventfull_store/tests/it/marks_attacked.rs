@@ -109,7 +109,7 @@ fn mark_on(store: &Store, mark: EntryRef) -> (ClockRef, Option<ClockKey>) {
 
 /// The rate of the clock that comment `mark` is on; None when it is not known.
 fn rate_of(store: &Store, mark: EntryRef) -> Option<Rate> {
-    store.clock_names().said(mark_on(store, mark).0).map(|(rate, _)| rate)
+    store.clock_names().said(mark_on(store, mark).0).and_then(|(rate, _)| rate)
 }
 
 fn open(path: &Path) -> Store {
@@ -139,11 +139,11 @@ fn a_trimmed_run_shown_again_from_a_copy_keeps_its_clock() {
     Writes::on(2, DEVICE, 9).write(&store);
     store.cut().expect("cut");
     assert_eq!(store.project().trim(1).expect("trims").removed, 1);
-    assert_eq!(rate_of(&store, mark), Some(clock(DEVICE, 9).rate()), "trimmed");
+    assert_eq!(rate_of(&store, mark), clock(DEVICE, 9).rate(), "trimmed");
     let id = eventfull_store::ProjectFile::read_id(&library).expect("an id");
     store.refer(id, "../lib.wwt", false).expect("refers");
     store.put_from(id, first, &[put_track()], None, Aborted::Refuse).expect("shown again");
-    assert_eq!(rate_of(&store, mark), Some(clock(DEVICE, 9).rate()), "shown again");
+    assert_eq!(rate_of(&store, mark), clock(DEVICE, 9).rate(), "shown again");
 }
 
 /// As the last one: the project opens again.
@@ -182,7 +182,7 @@ fn a_comment_brought_back_after_a_trim_knows_its_clock() {
     assert_eq!(store.project().trim(1).expect("trims").removed, 1);
     store.undo_entry(deleted).expect("undoes");
     Writes::on(2, DEVICE, 9).write(&store);
-    assert_eq!(rate_of(&store, mark), Some(clock(DEVICE, 9).rate()));
+    assert_eq!(rate_of(&store, mark), clock(DEVICE, 9).rate());
 }
 
 /// A run over two pieces goes with the second trim.
@@ -199,7 +199,7 @@ fn a_run_trimmed_in_two_steps_leaves_its_clock() {
         assert_eq!(store.project().trim(seq).expect("trims").removed, 1, "in steps");
     }
     assert!(!store.project().state().runs.contains_key(&run), "it left");
-    assert_eq!(rate_of(&store, mark), Some(clock(DEVICE, 9).rate()));
+    assert_eq!(rate_of(&store, mark), clock(DEVICE, 9).rate());
 }
 
 /// A comment on the clock of an unsaved run that is discarded, while a recording made later defines the same clock.
@@ -211,7 +211,7 @@ fn a_comment_on_a_discarded_runs_clock_knows_it() {
     let mark = comment(&store, DEVICE);
     store.discard_run(run).expect("discards");
     Writes::on(2, DEVICE, 9).write(&store);
-    assert_eq!(rate_of(&store, mark), Some(clock(DEVICE, 9).rate()));
+    assert_eq!(rate_of(&store, mark), clock(DEVICE, 9).rate());
 }
 
 /// A run saved without having been shown is no run of the project once it opens again: its data is in the project that the
@@ -239,9 +239,9 @@ fn a_comment_on_the_clock_of_a_run_saved_unshown_knows_it() {
     let run = Writes { storage: Storage::unsaved(), ..Writes::on(1, DEVICE, 9) }.write(&store);
     let mark = comment(&store, DEVICE);
     store.save_run(run).expect("saves");
-    assert_eq!(rate_of(&store, mark), Some(clock(DEVICE, 9).rate()), "saved");
+    assert_eq!(rate_of(&store, mark), clock(DEVICE, 9).rate(), "saved");
     store.close().expect("closes");
-    assert_eq!(rate_of(&open(&path), mark), Some(clock(DEVICE, 9).rate()), "opened again");
+    assert_eq!(rate_of(&open(&path), mark), clock(DEVICE, 9).rate(), "opened again");
 }
 
 /// A comment here on the clock of a library's run, which the library trims away later.
@@ -268,7 +268,7 @@ fn a_comment_on_a_library_clock_knows_it_after_the_library_trims() {
     let store = open(&path);
     // the library's data is gone; another recording has the clock
     Writes::on(3, DEVICE, 9).write(&store);
-    assert_eq!(rate_of(&store, mark), Some(clock(DEVICE, 9).rate()));
+    assert_eq!(rate_of(&store, mark), clock(DEVICE, 9).rate());
 }
 
 /// A clock that no track is on is not in the file. The run taken again defines its key otherwise.
@@ -281,13 +281,13 @@ fn a_comment_does_not_go_to_what_a_run_taken_again_defines() {
     let mark = comment(&store, DEVICE);
     store.close().expect("closes");
     let store = open(&path);
-    assert_eq!(rate_of(&store, mark), Some(clock(DEVICE, 9).rate()), "kept with the comment");
+    assert_eq!(rate_of(&store, mark), clock(DEVICE, 9).rate(), "kept with the comment");
     let mut w = store.reopen(run, options(1, 0)).expect("taken again");
     let number = w.add_clock(&clock(DEVICE, 6)).expect("the key is free");
     let def = common::track(2, number, "later", "b", EventsDef::INSTANTS);
     w.add_events_track(&def).expect("a track").push(Tick(10), Tick(10), 0, b"x").expect("an item");
     w.close(CloseAs::Closed).expect("closes");
-    assert_ne!(rate_of(&store, mark), Some(clock(DEVICE, 6).rate()), "another clock");
+    assert_ne!(rate_of(&store, mark), clock(DEVICE, 6).rate(), "another clock");
 }
 
 /// The run of the last test is taken again. A comment on the clock it defines now can't be told from the first, as both
@@ -317,12 +317,12 @@ fn a_comment_on_a_key_defined_again_is_refused_with_the_reason() {
         "{refused:?}"
     );
     assert_eq!(store.project().state().items.len(), count, "nothing saved");
-    assert_eq!(rate_of(&store, mark), Some(clock(DEVICE, 9).rate()), "the first stays");
+    assert_eq!(rate_of(&store, mark), clock(DEVICE, 9).rate(), "the first stays");
     let other = Writes::on(2, DEVICE, 6).write(&store);
     let mark = comment(&store, store.clock_names().name(run, DEVICE));
     assert_eq!(mark_on(&store, mark).0.run, Some(other), "saved with the other run");
     store.close().expect("closes");
-    assert_eq!(rate_of(&open(&path), mark), Some(clock(DEVICE, 6).rate()));
+    assert_eq!(rate_of(&open(&path), mark), clock(DEVICE, 6).rate());
 }
 
 /// Two runs closed here defined a key differently for no track: a comment by the key alone would mean either.
@@ -427,7 +427,7 @@ fn on_idle_after(end: impl FnOnce(eventfull_store::StoreWriter)) -> Option<Rate>
 #[test]
 #[ignore = "CORE-235: only a close remembers a clock without a track"]
 fn a_comment_on_an_idle_clock_is_no_modules_however_the_recording_ended() {
-    let nine = Some(clock(DEVICE, 9).rate());
+    let nine = clock(DEVICE, 9).rate();
     assert_eq!(on_idle_after(|mut w| _ = w.close(CloseAs::Closed).expect("closes")), nine, "closed");
     assert_eq!(
         on_idle_after(|mut w| _ = w.close(CloseAs::Aborted { why: "test" }).expect("closes")),
@@ -456,7 +456,7 @@ fn a_comment_brought_back_after_a_compact_knows_its_clock() {
         // no undo reaches back over the cut
         assert_eq!(store.undo().is_ok(), !cut);
         if !cut {
-            assert_eq!(rate_of(&store, mark), Some(clock(DEVICE, 9).rate()));
+            assert_eq!(rate_of(&store, mark), clock(DEVICE, 9).rate());
         }
     }
 }
@@ -505,7 +505,7 @@ fn a_trim_moves_no_mark_when_the_project_is_opened_again() {
     store.close().expect("closes");
     let store = open_folder(&path);
     assert_eq!(seen(&store), was);
-    assert_eq!(was.0, (Some(clock(DEVICE, 9).rate()), Some(false)), "no module places it");
+    assert_eq!(was.0, (clock(DEVICE, 9).rate(), Some(false)), "no module places it");
 }
 
 /// Comments on `clocks`, all in one call.

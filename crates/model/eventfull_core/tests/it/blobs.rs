@@ -124,14 +124,14 @@ fn slots_above_the_limits_are_refused() {
 }
 
 #[test]
-fn a_file_states_the_newer_wire_only_for_attachments() {
+fn a_file_states_a_newer_wire_only_for_attachments() {
     assert!(reads_wire(VERSION, Some(WIRE_WITHOUT_BLOBS)), "this build reads the files it writes without them");
     assert!(!reads_wire(WIRE_WITHOUT_BLOBS, Some(VERSION)), "a build before them refuses the others");
     let mut m = ProjectModel::new(PROJECT);
     apply(&mut m, &CallOwned::PutItem(item(Vec::new())));
     assert_eq!(m.wire(), WIRE_WITHOUT_BLOBS);
     apply(&mut m, &put_blob(1));
-    assert_eq!(m.wire(), VERSION);
+    assert_eq!(m.wire(), WIRE_OF_OWNED_CLOCKS);
 }
 
 /// [UserItem] as wire w4.16 wrote it, before [UserItem::attachments].

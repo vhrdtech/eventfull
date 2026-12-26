@@ -85,7 +85,7 @@ impl Marked {
     #[track_caller]
     fn assert_kept(&self, store: &Store, when: &str) {
         for (mark, exponent) in self.marks {
-            assert_eq!(rate_of(store, mark), Some(device(exponent).rate()), "{when}: the comment at 10^{exponent}");
+            assert_eq!(rate_of(store, mark), device(exponent).rate(), "{when}: the comment at 10^{exponent}");
         }
     }
 }
@@ -94,7 +94,7 @@ impl Marked {
 fn rate_of(store: &Store, mark: EntryRef) -> Option<Rate> {
     let state = store.project().state();
     let anchor = state.items.get(&mark).expect("the comment").anchors[0].clock_ref();
-    store.clock_names().said(anchor).map(|(rate, _)| rate)
+    store.clock_names().said(anchor).and_then(|(rate, _)| rate)
 }
 
 fn open(path: &Path) -> Store {
@@ -144,8 +144,8 @@ fn a_mark_on_a_run_that_a_copy_leaves_out_is_on_no_other_clock() {
     marked.assert_kept(&copy("both.wwt", &marked.runs), "both runs copied");
     let [first, second] = marked.marks;
     let one = copy("second.wwt", &marked.runs[1..]);
-    assert_eq!(rate_of(&one, second.0), Some(device(second.1).rate()), "the run copied");
-    assert_eq!(rate_of(&one, first.0), Some(device(first.1).rate()), "the run left out");
+    assert_eq!(rate_of(&one, second.0), device(second.1).rate(), "the run copied");
+    assert_eq!(rate_of(&one, first.0), device(first.1).rate(), "the run left out");
 }
 
 #[test]

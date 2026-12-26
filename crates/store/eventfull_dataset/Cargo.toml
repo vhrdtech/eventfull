@@ -10,22 +10,37 @@ license.workspace = true
 include.workspace = true
 publish = false
 
+# Wire version of what a path under `data/` holds: saved data. A change follows wire_weaver's evolution rules and bumps
+# it (AGENTS.md); `just lint` checks it against api_snapshots/
+[package.metadata.wire_weaver]
+wire = "w1.0"
+
 [features]
 # MemoryTable and MemoryGrid: a sweep and a map made up in memory, which grow, break and count their reads on demand
 fakes = ["dep:libm"]
 
 [dependencies]
 # the number a column is stored as (Element)
-eventfull_core = { workspace = true }
+eventfull_core = { workspace = true, features = ["std"] }
+# the runs and paths a table or a grid is kept in
+eventfull_store = { workspace = true }
 # the clock and the ticks of a time column
 eventfull_time = { workspace = true, features = ["std"] }
 # rows and columns counted in types, a date's unit, and every unit by its symbol
 exact_units = { workspace = true, features = ["std"] }
+# the saved types of `stored`
+shrink_wrap = { workspace = true, features = ["std"] }
+# source_bundle!: their bundle made from the source when the crate compiles, with its ApiHash
+ww_api = { workspace = true, features = ["std"] }
+# a path's typed value and the reference to its type
+ww_tape = { workspace = true, features = ["std"] }
+ww_version = { workspace = true, features = ["std"] }
 # the made-up sweep, the same bits on every PC
 libm = { workspace = true, optional = true }
 
 [dev-dependencies]
 eventfull_dataset = { workspace = true, features = ["fakes"] }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

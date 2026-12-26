@@ -33,7 +33,7 @@ pub(crate) const WIDTH_DIGITS: Fineness = Fineness::Digits(3);
 ///
 /// `point` is the time one point of the screen covers: the fraction has milliseconds, and as many groups of three
 /// digits more as tell two points apart. Without it the fraction writes the tick exactly. It is never finer than the
-/// clock counts. A clock whose rate has no grid gives the tick's number, "tick 12". Writing it allocates nothing.
+/// clock counts. A clock whose rate has no grid, or that counts places, gives the tick's number, "tick 12". Writing it allocates nothing.
 pub fn clock_time(clock: &Clock, t: Tick, point: Option<FloatSecs>) -> impl fmt::Display + '_ {
     fmt::from_fn(move |f| {
         let Some(g) = Grid::of(clock) else {

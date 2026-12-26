@@ -54,6 +54,8 @@ pub enum ClockError {
     RateNotRational,
     /// The resolution is under one tick (`resolution · rate < 1`), or the product can't be formed.
     ResolutionUnderTick,
+    /// A clock that counts places has no rate and no resolution.
+    PlacesRate,
 }
 
 impl fmt::Display for ClockError {
@@ -61,6 +63,7 @@ impl fmt::Display for ClockError {
         match self {
             Self::RateNotRational => f.write_str("clock rate is not a fraction of two u64"),
             Self::ResolutionUnderTick => f.write_str("clock resolution is under one tick"),
+            Self::PlacesRate => f.write_str("a clock that counts places has no rate and no resolution"),
         }
     }
 }
@@ -75,21 +78,49 @@ impl core::error::Error for ClockError {}
 pub struct Clock {
     key: ClockKey,
     origin: ClockOrigin,
+    /// None for a clock that counts places ([Clock::places])
+    pace: Option<Pace>,
+    label: String,
+}
+
+/// How a clock counts time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Pace {
     rate: Rate,
     resolution: Resolution,
     /// `rate` as a fraction, for the integer conversions.
     per_second: Ratio64,
-    label: String,
 }
 
 impl Clock {
+    /// What a format that must have a rate holds for a clock that counts places: a filler, never a rate.
+    pub const PLACES_RATE: Rate = Rate::new(Magnitude::ONE);
+    /// As [Self::PLACES_RATE], for the resolution.
+    pub const PLACES_RESOLUTION: Resolution = Resolution::new(Magnitude::ONE);
+
+    /// A clock that counts places in an order, such as the rows of a table, and no time. It has no rate and no
+    /// resolution, and no map leads to or from it. Its origin is [ClockOrigin::Free].
+    pub fn places(key: ClockKey, label: String) -> Self {
+        Self { key, origin: ClockOrigin::Free, pace: None, label }
+    }
+
+    /// Whether it counts time: all but a clock of [Self::places] do.
+    pub fn counts_time(&self) -> bool {
+        self.pace.is_some()
+    }
+
     /// A clock, refused where the rate is not a fraction of two `u64`s or the resolution is under one tick.
     pub fn new(key: ClockKey, origin: ClockOrigin, rate: Rate, resolution: Resolution, label: String) -> Result<Self, ClockError> {
         let per_second = rate.to_ratio64().ok_or(ClockError::RateNotRational)?;
         if !resolution_ok(rate.magnitude(), resolution.magnitude()) {
             return Err(ClockError::ResolutionUnderTick);
         }
-        Ok(Self { key, origin, rate, resolution, per_second, label })
+        Ok(Self {
+            key,
+            origin,
+            pace: Some(Pace { rate, resolution, per_second }),
+            label,
+        })
     }
 
     /// A clock whose resolution is one tick.
@@ -112,19 +143,19 @@ impl Clock {
         self.origin
     }
 
-    /// Ticks per second.
-    pub fn rate(&self) -> Rate {
-        self.rate
+    /// Ticks per second; none for a clock that counts places.
+    pub fn rate(&self) -> Option<Rate> {
+        self.pace.map(|p| p.rate)
     }
 
-    /// Shortest step the clock tells apart.
-    pub fn resolution(&self) -> Resolution {
-        self.resolution
+    /// Shortest step the clock tells apart; none for a clock that counts places.
+    pub fn resolution(&self) -> Option<Resolution> {
+        self.pace.map(|p| p.resolution)
     }
 
-    /// Ticks per second as a fraction of two `u64`s.
-    pub fn ticks_per_second(&self) -> Ratio64 {
-        self.per_second
+    /// Ticks per second as a fraction of two `u64`s; none for a clock that counts places.
+    pub fn ticks_per_second(&self) -> Option<Ratio64> {
+        self.pace.map(|p| p.per_second)
     }
 
     /// A name for people.
@@ -138,9 +169,9 @@ impl Clock {
         Self { key, ..self }
     }
 
-    /// `ticks` in seconds, exactly; `None` past `i128`.
+    /// `ticks` in seconds, exactly; `None` past `i128`, as here below for a clock that counts places.
     pub fn seconds(&self, ticks: Ticks) -> Option<Exact<Second>> {
-        let (num, den) = self.per_second.parts();
+        let (num, den) = self.ticks_per_second()?.parts();
         Exact::checked_new(i128::from(ticks.0).checked_mul(i128::from(den))?, u128::from(num))
     }
 
@@ -148,7 +179,7 @@ impl Clock {
     pub fn ticks_in(&self, s: Exact<Second>, r: Rounding) -> Option<Ticks> {
         let f = s.get();
         let (neg, num, den) = (f.is_negative(), f.abs().numer()?, f.denom()?);
-        let (rn, rd) = self.per_second.parts();
+        let (rn, rd) = self.ticks_per_second()?.parts();
         let n = i128::try_from(num.checked_mul(u128::from(rn))?).ok()?;
         let d = i128::try_from(den.checked_mul(u128::from(rd))?).ok()?;
         let q = div_round(if neg { n.checked_neg()? } else { n }, d, r)?;
@@ -158,7 +189,7 @@ impl Clock {
     /// `tick` in seconds from tick 0, rounded to the digits the clock's resolution gives (`12.35 ms` on a 32 kHz
     /// crystal); `None` past `i128`.
     pub fn display(&self, tick: Tick, r: Rounding) -> Option<Rounded<Second>> {
-        self.seconds(Ticks(tick.0))?.rounded_to(self.resolution, r)
+        self.seconds(Ticks(tick.0))?.rounded_to(self.resolution()?, r)
     }
 
     /// `ticks` in seconds rounded to a whole number of `10^decade` seconds, for a ruler level.
@@ -200,6 +231,18 @@ mod tests {
         );
         let crystal = Resolution::new(Magnitude::ratio(1, 32_768));
         assert!(Clock::new(ClockKey(1), ClockOrigin::Free, rate, crystal, "ns".to_owned()).is_ok());
+    }
+
+    #[test]
+    fn a_clock_of_places_has_no_time() {
+        let rows = Clock::places(ClockKey(1), "rows".to_owned());
+        assert!(!rows.counts_time());
+        assert_ne!(rows, clock(1, 1), "no clock of one tick a second");
+        assert_eq!((rows.rate(), rows.resolution(), rows.ticks_per_second()), (None, None, None));
+        assert_eq!(rows.seconds(Ticks(5)), None);
+        assert_eq!(rows.ticks_in(Exact::<Second>::int(1), Rounding::Floor), None);
+        assert!(rows.display(Tick(5), Rounding::NearestEven).is_none());
+        assert!(rows.display_at(Ticks(5), 0, Rounding::NearestEven).is_none());
     }
 
     #[test]

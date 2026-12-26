@@ -1,13 +1,16 @@
 //! Why a table or a grid is refused, or a read of it failed.
 
 use std::fmt;
+use std::sync::Arc;
+
+use eventfull_store::StoreError;
 
 use crate::{CellCount, ColumnIndex, RowCount};
 
 /// Why a table or a grid is refused, or a read of it failed. It is of that table alone: others read on.
 ///
 /// Its text is for a person, without the table's name, which the caller has: `no column "loss"`. A later version adds
-/// cases, the store's refusal first.
+/// cases.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DatasetError {
@@ -65,6 +68,26 @@ pub enum DatasetError {
     },
     /// What is stored contradicts itself, and how: `the run it names is not in this project`.
     Damaged(String),
+    /// The store refused, or failed to read or write.
+    Store(StoreFailure),
+}
+
+/// An error of the store, shared. Two are equal when they are the same one: an I/O error has no other equality.
+#[derive(Debug, Clone)]
+pub struct StoreFailure(pub Arc<StoreError>);
+
+impl PartialEq for StoreFailure {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for StoreFailure {}
+
+impl From<StoreError> for DatasetError {
+    fn from(e: StoreError) -> Self {
+        Self::Store(StoreFailure(Arc::new(e)))
+    }
 }
 
 impl fmt::Display for DatasetError {
@@ -82,8 +105,16 @@ impl fmt::Display for DatasetError {
             Self::TooWide { has, max } => write!(f, "{has} columns or axes, {max} at most"),
             Self::Axis { axis, why } => write!(f, "axis {axis:?}: {why}"),
             Self::Damaged(how) => write!(f, "damaged: {how}"),
+            Self::Store(e) => e.0.fmt(f),
         }
     }
 }
 
-impl std::error::Error for DatasetError {}
+impl std::error::Error for DatasetError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Store(e) => Some(&*e.0),
+            _ => None,
+        }
+    }
+}

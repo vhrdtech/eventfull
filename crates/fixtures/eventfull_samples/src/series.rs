@@ -120,7 +120,7 @@ fn magnitude((num, den): (u32, u32)) -> Magnitude {
 
 /// The tick of `clock` nearest `s` seconds.
 fn tick_of(clock: &Clock, s: f64) -> Tick {
-    let (n, d) = clock.ticks_per_second().parts();
+    let (n, d) = clock.ticks_per_second().expect("a clock of time").parts();
     Tick((s * n as f64 / d as f64).round() as i64)
 }
 
@@ -135,7 +135,7 @@ fn write_series<T: Sample + Send + Sync + 'static>(
     mut fill: impl FnMut(&mut dyn FnMut(Option<(Option<f64>, (u32, u32))>, &[T]) -> Result<(), SampleError>) -> Result<(), SampleError>,
 ) -> Result<(), SampleError> {
     // ticks per sample, exact: 48 kHz is 62 500/3 ns
-    let (n, d) = clock.ticks_per_second().parts();
+    let (n, d) = clock.ticks_per_second().expect("a clock of time").parts();
     let period = d.checked_mul(u64::from(rate_hz)).and_then(|den| Ratio64::new(n, den)).ok_or(SampleError::Empty)?;
     let mut w = crate::run_file(dir, RunOptions::deterministic())?;
     let number = w.add_clock(clock)?;

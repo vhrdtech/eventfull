@@ -55,7 +55,8 @@ use crate::{Refused, StoreError};
 pub struct ClockSaid {
     /// Its name in memory: the key itself for the first.
     pub name: ClockKey,
-    pub rate: Rate,
+    /// Its ticks a second; none for a clock that counts places.
+    pub rate: Option<Rate>,
     pub origin: ClockOrigin,
     /// The runs that define it so, in the order they came, those without bytes left among them.
     pub runs: Vec<RunId>,
@@ -155,7 +156,7 @@ pub(crate) enum Came {
 }
 
 /// What a clock is, as a run says it: its key, rate and origin.
-pub(crate) type Said = (ClockKey, Rate, ClockOrigin);
+pub(crate) type Said = (ClockKey, Option<Rate>, ClockOrigin);
 
 /// What a run says of clocks, for [ClockNames::of].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -423,8 +424,9 @@ impl ClockNames {
         self.key(name) != name
     }
 
-    /// The rate and origin of the clock that `clock`, as it is saved, means; None when it is not known or no run defines it.
-    pub fn said(&self, clock: ClockRef) -> Option<(Rate, ClockOrigin)> {
+    /// The rate, none where it counts places, and the origin of the clock that `clock`, as it is saved, means; None when it
+    /// is not known or no run defines it.
+    pub fn said(&self, clock: ClockRef) -> Option<(Option<Rate>, ClockOrigin)> {
         let name = self.resolve(clock)?;
         let of_key = self.keys.get(&clock.key)?;
         of_key.clocks.iter().find(|c| c.name == name).map(|c| (c.rate, c.origin))
@@ -514,7 +516,7 @@ pub(crate) fn removed_clocks(runs: &[RunId], says: &[Arc<RunSays>]) -> Vec<KeptC
     let removed = says.iter().filter(|s| gone.contains(&s.run));
     let kept = |s: &'_ Arc<RunSays>| {
         let (run, by_module) = (s.run, s.by_module);
-        let of = |&(key, rate, origin): &Said| KeptClock { run, key, rate, origin, by_module };
+        let of = |said: &Said| KeptClock::new(run, *said, by_module);
         s.said().iter().map(of).collect::<Vec<_>>()
     };
     removed.flat_map(kept).collect()
@@ -523,9 +525,7 @@ pub(crate) fn removed_clocks(runs: &[RunId], says: &[Arc<RunSays>]) -> Vec<KeptC
 /// The clocks of run `run`, of definitions `d`, as they are kept for when it is gone.
 pub(crate) fn clocks_of(run: RunId, d: &Described) -> impl Iterator<Item = KeptClock> + '_ {
     let by_module = d.by_module();
-    d.clocks
-        .values()
-        .map(move |c| KeptClock { run, key: c.key(), rate: c.rate(), origin: c.origin(), by_module })
+    d.clocks.values().map(move |c| KeptClock::new(run, (c.key(), c.rate(), c.origin()), by_module))
 }
 
 #[cfg(test)]
@@ -552,7 +552,7 @@ mod tests {
     fn says(n: u8, came: u64, by_module: bool, clocks: &[(u64, i8)]) -> RunSays {
         let clocks = clocks
             .iter()
-            .map(|&(key, exp)| (ClockKey(key), Rate::new(Magnitude::pow10(exp)), ClockOrigin::Boot));
+            .map(|&(key, exp)| (ClockKey(key), Some(Rate::new(Magnitude::pow10(exp))), ClockOrigin::Boot));
         RunSays {
             run: run(n),
             by_module,
@@ -655,7 +655,11 @@ mod tests {
         let names = ClockNames::of(&[again, says(2, 2, false, &[(7, 9), (7, 6)]), first]);
         let of_first = ClockRef { key: KEY, run: Some(run(1)) };
         assert_eq!(names.name(run(1), KEY), KEY, "what the run says itself");
-        assert_eq!(names.said(of_first).map(|(rate, _)| rate), Some(Rate::new(Magnitude::pow10(6))), "the first kept");
+        assert_eq!(
+            names.said(of_first).map(|(rate, _)| rate),
+            Some(Some(Rate::new(Magnitude::pow10(6)))),
+            "the first kept"
+        );
         assert_eq!(names.own(run(1), ClockKey(9)), None, "the second place is not read");
         assert_eq!(names.saved(KEY).run, Some(run(2)), "the run that means the clock by the key");
     }

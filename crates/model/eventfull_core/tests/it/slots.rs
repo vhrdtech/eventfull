@@ -32,6 +32,7 @@ pub(crate) fn kept_clock(run: RunId) -> KeptClock {
         rate: Rate::new(exact_units::Magnitude::pow10(9)),
         origin: ClockOrigin::Boot,
         by_module: false,
+        places: false,
     }
 }
 
@@ -49,6 +50,9 @@ fn assert_alike(a: &ProjectModel, b: &ProjectModel, what: &str) {
     for id in a.state.items.keys().chain(b.state.items.keys()) {
         assert_eq!(a.item_version(*id), b.item_version(*id), "{what}: version of {id:?}");
         assert_eq!(a.credit_of(*id), b.credit_of(*id), "{what}: credit of {id:?}");
+    }
+    for path in ["files/a", "data/a", "scripts/a", "settings/a"] {
+        assert!(a.path_versions(path).eq(b.path_versions(path)), "{what}: versions of {path}");
     }
 }
 
@@ -262,7 +266,7 @@ fn a_prune_takes_a_closed_run_out_with_its_slots() {
     let kept = KeptClocks { clocks: vec![kept_clock(run)], trimmed: true };
     assert_eq!(m.state.kept, BTreeMap::from([(run, kept)]), "the clock named stays");
     assert!(m.changed_slots(at).contains(&SlotKey::Clocks(run)), "the writer puts that it was trimmed");
-    assert_eq!(m.wire(), VERSION, "an older reader would lose them");
+    assert_eq!(m.wire(), WIRE_OF_OWNED_CLOCKS, "an older reader would lose them");
     assert!(m.slots().iter().all(|(k, _)| k.run() != Some(run)), "no slot of the run is left");
     assert!(m.changed_slots(at).contains(&SlotKey::Run(run)), "the writer deletes the run's slots");
     assert_alike(&m, &ProjectModel::from_slots(m.project, through_bytes(&m)).expect("from slots"), "after the prune");
@@ -272,6 +276,20 @@ fn a_prune_takes_a_closed_run_out_with_its_slots() {
         Err(Refusal::Missing(Missing::Run(run))),
         "an entry of it refused"
     );
+}
+
+/// The clock of a table's rows is kept as one without a rate, and a build that would take it for a time refuses the file.
+#[test]
+fn a_kept_clock_of_places_is_no_time() {
+    let run = crate::round_trip::run(9);
+    let mut m = begun();
+    let rows = KeptClock::new(run, (ClockKey(1), None, ClockOrigin::Free), false);
+    let named = CallOwned::PutItem(comment(m.next_place(), None, "on a row"));
+    m.apply_keeping(Tick(1), ACTOR, &named, &[rows]).expect("a comment");
+    let read = ProjectModel::from_slots(m.project, through_bytes(&m)).expect("from slots");
+    let clocks = &read.state.kept.get(&run).expect("kept").clocks;
+    assert_eq!(clocks.iter().map(KeptClock::time_rate).collect::<Vec<_>>(), [None]);
+    assert_eq!((m.wire(), read.wire()), (VERSION, VERSION));
 }
 
 /// The clock kept of a run stays while an item names it or an undo would bring one back that does, and one is kept once,

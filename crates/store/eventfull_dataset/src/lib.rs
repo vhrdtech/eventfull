@@ -7,6 +7,7 @@
 //!   [ColumnFacts] say a column's range.
 //! - [HeldTable]: a table whose rows are in memory: a cut through a grid, a difference of two tables, a paste.
 //! - [GridSource]: a grid to read: its [Axis]es, its quantity, and its cells by [CellBox].
+//! - [stored]: what a project keeps at a path under `data/`: the run with the cells, the columns and the conditions.
 //! - [RowSet]: rows picked, as few ranges as they need.
 //!
 //! # Rows
@@ -34,14 +35,17 @@ mod held;
 mod memory;
 mod model;
 mod page;
+mod read;
 mod rows;
 mod source;
+pub mod stored;
 mod unit;
 mod values;
+mod write;
 
 pub use condition::{Condition, ConditionValue, Conditions};
 pub use counts::{CellCount, ColumnIndex, ColumnPlace, GridCell, PlaceIndex, RowCount, RowIndex};
-pub use error::DatasetError;
+pub use error::{DatasetError, StoreFailure};
 pub use facts::{ColumnFacts, Order};
 pub use grid::{AXES_MAX, Axis, AxisPlace, CellBox, GridSource, Parts, Places, Quantity, ReadPart};
 pub use held::HeldTable;

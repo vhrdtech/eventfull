@@ -141,6 +141,23 @@ pub(crate) fn every_call() -> Vec<CallOwned> {
             parts: 2,
         }),
         CallOwned::DropBlobs(DropBlobsOwned { hashes: vec![ContentHash([8; 32])] }),
+        CallOwned::EditPaths(EditPathsOwned {
+            edits: vec![
+                PathEditOwned::Put(PutPathOwned {
+                    path: "files/new.csv".into(),
+                    value: PathValueOwned {
+                        content: PathContentOwned::Blob(PathBlobOwned {
+                            blob: BlobRef { hash: ContentHash([8; 32]), len: 40 },
+                            media_type: Some("text/csv".into()),
+                        }),
+                        runs: vec![run(1)],
+                        blobs: vec![BlobRef { hash: ContentHash([9; 32]), len: 4 }],
+                    },
+                    moved_from: Some("files/old.csv".into()),
+                }),
+                PathEditOwned::Remove(RemovePathOwned { path: "files/old.csv".into() }),
+            ],
+        }),
     ]
 }
 
@@ -195,6 +212,7 @@ fn method_of(call: &CallOwned) -> &'static str {
         CallOwned::GapFrom(_) => "gap_from",
         CallOwned::PutBlob(_) => "put_blob",
         CallOwned::DropBlobs(_) => "drop_blobs",
+        CallOwned::EditPaths(_) => "edit_paths",
         CallOwned::Unknown(_) => "",
     }
 }

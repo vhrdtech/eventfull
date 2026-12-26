@@ -184,7 +184,7 @@ fn unit(def: &TrackDefOwned) -> String {
 
 fn rate(def: &TrackDefOwned, clock: Option<&Clock>) -> String {
     match (&def.kind, clock) {
-        (TrackKindOwned::Series(g), Some(clock)) => sample_rate(clock, Period::new(g.period)),
+        (TrackKindOwned::Series(g), Some(clock)) => sample_rate(clock, Period::new(g.period)).unwrap_or_default(),
         _ => String::new(),
     }
 }

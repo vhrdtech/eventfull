@@ -3,6 +3,7 @@
 
 mod attach;
 mod attachments;
+mod blob_parts;
 mod bytes;
 mod catalogue;
 mod chains;
@@ -12,6 +13,7 @@ mod chunk_list;
 mod claims;
 mod clock_maps;
 mod common;
+mod common_paths;
 mod compact;
 mod contain;
 mod coverage;
@@ -52,6 +54,9 @@ mod module_mark;
 mod open_reads;
 mod overlay;
 mod owners;
+mod paths;
+mod paths_carry;
+mod paths_typed;
 mod piece_files;
 #[cfg(unix)]
 mod procs;
@@ -91,6 +96,7 @@ mod through;
 mod timeline;
 mod timeline_series;
 mod times_apart;
+mod undo_kinds;
 mod unlisted_blocks;
 mod unsaved;
 mod unsaved_moves;

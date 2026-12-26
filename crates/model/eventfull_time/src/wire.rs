@@ -72,15 +72,16 @@ fn validate_map(m: &impl Segments) -> Result<(), shrink_wrap::Error> {
 }
 
 impl Clock {
-    /// The clock as a wire record.
-    pub fn to_def(&self) -> ClockDef<'_> {
-        ClockDef {
+    /// The clock as a wire record; refused for one that counts places, which has no rate to record
+    /// ([ClockError::PlacesRate]).
+    pub fn to_def(&self) -> Result<ClockDef<'_>, ClockError> {
+        Ok(ClockDef {
             key: self.key(),
             origin: self.origin(),
-            rate: self.rate(),
-            resolution: self.resolution(),
+            rate: self.rate().ok_or(ClockError::PlacesRate)?,
+            resolution: self.resolution().ok_or(ClockError::PlacesRate)?,
             label: self.label(),
-        }
+        })
     }
 
     /// The clock of a wire record, refused where [Clock::new] refuses it.
@@ -118,15 +119,18 @@ impl ClockMap {
 }
 
 #[cfg(feature = "std")]
-impl From<&Clock> for ClockDefOwned {
-    fn from(c: &Clock) -> Self {
-        Self {
-            key: c.key(),
-            origin: c.origin(),
-            rate: c.rate(),
-            resolution: c.resolution(),
-            label: c.label().into(),
-        }
+impl TryFrom<&Clock> for ClockDefOwned {
+    type Error = ClockError;
+
+    /// Refused as [Clock::to_def].
+    fn try_from(c: &Clock) -> Result<Self, ClockError> {
+        c.to_def().map(|def| Self {
+            key: def.key,
+            origin: def.origin,
+            rate: def.rate,
+            resolution: def.resolution,
+            label: def.label.into(),
+        })
     }
 }
 

@@ -14,9 +14,10 @@ use ww_version::FullVersionOwned;
 
 use crate::blobs::{DropBlobs, StoredBlob};
 use crate::ids::{ClockRef, RunId, TrackId};
+use crate::paths::EditPaths;
 use crate::user::{ActorDef, ActorId, UserItem};
 #[cfg(feature = "std")]
-use crate::{blobs::DropBlobsOwned, user::ActorDefOwned, user::UserItemOwned};
+use crate::{blobs::DropBlobsOwned, paths::EditPathsOwned, user::ActorDefOwned, user::UserItemOwned};
 use eventfull_time::{ClockKey, ClockOrigin, ClockSpan, MapSegment, Rate, Tick, TickSpan};
 
 /// One project: 16 random bytes given when it is created, new for a project saved under another name.
@@ -277,6 +278,11 @@ pub enum Call<'i> {
     /// Bytes no item and no undo needs, gone from the project file.
     #[since = "w4.17"]
     DropBlobs(DropBlobs<'i>),
+
+    // A call about the project, on the project track
+    /// Values put at paths and removed from them by one entry, so one undo takes them all back.
+    #[since = "w4.19"]
+    EditPaths(EditPaths<'i>),
 }
 
 /// User items one entry changes, in order and all or none, at most [EDIT_ITEMS_MAX](crate::EDIT_ITEMS_MAX). A new item
@@ -667,10 +673,34 @@ pub struct Compact<'i> {
 pub struct KeptClock {
     pub run: RunId,
     pub key: ClockKey,
+    /// Of a clock that counts places 1, a filler and no rate: [KeptClock::time_rate].
     pub rate: Rate,
     pub origin: ClockOrigin,
     /// A module made the run: its clocks are a module's still.
     pub by_module: bool,
+    /// It counts places, not time ([Clock::places](eventfull_time::Clock::places)).
+    #[default = false]
+    #[since = "w4.19"]
+    pub places: bool,
+}
+
+impl KeptClock {
+    /// Clock `key` of `run` as a project keeps it, `rate` none for one that counts places.
+    pub fn new(run: RunId, (key, rate, origin): (ClockKey, Option<Rate>, ClockOrigin), by_module: bool) -> Self {
+        Self {
+            run,
+            key,
+            rate: rate.unwrap_or(eventfull_time::Clock::PLACES_RATE),
+            origin,
+            by_module,
+            places: rate.is_none(),
+        }
+    }
+
+    /// Its ticks a second; none for a clock that counts places.
+    pub fn time_rate(&self) -> Option<Rate> {
+        (!self.places).then_some(self.rate)
+    }
 }
 
 /// A mirror at `path` of tracks of the project: the whole file when none, else these and always the project track

@@ -27,14 +27,16 @@ use crate::entry::Actor;
 use crate::entry::{
     AttachOwned, CallOwned, CutOwned, DeleteItem, DropMapSegment, EditItemsOwned, EndMirrorOwned, EntryRef, EntryTrack, EvictedOwned,
     Eviction, FactRef, FileId, Frontier, Gap, HeadRef, ItemEditOwned, KeepOwned, KeptClock, Pin, ProjectId, ProjectRef, PruneTrack,
-    PutItemsOwned, PutMapSegment, PutOwned, Reach, Redo, RelinkOwned, RunOnly, SetMirrorOwned, Stretch, Undo, Unpin, WithdrawOwned,
+    PutItemsOwned, PutMapSegment, PutOwned, Reach, RelinkOwned, RunOnly, SetMirrorOwned, Stretch, Unpin, WithdrawOwned,
 };
 use crate::ids::{ClockRef, ContentHash, RunId, TrackId};
 use crate::layers::Made;
+use crate::paths::{KnownPaths, PathKey, PathValueOwned};
 use crate::project::{Limit, Missing, Refusal, UserRefusal};
 use crate::refs::{AbsorbedState, Contributed, Foreign, ReferenceState};
 use crate::slots::EntryMark;
 use crate::stretches::cut_again;
+use crate::undo_kinds::UndoKinds;
 use crate::user::{
     ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDefOwned, ActorId, AnchorOwned, CLIP_EFFECTS_MAX, CLIP_NAME_BYTES_MAX, CLIP_SOURCES_MAX,
     ClipOwned, ClipSource, EDIT_ITEMS_MAX, OnOwned, PUT_ITEMS_MAX, Place, TAG_BYTES_MAX, TAGS_MAX, TEXT_BYTES_MAX, UserItemOwned,
@@ -79,6 +81,8 @@ pub struct ProjectState {
     /// The clocks that entries of this project named by a run, by run, kept for when the run is gone
     /// ([Entry::clocks](crate::Entry::clocks)). Those of the projects beneath are theirs: [ProjectModel::kept_clocks] has all.
     pub kept: BTreeMap<RunId, KeptClocks>,
+    /// What each path holds ([EditPaths](crate::EditPaths)); a removed one is not here.
+    pub paths: BTreeMap<String, PathValueOwned>,
 }
 
 /// One run of a [ProjectState].
@@ -253,6 +257,7 @@ pub(crate) enum Subject {
     File(FileId),
     Mirror(String),
     Reference(ProjectId),
+    Path(PathKey),
 }
 
 /// One entry applied.
@@ -314,6 +319,8 @@ pub struct ProjectModel {
     pub(crate) carried_items: BTreeMap<EntryRef, CarriedItem>,
     /// The next ordinal of each track when the model started from slots: an entry below it is not held.
     pub(crate) horizon: BTreeMap<EntryTrack, u64>,
+    /// The names of the paths, and the versions of them the slots carry.
+    pub(crate) paths: KnownPaths,
     /// Clocks not kept for want of room ([Self::kept_clocks_over]).
     pub(crate) clocks_over: u64,
 }
@@ -354,6 +361,7 @@ impl ProjectModel {
             carried: BTreeMap::new(),
             carried_items: BTreeMap::new(),
             horizon: BTreeMap::new(),
+            paths: KnownPaths::default(),
             clocks_over: 0,
         }
     }
@@ -490,32 +498,19 @@ impl ProjectModel {
     /// The undo `actor` makes next: of its newest edit in force, in file order across every track. An edit is an
     /// entry with an inverse that is not an undo or a redo; a revert is one. None when it has no edit in force.
     pub fn undo_next(&self, actor: ActorId) -> Option<CallOwned> {
-        self.order
-            .iter()
-            .rev()
-            .filter(|at| self.entries.get(at).is_some_and(|a| a.actor == actor))
-            .find(|at| self.is_edit(**at) && self.in_force(**at))
-            .map(|of| CallOwned::Undo(Undo { of: *of }))
+        self.undo_step(actor, UndoKinds::NONE).map(|s| s.call)
     }
 
     /// The redo `actor` makes next: of its newest undo in force made after its last edit in force. None when an edit
     /// of its own came after its undos, or it undid nothing.
     pub fn redo_next(&self, actor: ActorId) -> Option<CallOwned> {
-        for at in self.order.iter().rev() {
-            let Some(a) = self.entries.get(at).filter(|a| a.actor == actor) else {
-                continue;
-            };
-            if !self.in_force(*at) {
-                continue;
-            }
-            if matches!(a.call, CallOwned::Undo(_)) {
-                return Some(CallOwned::Redo(Redo { of: *at }));
-            }
-            if self.is_edit(*at) {
-                return None;
-            }
-        }
-        None
+        self.redo_step(actor, UndoKinds::NONE).map(|s| s.call)
+    }
+
+    /// The entries of `actor` in force, the newest first, in file order across every track.
+    pub(crate) fn edits_back(&self, actor: ActorId) -> impl Iterator<Item = EntryRef> + '_ {
+        let of = move |at: &EntryRef| self.entries.get(at).is_some_and(|a| a.actor == actor);
+        self.order.iter().rev().copied().filter(of).filter(|at| self.in_force(*at))
     }
 
     /// The entry that last put user item `id`, its version: the newest entry in force that changed it. None for an
@@ -620,7 +615,7 @@ impl ProjectModel {
     }
 
     /// Whether entry `at` is an edit: it has an inverse and is not an undo or a redo.
-    fn is_edit(&self, at: EntryRef) -> bool {
+    pub(crate) fn is_edit(&self, at: EntryRef) -> bool {
         self.entries
             .get(&at)
             .is_some_and(|a| !a.inverse.is_empty() && !matches!(a.call, CallOwned::Undo(_) | CallOwned::Redo(_)))
@@ -644,6 +639,9 @@ impl ProjectModel {
         }
         if let CallOwned::EditItems(e) = call {
             return self.edit_items(at, e);
+        }
+        if let CallOwned::EditPaths(e) = call {
+            return self.edit_paths(e);
         }
         if let Some(r) = self.user_call(call) {
             return r;
@@ -839,7 +837,9 @@ impl ProjectModel {
     }
 
     fn delete_run(&mut self, run: RunId) -> Applied {
-        if self.state.puts.range(facts_of(run)).next().is_some() || self.state.pins.keys().any(|(_, r)| *r == run) {
+        let of_path = self.paths_of_run(run).next().is_some();
+        let put = self.state.puts.range(facts_of(run)).next().is_some();
+        if of_path || put || self.state.pins.keys().any(|(_, r)| *r == run) {
             return Err(Refusal::Shown { run });
         }
         let r = self.run(run)?;
@@ -1445,6 +1445,7 @@ pub(crate) fn subjects(at: EntryRef, call: &CallOwned, inverse: &[CallOwned]) ->
         CallOwned::Unpin(u) => vec![Subject::Pin(u.track, u.run)],
         CallOwned::Reference(r) => vec![Subject::Reference(r.project)],
         CallOwned::Dereference(d) => vec![Subject::Reference(d.project)],
+        CallOwned::EditPaths(_) => call.path_edits().iter().filter_map(|e| Some(Subject::Path(PathKey::of(e.path()?)))).collect(),
         _ => Vec::new(),
     }
 }

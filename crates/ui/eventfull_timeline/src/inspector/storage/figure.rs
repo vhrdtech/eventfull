@@ -66,13 +66,13 @@ impl Pen<'_> {
 
     /// `ticks` in seconds.
     pub(super) fn seconds(&self, ticks: f64) -> Option<FloatSecs> {
-        Some(FloatSecs::of(ticks / per_second(self.clock?)))
+        Some(FloatSecs::of(ticks / per_second(self.clock?)?))
     }
 }
 
-fn per_second(clock: &Clock) -> f64 {
-    let (num, den) = clock.ticks_per_second().parts();
-    num as f64 / den as f64
+fn per_second(clock: &Clock) -> Option<f64> {
+    let (num, den) = clock.ticks_per_second()?.parts();
+    Some(num as f64 / den as f64)
 }
 
 /// `bytes` as a label writes them.

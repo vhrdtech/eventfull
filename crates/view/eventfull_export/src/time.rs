@@ -13,10 +13,10 @@ const SECONDS_CHARS_MAX: usize = 40;
 const NS_PER_S: i128 = 1_000_000_000;
 const S_PER_DAY: i128 = 86_400;
 
-/// Ticks per second of `clock` as `num / den`.
-fn rate(clock: &Clock) -> (i128, i128) {
-    let (num, den) = clock.ticks_per_second().parts();
-    (i128::from(num), i128::from(den))
+/// Ticks per second of `clock` as `num / den`; none for a clock that counts places.
+fn rate(clock: &Clock) -> Option<(i128, i128)> {
+    let (num, den) = clock.ticks_per_second()?.parts();
+    Some((i128::from(num), i128::from(den)))
 }
 
 /// A time since the Unix epoch: its whole second, and the nanoseconds past it.
@@ -32,13 +32,13 @@ fn split(ns: i128) -> Option<SinceEpoch> {
 
 /// `tick` of a clock counted from the Unix epoch, as a time since it; none past `i64` seconds.
 pub(crate) fn since_epoch(clock: &Clock, tick: Tick) -> Option<SinceEpoch> {
-    let (num, den) = rate(clock);
+    let (num, den) = rate(clock)?;
     split(i128::from(tick.0) * den * NS_PER_S / num)
 }
 
-/// Decimals that tell ticks of `clock` apart: the fewest whose step is no longer than one tick.
-fn decimals(clock: &Clock) -> u32 {
-    let (num, den) = rate(clock);
+/// Decimals that tell ticks of a clock of `num / den` ticks a second apart: the fewest whose step is no longer than one
+/// tick.
+fn decimals((num, den): (i128, i128)) -> u32 {
     let (mut d, mut step) = (0, den);
     while step < num && d < 19 {
         step *= 10;
@@ -48,10 +48,10 @@ fn decimals(clock: &Clock) -> u32 {
 }
 
 /// `tick` of `clock` in seconds from its tick 0, to the fewest decimals that tell its ticks apart, trailing zeros dropped: [parse_seconds] reads the
-/// same tick back.
-pub fn seconds(clock: &Clock, tick: Tick) -> String {
-    let (num, den) = rate(clock);
-    let d = decimals(clock);
+/// same tick back. None on a clock that counts places.
+pub fn seconds(clock: &Clock, tick: Tick) -> Option<String> {
+    let (num, den) = rate(clock)?;
+    let d = decimals((num, den));
     let scale = 10_i128.pow(d);
     let scaled = div_round(i128::from(tick.0) * den * scale, num);
     let sign = if scaled < 0 { "-" } else { "" };
@@ -62,7 +62,7 @@ pub fn seconds(clock: &Clock, tick: Tick) -> String {
         out.push('.');
         out.push_str(digits.trim_end_matches('0'));
     }
-    out
+    Some(out)
 }
 
 /// The tick of `clock` nearest to `text` seconds; none for text that is no decimal number, or a time past the clock's
@@ -81,7 +81,7 @@ pub fn parse_seconds(clock: &Clock, text: &str) -> Option<Tick> {
         value = value.checked_mul(10)?.checked_add(i128::from(b - b'0'))?;
     }
     let scale = 10_i128.checked_pow(u32::try_from(part.len()).ok()?)?;
-    let (num, den) = rate(clock);
+    let (num, den) = rate(clock)?;
     let tick = div_round(value.checked_mul(num)?, scale.checked_mul(den)?);
     i64::try_from(if negative { -tick } else { tick }).ok().map(Tick)
 }
@@ -128,12 +128,12 @@ mod tests {
         for rate in [1_u64, 32_768, 3_000_000, 1_000_000_000] {
             let c = clock(Magnitude::ratio(rate, 1));
             for t in [i64::MIN / 2, -32_769, -1, 0, 1, 7, 32_767, 1_000_000_007, i64::MAX / 2] {
-                let text = seconds(&c, Tick(t));
+                let text = seconds(&c, Tick(t)).expect("a clock of time");
                 assert_eq!(parse_seconds(&c, &text), Some(Tick(t)), "{rate} Hz, {text}");
             }
         }
         let ns = clock(Magnitude::pow10(9));
-        assert_eq!(seconds(&ns, Tick(-1_500_000_000)), "-1.5");
+        assert_eq!(seconds(&ns, Tick(-1_500_000_000)).as_deref(), Some("-1.5"));
         for bad in ["", "-", ".5", "1.5.0", "1e3", " 1", "1,5"] {
             assert_eq!(parse_seconds(&ns, bad), None, "{bad:?}");
         }

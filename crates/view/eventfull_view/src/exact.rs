@@ -62,9 +62,9 @@ pub fn group3(k: u32) -> u32 {
 }
 
 impl Grid {
-    /// The grid of `clock`; `None` where its unit passes `i128`.
+    /// The grid of `clock`; `None` where its unit passes `i128`, and for a clock that counts places.
     pub fn of(clock: &Clock) -> Option<Self> {
-        let (num, den) = clock.ticks_per_second().parts();
+        let (num, den) = clock.ticks_per_second()?.parts();
         Self::of_rate(i128::from(num), i128::from(den))
     }
 

@@ -63,8 +63,9 @@ impl core::error::Error for EpochError {}
 /// link, from the new epoch's clock to the previous one: `b = b0 + a` from `a = 0` on, slope 1, error 0.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EpochChain {
-    rate: Rate,
-    resolution: Resolution,
+    /// None where the first clock counts places: no epoch follows it
+    rate: Option<Rate>,
+    resolution: Option<Resolution>,
     epochs: Vec<Epoch>,
 }
 
@@ -145,7 +146,7 @@ impl EpochChain {
 
     /// `w` in seconds from the first epoch's tick 0, exactly; `None` past `i128`.
     pub fn seconds(&self, w: WideTick) -> Option<Exact<Second>> {
-        let (num, den) = self.rate.to_ratio64()?.parts();
+        let (num, den) = self.rate?.to_ratio64()?.parts();
         Exact::checked_new(w.0.checked_mul(i128::from(den))?, u128::from(num))
     }
 

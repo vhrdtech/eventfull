@@ -3,12 +3,15 @@
 //! Each is a value of the project's attachments track ([ATTACHMENTS_TRACK], a bytes track of the project's own),
 //! synced before the [PutBlob](eventfull_core::Call::PutBlob) entry that says where it lies. A crash between the two
 //! leaves a value no entry names: never read, and left out by the next compact. The track is defined by the first put,
-//! and the project track then states this build's wire version, so a file that never held an attachment stays as an
+//! and the project track then states a newer wire version, so a file that never held an attachment stays as an
 //! older build wrote it.
 
 use std::collections::BTreeSet;
 
-use eventfull_core::{Actor, BlobRef, CallOwned, ContentHash, DropBlobsOwned, EntryRef, EntryTrack, ItemEditOwned, StoredBlob, VERSION};
+use eventfull_core::{
+    Actor, BlobRef, CallOwned, ContentHash, DropBlobsOwned, EntryRef, EntryTrack, ItemEditOwned, StoredBlob, WIRE_OF_OWNED_CLOCKS,
+    WireVersion,
+};
 use shrink_wrap::prelude::*;
 use ww_tape::bytes_track::{BytesOptions, ValueError, ValueId};
 use ww_tape::{BlockKind, ClockNum, ItemNum, Items, TapeReader, TrackDefOwned, TrackKind, TrackRepeat, TrackSpec};
@@ -109,6 +112,11 @@ fn unneeded(w: &Written) -> Vec<BlobRef> {
 }
 
 impl ProjectInner {
+    /// The bytes one attachment may take in this project.
+    pub(crate) fn attachment_bytes_max(&self) -> exact_units::Bytes<u64> {
+        self.options.attachments.each
+    }
+
     /// Store `bytes` as an attachment, once: see [Store::put_attachment](crate::Store::put_attachment).
     pub(crate) fn put_attachment(&self, bytes: &[u8]) -> Result<BlobRef, StoreError> {
         let AttachmentLimits { each, total } = self.options.attachments;
@@ -239,7 +247,7 @@ impl ProjectInner {
     /// entry that says so.
     fn store_value(&self, mux: &TapeMux<RunTapes>, w: &mut Written, blob: BlobRef, bytes: &[u8]) -> Result<StoredBlob, StoreError> {
         let tracks = self.tracks.ok_or(StoreError::Refused(Refused::ReadOnly))?;
-        self.state_wire(mux, w)?;
+        self.state_wire(mux, w, WIRE_OF_OWNED_CLOCKS)?;
         let track = mux.define_track(attachments_track(tracks.clock)).map_err(StoreError::Mux)?;
         let mut values = mux.bytes(track, BytesOptions::default()).map_err(StoreError::Mux)?;
         let id = values.begin(self.options.wall_now().0).map_err(StoreError::Mux)?;
@@ -261,17 +269,17 @@ impl ProjectInner {
         dropping && self.ring().is_none_or(|r| r.tapes.file().is_none())
     }
 
-    /// State this build's wire version on the project track, once, before the first thing an older reader would lose
-    /// bytes by: such a reader refuses the file from then on.
-    pub(super) fn state_wire(&self, mux: &TapeMux<RunTapes>, w: &mut Written) -> Result<(), StoreError> {
-        if w.wire == VERSION {
+    /// State `wire` or a newer one on the project track, before the first thing an older reader would lose bytes by: such
+    /// a reader refuses the file from then on.
+    pub(super) fn state_wire(&self, mux: &TapeMux<RunTapes>, w: &mut Written, wire: WireVersion) -> Result<(), StoreError> {
+        if w.wire >= wire {
             return Ok(());
         }
         let tracks = self.tracks.ok_or(StoreError::Refused(Refused::ReadOnly))?;
-        let project = mux.define_track(project_track(tracks.clock, VERSION)).map_err(StoreError::Mux)?;
+        let project = mux.define_track(project_track(tracks.clock, wire)).map_err(StoreError::Mux)?;
         assert_eq!(project, tracks.project, "a track defined again keeps its number");
         mux.put_definitions(&[project]).map_err(StoreError::Mux)?;
-        w.wire = VERSION;
+        w.wire = wire;
         Ok(())
     }
 

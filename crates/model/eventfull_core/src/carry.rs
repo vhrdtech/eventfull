@@ -14,12 +14,13 @@ use crate::entry::{CallOwned, EntryRef, EntryTrack, FactRef, ItemEditOwned, SetM
 use crate::ids::ClockRef;
 use crate::layers::Made;
 use crate::model::{CutState, ManualSegment, ProjectModel, PutState, RunState, Subject, subjects};
+use crate::paths::versions_by;
 use crate::project::Missing;
 use crate::refs::{AbsorbedState, ReferenceState};
 use crate::slots::{
     AbsorbedSlotOwned, ClocksSlotOwned, CutSlotOwned, EntryMark, HeadSlot, ItemSlotOwned, ItemVersionOwned, KeptOwned, MirrorsSlotOwned,
-    NextSlot, PinKey, PinSlot, PutShowsOwned, PutSlotOwned, ReferenceSlotOwned, RunSegmentKey, RunSlotOwned, RunTrackKey, SegmentKey,
-    SegmentSlot, SlotKey, SlotOwned, TrackPage, TrackSlotOwned, TracksSlotOwned,
+    NextSlot, PathVersionKey, PinKey, PinSlot, PutShowsOwned, PutSlotOwned, ReferenceSlotOwned, RunSegmentKey, RunSlotOwned, RunTrackKey,
+    SegmentKey, SegmentSlot, SlotKey, SlotOwned, TrackPage, TrackSlotOwned, TracksSlotOwned,
 };
 use crate::user::UserItemOwned;
 use eventfull_time::Tick;
@@ -77,6 +78,7 @@ impl ProjectModel {
             CallOwned::Prune(p) => keys.extend(p.runs.iter().flatten().chain(&p.forgets).map(|run| SlotKey::Clocks(*run))),
             CallOwned::Compact(c) => keys.extend(c.forgets.iter().map(|run| SlotKey::Clocks(*run))),
             CallOwned::DropBlobs(d) => keys.extend(d.hashes.iter().map(|h| SlotKey::Blob(*h))),
+            CallOwned::EditPaths(_) => keys.extend(versions_by(root, call).map(SlotKey::PathVersion)),
             _ => {}
         }
         keys
@@ -142,6 +144,8 @@ impl ProjectModel {
                 let kept = self.state.kept.get(&run)?;
                 SlotOwned::Clocks(ClocksSlotOwned { clocks: kept.clocks.clone(), trimmed: kept.trimmed })
             }
+            SlotKey::Path(key) => SlotOwned::Path(self.path_slot(key)?),
+            SlotKey::PathVersion(k) => SlotOwned::PathVersion(self.path_version_slot(k)?),
             SlotKey::Unknown(_) => return None,
         })
     }
@@ -173,6 +177,12 @@ impl ProjectModel {
         keys.extend(self.state.absorbed.keys().map(|p| SlotKey::Absorbed(*p)));
         keys.extend(self.state.blobs.keys().map(|h| SlotKey::Blob(*h)));
         keys.extend(self.state.kept.keys().map(|run| SlotKey::Clocks(*run)));
+        for (subject, entries) in &self.touched {
+            if let Subject::Path(path) = subject {
+                keys.insert(SlotKey::Path(*path));
+                keys.extend(entries.iter().map(|by| SlotKey::PathVersion(PathVersionKey { path: *path, by: *by })));
+            }
+        }
         keys.into_iter().filter_map(|k| Some((k, self.slot(k)?))).collect()
     }
 
@@ -193,6 +203,7 @@ impl ProjectModel {
         if let Some((_, key)) = tracks.into_iter().find(|(run, _)| !runs.contains(run)) {
             return Err(key);
         }
+        m.order_path_versions();
         m.horizon = m.next.clone();
         m.remerge();
         Ok(m)
@@ -274,7 +285,7 @@ impl ProjectModel {
     }
 
     /// The edit entry `at` takes back or brings back, along its chain of undos, redos and reverts; `at` for an edit.
-    fn edit_root(&self, at: EntryRef) -> Option<EntryRef> {
+    pub(crate) fn edit_root(&self, at: EntryRef) -> Option<EntryRef> {
         let mut x = at;
         while let Some(of) = self.call_and_inverse(x)?.0.of() {
             x = of;
@@ -461,6 +472,8 @@ impl ProjectModel {
             (SlotKey::Absorbed(project), SlotOwned::Absorbed(a)) => {
                 self.state.absorbed.insert(project, AbsorbedState { runs: a.runs.into_iter().collect() });
             }
+            (SlotKey::Path(key), SlotOwned::Path(p)) => self.take_path(key, p)?,
+            (SlotKey::PathVersion(k), SlotOwned::PathVersion(v)) => self.take_path_version(k, v)?,
             _ => return None,
         }
         Some(())
@@ -513,6 +526,7 @@ fn slot_of(subject: &Subject) -> SlotKey {
         Subject::File(file) => SlotKey::File(*file),
         Subject::Mirror(_) => SlotKey::Mirrors,
         Subject::Reference(project) => SlotKey::Reference(*project),
+        Subject::Path(key) => SlotKey::Path(*key),
     }
 }
 

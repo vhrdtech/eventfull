@@ -1353,7 +1353,7 @@ fn the_labelled_level_holds_anywhere_on_the_clock() {
             Orientation::Vertical
         };
         let start = ((rng.unit() - 0.5) * 3e18) as i64;
-        let (num, den) = c.ticks_per_second().parts();
+        let (num, den) = c.ticks_per_second().expect("a clock of time").parts();
         let ticks_per_s = num as f64 / den as f64;
         let mut seen: Vec<(Option<Rung>, i64)> = Vec::new();
         for k in 0..97 {
@@ -1366,7 +1366,7 @@ fn the_labelled_level_holds_anywhere_on_the_clock() {
         assert!(
             seen.len() <= 1,
             "{o:?}, {span_s:e} s over {len:.0} pt, {:?} {:?}: {seen:?}",
-            c.ticks_per_second().parts(),
+            c.ticks_per_second().expect("a clock of time").parts(),
             c.origin()
         );
     }

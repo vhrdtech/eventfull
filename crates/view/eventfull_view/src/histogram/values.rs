@@ -53,7 +53,7 @@ pub struct TrackValues {
     track: TrackId,
     quantity: Quantity,
     decoder: TrackDecoder,
-    tick: FloatSecs,
+    tick: Option<FloatSecs>,
     /// The next item to read.
     next: u64,
     /// The start of the item before `next`, for a gap.
@@ -65,13 +65,15 @@ impl TrackValues {
     /// The values of `quantity` of track `track` of run `run`, none read yet: its items decoded by `decoder`, their
     /// times counted by `clock`.
     pub fn new((run, track): (RunId, TrackId), quantity: Quantity, decoder: TrackDecoder, clock: &Clock) -> Self {
-        let (per, seconds) = clock.ticks_per_second().parts();
         Self {
             run,
             track,
             quantity,
             decoder,
-            tick: FloatSecs::of(seconds as f64 / per as f64),
+            tick: clock.ticks_per_second().map(|rate| {
+                let (per, seconds) = rate.parts();
+                FloatSecs::of(seconds as f64 / per as f64)
+            }),
             next: 0,
             last_start: None,
             distribution: Distribution::default(),
@@ -128,12 +130,12 @@ impl TrackValues {
             }
             Quantity::Duration | Quantity::Gap => {
                 let gap = self.quantity == Quantity::Gap;
-                let tick = self.tick.get();
+                let tick = self.tick.map(FloatSecs::get);
                 let (mut next, mut last) = (self.next, self.last_start);
                 reads.scan(ordinals, false, |b| {
                     for (k, (&start, &end)) in b.starts.iter().zip(b.ends).enumerate() {
                         let ticks = if gap { last.map(|l| start - l) } else { Some(end - start) };
-                        batch.extend(ticks.map(|t| (t as f64 * tick, b.first + k as u64)));
+                        batch.extend(ticks.zip(tick).map(|(t, tick)| (t as f64 * tick, b.first + k as u64)));
                         last = Some(start);
                     }
                     next = b.first + b.starts.len() as u64;

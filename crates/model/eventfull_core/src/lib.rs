@@ -19,6 +19,7 @@ mod map_track;
 mod media;
 #[cfg(feature = "std")]
 mod model;
+mod paths;
 mod project;
 #[cfg(feature = "std")]
 mod refs;
@@ -26,6 +27,8 @@ mod run;
 mod slots;
 #[cfg(feature = "std")]
 mod stretches;
+#[cfg(feature = "std")]
+mod undo_kinds;
 mod user;
 mod wire;
 
@@ -59,6 +62,10 @@ pub use media::{
     Frame, FrameType, KEY_PATH, Key, MediaRef, MediaStream, PACKET_PADDING, PACKET_PATH, Packet, Ratio32, SideData, SoundParams,
     StreamKind, StreamMedia, StreamParams, StreamSetup, VideoParams,
 };
+pub use paths::{
+    EDIT_PATHS_MAX, EditPaths, MEDIA_TYPE_BYTES_MAX, PATH_BYTES_MAX, PATH_EDIT_BYTES_MAX, PATH_NAMED_MAX, PATH_VALUE_BYTES_MAX, PathBlob,
+    PathContent, PathEdit, PathFault, PathKey, PathRefusal, PathRoot, PathValue, PutPath, RemovePath,
+};
 pub use project::{Limit, Missing, Refusal, UserRefusal};
 pub use run::{
     COVERS_PARTS_MAX, ChainEntry, ChainRef, ChunkVerdictKind, ChunkVerdictRecord, CoversPartsRefused, Declared, FeedStretch,
@@ -66,9 +73,9 @@ pub use run::{
     RepeatedSequence, RunDescribe, RunRecord, StoreNote, TrackRead, Unfolded,
 };
 pub use slots::{
-    AbsorbedSlot, ClocksSlot, CutSlot, EntryMark, HeadSlot, ItemSlot, ItemVersion, Kept, MirrorsSlot, NextSlot, PinKey, PinSlot, PutShows,
-    PutSlot, ReferenceSlot, RunSegmentKey, RunSlot, RunTrackKey, SLOT_PATH, SegmentKey, SegmentSlot, Slot, SlotKey, TrackPage, TrackSlot,
-    TracksSlot,
+    AbsorbedSlot, ClocksSlot, CutSlot, EntryMark, HeadSlot, ItemSlot, ItemVersion, Kept, MirrorsSlot, NextSlot, PathSlot, PathVersionKey,
+    PathVersionSlot, PinKey, PinSlot, PutShows, PutSlot, ReferenceSlot, RunSegmentKey, RunSlot, RunTrackKey, SLOT_PATH, SegmentKey,
+    SegmentSlot, Slot, SlotKey, TrackPage, TrackSlot, TracksSlot,
 };
 pub use user::{
     ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDef, ActorId, ActorKind, Anchor, CLIP_EFFECTS_MAX, CLIP_NAME_BYTES_MAX, CLIP_PATH,
@@ -105,6 +112,10 @@ pub use media::{
 #[cfg(feature = "std")]
 pub use model::{CutState, ManualSegment, ProjectModel, ProjectState, PutState, RunState, UNDO_DEPTH_MAX, add_eviction};
 #[cfg(feature = "std")]
+pub use paths::{
+    EditPathsOwned, PathBlobOwned, PathContentOwned, PathEditOwned, PathValueOwned, PathVersion, PutPathOwned, RemovePathOwned,
+};
+#[cfg(feature = "std")]
 pub use refs::{AbsorbedState, ReferenceState};
 #[cfg(feature = "std")]
 pub use run::{
@@ -113,9 +124,11 @@ pub use run::{
 };
 #[cfg(feature = "std")]
 pub use slots::{
-    AbsorbedSlotOwned, ClocksSlotOwned, CutSlotOwned, ItemSlotOwned, ItemVersionOwned, KeptOwned, MirrorsSlotOwned, PutShowsOwned,
-    PutSlotOwned, ReferenceSlotOwned, RunSlotOwned, SlotOwned, TrackSlotOwned, TracksSlotOwned,
+    AbsorbedSlotOwned, ClocksSlotOwned, CutSlotOwned, ItemSlotOwned, ItemVersionOwned, KeptOwned, MirrorsSlotOwned, PathSlotOwned,
+    PathVersionSlotOwned, PutShowsOwned, PutSlotOwned, ReferenceSlotOwned, RunSlotOwned, SlotOwned, TrackSlotOwned, TracksSlotOwned,
 };
+#[cfg(feature = "std")]
+pub use undo_kinds::{UndoKind, UndoKinds, UndoStep};
 #[cfg(feature = "std")]
 pub use user::{
     ActorDefOwned, AnchorOwned, ClipOwned, CommentOwned, DrawingOwned, GradeOwned, LabelOwned, MarkerOwned, OnOwned, ShapeOwned,
@@ -139,7 +152,8 @@ pub const VERSION: WireVersion = ww_api::wire_version!();
 
 /// The wire version a [type_ref] states: the oldest that reads whatever these types hold but a blob.
 ///
-/// A project that holds blobs ([Call::PutBlob]) states [VERSION] on its project track. One that never did stays readable
+/// A project that holds blobs ([Call::PutBlob]) states [WIRE_OF_OWNED_CLOCKS] on its project track, one with paths
+/// ([Call::EditPaths]) [VERSION]. One that never did stays readable
 /// by a build of this version. A later revision that older readers can't take moves this up, or is stated as blobs are.
 pub const WIRE_WITHOUT_BLOBS: WireVersion = WireVersion::new(4, 16);
 
@@ -323,4 +337,8 @@ pub trait Project {
     /// Bytes gone from the project file. Only the store writes it.
     #[since = "w4.17"]
     fn drop_blobs(drop: DropBlobs<'i>) -> Result<EntryRef, Refusal>;
+    /// Values put at paths and removed from them, one entry. Refused past [EDIT_PATHS_MAX], for a path or a value that
+    /// breaks a rule of paths ([PathFault]), or a run that is hidden; then none is changed.
+    #[since = "w4.19"]
+    fn edit_paths(edit: EditPaths<'i>) -> Result<EntryRef, Refusal>;
 }

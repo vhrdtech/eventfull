@@ -477,6 +477,7 @@ fn kept_clock(run: u64, key: u64, exponent: i8) -> eventfull_core::KeptClock {
         rate: eventfull_time::Rate::new(ww_tape::Magnitude::pow10(exponent)),
         origin: eventfull_time::ClockOrigin::Boot,
         by_module: false,
+        places: false,
     }
 }
 

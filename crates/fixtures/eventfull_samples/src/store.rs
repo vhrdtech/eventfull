@@ -1779,7 +1779,7 @@ impl LargeStore {
         let mut w = store.begin_run(&record(), eventfull_store::RunOptions::deterministic())?;
         let clock = ns_clock()?;
         let number = w.add_clock(&clock)?;
-        let (n, d) = clock.ticks_per_second().parts();
+        let (n, d) = clock.ticks_per_second().ok_or(SampleError::Empty)?.parts();
         let period = d
             .checked_mul(u64::from(PHASE_RATE_HZ))
             .and_then(|den| Ratio64::new(n, den))

@@ -14,6 +14,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Store::edit_paths` puts, moves and removes named values of a project by one entry, which one undo takes back (CORE-236).
+- `Store::path_value`, `paths_below` and `path_versions` read a path, list a folder by pages and tell older versions (CORE-236).
+- `Store::blob_writer` and `blob_reader` put and read bytes in parts (CORE-237).
+- `ProjectModel::undo_kinds`, `undo_step` and `redo_step`: the kinds of an entry, and an undo that steps over some (CORE-239).
+- `Clock::places`: a clock that counts places in an order, not time (CORE-236).
+- `eventfull_dataset::stored`: the saved description of a table or grid at a path under `data/` (DATA-1).
+- A feed that brings a clock of places is refused, `ClockRefused::Places` (CORE-236).
+- Wire `w4.19` of `eventfull_core`: `Call::EditPaths`; older builds refuse a file with a path (CORE-236).
 - A guide for authors of step and reader modules, with an example of each (`docs/modules.md`, MOD-16).
 - `eventfull_step_module`: a step as one async function that takes rows, gives rows and says how far it is (DATA-9).
 - `eventfull_reader_module`: a reader as one async function that asks for bytes and gives rows (DATA-10).
@@ -156,6 +164,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Breaking: `Clock::rate`, `resolution` and `ticks_per_second` are `None` for a clock that counts places (CORE-236).
+- Breaking: `Clock::to_def` and `ClockDefOwned` from a clock are refused for one that counts places (CORE-236).
+- Breaking: `sample_rate` of `eventfull_view` and `time::seconds` of `eventfull_export` give an `Option` (CORE-236).
+- A map from or to a clock that counts places is refused as `Refused::MapOfPlaces` (CORE-236).
+- Breaking: `CallOwned::wire` tells the oldest wire a file taking the call may state, in place of `needs_newest_wire` (CORE-236).
 - Results of two inputs are named by the input's dimension, `(file=ice.wav)`, its key only where needed (CORE-111).
 - `eventfull_export_module::Module` answers the module level by its `module()`, no longer by itself (MOD-14).
 - Core wire `w4.18`, stated by files whose runs own their clocks: older builds refuse those (CORE-235).

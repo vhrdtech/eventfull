@@ -161,10 +161,11 @@ impl fmt::Debug for IconLane {
     }
 }
 
-/// The ticks between two icons `spacing_px` points apart on `axis` of `clock`: the least of 1, 2 or 5 times a power
-/// of ten that is at least that far; none where it passes i64.
+/// The ticks between two icons `spacing_px` points apart on `axis` of `clock`.
+///
+/// The least of 1, 2 or 5 times a power of ten that is at least that far; none where it passes i64, and on a clock that counts places.
 pub fn step_ticks(axis: &TimeAxis, clock: &Clock, spacing_px: f64) -> Option<i64> {
-    let (n, d) = clock.ticks_per_second().parts();
+    let (n, d) = clock.ticks_per_second()?.parts();
     #[expect(clippy::cast_precision_loss, reason = "a step's least length in ticks")]
     let needed = (spacing_px * axis.s_per_px() * n as f64 / d as f64).ceil().max(1.0);
     if !needed.is_finite() {

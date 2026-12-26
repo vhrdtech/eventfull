@@ -122,7 +122,10 @@ fn series_rows(g: &GridDefOwned, clock: Option<&Clock>) -> Vec<Row> {
     let one = if g.period.parts() == (1, 1) { "tick" } else { "ticks" };
     let ticks = format!("{} {one}, exactly", g.period);
     rows.push(match clock {
-        Some(clock) => row(every, period_text(clock, g), format!("{}, {ticks}", sample_rate(clock, Period::new(g.period)))),
+        Some(clock) => match (period_text(clock, g), sample_rate(clock, Period::new(g.period))) {
+            (Some(period), Some(rate)) => row(every, period, format!("{rate}, {ticks}")),
+            _ => row(every, DASH.to_owned(), format!("{ticks}; the clock counts places, not time")),
+        },
         None => row(every, DASH.to_owned(), format!("{ticks}; the run does not define the clock")),
     });
     if is_grid {
@@ -146,15 +149,15 @@ fn series_rows(g: &GridDefOwned, clock: Option<&Clock>) -> Vec<Row> {
     rows
 }
 
-/// The time from one sample to the next.
-fn period_text(clock: &Clock, g: &GridDefOwned) -> String {
-    let ((ticks, per), (num, den)) = (clock.ticks_per_second().parts(), g.period.parts());
+/// The time from one sample to the next; none on a clock that counts places.
+fn period_text(clock: &Clock, g: &GridDefOwned) -> Option<String> {
+    let ((ticks, per), (num, den)) = (clock.ticks_per_second()?.parts(), g.period.parts());
     let above = i128::from(num).checked_mul(i128::from(per));
     let below = i128::from(den).checked_mul(i128::from(ticks));
-    match (above, below) {
+    Some(match (above, below) {
         (Some(above), Some(below)) if below > 0 => duration_of(above, below).to_string(),
         _ => duration(FloatSecs::of(num as f64 / den as f64 * per as f64 / ticks as f64)).to_string(),
-    }
+    })
 }
 
 /// The fewest significant digits that write `v` as the most of them do: 2 for 96 000, 4 for 187.5.

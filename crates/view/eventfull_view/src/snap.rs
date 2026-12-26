@@ -63,10 +63,10 @@ impl CursorSnap {
 
 /// The multiple of `period` nearest `t` on `clock`, counted from its tick 0.
 ///
-/// It is rounded to a tick; a tie goes to the later one. None for a period of 0, or past what the arithmetic holds:
+/// It is rounded to a tick; a tie goes to the later one. None for a period of 0, on a clock that counts places, or past what the arithmetic holds:
 /// the pointer's tick stays.
 pub fn snap_to_period(clock: &Clock, t: Tick, period: Duration) -> Option<Tick> {
-    let (num, den) = clock.ticks_per_second().parts();
+    let (num, den) = clock.ticks_per_second()?.parts();
     // t ticks are t·den/num seconds: k = round(t·den·1e9 / (num·period)), back at k·num·period / (den·1e9), period in ns
     let ticks_den = u128::from(den).checked_mul(NS_PER_S)?;
     let period = u128::from(num).checked_mul(period.as_nanos()).filter(|p| *p != 0)?;

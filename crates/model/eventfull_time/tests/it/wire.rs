@@ -109,15 +109,23 @@ fn constructor_rules_hold_on_the_wire() {
     }
 }
 
+/// A record of a clock has a rate, and one that counts places has none.
+#[test]
+fn a_clock_of_places_has_no_record() {
+    let rows = Clock::places(ClockKey(5), "rows".into());
+    assert_eq!(rows.to_def().map(drop), Err(ClockError::PlacesRate));
+    assert_eq!(ClockDefOwned::try_from(&rows), Err(ClockError::PlacesRate));
+}
+
 #[test]
 fn clock_and_map_records() {
     let c = clock();
-    let def = ClockDefOwned::from(&c);
+    let def = ClockDefOwned::try_from(&c).expect("counts time");
     rt(&def);
     assert_eq!(Clock::try_from(&def).expect("valid"), c);
     let bytes = def.to_ww_bytes_owned().expect("encodes");
     assert_eq!(Clock::from_def(&ClockDef::from_ww_bytes(&bytes).expect("decodes")).expect("valid"), c);
-    assert_eq!(c.to_def().label, "host");
+    assert_eq!(c.to_def().expect("counts time").label, "host");
     // a resolution under one tick goes on the wire, and the clock refuses it
     let fine = ClockDefOwned { resolution: Resolution::new(Magnitude::pow10(-12)), ..def };
     assert!(Clock::try_from(&fine).is_err());

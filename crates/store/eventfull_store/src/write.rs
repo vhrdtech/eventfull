@@ -1620,6 +1620,11 @@ impl RunWriter {
         self.shared.add_clock(clock)
     }
 
+    /// [Refused::MapOfPlaces] where one of `clocks`, added to this run, counts places and no time.
+    pub(crate) fn check_mapped(&self, clocks: [eventfull_time::ClockKey; 2]) -> Result<(), StoreError> {
+        self.shared.core().describe.check_mapped(clocks)
+    }
+
     /// The number of a clock equal to `clock` added before; None when there is none. A producer joining a run it did
     /// not start takes the clock from here instead of adding it again ([Self::add_clock] refuses a key taken).
     ///

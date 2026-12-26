@@ -148,6 +148,7 @@ fn kind(kind: ObjectKind) -> &'static str {
         ObjectKind::Reference => "reference",
         ObjectKind::Copy => "copy",
         ObjectKind::Attachment => "attachment",
+        ObjectKind::Path => "path",
         _ => "other",
     }
 }

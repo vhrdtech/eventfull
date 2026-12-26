@@ -93,7 +93,7 @@ impl HeatmapLane {
         let (axis, ..) = kept.view.as_ref()?;
         let period = kept.index.shape().period;
         let period = period.num as f64 / period.den as f64;
-        let (num, den) = clock.ticks_per_second().parts();
+        let (num, den) = clock.ticks_per_second()?.parts();
         let point = self.column_px * axis.s_per_px() * num as f64 / den as f64;
         let steps = point / period.max(f64::MIN_POSITIVE);
         if steps > 0.5 {

@@ -1903,9 +1903,15 @@ version = "0.132.0"
 dependencies = [
  "eventfull_core",
  "eventfull_dataset",
+ "eventfull_store",
  "eventfull_time",
  "exact_units",
  "libm",
+ "shrink_wrap",
+ "tempfile",
+ "ww_api",
+ "ww_tape",
+ "ww_version",
 ]
 
 [[package]]

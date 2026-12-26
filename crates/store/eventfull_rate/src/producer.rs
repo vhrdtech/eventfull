@@ -3,7 +3,7 @@
 
 use eventfull_core::{ClockSpan, RunId, TrackId};
 use eventfull_field::{Field, FieldError, FilterOwned};
-use eventfull_follow::{Cause, EventsInput, EventsProducer, Progress};
+use eventfull_follow::{Cause, EventsInput, EventsProducer, InputError, Progress};
 use eventfull_store::{ChainReader, CloseAs, PieceSources, RunClosed, RunOptions, SeriesChain, SeriesWriter, Store, StoreWriter};
 use eventfull_time::{Clock, Tick};
 use exact_units::Ratio64;
@@ -104,7 +104,8 @@ impl EventsProducer for Producer {
     ) -> Result<Self, Error> {
         settings.check().map_err(Error::Settings)?;
         let EventsInput { def: input_def, clock, .. } = EventsInput::of(reader, input).map_err(Error::Input)?;
-        let windows = Windows::new(settings.window, settings.step, clock.ticks_per_second()).map_err(Error::Settings)?;
+        let windows = Windows::new(settings.window, settings.step, clock.ticks_per_second().ok_or(Error::Input(InputError::Places))?)
+            .map_err(Error::Settings)?;
         let field = match &settings.filter {
             Some(f) => Some((
                 Field::new(&input_def, &reader.described().bundles, &f.field, resolve).map_err(Error::Field)?,
@@ -137,7 +138,8 @@ impl EventsProducer for Producer {
 
     /// A series of `u32` counts, a sample per step of the windows on the clock's ticks.
     fn result_def(input: &TrackDefOwned, (number, clock): (u32, &Clock), settings: &SettingsOwned) -> Result<TrackDefOwned, Error> {
-        let windows = Windows::new(settings.window, settings.step, clock.ticks_per_second()).map_err(Error::Settings)?;
+        let windows = Windows::new(settings.window, settings.step, clock.ticks_per_second().ok_or(Error::Input(InputError::Places))?)
+            .map_err(Error::Settings)?;
         let step = Ratio64::int(windows.step()).ok_or(Error::Settings(crate::SettingsError::Ticks))?;
         Ok(series_def(input, 1, number, (step, settings.instance)))
     }
