@@ -24,7 +24,7 @@ eventfull_view = { workspace = true }
 ve_gpu = { workspace = true }
 
 [dev-dependencies]
-eventfull_core = { workspace = true }
+eventfull_core = { workspace = true, features = ["std"] }
 eventfull_datagen = { workspace = true }
 eventfull_headless = { workspace = true }
 eventfull_image = { workspace = true }

@@ -14,7 +14,7 @@ publish = false
 [dependencies]
 egui = { workspace = true }
 # Track ids of the lane bodies handed to a surface provider (surface)
-eventfull_core = { workspace = true }
+eventfull_core = { workspace = true, features = ["std"] }
 # The definitions of the track an inspector window shows (inspector/)
 ww_tape = { workspace = true, features = ["std"] }
 # The store the widget follows and reads its lanes from (widget)

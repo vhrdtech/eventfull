@@ -16,7 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 clap = { workspace = true }
-eventfull_core = { workspace = true }
+eventfull_core = { workspace = true, features = ["std"] }
 eventfull_export = { workspace = true }
 eventfull_project_args = { workspace = true }
 eventfull_query = { workspace = true }

@@ -101,6 +101,24 @@ impl<R> ByTime<R> {
         self.out_of_order
     }
 
+    /// Whether items wait for a track that may still bring an earlier one.
+    pub fn is_waiting(&self) -> bool {
+        self.tracks.values().any(|t| !t.waiting.is_empty())
+    }
+
+    /// Gives the oldest items it holds next, whatever may still come before them, and counts them as out of order: for a
+    /// track that has said nothing for too long. False when it holds none.
+    pub fn give_oldest(&mut self) -> bool {
+        // what is said of the track after those items goes out after them
+        let mut out = std::mem::take(&mut self.out);
+        let given = self.oldest();
+        let gave = given.is_some();
+        out.extend(given);
+        out.append(&mut self.out);
+        self.out = out;
+        gave
+    }
+
     /// Takes what the reader gave.
     fn take(&mut self, news: News) {
         if let News::Restart(track) = news {

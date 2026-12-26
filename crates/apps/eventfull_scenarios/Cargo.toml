@@ -11,7 +11,7 @@ include.workspace = true
 publish = false
 
 [dependencies]
-eventfull_core = { workspace = true }
+eventfull_core = { workspace = true, features = ["std"] }
 # The seeded random numbers of the crash points and the CAN starts of the sample store
 eventfull_datagen = { workspace = true }
 eventfull_export = { workspace = true }

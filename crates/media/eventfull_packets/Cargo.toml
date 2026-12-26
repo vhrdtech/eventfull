@@ -15,7 +15,7 @@ publish = false
 synth = []
 
 [dependencies]
-eventfull_core = { workspace = true }
+eventfull_core = { workspace = true, features = ["std"] }
 eventfull_ffmpeg = { workspace = true }
 eventfull_picture = { workspace = true }
 eventfull_store = { workspace = true }

@@ -16,7 +16,7 @@ publish = false
 wire = "w5.35"
 
 [dependencies]
-eventfull_core = { workspace = true }
+eventfull_core = { workspace = true, features = ["std"] }
 # a stored type read by a known definition of its crate, by wire version (CORE-211)
 eventfull_field = { workspace = true }
 # a whole track counted, laid out for the inspector (TL-328)

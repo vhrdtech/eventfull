@@ -1,0 +1,31 @@
+[package]
+name = "eventfull_pipeline"
+description = "The author's kit for pipeline modules of eventfull: items and samples of several tracks in order of time in, items and samples out, the same code in an app and as a program"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_core = { workspace = true, features = ["std"] }
+# the items on their way in and out, whatever carries them
+eventfull_feed = { workspace = true }
+eventfull_feed_api = { workspace = true, features = ["std"] }
+eventfull_look = { workspace = true, features = ["std"] }
+eventfull_module_api = { workspace = true, features = ["std"] }
+# settings and the module's own description, as every kit has them
+eventfull_module_kit = { workspace = true }
+eventfull_pipeline_api = { workspace = true, features = ["std"] }
+eventfull_table_api = { workspace = true, features = ["std"] }
+eventfull_time = { workspace = true, features = ["std"] }
+exact_units = { workspace = true, features = ["std", "information", "dimensionless"] }
+shrink_wrap = { workspace = true, features = ["std"] }
+ww_tape = { workspace = true, features = ["std"] }
+ww_version = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

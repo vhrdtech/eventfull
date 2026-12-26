@@ -20,6 +20,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 - An export's file extension may have hyphens within, such as `sigmf-data` (MOD-24).
 - A client of a module can keep waiting calls off it while a feed opens: `Program::waiting_call`, `opening_streams` (MOD-24).
 - A pruned track no longer stops a feed: its items are one gap of cause `Removed` (FEED-4).
+- Pipeline modules: take tracks and settings, give tracks, by `check`, `start`, `switch`, `status` and the block feed (MOD-17).
+- `eventfull_pipeline`: a pipeline is one plain struct over items and samples in order of time, gaps told (MOD-18).
+- `eventfull_pipeline_program` and `eventfull_pipeline_client`: the same pipeline as a program of its own (MOD-19).
+- `eventfull_pipeline_host`: `Linked` runs a pipeline on a thread or in short turns, `Remote` in a program (MOD-20).
+- `Runs` in `eventfull_feed` and `StoreRuns` in `eventfull_feed_store`: a job's input tracks and output run (MOD-20).
+- `eventfull_look`: how items of a type are shown, as data that travels with a module (MOD-21).
+- `eventfull_pipeline_testkit::check_pipeline` compares a job linked, in turns and as a program, bit for bit (MOD-22).
 - `eventfull_edges`: a series' crossings of a level, or its changes of a bit, as events finer than a tick (AX-43).
 - `SeriesInput::of_numbers_or_bits` reads a series of bits too, and `at_full_scale` takes a value in the track's unit (AX-43).
 - `Sink::stretch` tells a sink the stretch it reads next, with its scale (AX-43).

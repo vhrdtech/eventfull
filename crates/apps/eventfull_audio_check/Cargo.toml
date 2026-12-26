@@ -14,7 +14,7 @@ publish = false
 # serve: AudioInputServer, which `follow` probes through as the system tells changes
 eventfull_audio_in = { workspace = true, features = ["serve"] }
 eventfull_audio_record = { workspace = true }
-eventfull_core = { workspace = true }
+eventfull_core = { workspace = true, features = ["std"] }
 eventfull_store = { workspace = true }
 eventfull_time = { workspace = true }
 # listen: the server's readings waited for on this thread
