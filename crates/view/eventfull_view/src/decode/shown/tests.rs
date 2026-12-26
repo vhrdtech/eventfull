@@ -200,7 +200,7 @@ fn a_failure_ends_it_and_says_why() {
     assert_eq!(why(&|reply| reply.failed("line 3:\u{202e} no\nsuch field")), "line 3: no such field");
     assert_eq!(why(&|reply| drop(reply)), NO_ANSWER);
     assert_eq!(why(&|reply| reply.summary(SummaryOwned::default())), OTHER_ANSWER);
-    assert_eq!(why(&|reply| reply.items(ShownBatchOwned::default())), "0 items were shown of 1");
+    assert_eq!(why(&|reply| reply.items(ShownBatchOwned { items: Vec::new() })), "0 items were shown of 1");
 }
 
 #[test]

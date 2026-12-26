@@ -129,14 +129,14 @@ impl<'a> TooltipItem<'a> {
     }
 
     /// The rows [Self::quick] has no room for, in its order: what a card with all fields shows more.
-    pub fn left_out(&self) -> impl Iterator<Item = Row<'a>> + 'a {
+    pub fn left_out(&self) -> impl Iterator<Item = Row<'a>> + use<'a> {
         let said = self.said();
         let shown = if said.text.is_some() { 0 } else { CARD_FIELDS_MAX };
         self.unsaid(said.rows()).skip(shown)
     }
 
     /// The rows but those the title holds and those at `gone`: the main ones, then the others, each in the order added.
-    fn unsaid(&self, gone: [Option<usize>; 3]) -> impl Iterator<Item = Row<'a>> + 'a {
+    fn unsaid(&self, gone: [Option<usize>; 3]) -> impl Iterator<Item = Row<'a>> + use<'a> {
         let item = *self;
         [true, false].into_iter().flat_map(move |main| {
             let rows = item.rows().enumerate().zip(item.lines);
