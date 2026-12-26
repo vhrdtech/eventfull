@@ -129,7 +129,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_table_testkit`](crates/fixtures/eventfull_table_testkit) | fixtures | What step and reader modules of eventfull are tested with: made curves cut in every way, files cut short and damaged, runs stopped at every call |
 | [`eventfull_table_trial`](crates/fixtures/eventfull_table_trial) | fixtures | Tests only: step and reader modules of eventfull, honest ones and ones that break the contract, in the app and as programs of their own |
 | [`eventfull_testalloc`](crates/fixtures/eventfull_testalloc) | fixtures | Tests only: a counting global allocator over the system's, per thread, so a test sees only its own allocations |
-| [`eventfull_testfork`](crates/fixtures/eventfull_testfork) | fixtures | Tests only: a child process forked and held at a chosen point, holding the parent's descriptors, to force races a fork opens (unix) |
+| [`eventfull_testfork`](crates/fixtures/eventfull_testfork) | fixtures | Tests only, the unsafe calls of tests: a child forked and held with the parent's descriptors (unix), a handle inherited unnamed (Windows) |
 | [`eventfull_audio_check`](crates/apps/eventfull_audio_check) | apps | Checks of an audio input backend over its contract: endpoints, probes and state as text, a recording to WAV or a store run bit for bit with a report |
 | [`eventfull_audio_check_args`](crates/apps/eventfull_audio_check_args) | apps | The command line of eventfull-audio-check: backend, endpoint, the format asked of a recording, its period |
 | [`eventfull_audio_check_cli`](crates/apps/eventfull_audio_check_cli) | apps | eventfull-audio-check: an audio input backend's endpoints, probes, state and recordings bit for bit, from the command line |
