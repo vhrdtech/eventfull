@@ -12,6 +12,7 @@ use crate::colour::LaneColour;
 use crate::events::{CountScale, GroupGlyph, ItemTime, PICK_MIN_PX_DEFAULT};
 use crate::heatmap::{AxisDirection, ColourMap, LevelFloor, LevelSpan, LevelsShown};
 use crate::icons::LaneForm;
+use crate::numbers::LaneNumbers;
 use crate::overlay::OverlaySettings;
 use crate::packets::{LaneLook, RowRule};
 use crate::ruler::RulerStyle;
@@ -40,7 +41,8 @@ pub struct Layout<'i> {
     pub lanes: RefVec<'i, LaneDef>,
     /// Groups a person made, in order; a track sits in the first that names it.
     pub groups: RefVec<'i, GroupDef<'i>>,
-    /// Groups shown folded, user groups and default ones alike.
+    /// Groups shown folded, user groups and default ones alike; of those that start folded, the ones shown open
+    /// ([LayoutOwned::is_collapsed]).
     pub collapsed: RefVec<'i, GroupKey<'i>>,
     /// Lanes a person drew other tracks over (TRK-18), one per host; each replaces whole what hints say of its host.
     pub overlays: RefVec<'i, OverlayDef<'i>>,
@@ -103,6 +105,12 @@ pub struct Layout<'i> {
     #[default = Default::default()]
     #[since = "w5.35"]
     pub clocks: RefVec<'i, KeptClock>,
+    /// Whether the numbers in the items of events tracks draw as graphs, where a lane says nothing of its own
+    /// ([LaneDef::numbers], TRK-9). A layout saved without it keeps the items as they were laid out. Read by
+    /// [LayoutOwned::numbers].
+    #[default = LaneNumbers::Items]
+    #[since = "w5.36"]
+    pub numbers: LaneNumbers,
 }
 
 /// One lane's place among the others, as a person dragged it (TL-18).
@@ -347,6 +355,14 @@ pub struct LaneDef {
     #[default = false]
     #[since = "w5.29"]
     pub folded: bool,
+    /// Whether the numbers in the track's items draw as graphs ([LaneNumbers], TRK-9). Read by [LayoutOwned::numbers].
+    #[default = LaneNumbers::Auto]
+    #[since = "w5.36"]
+    pub numbers: LaneNumbers,
+    /// A series lane's value range takes in zero, wherever its values lie; bounds given ([RangeRule::Bounds]) stay as given.
+    #[default = false]
+    #[since = "w5.36"]
+    pub with_zero: bool,
 }
 
 /// How many rows an event lane of overlapping items shows before the rest fold, where its [LaneDef] sets none (TL-199).
@@ -465,6 +481,13 @@ pub enum GroupKey<'i> {
         /// The track of that lane.
         track: TrackId,
     },
+    /// The graphs of a track's numbers past the first ones (TRK-9). It starts folded: listed among the folded groups, it
+    /// is open.
+    #[since = "w5.36"]
+    MoreFields {
+        /// The track whose items hold the numbers.
+        track: TrackId,
+    },
 }
 
 /// Named layouts of one capture or project, one of them in use.
@@ -513,6 +536,8 @@ impl LaneDef {
             auto_range: AutoRange::Off,
             symmetric: false,
             folded: false,
+            numbers: LaneNumbers::Auto,
+            with_zero: false,
         }
     }
 
@@ -620,6 +645,11 @@ pub(crate) fn hides(def: Option<&LaneDef>, hints: &TrackHints) -> bool {
     def.map_or(hints.shown == ShownHint::Hidden, |def| def.hidden)
 }
 
+/// Whether the group `key` is folded while the layout says nothing of it: the layout lists it once it is open.
+fn starts_folded(key: &GroupKeyOwned) -> bool {
+    matches!(key, GroupKeyOwned::MoreFields { .. })
+}
+
 impl LayoutOwned {
     /// An empty layout called `name`: identity order, default groups [DEPTH_DEFAULT] deep.
     pub fn new(name: impl Into<String>) -> Self {
@@ -646,7 +676,13 @@ impl LayoutOwned {
             folded_px: None,
             xy: Vec::new(),
             clocks: Vec::new(),
+            numbers: LaneNumbers::Items,
         }
+    }
+
+    /// How the numbers in the items of `lane`'s track are drawn (TRK-9): as the lane says, else as the layout does.
+    pub fn numbers(&self, lane: impl Into<LaneTrack>) -> LaneNumbers {
+        self.lane(lane).map_or(LaneNumbers::Auto, |d| d.numbers).or(self.numbers)
     }
 
     /// How XY view `view` draws its path (TL-329): as set, else lines.
@@ -774,7 +810,7 @@ impl LayoutOwned {
         });
         self.collapsed.retain(|k| match k {
             GroupKeyOwned::User { name, .. } => !emptied.contains(name),
-            GroupKeyOwned::Under { track } => !gone(*track),
+            GroupKeyOwned::Under { track } | GroupKeyOwned::MoreFields { track } => !gone(*track),
             GroupKeyOwned::Path { .. } | GroupKeyOwned::Unknown(_) => true,
         });
         dropped
@@ -838,15 +874,16 @@ impl LayoutOwned {
         self.collapsed.sort();
     }
 
-    /// Whether `key` is folded.
+    /// Whether `key` is folded. The graphs past a track's first ones ([GroupKey::MoreFields]) are until a person opens
+    /// them.
     pub fn is_collapsed(&self, key: &GroupKeyOwned) -> bool {
-        self.collapsed.contains(key)
+        self.collapsed.contains(key) != starts_folded(key)
     }
 
     /// Folds or unfolds `key`; true when that changed anything.
     pub fn set_collapsed(&mut self, key: &GroupKeyOwned, collapsed: bool) -> bool {
         let at = self.collapsed.iter().position(|k| k == key);
-        match (at, collapsed) {
+        match (at, collapsed != starts_folded(key)) {
             (None, true) => {
                 self.collapsed.push(key.clone());
                 self.collapsed.sort();
