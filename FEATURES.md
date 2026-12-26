@@ -5793,6 +5793,21 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
   - A table of `eventfull_dataset` goes into a step and comes back from a step or a reader: columns, conditions and cells, a part at a
     time. A column of times is refused by its name.
   - Where: `eventfull_dataset_blocks/src/`. Tested: `eventfull_dataset_blocks/tests/it/`.
+- 🚧 **DATA-13 chart-contract**
+  - A module sends a chart as marks on scales: panes, axes, 15 kinds of marks, looks by role, a card per mark. The app draws them.
+    It sends no picture, font, colour, link or command. An overlay lies on a chart of the app and must mean the
+    same plane, units and scales.
+  - A layer has at most one click: show a track, select a row, filter a table, copy a field. Setting a property of a device is
+    refused unless a person allowed it, when the drawing comes and again at the click. Things are found by key.
+  - Every limit is a constant. A refusal says which mark and why. 100 000 boxes with colours, ids, cards and clicks are encoded,
+    checked and converted in about 20 ms.
+  - Open: the host and the kit of a module's author, handles that are dragged.
+  - Where: `eventfull_chart_api/src/`. Tested: `eventfull_chart_trial/tests/it/`, fuzz target `chart-drawing`.
+- ✅ **DATA-14 chart-draw**
+  - A checked drawing becomes a chart of `ve_chart`, or layers over one of the app, which says first what its panes mean (`Grounds`).
+    An overlay moves no axis of the app, and its marks lie under the app's lines, which win a click.
+  - Where: `eventfull_chart_draw/src/`. Tested: `eventfull_chart_trial/tests/it/pictures.rs` (a Smith chart, a ladder, a pack, every mark),
+    `overlays.rs`.
 
 ## Survey of other timelines (13 Oct 2026)
 

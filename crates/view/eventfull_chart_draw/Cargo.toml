@@ -1,0 +1,20 @@
+[package]
+name = "eventfull_chart_draw"
+description = "The marks that a module of eventfull puts on scales, as a chart of ve_chart: a chart of its own, or layers over one of the app"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_chart_api = { workspace = true, features = ["std"] }
+eventfull_table_api = { workspace = true, features = ["std"] }
+# the charts themselves: scales, ticks, marks, a scene of shapes; no egui
+ve_chart = { workspace = true }
+
+[lints]
+workspace = true

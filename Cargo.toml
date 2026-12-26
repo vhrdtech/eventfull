@@ -27,6 +27,8 @@ eventfull_audio_check = { path = "crates/apps/eventfull_audio_check" }
 eventfull_audio_check_args = { path = "crates/apps/eventfull_audio_check_args" }
 eventfull_audio_out = { path = "crates/media/eventfull_audio_out" }
 eventfull_bursts = { path = "crates/store/eventfull_bursts" }
+eventfull_chart_api = { path = "crates/model/eventfull_chart_api" }
+eventfull_chart_draw = { path = "crates/view/eventfull_chart_draw" }
 eventfull_core = { path = "crates/model/eventfull_core" }
 eventfull_datagen = { path = "crates/fixtures/eventfull_datagen" }
 eventfull_curve = { path = "crates/model/eventfull_curve" }
@@ -268,6 +270,8 @@ js-sys = { version = "0.3", default-features = false }
 dhat = { version = "0.3", default-features = false }
 serde_json = { version = "1", default-features = false, features = ["std"] }
 ve_alloc_count = { git = "https://github.com/vhrdtech/vhrd_egui", default-features = false }
+# Charts without egui: scales, ticks, marks, a scene, SVG (eventfull_chart_draw)
+ve_chart = { git = "https://github.com/vhrdtech/vhrd_egui", default-features = false }
 # The lane bodies' wgpu batch (eventfull_gpu): instanced shapes and range columns in one egui paint callback
 ve_gpu = { git = "https://github.com/vhrdtech/vhrd_egui", default-features = false }
 # The lane info window (eventfull_timeline): vhrd_egui's window with the compact header; no fonts or icons

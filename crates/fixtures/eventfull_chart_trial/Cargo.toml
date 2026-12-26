@@ -1,0 +1,26 @@
+[package]
+name = "eventfull_chart_trial"
+description = "Tests only: charts written by hand in the chart contract, hostile ones, and the body of its fuzz target"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_chart_api = { workspace = true, features = ["std"] }
+eventfull_chart_draw = { workspace = true }
+eventfull_table_api = { workspace = true, features = ["std"] }
+# the curves of the charts, the same bits on every PC
+libm = { workspace = true }
+shrink_wrap = { workspace = true, features = ["std"] }
+ve_chart = { workspace = true }
+
+[dev-dependencies]
+eventfull_testalloc = { workspace = true }
+
+[lints]
+workspace = true

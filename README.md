@@ -20,6 +20,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | Crate | Layer | Description |
 |---|---|---|
 | [`eventfull_audio_in`](crates/model/eventfull_audio_in) | model | The audio input contract of eventfull: formats, probes, device state, blocks and events as wire_weaver types, the source traits |
+| [`eventfull_chart_api`](crates/model/eventfull_chart_api) | model | The contract by which a module of eventfull puts marks on scales: panes, axes, layers and marks that the app draws, cards and one click a layer, all checked |
 | [`eventfull_core`](crates/model/eventfull_core) | model | The contract of eventfull: track identity and definitions, runs, run records, user items and ops as wire_weaver types |
 | [`eventfull_curve`](crates/model/eventfull_curve) | model | Steps on curves for eventfull: spikes, baseline, smoothing, ripple, normalising, cutting, resampling, and a fit of bands with errors |
 | [`eventfull_dsp`](crates/model/eventfull_dsp) | model | Signal processing for eventfull: a radix-2 FFT, windows and the windowed short-time power spectrum, the same bits everywhere |
@@ -52,6 +53,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_spectrogram`](crates/store/eventfull_spectrogram) | store | The spectrogram producer: power spectra of a real or complex series as a grid track over frequency |
 | [`eventfull_spread`](crates/store/eventfull_spread) | store | The spread of a whole track: its fields, samples or cells counted into bins, with least, middle, 95 %, most and mean, in bounded pieces on a thread of its own |
 | [`eventfull_store`](crates/store/eventfull_store) | store | eventfull runs on disk: folders of ww_tape piece chains, written, read back and recovered |
+| [`eventfull_chart_draw`](crates/view/eventfull_chart_draw) | view | The marks that a module of eventfull puts on scales, as a chart of ve_chart: a chart of its own, or layers over one of the app |
 | [`eventfull_dataset_view`](crates/view/eventfull_dataset_view) | view | What a table or a grid without time looks like, without egui: plots of any column against any other, maps and cuts, families, limits |
 | [`eventfull_export`](crates/view/eventfull_export) | view | Comment threads of an eventfull project written as Markdown, CSV and JSON, and time-only threads read from CSV |
 | [`eventfull_query`](crates/view/eventfull_query) | view | Typed questions over an eventfull project or a single tape, with serialisable answers: what it holds, how it was made, what is stale and why |
@@ -96,6 +98,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_locations_ui`](crates/ui/eventfull_locations_ui) | ui | The storage locations widget of eventfull: drives online or why not, free space, projects per location, moves with progress and cancel |
 | [`eventfull_table`](crates/ui/eventfull_table) | ui | The instance table of eventfull: an events track's rows and their fields, shown by egui_tabular and linked to the timeline |
 | [`eventfull_timeline`](crates/ui/eventfull_timeline) | ui | egui painters of the eventfull timeline: ruler, event and series rows, and the theme |
+| [`eventfull_chart_trial`](crates/fixtures/eventfull_chart_trial) | fixtures | Tests only: charts written by hand in the chart contract, hostile ones, and the body of its fuzz target |
 | [`eventfull_datagen`](crates/fixtures/eventfull_datagen) | fixtures | Seeded synthetic event workloads (bursty traffic, jittered and exact periods, sparse events, spans) for tests, demos and benches |
 | [`eventfull_example_pipeline`](crates/fixtures/eventfull_example_pipeline) | fixtures | The example pipelines of the guide to modules: pulses joined into bursts, and the level of IQ, in the app and as a program |
 | [`eventfull_example_reader`](crates/fixtures/eventfull_example_reader) | fixtures | The example reader of the guide to modules: temperature logs in a made format, in the app and as a program |
