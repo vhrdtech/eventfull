@@ -2,22 +2,128 @@
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 
 use eventfull_feed::{EventRef, FeedSample, TrackForm, TrackShape, WriteItems};
-use eventfull_feed_api::{Gap, HowOwned, Late};
+use eventfull_feed_api::{Gap, GapCause, HowOwned, Late};
 use eventfull_time::Tick;
 use wire_weaver::shrink_wrap::prelude::*;
 use ww_tape::{DescribeOwned, ItemNum, Ratio64, SeriesGrid, TrackId, TrackNum};
 
-/// The last items of a track that came out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The most items at one start that are known by what they hold.
+const SAME_MAX: usize = 1024;
+/// The most gaps that are known one by one.
+const GAPS_MAX: usize = 64;
+
+/// The end of what came out of a track.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Reached {
-    /// The start of the last one, in ticks.
-    last: i64,
-    /// How many start there.
+    /// The start of the last item, in ticks; None before the first
+    last: Option<i64>,
+    /// How many start there
     count: u64,
+    /// What those hold, as hashes, of [SAME_MAX] at most
+    same: Vec<u64>,
+    /// The gaps after the last item
+    gaps: Vec<(GapCause, u64)>,
+}
+
+impl Reached {
+    /// `count` items that start at `start` came out, and `same` says what they hold.
+    fn reach(&mut self, start: i64, count: u64, same: impl Iterator<Item = u64>) {
+        if self.last != Some(start) {
+            self.last = Some(start);
+            self.count = 0;
+            self.same.clear();
+        }
+        self.count = self.count.saturating_add(count);
+        self.same.extend(same.take(SAME_MAX.saturating_sub(self.same.len())));
+        self.gaps.clear();
+    }
+
+    fn lack(&mut self, gap: &Gap) {
+        if self.gaps.len() < GAPS_MAX {
+            self.gaps.push((gap.cause, gap.items));
+        }
+    }
+}
+
+/// What the runs before have of a track, less what came again already.
+struct Again {
+    of: Reached,
+    /// All items at the last start come again: one before them did
+    is_whole: bool,
+}
+
+impl Again {
+    /// Whether the runs before have an item that starts at `start` and holds `same`.
+    ///
+    /// Where the job goes on in the middle of the items at the last start, only what they hold tells which of them come
+    /// again.
+    fn has(&mut self, start: i64, same: u64) -> bool {
+        match Some(start).cmp(&self.of.last) {
+            Ordering::Less => {
+                self.is_whole = true;
+                true
+            }
+            Ordering::Equal => self.has_at_last(same),
+            Ordering::Greater => false,
+        }
+    }
+
+    fn has_at_last(&mut self, same: u64) -> bool {
+        if self.of.count == 0 {
+            return false;
+        }
+        let known = u64::try_from(self.of.same.len()).unwrap_or(u64::MAX);
+        match self.of.same.iter().position(|had| *had == same) {
+            Some(at) => {
+                self.of.same.swap_remove(at);
+            }
+            // a pipeline that begins anew may say it otherwise
+            None if self.is_whole => {
+                self.of.same.pop();
+            }
+            // past the limit nothing tells them apart
+            None if self.of.count > known => {}
+            None => return false,
+        }
+        self.of.count = self.of.count.saturating_sub(1);
+        true
+    }
+}
+
+/// What an item holds. Its relations are left out: they may name items by numbers that differ in each run.
+fn same_event(item: &EventRef<'_>) -> u64 {
+    let mut hash = DefaultHasher::new();
+    (item.end.0, item.flags, item.payload).hash(&mut hash);
+    hash.finish()
+}
+
+/// What each sample of `values` from sample `from` on holds.
+fn same_samples<T: FeedSample>(values: &[T], lanes: usize, from: u64) -> impl Iterator<Item = u64> {
+    let from = usize::try_from(from).unwrap_or(usize::MAX);
+    values.chunks_exact(lanes).skip(from).map(|sample| {
+        let mut hash = DefaultHasher::new();
+        sample.iter().for_each(|value| value.to_bits().hash(&mut hash));
+        hash.finish()
+    })
+}
+
+/// How many of `0..count` come first for which `is_before` holds.
+fn how_many(count: u64, is_before: impl Fn(u64) -> bool) -> u64 {
+    let (mut from, mut to) = (0, count);
+    while from < to {
+        let middle = from.midpoint(to);
+        if is_before(middle) {
+            from = middle.saturating_add(1);
+        } else {
+            to = middle;
+        }
+    }
+    from
 }
 
 /// How far each track came in the runs before, by its identity: its number may be another one after a restart.
@@ -35,7 +141,10 @@ pub fn take_home<W>(home: &Home<W>) -> Option<W> {
 ///
 /// A job that goes on after a crash works on the last inputs again whose output the app may have. What the runs before
 /// hold already is left out here, so no item is in two runs. The items of a track come in order of their start, which is
-/// how the same ones are known.
+/// how the same ones are known; at the last start also what they hold counts.
+///
+/// Where the last item of the runs before does not come again, nobody can tell whether a gap is theirs: it is left out only
+/// where they end with one of the same cause and length.
 pub struct Ends<W> {
     /// None once it is given away
     writer: Option<W>,
@@ -54,10 +163,13 @@ struct Track {
     next: ItemNum,
     /// How many were left out
     left_out: u64,
-    /// What is left out: every item before the last of the runs before, and as many as they have at its start
-    again: Option<Reached>,
-    /// None before anything came out
-    reached: Option<Reached>,
+    /// What is left out; None once an item after it came
+    again: Option<Again>,
+    /// Gaps of which the next item tells whether the runs before have them; they count as left out until then
+    owed: Vec<Gap>,
+    /// The gaps at the end of the runs before
+    known_gaps: Vec<(GapCause, u64)>,
+    reached: Reached,
 }
 
 struct Series {
@@ -81,35 +193,37 @@ impl Track {
             }),
             TrackShape::Events { .. } => None,
         };
+        // samples a tick or more apart are known by their time alone
+        let is_whole = series.as_ref().is_some_and(|series: &Series| {
+            let (ticks, samples) = series.period.parts();
+            ticks >= samples
+        });
+        let reached = earlier.unwrap_or_default();
         Self {
             id: form.id,
             series,
             next: ItemNum::ZERO,
             left_out: 0,
-            again: earlier,
-            reached: earlier,
+            again: reached.last.is_some().then(|| Again { of: reached.clone(), is_whole }),
+            owed: Vec::new(),
+            known_gaps: reached.gaps.clone(),
+            reached,
         }
     }
 
-    /// Whether an event that starts at `start` is new.
-    fn is_new(&mut self, start: i64) -> bool {
-        let Some(again) = &mut self.again else { return true };
-        match start.cmp(&again.last) {
-            Ordering::Less => false,
-            Ordering::Equal if again.count > 0 => {
-                again.count -= 1;
-                false
-            }
-            Ordering::Equal => true,
-            Ordering::Greater => {
-                self.again = None;
-                true
-            }
+    /// Whether the runs before have an event that starts at `start` and holds `same`.
+    fn is_again(&mut self, start: i64, same: u64) -> bool {
+        let Some(again) = &mut self.again else { return false };
+        let is_again = again.has(start, same);
+        if Some(start) > again.of.last {
+            self.again = None;
         }
+        is_again
     }
 
-    /// `count` items are left out.
+    /// `count` items are left out, and with them the gaps before them, which the runs before have too.
     fn leave_out(&mut self, count: u64) {
+        self.owed.clear();
         self.left_out = self.left_out.saturating_add(count);
         self.pass(count);
     }
@@ -118,38 +232,75 @@ impl Track {
         self.next = self.next.checked_add(count).unwrap_or(self.next);
     }
 
-    /// An item that starts at `start` is written.
-    fn reach(&mut self, start: i64) {
-        self.reached = Some(match self.reached {
-            Some(Reached { last, count }) if last == start => Reached { last, count: count.saturating_add(1) },
-            _ => Reached { last: start, count: 1 },
-        });
+    /// Keeps `gap` until it is known whether the runs before have it.
+    fn owe(&mut self, gap: Gap) {
+        self.left_out = self.left_out.saturating_add(gap.items);
+        self.pass(gap.items);
+        let is_full = self.owed.len() >= GAPS_MAX;
+        match self.owed.last_mut().filter(|_| is_full) {
+            Some(last) => last.items = last.items.saturating_add(gap.items),
+            None => self.owed.push(gap),
+        }
     }
 
-    /// How many of the next `count` samples the runs before have.
-    fn samples_again(&mut self, count: u64) -> u64 {
-        let (Some(again), Some(series)) = (self.again, &self.series) else {
+    /// Something after all that the runs before have comes next: tells `writer` of the gaps before it.
+    fn tell_gaps<W: WriteItems>(&mut self, writer: &mut W) -> Result<(), W::Error> {
+        for gap in std::mem::take(&mut self.owed) {
+            let told = self.known_gaps.iter().position(|known| *known == (gap.cause, gap.items));
+            if let Some(at) = told {
+                self.known_gaps.remove(at);
+                continue;
+            }
+            writer.gap(Gap { first_item: ItemNum::new(self.writers_next()), ..gap })?;
+            self.left_out = self.left_out.saturating_sub(gap.items);
+            self.reached.lack(&gap);
+        }
+        Ok(())
+    }
+
+    /// Whether nothing that the runs before have can come again once the track is complete up to `until`. A sample may lie
+    /// one tick before its time.
+    fn is_past(&self, until: Tick) -> bool {
+        let last = self.again.as_ref().and_then(|again| again.of.last);
+        last.is_some_and(|last| last.saturating_add(1) < until.0)
+    }
+
+    /// How many of the next samples `values` the runs before have: they come first.
+    fn samples_again<T: FeedSample>(&mut self, values: &[T], lanes: usize, count: u64) -> u64 {
+        let (Some(again), Some(series)) = (&mut self.again, &self.series) else {
             return 0;
         };
-        let Some(grid) = series.grid else { return 0 };
-        let is_again = |n: u64| {
-            let tick = self.next.checked_add(n).and_then(|item| grid.tick(series.period, item));
-            tick.is_some_and(|tick| tick <= again.last)
-        };
-        // the ticks rise: the samples to leave out come first
-        let (mut from, mut to) = (0, count);
-        while from < to {
-            let middle = from.midpoint(to);
-            if is_again(middle) {
-                from = middle.saturating_add(1);
-            } else {
-                to = middle;
-            }
+        let (Some(grid), Some(last)) = (series.grid, again.of.last) else { return 0 };
+        let (next, period) = (self.next, series.period);
+        let tick = |n: u64| next.checked_add(n).and_then(|item| grid.tick(period, item));
+        let before = how_many(count, |n| tick(n).is_some_and(|tick| tick < last));
+        if before > 0 {
+            again.is_whole = true;
         }
-        if from < count {
+        let at_last = how_many(count, |n| tick(n).is_some_and(|tick| tick <= last)).saturating_sub(before);
+        let mut all = before;
+        for (_, same) in (0..at_last).zip(same_samples(values, lanes, before)) {
+            if !again.has_at_last(same) {
+                break;
+            }
+            all = all.saturating_add(1);
+        }
+        if all < count {
             self.again = None;
         }
-        from
+        all
+    }
+
+    /// The next samples `values` are written, `count` of them.
+    fn reach_samples<T: FeedSample>(&mut self, values: &[T], lanes: usize, count: u64) {
+        let Some((grid, period)) = self.series.as_ref().and_then(|series| Some((series.grid?, series.period))) else {
+            return;
+        };
+        let next = self.next;
+        let tick = |n: u64| next.checked_add(n).and_then(|item| grid.tick(period, item));
+        let Some(last) = count.checked_sub(1).and_then(tick) else { return };
+        let before = how_many(count, |n| tick(n).is_some_and(|tick| tick < last));
+        self.reached.reach(last, count.saturating_sub(before), same_samples(values, lanes, before));
     }
 
     /// The grid of the samples by the numbers of the writer, which does not count those left out.
@@ -204,7 +355,7 @@ impl<W> Ends<W> {
     pub fn into_parts(mut self) -> (W, HowOwned, Earlier) {
         let how = self.how.take().unwrap_or(HowOwned::Finished);
         let mut reached = std::mem::take(&mut self.earlier);
-        reached.extend(self.tracks.values().filter_map(|track| Some((track.id, track.reached?))));
+        reached.extend(std::mem::take(&mut self.tracks).into_values().map(|track| (track.id, track.reached)));
         let writer = self.writer.take().expect("only this and the drop take it, and each is the last");
         (writer, how, reached)
     }
@@ -237,7 +388,7 @@ impl<W: WriteItems> WriteItems for Ends<W> {
             && let Some(form) = definition.to_ww_bytes_owned().ok().and_then(|record| TrackForm::read(&record).ok())
             && self.tracks.get(&def.number).is_none_or(|track| track.id != form.id)
         {
-            let earlier = self.earlier.get(&form.id).copied();
+            let earlier = self.earlier.get(&form.id).cloned();
             self.tracks.insert(def.number, Track::new(&form, earlier));
         }
         Ok(())
@@ -259,14 +410,16 @@ impl<W: WriteItems> WriteItems for Ends<W> {
         let Some(t) = self.tracks.get_mut(&track) else {
             return self.writer().push(track, item);
         };
-        if !t.is_new(item.start.0) {
+        let same = same_event(&item);
+        if t.is_again(item.start.0, same) {
             t.leave_out(1);
             return Ok(());
         }
         let writer = self.writer.as_mut().expect("it is given away only at the end");
+        t.tell_gaps(writer)?;
         writer.push(track, item)?;
         t.pass(1);
-        t.reach(item.start.0);
+        t.reached.reach(item.start.0, 1, std::iter::once(same));
         Ok(())
     }
 
@@ -289,26 +442,26 @@ impl<W: WriteItems> WriteItems for Ends<W> {
             return writer.push_flagged(track, values, flags);
         };
         let count = u64::try_from(values.len() / lanes).unwrap_or(u64::MAX);
-        let again = t.samples_again(count);
-        t.leave_out(again);
+        let again = t.samples_again(values, lanes, count);
+        if again > 0 {
+            t.leave_out(again);
+        }
         let skipped = usize::try_from(again).unwrap_or(usize::MAX).saturating_mul(lanes);
         let new = values.get(skipped..).unwrap_or_default();
         if new.is_empty() {
             return Ok(());
         }
+        t.tell_gaps(writer)?;
         if let Some((grid, period)) = t.series.as_ref().filter(|s| !s.is_told).and_then(|s| Some((s.grid?, s.period))) {
             writer.start_samples(track, t.writers_grid(grid, period))?;
         }
         writer.push_flagged(track, new, flags)?;
-        t.pass(count.saturating_sub(again).saturating_sub(1));
-        let last = t.series.as_mut().and_then(|series| {
+        if let Some(series) = &mut t.series {
             series.is_told = true;
-            series.grid?.tick(series.period, t.next)
-        });
-        t.pass(1);
-        if let Some(last) = last {
-            t.reached = Some(Reached { last, count: 1 });
         }
+        let count = count.saturating_sub(again);
+        t.reach_samples(new, lanes, count);
+        t.pass(count);
         Ok(())
     }
 
@@ -318,17 +471,22 @@ impl<W: WriteItems> WriteItems for Ends<W> {
             return writer.gap(gap);
         };
         if t.again.is_some() {
-            // between items that a run before has, which has the gap too
-            t.leave_out(gap.items);
+            t.owe(gap);
             return Ok(());
         }
         writer.gap(Gap { first_item: ItemNum::new(t.writers_next()), ..gap })?;
         t.pass(gap.items);
+        t.reached.lack(&gap);
         Ok(())
     }
 
     fn mark(&mut self, track: TrackNum, until: Tick) -> Result<(), W::Error> {
-        self.writer().mark(track, until)
+        let writer = self.writer.as_mut().expect("it is given away only at the end");
+        if let Some(t) = self.tracks.get_mut(&track).filter(|t| t.is_past(until)) {
+            t.tell_gaps(writer)?;
+            t.again = None;
+        }
+        writer.mark(track, until)
     }
 
     fn late(&mut self, late: Late) -> Result<(), W::Error> {
@@ -337,7 +495,11 @@ impl<W: WriteItems> WriteItems for Ends<W> {
 
     fn end(&mut self, track: TrackNum, how: &HowOwned) -> Result<(), W::Error> {
         self.how = Some(how.clone());
-        self.writer().end(track, how)
+        let writer = self.writer.as_mut().expect("it is given away only at the end");
+        if let Some(t) = self.tracks.get_mut(&track) {
+            t.tell_gaps(writer)?;
+        }
+        writer.end(track, how)
     }
 }
 
@@ -359,6 +521,10 @@ mod tests {
         samples: Vec<(i64, i16)>,
         grid: Option<SeriesGrid>,
         grids: usize,
+        /// None for that of [period]
+        period: Option<Ratio64>,
+        /// The first item and the length of each
+        gaps: Vec<(u64, u64)>,
     }
 
     /// Three samples in ten ticks.
@@ -394,12 +560,13 @@ mod tests {
             let values = T::wrap(values.to_vec());
             for value in values.get::<i16>().expect("samples of 16 bits") {
                 let item = ItemNum::new(u64::try_from(self.samples.len()).expect("few"));
-                let tick = self.grid.expect("a grid first").tick(period(), item).expect("a tick");
+                let tick = self.grid.expect("a grid first").tick(self.period.unwrap_or_else(period), item).expect("a tick");
                 self.samples.push((tick, *value));
             }
             Ok(())
         }
-        fn gap(&mut self, _: Gap) -> Result<(), Infallible> {
+        fn gap(&mut self, gap: Gap) -> Result<(), Infallible> {
+            self.gaps.push((gap.first_item.get(), gap.items));
             Ok(())
         }
         fn mark(&mut self, _: TrackNum, _: Tick) -> Result<(), Infallible> {
@@ -441,9 +608,13 @@ mod tests {
     }
 
     fn series(number: u32) -> DescribeOwned {
+        series_of(number, period())
+    }
+
+    fn series_of(number: u32, period: Ratio64) -> DescribeOwned {
         let grid = GridDefOwned {
             channels: UNib32(1),
-            period: period(),
+            period,
             scale: Magnitude::ONE,
             summaries: None,
             media: None,
@@ -462,16 +633,116 @@ mod tests {
     }
 
     fn put(ends: &mut Ends<Written>, track: TrackNum, starts: &[i64]) {
-        for start in starts {
-            let item = EventRef {
-                start: Tick(*start),
-                end: Tick(*start),
-                flags: 0,
-                payload: &[],
-                relations: &[],
-            };
-            ends.push(track, item).expect("it is written");
-        }
+        starts.iter().for_each(|start| put_one(ends, track, *start, &[]));
+    }
+
+    fn put_one(ends: &mut Ends<Written>, track: TrackNum, start: i64, payload: &[u8]) {
+        let item = EventRef {
+            start: Tick(start),
+            end: Tick(start),
+            flags: 0,
+            payload,
+            relations: &[],
+        };
+        ends.push(track, item).expect("it is written");
+    }
+
+    /// `items` that the source left out before the item `first_item` of the pipeline.
+    fn lose(ends: &mut Ends<Written>, track: TrackNum, first_item: u64, items: u64) {
+        let gap = Gap { track, first_item: ItemNum::new(first_item), items, cause: GapCause::FellBehind };
+        ends.gap(gap).expect("it is told");
+    }
+
+    #[test]
+    fn a_new_item_at_the_last_start_is_written() {
+        let (mut first, track) = ends(&events(1), Earlier::new());
+        put_one(&mut first, track, 10, b"a");
+        put_one(&mut first, track, 20, b"b");
+        let reached = first.into_parts().2;
+
+        // the job goes on after the first item at 20
+        let (mut second, track) = ends(&events(1), reached.clone());
+        put_one(&mut second, track, 20, b"c");
+        put_one(&mut second, track, 30, b"d");
+        assert_eq!(second.into_parts().0.starts, [20, 30], "the item at 20 is another one");
+
+        // and here before it
+        let (mut second, track) = ends(&events(1), reached.clone());
+        put_one(&mut second, track, 20, b"b");
+        put_one(&mut second, track, 20, b"c");
+        assert_eq!(second.into_parts().0.starts, [20], "one of them is new");
+
+        // from the beginning, with a pipeline that counts otherwise after a restart
+        let (mut second, track) = ends(&events(1), reached);
+        put_one(&mut second, track, 10, b"x");
+        put_one(&mut second, track, 20, b"y");
+        assert!(second.into_parts().0.starts.is_empty(), "each has its place in the run before");
+    }
+
+    #[test]
+    fn a_gap_is_in_one_of_the_runs() {
+        let (mut first, track) = ends(&events(1), Earlier::new());
+        put(&mut first, track, &[10]);
+        lose(&mut first, track, 1, 5);
+        put(&mut first, track, &[20]);
+        let (written, _, reached) = first.into_parts();
+        assert_eq!(written.gaps, [(1, 5)]);
+
+        let (mut second, track) = ends(&events(1), reached.clone());
+        lose(&mut second, track, 0, 7);
+        put(&mut second, track, &[30]);
+        let written = second.into_parts().0;
+        assert_eq!((written.gaps, written.starts), (vec![(0, 7)], vec![30]), "it fell behind as it was started again");
+
+        let (mut second, track) = ends(&events(1), reached.clone());
+        put(&mut second, track, &[10]);
+        lose(&mut second, track, 1, 5);
+        put(&mut second, track, &[20]);
+        lose(&mut second, track, 7, 3);
+        put(&mut second, track, &[30]);
+        let written = second.into_parts().0;
+        assert_eq!((written.gaps, written.starts), (vec![(0, 3)], vec![30]), "the first is in the run before");
+
+        let (mut second, track) = ends(&events(1), reached);
+        lose(&mut second, track, 0, 7);
+        second.mark(track, Tick(21)).expect("a mark");
+        assert!(second.writer().gaps.is_empty(), "the item at 20 may still come again");
+        second.mark(track, Tick(100)).expect("a mark");
+        assert_eq!(second.writer().gaps, [(0, 7)], "no item is needed to tell it");
+        put(&mut second, track, &[100]);
+        assert_eq!(second.into_parts().0.gaps, [(0, 7)], "once");
+    }
+
+    #[test]
+    fn a_gap_at_the_end_of_the_run_before_is_not_told_again() {
+        let (mut first, track) = ends(&events(1), Earlier::new());
+        put(&mut first, track, &[10]);
+        lose(&mut first, track, 1, 5);
+        let reached = first.into_parts().2;
+        let (mut second, track) = ends(&events(1), reached);
+        lose(&mut second, track, 0, 5);
+        lose(&mut second, track, 5, 6);
+        second.end(track, &HowOwned::Finished).expect("it ends");
+        assert_eq!(second.into_parts().0.gaps, [(0, 6)], "the end tells the other");
+    }
+
+    #[test]
+    fn a_new_sample_within_the_last_tick_is_written() {
+        // four samples in a tick
+        let fine = Ratio64::new(1, 4).expect("a period");
+        let run = |earlier: Earlier, at: i64, values: &[i16]| {
+            let (mut ends, track) = ends(&series_of(1, fine), earlier);
+            ends.writer().period = Some(fine);
+            ends.start_samples(track, SeriesGrid::start(0, at, Magnitude::ONE)).expect("a grid");
+            ends.push_samples(track, values).expect("samples");
+            let (written, _, reached) = ends.into_parts();
+            (written.samples.into_iter().map(|(_, value)| value).collect::<Vec<_>>(), reached)
+        };
+        let (written, reached) = run(Earlier::new(), 100, &[1, 2, 3, 4, 5, 6]);
+        assert_eq!(written, [1, 2, 3, 4, 5, 6]);
+        assert_eq!(run(reached.clone(), 101, &[7, 8, 9]).0, [7, 8, 9], "it goes on after the last one");
+        assert_eq!(run(reached.clone(), 101, &[6, 7, 8]).0, [7, 8], "at the last one");
+        assert_eq!(run(reached, 100, &[1, 2, 3, 4, 5, 6, 7, 8]).0, [7, 8], "at the first one");
     }
 
     #[test]
