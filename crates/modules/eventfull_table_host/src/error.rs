@@ -3,7 +3,7 @@
 use core::error::Error;
 use core::fmt;
 
-use eventfull_table_api::JobErrorOwned;
+use eventfull_table_api::{JobErrorOwned, sentence};
 use wire_weaver::call::{self, CallError};
 
 /// Whatever stops the app's own side, of its own type.
@@ -68,7 +68,8 @@ impl fmt::Display for RunError {
             Self::Stopped => write!(f, "it was stopped"),
             Self::Request(how) => write!(f, "the app asks for what the module does not take: {how}"),
             Self::Module(e) => write!(f, "{e}"),
-            Self::Call(e) => write!(f, "the module failed: {e}"),
+            // the reason may be the module's own text
+            Self::Call(e) => write!(f, "the module failed: {}", sentence(&e.to_string())),
             Self::Answer(how) => write!(f, "the module is faulty: {how}"),
             Self::TooMuch { max } => write!(f, "the result has more than {max} bytes, the most that is taken"),
             Self::Source(e) => write!(f, "the data was not read: {e}"),

@@ -1,11 +1,12 @@
 # Writing a module
 
-A module is a separate program that adds one ability to an app built on eventfull. This guide shows how to write the two kinds that work on tables:
+A module is a separate program that adds one ability to an app built on eventfull. This guide shows how to write the three kinds that work on tables:
 
 - A **step** takes a table and settings, and gives better tables.
 - A **reader** reads the file of another program, and gives tables and grids.
+- A **chart** takes tables, and gives marks on scales that the app draws.
 
-It is for a programmer who knows Rust and does not know eventfull. It builds a small step first, and then a small reader. Both are in this repository, in `crates/fixtures/eventfull_example_step` and `crates/fixtures/eventfull_example_reader`, and a test compares the code on this page with them.
+It is for a programmer who knows Rust and does not know eventfull. It builds a small step first, then a small reader, and then a small chart. All three are in this repository, in `crates/fixtures/eventfull_example_step`, `crates/fixtures/eventfull_example_reader`, and `crates/fixtures/eventfull_example_chart`, and a test compares the code on this page with them.
 
 ## What you get at the end
 
@@ -26,7 +27,7 @@ The person picks the step in a menu of the app, picks the column, and sets the w
 - The **app** is the program the person uses. It owns the tables, the files, and the screen.
 - The **kit** is a library that serves your code to the app, and checks both sides.
 - The **contract** is the set of calls between the app and a module of one kind.
-- The **shape** is what a module says about itself: its name, its steps or readers, and its settings. The **shape file** holds it, so that the app can read it without starting the module.
+- The **shape** is what a module says about itself: its name, its steps, readers, or charts, and its settings. The **shape file** holds it, so that the app can read it without starting the module.
 - A **settings group** is one Rust struct whose fields the person can set.
 
 ## Start a new crate
@@ -654,13 +655,212 @@ fn main() -> ExitCode {
 }
 ```
 
+## Write a chart
+
+A chart draws from tables what the charts of the app do not show. It never draws on the screen. It sends **marks** on **scales**, such as "an arrow from 0 to 1 across, at 0.5 s", and the app draws them with its own axes, fonts, and colors. So a chart of a module zooms, prints, and shows cards as every other chart does. The app always says above it which module drew it.
+
+The example is a protocol ladder. Each frame of a table is an arrow from its sender to its receiver, and time runs down:
+
+| `Time` in seconds | `From` | `To` |
+|---|---|---|
+| 0 | `host` | `arm` |
+| 1 | `arm` | `host` |
+
+A chart's crate has the same form as a step's, with `eventfull_chart_module` and `eventfull_chart_program` in place of `eventfull_step_module` and `eventfull_table_program`. This example has no settings, so it needs no other crate. A chart with settings has them as a step does.
+
+<!-- whole: crates/fixtures/eventfull_example_chart/src/lib.rs -->
+```rust
+//! The example chart of the guide to modules (MOD-16): who sent which frame to whom, with time down.
+#![forbid(unsafe_code)]
+
+use eventfull_chart_module::api::{Arrows, AxisOwned, ChartInfoOwned, ChartKind, ClickOwned, MarkOwned, RequestOwned, Role};
+use eventfull_chart_module::tables::{ColumnAt, InputInfoOwned, KindNeeded, Place, RoleNeeded};
+use eventfull_chart_module::{
+    Chart, Desk, Module, Result as ChartResult, Sent, Sheet, Work, axis, choice, is_place, layer, names_axis, need, pane, too_large, unfit,
+    xy,
+};
+
+/// The most frames of a ladder: with more of them nobody can tell the arrows apart.
+const FRAMES_MAX: u64 = 20_000;
+/// The most peers, for the same reason.
+const PEERS_MAX: usize = 24;
+
+/// The module: its one chart.
+pub fn module() -> Module {
+    Module::new("org.example.ladder", "Ladder", "1.0.0", "MIT OR Apache-2.0").chart(Ladder)
+}
+```
+
+### Say what the chart is
+
+`info` is like that of a step. The `kind` is new: a **tile** is a picture of its own, and an **overlay** is layers on top of a chart that the app draws. `tracks_max` and `properties_max` say how many tracks of the timeline and how many device properties the clicks may name. This chart names none.
+
+<!-- whole: crates/fixtures/eventfull_example_chart/src/lib.rs -->
+```rust
+struct Ladder;
+
+impl Chart for Ladder {
+    fn info(&self) -> ChartInfoOwned {
+        ChartInfoOwned {
+            id: "ladder".to_owned(),
+            label: "Ladder of frames".to_owned(),
+            about: "Each frame as an arrow from its sender to its receiver, time down. A frame without a time, a sender or \
+                    a receiver is left out."
+                .to_owned(),
+            menu: "Protocols".to_owned(),
+            settings: vec![],
+            kind: ChartKind::Tile,
+            inputs: vec![InputInfoOwned {
+                label: "Frames".to_owned(),
+                tables_min: 1,
+                tables_max: 1,
+                needs: vec![
+                    need("Time", KindNeeded::Number, RoleNeeded::Independent),
+                    need("From", KindNeeded::Text, RoleNeeded::Label),
+                    need("To", KindNeeded::Text, RoleNeeded::Label),
+                ],
+            }],
+            tracks_max: 0,
+            properties_max: 0,
+        }
+    }
+```
+
+### Take the rows
+
+The work is one asynchronous function, as in a step, and the same rules hold: wait only for the desk, and compute for a tenth of a second at most between two waits. Texts come block by block, so this chart calls `next`. It remembers the row of each frame, because a click selects that row later.
+
+A mark needs a place. `is_place` is false for a missing, an infinite, or a very large number, and the app refuses a mark that stands there. For heights that may be missing, use `or_gap`, which leaves a gap in the line.
+
+<!-- whole: crates/fixtures/eventfull_example_chart/src/lib.rs -->
+```rust
+    fn draw(&self, request: RequestOwned, mut desk: Desk) -> Work<ChartResult<Sent>> {
+        Box::pin(async move {
+            // the kit checked the request: one table with three columns
+            let table = request.tables.into_iter().next().ok_or_else(|| unfit(Place::All, "There is no table."))?;
+            if table.rows > FRAMES_MAX {
+                return Err(too_large(format!("A ladder shows {FRAMES_MAX} frames at most. Filter the table first.")));
+            }
+            let mut frames = Frames::default();
+            let mut first = 0;
+            while let Some(block) = desk.next().await {
+                let [times, from, to] = block.columns.as_slice() else { continue };
+                let times = times.as_numbers().unwrap_or_default();
+                for (at, time) in times.iter().enumerate() {
+                    if let (true, Some(from), Some(to)) = (is_place(*time), from.text(at), to.text(at)) {
+                        let (from, to) = (frames.peer(from)?, frames.peer(to)?);
+                        frames.list.push(Frame { row: first + at as u32, time: *time, from, to });
+                    }
+                }
+                first += times.len() as u32;
+            }
+            if frames.list.is_empty() {
+                return Err(unfit(Place::Table(0), "No frame has a time, a sender and a receiver."));
+            }
+            let unit = table.columns.first().map_or("", |time| &time.column.unit);
+            Ok(frames.ladder(unit))
+        })
+    }
+}
+```
+
+### Place the marks
+
+Each peer has a column of its own, in the order in which the peers appear.
+
+<!-- whole: crates/fixtures/eventfull_example_chart/src/lib.rs -->
+```rust
+/// A frame of the table.
+struct Frame {
+    row: u32,
+    time: f64,
+    /// The places of its sender and its receiver among the peers.
+    from: u32,
+    to: u32,
+}
+
+/// What the ladder shows.
+#[derive(Default)]
+struct Frames {
+    /// Each peer once, in the order they are first seen.
+    peers: Vec<String>,
+    list: Vec<Frame>,
+}
+
+impl Frames {
+    /// The place of the peer `name`, which may be new.
+    fn peer(&mut self, name: &str) -> ChartResult<u32> {
+        let known = self.peers.iter().position(|peer| peer == name);
+        let at = known.unwrap_or(self.peers.len());
+        if at == PEERS_MAX {
+            let place = Place::Column(ColumnAt { table: 0, column: 1 });
+            return Err(unfit(place, format!("A ladder shows {PEERS_MAX} peers at most. Filter the table first.")));
+        }
+        if known.is_none() {
+            self.peers.push(name.to_owned());
+        }
+        Ok(at as u32)
+    }
+```
+
+A **sheet** collects the columns of numbers, and a mark names them. The same column can be used more than once: `times` is both ends of each arrow, and `from` is also what the card says. A mark has a **role**, such as the first series or a fault, and never a color. The app picks the color that fits its theme.
+
+<!-- whole: crates/fixtures/eventfull_example_chart/src/lib.rs -->
+```rust
+    fn ladder(self, unit: &str) -> Sent {
+        let mut sheet = Sheet::default();
+        let times = sheet.numbers(self.list.iter().map(|frame| frame.time));
+        let from = sheet.whole(self.list.iter().map(|frame| frame.from));
+        let to = sheet.whole(self.list.iter().map(|frame| frame.to));
+        let mark = Arrows { from_x: from, from_y: times, to_x: to, to_y: times };
+        let mut arrows = layer("", MarkOwned::Arrows(mark), Role::Series(0));
+        arrows.card = vec![choice("From", self.peers.clone(), from), choice("To", self.peers.clone(), to)];
+        let rows = sheet.whole(self.list.iter().map(|frame| frame.row));
+        arrows.click = Some(ClickOwned::Select { table: 0, rows });
+        let time = AxisOwned { reversed: true, ..axis("Time", unit) };
+        sheet.chart(vec![pane(xy(names_axis("", self.peers), time), vec![arrows])], &[])
+    }
+}
+```
+
+The click selects the row of the frame in the app's table. A click can also show a track, filter a table, or copy a line of the card. The app does what the click says, and the card tells the person what that is before they click.
+
+A click can set a property of a device only where the person allowed it, both for charts in general and for this module. `may_set` in the request says so, and without it the request names no property. A chart that was not allowed must leave such a click out, or the app refuses the drawing. An overlay can never set anything.
+
+### Test a chart
+
+`check_charts` draws each chart from plain tables and awkward ones, in tiles of several sizes, and it lays each drawing out as the app does. It expects the same drawing however the rows are cut. A table without rows is one of the awkward ones: this chart refuses it with a reason, because an axis of names needs a name.
+
+<!-- from: crates/fixtures/eventfull_example_chart/tests/it/main.rs -->
+```rust
+#[test]
+fn the_chart_keeps_the_contract() {
+    check_charts(&module(), &Given::default());
+}
+
+#[test]
+fn the_program_keeps_the_contract() {
+    check_charts_program(Path::new(env!("CARGO_BIN_EXE_ladder_chart")), &Given::default());
+}
+```
+
+For tests of your own, `draw` gives the picture for one request. The binary of a chart calls `run_charts`:
+
+<!-- from: crates/fixtures/eventfull_example_chart/src/bin/ladder_chart.rs -->
+```rust
+fn main() -> ExitCode {
+    eventfull_chart_program::run_charts(eventfull_example_chart::module())
+}
+```
+
 ## What a module cannot do
 
 A module is code the person did not write, so the app confines its program as far as the system can.
 
-- It opens no file of the person. A reader gets bytes, and a step gets rows. Writing temporary files needs a permission.
+- It opens no file of the person. A reader gets bytes, and a step or a chart gets rows. Writing temporary files needs a permission.
 - It uses no network and listens for no connection, unless the person grants network access.
-- It draws nothing. It gives tables, notes, bands, and marks, and the app draws them.
+- It draws nothing on the screen. It gives tables, notes, bands, and marks, and the app draws them.
+- It sends no pictures, fonts, colors, links, or commands. A click on a chart does one of the few things listed above.
 - It starts no other program.
 
 Where a system cannot close the person's files to a program, the app starts the module only if the person accepts that for this module.
@@ -680,9 +880,12 @@ The app refuses a module that goes past a limit. The main ones are these.
 
 | What | Limit |
 |---|---|
-| One call of the module | 10 s, then the app ends it |
+| One call of the module | 10 s, or 5 s for a chart, then the app ends it |
+| A picture of a chart in all | 30 s |
+| Marks in a chart | 100,000 |
+| Circles in a chart | 4,000 |
 | Jobs that run at once | 16 |
-| Steps or readers in one module | 64 |
+| Steps, readers, or charts in one module | 64 |
 | The text of `about` | 300 bytes |
 | A name of a column, table, or condition | 255 bytes |
 | A sentence for the person | 1000 bytes |

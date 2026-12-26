@@ -1,10 +1,11 @@
-//! What the contracts of steps and readers share: tables on the wire.
+//! What the contracts of steps, readers and charts share: tables on the wire.
 //!
 //! A step module takes tables and gives tables, a reader module makes them from a file. Both describe a table alike and
 //! send its rows alike, so a host stores either with the same code, and one check serves both sides of both contracts.
 //!
 //! - [Column] and [Condition] describe a table, close to those of `eventfull_dataset`.
 //! - [Block] carries its rows as typed columns.
+//! - [InputInfo] says which tables a step or a chart takes, an [Input] is one that it gets.
 //! - [Note] tells the person something, with a level. [JobError] says why a module refuses.
 //! - [DrawnPlaces], [DrawnRegions] and [DrawnBands] are settings a person draws in a plot.
 //! - [Band] and [Mark] lie on an axis across, their numbers a [Measure] with its error.
@@ -30,6 +31,9 @@ mod drawn;
 #[cfg(feature = "std")]
 mod drawn_check;
 pub mod entry;
+mod input;
+#[cfg(feature = "std")]
+mod input_check;
 mod job;
 mod limits;
 mod made_by;
@@ -54,12 +58,17 @@ pub use drawn::{DrawnBand, DrawnBands, DrawnPlaces, DrawnRegions, Region};
 #[cfg(feature = "std")]
 pub use drawn::{DrawnBandsOwned, DrawnPlacesOwned, DrawnRegionsOwned};
 pub use entry::{EntriesError, EntryPart, is_entry_id};
+pub use input::{Input, InputColumn, InputInfo, KindNeeded, Need, RoleNeeded};
+#[cfg(feature = "std")]
+pub use input::{InputColumnOwned, InputInfoOwned, InputOwned, NeedOwned};
+#[cfg(feature = "std")]
+pub use input_check::{check_inputs, check_settings};
 #[cfg(feature = "std")]
 pub use job::JobErrorOwned;
 pub use job::{JobError, JobId};
 pub use limits::{
-    BLOCK_BYTES_MAX, CHOICES_MAX, COLUMNS_MAX, CONDITIONS_MAX, DRAWN_MAX, ENTRIES_MAX, ENTRY_ABOUT_MAX, IDLE_STEPS_MAX, NAME_MAX,
-    NOTES_MAX, PROGRESS_MIN_PPM, ROWS_MAX, SENTENCE_MAX, TABLES_MAX, TEXTS_BYTES_MAX,
+    BLOCK_BYTES_MAX, CHOICES_MAX, COLUMNS_MAX, CONDITIONS_MAX, DRAWN_MAX, ENTRIES_MAX, ENTRY_ABOUT_MAX, IDLE_STEPS_MAX, INPUTS_MAX,
+    NAME_MAX, NEEDS_MAX, NOTES_MAX, PROGRESS_MIN_PPM, ROWS_MAX, SENTENCE_MAX, TABLES_MAX, TEXTS_BYTES_MAX,
 };
 pub use made_by::MadeBy;
 #[cfg(feature = "std")]

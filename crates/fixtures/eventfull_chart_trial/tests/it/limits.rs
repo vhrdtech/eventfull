@@ -4,7 +4,7 @@ use eventfull_chart_api::{
     AxisOfOwned, AxisOwned, Boxes, CIRCLES_MAX, COLUMN_BYTES_MAX, CellsOwned, ColumnInfo, DRAWING_BYTES_MAX, Data, Drawing, DrawnOwned,
     MARKS_MAX, MarkOwned, Place, PlaneOwned, SeriesOwned, ShadesOwned, Shown, VALUES_MAX, What, Why,
 };
-use eventfull_chart_trial::{Many, axis, layer, many, many_boxes, offered, pack, series};
+use eventfull_chart_trial::{Change as _, Many, axis, layer, many, many_boxes, offered, pack, series};
 use eventfull_table_api::Region;
 use eventfull_table_api::Stored;
 use eventfull_testalloc::counts;
@@ -14,7 +14,7 @@ use crate::Known;
 
 #[test]
 fn the_structure_is_checked_without_memory() {
-    let bytes = pack().messages().swap_remove(0);
+    let bytes = pack().messages().unwrap().swap_remove(0);
     let offered = offered(false);
     let before = counts();
     Drawing::read(&bytes, &offered).unwrap();

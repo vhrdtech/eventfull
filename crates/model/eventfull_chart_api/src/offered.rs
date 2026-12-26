@@ -9,7 +9,8 @@ use crate::On;
 /// Every place in a drawing counts in the lists it was read against. Each thing has a key, which the app chooses and a
 /// module never sees: at a click the app offers what there is by then, in any order, and the thing is found by its key.
 /// A key is never given to another thing. A table whose rows mean something
-/// else is another table with a key of its own: one that was sorted anew, or that lost a row before its last.
+/// else is another table with a key of its own: one that was sorted anew, that lost a row before its last, or whose columns
+/// stand in another order. So is a property with another unit.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Offered<'a> {
     /// Tables whose columns and rows a drawing may use.

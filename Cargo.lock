@@ -1869,9 +1869,24 @@ version = "0.132.0"
 dependencies = [
  "eventfull_module_api",
  "eventfull_table_api",
+ "exact_units",
  "shrink_wrap",
+ "wire_weaver",
  "ww_api",
  "ww_version",
+]
+
+[[package]]
+name = "eventfull_chart_client"
+version = "0.132.0"
+dependencies = [
+ "eventfull_chart_api",
+ "eventfull_module_api",
+ "eventfull_module_client",
+ "eventfull_module_host",
+ "eventfull_table_api",
+ "wire_weaver",
+ "wire_weaver_client",
 ]
 
 [[package]]
@@ -1881,6 +1896,20 @@ dependencies = [
  "eventfull_chart_api",
  "eventfull_table_api",
  "ve_chart",
+]
+
+[[package]]
+name = "eventfull_chart_host"
+version = "0.132.0"
+dependencies = [
+ "eventfull_chart_api",
+ "eventfull_chart_draw",
+ "eventfull_table_api",
+ "eventfull_table_host",
+ "exact_units",
+ "futures-lite",
+ "ve_chart",
+ "wire_weaver",
 ]
 
 [[package]]
@@ -1903,11 +1932,78 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_chart_module"
+version = "0.132.0"
+dependencies = [
+ "eventfull_chart_api",
+ "eventfull_module_api",
+ "eventfull_module_kit",
+ "eventfull_table_api",
+ "shrink_wrap",
+ "wire_weaver",
+]
+
+[[package]]
+name = "eventfull_chart_module_trial"
+version = "0.132.0"
+dependencies = [
+ "eventfull_chart_api",
+ "eventfull_chart_client",
+ "eventfull_chart_draw",
+ "eventfull_chart_host",
+ "eventfull_chart_module",
+ "eventfull_chart_program",
+ "eventfull_chart_testkit",
+ "eventfull_chart_trial",
+ "eventfull_module_host",
+ "eventfull_program_testkit",
+ "eventfull_table_host",
+ "exact_units",
+ "futures-lite",
+ "ve_chart",
+ "wire_weaver",
+]
+
+[[package]]
+name = "eventfull_chart_program"
+version = "0.132.0"
+dependencies = [
+ "eventfull_chart_api",
+ "eventfull_chart_module",
+ "eventfull_module",
+ "eventfull_module_api",
+ "eventfull_table_api",
+ "wire_weaver",
+ "wire_weaver_server",
+ "ww_client_server",
+]
+
+[[package]]
+name = "eventfull_chart_testkit"
+version = "0.132.0"
+dependencies = [
+ "eventfull_chart_api",
+ "eventfull_chart_client",
+ "eventfull_chart_draw",
+ "eventfull_chart_host",
+ "eventfull_module_api",
+ "eventfull_program_testkit",
+ "eventfull_table_api",
+ "eventfull_table_host",
+ "eventfull_table_testkit",
+ "exact_units",
+ "futures-lite",
+ "ve_chart",
+ "wire_weaver",
+]
+
+[[package]]
 name = "eventfull_chart_trial"
 version = "0.132.0"
 dependencies = [
  "eventfull_chart_api",
  "eventfull_chart_draw",
+ "eventfull_chart_module",
  "eventfull_table_api",
  "eventfull_testalloc",
  "libm",
@@ -2020,6 +2116,17 @@ name = "eventfull_evolution"
 version = "0.132.0"
 dependencies = [
  "wire_weaver_evolution",
+]
+
+[[package]]
+name = "eventfull_example_chart"
+version = "0.132.0"
+dependencies = [
+ "eventfull_chart_host",
+ "eventfull_chart_module",
+ "eventfull_chart_program",
+ "eventfull_chart_testkit",
+ "ve_chart",
 ]
 
 [[package]]
@@ -2624,6 +2731,7 @@ version = "0.132.0"
 dependencies = [
  "eventfull_module_api",
  "eventfull_table_api",
+ "exact_units",
  "futures-lite",
  "shrink_wrap",
  "wire_weaver",
@@ -3095,7 +3203,6 @@ dependencies = [
  "eventfull_module_kit",
  "eventfull_step_api",
  "eventfull_table_api",
- "exact_units",
  "shrink_wrap",
  "wire_weaver",
 ]
@@ -6964,12 +7071,12 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 [[package]]
 name = "ve_alloc_count"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#c8bf7fd420782f15bed17e3c6bba7712568a0b71"
+source = "git+https://github.com/vhrdtech/vhrd_egui#0e2da98ce409f9d23cd70bb5b8fbc7c2406c3846"
 
 [[package]]
 name = "ve_basics"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#c8bf7fd420782f15bed17e3c6bba7712568a0b71"
+source = "git+https://github.com/vhrdtech/vhrd_egui#0e2da98ce409f9d23cd70bb5b8fbc7c2406c3846"
 dependencies = [
  "egui",
  "im_promise",
@@ -6985,7 +7092,7 @@ dependencies = [
 [[package]]
 name = "ve_chart"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#c8bf7fd420782f15bed17e3c6bba7712568a0b71"
+source = "git+https://github.com/vhrdtech/vhrd_egui#0e2da98ce409f9d23cd70bb5b8fbc7c2406c3846"
 dependencies = [
  "exact_units",
  "libm",
@@ -6994,7 +7101,7 @@ dependencies = [
 [[package]]
 name = "ve_dash"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#c8bf7fd420782f15bed17e3c6bba7712568a0b71"
+source = "git+https://github.com/vhrdtech/vhrd_egui#0e2da98ce409f9d23cd70bb5b8fbc7c2406c3846"
 dependencies = [
  "egui",
  "exact_units",
@@ -7006,7 +7113,7 @@ dependencies = [
 [[package]]
 name = "ve_gpu"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#c8bf7fd420782f15bed17e3c6bba7712568a0b71"
+source = "git+https://github.com/vhrdtech/vhrd_egui#0e2da98ce409f9d23cd70bb5b8fbc7c2406c3846"
 dependencies = [
  "bytemuck",
  "egui",
@@ -7020,7 +7127,7 @@ dependencies = [
 [[package]]
 name = "ve_i18n"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#c8bf7fd420782f15bed17e3c6bba7712568a0b71"
+source = "git+https://github.com/vhrdtech/vhrd_egui#0e2da98ce409f9d23cd70bb5b8fbc7c2406c3846"
 dependencies = [
  "fluent-bundle",
  "intl_pluralrules",
@@ -7033,7 +7140,7 @@ dependencies = [
 [[package]]
 name = "ve_i18n_ftl"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#c8bf7fd420782f15bed17e3c6bba7712568a0b71"
+source = "git+https://github.com/vhrdtech/vhrd_egui#0e2da98ce409f9d23cd70bb5b8fbc7c2406c3846"
 dependencies = [
  "fluent-syntax",
 ]
@@ -7041,7 +7148,7 @@ dependencies = [
 [[package]]
 name = "ve_i18n_macros"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#c8bf7fd420782f15bed17e3c6bba7712568a0b71"
+source = "git+https://github.com/vhrdtech/vhrd_egui#0e2da98ce409f9d23cd70bb5b8fbc7c2406c3846"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7052,7 +7159,7 @@ dependencies = [
 [[package]]
 name = "ve_theme"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#c8bf7fd420782f15bed17e3c6bba7712568a0b71"
+source = "git+https://github.com/vhrdtech/vhrd_egui#0e2da98ce409f9d23cd70bb5b8fbc7c2406c3846"
 dependencies = [
  "egui",
  "log",

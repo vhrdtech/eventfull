@@ -56,7 +56,8 @@ fn the_guide_shows_the_code_of_the_examples() {
     for (path, shown) in &whole {
         assert_eq!(without_blank_lines(shown), without_blank_lines(&read(path)), "{path} and the guide differ");
     }
-    let libraries = ["eventfull_example_reader", "eventfull_example_step"].map(|name| format!("crates/fixtures/{name}/src/lib.rs"));
+    let libraries = ["eventfull_example_chart", "eventfull_example_reader", "eventfull_example_step"]
+        .map(|name| format!("crates/fixtures/{name}/src/lib.rs"));
     for library in &libraries {
         assert!(whole.contains_key(library.as_str()), "the guide does not show {library} in full");
     }

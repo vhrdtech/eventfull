@@ -687,7 +687,7 @@
 <path d="M322.56 1355.44L358.14 1293.82" fill="none" stroke="#008081" stroke-width="1.5" stroke-linejoin="round"/>
 </g>
 <text x="347.68" y="55.7" font-size="12" textLength="44.64" lengthAdjust="spacingAndGlyphs" fill="#76767a" stroke="#ffffff" stroke-width="3" stroke-linejoin="round" paint-order="stroke">allowed</text>
-<text x="578.81" y="55.9" font-size="12" textLength="40.56" lengthAdjust="spacingAndGlyphs" fill="#256bb1" stroke="#ffffff" stroke-width="3" stroke-linejoin="round" paint-order="stroke">current</text>
+<text x="464.27" y="142.5" font-size="12" textLength="40.56" lengthAdjust="spacingAndGlyphs" fill="#256bb1" stroke="#ffffff" stroke-width="3" stroke-linejoin="round" paint-order="stroke">current</text>
 <text x="522.07" y="72.25" font-size="12" textLength="20.4" lengthAdjust="spacingAndGlyphs" fill="#714ca6" stroke="#ffffff" stroke-width="3" stroke-linejoin="round" paint-order="stroke">line</text>
 <text x="435.85" y="73.13" font-size="12" textLength="25.8" lengthAdjust="spacingAndGlyphs" fill="#a9043e" stroke="#ffffff" stroke-width="3" stroke-linejoin="round" paint-order="stroke">limit</text>
 <text x="564.28" y="113.49" font-size="12" textLength="31.44" lengthAdjust="spacingAndGlyphs" fill="#775403" stroke="#ffffff" stroke-width="3" stroke-linejoin="round" paint-order="stroke">probe</text>

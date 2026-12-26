@@ -31,7 +31,7 @@ impl<'a> Marks<'a> {
     }
 
     fn layer(&mut self, from: &LayerOwned) -> Result<ve::Layer, Bad> {
-        let mut layer = ve::Layer::new(from.name.as_str(), self.mark(&from.mark)?, look(from.look)?).lift(from.lift);
+        let mut layer = ve::Layer::new(from.name.as_str(), self.mark(&from.mark)?, look(from.look, from.click.is_some())?).lift(from.lift);
         match from.side {
             Side::Left => {}
             Side::Right => layer = layer.right(),
@@ -155,7 +155,10 @@ impl<'a> Marks<'a> {
     }
 }
 
-fn look(look: Look) -> Result<ve::Look, Bad> {
+/// The least width of a line and size of a point in a layer with a click, in points: what can be clicked can be seen.
+const CLICKED_MIN: [f32; 2] = [1.0, 3.0];
+
+fn look(look: Look, has_click: bool) -> Result<ve::Look, Bad> {
     let role = match look.role {
         Role::Series(n) => ve::Role::Series(n),
         Role::Outline => ve::Role::Outline,
@@ -182,6 +185,11 @@ fn look(look: Look) -> Result<ve::Look, Bad> {
         Symbol::Cross => ve::Symbol::Cross,
         Symbol::Unknown(_) => return Err(Bad::Newer),
     };
-    let made = ve::Look::role(role).dash(dash).symbol(symbol).width(look.width).size(look.size);
+    let [width, size] = if has_click { CLICKED_MIN } else { [0.0; 2] };
+    let made = ve::Look::role(role)
+        .dash(dash)
+        .symbol(symbol)
+        .width(look.width.max(width))
+        .size(look.size.max(size));
     Ok(if look.named { made } else { made.unnamed() })
 }

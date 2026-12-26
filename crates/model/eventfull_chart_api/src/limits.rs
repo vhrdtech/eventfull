@@ -66,6 +66,13 @@ pub const GRIDS_MAX: u64 = 16;
 /// The fields of a mark's card.
 pub const FIELDS_MAX: usize = 8;
 
+/// The tracks that a request names.
+pub const TRACKS_MAX: usize = 4_096;
+/// The properties of devices that a request names.
+pub const PROPERTIES_MAX: usize = 256;
+/// The widest and the highest picture, in points.
+pub const VIEW_MAX: f32 = 16_384.0;
+
 /// The farthest a number may be from 0. Sums, squares and margins of such numbers are finite.
 pub const VALUE_MAX: f64 = 1e100;
 /// The closest a number may be to 0 without being 0. Products and quotients of such numbers keep all their digits.
@@ -84,5 +91,5 @@ pub const SHARE_MAX: f32 = 100.0;
 const _: () = {
     let max = eventfull_module_api::MESSAGE_MAX;
     assert!(BLOCK_MESSAGE_MAX < max, "a block fits into a message of a module");
-    assert!(DRAWING_BYTES_MAX < max, "a drawing fits into a message of a module");
+    assert!(DRAWING_BYTES_MAX < max - 64, "a drawing and what is around it fit into a message of a module");
 };

@@ -44,7 +44,12 @@ impl Counts<'_, '_> {
             self.field(&field.map_err(Why::Bytes)?, rows)?;
         }
         match &layer.click {
-            Some(click) => self.click(click, rows, layer.card.len()),
+            Some(click) => {
+                // a mark over the app's own data must not be what sets a device
+                let sets = matches!(click, Click::Set { .. });
+                require(!(sets && floor.is_overlay), Why::NotAllowed(What::Click))?;
+                self.click(click, rows, layer.card.len())
+            }
             None => Ok(()),
         }
     }
