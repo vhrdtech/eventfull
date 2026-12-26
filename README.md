@@ -36,6 +36,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_async`](crates/store/eventfull_async) | store | Runtime-neutral futures and streams over an eventfull store: wait for changes and for items without blocking a thread |
 | [`eventfull_audio_record`](crates/store/eventfull_audio_record) | store | The audio input recorder: a capture stream's samples, block times and events onto a store run, as the device gave them, and read back |
 | [`eventfull_bursts`](crates/store/eventfull_bursts) | store | The burst detector: bursts of a series (cracks, clicks, hits) as events with peak, energy, rise time and spectral centroid |
+| [`eventfull_chart_inputs`](crates/store/eventfull_chart_inputs) | store | Tracks read as the numbers charts take: edge times, messages between partners with their answers, frames on a bus, each with its item |
 | [`eventfull_dataset`](crates/store/eventfull_dataset) | store | Tables and grids that have no place in time: columns with units and roles, conditions, and the traits their rows and cells are read through |
 | [`eventfull_dataset_blocks`](crates/store/eventfull_dataset_blocks) | store | Tables of eventfull_dataset as the steps and readers of eventfull send them, and back: columns, conditions and cells in blocks |
 | [`eventfull_edges`](crates/store/eventfull_edges) | store | The edges producer: where a series crosses a level, or a bit changes, as events with their direction and the fraction of a tick |

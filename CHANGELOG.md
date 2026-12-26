@@ -17,6 +17,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_edges`: a series' crossings of a level, or its changes of a bit, as events finer than a tick (AX-43).
 - `SeriesInput::of_numbers_or_bits` reads a series of bits too, and `at_full_scale` takes a value in the track's unit (AX-43).
 - `Sink::stretch` tells a sink the stretch it reads next, with its scale (AX-43).
+- `eventfull_chart_inputs`: edges, messages with their answers and frames on a bus, read for charts with their items (AX-44).
+- `Field::in_words` and `read_text` read a text, an enum's variant or a number of an item as words (AX-44).
 - Chart axes have fine lines and numbers by their length, also inside a log axis' decade (AX-2, DATA-3).
 - The histogram shows a card with the count, range and share of the bar under the pointer (AX-2).
 - The histogram's value axis zooms and moves by the timeline's wheel preset; Show all resets it (AX-2, IX-23).

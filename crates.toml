@@ -107,6 +107,14 @@ eventfull_bursts = { layer = "store", deterministic = true, desc = "The burst de
     "eventfull_store",
     "eventfull_time",
 ] }
+eventfull_chart_inputs = { layer = "store", desc = "Tracks read as the numbers charts take: edge times, messages between partners with their answers, frames on a bus, each with its item", deps = [
+    "eventfull_core",
+    "eventfull_edges",
+    "eventfull_field",
+    "eventfull_follow",
+    "eventfull_store",
+    "eventfull_time",
+] }
 eventfull_dataset = { layer = "store", wasm = true, desc = "Tables and grids that have no place in time: columns with units and roles, conditions, and the traits their rows and cells are read through", deps = [
     "eventfull_core",
     "eventfull_store",

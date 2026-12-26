@@ -5083,6 +5083,23 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Tested: `eventfull_edges/tests/it/` (the arithmetic; known jitter over a gap at thirds of a tick, a level in volts on
     stored millivolts, bits, live against whole, a span, refusals).
   - Open: complex input is refused; no test drives samples lost inside a stretch.
+- ✅ **AX-44 chart-inputs**
+  - `eventfull_chart_inputs`: tracks read as plain numbers for charts of timing and protocols. Times are in seconds
+    from an origin tick, and each row has its item's number for a click. Its structs have the fields of those of `ve_chart_kinds`,
+    which this repository does not depend on: an app copies one into the other.
+  - `read_edges`: the edges of one direction of an edges track (AX-43), or the starts of any events track.
+  - `read_exchange`: messages of up to 16 tracks of one clock. A `Source` names the fields of sender, receiver, name, id
+    and fault, and which items ask and answer. An answer goes to the latest open question with its partners and id; an
+    open question asked again is another try. `Exchange::answer_times` gives the waits.
+  - `read_bus`: the frames of a track of spans by address or message id.
+  - Each read takes sealed items up to a named limit (`EDGES_MAX`, `MESSAGES_MAX`, `FRAMES_MAX`, `PARTNERS_MAX`,
+    `OWNERS_MAX`) and says in `left` how many it left out. It blocks, so a view calls it on a worker thread.
+  - `Field::in_words` reads a field as words: a text, an enum's variant, a number.
+  - Where: `eventfull_chart_inputs/src/exchange.rs`, `pairs.rs`, `words.rs`, `edges.rs`, `bus.rs`, `take.rs`;
+    `eventfull_field/src/field/mod.rs`.
+  - Tested: `eventfull_chart_inputs/tests/it/` (exchanges like USB PD, I2C and CAN with known answer times, a load, jitter
+    a day into a recording, spans, limits, refusals); unit tests of the matching; `eventfull_field/tests/it/`.
+  - Open: messages of tracks on different clocks; stretches a bus was not recorded in; samples for an eye diagram.
 
 ## Widget API (`API`)
 
