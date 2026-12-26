@@ -14,6 +14,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `check_steps_but` checks a module whose steps need more than the fewest columns, such as three scans (DATA-9).
+- `combine_scans` makes one curve of repeated scans, with an error at each point and without cosmic rays (DATA-9).
 - `known_band` gives the height of a band at a known place, or the greatest height that can hide there (DATA-9).
 - An export format may take samples as recorded blocks over the feed: `BlockFormat`, `Module::block_format`, `Exporter::over_blocks` (MOD-24).
 - `eventfull_export_iq` writes raw IQ and real samples with a SigMF 1.2.6 description beside them (MOD-24).
