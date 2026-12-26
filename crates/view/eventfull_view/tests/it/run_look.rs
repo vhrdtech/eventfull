@@ -5,18 +5,21 @@ use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_datagen::bundled::{self, Id, Msg};
-use eventfull_look::{CRATE, LookOwned, RUN_LOOK_PATH, RunLookOwned, SNAPSHOT_API_HASH, SNAPSHOT_BUNDLE, Severity as Bad, VERSION};
+use eventfull_look::{
+    CRATE, FLAG_ERROR, FLAG_WARNING, LookOwned, RUN_LOOK_PATH, RunLookOwned, SNAPSHOT_API_HASH, SNAPSHOT_BUNDLE, Severity as Bad, VERSION,
+};
 use eventfull_samples::{frames, ns_clock};
 use eventfull_store::{CloseAs, Described, RunOptions, Store, StoreOptions};
 use eventfull_time::Tick;
-use eventfull_view::Texts;
 use eventfull_view::card::Mark;
 use eventfull_view::decode::{CellValue, Cells, Decoder, DecoderKind, Decoders, ItemType, RunAt, Tooltip, TrackDecoder};
-use eventfull_view::events::Severity;
+use eventfull_view::events::{self, CountScale, EventLane, EventLaneInput, FlagTable, GroupGlyph, Severity};
 use eventfull_view::table::read_table;
+use eventfull_view::{Orientation, Texts};
 use shrink_wrap::prelude::*;
 use ww_tape::{TrackDefOwned, TrackKey, TrackNum, TypeRefOwned, TypedItemOwned};
 
+use crate::events::{LANE_PX, LINE_PX, axis, width};
 use crate::heatmap_levels::record;
 
 /// The items of each track.
@@ -73,6 +76,11 @@ struct Project {
 
 impl Project {
     fn new(tracks: u32, looks: &[TypedItemOwned]) -> Self {
+        Self::with_items(tracks, looks, &MSGS.each_ref().map(|msg| (msg, 0)))
+    }
+
+    /// The same with tracks of `items`, one every 1000 ticks, each with its flags.
+    fn with_items(tracks: u32, looks: &[TypedItemOwned], items: &[(&Msg, u32)]) -> Self {
         let dir = tempfile::tempdir().expect("scratch");
         let store = open(dir.path());
         let mut options = RunOptions::deterministic();
@@ -91,8 +99,8 @@ impl Project {
                 ..frames::frames_def(clock)
             };
             let mut track = w.add_events_track(&def).expect("a track");
-            for (at, msg) in (0..).step_by(1000).zip(&MSGS) {
-                track.push(Tick(at), Tick(at + 10), 0, &bytes(msg)).expect("an item");
+            for (at, (msg, flags)) in (0..).step_by(1000).zip(items) {
+                track.push(Tick(at), Tick(at + 10), *flags, &bytes(msg)).expect("an item");
             }
         }
         let run = w.id();
@@ -218,7 +226,9 @@ fn a_registered_decoder_goes_before_the_look() {
     let project = Project::new(1, &[kept(1, 0, full())]);
     let mut decoders = Decoders::default();
     decoders.register(ItemType::from(&bundled::type_ref()), Arc::new(Own));
-    assert_eq!(labels(&project.decoder(&decoders, 1), &bytes(&MSGS[0])), ["registered"]);
+    let d = project.decoder(&decoders, 1);
+    assert_eq!(labels(&d, &bytes(&MSGS[0])), ["registered"]);
+    assert!(d.flags().is_some(), "what wrote the items set their flags, whatever names them");
 }
 
 #[test]
@@ -295,6 +305,82 @@ fn a_payload_that_is_no_item_shows_its_bytes() {
     d.cells(&broken, 0, &mut cells);
     let got: Vec<_> = cells.iter().map(|cell| (cell.name, cell.value)).collect();
     assert_eq!(got, [("label", CellValue::Text("FF 01"))]);
+}
+
+/// The lane of the track with the key 1, `span_s` seconds from just before its first item over 1000 points.
+fn lane(project: &Project, span_s: f64) -> EventLane {
+    let (store, described) = project.read();
+    let reader = store.read_run(project.run).expect("reads");
+    let def = def(&described, 1);
+    let d = Decoders::default().for_run_def(def, RunAt::new(project.run, &reader));
+    let track = eventfull_store::describe::track_def_id(def);
+    let reads = reader.chain_of(track).event_reads(track).expect("events");
+    let clock = ns_clock().expect("a clock");
+    let axis = axis(&clock, -1e-6, span_s, 1000.0);
+    let look = |ordinal: u64, flags: u32, out: &mut Texts| {
+        reads.with_payload(ordinal, |payload| d.labels(payload, flags, out)).expect("a payload read");
+    };
+    let unnamed = FlagTable::default();
+    let input = EventLaneInput {
+        axis: &axis,
+        clock: &clock,
+        map: None,
+        orientation: Orientation::Horizontal,
+        across_px: LANE_PX,
+        flags: d.flags().unwrap_or(&unnamed),
+        glyph: GroupGlyph::Histogram,
+        scale: CountScale::default(),
+        labels: true,
+        width: &width,
+        line_px: LINE_PX,
+        look: &look,
+        shown_at: None,
+        explain: false,
+        rows: None,
+    };
+    events::layout(&reads, &input).expect("a lane")
+}
+
+/// [MSGS] `times` over, with the flags that the kit writes by [full].
+fn judged(times: usize) -> Vec<(&'static Msg, u32)> {
+    static ITEMS: [Msg; 3] = MSGS;
+    let [standard, extended, remote] = &ITEMS;
+    [(standard, 0), (extended, FLAG_WARNING), (remote, FLAG_ERROR)].repeat(times)
+}
+
+#[test]
+fn a_lane_draws_an_error_of_the_look_over_the_other_items() {
+    let project = Project::with_items(1, &[kept(1, 0, full())], &judged(1));
+    let lane = lane(&project, 6e-6);
+    let (normal, errors) = lane.marks.split_at(lane.errors_from);
+    let told = |marks: &[events::Mark]| -> Vec<_> { marks.iter().map(|mark| (mark.ordinals.clone(), mark.severity)).collect() };
+    assert_eq!(told(normal), [(0..1, Severity::Normal), (1..2, Severity::Warning)]);
+    assert_eq!(told(errors), [(2..3, Severity::Error)], "in the pass of the errors");
+}
+
+#[test]
+fn a_group_of_many_items_says_that_it_holds_errors() {
+    let project = Project::with_items(1, &[kept(1, 0, full())], &judged(20));
+    // all within a tenth of a point
+    let lane = lane(&project, 1.0);
+    let (normal, errors) = lane.marks.split_at(lane.errors_from);
+    assert_eq!(normal.iter().map(|mark| mark.count).sum::<u64>(), 60);
+    assert_eq!(errors.iter().map(|mark| mark.severity).collect::<Vec<_>>(), [Severity::Error]);
+    let texts = lane.labels.iter().filter(|label| label.severity == Severity::Error).map(|label| lane.text(label));
+    assert_eq!(texts.collect::<Vec<_>>(), ["errors"], "without the name of a kind that nobody knows");
+}
+
+#[test]
+fn flags_mean_what_the_look_of_the_own_output_says_alone() {
+    let project = Project::new(3, &[kept(1, 0, full()), kept(2, 1, LookOwned::line("{level}"))]);
+    let decoders = Decoders::default();
+    let masks = project.decoder(&decoders, 1).flags().expect("a look with severities").masks();
+    assert_eq!((masks.error, masks.warning), (FLAG_ERROR, FLAG_WARNING));
+    assert_eq!(project.decoder(&decoders, 2).flags(), None, "a look without severities");
+    assert_eq!(project.decoder(&decoders, 3).flags(), None, "an output without a look");
+    let (_store, described) = project.read();
+    let by_type = decoders.for_described_track(&def(&described, 1).items, &described);
+    assert_eq!(by_type.flags(), None, "the type alone does not tell whose flags they are");
 }
 
 /// A hover asks the kind of many items on the thread that draws, so no row of the details is written for it.

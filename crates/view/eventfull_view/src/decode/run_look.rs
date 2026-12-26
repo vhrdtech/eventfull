@@ -4,7 +4,9 @@
 use std::sync::Arc;
 
 use eventfull_field::find_stored;
-use eventfull_look::{LookFieldOwned, LookOwned, ROWS_MAX, RunLookOwned, Shower, Shown, ShownField, ShownValue, is_run_look};
+use eventfull_look::{
+    FLAG_ERROR, FLAG_WARNING, LookFieldOwned, LookOwned, ROWS_MAX, RunLookOwned, Shower, Shown, ShownField, ShownValue, is_run_look,
+};
 use eventfull_store::describe::Described;
 use ww_self::{ApiBundleOwned, TypeOwned};
 use ww_tape::{TrackKey, TypeRefOwned};
@@ -13,13 +15,17 @@ use super::fallback::{self, Hex};
 use super::fields::{Fields, Noted};
 use super::{Cells, Decoder, NumberField, Packet, Tooltip, WHOLE_CHARS_MAX};
 use crate::card::Mark;
-use crate::events::Severity;
+use crate::events::{FlagMasks, FlagTable, Severity};
 use crate::series::Digits;
 use crate::texts::Texts;
 
 /// Characters of a text and bytes of a field in a cell. The whole value stands beside it.
 const CELL_CHARS_MAX: usize = 120;
 const CELL_BYTES_MAX: usize = 32;
+
+/// The bits of [FLAG_ERROR] and [FLAG_WARNING].
+const ERROR_BIT: u8 = 0;
+const WARNING_BIT: u8 = 1;
 
 /// The looks that a run keeps, for one of its tracks.
 #[derive(Clone, Copy)]
@@ -35,24 +41,43 @@ impl<'a> RunLooks<'a> {
         Self { described, track }
     }
 
-    /// The decoder of the track's items, of type `ty`, which `bundle` defines: the bundle that the track names. None
-    /// where the run keeps no look of them, or one that cannot be used.
-    pub(super) fn decoder(self, ty: &TypeRefOwned, bundle: impl FnOnce() -> Option<Arc<ApiBundleOwned>>) -> Option<Arc<dyn Decoder>> {
-        let look = self.look(ty)?;
-        let bundle = bundle()?;
-        let idx = find_stored(&bundle, &ty.krate, &ty.path)?;
-        let decoder = LookDecoder::new(bundle, TypeOwned::OutOfLine { type_idx: shrink_wrap::UNib32(idx) }, &ty.path, look)?;
-        Some(Arc::new(decoder))
+    /// What the bits in the flags of the track's items mean, which `look` is of. None where it says of no item how bad it is,
+    /// and where only the type of the items is known: another track of the type may have flags of its own.
+    pub(super) fn flags(self, look: &LookOwned) -> Option<Arc<FlagTable>> {
+        const {
+            assert!(FLAG_ERROR == 1 << ERROR_BIT, "the bit of an error");
+            assert!(FLAG_WARNING == 1 << WARNING_BIT, "the bit of a warning");
+        }
+        if self.track.is_none() || look.severities.is_empty() {
+            return None;
+        }
+        let masks = FlagMasks { error: FLAG_ERROR, warning: FLAG_WARNING };
+        // a look tells how bad an item is, not what is wrong with it, so the bits have no names
+        FlagTable::named(&[(ERROR_BIT, ""), (WARNING_BIT, "")], masks).ok().map(Arc::new)
     }
 
-    /// The look of the track's items: that of the output the track is of, else of the first output of the type.
-    fn look(self, ty: &TypeRefOwned) -> Option<LookOwned> {
+    /// The look of the track's items: that of the output the track is of, or of the first output of the type where only the
+    /// type is known. None where the run keeps none of them that can be used.
+    pub(super) fn look(self, ty: &TypeRefOwned) -> Option<LookOwned> {
         let items = self.described.items.iter();
         let items = items.filter(|item| is_run_look(&item.ty.krate.crate_id, &item.ty.path, item.ty.wire));
         // a file may hold anything: what does not read or pass its check is no look
         let looks: Vec<RunLookOwned> = items.filter_map(|item| RunLookOwned::read(&item.value).ok()).collect();
         RunLookOwned::of_track(&looks, self.track.map(TrackKey::get), (&ty.bundle, &ty.krate, &ty.path)).cloned()
     }
+}
+
+/// The decoder of items of type `ty` shown by `look`. `bundle` is the one that their track names. None where it does not
+/// define the type.
+pub(super) fn decoder(
+    look: LookOwned,
+    ty: &TypeRefOwned,
+    bundle: impl FnOnce() -> Option<Arc<ApiBundleOwned>>,
+) -> Option<Arc<dyn Decoder>> {
+    let bundle = bundle()?;
+    let idx = find_stored(&bundle, &ty.krate, &ty.path)?;
+    let decoder = LookDecoder::new(bundle, TypeOwned::OutOfLine { type_idx: shrink_wrap::UNib32(idx) }, &ty.path, look)?;
+    Some(Arc::new(decoder))
 }
 
 /// Shows items by a look. A payload that is no item of the type is shown as text or hex, as one without a look.
