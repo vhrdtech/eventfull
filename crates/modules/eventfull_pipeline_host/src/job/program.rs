@@ -18,7 +18,7 @@ use wire_weaver::call::BoxFuture;
 use super::deaths::{Deaths, Spot};
 use super::desk::{Desk, Switch};
 use super::pulse::Pulse;
-use super::timer::{Alarm, Timer, first_of};
+use super::timer::{Alarm, Timer, Unanswered, first_of};
 use super::{Ended, Programs, why};
 use crate::ends::Earlier;
 use crate::remote::{Left, Remote, Terms, failed};
@@ -42,8 +42,8 @@ pub struct ProgramJob<R, P> {
     earlier: Earlier,
     /// The runs that broke and are made again
     broken: Vec<RunId>,
-    /// The run that came out last
-    last: Option<RunId>,
+    /// The runs that hold the output by now, oldest first
+    made: Vec<RunId>,
     /// A switch that its program did not answer: for the next one
     switch: Option<Switch>,
 }
@@ -94,7 +94,7 @@ impl<R: Runs, P: Programs> ProgramJob<R, P> {
             desk,
             earlier: Earlier::new(),
             broken: Vec::new(),
-            last: None,
+            made: Vec::new(),
             switch: None,
         }
     }
@@ -110,10 +110,17 @@ impl<R: Runs, P: Programs> ProgramJob<R, P> {
             let remote = match begun {
                 Ok(remote) => remote,
                 Err(HostError::Program(error)) => {
-                    let inputs = self.runs.inputs()?;
-                    let said = Some(HostError::Program(error));
-                    let fault = fault(program, said.as_ref()).await;
-                    match self.died(&Spot::of(&inputs, &StatusOwned::idle()), &fault) {
+                    let hangs = error.is::<Unanswered>();
+                    let said = HostError::Program(error);
+                    let fault = if hangs {
+                        // killed as it is dropped: it would not hear that it shall end
+                        drop(program);
+                        told(&said)
+                    } else {
+                        fault(program, Some(&said)).await
+                    };
+                    // it had no item yet
+                    match self.died(&Spot::of(&[], &StatusOwned::idle()), &fault) {
                         Some(how) => return Ok(self.ended(how)),
                         None => continue,
                     }
@@ -127,7 +134,7 @@ impl<R: Runs, P: Programs> ProgramJob<R, P> {
     }
 
     fn ended(&self, how: HowOwned) -> Ended {
-        Ended { run: self.last, how }
+        Ended { runs: self.made.clone(), how }
     }
 
     /// Whether a new start goes on where the last one stopped.
@@ -145,6 +152,7 @@ impl<R: Runs, P: Programs> ProgramJob<R, P> {
         let program = self.programs.start().await?;
         let terms = Terms {
             delay_max: self.policy.delay_max,
+            patience: self.policy.patience,
             timer: Arc::clone(&self.timer),
             earlier: self.earlier.clone(),
         };
@@ -155,18 +163,25 @@ impl<R: Runs, P: Programs> ProgramJob<R, P> {
     /// Lets the program work to its end. How the job ended, or None for another start.
     async fn work(&mut self, program: PipelineProgram, mut remote: Remote<R>) -> Result<Option<HowOwned>, HostError> {
         let run = remote.run_id();
-        self.last = Some(run);
+        if !self.goes_on() {
+            // the new one is made from the first item
+            self.made.clear();
+        }
+        self.made.push(run);
+        let made = self.made.clone();
         self.desk.tell(|view| {
             view.state = State::Runs;
             view.status = StatusOwned::idle();
-            view.run = Some(run);
+            view.runs = made;
         });
         let program = Arc::new(program);
         let mut status = StatusOwned::idle();
-        let turn = self.serve(&program, &mut remote, &mut status).await;
+        let mut turn = self.serve(&program, &mut remote, &mut status).await;
         let is_stopped = self.desk.is_stopped();
-        if matches!(turn, Turn::Fed(_)) {
-            self.hear_last(&program, &mut status).await;
+        if matches!(turn, Turn::Fed(Ok(()) | Err(HostError::Program(_))))
+            && let Err(error) = self.hear_last(&program, &mut remote, &mut status).await
+        {
+            turn = Turn::Fed(Err(error));
         }
         let left = remote.into_left();
         // what waited for its answers is gone with the turn, so nothing else holds it
@@ -213,8 +228,16 @@ impl<R: Runs, P: Programs> ProgramJob<R, P> {
         left.runs.end(left.writer, &left.how)?;
         if left.how == HowOwned::Finished {
             // the whole one is there: those that broke have nothing more
+            let mut stays = None;
             for run in self.broken.drain(..) {
-                left.runs.take_back(run)?;
+                if let Err(error) = left.runs.take_back(run) {
+                    stays = Some(error);
+                }
+            }
+            if let Some(error) = stays {
+                // the output is whole all the same
+                let fault = format!("A broken run of the job could not be taken back: {}", told(&error.into()));
+                self.desk.tell(|view| view.last_fault = Some(fault));
             }
             if !self.is_live() {
                 self.desk.tell(|view| view.done = Some(Permille::new(1000)));
@@ -277,7 +300,7 @@ impl<R: Runs, P: Programs> ProgramJob<R, P> {
             }
             let now = beside.alarm.now();
             if let Some(new) = beside.pulse.poll(cx, now)
-                && let Err(error) = self.hear(new, status)
+                && let Err(error) = self.hear(new, remote, status)
             {
                 return Poll::Ready(Turn::Fed(Err(error)));
             }
@@ -339,8 +362,9 @@ impl<R: Runs, P: Programs> ProgramJob<R, P> {
     }
 
     /// Takes in what the program says of the job.
-    fn hear(&mut self, new: StatusOwned, status: &mut StatusOwned) -> Result<(), HostError> {
+    fn hear(&mut self, new: StatusOwned, remote: &Remote<R>, status: &mut StatusOwned) -> Result<(), HostError> {
         new.check(&self.request).map_err(HostError::Module)?;
+        remote.check_status(&new)?;
         *status = new.shown();
         // a lag that cannot be read is not known
         let behind = crate::lag::lag(&self.runs, status).ok().flatten();
@@ -353,7 +377,14 @@ impl<R: Runs, P: Programs> ProgramJob<R, P> {
     }
 
     /// Asks a program whose feed is over for its last status. One that is dead or silent leaves the last one as it is.
-    async fn hear_last(&mut self, program: &PipelineProgram, status: &mut StatusOwned) {
+    ///
+    /// By `&mut`, so the task of the job can go to another thread though the runs are for one at a time.
+    async fn hear_last(
+        &mut self,
+        program: &PipelineProgram,
+        remote: &mut Remote<R>,
+        status: &mut StatusOwned,
+    ) -> Result<(), HostError> {
         let mut alarm = Alarm::new(Arc::clone(&self.timer));
         let until = alarm.now().saturating_add(STOP_MAX);
         let new = {
@@ -368,9 +399,9 @@ impl<R: Runs, P: Programs> ProgramJob<R, P> {
             })
             .await
         };
-        // one that breaks the contract says nothing about how the job went
-        if let Some(new) = new {
-            drop(self.hear(new, status));
+        match new {
+            Some(new) => self.hear(new, remote, status),
+            None => Ok(()),
         }
     }
 }

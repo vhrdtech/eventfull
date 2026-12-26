@@ -109,7 +109,7 @@ impl Desk {
             done: None,
             restarts: 0,
             last_fault: None,
-            run: None,
+            runs: Vec::new(),
         });
         let orders = Arc::new(Mutex::new(Orders::default()));
         let handle = JobHandle { orders: Arc::clone(&orders), view: seen };

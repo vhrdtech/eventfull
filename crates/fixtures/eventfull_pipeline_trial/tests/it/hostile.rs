@@ -170,7 +170,6 @@ fn an_app_ends_the_job_of_a_module_that_lies() {
 }
 
 #[test]
-#[ignore = "MOD-20: Remote takes a track that was not planned"]
 fn an_app_refuses_a_track_that_was_not_planned() {
     let tape = numbers();
     let given = in_program(HOSTILE, &lying(Lie::TrackNotPlanned, &tape), &tape);

@@ -84,12 +84,13 @@ pub trait Runs: Send + 'static {
         Ok(Vec::new())
     }
 
-    /// The output `new` is whole and stands in the place of `old` from now on. By default both stay in view.
+    /// The outputs `new` are whole and stand in the place of `old` from now on: all of `old` are hidden and all of `new`
+    /// shown, or nothing changes. A job that went on after its program died has several. By default all stay in view.
     ///
     /// # Errors
     ///
     /// The change cannot be written.
-    fn replace(&self, old: RunId, new: RunId) -> Result<(), RunsError> {
+    fn replace(&self, old: &[RunId], new: &[RunId]) -> Result<(), RunsError> {
         let _ = (old, new);
         Ok(())
     }

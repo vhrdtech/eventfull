@@ -9,7 +9,7 @@ use std::time::Duration;
 use eventfull_feed::{Runs, RunsError};
 use eventfull_feed_api::{HowOwned, RunId};
 use eventfull_pipeline::{Control, Engine, EngineError, Module, Now, Step};
-use eventfull_pipeline_api::{PlanOwned, RequestOwned};
+use eventfull_pipeline_api::{PipelineInfoOwned, PlanOwned, RequestOwned};
 
 use crate::{HostError, keep_looks, same_tracks};
 
@@ -19,6 +19,40 @@ struct Unpark(Thread);
 impl Wake for Unpark {
     fn wake(self: Arc<Self>) {
         self.0.unpark();
+    }
+}
+
+/// A run that began before its job did. Dropped before the job has it, also as the person stops the start, it is closed and
+/// taken back: nothing is in it.
+pub(crate) struct Begun<R: Runs> {
+    pub run: RunId,
+    open: Option<(R, R::Writer)>,
+}
+
+impl<R: Runs> Begun<R> {
+    /// Begins the run, and keeps in it how its outputs are shown.
+    pub fn new(runs: R, outputs: (&PipelineInfoOwned, &PlanOwned)) -> Result<Self, HostError> {
+        let (run, writer) = runs.begin()?;
+        let mut begun = Self { run, open: Some((runs, writer)) };
+        if let Some((_, writer)) = &mut begun.open {
+            keep_looks(run, outputs, writer)?;
+        }
+        Ok(begun)
+    }
+
+    /// The job has it from now on.
+    pub fn keep(mut self) -> (R, R::Writer) {
+        self.open.take().expect("only this and the drop take it, and each is the last")
+    }
+}
+
+impl<R: Runs> Drop for Begun<R> {
+    fn drop(&mut self) {
+        if let Some((runs, writer)) = self.open.take() {
+            // why the job did not start is the error to tell
+            drop(runs.end(writer, &HowOwned::Cancelled));
+            drop(runs.take_back(self.run));
+        }
     }
 }
 
@@ -47,13 +81,9 @@ impl<R: Runs> Linked<R> {
         let job = module.start(request)?;
         let plan = job.plan().clone();
         let (inputs, reader) = (runs.inputs()?, runs.reader()?);
-        let (run, mut writer) = runs.begin()?;
-        if let Err(error) = keep_looks(run, (job.info(), &plan), &mut writer) {
-            // nothing is in it; the first error is the one to tell
-            drop(runs.end(writer, &HowOwned::Cancelled));
-            drop(runs.take_back(run));
-            return Err(error);
-        }
+        let begun = Begun::new(runs, (job.info(), &plan))?;
+        let run = begun.run;
+        let (runs, writer) = begun.keep();
         let now: Arc<dyn Now> = Arc::new(now);
         let time = Arc::clone(&now);
         let engine = Engine::new(job, &inputs, reader, writer, move || time.now());
@@ -163,4 +193,180 @@ where
         EngineError::Read(e) => Box::new(e),
         EngineError::Write(e) => Box::new(e),
     })
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::convert::Infallible;
+    use std::fmt;
+    use std::sync::{Mutex, PoisonError};
+
+    use eventfull_feed::{Begin, EventRef, FeedSample, News, ReadItems, RunTrack, Source, Supply, WriteItems};
+    use eventfull_feed_api::{Gap, Input, Late, Position};
+    use eventfull_pipeline::{Info, Look, NoSettings, Pipeline, Planning, Port, Tracks};
+    use eventfull_time::Tick;
+    use shrink_wrap::prelude::*;
+    use ww_tape::{DescribeOwned, ItemNum, SeriesGrid, TrackNum, TypeRefOwned};
+
+    use super::*;
+
+    /// Two outputs of items with looks, out of nothing. The tracks of the first appear while it runs.
+    pub(crate) struct Opening;
+
+    impl Pipeline for Opening {
+        type Settings = NoSettings;
+
+        fn info() -> Info {
+            let ty = || TypeRefOwned {
+                bundle: vec![1; 8],
+                krate: eventfull_look::CRATE.make_owned(),
+                path: "Byte".into(),
+                wire: Some(eventfull_look::VERSION),
+            };
+            Info::new("opening", "Opening", "Reads bytes.")
+                .gives_type("opened", "Opened", ty(), Vec::new(), Some(Look::line("{value}")))
+                .gives_type("planned", "Planned", ty(), Vec::new(), Some(Look::line("{value}")))
+        }
+
+        fn plan(_settings: &NoSettings, _tracks: &Tracks, plan: &mut Planning) -> eventfull_pipeline::Result<()> {
+            plan.opens(Port(0));
+            Ok(())
+        }
+
+        fn start(_settings: NoSettings, _tracks: &Tracks) -> eventfull_pipeline::Result<Self> {
+            Ok(Self)
+        }
+    }
+
+    /// The module of [Opening], and a request for it.
+    pub(crate) fn opening() -> (Module, RequestOwned) {
+        let request = RequestOwned {
+            pipeline: "opening".into(),
+            settings: Vec::new(),
+            tracks: Vec::new(),
+            on: vec![true; 2],
+            wait_max: None,
+        };
+        (Module::new("org.example.opening", "Opening", "1.0.0", "MIT").pipeline::<Opening>(), request)
+    }
+
+    /// Runs without inputs whose writer takes nothing. They note what is done with a run.
+    struct Full(Arc<Mutex<Vec<String>>>);
+
+    impl Full {
+        fn note(&self, what: String) {
+            self.0.lock().unwrap_or_else(PoisonError::into_inner).push(what);
+        }
+    }
+
+    struct NoItems;
+    struct NoRoom;
+
+    const RUN: RunId = RunId { record: [7; 16], nonce: 3 };
+
+    impl Source for NoItems {
+        type Error = Infallible;
+
+        fn begin(&mut self, _: &Begin) -> Result<(), Infallible> {
+            Ok(())
+        }
+        fn poll_next(&mut self, _: &mut Context<'_>, _: Duration) -> Poll<Result<Option<Supply>, Infallible>> {
+            Poll::Ready(Ok(None))
+        }
+        fn wake_at(&self) -> Option<Duration> {
+            None
+        }
+        fn taken(&mut self, _: TrackNum, _: ItemNum) {}
+    }
+
+    impl ReadItems for NoItems {
+        type Error = Infallible;
+
+        fn poll_next(&mut self, _: &mut Context<'_>) -> Poll<Result<Option<News>, Infallible>> {
+            Poll::Ready(Ok(None))
+        }
+    }
+
+    impl WriteItems for NoRoom {
+        type Error = fmt::Error;
+
+        fn poll_room(&mut self, _: &mut Context<'_>) -> Poll<Result<(), fmt::Error>> {
+            Poll::Ready(Err(fmt::Error))
+        }
+        fn define(&mut self, _: &DescribeOwned) -> Result<(), fmt::Error> {
+            Err(fmt::Error)
+        }
+        fn restart(&mut self, _: TrackNum) -> Result<(), fmt::Error> {
+            Err(fmt::Error)
+        }
+        fn begin_track(&mut self, _: TrackNum, _: ItemNum) -> Result<ItemNum, fmt::Error> {
+            Err(fmt::Error)
+        }
+        fn push(&mut self, _: TrackNum, _: EventRef<'_>) -> Result<(), fmt::Error> {
+            Err(fmt::Error)
+        }
+        fn start_samples(&mut self, _: TrackNum, _: SeriesGrid) -> Result<(), fmt::Error> {
+            Err(fmt::Error)
+        }
+        fn push_flagged<T: FeedSample>(&mut self, _: TrackNum, _: &[T], _: u32) -> Result<(), fmt::Error> {
+            Err(fmt::Error)
+        }
+        fn gap(&mut self, _: Gap) -> Result<(), fmt::Error> {
+            Err(fmt::Error)
+        }
+        fn mark(&mut self, _: TrackNum, _: Tick) -> Result<(), fmt::Error> {
+            Err(fmt::Error)
+        }
+        fn late(&mut self, _: Late) -> Result<(), fmt::Error> {
+            Err(fmt::Error)
+        }
+        fn end(&mut self, _: TrackNum, _: &HowOwned) -> Result<(), fmt::Error> {
+            Err(fmt::Error)
+        }
+    }
+
+    impl Runs for Full {
+        type Source = NoItems;
+        type Reader = NoItems;
+        type Writer = NoRoom;
+
+        fn tracks(&self) -> Result<Vec<RunTrack>, RunsError> {
+            Ok(Vec::new())
+        }
+        fn inputs(&self) -> Result<Vec<Input>, RunsError> {
+            Ok(Vec::new())
+        }
+        fn source(&self) -> Result<NoItems, RunsError> {
+            Ok(NoItems)
+        }
+        fn reader(&self) -> Result<NoItems, RunsError> {
+            Ok(NoItems)
+        }
+        fn begin(&self) -> Result<(RunId, NoRoom), RunsError> {
+            self.note("begun".to_owned());
+            Ok((RUN, NoRoom))
+        }
+        fn end(&self, _: NoRoom, how: &HowOwned) -> Result<(), RunsError> {
+            self.note(format!("ended {how:?}"));
+            Ok(())
+        }
+        fn after(&self, _: &[Position]) -> Result<Self, RunsError> {
+            Ok(Self(Arc::clone(&self.0)))
+        }
+        fn take_back(&self, run: RunId) -> Result<(), RunsError> {
+            assert_eq!(run, RUN);
+            self.note("taken back".to_owned());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn looks_that_cannot_be_kept_leave_no_run() {
+        let (module, request) = opening();
+        let noted = Arc::new(Mutex::new(Vec::new()));
+        let begun = Linked::begin(&module, &request, Full(Arc::clone(&noted)), || Duration::ZERO);
+        assert!(matches!(begun, Err(HostError::Items(_))), "the writer takes no look");
+        let noted = noted.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert_eq!(noted, ["begun", "ended Cancelled", "taken back"]);
+    }
 }
