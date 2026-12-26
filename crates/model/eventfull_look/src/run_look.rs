@@ -27,6 +27,8 @@ pub struct RunLook<'i> {
     pub run_nonce: u64,
     /// The name of the output: `bytes`.
     pub output: &'i str,
+    /// The place of the output among those of its pipeline. The first counts where only the type of an item is known.
+    pub place: u16,
     /// The key of the output's tracks.
     pub track_key: u64,
     /// The hash of the bundle that defines the type of the items.
@@ -63,13 +65,14 @@ impl RunLookOwned {
     }
 
     /// The look of the track with the key `track_key` whose items are of the type `path` of the bundle `bundle`, among
-    /// `looks`. A track that none of them names, or None where the caller knows only the type, takes the first of the type.
+    /// `looks` of one run. A track that none of them names, or None where the caller knows only the type, takes that of the
+    /// first output of the type.
     pub fn of_track<'a>(
         looks: impl IntoIterator<Item = &'a Self>,
         track_key: Option<u64>,
         (bundle, krate, path): (&[u8], &FullVersionOwned, &str),
     ) -> Option<&'a LookOwned> {
-        let mut first = None;
+        let mut first: Option<&Self> = None;
         for look in looks {
             if look.path != path || look.krate.crate_id != krate.crate_id || look.bundle != bundle {
                 continue;
@@ -77,9 +80,11 @@ impl RunLookOwned {
             if track_key == Some(look.track_key) {
                 return Some(&look.look);
             }
-            first = first.or(Some(&look.look));
+            if first.is_none_or(|first| look.place < first.place) {
+                first = Some(look);
+            }
         }
-        first
+        first.map(|look| &look.look)
     }
 }
 
@@ -94,13 +99,14 @@ mod tests {
         FullVersionOwned::new(id.into(), VersionOwned::new(1, 0, 0))
     }
 
-    /// The look of the output with `track_key`, whose line is `line`.
-    fn of(track_key: u64, line: &str) -> RunLookOwned {
+    /// The look of the output at `track_key`, which is its key too, with the line `line`.
+    fn of(track_key: u16, line: &str) -> RunLookOwned {
         RunLookOwned {
             run_record: [7; 16],
             run_nonce: 3,
             output: format!("output {track_key}"),
-            track_key,
+            place: track_key,
+            track_key: track_key.into(),
             bundle: vec![1; 8],
             krate: krate("uart"),
             path: "Byte".into(),
@@ -137,7 +143,8 @@ mod tests {
 
     #[test]
     fn a_track_is_shown_by_its_own_output_first() {
-        let looks = [of(5, "first"), of(6, "second")];
+        // a file gives them in any order
+        let looks = [of(6, "second"), of(5, "first")];
         let uart = krate("uart");
         let line = |key, ty| RunLookOwned::of_track(&looks, key, ty).map(|look| look.line.as_str());
         let byte = (&[1; 8][..], &uart, "Byte");

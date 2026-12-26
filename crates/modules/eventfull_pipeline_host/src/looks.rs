@@ -18,15 +18,16 @@ use crate::HostError;
 /// A look does not encode.
 pub(crate) fn looks(run: RunId, info: &PipelineInfoOwned, plan: &PlanOwned) -> Result<Vec<DescribeOwned>, HostError> {
     let mut items = Vec::new();
-    for (output, port) in info.outputs.iter().enumerate() {
+    for (place, port) in (0..).zip(&info.outputs) {
         let (GivesOwned::Events(ty), Some(look)) = (&port.gives, &port.look) else { continue };
-        if !plan.more && !plan.tracks.iter().any(|track| usize::from(track.output) == output) {
+        if !plan.more && !plan.tracks.iter().any(|track| track.output == place) {
             continue;
         }
         let kept = RunLookOwned {
             run_record: run.record,
             run_nonce: run.nonce,
             output: port.name.clone(),
+            place,
             track_key: track_key(api_root_id(&info.id), &[Segment::Name(&port.name)]).get(),
             bundle: ty.bundle.clone(),
             krate: ty.krate.clone(),
@@ -134,8 +135,8 @@ mod tests {
         );
         let kept = kept(&described);
         assert_eq!(kept.len(), described.len() - 1, "all others are looks");
-        let told: Vec<_> = kept.iter().map(|look| (look.output.as_str(), look.look.line.as_str(), look.path.as_str())).collect();
-        assert_eq!(told, [("sent", "sent {value:x}", "Byte"), ("received", "got {value:x}", "Byte")]);
+        let told: Vec<_> = kept.iter().map(|look| (look.output.as_str(), look.look.line.as_str(), look.place)).collect();
+        assert_eq!(told, [("sent", "sent {value:x}", 0), ("received", "got {value:x}", 1)]);
         for (look, track) in kept.iter().zip(&plan.tracks) {
             assert!(look.is_of(&RUN.record, RUN.nonce), "of the run that comes out");
             assert_eq!(look.track_key, track.def.key.get(), "{}: the key of its track", look.output);

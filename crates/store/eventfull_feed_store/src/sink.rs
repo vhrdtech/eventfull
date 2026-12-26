@@ -8,13 +8,14 @@ use std::task::{Context, Poll};
 use eventfull_core::{FeedStretchOwned, ItemRef, LeftOut, RunId, TRACK_ORIGIN_ROWS_MAX, TrackId};
 use eventfull_feed::{EventRef, FeedSample, FormError, TrackForm, TrackShape, WriteItems};
 use eventfull_feed_api::{Gap, HowOwned, Input, Late};
+use eventfull_look::{LookError, RunLookOwned, is_run_look};
 use eventfull_store::describe::{clock_from_tape, segment_from_tape, track_def_id};
 use eventfull_store::{CloseAs, EventsOptions, EventsWriter, Refused, RunClosed, SeriesChain, SeriesWriter, StoreError, StoreWriter};
 use eventfull_time::{Clock, ClockMap, MapError, Tick};
 use exact_units::Bytes;
 use shrink_wrap::prelude::*;
 use ww_tape::{
-    ClockDefOwned, ClockMapOwned, ClockNum, DescribeOwned, ItemNum, Magnitude, OwnerId, Ratio64, SeriesGrid, TrackDefOwned, TrackNum,
+    ClockDefOwned, ClockMapOwned, ClockNum, DescribeOwned, ItemNum, Magnitude, OwnerId, Ratio64, SeriesGrid, TrackDefOwned, TrackNum, TypedItemOwned,
 };
 
 use crate::numbers::{
@@ -339,8 +340,10 @@ pub enum SinkError {
     },
     /// The clock map is refused.
     Map(MapError),
-    /// A definition that a feed does not carry.
+    /// A definition that a feed does not carry, and that is no look of this run's items.
     Definition,
+    /// How the items of an output are shown cannot be used.
+    Look(LookError),
     /// The definition of a track is not one of a feed.
     Form(FormError),
     /// The definition of a track does not go with this sink.
@@ -530,6 +533,7 @@ impl fmt::Display for SinkError {
             Self::Clock { clock, why } => write!(f, "clock {}: {why}", clock.get()),
             Self::Map(_) => f.write_str("the clock map is refused"),
             Self::Definition => f.write_str("a definition that a feed does not carry"),
+            Self::Look(_) => f.write_str("how the items of an output are shown cannot be used"),
             Self::Form(_) => f.write_str("the definition of a track is not one of a feed"),
             Self::Track { track, why } => write!(f, "track {}: {why}", track.get()),
             Self::NoTrack(t) => write!(f, "track {}: not defined, ended or of the other kind", t.get()),
@@ -547,6 +551,7 @@ impl Error for SinkError {
             Self::Store(e) => Some(e),
             Self::Map(e) => Some(e),
             Self::Form(e) => Some(e),
+            Self::Look(e) => Some(e),
             Self::Clock { .. }
             | Self::Definition
             | Self::Track { .. }
@@ -747,6 +752,20 @@ impl StoreSink {
         Ok(())
     }
 
+    /// Keeps `item`, how the items of an output are shown. Only the app writes one: a feed carries no typed item, so none
+    /// comes from a module by itself.
+    fn define_look(&self, item: &TypedItemOwned) -> Result<(), SinkError> {
+        if !is_run_look(&item.ty.krate.crate_id, &item.ty.path, item.ty.wire) {
+            return Err(SinkError::Definition);
+        }
+        let look = RunLookOwned::read(&item.value).map_err(SinkError::Look)?;
+        let run = self.writer.id();
+        if !look.is_of(&run.record, run.nonce) {
+            return Err(SinkError::Definition);
+        }
+        Ok(self.writer.typed_item(item)?)
+    }
+
     /// The run whose items the feed numbers in the track of `def`, and its first item in the feed.
     fn source(&self, def: &TrackDefOwned) -> Result<(RunId, ItemNum), SinkError> {
         if let Some(input) = self.copied.get(&def.number) {
@@ -873,7 +892,7 @@ impl WriteItems for StoreSink {
             DescribeOwned::Bundle { hash, bytes } => bytes_of(hash.len().saturating_add(bytes.len()), 1),
             // twice, for the list of numbers beside the track
             DescribeOwned::Track(_) => encoded(definition)?.saturating_mul(2).saturating_add(STRETCH_BYTES),
-            DescribeOwned::Clock(_) | DescribeOwned::Map(_) => encoded(definition)?,
+            DescribeOwned::Clock(_) | DescribeOwned::Map(_) | DescribeOwned::Item(_) => encoded(definition)?,
             _ => return Err(SinkError::Definition),
         };
         self.brought.take(bytes.saturating_add(ITEM_BYTES))?;
@@ -882,6 +901,7 @@ impl WriteItems for StoreSink {
             DescribeOwned::Map(map) => return self.define_map(map),
             DescribeOwned::Bundle { hash, bytes } => self.writer.add_bundle(hash, bytes)?,
             DescribeOwned::Track(def) => self.define_track(definition, def)?,
+            DescribeOwned::Item(item) => self.define_look(item)?,
             _ => return Err(SinkError::Definition),
         }
         self.defined.push(definition.clone());
