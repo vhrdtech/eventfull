@@ -53,7 +53,7 @@ use eventfull_core::{
 };
 use eventfull_time::{Clock, ClockMap, Tick, TickSpan};
 use shrink_wrap::prelude::*;
-use ww_tape::{CloseReason, Codec, CutPolicy, IndexPolicy, SyncPolicy, TrackDefOwned};
+use ww_tape::{CloseReason, Codec, CutPolicy, IndexPolicy, SyncPolicy, TrackDefOwned, TypedItemOwned};
 
 use crate::chain::{Chain, ClosedPiece};
 use crate::describe::TrackOwner;
@@ -867,10 +867,10 @@ impl Shared {
 
     /// Give backfill run `b` this run's clocks, maps and later bundles it lacks, and keep it in `slot`.
     fn take_backfill(&self, slot: &mut Option<Arc<Self>>, b: RunWriter) -> Result<Arc<Self>, StoreError> {
-        let (clocks, maps, bundles, by_module) = {
+        let (clocks, maps, bundles, by_module, looks) = {
             let core = self.core();
             let bundles: Vec<Vec<u8>> = core.describe.bundle_defs().map(<[u8]>::to_vec).collect();
-            (core.clocks.clone(), core.maps.clone(), bundles, core.describe.by_module())
+            (core.clocks.clone(), core.maps.clone(), bundles, core.describe.by_module(), core.describe.looks())
         };
         let ready = (|| {
             // before its maps, so no reader takes one for a recording's
@@ -891,6 +891,9 @@ impl Shared {
                 if let ww_tape::Describe::Bundle { hash, bytes } = ww_tape::Describe::from_ww_bytes(def).map_err(StoreError::Encode)? {
                     b.shared.define_bundle(&hash, &bytes)?;
                 }
+            }
+            for look in &looks {
+                b.shared.store_look(look)?;
             }
             self.live.set_backfill(b.live())
         })();
@@ -1007,6 +1010,27 @@ impl Shared {
             Some(b) => b.store_notes(&[StoreNote::ByModule]),
             None => Ok(()),
         }
+    }
+
+    /// Keep typed item `item` with this run and its backfill runs, as [RunWriter::typed_item].
+    fn typed_item(&self, item: &TypedItemOwned) -> Result<(), StoreError> {
+        let slot = self.backfill.held("no panic holds the backfill slot");
+        self.store_look(item)?;
+        match slot.as_ref() {
+            Some(b) => b.store_look(item),
+            None => Ok(()),
+        }
+    }
+
+    /// Keep the look `item` with this run alone, unless it has it.
+    fn store_look(&self, item: &TypedItemOwned) -> Result<(), StoreError> {
+        self.check_open()?;
+        let mut core = self.core();
+        if core.describe.add_look(item)? {
+            core.flush_describe()?;
+            self.describe_len.store(core.describe.len(), Ordering::Release);
+        }
+        Ok(())
     }
 
     /// The backfill run, when there is one.
@@ -1834,6 +1858,23 @@ impl RunWriter {
     /// [Described::by_module](crate::describe::Described::by_module).
     pub fn mark_by_module(&self) -> Result<(), StoreError> {
         self.shared.mark_by_module()
+    }
+
+    /// Keep with the run how the items of one of its outputs are shown: `item` is a [RunLook](eventfull_look::RunLook). It is
+    /// kept as this run's, whatever run it names. It stays with the run, its backfill runs and what a
+    /// [straighten](crate::Store::straighten) makes of them. The one held already changes nothing. A reader finds it in
+    /// [Described::items](crate::describe::Described::items) of this run alone.
+    ///
+    /// Give the bundle of its type first ([Self::add_bundle]), so that a reader without the type can show it.
+    ///
+    /// # Errors
+    ///
+    /// [Refused::NotInProject] for any other typed item, [StoreError::Encode] for one that does not read,
+    /// [Refused::HintedBefore] for another look of the same tracks, [Refused::TooMany] past
+    /// [RUN_LOOKS_MAX](crate::describe::RUN_LOOKS_MAX) looks or
+    /// [RUN_LOOKS_BYTES_MAX](crate::describe::RUN_LOOKS_BYTES_MAX) bytes, [StoreError::Mux] when it cannot be written.
+    pub fn typed_item(&self, item: &TypedItemOwned) -> Result<(), StoreError> {
+        self.shared.typed_item(item)
     }
 
     /// Say where the items of track `track` come from, as name and value `rows` beside its identity: the device a

@@ -67,7 +67,7 @@ pub fn read_table(store: &Store, run: RunId, track: TrackId, decoders: &Decoders
         return Err(TableError::OtherClock { track, clock: counts });
     }
     let reader = store.read_run(run)?;
-    let decoder = decoders.for_run_track(&def.items, RunAt::new(run, &reader));
+    let decoder = decoders.for_run_def(def, RunAt::new(run, &reader));
     let reads = reader.chain_of(track).event_reads(track)?;
     let mut b = EventTableBuilder::new(run, track, &def.label, clock.clone());
     let end = reads.end_ordinal();

@@ -99,6 +99,7 @@ mod through;
 mod timeline;
 mod timeline_series;
 mod times_apart;
+mod typed_item;
 mod undo_kinds;
 mod unlisted_blocks;
 mod unsaved;

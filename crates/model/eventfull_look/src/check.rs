@@ -153,7 +153,8 @@ fn ensure(right: bool, part: LookPart) -> Result<(), LookError> {
 
 impl Look<'_> {
     /// Whether an app can show items by it: counts and lengths are within the limits, texts are safe to show and name
-    /// their fields rightly. Whether the item type has the fields is not asked: one that it lacks is shown as absent.
+    /// their fields rightly. Whether the item type has the fields is not asked: a `Shower` does,
+    /// and shows the item field by field where one is missing.
     ///
     /// # Errors
     ///

@@ -15,18 +15,26 @@ eventfull_core = { workspace = true, features = ["std"] }
 eventfull_feed = { workspace = true }
 eventfull_feed_api = { workspace = true, features = ["std"] }
 eventfull_feed_store = { workspace = true }
+eventfull_module_api = { workspace = true, features = ["local"] }
 eventfull_module_kit = { workspace = true }
 eventfull_pipeline = { workspace = true }
-eventfull_pipeline_api = { workspace = true, features = ["std"] }
+eventfull_pipeline_api = { workspace = true, features = ["local"] }
 eventfull_pipeline_client = { workspace = true }
 eventfull_pipeline_host = { workspace = true, features = ["program"] }
 eventfull_program_testkit = { workspace = true }
 eventfull_store = { workspace = true }
 eventfull_time = { workspace = true, features = ["std"] }
+exact_units = { workspace = true, features = ["std"] }
 futures-lite = { workspace = true }
 shrink_wrap = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = ["time"] }
+wire_weaver = { workspace = true, features = ["std"] }
 ww_tape = { workspace = true, features = ["std"] }
 ww_version = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+# test-util: paused time, so no test waits
+tokio = { workspace = true, features = ["rt", "test-util"] }
 
 [lints]
 workspace = true

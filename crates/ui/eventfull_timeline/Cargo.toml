@@ -40,6 +40,8 @@ ve_dash = { workspace = true }
 # the test binary's allocator, counting allocations per thread
 eventfull_testalloc = { workspace = true }
 eventfull_datagen = { workspace = true }
+# the look that a run keeps of its items (tests/ui/run_look.rs)
+eventfull_look = { workspace = true, features = ["std"] }
 # The frame index and pictures of a frame source that decodes late (tests/ui/media.rs)
 eventfull_picture = { workspace = true }
 eventfull_sample_decoders = { workspace = true }

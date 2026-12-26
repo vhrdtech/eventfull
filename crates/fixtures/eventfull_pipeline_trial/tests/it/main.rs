@@ -1,7 +1,12 @@
 //! The rules of the kit's engine: order over the inputs, gaps, what is complete, switches, ends.
 
 mod ends;
+mod hostile;
+mod life;
+mod live;
+mod looks;
 mod order;
+mod replace;
 
 use eventfull_pipeline_testkit::Program;
 

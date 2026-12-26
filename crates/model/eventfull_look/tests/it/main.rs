@@ -3,6 +3,8 @@
 use eventfull_look::{Look, LookError, LookOwned, LookPart, Severity, TextPart, parts};
 use shrink_wrap::prelude::*;
 
+mod show;
+
 fn checked(look: &LookOwned) -> Result<(), LookError> {
     let bytes = look.to_ww_bytes_owned().expect("a look that writes");
     Look::from_ww_bytes(&bytes).expect("its own bytes").check()

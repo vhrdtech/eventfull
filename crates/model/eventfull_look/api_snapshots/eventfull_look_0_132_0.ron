@@ -1,0 +1,171 @@
+// eventfull_look 0.132.0 traits and types, saved by `ww api save`.
+// Do not edit, bump the crate version and save a new snapshot instead.
+// shrink_wrap sha256: 64f91e72575e6ca1ced4877893b29f0532302953e185eaa1d66d17dbadfb006d
+(magic: 2837124336, ww_self_version: (major: 0, minor: 17, patch: 0), root: (docs: [
+    "How the items of a type are shown, as data.",
+    "",
+    "A module states a [Look] for each kind of item it makes. An app shows the items by it without code of the module, also",
+    "years later from the file alone. An item without a [Look] is shown field by field.",
+    "",
+    "A text names a field of the item by its path in braces, as `{address}` or `{status.code:x}`. `{{` and `}}` are the",
+    "braces themselves. After the colon stands how a number is written: `x` in hex, `b` in binary, a digit for the",
+    "decimals. A unit comes from the type of the field.",
+], crate_idx: 0, trait_name: "eventfull_look", items: [], compact_id: None, meta: None), types: [
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The items of which one field has one value are of one class.",
+    ], ident: "ClassOf", generics: [], fields: Named([
+        (ident: Some("field"), default: None, since: None, ty: String, docs: [
+            "The path of the field.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("value"), default: None, since: None, ty: String, docs: [
+            "Its value as text: the name of a variant, `true`, `7`.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("class"), default: None, since: None, ty: NumericAny(Base(U8)), docs: [
+            "The class, 1 and up.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "How the items of one type are shown. Each text but [line](Self::line) may be empty: then nothing is said.",
+    ], ident: "Look", generics: [], fields: Named([
+        (ident: Some("holds"), default: None, since: None, ty: String, docs: [
+            "What a lane of the items holds, in a word or three: `CAN frames`.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("about"), default: None, since: None, ty: String, docs: [
+            "The same in a sentence, on hover.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("line"), default: None, since: None, ty: String, docs: [
+            "An item in one line.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("label"), default: None, since: None, ty: String, docs: [
+            "An item where the line does not fit.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("title"), default: None, since: None, ty: String, docs: [
+            "What the item is, over its details.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("like"), default: None, since: None, ty: String, docs: [
+            "The kind of item it is among those of its track: `{address:x}`. Items with the same text are alike.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("key"), default: None, since: None, ty: String, docs: [
+            "What tells an item among those at the same time: a comment finds the item by it once a result is made again.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("classes"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 0)), docs: [
+            "The class of an item, which a lane colours it by. The first that fits counts, none is class 0.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("severities"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 2)), docs: [
+            "How bad an item is. The first that fits counts, none is [Severity::Normal]. Only this makes an item red.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("rows"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 3)), docs: [
+            "The rows of its details, in order. None shows every field.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("fields"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 4)), docs: [
+            "What its fields measure, for a table\'s columns.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The items of which one field has one value are this bad.",
+    ], ident: "SeverityOf", generics: [], fields: Named([
+        (ident: Some("field"), default: None, since: None, ty: String, docs: [
+            "The path of the field.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("value"), default: None, since: None, ty: String, docs: [
+            "Its value as text: the name of a variant, `true`, `7`.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("severity"), default: None, since: None, ty: OutOfLine(type_idx: 5), docs: [
+            "How bad.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A row of an item\'s details.",
+    ], ident: "LookRow", generics: [], fields: Named([
+        (ident: Some("name"), default: None, since: None, ty: String, docs: [
+            "Its name.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("text"), default: None, since: None, ty: String, docs: [
+            "What stands there, a text with fields. A row whose only field is absent is left out.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "What a field measures.",
+    ], ident: "LookField", generics: [], fields: Named([
+        (ident: Some("path"), default: None, since: None, ty: String, docs: [
+            "Its path.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("name"), default: None, since: None, ty: String, docs: [
+            "Its name over a column.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("about"), default: None, since: None, ty: String, docs: [
+            "What it measures, in plain words.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: UNib32, crate_idx: 0, docs: [
+        "How bad an item is.",
+    ], ident: "Severity", generics: [], variants: [
+        (docs: [
+            "As it should be.",
+        ], ident: "Normal", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "Worth a look.",
+        ], ident: "Warning", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "An error.",
+        ], ident: "Error", fields: Unit, discriminant: 2, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "How the items of one output of a run are shown. A run holds one for each output that says it, as a typed item.",
+        "",
+        "Two outputs may give items of one type and show them in two ways, so it names the output beside the type. All tracks of",
+        "an output have one key.",
+    ], ident: "RunLook", generics: [], fields: Named([
+        (ident: Some("run_record"), default: None, since: None, ty: Array(len: Fixed(16), ty: NumericAny(Base(U8))), docs: [
+            "The run it is of, by the hash of its record.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("run_nonce"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
+            "What tells this run from others of the same record.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("output"), default: None, since: None, ty: String, docs: [
+            "The name of the output: `bytes`.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("place"), default: None, since: None, ty: NumericAny(Base(U16)), docs: [
+            "The place of the output among those of its pipeline. The first counts where only the type of an item is known.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("track_key"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
+            "The key of the output\'s tracks.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("bundle"), default: None, since: None, ty: Vec(NumericAny(Base(U8))), docs: [
+            "The hash of the bundle that defines the type of the items.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("krate"), default: None, since: None, ty: OutOfLine(type_idx: 7), docs: [
+            "The crate that defines the type.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("path"), default: None, since: None, ty: String, docs: [
+            "The path of the type in its crate.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("look"), default: None, since: None, ty: OutOfLine(type_idx: 1), docs: [
+            "How the items are shown.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 1, type_name: "FullVersion", signature: [
+        115,
+        6,
+        16,
+        37,
+        53,
+        78,
+        161,
+        245,
+        189,
+        68,
+        8,
+        121,
+        208,
+        86,
+        149,
+        206,
+    ]),
+], traits: [], ext_crates: [
+    (crate_id: "eventfull_look", version: (major: 0, minor: 132, patch: 0, pre: None, build: None)),
+    (crate_id: "ww_version", version: (major: 0, minor: 2, patch: 0, pre: None, build: None)),
+], root_omitted: None, wire: Some((line: 1, revision: 0)), ext_wire: Some([
+    Some((line: 1, revision: 0)),
+    Some((line: 1, revision: 0)),
+]), settings: None, moved_types: None, detail: None, short_name: None, bus: None)

@@ -136,7 +136,7 @@ impl Page<'_> {
             return Ok(());
         };
         let run = self.store.read_run(first.run)?;
-        let decoder = self.decoders.for_run_track(&def.items, RunAt::new(first.run, &run));
+        let decoder = self.decoders.for_run_def(def, RunAt::new(first.run, &run));
         let reads = run.chain_of(first.track).event_reads(first.track)?;
         let mut texts = Texts::default();
         let end = first.ordinal.saturating_add(count.min(ITEMS_DESCRIBED_MAX));

@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use eventfull_core::RunId;
 use eventfull_feed::{News, ReadItems, SampleValues};
+use eventfull_feed_api::GapCause;
 use eventfull_feed_store::{StoreReader, StoreTrack};
 use eventfull_pipeline::Item;
 use eventfull_store::describe::track_def_id;
@@ -22,6 +23,8 @@ pub struct Held {
     pub items: Vec<HeldItem>,
     /// Its samples.
     pub samples: Vec<HeldSample>,
+    /// The items it says it lacks: the number of the first one, how many, and why.
+    pub gaps: Vec<(ItemNum, u64, GapCause)>,
 }
 
 /// One item.
@@ -29,6 +32,8 @@ pub struct Held {
 pub struct HeldItem {
     /// Its start and its end, in ticks.
     pub span: (i64, i64),
+    /// Its flags: those of an error and of a warning, by the look of its output.
+    pub flags: u32,
     /// Its bytes.
     pub payload: Vec<u8>,
 }
@@ -65,7 +70,11 @@ impl Held {
 }
 
 /// Every track of `run`, by the order of the definitions' labels.
-pub(crate) fn held(store: &Arc<Store>, run: RunId) -> Vec<Held> {
+///
+/// # Panics
+///
+/// When the run does not read.
+pub fn held(store: &Arc<Store>, run: RunId) -> Vec<Held> {
     let described = store.described(run).expect("the definitions of the run");
     // the store's own lists of a run are no output
     let own = store.own_tracks(run).expect("the store's own tracks");
@@ -82,7 +91,7 @@ pub(crate) fn held(store: &Arc<Store>, run: RunId) -> Vec<Held> {
         .map(|(number, def)| {
             let clock = ww_tape::ClockNum::new(1);
             let def = TrackDefOwned { number: TrackNum::new(1), clock, owner: [0; 32], ..def };
-            (number, Held { def, items: vec![], samples: vec![] })
+            (number, Held { def, items: vec![], samples: vec![], gaps: vec![] })
         })
         .collect();
     let mut reader = StoreReader::new(store, &tracks, Pressure::Everything).expect("the run reads");
@@ -92,12 +101,13 @@ pub(crate) fn held(store: &Arc<Store>, run: RunId) -> Vec<Held> {
         };
         match news {
             News::Events(batch) => {
-                let spans = batch.items.starts.iter().zip(&batch.items.ends);
-                held.items.extend(
-                    spans
-                        .zip(batch.items.payloads())
-                        .map(|((start, end), payload)| HeldItem { span: (*start, *end), payload: payload.to_vec() }),
-                );
+                let times = batch.items.starts.iter().zip(&batch.items.ends).zip(&batch.items.flags);
+                held.items
+                    .extend(times.zip(batch.items.payloads()).map(|(((start, end), flags), payload)| HeldItem {
+                        span: (*start, *end),
+                        flags: *flags,
+                        payload: payload.to_vec(),
+                    }));
             }
             News::Samples(batch) => {
                 let period = period(&held.def);
@@ -109,7 +119,7 @@ pub(crate) fn held(store: &Arc<Store>, run: RunId) -> Vec<Held> {
                     HeldSample { tick, bits }
                 }));
             }
-            News::Gap(gap) => panic!("the run misses items: {gap:?}"),
+            News::Gap(gap) => held.gaps.push((gap.first_item, gap.items, gap.cause)),
             _ => {}
         }
     }

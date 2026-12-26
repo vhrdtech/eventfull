@@ -9,7 +9,7 @@ use eventfull_table_api::sentence;
 use ww_tape::ClockNum;
 
 use crate::control::{Control, Now};
-use crate::outputs::Outputs;
+use crate::outputs::{Outputs, Rules};
 use crate::{Error, Info, Pipeline, Planning, Result, Tracks, Work, failed};
 
 /// The pipelines of a module. An app links it and runs its jobs, or `eventfull_pipeline_program` serves it.
@@ -173,7 +173,7 @@ impl Module {
     ///
     /// What does not fit.
     pub fn check(&self, request: &RequestOwned) -> Result<PlanOwned> {
-        self.planned(request).map(|(_, _, plan)| plan)
+        self.planned(request).map(|planned| planned.plan)
     }
 
     /// Makes a job ready.
@@ -182,11 +182,12 @@ impl Module {
     ///
     /// As [check](Self::check).
     pub fn start(&self, request: &RequestOwned) -> Result<Job> {
-        let (info, tracks, plan) = self.planned(request)?;
+        let Planned { info, rules, tracks, plan } = self.planned(request)?;
         let work = self.find(&request.pipeline)?.start(&request.settings, &tracks)?;
         Ok(Job {
             work,
             info,
+            rules,
             tracks,
             plan,
             on: request.on.clone(),
@@ -199,10 +200,11 @@ impl Module {
         found.map(Box::as_ref).ok_or(Error::NoEntry)
     }
 
-    fn planned(&self, request: &RequestOwned) -> Result<(Info, Tracks, PlanOwned)> {
+    fn planned(&self, request: &RequestOwned) -> Result<Planned> {
         let made = self.find(&request.pipeline)?;
         let info = made.describe(&request.settings)?;
         request.check(&info.info)?;
+        let rules = Rules::of(&info)?;
         let tracks = Tracks::of(request);
         let mut planning = Planning::new(info.clone(), &tracks);
         made.plan(&request.settings, &tracks, &mut planning)?;
@@ -210,7 +212,7 @@ impl Module {
         plan.notes.iter_mut().for_each(|note| *note = sentence(note));
         plan.check(&info.info, request)
             .map_err(|breach| failed(format!("The module is faulty: {breach}.")))?;
-        Ok((info, tracks, plan))
+        Ok(Planned { info, rules, tracks, plan })
     }
 }
 
@@ -224,10 +226,19 @@ impl Describes for Module {
     }
 }
 
+/// A request that fits.
+struct Planned {
+    info: Info,
+    rules: Rules,
+    tracks: Tracks,
+    plan: PlanOwned,
+}
+
 /// A job made ready, for an [Engine](crate::Engine).
 pub struct Job {
     work: Box<dyn Work>,
     info: Info,
+    rules: Rules,
     tracks: Tracks,
     plan: PlanOwned,
     on: Vec<bool>,
@@ -254,7 +265,7 @@ impl Job {
     pub(crate) fn parts(self, now: impl Now) -> (Box<dyn Work>, Tracks, Outputs, Control) {
         let control = Control::new(&self.info.info, &self.on, now);
         let clock = self.tracks.all().next().map_or(ClockNum::new(1), |track| track.offered().def.clock);
-        let outputs = Outputs::new(self.info, self.plan, clock, self.on, control.clone());
+        let outputs = Outputs::new((self.info, self.rules), self.plan, clock, self.on, control.clone());
         (self.work, self.tracks, outputs, control)
     }
 }

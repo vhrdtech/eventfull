@@ -1,12 +1,16 @@
 # Writing a module
 
-A module is a separate program that adds one ability to an app built on eventfull. This guide shows how to write the three kinds that work on tables:
+A module is a separate program that adds one ability to an app built on eventfull. This guide shows how to write four kinds. Three of them work on tables:
 
 - A **step** takes a table and settings, and gives better tables.
 - A **reader** reads the file of another program, and gives tables and grids.
 - A **chart** takes tables, and gives marks on scales that the app draws.
 
-It is for a programmer who knows Rust and does not know eventfull. It builds a small step first, then a small reader, and then a small chart. All three are in this repository, in `crates/fixtures/eventfull_example_step`, `crates/fixtures/eventfull_example_reader`, and `crates/fixtures/eventfull_example_chart`, and a test compares the code on this page with them.
+The fourth kind works on the timeline:
+
+- A **pipeline** takes tracks, such as the pulses of a wire, and gives new tracks, such as decoded messages.
+
+The guide is for a programmer who knows Rust and does not know eventfull. It builds a small step first, then a small reader, a small chart, and a small pipeline. If you came for a pipeline, read the step up to "Say what the step is", and then go to "Write a pipeline". All examples are in this repository, in `crates/fixtures/eventfull_example_step`, `crates/fixtures/eventfull_example_reader`, `crates/fixtures/eventfull_example_chart`, and `crates/fixtures/eventfull_example_pipeline`. A test compares the code on this page with them.
 
 ## What you get at the end
 
@@ -27,7 +31,7 @@ The person picks the step in a menu of the app, picks the column, and sets the w
 - The **app** is the program the person uses. It owns the tables, the files, and the screen.
 - The **kit** is a library that serves your code to the app, and checks both sides.
 - The **contract** is the set of calls between the app and a module of one kind.
-- The **shape** is what a module says about itself: its name, its steps, readers, or charts, and its settings. The **shape file** holds it, so that the app can read it without starting the module.
+- The **shape** is what a module says about itself: its name, its steps, readers, charts, or pipelines, and its settings. The **shape file** holds it, so that the app can read it without starting the module.
 - A **settings group** is one Rust struct whose fields the person can set.
 
 ## Start a new crate
@@ -853,13 +857,504 @@ fn main() -> ExitCode {
 }
 ```
 
+## Write a pipeline
+
+A pipeline takes tracks and gives tracks. A **track** is a row of things in order of time, recorded or live. It holds one of two kinds:
+
+- An **item** has a start, an end, and a value of one type, such as a pulse or a decoded message.
+- A **sample** is a number, or a few numbers, at a fixed distance in time from the one before it, such as a voltage.
+
+A decoder is a pipeline, and so is a level detector. The example module has three pipelines. We build the first one in full, and show what is new in the other two:
+
+- `bursts` takes items. It joins pulses with short pauses into bursts.
+- `level` takes samples. It gives the mean power of a radio signal.
+- `names` has a text as its setting. It names pulses by rules that the person writes.
+
+With a longest pause of 100 µs, `bursts` turns four pulses into two bursts:
+
+| Pulses, start to end | Bursts, start to end | `pulses` |
+|---|---|---|
+| 0 to 10 µs, 50 to 60 µs, 100 to 110 µs | 0 to 110 µs | 3 |
+| 1000 to 1010 µs | 1000 to 1010 µs | 1 |
+
+The kit calls your code with the next items or samples whenever there are some. Each such portion is a **batch**. The same code runs over a recording at full speed and over a track that is still being recorded, inside the app and as a program.
+
+### Start the crate of a pipeline
+
+The crate has the same form as that of a step, with other kits:
+
+```toml
+# the items are saved in the person's project, so their wire line is stable
+[package.metadata.wire_weaver]
+wire = "w1.0"
+
+[dependencies]
+eventfull_pipeline = { git = "https://github.com/vhrdtech/eventfull" }
+eventfull_pipeline_program = { git = "https://github.com/vhrdtech/eventfull" }
+# for the second program of the tests
+eventfull_program_testkit = { git = "https://github.com/vhrdtech/eventfull" }
+eventfull_time = { git = "https://github.com/vhrdtech/eventfull", features = ["std"] }
+exact_units = { git = "https://github.com/romixlab/exact_units", default-features = false, features = ["std", "shrink_wrap", "counting"] }
+shrink_wrap = { git = "https://github.com/romixlab/shrink_wrap", default-features = false, features = ["std"] }
+ww_api = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false, features = ["std"] }
+# the rate and the type of samples
+ww_tape = { git = "https://github.com/vhrdtech/ww_tape", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+eventfull_pipeline_testkit = { git = "https://github.com/vhrdtech/eventfull" }
+```
+
+The **wire version** says which form the bytes of your types have. The app writes the items into the project of the person, who may open it years later without your module. So a pipeline needs a stable version, `w1.0` or later. A version that starts with `w0` promises nothing, and is not for saved items.
+
+### Define the items
+
+Each item type is one struct. `items!` makes the types of a file usable as items, and adds their definitions to the module. The app can then show the fields of a type it has never seen.
+
+<!-- whole: crates/fixtures/eventfull_example_pipeline/src/bursts.rs -->
+```rust
+//! Items in, items out: pulses with short pauses are one burst.
+
+use eventfull_pipeline::{Events, Gap, Group, Info, Look, Outputs, Pipeline, Port, Result, Tracks, items};
+use eventfull_time::{Tick, Ticks};
+use exact_units::Micros;
+use shrink_wrap::prelude::*;
+
+/// A pulse, from its rising edge to its falling edge.
+#[derive_shrink_wrap(owned, derive(Debug, Clone, Copy, PartialEq, Eq))]
+pub struct Pulse {
+    /// Its height, in steps of the converter.
+    pub height: u16,
+}
+
+/// Pulses with short pauses between them.
+#[derive_shrink_wrap(owned, derive(Debug, Clone, Copy, PartialEq, Eq))]
+pub struct Burst {
+    /// How many pulses.
+    pub pulses: u32,
+    /// The height of the highest, in steps of the converter.
+    pub height: u16,
+}
+
+/// The time between two bursts.
+#[derive_shrink_wrap(owned, derive(Debug, Clone, Copy, PartialEq, Eq))]
+pub struct Pause {
+    /// The number of the burst before it, counted from 0.
+    pub after: u32,
+}
+
+items!(Pulse, Burst, Pause);
+```
+
+A saved type follows the rules of the section "Change the settings later": add fields only at the end, with a default value, and raise the wire version. Never rename, remove, or retype a field.
+
+An item that holds a text or a list has two types: `Named<'i>`, which borrows the text, and its twin `NamedOwned`, which owns it. The twin is the item. The section "Take a text as a setting" shows both.
+
+The settings are a group, as in a step:
+
+<!-- whole: crates/fixtures/eventfull_example_pipeline/src/bursts.rs -->
+```rust
+/// Which pulses are one burst.
+#[derive_shrink_wrap(owned, derive(Debug, Clone, Copy, PartialEq, Eq))]
+pub struct BurstSettings {
+    /// The longest pause within a burst.
+    pub pause_max: Micros<u32>,
+}
+
+impl Default for BurstSettings {
+    fn default() -> Self {
+        Self { pause_max: Micros::new(100) }
+    }
+}
+
+impl Group for BurstSettings {
+    const ID: &'static str = "org.example.pipelines.bursts";
+    const LABEL: &'static str = "Bursts";
+    const MODEL: &'static [u8] = ww_api::type_bundle!(crate::BurstSettings);
+}
+```
+
+### Say what goes in and what comes out
+
+`info` names the inputs and the outputs, each with a short name for the file and a label for the person. A **port** is the place of an input or an output in that list. The first input is `Port(0)`, and so is the first output.
+
+An output of items has a **look**, which says how the app shows an item. A look is data, so it is saved beside the items and works without your module. In its texts, `{pulses}` stands for the field `pulses`. The second output here is `optional`: the person can turn it on, and it starts turned off.
+
+<!-- whole: crates/fixtures/eventfull_example_pipeline/src/bursts.rs -->
+```rust
+/// The outputs, in the order of [Bursts::info].
+const BURSTS: Port = Port(0);
+const PAUSES: Port = Port(1);
+
+/// Joins pulses into bursts.
+pub struct Bursts {
+    pause_max: Ticks,
+    /// The burst that may still go on: its start, its end so far and what it is
+    open: Option<(Tick, Tick, Burst)>,
+    /// The end of the burst before
+    last: Option<Tick>,
+    count: u32,
+}
+
+impl Pipeline for Bursts {
+    type Settings = BurstSettings;
+
+    fn info() -> Info {
+        Info::new("bursts", "Bursts", "Joins pulses with short pauses.")
+            .menu("Examples")
+            .takes::<Pulse>("pulses", "Pulses")
+            .gives::<Burst>("bursts", "Bursts", Look::line("{pulses} pulses").label("{pulses}"))
+            .gives::<Pause>("pauses", "Pauses", Look::line("after burst {after}"))
+            .optional(false)
+    }
+```
+
+This pipeline has no function `plan`, because each output of items gets one track by itself. The next example needs one.
+
+### Take the settings to ticks
+
+`start` makes the work ready. Times in a pipeline are **ticks**, the steps of the clock of a track. One tick can be 1 ns in one recording and 10 ns in another. So never assume a length: `ticks` turns a time with a unit into ticks of the track.
+
+<!-- whole: crates/fixtures/eventfull_example_pipeline/src/bursts.rs -->
+```rust
+    fn start(settings: BurstSettings, tracks: &Tracks) -> Result<Self> {
+        Ok(Self {
+            pause_max: tracks.first(Port(0))?.ticks(settings.pause_max)?,
+            open: None,
+            last: None,
+            count: 0,
+        })
+    }
+```
+
+### Take the items
+
+`events` gets the next items of one input. `read` gives them as your type. An item that does not read as that type is counted and left out, and the app shows the count.
+
+`out.put` gives an item at a time or over a span of time. The items of one output must start in order. An item may end after the next one starts.
+
+<!-- whole: crates/fixtures/eventfull_example_pipeline/src/bursts.rs -->
+```rust
+    fn events(&mut self, _from: Port, items: Events<'_>, out: &mut Outputs) -> Result<()> {
+        for item in items.read::<Pulse>() {
+            match &mut self.open {
+                Some((_, end, burst)) if item.start.0.saturating_sub(end.0) <= self.pause_max.0 => {
+                    *end = item.end.max(*end);
+                    burst.pulses = burst.pulses.saturating_add(1);
+                    burst.height = burst.height.max(item.value.height);
+                }
+                _ => {
+                    self.close(out)?;
+                    self.open = Some((item.start, item.end, Burst { pulses: 1, height: item.value.height }));
+                }
+            }
+        }
+        if let Some((start, ..)) = self.open {
+            // this burst is still to come, and the pause before it
+            out.hold(BURSTS, start)?;
+            out.hold(PAUSES, self.last.unwrap_or(start))?;
+        }
+        Ok(())
+    }
+```
+
+The end of this function matters most. A burst that is still open will be put later, but it started earlier. After each batch the kit tells the app that the outputs are **complete** up to where the inputs are, so that a live view and the next pipeline can go on. `out.hold` keeps that back: it says that an item from this time on is still to come. The hold ends when such an item is put, or when you call `out.release`.
+
+Without the hold, the late item ends the job with this error:
+
+```text
+The module is faulty: an item of `Bursts` starts at tick 50000, after the output was complete up to 90000. `Outputs::hold` says that an item is still to come.
+```
+
+You may not see this error with a short recording, because it can fit into one batch. The test kit cuts the batches small, so it finds a missing hold.
+
+### Close what is open at a gap and at the end
+
+A **gap** is a place where something is missing: items or samples were lost, the time of samples makes a step because the recording paused, or another recording begins. The kit calls `gap` there. A pause between items is no gap, because items may come at any time. Nobody knows what happened in a gap, so do not join things across it. This pipeline closes the open burst and gives no pause.
+
+`finish` is called once, when the inputs are over. Put there what is still open, or the last burst is lost. A job that the person stops ends without it, and keeps what was put before.
+
+Two cases need care on a live track:
+
+- **The track goes quiet.** The kit calls your code only when something comes. The last burst stays open until the next pulse, a gap, or the end.
+- **The module crashes.** The app starts it again after the last items it worked off. Your pipeline begins anew with `start`, without a call of `gap`. What was open is lost, and a counter such as `after` begins at 0 again.
+
+<!-- whole: crates/fixtures/eventfull_example_pipeline/src/bursts.rs -->
+```rust
+    fn gap(&mut self, _gap: Gap, out: &mut Outputs) -> Result<()> {
+        self.close(out)?;
+        // nobody knows how long the pause is
+        self.last = None;
+        out.release(PAUSES)
+    }
+
+    fn finish(mut self, out: &mut Outputs) -> Result<()> {
+        self.close(out)
+    }
+}
+
+impl Bursts {
+    fn close(&mut self, out: &mut Outputs) -> Result<()> {
+        let Some((start, end, burst)) = self.open.take() else {
+            return Ok(());
+        };
+        if let Some(last) = self.last {
+            out.put(PAUSES, last..start, &Pause { after: self.count.saturating_sub(1) })?;
+        }
+        out.put(BURSTS, start..end, &burst)?;
+        self.last = Some(end);
+        self.count = self.count.saturating_add(1);
+        Ok(())
+    }
+}
+```
+
+### Put the pipelines into a module
+
+A module can have several pipelines. Each brings its own settings group.
+
+<!-- from: crates/fixtures/eventfull_example_pipeline/src/lib.rs -->
+```rust
+/// The module: its pipelines and their settings.
+pub fn module() -> Module {
+    Module::new("org.example.pipelines", "Example pipelines", "1.0.0", "MIT OR Apache-2.0")
+        .pipeline::<Bursts>()
+        .pipeline::<Level>()
+        .pipeline::<Names>()
+}
+```
+
+The program calls `run`:
+
+<!-- from: crates/fixtures/eventfull_example_pipeline/src/bin/example_pipeline.rs -->
+```rust
+fn main() -> ExitCode {
+    eventfull_pipeline_program::run(eventfull_example_pipeline::module())
+}
+```
+
+One program runs one job at a time. The app starts the program once for each job, so a crash costs one result and no other.
+
+### Plan an output of samples
+
+The pipeline `level` takes **IQ** samples, the pairs of numbers that a radio receiver gives, and takes the mean power over windows of a fixed number of samples. It declares its input with `takes_samples` and its output with `gives_samples`.
+
+The type and the rate of samples follow from the input and the settings. So `plan` must say them, and it runs before anything starts. It is also the place to refuse a track, with a sentence that the person reads.
+
+<!-- from: crates/fixtures/eventfull_example_pipeline/src/level.rs -->
+```rust
+    fn plan(settings: &LevelSettings, tracks: &Tracks, plan: &mut Planning) -> Result<()> {
+        let iq = tracks.first(IQ)?;
+        if iq.shape()?.element != ElementDesc::of_scalar(Scalar::I16, 2) {
+            return Err(iq.refuse("The level is made of IQ of 16 bits only."));
+        }
+        // one level per window: the period is exact, whatever the rate
+        let (ticks, samples) = iq.period()?.parts();
+        let ticks = ticks.checked_mul(settings.window.get().into());
+        let period = ticks.and_then(|ticks| Ratio64::new(ticks, samples));
+        let period = period.ok_or_else(|| iq.refuse("The window is too long for this rate."))?;
+        plan.samples::<f32>(LEVEL, 1, period, None)
+    }
+```
+
+`iq.period()` is the exact number of ticks between two samples, as a fraction. Multiply that fraction, and do not go through a floating-point rate. A rounded period drifts away from the signal over a long recording.
+
+### Cut samples into windows
+
+A mean, a filter, or a Fourier transform needs a fixed number of samples at once. A batch has any number of them, so a window can begin in one batch and end in the next. `Windows::new(len, step)` takes care of that. It gives windows of `len` samples, each `step` samples after the one before. A `step` smaller than `len` makes them overlap.
+
+<!-- from: crates/fixtures/eventfull_example_pipeline/src/level.rs -->
+```rust
+    fn start(settings: LevelSettings, _tracks: &Tracks) -> Result<Self> {
+        let window = settings.window.get();
+        Ok(Self {
+            windows: Windows::new(window, window)?,
+            gate: Gate { threshold: settings.threshold, above: None, until: None },
+        })
+    }
+
+    fn samples(&mut self, _from: Port, iq: Samples<'_>, out: &mut Outputs) -> Result<()> {
+        for window in self.windows.over(&iq)? {
+            let level = power(window.values);
+            out.sample(LEVEL, window.start, level)?;
+            self.gate.level(&window, level, out)?;
+        }
+        // an item may still begin at the start of what is open
+        let above = self.gate.above.map(|(start, _)| start);
+        match above.or(self.windows.open()) {
+            Some(open) => out.hold(ABOVE, open),
+            None => out.release(ABOVE),
+        }
+    }
+
+    fn gap(&mut self, _gap: Gap, out: &mut Outputs) -> Result<()> {
+        self.windows.clear();
+        self.gate.end(None, out)?;
+        out.release(ABOVE)
+    }
+```
+
+Each window has its `start`, its `end`, and its `values`. The first sample you put after the start or after a gap sets the time of the output. Each later one must follow at the planned distance, or the job ends with an error.
+
+`windows.open()` is the start of the oldest window that is not full yet. An item can still begin there, so it goes into `hold`. Where nothing is open, `release` takes the last hold back. Without that call the output would stay incomplete from there on, and a live view would wait. After a gap the windows begin anew by themselves. The call of `clear` in `gap` also makes `open` forget the time before the gap.
+
+### Take a text as a setting
+
+A setting can be a text of several lines, such as rules, a table of names, or a script. The pipeline `names` takes rules like these:
+
+```text
+# steps of the converter
+low = 0..999
+high = 1000..65535
+```
+
+The setting is a text. A type that holds a text borrows it, and `owned` makes its twin that owns it, `NameSettingsOwned` here. The code of a pipeline uses the twin:
+
+<!-- from: crates/fixtures/eventfull_example_pipeline/src/names.rs -->
+```rust
+/// Which pulse has which name.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq, Eq))]
+pub struct NameSettings<'i> {
+    /// One rule in a line: a name, `=`, and the lowest and the highest height, as in `low = 0..999`. The first rule that
+    /// fits counts. A line that starts with `#` is a comment.
+    pub rules: &'i str,
+}
+```
+
+`Group` is implemented for the twin. `MODEL` still names the type that you wrote, `type_bundle!(crate::NameSettings)`.
+
+The same holds for an item with a text. You write the borrowed type, and `items!`, `gives`, `put`, and `read` take the twin:
+
+<!-- from: crates/fixtures/eventfull_example_pipeline/src/names.rs -->
+```rust
+/// A pulse with a name.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq, Eq))]
+pub struct Named<'i> {
+    /// The name that the rules give it.
+    pub name: &'i str,
+}
+
+items!(NamedOwned);
+```
+
+A person makes mistakes in a text, and must find them. So an error in a text setting has a **spot**: its line and its column, both counted from 1. An app can then mark the place in its editor. `Error::setting` takes the group, the field, the reason, and the spot.
+
+<!-- from: crates/fixtures/eventfull_example_pipeline/src/names.rs -->
+```rust
+    /// The error at byte `at` of the line, for `reason`, a sentence.
+    fn wrong(self, at: usize, reason: impl Into<String>) -> Error {
+        // a person counts characters from 1, not bytes from 0
+        let before = self.text.char_indices().take_while(|(byte, _)| *byte < at).count();
+        let column = u32::try_from(before).map_or(u32::MAX, |before| before.saturating_add(1));
+        Error::setting(NameSettingsOwned::ID, "rules", reason, Some(Spot { line: self.number, column }))
+    }
+```
+
+Columns count characters, not bytes. The name `höhe` has four characters and five bytes, and a column that counts bytes points beside the mistake.
+
+Read the text in `plan`, so that the person sees the mistake before the job starts:
+
+<!-- from: crates/fixtures/eventfull_example_pipeline/src/names.rs -->
+```rust
+    fn plan(settings: &NameSettingsOwned, _tracks: &Tracks, _plan: &mut Planning) -> Result<()> {
+        // a mistake in the text is told before anything runs
+        rules(&settings.rules).map(drop)
+    }
+```
+
+For the rule `low = x..99` the person sees the reason "A height is a whole number from 0 to 65535", at line 1 and column 7. The text comes from a person, so give it a limit too. This pipeline takes 100 rules at most.
+
+### Test a pipeline
+
+`check_pipeline` runs a pipeline over a recording that your test makes. It runs it in the app in large batches, then in small ones, and then as a program. Every item and every sample must be the same each time, bit for bit. It does the same with copies of the recording that miss some items, so your function `gap` is called too. It also stops the job early at many places: what came out until then must be a part of the whole result.
+
+The function gives back what came out, so the same test also compares your numbers.
+
+<!-- from: crates/fixtures/eventfull_example_pipeline/tests/it/bursts.rs -->
+```rust
+/// Pulses of 10 us every 50 us, and every `len` of them a pause of 1 ms.
+fn pulses(count: u16, len: u16) -> impl Iterator<Item = (std::ops::Range<Tick>, Pulse)> {
+    (0..count).map(move |n| {
+        let start = i64::from(n) * 50_000 + i64::from(n / len) * 1_000_000;
+        (Tick(start)..Tick(start + 10_000), Pulse { height: n })
+    })
+}
+
+#[test]
+fn pulses_with_short_pauses_are_one_burst() {
+    let tape = Tape::new().items("pulses", pulses(1000, 300)).closed();
+    let given = check_pipeline(&module(), "bursts", &BurstSettings::default(), (&tape, &[1]), &[true, true], Some(PROGRAM));
+    let bursts = given.track("Bursts").read::<Burst>();
+    let end = |n: i64| n * 50_000 + (n / 300) * 1_000_000 + 10_000;
+    assert_eq!(bursts.len(), 4, "{bursts:?}");
+    assert_eq!(bursts.first(), Some(&((0, end(299)), Burst { pulses: 300, height: 299 })));
+    assert_eq!(bursts.last(), Some(&((end(900) - 10_000, end(999)), Burst { pulses: 100, height: 999 })));
+    let pauses = given.track("Pauses").read::<Pause>();
+    assert_eq!(pauses.first(), Some(&((end(299), end(300) - 10_000), Pause { after: 0 })));
+    assert_eq!(pauses.len(), 3, "one between two bursts each");
+}
+```
+
+The two lists in the call say how many tracks each input gets, and which outputs are on. To test the program, the test kit needs the paths of two binaries:
+
+<!-- from: crates/fixtures/eventfull_example_pipeline/tests/it/main.rs -->
+```rust
+/// The module as a program.
+const PROGRAM: Program<'_> = Program {
+    module: env!("CARGO_BIN_EXE_example_pipeline"),
+    relay: env!("CARGO_BIN_EXE_pipeline_relay"),
+};
+```
+
+The second one is only for the tests. It starts your program confined, as an app does, and its `main` is one call:
+
+<!-- from: crates/fixtures/eventfull_example_pipeline/src/bin/pipeline_relay.rs -->
+```rust
+fn main() -> ExitCode {
+    eventfull_program_testkit::relay()
+}
+```
+
+Do not copy it into the module folder.
+
+One mistake stays hidden from `check_pipeline`. Without a function `gap`, a pipeline joins things over a gap in the same way every time, so nothing differs. Test that with your own numbers. `with_gaps` gives a copy of a recording that misses some items, and its number chooses which ones:
+
+<!-- from: crates/fixtures/eventfull_example_pipeline/tests/it/bursts.rs -->
+```rust
+#[test]
+fn no_burst_goes_on_over_a_gap() {
+    // one long burst, but for the pulses that the copy misses
+    let tape = Tape::new().items("pulses", pulses(1000, 1000)).closed().with_gaps(1);
+    let settings = BurstSettings { pause_max: Micros::new(1_000_000) };
+    let request = job("bursts", &settings, (&tape, &[1]), &[true, true]);
+    let given = linked(&module(), &request, &tape).expect("the job runs");
+    let bursts = given.track("Bursts").read::<Burst>();
+    assert!(bursts.len() > 1, "{bursts:?}");
+    for ((start, end), burst) in &bursts {
+        let whole = (end - start - 10_000) / 50_000 + 1;
+        assert_eq!(i64::from(burst.pulses), whole, "no pulse is missing in the burst at {start}");
+    }
+    assert!(given.track("Pauses").items.is_empty(), "nobody knows how long these pauses are");
+}
+```
+
+Here `linked` runs the job once, in the app. Every burst must have all the pulses that fit between its start and its end, so none of them reaches over a missing pulse.
+
+### What a first pipeline gets wrong
+
+- **The wire version is `w0.0`.** Items are saved data. Set `w1.0` or later before the first person uses the module.
+- **An open item has no hold.** Call `out.hold` at the end of each batch while something is open that started earlier.
+- **The result depends on the batch size.** A batch ends anywhere, also in the middle of a message. Keep what is open in your struct, and never close it because the batch is over. Do not give one item for each batch, or a mean over a batch.
+- **The code reads the time of day or random numbers.** The app runs a job again after a crash or a new build, and expects the same result. Take times from the items. For noise, use a generator with a fixed start value.
+- **A gap is ignored.** Without a function `gap`, a burst or a message goes on over the missing part.
+- **A long loop never asks for a stop.** One batch should take well under a second. Where it cannot, ask `out.stopped()` in the loop, and return when it is true. An app may end a program that works on one batch for too long.
+
 ## What a module cannot do
 
 A module is code the person did not write, so the app confines its program as far as the system can.
 
-- It opens no file of the person. A reader gets bytes, and a step or a chart gets rows. Writing temporary files needs a permission.
+- It opens no file of the person. A reader gets bytes, a step or a chart gets rows, and a pipeline gets items and samples. Writing temporary files needs a permission.
 - It uses no network and listens for no connection, unless the person grants network access.
-- It draws nothing on the screen. It gives tables, notes, bands, and marks, and the app draws them.
+- It draws nothing on the screen. It gives tables, notes, bands, marks, and tracks, and the app draws them.
 - It sends no pictures, fonts, colors, links, or commands. A click on a chart does one of the few things listed above.
 - It starts no other program.
 
@@ -867,7 +1362,7 @@ Where a system cannot close the person's files to a program, the app starts the 
 
 ## Give the same bits every time
 
-The same input gives the same bits, however the app cuts the rows into blocks. The test kit checks this. To keep it true:
+The same input gives the same bits, however the app cuts the rows into blocks, or the items into batches. The test kit checks this. To keep it true:
 
 - Do not read the clock or random numbers.
 - Do not depend on the order of a hash map.
@@ -884,12 +1379,20 @@ The app refuses a module that goes past a limit. The main ones are these.
 | A picture of a chart in all | 30 s |
 | Marks in a chart | 100,000 |
 | Circles in a chart | 4,000 |
-| Jobs that run at once | 16 |
-| Steps, readers, or charts in one module | 64 |
+| Jobs of steps, readers, or charts that run at once | 16 |
+| Jobs of pipelines that run at once in one program | 1 |
+| Steps, readers, charts, or pipelines in one module | 64 |
 | The text of `about` | 300 bytes |
 | A name of a column, table, or condition | 255 bytes |
 | A sentence for the person | 1000 bytes |
 | A block of rows | 1 MiB, which the kit cuts for you |
+| Items in a batch | 256 |
+| Samples in a batch | 65,536 |
+| What a pipeline puts out in one batch | 64 MiB |
+| Tracks that go into a job of a pipeline, and tracks that come out | 1024 each |
+| A window of samples, and the step between two | 1,048,576 samples each |
+| Bytes in one window | 64 MiB |
+| The settings of one group | 64 KiB |
 | Bytes a reader asks for at once | 1 MiB |
 | Bytes a reader asks for in all | 16 times the file, plus 16 MiB |
 

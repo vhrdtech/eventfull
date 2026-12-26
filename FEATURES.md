@@ -5572,32 +5572,48 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
 - ✅ **MOD-18 pipeline-kit**
   - A pipeline is one plain struct with `info`, `plan`, `start`, `events`, `samples`, `gap` and `finish`; items and samples of several inputs come in order of time.
   - `Outputs` writes items and samples; `hold` says from when on more may come, so what is complete is known while a job is live. `on` says whether an output is asked for.
-  - `Engine` runs it over any reader and writer of the feed, one batch at a time, without a thread, clock or executor of its own.
+  - `Windows::new(len, step)` cuts samples into windows across batches, the same for every batch size, and begins anew after a gap.
+  - A gap of an input becomes a gap of the outputs, with its number and cause. An input that says nothing holds the others back for a bounded time.
+  - `Engine` runs it over any reader and writer of the feed, one batch at a time, without a thread, clock or executor of its own; `wake_at` says when it wants to be called again.
   - Where: `eventfull_pipeline/src/`.
-  - Tested: `eventfull_example_pipeline/tests/it/`.
-- 🚧 **MOD-19 pipeline-program**
+  - Tested: `eventfull_pipeline/src/windows.rs`, `eventfull_example_pipeline/tests/it/`, `eventfull_pipeline_trial/tests/it/live.rs`.
+- ✅ **MOD-19 pipeline-program**
   - `eventfull_pipeline_program::run` is the `main` of a module that is a program; its job has a thread of its own, so status, switch and stop are answered during a long batch.
   - `eventfull_pipeline_client::PipelineProgram` calls it and attaches its feed.
   - Where: `eventfull_pipeline_program/src/`, `eventfull_pipeline_client/src/`.
-  - Tested: `eventfull_example_pipeline/tests/it/`.
-  - Open: a hostile pipeline module as a test.
+  - Tested: `eventfull_example_pipeline/tests/it/`, `eventfull_pipeline_trial/tests/it/hostile.rs`.
 - 🚧 **MOD-20 pipeline-host**
   - `Linked` runs a job in the app, on a thread or in turns of a bounded time; `Remote` runs it in a program over the feed. Both work over the trait `Runs`, which `StoreRuns` implements for a store.
-  - Where: `eventfull_pipeline_host/src/`, `eventfull_feed/src/runs.rs`, `eventfull_feed_store/src/runs.rs`.
-  - Tested: `eventfull_example_pipeline/tests/it/`: linked, in turns of three batch sizes, and as a program, the same bit for bit.
-  - Open: starting a dead module again, replacing the run of a rebuilt module, following a live run by choice, and one view of a job for the app.
-- 🚧 **MOD-21 item-look**
+  - `Job` runs a job over all its starts. A program that died or hung is started again: a recorded run from its first item, a live one after the last item whose output arrived, in a new run that shares no item with the one before.
+  - The second death at the same item, or one more than the policy allows within its time, ends the job. The error names the track and the item. A panic of a linked pipeline ends the job, and the app lives.
+  - `Replacing` runs a changed job beside the old result and swaps the two in one call once the new one is whole. A refused or not allowed change leaves the job at work, with the reason in its view. Changes less than 300 ms apart give one run.
+  - Outputs in a store: `replace` shows the new runs, then hides the old ones; `take_back`; `left_over` finds what a crash left by its attachment; `with_room` asks before each write; `hidden_bytes`; `newest`.
+  - `lag` says how far a job is behind the newest item of its inputs.
+  - Where: `eventfull_pipeline_host/src/`, `eventfull_feed/src/runs.rs`, `eventfull_feed_store/src/runs/`.
+  - Tested: `eventfull_example_pipeline/tests/it/`, `eventfull_pipeline_trial/tests/it/{life,live,replace}.rs`, `eventfull_feed_store/tests/it/runs.rs`.
+  - Open: the share of a recording that is done, before its end: `Runs` does not say how many items an input has.
+  - Open: `replace` is several entries of the project. A crash between them leaves old and new both in view, or a correction hidden under the new run; the same replace again hides the old run but does not bring the correction back.
+  - Open: a recorded job that fails or is stopped after a restart lists its last run only, and broken ones stay in the store.
+  - Open: an output whose writer went before it defined a track is found only from the next open on.
+- ✅ **MOD-21 item-look**
   - `eventfull_look`: how items of a type are shown, as data that travels with the module: line, label, details, class, severity, fields.
-  - Where: `eventfull_look/src/`.
-  - Tested: `eventfull_look/tests/it/`.
-  - Open: the evaluator, and the timeline's decoder over it.
-- 🚧 **MOD-22 pipeline-testkit**
-  - `check_pipeline` runs a job over made tracks linked, in short turns and as a program, and compares every item and sample.
-  - Two examples: pulses joined into bursts with an output that can be off, and the level of IQ with a series and items.
-  - Where: `eventfull_pipeline_testkit/src/`, `eventfull_example_pipeline/`.
-  - Open: gaps, restarts and a stop at every call.
-- 📋 **MOD-23 pipeline-guide**
-  - The chapter on pipelines in `docs/modules.md`, whose code a test holds equal to the examples.
+  - `Shower` reads an item from its bytes and a bundle, and gives its line, label, class, severity, rows and fields with units. A look that names a field which the type lacks is not used: the item is shown field by field.
+  - A run keeps the look of each output as a typed item, at most 64, of 1 MiB and 64 KiB together. The lane reads it from the file alone, after a decoder the app registered.
+  - `Outputs` sets the flags of an error and a warning by the look's severities, and the lane reads them, at any zoom.
+  - Open: a hidden layer peeked at and lanes of states or icons do not take the flags of a look.
+  - Where: `eventfull_look/src/`, `eventfull_pipeline_host/src/looks.rs`, `eventfull_store/src/describe/looks.rs`, `eventfull_view/src/decode/run_look/mod.rs`.
+  - Tested: `eventfull_look/tests/it/`, `eventfull_store/tests/it/typed_item.rs`, `eventfull_view/tests/it/run_look.rs`.
+- ✅ **MOD-22 pipeline-testkit**
+  - `check_pipeline` runs a job over made tracks linked, in short turns and as a program, and compares every item, sample and gap.
+  - It also runs copies of the recording with gaps at seeded places, and stops a job after each turn, at most 64 of them evenly spread. Its sentences say what a pipeline does wrong: a random number, a result that hangs on the batch size.
+  - `check_module` runs a program against the contract: shape, refusals, plan, tracks, feed, status and finish. `module_fault` gives the fault as a value.
+  - Where: `eventfull_pipeline_testkit/src/`.
+  - Tested: `eventfull_example_pipeline/tests/it/`, `eventfull_pipeline_trial/tests/it/hostile.rs`.
+- ✅ **MOD-23 pipeline-guide**
+  - The chapter on pipelines in `docs/modules.md`: items, looks, ticks, holds, gaps, plans, windows, text settings, tests, and what a first pipeline gets wrong.
+  - Three examples: pulses joined into bursts with an output that can be off, the level of IQ with a series and items, and names by rules in a text, whose mistakes are told with line and column.
+  - Where: `docs/modules.md`, `eventfull_example_pipeline/src/`.
+  - Tested: `eventfull_example_pipeline/tests/it/{guide,names}.rs`, `eventfull_example_reader/tests/it/guide.rs`.
 - ✅ **MOD-24 block-exports**
   - An export format says per shape which way its samples come: `ShapeKind::Samples` as columns in calls, `ShapeKind::SampleBlocks` as
     recorded blocks over the block feed. Formats that take columns are unchanged.

@@ -1,0 +1,198 @@
+//! A job whose pipeline is built into the app.
+
+use std::future::poll_fn;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+use std::task::Poll;
+use std::time::Duration;
+
+use eventfull_feed::{RunTrack, Runs, RunsError};
+use eventfull_feed_api::{HowOwned, Input, Position, RunId};
+use eventfull_pipeline::{Control, Module, Port};
+use eventfull_pipeline_api::{PipelineErrorOwned, RequestOwned, STATUS_EVERY_MIN, StatusOwned};
+use eventfull_time::Tick;
+use ww_tape::TrackNum;
+
+use super::deaths::Spot;
+use super::desk::Desk;
+use super::timer::{Alarm, Timer, first_of};
+use super::{Ended, words};
+use crate::ends::{Earlier, Ends, Home, take_home};
+use crate::{HostError, Linked, State};
+
+/// How long the pipeline works at one poll, one batch at least.
+const TURN: Duration = Duration::from_millis(10);
+
+/// The runs of a job whose writer comes back after a panic.
+struct Lent<R: Runs> {
+    runs: R,
+    home: Home<R::Writer>,
+}
+
+impl<R: Runs> Runs for Lent<R> {
+    type Source = R::Source;
+    type Reader = R::Reader;
+    type Writer = Ends<R::Writer>;
+
+    fn tracks(&self) -> Result<Vec<RunTrack>, RunsError> {
+        self.runs.tracks()
+    }
+
+    fn inputs(&self) -> Result<Vec<Input>, RunsError> {
+        self.runs.inputs()
+    }
+
+    fn source(&self) -> Result<R::Source, RunsError> {
+        self.runs.source()
+    }
+
+    fn reader(&self) -> Result<R::Reader, RunsError> {
+        self.runs.reader()
+    }
+
+    fn begin(&self) -> Result<(RunId, Ends<R::Writer>), RunsError> {
+        let (run, writer) = self.runs.begin()?;
+        Ok((run, Ends::with_home(writer, Earlier::new(), Arc::clone(&self.home))))
+    }
+
+    fn end(&self, writer: Ends<R::Writer>, how: &HowOwned) -> Result<(), RunsError> {
+        self.runs.end(writer.into_parts().0, how)
+    }
+
+    fn after(&self, done: &[Position]) -> Result<Self, RunsError> {
+        Ok(Self { runs: self.runs.after(done)?, home: Arc::clone(&self.home) })
+    }
+
+    fn newest(&self) -> Result<Vec<(TrackNum, Tick)>, RunsError> {
+        self.runs.newest()
+    }
+
+    fn replace(&self, old: &[RunId], new: &[RunId]) -> Result<(), RunsError> {
+        self.runs.replace(old, new)
+    }
+
+    fn take_back(&self, run: RunId) -> Result<(), RunsError> {
+        self.runs.take_back(run)
+    }
+
+    fn left_over(&self) -> Result<Vec<RunId>, RunsError> {
+        self.runs.left_over()
+    }
+}
+
+/// Shows how the job goes.
+struct Teller<'a, R> {
+    own: R,
+    control: Control,
+    desk: &'a Desk,
+}
+
+impl<R: Runs> Teller<'_, R> {
+    /// By `&mut`, so the task of the job can go to another thread though the runs are for one at a time.
+    fn tell(&mut self) {
+        let status = self.control.status().shown();
+        // a lag that cannot be read is not known
+        let behind = crate::lag::lag(&self.own, &status).ok().flatten();
+        self.desk.tell(|view| {
+            view.status = status;
+            view.behind = behind;
+        });
+    }
+}
+
+/// Runs the job on the task that polls this.
+pub async fn run<R: Runs>(
+    module: &Module,
+    request: &RequestOwned,
+    runs: R,
+    timer: Arc<dyn Timer>,
+    desk: &Desk,
+) -> Result<Ended, HostError> {
+    // the job takes its own; this one closes the run after a panic, and says how far behind the job is
+    let own = runs.after(&[])?;
+    let inputs = own.inputs()?;
+    let home = Home::default();
+    let lent = Lent { runs, home: Arc::clone(&home) };
+    let clock = Arc::clone(&timer);
+    let begun = catch_unwind(AssertUnwindSafe(|| Linked::begin(module, request, lent, move || clock.now())));
+    let mut job = match begun {
+        Ok(begun) => begun?,
+        Err(panic) => {
+            let how = panicked(desk, &inputs, StatusOwned::idle(), words(panic.as_ref()));
+            return Ok(Ended { runs: Vec::new(), how });
+        }
+    };
+    let run = job.run_id();
+    let control = job.control().clone();
+    desk.works_linked(&control);
+    desk.tell(|view| {
+        view.state = State::Runs;
+        view.runs = vec![run];
+    });
+    let mut teller = Teller { own, control: control.clone(), desk };
+    let mut alarm = Alarm::new(timer);
+    let mut told: Option<Duration> = None;
+    let mut woken_at = None;
+    let worked = poll_fn(|cx| {
+        while let Some(switch) = desk.next_switch(cx) {
+            let switched = control.switch(Port(switch.output), switch.on);
+            // who asked may have gone
+            drop(switch.answer.send(switched.map(drop).map_err(|e| HostError::Pipeline(e.shown()))));
+        }
+        let turn = match catch_unwind(AssertUnwindSafe(|| job.poll_for(cx, TURN))) {
+            Ok(turn) => turn,
+            Err(panic) => return Poll::Ready(Err(words(panic.as_ref()))),
+        };
+        if let Poll::Ready(how) = turn {
+            return Poll::Ready(Ok(how));
+        }
+        let now = alarm.now();
+        // told now, or once more after the last work
+        let due = told.map(|at| at.saturating_add(STATUS_EVERY_MIN)).filter(|due| *due > now);
+        if due.is_none() {
+            told = Some(now);
+            teller.tell();
+        }
+        // a time that brought nothing: the job waits for its runs too
+        let at = first_of(job.wake_at().filter(|at| Some(*at) != woken_at), due);
+        if alarm.poll_at(cx, at).is_ready() {
+            woken_at = at;
+            cx.waker().wake_by_ref();
+        }
+        Poll::Pending
+    })
+    .await;
+    teller.tell();
+    let own = teller.own;
+    let how = match worked {
+        Ok(ended) => ended?,
+        Err(said) => {
+            // the author's code runs here too
+            if catch_unwind(AssertUnwindSafe(move || drop(job))).is_err() {
+                desk.tell(|view| view.last_fault = Some("the pipeline panicked again as it was given up".to_owned()));
+            }
+            let how = panicked(desk, &inputs, control.status().shown(), said);
+            if let Some(writer) = take_home(&home) {
+                own.end(writer, &how)?;
+            }
+            how
+        }
+    };
+    if how == HowOwned::Finished && !request.tracks.iter().any(|track| track.live) {
+        desk.tell(|view| view.done = Some(exact_units::Permille::new(1000)));
+    }
+    Ok(Ended { runs: vec![run], how })
+}
+
+/// The pipeline panicked after `status` and `said` why: how the job ends.
+fn panicked(desk: &Desk, inputs: &[Input], status: StatusOwned, said: String) -> HowOwned {
+    let spot = Spot::of(inputs, &status);
+    let how = HowOwned::Failed(format!("{said}, at {spot}"));
+    let error = PipelineErrorOwned::failed(said);
+    let error = match spot.at() {
+        Some(at) => error.at(at),
+        None => error,
+    };
+    desk.tell(|view| view.status = StatusOwned { error: Some(error.shown()), working: None, ..status });
+    how
+}

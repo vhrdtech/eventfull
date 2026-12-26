@@ -2133,6 +2133,8 @@ dependencies = [
 name = "eventfull_example_pipeline"
 version = "0.132.0"
 dependencies = [
+ "eventfull_feed",
+ "eventfull_feed_api",
  "eventfull_pipeline",
  "eventfull_pipeline_client",
  "eventfull_pipeline_program",
@@ -2140,6 +2142,7 @@ dependencies = [
  "eventfull_program_testkit",
  "eventfull_time",
  "exact_units",
+ "futures-lite",
  "shrink_wrap",
  "ww_api",
  "ww_tape",
@@ -2467,6 +2470,7 @@ dependencies = [
  "eventfull_core",
  "eventfull_feed",
  "eventfull_feed_api",
+ "eventfull_look",
  "eventfull_store",
  "eventfull_time",
  "exact_units",
@@ -2497,6 +2501,7 @@ version = "0.132.0"
 dependencies = [
  "eventfull_core",
  "eventfull_datagen",
+ "eventfull_look",
  "exact_units",
  "shrink_wrap",
  "ww_quantity",
@@ -2672,8 +2677,13 @@ version = "0.132.0"
 dependencies = [
  "eventfull_look",
  "eventfull_module_api",
+ "exact_units",
  "shrink_wrap",
+ "tempfile",
+ "wire_weaver_core",
  "ww_api",
+ "ww_quantity",
+ "ww_self",
  "ww_version",
 ]
 
@@ -2862,6 +2872,7 @@ dependencies = [
  "eventfull_time",
  "exact_units",
  "shrink_wrap",
+ "ww_self",
  "ww_tape",
  "ww_version",
 ]
@@ -2904,6 +2915,7 @@ version = "0.132.0"
 dependencies = [
  "eventfull_feed",
  "eventfull_feed_api",
+ "eventfull_look",
  "eventfull_module_host",
  "eventfull_pipeline",
  "eventfull_pipeline_api",
@@ -2911,6 +2923,7 @@ dependencies = [
  "eventfull_time",
  "exact_units",
  "futures-lite",
+ "shrink_wrap",
  "tokio",
  "wire_weaver",
  "ww_tape",
@@ -2927,12 +2940,14 @@ dependencies = [
  "eventfull_module_kit",
  "eventfull_pipeline",
  "eventfull_pipeline_api",
+ "exact_units",
  "futures-lite",
  "tokio",
  "wire_weaver",
  "wire_weaver_server",
  "ww_client_server",
  "ww_stream",
+ "ww_tape",
 ]
 
 [[package]]
@@ -2943,6 +2958,7 @@ dependencies = [
  "eventfull_feed",
  "eventfull_feed_api",
  "eventfull_feed_store",
+ "eventfull_module_api",
  "eventfull_module_kit",
  "eventfull_pipeline",
  "eventfull_pipeline_api",
@@ -2951,8 +2967,11 @@ dependencies = [
  "eventfull_program_testkit",
  "eventfull_store",
  "eventfull_time",
+ "exact_units",
  "futures-lite",
  "shrink_wrap",
+ "tokio",
+ "wire_weaver",
  "ww_tape",
  "ww_version",
 ]
@@ -2961,15 +2980,35 @@ dependencies = [
 name = "eventfull_pipeline_trial"
 version = "0.132.0"
 dependencies = [
+ "eventfull_core",
+ "eventfull_feed",
  "eventfull_feed_api",
+ "eventfull_feed_store",
+ "eventfull_module",
+ "eventfull_module_api",
+ "eventfull_module_host",
+ "eventfull_module_kit",
  "eventfull_pipeline",
+ "eventfull_pipeline_api",
+ "eventfull_pipeline_client",
+ "eventfull_pipeline_host",
  "eventfull_pipeline_program",
  "eventfull_pipeline_testkit",
  "eventfull_program_testkit",
+ "eventfull_store",
  "eventfull_time",
+ "exact_units",
+ "futures-lite",
  "shrink_wrap",
+ "tempfile",
+ "tokio",
+ "wire_weaver",
+ "wire_weaver_server",
  "ww_api",
+ "ww_client_server",
+ "ww_stream",
  "ww_tape",
+ "ww_version",
 ]
 
 [[package]]
@@ -3366,6 +3405,7 @@ dependencies = [
  "blake3",
  "eventfull_core",
  "eventfull_datagen",
+ "eventfull_look",
  "eventfull_testalloc",
  "eventfull_testfork",
  "eventfull_time",
@@ -3553,6 +3593,7 @@ dependencies = [
  "eventfull_core",
  "eventfull_datagen",
  "eventfull_headless",
+ "eventfull_look",
  "eventfull_picture",
  "eventfull_sample_decoders",
  "eventfull_samples",
@@ -3586,6 +3627,7 @@ dependencies = [
  "eventfull_field",
  "eventfull_filter",
  "eventfull_histogram",
+ "eventfull_look",
  "eventfull_picture",
  "eventfull_rate",
  "eventfull_samples",

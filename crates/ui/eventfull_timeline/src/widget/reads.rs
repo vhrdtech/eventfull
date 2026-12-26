@@ -1198,13 +1198,13 @@ impl<'r> Readers<'r> {
             return Ok(decoders.for_type(None));
         };
         if !decoders.per_run(&def.items, &described) {
-            return Ok(decoders.for_described_track(&def.items, &described));
+            return Ok(decoders.for_described_def(def, &described));
         }
         if let Some(reader) = self.run_reader(run) {
-            return Ok(decoders.for_run_track(&def.items, RunAt::new(run, reader)));
+            return Ok(decoders.for_run_def(def, RunAt::new(run, reader)));
         }
         let held = store.read_run(run)?;
-        Ok(decoders.for_run_track(&def.items, RunAt::new(run, &held)))
+        Ok(decoders.for_run_def(def, RunAt::new(run, &held)))
     }
 
     /// The data of `facts`' series track per scale, from its top summaries.

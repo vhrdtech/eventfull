@@ -59,6 +59,7 @@ mod rows_note;
 mod ruler;
 mod run_decoders;
 mod run_end;
+mod run_look;
 mod selection;
 mod selection_move;
 mod settings;

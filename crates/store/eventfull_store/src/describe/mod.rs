@@ -6,6 +6,8 @@
 //! named by `eventfull_core`'s [type_ref](eventfull_core::type_ref), put in every piece of every chain, with
 //! `eventfull_core`'s bundle before it. A run's facts are entries of its project ([project](crate::project)).
 
+mod looks;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -19,6 +21,9 @@ use ww_tape::{
 
 use crate::error::{Refused, StoreError};
 use crate::livelog::{LIVE_LOG_CLOCK, LIVE_LOG_TRACK};
+
+pub(crate) use looks::is_look;
+pub use looks::{RUN_LOOKS_BYTES_MAX, RUN_LOOKS_MAX};
 
 /// Path of a run's describe item in `eventfull_core`'s bundle.
 pub const RUN_DESCRIBE_PATH: &str = "RunDescribe";
@@ -300,6 +305,8 @@ pub(crate) struct DescribeState {
     note_revisions: BTreeMap<TrackId, u32>,
     /// The revision the next origin of a track takes, by track; 0 for a track without one
     origin_revisions: BTreeMap<TrackId, u32>,
+    /// The looks of its items among `items`
+    looks: looks::Looks,
     /// Whether the run was begun by a build that gives each run clocks of its own, which its describe states
     owns_clocks: bool,
 }
@@ -342,6 +349,7 @@ impl DescribeState {
             hints: BTreeMap::new(),
             note_revisions: BTreeMap::new(),
             origin_revisions: BTreeMap::new(),
+            looks: looks::Looks::default(),
             owns_clocks: true,
         }
     }
@@ -455,7 +463,20 @@ impl DescribeState {
         for item in d.items.iter().filter(|i| is_of_eventfull(i) || own_items(record).any(|own| own == *i)) {
             s.push_typed(item)?;
         }
+        s.resume_looks(run, d, bundles.is_some())?;
         Ok(Resumed { describe: s, tracks: added, clocks, maps, held_maps })
+    }
+
+    /// Takes over the looks of `run` from `d`, with their bundles where the run holds bundles.
+    fn resume_looks(&mut self, run: RunId, d: &Described, holds_bundles: bool) -> Result<(), StoreError> {
+        for item in d.items.iter().filter(|i| looks::run_of(i) == Some(run)) {
+            // no track names the bundle of a look, and the new session gives none
+            if let Some(bytes) = d.bundles.get(&item.ty.bundle).filter(|_| holds_bundles) {
+                self.add_bundle(&item.ty.bundle, bytes)?;
+            }
+            self.add_look(item)?;
+        }
+        Ok(())
     }
 
     /// Additions so far.
@@ -521,6 +542,30 @@ impl DescribeState {
             self.added.push(Added::Item(self.items.len() - 1));
         }
         Ok(())
+    }
+
+    /// Add `item`, the look of the items of one output, as this run's, whatever run it names; whether the run had it not.
+    /// Refused for any other typed item, for a second look of the same tracks, and past [RUN_LOOKS_MAX] and
+    /// [RUN_LOOKS_BYTES_MAX].
+    pub(crate) fn add_look(&mut self, item: &TypedItemOwned) -> Result<bool, StoreError> {
+        let (item, key) = looks::of_run(item, self.run)?;
+        let bytes = DescribeOwned::Item(item).to_ww_bytes_owned().map_err(StoreError::Encode)?;
+        if self.items.contains(&bytes) {
+            return Ok(false);
+        }
+        self.looks.count(key, bytes.len())?;
+        self.items.push(bytes);
+        self.added.push(Added::Item(self.items.len() - 1));
+        Ok(true)
+    }
+
+    /// The looks of the run's items ([Self::add_look]).
+    pub(crate) fn looks(&self) -> Vec<TypedItemOwned> {
+        let items = self.items.iter().filter_map(|bytes| match DescribeOwned::from_ww_bytes_owned(bytes) {
+            Ok(DescribeOwned::Item(item)) => Some(item),
+            _ => None,
+        });
+        items.filter(is_look).collect()
     }
 
     /// Add the live log's own clock and track, which every chain holds and only the shared chain writes on; both
@@ -906,7 +951,7 @@ fn declared_of(item: &TypedItemOwned) -> Option<Vec<DescribeOwned>> {
 
 /// What a typed item put in a project file belongs to, for a compact that drops removed runs' items.
 pub(crate) enum ItemOf {
-    /// A run's own item: its describe, a hint of one of its tracks, its lineage-off.
+    /// A run's own item: its describe, a hint of one of its tracks, its lineage-off, a look of its items.
     Run(RunId),
     /// Definitions declared by a chain: the owners of the tracks among them.
     Declared(Vec<[u8; 32]>),
@@ -937,7 +982,7 @@ pub(crate) fn item_of(item: &TypedItemOwned) -> ItemOf {
     } else if is_eventfull(item, TRACK_ORIGIN_PATH) {
         eventfull_core::TrackOriginOwned::from_ww_bytes_owned(&item.value).ok().map(|o| o.run)
     } else {
-        None
+        looks::run_of(item)
     };
     run.map_or(ItemOf::Other, ItemOf::Run)
 }
@@ -1671,6 +1716,8 @@ impl Described {
             let rows = o.rows.into_iter().map(|d| (d.name, d.value)).collect();
             let revised = put(&mut self.origin_revisions, o.track, o.revision);
             put(&mut self.track_origins, o.track, rows) || revised
+        } else if looks::run_of(item).is_some_and(|run| !self.owns_run(run)) {
+            false
         } else if !self.items.contains(item) {
             self.items.push(item.clone());
             true

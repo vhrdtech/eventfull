@@ -21,6 +21,7 @@ mod outputs;
 mod pipeline;
 mod plan;
 mod tracks;
+mod windows;
 
 pub use control::{Control, Now};
 pub use engine::{Engine, EngineError, HELD_MAX, Step};
@@ -29,6 +30,8 @@ pub use eventfull_module_kit::{Group, Refused};
 pub use eventfull_pipeline_api::{PipelineErrorOwned as Error, Spot};
 pub use info::{Info, iq, samples_of};
 pub use input::{Cause, EVENTS_MAX, Event, Events, Gap, SAMPLES_MAX, Samples};
+#[doc(hidden)]
+pub use item::type_name;
 pub use item::{Item, ItemType};
 pub use module::{Job, Make, Module};
 pub use no_settings::NoSettings;
@@ -36,6 +39,7 @@ pub use outputs::{OUTPUT_BYTES_MAX, OutTrack, Outputs, Target, When};
 pub use pipeline::{Pipeline, Work};
 pub use plan::Planning;
 pub use tracks::{Track, Tracks};
+pub use windows::{WINDOW_BYTES_MAX, WINDOW_MAX, Window, Windows};
 
 /// A result with the error of pipelines.
 pub type Result<T, E = Error> = core::result::Result<T, E>;

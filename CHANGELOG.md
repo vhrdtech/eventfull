@@ -29,7 +29,26 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_pipeline_host`: `Linked` runs a pipeline on a thread or in short turns, `Remote` in a program (MOD-20).
 - `Runs` in `eventfull_feed` and `StoreRuns` in `eventfull_feed_store`: a job's input tracks and output run (MOD-20).
 - `eventfull_look`: how items of a type are shown, as data that travels with a module (MOD-21).
+- A run keeps the look of each output's items, so its file shows them without the module: `RunLook`, `RunWriter::typed_item` (MOD-21).
+- `Decoders::for_run_def` and `for_described_def` show a track by its own output's look, after a registered decoder (MOD-21).
+- `StoreSink` takes a look of its own run as a typed item; a feed still carries none (MOD-21).
+- An output whose look has severities flags its items: a lane draws errors red and warnings amber at any zoom (MOD-21).
+- `FLAG_ERROR`, `FLAG_WARNING` and `find_stored` in `eventfull_look`; `TrackDecoder::flags` and `LayerDecoders::flags` in `eventfull_view` (MOD-21).
+- `eventfull_look::Shower` shows an item by its look, or field by field, from its bytes and a bundle (MOD-21).
 - `eventfull_pipeline_testkit::check_pipeline` compares a job linked, in turns and as a program, bit for bit (MOD-22).
+- `check_pipeline` also runs over recordings with gaps and stops a job after each turn, up to 64 stops (MOD-22).
+- `eventfull_pipeline_testkit::check_module` checks a pipeline program against the contract; `module_fault` names what it breaks (MOD-22).
+- `eventfull_pipeline`: `Windows` cuts samples into windows of a fixed length, the same for every batch size (MOD-18).
+- `Engine::wake_at` and `Linked::wake_at` say when items waited long enough for an input that says nothing (MOD-18).
+- Outputs of a pipeline have the gaps of its inputs, with their number and cause (MOD-18).
+- `ByTime::waits_since`, `give_waited` and `late`: how long items wait for a silent track, and what came too late (FEED-7).
+- `Job` in `eventfull_pipeline_host` starts a dead or hung pipeline program again, by its `Policy` (MOD-20).
+- `JobHandle` shows, stops and switches a pipeline job over all its starts (MOD-20).
+- `Replacing` makes a result again after a change of module or settings; the old one stands until then (MOD-20).
+- `eventfull_pipeline_host::lag` says how far a job is behind the newest item of its inputs (MOD-20).
+- `StoreRuns` replaces, takes back and finds left-over outputs of an attachment, and asks for room before each write (MOD-20).
+- `Store::newest_final` tells the start of a track's newest final item, also while the run is written (MOD-20).
+- `docs/modules.md`: a chapter on pipeline modules, with three example pipelines (MOD-23).
 - `eventfull_edges`: a series' crossings of a level, or its changes of a bit, as events finer than a tick (AX-43).
 - `SeriesInput::of_numbers_or_bits` reads a series of bits too, and `at_full_scale` takes a value in the track's unit (AX-43).
 - `Sink::stretch` tells a sink the stretch it reads next, with its scale (AX-43).
@@ -237,6 +256,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- `Runs::replace` takes lists of runs; `Ended::runs` and `View::runs` replace `run` (MOD-20).
+- `StoreRuns` writes with `StoreOutput` instead of `StoreSink`; name the outputs' store by `with_output` where it is another (MOD-20).
+- A pipeline program's status counts an item as done only once its output arrived (MOD-20).
+- A flag bit without a name draws as "errors" alone: `FlagTable::error_names` leaves it out (TL-42).
 - **Breaking:** `Findings` of a step has `limits`: the most a number that did not show can be, with its confidence (DATA-9).
 - `ExportModule` has a feed and the call `give`; `Shape` and `ShapeKind` have `SampleBlocks`: a match needs an arm (MOD-24).
 - `CursorHeld::Pruned` is new: a match on `CursorHeld` needs an arm for it (FEED-4).
@@ -334,6 +357,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- `stop` ends a pipeline program's job that waits for a silent live input (MOD-20).
+- A pipeline program cannot put out a track that it did not plan, or hang a job before its feed (MOD-20).
+- A track whose output states no look is no longer shown by the look of another output of its type (MOD-21).
+- A linked job whose looks cannot be kept leaves no empty run behind (MOD-21).
+- A run holds the looks of every description an app takes: 1 MiB and 64 KiB (MOD-21).
 - The reason with which a step or reader denies a call is cleaned before it is shown (DATA-9).
 - A project past about 60 000 versions of paths is cut again, with every version carried (CORE-236).
 - A state slot other than its entries say no longer stands over a later value; it is told (CORE-236).

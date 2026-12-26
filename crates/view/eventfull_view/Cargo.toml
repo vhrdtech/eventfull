@@ -19,6 +19,8 @@ wire = "w5.35"
 eventfull_core = { workspace = true, features = ["std"] }
 # a stored type read by a known definition of its crate, by wire version (CORE-211)
 eventfull_field = { workspace = true }
+# items shown by the look their run keeps (MOD-21)
+eventfull_look = { workspace = true, features = ["std"] }
 # a whole track counted, laid out for the inspector (TL-328)
 eventfull_spread = { workspace = true }
 # The frames' pictures and index (TL-38)

@@ -1,7 +1,9 @@
 //! The examples in the app, in short turns and as a program: the same items and samples, bit for bit.
 
 mod bursts;
+mod guide;
 mod level;
+mod names;
 
 use eventfull_pipeline_testkit::Program;
 

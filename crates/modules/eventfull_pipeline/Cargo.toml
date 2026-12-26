@@ -24,6 +24,8 @@ eventfull_table_api = { workspace = true, features = ["std"] }
 eventfull_time = { workspace = true, features = ["std"] }
 exact_units = { workspace = true, features = ["std", "information", "dimensionless"] }
 shrink_wrap = { workspace = true, features = ["std"] }
+# an output's item type by its definition, for the rules that say which items are errors
+ww_self = { workspace = true }
 ww_tape = { workspace = true, features = ["std"] }
 ww_version = { workspace = true, features = ["std"] }
 

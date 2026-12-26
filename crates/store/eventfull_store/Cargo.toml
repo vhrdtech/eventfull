@@ -12,6 +12,8 @@ publish = false
 
 [dependencies]
 eventfull_core = { workspace = true, features = ["std"] }
+# how the items of a run are shown, the one typed item a producer may add (MOD-21)
+eventfull_look = { workspace = true, features = ["std"] }
 eventfull_time = { workspace = true, features = ["std", "shrink_wrap"] }
 exact_units = { workspace = true }
 blake3 = { workspace = true }

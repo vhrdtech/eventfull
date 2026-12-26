@@ -1,6 +1,7 @@
 //! Which tracks come out.
 
 use eventfull_feed::FeedSample;
+use eventfull_look::LookOwned;
 use eventfull_pipeline_api::{GivesOwned, PlanOwned, PlannedOwned};
 use shrink_wrap::prelude::*;
 use ww_tape::{
@@ -108,7 +109,7 @@ impl Planning {
             let is_planned = self.planned.iter().any(|planned| planned.output == output.0) || self.opened.contains(&output);
             match &port.gives {
                 _ if is_planned => {}
-                GivesOwned::Events(ty) => self.add(output, ItemsOwned::ShrinkWrap(ty.clone()), events())?,
+                GivesOwned::Events(ty) => self.add(output, ItemsOwned::ShrinkWrap(ty.clone()), events(port.look.as_ref()))?,
                 _ => return Err(Error::failed(format!("The module is faulty: it did not plan its samples `{}`.", port.name))),
             }
         }
@@ -124,9 +125,10 @@ impl Planning {
     }
 }
 
-/// The kind of a track of items.
-pub(crate) fn events() -> TrackKindOwned {
-    TrackKindOwned::Events(EventsDef { ends: Ends::Spans, flags: false })
+/// The kind of a track of items shown by `look`. They have flags where the look says how bad an item is.
+pub(crate) fn events(look: Option<&LookOwned>) -> TrackKindOwned {
+    let flags = look.is_some_and(|look| !look.severities.is_empty());
+    TrackKindOwned::Events(EventsDef { ends: Ends::Spans, flags })
 }
 
 /// The definition of a track of `output`. Its number is still to be given.
