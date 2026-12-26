@@ -1,6 +1,6 @@
 //! The body of the fuzz target `chart-drawing`: what a module sends, from bytes, all the way to a picture.
 
-use eventfull_chart_api::{Card, Checked, Deed, DrawnOwned, Filler, LayerOwned, Offered, Refused, Tables};
+use eventfull_chart_api::{Card, Charts, Checked, Deed, DrawnOwned, Filler, LayerOwned, Offered, Refused, Tables};
 use eventfull_chart_draw::{DrawError, Origin};
 use eventfull_table_api::{Stored, ValuesOwned};
 use shrink_wrap::prelude::*;
@@ -41,7 +41,7 @@ impl Tables for Made {
 
 /// Takes `input` as a drawing.
 ///
-/// Byte 0 says how: its low 3 bits which honest drawing is changed by the rest, a place (2 bytes) and a new byte at a
+/// Byte 0 says how. With bit 4 the rest is what a module says about its charts, which is only read. Else its low 3 bits say which honest drawing is changed by the rest, a place (2 bytes) and a new byte at a
 /// time; 5 is a drawing as the rest is, 6 one block after the honest ladder, 7 an honest drawing that sets a property. Bit 3 allows to set properties. Byte 1
 /// picks the numbers of the columns.
 ///
@@ -51,6 +51,10 @@ impl Tables for Made {
 pub fn drawing(input: &[u8]) -> Seen {
     let mut seen = Seen::default();
     let [how, numbers, rest @ ..] = input else { return seen };
+    if how & 16 != 0 {
+        seen.read = Charts::read(rest).is_ok();
+        return seen;
+    }
     let offered = offered(how & 8 != 0);
     let how = usize::from(how & 7);
     let honest = [smith, ladder, pack, all_marks, overlay, ladder, ladder, supply];

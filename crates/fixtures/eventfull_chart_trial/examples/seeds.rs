@@ -4,7 +4,8 @@
 use std::error::Error;
 use std::path::PathBuf;
 
-use eventfull_chart_trial::{all_marks, ladder, overlay, pack, smith, supply};
+use eventfull_chart_trial::{all_marks, ladder, list, overlay, pack, smith, supply};
+use shrink_wrap::prelude::*;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let folder = PathBuf::from(std::env::args_os().nth(1).ok_or("which folder?")?);
@@ -32,6 +33,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let whole = supply.first().ok_or("no drawing")?;
     std::fs::write(folder.join("raw-supply"), [&[5 | 8, 0], whole.as_slice()].concat())?;
     std::fs::write(folder.join("refused-may-not-set"), [7, 0])?;
+    let list = list().to_ww_bytes_owned()?;
+    std::fs::write(folder.join("list-two"), [&[16, 0], list.as_slice()].concat())?;
+    std::fs::write(folder.join("refused-list-empty"), [16, 0, 0])?;
     // number 2 of each column is infinite, then too large
     std::fs::write(folder.join("refused-infinite"), [2 | 8, 2 << 3 | 1])?;
     std::fs::write(folder.join("refused-too-large"), [2 | 8, 2 << 3 | 4])?;
