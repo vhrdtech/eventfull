@@ -141,9 +141,8 @@ impl Decoder for LookDecoder {
 
     /// What its look calls alike. The look's key is none of [Self::key]: that gives each key a row of its own in a lane.
     fn item_kind(&self, payload: &[u8], _flags: u32, out: &mut String) -> bool {
-        let like = self.shown(payload, Digits::DEFAULT.get()).map(|shown| shown.like).unwrap_or_default();
-        out.push_str(&like);
-        !like.is_empty()
+        let before = out.len();
+        self.shower.like(payload, Digits::DEFAULT.get(), out).is_ok() && out.len() > before
     }
 
     fn severity(&self, payload: &[u8], _flags: u32) -> Severity {

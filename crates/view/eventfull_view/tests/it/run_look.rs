@@ -296,3 +296,21 @@ fn a_payload_that_is_no_item_shows_its_bytes() {
     let got: Vec<_> = cells.iter().map(|cell| (cell.name, cell.value)).collect();
     assert_eq!(got, [("label", CellValue::Text("FF 01"))]);
 }
+
+/// A hover asks the kind of many items on the thread that draws, so no row of the details is written for it.
+#[test]
+fn the_kind_of_an_item_costs_no_more_with_many_rows() {
+    let short = LookOwned::line("{level}").like("{id.0:x}");
+    let long = (0..200).fold(short.clone(), |look, _| look.row("Level", "{level}"));
+    let payload = bytes(&MSGS[1]);
+    let [few, many] = [short, long].map(|look| {
+        let d = Project::new(1, &[kept(1, 0, look)]).decoder(&Decoders::default(), 1);
+        let mut kind = String::with_capacity(64);
+        let before = crate::alloc::count();
+        assert!(d.item_kind(&payload, 0, &mut kind));
+        let allocations = crate::alloc::count() - before;
+        assert_eq!(kind, "1A3");
+        allocations
+    });
+    assert_eq!(many, few, "allocations");
+}
