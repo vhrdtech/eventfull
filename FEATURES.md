@@ -5469,8 +5469,8 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - `start` asks the allow list itself when it is called: nothing an app keeps starts a module any more.
   - Program and shape file are copied to a private folder, the copy is hashed again and run: a file swapped after the check changes
     nothing. A module is one program file, nothing beside it is loaded.
-  - Contract, wire line and devices checked, no environment, an empty working folder, own process group or job; another shape than its
-    file has ends it.
+  - Contract, wire line and devices checked, no environment, an empty working folder, own process group, or container and job; another shape than
+    its file has ends it.
   - `Running::call`: a time limit per call; an exit of the module ends the wait.
   - `Running::end`: input closed, the contract's time to end by itself, then its group or job is killed. A child in a session of its own may survive:
     closed, or named in `stays_open`. A child holding standard error open doesn't hold up the end.
@@ -5482,10 +5482,18 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
     sockets on Linux as far as the kernel has them. A limit that fails is an error.
   - The host gives 32 MiB on top of a module's memory on Linux, which counts whole stacks of threads. An idle module uses under 1 MiB.
   - The rights of root are dropped before the module runs. What a worker's app has open stays open to the worker.
-  - `relay_main`: the app's own program confines itself, then becomes the module. On Windows a job limits memory and ends children.
+  - `relay_main`: the app's own program confines itself, then becomes the module.
+  - Windows starts a module in an app container of its own, without capabilities, and in its job, both there before its first
+    instruction. It gets no handle of the app but its three pipes. Where Windows refuses a step, nothing is started.
+  - `Container` and `ContainedCommand` give that start to other programs of an app too. The `unsafe` is in the crate win-custody.
+  - An app container and no restricted token: every folder a module gets is the host's own, so a rule for the container can open it.
+  - A module on Windows still reads Windows itself and as a rule installed programs, and has a small store of its own that goes with it.
+  - macOS closes neither files nor network: Apple's calls for that are deprecated or need the program signed for it. The limits are
+    set.
+  - Open: the macOS part was compiled and never run.
   - `stays_open`: what this system leaves open, for the dialog that allows a module.
   - Where: `eventfull_module_host/src/confine/`.
-  - Tested: `eventfull_module_trial/tests/it/confine.rs`.
+  - Tested: `eventfull_module_trial/tests/it/{confine,hostile}.rs`.
 - ✅ **MOD-6 module-settings**
   - `GroupModel::merge`: this use over project over program over the module's defaults, field by field, with the source of each field.
   - A field the module does not have or take is dropped by name, and stays in its text until the person changes that group.
@@ -5520,8 +5528,8 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
     for beyond that; asking for less memory or fewer bytes of files is not new.
   - Without the permission for temporary files a module writes nothing. With it the host watches their size and ends a module above it.
   - Where this system can't close the person's files, `start` refuses unless the person granted `unprotected` for that module.
-  - The network grant reaches the internet, the devices of the local network and the programs of this PC, and its text says so. A
-    module can't listen. Next: only the servers it named, through the host (P2555#24dec-1449).
+  - The network grant reaches the internet, the devices of the local network and the programs of this PC, and its text says so. Windows
+    keeps the programs of this PC closed. A module can't listen. Next: only the servers it named, through the host (P2555#24dec-1449).
   - A permission of a newer kind refuses the shape and says that the app is older than the module.
   - Where: `eventfull_module_api/src/needs.rs`, `eventfull_module_host/src/{grants,allow,start}.rs`; P2555#24dec-1314.
   - The GPU grant opens the nodes that compute and 13 named files the drivers read, not what names the screens. `module_gpu` (feature `gpu-work`, not in CI) computes

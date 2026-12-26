@@ -14,6 +14,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Container`, `ContainedCommand`, `Contained` and `ContainedJob` start any program of an app confined on Windows (MOD-5).
+- `OpenPart::PlainDrives` and `OpenPart::Desktop` name drives without permissions, and the clipboard and screen on Windows (MOD-5).
 - `check_steps_but` checks a module whose steps need more than the fewest columns, such as three scans (DATA-9).
 - `combine_scans` makes one curve of repeated scans, with an error at each point and without cosmic rays (DATA-9).
 - `known_band` gives the height of a band at a known place, or the greatest height that can hide there (DATA-9).
@@ -256,6 +258,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- On Windows a module needs no `unprotected` grant any more, and `closes_files` is true there (MOD-5).
 - `Runs::replace` takes lists of runs; `Ended::runs` and `View::runs` replace `run` (MOD-20).
 - `StoreRuns` writes with `StoreOutput` instead of `StoreSink`; name the outputs' store by `with_output` where it is another (MOD-20).
 - A pipeline program's status counts an item as done only once its output arrived (MOD-20).
@@ -357,6 +360,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A module on Windows runs in an app container without files or network, and in its job from its start (MOD-5).
+- A module on Windows gets no handle of the app but its three pipes (MOD-5).
 - `items!` names a type by its public path, so items of a private module show by look and fields (MOD-18).
 - `stop` ends a pipeline program's job that waits for a silent input (MOD-20).
 - A pipeline program cannot put out a track it did not plan, or hang a job before its feed (MOD-20).

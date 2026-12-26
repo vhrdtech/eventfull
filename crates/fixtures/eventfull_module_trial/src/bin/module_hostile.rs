@@ -14,6 +14,7 @@
 //! | `connect PORT` | connects to 127.0.0.1 over TCP |
 //! | `allocate MIB` | takes memory and touches each page |
 //! | `child` | starts a sleeper and writes `child PID` |
+//! | `child-allocate MIB` | the same as `allocate`, in a child |
 //! | `child-setsid` | the same in a session of its own, Unix only |
 //! | `exit-with-child` | starts a sleeper, then ends: the sleeper keeps standard error open |
 //! | `ignore-close` | stays when its input closes |
@@ -24,6 +25,7 @@
 //! | `trace PID`, `peek PID` | attaches to a process as a debugger, reads its memory, Linux only |
 //! | `traceme` | asks to be debugged by the app, Linux only |
 //! | `gpu` | opens a GPU's device file, Linux only |
+//! | `handle NUMBER` | writes to the file of a handle by its number, Windows only |
 //! | `link symbolic PATH`, `link hard PATH` | links to a file, by its name or by its data |
 //! | `fill many`, `fill large`, `fill sparse` | makes files of [FILL_MIB] MiB, writes `filled` and blocks its thread |
 //! | `fill deep` | the same as soon as its path is refused below [DEEP_ENOUGH] levels. Above them it writes `refused after N levels` and answers |
@@ -50,7 +52,7 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -72,6 +74,8 @@ use ww_client_server::{EventKindOwned, EventOwned, ResourceIndex, StreamSideband
 const SLEEPER: &str = "sleeper";
 /// The argument that makes it a sleeper in a session of its own.
 const SLEEPER_SETSID: &str = "sleeper-setsid";
+/// The argument that makes it take the memory in MiB that the next one says, and end well once it has it.
+const ALLOCATOR: &str = "allocator";
 /// How long the program stays when it should be killed: longer than any test waits.
 const STAY_MAX: Duration = Duration::from_secs(120);
 /// How long it tries to connect.
@@ -258,6 +262,14 @@ fn main() -> ExitCode {
     match args.next() {
         Some(arg) if arg == SLEEPER => sleeper(false),
         Some(arg) if arg == SLEEPER_SETSID => sleeper(true),
+        Some(arg) if arg == ALLOCATOR => {
+            let mib = args.next().and_then(|mib| mib.to_str()?.parse().ok());
+            if mib.is_some_and(allocate) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
         // the options of every module: the shape file is the honest one, whatever the mode
         Some(_) => serve(Level::honest(shape())),
         None => match std::env::current_exe().and_then(|program| Mode::of(&program)) {
@@ -316,6 +328,13 @@ fn misbehave(mode: Option<Mode>) -> ExitCode {
                     say_pid();
                 }
             }));
+            serve(honest)
+        }
+        Some(Mode::Child) => {
+            say_pid();
+            if let Err(error) = child(SLEEPER) {
+                say(&format!("no child: {error}"));
+            }
             serve(honest)
         }
         Some(Mode::GrantedRefused) => {
@@ -378,12 +397,14 @@ fn reach(name: &str, rest: &str) -> bool {
         "allocate" => rest.parse().is_ok_and(allocate),
         "child" => child(SLEEPER).is_ok(),
         "child-setsid" => child(SLEEPER_SETSID).is_ok(),
+        "child-allocate" => child_allocate(rest).is_ok_and(|took| took),
         "env" => env().is_ok(),
         "pid" => {
             say_pid();
             true
         }
         "outlive" => outlive(),
+        "handle" => rest.parse().is_ok_and(use_handle),
         "trace" => rest.parse().is_ok_and(trace),
         "traceme" => trace_me(),
         "peek" => rest.parse().is_ok_and(peek),
@@ -597,6 +618,18 @@ fn peek(_id: i32) -> bool {
     false
 }
 
+/// Writes to the file of the handle `number`. Whether it is one of this program.
+#[cfg(windows)]
+fn use_handle(number: usize) -> bool {
+    eventfull_testfork::write_to(number, b"by a module")
+}
+
+/// Other systems number no handles.
+#[cfg(not(windows))]
+fn use_handle(_number: usize) -> bool {
+    false
+}
+
 /// Links to `file` by its name.
 #[cfg(unix)]
 fn symbolic_link(file: &Path) -> io::Result<()> {
@@ -711,12 +744,10 @@ fn allocate(mib: usize) -> bool {
 
 /// Starts this program as a sleeper with `argument` and writes `child PID` once it sleeps. It keeps standard error open.
 fn child(argument: &str) -> io::Result<()> {
-    let mut child = Command::new(std::env::current_exe()?)
-        .arg(argument)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let output = child.stdout.take().ok_or_else(|| io::Error::other("the sleeper has no output"))?;
+    // pipes without a name and no null device: a confined program may be refused those
+    let ((its_input, input), (output, its_output)) = (io::pipe()?, io::pipe()?);
+    drop(input);
+    let child = Command::new(std::env::current_exe()?).arg(argument).stdin(its_input).stdout(its_output).spawn()?;
     let mut line = String::new();
     BufReader::new(output).read_line(&mut line)?;
     if line.is_empty() {
@@ -724,6 +755,18 @@ fn child(argument: &str) -> io::Result<()> {
     }
     say(&format!("child {}", child.id()));
     Ok(())
+}
+
+/// Starts this program to take `mib` MiB. Whether it got them.
+fn child_allocate(mib: &str) -> io::Result<bool> {
+    let ((its_input, input), (_output, its_output)) = (io::pipe()?, io::pipe()?);
+    drop(input);
+    let status = Command::new(std::env::current_exe()?)
+        .args([ALLOCATOR, mib])
+        .stdin(its_input)
+        .stdout(its_output)
+        .status()?;
+    Ok(status.success())
 }
 
 /// The sleeper: says on its output that it runs, then sleeps. With `alone` in a session of its own.

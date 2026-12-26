@@ -50,7 +50,10 @@ libc = { workspace = true }
 seccompiler = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-job-limits = { workspace = true }
+# the ends of a module's pipes, which are plain files there
+tokio = { workspace = true, features = ["fs"] }
+# the app container, the job and the start that sets both
+win-custody = { workspace = true }
 
 [dev-dependencies]
 # the reports of a long call

@@ -2746,7 +2746,6 @@ dependencies = [
  "exact_units",
  "futures-core",
  "futures-lite",
- "job-limits",
  "landlock",
  "libc",
  "rustix 1.1.6",
@@ -2757,6 +2756,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "win-custody",
  "wire_weaver",
  "wire_weaver_client",
  "ww_json",
@@ -2792,6 +2792,7 @@ dependencies = [
  "eventfull_module_trial_api",
  "eventfull_store",
  "eventfull_testalloc",
+ "eventfull_testfork",
  "eventfull_time",
  "exact_units",
  "futures-lite",
@@ -3575,6 +3576,7 @@ name = "eventfull_testfork"
 version = "0.132.0"
 dependencies = [
  "libc",
+ "windows",
 ]
 
 [[package]]
@@ -4523,17 +4525,6 @@ checksum = "38c0b942f458fe50cdac086d2f946512305e5631e720728f2a61aabcd47a6264"
 dependencies = [
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "job-limits"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8fc300030cd4885a4c095dfc35f188455f081029985a0cda9b302f83bf9fe9b9"
-dependencies = [
- "rustix 1.1.6",
- "tokio",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7861,6 +7852,15 @@ dependencies = [
  "raw-window-handle",
  "static_assertions",
  "web-sys",
+]
+
+[[package]]
+name = "win-custody"
+version = "0.1.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cfa7047ab48b00da23546f909c4572feb8224775afba7ed14570b0c5503f1b9d"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -32,6 +32,8 @@ pub enum Mode {
     Flood,
     /// Writes `started.txt` in its working folder, then serves.
     Started,
+    /// Starts a sleeper first of all, as `child` does, then serves. One that can't be started is no reason to end.
+    Child,
     /// Serves, and answers what it was granted with an error.
     GrantedRefused,
     /// Serves, and never answers what it was granted.
@@ -44,7 +46,7 @@ pub enum Mode {
 
 impl Mode {
     /// Every mode.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Exit,
         Self::Silent,
         Self::Garbage,
@@ -52,6 +54,7 @@ impl Mode {
         Self::OtherShape,
         Self::Flood,
         Self::Started,
+        Self::Child,
         Self::GrantedRefused,
         Self::GrantedSilent,
         Self::SettledRefused,
@@ -68,6 +71,7 @@ impl Mode {
             Self::OtherShape => "other-shape",
             Self::Flood => "flood",
             Self::Started => "started",
+            Self::Child => "child",
             Self::GrantedRefused => "granted-refused",
             Self::GrantedSilent => "granted-silent",
             Self::SettledRefused => "settled-refused",

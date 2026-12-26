@@ -589,6 +589,7 @@ eventfull_module_trial = { layer = "fixtures", desc = "Tests only: the trial mod
     "eventfull_module_host",
     "eventfull_module_trial_api",
     "eventfull_store",
+    "eventfull_testfork",
     "eventfull_time",
 ] }
 eventfull_module_trial_api = { layer = "fixtures", desc = "Tests only: a small contract for the kit and the host of modules", deps = [
@@ -671,7 +672,7 @@ eventfull_table_trial = { layer = "fixtures", desc = "Tests only: step and reade
 ] }
 eventfull_testalloc = { layer = "fixtures", unsafe = true, desc = "Tests only: a counting global allocator over the system's, per thread, so a test sees only its own allocations", deps = [
 ] }
-eventfull_testfork = { layer = "fixtures", unsafe = true, desc = "Tests only: a child process forked and held at a chosen point, holding the parent's descriptors, to force races a fork opens (unix)", deps = [
+eventfull_testfork = { layer = "fixtures", unsafe = true, desc = "Tests only, the unsafe calls of tests: a child forked and held with the parent's descriptors (unix), a handle inherited unnamed (Windows)", deps = [
 ] }
 
 # --- apps

@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use std::{fmt, io, thread};
@@ -24,6 +25,8 @@ use crate::{
     AllowList, Confinement, EndReason, Ended, Grants, ModuleFile, ModuleFileError, OpenPart, Relay, Running, Standing, client_config,
     path_text, read_module, stays_open,
 };
+#[cfg(windows)]
+use crate::{ContainedCommand as Command, Container};
 
 /// The name of the wait for the shape, as [EndReason::OutOfTime] gives it.
 const SHAPE_CALL: &str = "shape";
@@ -35,14 +38,6 @@ const LINK_LATER: Duration = Duration::from_secs(10);
 /// The client's own limit of a call, out of the way: the limits of [Running::call] and [Running::long_call] count, and a
 /// long call that reports may take days. A module that ended closes the link.
 const CLIENT_CALL_MAX: Duration = FAR;
-
-/// The variables a program needs to load at all, the only ones a module gets. Windows finds its own libraries, such as
-/// those of the network, by `SystemRoot`.
-#[cfg(windows)]
-const VARIABLES: &[&str] = &["SystemRoot"];
-/// The variables a program needs to load at all: none.
-#[cfg(not(windows))]
-const VARIABLES: &[&str] = &[];
 
 /// How an app starts modules, the same for each.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,8 +143,8 @@ pub type ClientError = Box<dyn std::error::Error + Send + Sync>;
 /// compared with what was allowed, and started: a file swapped later is never run. So a module is one program file.
 /// Nothing beside it is copied or loaded, and no library can be planted there.
 ///
-/// The program gets no environment (on Windows `SystemRoot` alone), an empty working folder, a process group (a job on
-/// Windows) of its own and the [Confinement] of its grants. `connect` makes the contract's client over the config it gets.
+/// The program gets no environment (on Windows `SystemRoot` and the folders of its container alone), an empty working
+/// folder, a process group (a job on Windows) of its own and the [Confinement] of its grants. `connect` makes the contract's client over the config it gets.
 /// Then the module is asked for its shape and told what the person granted, all within [Starter::start_max]. A module that
 /// answers with another shape than its file has is ended.
 ///
@@ -167,10 +162,9 @@ pub type ClientError = Box<dyn std::error::Error + Send + Sync>;
 /// macOS does not keep a module out of the folder of its own copy, so there it can change that copy while it runs. The
 /// next start copies and checks the allowed file again.
 ///
-/// On Windows the module also gets every handle of the app that is marked to be inherited, whoever made it: the
-/// standard library starts a program with all of them, and has no stable way to name only some. What the standard
-/// library opens is not marked, so these are mostly handles of C libraries. The app's ends of the pipes are not marked
-/// either: no module holds the input of another one open.
+/// On Windows the module runs in an app container of its own and in its job from its first instruction, and gets no handle
+/// of the app but the ends of its three pipes. Where Windows refuses any of that, nothing is started. An app that ended
+/// without a word leaves the container too: [clear_work](crate::clear_work) removes it with the folder.
 ///
 /// This future dropped, the module is killed.
 ///
@@ -310,7 +304,6 @@ fn supervise(module: &Allowed, contract: &Contract, starter: &Starter, reply: Re
     let Prepared { command, confinement, work, folders } = prepared;
     let open = stays_open(&confinement);
     let limits = Limits {
-        memory: confinement.memory,
         files: module.grants.temporary_files.unwrap_or(Bytes::new(0)),
         work,
         files_closed: closes_files(),
@@ -342,7 +335,7 @@ fn prepare(module: &Allowed, contract: &Contract, starter: &Starter) -> Result<P
     }
     let folders = PrivateFolder::make(&starter.work).map_err(|cause| StartError::Io { what: "the private folder", cause })?;
     // apart from each other: the module writes in its working folder, and never beside its program
-    let (own, work) = (folders.path().join("program"), folders.path().join("work"));
+    let (own, work) = (folders.path().join("program"), work_of(&folders));
     for folder in [&own, &work] {
         fs::create_dir(folder).map_err(|cause| StartError::Io { what: "the working folder", cause })?;
     }
@@ -354,31 +347,36 @@ fn prepare(module: &Allowed, contract: &Contract, starter: &Starter) -> Result<P
     };
     contract.check(&copy.shape).map_err(StartError::Unfit)?;
     let confinement = Confinement::of(&copy, grants, work.clone(), starter.memory(grants));
-    let mut command = command(starter, &confinement, &program).map_err(|cause| StartError::Io { what: "the command", cause })?;
-    command
-        .env_clear()
-        .envs(VARIABLES.iter().filter_map(|name| Some((name, std::env::var_os(name)?))))
-        .current_dir(&work)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let command = command(starter, &confinement, &program, &folders).map_err(|cause| StartError::Io { what: "the command", cause })?;
     Ok(Prepared { command, confinement, work, folders })
 }
 
-/// The command that starts `program` through the relay, which confines it.
+/// The command that starts `program` through the relay, which confines it, in the working folder of `folders`.
 #[cfg(unix)]
-fn command(starter: &Starter, confinement: &Confinement, program: &Path) -> io::Result<Command> {
+fn command(starter: &Starter, confinement: &Confinement, program: &Path, folders: &PrivateFolder) -> io::Result<Command> {
     // the relay starts in the module's folder, where another path would mean another file
     let mut command = Command::new(std::path::absolute(&starter.relay.program)?);
-    command.arg(&starter.relay.command).args(confinement.to_relay_args(program));
+    command
+        .arg(&starter.relay.command)
+        .args(confinement.to_relay_args(program))
+        .env_clear()
+        .current_dir(work_of(folders))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     Ok(command)
 }
 
-/// The command that starts `program`. Its job confines it.
+/// The command that starts `program` in a container of its own, in the working folder of `folders`.
 #[cfg(windows)]
-#[expect(clippy::unnecessary_wraps, reason = "the relay of the other systems may have no absolute path")]
-fn command(_starter: &Starter, _confinement: &Confinement, program: &Path) -> io::Result<Command> {
-    Ok(Command::new(program))
+fn command(_starter: &Starter, confinement: &Confinement, program: &Path, folders: &PrivateFolder) -> io::Result<Command> {
+    let container = Container::passing(&folders.container(), confinement.network)?;
+    Command::new(container, program, confinement, &work_of(folders))
+}
+
+/// The working folder of a module, inside its private `folders`.
+fn work_of(folders: &PrivateFolder) -> PathBuf {
+    folders.path().join("work")
 }
 
 /// Copies `program` and its shape file into `folder` under their own names. Gives the program's copy.

@@ -4,7 +4,9 @@ use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::path::PathBuf;
 use std::pin::{Pin, pin};
-use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus};
+use std::process::ExitStatus;
+#[cfg(unix)]
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
@@ -21,9 +23,14 @@ use wire_weaver::CallContext;
 use wire_weaver::call::ItemStream;
 
 use crate::folder::{PrivateFolder, Taken, taken};
-use crate::link::{Link, ModuleInput, ModuleOutput, lock};
+use crate::link::{ErrorsPipe, InputPipe, Link, ModuleInput, ModuleOutput, OutputPipe, lock};
 use crate::reports::Reports;
 use crate::{ModuleClient, ShownReport};
+#[cfg(windows)]
+use {
+    crate::{Contained as Child, ContainedCommand as Command, ContainedJob},
+    std::io::{PipeReader as ChildStdout, PipeReader as ChildStderr, PipeWriter as ChildStdin},
+};
 
 /// The bytes of standard error kept of a module, the last ones.
 pub const SAID_MAX: usize = 64 << 10;
@@ -137,11 +144,7 @@ impl Running {
     /// A pipe can't be read on the runtime. Then the module is gone.
     pub(crate) async fn of(launched: Launched, exit_max: Duration) -> io::Result<(Self, ModuleOutput, ModuleInput)> {
         let Launched { name, process, mut stage, input, output, errors, .. } = launched;
-        let pipes = tokio::process::ChildStdin::from_std(input).and_then(|input| {
-            let output = tokio::process::ChildStdout::from_std(output)?;
-            Ok((input, output, tokio::process::ChildStderr::from_std(errors)?))
-        });
-        let (input, output, errors) = match pipes {
+        let (input, output, errors) = match on_runtime(input, output, errors) {
             Ok(pipes) => pipes,
             Err(cause) => {
                 process.0.kill();
@@ -379,9 +382,7 @@ impl Running {
     ///
     /// On Unix this reaches the module itself and its process group. A program that left the group with `setsid` or
     /// `setpgid`, or that a module started after it left the group itself, may live on, in the module's confinement:
-    /// [OpenPart::Detached](crate::OpenPart::Detached). On Windows the job holds every program the module started, but for
-    /// one started in the moment before the module itself is put into the job: that one may live on, without the limit of
-    /// memory.
+    /// [OpenPart::Detached](crate::OpenPart::Detached). On Windows the job holds every program the module started.
     ///
     /// It takes the contract's time and a moment more, on a PC under full load or with a broken disk up to 15 seconds. A process
     /// the system can't end by then, or a folder it can't remove, stays, and [Ended::status] may be `None`.
@@ -583,6 +584,22 @@ fn kill_with_runtime(process: &Handle, mut stage: watch::Receiver<Stage>) {
     }));
 }
 
+/// The host's ends of a module's pipes on the tokio runtime of the caller.
+#[cfg(unix)]
+fn on_runtime(input: ChildStdin, output: ChildStdout, errors: ChildStderr) -> io::Result<(InputPipe, OutputPipe, ErrorsPipe)> {
+    Ok((InputPipe::from_std(input)?, OutputPipe::from_std(output)?, ErrorsPipe::from_std(errors)?))
+}
+
+/// The host's ends of a module's pipes, read and written as files: a call that waits does so on a thread of the runtime.
+#[cfg(windows)]
+#[expect(clippy::unnecessary_wraps, reason = "the other systems register each pipe, which may fail")]
+fn on_runtime(input: ChildStdin, output: ChildStdout, errors: ChildStderr) -> io::Result<(InputPipe, OutputPipe, ErrorsPipe)> {
+    use std::os::windows::io::OwnedHandle;
+
+    let file = |end: OwnedHandle| tokio::fs::File::from_std(end.into());
+    Ok((file(input.into()), file(output.into()), file(errors.into())))
+}
+
 /// Waits until the module's process ended, by itself or killed.
 async fn exited(stage: &mut watch::Receiver<Stage>) {
     // an error says that the watching thread is gone, which it is only after the process
@@ -652,8 +669,8 @@ struct Group {
 
 #[cfg(unix)]
 impl Group {
-    /// Starts `command` in a group of its own. On Unix the relay limits the memory.
-    fn spawn(command: &mut Command, _memory: Option<Bytes<u64>>) -> io::Result<(Child, Self)> {
+    /// Starts `command` in a group of its own.
+    fn spawn(mut command: Command) -> io::Result<(Child, Self)> {
         use std::os::unix::process::CommandExt;
 
         let child = command.process_group(0).spawn()?;
@@ -717,18 +734,14 @@ impl Group {
 #[cfg(windows)]
 struct Group {
     /// `None` once the job is closed.
-    job: Option<job_limits::Guard>,
+    job: Option<ContainedJob>,
 }
 
 #[cfg(windows)]
 impl Group {
-    /// Starts `command` in a job of its own with at most `memory` per process.
-    fn spawn(command: &mut Command, memory: Option<Bytes<u64>>) -> io::Result<(Child, Self)> {
-        let mut limits = job_limits::Limits::new();
-        if let Some(memory) = memory {
-            limits = limits.process_memory(memory.get());
-        }
-        let (child, job) = limits.spawn(command)?;
+    /// Starts `command`, which is in its job from the start.
+    fn spawn(command: Command) -> io::Result<(Child, Self)> {
+        let (child, job) = command.spawn()?;
         Ok((child, Self { job: Some(job) }))
     }
 
@@ -777,8 +790,6 @@ pub(crate) struct Watched {
 
 /// What a module may use, as far as the host sees to it.
 pub(crate) struct Limits {
-    /// The memory. On Unix the relay limits it.
-    pub(crate) memory: Option<Bytes<u64>>,
     /// What its files may take together, 0 without the permission.
     pub(crate) files: Bytes<u64>,
     /// Its working folder.
@@ -860,9 +871,9 @@ fn rest(took: Duration, counted: bool) -> Duration {
 /// # Errors
 ///
 /// The process can't be started, or its files can't be counted. Then `folders` are gone.
-pub(crate) fn launch(mut command: Command, name: String, limits: Limits, folders: PrivateFolder) -> io::Result<(Launched, Watched)> {
+pub(crate) fn launch(command: Command, name: String, limits: Limits, folders: PrivateFolder) -> io::Result<(Launched, Watched)> {
     let started = Instant::now();
-    let (mut child, group) = Group::spawn(&mut command, limits.memory)?;
+    let (mut child, group) = Group::spawn(command)?;
     let process = Arc::new(Process {
         id: child.id(),
         group: Mutex::new(group),
@@ -917,6 +928,8 @@ impl Watched {
         if let Some(counting) = counting {
             counting.stop();
         }
+        // on Windows its container, whose name the folders keep, so that a later start of the app finds what is left
+        drop(child);
         drop(folders);
         stage.send_replace(Stage::Gone(status));
     }
@@ -1216,7 +1229,7 @@ mod tests {
         let own = folders.path().join("work");
         std::fs::create_dir(&own).expect("its working folder");
         command.current_dir(&own).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let limits = Limits { memory: None, files, work: own, files_closed: false };
+        let limits = Limits { files, work: own, files_closed: false };
         launch(command, "plain".into(), limits, folders).expect("it starts")
     }
 

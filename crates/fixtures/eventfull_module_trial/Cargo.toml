@@ -54,6 +54,10 @@ ww_version = { workspace = true, features = ["std"] }
 # a child in a session of its own, no core file, a socket that is refused
 rustix = { workspace = true, features = ["net", "process"] }
 
+[target.'cfg(windows)'.dependencies]
+# a handle the app left open, tried by its number
+eventfull_testfork = { workspace = true }
+
 [dev-dependencies]
 eventfull_testalloc = { workspace = true }
 proptest = { workspace = true }

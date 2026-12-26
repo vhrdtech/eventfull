@@ -37,6 +37,8 @@ mod shape_file;
 mod start;
 
 pub use allow::{AllowList, AllowListError, KeptList, MissingGrants, Standing, VoidEntry};
+#[cfg(windows)]
+pub use confine::windows::{Contained, ContainedCommand, ContainedJob, Container};
 #[cfg(not(target_family = "wasm"))]
 pub use confine::{ConfineError, Confined, Confinement, MemoryRoom, OpenPart, Relay, closes_files, confine_self, relay_main, stays_open};
 #[cfg(not(target_family = "wasm"))]

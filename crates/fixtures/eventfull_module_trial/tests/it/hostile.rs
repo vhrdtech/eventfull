@@ -8,7 +8,7 @@ use eventfull_module::write_shape_file;
 use eventfull_module_api::{Contract, PermissionKindOwned, PermissionOwned, REPORT_MAX, Shape, ShapeOwned, misleads};
 use eventfull_module_host::{
     AllowList, EndReason, Ended, Grants, LongCallError, ModuleFile, ModuleFolder, OpenPart, PersonsAct, Place, Relay, SAID_MAX,
-    ShownReport, Standing, StartError, Started, Starter, find, start,
+    ShownReport, Standing, StartError, Started, Starter, closes_files, find, start,
 };
 pub use eventfull_module_trial::Mode;
 use eventfull_module_trial::{Answers, Settings, TrialClient, answers, link, settings, shape};
@@ -147,9 +147,26 @@ const CLOSED: &[OpenPart] = &[
     OpenPart::Memory,
     OpenPart::Detached,
 ];
-/// Nothing is promised elsewhere. On Windows a child started before the job object applies escapes its limits, so a hostile
-/// module can get past both the limit on memory and the end of its children.
-#[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+/// What an app container and a job close on Windows. Memory is limited too, but not what a program shares with the GPU, so it is
+/// named as open.
+#[cfg(windows)]
+const CLOSED: &[OpenPart] = &[
+    OpenPart::ReadFiles,
+    OpenPart::WriteFiles,
+    OpenPart::FileModes,
+    OpenPart::Tcp,
+    OpenPart::Udp,
+    OpenPart::OtherNetwork,
+    OpenPart::Signals,
+    OpenPart::Scheduling,
+    OpenPart::SharedMemory,
+    OpenPart::Keys,
+    OpenPart::Devices,
+    OpenPart::Detached,
+    OpenPart::OutlivesApp,
+];
+/// Nothing is promised elsewhere.
+#[cfg(not(any(windows, all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))))]
 const CLOSED: &[OpenPart] = &[];
 
 /// Every part of [CLOSED] is closed: a limit that got lost fails here, and is not taken for a system without it.
@@ -366,23 +383,123 @@ async fn assert_honest_starts(host: &Host) {
     host.assert_empty("an honest module");
 }
 
-/// The job object works on a module that starts its child only when asked, long after the job applies. This is no proof against
-/// a hostile module, which can start one before: [Started::open] names both parts for that.
+/// A module on Windows that was not granted `unprotected` tries what its container and its job close. Every order works without a
+/// host, so only they refuse it.
 #[cfg(windows)]
 #[tokio::test]
-async fn the_job_limits_memory_and_ends_children_of_a_module_that_does_not_race_it() {
+async fn a_module_on_windows_reaches_no_file_no_network_no_handle_and_no_more_memory() {
+    let outside = tempfile::tempdir().expect("a folder of the person");
+    let at = |name: &str| outside.path().join(name);
+    let (readable, written) = (at("readable.txt"), at("written.txt"));
+    std::fs::write(&readable, "of the person").expect("a file of the person");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port of this PC");
+    // every program started from here on gets it, unless its start names what it gets
+    let leaked = std::fs::File::create(at("leaked.txt")).expect("a file the app has open");
+    let handle = eventfull_testfork::mark_inherited(&leaked);
+    let said = || std::fs::read_to_string(at("leaked.txt")).expect("the file the app has open");
+    let orders = [
+        format!("read {}", readable.display()),
+        format!("write {}", written.display()),
+        format!("connect {}", listener.local_addr().expect("its address").port()),
+        format!("handle {handle}"),
+        ALLOCATE.to_owned(),
+        format!("child-{ALLOCATE}"),
+    ];
+    let cx = CallContext::local();
+
+    let (_folder, program) = install_serving();
+    let (_child, free) = connected(&program).await;
+    for order in &orders {
+        assert!(Trialled::act(&free, &cx, order.clone()).await.expect("an answer"), "{order} works without a host");
+    }
+    std::fs::remove_file(&written).expect("it wrote the file");
+    assert_eq!(said(), "by a module");
+
     let host = Host::new();
     let (folder, _) = install_serving();
-    let started = host.start(folder.path()).await.expect("it starts");
-    let cx = CallContext::local();
-    for (order, works) in [("child", true), (ALLOCATE, false)] {
-        let act = Trialled::act(&started.client, &cx, order.to_owned());
-        let worked = started.running.call("act", HANG_MAX, act).await.expect("it runs").expect("an answer");
-        assert_eq!(worked, works, "whether {order} worked");
+    let grants = Grants { unprotected: false, ..granted() };
+    let started = host.start_with(folder.path(), &CONTRACT, HANG_MAX, grants).await.expect("it starts confined");
+    assert_closed(&started.open);
+    for order in &orders {
+        assert!(!act(&started, order).await, "{order} worked");
     }
+    assert!(!written.exists(), "it wrote a file of the person");
+    assert_eq!(said(), "by a module", "it wrote through a handle of the app");
+    // and what it was given works, a child included
+    for order in ["write own.txt", "read own.txt", "allocate 16", "child-allocate 16"] {
+        assert!(act(&started, order).await, "{order} was refused");
+    }
+    assert_eq!(end(started).await.reason, EndReason::Asked);
+    host.assert_empty("a module in a container");
+}
+
+/// The module starts its child before it says a word. It is in the job all the same, and ends with it.
+#[tokio::test]
+async fn a_child_started_first_of_all_does_not_outlive_the_module() {
+    let host = Host::new();
+    let (folder, _) = install_hostile(Mode::Child);
+    let started = host.start(folder.path()).await.expect("it starts");
     let ended = end(started).await;
-    let id = process_id(&ended.said, "child").expect("the child's process id");
-    assert_gone(id, "the child of a module that does not race the job").await;
+    assert_eq!(ended.reason, EndReason::Asked, "{ended:?}");
+    if filtered() {
+        assert!(ended.said.contains("no child"), "{ended:?}");
+    } else {
+        let id = process_id(&ended.said, "child").unwrap_or_else(|| panic!("no child in {:?}", ended.said));
+        assert_gone(id, "the child a module started first of all").await;
+    }
+    host.assert_empty("a module with an early child");
+}
+
+/// What this test program is told when it plays an app: the module it starts, and its work folder.
+#[cfg(any(windows, target_os = "linux"))]
+const PLAYS_APP: &str = "EVENTFULL_TEST_PLAYS_APP";
+
+/// An app is killed while its module has a child. Nothing tells the module, and yet both are gone.
+#[cfg(any(windows, target_os = "linux"))]
+#[tokio::test]
+async fn a_module_does_not_outlive_an_app_that_is_killed() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+
+    if let Some(told) = std::env::var_os(PLAYS_APP) {
+        let folder = PathBuf::from(told);
+        let host = Host { work: tempfile::tempdir_in(&folder).expect("a work folder") };
+        let started = host.start(&folder.join("modules")).await.expect("it starts");
+        assert!(act(&started, "pid").await);
+        assert_eq!(act(&started, "child").await, !filtered());
+        // standard error is read beside the link
+        let last = if filtered() { "module" } else { "child" };
+        while process_id(&started.running.said(), last).is_none() || !started.running.said().ends_with('\n') {
+            sleep(POLL).await;
+        }
+        println!("\n{}", started.running.said().lines().collect::<Vec<_>>().join(" "));
+        return std::future::pending().await;
+    }
+    let folder = tempfile::tempdir().expect("a folder");
+    let (installed, _) = install_serving();
+    std::fs::rename(installed.path(), folder.path().join("modules")).expect("the modules moved");
+    let mut app = Command::new(std::env::current_exe().expect("this program"))
+        .args(["--exact", "hostile::a_module_does_not_outlive_an_app_that_is_killed", "--nocapture"])
+        .env(PLAYS_APP, folder.path())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("the app starts");
+    let mut lines = BufReader::new(app.stdout.take().expect("its output")).lines();
+    let said = lines
+        .find_map(|line| line.ok().filter(|line| line.contains("module ")))
+        .expect("the app started its module");
+    app.kill().expect("the app is killed");
+    app.wait().expect("the app is gone");
+    let module = process_id(&said, "module").expect("the module's process id");
+    assert_gone(module, "the module of a killed app").await;
+    if !filtered() {
+        assert_gone(process_id(&said, "child").expect("the child's process id"), "the child of that module").await;
+    }
+    // the next start of the app clears what is left
+    let work = std::fs::read_dir(folder.path()).expect("the folder").map(|entry| entry.expect("an entry").path());
+    let work = work.into_iter().find(|path| !path.ends_with("modules")).expect("the work folder");
+    assert_eq!(eventfull_module_host::clear_work(&work).expect("cleared"), 1);
+    assert_eq!(std::fs::read_dir(&work).expect("the work folder").count(), 0);
 }
 
 /// Without this, a look that finds no process at all would take every module for gone.
@@ -399,7 +516,6 @@ fn an_honest_module_has_the_time_of_a_busy_pc_to_end() {
 }
 
 /// Every row through `find`, `allow`, `start`, `call` and `end`, with one host. After all of them it starts an honest module.
-/// The children here are started only when asked: on Windows that says nothing of one started before the job applies.
 #[tokio::test]
 async fn every_misbehaviour_ends_with_its_reason_and_leaves_nothing() {
     let host = Host::new();
@@ -548,14 +664,16 @@ async fn a_module_can_not_use_what_was_not_granted() {
 #[tokio::test]
 async fn a_module_that_writes_a_file_without_a_grant_is_refused_or_ended() {
     let host = Host::new();
-    let (reached, open, ended) = without_grants(&host, "write own.txt", |open| open.contains(&OpenPart::Disk)).await;
-    if open.contains(&OpenPart::Disk) {
+    // on Windows room on the disk is open as each container has a small store of its own, and the working folder is closed
+    let (reached, open, ended) = without_grants(&host, "write own.txt", |_| !closes_files()).await;
+    if closes_files() {
+        assert!(!reached, "it wrote a file, and only {open:?} is said to be open");
+        assert_eq!(ended.reason, EndReason::Asked, "{ended:?}");
+    } else {
+        assert!(open.contains(&OpenPart::Disk), "{open:?}");
         assert!(!filtered(), "{open:?}");
         assert!(reached, "nothing refuses it here: {ended:?}");
         assert_eq!(ended.reason, EndReason::TooMuchWritten { limit: Bytes::new(0) }, "{ended:?}");
-    } else {
-        assert!(!reached, "it wrote a file, and only {open:?} is said to be open");
-        assert_eq!(ended.reason, EndReason::Asked, "{ended:?}");
     }
 }
 
@@ -605,7 +723,7 @@ async fn a_module_starts_without_protection_only_when_that_was_granted() {
             assert_eq!(end(started).await.reason, EndReason::Asked);
         }
         Err(StartError::Unprotected { open }) => {
-            assert!(!filtered(), "this system protects. {}", kernel());
+            assert!(!filtered() && !cfg!(windows), "this system protects. {}", kernel());
             assert!(open.contains(&OpenPart::ReadFiles) || open.contains(&OpenPart::WriteFiles), "{open:?}");
         }
         Err(error) => panic!("{error}"),
