@@ -897,6 +897,8 @@ eventfull_time = { git = "https://github.com/vhrdtech/eventfull", features = ["s
 exact_units = { git = "https://github.com/romixlab/exact_units", default-features = false, features = ["std", "shrink_wrap", "counting"] }
 shrink_wrap = { git = "https://github.com/romixlab/shrink_wrap", default-features = false, features = ["std"] }
 ww_api = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false, features = ["std"] }
+# the rate and the type of samples
+ww_tape = { git = "https://github.com/vhrdtech/ww_tape", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 eventfull_pipeline_testkit = { git = "https://github.com/vhrdtech/eventfull" }
@@ -1308,6 +1310,29 @@ fn main() -> ExitCode {
 ```
 
 Do not copy it into the module folder.
+
+One mistake stays hidden from `check_pipeline`. Without a function `gap`, a pipeline joins things over a gap in the same way every time, so nothing differs. Test that with your own numbers. `with_gaps` gives a copy of a recording that misses some items, and its number chooses which ones:
+
+<!-- from: crates/fixtures/eventfull_example_pipeline/tests/it/bursts.rs -->
+```rust
+#[test]
+fn no_burst_goes_on_over_a_gap() {
+    // one long burst, but for the pulses that the copy misses
+    let tape = Tape::new().items("pulses", pulses(1000, 1000)).closed().with_gaps(1);
+    let settings = BurstSettings { pause_max: Micros::new(1_000_000) };
+    let request = job("bursts", &settings, (&tape, &[1]), &[true, true]);
+    let given = linked(&module(), &request, &tape).expect("the job runs");
+    let bursts = given.track("Bursts").read::<Burst>();
+    assert!(bursts.len() > 1, "{bursts:?}");
+    for ((start, end), burst) in &bursts {
+        let whole = (end - start - 10_000) / 50_000 + 1;
+        assert_eq!(i64::from(burst.pulses), whole, "no pulse is missing in the burst at {start}");
+    }
+    assert!(given.track("Pauses").items.is_empty(), "nobody knows how long these pauses are");
+}
+```
+
+Here `linked` runs the job once, in the app. Every burst must have all the pulses that fit between its start and its end, so none of them reaches over a missing pulse.
 
 ### What a first pipeline gets wrong
 
