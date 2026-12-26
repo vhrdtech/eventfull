@@ -12,6 +12,7 @@ use eventfull_timeline::surface::SurfaceProvider;
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
+use eventfull_view::numbers::LaneNumbers;
 use eventfull_view::series::AutoRange;
 use eventfull_view::{LayoutOwned, ViewState, Window};
 
@@ -207,7 +208,7 @@ impl StorePage {
             ViewState::new(clock, w).ok()
         });
         let sample = sample.map_err(|e| e.to_string());
-        let mut layout = LayoutOwned::new("store");
+        let mut layout = LayoutOwned { numbers: LaneNumbers::Graphs, ..LayoutOwned::new("store") };
         if let (true, Ok(s)) = (sizes, &sample) {
             let first = layout.lane_mut(s.tracks[0]);
             first.across_px = Some(SIZES_PX.0);

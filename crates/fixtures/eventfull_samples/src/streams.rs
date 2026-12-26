@@ -5,18 +5,20 @@
 //!
 //! [metered] is another API, of observed properties: `channel`, an array with a voltage ([VOLTAGE]) and a plain count
 //! ([COUNT]) each.
+//!
+//! [write_readings] writes a stream of a struct with several numbers, [Reading].
 
 use eventfull_core::{ClockSpan, RunId, TickSpan, TrackId};
 use eventfull_datagen::{bundled, revised};
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{Aborted, CloseAs, RunOptions, Store};
 use eventfull_time::Tick;
-use shrink_wrap::UNib32;
 use shrink_wrap::prelude::*;
+use shrink_wrap::{ElementSize, UNib32};
 use ww_numeric::{NumericAnyTypeOwned, NumericBaseType};
 use ww_self::{
-    ApiBundleOwned, ApiItemKindOwned, ApiItemOwned, ApiLevelLocationOwned, ApiLevelOwned, GenericArgOwned, Multiplicity, PropertyAccess,
-    TypeLocationOwned, TypeOwned,
+    ApiBundleOwned, ApiItemKindOwned, ApiItemOwned, ApiLevelLocationOwned, ApiLevelOwned, FieldsOwned, GenericArgOwned, ItemStructOwned,
+    Length, Multiplicity, PropertyAccess, TypeLocationOwned, TypeOwned,
 };
 use ww_tape::{Ends, EventsDef, ItemsOwned, TrackDefOwned, TrackKindOwned, WireVersion};
 use ww_version::{FullVersionOwned, VersionOwned};
@@ -41,6 +43,114 @@ pub const COUNT: [u32; 3] = [0, 2, 1];
 pub const VOLTAGE_LABEL: &str = "adc.vdda";
 /// The values of that track in microvolts, [STEP] ticks apart.
 pub const MICROVOLTS: [i64; 3] = [3_300_000, 3_250_000, -1_500_000];
+
+/// The path of the stream of [Reading]s in the API of [write_readings].
+pub const READINGS: [u32; 1] = [5];
+/// The label of the track [write_readings] writes.
+pub const READINGS_LABEL: &str = "meter.reading";
+/// The paths of the numbers in a [Reading], in the order it declares them.
+pub const READING_NUMBERS: [&str; 6] = ["vbus", "current", "axis.x", "axis.y", "phases.0", "phases.1"];
+
+/// What a meter says at once: a number that may be missing, one that never is, a struct and an array of them, and a flag.
+#[derive_shrink_wrap(owned, derive(Debug, Clone, Copy, PartialEq))]
+pub struct Reading {
+    /// None while nothing is plugged in.
+    pub vbus: Option<f32>,
+    /// The current.
+    pub current: f32,
+    /// Where it points.
+    pub axis: Axis,
+    /// A level per phase.
+    pub phases: [u8; 2],
+    /// Whether it is on.
+    pub on: bool,
+}
+
+/// See [Reading].
+#[derive_shrink_wrap(owned, derive(Debug, Clone, Copy, PartialEq))]
+pub struct Axis {
+    /// To the right.
+    pub x: f32,
+    /// Up.
+    pub y: f32,
+}
+
+/// A reading at `vbus` and `current`, the rest the same in each.
+pub fn reading(vbus: Option<f32>, current: f32) -> Reading {
+    Reading {
+        vbus,
+        current,
+        axis: Axis { x: 1.0, y: -1.0 },
+        phases: [3, 4],
+        on: true,
+    }
+}
+
+/// The bundle of an API whose stream [READINGS] sends [Reading]s.
+///
+/// # Panics
+///
+/// Never: the bundle is valid.
+pub fn readings_bundle() -> Vec<u8> {
+    revised::encoded(|b| {
+        b.wire = Some(bundled::WIRE);
+        let number = |base| TypeOwned::NumericAny(NumericAnyTypeOwned::Base(base));
+        let field = |name, ty| bundled::field(Some(name), ty);
+        let structure = |name: &str, fields| ItemStructOwned {
+            instance_of: None,
+            size: ElementSize::Unsized,
+            crate_idx: UNib32(0),
+            docs: vec![],
+            ident: name.into(),
+            path: None,
+            generics: vec![],
+            fields: FieldsOwned::Named(fields),
+            sparse: false,
+            extra: None,
+        };
+        let place = |b: &ApiBundleOwned| UNib32(u32::try_from(b.types.len()).expect("a few types"));
+        let axis = place(b);
+        let fields = vec![field("x", number(NumericBaseType::F32)), field("y", number(NumericBaseType::F32))];
+        let ty = TypeOwned::Struct(structure("Axis", fields));
+        b.types.push(TypeLocationOwned::InLine { ty, crate_idx: UNib32(0) });
+        let reading = place(b);
+        let some_ty = number(NumericBaseType::F32).into();
+        let phases = TypeOwned::Array {
+            len: Length::Fixed(UNib32(2)),
+            ty: number(NumericBaseType::U8).into(),
+        };
+        let fields = vec![
+            // an option is described as its presence bit and its value
+            field("vbus", TypeOwned::Flag),
+            field("vbus", TypeOwned::Option { some_ty }),
+            field("current", number(NumericBaseType::F32)),
+            field("axis", TypeOwned::OutOfLine { type_idx: axis }),
+            field("phases", phases),
+            field("on", TypeOwned::Bool),
+        ];
+        let ty = TypeOwned::Struct(structure("Reading", fields));
+        b.types.push(TypeLocationOwned::InLine { ty, crate_idx: UNib32(0) });
+        let stream = ApiItemKindOwned::Stream { ty: TypeOwned::OutOfLine { type_idx: reading }, is_up: true };
+        b.root.items = vec![item(READINGS[0], "readings", stream, Multiplicity::Flat)];
+    })
+}
+
+/// As [write_run], a run that carries [readings_bundle] and holds `readings`, [STEP] ticks apart.
+///
+/// # Errors
+///
+/// The store refused the run.
+pub fn write_readings(store: &Store, readings: &[Reading]) -> Result<(RunId, TrackId), SampleError> {
+    let bundle = readings_bundle();
+    let items = items(&ww_self::signature::api_hash(&bundle), &READINGS, Some(bundled::WIRE));
+    let payloads = readings.iter().map(SerializeShrinkWrapOwned::to_ww_bytes_owned);
+    write(
+        store,
+        ("readings", READINGS_LABEL),
+        (bundle, items),
+        payloads.collect::<Result<_, _>>().map_err(SampleError::Bytes)?,
+    )
+}
 
 fn item(id: u32, ident: &str, kind: ApiItemKindOwned, multiplicity: Multiplicity) -> ApiItemOwned {
     ApiItemOwned {
