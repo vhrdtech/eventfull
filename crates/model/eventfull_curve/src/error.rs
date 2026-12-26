@@ -25,6 +25,13 @@ pub enum CurveError {
         /// The row, 0 the first.
         row: usize,
     },
+    /// A scan is over other places than the first.
+    OtherPlaces {
+        /// The scan, 0 the first.
+        scan: usize,
+        /// The first row that differs, 0 the first.
+        row: usize,
+    },
     /// More of something than the crate's named limit.
     TooMany {
         /// What there is too much of: `points`.
@@ -64,6 +71,7 @@ impl fmt::Display for CurveError {
             Self::Lengths { x, other } => write!(f, "x has {x} cells, the other column {other}"),
             Self::NotFinite { row } => write!(f, "row {row} holds a number that is not finite"),
             Self::NotRising { row } => write!(f, "x does not rise at row {row}"),
+            Self::OtherPlaces { scan, row } => write!(f, "scan {scan} has another x than scan 0 at row {row}"),
             Self::TooMany { what, has, max } => write!(f, "{has} {what}, at most {max} are taken"),
             Self::TooFew { what, has, needs } => write!(f, "{has} {what}, at least {needs} are needed"),
             Self::Setting { name, value, must } => write!(f, "{name} is {value}, it must be {must}"),

@@ -3,6 +3,7 @@
 #![expect(clippy::unwrap_used, reason = "tests unwrap what they set up; a refusal is a failed test")]
 
 mod baseline;
+mod combine;
 mod curve;
 mod find;
 mod fit;

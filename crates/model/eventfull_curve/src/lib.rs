@@ -10,6 +10,7 @@
 //! | [normalise], [cut], [resample] | the divisor, the rows kept, what was lost |
 //! | [find_bands], [fit_bands] | bands, their errors, correlations and ratios, the residuals |
 //! | [known_band] | the height of a band at a known place, or the greatest that can hide there |
+//! | [combine_scans] | one curve out of repeated scans, the error of each point, the values left out |
 //!
 //! x may be uneven; a missing cell of y is NaN and stays missing. Widths of windows and spikes are in rows, all else is
 //! in the unit of x and y. Limits are named constants, and what is past one is refused with a [CurveError], never cut
@@ -17,7 +18,7 @@
 //!
 //! A step that can take long also runs in short turns ([Run]), so that a caller can show how far it is and stop it:
 //! [fit_bands_in_turns], [remove_ripple_in_turns], [remove_baseline_in_turns], [smooth_in_turns],
-//! [find_bands_in_turns], [remove_spikes_in_turns], [known_band_in_turns].
+//! [find_bands_in_turns], [remove_spikes_in_turns], [known_band_in_turns], [combine_scans_in_turns].
 //!
 //! Results have the same bits on every platform: transcendental functions come from libm, sums run in one fixed order,
 //! nothing is random. no_std with alloc; no I/O, no threads.
@@ -30,6 +31,7 @@
 extern crate alloc;
 
 pub mod baseline;
+pub mod combine;
 mod curve;
 mod error;
 mod faddeeva;
@@ -51,6 +53,9 @@ mod turns;
 pub use baseline::{
     BASELINE_DEGREE_MAX, BASELINE_ITERATIONS_MAX, BaselineMethod, BaselineSettings, MASKS_MAX, STIFFNESS_MAX, Unbased, remove_baseline,
     remove_baseline_in_turns,
+};
+pub use combine::{
+    CombineSettings, Combined, Dropped, NOISE_WINDOW_MAX, SCANS_MAX, SCANS_MIN, ScanUsed, combine_scans, combine_scans_in_turns,
 };
 pub use curve::{Curve, POINTS_MAX, Region};
 pub use error::CurveError;
