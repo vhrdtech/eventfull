@@ -70,6 +70,7 @@ mod references;
 mod refresh;
 mod refuse;
 mod relations;
+mod removal_attack;
 mod reopen;
 mod repeating;
 mod replaced_maps;
