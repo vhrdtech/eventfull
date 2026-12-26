@@ -4,7 +4,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use eventfull_core::{BlobRef, EventsDef, Missing, PathValueOwned, Refusal, RunId, TrackId, WIRE_OF_OWNED_CLOCKS, reads_wire};
+use eventfull_core::{
+    BlobRef, EventsDef, Missing, PathContentOwned, PathValueOwned, Refusal, RunId, TrackId, WIRE_OF_OWNED_CLOCKS, reads_wire,
+};
 use eventfull_store::check::{Verdict, check};
 use eventfull_store::{
     CloseAs, EventsChain, EventsOptions, Follow, MEMORY_BYTES_MIN, MemoryBound, PathPage, ProjectLayout, ProjectOptions, ReferenceError,
@@ -621,4 +623,33 @@ fn a_referenced_projects_paths_go_along() {
             "not a path of this project: {refused:?}"
         );
     }
+}
+
+/// A cut carries every version of every path, however many blocks of the file they take.
+#[test]
+fn a_cut_carries_more_paths_than_a_run_of_short_blocks_holds() {
+    const PATHS: u32 = 9000;
+    /// Of these, a block of 4 KiB holds one, and a run of blocks holds 4029 blocks
+    const VALUE_BYTES: usize = 2500;
+    let root = tempfile::tempdir().expect("scratch");
+    let long = |n: u32| {
+        let mut long = value(0);
+        if let PathContentOwned::Typed(t) = &mut long.content {
+            t.value = n.to_le_bytes().repeat(VALUE_BYTES / 4);
+        }
+        long
+    };
+    let path = |n: u32| format!("files/{n:05}");
+    let all: Vec<u32> = (0..PATHS).collect();
+    {
+        let store = open(&project_path(root.path()));
+        for some in all.chunks(500) {
+            store.edit_paths(some.iter().map(|n| put(&path(*n), long(*n))).collect()).expect("put");
+        }
+        store.cut().expect("cut");
+        store.edit_paths(vec![put(SETTING, value(1))]).expect("an edit after the cut");
+    }
+    let store = open(&project_path(root.path()));
+    assert!(all.iter().all(|n| store.path_value(&path(*n)) == Some(long(*n))), "every value is there");
+    assert_eq!(store.path_value(SETTING), Some(value(1)));
 }

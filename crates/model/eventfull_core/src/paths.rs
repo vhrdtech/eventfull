@@ -441,6 +441,10 @@ impl ProjectModel {
         let runs_before: LazyCell<BTreeSet<RunId>, _> = LazyCell::new(|| before().flat_map(|v| v.runs.iter().copied()).collect());
         let blobs_before: LazyCell<BTreeSet<BlobRef>, _> = LazyCell::new(|| before().flat_map(PathValueOwned::needed_blobs).collect());
         for value in call.path_values() {
+            // what comes back is what was there: a run emptied since it left is not
+            if let Some(refused) = value.runs.iter().filter(|r| !blobs && !runs_before.contains(*r)).find_map(|r| self.emptied(*r)) {
+                return Err(refused);
+            }
             let lost = |run: &&RunId| !self.state.runs.contains_key(run) && !runs_before.contains(run);
             if let Some(run) = value.runs.iter().find(lost) {
                 return Err(Refusal::Missing(Missing::Run(*run)));
@@ -451,6 +455,13 @@ impl ProjectModel {
             }
         }
         Ok(())
+    }
+
+    /// The refusal of run `run` where a prune or a memory bound removed data of it.
+    fn emptied(&self, run: RunId) -> Option<Refusal> {
+        let r = self.state.runs.get(&run)?;
+        let pruned = r.pruned.keys().next().map(|&track| Refusal::Pruned { run, track });
+        pruned.or_else(|| r.evicted.values().any(|e| !e.is_empty()).then_some(Refusal::Removed { run }))
     }
 
     /// The blobs the paths need: of the values there now, and of the older versions the slots carry.
@@ -473,7 +484,11 @@ impl ProjectModel {
     /// Take a version's slot; none when it is not `k`'s, is not in force, or breaks a rule of paths.
     pub(crate) fn take_path_version(&mut self, k: PathVersionKey, slot: PathVersionSlotOwned) -> Option<()> {
         let PathVersionSlotOwned { path, by, value, moved_from } = slot;
-        if PathKey::of(&path) != k.path || PathRoot::of(&path).is_err() {
+        let own = matches!(k.by, EntryRef::Project(p) if p.project == self.project);
+        if !own || PathKey::of(&path) != k.path || PathRoot::of(&path).is_err() {
+            return None;
+        }
+        if moved_from.as_ref().is_some_and(|from| PathRoot::of(from).is_err()) {
             return None;
         }
         if by.at != k.by || !by.in_force || value.as_ref().is_some_and(|v| v.fault().is_some()) {

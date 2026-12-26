@@ -21,6 +21,8 @@ use std::vec::Vec;
 
 use eventfull_time::{ClockKey, ClockMap, ClockSpan, MapError, MapSegment, Tick, TickSpan};
 
+use shrink_wrap::SerializeShrinkWrapOwned;
+
 use crate::blobs::{ATTACHMENTS_MAX, StoredBlob};
 use crate::carry::CarriedItem;
 use crate::clocks::{KEPT_CLOCKS_MAX, KeptClocks};
@@ -332,7 +334,18 @@ pub struct ProjectModel {
     pub(crate) left_out: BTreeSet<crate::slots::SlotKey>,
     /// Slots the model was made without whose bytes did not decode ([Self::leave_out_slots]).
     pub(crate) slots_unread: u64,
+    /// The keys of slots the model was made without that name an entry not made yet.
+    pub(crate) ahead: BTreeSet<crate::slots::SlotKey>,
+    /// Bytes of what undoes the entries applied beyond what their file says of them ([UNSTATED_INVERSE_BYTES_MAX]).
+    unstated: usize,
+    /// The entries applied whose inverse had no room there.
+    unheld: BTreeSet<EntryRef>,
 }
+
+/// The most bytes that what undoes the entries of a file takes beyond what the file says of them: 8 MiB.
+///
+/// A writer states what undoes each entry, so the two are the same; a file that leaves it out could make a few bytes hold megabytes.
+pub const UNSTATED_INVERSE_BYTES_MAX: usize = 8 << 20;
 
 /// How an undo, a redo or a revert takes its edit back.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -388,6 +401,9 @@ impl ProjectModel {
             clocks_over: 0,
             left_out: BTreeSet::new(),
             slots_unread: 0,
+            ahead: BTreeSet::new(),
+            unstated: 0,
+            unheld: BTreeSet::new(),
         }
     }
 
@@ -440,6 +456,19 @@ impl ProjectModel {
         call: &CallOwned,
         clocks: &[KeptClock],
     ) -> Result<(EntryRef, Vec<CallOwned>), Refusal> {
+        self.apply_stating(wall, actor, (call, None), clocks)
+    }
+
+    /// [Self::apply_keeping] of a call whose entry, read from a file, says that `stated` undoes it. What undoes it in
+    /// truth and takes more is held up to [UNSTATED_INVERSE_BYTES_MAX] in all; past that the entry applies and can't be
+    /// taken back.
+    fn apply_stating(
+        &mut self,
+        wall: Tick,
+        actor: Actor,
+        (call, stated): (&CallOwned, Option<&[CallOwned]>),
+        clocks: &[KeptClock],
+    ) -> Result<(EntryRef, Vec<CallOwned>), Refusal> {
         let track = call.track();
         if let EntryTrack::Facts(run) = track
             && self.is_foreign(run)
@@ -478,21 +507,38 @@ impl ProjectModel {
         if !kept.is_empty() {
             self.keepers.insert(at, kept);
         }
+        let held = if stated.is_some_and(|stated| !self.has_room_for(&inverse, stated)) {
+            self.unheld.insert(at);
+            Vec::new()
+        } else {
+            inverse.clone()
+        };
         let place = self.applied;
         self.applied += 1;
         self.next.insert(track, ordinal + 1);
         self.order.push(at);
-        self.entries.insert(
-            at,
-            EntryApplied {
-                call: call.clone(),
-                inverse: inverse.clone(),
-                actor: actor.id,
-                wall,
-                place,
-            },
-        );
+        self.entries
+            .insert(at, EntryApplied { call: call.clone(), inverse: held, actor: actor.id, wall, place });
         Ok((at, inverse))
+    }
+
+    /// Whether what `inverse` takes beyond `stated` still has room; it is counted then.
+    fn has_room_for(&mut self, inverse: &[CallOwned], stated: &[CallOwned]) -> bool {
+        // as every writer states it: nothing to measure
+        if inverse == stated {
+            return true;
+        }
+        let bytes = |calls: &[CallOwned]| {
+            // one that does not encode is longer than any entry
+            let each = calls.iter().map(|c| c.to_ww_bytes_owned().map_or(usize::MAX, |b| b.len()));
+            each.fold(0usize, usize::saturating_add)
+        };
+        let unstated = self.unstated.saturating_add(bytes(inverse).saturating_sub(bytes(stated)));
+        if unstated > UNSTATED_INVERSE_BYTES_MAX {
+            return false;
+        }
+        self.unstated = unstated;
+        true
     }
 
     /// Apply an entry read back from a file, written at `wall`: [Self::apply_keeping] of its call and its clocks.
@@ -515,7 +561,7 @@ impl ProjectModel {
 
     fn apply_turning(&mut self, turning: Turning, wall: Tick, entry: &EntryOwned) -> Result<(EntryRef, Vec<CallOwned>), Refusal> {
         self.turning = turning;
-        let applied = self.apply_keeping(wall, entry.actor, &entry.call, &entry.clocks);
+        let applied = self.apply_stating(wall, entry.actor, (&entry.call, Some(&entry.inverse)), &entry.clocks);
         self.turning = Turning::Joined;
         applied
     }
@@ -1308,6 +1354,9 @@ impl ProjectModel {
         } else {
             self.turns.last(edit)
         };
+        if self.unheld.contains(&from) {
+            return Err(Refusal::Missing(Missing::Inverse(from)));
+        }
         let undoes = if let Some(undoes) = self.keep_applied(from).cloned().and_then(|k| self.join(k)) {
             undoes
         } else {

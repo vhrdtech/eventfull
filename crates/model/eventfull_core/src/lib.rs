@@ -88,6 +88,8 @@ pub use user::{
 #[cfg(feature = "std")]
 pub use blobs::DropBlobsOwned;
 #[cfg(feature = "std")]
+pub use carry::{PLACE_MAX, PLACE_STEP_MAX};
+#[cfg(feature = "std")]
 pub use clocks::{KEPT_CLOCKS_MAX, KeptClocks};
 #[cfg(feature = "std")]
 pub use entry::{
@@ -112,7 +114,9 @@ pub use media::{
     VideoParamsOwned,
 };
 #[cfg(feature = "std")]
-pub use model::{CutState, ManualSegment, ProjectModel, ProjectState, PutState, RunState, UNDO_DEPTH_MAX, add_eviction};
+pub use model::{
+    CutState, ManualSegment, ProjectModel, ProjectState, PutState, RunState, UNDO_DEPTH_MAX, UNSTATED_INVERSE_BYTES_MAX, add_eviction,
+};
 #[cfg(feature = "std")]
 pub use paths::{
     EditPathsOwned, PathBlobOwned, PathContentOwned, PathEditOwned, PathValueOwned, PathVersion, PutPathOwned, RemovePathOwned,

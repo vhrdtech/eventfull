@@ -861,7 +861,8 @@ impl<P: PieceSources> ChainReader<P> {
         columns: &mut [Vec<T>; 3],
     ) -> Result<(), StoreError> {
         let damaged = || StoreError::Damaged(self.chunk_damage(&b.chunk));
-        let chunk = block.chunk().filter(|c| c.head().tile == b.tile && c.head().level == level).ok_or_else(damaged)?;
+        let is_listed = |h: &ww_tape::ChunkHead| h.tile == b.tile && h.level == level && u64::from(h.count) == b.chunk.count;
+        let chunk = block.chunk().filter(|c| is_listed(&c.head())).ok_or_else(damaged)?;
         let samples = |e| StoreError::Codec(CodecError::Samples(e));
         if level == 0 {
             // flags that no writer writes make a chunk damaged, whoever reads it first
@@ -874,10 +875,12 @@ impl<P: PieceSources> ChainReader<P> {
                 .and_then(|c| usize::try_from(c.checked_mul(u64::from(chunk.head().count))?).ok())
                 .ok_or_else(damaged)?;
             let col = chunk.find(ColumnKind::Samples, 0).ok_or_else(damaged)?;
+            // before memory is taken for as many
+            let read = Samples::of(&col, shape.shape, n).map_err(samples)?;
             let [values, ..] = columns;
             values.clear();
             values.resize(n * shape.lanes, T::default());
-            return Samples::of(&col, shape.shape, n).and_then(|s| s.decode(0, values)).map_err(samples);
+            return read.decode(0, values).map_err(samples);
         }
         let o = Overview::of(&chunk, &shape.layout, shape.shape).map_err(|e| StoreError::Codec(CodecError::Overview(e)))?;
         for (s, into) in [o.min(), o.max(), o.mean()].into_iter().zip(columns.iter_mut()) {

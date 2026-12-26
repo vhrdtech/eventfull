@@ -99,6 +99,11 @@ impl Store {
         })
     }
 
+    /// The runs whose data the paths need: those that a value at a path names now, or an older version in force.
+    pub fn runs_of_paths(&self) -> std::collections::BTreeSet<eventfull_core::RunId> {
+        self.inner.project.inner().with_model(eventfull_core::ProjectModel::runs_of_paths)
+    }
+
     /// The versions of `path` in force, the oldest first; a path that was moved here starts at the move. In a store open to
     /// read, those of the entries read so far: fewer while a file that a compact replaced is read again.
     pub fn path_versions(&self, path: &str) -> Vec<StoredPathVersion> {

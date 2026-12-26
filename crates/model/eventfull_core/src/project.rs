@@ -18,7 +18,7 @@ pub enum Refusal {
     Hidden { run: RunId },
     /// The run is not hidden.
     NotHidden { run: RunId },
-    /// A compact or a prune removed the run's bytes.
+    /// A compact, a prune or a memory bound removed bytes of the run.
     Removed { run: RunId },
     /// A range on another clock than the track's.
     OtherClock { run: RunId, track: TrackId },
@@ -136,4 +136,14 @@ pub enum Missing {
     /// Bytes an item names that the project was not given ([PutBlob](crate::Call::PutBlob)).
     #[since = "w4.17"]
     Blob(crate::BlobRef),
+    /// The entries before the place that an entry of a file states: past [PLACE_MAX](crate::PLACE_MAX), or more than
+    /// [PLACE_STEP_MAX](crate::PLACE_STEP_MAX) after the entry before it, where no project gets.
+    #[since = "w4.20"]
+    EntriesBefore {
+        place: u64,
+    },
+    /// What takes an entry back: longer than its file says, and with that of others more than a model holds
+    /// ([UNSTATED_INVERSE_BYTES_MAX](crate::UNSTATED_INVERSE_BYTES_MAX)).
+    #[since = "w4.20"]
+    Inverse(EntryRef),
 }

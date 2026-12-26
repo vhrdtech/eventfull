@@ -1036,6 +1036,7 @@ impl ProjectInner {
             if p < w.model.next_place() {
                 return Ok(None);
             }
+            w.model.check_place(p)?;
             w.model.pass_to(p);
         }
         let mut failed = self.resolve_failed.held("no panic holds the failed resolutions");
@@ -2151,6 +2152,10 @@ fn replay(
             Some(p) if p < applied => continue,
             None if applied > 0 => continue,
             Some(p) => {
+                if let Err(why) = read.model.check_place(p) {
+                    read.refused.push((Tick(*wall), LostEntry::Refused(why)));
+                    continue;
+                }
                 read.missed(Some(p));
                 read.model.pass_to(p);
             }

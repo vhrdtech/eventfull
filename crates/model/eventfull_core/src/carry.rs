@@ -15,7 +15,7 @@ use crate::ids::ClockRef;
 use crate::layers::Made;
 use crate::model::{CutState, ManualSegment, ProjectModel, PutState, RunState, Subject, subjects};
 use crate::paths::versions_by;
-use crate::project::Missing;
+use crate::project::{Missing, Refusal};
 use crate::refs::{AbsorbedState, ReferenceState};
 use crate::slots::{
     AbsorbedSlotOwned, ClocksSlotOwned, CutSlotOwned, EntryMark, HeadSlot, ItemSlotOwned, ItemVersionOwned, KeptOwned, MirrorsSlotOwned,
@@ -34,6 +34,22 @@ pub(crate) struct CarriedItem {
     pub puts: BTreeMap<EntryRef, UserItemOwned>,
     /// The entry in force that took it away.
     pub gone_by: Option<EntryRef>,
+}
+
+/// The last place an entry of a project may state, and the last ordinal: 2^62. Counting on from it never overflows.
+pub const PLACE_MAX: u64 = 1 << 62;
+
+/// The most places from one entry to the next that states its own: those between were entries that are lost.
+pub const PLACE_STEP_MAX: u64 = 1 << 32;
+
+/// Whether `slot` of project `project` names an entry of it that the entries before `head` do not hold: one not written
+/// yet, or a place not taken yet.
+fn is_ahead(project: crate::ProjectId, head: &HeadSlot, slot: &SlotOwned) -> bool {
+    slot.marks().iter().any(|m| match m.at {
+        EntryRef::Project(p) => p.project == project && (p.ordinal >= head.next || m.place >= head.applied),
+        // a fact of a run beneath has its place among the entries of its own project
+        EntryRef::Fact(_) => false,
+    })
 }
 
 impl ProjectModel {
@@ -222,16 +238,21 @@ impl ProjectModel {
     pub fn from_held_slots(project: crate::ProjectId, slots: impl IntoIterator<Item = (SlotKey, SlotOwned)>) -> Self {
         let mut left_out = BTreeSet::new();
         let mut m = Self::taking(project, slots, &mut |key| _ = left_out.insert(key));
+        left_out.retain(|key| !m.ahead.contains(key));
         m.left_out = left_out;
         m
     }
 
     /// How many slots [Self::from_held_slots] left out.
     pub fn slots_left_out(&self) -> u64 {
-        (self.left_out.len() as u64).saturating_add(self.slots_unread)
+        (self.left_out.len() as u64)
+            .saturating_add(self.slots_unread)
+            .saturating_add(self.ahead.len() as u64)
     }
 
-    /// Whether [Self::from_held_slots] left out the slot `key`: the only trace of what it holds, so a writer keeps it.
+    /// Whether [Self::from_held_slots] left out the slot `key`: the only trace of what it holds, so a writer keeps it. Not
+    /// for one that names an entry the project does not have yet: it is told, and a writer deletes it, or it would
+    /// come to stand for that entry once it is made.
     pub fn is_slot_left_out(&self, key: SlotKey) -> bool {
         self.left_out.contains(&key)
     }
@@ -244,8 +265,18 @@ impl ProjectModel {
     /// The model of those of `slots` that hold what their keys say, `left_out` told the key of each other.
     fn taking(project: crate::ProjectId, slots: impl IntoIterator<Item = (SlotKey, SlotOwned)>, left_out: &mut dyn FnMut(SlotKey)) -> Self {
         let mut m = Self::new(project);
+        let slots: Vec<_> = slots.into_iter().collect();
+        let head = slots.iter().find_map(|(k, v)| match (k, v) {
+            (SlotKey::Head, SlotOwned::Head(h)) => Some(*h),
+            _ => None,
+        });
         let (mut runs, mut tracks) = (BTreeSet::new(), BTreeMap::<_, Vec<SlotKey>>::new());
         for (key, value) in slots {
+            if head.is_some_and(|h| is_ahead(project, &h, &value)) {
+                left_out(key);
+                m.ahead.insert(key);
+                continue;
+            }
             match key {
                 SlotKey::Run(run) => _ = runs.insert(run),
                 SlotKey::Tracks(TrackPage { run, .. }) | SlotKey::Track(RunTrackKey { run, .. }) => {
@@ -282,6 +313,16 @@ impl ProjectModel {
     /// The place among the project's entries, from 0, of the next entry applied.
     pub fn next_place(&self) -> u64 {
         self.applied
+    }
+
+    /// Whether an entry that states `place` may be the next: not past [PLACE_MAX], nor more than [PLACE_STEP_MAX] after the
+    /// one before it. Asked of an entry from a file before [Self::pass_to].
+    pub fn check_place(&self, place: u64) -> Result<(), Refusal> {
+        if place <= PLACE_MAX.min(self.applied.saturating_add(PLACE_STEP_MAX)) {
+            Ok(())
+        } else {
+            Err(Refusal::Missing(Missing::EntriesBefore { place }))
+        }
     }
 
     /// Pass over the places before `place`: the next entry applied takes `place` at least. A reader of entries that
@@ -460,12 +501,12 @@ impl ProjectModel {
     /// Take slot `key`'s value into a model being made; none when the value is of another kind than the key.
     fn take_slot(&mut self, key: SlotKey, value: SlotOwned) -> Option<()> {
         match (key, value) {
-            (SlotKey::Head, SlotOwned::Head(h)) => {
+            (SlotKey::Head, SlotOwned::Head(h)) if h.applied <= PLACE_MAX && h.next <= PLACE_MAX => {
                 self.applied = h.applied;
                 self.next.insert(EntryTrack::Project, h.next);
                 self.set_base(h.base);
             }
-            (SlotKey::Next(run), SlotOwned::Next(n)) => _ = self.next.insert(EntryTrack::Facts(run), n.next),
+            (SlotKey::Next(run), SlotOwned::Next(n)) if n.next <= PLACE_MAX => _ = self.next.insert(EntryTrack::Facts(run), n.next),
             (SlotKey::Run(run), SlotOwned::Run(r)) => self.clocks_over += take_run_slot(self.state.runs.entry(run).or_default(), r),
             (SlotKey::Tracks(p), SlotOwned::Tracks(t)) => {
                 let r = self.state.runs.entry(p.run).or_default();

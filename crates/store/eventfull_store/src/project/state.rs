@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eventfull_core::{CallOwned, EntryOwned, EntryRef, HeadSlot, ProjectId, ProjectModel, SLOT_PATH, SlotKey, SlotOwned};
+use eventfull_core::{CallOwned, EntryOwned, EntryRef, HeadSlot, PLACE_MAX, ProjectId, ProjectModel, SLOT_PATH, SlotKey, SlotOwned};
 use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
 use ww_tape::{
@@ -332,8 +332,9 @@ fn model_at<P: PieceSources>(r: &ChainReader<P>, project: ProjectId, at: i64) ->
             unread += 1;
             continue;
         };
-        if let (SlotKey::Head, SlotOwned::Head(HeadSlot { applied: a, .. })) = (k, &v) {
-            applied = Some(*a);
+        if let (SlotKey::Head, SlotOwned::Head(HeadSlot { applied: a, next, .. })) = (k, &v) {
+            // a head that no project reaches is none: the slots beside it have no place
+            applied = (*a <= PLACE_MAX && *next <= PLACE_MAX).then_some(*a);
         }
         slots.push((k, v));
     }
@@ -354,7 +355,7 @@ fn model_at<P: PieceSources>(r: &ChainReader<P>, project: ProjectId, at: i64) ->
 pub(crate) fn model_before(path: &std::path::Path, project: ProjectId, place: u64) -> Result<Option<ProjectModel>, StoreError> {
     let r = super::entries_at(path)?;
     let before = place.checked_sub(1).ok_or(StoreError::Refused(crate::Refused::StateNotHeld))?;
-    match model_at(&r, project, ticks(before))? {
+    match model_at(&r, project, read_ticks(before)?)? {
         Some((model, applied)) if applied == place => Ok(Some(model)),
         _ if r.holds_first_piece() => Ok(None),
         _ => Err(StoreError::Refused(crate::Refused::StateNotHeld)),
@@ -417,7 +418,7 @@ pub(super) fn applied_at_end<P: PieceSources>(r: &ChainReader<P>) -> Result<Opti
 /// The place the head slot of bytes `slot` states; None for another slot, or one that doesn't read.
 fn applied_by(slot: &[u8]) -> Option<u64> {
     match SlotOwned::from_ww_bytes_owned(slot) {
-        Ok(SlotOwned::Head(h)) => Some(h.applied),
+        Ok(SlotOwned::Head(h)) => Some(h.applied).filter(|at| *at <= PLACE_MAX),
         _ => None,
     }
 }
@@ -426,14 +427,21 @@ fn applied_by(slot: &[u8]) -> Option<u64> {
 pub(crate) fn head_applied(item: &[u8]) -> Option<u64> {
     let put = KeyedItem::read(item).ok()?;
     match (SlotKey::from_ww_bytes(put.key), SlotOwned::from_ww_bytes_owned(put.value?)) {
-        (Ok(SlotKey::Head), Ok(SlotOwned::Head(h))) => Some(h.applied),
+        (Ok(SlotKey::Head), Ok(SlotOwned::Head(h))) => Some(h.applied).filter(|at| *at <= PLACE_MAX),
         _ => None,
     }
 }
 
+/// The ticks of the state track at the place `place` that an entry of a file states. Refused past [PLACE_MAX]: no slots are
+/// there.
+fn read_ticks(place: u64) -> Result<i64, StoreError> {
+    let near = Some(place).filter(|p| *p <= PLACE_MAX).and_then(|p| i64::try_from(p).ok());
+    near.ok_or(StoreError::Refused(crate::Refused::StateNotHeld))
+}
+
 /// The ticks of the state track at entry place `place`.
 fn ticks(place: u64) -> i64 {
-    i64::try_from(place).expect("a project holds fewer than 2^63 entries")
+    i64::try_from(place).expect("a model takes no place past 2^62, and counts on from there by one an entry")
 }
 
 /// Where an open's read of the entries starts: the model made of the slots before them, the place of the first
@@ -459,7 +467,8 @@ fn first_place<P: PieceSources>(r: &ChainReader<P>, tracks: &BTreeSet<u32>, piec
     let firsts = tracks.iter().filter_map(|&t| r.piece_records(piece, t).first());
     let places = firsts.map(|(_, bytes)| {
         let place = EntryOwned::from_ww_bytes_owned(bytes).ok().and_then(|e| e.place);
-        place.map_or(FirstPlace::Unstated, FirstPlace::At)
+        // one that no project reaches starts nothing
+        place.filter(|p| *p <= PLACE_MAX).map_or(FirstPlace::Unstated, FirstPlace::At)
     });
     places.min()
 }
@@ -474,7 +483,7 @@ pub(super) fn before_held<P: PieceSources>(r: &ChainReader<P>, project: ProjectI
     let first = (r.pieces().first()..r.pieces().end()).find_map(|k| first_place(r, &tracks, k));
     let Some(FirstPlace::At(at)) = first else { return Ok(None) };
     match at.checked_sub(1) {
-        Some(before) => model_at(r, project, ticks(before)),
+        Some(before) => model_at(r, project, read_ticks(before)?),
         None => Ok(None),
     }
 }
@@ -494,7 +503,7 @@ pub(super) fn start<P: PieceSources>(r: &ChainReader<P>, project: ProjectId) -> 
     };
     // the project's first entry: nothing before it to take from slots
     let Some(before) = at.checked_sub(1) else { return Ok(None) };
-    let Some((model, applied)) = model_at(r, project, ticks(before))? else {
+    let Some((model, applied)) = model_at(r, project, read_ticks(before)?)? else {
         return Ok(None);
     };
     // the piece holding the entry at `applied`: the newest whose first entry is at or before it

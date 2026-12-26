@@ -46,6 +46,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `TableDraft` and `list_tables`: tables of one import are listed by one entry once all are whole, or hidden (DATA-1).
 - `NewTable::replace` and `NewGrid::replace`: a path in use is refused without it, `WriteError::Taken` (DATA-1).
 - `StoredTable::limits`: what the columns of a table may hold, on wire `w1.1` (DATA-1).
+- `unlisted_runs`: tables and grids whose cells a project holds and no path names, such as a killed import left (DATA-1).
+- `Store::runs_of_paths`: the runs whose data a path or an older version of one needs (CORE-236).
+- `READ_BYTES_MAX`: one read of several rows gives at most 64 MiB of texts, else `DatasetError::TooLong` (DATA-1).
+- Core wire `w4.20`: `Missing::EntriesBefore` and `Missing::Inverse` (CORE-236).
 - `StoreWriter::hide` hides a closed run that nothing names (DATA-1).
 - `StoreWriter::edit_paths_made_as`: a run's writer changes paths by what the project holds then (CORE-236).
 - `eventfull_dataset::stored`: the saved description of a table or grid at a path under `data/` (DATA-1).
@@ -193,6 +197,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- An undo or redo that names a run whose data was pruned or dropped since is refused (CORE-236).
+- A value under `data/` that does not name the run of its cells is refused as damaged (DATA-1).
+- A regular axis whose neighbouring places are the same number is refused (DATA-1).
 - The state of a memory project takes at most a quarter of its `MemoryBound`; past it edits are refused (CORE-236).
 - A compact, a trim and a prune are refused while the open left out state slots, `Refused::SlotsLeftOut` (CORE-236).
 - A check names objects an older build made differently, without damage; a cut redone there may read as undone (CORE-243).
@@ -275,6 +282,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A project past about 60 000 versions of paths is cut again, with every version carried (CORE-236).
+- A state slot naming an entry not made yet no longer stands over a later value; it is told (CORE-236).
+- Places and counts of a file that no project reaches are told as lost, and the rest opens (CORE-236).
+- What undoes the entries of a file takes bounded memory, whatever the file leaves out (CORE-236).
+- Records in a coded block are told as damage, never passed over in silence (CORE-121).
+- A grid tile whose head differs from the index is refused before memory is taken for it (DATA-1).
+- A grid with a tile told twice and one missing is refused, not read as whole (DATA-1).
+- A grid beside a rerun with other axes reads its own cells, no longer as empty (DATA-1).
+- A table has no more rows than its cells stand for, so reading it ends (DATA-1).
 - A call too long for its entry is refused before it is applied, and the project stays open (CORE-236).
 - A damaged state slot in a trimmed project is left out and counted, `EntriesLost::slots` (CORE-236).
 - The undo of a keep joins its cut again; undoing the cut then brings everything back (CORE-243).

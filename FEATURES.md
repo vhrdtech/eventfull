@@ -1462,13 +1462,14 @@ checked against the code on 3 Dec 2026.
     limit of versions a path, or old ones left to the entries, would bound it. `eventfull_benchmarks paths-open` measures it.
   - Open: a removal keeps the versions, so only a higher `state_bytes_max` frees a full state (384 MiB or 2 Mi slots by
     default, a quarter of its bound for a memory project).
+  - A state slot of a file that names an entry not made yet is left out and told; the entry's own value stands.
   - Open: one bad path in an entry leaves out the whole entry, its good paths too.
   - Open: a project with a state slot that does not read frees no space (`Refused::SlotsLeftOut`), and no call mends it.
   - One entry changes 16 384 paths, so a folder of 8192 is renamed at once while the entry fits in 4 MiB. Past that a rename is
     refused with the counts or bytes, and is made in parts.
   - Where: `eventfull_core/src/paths.rs`, `eventfull_store/src/paths/`, `contain.rs`, `project/{compact,pieces,memory}.rs`.
   - Tested: `paths.rs` in `tests/it/` of both, `eventfull_store/tests/it/paths_carry.rs`.
-- 🚧 **CORE-237 streamed-blobs**
+- ✅ **CORE-237 streamed-blobs**
   - An attached file of any size is written and read a piece at a time, with progress and cancel, never whole in memory.
   - `Store::blob_writer` and `blob_reader` take and give parts, a few MiB in memory whatever the length; no cap.
   - The parts lie in the file before the entry that names them: a kill or a cancel leaves bytes nothing names, which
@@ -1479,21 +1480,21 @@ checked against the code on 3 Dec 2026.
   - A file with a blob above 64 MiB or on a lane above 0 states wire `w4.19`: an older build refuses it.
   - Where: `eventfull_store/src/project/{blob_parts,attachments}.rs`, `eventfull_core/src/blobs.rs`.
   - Tested: `eventfull_store/tests/it/blob_parts.rs`; the 2 GiB tests run with `--run-ignored only`.
-- 🚧 **CORE-238 typed-roots**
+- ✅ **CORE-238 typed-roots**
   - What a path holds states its type. A reader watches one path or all below it and learns of each change.
   - An application says the types it takes per folder when it opens the store (`StoreOptions::with_path_types`). An edit that
     puts another is refused whole; what the file holds stays, and `Store::path_entry` tells known, newer and other.
   - `Store::watch_paths` tells each change once, in order, undo and redo too. A slow watch keeps the newest per path.
   - Where: `eventfull_store/src/paths/typed.rs`, `watch.rs`. Tested: `eventfull_store/tests/it/paths_typed.rs`.
-- 🚧 **CORE-239 undo-by-kind**
+- ✅ **CORE-239 undo-by-kind**
   - Undo can step over the changes of a kind, such as settings, and leaves them as they are.
   - The model tells an entry's kinds and the next step for a list of kinds; `Store::undo_by` takes the list.
   - Where: `eventfull_core/src/undo_kinds.rs`, `eventfull_store/src/undo_by.rs`. Tested: `undo_kinds.rs` in `tests/it/` of both.
-- 🚧 **CORE-243 undone-keep-joins-its-cut**
+- ✅ **CORE-243 undone-keep-joins-its-cut**
   - The undo of a keep joins the kept stretch to its cut again, so the undo of the cut brings everything back.
   - A file an older build wrote opens as it was written; a check names what that build made differently, without damage.
   - Where: `eventfull_core/src/model.rs` (`join`, `apply_written`). Tested: `eventfull_core/tests/it/undo_kinds.rs`.
-- 🚧 **CORE-242 series-flags**
+- ✅ **CORE-242 series-flags**
   - The flags given with a series' samples are kept in their chunk as runs and read back, sealed or open.
   - A chunk without a flag has no such column. A column that says what no writer writes makes a damaged chunk.
   - A grid's flags are those of its time steps, read from the chunks of one tile.
@@ -5654,9 +5655,12 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
   - What a path under `data/` holds is settled (`stored.rs`): the run, the columns with their tracks, the conditions.
   - `TableWriter` writes a table by rows or blocks; it is listed from its first moment, and says that it ended early when its
     writer went. `write_grid` writes a grid a tile at a time.
+  - `TableDraft` and `list_tables` list the tables of one import together. `unlisted_runs` tells what a kill left unlisted.
+  - A path in use is replaced only when the caller says so; one undo brings the older table back.
+  - One read of several rows gives at most 64 MiB of texts; `scan` reads fewer rows at a time there.
   - Open: small tables as one value of their path; `eventfull_benchmarks datasets` measures what that saves.
   - Where: `eventfull_dataset/src/`. Tested: `eventfull_dataset/tests/it/`.
-- 🚧 **DATA-2 rows-are-no-lanes**
+- ✅ **DATA-2 rows-are-no-lanes**
   - A table of a project is a run whose rows are only in order. The timeline shows no lane and no time for it.
   - Its clock counts places (`Clock::places`): no rate, no date, no length of time, no map to another clock.
   - Such a track gets no lane, no group and no place among the hidden. `Lanes::rows` lists those a layout names; what is said

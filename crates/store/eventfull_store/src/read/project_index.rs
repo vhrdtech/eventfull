@@ -667,6 +667,12 @@ where
                 }
                 n = end;
             }
+            // of no writer of this crate: every reader tells it as lost
+            BlockKind::CodedRecords => {
+                put(n, &[Whose::Every]);
+                shared.push(u32::try_from(n).unwrap_or(u32::MAX));
+                n += 1;
+            }
             // definitions are taken from the lookup, a piece head or close from the piece: no reader reads it here
             _ => n += 1,
         }

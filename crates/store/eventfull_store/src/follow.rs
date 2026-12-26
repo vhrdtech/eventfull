@@ -924,6 +924,7 @@ impl ProjectFollower {
                 }
             }
             BlockKind::Records | BlockKind::KeyedPuts => self.records(&b, Part::All, out),
+            BlockKind::CodedRecords => self.passed += 1,
             BlockKind::Events => {
                 let Some(e) = IndexEntry::of_block(0, &b) else { return };
                 let Some(run) = self.owners.get(&e.number).and_then(|o| self.runs.get_mut(o)) else {

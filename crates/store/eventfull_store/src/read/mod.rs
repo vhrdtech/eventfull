@@ -906,6 +906,8 @@ impl<P: PieceSources> ChainReader<P> {
                     BlockKind::Records => {
                         take_records(&self.described, (&mut self.records, &mut self.entry_order), &mut self.log, &block)?;
                     }
+                    // no writer of this crate codes records: what one holds is told as lost, never passed over
+                    BlockKind::CodedRecords => self.damage.push(Damage::new(at.source, offset, block.len() as u64)),
                     BlockKind::Summary => {
                         if let Some(e) = IndexEntry::of_block(offset - info.start, &block).filter(|e| self.described.reads(e.number)) {
                             self.summaries.entry((e.track_id.get(), e.level)).or_default().push(chunk_ref(i, info.start, &e));
@@ -2138,7 +2140,7 @@ pub(crate) fn index_piece<S: ByteSource + ?Sized>(
     source: usize,
     info: &PieceInfo,
     found: &PieceFound,
-    into: Taken<'_>,
+    mut into: Taken<'_>,
     mut chunk: impl FnMut(&IndexEntry),
 ) -> Result<Arc<[ItemHash]>, StoreError>
 where
@@ -2194,23 +2196,44 @@ where
             into.puts.0.listed((into.puts.1, source, info.start), e, lost, |t| described.reads(t));
             continue;
         }
-        if e.kind != BlockKind::Records || last_read == Some(e.offset) {
-            continue;
+        if last_read != Some(e.offset) {
+            last_read = Some(e.offset);
+            take_listed_records(src, (source, info.start), e, &mut buf, &mut into)?;
         }
-        last_read = Some(e.offset);
-        let offset = info.start + e.offset;
-        buf.resize(e.len as usize, 0);
-        src.read_at(offset, &mut buf).map_err(source_err)?;
-        let Ok(block) = Block::read(&buf) else {
-            into.damage.push(Damage::new(source, offset, u64::from(e.len)));
-            // its records are lost; the live log of every track loses its place
-            into.log.gap();
-            continue;
-        };
-        take_records(into.described, (into.records, into.entries), into.log, &block)?;
     }
     take_paged_puts(src, (source, info), found, &bad_blocks, into)?;
     Ok(taken.into())
+}
+
+/// Take the records of the block that index entry `e` lists, of the piece at `start` of source `source`: none for a block
+/// of another kind. One that doesn't read is damage, and so is a coded one, which no writer of this crate makes: its
+/// records are lost, and the live log of every track loses its place.
+fn take_listed_records<S: ByteSource + ?Sized>(
+    src: &S,
+    (source, start): (usize, u64),
+    e: &IndexEntry,
+    buf: &mut Vec<u8>,
+    into: &mut Taken<'_>,
+) -> Result<(), StoreError>
+where
+    S::Error: core::fmt::Debug + Send + Sync + 'static,
+{
+    let offset = start + e.offset;
+    let block = match e.kind {
+        BlockKind::Records => {
+            buf.resize(e.len as usize, 0);
+            src.read_at(offset, buf).map_err(source_err)?;
+            Block::read(buf).ok()
+        }
+        BlockKind::CodedRecords => None,
+        _ => return Ok(()),
+    };
+    let Some(block) = block else {
+        into.damage.push(Damage::new(source, offset, u64::from(e.len)));
+        into.log.gap();
+        return Ok(());
+    };
+    take_records(into.described, (into.records, into.entries), into.log, &block)
 }
 
 /// Take the pages of the state tracks' puts `found` gives of piece `info` of source `source`: unread for a whole piece;

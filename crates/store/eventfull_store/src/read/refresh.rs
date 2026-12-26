@@ -545,6 +545,10 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             BlockKind::Records | BlockKind::KeyedPuts if is_state_block(&block) => {
                 take_state(Arc::make_mut(&mut self.described), (&mut self.puts, pos), &block, true)?;
             }
+            BlockKind::CodedRecords => {
+                let source = self.pieces.get(pos).map_or(0, |p| p.source);
+                self.damage.push(super::Damage::new(source, offset, bytes.len() as u64));
+            }
             BlockKind::Records => take_records(&self.described, (&mut self.records, &mut self.entry_order), &mut self.log, &block)?,
             BlockKind::Events | BlockKind::Series | BlockKind::TileSummary
                 if let Some(e) = IndexEntry::of_block(piece_offset, &block).filter(|e| self.described.reads_grid(e.number)) =>

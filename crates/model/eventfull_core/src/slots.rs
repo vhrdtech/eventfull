@@ -197,6 +197,21 @@ pub struct EntryMark {
     pub in_force: bool,
 }
 
+impl SlotOwned {
+    /// The entries the slot names as those that made what it holds.
+    #[cfg(feature = "std")]
+    pub(crate) fn marks(&self) -> Vec<EntryMark> {
+        match self {
+            Self::Put(p) => vec![p.by],
+            Self::Cut(c) => vec![c.by],
+            Self::Pin(p) => vec![p.by],
+            Self::PathVersion(v) => vec![v.by],
+            Self::Item(i) => i.made.into_iter().chain(i.versions.iter().map(|v| v.by)).chain(i.gone_by).collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
 /// The project as a whole.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
 pub struct HeadSlot {
