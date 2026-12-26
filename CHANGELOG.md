@@ -14,6 +14,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- Pipeline modules: take tracks and settings, give tracks, by `check`, `start`, `switch`, `status` and the block feed (MOD-17).
+- `eventfull_pipeline`: a pipeline is one plain struct over items and samples in order of time, gaps told (MOD-18).
+- `eventfull_pipeline_program` and `eventfull_pipeline_client`: the same pipeline as a program of its own (MOD-19).
+- `eventfull_pipeline_host`: `Linked` runs a pipeline on a thread or in short turns, `Remote` in a program (MOD-20).
+- `Runs` in `eventfull_feed` and `StoreRuns` in `eventfull_feed_store`: a job's input tracks and output run (MOD-20).
+- `eventfull_look`: how items of a type are shown, as data that travels with a module (MOD-21).
+- `eventfull_pipeline_testkit::check_pipeline` compares a job linked, in turns and as a program, bit for bit (MOD-22).
 - `ChainReader::visit_flags`: a series' flags are kept in its chunks and read back as runs (CORE-242).
 - `ChainReader::visit_flags` reads a grid's flags too, as runs of time steps (CORE-242).
 - Sound recordings keep the flags of their samples: gaps, silence, padding and wrong device times (CORE-242).

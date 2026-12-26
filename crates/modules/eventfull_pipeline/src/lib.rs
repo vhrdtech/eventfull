@@ -1,0 +1,62 @@
+//! The author's kit for pipeline modules of eventfull (MOD-18).
+//!
+//! An author implements [Pipeline] for one type and puts it into a [Module]. An app links the module, or
+//! `eventfull_pipeline_program` serves it as a program of its own: the same code gives the same result, bit for bit.
+//!
+//! - Items of several inputs come in order of time, in batches of at most [EVENTS_MAX] items or [SAMPLES_MAX] samples. The
+//!   result must not depend on where a batch ends.
+//! - Times are ticks of the clock of the track they belong to.
+//! - What is missing in an input is told by [Pipeline::gap], in its place.
+//! - An output is complete up to where the inputs are, unless [Outputs::hold] says that an earlier item is still to come.
+#![forbid(unsafe_code)]
+
+mod control;
+mod engine;
+mod info;
+mod input;
+mod item;
+mod module;
+mod no_settings;
+mod outputs;
+mod pipeline;
+mod plan;
+mod tracks;
+
+pub use control::{Control, Now};
+pub use engine::{Engine, EngineError, HELD_MAX, Step};
+pub use eventfull_look::{LookOwned as Look, Severity};
+pub use eventfull_module_kit::{Group, Refused};
+pub use eventfull_pipeline_api::{PipelineErrorOwned as Error, Spot};
+pub use info::{Info, iq, samples_of};
+pub use input::{Cause, EVENTS_MAX, Event, Events, Gap, SAMPLES_MAX, Samples};
+pub use item::{Item, ItemType};
+pub use module::{Job, Make, Module};
+pub use no_settings::NoSettings;
+pub use outputs::{OUTPUT_BYTES_MAX, OutTrack, Outputs, Target, When};
+pub use pipeline::{Pipeline, Work};
+pub use plan::Planning;
+pub use tracks::{Track, Tracks};
+
+/// A result with the error of pipelines.
+pub type Result<T, E = Error> = core::result::Result<T, E>;
+
+/// An input or an output of a pipeline: its place among the inputs, or among the outputs, of its [Info].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Port(pub u16);
+
+impl Port {
+    pub(crate) fn index(self) -> usize {
+        usize::from(self.0)
+    }
+}
+
+/// The work stopped by `cause`, such as an error of a library.
+pub fn failed(cause: impl core::fmt::Display) -> Error {
+    Error::failed(cause.to_string())
+}
+
+/// What the code of [items!] names.
+#[doc(hidden)]
+pub mod private {
+    pub use ww_version::WireVersion;
+}

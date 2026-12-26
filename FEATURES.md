@@ -5512,6 +5512,42 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
     the guide's code with them, and CI checks the shape file of each program.
   - Where: `docs/modules.md`, `crates/fixtures/eventfull_example_{step,reader}/`, `.github/workflows/ci.yml`.
   - Tested: `eventfull_example_reader/tests/it/` (the reader, the guide), `eventfull_example_step/tests/it/`.
+- ✅ **MOD-17 pipeline-contract**
+  - A pipeline module takes tracks and settings and gives tracks: `describe`, `check`, `start`, `switch`, `status`, `stop`, and the block feed.
+  - `describe` gives each pipeline's inputs, outputs, looks and the definitions of its item types; `check` gives a plan with the definition of every output, or an error with its group, field, line and column.
+  - `status` tells how it goes at once and then each change: position, items, refused items, the last error, the share of time at work, and how long the batch at work takes.
+  - What a module says is checked against its description before it is used: `Pipelines::read`, `RequestOwned::check`, `PlanOwned::check`.
+  - Where: `eventfull_pipeline_api/src/`; P2555#26dec-1138b.
+  - Tested: `eventfull_pipeline_api/tests/it/`.
+- ✅ **MOD-18 pipeline-kit**
+  - A pipeline is one plain struct with `info`, `plan`, `start`, `events`, `samples`, `gap` and `finish`; items and samples of several inputs come in order of time.
+  - `Outputs` writes items and samples; `hold` says from when on more may come, so what is complete is known while a job is live. `on` says whether an output is asked for.
+  - `Engine` runs it over any reader and writer of the feed, one batch at a time, without a thread, clock or executor of its own.
+  - Where: `eventfull_pipeline/src/`.
+  - Tested: `eventfull_example_pipeline/tests/it/`.
+- 🚧 **MOD-19 pipeline-program**
+  - `eventfull_pipeline_program::run` is the `main` of a module that is a program; its job has a thread of its own, so status, switch and stop are answered during a long batch.
+  - `eventfull_pipeline_client::PipelineProgram` calls it and attaches its feed.
+  - Where: `eventfull_pipeline_program/src/`, `eventfull_pipeline_client/src/`.
+  - Tested: `eventfull_example_pipeline/tests/it/`.
+  - Open: a hostile pipeline module as a test.
+- 🚧 **MOD-20 pipeline-host**
+  - `Linked` runs a job in the app, on a thread or in turns of a bounded time; `Remote` runs it in a program over the feed. Both work over the trait `Runs`, which `StoreRuns` implements for a store.
+  - Where: `eventfull_pipeline_host/src/`, `eventfull_feed/src/runs.rs`, `eventfull_feed_store/src/runs.rs`.
+  - Tested: `eventfull_example_pipeline/tests/it/`: linked, in turns of three batch sizes, and as a program, the same bit for bit.
+  - Open: starting a dead module again, replacing the run of a rebuilt module, following a live run by choice, and one view of a job for the app.
+- 🚧 **MOD-21 item-look**
+  - `eventfull_look`: how items of a type are shown, as data that travels with the module: line, label, details, class, severity, fields.
+  - Where: `eventfull_look/src/`.
+  - Tested: `eventfull_look/tests/it/`.
+  - Open: the evaluator, and the timeline's decoder over it.
+- 🚧 **MOD-22 pipeline-testkit**
+  - `check_pipeline` runs a job over made tracks linked, in short turns and as a program, and compares every item and sample.
+  - Two examples: pulses joined into bursts with an output that can be off, and the level of IQ with a series and items.
+  - Where: `eventfull_pipeline_testkit/src/`, `eventfull_example_pipeline/`.
+  - Open: gaps, restarts and a stop at every call.
+- 📋 **MOD-23 pipeline-guide**
+  - The chapter on pipelines in `docs/modules.md`, whose code a test holds equal to the examples.
 
 ## Block feed (`FEED`)
 

@@ -70,11 +70,13 @@ jobs:
       # Their tests ran with `just test`
       - name: the shape files of the example modules
         run: |
-          cargo build -p eventfull_example_reader -p eventfull_example_step
+          cargo build -p eventfull_example_reader -p eventfull_example_step -p eventfull_example_pipeline
           cp crates/fixtures/eventfull_example_reader/thermolog_reader.shape target/debug/
           cp crates/fixtures/eventfull_example_step/smoothing_step.shape target/debug/
+          cp crates/fixtures/eventfull_example_pipeline/example_pipeline.shape target/debug/
           target/debug/thermolog_reader --check-shape
           target/debug/smoothing_step --check-shape
+          target/debug/example_pipeline --check-shape
 
   windows:
     name: the export modules on Windows
@@ -91,7 +93,7 @@ jobs:
           tool: cargo-nextest@0.9.151
       - run: >-
           cargo nextest run -p eventfull_module_api -p eventfull_feed_api -p eventfull_feed -p eventfull_table_api
-          -p eventfull_step_api -p eventfull_reader_api -p eventfull_export_api -p eventfull_export_module
+          -p eventfull_step_api -p eventfull_reader_api -p eventfull_look -p eventfull_pipeline_api -p eventfull_export_api -p eventfull_export_module
           -p eventfull_export_host -p eventfull_export_text -p eventfull_export_xlsx -p eventfull_export_testkit
 
   coverage:

@@ -1,0 +1,33 @@
+[package]
+name = "eventfull_pipeline_testkit"
+description = "What pipeline modules of eventfull are tested with: made tracks, and the same job run in the app, in short turns and as a program, compared bit for bit"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_core = { workspace = true, features = ["std"] }
+eventfull_feed = { workspace = true }
+eventfull_feed_api = { workspace = true, features = ["std"] }
+eventfull_feed_store = { workspace = true }
+eventfull_module_api = { workspace = true, features = ["std"] }
+eventfull_module_kit = { workspace = true }
+eventfull_pipeline = { workspace = true }
+eventfull_pipeline_api = { workspace = true, features = ["std"] }
+eventfull_pipeline_client = { workspace = true }
+eventfull_pipeline_host = { workspace = true, features = ["program"] }
+eventfull_program_testkit = { workspace = true }
+eventfull_store = { workspace = true }
+eventfull_time = { workspace = true, features = ["std"] }
+futures-lite = { workspace = true }
+shrink_wrap = { workspace = true, features = ["std"] }
+ww_tape = { workspace = true, features = ["std"] }
+ww_version = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

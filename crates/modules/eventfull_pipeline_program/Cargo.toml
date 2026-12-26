@@ -1,0 +1,37 @@
+[package]
+name = "eventfull_pipeline_program"
+description = "The main of a pipeline module of eventfull that is a program of its own: serves it to an app, runs its one job over the feed, and writes its shape file"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_feed = { workspace = true }
+eventfull_feed_api = { workspace = true, features = ["local"] }
+# serves on standard input and output
+eventfull_module = { workspace = true }
+# named by the code generated from the contracts
+eventfull_module_api = { workspace = true, features = ["local"] }
+eventfull_module_kit = { workspace = true }
+eventfull_pipeline = { workspace = true }
+eventfull_pipeline_api = { workspace = true, features = ["local"] }
+futures-lite = { workspace = true }
+shrink_wrap = { workspace = true, features = ["std"] }
+# the job has a thread of its own, so a long batch keeps no call waiting
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+wire_weaver = { workspace = true, features = ["std"] }
+wire_weaver_server = { workspace = true }
+ww_client_server = { workspace = true, features = ["std"] }
+ww_stream = { workspace = true }
+
+# only the code that `serve!` generates names them, and that code is not in the sources; without any of them it does not compile
+[package.metadata.cargo-machete]
+ignored = ["wire_weaver_server", "ww_client_server", "ww_stream"]
+
+[lints]
+workspace = true

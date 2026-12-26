@@ -60,6 +60,7 @@ eventfull_gpu = { path = "crates/ui/eventfull_gpu" }
 eventfull_headless = { path = "crates/fixtures/eventfull_headless" }
 eventfull_image = { path = "crates/media/eventfull_image" }
 eventfull_locations = { path = "crates/store/eventfull_locations" }
+eventfull_look = { path = "crates/model/eventfull_look" }
 eventfull_module = { path = "crates/modules/eventfull_module" }
 eventfull_module_api = { path = "crates/model/eventfull_module_api" }
 eventfull_module_client = { path = "crates/modules/eventfull_module_client" }
@@ -69,6 +70,12 @@ eventfull_module_trial = { path = "crates/fixtures/eventfull_module_trial" }
 eventfull_module_trial_api = { path = "crates/fixtures/eventfull_module_trial_api" }
 eventfull_packets = { path = "crates/media/eventfull_packets" }
 eventfull_picture = { path = "crates/model/eventfull_picture" }
+eventfull_pipeline = { path = "crates/modules/eventfull_pipeline" }
+eventfull_pipeline_api = { path = "crates/model/eventfull_pipeline_api" }
+eventfull_pipeline_client = { path = "crates/modules/eventfull_pipeline_client" }
+eventfull_pipeline_host = { path = "crates/modules/eventfull_pipeline_host" }
+eventfull_pipeline_program = { path = "crates/modules/eventfull_pipeline_program" }
+eventfull_pipeline_testkit = { path = "crates/fixtures/eventfull_pipeline_testkit" }
 eventfull_player = { path = "crates/media/eventfull_player" }
 eventfull_program_testkit = { path = "crates/fixtures/eventfull_program_testkit" }
 eventfull_reader_api = { path = "crates/model/eventfull_reader_api" }

@@ -1,0 +1,43 @@
+[package]
+name = "eventfull_example_pipeline"
+description = "The example pipelines of the guide to modules: pulses joined into bursts, and the level of IQ, in the app and as a program"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+# The items are saved data, so their wire line is stable
+[package.metadata.wire_weaver]
+wire = "w1.0"
+
+[[bin]]
+name = "example_pipeline"
+path = "src/bin/example_pipeline.rs"
+
+# only the tests start it
+[[bin]]
+name = "pipeline_relay"
+path = "src/bin/pipeline_relay.rs"
+
+[dependencies]
+eventfull_pipeline = { workspace = true }
+eventfull_pipeline_program = { workspace = true }
+# the relay of the tests
+eventfull_program_testkit = { workspace = true }
+eventfull_time = { workspace = true, features = ["std"] }
+# the units and the ranges of the settings
+exact_units = { workspace = true, features = ["std", "shrink_wrap", "counting"] }
+shrink_wrap = { workspace = true, features = ["std"] }
+ww_api = { workspace = true, features = ["std"] }
+ww_tape = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+eventfull_pipeline_client = { workspace = true }
+eventfull_pipeline_testkit = { workspace = true }
+
+[lints]
+workspace = true

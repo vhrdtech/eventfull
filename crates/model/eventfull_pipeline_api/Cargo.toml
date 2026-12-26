@@ -1,0 +1,61 @@
+[package]
+name = "eventfull_pipeline_api"
+description = "The contract of the pipeline modules of eventfull: tracks and settings in, tracks out, recorded or live, over a block feed"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+# Wire version of the types: line 0, a design still open. The app and its own modules are built together
+[package.metadata.wire_weaver]
+wire = "w0.0"
+
+[features]
+# The owned types and the checks of what both sides send, for the author's kit and the host
+std = [
+    "eventfull_core/std",
+    "eventfull_feed_api/std",
+    "eventfull_look/std",
+    "eventfull_module_api/std",
+    "eventfull_table_api/std",
+    "eventfull_time/std",
+    "exact_units/std",
+    "shrink_wrap/std",
+    "ww_api/std",
+    "ww_tape/std",
+    "ww_version/std",
+]
+# `PipelineModule`, the contract as an async trait
+local = ["std", "dep:wire_weaver", "eventfull_feed_api/local", "eventfull_module_api/local"]
+
+[dependencies]
+# where an output's lane goes
+eventfull_core = { workspace = true }
+# the items on their way in and out
+eventfull_feed_api = { workspace = true }
+# how an output's items are shown
+eventfull_look = { workspace = true }
+# the shape every module answers with
+eventfull_module_api = { workspace = true }
+# the rules for the entries of a module's list and for texts, as steps and readers have them
+eventfull_table_api = { workspace = true }
+# clocks, as every other contract writes them
+eventfull_time = { workspace = true, features = ["shrink_wrap"] }
+exact_units = { workspace = true, features = ["shrink_wrap", "dimensionless"] }
+shrink_wrap = { workspace = true }
+wire_weaver = { workspace = true, features = ["std"], optional = true }
+ww_api = { workspace = true }
+# the definitions of tracks and types
+ww_tape = { workspace = true }
+# the contract's wire version
+ww_version = { workspace = true }
+
+[dev-dependencies]
+eventfull_pipeline_api = { workspace = true, features = ["local"] }
+
+[lints]
+workspace = true

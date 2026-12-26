@@ -67,9 +67,20 @@ eventfull_feed_api = { layer = "model", no_std = true, wasm = true, desc = "The 
     "eventfull_module_api",
     "eventfull_time",
 ] }
+eventfull_look = { layer = "model", no_std = true, wasm = true, desc = "How items of a type are shown, as data: the line in a lane, the details, the class, the severity and the fields, without code of the module that made them", deps = [
+    "eventfull_module_api",
+] }
 eventfull_module_api = { layer = "model", no_std = true, wasm = true, desc = "What a module of eventfull says about itself: its shape, the contracts it serves, its settings groups and needs, checked before use", deps = [
 ] }
 eventfull_picture = { layer = "model", no_std = true, wasm = true, desc = "Pictures for eventfull: pixel formats, YUV colour, checked planes and a video's frame index", deps = [
+    "eventfull_time",
+] }
+eventfull_pipeline_api = { layer = "model", no_std = true, wasm = true, desc = "The contract of the pipeline modules of eventfull: tracks and settings in, tracks out, recorded or live, over a block feed", deps = [
+    "eventfull_core",
+    "eventfull_feed_api",
+    "eventfull_look",
+    "eventfull_module_api",
+    "eventfull_table_api",
     "eventfull_time",
 ] }
 eventfull_reader_api = { layer = "model", no_std = true, wasm = true, desc = "The contract of the reader modules of eventfull: the bytes of a foreign file at the offsets a module asks for, tables and grids with conditions given back", deps = [
@@ -335,6 +346,42 @@ eventfull_module_kit = { layer = "modules", wasm = true, desc = "What the author
     "eventfull_module_api",
     "eventfull_table_api",
 ] }
+eventfull_pipeline = { layer = "modules", wasm = true, desc = "The author's kit for pipeline modules: items and samples of several tracks in order of time in, items and samples out, the same code in an app and as a program", deps = [
+    "eventfull_core",
+    "eventfull_feed",
+    "eventfull_feed_api",
+    "eventfull_look",
+    "eventfull_module_api",
+    "eventfull_module_kit",
+    "eventfull_pipeline_api",
+    "eventfull_table_api",
+    "eventfull_time",
+] }
+eventfull_pipeline_client = { layer = "modules", desc = "A pipeline module that is a program of its own, called by an app as one built in", deps = [
+    "eventfull_feed_api",
+    "eventfull_module_api",
+    "eventfull_module_client",
+    "eventfull_module_host",
+    "eventfull_pipeline_api",
+] }
+eventfull_pipeline_host = { layer = "modules", wasm = true, desc = "The app's side of a pipeline: runs a job on a thread, in short turns, or in a program over the feed, from the runs of a store into another", deps = [
+    "eventfull_feed",
+    "eventfull_feed_api",
+    "eventfull_module_host",
+    "eventfull_pipeline",
+    "eventfull_pipeline_api",
+    "eventfull_pipeline_client",
+    "eventfull_time",
+] }
+eventfull_pipeline_program = { layer = "modules", desc = "The main of a pipeline module that is a program of its own: serves it, runs its one job over the feed, writes its shape file", deps = [
+    "eventfull_feed",
+    "eventfull_feed_api",
+    "eventfull_module",
+    "eventfull_module_api",
+    "eventfull_module_kit",
+    "eventfull_pipeline",
+    "eventfull_pipeline_api",
+] }
 eventfull_reader_module = { layer = "modules", wasm = true, desc = "The author's kit for reader modules of eventfull: a reader as one async function that asks for bytes, says what the file holds and gives rows", deps = [
     "eventfull_module_api",
     "eventfull_module_kit",
@@ -406,6 +453,14 @@ eventfull_example_step = { layer = "fixtures", desc = "The example step of the g
     "eventfull_step_module",
     "eventfull_table_program",
 ] }
+eventfull_example_pipeline = { layer = "fixtures", desc = "The example pipelines of the guide to modules: pulses joined into bursts, and the level of IQ, in the app and as a program", deps = [
+    "eventfull_pipeline",
+    "eventfull_pipeline_client",
+    "eventfull_pipeline_program",
+    "eventfull_pipeline_testkit",
+    "eventfull_program_testkit",
+    "eventfull_time",
+] }
 eventfull_export_testkit = { layer = "fixtures", desc = "What the export formats of eventfull are tested with: the check of the contract, tracks of every shape, golden files", deps = [
     "eventfull_export_client",
     "eventfull_export_host",
@@ -459,6 +514,29 @@ eventfull_samples = { layer = "fixtures", desc = "Seeded sample runs of eventful
 eventfull_store_ops = { layer = "fixtures", desc = "Tests only: operations on a store as data, a naive model of what they leave, and a check of a memory store and a file store against it", deps = [
     "eventfull_core",
     "eventfull_store",
+    "eventfull_time",
+] }
+eventfull_pipeline_testkit = { layer = "fixtures", desc = "What pipeline modules are tested with: made tracks, and the same job run in the app, in short turns and as a program, compared bit for bit", deps = [
+    "eventfull_core",
+    "eventfull_feed",
+    "eventfull_feed_api",
+    "eventfull_feed_store",
+    "eventfull_module_api",
+    "eventfull_module_kit",
+    "eventfull_pipeline",
+    "eventfull_pipeline_api",
+    "eventfull_pipeline_client",
+    "eventfull_pipeline_host",
+    "eventfull_program_testkit",
+    "eventfull_store",
+    "eventfull_time",
+] }
+eventfull_pipeline_trial = { layer = "fixtures", desc = "Tests only: a pipeline that writes down what it sees and misbehaves on demand, in the app and as a program", deps = [
+    "eventfull_feed_api",
+    "eventfull_pipeline",
+    "eventfull_pipeline_program",
+    "eventfull_pipeline_testkit",
+    "eventfull_program_testkit",
     "eventfull_time",
 ] }
 eventfull_table_testkit = { layer = "fixtures", desc = "What step and reader modules of eventfull are tested with: made curves cut in every way, files cut short and damaged, runs stopped at every call", deps = [
