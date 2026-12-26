@@ -12,7 +12,7 @@
 //! [PieceFile::hold]: crate::sources::PieceFile::hold
 //! [PieceFile::read_ahead]: crate::sources::PieceFile::read_ahead
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -98,6 +98,13 @@ impl HeldBytes {
             take
         });
         blocks
+    }
+
+    /// Let every block read ahead go but those of `blocks`.
+    pub(crate) fn keep_only(&mut self, blocks: &[Range<u64>]) {
+        let starts: BTreeSet<u64> = blocks.iter().map(|b| b.start).collect();
+        self.blocks.retain(|at, _| starts.contains(at));
+        self.blocks_len = self.blocks.values().map(|b| b.len() as u64).sum();
     }
 
     /// Keep the blocks `blocks` of the file's bytes `read` from `from` on.

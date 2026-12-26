@@ -475,14 +475,14 @@ pub(crate) struct Full {
     pub chunks: Held<ChunkRef>,
 }
 
-/// The pages a reader read for ranges, by (track id, piece number, page), the least recently used let go past its budget.
+/// Index pages read, by where they are (a reader's by [PageKey]), the least recently used let go past its budget.
 #[derive(Debug)]
-pub(crate) struct PageCache {
+pub(crate) struct PageCache<K = PageKey> {
     bytes_max: usize,
     bytes: usize,
     clock: u64,
-    pages: BTreeMap<PageKey, (Arc<[IndexEntry]>, u64)>,
-    by_use: BTreeMap<u64, PageKey>,
+    pages: BTreeMap<K, (Arc<[IndexEntry]>, u64)>,
+    by_use: BTreeMap<u64, K>,
 }
 
 /// A page of a [ChunkList]: its track id, its piece's number in the reader ([PagedPiece::piece]), the page's position
@@ -544,8 +544,8 @@ impl Default for PageCache {
     }
 }
 
-impl PageCache {
-    fn new(bytes_max: usize) -> Self {
+impl<K: Ord + Copy> PageCache<K> {
+    pub(crate) fn new(bytes_max: usize) -> Self {
         Self {
             bytes_max,
             bytes: 0,
@@ -556,7 +556,7 @@ impl PageCache {
     }
 
     /// The page kept at `key`, now the most recently used.
-    fn get(&mut self, key: PageKey) -> Option<Arc<[IndexEntry]>> {
+    pub(crate) fn get(&mut self, key: K) -> Option<Arc<[IndexEntry]>> {
         let (entries, used) = self.pages.get_mut(&key)?;
         self.by_use.remove(used);
         self.clock += 1;
@@ -567,7 +567,7 @@ impl PageCache {
 
     /// Keep `entries` at `key`, letting the least recently used pages go past the budget; a page larger than the
     /// budget is not kept.
-    fn put(&mut self, key: PageKey, entries: Arc<[IndexEntry]>) {
+    pub(crate) fn put(&mut self, key: K, entries: Arc<[IndexEntry]>) {
         let bytes = page_bytes(&entries);
         if bytes > self.bytes_max || self.pages.contains_key(&key) {
             return;
@@ -592,6 +592,17 @@ impl PageCache {
     /// Bytes of the entries kept.
     pub(crate) fn bytes(&self) -> usize {
         self.bytes
+    }
+
+    /// Let the pages at the keys of `keys` go.
+    pub(crate) fn drop_in(&mut self, keys: impl core::ops::RangeBounds<K>) {
+        let gone: Vec<K> = self.pages.range(keys).map(|(k, _)| *k).collect();
+        for key in gone {
+            if let Some((entries, used)) = self.pages.remove(&key) {
+                self.bytes -= page_bytes(&entries);
+                self.by_use.remove(&used);
+            }
+        }
     }
 }
 
@@ -673,14 +684,16 @@ impl<P: PieceSources> ChainReader<P> {
     }
 
     /// The entries of page `k` of `pp`, read from `src`; the damage it is where its bytes don't read.
-    pub(super) fn read_page(&self, src: &P::Source, pp: &PagedPiece, k: usize) -> Result<Result<Vec<IndexEntry>, Damage>, StoreError> {
+    pub(super) fn read_page(&self, src: &P::Source, pp: &PagedPiece, k: usize) -> Result<Result<Arc<[IndexEntry]>, Damage>, StoreError> {
         self.read_index_page(src, pp, pp.pages.get(k).expect("k names a page of the piece"))
     }
 
-    /// The entries of `page` of `pp`, read from `src`; the damage it is where its bytes don't read.
-    fn read_index_page(&self, src: &P::Source, pp: &PagedPiece, page: &IndexPage) -> Result<Result<Vec<IndexEntry>, Damage>, StoreError> {
+    /// The entries of `page` of `pp`, read from `src`; the damage it is where its bytes don't read. Of a source whose index
+    /// the process shares ([super::project_index]), a page read and checked once is taken as it was read.
+    fn read_index_page(&self, src: &P::Source, pp: &PagedPiece, page: &IndexPage) -> Result<Result<Arc<[IndexEntry]>, Damage>, StoreError> {
         let info = self.piece_info(pp.piece).expect("a paged piece is a piece of this reader");
-        match page.read_entries(src, info) {
+        let shared = self.shared_pages.get(&pp.source);
+        match shared.map_or_else(|| page.read_entries(src, info).map(Arc::from), |s| s.read(src, info, page)) {
             Ok(e) => Ok(Ok(e)),
             // the source failing is no fact of the page: the read fails, and the next one reads it again
             Err(ReadError::Source(e)) => Err(source_err(e)),
@@ -1068,7 +1081,6 @@ impl<P: PieceSources> ChainReader<P> {
             let src = self.sources.open(pp.source)?;
             match self.read_page(&src, pp, k)? {
                 Ok(e) => {
-                    let e: Arc<[IndexEntry]> = e.into();
                     self.page_cache.held("no panic holds the page cache").put(key, Arc::clone(&e));
                     e
                 }

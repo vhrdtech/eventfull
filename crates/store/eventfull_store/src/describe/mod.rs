@@ -1055,6 +1055,17 @@ pub(crate) struct Defined {
     pub entry: bool,
     /// Whether it is a series
     pub series: bool,
+    /// What the live log's records of it are; None for a track that has none
+    pub logged: Option<Logged>,
+}
+
+/// What a record of a track is to the live log ([crate::livelog]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Logged {
+    /// A mark: the live log's own track
+    Marks,
+    /// An item of an events track
+    Items,
 }
 
 /// The tracks definition `record` defines, itself or in a [Declared](eventfull_core::Declared) item.
@@ -1070,6 +1081,11 @@ pub(crate) fn tracks_defined_by(d: &DescribeOwned) -> Vec<Defined> {
         owner: t.owner,
         entry: is_entry_key(&t.key),
         series: matches!(t.kind, ww_tape::TrackKindOwned::Series(_)),
+        logged: if t.key == store_key(crate::livelog::LIVE_LOG_NAME) {
+            Some(Logged::Marks)
+        } else {
+            (matches!(t.kind, ww_tape::TrackKindOwned::Events(_)) && !is_entry_key(&t.key)).then_some(Logged::Items)
+        },
     })
 }
 
@@ -1535,6 +1551,15 @@ impl Described {
     /// own chain, a track of its key in a project file.
     pub(crate) fn is_log_track(&self, number: u32) -> bool {
         number == LIVE_LOG_TRACK || self.tracks.get(&number).is_some_and(|t| t.key == store_key(crate::livelog::LIVE_LOG_NAME))
+    }
+
+    /// What the live log's records of track `number` are; None for a track it holds none of.
+    pub(crate) fn logged(&self, number: u32) -> Option<Logged> {
+        if self.is_log_track(number) {
+            return Some(Logged::Marks);
+        }
+        let events = self.tracks.get(&number).is_some_and(|t| matches!(t.kind, ww_tape::TrackKindOwned::Events(_)));
+        (events && !self.is_entry_track(number)).then_some(Logged::Items)
     }
 
     pub(crate) fn at_piece(&mut self, owner: Option<ww_tape::OwnerId>) {

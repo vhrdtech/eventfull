@@ -33,6 +33,7 @@ mod follow;
 mod grid_tiles;
 mod grid_writer;
 pub mod head;
+mod held_open;
 pub mod input;
 pub mod item_name;
 mod join;

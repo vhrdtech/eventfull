@@ -6,9 +6,10 @@ use std::sync::{Arc, RwLock};
 use ww_tape::piece::CUT_SLACK;
 use ww_tape::sink::{MemError, MemPiece, MemPieces, MemSink, PieceStore, TapeSink};
 use ww_tape::{BlockId, ByteSource, ChunkHead, ColumnSpec, Definitions, Placed, TapeWriter};
-use ww_tape_fs::{FilePieces, FileSink, FileSource, FsError};
+use ww_tape_fs::{FilePieces, FileSink, FsError};
 
 use crate::error::StoreError;
+use crate::held_open::{HeldOpen, ReadFile, WriteFile};
 use crate::spill_file::{SpillFile, SpillSink};
 
 /// Why a piece's sink failed: its file's, or its memory tape's.
@@ -209,18 +210,28 @@ pub(crate) struct FileTapes {
     files: FilePieces,
     /// The label each piece file created from now on takes after its seq, until another is set
     label: Option<String>,
+    /// What the file is held in when a writer opens it to go on; None where it reads the file itself
+    held: Option<HeldOpen>,
 }
 
 impl RunTapes {
     /// Every piece in the one file at `path`.
     pub(crate) fn file(path: &std::path::Path) -> Self {
-        Self::Files(FileTapes { files: FilePieces::file(path), label: None })
+        Self::Files(FileTapes { files: FilePieces::file(path), label: None, held: None })
+    }
+
+    /// The files read through `held`, which holds the newest once a writer opens it to go on.
+    pub(crate) fn held(self, held: HeldOpen) -> Self {
+        match self {
+            Self::Files(t) => Self::Files(FileTapes { held: Some(held), ..t }),
+            memory @ Self::Memory(_) => memory,
+        }
     }
 
     /// A file per piece in the folder `dir`, each named after its seq and `label` until another is set
     /// ([Self::set_label]).
     pub(crate) fn folder(dir: &std::path::Path, label: Option<String>) -> Self {
-        Self::Files(FileTapes { files: FilePieces::new(dir), label })
+        Self::Files(FileTapes { files: FilePieces::new(dir), label, held: None })
     }
 
     /// Name each piece file created from now on after its seq and `label` (None: its seq alone). Refused for a label a
@@ -249,7 +260,7 @@ impl RunTapes {
 
 /// A piece being written: its file or its memory tape.
 pub(crate) enum RunSink {
-    File(FileSink),
+    File(WriteFile),
     Memory(MemSink),
     Spilled(SpillSink),
 }
@@ -267,7 +278,7 @@ impl core::fmt::Debug for RunSink {
 /// A finished piece read back.
 #[derive(Debug)]
 pub(crate) enum RunSource {
-    File(FileSource),
+    File(ReadFile),
     Memory(MemPiece),
     Spilled(SpillSink),
 }
@@ -392,6 +403,17 @@ impl RunTapes {
     }
 }
 
+impl FileTapes {
+    /// The file `sink` opened to go on, read through what an open holds of it.
+    fn written(&self, sink: FileSink) -> Result<RunSink, FsError> {
+        let file = match &self.held {
+            Some(held) => WriteFile::held(sink, held.clone())?,
+            None => WriteFile::new(sink),
+        };
+        Ok(RunSink::File(file))
+    }
+}
+
 impl PieceStore for RunTapes {
     type Key = u64;
     type Error = SinkError;
@@ -408,7 +430,7 @@ impl PieceStore for RunTapes {
         match self {
             Self::Files(t) => {
                 t.files.set_next_label(t.label.as_deref()).map_err(SinkError::File)?;
-                t.files.create(key).map(RunSink::File).map_err(SinkError::File)
+                t.files.create(key).map(|s| RunSink::File(WriteFile::new(s))).map_err(SinkError::File)
             }
             Self::Memory(t) => match t.file() {
                 Some(file) => {
@@ -423,14 +445,18 @@ impl PieceStore for RunTapes {
     /// A piece of the file a memory project spilled to is never written again: None.
     fn reopen(&mut self, key: &u64) -> Result<Option<RunSink>, SinkError> {
         match self {
-            Self::Files(t) => t.files.reopen(key).map(|s| s.map(RunSink::File)).map_err(SinkError::File),
+            Self::Files(t) => t.files.reopen(key).and_then(|s| s.map(|s| t.written(s)).transpose()).map_err(SinkError::File),
             Self::Memory(t) => PieceStore::reopen(&mut t.memory, key).map(|s| s.map(RunSink::Memory)).map_err(SinkError::Memory),
         }
     }
 
     fn closed(&self, key: &u64) -> Result<Option<RunSource>, SinkError> {
         match self {
-            Self::Files(t) => t.files.closed(key).map(|s| s.map(RunSource::File)).map_err(SinkError::File),
+            Self::Files(t) => t
+                .files
+                .closed(key)
+                .map(|s| s.map(|s| RunSource::File(ReadFile::new(s, &t.files.path_of(*key), t.held.as_ref()))))
+                .map_err(SinkError::File),
             Self::Memory(t) => match t.find(*key).map_err(store_err)? {
                 Some(Found::Memory(piece)) => Ok(Some(RunSource::Memory(piece))),
                 Some(Found::Spilled(file)) => Ok(SpillSink::closed(&file, *key).map(RunSource::Spilled)),
@@ -442,7 +468,7 @@ impl PieceStore for RunTapes {
     /// Refused for a memory project spilled: its chain makes a tape per piece.
     fn create_whole(&mut self, key: &u64) -> Result<RunSink, SinkError> {
         match self {
-            Self::Files(t) => t.files.create_whole(key).map(RunSink::File).map_err(SinkError::File),
+            Self::Files(t) => t.files.create_whole(key).map(|s| RunSink::File(WriteFile::new(s))).map_err(SinkError::File),
             Self::Memory(t) if t.file().is_some() => Err(SinkError::Refused("a whole tape")),
             Self::Memory(t) => PieceStore::create_whole(&mut t.memory, key).map(RunSink::Memory).map_err(SinkError::Memory),
         }
@@ -451,7 +477,12 @@ impl PieceStore for RunTapes {
     /// Refused for a memory project spilled, as [Self::create_whole].
     fn open_whole(&mut self, key: &u64) -> Result<Option<RunSink>, SinkError> {
         match self {
-            Self::Files(t) => t.files.open_whole(key).map(|s| s.map(RunSink::File)).map_err(SinkError::File),
+            Self::Files(t) => {
+                let Some(sink) = t.files.open_whole(key).map_err(SinkError::File)? else {
+                    return Ok(None);
+                };
+                t.written(sink).map(Some).map_err(SinkError::File)
+            }
             Self::Memory(t) if t.file().is_some() => Err(SinkError::Refused("a whole tape")),
             Self::Memory(t) => PieceStore::open_whole(&mut t.memory, key)
                 .map(|s| s.map(RunSink::Memory))

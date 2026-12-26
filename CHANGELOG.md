@@ -28,6 +28,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Decoders::show_track` shows a track by a script, module or decoder behind `ShowHost`; drawing never waits (TL-375).
 - `Timeline::settled` is false while such a host is asked, so a picture waits for its answer (TL-375).
 - A lane whose host failed shows plain fields, and its head says why (TL-375).
+- `ReadTimes::jumps` counts the reads far from the one before: seeks on a hard disk (CORE-225).
 - `check_steps_but` checks a module whose steps need more than the fewest columns, such as three scans (DATA-9).
 - `combine_scans` makes one curve of repeated scans, with an error at each point and without cosmic rays (DATA-9).
 - `known_band` gives the height of a band at a known place, or the greatest height that can hide there (DATA-9).
@@ -274,6 +275,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `KeyOf` and `LaneDecoder::key` answer `Keyed` in place of `bool`; use `Keyed::from(bool)` (TL-375).
 - Breaking: `Group` has `summary` and `waits`, `GroupCard` has `summary`; literals without `..Default` need them (TL-375).
 - **Breaking:** `SavedType::entry` is None for a built-in type; `SavedType::of_items` finds a type by name or path (TL-93).
+- **Breaking:** `ReadTimes` has a field `jumps` and counts ww_tape's reads in an open to write (CORE-225).
+- Closed runs open from the project index: 4,464 reads to search 700 runs, not 528,500 (CORE-225).
+- An open to write reads each place once: 1,049 reads for 700 closed runs, not 22,853 (CORE-225).
 - `Runs::replace` takes lists of runs; `Ended::runs` and `View::runs` replace `run` (MOD-20).
 - `StoreRuns` writes with `StoreOutput` instead of `StoreSink`; name the outputs' store by `with_output` where it is another (MOD-20).
 - A pipeline program's status counts an item as done only once its output arrived (MOD-20).

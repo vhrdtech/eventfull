@@ -39,6 +39,7 @@ use ww_tape_mux::{MuxOptions, TapeMux};
 use crate::attachments::AttachmentLimits;
 use crate::describe::{TrackOwner, store_key};
 use crate::error::{Refused, StoreError, push_error};
+use crate::held_open::HeldOpen;
 use crate::read::project_index::{self, ProjectIndex};
 use crate::read::{ChainReader, ReadMode};
 use crate::sink::{MemTapes, RunTapes};
@@ -939,12 +940,20 @@ impl ProjectInner {
     fn open(path: &Path, options: ProjectOptions, base: Option<ProjectId>, resolver: Option<Arc<dyn Resolve>>) -> Result<Self, StoreError> {
         // the first piece's head never changes once written: read before the lock, the entries after it
         let id = file_project(path)?;
+        let held = HeldOpen::new(&newest_piece_file(path)?);
         let (tapes, each) = match home_at(path) {
             Home::Pieces(_) => (RunTapes::folder(path, last_label(path)?), PieceTapes::Each),
             _ => (RunTapes::file(path), PieceTapes::One),
         };
-        let (mux, _) = TapeMux::resume(tapes, id.to_tape(), 0, options.chain(each), options.mux).map_err(StoreError::Mux)?;
-        let read = read_model(path, base, resolver.as_deref(), ReadFor::Writing)?;
+        let (mux, _) =
+            TapeMux::resume(tapes.held(held.clone()), id.to_tape(), 0, options.chain(each), options.mux).map_err(StoreError::Mux)?;
+        // a file the resume cut is read anew, the bytes held let go
+        let held = held.take();
+        let open = held
+            .as_ref()
+            .map_or_else(|| OpenFiles::new(crate::sources::OPEN_FILES_MAX), |h| Arc::clone(&h.open));
+        let read = whole(read_entries(path, base, resolver.as_deref(), ReadFor::Writing, &open)?)?;
+        drop(held);
         let Some(read) = read else {
             // torn before its first entry was whole: the project was never made, its create is made now
             let mut project = Self::start(home_at(path), id, options, mux, (ProjectModel::new(id), state::Known::default(), None))?;
@@ -1099,7 +1108,7 @@ impl ProjectInner {
                 let r = ChainReader::open_indexed(pieces, ReadMode::Prefix, TrackOwner::Entries, &indexes)?;
                 read_chain(&r, None, None, resolver, ReadFor::State)?
             }
-            None => read_entries(path, None, resolver, ReadFor::State)?,
+            None => read_entries(path, None, resolver, ReadFor::State, &OpenFiles::new(crate::sources::OPEN_FILES_MAX))?,
         };
         let (model, lost) = read.map_or((None, EntriesLost::default()), |(r, _)| (Some(r.model), r.lost));
         let any = !lost.is_empty();
@@ -1955,15 +1964,14 @@ pub(crate) enum ReadFor {
 /// A reader of the entries of the project in folder `path`, of id `project`, from its newest piece holding one, with
 /// where an open starts there: the pieces before it are not read, the slots stand for them (CORE-165). None for a
 /// project in one file, and where that piece can't start from whole slots: then the whole chain is read.
-fn newest_entries(path: &Path, project: ProjectId) -> Result<Option<(HeldEntries, state::Start)>, StoreError> {
+fn newest_entries(path: &Path, project: ProjectId, open: &Arc<OpenFiles>) -> Result<Option<(HeldEntries, state::Start)>, StoreError> {
     use crate::sources::{FolderChain, ProjectPieces};
     if !path.is_dir() {
         return Ok(None);
     }
     let files = ww_tape_fs::chain::piece_files(path).map_err(crate::error::fs_err)?;
-    let open = OpenFiles::new(crate::sources::OPEN_FILES_MAX);
     let reader = |seqs| -> Result<_, StoreError> {
-        let chain = FolderChain::within(path.to_path_buf(), Arc::clone(&open), None, seqs)?;
+        let chain = FolderChain::within(path.to_path_buf(), Arc::clone(open), None, seqs)?;
         entries_held(ProjectPieces::Folder(chain))
     };
     for f in files.iter().rev() {
@@ -1978,16 +1986,17 @@ fn newest_entries(path: &Path, project: ProjectId) -> Result<Option<(HeldEntries
 }
 
 /// A reader of the entries of the project at `path` and where an open starts in them: from the newest piece of a
-/// folder holding one when its slots are whole, else the whole chain, the start then still to find.
-fn entries_reader(path: &Path) -> Result<(HeldEntries, Option<state::Start>), StoreError> {
+/// folder holding one when its slots are whole, else the whole chain, the start then still to find. The files are opened
+/// through `open`.
+fn entries_reader(path: &Path, open: &Arc<OpenFiles>) -> Result<(HeldEntries, Option<state::Start>), StoreError> {
     let newest = if path.is_dir() {
-        newest_entries(path, file_project(path)?)?
+        newest_entries(path, file_project(path)?, open)?
     } else {
         None
     };
     Ok(match newest {
         Some((r, s)) => (r, Some(s)),
-        None => (entries_held(entry_pieces(path)?)?, None),
+        None => (entries_held(pieces_through(path, Arc::clone(open))?)?, None),
     })
 }
 
@@ -1999,7 +2008,7 @@ pub(crate) fn read_model(
     resolver: Option<&dyn Resolve>,
     read_for: ReadFor,
 ) -> Result<Option<ModelRead>, StoreError> {
-    whole(read_entries(path, given, resolver, read_for)?)
+    whole(read_entries(path, given, resolver, read_for, &OpenFiles::new(crate::sources::OPEN_FILES_MAX))?)
 }
 
 /// What a read of the entries read, or the first resolution of it that failed.
@@ -2013,17 +2022,17 @@ fn whole(read: Option<(ModelRead, Failed)>) -> Result<Option<ModelRead>, StoreEr
     }
 }
 
-/// [read_model] with the resolutions that failed beside it.
+/// [read_model] with the resolutions that failed beside it, the files opened through `open`.
 fn read_entries(
     path: &Path,
     given: Option<ProjectId>,
     resolver: Option<&dyn Resolve>,
     read_for: ReadFor,
+    open: &Arc<OpenFiles>,
 ) -> Result<Option<(ModelRead, Failed)>, StoreError> {
-    let (held, newest) = entries_reader(path)?;
-    let r = &held.reader;
-    let newest_piece = if path.is_dir() { pieces::newest_start(r) } else { None };
-    let read = read_chain(r, newest, given, resolver, read_for)?;
+    let (held, newest) = entries_reader(path, open)?;
+    let newest_piece = if path.is_dir() { pieces::newest_start(&held.reader) } else { None };
+    let read = read_chain(&held.reader, newest, given, resolver, read_for)?;
     Ok(read.map(|(read, failed)| (ModelRead { newest: newest_piece, ..read }, failed)))
 }
 
@@ -2191,7 +2200,7 @@ fn replay(
 /// ([Absorb](eventfull_core::Absorb)), the newest of a project in force. Read before its entries are applied: the
 /// references they make are looked for in the copies first.
 pub(crate) fn copies_named(path: &Path) -> Result<BTreeMap<ProjectId, BTreeSet<RunId>>, StoreError> {
-    let (held, newest) = entries_reader(path)?;
+    let (held, newest) = entries_reader(path, &OpenFiles::new(crate::sources::OPEN_FILES_MAX))?;
     let r = &held.reader;
     let mut copies = BTreeMap::new();
     let Some(track) = r.described().entry_track(PROJECT_TRACK) else {
@@ -2294,7 +2303,11 @@ fn entries_held(pieces: crate::sources::ProjectPieces) -> Result<HeldEntries, St
 
 /// The pieces of the project at `path`, read for its entries: its file, or the piece files of its folder held now.
 pub(crate) fn entry_pieces(path: &Path) -> Result<crate::sources::ProjectPieces, StoreError> {
-    let open = OpenFiles::new(crate::sources::OPEN_FILES_MAX);
+    pieces_through(path, OpenFiles::new(crate::sources::OPEN_FILES_MAX))
+}
+
+/// [entry_pieces] opened through `open`.
+fn pieces_through(path: &Path, open: Arc<OpenFiles>) -> Result<crate::sources::ProjectPieces, StoreError> {
     Ok(if path.is_dir() {
         crate::sources::ProjectPieces::Folder(crate::sources::FolderChain::new(path.to_path_buf(), open, None)?)
     } else {
@@ -2316,6 +2329,15 @@ fn first_piece_file(path: &Path) -> Result<PathBuf, StoreError> {
     }
     let files = ww_tape_fs::chain::piece_files(path).map_err(crate::error::fs_err)?;
     files.into_iter().next().map(|f| f.path).ok_or(StoreError::Refused(Refused::NotAProject))
+}
+
+/// The file holding the newest piece of the project at `path`: its file, or the last piece file of its folder.
+fn newest_piece_file(path: &Path) -> Result<PathBuf, StoreError> {
+    if !path.is_dir() {
+        return Ok(path.to_path_buf());
+    }
+    let files = ww_tape_fs::chain::piece_files(path).map_err(crate::error::fs_err)?;
+    files.into_iter().next_back().map(|f| f.path).ok_or(StoreError::Refused(Refused::NotAProject))
 }
 
 /// The project whose file is at `path`, from its first [HEAD_BYTES_MAX] bytes alone ([ProjectFile::read_id]); for
