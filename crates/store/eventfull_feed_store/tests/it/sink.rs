@@ -6,16 +6,20 @@ use std::ops::Range;
 use std::task::{Context, Poll, Waker};
 
 use eventfull_core::{FeedStretchOwned, ItemRef, LeftOut, LeftOutCause, RunId, TrackId};
-use eventfull_feed::{EventBatch, EventItems, EventRef, News, Pump, PumpError, ReadItems, WriteItems as _};
-use eventfull_feed_api::{Gap, GapCause, HowOwned, Input, Late};
+use eventfull_feed::{
+    EventBatch, EventItems, EventRef, FeedWriter, FormError, LinkOptions, MemoryLink, News, Pump, PumpError, ReadItems, Receiver,
+    WriteError, WriteItems as _, Wrong,
+};
+use eventfull_feed_api::{DefinePartOwned, FrameOwned, Gap, GapCause, HowOwned, Input, Late, Limits};
 use eventfull_feed_store::{
     ClockRefused, FEED_DIMENSION, FeedEnd, FeedNumbers, ItemRefused, MODULE_CLOCKS_MAX, Missing, ORIGIN_ROWS_MAX, SinkError, StoreSink,
     StoredItem, TrackRefused,
 };
+use eventfull_look::{CRATE, LookOwned, RUN_LOOK_PATH, RunLookOwned, SNAPSHOT_API_HASH, SNAPSHOT_BUNDLE, VERSION};
 use eventfull_store::describe::{clock_to_tape, segment_to_tape, track_def_id};
 use eventfull_store::{MEMORY_BYTES_MIN, MemoryBound, Placed, Refused, Store, StoreError, StoreOptions};
 use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Tick};
-use exact_units::Bytes;
+use exact_units::{Bytes, Fixed};
 use shrink_wrap::prelude::*;
 use ww_tape::samples::Scalar;
 use ww_tape::{
@@ -1431,6 +1435,70 @@ fn definitions_that_no_feed_carries_are_refused() {
     );
     let over = map(vec![segment(0, Some(10)), segment(5, None)]);
     assert!(matches!(over, Err(SinkError::Map(_))), "segments that overlap: {over:?}");
+}
+
+/// How the items of the track of [events_def] are shown in the run `run`, by the line `line`.
+fn look(run: RunId, line: &str) -> ww_tape::TypedItemOwned {
+    let look = RunLookOwned {
+        run_record: run.record,
+        run_nonce: run.nonce,
+        output: "events".into(),
+        place: 0,
+        track_key: events_def(run).key.get(),
+        bundle: vec![1; 8],
+        krate: CRATE.make_owned(),
+        path: "Byte".into(),
+        look: LookOwned::line(line),
+    };
+    let ty = TypeRefOwned {
+        bundle: SNAPSHOT_API_HASH.to_vec(),
+        krate: CRATE.make_owned(),
+        path: RUN_LOOK_PATH.into(),
+        wire: Some(VERSION),
+    };
+    ww_tape::TypedItemOwned { ty, value: look.to_ww_bytes_owned().expect("writes") }
+}
+
+#[test]
+fn a_run_takes_the_looks_of_its_own_items_alone() {
+    let store = memory();
+    let (run, mut sink) = sink(&store, "copy");
+    let bundle = DescribeOwned::Bundle { hash: SNAPSHOT_API_HASH.to_vec(), bytes: SNAPSHOT_BUNDLE.to_vec() };
+    sink.define(&bundle).expect("what defines a look");
+    let mut keep = |item| sink.define(&DescribeOwned::Item(item));
+    let other = keep(look(SOURCE, "x"));
+    assert!(matches!(other, Err(SinkError::Definition)), "of the run that the items come from: {other:?}");
+    let broken = keep(look(run, "{value"));
+    assert!(matches!(broken, Err(SinkError::Look(_))), "nobody could show it: {broken:?}");
+    keep(look(run, "{value:x}")).expect("its own");
+    keep(look(run, "{value:x}")).expect("again");
+    let second = keep(look(run, "another"));
+    assert!(matches!(second, Err(SinkError::Store(StoreError::Refused(Refused::HintedBefore { .. })))), "{second:?}");
+    sink.close(FeedEnd::Finished).expect("closes");
+    let described = store.described(run).expect("reads");
+    let kept: Vec<_> = described.items.iter().filter(|item| item.ty.path == RUN_LOOK_PATH).collect();
+    assert_eq!(kept, [&look(run, "{value:x}")], "that one, once");
+}
+
+/// A module sends its output over a feed: what a run says of its items is for the app alone to write.
+#[test]
+fn a_feed_carries_no_look() {
+    let item = DescribeOwned::Item(look(SOURCE, "x"));
+    let link = MemoryLink::new(1, LinkOptions::default());
+    let (near, _far) = link.connect();
+    let sent = FeedWriter::new(near, &Limits::DEFAULT).define(&item);
+    assert!(matches!(sent, Err(WriteError::Form(FormError::NotATrack))), "it does not leave: {sent:?}");
+
+    let bytes = item.to_ww_bytes_owned().expect("writes");
+    let mut receiver = Receiver::new(Limits::DEFAULT);
+    receiver.begin_output(eventfull_feed_api::RunId { record: SOURCE.record, nonce: SOURCE.nonce }, &[]);
+    let frame = FrameOwned::Define(DefinePartOwned {
+        at: Fixed::new(0),
+        len: Fixed::new(u32::try_from(bytes.len()).expect("small")),
+        bytes,
+    });
+    let fault = receiver.take(frame).expect_err("nor does it come in from one that sends it all the same");
+    assert!(matches!(fault.why, Wrong::Mismatch(_)), "{fault}");
 }
 
 #[test]
