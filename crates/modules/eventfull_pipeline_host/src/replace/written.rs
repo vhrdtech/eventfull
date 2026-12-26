@@ -1,6 +1,6 @@
-//! How much a job has written.
+//! What a job has written: the runs it began, and how much is in the newest.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
@@ -32,15 +32,32 @@ impl Written {
     }
 }
 
+/// The runs that a job began and did not take back, oldest first: one for each start of its program.
+#[derive(Debug, Clone, Default)]
+struct Made(Arc<Mutex<Vec<RunId>>>);
+
+impl Made {
+    /// A list of ids is whole after each change of it, also where a panic held it.
+    fn change<T>(&self, change: impl FnOnce(&mut Vec<RunId>) -> T) -> T {
+        change(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
 /// Runs whose output is counted. All that are made of them count together.
 pub(super) struct Counting<R> {
     pub runs: R,
     pub written: Written,
+    made: Made,
 }
 
 impl<R> Counting<R> {
     pub(super) fn new(runs: R) -> Self {
-        Self { runs, written: Written::default() }
+        Self { runs, written: Written::default(), made: Made::default() }
+    }
+
+    /// The runs that the job began and did not take back, oldest first.
+    pub(super) fn made(&self) -> Vec<RunId> {
+        self.made.change(|made| made.clone())
     }
 }
 
@@ -68,6 +85,7 @@ impl<R: Runs> Runs for Counting<R> {
     fn begin(&self) -> Result<(RunId, Self::Writer), RunsError> {
         let (run, writer) = self.runs.begin()?;
         self.written.begin();
+        self.made.change(|made| made.push(run));
         Ok((run, Counted { writer, written: self.written.clone() }))
     }
 
@@ -76,19 +94,25 @@ impl<R: Runs> Runs for Counting<R> {
     }
 
     fn after(&self, done: &[Position]) -> Result<Self, RunsError> {
-        Ok(Self { runs: self.runs.after(done)?, written: self.written.clone() })
+        Ok(Self {
+            runs: self.runs.after(done)?,
+            written: self.written.clone(),
+            made: self.made.clone(),
+        })
     }
 
     fn newest(&self) -> Result<Vec<(TrackNum, Tick)>, RunsError> {
         self.runs.newest()
     }
 
-    fn replace(&self, old: RunId, new: RunId) -> Result<(), RunsError> {
+    fn replace(&self, old: &[RunId], new: &[RunId]) -> Result<(), RunsError> {
         self.runs.replace(old, new)
     }
 
     fn take_back(&self, run: RunId) -> Result<(), RunsError> {
-        self.runs.take_back(run)
+        self.runs.take_back(run)?;
+        self.made.change(|made| made.retain(|one| *one != run));
+        Ok(())
     }
 
     fn left_over(&self) -> Result<Vec<RunId>, RunsError> {

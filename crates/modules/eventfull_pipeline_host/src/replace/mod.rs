@@ -36,9 +36,13 @@ pub const WRITTEN_SMALL_MAX: Bytes<u64> = Bytes::new(1 << 20);
 /// - A change begins once its module took the tracks and settings. One that is refused, or whose file is not allowed,
 ///   changes nothing: the job at work goes on, and [ReplacingView::refused] says why.
 /// - The job at work is stopped before the next one begins, so there is never more than one.
+/// - A change that comes while the one before it waits for that stop takes its place once its own module took it. One that
+///   is refused leaves the place to the one before.
 /// - An old result stands until the new one is whole, and is replaced in one call of [Runs::replace]. A new one that does
-///   not become whole is taken back, and the old one stands on.
+///   not become whole is taken back, and the old one stands on. So does one that the runs refuse to put in its place.
 /// - Where nothing older stands, what the first job wrote does, whole or not.
+/// - A result has several runs where its job went on in a new one after its program died. They stand and are replaced
+///   together. A run that broke and was made again is no part of it, and is taken back.
 /// - Changes that follow each other within [CHANGE_WAIT] give one job.
 /// - A change is looked at between two batches of a linked pipeline. One batch that never ends holds it off for ever:
 ///   [ReplacingHandle::stop] still ends that, from another thread. A program never holds a change off.
@@ -48,8 +52,8 @@ pub struct Replacing<R: Runs, P: Programs> {
     shared: Arc<Shared<R, P>>,
     policy: Policy,
     timer: Arc<dyn Timer>,
-    /// The run that counts
-    stands: Option<RunId>,
+    /// The runs that count, oldest first
+    stands: Vec<RunId>,
     /// What the job wrote that ended last; None before one did
     written: Option<Written>,
     /// How the last job ended, or why there was none
@@ -59,9 +63,10 @@ pub struct Replacing<R: Runs, P: Programs> {
 }
 
 impl<R: Runs, P: Programs> Replacing<R, P> {
-    /// Begins with the job `first`, beside the run `old` where a result stands already.
-    pub fn new(old: Option<RunId>, first: Change<R, P>, policy: Policy) -> (Self, ReplacingHandle<R, P>) {
-        let shared = Arc::new(Shared::new(old, first));
+    /// Begins with the job `first`, beside the runs `old` of the result that stands already; none where there is no
+    /// result.
+    pub fn new(old: Vec<RunId>, first: Change<R, P>, policy: Policy) -> (Self, ReplacingHandle<R, P>) {
+        let shared = Arc::new(Shared::new(old.clone(), first));
         let handle = ReplacingHandle(Arc::clone(&shared));
         let replacing = Self {
             shared,
@@ -82,12 +87,13 @@ impl<R: Runs, P: Programs> Replacing<R, P> {
         self
     }
 
-    /// Runs the jobs until one is over and no change waits. Gives the run that stands then, and how the last job ended:
-    /// after one that failed, the run is the old one.
+    /// Runs the jobs until one is over and no change waits. Gives the runs that stand then, and how the last job ended:
+    /// after one that failed, they are the old ones.
     ///
     /// # Errors
     ///
-    /// The first change was refused, the last job did not run, or the runs cannot be changed.
+    /// The first change was refused, the last job did not run, or the runs refused its result.
+    /// [stands](ReplacingView::stands) says what counts then.
     ///
     /// # Panics
     ///
@@ -95,27 +101,37 @@ impl<R: Runs, P: Programs> Replacing<R, P> {
     pub async fn run(mut self) -> Result<Ended, HostError> {
         let mut works = Works { job: None, next: None, ready: None };
         loop {
-            self.shared.show(self.stands, works.waits());
+            self.shared.show(&self.stands, works.waits());
             let event = poll_fn(|cx| works.poll(&self.shared, cx)).await;
-            match self.take_in(&mut works, event)? {
+            match self.take_in(&mut works, event) {
                 Act::Wait => {}
-                Act::Check(change) => works.next = Some(Next::Checks(Box::pin(check(change)))),
+                Act::Check(change) => {
+                    let checks = check(change, Arc::clone(&self.timer), self.policy.patience);
+                    works.next = Some(Next::Checks(Box::pin(checks)));
+                }
                 Act::Begin(checked) => {
-                    self.take_left_over(&checked.runs)?;
-                    let job = begin(checked, &self.policy, Arc::clone(&self.timer))?;
-                    self.shared.show_job(job.handle.clone());
-                    works.job = Some(job);
+                    let left = self.take_left_over(&checked.runs);
+                    match left.and_then(|()| begin(checked, &self.policy, Arc::clone(&self.timer))) {
+                        Ok(job) => {
+                            self.shared.show_job(job.handle.clone());
+                            works.job = Some(job);
+                        }
+                        // a change that came meanwhile may still go on
+                        Err(error) => self.last = Some(Err(error)),
+                    }
                 }
-                Act::Over(ended) => {
-                    self.shared.show(self.stands, None);
-                    return ended;
-                }
+            }
+            // nothing goes on any more: it is over, unless a change came just now
+            if works.is_idle() && self.shared.close() {
+                self.shared.show(&self.stands, None);
+                let stopped = Ended { runs: self.stands.clone(), how: HowOwned::Cancelled };
+                return self.last.take().unwrap_or(Ok(stopped));
             }
         }
     }
 
     /// What follows from `event`.
-    fn take_in<J, C>(&mut self, works: &mut Works<J, C, R, P>, event: Event<J, R, P>) -> Result<Act<R, P>, HostError> {
+    fn take_in<J, C>(&mut self, works: &mut Works<J, C, R, P>, event: Event<J, R, P>) -> Act<R, P> {
         match event {
             Event::News(News::Stop) => {
                 works.next = None;
@@ -127,44 +143,31 @@ impl<R: Runs, P: Programs> Replacing<R, P> {
             Event::News(News::Change(change)) => {
                 self.shared.show_refused(None);
                 if self.begins_at_once(works) {
-                    return Ok(Act::Check(change));
+                    return Act::Check(change);
                 }
                 works.next = Some(Next::Waits {
                     wait: self.timer.sleep_until(self.timer.now().saturating_add(CHANGE_WAIT)),
                     change,
                 });
             }
-            Event::Waited(change) => return Ok(Act::Check(change)),
-            Event::Checked(Ok(checked)) => match &works.job {
-                Some(job) => {
+            Event::Waited(change) => return Act::Check(change),
+            Event::Checked(Ok(checked)) => {
+                if let Some(job) = &works.job {
                     job.handle.stop();
-                    works.ready = Some(checked);
                 }
-                None => return Ok(Act::Begin(checked)),
-            },
+                // in the place of one that did not begin yet
+                works.ready = Some(checked);
+            }
             Event::Checked(Err(error)) => {
                 self.shared.show_refused(Some(sentence(&error)));
                 if works.is_idle() && self.last.is_none() {
                     self.last = Some(Err(error));
                 }
             }
-            Event::Over(job, ended) => {
-                self.settle(&job, ended)?;
-                if let Some(checked) = works.ready.take() {
-                    return Ok(Act::Begin(checked));
-                }
-            }
+            Event::Ready(checked) => return Act::Begin(checked),
+            Event::Over(job, ended) => self.settle(&job, ended),
         }
-        Ok(if works.is_idle() { self.over() } else { Act::Wait })
-    }
-
-    /// Nothing goes on any more: it is over, unless a change came just now.
-    fn over(&mut self) -> Act<R, P> {
-        if !self.shared.close() {
-            return Act::Wait;
-        }
-        let stopped = Ended { run: self.stands, how: HowOwned::Cancelled };
-        Act::Over(self.last.take().unwrap_or(Ok(stopped)))
+        Act::Wait
     }
 
     /// Whether a change begins without a wait for the next one: the first of all, or after a job that wrote much.
@@ -178,39 +181,43 @@ impl<R: Runs, P: Programs> Replacing<R, P> {
         match &self.written {
             Some(written) => works.next.is_none() && written.get() >= WRITTEN_SMALL_MAX,
             // how much an older result holds is not known
-            None => works.next.is_none() && self.stands.is_none(),
+            None => works.next.is_none() && self.stands.is_empty(),
         }
     }
 
     /// Puts the output of `job`, which is over, in the place of the one that stands, or takes it back.
-    fn settle<J>(&mut self, job: &Running<J, R>, ended: Result<Ended, HostError>) -> Result<(), HostError> {
+    fn settle<J>(&mut self, job: &Running<J, R>, ended: Result<Ended, HostError>) {
         self.written = Some(job.runs.written.clone());
-        let (run, is_whole) = match &ended {
-            Ok(ended) => (ended.run, ended.how == HowOwned::Finished),
-            Err(_) => (job.handle.view().run, false),
+        let (runs, is_whole) = match &ended {
+            Ok(ended) => (ended.runs.clone(), ended.how == HowOwned::Finished),
+            Err(_) => (job.handle.view().runs, false),
         };
-        let changed = match (self.stands, run) {
-            (Some(old), Some(new)) if old != new && is_whole => self.replace(&job.runs, old, new),
-            (Some(old), Some(new)) if old != new => job.runs.take_back(new).map_err(HostError::from),
-            (None, Some(new)) => {
-                self.stands = Some(new);
-                Ok(())
-            }
-            _ => Ok(()),
+        // such as one that broke and was made again, or that began for a job which then did not
+        let rest: Vec<RunId> = job.runs.made().into_iter().filter(|run| !runs.contains(run)).collect();
+        let changed = if self.stands.is_empty() {
+            self.stands = runs;
+            Ok(())
+        } else if is_whole && !runs.is_empty() {
+            self.replace(&job.runs, runs)
+        } else {
+            take_back(&job.runs, &runs)
         };
-        // of a job that did not run, its own error is the one to tell, and a change may still come after it
-        let changed = if ended.is_ok() { changed } else { Ok(()) };
-        self.last = Some(ended.map(|ended| Ended { run: self.stands, how: ended.how }));
-        changed
+        let changed = changed.and(take_back(&job.runs, &rest));
+        self.last = Some(match (ended, changed) {
+            (Ok(ended), Ok(())) => Ok(Ended { runs: self.stands.clone(), how: ended.how }),
+            // of a job that did not run, its own error is the one to tell
+            (Err(error), _) | (Ok(_), Err(error)) => Err(error),
+        });
     }
 
-    fn replace(&mut self, runs: &Counting<R>, old: RunId, new: RunId) -> Result<(), HostError> {
-        if let Err(error) = runs.replace(old, new) {
+    /// The runs `new` take the place of those that stand.
+    fn replace(&mut self, runs: &Counting<R>, new: Vec<RunId>) -> Result<(), HostError> {
+        if let Err(error) = runs.replace(&self.stands, &new) {
             // both would count
-            drop(runs.take_back(new));
+            drop(take_back(runs, &new));
             return Err(error.into());
         }
-        self.stands = Some(new);
+        self.stands = new;
         Ok(())
     }
 
@@ -220,8 +227,10 @@ impl<R: Runs, P: Programs> Replacing<R, P> {
             return Ok(());
         }
         for run in runs.left_over()? {
-            if self.stands != Some(run) {
-                runs.take_back(run)?;
+            if !self.stands.contains(&run) {
+                // one that the runs keep, such as one that a person named, stays in view and holds no job back; the next
+                // start of the app finds it again
+                drop(runs.take_back(run));
             }
         }
         Ok(())
@@ -233,6 +242,16 @@ impl<R: Runs, P: Programs> Drop for Replacing<R, P> {
     fn drop(&mut self) {
         self.shared.end();
     }
+}
+
+/// Takes all of `gone` back, also where one of them fails. The first error is the one to tell.
+fn take_back<R: Runs>(runs: &Counting<R>, gone: &[RunId]) -> Result<(), HostError> {
+    let mut all = Ok(());
+    for run in gone {
+        let taken = runs.take_back(*run).map_err(HostError::from);
+        all = all.and(taken);
+    }
+    all
 }
 
 /// Begins the job of `checked`.
@@ -261,7 +280,7 @@ struct Works<J, C, R, P> {
     job: Option<Running<J, R>>,
     /// The newest change
     next: Option<Next<C, R, P>>,
-    /// A change that was checked and begins once the job is over, which was told to stop
+    /// A change that was checked and begins once the job is over, which was told to stop, and no newer change is on its way
     ready: Option<Checked<R, P>>,
 }
 
@@ -276,6 +295,8 @@ enum Event<J, R, P> {
     News(News<R, P>),
     Waited(Change<R, P>),
     Checked(Result<Checked<R, P>, HostError>),
+    /// A checked change may begin
+    Ready(Checked<R, P>),
     Over(Running<J, R>, Result<Ended, HostError>),
 }
 
@@ -284,7 +305,6 @@ enum Act<R, P> {
     Wait,
     Check(Change<R, P>),
     Begin(Checked<R, P>),
-    Over(Result<Ended, HostError>),
 }
 
 impl<J, C, R, P> Works<J, C, R, P> {
@@ -333,7 +353,13 @@ where
                 }
                 self.next = Some(Next::Checks(checks));
             }
-            None => {}
+            None => {
+                if self.job.is_none()
+                    && let Some(checked) = self.ready.take()
+                {
+                    return Poll::Ready(Event::Ready(checked));
+                }
+            }
         }
         Poll::Pending
     }
