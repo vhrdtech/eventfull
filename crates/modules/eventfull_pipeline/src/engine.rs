@@ -4,13 +4,16 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::task::{Context, Poll, ready};
+use std::time::Duration;
 
 use eventfull_feed::{ByTime, EventBatch, News, ReadItems, SampleBatch, WriteItems};
-use eventfull_feed_api::{HowOwned, Input, Late, Position};
+use eventfull_feed_api::{Gap as FeedGap, GapCause, HowOwned, Input, Late, Position};
 use eventfull_pipeline_api::At;
 use eventfull_time::Tick;
 use exact_units::Bytes;
-use ww_tape::{ClockNum, DescribeOwned, ItemNum, Ratio64, SeriesGrid, TrackKindOwned, TrackNum};
+use ww_tape::{
+    ClockNum, DescribeOwned, ItemNum, ItemsOwned, Ratio64, SampleShape, SeriesGrid, TrackDefOwned, TrackKindOwned, TrackNum,
+};
 
 use crate::control::{Control, Now};
 use crate::input::Refusals;
@@ -21,11 +24,21 @@ use crate::{Cause, EVENTS_MAX, Error, Events, Gap, Port, Result, SAMPLES_MAX, Sa
 /// The most the engine holds while it waits for the other inputs.
 pub const HELD_MAX: Bytes<u64> = Bytes::new(64 << 20);
 
+/// The most gaps an output gets where they happen; a store keeps 65,536 of a track. Those after them are put together and
+/// written at its end, so their number is still right.
+const GAPS_MAX: usize = 65_000;
+
+/// The most causes that gaps put together keep apart. More of them go under the last one.
+const CAUSES_MAX: usize = 16;
+
 /// A job at work: it reads the inputs from `R` in order of time, lets the pipeline work batch by batch, and writes what
 /// comes out into `W`.
 ///
 /// The app and a program both run it, over a store or over a feed. It has no thread and waits for nothing: a caller polls
-/// it.
+/// it, also at the time that [wake_at](Self::wake_at) says.
+///
+/// Items that an input lacks are a gap with its number and cause for the pipeline, and for each output that is on. Samples
+/// that go on without a hole in time all the same get none.
 pub struct Engine<R, W> {
     reader: ByTime<R>,
     writer: W,
@@ -41,7 +54,29 @@ pub struct Engine<R, W> {
     /// The switches seen
     switched: u64,
     batch: Batch,
+    /// How long items wait for an input that says nothing; None without a limit
+    wait_max: Option<Duration>,
+    /// When it goes on although no input says anything
+    wake_at: Option<Duration>,
+    /// For each track of the outputs, in their order
+    numbers: Vec<Numbers>,
     over: Option<HowOwned>,
+}
+
+/// The numbers of an output as its writer counts them. [Outputs] counts only what was put, and what gaps left out has
+/// numbers too.
+#[derive(Debug, Default)]
+struct Numbers {
+    /// The number of the next item
+    next: ItemNum,
+    /// How many of those before it were left out
+    left_out: u64,
+    /// The grid of the samples written last
+    grid: Option<SeriesGrid>,
+    /// What was left out and the writer was not told
+    owed: Vec<(GapCause, u64)>,
+    /// How many gaps the writer was told
+    gaps: usize,
 }
 
 /// The largest batches.
@@ -125,6 +160,7 @@ type Written<W> = core::result::Result<(), <W as WriteItems>::Error>;
 impl<R: ReadItems, W: WriteItems> Engine<R, W> {
     /// Runs `job` from `reader` into `writer`. `inputs` say which run each track is of, as the feed's attach does.
     pub fn new(job: Job, inputs: &[Input], reader: R, writer: W, now: impl Now) -> Self {
+        let wait_max = job.wait_max();
         let (work, tracks, outputs, control) = job.parts(now);
         let inputs = tracks.all().filter_map(|track| {
             let input = inputs.iter().find(|input| input.track == track.number())?;
@@ -157,6 +193,9 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
             refusals: RefCell::default(),
             switched: 0,
             batch: Batch { events: EVENTS_MAX, samples: SAMPLES_MAX },
+            wait_max,
+            wake_at: None,
+            numbers: Vec::new(),
             over: None,
         }
     }
@@ -192,7 +231,14 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
         self.writer
     }
 
-    /// Works off one batch at most. Pending wakes the task once there is something to read, or room to write.
+    /// When to poll it again although nothing woke the task, on the clock it was given: items then waited long enough for an
+    /// input that says nothing. Asked after a poll that was pending. None: only the reader or the writer wakes it.
+    pub fn wake_at(&self) -> Option<Duration> {
+        self.wake_at
+    }
+
+    /// Works off one batch at most. Pending wakes the task once there is something to read, or room to write; it does not
+    /// at the time of [wake_at](Self::wake_at), which the caller sees to.
     ///
     /// # Errors
     ///
@@ -202,6 +248,7 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
         if let Some(how) = &self.over {
             return Poll::Ready(Ok(Step::Over(how.clone())));
         }
+        self.wake_at = None;
         ready!(self.writer.poll_room(cx)).map_err(EngineError::Write)?;
         if self.control.is_stopped() {
             return Poll::Ready(self.end(Ok(())).map_err(EngineError::Write));
@@ -210,7 +257,7 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
             self.outputs.switch(on);
         }
         if self.pending.is_none() {
-            match ready!(self.reader.poll_next(cx)).map_err(EngineError::Read)? {
+            match ready!(self.poll_news(cx)).map_err(EngineError::Read)? {
                 Some(news) => {
                     if let News::Define(definition) = &news {
                         self.define(definition).map_err(EngineError::Write)?;
@@ -229,6 +276,29 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
         Poll::Ready(step.map_err(EngineError::Write))
     }
 
+    /// Reads on. What waited longest for a silent input goes on without it.
+    fn poll_news(&mut self, cx: &mut Context<'_>) -> Poll<core::result::Result<Option<News>, R::Error>> {
+        let now = self.control.now();
+        self.reader.set_now(now);
+        loop {
+            // first what is there: an input is silent only when nothing of it is left to read
+            let read = self.reader.poll_next(cx);
+            if read.is_ready() {
+                return read;
+            }
+            let wake_at = self.wait_max.zip(self.reader.waits_since()).map(|(max, since)| since.saturating_add(max));
+            if wake_at.is_none_or(|at| now < at) || !self.reader.give_waited() {
+                self.wake_at = wake_at;
+                return Poll::Pending;
+            }
+        }
+    }
+
+    /// Whether items were given that did not wait for all others, so that what follows may be older than they are.
+    fn is_disordered(&self) -> bool {
+        self.reader.out_of_order() > 0 || self.reader.late() > 0
+    }
+
     /// Passes the clocks on and the maps between them. The tracks that go in, and their types, stay here.
     fn define(&mut self, definition: &DescribeOwned) -> Written<W> {
         match definition {
@@ -239,10 +309,11 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
 
     /// Lets the pipeline work on the next part of what was read.
     fn work_off(&mut self) -> Result<()> {
+        let out_of_order = self.reader.out_of_order().saturating_add(self.reader.late());
+        let is_disordered = self.is_disordered();
         let (Some(mut pending), Some(work)) = (self.pending.take(), self.work.as_mut()) else {
             return Ok(());
         };
-        let out_of_order = self.reader.out_of_order();
         let out = &mut self.outputs;
         let Some(input) = pending.news.track().and_then(|track| self.inputs.get_mut(&track)) else {
             return Err(Error::BadCall {
@@ -256,7 +327,7 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
                 let (events, payload) = events(&pending, batch, self.batch.events, &self.refusals)?;
                 let (count, last) = (events.len(), batch.items.starts.get(pending.done.saturating_add(events.len()).saturating_sub(1)));
                 let first = batch.items.starts.get(pending.done).copied().map(Tick);
-                out.out_of_order = input.until > first;
+                out.out_of_order = is_disordered || input.until > first;
                 control.batch(|| work.events(input.from, events, out)).map_err(|e| e.at(input.first()))?;
                 pending.done = pending.done.saturating_add(count);
                 pending.payload = payload;
@@ -275,7 +346,7 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
                 let end = pending.done.saturating_add(self.batch.samples).min(batch.len());
                 let samples = Samples::of(batch, period, &(pending.done..end));
                 let last = samples.tick(samples.len().saturating_sub(1))?;
-                out.out_of_order = input.until > Some(samples.tick(0)?);
+                out.out_of_order = is_disordered || input.until > Some(samples.tick(0)?);
                 control.batch(|| work.samples(input.from, samples, out)).map_err(|e| e.at(input.first()))?;
                 pending.done = end;
                 input.advance(batch.first_item, end, Some(last));
@@ -287,6 +358,7 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
             News::Gap(lost) => {
                 input.grid = None;
                 out.break_samples();
+                owe(&mut self.numbers, out, lost);
                 let gap = gap(Cause::Lost(lost.cause), Some(lost.items), input);
                 control.batch(|| work.gap(gap, out)).map_err(|e| e.at(input.first()))?;
                 let next = lost.first_item.checked_add(lost.items).unwrap_or(lost.first_item);
@@ -323,14 +395,16 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
     fn flush(&mut self) -> Written<W> {
         self.define_outputs()?;
         self.outputs.flushed();
-        for track in &mut self.outputs.tracks {
+        self.numbers.resize_with(self.outputs.tracks.len(), Numbers::default);
+        for (track, numbers) in self.outputs.tracks.iter_mut().zip(&mut self.numbers) {
             let number = track.def.number;
+            let series = series_of(&track.def);
+            // whether samples lack any is known where they go on
+            if series.is_none() {
+                numbers.write_gaps(number, GAPS_MAX, &mut self.writer)?;
+            }
             for piece in track.pieces.drain(..) {
-                match piece {
-                    Piece::Events(items) => self.writer.push_items(number, &items)?,
-                    Piece::Grid(grid) => self.writer.start_samples(number, grid)?,
-                    Piece::Samples(values) => self.writer.push_values(number, &values)?,
-                }
+                numbers.write(number, series, piece, &mut self.writer)?;
             }
             let (late, told) = track.late;
             if late != told {
@@ -371,8 +445,9 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
         let Some(work) = self.work.take() else {
             return self.end(Ok(()));
         };
+        let is_disordered = self.is_disordered();
         let (control, out) = (&self.control, &mut self.outputs);
-        out.out_of_order = false;
+        out.out_of_order = is_disordered;
         let finished = control.batch(|| work.finish(out));
         self.end(finished)
     }
@@ -393,7 +468,8 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
                 how
             }
         };
-        for track in &self.outputs.tracks {
+        for (track, numbers) in self.outputs.tracks.iter().zip(&mut self.numbers) {
+            numbers.write_gaps(track.def.number, usize::MAX, &mut self.writer)?;
             self.writer.end(track.def.number, &how)?;
         }
         self.over = Some(how.clone());
@@ -403,6 +479,91 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
     /// The tracks that go in.
     pub fn tracks(&self) -> &Tracks {
         &self.tracks
+    }
+}
+
+/// Notes for each output that is on what an input `lost`.
+fn owe(numbers: &mut Vec<Numbers>, out: &Outputs, lost: &FeedGap) {
+    numbers.resize_with(out.tracks.len(), Numbers::default);
+    let tracks = out.tracks.iter().zip(numbers).filter(|(track, _)| out.on(track.output));
+    tracks.for_each(|(_, numbers)| numbers.owe(lost.cause, lost.items));
+}
+
+/// The period of a track of samples, and the numbers of one sample. None for a track of items.
+fn series_of(def: &TrackDefOwned) -> Option<(Ratio64, usize)> {
+    let (TrackKindOwned::Series(grid), ItemsOwned::Numbers { element, .. }) = (&def.kind, &def.items) else {
+        return None;
+    };
+    let lanes = SampleShape::new(*element, grid.channels.0).lanes();
+    let lanes = lanes.and_then(|lanes| usize::try_from(lanes).ok()).filter(|lanes| *lanes > 0);
+    Some((grid.period, lanes.unwrap_or(1)))
+}
+
+impl Numbers {
+    /// Notes `items` that were left out by `cause`.
+    fn owe(&mut self, cause: GapCause, items: u64) {
+        let is_full = self.owed.len() >= CAUSES_MAX;
+        match self.owed.iter_mut().find(|(owed, _)| *owed == cause) {
+            Some((_, owed)) => *owed = owed.saturating_add(items),
+            None if is_full => {
+                if let Some((_, owed)) = self.owed.last_mut() {
+                    *owed = owed.saturating_add(items);
+                }
+            }
+            None => self.owed.push((cause, items)),
+        }
+    }
+
+    /// Tells `writer` what `track` lacks, unless it was told of `gaps_max` gaps.
+    fn write_gaps<W: WriteItems>(&mut self, track: TrackNum, gaps_max: usize, writer: &mut W) -> Written<W> {
+        if self.gaps >= gaps_max {
+            return Ok(());
+        }
+        for (cause, items) in std::mem::take(&mut self.owed) {
+            // past the last number there is no item that could be missing
+            let Some(next) = self.next.checked_add(items).filter(|_| items > 0) else { continue };
+            writer.gap(FeedGap { track, first_item: self.next, items, cause })?;
+            self.next = next;
+            self.left_out = self.left_out.saturating_add(items);
+            self.gaps = self.gaps.saturating_add(1);
+        }
+        Ok(())
+    }
+
+    /// Writes `piece` of `track` under the numbers of the writer. `series` is the period and the numbers of one sample.
+    fn write<W: WriteItems>(&mut self, track: TrackNum, series: Option<(Ratio64, usize)>, piece: Piece, writer: &mut W) -> Written<W> {
+        match piece {
+            Piece::Events(items) => {
+                writer.push_items(track, &items)?;
+                self.advance(items.len());
+            }
+            Piece::Grid(grid) => {
+                let expected = self.grid.zip(series).and_then(|(grid, (period, _))| grid.tick(period, self.next));
+                if expected.is_none_or(|expected| grid.grid_tick > expected) {
+                    self.write_gaps(track, GAPS_MAX, writer)?;
+                } else {
+                    // they go on without a hole
+                    self.owed.clear();
+                }
+                let grid = SeriesGrid {
+                    grid_index: grid.grid_index.saturating_add(self.left_out),
+                    ..grid
+                };
+                writer.start_samples(track, grid)?;
+                self.grid = Some(grid);
+            }
+            Piece::Samples(values) => {
+                writer.push_values(track, &values)?;
+                let lanes = series.map_or(1, |(_, lanes)| lanes);
+                self.advance(values.len().checked_div(lanes).unwrap_or(0));
+            }
+        }
+        Ok(())
+    }
+
+    fn advance(&mut self, items: usize) {
+        let items = u64::try_from(items).unwrap_or(u64::MAX);
+        self.next = self.next.checked_add(items).unwrap_or(self.next);
     }
 }
 

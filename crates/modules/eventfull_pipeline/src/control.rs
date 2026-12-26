@@ -117,6 +117,11 @@ impl Control {
         changed.then(|| state.outputs.iter().map(|(_, on)| *on).collect())
     }
 
+    /// The time now.
+    pub(crate) fn now(&self) -> Duration {
+        self.0.now.now()
+    }
+
     /// Runs `work` as one batch.
     pub(crate) fn batch<T>(&self, work: impl FnOnce() -> T) -> T {
         let since = self.0.now.now();
