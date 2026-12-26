@@ -1,6 +1,8 @@
 //! Samples in, samples and items out: the mean power of IQ over windows.
 
-use eventfull_pipeline::{Gap, Group, Info, Look, Outputs, Pipeline, Planning, Port, Result, Samples, Tracks, failed, iq, items};
+use eventfull_pipeline::{
+    Gap, Group, Info, Look, Outputs, Pipeline, Planning, Port, Result, Samples, Tracks, Window, Windows, failed, iq, items,
+};
 use eventfull_time::Tick;
 use exact_units::units::Item;
 use exact_units::{Count, Range};
@@ -59,11 +61,16 @@ const FULL_SCALE: f64 = 32768.0 * 32768.0;
 
 /// Takes the power of IQ.
 pub struct Level {
-    settings: LevelSettings,
-    /// The window in work: its first tick, its sum of squares and its samples
-    window: Option<(Tick, u64, u32)>,
+    windows: Windows<i16>,
+    gate: Gate,
+}
+
+/// Finds the times above the threshold.
+struct Gate {
+    threshold: f32,
+    /// The time above it that may still go on
     above: Option<(Tick, Above)>,
-    /// The end of the last full window above the threshold
+    /// The end of the last window above it
     until: Option<Tick>,
 }
 
@@ -92,65 +99,67 @@ impl Pipeline for Level {
     }
 
     fn start(settings: LevelSettings, _tracks: &Tracks) -> Result<Self> {
-        Ok(Self { settings, window: None, above: None, until: None })
+        let window = settings.window.get();
+        Ok(Self {
+            windows: Windows::new(window, window)?,
+            gate: Gate { threshold: settings.threshold, above: None, until: None },
+        })
     }
 
     fn samples(&mut self, _from: Port, iq: Samples<'_>, out: &mut Outputs) -> Result<()> {
-        for (at, pair) in iq.values::<i16>()?.as_chunks::<2>().0.iter().enumerate() {
-            let power: u64 = pair.iter().map(|part| u64::from(part.unsigned_abs()).pow(2)).sum();
-            let (start, sum, count) = match self.window {
-                Some(window) => window,
-                None => (iq.tick(at)?, 0, 0),
-            };
-            // at most 2^20 samples of 2^31 each
-            let (sum, count) = (sum.saturating_add(power), count.saturating_add(1));
-            self.window = Some((start, sum, count));
-            if count == self.settings.window.get() {
-                self.window = None;
-                self.level(start, sum, iq.tick(at.saturating_add(1))?, out)?;
-            }
+        for window in self.windows.over(&iq)? {
+            let level = power(window.values);
+            out.sample(LEVEL, window.start, level)?;
+            self.gate.level(&window, level, out)?;
         }
-        let open = self.above.map(|(start, _)| start).or(self.window.map(|(start, ..)| start));
-        if let Some(open) = open {
+        // an item may still begin at the start of what is open
+        let above = self.gate.above.map(|(start, _)| start);
+        if let Some(open) = above.or(self.windows.open()) {
             out.hold(ABOVE, open)?;
         }
         Ok(())
     }
 
     fn gap(&mut self, _gap: Gap, out: &mut Outputs) -> Result<()> {
-        self.window = None;
-        self.end_above(None, out)
+        self.windows.clear();
+        self.gate.end(None, out)?;
+        out.release(ABOVE)
     }
 
     fn finish(mut self, out: &mut Outputs) -> Result<()> {
-        self.end_above(None, out)
+        self.gate.end(None, out)
     }
 }
 
-impl Level {
-    /// A window from `start` to `end` is full.
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_precision_loss,
-        reason = "a level is a rounded number; a sum of 2^51 at most is exact in f64"
-    )]
-    fn level(&mut self, start: Tick, sum: u64, end: Tick, out: &mut Outputs) -> Result<()> {
-        let mean = sum as f64 / f64::from(self.settings.window.get()) / FULL_SCALE;
-        let level = mean as f32;
-        out.sample(LEVEL, start, level)?;
-        if level <= self.settings.threshold {
-            return self.end_above(Some(start), out);
+/// The mean power of `iq`, 1 at full scale.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "a level is a rounded number; a sum of 2^51 at most is exact in f64"
+)]
+fn power(iq: &[i16]) -> f32 {
+    // at most 2^20 samples of 2^31 each
+    let sum: u64 = iq.iter().map(|part| u64::from(part.unsigned_abs()).pow(2)).sum();
+    let samples = iq.len() / 2;
+    (sum as f64 / samples as f64 / FULL_SCALE) as f32
+}
+
+impl Gate {
+    /// `window` has the mean power `level`.
+    fn level(&mut self, window: &Window<'_, i16>, level: f32, out: &mut Outputs) -> Result<()> {
+        if level <= self.threshold {
+            return self.end(Some(window.start), out);
         }
         match &mut self.above {
             Some((_, above)) => above.peak = above.peak.max(level),
-            None => self.above = Some((start, Above { peak: level })),
+            None => self.above = Some((window.start, Above { peak: level })),
         }
-        self.until = Some(end);
+        self.until = Some(window.end);
         Ok(())
     }
 
     /// The power is below the threshold from `at` on; none where nobody knows, after the last full window.
-    fn end_above(&mut self, at: Option<Tick>, out: &mut Outputs) -> Result<()> {
+    fn end(&mut self, at: Option<Tick>, out: &mut Outputs) -> Result<()> {
         let Some((start, above)) = self.above.take() else { return Ok(()) };
         let end = at.or(self.until).ok_or_else(|| failed("A window has no end."))?;
         out.put(ABOVE, start..end, &above)
