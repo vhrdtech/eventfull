@@ -28,9 +28,19 @@ fn run<T>(work: impl Future<Output = T>) -> T {
 }
 
 /// The files `module` writes of `source`; the last step is told by `pace`.
-async fn export(module: &dyn BlockModule, format: &str, files: usize, source: impl BlockSource, pace: Pace<'_>) -> Result<Vec<Vec<u8>>, ExportError> {
+async fn export(
+    module: &dyn BlockModule,
+    format: &str,
+    files: usize,
+    source: impl BlockSource,
+    pace: Pace<'_>,
+) -> Result<Vec<Vec<u8>>, ExportError> {
     let cx = CallContext::local();
-    let order = if format == "sigmf" { order(&trial(), format, "Test") } else { Order { format: format.to_owned(), ..Order::default() } };
+    let order = if format == "sigmf" {
+        order(&trial(), format, "Test")
+    } else {
+        Order { format: format.to_owned(), ..Order::default() }
+    };
     let mut files = vec![Cursor::new(Vec::new()); files];
     let outputs = files.iter_mut().map(|file| -> Box<dyn Output + '_> { Box::new(file) }).collect();
     let mut sources: [Box<dyn BlockSource + '_>; 1] = [Box::new(source)];
@@ -63,7 +73,11 @@ fn long() -> Take {
         vec![(0, first.to_vec().into()), (200_000_000, second.to_vec().into())],
         vec![(400_000_000, first.to_vec().into())],
     ];
-    Take { chunk: 5000, runs, ..Take::of(Parts::Iq, 1, 1_000_000, Vec::<i16>::new()) }
+    Take {
+        chunk: 5000,
+        runs,
+        ..Take::of(Parts::Iq, 1, 1_000_000, Vec::<i16>::new())
+    }
 }
 
 /// A recording in a file, whose track has a file of its own.
@@ -71,7 +85,12 @@ fn on_disk(folder: &Path) -> (PathBuf, StoredTrack) {
     let file = folder.join("run.wwt");
     let store = Arc::new(Store::open(&file, StoreOptions::deterministic()).unwrap());
     let runs = vec![vec![(0, noise().into())]];
-    let take = Take { is_own_file: true, chunk: 5000, runs, ..Take::of(Parts::Iq, 1, 1_000_000, Vec::<i16>::new()) };
+    let take = Take {
+        is_own_file: true,
+        chunk: 5000,
+        runs,
+        ..Take::of(Parts::Iq, 1, 1_000_000, Vec::<i16>::new())
+    };
     let track = take.record(&store);
     (file, track)
 }
@@ -114,6 +133,18 @@ fn two_exports_go_through_one_program_at_once() {
     assert!(one.unwrap() == two.unwrap());
 }
 
+/// A module opens the streams of a feed only when none of its calls runs. Two calls for bytes wait there all the time, so an
+/// attach stood for 5 to 60 s before the program kept them off while a feed opens.
+#[test]
+fn calls_that_wait_keep_no_feed_from_opening() {
+    let bench = started(TRIAL).map(|program| program.with_answer_max(Duration::from_secs(10)));
+    let stretch = |run: i64| vec![(run * 1_000_000, vec![7_i16; 200].into())];
+    let take = Take { runs: (0..12).map(stretch).collect(), ..long() };
+    let (one, two) = (take.in_memory(), take.in_memory());
+    let (one, two) = run(async { futures_lite::future::zip(sigmf(&bench.program, one), sigmf(&bench.program, two)).await });
+    assert_eq!((one.unwrap()[0].len(), two.unwrap()[0].len()), (12 * 400, 12 * 400));
+}
+
 #[test]
 fn a_pruned_recording_fails_unless_it_was_counted() {
     let folder = tempfile::tempdir().unwrap();
@@ -121,7 +152,8 @@ fn a_pruned_recording_fails_unless_it_was_counted() {
     let (of_run, id) = track.run(0);
     track.store.prune_track(of_run, id).unwrap();
     let told = fails_both_ways(&track);
-    assert!(told.contains("a part of the recording was deleted"), "{told}");
+    let range = format!("frames 0 to {}", NUMBERS / 2 - 1);
+    assert!(told.contains("a part of the recording was deleted") && told.contains(&range), "{told}");
     let (frames, missing, ..) = track.shape();
     *missing = *frames;
     let files = writes_both_ways(&track);
@@ -136,11 +168,15 @@ fn a_damaged_block_fails_unless_it_was_counted() {
     let largest = files_in(folder.path()).into_iter().max_by_key(|path| path.metadata().unwrap().len()).unwrap();
     let mut bytes = std::fs::read(&largest).unwrap();
     let middle = bytes.len() / 2;
-    bytes[middle..middle + 64].fill(0x55);
+    bytes[middle] ^= 0x10;
     std::fs::write(&largest, bytes).unwrap();
     track.store = Arc::new(Store::open(&file, StoreOptions::deterministic()).unwrap());
     let told = fails_both_ways(&track);
     assert!(told.contains("a block of the recording is damaged"), "{told}");
+    assert!(
+        told.contains("the recording lacks frames ") && !told.contains("frames 0 to"),
+        "only its own frames: {told}"
+    );
     *track.shape().1 = Some(5000);
     let files = writes_both_ways(&track);
     assert_eq!(files[0].len(), (NUMBERS - 10_000) * 2, "one block of 5000 pairs is left out");
@@ -157,7 +193,11 @@ fn a_stop_ends_the_export_and_the_program_goes_on() {
     let asked = std::cell::Cell::new(0);
     let pace = |_| {
         asked.set(asked.get() + 1);
-        if asked.get() > 3 { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
+        if asked.get() > 3 {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
     };
     let track = long().in_memory();
     let stopped = run(export(&bench.program, "sigmf", 2, track.clone(), &pace));
@@ -222,8 +262,13 @@ fn a_panic_over_blocks_ends_the_program_and_is_told() {
 }
 
 fn ended(error: &ExportError) -> Ended {
-    let ExportError::Call(call) = error else { panic!("not the end of the program: {error:?}") };
-    call.cause().and_then(|cause| cause.downcast_ref::<Ended>()).unwrap_or_else(|| panic!("no word of the end: {call:?}")).clone()
+    let ExportError::Call(call) = error else {
+        panic!("not the end of the program: {error:?}")
+    };
+    call.cause()
+        .and_then(|cause| cause.downcast_ref::<Ended>())
+        .unwrap_or_else(|| panic!("no word of the end: {call:?}"))
+        .clone()
 }
 
 /// The error of the contract reads as before, whichever way the samples go.

@@ -67,12 +67,16 @@ impl Checked<'_> {
         let written = written.unwrap_or_else(|e| panic!("{}: a plain track is refused: {e:?}", self.order.format));
         for stored in STORED.into_iter().filter(|stored| *stored != Stored::I24) {
             for parts in [Parts::Real, Parts::Iq] {
-                self.same_however_cut(&format!("{parts:?} samples of {stored:?}"), &take(stored, parts), |_| {}).await.ok();
+                self.same_however_cut(&format!("{parts:?} samples of {stored:?}"), &take(stored, parts), |_| {})
+                    .await
+                    .ok();
             }
         }
         let scaled = Take { scales: [-3, -6].map(Magnitude::pow10).to_vec(), ..plain.clone() };
         self.same_however_cut("a scale for each run", &scaled, |track| {
-            let ShapeOwned::SampleBlocks { stored, recorded, .. } = &mut track.track.shape else { return };
+            let ShapeOwned::SampleBlocks { stored, recorded, .. } = &mut track.track.shape else {
+                return;
+            };
             (*stored, recorded.is_scaled) = (Stored::F64, true);
         })
         .await
@@ -99,7 +103,12 @@ impl Checked<'_> {
         self.same_however_cut("facts and names at their bounds", &plain, awkward).await.ok();
         self.stopped(&plain.in_memory(), &written).await;
         self.gone(&plain.in_memory()).await;
-        assert_eq!(self.write("a plain track", plain.in_memory()).await, Ok(written), "{}: later the same track", self.order.format);
+        assert_eq!(
+            self.write("a plain track", plain.in_memory()).await,
+            Ok(written),
+            "{}: later the same track",
+            self.order.format
+        );
     }
 
     async fn same_however_cut(&self, case: &str, take: &Take, change: impl Fn(&mut StoredTrack)) -> Answer {
@@ -152,7 +161,11 @@ impl Checked<'_> {
             let asked = Cell::new(0);
             let pace = |_| {
                 asked.set(asked.get() + 1);
-                if asked.get() > stop_at { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
+                if asked.get() > stop_at {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
             };
             let mut sources: [Box<dyn BlockSource>; 1] = [Box::new(track.clone())];
             match self.export(&mut sources, written.len(), &pace).await {
@@ -172,7 +185,10 @@ impl Checked<'_> {
         let (name, calls) = (&self.order.format, self.module.calls());
         let job = api(calls.begin(self.cx, request(&self.order, [&track.track])).await, name).expect("a request the format takes");
         let answered = api(calls.give(self.cx, job, 7).await, name);
-        assert!(matches!(answered, Err(ExportErrorOwned::BadBlock { .. })), "{name}: a call out of its turn: {answered:?}");
+        assert!(
+            matches!(answered, Err(ExportErrorOwned::BadBlock { .. })),
+            "{name}: a call out of its turn: {answered:?}"
+        );
         let answered = api(calls.give(self.cx, job, 0).await, name);
         assert!(answered == Err(ExportErrorOwned::NoJob), "{name}: the export is still there: {answered:?}");
         calls.cancel(self.cx, job).await.unwrap_or_else(|e| panic!("{name}: cancel: {e}"));

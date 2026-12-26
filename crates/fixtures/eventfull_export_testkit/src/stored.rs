@@ -40,7 +40,7 @@ pub struct Take {
     pub codec: Option<Codec>,
     /// Whether the track gets a file of its own.
     pub is_own_file: bool,
-    /// The most samples of a chunk, which is a block of the feed.
+    /// The most frames of a chunk, which is a block of the feed.
     pub chunk: u32,
     /// The runs: the first tick of each stretch, on a clock of 1 GHz, and its numbers. All are of one type.
     pub runs: Vec<Vec<(i64, SampleValues)>>,
@@ -82,7 +82,11 @@ impl Take {
         let element = ElementDesc::of_scalar(scalar, u32::try_from(parts).expect("one or two"));
         let lanes = usize::from(self.channels) * parts;
         let period = Ratio64::new(TICKS * self.rate.den, self.rate.num).expect("a period");
-        let clock = Clock { ticks_per_second: Ratio { num: TICKS, den: 1 }, start: 0, wall_zero: Some(1_763_200_000_000_000_000) };
+        let clock = Clock {
+            ticks_per_second: Ratio { num: TICKS, den: 1 },
+            start: 0,
+            wall_zero: Some(1_763_200_000_000_000_000),
+        };
         let first = self.runs.iter().flatten().next().expect("a stretch of samples").0;
         let grid = FrameGrid::new(clock.ticks_per_second, self.rate, first).expect("a grid");
         let (mut inputs, mut tracks) = (Vec::new(), Vec::new());
@@ -106,7 +110,9 @@ impl Take {
             clock,
             facts: Vec::new(),
             shape: ShapeOwned::SampleBlocks {
-                channels: (0..self.channels).map(|n| ChannelOwned { description: String::new(), ..channel(&format!("CH{n}"), "") }).collect(),
+                channels: (0..self.channels)
+                    .map(|n| ChannelOwned { description: String::new(), ..channel(&format!("CH{n}"), "") })
+                    .collect(),
                 stored: stored(&self.runs[0][0].1),
                 rate: self.rate,
                 first,
@@ -124,6 +130,23 @@ impl Take {
         StoredTrack { track, store: Arc::clone(store), tracks }
     }
 
+    /// Whether the store cut the run into chunks no longer than asked: else a test of any cut would try one.
+    fn assert_cut(&self, store: &Store, track: &StoreTrack, frames: u64) {
+        let reader = store.read_run(track.run).expect("the run reads");
+        let chunks = reader.chain_of(track.id).chunks(track.id).expect("its chunks").len() as u64;
+        assert!(
+            chunks * u64::from(self.chunk) >= frames,
+            "{frames} frames in {chunks} chunks of at most {}",
+            self.chunk
+        );
+    }
+
+    /// The bytes of a frame as it is held in memory.
+    fn frame_bytes(&self) -> usize {
+        let number = self.runs.iter().flatten().next().and_then(|(_, values)| stored(values).size());
+        number.unwrap_or(1) * usize::from(self.channels) * self.parts.count().unwrap_or(1)
+    }
+
     fn write_run(&self, store: &Store, n: usize, run: &[(i64, SampleValues)], def: &TrackDefOwned) -> StoreTrack {
         let record = RunRecordOwned {
             producer: ProducerOwned {
@@ -138,7 +161,11 @@ impl Take {
             aliases: vec![],
             covers_parts: vec![],
         };
-        let options = RunOptions { chunk_items: self.chunk, ..RunOptions::deterministic() };
+        // a series is cut by its bytes, never by its items
+        let options = RunOptions {
+            chunk_bytes: self.chunk as usize * self.frame_bytes(),
+            ..RunOptions::deterministic()
+        };
         let mut writer = store.begin_run(&record, options).expect("a run begins");
         let clock = StoreClock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "host".into());
         writer.add_clock(&clock.expect("a clock")).expect("the first clock");
@@ -152,8 +179,16 @@ impl Take {
             push(&mut series, values).expect("samples");
         }
         drop(series);
-        let track = StoreTrack { number: TrackNum::new(1), run: writer.id(), id: track_def_id(def), first_item: ItemNum::ZERO };
+        let track = StoreTrack {
+            number: TrackNum::new(1),
+            run: writer.id(),
+            id: track_def_id(def),
+            first_item: ItemNum::ZERO,
+        };
         writer.close(CloseAs::Closed).expect("the run closes");
+        let numbers: usize = run.iter().map(|(_, values)| values.len()).sum();
+        let lanes = usize::from(self.channels) * self.parts.count().unwrap_or(1);
+        self.assert_cut(store, &track, (numbers / lanes) as u64);
         track
     }
 }
@@ -249,7 +284,9 @@ impl StoredTrack {
 
     /// The track of input `input`, from the first item wanted on.
     fn from_first(&self, input: usize) -> Result<StoreTrack, SourceError> {
-        let ShapeOwned::SampleBlocks { recorded, .. } = &self.track.shape else { return Err("not recorded blocks".into()) };
+        let ShapeOwned::SampleBlocks { recorded, .. } = &self.track.shape else {
+            return Err("not recorded blocks".into());
+        };
         let (Some(track), Some(wanted)) = (self.tracks.get(input), recorded.inputs.get(input)) else {
             return Err("no such input".into());
         };

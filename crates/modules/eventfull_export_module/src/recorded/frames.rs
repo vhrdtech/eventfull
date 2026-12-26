@@ -41,7 +41,8 @@ impl Frames {
     /// The frames of track `track`, whose shape the kit has checked.
     pub(super) fn new(request: &RequestOwned, track: u16) -> Result<Self> {
         let of = request.tracks.get(usize::from(track));
-        let Some((of, ShapeOwned::SampleBlocks { stored, rate, first, frames, missing, recorded, .. })) = of.map(|of| (of, &of.shape)) else {
+        let Some((of, ShapeOwned::SampleBlocks { stored, rate, first, frames, missing, recorded, .. })) = of.map(|of| (of, &of.shape))
+        else {
             return Err(bad_block(format!("Track {track} does not come in recorded blocks.")));
         };
         let grid = FrameGrid::new(of.clock.ticks_per_second, *rate, *first);
@@ -128,13 +129,22 @@ impl Frames {
         } else {
             self.period.and_then(|period| batch.grid.tick(period, ItemNum::new(start)))
         };
-        let tick = tick.and_then(|tick| tick.checked_add(input.shift)).ok_or_else(|| bad_block("Samples at no time a clock has."))?;
+        let tick = tick
+            .and_then(|tick| tick.checked_add(input.shift))
+            .ok_or_else(|| bad_block("Samples at no time a clock has."))?;
         let goes_on = self.last.is_some_and(|(grid, item)| grid.same_grid(&batch.grid) && item == start);
-        let frame = if goes_on { Some(self.next) } else { self.grid.place(tick, self.next) };
+        let frame = if goes_on {
+            Some(self.next)
+        } else {
+            self.grid.place(tick, self.next)
+        };
         let frame = frame.ok_or_else(|| too_large("The recording is too long to count its frames."))?;
         self.last = Some((batch.grid, end));
         let values = picked(batch.values, &(index(start)..index(end)), &self.picks, scaling);
-        self.stretch(frame, values, end - start)
+        let stretch = self.stretch(frame, values, end - start)?;
+        // it was of the frames before these
+        self.cause = None;
+        Ok(stretch)
     }
 
     /// `values` of `count` frames from `frame` on, and the frames missing before them.
@@ -142,17 +152,19 @@ impl Frames {
         let missing = frame.saturating_sub(self.next);
         self.missing = self.missing.saturating_add(missing);
         if self.missing_said.is_some_and(|said| self.missing > said) {
-            return Err(self.unsaid());
+            return Err(self.unsaid(frame));
         }
-        self.next = frame.checked_add(count).ok_or_else(|| too_large("The recording is too long to count its frames."))?;
+        self.next = frame
+            .checked_add(count)
+            .ok_or_else(|| too_large("The recording is too long to count its frames."))?;
         if let Some(frames) = self.frames.filter(|frames| self.next > *frames) {
             return Err(bad_block(format!("More frames of track {} come than the {frames} the request said.", self.track)));
         }
         Ok(Some(Stretch { track: self.track, missing, first_frame: frame, values }))
     }
 
-    /// Frames are missing that the request did not count.
-    fn unsaid(&self) -> ExportErrorOwned {
+    /// Frames are missing before `frame` that the request did not count.
+    fn unsaid(&self, frame: u64) -> ExportErrorOwned {
         let why = match self.cause {
             Some(GapCause::Damaged) => ": a block of the recording is damaged",
             Some(GapCause::Removed) => ": a part of the recording was deleted",
@@ -161,7 +173,10 @@ impl Frames {
             _ => "",
         };
         let said = self.missing_said.unwrap_or(0);
-        failed(format!("the recording lacks {} frames, more than the {said} known before{why}", self.missing))
+        let (first, last) = (self.next, frame.saturating_sub(1));
+        failed(format!(
+            "the recording lacks frames {first} to {last}, and only {said} were known to be missing{why}"
+        ))
     }
 
     /// How the numbers of `batch` become those of the file, if it is what the request said.
