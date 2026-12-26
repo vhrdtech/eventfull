@@ -66,6 +66,15 @@ jobs:
             . -> target
             fuzz -> target
       - run: just test
+      # MOD-16: the example modules of docs/modules.md, built as programs; their committed shape files are those they write.
+      # Their tests ran with `just test`
+      - name: the shape files of the example modules
+        run: |
+          cargo build -p eventfull_example_reader -p eventfull_example_step
+          cp crates/fixtures/eventfull_example_reader/thermolog_reader.shape target/debug/
+          cp crates/fixtures/eventfull_example_step/smoothing_step.shape target/debug/
+          target/debug/thermolog_reader --check-shape
+          target/debug/smoothing_step --check-shape
 
   windows:
     name: the export modules on Windows

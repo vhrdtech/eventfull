@@ -1,12 +1,15 @@
 //! What a host catches of modules that break the contract.
 
 use core::ops::ControlFlow;
+use core::sync::atomic::{AtomicU32, Ordering};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 
 use eventfull_reader_module::api::{FileHeadOwned, FileInfoOwned, ReaderModuleDyn, RequestOwned as ReadRequest};
 use eventfull_reader_module::value;
-use eventfull_step_module::api::{StepInfoOwned, StepModuleDyn};
+use eventfull_step_module::api::{FindingsOwned, PlanOwned, RequestOwned, StepInfoOwned, StepModuleDyn};
 use eventfull_step_module::tables::JobErrorOwned;
+use eventfull_step_module::{Desk, Module, Result as StepResult, Step, Work, share};
 use eventfull_table_host::{Opening, OwnError, Progress, RowSource, RunError, Stepper, recognise};
 use eventfull_table_testkit::{read_all, run_step};
 use eventfull_table_trial::{CountsSettings, Lie, LyingReaders, LyingSteps, ScaleSettings, faulty_readers, faulty_steps, readers, steps};
@@ -151,4 +154,54 @@ fn a_file_that_got_shorter_is_the_apps_error() {
         opening.found(&mut &whole[..10], &goes_on).await.unwrap_err()
     });
     assert!(matches!(error, RunError::Source(_)), "{error:?}");
+}
+
+/// A step that does its longest work after it said how far it is, and notes what the app was told by then.
+struct LongEnd {
+    told: Arc<AtomicU32>,
+    by_then: Arc<AtomicU32>,
+}
+
+impl Step for LongEnd {
+    fn info(&self) -> StepInfoOwned {
+        StepInfoOwned {
+            settings: vec![],
+            drawn: vec![],
+            ..steps().steps().steps.remove(0)
+        }
+    }
+
+    fn check(&self, _: &RequestOwned) -> StepResult<PlanOwned> {
+        Ok(PlanOwned { tables: vec![], notes: vec![] })
+    }
+
+    fn run(&self, _: RequestOwned, mut desk: Desk) -> Work<StepResult<FindingsOwned>> {
+        let (told, by_then) = (Arc::clone(&self.told), Arc::clone(&self.by_then));
+        Box::pin(async move {
+            desk.numbers(1000).await?;
+            desk.rest(Some(share(0.25))).await;
+            by_then.store(told.load(Ordering::Relaxed), Ordering::Relaxed);
+            Ok(FindingsOwned::default())
+        })
+    }
+}
+
+#[test]
+fn how_far_a_step_is_is_told_before_its_next_piece_of_work() {
+    let (told, by_then) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+    let step = LongEnd { told: Arc::clone(&told), by_then: Arc::clone(&by_then) };
+    let module = Module::new("org.example.steps", "Steps", "1.0.0", "MIT").step(step);
+    let info = &module.steps().steps[0];
+    let request = request(info, vec![]);
+    let cx = CallContext::local();
+    let stepper = Stepper::new(&module, &cx, info);
+    let plan = block_on(stepper.check(&request)).unwrap();
+    let mut sources: [Box<dyn RowSource>; 1] = [Box::new(Some(cells(info.inputs[0].needs.len())))];
+    let pace = |progress: Progress| {
+        told.store(progress.done.map_or(0, |done| done.get()), Ordering::Relaxed);
+        ControlFlow::Continue(())
+    };
+    let mut sink = |_| Ok::<(), OwnError>(());
+    block_on(stepper.run(&request, &plan, &mut sources, &mut sink, &pace)).unwrap();
+    assert_eq!(by_then.load(Ordering::Relaxed), share(0.25).get());
 }
