@@ -300,3 +300,22 @@ fn a_button_turns_the_fine_lines_off() {
     assert!(!h.state().histogram.settings().fine_lines);
     assert!(lines(&h) < with, "fewer shapes without them");
 }
+
+#[test]
+fn the_name_of_a_percentile_at_the_right_end_stays_in_the_plot() {
+    let mut h = harness(Settings::default());
+    let laid = h.state().last.as_ref().and_then(|last| last.plot.as_ref()).expect("drawn");
+    let median = laid.percentiles.first().expect("a percentile").value;
+    let shown = Range { lo: 0.0, hi: median * 1.000_1 };
+    h.state_mut().histogram.settings_mut().shown = Some(shown);
+    h.run_steps(2);
+    let plot = h.state().last.as_ref().expect("drawn").plot_rect;
+    let is_name = |text: &str| text.strip_prefix('p').is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+    let names = h.output().shapes.iter().filter_map(|s| match &s.shape {
+        egui::Shape::Text(text) if is_name(text.galley.text()) => Some(text.visual_bounding_rect()),
+        _ => None,
+    });
+    let names: Vec<Rect> = names.collect();
+    assert_eq!(names.len(), 1, "one percentile is in view: {names:?}");
+    assert!(names.iter().all(|name| name.right() <= plot.right()), "{names:?} in {plot:?}");
+}

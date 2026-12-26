@@ -416,7 +416,8 @@ impl HistogramView {
     }
 }
 
-/// The percentiles in view: a dashed line each, its name in the first row where it has room.
+/// The percentiles in view: a dashed line each, its name in the first row where it has room, left of a line at the
+/// right end.
 fn percentiles(painter: &egui::Painter, theme: &Theme, rect: Rect, plot: &Plot) {
     let ink = theme.colors.ink2;
     let stroke = Stroke::new(theme.sizes.hairline_px, ink);
@@ -426,15 +427,18 @@ fn percentiles(painter: &egui::Painter, theme: &Theme, rect: Rect, plot: &Plot) 
         let x = rect.left() + p.x as f32;
         painter.add(Shape::dashed_line(&[pos2(x, rect.top()), pos2(x, rect.bottom())], stroke, 4.0, 3.0));
         let name = painter.layout_no_wrap(format!("p{}", float(p.q.get() * 100.0, DIGITS)), theme.caption_font(), ink);
-        let row = rows.iter().position(|end| *end < x).unwrap_or(rows.len());
-        let end = x + name.size().x + LABEL_GAP_PX;
+        let width = name.size().x + LABEL_GAP_PX;
+        let left = if x + width > rect.right() { x - width } else { x + LABEL_GAP_PX };
+        let row = rows.iter().position(|end| *end < left).unwrap_or(rows.len());
+        let end = left + width;
         match rows.get_mut(row) {
             Some(last) => *last = end,
             None => rows.push(end),
         }
-        painter.galley(pos2(x + 2.0, rect.top() + 1.0 + row as f32 * name.size().y), name, ink);
+        painter.galley(pos2(left, rect.top() + 1.0 + row as f32 * name.size().y), name, ink);
     }
 }
+
 /// Whether `x`, in points from the plot's left, is in `bar`'s column.
 fn is_over(bar: &Bar, x: f32) -> bool {
     (bar.x.0..=bar.x.1).contains(&f64::from(x))
