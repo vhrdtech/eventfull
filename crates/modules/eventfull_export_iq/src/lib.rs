@@ -23,6 +23,8 @@
 //!
 //! The scale and the unit have no field of their own. They stand in the description, and the check says so before the start.
 //!
+//! `core:sha512` is left out. SigMF does not ask for it, and it would take about as long as the rest of the module's work.
+//!
 //! [SigMF]: https://sigmf.org
 
 mod meta;
@@ -37,7 +39,6 @@ use eventfull_export_module::feed::SampleValues;
 use eventfull_export_module::settings::{Group as _, OriginSettings, read};
 use eventfull_export_module::text::ratio_ends;
 use eventfull_export_module::{BlockFormat, BlockJob, BlockWriting, Result, bad_block, failed, losses, too_large, unfit};
-use sha2::{Digest as _, Sha512};
 
 use meta::Capture;
 
@@ -82,7 +83,6 @@ impl BlockFormat for Iq {
 async fn write(mut job: BlockJob) -> Result<Vec<LossOwned>> {
     let plan = Plan::of(job.request())?;
     let mut data = job.file(0);
-    let mut hash = Sha512::new();
     let (mut captures, mut bytes, mut written) = (Vec::<Capture>::new(), Vec::new(), 0_u64);
     while let Some(stretch) = job.samples().await? {
         if stretch.values.is_empty() {
@@ -97,10 +97,9 @@ async fn write(mut job: BlockJob) -> Result<Vec<LossOwned>> {
         }
         written += (stretch.values.len() / plan.numbers) as u64;
         little_endian(&stretch.values, &mut bytes)?;
-        hash.update(&bytes);
         data.write_all(&bytes).map_err(failed)?;
     }
-    let text = plan.meta(&captures, &hash.finalize());
+    let text = plan.meta(&captures);
     job.file(1).write_all(text.as_bytes()).map_err(failed)?;
     Ok(Vec::new())
 }

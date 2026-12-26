@@ -16,7 +16,6 @@ use eventfull_export_module::feed::SampleValues;
 use eventfull_export_testkit::{StoredTrack, Take, check_blocks, order};
 use futures_lite::future::block_on;
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha512};
 use wire_weaver::CallContext;
 use ww_tape::Magnitude;
 
@@ -96,15 +95,13 @@ fn samples_go_out_as_recorded_with_what_they_are() {
 }
 
 #[test]
-fn the_description_names_the_version_the_hash_and_the_origin() {
-    let Written { data, meta, files, .. } = written(&gaps().in_memory());
+fn the_description_names_the_version_and_the_origin() {
+    let Written { meta, files, .. } = written(&gaps().in_memory());
     let names: Vec<_> = files.iter().map(|file| file.file_name().unwrap().to_str().unwrap()).collect();
     assert_eq!(names, ["take 1.sigmf-data", "take 1.sigmf-meta"], "one name for both, as SigMF asks");
     let global = &meta["global"];
     assert_eq!(global["core:version"], "1.2.6");
     assert_eq!(global["core:num_channels"], 1);
-    let hash: String = Sha512::digest(&data).iter().map(|byte| format!("{byte:02x}")).collect();
-    assert_eq!(global["core:sha512"], hash);
     assert_eq!(global["core:recorder"], "eventfull_export_testkit");
     assert_eq!(global["core:description"], "Bench: \"1\"\nAntenna 1\nBench radio\nChannel 0: CH0");
     assert_eq!(meta["annotations"], json!([]));

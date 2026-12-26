@@ -5534,7 +5534,9 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - The first real format is raw IQ, `sigmf`: `.sigmf-data` in ci8, ci16, ci32, cf32 or cf64, or their real and unsigned forms, and
     `.sigmf-meta` after SigMF 1.2.6 with a capture per unbroken stretch. The element of the track says whether samples are I/Q pairs.
   - The check names before the start what SigMF does not keep: a scale, a unit, a rate that is no exact number.
-  - `eventfull_benchmarks -- export-blocks` measures it against columns, with the peak memory of both programs.
+    It leaves out `core:sha512`, which costs about a quarter of the rate.
+  - Measured with `eventfull_benchmarks -- export-blocks` on a busy laptop, through a confined module: 242 to 415 MB/s, columns 134 to 191.
+    The module holds 16 MiB at most, at 512 MiB and at 2 GiB. Its README has the table.
   - Where: `eventfull_export_api/src/{recorded,grid}.rs`, `eventfull_export_module/src/recorded/`, `eventfull_export_host/src/{blocks.rs,recorded/}`,
     `eventfull_export_program/src/over_link.rs`, `eventfull_export_client/src/program/feed.rs`, `eventfull_export_iq/`.
   - Tested: `eventfull_export_testkit/src/check_blocks.rs`, which every such format passes; `eventfull_export_iq/tests/it/`, read back by the

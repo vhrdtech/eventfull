@@ -2094,7 +2094,6 @@ dependencies = [
  "eventfull_export_testkit",
  "futures-lite",
  "serde_json",
- "sha2",
  "tempfile",
  "wire_weaver",
  "ww_tape",

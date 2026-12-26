@@ -41,6 +41,7 @@ cargo run --release -p eventfull_benchmarks -- store-open SCRATCH
 cargo run --release -p eventfull_benchmarks -- store-open-runs SCRATCH [RUNS]
 cargo run --release -p eventfull_benchmarks -- store-open-file PROJECT
 cargo run --release -p eventfull_benchmarks -- store-open-write COPY-OF-PROJECT
+cargo build --release -p eventfull_export_trial --bin export_trial && cargo run --release -p eventfull_benchmarks -- export-blocks SCRATCH [MIB]
 cargo run --release -p eventfull_benchmarks -- simd
 cargo run --release -p eventfull_benchmarks -- alloc-survey SCRATCH
 DHAT_DIR=OUT CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo run --release -p eventfull_benchmarks --features dhat -- alloc-survey SCRATCH
@@ -103,6 +104,34 @@ bytes almost for free, so `dd` of zeros is no measure of it.
 
 The plain-write lanes use random bytes for that reason. With one piece and no sync until the finish, the pushes take
 2.1 s for 2 GiB and the final sync takes 10 s.
+
+## Exports over recorded blocks
+
+`export-blocks SCRATCH [MIB]` exports a recording of complex i16 through a confined module in its own process (MOD-24), and compares
+the file with the recording. `export_trial` stands beside the binary, built with the same profile. Three ways take turns, over `MIB`
+(512) and four times as many, raw and compressed, the median of three rounds each, with a sync at the end:
+
+- `NoModule`: this process reads the store and writes the file.
+- `Columns`: the format `wav`, whose samples and bytes go by calls.
+- `Blocks`: the format `sigmf`, whose samples go over the feed.
+
+Measured on 26 Dec 2026 on two PCs that were busy, so only the ratios within a row compare. MB/s of samples:
+
+| PC | Recording | No module | Columns | Blocks |
+|---|---|---|---|---|
+| gpd-omarchy (laptop, 24 threads, load 31) | raw, 512 MiB | 750 | 191 | 286 |
+| | raw, 2 GiB | 528 | 134 | 415 |
+| | compressed to 54 %, 512 MiB | 613 | 166 | 348 |
+| | compressed to 54 %, 2 GiB | 465 | 140 | 242 |
+| build-2 (VM, 16 cores, load 53) | raw, 512 MiB | 401 | 105 | 127 |
+| | raw, 2 GiB | 465 | 96 | 142 |
+| | compressed to 54 %, 512 MiB | 325 | 111 | 148 |
+| | compressed to 54 %, 2 GiB | 311 | 104 | 141 |
+
+The loads are those at the end of a run. On build-2 each thread waited for a core about as long as it ran.
+
+The module held 14 to 16 MiB at both lengths, and the app 56 to 88 MiB, the benchmark's own memory included. A SHA-512 of the file, made
+in the module, took the rate on build-2 from 135 to 98 MB/s, so `sigmf` writes none.
 
 ## Event lane
 

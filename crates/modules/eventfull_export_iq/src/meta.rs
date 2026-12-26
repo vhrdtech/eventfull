@@ -22,21 +22,16 @@ pub(crate) struct Capture {
 }
 
 impl Plan {
-    /// The description of a file of `captures` whose bytes have the SHA-512 `hash`.
-    pub(crate) fn meta(&self, captures: &[Capture], hash: &[u8]) -> String {
+    /// The description of a file of `captures`.
+    pub(crate) fn meta(&self, captures: &[Capture]) -> String {
         let dates = ValueSettings { time: TimeForm::Absolute, ..ValueSettings::default() };
         let words = Wording::new(self.clock, dates, DecimalSign::Point).exact();
         let rate = Cell::Ratio { num: self.rate.num.into(), den: self.rate.den };
-        let mut hex = String::with_capacity(hash.len() * 2);
-        for byte in hash {
-            put(&mut hex, format_args!("{byte:02x}"));
-        }
         let mut out = String::from("{\n  \"global\": {\n");
         put(&mut out, format_args!("    \"core:datatype\": \"{}\",\n", self.datatype));
         put(&mut out, format_args!("    \"core:version\": \"{VERSION}\",\n"));
         put(&mut out, format_args!("    \"core:sample_rate\": {},\n", words.text(rate).unwrap_or_default()));
         put(&mut out, format_args!("    \"core:num_channels\": {},\n", self.channels.len()));
-        put(&mut out, format_args!("    \"core:sha512\": \"{hex}\",\n"));
         put(&mut out, format_args!("    \"core:recorder\": {},\n", quoted(&self.program)));
         put(&mut out, format_args!("    \"core:description\": {}\n", quoted(&self.description(&words))));
         out.push_str("  },\n  \"captures\": [");

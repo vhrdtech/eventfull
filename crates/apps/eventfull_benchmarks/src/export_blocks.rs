@@ -148,7 +148,7 @@ impl Recording {
             "host".into(),
         )?)?;
         let def = def(SampleShape::scalar(ElementDesc::of(Element::ComplexI16)), false);
-        let mut series = writer.add_series_track(&def, Tick(0), codec, SeriesChain::Own)?;
+        let mut series = writer.add_series_track(&def, Tick(0), codec, SeriesChain::Shared)?;
         let batches = bytes / (batch.len() * size_of::<i16>());
         for _ in 0..batches {
             series.push_samples(batch)?;

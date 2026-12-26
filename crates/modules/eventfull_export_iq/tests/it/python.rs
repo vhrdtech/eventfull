@@ -4,7 +4,7 @@ use std::process::Command;
 
 use super::{gaps, written};
 
-/// Opens the pair, which checks the hash and the schema, and prints what it read.
+/// Opens the pair, which checks the schema, and prints what it read.
 const READ: &str = "
 import sys
 import sigmf
