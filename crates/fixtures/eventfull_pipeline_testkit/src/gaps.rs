@@ -95,7 +95,12 @@ fn number(first: ItemNum, count: usize) -> ItemNum {
 }
 
 fn lost(track: TrackNum, first_item: ItemNum, count: usize) -> News {
-    News::Gap(Gap { track, first_item, items: wide(count), cause: GapCause::FellBehind })
+    News::Gap(Gap {
+        track,
+        first_item,
+        items: wide(count),
+        cause: GapCause::FellBehind,
+    })
 }
 
 fn wide(count: usize) -> u64 {

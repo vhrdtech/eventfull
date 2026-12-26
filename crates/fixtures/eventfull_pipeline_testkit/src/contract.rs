@@ -86,15 +86,15 @@ pub enum ModuleFault {
 impl fmt::Display for ModuleFault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Shape(error) => write!(f, "no app accepts what the module says about itself: {}", causes(error.as_ref())),
-            Self::Call { call, error } => write!(f, "the module does not answer `{call}`: {}", causes(error.as_ref())),
+            Self::Shape(error) => write!(f, "no app accepts what the module says about itself: {}", causes(&**error)),
+            Self::Call { call, error } => write!(f, "the module does not answer `{call}`: {}", causes(&**error)),
             Self::Answer { call, asked, said } => write!(f, "the module answers `{call}` with {asked}: {said}"),
             Self::Plan(breach) => write!(f, "the plan does not fit what the pipeline says about itself: {breach}"),
             Self::OtherPlan => f.write_str("`start` gives another plan than `check` for the same request"),
             Self::NotPlanned(track) => write!(f, "track {} comes out and was not planned", track.get()),
             Self::OtherTrack(track) => write!(f, "track {} comes out with another definition than planned", track.get()),
             Self::NoTrack(track) => write!(f, "track {} was planned and does not come out", track.get()),
-            Self::Feed(error) => f.write_str(&causes(error.as_ref())),
+            Self::Feed(error) => f.write_str(&causes(&**error)),
             Self::Status(breach) => write!(f, "a status is not of this job: {breach}"),
             Self::Silent { missing, patience } => write!(f, "the module is silent: no {missing} for {patience:?}"),
             Self::Unfinished => f.write_str("every track ended, and the module does not say that the feed is finished"),
@@ -105,9 +105,9 @@ impl fmt::Display for ModuleFault {
 impl Error for ModuleFault {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Shape(error) | Self::Call { error, .. } => Some(error.as_ref()),
+            Self::Shape(error) | Self::Call { error, .. } => Some(&**error),
             Self::Plan(breach) | Self::Status(breach) => Some(breach),
-            Self::Feed(error) => Some(error.as_ref()),
+            Self::Feed(error) => Some(&**error),
             _ => None,
         }
     }
@@ -180,7 +180,14 @@ async fn job_kept(
     let info = described(program, request).await?;
     refusals(program, request).await?;
     let plan = planned(program, request, &info).await?;
-    let output = Output { info, plan, request, defined: BTreeSet::new(), ended: BTreeSet::new(), how: HowOwned::Finished };
+    let output = Output {
+        info,
+        plan,
+        request,
+        defined: BTreeSet::new(),
+        ended: BTreeSet::new(),
+        how: HowOwned::Finished,
+    };
     fed(program, recording, output, patience).await
 }
 
@@ -276,12 +283,7 @@ async fn planned(program: &PipelineProgram, request: &RequestOwned, info: &Pipel
 }
 
 /// Runs the job over the items of `recording`, and gives how it ended.
-async fn fed(
-    program: &PipelineProgram,
-    recording: &Recording,
-    output_of: Output<'_>,
-    patience: Duration,
-) -> Result<HowOwned, ModuleFault> {
+async fn fed(program: &PipelineProgram, recording: &Recording, output_of: Output<'_>, patience: Duration) -> Result<HowOwned, ModuleFault> {
     let cx = CallContext::local();
     let runs = recording.runs(&output());
     let inputs = runs.inputs().expect("the tracks of the recording");

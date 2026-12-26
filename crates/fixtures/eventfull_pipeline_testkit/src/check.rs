@@ -163,7 +163,11 @@ fn difference(one: &Outcome, other: &Outcome) -> Option<String> {
         format!("item {at} of track {label:?} is {:?} and {:?}", a.items.get(at), b.items.get(at))
     } else {
         let at = first_other(&a.samples, &b.samples)?;
-        format!("number {at} of the samples of track {label:?} is {:?} and {:?}", a.samples.get(at), b.samples.get(at))
+        format!(
+            "number {at} of the samples of track {label:?} is {:?} and {:?}",
+            a.samples.get(at),
+            b.samples.get(at)
+        )
     })
 }
 
