@@ -83,8 +83,10 @@ fn a_lane_shows_plain_fields_then_the_answer() {
     assert!(!plain.is_empty(), "nothing waits for the host");
     assert!(!plain.iter().any(|label| label == "shown"), "{plain:?}");
     assert_eq!(errors, 0);
+    assert!(!h.state().timeline.as_ref().expect("timeline").settled(), "a picture waits for the host");
     host.answer("shown");
     settle(&mut h, 8);
+    assert!(h.state().timeline.as_ref().expect("timeline").settled());
     let (labels, errors) = drawn(&h, track);
     assert!(!labels.is_empty(), "drawn");
     assert!(labels.iter().all(|label| label == "shown"), "{labels:?}");

@@ -156,6 +156,11 @@ impl ShownBy {
         self.0.answered.load(Ordering::Acquire)
     }
 
+    /// Whether the host was asked and did not answer yet: a picture of the lane waits for it.
+    pub fn is_asking(&self) -> bool {
+        self.0.kept().is_asking()
+    }
+
     /// The decoder of items of type `ty`, defined in `bundle`, that `plain` shows otherwise.
     pub(super) fn decoder(&self, ty: Option<TypeRefOwned>, bundle: Option<Arc<ApiBundleOwned>>, plain: TrackDecoder) -> Arc<dyn Decoder> {
         let id = self.0.hasher.hash_one(&ty);

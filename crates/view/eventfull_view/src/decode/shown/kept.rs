@@ -63,6 +63,10 @@ impl Kept {
         self.fault.clone()
     }
 
+    pub(super) fn is_asking(&self) -> bool {
+        self.under.is_some()
+    }
+
     pub(super) fn has_failed(&self) -> bool {
         self.fault.is_some()
     }

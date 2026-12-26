@@ -2702,6 +2702,7 @@ checked against the code on 3 Dec 2026.
     speaks the contract of MOD-26.
   - The items a lane wants to draw are gathered and asked for in one call per batch. Answers are kept by the bytes and flags of an item.
   - Drawing never waits: an item without an answer has its plain fields, and the lane is laid out again when the answer is there.
+    `Timeline::settled` is false until then, so a picture waits.
   - The answer gives a lane its labels, colours, severities of items drawn alone, and rows by name; the cards their title, value and rows.
     A group's card has the host's summary of its first 256 items.
   - The first failure ends it: all items have their plain fields again, and the lane's head says `plain fields` with the reason.

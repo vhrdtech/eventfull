@@ -91,6 +91,19 @@ fn plain_fields_show_until_the_answer_is_there() {
 }
 
 #[test]
+fn it_is_asking_until_the_answer_or_a_failure_is_there() {
+    let (host, by, decoder, _) = track();
+    assert!(!by.is_asking(), "nothing is wanted");
+    labels(&*decoder, b"a");
+    assert!(by.is_asking());
+    host.answer(loud);
+    assert!(!by.is_asking());
+    labels(&*decoder, b"b");
+    host.next().1.failed("no");
+    assert!(!by.is_asking());
+}
+
+#[test]
 fn what_is_wanted_meanwhile_goes_in_one_batch() {
     let (host, _by, d, _) = track();
     let items: Vec<Vec<u8>> = (0..ITEMS_MAX + 10).map(|n| format!("item {n}").into_bytes()).collect();

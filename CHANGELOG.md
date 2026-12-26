@@ -16,6 +16,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `eventfull_show_api`: the contract for showing a track's items in batches: label, colour, row, value, card rows, group summary (MOD-26).
 - `Decoders::show_track` shows a track by a script, module or decoder behind `ShowHost`; drawing never waits (TL-375).
+- `Timeline::settled` is false while such a host is asked, so a picture waits for its answer (TL-375).
 - A lane whose host failed shows plain fields, and its head says why (TL-375).
 - `check_steps_but` checks a module whose steps need more than the fewest columns, such as three scans (DATA-9).
 - `combine_scans` makes one curve of repeated scans, with an error at each point and without cosmic rays (DATA-9).

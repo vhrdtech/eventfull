@@ -457,6 +457,11 @@ impl Decoders {
         self.shown.values().map(ShownBy::answered).fold(0, u64::wrapping_add)
     }
 
+    /// Whether an answer of [Self::show_track] is under way: a picture waits for it.
+    pub fn is_asking(&self) -> bool {
+        self.shown.values().any(ShownBy::is_asking)
+    }
+
     /// Whether the items of a track whose items are `items`, of a run whose definitions are `described`, decode by a
     /// decoder made for their run: the caller gives [Self::for_run_track] the run.
     pub fn per_run(&self, items: &ItemsOwned, described: &Described) -> bool {
