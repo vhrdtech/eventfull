@@ -43,6 +43,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `TrackFacts::counts_time` and `TrackInfo::counts_time`: whether a track's clock counts time (DATA-2).
 - `eventfull_dataset::TableWriter` and `write_grid` write tables by rows and grids by tiles into a store (DATA-1).
 - `RunWriter::add_grid_tiles`: a grid track of one time step written a tile at a time (DATA-1).
+- `TableDraft` and `list_tables`: tables of one import are listed by one entry once all are whole, or hidden (DATA-1).
+- `NewTable::replace` and `NewGrid::replace`: a path in use is refused without it, `WriteError::Taken` (DATA-1).
+- `StoredTable::limits`: what the columns of a table may hold, on wire `w1.1` (DATA-1).
+- `StoreWriter::hide` hides a closed run that nothing names (DATA-1).
 - `StoreWriter::edit_paths_made_as`: a run's writer changes paths by what the project holds then (CORE-236).
 - `eventfull_dataset::stored`: the saved description of a table or grid at a path under `data/` (DATA-1).
 - A feed that brings a clock of places is refused, `ClockRefused::Places` (CORE-236).

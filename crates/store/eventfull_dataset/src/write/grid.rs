@@ -19,8 +19,10 @@ pub const GRID_CELLS_MAX: CellCount = CellCount::new(1 << 32);
 /// A grid to write.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewGrid {
-    /// Where it is put: `data/bench/efficiency map`. What is there is replaced, and an undo brings it back.
+    /// Where it is put: `data/bench/efficiency map`.
     pub path: String,
+    /// Take the place of what is at the path, which stays as an older version; without it a path in use is refused.
+    pub replace: bool,
     /// Its axes, 1 to [AXES_MAX], their names unlike each other.
     pub axes: Vec<Axis>,
     /// What its cells say, one number or a complex one each.
@@ -51,8 +53,8 @@ pub fn write_grid(
     new: NewGrid,
     mut cells: impl FnMut(usize, &CellBox) -> Result<Vec<f64>, DatasetError>,
 ) -> Result<EntryRef, DatasetError> {
-    let NewGrid { path, axes, quantities, conditions, note, by, record } = new;
-    let place = Place::new(store, path, &note, by)?;
+    let NewGrid { path, replace, axes, quantities, conditions, note, by, record } = new;
+    let place = Place::new(store, (path, replace), &note, by)?;
     check(&axes, &quantities)?;
     let sides = tiles(&axes);
     let fixed = axes.iter().zip(&sides).map(|(axis, side)| fixed(axis, *side)).collect::<Result<Vec<_>, _>>()?;

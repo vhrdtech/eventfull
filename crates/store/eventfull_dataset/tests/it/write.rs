@@ -7,13 +7,14 @@ use std::path::Path;
 use std::sync::Arc;
 
 use eventfull_core::{
-    Actor, ActorId, ClockKey, Element, PathEditOwned, PathValueOwned, ProducerOwned, PutPathOwned, RemovePathOwned, RunId, RunRecordOwned,
+    Actor, ActorId, ClockKey, Element, PathContentOwned, PathEditOwned, PathValueOwned, ProducerOwned, PutPathOwned, RemovePathOwned,
+    RunId, RunRecordOwned,
 };
 use eventfull_dataset::stored::{DatasetOwned, NOTE_BYTES_MAX};
 use eventfull_dataset::{
     Axis, CellBox, CellCount, Column, ColumnIndex, ColumnKind, Columns, Condition, Conditions, DatasetError, Date, GRID_CELLS_MAX,
     GridSource, NewGrid, NewTable, OpenDataset, Page, Parts, Quantity, ReadPart, RowCount, RowIndex, StoredCells, StoredRows,
-    TEXT_BYTES_MAX, TableSource, TableState, TableWriter, Unit, Values, WriteError, open, write_grid,
+    TEXT_BYTES_MAX, TableDraft, TableSource, TableState, TableWriter, Unit, Values, WholeTable, WriteError, list_tables, open, write_grid,
 };
 use eventfull_store::{CloseAs, RunOptions, Store, StoreOptions};
 use eventfull_time::{Clock, ClockOrigin, Rate, Tick};
@@ -55,6 +56,7 @@ fn conditions() -> Conditions {
 fn new_table(path: &str, columns: Vec<Column>) -> NewTable {
     NewTable {
         path: path.into(),
+        replace: true,
         columns: Columns::new(columns).expect("columns"),
         conditions: conditions(),
         note: "after the repair".into(),
@@ -611,6 +613,87 @@ fn a_table_is_finished_where_it_was_moved_to() {
     assert!(store.project().state().runs[&run].is_closed(), "its rows are kept");
 }
 
+/// What a person changed while the table was written is there after it is whole.
+#[test]
+fn a_note_changed_while_a_table_is_written_stays() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = store(root.path());
+    let mut writer = create(&store, PATH, gain());
+    writer.append(vec![numbers(&[1.0])]).expect("a row");
+    let mut value = store.path_value(PATH).expect("a value");
+    let PathContentOwned::Typed(item) = &mut value.content else {
+        panic!("a dataset")
+    };
+    let DatasetOwned::Table(mut table) = DatasetOwned::from_item(item).expect("read") else {
+        panic!("a table")
+    };
+    table.note = "the probe was loose".into();
+    *item = DatasetOwned::Table(table).to_item().expect("written");
+    store
+        .edit_paths(vec![PathEditOwned::Put(PutPathOwned { path: PATH.into(), value, moved_from: None })])
+        .expect("noted");
+    writer.finish().expect("whole");
+    let OpenDataset::Table(rows) = open(&store, PATH).expect("opens") else {
+        panic!("a table")
+    };
+    assert_eq!((rows.description().note.as_str(), rows.description().rows), ("the probe was loose", Some(1)));
+}
+
+#[test]
+fn a_path_in_use_is_refused_without_replace_and_nothing_changes() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = store(root.path());
+    create(&store, PATH, gain()).finish().expect("whole");
+    let (before, runs_before) = (store.path_value(PATH), runs(&store).len());
+    let taken = DatasetError::Write(WriteError::Taken { path: PATH.into() });
+    let new = NewTable { replace: false, ..new_table(PATH, gain()) };
+    assert_eq!(TableWriter::create(&store, new).map(|w| w.run()), Err(taken.clone()));
+    let new = NewGrid { replace: false, ..new_grid(PATH, small_axes()) };
+    assert_eq!(write_grid(&store, new, |_, _| panic!("no cell is asked for")), Err(taken));
+    assert_eq!((store.path_value(PATH), runs(&store).len()), (before, runs_before));
+}
+
+fn draft(store: &Store, path: &str, cells: &[f64]) -> WholeTable {
+    let mut draft = TableDraft::begin(store, NewTable { replace: false, ..new_table(path, gain()) }).expect("a draft");
+    draft.append(vec![numbers(cells)]).expect("rows");
+    assert_eq!(store.path_value(path), None, "it is listed nowhere");
+    draft.whole("read whole".into()).expect("whole")
+}
+
+fn is_hidden(store: &Store, run: RunId) -> bool {
+    store.project().state().runs[&run].hidden
+}
+
+#[test]
+fn drafts_are_listed_together_by_one_entry_or_hidden() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = store(root.path());
+    let (a, b) = (draft(&store, "data/a", &[1.0, 2.0]), draft(&store, "data/b", &[3.0]));
+    let run = a.run();
+    assert!(list_tables(vec![a, b]).expect("listed").is_some());
+    assert_eq!((stated(&store, "data/a"), stated(&store, "data/b")), (Some(2), Some(1)));
+    assert!(!is_hidden(&store, run));
+
+    // one path that is taken by now keeps the other off the list too
+    let (c, d) = (draft(&store, "data/c", &[1.0]), draft(&store, "data/d", &[1.0]));
+    let hidden = [c.run(), d.run()];
+    create(&store, "data/d", gain()).finish().expect("whole");
+    let taken = DatasetError::Write(WriteError::Taken { path: "data/d".into() });
+    assert_eq!(list_tables(vec![c, d]), Err(taken));
+    assert_eq!(store.path_value("data/c"), None);
+    assert!(hidden.iter().all(|run| is_hidden(&store, *run)));
+
+    // two of one path, a draft that was given up, and none at all
+    let (e, f) = (draft(&store, "data/e", &[1.0]), draft(&store, "data/e", &[1.0]));
+    assert!(list_tables(vec![e, f]).is_err());
+    let given_up = TableDraft::begin(&store, new_table("data/g", gain())).expect("a draft");
+    let run = given_up.run();
+    drop(given_up);
+    assert!(is_hidden(&store, run));
+    assert_eq!(store.path_value("data/g"), None);
+    assert_eq!(list_tables(Vec::new()), Ok(None));
+}
+
 /// What a project does not take is refused before a run is begun.
 #[test]
 fn a_table_that_no_project_keeps_leaves_no_run() {
@@ -640,6 +723,7 @@ fn quantity(name: &str, unit: &str, parts: Parts) -> (Quantity, Parts) {
 fn new_grid(path: &str, axes: Vec<Axis>) -> NewGrid {
     NewGrid {
         path: path.into(),
+        replace: true,
         axes,
         quantities: vec![quantity("efficiency", "%", Parts::One), quantity("gain", "", Parts::Complex)],
         conditions: conditions(),

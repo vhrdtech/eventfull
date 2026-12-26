@@ -1,6 +1,7 @@
 //! Tables and grids written into a store (DATA-1): one run with a clock of rows, its description at the path.
 //!
-//! [TableWriter] writes a table row by row or by blocks, and the table is listed from its first moment. [write_grid] writes
+//! [TableWriter] writes a table row by row or by blocks, and the table is listed from its first moment. [TableDraft] writes
+//! one that [list_tables] lists once it is whole, with the others of its file. [write_grid] writes
 //! a grid a tile at a time, and the grid is listed once it is whole. Nothing here is a second way to store numbers: a
 //! column is a track of the run, a grid's quantity too.
 //!
@@ -39,7 +40,7 @@ use crate::RowCount;
 pub use columns::{MISSING_FLAG, TEXT_BYTES_MAX};
 pub use error::WriteError;
 pub use grid::{GRID_CELLS_MAX, NewGrid, write_grid};
-pub use table::{NewTable, TableWriter};
+pub use table::{NewTable, TableDraft, TableWriter, WholeTable, list_tables};
 
 /// The most rows after its last cell that a table without a column of numbers has: nothing in the file stands for them but
 /// their count, which a reader does not take from a file without a limit.

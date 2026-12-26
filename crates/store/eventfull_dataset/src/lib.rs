@@ -60,4 +60,7 @@ pub use rows::RowSet;
 pub use source::{SCAN_ROWS, TableSource, TableState, scan};
 pub use unit::Unit;
 pub use values::{Cell, Date, Values};
-pub use write::{GRID_CELLS_MAX, MISSING_FLAG, NewGrid, NewTable, TEXT_BYTES_MAX, TableWriter, WriteError, write_grid};
+pub use write::{
+    GRID_CELLS_MAX, MISSING_FLAG, NewGrid, NewTable, TEXT_BYTES_MAX, TableDraft, TableWriter, WholeTable, WriteError, list_tables,
+    write_grid,
+};

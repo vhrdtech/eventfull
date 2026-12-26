@@ -136,6 +136,7 @@ fn write_table(store: &Store, n: u32, rows: u32) -> Result<(), Box<dyn Error>> {
     ];
     let new = NewTable {
         path: path(n),
+        replace: false,
         columns: Columns::new(columns)?,
         conditions: Conditions::new(vec![
             Condition::number("input voltage", 12.0, "V"),

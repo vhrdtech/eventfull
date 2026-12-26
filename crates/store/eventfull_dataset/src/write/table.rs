@@ -4,13 +4,13 @@ use core::fmt;
 use std::ops::Range;
 use std::time::Duration;
 
-use eventfull_core::{Actor, ClockKey, ClockRef, EntryRef, RunId, RunRecordOwned};
+use eventfull_core::{Actor, ClockKey, ClockRef, EntryRef, PathValueOwned, RunId, RunRecordOwned};
 use eventfull_store::{ClockNames, Store, StoreError, WallClock};
 use eventfull_time::{Clock, Tick};
 use ww_tape::ClockNum;
 
 use super::columns::{Tracks, check_cells, definitions, rows_with_cells};
-use super::place::{OpenRun, Place, ROWS_CLOCK, value_of};
+use super::place::{OpenRun, Place, ROWS_CLOCK, check_note, put_all, value_of};
 use super::{ROWS_WITHOUT_CELL_MAX, WriteError};
 use crate::stored::{DatasetOwned, StoredKindOwned, StoredTableOwned};
 use crate::{CellCount, Column, ColumnKind, Columns, Conditions, DatasetError, HeldTable, RowCount, Values};
@@ -24,8 +24,10 @@ const NO_RUN: RunId = RunId { record: [0; 16], nonce: 0 };
 /// A table to write.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewTable {
-    /// Where it is put: `data/bench/efficiency`. What is there is replaced, and an undo brings it back.
+    /// Where it is put: `data/bench/efficiency`.
     pub path: String,
+    /// Take the place of what is at the path, which stays as an older version; without it a path in use is refused.
+    pub replace: bool,
     /// Its columns.
     pub columns: Columns,
     /// What holds for all of it.
@@ -102,12 +104,22 @@ impl fmt::Debug for TableWriter {
 impl TableWriter {
     /// Begin the table `new`: a run for its cells, and its description at the path, so it is listed from now on.
     ///
-    /// Refused: a path that is not under `data/`, or that another writer writes now ([WriteError::Writing]); a note or
+    /// Refused: a path that is not under `data/`, that another writer writes now ([WriteError::Writing]) or that has
+    /// something at it which `new` does not replace ([WriteError::Taken]); a note or
     /// columns longer than a project keeps; a column of times on a clock no run of the project defines, or one that counts
     /// places. A refusal leaves the path as it was.
     pub fn create(store: &Store, new: NewTable) -> Result<Self, DatasetError> {
-        let NewTable { path, columns, conditions, note, by, record } = new;
-        let place = Place::new(store, path, &note, by)?;
+        let table = Self::begin(store, new)?;
+        table
+            .place
+            .put(&table.run, value_of(&DatasetOwned::Table(table.stored.clone()), table.runs.clone())?)?;
+        Ok(table)
+    }
+
+    /// The table `new` with its run, and nothing at its path.
+    fn begin(store: &Store, new: NewTable) -> Result<Self, DatasetError> {
+        let NewTable { path, replace, columns, conditions, note, by, record } = new;
+        let place = Place::new(store, (path, replace), &note, by)?;
         let clocks = clocks_of_times(&store.clock_names(), &columns)?;
         let mut defs = definitions(&columns);
         let tracks: Vec<_> = defs.iter().map(eventfull_store::describe::track_def_id).collect();
@@ -136,7 +148,6 @@ impl TableWriter {
         }
         let options = store.run_options();
         let tracks = Tracks::add(&mut run.writer, &columns, &defs, options.chunk_bytes)?;
-        place.put(&run, value_of(&DatasetOwned::Table(stored.clone()), runs.clone())?)?;
         let wall = options.wall;
         let sealed = wall.now();
         Ok(Self {
@@ -249,7 +260,7 @@ impl TableWriter {
     }
 
     /// Close the run and put the table at its path again, with its rows: it is whole. A table moved meanwhile stays where it
-    /// was moved to. The entry of that.
+    /// was moved to, with the note and the conditions it has by now. The entry of that.
     ///
     /// It does not wait for the disk, as [Self::flush] does: until the system writes the file back, a power failure can take
     /// the last rows, and then the number of rows too.
@@ -259,12 +270,91 @@ impl TableWriter {
     pub fn finish(mut self) -> Result<EntryRef, DatasetError> {
         self.check_whole()?;
         self.seal()?;
-        let Self { tracks, mut run, place, stored, runs, rows, .. } = self;
+        let Self { tracks, mut run, place, rows, .. } = self;
         // a run closes once no handle of a track is out
         drop(tracks);
         run.close()?;
-        place.put_again(&run, value_of(&with_rows(&stored, rows), runs)?)
+        place.put_whole(&run, rows)
     }
+}
+
+/// A table being written that is listed nowhere: an import, whose file may turn out to be damaged at its last line.
+///
+/// Dropped before [list_tables] lists it, its run is hidden: it is never shown, and
+/// [Store::compact](eventfull_store::Store::compact) frees its bytes. Of a project whose process is killed the run stays, closed by
+/// the next open, and no path names it.
+#[derive(Debug)]
+pub struct TableDraft(TableWriter);
+
+impl TableDraft {
+    /// Begin the table `new`. Refused as [TableWriter::create] refuses; [list_tables] asks again whether the path is free.
+    pub fn begin(store: &Store, new: NewTable) -> Result<Self, DatasetError> {
+        let mut table = TableWriter::begin(store, new)?;
+        table.run.set_unlisted(true);
+        Ok(Self(table))
+    }
+
+    /// The run with its cells.
+    pub fn run(&self) -> RunId {
+        self.0.run()
+    }
+
+    /// The rows it has now.
+    pub fn rows(&self) -> RowCount {
+        self.0.rows()
+    }
+
+    /// Add rows at the end, as [TableWriter::append] does.
+    pub fn append(&mut self, cells: Vec<Values>) -> Result<RowCount, DatasetError> {
+        self.0.append(cells)
+    }
+
+    /// Say that all rows are there, and what the note is by now. The disk holds them once this returns.
+    pub fn whole(mut self, note: String) -> Result<WholeTable, DatasetError> {
+        check_note(&note)?;
+        self.0.flush()?;
+        let TableWriter { tracks, mut run, place, mut stored, runs, rows, .. } = self.0;
+        stored.note = note;
+        let value = value_of(&with_rows(&stored, rows), runs)?;
+        // a run closes once no handle of a track is out
+        drop(tracks);
+        run.close()?;
+        Ok(WholeTable { run, place, value })
+    }
+}
+
+/// A table with all its rows that is not listed yet, see [TableDraft].
+pub struct WholeTable {
+    run: OpenRun,
+    place: Place,
+    value: PathValueOwned,
+}
+
+impl fmt::Debug for WholeTable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WholeTable").field("run", &self.run()).finish_non_exhaustive()
+    }
+}
+
+impl WholeTable {
+    /// The run with its cells.
+    pub fn run(&self) -> RunId {
+        self.run.writer.id()
+    }
+}
+
+/// List `tables`, each at its path, by one entry of the first one's actor: all of them or none, and one undo. They are of one
+/// store. The entry; none for no table.
+///
+/// Refused where a path is written or taken by now, as [TableWriter::create] refuses, and for two tables of one path. Then
+/// their runs are hidden.
+pub fn list_tables(mut tables: Vec<WholeTable>) -> Result<Option<EntryRef>, DatasetError> {
+    let all: Vec<_> = tables.iter().map(|table| (&table.place, &table.run, &table.value)).collect();
+    let listed = put_all(&all)?;
+    for table in &mut tables {
+        table.run.set_unlisted(false);
+    }
+    Ok(listed)
 }
 
 fn with_rows(stored: &StoredTableOwned, rows: u64) -> DatasetOwned {

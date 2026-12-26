@@ -1,7 +1,7 @@
 //! Paths changed through the writer of a run (CORE-236): what a producer puts at a path when its run is closed, without the
 //! [Store] at hand.
 
-use eventfull_core::{Actor, CallOwned, EditPathsOwned, EntryRef, PathEditOwned, ProjectModel, RunId};
+use eventfull_core::{Actor, CallOwned, EditPathsOwned, EntryRef, PathEditOwned, ProjectModel, RunId, RunOnly};
 
 use crate::{CallMadeError, RunOptions, Store, StoreError, StoreWriter};
 
@@ -25,6 +25,14 @@ impl StoreWriter {
             CallMadeError::Maker(e) => e,
             CallMadeError::Store(e) => CallMadeError::Store(e),
         })?;
+        self.inner.raise();
+        Ok(at)
+    }
+
+    /// Hide the run, as [Store::delete_run] does, by an entry of the open's own actor: a producer that stops takes back
+    /// what nobody was shown. Refused before it is closed, and once a path or a put names it.
+    pub fn hide(&self) -> Result<EntryRef, StoreError> {
+        let at = self.inner.project.call(CallOwned::DeleteRun(RunOnly { run: self.id() }))?;
         self.inner.raise();
         Ok(at)
     }

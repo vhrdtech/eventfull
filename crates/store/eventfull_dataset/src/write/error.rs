@@ -17,6 +17,11 @@ pub enum WriteError {
         /// The path.
         path: String,
     },
+    /// Something is at this path, and the new one does not say that it replaces it.
+    Taken {
+        /// The path.
+        path: String,
+    },
     /// The path can't have a table or a grid.
     Path {
         /// The path.
@@ -70,6 +75,7 @@ impl fmt::Display for WriteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Writing { path } => write!(f, "{path:?} is being written"),
+            Self::Taken { path } => write!(f, "something is kept at {path:?} already"),
             Self::Path { path, fault: None } => write!(f, "{path:?} is not under data/"),
             Self::Path { path, fault: Some(fault) } => write!(f, "{path:?} is no path of a table: {fault:?}"),
             Self::Gone { path } => write!(f, "{path:?} was removed or replaced while it was written"),
