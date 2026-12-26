@@ -55,6 +55,7 @@ mod open_reads;
 mod overlay;
 mod owners;
 mod paths;
+mod paths_attack;
 mod paths_carry;
 mod paths_typed;
 mod piece_files;
