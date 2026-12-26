@@ -1267,6 +1267,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "egui-phosphor"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f4299551488dddaa8f757727e1eb4ffdaf277ffe6e30b413403468f5ecf4634"
+dependencies = [
+ "egui",
+]
+
+[[package]]
 name = "egui-wgpu"
 version = "0.36.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2319,8 +2328,8 @@ dependencies = [
  "eventfull_export_host",
  "eventfull_export_testkit",
  "eventfull_headless",
- "png",
- "usvg",
+ "png 0.18.1",
+ "usvg 0.51.0",
  "wgpu",
 ]
 
@@ -3566,6 +3575,7 @@ dependencies = [
  "rayon",
  "self_cell",
  "shrink_wrap",
+ "ve_chart_ui",
  "ve_dash",
  "ve_theme",
  "web-time",
@@ -3600,6 +3610,7 @@ dependencies = [
  "libm",
  "shrink_wrap",
  "tempfile",
+ "ve_chart",
  "web-time",
  "wire_weaver_core",
  "ww_api",
@@ -4283,11 +4294,17 @@ dependencies = [
  "byteorder-lite",
  "moxcms",
  "num-traits",
- "png",
+ "png 0.18.1",
  "tiff",
  "zune-core 0.5.4",
  "zune-jpeg 0.5.15",
 ]
+
+[[package]]
+name = "imagesize"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edcd27d72f2f071c64249075f42e205ff93c9a4c5f6c6da53e79ed9f9832c285"
 
 [[package]]
 name = "imagesize"
@@ -4536,6 +4553,17 @@ checksum = "90ceaa75eb0036a32b6b9833962eb18137449e9817e2e586006471925b727fd5"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
+]
+
+[[package]]
+name = "kurbo"
+version = "0.11.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c62026ae44756f8a599ba21140f350303d4f08dcdcc71b5ad9c9bb8128c13c62"
+dependencies = [
+ "arrayvec",
+ "euclid",
+ "smallvec",
 ]
 
 [[package]]
@@ -5468,7 +5496,7 @@ checksum = "839c8299360d2e998bdb106dc0a6cd71dcc5f4df51df1b620361bf50e283cca6"
 dependencies = [
  "bytemuck",
  "color",
- "kurbo",
+ "kurbo 0.13.1",
  "linebender_resource_handle",
  "smallvec",
 ]
@@ -5575,6 +5603,19 @@ name = "plain"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
+
+[[package]]
+name = "png"
+version = "0.17.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "82151a2fc869e011c153adc57cf2789ccb8d9906ce52c0b39a6b5697749d7526"
+dependencies = [
+ "bitflags 1.3.2",
+ "crc32fast",
+ "fdeflate",
+ "flate2",
+ "miniz_oxide 0.8.9",
+]
 
 [[package]]
 name = "png"
@@ -5962,6 +6003,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
+name = "resvg"
+version = "0.45.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a8928798c0a55e03c9ca6c4c6846f76377427d2c1e1f7e6de3c06ae57942df43"
+dependencies = [
+ "log",
+ "pico-args",
+ "rgb",
+ "svgtypes 0.15.3",
+ "tiny-skia",
+ "usvg 0.45.1",
+]
+
+[[package]]
+name = "rgb"
+version = "0.8.53"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47b34b781b31e5d73e9fbc8689c70551fd1ade9a19e3e28cfec8580a79290cc4"
+dependencies = [
+ "bytemuck",
+]
+
+[[package]]
 name = "rmcp"
 version = "3.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6000,6 +6064,12 @@ dependencies = [
  "typeid",
  "unicode-ident",
 ]
+
+[[package]]
+name = "roxmltree"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
 
 [[package]]
 name = "roxmltree"
@@ -6611,11 +6681,21 @@ dependencies = [
 
 [[package]]
 name = "svgtypes"
+version = "0.15.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68c7541fff44b35860c1a7a47a7cadf3e4a304c457b58f9870d9706ece028afc"
+dependencies = [
+ "kurbo 0.11.3",
+ "siphasher",
+]
+
+[[package]]
+name = "svgtypes"
 version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f12b12995e3638c70618c1facb1ce65302f6a6f706b675f07c58a5d7391120e"
 dependencies = [
- "kurbo",
+ "kurbo 0.13.1",
  "siphasher",
 ]
 
@@ -6857,6 +6937,32 @@ dependencies = [
  "quick-error",
  "weezl",
  "zune-jpeg 0.4.21",
+]
+
+[[package]]
+name = "tiny-skia"
+version = "0.11.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83d13394d44dae3207b52a326c0c85a8bf87f1541f23b0d143811088497b09ab"
+dependencies = [
+ "arrayref",
+ "arrayvec",
+ "bytemuck",
+ "cfg-if",
+ "log",
+ "png 0.17.16",
+ "tiny-skia-path 0.11.4",
+]
+
+[[package]]
+name = "tiny-skia-path"
+version = "0.11.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9c9e7fc0c2e86a30b117d0462aa261b72b7a99b7ebd7deb3a14ceda95c5bdc93"
+dependencies = [
+ "arrayref",
+ "bytemuck",
+ "strict-num",
 ]
 
 [[package]]
@@ -7138,22 +7244,44 @@ checksum = "b4ac048d71ede7ee76d585517add45da530660ef4390e49b098733c6e897f254"
 
 [[package]]
 name = "usvg"
+version = "0.45.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "80be9b06fbae3b8b303400ab20778c80bbaf338f563afe567cf3c9eea17b47ef"
+dependencies = [
+ "base64",
+ "data-url",
+ "flate2",
+ "imagesize 0.13.0",
+ "kurbo 0.11.3",
+ "log",
+ "pico-args",
+ "roxmltree 0.20.0",
+ "simplecss",
+ "siphasher",
+ "strict-num",
+ "svgtypes 0.15.3",
+ "tiny-skia-path 0.11.4",
+ "xmlwriter",
+]
+
+[[package]]
+name = "usvg"
 version = "0.51.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df9fda038c83cfdaa2e872e0ca3256df6e5c31961285e316e642520c66d72074"
 dependencies = [
  "data-url",
  "filtra_types",
- "imagesize",
- "kurbo",
+ "imagesize 0.15.0",
+ "kurbo 0.13.1",
  "log",
  "pico-args",
- "roxmltree",
+ "roxmltree 0.21.3",
  "simplecss",
  "siphasher",
  "strict-num",
- "svgtypes",
- "tiny-skia-path",
+ "svgtypes 0.16.2",
+ "tiny-skia-path 0.12.0",
 ]
 
 [[package]]
@@ -7223,12 +7351,12 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 [[package]]
 name = "ve_alloc_count"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#0e2da98ce409f9d23cd70bb5b8fbc7c2406c3846"
+source = "git+https://github.com/vhrdtech/vhrd_egui#d1f0ecc2d1fb594b7fbbf5a25e0cbb79ec9a7a42"
 
 [[package]]
 name = "ve_basics"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#0e2da98ce409f9d23cd70bb5b8fbc7c2406c3846"
+source = "git+https://github.com/vhrdtech/vhrd_egui#d1f0ecc2d1fb594b7fbbf5a25e0cbb79ec9a7a42"
 dependencies = [
  "egui",
  "im_promise",
@@ -7244,16 +7372,27 @@ dependencies = [
 [[package]]
 name = "ve_chart"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#0e2da98ce409f9d23cd70bb5b8fbc7c2406c3846"
+source = "git+https://github.com/vhrdtech/vhrd_egui#d1f0ecc2d1fb594b7fbbf5a25e0cbb79ec9a7a42"
 dependencies = [
  "exact_units",
  "libm",
 ]
 
 [[package]]
+name = "ve_chart_ui"
+version = "0.82.0"
+source = "git+https://github.com/vhrdtech/vhrd_egui#d1f0ecc2d1fb594b7fbbf5a25e0cbb79ec9a7a42"
+dependencies = [
+ "egui",
+ "ve_chart",
+ "ve_i18n",
+ "ve_theme",
+]
+
+[[package]]
 name = "ve_dash"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#0e2da98ce409f9d23cd70bb5b8fbc7c2406c3846"
+source = "git+https://github.com/vhrdtech/vhrd_egui#d1f0ecc2d1fb594b7fbbf5a25e0cbb79ec9a7a42"
 dependencies = [
  "egui",
  "exact_units",
@@ -7265,7 +7404,7 @@ dependencies = [
 [[package]]
 name = "ve_gpu"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#0e2da98ce409f9d23cd70bb5b8fbc7c2406c3846"
+source = "git+https://github.com/vhrdtech/vhrd_egui#d1f0ecc2d1fb594b7fbbf5a25e0cbb79ec9a7a42"
 dependencies = [
  "bytemuck",
  "egui",
@@ -7279,7 +7418,7 @@ dependencies = [
 [[package]]
 name = "ve_i18n"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#0e2da98ce409f9d23cd70bb5b8fbc7c2406c3846"
+source = "git+https://github.com/vhrdtech/vhrd_egui#d1f0ecc2d1fb594b7fbbf5a25e0cbb79ec9a7a42"
 dependencies = [
  "fluent-bundle",
  "intl_pluralrules",
@@ -7292,7 +7431,7 @@ dependencies = [
 [[package]]
 name = "ve_i18n_ftl"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#0e2da98ce409f9d23cd70bb5b8fbc7c2406c3846"
+source = "git+https://github.com/vhrdtech/vhrd_egui#d1f0ecc2d1fb594b7fbbf5a25e0cbb79ec9a7a42"
 dependencies = [
  "fluent-syntax",
 ]
@@ -7300,7 +7439,7 @@ dependencies = [
 [[package]]
 name = "ve_i18n_macros"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#0e2da98ce409f9d23cd70bb5b8fbc7c2406c3846"
+source = "git+https://github.com/vhrdtech/vhrd_egui#d1f0ecc2d1fb594b7fbbf5a25e0cbb79ec9a7a42"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7311,10 +7450,12 @@ dependencies = [
 [[package]]
 name = "ve_theme"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#0e2da98ce409f9d23cd70bb5b8fbc7c2406c3846"
+source = "git+https://github.com/vhrdtech/vhrd_egui#d1f0ecc2d1fb594b7fbbf5a25e0cbb79ec9a7a42"
 dependencies = [
  "egui",
+ "egui-phosphor",
  "log",
+ "resvg",
  "serde_json",
  "ve_basics",
  "ve_i18n",
@@ -8658,6 +8799,12 @@ name = "xml-rs"
 version = "0.8.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
+
+[[package]]
+name = "xmlwriter"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "yoke"

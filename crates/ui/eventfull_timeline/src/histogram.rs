@@ -30,7 +30,7 @@ use eventfull_view::{Highlight, ViewContext, ViewLink, group_digits};
 use ve_theme::segments::{self, Segment, SegmentValue, Segments};
 
 use crate::card::value::ValueCard;
-use crate::input::{ChartTurn, StripTurn};
+use crate::input;
 use crate::theme::Theme;
 
 /// The height of a row of the toolbar.
@@ -224,10 +224,10 @@ impl HistogramView {
         let Some(at) = response.hover_pos() else { return };
         let id = response.id.with("wheel");
         let (zoom, by_px) = if at.y > rect.bottom() {
-            let turn = StripTurn::take(ui, id);
-            (turn.zoom, turn.time_px)
+            let turn = input::strip_turn(ui, id);
+            (turn.zoom, turn.along_px)
         } else {
-            let turn = ChartTurn::take(ui, id, false);
+            let turn = input::chart_turn(ui, id, false);
             (turn.zoom, turn.across_px)
         };
         let (Some(first), Some(last)) = (bins.edges().first(), bins.edges().last()) else {

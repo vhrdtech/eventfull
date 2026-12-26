@@ -4422,6 +4422,7 @@ that model; the new viewer starts here.
   - One `InputMap` for every view of an egui context (`set_input_map`). A key may mean different things in different
     contexts: over a picture or an XY plane every wheel zooms, and only the fast key changes it.
   - Setting a map sets egui's zoom key, for the host's other widgets too.
+  - The key types are `ve_chart`'s (vhrd_egui CHART-3), so the charts of a host take the same keys.
   - Where: `eventfull_view/src/input.rs`; `eventfull_timeline/src/input.rs`; gallery switch "Wheel".
   - Tested: `eventfull_timeline/tests/ui/window.rs` (`under_resolve_s_preset_*`, `a_host_that_goes_back_*`);
     `eventfull_gpu/tests/it/viewer.rs`; `eventfull_view/tests/it/arrange.rs`; `eventfull_gallery/tests/it/viewer.rs`.
@@ -4446,9 +4447,9 @@ that model; the new viewer starts here.
     about the pointer and a sideways wheel scrolls it, under both presets: there are no lanes to scroll across. The preset's along key scrolls
     time either way, its fast key goes five times as far.
   - `InputMap::strips` holds the keys (`StripKeys`), where a gesture may take the plain wheel; a host binds them like
-    the lanes' keys and saves them by `WheelGesture::strip_id`. `StripTurn` gives a host's own strip the same turn.
-  - Where: `eventfull_view/src/input.rs`, `src/arrange/mod.rs` (`strip_wheel`); `eventfull_timeline/src/input.rs`
-    (`StripTurn`), `src/window/mod.rs`.
+    the lanes' keys and saves them by `WheelGesture::strip_id`. `strip_turn` gives a host's own strip the same turn.
+  - Where: `strip_wheel` of `ve_chart`, `StripTurn` of `ve_chart_ui`; `eventfull_timeline/src/input.rs` (`strip_turn`,
+    `move_by_strip`), `src/window/mod.rs`.
   - Tested: `eventfull_timeline/tests/ui/window.rs` (`over_the_ruler_the_plain_wheel_*`);
     `eventfull_view/tests/it/input.rs` (`over_time_s_strips_*`), `tests/it/arrange.rs` (`over_a_strip_*`).
 - ✅ **IX-27 wheel-own-keys**
@@ -4456,7 +4457,8 @@ that model; the new viewer starts here.
     notch over a few frames and takes pinches, for the window, the strips, pictures and the plane.
   - egui keeps every key held during a wheel touch until the touch ends. winit on Wayland starts a touch for a
     high-resolution mouse wheel and never ends it, so one zoom-key turn left the plain wheel zooming over the lanes.
-  - Where: `eventfull_timeline/src/input.rs` (`WheelTurn`, `zoom_factor`, `StripTurn`), `src/window/mod.rs`.
+  - Where: `WheelTurn` of `ve_chart_ui`; `eventfull_timeline/src/input.rs` (`zoom_factor`, `strip_turn`, `chart_turn`),
+    `src/window/mod.rs`.
   - Tested: `eventfull_timeline/tests/ui/window.rs` (`a_wheel_touch_that_never_ends_keeps_no_key_held_once`).
 
 ## Tracks and layout (`TRK`)
