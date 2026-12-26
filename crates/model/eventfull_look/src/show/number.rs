@@ -98,7 +98,13 @@ fn is_second(unit: &DynUnit) -> bool {
 }
 
 /// Writes `q` with its unit: to `digits` significant digits and no finer than it is stored, or to the decimals asked for.
+///
+/// In hex, in binary and for a key it is the stored number, without a unit: 9C4 for 2500 stored millivolts.
 pub(super) fn write_quantity(w: &mut dyn Write, q: &DynQuantity, how: How, digits: u8) -> fmt::Result {
+    let whole = q.value.to_i128();
+    if how == How::Stored || (matches!(how, How::Hex | How::Binary) && whole.is_some()) {
+        return write_number(w, (whole, q.value.to_f64()), how, digits);
+    }
     let (x, digits) = (q.to_f64(), digits.max(1));
     let symbol = q.symbol();
     let known = if q.origin.is_none() { q.unit.to_si_expr() } else { None };
@@ -129,6 +135,9 @@ pub(super) fn write_number(w: &mut dyn Write, (whole, x): (Option<i128>, f64), h
         (How::Hex, Some(whole)) => write!(w, "{}{:X}", minus(whole), whole.unsigned_abs()),
         (How::Binary, Some(whole)) => write!(w, "{}{:b}", minus(whole), whole.unsigned_abs()),
         (How::Places(places), whole) => write_places(w, (whole, x), places),
+        (How::Stored, Some(whole)) => write!(w, "{whole}"),
+        // the shortest digits that read back as the same number
+        (How::Stored, None) => write!(w, "{x:?}"),
         (_, Some(whole)) => write_places(w, (Some(whole), x), 0),
         (_, None) => {
             let (number, _) = lone(x.into(), x.into(), (Decimals::significant(digits), None), &Unit::None);

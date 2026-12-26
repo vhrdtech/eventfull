@@ -16,10 +16,10 @@ use ww_self::{ApiBundleOwned, TypeOwned, ValueOwned, generics, inline};
 pub use error::ShowError;
 
 use self::place::Place;
-use self::text::{Form, Plain, Template, capped, has_names, path_of, write_value};
+use self::text::{Form, Plain, TEXT_CHARS_MAX, Template, VALUE_CHARS_MAX, capped, has_names, path_of, write_value};
 use crate::{Look, LookError, LookFieldOwned, LookOwned, Severity};
 
-/// The most fields of an item that are listed. Those after them are left out.
+/// The most fields of an item that are listed. Those after them are counted.
 const FIELDS_MAX: usize = 1024;
 /// The levels of structs whose fields are listed one by one. A deeper one is a field on one line.
 const DEPTH_MAX: usize = 8;
@@ -29,7 +29,8 @@ const DEPTH_MAX: usize = 8;
 /// A look that names a field which the type lacks was made for another type. Its texts and its rows are not used then:
 /// the items are shown field by field. Its classes and severities still count, by the fields that are there.
 ///
-/// A text has at most 1024 characters, a longer one is cut. Characters of an item that could mislead a person, as a
+/// A text has at most 1024 characters, that of a [ShownField] at most 65 536. A longer one is cut and ends in `..`.
+/// `:x` and `:b` write the stored whole number of a quantity, without its unit. Characters of an item that could mislead a person, as a
 /// change of the direction of writing, are written as escapes.
 #[derive(Debug, Clone)]
 pub struct Shower {
@@ -39,7 +40,8 @@ pub struct Shower {
     texts: Option<Texts>,
     classes: Vec<Rule<u8>>,
     severities: Vec<Rule<Severity>>,
-    fields: Vec<LookFieldOwned>,
+    /// What the look says of fields, each with the path it is listed under.
+    fields: Vec<(String, LookFieldOwned)>,
 }
 
 /// The texts of a look.
@@ -75,10 +77,14 @@ pub struct Shown {
     /// The kind of item it is among those of its track. Empty where the look does not say.
     pub like: String,
     /// What tells it among the items at the same time. Empty where the look does not say.
+    ///
+    /// Its numbers are as they are stored, whatever digits are asked for. One of more than 1024 characters is cut and
+    /// ends in a hash of the whole.
     pub key: String,
-    /// The rows of its details: those of the look, else one for each field.
+    /// The rows of its details: those of the look, else one for each of [fields](Self::fields). Where not every field is
+    /// among these, a last row `..` counts the others.
     pub rows: Vec<ShownRow>,
-    /// Each field that is there with its value, those of nested structs by their path.
+    /// Each field that is there with its value, those of nested structs by their path. The first 1024 of more.
     pub fields: Vec<ShownField>,
 }
 
@@ -117,6 +123,24 @@ pub enum ShownValue {
     Text(String),
     /// Bytes.
     Bytes(Vec<u8>),
+}
+
+/// The fields met on the way through an item, by their paths.
+#[derive(Default)]
+struct Leaves<'a> {
+    listed: Vec<(String, Leaf<'a>)>,
+    /// How many came after [FIELDS_MAX].
+    more: usize,
+}
+
+impl<'a> Leaves<'a> {
+    fn add(&mut self, path: &str, leaf: Leaf<'a>) {
+        if self.listed.len() < FIELDS_MAX {
+            self.listed.push((path.to_owned(), leaf));
+        } else {
+            self.more += 1;
+        }
+    }
 }
 
 /// A field met on the way through an item.
@@ -170,7 +194,8 @@ impl Shower {
         };
         self.classes = look.classes.into_iter().map(|of| Rule::new(&of.field, of.value, of.class)).collect();
         self.severities = look.severities.into_iter().map(|of| Rule::new(&of.field, of.value, of.severity)).collect();
-        self.fields = look.fields;
+        let listed = |told: &LookFieldOwned| known::listed(&self.ty, &path_of(&told.path), &self.bundle);
+        self.fields = look.fields.into_iter().map(|told| (listed(&told), told)).collect();
         if self.knows_all(&texts) {
             self.texts = Some(texts);
         }
@@ -182,7 +207,7 @@ impl Shower {
         let of_texts = whole.into_iter().chain(texts.rows.iter().map(|(_, text)| text)).flat_map(Template::paths);
         let of_rules = self.classes.iter().map(|rule| rule.path.as_slice());
         let of_rules = of_rules.chain(self.severities.iter().map(|rule| rule.path.as_slice()));
-        let told: Vec<_> = self.fields.iter().map(|field| path_of(&field.path)).collect();
+        let told: Vec<_> = self.fields.iter().map(|(_, field)| path_of(&field.path)).collect();
         // each path once: a look may name one field in many texts
         let paths: BTreeSet<&[String]> = of_texts.chain(of_rules).chain(told.iter().map(Vec::as_slice)).collect();
         paths.into_iter().all(|path| known::has(&self.ty, path, &self.bundle))
@@ -259,7 +284,7 @@ impl Shower {
     pub fn show(&self, payload: &[u8], digits: u8) -> Result<Shown, ShowError> {
         let value = self.decode(payload)?;
         let item = self.item(&value);
-        let mut leaves = Vec::new();
+        let mut leaves = Leaves::default();
         list_fields(item, &mut String::new(), 0, &mut leaves);
         let told = self.texts.as_ref();
         let text = |of: fn(&Texts) -> &Template| told.map(|texts| of(texts).text(item, digits)).unwrap_or_default();
@@ -268,7 +293,13 @@ impl Shower {
                 let there = texts.rows.iter().filter(|(_, text)| !text.is_absent(item));
                 there.map(|(name, text)| ShownRow { name: name.clone(), text: text.text(item, digits) }).collect()
             }
-            _ => leaves.iter().map(|(path, leaf)| self.row(path, leaf, digits)).collect(),
+            _ => {
+                let more = (leaves.more > 0).then(|| ShownRow {
+                    name: "..".to_owned(),
+                    text: format!("{} more fields", leaves.more),
+                });
+                leaves.listed.iter().map(|(path, leaf)| self.row(path, leaf, digits)).chain(more).collect()
+            }
         };
         Ok(Shown {
             title: if told.is_some() {
@@ -277,15 +308,15 @@ impl Shower {
                 self.name(&value)
             },
             like: text(|texts| &texts.like),
-            key: text(|texts| &texts.key),
+            key: told.map(|texts| texts.key.key(item)).unwrap_or_default(),
             rows,
-            fields: leaves.into_iter().map(|(path, leaf)| self.field(path, &leaf, digits)).collect(),
+            fields: leaves.listed.into_iter().map(|(path, leaf)| self.field(path, &leaf, digits)).collect(),
         })
     }
 
     /// What the field at a path measures, in plain words. None where the look does not say.
     pub fn about(&self, field: &str) -> Option<&str> {
-        let told = self.fields.iter().find(|told| told.path == field)?;
+        let (_, told) = self.fields.iter().find(|(listed, told)| told.path == field || listed == field)?;
         (!told.about.is_empty()).then_some(told.about.as_str())
     }
 
@@ -324,7 +355,7 @@ impl Shower {
         let item = self.item(value);
         let form = Form::usual(digits);
         let has_fields = matches!(value, ValueOwned::Struct { .. } | ValueOwned::Enum { .. });
-        capped(out, |w| {
+        capped(out, TEXT_CHARS_MAX, |w| {
             if !has_fields || item.quantity().is_some() || item.count().is_some() {
                 return write_value(w, item, form);
             }
@@ -342,8 +373,8 @@ impl Shower {
 
     /// The name of the field at `path`: that of the look, else the path.
     fn field_name(&self, path: &str) -> String {
-        match self.fields.iter().find(|told| told.path == path) {
-            Some(told) => told.name.clone(),
+        match self.fields.iter().find(|(listed, _)| listed == path) {
+            Some((_, told)) => told.name.clone(),
             None if path.is_empty() => "value".to_owned(),
             None => Plain(path).to_string(),
         }
@@ -351,7 +382,7 @@ impl Shower {
 
     fn row(&self, path: &str, leaf: &Leaf<'_>, digits: u8) -> ShownRow {
         let mut text = String::new();
-        capped(&mut text, |w| match leaf {
+        capped(&mut text, TEXT_CHARS_MAX, |w| match leaf {
             Leaf::Variant(name) => write!(w, "{}", Plain(name)),
             Leaf::Value(at) => write_value(w, *at, Form::usual(digits)),
         });
@@ -386,19 +417,16 @@ fn ready(bundle: Arc<ApiBundleOwned>, ty: &TypeOwned) -> Result<Arc<ApiBundleOwn
 }
 
 /// Adds the fields of `at` that are there to `out`, by their paths under `path`.
-fn list_fields<'a>(at: Place<'a>, path: &mut String, depth: usize, out: &mut Vec<(String, Leaf<'a>)>) {
+fn list_fields<'a>(at: Place<'a>, path: &mut String, depth: usize, out: &mut Leaves<'a>) {
     let Some(at) = at.open() else {
         return;
     };
-    if out.len() >= FIELDS_MAX {
-        return;
-    }
     let is_one = at.quantity().is_some() || at.count().is_some() || depth >= DEPTH_MAX;
     match at.value {
         ValueOwned::Struct { .. } if !is_one => {}
-        ValueOwned::Enum { variant, .. } if !is_one => out.push((path.clone(), Leaf::Variant(variant))),
+        ValueOwned::Enum { variant, .. } if !is_one => out.add(path, Leaf::Variant(variant)),
         _ => {
-            out.push((path.clone(), Leaf::Value(at)));
+            out.add(path, Leaf::Value(at));
             return;
         }
     }
@@ -413,7 +441,7 @@ fn list_fields<'a>(at: Place<'a>, path: &mut String, depth: usize, out: &mut Vec
     }
 }
 
-/// The value of a field with its unit. One of several parts is a text, whole, its numbers to `digits` significant digits.
+/// The value of a field with its unit. One of several parts is a text of all its elements, its numbers to `digits` significant digits.
 fn value_of(at: Place<'_>, digits: u8) -> (ShownValue, Option<String>) {
     if let Some(q) = at.quantity() {
         let unit = Plain(&q.symbol()).to_string();
@@ -430,9 +458,7 @@ fn value_of(at: Place<'_>, digits: u8) -> (ShownValue, Option<String>) {
             Some(bytes) => ShownValue::Bytes(bytes),
             None => {
                 let mut text = String::new();
-                // a string takes every write
-                let written = write_value(&mut text, at, Form::usual(digits).in_full());
-                debug_assert!(written.is_ok(), "a string takes every write");
+                capped(&mut text, VALUE_CHARS_MAX, |w| write_value(w, at, Form::usual(digits).in_full()));
                 ShownValue::Text(text)
             }
         },
