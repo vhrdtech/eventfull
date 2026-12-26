@@ -142,7 +142,10 @@ fn flags_and_digits_are_part_of_the_question() {
     host.answer(loud);
     assert!(!d.ready(b"a", 1), "other flags");
     let (ask, reply) = host.next();
-    assert!(matches!(&ask.what, ShowWhat::Items(batch) if batch.items[0].flags == 1), "{ask:?}");
+    assert!(
+        matches!(&ask.what, ShowWhat::Items(batch) if batch.items.first().is_some_and(|i| i.flags == 1)),
+        "{ask:?}"
+    );
     reply.items(ShownBatchOwned { items: vec![loud(b"a")] });
     let digits = Digits::new(5).expect("5 digits, not the default");
     let finer = d.at_digits(digits).expect("of its own digits");

@@ -153,7 +153,7 @@ fn a_property_decodes_by_its_path() {
 
 /// A project of before holds the bundle and the path, so its voltages read as they are.
 #[test]
-fn a_recorded_propertys_values_decode_by_its_runs_bundle() {
+fn the_values_of_a_recorded_property_decode_by_its_runs_bundle() {
     let s = SampleStore::new(1).expect("a store");
     let (run, track) = write_voltages(&s.store, units()).expect("the run");
     let held = s.store.read_run(run).expect("opens");

@@ -231,15 +231,15 @@ mod tests {
     fn a_number_that_is_none_is_marked() {
         let chan = drawn(Between::Held, false, &[(10.0, Some(f64::NAN))], Some(40.0));
         assert_eq!(chan.marks.len(), 1);
-        assert!(chan.points.is_empty());
+        assert_eq!(chan.points, []);
     }
 
     #[test]
     fn columns_hold_the_number_over_an_empty_stretch() {
         let chan = drawn(Between::Held, true, &[(10.1, Some(1.0)), (10.4, Some(3.0)), (50.2, Some(2.0))], Some(80.0));
         let columns: Vec<_> = chan.columns.iter().map(|c| (c.along, c.min, c.max)).collect();
-        assert_eq!(columns[0], (10.5, 1.0, 3.0));
-        assert!(columns.iter().any(|c| *c == (49.5, 3.0, 3.0)), "{columns:?}");
+        assert_eq!(columns.first(), Some(&(10.5, 1.0, 3.0)));
+        assert!(columns.contains(&(49.5, 3.0, 3.0)), "{columns:?}");
         assert_eq!(columns.last(), Some(&(80.0, 2.0, 2.0)));
         assert!(columns.is_sorted_by(|a, b| a.0 < b.0), "{columns:?}");
     }

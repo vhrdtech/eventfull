@@ -141,7 +141,7 @@ impl TrackInfo {
             Some(GraphInfo::Number { .. }) => (None, info.parent.or(info.source)),
             _ => (info.parent, info.source),
         };
-        Self { graph, parent, source, ..info }
+        Self { parent, source, graph, ..info }
     }
 
     /// The lane of the track whose number it graphs; none for any other lane.

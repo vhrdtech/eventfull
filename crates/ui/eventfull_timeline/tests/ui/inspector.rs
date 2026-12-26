@@ -401,7 +401,7 @@ fn voltages(ready: &str) -> Harness<'static, State> {
 
 /// Its path in the run's bundle tells the type, which both tabs show.
 #[test]
-fn a_propertys_type_is_told_by_its_path_on_both_tabs() {
+fn the_type_of_a_property_is_told_by_its_path_on_both_tabs() {
     let mut h = voltages("8 bytes before compression");
     assert!(has(&h, "its value") && has(&h, "i64"), "one row, by the number it is stored as");
     assert!(!has(&h, "does not name the type"));

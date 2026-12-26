@@ -112,7 +112,7 @@ fn every_number_of_a_struct_has_a_graph_and_the_rest_is_told() {
     assert!(!graphs.is_number());
     assert!(graphs.paths.len() < GRAPH_FIELDS_MAX);
     let reads = held.chain_of(track).event_reads(track).expect("events");
-    let first = reads.iter_items(0..1).next().expect("an item").expect("reads").payload.to_vec();
+    let first = reads.iter_items(0..1).next().expect("an item").expect("reads").payload;
     let values: Vec<_> = graphs.paths.iter().map(|p| d.number(&first, 0, p)).collect();
     assert_eq!(values, [Some(5.0), Some(0.5), Some(1.0), Some(-1.0), Some(3.0), Some(4.0)]);
 }

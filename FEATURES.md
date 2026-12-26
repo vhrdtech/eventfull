@@ -2101,8 +2101,8 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_field/src/stream.rs` (`stream_item`, `known_stream`); `eventfull_view/src/decode/mod.rs`,
     `run_bundles.rs`; `SavedType::of_items` in `inspect/type_tree/mod.rs`; `eventfull_timeline/src/widget/reads.rs`; sample `eventfull_samples/src/streams.rs`.
   - Tested: `eventfull_view/src/decode/stream_tests.rs`; `eventfull_timeline/tests/ui/run_decoders.rs`
-    (`a_recorded_streams_values_show_by_its_runs_bundle`, `a_recorded_propertys_values_show_with_their_unit`),
-    `inspector.rs` (`a_propertys_type_is_told_by_its_path_on_both_tabs`).
+    (`a_recorded_streams_values_show_by_its_runs_bundle`, `the_values_of_a_recorded_property_show_with_their_unit`),
+    `inspector.rs` (`the_type_of_a_property_is_told_by_its_path_on_both_tabs`).
   - Open: a filter, rate or histogram has no field for an item that is a number itself.
 - ✅ **TL-94 bins-first-build**
   - `BinCache::set_budget` limits a first build; lanes with tiles pending draw store segments

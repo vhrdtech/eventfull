@@ -345,7 +345,7 @@ fn largest_step(played: &[f32]) -> f32 {
 fn a_wait_at_the_live_edge_dies_away_and_comes_back_without_a_step() {
     let mut r = rig_with(S / 2, PlayerSettings::default());
     r.player.play(Speed::FORWARD);
-    // 0.5 s is 60 steps: ten more play the wait, the hole begins between two callbacks
+    // 0.5 s is 60 steps: ten more reach the live edge, the hole begins between two callbacks
     r.steps(70);
     assert_eq!(r.player.position(), Tick(S / 2 - 1), "the fade is no sound heard");
     r.run.cover_to(S);
