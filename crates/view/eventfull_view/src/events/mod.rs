@@ -63,7 +63,7 @@ pub use rows::{KEY_BYTES_MAX, KEYS_MAX, KeyOf, Keyed, ROWS_MAX, ROWS_WALK_DEFAUL
 pub(crate) use states::known_from;
 pub use states::{STATE_LABEL_MIN_PX, STATE_STEPS_PER_PX_MAX, StateLaneInput, layout_states_into, value_category};
 
-use layers::Part;
+pub(crate) use layers::Part;
 
 /// Neighbours merge when the gap between them is under this, in points.
 pub const MERGE_GAP_PX: f64 = 3.0;

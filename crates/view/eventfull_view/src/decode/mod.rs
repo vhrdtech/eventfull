@@ -91,6 +91,7 @@ mod burst;
 mod cells;
 mod fallback;
 mod fields;
+mod graph;
 mod group;
 mod lacking;
 mod lane;
@@ -126,6 +127,7 @@ use crate::texts::Texts;
 
 pub use burst::{BURST_ENERGY_UNIT, burst_about, burst_type};
 pub use cells::{CELLS_MAX, Cell, CellValue, Cells, WHOLE_CHARS_MAX};
+pub use graph::{ARRAY_GRAPHS_MAX, GRAPH_FIELDS_MAX, GraphFields};
 pub use group::{GROUP_BYTES_MAX, GROUP_ITEMS_MAX, Gaps, Group, GroupItems, GroupKind, Level, SummaryRow};
 pub use lane::{LAST_OF_KIND_BYTES_MAX, LAST_OF_KIND_ITEMS_MAX, LaneDecoder, TOOLTIP_ITEMS_MAX, listed_near};
 pub use looks::{ItemLooks, LOOKS_ITEMS_MAX};
@@ -898,6 +900,30 @@ impl TrackDecoder {
             Chosen::Registered(d) => d.number(payload, flags, path),
             Chosen::Fields(f) => f.number(payload, path),
             Chosen::Bytes => None,
+        }
+    }
+
+    /// The number at `path` of an item as [Self::number], and what it is: its name and its unit.
+    pub fn number_with_unit(&self, payload: &[u8], flags: u32, path: &str) -> Option<(f64, NumberField)> {
+        match &self.chosen {
+            Chosen::Registered(d) => {
+                let x = d.number(payload, flags, path)?;
+                let mut fields = Vec::new();
+                d.numbers(payload, flags, &mut fields);
+                let field = fields.into_iter().find(|f| f.path == path);
+                Some((x, field.unwrap_or_else(|| NumberField::plain(path))))
+            }
+            Chosen::Fields(f) => f.number_with_unit(payload, path),
+            Chosen::Bytes => None,
+        }
+    }
+
+    /// The numbers of the item type that draw as graphs (TRK-9). None for items without a known type, and for a registered
+    /// decoder's: it draws them its own way.
+    pub fn graphs(&self) -> GraphFields {
+        match &self.chosen {
+            Chosen::Fields(f) => f.graphs(),
+            Chosen::Registered(_) | Chosen::Bytes => GraphFields { rest: true, ..GraphFields::default() },
         }
     }
 

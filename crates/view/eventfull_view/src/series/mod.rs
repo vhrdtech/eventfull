@@ -36,6 +36,7 @@ mod cursor;
 mod ease;
 mod edges;
 mod lane_digits;
+mod of_items;
 mod range;
 pub(crate) mod read;
 mod row_ranges;
@@ -70,6 +71,7 @@ pub use bits::{BIT_ROW_GAP_PX, BIT_ROW_MAX_PX, BitRun};
 pub(crate) use cursor::held_values;
 pub use cursor::{CursorReadout, CursorSample, CursorValue, HeldSample, covered_to};
 pub use lane_digits::{LaneDigits, decade_text, worth_text};
+pub use of_items::{Between, ItemNumbers, NumberBlocks, layout_items_into};
 pub use range::{AutoRange, RangeRule, ValueBounds, Widening};
 pub use scale::{
     Digits, DigitsFrom, Extents, FIGURE_SPACE, LOG_DECADES_MAX, NumberWidth, Padding, ROUND_SLACK, ROUND_TENTHS, Round, ValueAxis,
@@ -760,6 +762,17 @@ pub enum Off {
 impl Off {
     /// Every kind, in index order.
     pub const ALL: [Self; 3] = [Self::Above, Self::Below, Self::NotANumber];
+
+    /// Where the sample `x`, not a finite number, is marked.
+    pub(crate) fn of(x: f64) -> Self {
+        if x.is_nan() {
+            Self::NotANumber
+        } else if x > 0.0 {
+            Self::Above
+        } else {
+            Self::Below
+        }
+    }
 
     /// The word for it: "over", "under", "NaN".
     pub fn word(self) -> &'static str {
