@@ -2135,6 +2135,7 @@ version = "0.132.0"
 dependencies = [
  "eventfull_feed",
  "eventfull_feed_api",
+ "eventfull_look",
  "eventfull_pipeline",
  "eventfull_pipeline_client",
  "eventfull_pipeline_program",
@@ -2145,6 +2146,7 @@ dependencies = [
  "futures-lite",
  "shrink_wrap",
  "ww_api",
+ "ww_self",
  "ww_tape",
 ]
 

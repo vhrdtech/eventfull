@@ -409,7 +409,6 @@ fn a_copy_of_a_modules_run_is_a_modules_run() {
     let module = made(StoreSink::for_module(begin(&store, "module"), &[]).expect("a sink"));
     let app = made(StoreSink::for_app(begin(&store, "app"), &[]).expect("a sink"));
     for (first, by_module) in [(module, true), (app, false)] {
-        // the copy, then the copy of the copy
         let (mut store, mut run) = (Arc::clone(&store), first);
         for _ in 0..2 {
             let track = StoreTrack {

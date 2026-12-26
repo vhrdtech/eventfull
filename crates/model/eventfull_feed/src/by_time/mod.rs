@@ -274,7 +274,7 @@ impl<R> ByTime<R> {
     fn give_all(&mut self, number: TrackNum) {
         while self.tracks.get(&number).is_some_and(|t| !t.waiting.is_empty()) {
             let given = self.give_early(number, None);
-            self.out_of_order = self.out_of_order.saturating_add(given.as_ref().map_or(0, items));
+            self.out_of_order = self.out_of_order.saturating_add(given.as_ref().map_or(0, News::items_len));
             self.out.extend(given);
             self.settle(number);
         }
@@ -366,7 +366,7 @@ impl<R> ByTime<R> {
         let news = self.give_early(number, before);
         self.settle(number);
         let news = news?;
-        self.out_of_order = self.out_of_order.saturating_add(items(&news));
+        self.out_of_order = self.out_of_order.saturating_add(news.items_len());
         Some(news)
     }
 
@@ -528,16 +528,6 @@ fn last_tick(batch: &SampleBatch, period: Option<Ratio64>) -> Option<i64> {
 /// The number of the item `i` after `first`.
 fn number(first: ItemNum, i: usize) -> Option<ItemNum> {
     first.checked_add(u64::try_from(i).ok()?)
-}
-
-/// How many items `news` brings.
-fn items(news: &News) -> u64 {
-    let count = match news {
-        News::Events(batch) => batch.items.len(),
-        News::Samples(batch) => batch.len(),
-        _ => 0,
-    };
-    u64::try_from(count).unwrap_or(u64::MAX)
 }
 
 /// The first of `range` that `before` does not hold for, where it holds up to some place and not after it.

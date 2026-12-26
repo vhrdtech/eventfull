@@ -59,8 +59,17 @@ pub fn failed(cause: impl core::fmt::Display) -> Error {
     Error::failed(cause.to_string())
 }
 
-/// What the code of [items!] names.
+/// What the code of [items!] names, and what the crates that run a pipeline share.
 #[doc(hidden)]
 pub mod private {
+    use std::any::Any;
+
     pub use ww_version::WireVersion;
+
+    /// What a panic of the author's code said.
+    pub fn said(panic: &(dyn Any + Send)) -> &str {
+        let text = panic.downcast_ref::<&str>().copied();
+        let text = text.or_else(|| panic.downcast_ref::<String>().map(String::as_str));
+        text.unwrap_or("it did not say why")
+    }
 }

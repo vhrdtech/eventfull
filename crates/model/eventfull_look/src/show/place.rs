@@ -46,20 +46,18 @@ impl<'a> Place<'a> {
 
     /// The value as a quantity, where its type is one: a number with its unit.
     pub(super) fn quantity(self) -> Option<DynQuantity> {
-        let ty = self.ty.filter(|ty| matches!(ty, TypeOwned::Struct(_)))?;
-        if matches!(self.value, ValueOwned::Opaque(_)) {
-            return None;
-        }
-        DynQuantity::from_value(self.value, ty, self.bundle)
+        DynQuantity::from_value(self.value, self.structure()?, self.bundle)
     }
 
     /// The value as an index or a sequence number, where its type is one.
     pub(super) fn count(self) -> Option<DynCount> {
-        let ty = self.ty.filter(|ty| matches!(ty, TypeOwned::Struct(_)))?;
-        if matches!(self.value, ValueOwned::Opaque(_)) {
-            return None;
-        }
-        DynCount::from_value(self.value, ty, self.bundle)
+        DynCount::from_value(self.value, self.structure()?, self.bundle)
+    }
+
+    /// Its type, where that is a struct and the value was read by it.
+    fn structure(self) -> Option<&'a TypeOwned> {
+        let is_read = !matches!(self.value, ValueOwned::Opaque(_));
+        self.ty.filter(|ty| is_read && matches!(ty, TypeOwned::Struct(_)))
     }
 
     /// The value in an option that has one and in a result that is right. None where it is absent.

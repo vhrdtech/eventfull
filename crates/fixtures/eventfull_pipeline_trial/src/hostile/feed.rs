@@ -264,7 +264,7 @@ fn swollen(form: &TrackForm) -> Result<SupplyBlock, Failure> {
 
 /// Two blocks of samples, the second on the grid of the first unless it lies.
 fn samples(form: &TrackForm, lie: Lie) -> Result<Vec<SupplyBlock>, Failure> {
-    let period = i64::try_from(PERIOD)?;
+    let period = i64::try_from(PERIOD.parts().0)?;
     let second = i64::try_from(SAMPLES)?.checked_mul(period).ok_or("a time too late")?;
     let first_grid = SeriesGrid::start(0, 0, Magnitude::ONE);
     let second_grid = if lie == Lie::OffTheGrid {

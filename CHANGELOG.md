@@ -29,7 +29,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_pipeline_host`: `Linked` runs a pipeline on a thread or in short turns, `Remote` in a program (MOD-20).
 - `Runs` in `eventfull_feed` and `StoreRuns` in `eventfull_feed_store`: a job's input tracks and output run (MOD-20).
 - `eventfull_look`: how items of a type are shown, as data that travels with a module (MOD-21).
-- A run keeps the look of each output's items, so its file shows them without the module: `RunLook`, `RunWriter::typed_item` (MOD-21).
+- A run keeps the look of each output, so its file shows items without the module: `RunLook`, `RunWriter::typed_item` (MOD-21).
 - `Decoders::for_run_def` and `for_described_def` show a track by its own output's look, after a registered decoder (MOD-21).
 - `StoreSink` takes a look of its own run as a typed item; a feed still carries none (MOD-21).
 - An output whose look has severities flags its items: lanes draw errors red, warnings amber, at any zoom (MOD-21).
@@ -357,7 +357,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
-- `stop` ends a pipeline program's job that waits for a silent live input (MOD-20).
+- `items!` names a type by its public path, so items of a private module show by look and fields (MOD-18).
+- `stop` ends a pipeline program's job that waits for a silent input (MOD-20).
 - A pipeline program cannot put out a track it did not plan, or hang a job before its feed (MOD-20).
 - A track whose output states no look no longer takes the look of another output of its type (MOD-21).
 - A linked job whose looks cannot be kept leaves no empty run behind (MOD-21).

@@ -34,6 +34,16 @@ pub enum News {
 }
 
 impl News {
+    /// How many items or samples it brings.
+    pub fn items_len(&self) -> u64 {
+        let count = match self {
+            Self::Events(batch) => batch.items.len(),
+            Self::Samples(batch) => batch.len(),
+            _ => 0,
+        };
+        u64::try_from(count).unwrap_or(u64::MAX)
+    }
+
     /// The items of `chunk` from `from` on: a sealed chunk of the track of `form`, as a store holds it. The chunk is not
     /// trusted.
     pub fn of_chunk(form: &TrackForm, from: ItemNum, chunk: &[u8]) -> Result<Self, Wrong> {
