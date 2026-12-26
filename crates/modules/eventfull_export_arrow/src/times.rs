@@ -1,9 +1,7 @@
 //! Ticks of a clock as nanoseconds.
 
+use core::time::Duration;
 use eventfull_export_module::api::{Clock, Ratio};
-
-/// Nanoseconds in a second.
-const NANOS: u128 = 1_000_000_000;
 
 /// The times of one run.
 #[derive(Debug, Clone, Copy)]
@@ -20,7 +18,7 @@ pub(crate) struct Times {
 impl Times {
     pub(crate) fn of(clock: Clock) -> Self {
         let Ratio { num, den } = clock.ticks_per_second;
-        let (nanos, ticks) = (NANOS * u128::from(den), u128::from(num));
+        let (nanos, ticks) = (Duration::from_secs(1).as_nanos() * u128::from(den), u128::from(num));
         let common = gcd(nanos, ticks).max(1);
         // a product of 30 and 64 bits, and a number of 64 bits
         let part = |value: u128| i128::try_from(value / common).unwrap_or(i128::MAX);
@@ -42,6 +40,7 @@ impl Times {
     }
 
     /// `ticks` in nanoseconds, a half rounded up; none where they are beyond 64 bits.
+    // spirit-level: allow(exact-units-quantity) Arrow's columns take plain i64 nanoseconds, exact_units has no i128 to compute in
     fn nanos(&self, ticks: i128) -> Option<i64> {
         let twice = ticks.checked_mul(self.num)?.checked_mul(2)?.checked_add(self.den)?;
         i64::try_from(twice.div_euclid(self.den.checked_mul(2)?)).ok()
