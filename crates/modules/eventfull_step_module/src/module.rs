@@ -150,6 +150,7 @@ impl StepModule for Module {
 }
 
 #[cfg(test)]
+#[expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
 mod tests {
     use eventfull_step_api::{
         FindingsOwned, InputColumnOwned, InputInfoOwned, InputOwned, OutputColumnOwned, OutputOwned, PlanOwned, Relation, RequestOwned,

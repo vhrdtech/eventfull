@@ -49,7 +49,6 @@ eventfull_step_module = { git = "https://github.com/vhrdtech/eventfull" }
 eventfull_table_program = { git = "https://github.com/vhrdtech/eventfull" }
 exact_units = { git = "https://github.com/romixlab/exact_units", default-features = false, features = ["std", "shrink_wrap", "counting"] }
 shrink_wrap = { git = "https://github.com/romixlab/shrink_wrap", default-features = false, features = ["std"] }
-wire_weaver = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false, features = ["std"] }
 ww_api = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false, features = ["std"] }
 
 [dev-dependencies]

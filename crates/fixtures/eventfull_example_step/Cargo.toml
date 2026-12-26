@@ -24,7 +24,6 @@ eventfull_table_program = { workspace = true }
 # the unit and the range of the setting
 exact_units = { workspace = true, features = ["std", "shrink_wrap", "counting"] }
 shrink_wrap = { workspace = true, features = ["std"] }
-wire_weaver = { workspace = true, features = ["std"] }
 ww_api = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
