@@ -1,0 +1,128 @@
+//! What the type of the items has, asked before any item is there.
+
+use std::collections::{BTreeSet, HashSet};
+
+use ww_self::visit::{self, Visit};
+use ww_self::{ApiBundleOwned, FieldsOwned, ItemEnumOwned, ItemStructOwned, TypeOwned};
+
+use super::place::{field_type, inline};
+
+/// Whether some item of type `ty` has a field at `path`: of any variant, and any place in a list.
+pub(super) fn has(ty: &TypeOwned, path: &[String], bundle: &ApiBundleOwned) -> bool {
+    let mut at = vec![ty];
+    for name in path {
+        at = step(at, name, bundle);
+    }
+    !at.is_empty()
+}
+
+/// The types that the field or the element `name` has in values of the types `from`, each once.
+fn step<'a>(from: Vec<&'a TypeOwned>, name: &str, bundle: &'a ApiBundleOwned) -> Vec<&'a TypeOwned> {
+    let mut found = Once::default();
+    let mut seen = Once::default();
+    let mut left = from;
+    while let Some(ty) = left.pop() {
+        let Some(ty) = inline(ty, bundle) else {
+            continue;
+        };
+        if !seen.add(ty) {
+            continue;
+        }
+        match ty {
+            TypeOwned::Option { some_ty: inner } | TypeOwned::Result { ok_ty: inner, .. } => left.push(inner),
+            TypeOwned::Struct(_) if is_one_value(ty, bundle) => {}
+            TypeOwned::Struct(def) => {
+                if let Some(ty) = field_type(&def.fields, name) {
+                    found.add(ty);
+                } else if let FieldsOwned::Unnamed(_) = &def.fields
+                    && field_type(&def.fields, "1").is_none()
+                    && let Some(only) = field_type(&def.fields, "0")
+                {
+                    left.push(only);
+                }
+            }
+            TypeOwned::Enum(def) => {
+                for ty in def.variants.iter().filter_map(|variant| field_type(&variant.fields, name)) {
+                    found.add(ty);
+                }
+            }
+            TypeOwned::Vec(ty) | TypeOwned::Series(ty) | TypeOwned::Array { ty, .. } if name.parse::<usize>().is_ok() => {
+                found.add(ty);
+            }
+            TypeOwned::Tuple(types) => {
+                if let Some(ty) = name.parse::<usize>().ok().and_then(|nth| types.get(nth)) {
+                    found.add(ty);
+                }
+            }
+            _ => {}
+        }
+    }
+    found.types
+}
+
+/// Whether `ty` is a quantity, a code of one or an index: one value, whatever fields it is made of.
+fn is_one_value(ty: &TypeOwned, bundle: &ApiBundleOwned) -> bool {
+    ww_quantity::is_quantity(ty, bundle) || ww_quantity::coded_of(ty, bundle).is_some() || ww_quantity::count_of(ty, bundle).is_some()
+}
+
+/// Types in the order they came, each definition once: a type that holds itself ends.
+#[derive(Default)]
+struct Once<'a> {
+    types: Vec<&'a TypeOwned>,
+    seen: HashSet<*const TypeOwned>,
+}
+
+impl<'a> Once<'a> {
+    fn add(&mut self, ty: &'a TypeOwned) -> bool {
+        let new = self.seen.insert(std::ptr::from_ref(ty));
+        if new {
+            self.types.push(ty);
+        }
+        new
+    }
+}
+
+/// Whether values of `ty` reach a use of a generic type whose arguments are not filled in yet.
+pub(super) fn has_generic_use(ty: &TypeOwned, bundle: &ApiBundleOwned) -> bool {
+    let mut uses = Uses::default();
+    uses.visit_type(ty);
+    while let Some(idx) = uses.left.pop() {
+        if let Ok((ty, _)) = bundle.get_ty(idx) {
+            uses.visit_type(ty);
+        }
+    }
+    uses.generic
+}
+
+/// What a type refers to.
+#[derive(Default)]
+struct Uses {
+    generic: bool,
+    seen: BTreeSet<u32>,
+    left: Vec<u32>,
+}
+
+impl<'ast> Visit<'ast> for Uses {
+    fn visit_type(&mut self, node: &'ast TypeOwned) {
+        match node {
+            TypeOwned::Instance { .. } => self.generic = true,
+            TypeOwned::OutOfLine { type_idx } => {
+                if self.seen.insert(type_idx.0) {
+                    self.left.push(type_idx.0);
+                }
+            }
+            node => visit::visit_type(self, node),
+        }
+    }
+
+    // only what its values hold: what an instance was made from stays generic when its arguments are filled in
+    fn visit_item_struct(&mut self, node: &'ast ItemStructOwned) {
+        self.visit_fields(&node.fields);
+    }
+
+    fn visit_item_enum(&mut self, node: &'ast ItemEnumOwned) {
+        for variant in &node.variants {
+            self.visit_fields(&variant.fields);
+        }
+    }
+}
