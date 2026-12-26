@@ -302,6 +302,47 @@ fn a_text_says_how_a_number_is_written() {
 }
 
 #[test]
+fn hex_and_binary_of_a_quantity_are_its_stored_number() {
+    let item = call();
+    assert_eq!(by_line("{supply:x} {supply:b}", &item), "9C4 100111000100");
+    assert_eq!(by_line("{offset:x}", &item), "12.5 mm", "a float has no such digits");
+}
+
+#[test]
+fn a_key_is_the_same_for_any_digits_and_another_for_any_other_value() {
+    let shower = shower("Call", Some(LookOwned::line("x").key("{gain} {offset} {supply} {points}")));
+    let key = |item: &CallOwned, digits| shower.show(&bytes(item), digits).expect("an item").key;
+    let of_gain = |gain| CallOwned { gain, ..call() };
+    assert_eq!(key(&of_gain(0.5), 3), "0.5 0.0125 2500 [-1, 1200]");
+    assert_eq!(key(&of_gain(0.5612), 3), key(&of_gain(0.5612), 5));
+    assert_ne!(key(&of_gain(0.5612), 3), key(&of_gain(0.5614), 3));
+    // more elements and more characters than a text shows, another only at its end
+    let long = |last| CallOwned { points: (0..2000).chain([last]).collect(), ..call() };
+    let (one, other) = (key(&long(1), 3), key(&long(2), 3));
+    assert_ne!(one, other);
+    assert_eq!(one, key(&long(1), 6));
+    assert_eq!(one.chars().count(), 1024 + 2 + 16, "its start and the hash of the whole");
+}
+
+#[test]
+fn a_rule_finds_a_decimal_number_that_is_stored_in_an_f32() {
+    let look = LookOwned::line("x").severity("gain", "0.1", Severity::Error).class("offset", "0.1", 1);
+    let shower = shower("Call", Some(look));
+    let of = |gain, offset| CallOwned {
+        gain,
+        offset: exact_units::Fixed::try_new(offset).expect("a number"),
+        ..call()
+    };
+    let hit = bytes(&of(0.1, 0.1));
+    assert_eq!(shower.severity(&hit).expect("an item"), Severity::Error);
+    assert_eq!(shower.class(&hit).expect("an item"), 1);
+    // an f64 that is the f32 nearest to 0.1 is not 0.1
+    let near = bytes(&of(0.100_001, f64::from(0.1_f32)));
+    assert_eq!(shower.severity(&near).expect("an item"), Severity::Normal);
+    assert_eq!(shower.class(&near).expect("an item"), 0);
+}
+
+#[test]
 fn a_look_that_names_an_unknown_field_shows_the_item_field_by_field() {
     let payload = bytes(&call());
     let plain = shower("Call", None);
@@ -338,7 +379,21 @@ fn bytes_that_are_no_item_give_an_error() {
 /// Cut and changed bytes read as an item or are refused: each call returns, and what it makes is bounded.
 #[test]
 fn damaged_bytes_never_panic() {
-    let shower = shower("Call", None);
+    let look = LookOwned::line("{address:x} {kind.len} {points.1}")
+        .label("{status.code}")
+        .title("{note}")
+        .like("{supply:x} {data:b}")
+        .key("{number} {data} {points}")
+        .class("kind", "Write", 1)
+        .severity("status.code", "7", Severity::Error)
+        .row("Code", "{status.code}")
+        .row("Points", "{points}");
+    for look in [None, Some(look)] {
+        damaged(&shower("Call", look));
+    }
+}
+
+fn damaged(shower: &Shower) {
     let good = bytes(&call());
     let cut = (0..good.len()).map(|len| good[..len].to_vec());
     let changed = (0..good.len()).flat_map(|at| {
@@ -352,6 +407,10 @@ fn damaged_bytes_never_panic() {
         let mut out = String::new();
         let read = shower.line(&payload, 3, &mut out).is_ok();
         assert_eq!(shower.show(&payload, 3).is_ok(), read, "{payload:02X?}");
+        assert_eq!(shower.label(&payload, 3, &mut String::new()).is_ok(), read, "{payload:02X?}");
+        assert_eq!(shower.like(&payload, 3, &mut String::new()).is_ok(), read, "{payload:02X?}");
+        assert_eq!(shower.class(&payload).is_ok(), read, "{payload:02X?}");
+        assert_eq!(shower.severity(&payload).is_ok(), read, "{payload:02X?}");
         assert!(out.chars().count() <= 1026, "a text and its two dots");
     }
 }
@@ -366,6 +425,13 @@ fn a_text_that_misleads_is_escaped_and_a_long_one_is_cut() {
     let data = by_line("{data}", &long);
     assert!(data.ends_with("AB AB .. 300 B"), "{data}");
     let shown = shower("Call", None).show(&bytes(&long), 3).expect("an item");
+    let many = CallOwned { points: vec![7; 30_000], ..call() };
+    let cells = shower("Call", None).show(&bytes(&many), 3).expect("an item").fields;
+    let points = cells.iter().find(|field| field.path == "points").expect("the field");
+    let ShownValue::Text(points) = &points.value else {
+        panic!("a list is a text: {points:?}");
+    };
+    assert_eq!((points.len(), points.ends_with("..")), (65_536 + 2, true), "a cell has a limit of its own");
     assert!(
         shown.fields.contains(&field("data", ShownValue::Bytes(vec![0xAB; 300]), None)),
         "a cell has all of it"
@@ -464,11 +530,60 @@ fn flags_and_wrapped_values_are_shown() {
     };
     let payload = value.ser_shrink_wrap_dyn(&out_of_line(2), &bundle).expect("encodes");
     let look = LookOwned::line("{held} {held:b} {tag} {tag.0}").class("held", "Ctrl", 1).class("held", "Shift", 2);
-    let shower = Shower::new(Arc::new(bundle), out_of_line(2), Some(look)).expect("a type of the bundle");
+    let bundle = Arc::new(bundle);
+    let shower = Shower::new(Arc::clone(&bundle), out_of_line(2), Some(look)).expect("a type of the bundle");
     assert_eq!(line(&shower, &payload, 3), "[Shift, <unknown 2>] 101 left left");
     assert_eq!(shower.class(&payload).expect("an item"), 2);
     let shown: Shown = shower.show(&payload, 3).expect("an item");
     assert_eq!(shown.fields, [field("held", text("[Shift, <unknown 2>]"), None), field("tag", text("left"), None)]);
+
+    // the look may name the field within the wrapping struct, or that struct
+    for path in ["tag", "tag.0"] {
+        let look = LookOwned::line("x").field(path, "Side", "Which side it is on.");
+        let shower = Shower::new(Arc::clone(&bundle), out_of_line(2), Some(look)).expect("a type of the bundle");
+        let shown = shower.show(&payload, 3).expect("an item");
+        let names: Vec<_> = shown.fields.iter().map(|field| (field.path.as_str(), field.name.as_str())).collect();
+        assert_eq!(names, [("held", "held"), ("tag", "Side")], "{path}");
+        assert_eq!(shower.about("tag"), Some("Which side it is on."), "{path}");
+        assert_eq!(shower.about(path), Some("Which side it is on."), "{path}");
+    }
+}
+
+/// An item of 40 groups of 30 flags: 1200 fields.
+#[test]
+fn an_item_of_too_many_fields_says_how_many_are_left_out() {
+    let mut bundle = ApiBundleOwned::clone(&bundle());
+    let first = u32::try_from(bundle.types.len()).expect("few types");
+    let out_of_line = |nth: u32| TypeOwned::OutOfLine { type_idx: UNib32(first + nth) };
+    let fields = |count: usize, ty: &TypeOwned| {
+        let field = |k| defined(Some(&format!("f{k}")), ty.clone());
+        FieldsOwned::Named((0..count).map(field).collect())
+    };
+    let types = [
+        structure("Group", fields(30, &TypeOwned::Bool)),
+        structure("Groups", fields(40, &out_of_line(0))),
+    ];
+    for ty in types {
+        bundle.types.push(TypeLocationOwned::InLine { ty, crate_idx: UNib32(0) });
+    }
+    let values = |count: usize, value: &ValueOwned| ValueOwned::Struct {
+        fields: FieldsValueOwned::Named((0..count).map(|k| (format!("f{k}"), value.clone())).collect()),
+    };
+    let value = values(40, &values(30, &ValueOwned::Bool(true)));
+    let payload = value.ser_shrink_wrap_dyn(&out_of_line(1), &bundle).expect("encodes");
+    let bundle = Arc::new(bundle);
+    let shown = |look| {
+        let shower = Shower::new(Arc::clone(&bundle), out_of_line(1), look).expect("a type of the bundle");
+        shower.show(&payload, 3).expect("an item")
+    };
+    let plain = shown(None);
+    assert_eq!((plain.fields.len(), plain.more_fields, plain.rows.len()), (1024, 176, 1025));
+    assert_eq!(plain.rows.last(), Some(&row("..", "176 more fields")));
+    let own_rows = shown(Some(LookOwned::line("x").row("First", "{f0.f0}")));
+    assert_eq!((own_rows.fields.len(), own_rows.more_fields), (1024, 176));
+    assert_eq!(own_rows.rows, [row("First", "true")], "the rows of the look are all there");
+    let few = shower("Call", None).show(&bytes(&call()), 3).expect("an item");
+    assert_eq!(few.more_fields, 0, "every field is listed");
 }
 
 /// An item that is one value, as a stream of texts sends, is that value.

@@ -16,6 +16,43 @@ pub(super) fn has(ty: &TypeOwned, path: &[String], bundle: &ApiBundleOwned) -> b
     !at.is_empty()
 }
 
+/// The path under which the fields of an item of type `ty` are listed, for the field at `path`: without the steps into a
+/// struct that only gives its one field a type. `tag.0` is listed as `tag`.
+pub(super) fn listed(ty: &TypeOwned, path: &[String], bundle: &ApiBundleOwned) -> String {
+    let mut at = vec![ty];
+    let mut kept = Vec::new();
+    for name in path {
+        if name != "0" || at.is_empty() || !at.iter().all(|ty| is_wrapper(ty, bundle)) {
+            kept.push(name.as_str());
+        }
+        at = step(at, name, bundle);
+    }
+    kept.join(".")
+}
+
+/// Whether values of `ty` are structs of one field without a name, also in options and results.
+fn is_wrapper(ty: &TypeOwned, bundle: &ApiBundleOwned) -> bool {
+    let mut at = inline(ty, bundle);
+    while let Some(TypeOwned::Option { some_ty: inner } | TypeOwned::Result { ok_ty: inner, .. }) = at {
+        at = inline(inner, bundle);
+    }
+    let Some(ty) = at else {
+        return false;
+    };
+    match ty {
+        TypeOwned::Struct(def) => wrapped(&def.fields).is_some() && !is_one_value(ty, bundle),
+        _ => false,
+    }
+}
+
+/// The type of the one field without a name, where `fields` are no more than it.
+fn wrapped(fields: &FieldsOwned) -> Option<&TypeOwned> {
+    match fields {
+        FieldsOwned::Unnamed(_) if field_type(fields, "1").is_none() => field_type(fields, "0"),
+        _ => None,
+    }
+}
+
 /// The types that the field or the element `name` has in values of the types `from`, each once.
 fn step<'a>(from: Vec<&'a TypeOwned>, name: &str, bundle: &'a ApiBundleOwned) -> Vec<&'a TypeOwned> {
     let mut found = Once::default();
@@ -34,10 +71,7 @@ fn step<'a>(from: Vec<&'a TypeOwned>, name: &str, bundle: &'a ApiBundleOwned) ->
             TypeOwned::Struct(def) => {
                 if let Some(ty) = field_type(&def.fields, name) {
                     found.add(ty);
-                } else if let FieldsOwned::Unnamed(_) = &def.fields
-                    && field_type(&def.fields, "1").is_none()
-                    && let Some(only) = field_type(&def.fields, "0")
-                {
+                } else if let Some(only) = wrapped(&def.fields) {
                     left.push(only);
                 }
             }

@@ -15,6 +15,9 @@ pub(super) const TEXT_CHARS_MAX: usize = 1024;
 /// The most elements of a list, and bytes of a run of them, in a text. Their count follows where there are more.
 const ELEMENTS_MAX: usize = 64;
 
+/// The most characters of the text of one value, for a cell. The rest is cut, and `..` stands for it.
+pub(super) const VALUE_CHARS_MAX: usize = 65_536;
+
 /// How a text asks for the numbers in a field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum How {
@@ -26,6 +29,8 @@ pub(super) enum How {
     Binary,
     /// `:2`, this many decimals.
     Places(u8),
+    /// Every digit of the number as it is stored: for a key, which is compared and not read.
+    Stored,
 }
 
 impl How {
@@ -58,6 +63,11 @@ impl Form {
             is_inner: false,
             elements_max: ELEMENTS_MAX,
         }
+    }
+
+    /// The value as a key has it: the same whatever the person has set, and another for each other value.
+    fn key() -> Self {
+        Self { how: How::Stored, ..Self::usual(1) }.in_full()
     }
 
     /// Every element of a list.
@@ -109,12 +119,51 @@ impl Write for Capped<'_> {
     }
 }
 
-/// Adds what `write` writes to `out`, at most [TEXT_CHARS_MAX] characters of it.
-pub(super) fn capped(out: &mut String, write: impl FnOnce(&mut dyn Write) -> fmt::Result) {
-    let mut w = Capped { out, left: TEXT_CHARS_MAX, cut: false };
+/// Adds what `write` writes to `out`, at most `chars_max` characters of it.
+pub(super) fn capped(out: &mut String, chars_max: usize, write: impl FnOnce(&mut dyn Write) -> fmt::Result) {
+    let mut w = Capped { out, left: chars_max, cut: false };
     // the one error is that of the cut, which has been written
     if write(&mut w).is_err() {
         debug_assert!(w.cut, "a string takes every write");
+    }
+}
+
+/// A key: up to [TEXT_CHARS_MAX] characters of a text, and a hash of the whole of a longer one.
+struct Key {
+    text: String,
+    left: usize,
+    /// FNV-1a, which no version of a program changes
+    hash: u64,
+    cut: bool,
+}
+
+impl Key {
+    fn new() -> Self {
+        Self { text: String::new(), left: TEXT_CHARS_MAX, hash: 0xcbf2_9ce4_8422_2325, cut: false }
+    }
+
+    fn finish(self) -> String {
+        if self.cut { format!("{}..{:016x}", self.text, self.hash) } else { self.text }
+    }
+}
+
+impl Write for Key {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        for byte in text.bytes() {
+            self.hash = (self.hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+        match text.char_indices().nth(self.left) {
+            Some((at, _)) => {
+                self.text.push_str(text.get(..at).unwrap_or_default());
+                self.left = 0;
+                self.cut = true;
+            }
+            None => {
+                self.left -= text.chars().count();
+                self.text.push_str(text);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -160,15 +209,27 @@ impl Template {
 
     /// Adds the text with the fields of `item` to `out`.
     pub(super) fn write(&self, item: Place<'_>, digits: u8, out: &mut String) {
-        capped(out, |w| {
-            self.0.iter().try_for_each(|piece| match piece {
-                Piece::Text(text) => w.write_str(text),
-                Piece::Field { path, how } => match item.at(path) {
-                    Some(at) => write_value(w, at, Form { how: *how, ..Form::usual(digits) }),
-                    None => w.write_char(DASH),
-                },
-            })
-        });
+        capped(out, TEXT_CHARS_MAX, |w| self.write_as(w, item, Form::usual(digits)));
+    }
+
+    /// Writes the text with the fields of `item`, in the form `usual` where the text asks for no other.
+    fn write_as(&self, w: &mut dyn Write, item: Place<'_>, usual: Form) -> fmt::Result {
+        self.0.iter().try_for_each(|piece| match piece {
+            Piece::Text(text) => w.write_str(text),
+            Piece::Field { path, how } => match item.at(path) {
+                Some(at) if *how == How::Usual => write_value(w, at, usual),
+                Some(at) => write_value(w, at, Form { how: *how, ..usual }),
+                None => w.write_char(DASH),
+            },
+        })
+    }
+
+    /// The text as the key of `item`: with every digit, and whole or with a hash of the whole.
+    pub(super) fn key(&self, item: Place<'_>) -> String {
+        let mut key = Key::new();
+        let written = self.write_as(&mut key, item, Form::key());
+        debug_assert!(written.is_ok(), "a key takes every write");
+        key.finish()
     }
 
     /// The text with the fields of `item`.
