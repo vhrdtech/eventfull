@@ -125,7 +125,7 @@ impl TrackMenu<'_> {
             choices.push(choice(
                 LaneNumbers::Graphs,
                 Some(LanePicture::BOTH),
-                "Both",
+                "Items and graphs",
                 "A graph for each number, with its own unit and scale, and beside them the items' lane where they hold more \
                  than numbers.",
             ));

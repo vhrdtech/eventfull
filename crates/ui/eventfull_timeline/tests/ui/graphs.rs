@@ -142,7 +142,7 @@ fn a_track_of_one_number_draws_as_its_graph_in_its_unit() {
     let ticks: Vec<&str> = lane.ticks.iter().map(|k| lane.text(k.text)).collect();
     assert!(ticks.iter().any(|k| k.ends_with(" V")), "volts on the scale: {ticks:?}");
     open_menu(&mut h, track);
-    assert!(h.query_by_label("Both").is_none(), "a number has nothing beside its graph");
+    assert!(h.query_by_label("Items and graphs").is_none(), "a number has nothing beside its graph");
     menu_click(&mut h, "Items");
     settle(&mut h, 8);
     let t = h.state().timeline.as_ref().expect("timeline");

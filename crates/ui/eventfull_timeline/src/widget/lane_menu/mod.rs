@@ -161,7 +161,8 @@ pub(super) fn show(
 }
 
 /// What Hide does on the lane of items whose numbers have graphs beside it.
-const HIDE_ITEMS: &str = "Hide lane: the graphs of its numbers stay. Numbers as, in the menu of one of them, brings it back: Both.";
+const HIDE_ITEMS: &str =
+    "Hide lane: the graphs of its numbers stay. Numbers as, in the menu of one of them, brings it back: Items and graphs.";
 /// Why a view lane has no sync lock.
 const SYNC_LOCK_OFF: &str = "Only an edit track has clips a ripple could move.";
 
