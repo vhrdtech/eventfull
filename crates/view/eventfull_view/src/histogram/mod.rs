@@ -8,12 +8,14 @@
 
 mod fit;
 mod plot;
+mod ticks;
 mod values;
 
 use std::num::NonZeroU16;
 
 pub use fit::PowerLaw;
-pub use plot::{Axis, Bar, FIT_POINTS, Percentile, Plot, TICKS_MAX};
+pub use plot::{Axis, Bar, FIT_POINTS, Percentile, Plot};
+pub use ticks::{AxisTicks, Lies, Measured, TICKS_MAX, raised, span_text};
 pub use values::{Quantity, TrackValues};
 
 /// Bins of a new histogram.
@@ -94,6 +96,10 @@ pub struct Settings {
     pub percentiles: Vec<Fraction>,
     /// The range a power law is fitted over; none fits nothing.
     pub fit: Option<Range>,
+    /// The values the value axis shows; None, or a range its scale has no place for, shows every bin.
+    pub shown: Option<Range>,
+    /// Fine lines between the ticks of both axes.
+    pub fine_lines: bool,
 }
 
 impl Default for Settings {
@@ -105,6 +111,8 @@ impl Default for Settings {
             measure: Measure::Counts,
             percentiles: [0.5, 0.9, 0.99].into_iter().filter_map(Fraction::new).collect(),
             fit: None,
+            shown: None,
+            fine_lines: true,
         }
     }
 }

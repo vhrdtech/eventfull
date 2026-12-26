@@ -220,7 +220,102 @@ fn a_fit_over_the_selected_tail_finds_the_exponent_and_draws_it() {
     h.run_steps(2);
     let fit = h.state().histogram.fit().expect("a fit");
     assert!((fit.alpha - ALPHA).abs() < 3.0 * fit.sigma + 0.02, "{fit:?}");
+    // egui draws one sign for every character no font has
+    let drawn = |c: char, font: egui::FontId| {
+        let galley = h.ctx.fonts_mut(|f| f.layout_no_wrap(c.to_string(), font, egui::Color32::BLACK));
+        galley.rows[0].glyphs[0].uv_rect
+    };
+    let theme = Theme::of(Mode::Light);
+    for font in [theme.tick_font(), theme.caption_font()] {
+        assert_ne!(drawn('\u{207b}', font.clone()), drawn('\u{10fffd}', font), "the fonts have the raised minus");
+    }
     let plot = h.state().last.as_ref().and_then(|r| r.plot.clone()).expect("a plot");
     assert!(!plot.fit.is_empty(), "the curve is drawn");
     h.snapshot_options("histogram_ccdf_fit", &SnapshotOptions::new().threshold(1.0).max_failed_pixels(400));
+}
+
+/// One notch of the wheel at `at` with `modifiers` held, and the frames it is spread over.
+fn wheel(h: &mut Harness<'_, State>, at: Pos2, modifiers: Modifiers) {
+    h.event(Event::PointerMoved(at));
+    h.event(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, 100.0),
+        phase: egui::TouchPhase::Move,
+        modifiers,
+    });
+    h.run_steps(40);
+}
+
+#[test]
+fn a_bar_under_the_pointer_says_its_count_range_and_share() {
+    let mut h = harness(Settings::default());
+    let n = bins(&h).counts()[1];
+    let at = bar(&h, 1);
+    assert!(h.query_by_label("at or above").is_none(), "no card without the pointer");
+    h.event(Event::PointerMoved(at));
+    h.run_steps(3);
+    h.get_by_label("at or above");
+    h.get_by_label_contains(&format!("{n} value"));
+    let place = h.get_by_label("range").rect();
+    // it stands still while the pointer crosses the bar
+    h.event(Event::PointerMoved(at + vec2(1.0, 20.0)));
+    h.run_steps(2);
+    assert_eq!(h.get_by_label("range").rect(), place);
+    h.event(Event::PointerMoved(pos2(SIZE[0] / 2.0, 5.0)));
+    h.run_steps(3);
+    assert!(h.query_by_label("at or above").is_none(), "gone off the bars");
+}
+
+#[test]
+fn the_wheel_follows_the_timelines_preset() {
+    let mut h = harness(Settings::default());
+    assert!(h.get_by_label("Show all").accesskit_node().is_disabled(), "every bin is shown");
+    let at = bar(&h, 3);
+    wheel(&mut h, at, Modifiers::NONE);
+    assert_eq!(h.state().histogram.settings().shown, None, "a plain wheel is the page's");
+    wheel(&mut h, at, Modifiers::COMMAND);
+    let near = h.state().histogram.settings().shown.expect("zoomed in");
+    let whole = bins(&h).edges().to_vec();
+    assert!(near.hi - near.lo < whole[whole.len() - 1] - whole[0], "{near:?}");
+    wheel(&mut h, at, Modifiers::SHIFT);
+    let moved = h.state().histogram.settings().shown.expect("still zoomed in");
+    assert_ne!(moved.lo, near.lo, "the along key moves");
+    h.get_by_label("Show all").click();
+    h.run_steps(2);
+    assert_eq!(h.state().histogram.settings().shown, None);
+    // over the axis the plain wheel zooms, as over a time ruler
+    let axis = h.state().last.as_ref().expect("drawn").plot_rect.center_bottom() + vec2(0.0, 8.0);
+    wheel(&mut h, axis, Modifiers::NONE);
+    assert!(h.state().histogram.settings().shown.is_some());
+}
+
+#[test]
+fn a_button_turns_the_fine_lines_off() {
+    let mut h = harness(Settings::default());
+    assert!(h.state().histogram.settings().fine_lines, "on from the start");
+    let lines = |h: &Harness<'_, State>| h.output().shapes.len();
+    let with = lines(&h);
+    h.get_by_label("fine lines").click();
+    h.run_steps(2);
+    assert!(!h.state().histogram.settings().fine_lines);
+    assert!(lines(&h) < with, "fewer shapes without them");
+}
+
+#[test]
+fn the_name_of_a_percentile_at_the_right_end_stays_in_the_plot() {
+    let mut h = harness(Settings::default());
+    let laid = h.state().last.as_ref().and_then(|last| last.plot.as_ref()).expect("drawn");
+    let median = laid.percentiles.first().expect("a percentile").value;
+    let shown = Range { lo: 0.0, hi: median * 1.000_1 };
+    h.state_mut().histogram.settings_mut().shown = Some(shown);
+    h.run_steps(2);
+    let plot = h.state().last.as_ref().expect("drawn").plot_rect;
+    let is_name = |text: &str| text.strip_prefix('p').is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+    let names = h.output().shapes.iter().filter_map(|s| match &s.shape {
+        egui::Shape::Text(text) if is_name(text.galley.text()) => Some(text.visual_bounding_rect()),
+        _ => None,
+    });
+    let names: Vec<Rect> = names.collect();
+    assert_eq!(names.len(), 1, "one percentile is in view: {names:?}");
+    assert!(names.iter().all(|name| name.right() <= plot.right()), "{names:?} in {plot:?}");
 }

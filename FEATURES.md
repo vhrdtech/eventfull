@@ -4762,9 +4762,14 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - A drag across the bars selects whole bins; their items become the context's `Highlight` (ordinals), which a linked
     timeline takes and its event lanes outline. Another view's highlight ends the selection; new items in the
     selected range join it.
+  - The axes have numbers by their length, fine lines between them (a button turns those off) and one SI prefix each; a
+    log axis has numbers inside a decade too. The bar under the pointer has a card: count, range, share, share at or
+    above. The wheel zooms and moves the value axis by the preset (IX-23), Show all and a double click reset it.
   - Where: `eventfull_view/src/histogram/` (`mod.rs` bins and settings, `fit.rs`, `plot.rs` the layout in points,
+    `ticks.rs` an axis' numbers and fine lines,
     `values.rs` `TrackValues`), `decode/number.rs`, `decode/burst.rs`, `context.rs` (`Highlight`);
-    `eventfull_timeline/src/histogram.rs` (`HistogramView`); `eventfull_gpu/src/events.rs` (the outline);
+    `eventfull_timeline/src/histogram.rs` (`HistogramView`), `card/value.rs` (`ValueCard`), `input.rs` (`ChartTurn`);
+    `eventfull_gpu/src/events.rs` (the outline);
     `eventfull_samples/src/bursts.rs`; the gallery's *Distribution of a field* page.
   - Tested: `eventfull_view/tests/it/histogram.rs` (binning, CCDF, percentiles, the fit on synthetic power-law data,
     the plot), `histogram_track.rs` (numbers, batched reads, durations and gaps, the highlight through a link);
@@ -5682,6 +5687,8 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
   - A line breaks at a missing cell, and a log axis says how many values it has no place for.
   - A zoom reads the rows of a range of the axis across, and those just outside (`PlotData::zoomed`, `read_range`). A
     column that rises or falls is searched; any other is read whole, and rows that are no neighbours are never joined.
+  - Numbers by the length of an axis in one SI prefix each, fine lines between them (`PlotAxis::fine`), and a frequency
+    on a log axis from the start.
   - Open: ticks for rows of long labels, points of a cloud too dense to draw one by one, a whole linear sweep on a log
     axis (its rows are reduced evenly, so the low decades show few until a zoom reads them).
   - Where: `eventfull_dataset_view/src/plot/`. Tested: `eventfull_dataset_view/tests/it/plot.rs`.

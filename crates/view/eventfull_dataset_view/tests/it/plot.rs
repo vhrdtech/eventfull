@@ -35,15 +35,19 @@ fn boards() -> MemoryTable {
 #[test]
 fn a_new_table_plots_gain_and_phase_over_frequency() {
     let table = MemoryTable::sweep();
-    let mut spec = PlotSpec::first(table.columns()).expect("a first plot");
+    let spec = PlotSpec::first(table.columns()).expect("a first plot");
     assert_eq!(spec.across, Across::Column("frequency".into()));
     assert_eq!(
         spec.curves.iter().map(|c| (c.column.as_str(), c.side)).collect::<Vec<_>>(),
         [("gain", Side::Left), ("phase", Side::Right)]
     );
-    spec.bottom.scale = Scale::Log;
+    assert_eq!((spec.bottom.scale, spec.left.scale), (Scale::Log, Scale::Linear), "a frequency lies on a log axis");
     let plot = laid(&table, &spec);
-    assert_eq!(plot.bottom.ticks.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().len(), 5);
+    assert_eq!(
+        plot.bottom.ticks.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(),
+        ["100 Hz", "1 kHz", "10 kHz", "100 kHz", "1 MHz"]
+    );
+    assert!(!plot.bottom.fine.is_empty() && !plot.left.fine.is_empty(), "fine lines lie between them");
     // the missing row breaks each line in two
     assert_eq!(plot.curves.iter().map(|c| c.strokes.len()).collect::<Vec<_>>(), [2, 2]);
     let points = || plot.curves.iter().flat_map(|c| c.strokes.iter().flatten());

@@ -4,12 +4,13 @@
 //! A frame lays out its bins, not its values: `O(bins + ticks + FIT_POINTS)`, whatever the track's length.
 
 use super::{Bins, Distribution, Fraction, Measure, PowerLaw, Range, Scale, Settings};
-use crate::series::LaneDigits;
 
 /// The points the fitted law's curve is drawn with.
 pub const FIT_POINTS: usize = 64;
-/// The most ticks an axis gets.
-pub const TICKS_MAX: usize = 12;
+/// The narrowest range of an axis, as a share of its greatest end: below it neighbouring numbers of an f64 stand apart.
+const NARROWEST: f64 = 1e-12;
+/// How close to both ends of the whole a range counts as all of it, in points.
+const WHOLE_WITHIN_PX: f64 = 1e-3;
 /// Room above the tallest bar, as a share of the height axis: a ratio on a log axis.
 const HEAD_ROOM: f64 = 1.08;
 const LOG_HEAD_ROOM: f64 = 1.6;
@@ -54,40 +55,40 @@ impl Axis {
         }
     }
 
-    /// Round values on the axis for its ticks, at most [TICKS_MAX]: steps of 1, 2 or 5 times a power of ten on a
-    /// linear axis, powers of ten on a log one (every second or more where they are many).
-    pub fn ticks(&self) -> Vec<f64> {
-        let (lo, hi) = (self.range.lo, self.range.hi);
-        match self.scale {
-            Scale::Linear => {
-                let raw = (hi - lo) / (TICKS_MAX as f64 / 2.0);
-                let p = 10f64.powf(raw.log10().floor());
-                let step = [1.0, 2.0, 5.0, 10.0].into_iter().map(|m| m * p).find(|s| *s >= raw).unwrap_or(10.0 * p);
-                let first = (lo / step).ceil();
-                (0..=TICKS_MAX)
-                    .map(|k| (first + k as f64) * step)
-                    .take_while(|v| *v <= hi * (1.0 + 1e-12) + f64::EPSILON)
-                    .collect()
-            }
-            Scale::Log => {
-                let (a, b) = (lo.log10().ceil() as i32, hi.log10().floor() as i32);
-                let every = usize::try_from(b - a).unwrap_or(0) / TICKS_MAX + 1;
-                (a..=b).step_by(every).map(|e| 10f64.powi(e)).collect()
-            }
-        }
+    /// The range that shows `share` of this one, the value `about_px` from the low end left where it is: 0.5 zooms in to
+    /// half. None where the axis can't have it.
+    pub fn scaled(&self, about_px: f64, share: f64) -> Option<Range> {
+        let end = |px: f64| self.value(about_px + (px - about_px) * share);
+        self.can_have(end(0.0), end(self.len_px))
     }
 
-    /// [Self::ticks] with the text of each: on a linear axis all in one form, with as many decimals as the step between
-    /// them needs; on a log one each as short as it is. Thousands stand apart.
-    pub fn tick_texts(&self) -> Vec<(f64, String)> {
-        let ticks = self.ticks();
-        let step = match (self.scale, ticks.as_slice()) {
-            (Scale::Linear, [a, b, ..]) => Some(b - a),
-            _ => None,
-        };
-        let shared = step.map(|step| LaneDigits::of_span((self.range.lo, self.range.hi), Some(step), 1, "".into()));
-        let text = |t: f64| shared.unwrap_or_else(|| LaneDigits::of_value(t, 1, "")).tick_shown(t, "".into()).to_string();
-        ticks.into_iter().map(|t| (t, text(t))).collect()
+    /// The range that begins `by_px` from this one's low end, as long on the axis. None where the axis can't have it.
+    pub fn moved(&self, by_px: f64) -> Option<Range> {
+        self.can_have(self.value(by_px), self.value(self.len_px + by_px))
+    }
+
+    /// The range zoomed in by `zoom` about `about_px` and then moved by `by_px`, no further than the ends of `whole`.
+    /// None for all of `whole`; this one's own range where the axis can't go there.
+    pub fn turned(&self, (about_px, zoom, by_px): (f64, f64, f64), whole: Range) -> Option<Range> {
+        let ends = |axis: &Self| Some((axis.px(whole.lo)?, axis.px(whole.hi)?));
+        let zoomed = self.scaled(about_px, 1.0 / zoom).and_then(|r| {
+            let within = Range { lo: r.lo.max(whole.lo), hi: r.hi.min(whole.hi) };
+            Self::new(self.scale, within, self.len_px)
+        });
+        let axis = zoomed.unwrap_or(*self);
+        let moved = ends(&axis).and_then(|(lo, hi)| axis.moved(by_px.max(lo.min(0.0)).min((hi - axis.len_px).max(0.0))));
+        let range = moved.unwrap_or(axis.range);
+        // the ends come through logarithms: a hair inside is all of it
+        let shown = Self::new(self.scale, range, self.len_px).and_then(|axis| ends(&axis));
+        let is_all = shown.is_some_and(|(lo, hi)| lo > -WHOLE_WITHIN_PX && hi < self.len_px + WHOLE_WITHIN_PX);
+        (!is_all).then_some(range)
+    }
+
+    /// The range from `lo` to `hi` where they stand apart, above 0 on a log axis.
+    fn can_have(&self, lo: f64, hi: f64) -> Option<Range> {
+        let is_wide = hi - lo > lo.abs().max(hi.abs()) * NARROWEST;
+        let is_placed = self.scale == Scale::Linear || lo > 0.0;
+        ((hi - lo).is_finite() && is_wide && is_placed).then_some(Range { lo, hi })
     }
 }
 
@@ -133,7 +134,9 @@ impl Plot {
     /// None for a plot of no room or a height axis it cannot place: a log axis over heights all 0.
     pub fn new(d: &Distribution, bins: &Bins, settings: &Settings, fit: Option<&PowerLaw>, size: [f64; 2]) -> Option<Self> {
         let (first, last) = (bins.edges().first()?, bins.edges().last()?);
-        let x = Axis::new(bins.scale(), Range::new(*first, *last)?, size[0])?;
+        let whole = Range::new(*first, *last)?;
+        let shown = settings.shown.and_then(|shown| Axis::new(bins.scale(), shown, size[0]));
+        let x = shown.or_else(|| Axis::new(bins.scale(), whole, size[0]))?;
         let y = Axis::new(settings.height_scale, height_range(bins, settings)?, size[1])?;
         let top = |h: f64| y.px(h).map(|p| size[1] - p);
         let bars = bins
@@ -147,6 +150,7 @@ impl Plot {
                 };
                 Some(Bar { bin, x: (x.px(*a)?, x.px(*b)?), top })
             })
+            .filter(|bar| bar.x.1 >= 0.0 && bar.x.0 <= size[0])
             .collect();
         let percentiles = settings
             .percentiles
@@ -196,6 +200,10 @@ fn curve(d: &Distribution, bins: &Bins, measure: Measure, fit: &PowerLaw, (x, to
     let (Some(a), Some(b)) = (x.px(fit.range.lo), x.px(fit.range.hi)) else {
         return Vec::new();
     };
+    let (a, b) = (a.max(0.0), b.min(x.len_px));
+    if a >= b {
+        return Vec::new();
+    }
     let edges = bins.edges();
     let placed = bins.placed() as f64;
     let above = Range::new(fit.range.hi.next_up(), f64::MAX).map_or(0, |r| d.count_in(r)) as f64;
@@ -217,4 +225,40 @@ fn curve(d: &Distribution, bins: &Bins, measure: Measure, fit: &PowerLaw, (x, to
             Some([px, top(h).filter(|_| h > 0.0)?])
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn axis(scale: Scale, lo: f64, hi: f64) -> Axis {
+        Axis::new(scale, Range { lo, hi }, 100.0).expect("an axis")
+    }
+
+    fn close(range: Option<Range>, lo: f64, hi: f64) {
+        let range = range.expect("a range");
+        let is_close = |a: f64, b: f64| (a - b).abs() <= 1e-9 * b.abs().max(1.0);
+        assert!(is_close(range.lo, lo), "{range:?} begins at {lo}");
+        assert!(is_close(range.hi, hi), "{range:?} ends at {hi}");
+    }
+
+    #[test]
+    fn the_value_under_the_pointer_stays() {
+        close(axis(Scale::Linear, 0.0, 10.0).scaled(20.0, 0.5), 1.0, 6.0);
+        close(axis(Scale::Log, 1.0, 1e4).scaled(50.0, 0.5), 10.0, 1e3);
+    }
+
+    #[test]
+    fn a_pan_keeps_the_span_and_a_log_axis_its_ratio() {
+        close(axis(Scale::Linear, 0.0, 10.0).moved(25.0), 2.5, 12.5);
+        close(axis(Scale::Log, 1.0, 1e4).moved(25.0), 10.0, 1e5);
+    }
+
+    #[test]
+    fn a_range_no_axis_can_have_is_none() {
+        assert_eq!(axis(Scale::Linear, 1.0, 1.000_000_000_01).scaled(50.0, 1e-3), None);
+        assert_eq!(axis(Scale::Linear, -1e300, 1e300).scaled(50.0, 1e20), None);
+        assert_eq!(axis(Scale::Log, 1e-300, 1e300).scaled(50.0, 1e20), None);
+        assert_eq!(axis(Scale::Linear, 0.0, 1.0).moved(f64::NAN), None);
+    }
 }

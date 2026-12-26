@@ -3,11 +3,11 @@
 use std::ops::ControlFlow;
 
 use eventfull_dataset::{ColumnFacts, RowCount, RowIndex, RowSet, Unit, scan};
-use eventfull_view::histogram::Axis as ValueAxis;
+use eventfull_view::histogram::{Axis as ValueAxis, Lies};
 
 use super::data::{CurveData, TableData, factor};
 use super::{Across, AxisLook, PlotData, PlotSpec, Side, Table};
-use crate::place::ticks_of;
+use crate::place::{Ticks, ticks_of};
 use crate::{Area, Place, Scale, Size, Tick, ValueRange, ViewError};
 
 /// Room beside the values of an axis that fits them, as a share of their span.
@@ -26,6 +26,8 @@ pub struct PlotAxis {
     pub values: ValueAxis,
     /// Its ticks.
     pub ticks: Vec<Tick>,
+    /// Where the fine lines between its ticks are, as [Tick::at] is; none on an axis of rows.
+    pub fine: Vec<f64>,
     /// The values, of all rows, that a log axis has no place for: at or below 0.
     pub not_positive: RowCount,
     /// The values, of all rows, that are missing or infinite.
@@ -111,7 +113,7 @@ impl Plot {
             Across::Column(_) => {
                 let facts: Vec<_> = data.tables.iter().map(|t| t.across_facts).collect();
                 let title = titled(&data.across.0, &data.across.1);
-                axis(title, &data.across.1, spec.bottom, &facts, size.width, false)?
+                axis(title, &data.across.1, spec.bottom, &facts, size.width, Lies::Across)?
             }
         };
         let left = side_axis(data, spec, Side::Left, size)?;
@@ -256,18 +258,20 @@ fn side_axis(data: &PlotData, spec: &PlotSpec, side: Side, size: Size) -> Result
     let names: Vec<_> = spec.curves.iter().filter(|c| c.side == side).map(|c| c.column.as_str()).collect();
     let look = if side == Side::Left { spec.left } else { spec.right };
     let unit = data.unit(side);
-    axis(titled(&names.join(", "), unit), unit, look, &facts.collect::<Vec<_>>(), size.height, true)
+    axis(titled(&names.join(", "), unit), unit, look, &facts.collect::<Vec<_>>(), size.height, Lies::Up)
 }
 
 /// An axis over the values `facts` tell of, or over the range `look` sets.
-fn axis(title: String, unit: &Unit, look: AxisLook, facts: &[ColumnFacts], len_px: f64, stands: bool) -> Result<PlotAxis, ViewError> {
+fn axis(title: String, unit: &Unit, look: AxisLook, facts: &[ColumnFacts], len_px: f64, lies: Lies) -> Result<PlotAxis, ViewError> {
     let range = look.range.unwrap_or_else(|| fitted(look.scale, facts));
     let values = ValueAxis::new(look.scale, range, len_px).ok_or(ViewError::NoRoom)?;
+    let Ticks { main, fine } = ticks_of(&values, unit, lies);
     let sum = |of: fn(&ColumnFacts) -> u64| RowCount::new(facts.iter().map(of).sum());
     Ok(PlotAxis {
         title,
         unit: unit.clone(),
-        ticks: ticks_of(&values, stands),
+        ticks: main,
+        fine,
         values,
         not_positive: sum(|f| f.not_positive.get()),
         missing: sum(|f| f.missing.get() + f.infinite.get()),
@@ -322,6 +326,7 @@ fn rows_axis(data: &PlotData, range: Option<ValueRange>, width: f64) -> Result<P
         unit: Unit::none(),
         values,
         ticks,
+        fine: Vec::new(),
         not_positive: none,
         missing: none,
     })

@@ -11,6 +11,7 @@ use eventfull_view::inspect::words::origin_line;
 
 use super::card::{Fact, Lead, Line, ThingCard};
 use super::{Drawn, Thing};
+use crate::card::value::area_of;
 use crate::head::{HeadIcon, HeadState};
 use crate::lane_view::COMMENTS_VIEW;
 use crate::theme::Theme;
@@ -19,7 +20,6 @@ use crate::widget::expected::NO_DATA;
 use crate::widget::head::NO_ICON;
 use crate::widget::head_facts::HeadFacts;
 use crate::widget::heads::{HeadPlace, HeadRow, LaneNote, VIEW_KIND};
-use crate::widget::hover::area_of;
 use crate::widget::lane_id::LaneId;
 use crate::widget::list::LaneBody;
 use crate::widget::overview::StripCell;
