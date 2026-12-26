@@ -14,6 +14,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `eventfull_export_video` writes frames and sound as an MP4 film in pure Rust, and `repair` finishes one after a crash (MOD-27).
+- `Movie` reads single frames of a film; `copy_with_mix` copies a film with one sound, its index first (MOD-27).
+- `Offscreen::next_frame`, `Offscreen::render_into` and `FrameRing` draw a film of a view, frame by frame (MOD-27).
+- `Pixels::copy_to` gives the rows of a picture without gaps (MOD-27).
 - `check_steps_but` checks a module whose steps need more than the fewest columns, such as three scans (DATA-9).
 - `combine_scans` makes one curve of repeated scans, with an error at each point and without cosmic rays (DATA-9).
 - `known_band` gives the height of a band at a known place, or the greatest height that can hide there (DATA-9).

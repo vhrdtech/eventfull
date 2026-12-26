@@ -62,7 +62,7 @@ fuzz_limits := "-rss_limit_mb=1024 -malloc_limit_mb=128 -timeout=10"
 # under the sanitizer, so only what takes far longer hangs
 fuzz_limits_feed_store := "-rss_limit_mb=1024 -malloc_limit_mb=128 -timeout=120"
 
-# Every fuzz target for 300 runs (the slow ones 30) from the seeds, new inputs in fuzz/smoke, emptied first: a smoke run, part of `just test` (eventfull_store_ops, eventfull_module_trial, eventfull_chart_trial and eventfull_pulse replay every seed)
+# Every fuzz target for 300 runs (the slow ones 30) from the seeds, new inputs in fuzz/smoke, emptied first: a smoke run, part of `just test` (eventfull_store_ops, eventfull_module_trial, eventfull_chart_trial, eventfull_film_trial and eventfull_pulse replay every seed)
 [working-directory('fuzz')]
 fuzz-smoke:
     rm -rf smoke && mkdir smoke
@@ -85,6 +85,8 @@ fuzz-smoke:
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} pulse-messages smoke-pulse ../crates/media/eventfull_pulse/seeds -- -runs=300 -max_len=1024 {{ fuzz_limits }}
     rm -rf smoke-drawing && mkdir smoke-drawing
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} chart-drawing smoke-drawing ../crates/fixtures/eventfull_chart_trial/seeds -- -runs=300 -max_len=1024 {{ fuzz_limits }}
+    rm -rf smoke-film && mkdir smoke-film
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} film-damage smoke-film ../crates/fixtures/eventfull_film_trial/seeds -- -runs=300 -max_len=256 {{ fuzz_limits }}
 
 # Fuzz the store: a memory store and a file store against the model, operations from bytes (CORE-129). The corpus
 # grows in fuzz/corpus, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
@@ -106,6 +108,13 @@ fuzz-unsaved-ops *args:
 fuzz-mark-ops *args:
     mkdir -p corpus-marks
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} mark-ops corpus-marks ../crates/fixtures/eventfull_store_ops/seeds-marks -- -max_len=192 {{ fuzz_limits }} {{ args }}
+
+# Fuzz damaged and cut films: repaired, opened, read and copied, or refused (MOD-27). The corpus grows in
+# fuzz/corpus-film, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
+[working-directory('fuzz')]
+fuzz-film-damage *args:
+    mkdir -p corpus-film
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} film-damage corpus-film ../crates/fixtures/eventfull_film_trial/seeds -- -max_len=256 {{ fuzz_limits }} {{ args }}
 
 # Fuzz a module's shape file: the reader and the settings models over untrusted bytes (MOD-7). The corpus grows in
 # fuzz/corpus-shape, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed

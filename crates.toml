@@ -63,6 +63,8 @@ eventfull_export_api = { layer = "model", no_std = true, wasm = true, desc = "Th
     "eventfull_feed_api",
     "eventfull_module_api",
 ] }
+eventfull_export_video = { layer = "modules", wasm = true, desc = "Frames and sound as an MP4 film that plays anywhere, written as it grows, and single frames read back from it", deps = [
+] }
 eventfull_feed = { layer = "model", wasm = true, desc = "A block feed of eventfull: sends and receives the tracks of a run as tape blocks, over any carrier, without I/O or a clock", deps = [
     "eventfull_feed_api",
     "eventfull_module_api",
@@ -576,6 +578,9 @@ eventfull_export_trial = { layer = "fixtures", desc = "Tests only: export module
     "eventfull_export_sound",
     "eventfull_export_text",
     "eventfull_program_testkit",
+] }
+eventfull_film_trial = { layer = "fixtures", desc = "Tests only: damaged and cut films, and the body of their fuzz target", deps = [
+    "eventfull_export_video",
 ] }
 eventfull_headless = { layer = "fixtures", desc = "egui_kittest harnesses that render on a CPU rasteriser, so a picture is the same on every PC", deps = [
 ] }

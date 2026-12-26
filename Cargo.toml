@@ -22,6 +22,7 @@ eventfull_audio_in = { path = "crates/model/eventfull_audio_in" }
 eventfull_audio_record = { path = "crates/store/eventfull_audio_record" }
 eventfull_audio_wasapi = { path = "crates/media/eventfull_audio_wasapi" }
 eventfull_audio_alsa = { path = "crates/media/eventfull_audio_alsa" }
+eventfull_export_video = { path = "crates/modules/eventfull_export_video" }
 eventfull_pulse = { path = "crates/media/eventfull_pulse" }
 eventfull_audio_check = { path = "crates/apps/eventfull_audio_check" }
 eventfull_audio_check_args = { path = "crates/apps/eventfull_audio_check_args" }
@@ -159,6 +160,10 @@ vcd = { version = "0.7", default-features = false }
 mdf4-rs = { version = "0.6", default-features = false, features = ["std"] }
 # The PNG export: the version image and egui_kittest take
 png = { version = "0.18", default-features = false }
+# The film export (eventfull_export_video only), all in pure Rust: H.264 coded and decoded, AAC-LC, the boxes of MP4
+rusty_h264 = { version = "1.0", default-features = false, features = ["std", "asm"] }
+rusty_aac = { version = "2.3", default-features = false, features = ["simd"] }
+shiguredo_mp4 = { version = "2026.5", default-features = false }
 # Parses the SVG export in its tests, as another implementation
 usvg = { version = "0.51", default-features = false }
 # BLAKE3, as ww_tape takes it (pure Rust, nothing compiled): a prune hashes its head before the hook is asked
