@@ -564,8 +564,10 @@ fn a_memory_projects_attachments_go_with_it_to_its_file() {
         matches!(refused(dropping.put_attachment(b"x")), Refused::InMemory { .. }),
         "its oldest pieces are dropped"
     );
+    assert!(dropping.drops_oldest(), "until it is spilled");
     let path = root.path().join("dropping.wwt");
     dropping.spill(&path).expect("spill");
+    assert!(!dropping.drops_oldest(), "a file keeps all");
     let blob = put(&dropping, 1, &picture(3));
     assert_eq!(dropping.attachment(&blob).expect("a file drops nothing"), picture(3));
     dropping.close().expect("close");
