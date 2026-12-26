@@ -301,7 +301,7 @@ fn the_file_holds_what_the_edits_in_force_left() {
     let mut log: Vec<Edit> = Vec::new();
     let (mut turned, mut changed_since) = (0, 0);
     for step in 0..600 {
-        let actor = if rng.next_u64() % 3 > 0 { ME } else { OTHER };
+        let actor = if rng.next_u64().is_multiple_of(3) { OTHER } else { ME };
         let kind = rng.next_u64() % 10;
         if kind < 4 {
             let edits = some_edit(&store, &mut rng);

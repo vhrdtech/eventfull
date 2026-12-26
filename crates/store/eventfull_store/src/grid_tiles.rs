@@ -22,6 +22,9 @@ use crate::grid_writer::{GridValue, checked};
 use crate::read::GridShape;
 use crate::write::{Core, Parked, Shared};
 
+/// Numbers of an overview's cell: the least, the greatest and the mean.
+const OVERVIEW_COLUMNS: u64 = 3;
+
 fn refused(why: &'static str) -> StoreError {
     StoreError::Codec(CodecError::Series(SeriesError::Def(why)))
 }
@@ -64,8 +67,12 @@ impl<S: GridValue> GridTiles<S> {
         let shape = GridShape::of(def).ok_or_else(|| refused("a grid's axes have no tiles"))?;
         let lanes = shape.shape.lanes().map(u64::from).ok_or_else(|| refused("a grid's cells have values"))?;
         let tile = grid.axes.iter().try_fold(lanes, |n, a| n.checked_mul(u64::from(a.tile_extent.0)));
+        // an overview of the largest tile, the first, holds three numbers for each of its cells
+        let overview = shape.layout.overview(1).filter(|_| shape.layout.overview_levels() > 0);
+        let overview = overview.and_then(|l| l.tile_cells(&TileCoords::new(&vec![0; grid.axes.len()])?));
+        let overview = overview.unwrap_or(0).saturating_mul(OVERVIEW_COLUMNS).saturating_mul(lanes);
         let tile = tile
-            .and_then(|n| n.checked_mul(size_of::<S>() as u64))
+            .and_then(|n| n.max(overview).checked_mul(size_of::<S>() as u64))
             .and_then(|n| u32::try_from(n).ok())
             .ok_or_else(|| refused("a tile is larger than a chunk"))?;
         let options = GridOptions {

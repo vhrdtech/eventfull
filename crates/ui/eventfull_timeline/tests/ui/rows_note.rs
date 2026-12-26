@@ -91,7 +91,15 @@ fn a_layout_that_names_a_table_says_so_once_and_keeps_its_lanes() {
     let ends = tracks.map(|t| head(&h, t).expect("still a lane").bottom());
     assert!(ends.iter().all(|end| line.top() >= end - 1.0), "under the last head: {line:?} after {ends:?}");
     assert!(head(&h, gain).is_none(), "pinned or not, rows get no lane");
-    assert!((head(&h, tracks[0]).expect("a lane").top() - stood[0]).abs() < 0.01, "the first lane stays");
+    let now = tracks.map(|t| head(&h, t).expect("still a lane").top());
+    let first = |tops: [f32; 3]| tops.into_iter().fold(f32::INFINITY, f32::min);
+    assert!((first(now) - first(stood)).abs() < 0.01, "the first lane stays: {now:?} after {stood:?}");
+    let order = |tops: [f32; 3]| {
+        let mut lanes = [0, 1, 2];
+        lanes.sort_by(|a, b| tops[*a].total_cmp(&tops[*b]));
+        lanes
+    };
+    assert_eq!(order(now), order(stood), "the lanes keep their order");
 
     h.state_mut().layout.lanes.retain(|l| l.track != gain);
     stand(&mut h);

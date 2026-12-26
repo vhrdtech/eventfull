@@ -129,7 +129,7 @@ impl Writer {
             };
             for (row, item) in items.iter().enumerate().take(rows.end).skip(rows.start) {
                 if let Some(bytes) = item {
-                    let tick = Tick(row as i64);
+                    let tick = Tick(i64::try_from(row).expect("few rows"));
                     track.push(tick, tick, 0, bytes).expect("an item");
                 }
             }
@@ -186,7 +186,7 @@ fn record(what: &str) -> RunRecordOwned {
 }
 
 /// An events track `number` of `items`.
-fn track(number: u32, clock: u32, label: &str, items: ItemsOwned) -> TrackDefOwned {
+pub(crate) fn track(number: u32, clock: u32, label: &str, items: ItemsOwned) -> TrackDefOwned {
     TrackDefOwned {
         number: ww_tape::TrackNum::new(number),
         key: ww_tape::track_key(0xda7a, &[ww_tape::Segment::Name(label)]),
@@ -302,7 +302,9 @@ fn every_kind() -> Vec<(Column, Cells)> {
 fn define_device(store: &Store) {
     let clock = Clock::with_tick_resolution(DEVICE, ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "device".into());
     let mut run = store.begin_run(&record("device"), RunOptions::deterministic()).expect("a run");
-    run.add_clock(&clock.expect("a clock")).expect("added");
+    let clock = run.add_clock(&clock.expect("a clock")).expect("added");
+    // the file keeps a clock with a track on it
+    run.add_events_track(&track(1, clock, "acts", ItemsOwned::RawBytes)).expect("a track");
     run.close(CloseAs::Closed).expect("closed");
 }
 
@@ -326,7 +328,12 @@ fn a_cell_of_each_kind_reads_as_it_was_written() {
     assert_eq!(kinds, every_kind().into_iter().map(|(c, _)| c.kind).collect::<Vec<_>>());
     assert_eq!(table.conditions(), &conditions());
     assert_eq!(table.description().rows, Some(5));
+    assert_every_cell(&table);
+    assert_parts(&table);
+}
 
+/// Every cell of a table of [every_kind] reads as written.
+fn assert_every_cell(table: &StoredRows) {
     let all = (0..6).map(at).collect::<Vec<_>>();
     let page = table.rows(&all, table.all_rows()).expect("rows");
     assert!(same(page.numbers(at(0)).expect("numbers"), &[0.5, f64::NAN, -3.0, f64::INFINITY, 2.0]));
@@ -341,11 +348,15 @@ fn a_cell_of_each_kind_reads_as_it_was_written() {
     assert_eq!(page.column(at(5)), Some(&texts([Some("fail"), Some("pass"), None, None, None])));
     assert_eq!(table.unknown_choices(at(5)), Ok(RowCount::new(2)));
     assert!(matches!(table.unknown_choices(at(0)), Err(DatasetError::Kind { .. })));
+}
 
+/// Parts of a table of [every_kind] hold what was asked for.
+fn assert_parts(table: &StoredRows) {
     // a part in another order of columns, past the end, and none
     let part = table.rows(&[at(2), at(0)], span(3..99)).expect("rows");
     assert_eq!(part.rows(), [3, 4].map(RowIndex::new));
     assert_eq!(part.numbers(at(0)), Some(&[f64::INFINITY, 2.0][..]));
+    let all = (0..6).map(at).collect::<Vec<_>>();
     assert!(table.rows(&all, span(9..12)).expect("no rows").is_empty());
     assert_eq!(table.rows(&[at(6)], span(0..1)), Err(DatasetError::NoColumnAt(at(6))));
 }
@@ -387,6 +398,13 @@ fn a_description_its_run_contradicts_is_an_error_of_that_table_alone() {
     put(&store, PATH, table_value(&good));
     assert_eq!(table_at(&store, PATH).row_count(), RowCount::new(5));
 
+    assert_wrong_claims(&store, &good);
+    assert!(matches!(open(&store, "data/nothing"), Err(DatasetError::Damaged(_))));
+}
+
+/// Each wrong claim made of the whole table `good` is refused by what is wrong with it.
+fn assert_wrong_claims(store: &Store, good: &StoredTableOwned) {
+    let damaged = |table: &StoredTableOwned| matches!(described(store, table), Err(DatasetError::Damaged(_)));
     let changed = |change: &dyn Fn(&mut StoredTableOwned)| {
         let mut table = good.clone();
         change(&mut table);
@@ -404,13 +422,12 @@ fn a_description_its_run_contradicts_is_an_error_of_that_table_alone() {
         "items that say they are numbers"
     );
     let named = changed(&|t| t.columns[1].name = "gain".into());
-    assert_eq!(described(&store, &named).err(), Some(DatasetError::Twice("gain".into())));
+    assert_eq!(described(store, &named).err(), Some(DatasetError::Twice("gain".into())));
     let gone = changed(&|t| t.run = RunId { record: [9; 16], nonce: 9 });
-    assert!(matches!(described(&store, &gone), Err(DatasetError::Store(_))), "a run that is not here");
-    assert!(matches!(open(&store, "data/nothing"), Err(DatasetError::Damaged(_))));
+    assert!(matches!(described(store, &gone), Err(DatasetError::Store(_))), "a run that is not here");
 
     // texts read as dates: each cell is checked when it is read, and the other columns read on
-    let dates = described(&store, &changed(&|t| t.columns[2].kind = StoredKindOwned::Date)).expect("opens");
+    let dates = described(store, &changed(&|t| t.columns[2].kind = StoredKindOwned::Date)).expect("opens");
     assert!(matches!(dates.rows(&[at(2)], dates.all_rows()), Err(DatasetError::Damaged(_))));
     assert_eq!(dates.rows(&[at(0)], dates.all_rows()).expect("rows").len(), 5);
 }
@@ -591,7 +608,7 @@ fn a_reduced_table_is_the_reduction_of_every_row() {
     let count = |i: usize| match i {
         29_990..30_000 => Some(-5000),
         30_000..30_040 => None,
-        _ => (i % 1777 != 3).then_some(((i * 31) % 4001) as i32 - 2000),
+        _ => (i % 1777 != 3).then(|| i32::try_from((i * 31) % 4001).expect("small") - 2000),
     };
     let counts: Vec<Option<i32>> = (0..LEN).map(count).collect();
     let as_numbers: Vec<f64> = counts.iter().map(|v| v.map_or(f64::NAN, f64::from)).collect();
@@ -787,7 +804,11 @@ fn a_box_of_a_grid_reads_its_cells() {
     assert_eq!(load.at(PlaceIndex::new(3)), Some(1.0));
     assert_eq!(load.at(PlaceIndex::new(1)), Some(0.3), "exactly");
     assert_eq!((bin.unit(), bin.at(PlaceIndex::new(299))), (&Unit::none(), Some(608.0)));
+    assert_boxes(gain, s21);
+}
 
+/// Boxes of the two quantities of [write_grid] hold their cells.
+fn assert_boxes(gain: &StoredCells, s21: &StoredCells) {
     // across tiles on both axes, and the whole
     let expected = |rows: Range<u32>, columns: Range<u32>| {
         rows.flat_map(|row| columns.clone().map(move |column| cell(row, column))).collect::<Vec<_>>()

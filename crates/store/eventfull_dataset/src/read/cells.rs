@@ -257,6 +257,6 @@ mod tests {
         // a tile of rows 2..4 and columns 4..8, and a box of rows 3..5 and columns 1..6
         assert_eq!(overlap(&[2..4, 4..8], &[3..5, 1..6]), [(4, 3, 2)]);
         assert_eq!(overlap(&[0..2, 0..2], &[0..2, 0..2]), [(0, 0, 2), (2, 2, 2)]);
-        assert!(overlap(&[0..2, 0..2], &[2..3, 0..2]).is_empty());
+        assert_eq!(overlap(&[0..2, 0..2], &[2..3, 0..2]), Vec::new());
     }
 }

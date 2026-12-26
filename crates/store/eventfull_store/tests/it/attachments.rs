@@ -10,7 +10,8 @@ use eventfull_core::{
 };
 use eventfull_store::check::{Verdict, check};
 use eventfull_store::{
-    AttachmentLimits, Follow, MemoryBound, ProjectFile, ProjectLayout, ProjectOptions, Refused, Store, StoreError, StoreOptions,
+    AttachmentLimits, Follow, MemoryBound, MissingReferences, ProjectFile, ProjectLayout, ProjectOptions, Refused, Store, StoreError,
+    StoreOptions,
 };
 use eventfull_time::Tick;
 use exact_units::Bytes;
@@ -482,12 +483,17 @@ fn a_picture_of_many_parts_is_copied_and_read_on_from_the_base() {
     store.close().expect("close");
     drop(store);
     assert_eq!(copies(&path, &picture), 1);
-    let alone = open(&path);
+    let listed = || StoreOptions {
+        missing_references: MissingReferences::Listed,
+        ..StoreOptions::deterministic()
+    };
+    let open_alone = || Store::open(&path, listed()).expect("without the base");
+    let alone = open_alone();
     assert_eq!(alone.attachment(&blobs[0]).expect("without the base"), picture);
     drop(alone);
     damage(&path, &picture[2 * MIB + 1000..][..200]);
     assert!(
-        matches!(open(&path).attachment(&blobs[0]), Err(StoreError::Read(_))),
+        matches!(open_alone().attachment(&blobs[0]), Err(StoreError::Read(_))),
         "the overlay's own is damaged"
     );
     let store = open_over(&path, base.path(), StoreOptions::deterministic());

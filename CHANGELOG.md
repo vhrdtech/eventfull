@@ -31,7 +31,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Refused::TooManyPaths` and `EntryTooLong` say how much one entry takes, in place of `Refused::TooMany` there (CORE-236).
 - `Store::move_paths`, `restore_path`, `path_trail` and `paths_changed_by` (CORE-236).
 - `ProjectOptions::state_bytes_max`: past it a call that adds is refused, `Refused::StateFull` (CORE-236).
-- A compact and a trim keep the tables that any version of a path names; `Store::store_of` reads another project's paths (CORE-236).
+- A compact or trim keeps the tables any version of a path names; `Store::store_of` reads another project's paths (CORE-236).
 - `Store::memory_kept` tells which path keeps a memory project's oldest pieces, before data is refused (CORE-236).
 - `Store::undo_by` and `redo_by` step over entries of chosen kinds and tell which (CORE-239).
 - Tables and grids kept in a project open for reading, also while written (DATA-1).
@@ -275,7 +275,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A damaged state slot in a trimmed project is left out and counted, `EntriesLost::slots` (CORE-236).
 - The undo of a keep joins its cut again; undoing the cut then brings everything back (CORE-243).
 - An undo or redo that needs a trimmed run is refused (CORE-239).
-- An undo after a redo takes a cut or a value back again; a refused undo of several items changes nothing (CORE-239).
+- An undo after a redo takes a cut or value back; a refused undo of several items changes nothing (CORE-239).
 - A crafted entry that repeats runs, tracks or stretches no longer takes seconds or gigabytes to read (CORE-241).
 - The last report of a long call always arrives before its answer, also from a busy PC (MOD-15).
 - `clear_work` no longer fails on Windows when another app uses a module folder at that moment (MOD-4).

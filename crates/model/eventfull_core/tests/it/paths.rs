@@ -367,7 +367,8 @@ fn the_undo_of_a_call_takes_no_more_than_said() {
     };
     let first = next(&m);
     let comment = |n: u64, parent: Option<u64>| CallOwned::PutItem(crate::thread::comment(n, parent, &"x".repeat(300)));
-    let root = made(&mut m, comment(first, None));
+    let root = crate::thread::id(first);
+    made(&mut m, comment(first, None));
     for n in first + 1..first + 4 {
         made(&mut m, comment(n, Some(first)));
     }

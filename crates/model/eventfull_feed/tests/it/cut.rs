@@ -31,6 +31,9 @@ fn cutter(block_max: usize) -> Cutter {
     Cutter::new(CutLimits { block_max, unpacked_max: 1 << 20 })
 }
 
+/// Bytes of a block sent in one frame.
+const FRAME_BYTES: usize = 60_000;
+
 /// What the other side reads from `blocks` of the track that `definition` defines.
 fn read_back(definition: &DescribeOwned, blocks: &[SupplyBlock]) -> Vec<News> {
     let DescribeOwned::Track(def) = definition else { panic!("a track") };
@@ -48,9 +51,22 @@ fn read_back(definition: &DescribeOwned, blocks: &[SupplyBlock]) -> Vec<News> {
     for block in blocks {
         assert_eq!((block.track, block.first_item), (def.number, next), "blocks follow on");
         next = block.next_item;
-        let (at, len, bytes) = whole(&block.bytes);
-        let part = BlockPartOwned { track: block.track, first_item: block.first_item, at, len, bytes };
-        out.push(receiver.take(FrameOwned::Block(part)).expect("a block that is taken").expect("its items"));
+        // in as many frames as it needs
+        let len = Fixed::new(u32::try_from(block.bytes.len()).expect("small"));
+        let mut news = None;
+        for (i, part) in block.bytes.chunks(FRAME_BYTES).enumerate() {
+            assert!(news.is_none(), "a whole block gives its items at its last frame");
+            let at = Fixed::new(u32::try_from(i * FRAME_BYTES).expect("small"));
+            let part = BlockPartOwned {
+                track: block.track,
+                first_item: block.first_item,
+                at,
+                len,
+                bytes: part.to_vec(),
+            };
+            news = receiver.take(FrameOwned::Block(part)).expect("a frame that is taken");
+        }
+        out.push(news.expect("its items"));
     }
     out
 }

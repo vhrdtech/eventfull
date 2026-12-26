@@ -142,7 +142,9 @@ mod tests {
 
     fn flags(runs: &[(Range<usize>, u32)]) -> SampleFlags {
         let mut flags = SampleFlags::default();
-        runs.iter().for_each(|(run, f)| flags.push(run.clone(), *f));
+        for (run, f) in runs {
+            flags.push(run.clone(), *f);
+        }
         flags
     }
 

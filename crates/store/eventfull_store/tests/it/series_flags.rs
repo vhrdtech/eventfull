@@ -82,8 +82,11 @@ fn runs_of(words: &[u32], range: Range<u64>) -> Vec<(Range<u64>, u32)> {
     out
 }
 
+/// Runs of samples with their flags.
+type FlagRuns = Vec<(Range<u64>, u32)>;
+
 /// The runs `r` gives of samples `range`, and how the read ended.
-fn read<P: PieceSources>(r: &ChainReader<P>, id: TrackId, range: Range<u64>) -> (Vec<(Range<u64>, u32)>, Result<(), StoreError>) {
+fn read<P: PieceSources>(r: &ChainReader<P>, id: TrackId, range: Range<u64>) -> (FlagRuns, Result<(), StoreError>) {
     let mut out = Vec::new();
     let ended = r.visit_flags(id, range, &mut |run, flags| out.push((run, flags)));
     (out, ended)
@@ -116,7 +119,7 @@ fn assert_reads<P: PieceSources>(r: &ChainReader<P>, channels: u32, words: &[u32
         ended.unwrap_or_else(|e| panic!("flags of {range:?}: {e:?}"));
         assert_eq!(got, runs_of(words, range.clone()), "{range:?} of {n} samples");
     }
-    let want: Vec<i32> = (0..words.len()).map(|i| i as i32).collect();
+    let want: Vec<i32> = (0..).take(words.len()).collect();
     assert_eq!(samples(r, id, channels as usize), want);
 }
 
@@ -645,7 +648,7 @@ fn flags_in_an_unknown_codec_leave_the_samples() {
     let run = write(root.path(), SeriesChain::Own, 1, &words, small());
     let at = forge_in(root.path(), run, 1, (Codec(200), &column(&[(0, 6, 1)])));
     let r = open(root.path(), run, ReadMode::Prefix);
-    let want: Vec<i32> = (0..words.len()).map(|i| i as i32).collect();
+    let want: Vec<i32> = (0..).take(words.len()).collect();
     assert_eq!(samples(r.chain_of(id), id, 1), want, "every sample reads");
     let (got, ended) = read(r.chain_of(id), id, 0..u64::MAX);
     assert_eq!(got, runs_of(&words, 0..at.start), "the flags before it");

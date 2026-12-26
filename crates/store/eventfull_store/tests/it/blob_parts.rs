@@ -42,8 +42,8 @@ fn noise(seed: u64, len: usize) -> Vec<u8> {
 /// Bytes `at..` of the endless row of the numbers 0, 1, ... as `u64`, into `out`; both `at` and its length whole numbers.
 fn count_into(out: &mut [u8], at: u64) {
     assert_eq!((at % 8, out.len() % 8), (0, 0), "whole numbers");
-    for (n, bytes) in (at / 8..).zip(out.chunks_exact_mut(8)) {
-        bytes.copy_from_slice(&n.to_le_bytes());
+    for (n, bytes) in (at / 8..).zip(out.as_chunks_mut::<8>().0) {
+        *bytes = n.to_le_bytes();
     }
 }
 
@@ -577,5 +577,5 @@ fn a_put_into_a_full_memory_stores_nothing() {
     let full = (0..parts_max).find_map(|_| writer.write(&bytes).err()).expect("full");
     assert!(matches!(full, StoreError::Refused(Refused::MemoryFull { .. })), "{full:?}");
     assert!(writer.write(&[]).is_err() && writer.finish().is_err(), "given up");
-    assert!(places(&store).is_empty());
+    assert_eq!(places(&store), Vec::new());
 }

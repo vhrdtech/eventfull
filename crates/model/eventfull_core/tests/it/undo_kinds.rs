@@ -577,9 +577,9 @@ impl Random {
         match self.rng.below(12) {
             0 => self.edit_of_runs(),
             1 => self.edit_of_cuts(),
-            2 => self.edit_of_files(),
-            3 => self.edit_of_segments_and_pins(),
-            4 => self.edit_of_mirrors_and_references(),
+            2 => Some(self.edit_of_files()),
+            3 => Some(self.edit_of_segments_and_pins()),
+            4 => Some(self.edit_of_mirrors_and_references()),
             5..=7 => self.edit_of_items(),
             _ => self.edit_of_paths(),
         }
@@ -635,21 +635,21 @@ impl Random {
         Some(CallOwned::Keep(KeepOwned { of, stretches: vec![Stretch { track, reach, frontier }] }))
     }
 
-    fn edit_of_files(&mut self) -> Option<CallOwned> {
+    fn edit_of_files(&mut self) -> CallOwned {
         let file = FileId([self.rng.small(2); 32]);
         let path = format!("f{}.wwt", self.rng.below(50));
-        Some(match self.rng.below(3) {
+        match self.rng.below(3) {
             0 => CallOwned::Attach(AttachOwned { path, file, run: run(1), tracks: vec![TrackId(5)], extent: None }),
             1 => CallOwned::Relink(RelinkOwned { file, path }),
             _ => CallOwned::Detach(Detach { file }),
-        })
+        }
     }
 
-    fn edit_of_segments_and_pins(&mut self) -> Option<CallOwned> {
+    fn edit_of_segments_and_pins(&mut self) -> CallOwned {
         let (from, to) = (ClockKey(1), ClockKey(2));
         let a0 = self.rng.tick(3) * 100;
         let track = TrackId(5 + self.rng.below(2));
-        Some(match self.rng.below(4) {
+        match self.rng.below(4) {
             0 => {
                 let b0 = Tick(self.rng.tick(1000));
                 let segment = MapSegment::new(Tick(a0), Some(Tick(a0 + 50)), b0, Ratio64::ONE, 0).expect("not empty");
@@ -661,13 +661,13 @@ impl Random {
                 CallOwned::Pin(Pin { track, run: run(1), range })
             }
             _ => CallOwned::Unpin(Unpin { track, run: run(1) }),
-        })
+        }
     }
 
-    fn edit_of_mirrors_and_references(&mut self) -> Option<CallOwned> {
+    fn edit_of_mirrors_and_references(&mut self) -> CallOwned {
         let path = format!("m{}", self.rng.below(2));
         let project = ProjectId([50 + self.rng.small(2); 16]);
-        Some(match self.rng.below(4) {
+        match self.rng.below(4) {
             0 => CallOwned::SetMirror(SetMirrorOwned { path, tracks: Some(vec![TrackId(self.rng.below(9))]) }),
             1 => CallOwned::EndMirror(EndMirrorOwned { path }),
             2 => CallOwned::Reference(ReferenceOwned {
@@ -677,7 +677,7 @@ impl Random {
                 extents: Vec::new(),
             }),
             _ => CallOwned::Dereference(Dereference { project }),
-        })
+        }
     }
 
     fn edit_of_items(&mut self) -> Option<CallOwned> {
@@ -770,7 +770,7 @@ impl Random {
         for e in self.log.iter().rev().filter(|e| e.actor == actor && self.m.in_force(e.at)) {
             let is_undo = matches!(e.call, CallOwned::Undo(_));
             let is_edit = e.undoable && !is_undo && !matches!(e.call, CallOwned::Redo(_));
-            if !is_edit && !(redo && is_undo) {
+            if !(is_edit || redo && is_undo) {
                 continue;
             }
             let kinds = self.m.undo_kinds(e.at);

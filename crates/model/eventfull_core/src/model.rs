@@ -1308,13 +1308,12 @@ impl ProjectModel {
         } else {
             self.turns.last(edit)
         };
-        let undoes = match self.keep_applied(from).cloned().and_then(|k| self.join(k)) {
-            Some(undoes) => undoes,
-            None => {
-                let (_, inverse) = self.call_and_inverse(from).expect("an edit is turned only by entries the model applied");
-                let inverse = inverse.to_vec();
-                self.apply_all(at, &inverse).map_err(|r| self.earlier_gone(of, edit, &r).unwrap_or(r))?
-            }
+        let undoes = if let Some(undoes) = self.keep_applied(from).cloned().and_then(|k| self.join(k)) {
+            undoes
+        } else {
+            let (_, inverse) = self.call_and_inverse(from).expect("an edit is turned only by entries the model applied");
+            let inverse = inverse.to_vec();
+            self.apply_all(at, &inverse).map_err(|r| self.earlier_gone(of, edit, &r).unwrap_or(r))?
         };
         self.flip(of, at);
         self.turns.turn(edit, at);
@@ -1377,8 +1376,8 @@ impl ProjectModel {
     /// the change itself, is not that something is missing.
     fn earlier_gone(&self, of: EntryRef, edit: EntryRef, why: &Refusal) -> Option<Refusal> {
         let missing = match why {
-            Refusal::Missing(Missing::Entry(_) | Missing::Track { .. } | Missing::File(_) | Missing::Reference(_)) => true,
-            Refusal::User(UserRefusal::ParentGone { .. }) => true,
+            Refusal::Missing(Missing::Entry(_) | Missing::Track { .. } | Missing::File(_) | Missing::Reference(_))
+            | Refusal::User(UserRefusal::ParentGone { .. }) => true,
             Refusal::User(UserRefusal::Path(p)) => p.why == PathFault::NotThere,
             _ => false,
         };

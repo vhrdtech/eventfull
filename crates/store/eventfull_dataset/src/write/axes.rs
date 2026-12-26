@@ -21,7 +21,7 @@ const DECIMALS_MAX: i8 = 15;
 const ROUNDING_MAX: f64 = 1e-9;
 
 /// 2^62: a place stays under it, so that a step more is an `i64` too.
-const NUMBER_MAX: f64 = 4_611_686_018_427_387_904.0;
+const NUMBER_MAX: f64 = 4_611_686_018_427_388_000.0;
 
 /// `axis` as a grid track keeps it, in tiles of `tile` places.
 ///

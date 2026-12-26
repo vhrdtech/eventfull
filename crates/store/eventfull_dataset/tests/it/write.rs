@@ -129,7 +129,10 @@ fn runs(store: &Store) -> BTreeSet<RunId> {
 /// A closed run that defines `clock` and nothing else.
 fn define(store: &Store, clock: &Clock, nonce: u64) -> RunId {
     let mut run = store.begin_run(&record(), RunOptions { nonce, ..RunOptions::deterministic() }).expect("a run");
-    run.add_clock(clock).expect("a clock");
+    let clock = run.add_clock(clock).expect("a clock");
+    // the file keeps a clock with a track on it
+    let acts = crate::read::track(1, clock, "acts", ww_tape::ItemsOwned::RawBytes);
+    run.add_events_track(&acts).expect("a track");
     run.close(CloseAs::Closed).expect("closed");
     run.id()
 }

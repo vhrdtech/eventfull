@@ -104,6 +104,19 @@ pub(crate) fn sync_folder(dir: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// A compact that found nothing to remove from a file of `bytes` bytes, the runs `kept` for the paths that name them.
+fn as_it_was(kept: Vec<RunId>, bytes: u64) -> FileCompacted {
+    FileCompacted {
+        runs: Vec::new(),
+        kept,
+        attachments: Vec::new(),
+        rewritten: false,
+        bytes_before: bytes,
+        bytes_after: bytes,
+        unsure: Vec::new(),
+    }
+}
+
 impl ProjectInner {
     /// Compact the project file, see the [module docs](self). `check` is asked, with the runs to remove and the
     /// writer held (no call or run can start meanwhile), whether they may go and what the project keeps of their clocks; its
@@ -124,24 +137,10 @@ impl ProjectInner {
         let Some(mux) = writer.as_ref() else {
             return Err(StoreError::Refused(Refused::ProjectClosed));
         };
-        // the runs of other projects are theirs to compact
-        let (kept, runs): (Vec<RunId>, Vec<RunId>) = self.with_model(|m| {
-            let needed = m.runs_of_paths();
-            let hidden = m.state.runs.iter().filter(|(id, r)| r.hidden && !r.removed && !m.is_foreign(**id));
-            hidden.map(|(id, _)| *id).partition(|id| needed.contains(id))
-        });
+        let (kept, runs) = self.hidden_runs();
         let attachments = self.attachments_unneeded();
         if runs.is_empty() && attachments.is_empty() && self.unnamed_blob_bytes()? == 0 {
-            let bytes = file_len(path)?;
-            return Ok(FileCompacted {
-                runs,
-                kept,
-                attachments,
-                rewritten: false,
-                bytes_before: bytes,
-                bytes_after: bytes,
-                unsure: Vec::new(),
-            });
+            return Ok(as_it_was(kept, file_len(path)?));
         }
         self.no_slot_left_out("a compact")?;
         let clocks = check(&runs)?;
@@ -160,14 +159,7 @@ impl ProjectInner {
         self.compact_committed(model);
         // the old writer writes only into the file no name reaches now
         drop(writer.take());
-        let mux = self.resume_compacted(path, tracks)?;
-        self.held_items().mux_renewed();
-        // the copy ends with entries no slot took yet
-        let w = &mut *self.lock();
-        if let Some(slots) = w.slots.as_mut() {
-            slots.moved(&mux, &w.model, &made)?;
-        }
-        *writer = Some(mux);
+        *writer = Some(self.go_on_in_copy(path, tracks, &made)?);
         Ok(FileCompacted {
             runs,
             kept,
@@ -177,6 +169,27 @@ impl ProjectInner {
             bytes_after: file_len(path)?,
             unsure,
         })
+    }
+
+    /// The hidden runs whose data is in the file: those a path names, which stay, then those to remove. The runs of other
+    /// projects are theirs to compact.
+    fn hidden_runs(&self) -> (Vec<RunId>, Vec<RunId>) {
+        self.with_model(|m| {
+            let needed = m.runs_of_paths();
+            let hidden = m.state.runs.iter().filter(|(id, r)| r.hidden && !r.removed && !m.is_foreign(**id));
+            hidden.map(|(id, _)| *id).partition(|id| needed.contains(id))
+        })
+    }
+
+    /// The writer of the copy at `path`, its slots with it: the copy ends with the entries `made`, which no slot took yet.
+    fn go_on_in_copy(&self, path: &Path, tracks: EntryTracks, made: &[EntryRef]) -> Result<TapeMux<RunTapes>, StoreError> {
+        let mux = self.resume_compacted(path, tracks)?;
+        self.held_items().mux_renewed();
+        let w = &mut *self.lock();
+        if let Some(slots) = w.slots.as_mut() {
+            slots.moved(&mux, &w.model, made)?;
+        }
+        Ok(mux)
     }
 
     /// Refused as `what` when the state this open holds, or the one in the project file at `path`, lacks calls the file

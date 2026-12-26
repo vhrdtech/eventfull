@@ -25,12 +25,15 @@
 //! ([Refused::WireLine]). A blob longer than [LARGE_BLOB_BYTES](eventfull_core::LARGE_BLOB_BYTES), or one put while another
 //! was still being written, asks for a newer build once more
 //! ([WIRE_OF_LARGE_BLOBS](eventfull_core::WIRE_OF_LARGE_BLOBS)).
+//!
+//! [Refused::AttachmentsFull]: crate::Refused::AttachmentsFull
+//! [Refused::WireLine]: crate::Refused::WireLine
 
 use eventfull_core::BlobRef;
 use exact_units::Bytes;
 
 use crate::Store;
-use crate::error::{Refused, StoreError};
+use crate::error::StoreError;
 pub use crate::project::attachments::{ATTACHMENTS_TRACK, blob_track};
 
 /// Bytes of one attachment, unless the host says a limit: none. A host asks before it puts a large file.
@@ -80,6 +83,11 @@ impl Store {
     /// project that drops its oldest pieces, which would drop them too ([Refused::InMemory]), until it is spilled. Refused
     /// while as many other puts are under way as a project takes ([Refused::BlobLanesHeld]). The host's hook is asked of
     /// the item that names them, not of the bytes.
+    ///
+    /// [Refused::AttachmentAboveMax]: crate::Refused::AttachmentAboveMax
+    /// [Refused::AttachmentsFull]: crate::Refused::AttachmentsFull
+    /// [Refused::InMemory]: crate::Refused::InMemory
+    /// [Refused::BlobLanesHeld]: crate::Refused::BlobLanesHeld
     pub fn put_attachment(&self, bytes: &[u8]) -> Result<BlobRef, StoreError> {
         let blob = self.inner.project.inner().put_attachment(bytes)?;
         self.inner.raise();
@@ -90,6 +98,8 @@ impl Store {
     /// where it holds none or its own don't read. Whole in memory, whatever their length: [Store::blob_reader] reads
     /// them in parts.
     /// [Refused::NoAttachment] when none holds them.
+    ///
+    /// [Refused::NoAttachment]: crate::Refused::NoAttachment
     pub fn attachment(&self, blob: &BlobRef) -> Result<Vec<u8>, StoreError> {
         let place = || self.inner.project.inner().stored_blob(blob);
         loop {

@@ -419,7 +419,7 @@ fn a_dropping_memory_project_keeps_a_table_a_path_names() {
     let mut told = None;
     let refused = loop {
         match w.push(1, Tick(tick), Tick(tick), 0, &payload) {
-            Ok(_) => tick += 1,
+            Ok(()) => tick += 1,
             Err(e) => break e,
         }
         if store.memory_held().expect("in memory").expect("held").warned {
@@ -496,7 +496,6 @@ fn a_compact_removes_nothing_while_slots_are_left_out() {
     let root = tempfile::tempdir().expect("scratch");
     let path = project_path(root.path());
     let store = Store::memory(StoreOptions::deterministic(), MemoryBound::dropping(MEMORY_BYTES_MIN)).expect("memory");
-    store.edit_paths(vec![put(SOUND, value(1))]).expect("put");
     let mut w = common::W::new(store.begin_run(&common::run_record(2), options(4, 0)).expect("begin"));
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
     w.add_events_track(&gain()).expect("a track");
@@ -511,6 +510,10 @@ fn a_compact_removes_nothing_while_slots_are_left_out() {
     store.delete_run(hidden).expect("hidden");
     store.spill(&path).expect("saved");
     store.close().expect("close");
+    drop(store);
+    // dropped, not closed: no index states the hash of the slot
+    let store = open(&path);
+    store.edit_paths(vec![put(SOUND, value(1))]).expect("put");
     drop(store);
     assert!(renamed_in_file(&path, SOUND, BROKEN) >= 1, "its slots");
 

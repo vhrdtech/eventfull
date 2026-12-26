@@ -104,16 +104,23 @@ pub trait WriteItems {
         if batch.flags.is_empty() || batch.is_empty() {
             return self.push_values(batch.track, &batch.values);
         }
+        with_values!(&batch.values, v => self.push_spans(batch, v))
+    }
+
+    /// Writes `values`, those of `batch`, a call for each span of one value of the flags.
+    fn push_spans<T: FeedSample>(&mut self, batch: &SampleBatch, values: &[T]) -> Result<(), Self::Error> {
         let (count, lanes) = (batch.len(), batch.lanes());
-        with_values!(&batch.values, v => {
-            for (samples, flags) in batch.flags.spans(count) {
-                // a part of a sample goes with the last ones, for the writer to refuse
-                let end = if samples.end == count { v.len() } else { samples.end.saturating_mul(lanes) };
-                let part = v.get(samples.start.saturating_mul(lanes)..end).unwrap_or_default();
-                self.push_flagged(batch.track, part, flags)?;
-            }
-            Ok(())
-        })
+        for (samples, flags) in batch.flags.spans(count) {
+            // a part of a sample goes with the last ones, for the writer to refuse
+            let end = if samples.end == count {
+                values.len()
+            } else {
+                samples.end.saturating_mul(lanes)
+            };
+            let part = values.get(samples.start.saturating_mul(lanes)..end).unwrap_or_default();
+            self.push_flagged(batch.track, part, flags)?;
+        }
+        Ok(())
     }
 
     /// [push_samples](Self::push_samples) of values of any type.

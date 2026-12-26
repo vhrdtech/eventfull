@@ -97,7 +97,7 @@ impl ProjectInner {
         check_streams(&read.model, &streams)?;
         let mut ring = Ring::resumed(tapes, bound, starts)?;
         ring.set_needed(super::memory::needed_by(&read.model))?;
-        let home = Home::Memory { bound, full: ring.full_flag(), ring: Mutex::new(ring) };
+        let home = Home::Memory { bound, full: ring.full_flag(), ring: Box::new(Mutex::new(ring)) };
         Self::opened(home, id, options, mux, read, (None, Some(resolver)))
     }
 }

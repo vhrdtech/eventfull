@@ -359,8 +359,9 @@ fn after(entries: &[Entry], track: TrackId) -> Option<(usize, u8)> {
     Some((i + 1 + past.count(), *depth))
 }
 
-/// The lanes for `tracks` under `layout`, on the axis of `reference`; `has_path(from, to)` tells whether clock `from`
-/// has a map path to `to`. A lane listed twice counts once. A track that counts no time is in no lane group: at most
+/// The lanes for `tracks` under `layout`, on the axis of `reference`.
+///
+/// `has_path(from, to)` tells whether clock `from` has a map path to `to`. A lane listed twice counts once. A track that counts no time is in no lane group: at most
 /// [Lanes::rows] names it.
 pub fn build(tracks: &[TrackInfo], layout: &LayoutOwned, reference: ClockKey, has_path: impl Fn(ClockKey, ClockKey) -> bool) -> Lanes {
     let cx = Cx::new(layout);

@@ -114,6 +114,8 @@ fn a_blob_writer_dropped_stores_nothing() {
 fn an_edit_refused_in_the_middle_changes_nothing() {
     let root = tempfile::tempdir().expect("scratch");
     let p = with_paths(root.path());
+    // the open's own entry is written with the first edit asked for
+    p.store.edit_paths(vec![put("files/other", value(9))]).expect("put");
     let (before, version) = (paths(&p.store), p.store.project().version());
     let edits = vec![
         put("files/new", value(9)),
@@ -487,7 +489,7 @@ fn edits_killed_at_any_point_keep_every_one_that_had_returned() {
 }
 
 /// The blocks of the file at `path` that hold `from` with `to` in its place, sealed again: a file of a writer that knows no
-/// rule of paths. The blocks changed.
+/// rule of paths, in a file without a final index. The blocks changed.
 pub(crate) fn renamed_in_file(path: &Path, from: &str, to: &str) -> usize {
     assert_eq!(from.len(), to.len(), "every length in the file stays");
     let mut bytes = std::fs::read(path).expect("read");

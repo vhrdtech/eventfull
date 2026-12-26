@@ -58,11 +58,6 @@ impl<T: Sample + Send + Sync + 'static> Frames<T> {
         self.blocks.len() * BLOCK_SCALARS + self.tail.len()
     }
 
-    /// Append `values`, whole frames, with flags 0.
-    pub fn extend(&mut self, values: &[T]) {
-        self.extend_flagged(values, 0);
-    }
-
     /// Append `values`, whole frames, handed with `flags`.
     pub fn extend_flagged(&mut self, values: &[T], flags: u32) {
         let before = self.len();

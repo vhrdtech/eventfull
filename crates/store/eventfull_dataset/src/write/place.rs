@@ -28,8 +28,8 @@ pub(super) struct Place {
 }
 
 impl Place {
-    /// The place `path` for a dataset with `note`. Refused: a path that is none or not under `data/`, a note that is too
-    /// long, a path another writer writes now.
+    /// The place `path` for a dataset with `note`. Refused: a path that is none or not under `data/`, a note too long,
+    /// a path another writer writes now.
     pub(super) fn new(store: &Store, path: String, note: &str, by: Actor) -> Result<Self, DatasetError> {
         match PathRoot::of(&path) {
             Ok(PathRoot::Data) => {}

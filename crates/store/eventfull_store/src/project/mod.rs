@@ -287,7 +287,7 @@ pub(crate) enum Home {
     /// Memory tapes, a piece each, bounded; `full` is the ring's [memory::Ring::full_flag], read by each data write.
     Memory {
         bound: MemoryBound,
-        ring: Mutex<memory::Ring>,
+        ring: Box<Mutex<memory::Ring>>,
         full: Arc<std::sync::atomic::AtomicBool>,
     },
 }
@@ -923,7 +923,7 @@ impl ProjectInner {
         let chain = memory_chain_options(&options, bound);
         let mux = TapeMux::create(RunTapes::Memory(tapes.clone()), id.to_tape(), 0, &[], chain, options.mux).map_err(StoreError::Mux)?;
         let ring = memory::Ring::new(tapes, bound);
-        let home = Home::Memory { bound, full: ring.full_flag(), ring: Mutex::new(ring) };
+        let home = Home::Memory { bound, full: ring.full_flag(), ring: Box::new(Mutex::new(ring)) };
         let project = Self::start(home, id, options, mux, (ProjectModel::new(id), state::Known::default(), None))?;
         let create = CreateOwned {
             project: id,

@@ -1,6 +1,7 @@
 //! A table written row by row.
 
 use core::fmt;
+use std::ops::Range;
 use std::time::Duration;
 
 use eventfull_core::{Actor, ClockKey, ClockRef, EntryRef, RunId, RunRecordOwned};
@@ -177,34 +178,34 @@ impl TableWriter {
         let block = HeldTable::new(self.columns.clone(), Conditions::default(), cells)?;
         let all: Vec<&Values> = self.columns.places().into_iter().map(|at| block.cells(at)).collect::<Result<_, _>>()?;
         let added = all.first().map_or(0, |values| values.len() as u64);
-        let first = self.first_of(added)?;
+        let ticks = self.ticks_of(added)?;
         for (column, values) in self.columns.iter().zip(&all) {
             check_cells(column, values, self.rows)?;
         }
         let with_cells = self.with_cells(&all, added)?;
-        let pushed = self.tracks.push(&all, added as usize, first);
+        let pushed = self.tracks.push(&all, added as usize, ticks.start);
         self.keep(pushed)?;
         self.rows += added;
         self.with_cells = with_cells;
         if self.rows > 0 {
             // every column is written up to its last row, an item missing there too
-            self.run.writer.cover_to(&self.clock, Tick(first + added as i64 - 1));
+            self.run.writer.cover_to(&self.clock, Tick(ticks.end - 1));
         }
         let waited = self.wall.now().0.saturating_sub(self.sealed.0);
-        if i128::from(waited) >= SEAL_AFTER.as_nanos() as i128 {
+        if u128::try_from(waited).is_ok_and(|waited| waited >= SEAL_AFTER.as_nanos()) {
             self.seal()?;
         }
         Ok(self.rows())
     }
 
-    /// The tick of the first of `added` more rows. Refused past the last tick of a clock.
-    fn first_of(&self, added: u64) -> Result<i64, DatasetError> {
+    /// The ticks of `added` more rows. Refused past the last tick of a clock.
+    fn ticks_of(&self, added: u64) -> Result<Range<i64>, DatasetError> {
         let end = self.rows.checked_add(added).and_then(|end| i64::try_from(end).ok());
-        if end.is_none() {
-            let (asked, max) = (CellCount::new(added), CellCount::new(i64::MAX as u64 - self.rows));
-            return Err(DatasetError::TooMany { asked, max });
+        if let (Ok(first), Some(end)) = (i64::try_from(self.rows), end) {
+            return Ok(first..end);
         }
-        Ok(self.rows as i64)
+        let (asked, max) = (CellCount::new(added), CellCount::new((i64::MAX as u64).saturating_sub(self.rows)));
+        Err(DatasetError::TooMany { asked, max })
     }
 
     /// The rows up to the last cell once `cells` are added. Refused: too many after it in a table without numbers.

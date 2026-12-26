@@ -37,9 +37,9 @@ const NUMBER_BYTES_MAX: usize = 8;
 const ITEMS_THEN_NUMBERS: [bool; 2] = [false, true];
 
 /// 2^63: the first number past an `i64`, and exact in `f64`.
-const PAST_I64: f64 = 9_223_372_036_854_775_808.0;
+const PAST_I64: f64 = 9_223_372_036_854_776_000.0;
 /// 2^64.
-const PAST_U64: f64 = 18_446_744_073_709_551_616.0;
+const PAST_U64: f64 = 18_446_744_073_709_552_000.0;
 
 /// The unit as a track says it: none, or its symbol as the path of a type reference without a bundle.
 pub(super) fn unit_ref(unit: &Unit) -> Option<TypeRefOwned> {
@@ -255,14 +255,16 @@ impl Tracks {
     }
 
     /// Push the `rows` rows of `cells`, a list for each column, checked before ([check_cells]), from row `first` on.
+    /// The caller checked that every row has a tick.
     pub(super) fn push(&mut self, cells: &[&Values], rows: usize, first: i64) -> Result<(), StoreError> {
         let mut from = 0;
         while from < rows {
             let to = rows.min(from + (self.chunk_rows - self.waiting));
+            let tick = first + i64::try_from(from).expect("the ticks of all rows were checked");
             let is_full = self.waiting + (to - from) == self.chunk_rows;
             for counts_rows in ITEMS_THEN_NUMBERS {
                 for (track, values) in self.tracks.iter_mut().zip(cells).filter(|(t, _)| t.counts_rows() == counts_rows) {
-                    track.push(values, &(from..to), first + from as i64)?;
+                    track.push(values, &(from..to), tick)?;
                 }
                 if is_full {
                     // before the numbers are pushed: the last of them fills their chunk
