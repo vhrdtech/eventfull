@@ -14,7 +14,7 @@ use eventfull_pipeline::{
     Cause, Control, Events, Gap, Info, Item as _, Look, Make, Module, Outputs, Planning, Port, Result, Samples, Tracks, Work, samples_of,
 };
 use eventfull_pipeline_api::{RequestOwned, StatusOwned};
-use eventfull_pipeline_host::{Linked, lag, offered};
+use eventfull_pipeline_host::{HostError, Linked, lag, offered};
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{
     Behind, CloseAs, EventsChain, EventsOptions, EventsWriter, MemoryBound, Pressure, RunOptions, SeriesChain, SeriesWriter, Store,
@@ -743,4 +743,16 @@ fn a_job_is_behind_by_the_time_from_its_next_item_to_the_newest() {
     assert_eq!(settle(&mut job), None);
     assert_eq!(behind(&job.control().status()), ms(0), "it kept up");
     assert_eq!(lag(&known(vec![]), &status).expect("the runs read"), None, "nobody knows the newest");
+}
+
+#[test]
+fn a_job_that_cannot_keep_its_looks_leaves_no_run() {
+    let (live, into) = (Live::numbers(&["a"]), memory());
+    let full = live.runs(Pressure::Everything, &into).with_output(Arc::clone(&into)).with_room(|_| false);
+    let request = request("sum", &full, None);
+    let refused = Linked::begin(&module(Sum::default()), &request, full, Time::default().now()).err();
+    assert!(matches!(refused, Some(HostError::Items(_))), "there is no room for the looks: {refused:?}");
+    let state = into.project().state();
+    let begun: Vec<_> = state.runs.values().map(|run| (run.is_closed(), run.hidden)).collect();
+    assert_eq!(begun, [(true, true)], "the run that began is closed and out of view");
 }

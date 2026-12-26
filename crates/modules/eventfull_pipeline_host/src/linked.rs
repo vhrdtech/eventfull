@@ -48,7 +48,12 @@ impl<R: Runs> Linked<R> {
         let plan = job.plan().clone();
         let (inputs, reader) = (runs.inputs()?, runs.reader()?);
         let (run, mut writer) = runs.begin()?;
-        keep_looks(run, (job.info(), &plan), &mut writer)?;
+        if let Err(error) = keep_looks(run, (job.info(), &plan), &mut writer) {
+            // nothing is in it; the first error is the one to tell
+            drop(runs.end(writer, &HowOwned::Cancelled));
+            drop(runs.take_back(run));
+            return Err(error);
+        }
         let now: Arc<dyn Now> = Arc::new(now);
         let time = Arc::clone(&now);
         let engine = Engine::new(job, &inputs, reader, writer, move || time.now());
