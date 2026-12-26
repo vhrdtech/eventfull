@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use eventfull_core::{RunId, TRACK_ORIGIN_ROWS_MAX, TRACK_ORIGIN_VALUE_MAX, TrackId};
 use eventfull_feed::RunsError;
-use eventfull_store::Store;
+use eventfull_store::{Store, StoreError};
 
 use super::runs;
 use crate::numbers::source_row;
@@ -42,8 +42,10 @@ pub(super) fn rows(name: &str, inputs: &BTreeSet<RunId>) -> Result<Vec<(String, 
 /// The runs of `store` that say `rows`, have no writer and were not closed by one, oldest first.
 ///
 /// One that does not read says nothing, so it is not of this attachment.
-pub(super) fn left_over(store: &Store, rows: &[(String, String)]) -> Vec<RunId> {
+pub(super) fn left_over(store: &Store, rows: &[(String, String)]) -> Result<Vec<RunId>, StoreError> {
     let project = store.project();
+    // the description of a writer that just went is on its way to the pieces, where it is read from now on
+    project.flush()?;
     let mut found: Vec<(u64, RunId)> = Vec::new();
     for (run, state) in project.state().runs {
         let unended = state.recovered || !state.is_closed();
@@ -59,5 +61,5 @@ pub(super) fn left_over(store: &Store, rows: &[(String, String)]) -> Vec<RunId> 
         }
     }
     found.sort_unstable();
-    found.into_iter().map(|(_, run)| run).collect()
+    Ok(found.into_iter().map(|(_, run)| run).collect())
 }

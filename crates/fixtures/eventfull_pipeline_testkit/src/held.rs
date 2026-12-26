@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use eventfull_core::RunId;
 use eventfull_feed::{News, ReadItems, SampleValues};
+use eventfull_feed_api::GapCause;
 use eventfull_feed_store::{StoreReader, StoreTrack};
 use eventfull_pipeline::Item;
 use eventfull_store::describe::track_def_id;
@@ -22,6 +23,8 @@ pub struct Held {
     pub items: Vec<HeldItem>,
     /// Its samples.
     pub samples: Vec<HeldSample>,
+    /// The items it says it lacks: the number of the first one, how many, and why.
+    pub gaps: Vec<(ItemNum, u64, GapCause)>,
 }
 
 /// One item.
@@ -65,6 +68,10 @@ impl Held {
 }
 
 /// Every track of `run`, by the order of the definitions' labels.
+///
+/// # Panics
+///
+/// When the run does not read.
 pub fn held(store: &Arc<Store>, run: RunId) -> Vec<Held> {
     let described = store.described(run).expect("the definitions of the run");
     // the store's own lists of a run are no output
@@ -82,7 +89,7 @@ pub fn held(store: &Arc<Store>, run: RunId) -> Vec<Held> {
         .map(|(number, def)| {
             let clock = ww_tape::ClockNum::new(1);
             let def = TrackDefOwned { number: TrackNum::new(1), clock, owner: [0; 32], ..def };
-            (number, Held { def, items: vec![], samples: vec![] })
+            (number, Held { def, items: vec![], samples: vec![], gaps: vec![] })
         })
         .collect();
     let mut reader = StoreReader::new(store, &tracks, Pressure::Everything).expect("the run reads");
@@ -109,7 +116,7 @@ pub fn held(store: &Arc<Store>, run: RunId) -> Vec<Held> {
                     HeldSample { tick, bits }
                 }));
             }
-            News::Gap(gap) => panic!("the run misses items: {gap:?}"),
+            News::Gap(gap) => held.gaps.push((gap.first_item, gap.items, gap.cause)),
             _ => {}
         }
     }

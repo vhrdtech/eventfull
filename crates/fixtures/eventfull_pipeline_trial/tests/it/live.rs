@@ -155,11 +155,13 @@ fn memory() -> Arc<Store> {
 }
 
 fn begin(store: &Store, name: &str) -> StoreWriter {
+    // equal records are one run in this store
+    let before = store.project().state().runs.len();
     let record = RunRecordOwned {
         producer: ProducerOwned {
             id: name.into(),
             version: FullVersionOwned::new("eventfull_pipeline_trial".into(), VersionOwned::new(0, 1, 0)),
-            git_sha: String::new(),
+            git_sha: format!("{before:040x}"),
         },
         settings: None,
         inputs: vec![],

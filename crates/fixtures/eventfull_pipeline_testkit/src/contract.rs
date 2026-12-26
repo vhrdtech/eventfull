@@ -18,7 +18,6 @@ use eventfull_pipeline_api::{
 use eventfull_pipeline_client::PipelineProgram;
 use eventfull_program_testkit::{Bench, check_shape};
 use exact_units::{Fixed, Millis};
-use futures_lite::Stream as _;
 use shrink_wrap::prelude::*;
 use tokio::time::{Instant, Sleep, sleep, timeout};
 use wire_weaver::CallContext;

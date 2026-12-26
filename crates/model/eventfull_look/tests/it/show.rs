@@ -85,7 +85,7 @@ fn walked() -> ApiBundleOwned {
     let (url, _) = source.split_once('#').expect("a pinned commit");
     let manifest = format!(
         "[package]\nname = \"shown_items\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\n\
-         exact_units = {{ git = \"{url}\", default-features = false }}\n\n[workspace]\n"
+         exact_units = {{ git = \"{url}\", default-features = false, features = [\"shrink_wrap\"] }}\n\n[workspace]\n"
     );
     let locked = format!(
         "version = 4\n\n[[package]]\nname = \"exact_units\"\nversion = \"0.1.0\"\nsource = \"git+{source}\"\n\n\

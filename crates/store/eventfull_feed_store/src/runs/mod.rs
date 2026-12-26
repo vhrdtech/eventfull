@@ -254,12 +254,14 @@ impl Runs for StoreRuns {
     }
 
     /// The outputs of this attachment over the same input runs that nobody writes and nobody closed: an open of the project
-    /// ended them, or their writer went in this process. None without [of_attachment](StoreRuns::of_attachment).
+    /// ended them, or their writer went in this process. One whose writer went before it defined a track is found from the
+    /// next open on. None without [of_attachment](StoreRuns::of_attachment).
     fn left_over(&self) -> Result<Vec<eventfull_feed_api::RunId>, RunsError> {
         let Some(name) = &self.attachment else {
             return Ok(Vec::new());
         };
         let rows = mark::rows(name, &self.input_runs())?;
-        Ok(mark::left_over(&self.output, &rows).into_iter().map(of_feed).collect())
+        let left = mark::left_over(&self.output, &rows).map_err(runs)?;
+        Ok(left.into_iter().map(of_feed).collect())
     }
 }

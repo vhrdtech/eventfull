@@ -16,7 +16,9 @@ use eventfull_feed_store::{StoreReader, StoreRuns, StoreSource};
 use eventfull_module_host::{AllowList, Grants, ModuleFile, PersonsAct, Relay, Starter, read_module};
 use eventfull_pipeline::Module;
 use eventfull_pipeline_client::PipelineProgram;
-use eventfull_pipeline_host::{Change, Ended, HostError, Place, Policy, Programs, Replacing, ReplacingHandle, Sleeping, Timer, Waits};
+use eventfull_pipeline_host::{
+    CHANGE_WAIT, Change, Ended, HostError, Place, Policy, Programs, Replacing, ReplacingHandle, Sleeping, Timer, Waits,
+};
 use eventfull_pipeline_testkit::{Recording, Tape, job, linked};
 use eventfull_store::{MemoryBound, Store, StoreOptions};
 use eventfull_time::Tick;
@@ -292,7 +294,12 @@ impl Timer for Hands {
     }
 
     fn sleep_until(&self, at: Duration) -> Sleeping {
-        self.lock().waits += 1;
+        let mut dial = self.lock();
+        // a job tells its status by the same clock
+        if at == dial.now + CHANGE_WAIT {
+            dial.waits += 1;
+        }
+        drop(dial);
         let hands = self.clone();
         Box::pin(poll_fn(move |cx| {
             let mut dial = hands.lock();

@@ -161,6 +161,8 @@ fn difference(one: &Outcome, other: &Outcome) -> Option<String> {
         format!("track {label:?} is defined as {:?} and as {:?}", a.def, b.def)
     } else if let Some(at) = first_other(&a.items, &b.items) {
         format!("item {at} of track {label:?} is {:?} and {:?}", a.items.get(at), b.items.get(at))
+    } else if a.gaps != b.gaps {
+        format!("track {label:?} says it lacks {:?} and {:?}", a.gaps, b.gaps)
     } else {
         let at = first_other(&a.samples, &b.samples)?;
         format!(

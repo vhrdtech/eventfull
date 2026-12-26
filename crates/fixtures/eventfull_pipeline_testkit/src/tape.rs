@@ -50,11 +50,13 @@ impl Default for Tape {
 
 /// A run of the producer `name` in `store`.
 fn begin(store: &Store, name: &str, chunks: Chunks) -> Result<StoreWriter, eventfull_store::StoreError> {
+    // equal records are one run in a store that gives the same ids each time: a job done again needs another
+    let before = store.project().state().runs.len();
     let record = RunRecordOwned {
         producer: ProducerOwned {
             id: name.into(),
             version: FullVersionOwned::new("eventfull_pipeline_testkit".into(), VersionOwned::new(0, 1, 0)),
-            git_sha: String::new(),
+            git_sha: format!("{before:040x}"),
         },
         settings: None,
         inputs: vec![],

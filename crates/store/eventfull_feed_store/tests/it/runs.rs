@@ -452,13 +452,15 @@ fn a_job_over_a_live_copy_goes_on_at_the_item_of_the_first_run() {
 fn going_on_keeps_what_the_job_was_given() {
     let (from, input) = recording();
     let into = memory();
-    let runs = jobs(&from, tracks(&input), &into, "pipeline").of_attachment("spectrum").with_room(|_| false);
-    let after = runs.after(&[at(7, input.run, 17)]).expect("goes on there");
-    let (run, mut output) = after.begin().expect("an output");
+    let runs = jobs(&from, tracks(&input), &into, "pipeline").of_attachment("spectrum");
+    let run = broken(&runs.after(&[at(7, input.run, 17)]).expect("goes on there"));
+    assert_eq!(runs.left_over().expect("listed"), [run], "in the same store, for the same attachment");
+
+    let full = jobs(&from, tracks(&input), &into, "another").of_attachment("spectrum").with_room(|_| false);
+    let after = full.after(&[at(7, input.run, 17)]).expect("goes on there");
+    let (_, mut output) = after.begin().expect("an output");
     let refused = output.define(&DescribeOwned::Clock(clock_to_tape(1, &clock(1, "host"))));
     assert!(matches!(refused, Err(OutputError::NoRoom { .. })), "the room is still asked for: {refused:?}");
-    drop(output);
-    assert_eq!(runs.left_over().expect("listed"), [run], "in the same store, for the same attachment");
 }
 
 #[test]

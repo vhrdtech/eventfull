@@ -242,9 +242,18 @@ impl Running {
     /// Ready once the job is over and the app took all of it.
     fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), String>> {
         loop {
+            // all that the batches before put out goes first: the next one may take long, or never end
+            if self.progress.waits_for_room() {
+                if let Poll::Ready(sent) = self.engine.writer_mut().poll_room(cx) {
+                    sent.map_err(|e| e.to_string())?;
+                }
+                self.progress.stepped();
+                if self.progress.waits_for_room() {
+                    return Poll::Pending;
+                }
+            }
             self.progress.lock().steps = true;
             let step = self.engine.poll_step(cx).map_err(|e| e.to_string())?;
-            // what the batch put out goes out now: the next one may take long
             if step.is_ready()
                 && let Poll::Ready(sent) = self.engine.writer_mut().poll_room(cx)
             {
@@ -456,6 +465,11 @@ impl<C: Carrier> Progress<C> {
             (link.sent, link.taken(), link.carrier.is_some())
         };
         is_open && taken < sent && self.lock().over
+    }
+
+    /// Whether output of a job that goes on waits for room in the link.
+    fn waits_for_room(&self) -> bool {
+        lock(&self.link).full && !self.lock().over
     }
 
     /// Whether all of the output was sent and taken.
