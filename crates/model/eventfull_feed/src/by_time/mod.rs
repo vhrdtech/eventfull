@@ -339,7 +339,7 @@ impl Waiting {
     fn size(&self) -> u64 {
         let content = match &self.news {
             News::Events(batch) => batch.items.size(),
-            News::Samples(batch) => batch.values.size(),
+            News::Samples(batch) => batch.values.size().saturating_add(batch.flags.size()),
             _ => 0,
         };
         u64::try_from(content.saturating_add(size_of::<Self>())).unwrap_or(u64::MAX)

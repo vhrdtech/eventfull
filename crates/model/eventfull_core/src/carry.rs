@@ -15,7 +15,7 @@ use crate::ids::ClockRef;
 use crate::layers::Made;
 use crate::model::{CutState, ManualSegment, ProjectModel, PutState, RunState, Subject, subjects};
 use crate::paths::versions_by;
-use crate::project::Missing;
+use crate::project::{Missing, Refusal};
 use crate::refs::{AbsorbedState, ReferenceState};
 use crate::slots::{
     AbsorbedSlotOwned, ClocksSlotOwned, CutSlotOwned, EntryMark, HeadSlot, ItemSlotOwned, ItemVersionOwned, KeptOwned, MirrorsSlotOwned,
@@ -34,6 +34,22 @@ pub(crate) struct CarriedItem {
     pub puts: BTreeMap<EntryRef, UserItemOwned>,
     /// The entry in force that took it away.
     pub gone_by: Option<EntryRef>,
+}
+
+/// The last place an entry of a project may state, and the last ordinal: 2^62. Counting on from it never overflows.
+pub const PLACE_MAX: u64 = 1 << 62;
+
+/// The most places from one entry to the next that states its own: those between were entries that are lost.
+pub const PLACE_STEP_MAX: u64 = 1 << 32;
+
+/// Whether `slot` of project `project` names an entry of it that the entries before `head` do not hold: one not written
+/// yet, or a place not taken yet.
+fn is_ahead(project: crate::ProjectId, head: &HeadSlot, slot: &SlotOwned) -> bool {
+    slot.marks().iter().any(|m| match m.at {
+        EntryRef::Project(p) => p.project == project && (p.ordinal >= head.next || m.place >= head.applied),
+        // a fact of a run beneath has its place among the entries of its own project
+        EntryRef::Fact(_) => false,
+    })
 }
 
 impl ProjectModel {
@@ -66,10 +82,17 @@ impl ProjectModel {
             return keys;
         };
         let (call, inverse) = self.call_and_inverse(root).expect("an entry's chain of undos ends at an entry applied");
-        keys.extend(subjects(root, call, inverse).iter().map(slot_of));
-        // an undo or a redo applies the inverse of the entry it names as its own entry: a cut made again is keyed by it
-        if let Some((_, applied)) = self.call_of(at).and_then(CallOwned::of).and_then(|of| self.call_and_inverse(of)) {
-            keys.extend(applied.iter().flat_map(|c| subjects(at, c, &[])).map(|s| slot_of(&s)));
+        keys.extend(subjects(root, call, inverse).iter().filter_map(slot_of));
+        keys.extend(self.slots_made_along(at));
+        // a keep taken back joins its cut, which an undo of an older build may have made: what undoes this entry names it
+        let undoes = self.call_and_inverse(at).map_or(&[][..], |(_, undoes)| undoes);
+        keys.extend(undoes.iter().filter_map(|c| match c {
+            CallOwned::Keep(k) => Some(SlotKey::Cut(k.of)),
+            _ => None,
+        }));
+        // an undo or a redo applies an inverse as its own entry: a cut made again is keyed by it
+        if let Some((_, applied)) = self.turns.applied_by(at).and_then(|from| self.call_and_inverse(from)) {
+            keys.extend(applied.iter().flat_map(|c| subjects(at, c, &[])).filter_map(|s| slot_of(&s)));
         }
         match call {
             CallOwned::DefineActor(a) => _ = keys.insert(SlotKey::Actor(a.id)),
@@ -80,6 +103,22 @@ impl ProjectModel {
             CallOwned::DropBlobs(d) => keys.extend(d.hashes.iter().map(|h| SlotKey::Blob(*h))),
             CallOwned::EditPaths(_) => keys.extend(versions_by(root, call).map(SlotKey::PathVersion)),
             _ => {}
+        }
+        keys
+    }
+
+    /// The slots of the cuts and puts that entry `at` and those along its chain of undos made themselves: each tells whether
+    /// its entry is in force, which `at` changed along the whole chain.
+    fn slots_made_along(&self, at: EntryRef) -> Vec<SlotKey> {
+        let chain = std::iter::successors(Some(at), |x| self.call_of(*x).and_then(CallOwned::of));
+        let facts = chain.filter_map(|x| match x {
+            EntryRef::Fact(f) => Some(f),
+            EntryRef::Project(_) => None,
+        });
+        let mut keys = Vec::new();
+        for f in facts {
+            keys.extend(self.state.cuts.contains_key(&f).then_some(SlotKey::Cut(f)));
+            keys.extend(self.state.puts.contains_key(&f).then_some(SlotKey::Put(f)));
         }
         keys
     }
@@ -144,7 +183,6 @@ impl ProjectModel {
                 let kept = self.state.kept.get(&run)?;
                 SlotOwned::Clocks(ClocksSlotOwned { clocks: kept.clocks.clone(), trimmed: kept.trimmed })
             }
-            SlotKey::Path(key) => SlotOwned::Path(self.path_slot(key)?),
             SlotKey::PathVersion(k) => SlotOwned::PathVersion(self.path_version_slot(k)?),
             SlotKey::Unknown(_) => return None,
         })
@@ -152,6 +190,11 @@ impl ProjectModel {
 
     /// Every slot the model holds, by key.
     pub fn slots(&self) -> Vec<(SlotKey, SlotOwned)> {
+        self.slot_keys().into_iter().filter_map(|k| Some((k, self.slot(k)?))).collect()
+    }
+
+    /// The keys of [Self::slots], and some more that [Self::slot] has no value for.
+    pub fn slot_keys(&self) -> BTreeSet<SlotKey> {
         let mut keys = BTreeSet::from([SlotKey::Head, SlotKey::Mirrors]);
         for track in self.next.keys() {
             if let &EntryTrack::Facts(run) = track {
@@ -167,7 +210,7 @@ impl ProjectModel {
         keys.extend(self.made.keys().chain(self.state.puts.keys()).map(|f| SlotKey::Put(*f)));
         keys.extend(self.state.cuts.keys().map(|f| SlotKey::Cut(*f)));
         keys.extend(self.touched.keys().filter_map(|s| match s {
-            Subject::Item(_) | Subject::Segment(..) => Some(slot_of(s)),
+            Subject::Item(_) | Subject::Segment(..) => slot_of(s),
             _ => None,
         }));
         keys.extend(self.state.pins.keys().map(|(track, run)| SlotKey::Pin(PinKey { track: *track, run: *run })));
@@ -179,34 +222,85 @@ impl ProjectModel {
         keys.extend(self.state.kept.keys().map(|run| SlotKey::Clocks(*run)));
         for (subject, entries) in &self.touched {
             if let Subject::Path(path) = subject {
-                keys.insert(SlotKey::Path(*path));
                 keys.extend(entries.iter().map(|by| SlotKey::PathVersion(PathVersionKey { path: *path, by: *by })));
             }
         }
-        keys.into_iter().filter_map(|k| Some((k, self.slot(k)?))).collect()
+        keys
     }
 
     /// Project `project`'s model from its slots: the state they hold, with no entry applied; undo stops at them. The
     /// projects beneath and referenced are offered to it as to a new one ([Self::offer]). Refused with the first key
     /// whose value is of another kind or a blob above the limits, or with a track's slot of a run that has none.
     pub fn from_slots(project: crate::ProjectId, slots: impl IntoIterator<Item = (SlotKey, SlotOwned)>) -> Result<Self, SlotKey> {
+        let mut first = None;
+        let m = Self::taking(project, slots, &mut |key| _ = first.get_or_insert(key));
+        first.map_or(Ok(m), Err)
+    }
+
+    /// [Self::from_slots] of a file whose entries are gone, so that the slots are all there is of the state: a slot
+    /// that would be refused is left out and counted ([Self::slots_left_out]), and the others are taken. A run left out
+    /// takes its tracks along; of a path whose newest version is left out the one before it is there.
+    pub fn from_held_slots(project: crate::ProjectId, slots: impl IntoIterator<Item = (SlotKey, SlotOwned)>) -> Self {
+        let mut left_out = BTreeSet::new();
+        let mut m = Self::taking(project, slots, &mut |key| _ = left_out.insert(key));
+        left_out.retain(|key| !m.ahead.contains(key));
+        m.left_out = left_out;
+        m
+    }
+
+    /// How many slots [Self::from_held_slots] left out.
+    pub fn slots_left_out(&self) -> u64 {
+        (self.left_out.len() as u64)
+            .saturating_add(self.slots_unread)
+            .saturating_add(self.ahead.len() as u64)
+    }
+
+    /// Whether [Self::from_held_slots] left out the slot `key`: the only trace of what it holds, so a writer keeps it. Not
+    /// for one that names an entry the project does not have yet: it is told, and a writer deletes it, or it would
+    /// come to stand for that entry once it is made.
+    pub fn is_slot_left_out(&self, key: SlotKey) -> bool {
+        self.left_out.contains(&key)
+    }
+
+    /// `count` more slots were left out: those whose bytes did not decode, which [Self::from_held_slots] was not given.
+    pub fn leave_out_slots(&mut self, count: u64) {
+        self.slots_unread = self.slots_unread.saturating_add(count);
+    }
+
+    /// The model of those of `slots` that hold what their keys say, `left_out` told the key of each other.
+    fn taking(project: crate::ProjectId, slots: impl IntoIterator<Item = (SlotKey, SlotOwned)>, left_out: &mut dyn FnMut(SlotKey)) -> Self {
         let mut m = Self::new(project);
-        let (mut runs, mut tracks) = (BTreeSet::new(), BTreeMap::new());
+        let slots: Vec<_> = slots.into_iter().collect();
+        let head = slots.iter().find_map(|(k, v)| match (k, v) {
+            (SlotKey::Head, SlotOwned::Head(h)) => Some(*h),
+            _ => None,
+        });
+        let (mut runs, mut tracks) = (BTreeSet::new(), BTreeMap::<_, Vec<SlotKey>>::new());
         for (key, value) in slots {
+            if head.is_some_and(|h| is_ahead(project, &h, &value)) {
+                left_out(key);
+                m.ahead.insert(key);
+                continue;
+            }
             match key {
                 SlotKey::Run(run) => _ = runs.insert(run),
-                SlotKey::Tracks(TrackPage { run, .. }) | SlotKey::Track(RunTrackKey { run, .. }) => _ = tracks.entry(run).or_insert(key),
+                SlotKey::Tracks(TrackPage { run, .. }) | SlotKey::Track(RunTrackKey { run, .. }) => {
+                    tracks.entry(run).or_default().push(key);
+                }
                 _ => {}
             }
-            m.take_slot(key, value).ok_or(key)?;
+            if m.take_slot(key, value).is_none() {
+                left_out(key);
+            }
         }
-        if let Some((_, key)) = tracks.into_iter().find(|(run, _)| !runs.contains(run)) {
-            return Err(key);
+        for (run, keys) in tracks.into_iter().filter(|(run, _)| !runs.contains(run)) {
+            m.state.runs.remove(&run);
+            keys.into_iter().for_each(&mut *left_out);
         }
-        m.order_path_versions();
+        m.settle_paths();
         m.horizon = m.next.clone();
         m.remerge();
-        Ok(m)
+        m
     }
 
     /// This model as its slots alone: what a reader from them makes of it, the projects it was offered kept.
@@ -224,6 +318,16 @@ impl ProjectModel {
     /// The place among the project's entries, from 0, of the next entry applied.
     pub fn next_place(&self) -> u64 {
         self.applied
+    }
+
+    /// Whether an entry that states `place` may be the next: not past [PLACE_MAX], nor more than [PLACE_STEP_MAX] after the
+    /// one before it. Asked of an entry from a file before [Self::pass_to].
+    pub fn check_place(&self, place: u64) -> Result<(), Refusal> {
+        if place <= PLACE_MAX.min(self.applied.saturating_add(PLACE_STEP_MAX)) {
+            Ok(())
+        } else {
+            Err(Refusal::Missing(Missing::EntriesBefore { place }))
+        }
     }
 
     /// Pass over the places before `place`: the next entry applied takes `place` at least. A reader of entries that
@@ -402,12 +506,12 @@ impl ProjectModel {
     /// Take slot `key`'s value into a model being made; none when the value is of another kind than the key.
     fn take_slot(&mut self, key: SlotKey, value: SlotOwned) -> Option<()> {
         match (key, value) {
-            (SlotKey::Head, SlotOwned::Head(h)) => {
+            (SlotKey::Head, SlotOwned::Head(h)) if h.applied <= PLACE_MAX && h.next <= PLACE_MAX => {
                 self.applied = h.applied;
                 self.next.insert(EntryTrack::Project, h.next);
                 self.set_base(h.base);
             }
-            (SlotKey::Next(run), SlotOwned::Next(n)) => _ = self.next.insert(EntryTrack::Facts(run), n.next),
+            (SlotKey::Next(run), SlotOwned::Next(n)) if n.next <= PLACE_MAX => _ = self.next.insert(EntryTrack::Facts(run), n.next),
             (SlotKey::Run(run), SlotOwned::Run(r)) => self.clocks_over += take_run_slot(self.state.runs.entry(run).or_default(), r),
             (SlotKey::Tracks(p), SlotOwned::Tracks(t)) => {
                 let r = self.state.runs.entry(p.run).or_default();
@@ -472,7 +576,6 @@ impl ProjectModel {
             (SlotKey::Absorbed(project), SlotOwned::Absorbed(a)) => {
                 self.state.absorbed.insert(project, AbsorbedState { runs: a.runs.into_iter().collect() });
             }
-            (SlotKey::Path(key), SlotOwned::Path(p)) => self.take_path(key, p)?,
             (SlotKey::PathVersion(k), SlotOwned::PathVersion(v)) => self.take_path_version(k, v)?,
             _ => return None,
         }
@@ -510,9 +613,9 @@ impl ProjectModel {
     }
 }
 
-/// The slot that holds what `subject` names.
-fn slot_of(subject: &Subject) -> SlotKey {
-    match subject {
+/// The slot that holds what `subject` names; none for a path, whose versions have a slot each.
+fn slot_of(subject: &Subject) -> Option<SlotKey> {
+    Some(match subject {
         Subject::Item(id) => SlotKey::Item(*id),
         // a segment naming no run keeps the key it had before one could
         Subject::Segment(ClockRef { key: from, run: None }, ClockRef { key: to, run: None }, a0) => {
@@ -526,8 +629,8 @@ fn slot_of(subject: &Subject) -> SlotKey {
         Subject::File(file) => SlotKey::File(*file),
         Subject::Mirror(_) => SlotKey::Mirrors,
         Subject::Reference(project) => SlotKey::Reference(*project),
-        Subject::Path(key) => SlotKey::Path(*key),
-    }
+        Subject::Path(_) => return None,
+    })
 }
 
 /// Take a run's slot into its state, its tracks as their own slots give them; how many clocks it had no room for.

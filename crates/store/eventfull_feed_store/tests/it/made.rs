@@ -1,5 +1,6 @@
 //! A run written step by step: one track of events and one of complex samples.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use eventfull_core::{InputReadOwned, ProducerOwned, RunId, RunRecordOwned, TrackId};
@@ -107,7 +108,7 @@ impl Writing {
         }
     }
 
-    /// Writes 17 events and 40 samples more; a new stretch of samples starts at step 9.
+    /// Writes 17 events and 40 samples more, 15 of them flagged; a new stretch of samples starts at step 9.
     pub fn step(&mut self) {
         let (events, iq) = self.handles.as_mut().expect("the run is open");
         for i in self.step * 17..(self.step + 1) * 17 {
@@ -119,7 +120,12 @@ impl Writing {
             iq.gap(Tick(self.step * 320 + 5000)).expect("a new stretch");
         }
         let from = i16::try_from(self.step * 80).expect("small");
-        iq.push_samples(&(from..from + 80).collect::<Vec<i16>>()).expect("samples");
+        let values: Vec<i16> = (from..from + 80).collect();
+        // the last 10 samples of a step have the flags of the first 5 of the next
+        let word = |step: i64| 1_u32 << step.rem_euclid(3);
+        for (part, flags) in [(0..5, word(self.step - 1)), (5..30, 0), (30..40, word(self.step))] {
+            iq.push_flagged(&values[part.start * 2..part.end * 2], flags).expect("samples");
+        }
         self.step += 1;
     }
 
@@ -134,6 +140,8 @@ impl Writing {
 pub struct Held {
     pub events: Vec<(i64, i64, u32, Vec<u8>)>,
     pub samples: Vec<(u64, Vec<i16>)>,
+    /// The runs of flagged samples
+    pub flagged: Vec<(Range<u64>, u32)>,
     /// The first and the last tick of each stretch of samples
     pub stretches: Vec<(i64, i64)>,
 }
@@ -144,6 +152,9 @@ pub fn held(store: &Store, run: RunId, (events, iq): (TrackId, TrackId)) -> Held
     assert!(read.stopped.is_none(), "every event reads");
     let samples = reader.chain_of(iq).samples::<i16>(iq, None).expect("samples");
     assert!(samples.stopped.is_none(), "every sample reads");
+    let mut flagged = Vec::new();
+    let read_flags = reader.chain_of(iq).visit_flags(iq, 0..u64::MAX, &mut |run, flags| flagged.push((run, flags)));
+    read_flags.expect("every flag reads");
     let mut stretches: Vec<(i64, i64)> = Vec::new();
     for chunk in reader.chain_of(iq).chunks(iq).expect("chunks") {
         match stretches.last_mut() {
@@ -154,6 +165,7 @@ pub fn held(store: &Store, run: RunId, (events, iq): (TrackId, TrackId)) -> Held
     Held {
         events: read.items.into_iter().map(|i| (i.start, i.end, i.flags, i.payload)).collect(),
         samples: samples.runs.into_iter().map(|r| (r.first_index, r.values)).collect(),
+        flagged,
         stretches,
     }
 }

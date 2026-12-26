@@ -9,7 +9,7 @@ use crate::round_trip::{anchor, item, rt, run, typed};
 
 const OTHER: Actor = Actor { id: ActorId(2), session: 9 };
 
-fn id(n: u64) -> EntryRef {
+pub(crate) fn id(n: u64) -> EntryRef {
     EntryRef::Project(ProjectRef { project: PROJECT, ordinal: 1000 + n })
 }
 

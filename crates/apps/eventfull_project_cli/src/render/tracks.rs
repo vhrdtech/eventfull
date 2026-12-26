@@ -39,6 +39,7 @@ impl Page {
         self.fact("track", &r.track.name);
         self.fact("id", self.paint.id(&r.track.id));
         self.fact("kind", r.kind);
+        self.fact("time", r.note.unwrap_or_default());
         self.fact("item", &r.item);
         self.fact("unit", &r.unit);
         self.fact("rate", &r.rate);
@@ -49,6 +50,7 @@ impl Page {
 
     pub(super) fn track(&mut self, a: &TrackAnswer) {
         self.track_facts(&a.track);
+        self.fact("column of", a.data.join(", "));
         self.fact("label", &a.label);
         self.fact("facts", &a.facts);
         for (name, value) in a.dimensions.iter().chain(&a.origin) {

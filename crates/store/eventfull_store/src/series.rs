@@ -5,11 +5,15 @@
 //! the summary builder of the current stretch; the two traits let the writer keep tracks of different types side by
 //! side. A series with a chain of its own keeps both in its handle; one in the shared chain keeps its summaries under
 //! that chain's lock, so a cut of the chain ends them in the piece they belong to.
+//!
+//! The flags a producer hands samples with go into the chunk beside them, as runs of flagged frames
+//! ([FlagRuns](ww_tape::FlagRuns)), and into the summaries. A chunk without a flagged frame has no such column.
 
 use std::any::Any;
 use std::sync::{Arc, Mutex};
 
 use ww_tape::chunk::{ColumnKind, ColumnSpec};
+use ww_tape::flag_runs::FlagRunsBuilder;
 use ww_tape::samples::Scalar as SampleScalar;
 use ww_tape::{BlockKind, ChunkHead, Codec, ElementDesc, EndMode, Sample, SampleShape, SeriesGrid};
 use ww_tape_summary::{BuildError, Scalar, SeriesStart, SeriesSummaries, SeriesSummarySpec};
@@ -20,7 +24,7 @@ use crate::project::run::TrackOut;
 use crate::sink::Out;
 
 use crate::error::{CodecError, StoreError};
-use crate::open_series::{AnyFrames, Frames};
+use crate::open_series::{AnyFrames, FlagEnds, Frames};
 use crate::sync::Guarded;
 
 /// A summary builder of one stretch of a series.
@@ -73,32 +77,44 @@ pub(crate) struct SealAt {
     pub codec: Codec,
 }
 
-/// A series chunk encoded, written under its chain's lock: its column is the open frames' [AnyOpen::column].
+/// A series chunk encoded, written under its chain's lock: its columns are the open frames' [AnyOpen::column] and,
+/// when a frame is flagged, [AnyOpen::flag_column].
 pub(crate) struct EncodedChunk {
     head: ChunkHead,
     spec: ColumnSpec,
+    /// The flag runs column; None when no frame is flagged
+    flags: Option<ColumnSpec>,
 }
 
 impl EncodedChunk {
-    /// Write the chunk whose column `open` holds since it encoded it.
+    /// Write the chunk whose columns `open` holds since it encoded it.
     pub fn write(&self, out: &mut Out<'_>, open: &dyn AnyOpen) -> Result<(), StoreError> {
-        out.write_chunk(&self.head, &[(self.spec, open.column())])?;
+        let samples = (self.spec, open.column());
+        match self.flags {
+            None => out.write_chunk(&self.head, &[samples])?,
+            Some(flags) => out.write_chunk(&self.head, &[samples, (flags, open.flag_column())])?,
+        };
         Ok(())
     }
 
-    /// Send the chunk whose column `open` holds since it encoded it through `out`, with its summary leaves, and wait
+    /// Send the chunk whose columns `open` holds since it encoded it through `out`, with its summary leaves, and wait
     /// until it is placed: a reader in this process reads it from the file from then on.
     pub fn send(&self, out: &mut TrackOut, open: &dyn AnyOpen) -> Result<(), StoreError> {
         let mut head = self.head;
         head.track_number = out.number();
         let leaves = open.leaves(out, head.first_item.get(), head.grid.expect("a series chunk has its grid"))?;
-        out.send(&head, vec![(self.spec, open.column().to_vec())], leaves)?;
+        let mut columns = vec![(self.spec, open.column().to_vec())];
+        if let Some(flags) = self.flags {
+            columns.push((flags, open.flag_column().to_vec()));
+        }
+        out.send(&head, columns, leaves)?;
         Ok(())
     }
 }
 
-/// Most runs of frames of different flags in one open chunk: one more seals it.
-pub(crate) const FLAG_RUNS_MAX: usize = 4096;
+/// Most runs of frames of different flags in one open chunk, those of flags 0 counted: one more seals it. So a chunk
+/// never has more flagged runs than its column may hold.
+pub(crate) const FLAG_RUNS_MAX: usize = ww_tape::flag_runs::FLAG_RUNS_MAX;
 
 /// One series track's open frames, whatever its sample type.
 pub(crate) trait AnyOpen: Send {
@@ -106,10 +122,12 @@ pub(crate) trait AnyOpen: Send {
     fn as_any(&self) -> &dyn Any;
     /// Frames (samples of every channel) in the open chunk.
     fn open_frames(&self) -> u64;
-    /// Encode the open frames as one chunk into the column buffer, kept from one chunk to the next.
+    /// Encode the open frames as one chunk into the column buffers, kept from one chunk to the next.
     fn encode(&mut self, at: &SealAt) -> Result<EncodedChunk, StoreError>;
     /// The column the last [Self::encode] made.
     fn column(&self) -> &[u8];
+    /// The flag runs column the last [Self::encode] made; empty when no frame was flagged.
+    fn flag_column(&self) -> &[u8];
     /// Runs of frames of different flags in the open chunk.
     fn flag_runs(&self) -> usize;
     /// No open frames, the next from sample `first_item` on `grid`: after a seal wrote them, or a new grid.
@@ -167,42 +185,49 @@ pub(crate) struct SeriesOpen<T: Sample> {
     open: Arc<Mutex<Frames<T>>>,
     /// The open scalars in one list while a seal encodes them and feeds the summaries; empty otherwise
     sealing: Vec<T>,
-    /// The flags of the open scalars as runs (scalars up to, flags), the last run's end the open length; empty while
-    /// every open frame has flags 0
-    flags: Vec<(usize, u32)>,
+    /// The flags of the scalars in [Self::sealing]
+    sealing_flags: FlagEnds,
     /// The column of the chunk last encoded; its capacity stays for the next one
     column: Vec<u8>,
+    /// The flag runs column of the chunk last encoded; its capacity stays for the next one
+    flag_column: Vec<u8>,
     leaves: MakeLeaves<T>,
 }
 
 impl<T: Sample + Send + Sync + 'static> SeriesOpen<T> {
     /// Append `values`, whole frames, handed with `flags`.
     pub fn extend(&mut self, values: &[T], flags: u32) {
-        let (before, end) = {
-            let mut open = self.open.held("no panic holds a series' open frames");
-            let before = open.len();
-            open.extend(values);
-            (before, open.len())
-        };
-        match self.flags.last_mut() {
-            Some((last, f)) if *f == flags => *last = end,
-            // frames with flags 0 so far need no run
-            None if flags == 0 => {}
-            None => {
-                if before > 0 {
-                    self.flags.push((before, 0));
-                }
-                self.flags.push((end, flags));
-            }
-            Some(_) => self.flags.push((end, flags)),
+        self.open.held("no panic holds a series' open frames").extend_flagged(values, flags);
+    }
+
+    /// The scalars of a seal's flagged frames as the flag runs column, in [Self::flag_column]; its description, None
+    /// when no frame is flagged.
+    fn encode_flags(&mut self) -> Option<ColumnSpec> {
+        self.flag_column.clear();
+        if self.sealing_flags.is_empty() {
+            return None;
         }
+        let mut runs = FlagRunsBuilder::new();
+        let mut from = 0;
+        for &(end, flags) in self.sealing_flags.iter() {
+            let frames = u32::try_from((end - from) / self.lanes).expect("a chunk counts at most u32::MAX frames");
+            runs.push(frames, flags).expect("an open chunk is sealed before a run past FLAG_RUNS_MAX");
+            from = end;
+        }
+        runs.write(&mut self.flag_column);
+        Some(ColumnSpec {
+            kind: ColumnKind::Flags,
+            codec: Codec::FLAG_RUNS,
+            param: 0,
+            len: self.flag_column.len(),
+        })
     }
 
     /// The open scalars as runs of the same flags, in order: of a seal, which gathered them.
     fn runs(&self) -> impl Iterator<Item = (&[T], u32)> {
-        let all = (self.flags.is_empty()).then_some((self.sealing.as_slice(), 0));
+        let all = (self.sealing_flags.is_empty()).then_some((self.sealing.as_slice(), 0));
         let mut from = 0;
-        let runs = self.flags.iter().map(move |&(end, f)| {
+        let runs = self.sealing_flags.iter().map(move |&(end, f)| {
             let run = self.sealing.get(from..end).expect("flag runs end inside the open scalars, ascending");
             from = end;
             (run, f)
@@ -231,7 +256,11 @@ impl<T: Sample + Send + Sync + 'static> AnyOpen for SeriesOpen<T> {
         let max = ww_tape::samples::max_encoded_len(at.codec, self.shape, frames as usize).map_err(codec_err)?;
         // the codec writes every byte it reports; what is left from the last chunk past that is cut off below
         self.column.resize(max, 0);
-        self.sealing = self.open.held("no panic holds a series' open frames").gathered();
+        {
+            let open = self.open.held("no panic holds a series' open frames");
+            self.sealing = open.gathered();
+            self.sealing_flags = FlagEnds::clone(open.flag_ends());
+        }
         let len = ww_tape::samples::encode(at.codec, self.shape, &self.sealing, &mut self.column).map_err(codec_err)?;
         self.column.truncate(len);
         let head = ChunkHead {
@@ -250,21 +279,26 @@ impl<T: Sample + Send + Sync + 'static> AnyOpen for SeriesOpen<T> {
             level: 0,
         };
         let spec = ColumnSpec { kind: ColumnKind::Samples, codec: at.codec, param: 0, len };
-        Ok(EncodedChunk { head, spec })
+        let flags = self.encode_flags();
+        Ok(EncodedChunk { head, spec, flags })
     }
 
     fn column(&self) -> &[u8] {
         &self.column
     }
 
+    fn flag_column(&self) -> &[u8] {
+        &self.flag_column
+    }
+
     fn flag_runs(&self) -> usize {
-        self.flags.len()
+        self.open.held("no panic holds a series' open frames").flag_ends().len()
     }
 
     fn restart(&mut self, first_item: u64, grid: SeriesGrid) {
         self.open.held("no panic holds a series' open frames").restart(first_item, grid);
         self.sealing = Vec::new();
-        self.flags.clear();
+        self.sealing_flags = FlagEnds::default();
     }
 
     fn frames(&self) -> Arc<dyn AnyFrames> {
@@ -365,8 +399,9 @@ pub(crate) fn series_buf(
                 lanes,
                 open: Arc::new(Mutex::new(Frames::new(shape, lanes))),
                 sealing: Vec::new(),
-                flags: Vec::new(),
+                sealing_flags: FlagEnds::default(),
                 column: Vec::new(),
+                flag_column: Vec::new(),
                 leaves,
             }),
             Box::new(SeriesSums::<T> { spec, block_bytes, summaries: None, make }),
@@ -454,8 +489,9 @@ mod tests {
                 lanes,
                 open: Arc::new(Mutex::new(Frames::new(shape, lanes))),
                 sealing: Vec::new(),
-                flags: Vec::new(),
+                sealing_flags: FlagEnds::default(),
                 column: vec![fill; 1 << 20],
+                flag_column: Vec::new(),
                 leaves: |_, _, _, _| Ok(None),
             };
             open.extend(values, 0);

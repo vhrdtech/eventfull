@@ -240,9 +240,9 @@ impl Written {
         self.write(track, |lane| lane.push(item, limits))
     }
 
-    pub fn push_samples<T: FeedSample>(&mut self, track: TrackNum, values: &[T]) -> Result<(), WriteError> {
+    pub fn push_flagged<T: FeedSample>(&mut self, track: TrackNum, values: &[T], flags: u32) -> Result<(), WriteError> {
         let limits = self.limits;
-        self.write(track, |lane| lane.push_samples(values, limits))
+        self.write(track, |lane| lane.push_flagged(values, flags, limits))
     }
 
     pub fn start_samples(&mut self, track: TrackNum, grid: SeriesGrid) -> Result<(), WriteError> {

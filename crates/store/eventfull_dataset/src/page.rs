@@ -2,7 +2,12 @@
 
 use std::ops::Range;
 
+use exact_units::Bytes;
+
 use crate::{Cell, CellCount, ColumnIndex, DatasetError, RowCount, RowIndex, Values};
+
+/// The most bytes of texts one read of several rows gives: 64 MiB. A row by itself is read whatever it holds.
+pub const READ_BYTES_MAX: Bytes<u64> = Bytes::new(64 << 20);
 
 /// The most cells one read gives, 32 MiB of numbers. A larger ask is refused, never cut short: no caller takes a part
 /// for the whole.

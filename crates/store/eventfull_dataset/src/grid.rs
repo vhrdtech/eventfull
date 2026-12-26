@@ -66,7 +66,10 @@ impl Axis {
                 if !(first + step * f64::from(*count)).is_finite() {
                     return refuse("a place is not finite");
                 }
-                if *step == 0.0 {
+                // a step within the rounding of the largest place makes two places one
+                let largest = first.abs().max((first + step * f64::from(count - 1)).abs());
+                let rounding = largest.next_up() - largest;
+                if *step == 0.0 || *count > 1 && step.abs() < 2.0 * rounding {
                     return refuse("its places neither rise nor fall");
                 }
             }

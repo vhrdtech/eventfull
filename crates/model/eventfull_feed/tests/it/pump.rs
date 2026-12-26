@@ -5,7 +5,8 @@ use std::convert::Infallible;
 use std::task::{Context, Poll, Waker};
 
 use eventfull_feed::{
-    ByTime, EventBatch, EventItems, EventRef, FeedSample, News, Pump, SampleBatch, SampleValues, TrackForm, TrackShape, WriteItems,
+    ByTime, EventBatch, EventItems, EventRef, FeedSample, News, Pump, SampleBatch, SampleFlags, SampleValues, TrackForm, TrackShape,
+    WriteItems,
 };
 use eventfull_feed_api::{EndOwned, Gap, GapCause, HowOwned, Late, Mark};
 use eventfull_time::Tick;
@@ -25,12 +26,14 @@ enum Told {
     Grid(Box<SeriesGrid>),
     /// How many samples
     Samples(usize),
+    /// How many samples with flags, and which
+    Flagged(usize, u32),
     /// First item, how many
     Gap(u64, u64),
     End,
     Mark(i64),
 }
-use Told::{Begin, End, Grid, Item, Restart, Samples};
+use Told::{Begin, End, Flagged, Grid, Item, Restart, Samples};
 
 /// A writer that answers each track with its next number.
 #[derive(Default)]
@@ -81,8 +84,12 @@ impl WriteItems for Writer {
         Ok(())
     }
 
-    fn push_samples<T: FeedSample>(&mut self, _: TrackNum, values: &[T]) -> Result<(), Infallible> {
-        self.told.push(Samples(values.len() / 2));
+    fn push_flagged<T: FeedSample>(&mut self, _: TrackNum, values: &[T], flags: u32) -> Result<(), Infallible> {
+        self.told.push(if flags == 0 {
+            Samples(values.len() / 2)
+        } else {
+            Flagged(values.len() / 2, flags)
+        });
         Ok(())
     }
 
@@ -212,6 +219,7 @@ fn samples(def: &TrackDefOwned, first: u64, count: usize, grid: SeriesGrid) -> N
         grid,
         shape,
         values: SampleValues::from(vec![0_i16; count * 2]),
+        flags: SampleFlags::default(),
     })
 }
 
@@ -252,6 +260,27 @@ fn a_grid_goes_on_through_another_scale() {
         Samples(2),
     ];
     assert_eq!(counted, expected, "the same grid by its own numbers");
+}
+
+#[test]
+fn samples_are_told_with_their_flags() {
+    let def = samples_def(8, 1);
+    let grid = SeriesGrid::start(100, 1000, Magnitude::ONE);
+    let News::Samples(mut batch) = samples(&def, 100, 10, grid) else {
+        panic!("samples")
+    };
+    batch.flags.push(2..5, 1);
+    batch.flags.push(5..6, 8);
+    let news = vec![define(DescribeOwned::Track(def)), News::Samples(batch)];
+    let expected = [
+        Begin(100),
+        Grid(Box::new(grid)),
+        Samples(2),
+        Flagged(3, 1),
+        Flagged(1, 8),
+        Samples(4),
+    ];
+    assert_eq!(told(&mut Pump::default(), Writer::default(), news), expected, "a part for each change of flags");
 }
 
 #[test]

@@ -600,6 +600,32 @@ fn a_module_without_what_it_requires_any_more_can_not_be_started() {
 }
 
 #[test]
+fn the_other_versions_of_a_module_are_told_and_taken_back() {
+    let [first, second, mut other] = modules();
+    other.shape = ShapeOwned { module: "tech.vhrd.other".into(), ..other.shape };
+    let mut list = AllowList::default();
+    assert_eq!(list.others(&first).count(), 0);
+    for file in [&first, &second, &other] {
+        allow(&mut list, file, everything());
+    }
+    let mut list = AllowList::parse(&list.to_text()).expect("a list").list;
+    assert_eq!(list.others(&second).collect::<Vec<_>>(), [&first.hash], "neither itself nor another module");
+
+    let left = allowed(&list, &second);
+    list.forget_others(&second);
+    assert_eq!(list.others(&second).count(), 0);
+    assert_eq!(allowed(&list, &second), left, "it keeps what it may");
+    assert!(matches!(list.standing(&first), Standing::Changed { .. }), "the older one asks again");
+    assert!(matches!(list.standing(&other), Standing::Allowed(_)));
+
+    // one that was not allowed itself leaves nothing of the module
+    list.forget_others(&first);
+    assert_eq!(list.standing(&second), Standing::New);
+    let kept = AllowList::parse(&list.to_text()).expect("a list");
+    assert_eq!((&kept.list, kept.void.len()), (&list, 0));
+}
+
+#[test]
 fn a_changed_module_says_what_it_asks_for_beyond_every_allowed_version() {
     let [mut first, mut second, mut newer] = modules();
     first.shape = asking([memory(1000), PermissionKindOwned::Gpu, device(usb())]);

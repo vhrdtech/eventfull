@@ -28,11 +28,13 @@ mod slots;
 #[cfg(feature = "std")]
 mod stretches;
 #[cfg(feature = "std")]
+mod undo_bytes;
+#[cfg(feature = "std")]
 mod undo_kinds;
 mod user;
 mod wire;
 
-pub use blobs::{ATTACHMENTS_MAX, BLOB_BYTES_MAX, BLOBS_MAX, DropBlobs, StoredBlob};
+pub use blobs::{ATTACHMENTS_MAX, BLOB_LANES_MAX, BLOBS_MAX, DropBlobs, LARGE_BLOB_BYTES, StoredBlob};
 pub use burst::{BURST_PATH, Burst};
 pub use entry::{
     Abort, Absorb, Actor, Attach, Call, Combine, Compact, Create, Cut, DeleteItem, Dereference, Detach, DropMapSegment, EditItems,
@@ -73,7 +75,7 @@ pub use run::{
     RepeatedSequence, RunDescribe, RunRecord, StoreNote, TrackRead, Unfolded,
 };
 pub use slots::{
-    AbsorbedSlot, ClocksSlot, CutSlot, EntryMark, HeadSlot, ItemSlot, ItemVersion, Kept, MirrorsSlot, NextSlot, PathSlot, PathVersionKey,
+    AbsorbedSlot, ClocksSlot, CutSlot, EntryMark, HeadSlot, ItemSlot, ItemVersion, Kept, MirrorsSlot, NextSlot, PathVersionKey,
     PathVersionSlot, PinKey, PinSlot, PutShows, PutSlot, ReferenceSlot, RunSegmentKey, RunSlot, RunTrackKey, SLOT_PATH, SegmentKey,
     SegmentSlot, Slot, SlotKey, TrackPage, TrackSlot, TracksSlot,
 };
@@ -85,6 +87,8 @@ pub use user::{
 
 #[cfg(feature = "std")]
 pub use blobs::DropBlobsOwned;
+#[cfg(feature = "std")]
+pub use carry::{PLACE_MAX, PLACE_STEP_MAX};
 #[cfg(feature = "std")]
 pub use clocks::{KEPT_CLOCKS_MAX, KeptClocks};
 #[cfg(feature = "std")]
@@ -110,7 +114,9 @@ pub use media::{
     VideoParamsOwned,
 };
 #[cfg(feature = "std")]
-pub use model::{CutState, ManualSegment, ProjectModel, ProjectState, PutState, RunState, UNDO_DEPTH_MAX, add_eviction};
+pub use model::{
+    CutState, ManualSegment, ProjectModel, ProjectState, PutState, RunState, UNDO_DEPTH_MAX, UNSTATED_INVERSE_BYTES_MAX, add_eviction,
+};
 #[cfg(feature = "std")]
 pub use paths::{
     EditPathsOwned, PathBlobOwned, PathContentOwned, PathEditOwned, PathValueOwned, PathVersion, PutPathOwned, RemovePathOwned,
@@ -124,8 +130,8 @@ pub use run::{
 };
 #[cfg(feature = "std")]
 pub use slots::{
-    AbsorbedSlotOwned, ClocksSlotOwned, CutSlotOwned, ItemSlotOwned, ItemVersionOwned, KeptOwned, MirrorsSlotOwned, PathSlotOwned,
-    PathVersionSlotOwned, PutShowsOwned, PutSlotOwned, ReferenceSlotOwned, RunSlotOwned, SlotOwned, TrackSlotOwned, TracksSlotOwned,
+    AbsorbedSlotOwned, ClocksSlotOwned, CutSlotOwned, ItemSlotOwned, ItemVersionOwned, KeptOwned, MirrorsSlotOwned, PathVersionSlotOwned,
+    PutShowsOwned, PutSlotOwned, ReferenceSlotOwned, RunSlotOwned, SlotOwned, TrackSlotOwned, TracksSlotOwned,
 };
 #[cfg(feature = "std")]
 pub use undo_kinds::{UndoKind, UndoKinds, UndoStep};
@@ -165,6 +171,12 @@ pub const WIRE_WITHOUT_BLOBS: WireVersion = WireVersion::new(4, 16);
 /// A run whose describe states an older one was begun by a build that shared one definition per key among all runs. It
 /// keeps that wire when a later build writes it on.
 pub const WIRE_OF_OWNED_CLOCKS: WireVersion = WireVersion::new(4, 18);
+
+/// The wire version a project states that holds a blob longer than [LARGE_BLOB_BYTES], or one on a lane above 0
+/// ([StoredBlob::lane]).
+///
+/// A build before it takes no longer blob, and would look for the bytes on lane 0.
+pub const WIRE_OF_LARGE_BLOBS: WireVersion = WireVersion::new(4, 19);
 
 // SNAPSHOT_BUNDLE, this crate's API bundle from its saved snapshot (what a file's describe carries so a reader knows
 // eventfull's types without this crate), and SNAPSHOT_API_HASH, its ApiHash, as `ww_tape`'s `Describe::Bundle` and
@@ -331,7 +343,7 @@ pub trait Project {
     /// removed.
     #[since = "w4.15"]
     fn gap_from(gap: GapFrom) -> Result<EntryRef, Refusal>;
-    /// Bytes stored in the project file. Refused above [BLOB_BYTES_MAX] and [BLOBS_MAX]. Only the store writes it.
+    /// Bytes stored in the project file. Refused past [BLOBS_MAX]. Only the store writes it.
     #[since = "w4.17"]
     fn put_blob(put: StoredBlob) -> Result<EntryRef, Refusal>;
     /// Bytes gone from the project file. Only the store writes it.

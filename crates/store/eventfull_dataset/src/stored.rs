@@ -47,6 +47,21 @@ pub struct StoredTable<'i> {
     pub conditions: RefVec<'i, StoredCondition<'i>>,
     /// A remark, at most [NOTE_BYTES_MAX] bytes.
     pub note: &'i str,
+    /// What its columns may hold, a column at most once.
+    #[default = Default::default()]
+    #[since = "w1.1"]
+    pub limits: RefVec<'i, StoredLimit<'i>>,
+}
+
+/// What a column of numbers may hold, in its unit. A value at an end is inside.
+#[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq))]
+pub struct StoredLimit<'i> {
+    /// The column's name.
+    pub column: &'i str,
+    /// The least allowed; none for no lower end.
+    pub lower: Option<f64>,
+    /// The most allowed; none for no upper end.
+    pub upper: Option<f64>,
 }
 
 /// One column.
@@ -203,6 +218,7 @@ impl StoredTableOwned {
             columns: stored.collect(),
             conditions: stored_conditions(conditions),
             note: String::new(),
+            limits: Vec::new(),
         })
     }
 

@@ -95,8 +95,9 @@ impl ProjectInner {
         // torn before its first entry: the bytes hold no project
         let read = read_tapes(&tapes, &*resolver)?.ok_or(StoreError::Refused(Refused::NotAProject))?;
         check_streams(&read.model, &streams)?;
-        let ring = Ring::resumed(tapes, bound, starts)?;
-        let home = Home::Memory { bound, full: ring.full_flag(), ring: Mutex::new(ring) };
+        let mut ring = Ring::resumed(tapes, bound, starts)?;
+        ring.set_needed(super::memory::needed_by(&read.model))?;
+        let home = Home::Memory { bound, full: ring.full_flag(), ring: Box::new(Mutex::new(ring)) };
         Self::opened(home, id, options, mux, read, (None, Some(resolver)))
     }
 }

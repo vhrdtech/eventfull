@@ -25,8 +25,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use eventfull_core::{
-    Actor, CallOwned, CreateOwned, EntryOwned, EntryRef, KeptClock, KeptClocks, OpenId, OpenedOwned, ProjectId, ProjectModel, ProjectState,
-    RunId,
+    Actor, CallOwned, CreateOwned, EDIT_PATHS_MAX, EntryOwned, EntryRef, KeptClock, KeptClocks, OpenId, OpenedOwned, ProjectId,
+    ProjectModel, ProjectState, RunId,
 };
 use eventfull_time::{ClockKey, Tick};
 use shrink_wrap::prelude::*;
@@ -46,7 +46,7 @@ use crate::sources::{OpenFiles, PieceFiles, PieceSources};
 use crate::sync::{Guarded, Shared};
 use crate::write::WallClock;
 pub use memory::{
-    MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_CHUNK_BYTES_MAX, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld, WhenFull,
+    MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_CHUNK_BYTES_MAX, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld, MemoryKept, WhenFull,
 };
 pub use pieces::{PieceListed, TrimLeft, Trimmed};
 
@@ -63,6 +63,10 @@ pub const ENTRY_CLOCK: &str = "wall";
 pub const ENTRY_BYTES_MAX: usize = 4 << 20;
 /// Bytes of a record block around its one entry: heads and the clock, with room to spare.
 const ENTRY_BLOCK_EXTRA_BYTES: usize = 256;
+/// Bytes of an entry beside its call, what undoes it and its clocks, at most.
+const ENTRY_HEAD_BYTES: usize = 256;
+/// Bytes of one clock an entry keeps, at most.
+const ENTRY_CLOCK_BYTES: usize = 96;
 /// Tracks one put names at most.
 pub const PUT_TRACKS_MAX: usize = 4096;
 /// Why a prune is refused when the host's hook adjusts it: its head is written as asked, so the call can't change.
@@ -72,6 +76,19 @@ pub const PRUNE_ADJUSTED: &str = "a prune is made as asked or vetoed, never adju
 ///
 /// Past it the current piece is closed, so an open to write after a stopped writer replays about this much.
 pub const PROJECT_CUT_BYTES_DEFAULT: exact_units::Bytes<u64> = exact_units::Bytes::new(64 << 20);
+
+/// Bytes of the project's state its pieces carry at most by default ([ProjectOptions::state_bytes_max]).
+///
+/// 192 MiB are half a million paths of a small value each. A project that full takes 2 to 3 GiB of memory while open.
+pub const STATE_BYTES_DEFAULT: exact_units::Bytes<u64> = exact_units::Bytes::new(192 << 20);
+
+/// The most [ProjectOptions::state_bytes_max] may ask for: a lookup of the whole state reads and holds at most 1 GiB
+/// ([STATE_READ_MAX](ww_tape::reader::STATE_READ_MAX)).
+pub const STATE_BYTES_CEILING: exact_units::Bytes<u64> = exact_units::Bytes::new(480 << 20);
+
+/// State entries a piece of a project lists at most by default ([ProjectOptions::index]): 4 Mi. The state takes at most
+/// half of them, so a cut leaves room for as many again: each version of a path is one.
+pub const STATE_ENTRIES_DEFAULT: exact_units::Count<exact_units::units::Entry, u64> = exact_units::Count::new(4 << 20);
 
 /// How a project is opened and written.
 #[derive(Debug, Clone)]
@@ -93,8 +110,14 @@ pub struct ProjectOptions {
     /// ([ww_tape::IndexPolicy::state_entries_max]) or when asked ([ProjectFile::cut]). A long unattended recording
     /// sets a size, as [PROJECT_CUT_BYTES_DEFAULT], so an open after a stopped writer replays the last piece alone.
     pub cut: ww_tape::CutPolicy,
-    /// What each piece's index lists, and the most state entries a piece holds before the mux cuts it.
+    /// What each piece's index lists, and the most state entries a piece holds before the mux cuts it:
+    /// [STATE_ENTRIES_DEFAULT] by default. Half of them is the most slots the project's state takes: past it a call that
+    /// adds to the state is refused ([Refused::StateFull]).
     pub index: ww_tape::IndexPolicy,
+    /// The most bytes the project's state takes, which each piece carries and the writer holds in memory:
+    /// [STATE_BYTES_DEFAULT] by default, at most [STATE_BYTES_CEILING], and a quarter of a
+    /// [MemoryBound]. Past it a call that adds to the state is refused ([Refused::StateFull]).
+    pub state_bytes_max: exact_units::Bytes<u64>,
     /// What the project's files outlast.
     pub outlasts: Outlasts,
     /// How a project created is laid out: in one file by default. An open takes the layout it finds.
@@ -105,6 +128,8 @@ pub struct ProjectOptions {
     pub label: Option<String>,
     /// The most attachments may take ([crate::attachments]).
     pub attachments: AttachmentLimits,
+    /// The types the application takes at paths, for every edit of this open; none by default: every value goes.
+    pub path_types: Arc<crate::RootTypes>,
 }
 
 /// What the files of a project outlast ([ProjectOptions::outlasts], [RunOptions::outlasts](crate::RunOptions::outlasts)).
@@ -164,11 +189,16 @@ impl ProjectOptions {
             wall: WallClock::System,
             mux: MuxOptions::default(),
             cut: ww_tape::CutPolicy::default(),
-            index: ww_tape::IndexPolicy::default(),
+            index: ww_tape::IndexPolicy {
+                state_entries_max: STATE_ENTRIES_DEFAULT,
+                ..ww_tape::IndexPolicy::default()
+            },
+            state_bytes_max: STATE_BYTES_DEFAULT,
             outlasts: Outlasts::PowerFailure,
             layout: ProjectLayout::File,
             label: None,
             attachments: AttachmentLimits::default(),
+            path_types: Arc::default(),
         }
     }
 
@@ -258,7 +288,7 @@ pub(crate) enum Home {
     /// Memory tapes, a piece each, bounded; `full` is the ring's [memory::Ring::full_flag], read by each data write.
     Memory {
         bound: MemoryBound,
-        ring: Mutex<memory::Ring>,
+        ring: Box<Mutex<memory::Ring>>,
         full: Arc<std::sync::atomic::AtomicBool>,
     },
 }
@@ -284,10 +314,14 @@ pub(crate) struct ProjectInner {
     compacts: std::sync::atomic::AtomicU64,
     /// What the read of the file passed over: the open's, or a follower's as of its last refresh
     lost: Mutex<Arc<EntriesLost>>,
+    /// The attachments being put in parts
+    puts: attachments::OpenPuts,
     /// What the open's recoveries could not take back
     holes: std::sync::OnceLock<Vec<RunHole>>,
     /// The host's check of the calls made through the project
     hook: Mutex<Option<Arc<dyn hook::CallHook>>>,
+    /// Who is told of the changes of paths
+    pub(crate) path_watches: crate::paths::Watches,
     /// The runs' memory-only tracks: never written to the project's pieces
     memory_tracks: Mutex<memory_tracks::MemoryTracks>,
     /// The runs' describe items the mux holds for later pieces
@@ -308,8 +342,9 @@ pub(crate) trait Resolve: Send + Sync + core::fmt::Debug {
     /// found and the open goes on without it.
     fn resolve(&self, of: ProjectId, project: ProjectId, recorded: &str) -> Result<Option<Arc<ProjectModel>>, StoreError>;
 
-    /// The bytes of `blob` from a project resolved, checked; None when none holds them or no copy reads.
-    fn attachment(&self, blob: &eventfull_core::BlobRef) -> Option<Vec<u8>>;
+    /// A reader of `blob` from the projects resolved, which checks each part it gives; None when none holds it or no
+    /// copy's first part is found.
+    fn blob_reader(&self, blob: &eventfull_core::BlobRef) -> Option<crate::BlobReader>;
 }
 
 /// The base given to [ProjectFile::open_on] and [ProjectFile::create_on]; no other project is found.
@@ -331,8 +366,8 @@ impl Resolve for GivenBase {
         Err(StoreError::Reference(missing))
     }
 
-    fn attachment(&self, blob: &eventfull_core::BlobRef) -> Option<Vec<u8>> {
-        self.0.attachment(blob).ok().flatten()
+    fn blob_reader(&self, blob: &eventfull_core::BlobRef) -> Option<crate::BlobReader> {
+        self.0.blob_reader(blob).ok().flatten()
     }
 }
 
@@ -815,6 +850,11 @@ impl ProjectFile {
         self.inner.with_model(|m| m.state.runs.len())
     }
 
+    /// Whether the same calls write the same bytes ([ProjectOptions::deterministic]).
+    pub(crate) fn is_deterministic(&self) -> bool {
+        self.inner.options.deterministic
+    }
+
     /// What the project's runs share with it.
     pub(crate) fn inner(&self) -> &Arc<ProjectInner> {
         &self.inner
@@ -884,7 +924,7 @@ impl ProjectInner {
         let chain = memory_chain_options(&options, bound);
         let mux = TapeMux::create(RunTapes::Memory(tapes.clone()), id.to_tape(), 0, &[], chain, options.mux).map_err(StoreError::Mux)?;
         let ring = memory::Ring::new(tapes, bound);
-        let home = Home::Memory { bound, full: ring.full_flag(), ring: Mutex::new(ring) };
+        let home = Home::Memory { bound, full: ring.full_flag(), ring: Box::new(Mutex::new(ring)) };
         let project = Self::start(home, id, options, mux, (ProjectModel::new(id), state::Known::default(), None))?;
         let create = CreateOwned {
             project: id,
@@ -976,40 +1016,39 @@ impl ProjectInner {
             lost: Mutex::default(),
             holes: std::sync::OnceLock::from(Vec::new()),
             hook: Mutex::new(None),
+            path_watches: crate::paths::Watches::default(),
             memory_tracks: Mutex::new(memory_tracks::MemoryTracks::new(MemoryBound::dropping(MEMORY_TRACKS_BYTES_DEFAULT), wall)),
             held_items: Mutex::default(),
             resolver,
             newest: None,
             resolve_failed: Mutex::default(),
             shared_bound: std::sync::RwLock::new(None),
+            puts: attachments::OpenPuts::default(),
         })
     }
 
-    /// Apply `call`, an entry `actor` in another process wrote at wall time `wall`, as read in file order: the model of a
+    /// Apply `entry`, which another process wrote at wall time `wall`, as read in file order: the model of a
     /// project open to read follows the file. A call the model refuses changes nothing.
-    /// Its place among the project's entries `place` states: an entry the model's slots hold already is passed over
+    /// Its place among the project's entries it states: an entry the model's slots hold already is passed over
     /// (None), and a place an entry refused took stays taken.
-    pub(crate) fn apply_followed(
-        &self,
-        wall: Tick,
-        actor: Actor,
-        (call, clocks, place): (&CallOwned, &[KeptClock], Option<u64>),
-    ) -> Result<Option<EntryRef>, eventfull_core::Refusal> {
+    pub(crate) fn apply_followed(&self, wall: Tick, entry: &EntryOwned) -> Result<Option<EntryRef>, eventfull_core::Refusal> {
         let mut w = self.lock();
-        if let Some(p) = place {
+        if let Some(p) = entry.place {
             if p < w.model.next_place() {
                 return Ok(None);
             }
+            w.model.check_place(p)?;
             w.model.pass_to(p);
         }
         let mut failed = self.resolve_failed.held("no panic holds the failed resolutions");
-        offer_noted(&mut w.model, call, self.resolver.as_deref(), &mut failed);
+        offer_noted(&mut w.model, &entry.call, self.resolver.as_deref(), &mut failed);
         drop(failed);
-        let applied = w.model.apply_keeping(wall, actor, call, clocks);
-        if let Some(p) = place {
+        let applied = w.model.apply_written(wall, entry);
+        if let Some(p) = entry.place {
             w.model.pass_to(p + 1);
         }
-        let (at, _) = applied?;
+        let (at, inverse) = applied?;
+        self.path_watches.tell(&w.model, at, &inverse);
         self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
         Ok(Some(at))
     }
@@ -1035,6 +1074,7 @@ impl ProjectInner {
     /// before it are gone (CORE-165).
     pub(crate) fn seed_followed(&self, model: ProjectModel) {
         let mut w = self.lock();
+        self.path_watches.start_over(&w.model);
         w.model = model;
         let mut failed = self.resolve_failed.held("no panic holds the failed resolutions");
         offer_slots(&mut w.model, self.resolver.as_deref(), &mut failed);
@@ -1134,12 +1174,14 @@ impl ProjectInner {
             lost: Mutex::default(),
             holes: std::sync::OnceLock::new(),
             hook: Mutex::new(None),
+            path_watches: crate::paths::Watches::default(),
             memory_tracks: Mutex::new(memory_tracks::MemoryTracks::new(MemoryBound::dropping(MEMORY_TRACKS_BYTES_DEFAULT), wall)),
             held_items: Mutex::default(),
             newest: None,
             resolver: None,
             resolve_failed: Mutex::default(),
             shared_bound: std::sync::RwLock::new(None),
+            puts: attachments::OpenPuts::default(),
         })
     }
 
@@ -1159,6 +1201,12 @@ impl ProjectInner {
     pub(crate) fn state(&self) -> ProjectState {
         let w = self.lock();
         w.shown.as_ref().unwrap_or(&w.model.state).clone()
+    }
+
+    /// What `f` makes of the state [Self::state] says, read under the model's lock: no copy of it.
+    pub(crate) fn with_state<R>(&self, f: impl FnOnce(&ProjectState) -> R) -> R {
+        let w = self.lock();
+        f(w.shown.as_ref().unwrap_or(&w.model.state))
     }
 
     /// Run `run` as [Self::state] says, None for a run the project doesn't hold.
@@ -1211,6 +1259,10 @@ impl ProjectInner {
         if version >= w.shown_at {
             w.shown = Some(state);
             w.shown_at = version;
+        }
+        // a refresh that began since reads on: its own end tells
+        if version == self.version.load(std::sync::atomic::Ordering::Acquire) {
+            self.path_watches.caught_up(&w.model);
         }
     }
 
@@ -1421,6 +1473,7 @@ impl ProjectInner {
             hook::HookVerdict::Adjust(c) => *c,
             hook::HookVerdict::Veto(why) => return Err(StoreError::Refused(Refused::Vetoed { why })),
         };
+        self.options.path_types.check(&call, &w.model)?;
         let clocks = names.map(|names| names.clocks_to_keep(&call, &w.model)).unwrap_or_default();
         self.call_locked(&mux, &mut w, actor, Keeping { call, clocks }).map(Ok)
     }
@@ -1463,6 +1516,10 @@ impl ProjectInner {
             return Err(StoreError::Refused(Refused::ReadOnly));
         };
         w.model.prune_refusal(run, track).map_err(StoreError::Project)?;
+        self.no_slot_left_out("a prune")?;
+        if let Some(path) = w.model.path_needing_run(run) {
+            return Err(StoreError::Runs(crate::RunRefused::NamedByPath { run, track, path: path.to_owned() }));
+        }
         // the hook is asked of the entry as it will be written, before anything is: a veto leaves the file as it was
         let pending = crate::head::prepare(&mux, tracks.heads, &head()?)?;
         let call = CallOwned::PruneTrack(eventfull_core::PruneTrack { run, track, head: pending.head() });
@@ -1476,6 +1533,15 @@ impl ProjectInner {
         let at = self.call_locked(&mux, &mut w, self.options.actor, call)?;
         mux.sync().map_err(StoreError::Mux)?;
         Ok(at)
+    }
+
+    /// Refused for `what`, which removes data no path is known to name, when the open left out slots of the state
+    /// ([Refused::SlotsLeftOut]). Asked of the open, not of the model: a cut makes that again from its own slots.
+    fn no_slot_left_out(&self, what: &'static str) -> Result<(), StoreError> {
+        match self.lost.held("no panic holds what the read passed over").slots {
+            0 => Ok(()),
+            slots => Err(StoreError::Refused(Refused::SlotsLeftOut { what, slots })),
+        }
     }
 
     /// Cut the piece being written, after `before` (a label set), under the model's lock. Slots behind the model are
@@ -1516,6 +1582,10 @@ impl ProjectInner {
         let wall = self.options.wall_now();
         offer_needed(&mut w.model, &call, self.resolver.as_deref())?;
         w.model.check_clocks(&clocks).map_err(StoreError::Project)?;
+        check_entry_fits(&w.model, &call, clocks.len())?;
+        if let Some(slots) = &w.slots {
+            slots.check_room(&w.model, &call, state::StateRoom::of(&self.options, self.memory_bound()))?;
+        }
         let wire = if clocks.iter().any(|c| c.places) {
             eventfull_core::VERSION
         } else if clocks.is_empty() {
@@ -1545,11 +1615,25 @@ impl ProjectInner {
         if let Some(slots) = w.slots.as_mut() {
             slots.after_entry(&w.model, at, place);
         }
-        self.trim_memory()?;
+        // the entry stands: what fails from here on takes back neither it nor what is told of it
         w.wrote = true;
+        self.path_watches.tell(&w.model, at, &entry.inverse);
         self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
+        self.paths_need(&w.model, &entry.call)?;
+        self.trim_memory()?;
         self.write_evicted_locked(mux, w)?;
         Ok(at)
+    }
+
+    /// Tell the bound of a memory project which runs the paths of `model` need after `call`. All paths are walked only for an
+    /// entry that takes back or brings back an edit naming a run.
+    fn paths_need(&self, model: &ProjectModel, call: &CallOwned) -> Result<(), StoreError> {
+        let Some(mut ring) = self.ring() else { return Ok(()) };
+        match call.of() {
+            Some(of) if memory::changes_needed(model, of) => ring.set_needed(memory::needed_by(model)),
+            Some(_) => Ok(()),
+            None => ring.need_also(call.path_edits()),
+        }
     }
 
     /// Write an [Evicted](eventfull_core::Call::Evicted) entry for each run whose tracks lost pieces to the memory
@@ -1603,12 +1687,19 @@ impl ProjectInner {
         mux.flush().map_err(StoreError::Mux)
     }
 
-    /// Refused while a memory project kept whole holds its bound ([Refused::MemoryFull]): a call that takes data asks
+    /// Refused while a memory project kept whole holds its bound ([Refused::MemoryFull]), or one that drops keeps more for a
+    /// path ([RunRefused::KeptByPath](crate::RunRefused::KeptByPath)): a call that takes data asks
     /// first, so a refused item is in no open chunk.
     pub(crate) fn check_room(&self) -> Result<(), StoreError> {
         match &self.home {
-            Home::Memory { bound, full, .. } if full.load(std::sync::atomic::Ordering::Acquire) => {
-                Err(StoreError::Refused(Refused::MemoryFull { bytes_max: bound.bytes_max }))
+            Home::Memory { bound, ring, full } if full.load(std::sync::atomic::Ordering::Acquire) => {
+                let kept = ring.held("no panic holds the memory project's pieces").kept()?;
+                Err(match kept {
+                    Some(memory::MemoryKept { run, path, over, bytes_max, .. }) => {
+                        StoreError::Runs(crate::RunRefused::KeptByPath { run, path, over, bytes_max })
+                    }
+                    None => StoreError::Refused(Refused::MemoryFull { bytes_max: bound.bytes_max }),
+                })
             }
             _ => Ok(()),
         }
@@ -1644,6 +1735,12 @@ impl ProjectInner {
         let mut writers = self.writers.held("no panic holds the project's list of writers");
         writers.retain(|w| w.strong_count() > 0);
         writers.push(writer);
+    }
+
+    /// Whether a writer of run `run` is held in this process, its run closed or not.
+    pub(crate) fn has_writer(&self, run: RunId) -> bool {
+        let writers = self.writers.held("no panic holds the project's list of writers");
+        writers.iter().filter_map(std::sync::Weak::upgrade).any(|shared| shared.id == run)
     }
 
     /// Close the project, see [ProjectFile::close]. A second close does nothing.
@@ -1714,6 +1811,11 @@ fn chain_options(tapes: PieceTapes, cut: ww_tape::CutPolicy, index: ww_tape::Ind
         index,
         // every CRC and hash at once: range hashes, checkpoints and chunk verdicts read them from the index
         integrity: ww_tape::Integrity::Full,
+        // the project's own limit comes first ([state::StateRoom]): a copy holds what the file it copies did
+        near: ww_tape::NearPolicy {
+            kept_bytes_max: state::KEPT_BYTES_MAX,
+            ..ww_tape::NearPolicy::default()
+        },
         ..ww_tape::WriterOptions::default()
     };
     ChainOptions { writer, tapes, cut }
@@ -1728,7 +1830,8 @@ fn memory_chain_options(options: &ProjectOptions, bound: MemoryBound) -> ChainOp
     let unset = most.min(PROJECT_CUT_BYTES_DEFAULT.get());
     cut.bytes = exact_units::Bytes::new(if cut.bytes.get() == 0 { unset } else { cut.bytes.get().min(most) });
     let mut chain = chain_options(PieceTapes::Each, cut, options.index);
-    chain.writer.near = crate::chain::memory_near_policy();
+    let kept_bytes_max = chain.writer.near.kept_bytes_max;
+    chain.writer.near = ww_tape::NearPolicy { kept_bytes_max, ..crate::chain::memory_near_policy() };
     chain
 }
 
@@ -1773,6 +1876,27 @@ fn project_track(clock: ClockNum, wire: eventfull_core::WireVersion) -> TrackSpe
         items: Items::ShrinkWrap(entry),
         ..entry_track(clock, PROJECT_TRACK, [0; 32])
     }
+}
+
+/// Refused when `call` changes more paths than one entry may ([Refused::TooManyPaths]), or when its entry, with what undoes
+/// it and `clocks` clocks, may be longer than [ENTRY_BYTES_MAX] ([Refused::EntryTooLong]): asked
+/// before the model takes the call, for an entry applied and not written stops the open.
+fn check_entry_fits(model: &ProjectModel, call: &CallOwned, clocks: usize) -> Result<(), StoreError> {
+    // the slots after it state the place of the next: no open takes them past the last place
+    model.check_place(model.next_place().saturating_add(1)).map_err(StoreError::Project)?;
+    let edits = call.path_edits().len();
+    if edits > EDIT_PATHS_MAX {
+        return Err(StoreError::Refused(Refused::TooManyPaths { paths: edits, paths_max: EDIT_PATHS_MAX }));
+    }
+    let own = call.to_ww_bytes_owned().map_err(StoreError::Encode)?.len();
+    let undo = model.undo_bytes_max(call).map_err(StoreError::Encode)?;
+    let clocks = clocks.saturating_mul(ENTRY_CLOCK_BYTES);
+    let parts = [own, undo, clocks, ENTRY_HEAD_BYTES, ENTRY_BLOCK_EXTRA_BYTES];
+    let bytes = parts.into_iter().fold(0, usize::saturating_add);
+    if bytes > ENTRY_BYTES_MAX {
+        return Err(StoreError::Refused(Refused::EntryTooLong { bytes, bytes_max: ENTRY_BYTES_MAX }));
+    }
+    Ok(())
 }
 
 /// One record block holding `entry` on `track`.
@@ -1947,6 +2071,7 @@ fn read_chain(
         refused: read.refused,
         from_slots: false,
         kept_clocks: 0,
+        slots: 0,
     };
     // entries lost: the slots at the chain's end hold what they did, put by the writer that made them. Without these
     // slots a write would put the poorer model's in their place, and the calls would be gone from the state for good
@@ -1960,9 +2085,10 @@ fn read_chain(
         }
     }
     lost.kept_clocks = read.model.kept_clocks_over();
+    lost.slots = read.model.slots_left_out();
     let known = match read_for {
         ReadFor::State => None,
-        ReadFor::Writing => Some(state::known_at_end(r, read.model.next_place())?),
+        ReadFor::Writing => Some(state::known_at_end(r, &read.model)?),
     };
     let wire = r.described().entry_track_wire(PROJECT_TRACK);
     Ok(Some((
@@ -2035,6 +2161,10 @@ fn replay(
             Some(p) if p < applied => continue,
             None if applied > 0 => continue,
             Some(p) => {
+                if let Err(why) = read.model.check_place(p) {
+                    read.refused.push((Tick(*wall), LostEntry::Refused(why)));
+                    continue;
+                }
                 read.missed(Some(p));
                 read.model.pass_to(p);
             }
@@ -2047,7 +2177,7 @@ fn replay(
             check_base(c.base, given)?;
         }
         offer_noted(&mut read.model, &entry.call, resolver, &mut read.failed);
-        if let Err(why) = read.model.apply_keeping(Tick(*wall), entry.actor, &entry.call, &entry.clocks) {
+        if let Err(why) = read.model.apply_written(Tick(*wall), &entry) {
             read.refused.push((Tick(*wall), LostEntry::Refused(why)));
         }
         if let Some(p) = entry.place {
@@ -2304,12 +2434,15 @@ pub struct EntriesLost {
     /// Clocks of runs past [KEPT_CLOCKS_MAX](eventfull_core::KEPT_CLOCKS_MAX) of one run, which the file keeps for
     /// its marks: not taken. A mark on one is on what its run says itself, else on no clock known.
     pub kept_clocks: u64,
+    /// Slots of the project's state that did not read or broke a rule, in a file whose first pieces are gone: what they
+    /// held is not in the state, the rest of it is. With the first piece held the entries give the state instead.
+    pub slots: u64,
 }
 
 impl EntriesLost {
     /// Whether the open passed over nothing.
     pub fn is_empty(&self) -> bool {
-        self.damage.is_empty() && self.missing.is_empty() && self.refused.is_empty() && self.kept_clocks == 0
+        self.damage.is_empty() && self.missing.is_empty() && self.refused.is_empty() && self.kept_clocks == 0 && self.slots == 0
     }
 }
 
