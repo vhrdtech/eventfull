@@ -2,10 +2,13 @@
 
 mod clocks;
 mod moment;
+#[cfg(test)]
+mod tests;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 use std::task::{Context, Poll, ready};
+use std::time::Duration;
 
 use exact_units::Bytes;
 use ww_tape::{ClockNum, DescribeOwned, ItemNum, Ratio64, TrackDefOwned, TrackKindOwned, TrackNum};
@@ -26,6 +29,9 @@ use moment::Moment;
 ///   have no common order and do not wait for each other.
 /// - It reads no more while it holds more than a limit. It then gives the oldest item it has and counts it as out of
 ///   order, so a track that says nothing never stops the others for ever. A single batch may take it past the limit.
+/// - A caller with a clock sets the time before each poll ([set_now](Self::set_now)). It then knows since when items wait
+///   for a track that says nothing ([waits_since](Self::waits_since)), and may take them
+///   ([give_waited](Self::give_waited)).
 /// - A feed goes on over a new link through [reader_mut](Self::reader_mut): what is held stays.
 #[derive(Debug)]
 pub struct ByTime<R> {
@@ -41,6 +47,13 @@ pub struct ByTime<R> {
     /// To give before all else
     out: VecDeque<News>,
     finished: bool,
+    /// The time as the caller said it last
+    now: Duration,
+    /// The last poll ended for others to get their turn, so the reader may have more at once
+    has_more: bool,
+    /// For each group of clocks the latest item given: its time there, its clock and its tick
+    newest: BTreeMap<ClockNum, (Moment, ClockNum, i64)>,
+    late: u64,
 }
 
 #[derive(Debug)]
@@ -53,6 +66,8 @@ struct Track {
     /// The bytes of what waits
     held: u64,
     ended: bool,
+    /// When it said something last, its definition too
+    said: Duration,
     /// Its entry in the order
     place: Option<(ClockNum, Moment)>,
 }
@@ -60,6 +75,8 @@ struct Track {
 #[derive(Debug)]
 struct Waiting {
     news: News,
+    /// When it came
+    since: Duration,
     /// Its items, those given among them. 0 for what is said of the track, and for a batch that contradicts itself: that
     /// cannot be taken apart, so it passes as it came, for the writer to refuse
     count: usize,
@@ -82,6 +99,10 @@ impl<R> ByTime<R> {
             order: BTreeMap::new(),
             out: VecDeque::new(),
             finished: false,
+            now: Duration::ZERO,
+            has_more: false,
+            newest: BTreeMap::new(),
+            late: 0,
         }
     }
 
@@ -101,6 +122,36 @@ impl<R> ByTime<R> {
         self.out_of_order
     }
 
+    /// How many items came too late: a later one, on clocks that can be compared with theirs, was given before them. None
+    /// of them is in [out_of_order](Self::out_of_order).
+    pub fn late(&self) -> u64 {
+        self.late
+    }
+
+    /// Says what time it is, for what is read from now on: the time since any fixed moment, which never goes back.
+    pub fn set_now(&mut self, now: Duration) {
+        self.now = self.now.max(now);
+    }
+
+    /// Since when the items that waited longest are held back by nothing but silence: since they came, or since a track
+    /// that may still bring earlier ones said something last, whichever was later. Asked after a poll that was pending.
+    ///
+    /// None where no item waits, and while the reader may have more to give at once.
+    pub fn waits_since(&self) -> Option<Duration> {
+        if self.has_more {
+            return None;
+        }
+        self.order.values().filter_map(|order| self.silent_since(order)).min()
+    }
+
+    /// Gives next the items that [waits_since](Self::waits_since) is about, and counts them as out of order. False when it
+    /// holds none.
+    pub fn give_waited(&mut self) -> bool {
+        let waits = self.order.iter().filter_map(|(group, order)| Some((self.silent_since(order)?, *group)));
+        let Some((_, group)) = waits.min() else { return false };
+        self.give_next(|by| by.oldest_of(group))
+    }
+
     /// Whether items wait for a track that may still bring an earlier one.
     pub fn is_waiting(&self) -> bool {
         self.tracks.values().any(|t| !t.waiting.is_empty())
@@ -109,14 +160,32 @@ impl<R> ByTime<R> {
     /// Gives the oldest items it holds next, whatever may still come before them, and counts them as out of order: for a
     /// track that has said nothing for too long. False when it holds none.
     pub fn give_oldest(&mut self) -> bool {
+        self.give_next(Self::oldest)
+    }
+
+    /// Puts what `give` gives behind what goes out already. False when it gives nothing.
+    fn give_next(&mut self, give: impl FnOnce(&mut Self) -> Option<News>) -> bool {
         // what is said of the track after those items goes out after them
         let mut out = std::mem::take(&mut self.out);
-        let given = self.oldest();
+        let given = give(self);
         let gave = given.is_some();
         out.extend(given);
         out.append(&mut self.out);
         self.out = out;
         gave
+    }
+
+    /// Since when the first items of `order` wait for tracks that say nothing. None where it holds no items.
+    fn silent_since(&self, order: &BTreeSet<(Moment, TrackNum)>) -> Option<Duration> {
+        let mut said = Duration::ZERO;
+        for t in order.iter().filter_map(|(_, number)| self.tracks.get(number)) {
+            if let Some(first) = t.waiting.front() {
+                return Some(first.since.max(said));
+            }
+            // it may bring an item before those of the tracks after it
+            said = said.max(t.said);
+        }
+        None
     }
 
     /// Takes what the reader gave.
@@ -134,6 +203,7 @@ impl<R> ByTime<R> {
             self.out.push_back(news);
             return;
         }
+        let now = self.now;
         let Some((number, t)) = news.track().and_then(|n| self.tracks.get_mut(&n).map(|t| (n, t))) else {
             // of a track that no definition named: there is no time to order it by
             self.out.push_back(news);
@@ -155,7 +225,8 @@ impl<R> ByTime<R> {
             News::Gap(_) | News::Late(_) | News::Define(_) | News::Restart(_) => None,
         };
         t.from = t.from.max(next);
-        let waiting = Waiting::new(news, t.period());
+        t.said = now;
+        let waiting = Waiting::new(news, t.period(), now);
         t.held = t.held.saturating_add(waiting.size());
         self.held = self.held.saturating_add(waiting.size());
         t.waiting.push_back(waiting);
@@ -173,6 +244,7 @@ impl<R> ByTime<R> {
         }
         if self.tracks.is_empty() {
             self.clocks = Clocks::default();
+            self.newest.clear();
         }
         self.out.push_back(News::Restart(number));
     }
@@ -191,6 +263,7 @@ impl<R> ByTime<R> {
             from: None,
             held: 0,
             ended: false,
+            said: self.now,
             place: self.tracks.get(&number).and_then(|t| t.place),
         };
         self.tracks.insert(number, track);
@@ -200,7 +273,7 @@ impl<R> ByTime<R> {
     /// Gives all that is held of `track`, whatever may still come before it.
     fn give_all(&mut self, number: TrackNum) {
         while self.tracks.get(&number).is_some_and(|t| !t.waiting.is_empty()) {
-            let given = self.give(number, None);
+            let given = self.give_early(number, None);
             self.out_of_order = self.out_of_order.saturating_add(given.as_ref().map_or(0, items));
             self.out.extend(given);
             self.settle(number);
@@ -218,7 +291,11 @@ impl<R> ByTime<R> {
         self.place(number);
     }
 
+    /// Finds every place anew: the maps between the clocks changed, or no track brings more.
     fn place_all(&mut self) {
+        for (_, clock, tick) in std::mem::take(&mut self.newest).into_values() {
+            self.note_given(clock, tick);
+        }
         let tracks: Vec<TrackNum> = self.tracks.keys().copied().collect();
         for track in tracks {
             self.place(track);
@@ -263,21 +340,42 @@ impl<R> ByTime<R> {
         news
     }
 
+    /// Notes that an item at `tick` of `clock` was given.
+    fn note_given(&mut self, clock: ClockNum, tick: i64) {
+        let (group, at) = self.clocks.place(clock, tick);
+        if self.newest.get(&group).is_none_or(|(newest, ..)| *newest < at) {
+            self.newest.insert(group, (at, clock, tick));
+        }
+    }
+
     /// The oldest items held, of the clocks that hold the most, whatever may still come before them.
     fn oldest(&mut self) -> Option<News> {
-        let has_items = |(_, n): &&(Moment, TrackNum)| self.tracks.get(n).is_some_and(|t| !t.waiting.is_empty());
         let held = |order: &BTreeSet<(Moment, TrackNum)>| -> u64 {
             order.iter().filter_map(|(_, n)| self.tracks.get(n)).map(|t| t.held).fold(0, u64::saturating_add)
         };
-        let order = self.order.values().max_by_key(|order| held(order))?;
-        let mut places = order.iter().filter(has_items);
+        let group = *self.order.iter().max_by_key(|(_, order)| held(order))?.0;
+        self.oldest_of(group)
+    }
+
+    /// The oldest items held of the clocks of `group`, whatever may still come before them.
+    fn oldest_of(&mut self, group: ClockNum) -> Option<News> {
+        let has_items = |(_, n): &&(Moment, TrackNum)| self.tracks.get(n).is_some_and(|t| !t.waiting.is_empty());
+        let mut places = self.order.get(&group)?.iter().filter(has_items);
         let (_, number) = *places.next()?;
         let before = places.next().copied();
-        let news = self.give(number, before);
+        let news = self.give_early(number, before);
         self.settle(number);
         let news = news?;
         self.out_of_order = self.out_of_order.saturating_add(items(&news));
         Some(news)
+    }
+
+    /// [Self::give] of items that count as out of order: those of them that are late too count once.
+    fn give_early(&mut self, number: TrackNum, before: Option<(Moment, TrackNum)>) -> Option<News> {
+        let late = self.late;
+        let news = self.give(number, before);
+        self.late = late;
+        news
     }
 
     /// The first items of `track`: those of its first batch that come before the place `before`. [Self::settle] follows.
@@ -292,13 +390,30 @@ impl<R> ByTime<R> {
             // the first is before it: its track is the first in the order
             partition_point(first.given.saturating_add(1)..count, |i| place(first.tick(i, period)) < before)
         });
-        if until < count {
-            return first.part(until, period);
+        let newest = self.newest.get(&self.clocks.place(clock, 0).0).map(|(at, ..)| *at);
+        let late = newest.map_or(0, |newest| {
+            let is_late = |i: usize| first.tick(i, period).is_some_and(|tick| self.clocks.place(clock, tick).1 < newest);
+            // most often the first is not late, and then none is
+            if is_late(first.given) {
+                partition_point(first.given..until, is_late).saturating_sub(first.given)
+            } else {
+                0
+            }
+        });
+        self.late = self.late.saturating_add(u64::try_from(late).unwrap_or(u64::MAX));
+        let last_tick = until.checked_sub(1).and_then(|last| first.tick(last, period));
+        let news = if until < count {
+            first.part(until, period)
+        } else {
+            let last = t.waiting.pop_front()?;
+            t.held = t.held.saturating_sub(last.size());
+            self.held = self.held.saturating_sub(last.size());
+            last.rest(period)
+        };
+        if let Some(tick) = last_tick {
+            self.note_given(clock, tick);
         }
-        let last = t.waiting.pop_front()?;
-        t.held = t.held.saturating_sub(last.size());
-        self.held = self.held.saturating_sub(last.size());
-        last.rest(period)
+        news
     }
 }
 
@@ -306,6 +421,7 @@ impl<R: ReadItems> ReadItems for ByTime<R> {
     type Error = R::Error;
 
     fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<News>, R::Error>> {
+        self.has_more = false;
         for _ in 0..NEWS_MAX {
             if let Some(news) = self.out.pop_front().or_else(|| self.in_order()) {
                 return Poll::Ready(Ok(Some(news)));
@@ -327,6 +443,7 @@ impl<R: ReadItems> ReadItems for ByTime<R> {
             self.tracks.values_mut().for_each(|t| t.ended = true);
             self.place_all();
         }
+        self.has_more = true;
         cx.waker().wake_by_ref();
         Poll::Pending
     }
@@ -343,14 +460,14 @@ impl Track {
 }
 
 impl Waiting {
-    fn new(news: News, period: Option<Ratio64>) -> Self {
+    fn new(news: News, period: Option<Ratio64>, since: Duration) -> Self {
         let last = |first: ItemNum, count: usize| number(first, count.checked_sub(1)?);
         let count = match &news {
             News::Events(b) if b.items.is_even() && last(b.first_item, b.items.len()).is_some() => b.items.len(),
             News::Samples(b) if b.is_even() && last_tick(b, period).is_some() => b.len(),
             _ => 0,
         };
-        Self { news, count, given: 0, given_payload: 0 }
+        Self { news, since, count, given: 0, given_payload: 0 }
     }
 
     /// The bytes it takes, until its last item is given.

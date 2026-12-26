@@ -1,18 +1,26 @@
 //! A pipeline that is built into the app.
 
 use std::error::Error;
-use std::future::poll_fn;
 use std::sync::Arc;
-use std::task::{Context, Poll, ready};
+use std::task::{Context, Poll, Wake, Waker, ready};
+use std::thread::{self, Thread};
 use std::time::Duration;
 
 use eventfull_feed::{Runs, RunsError};
 use eventfull_feed_api::{HowOwned, RunId};
 use eventfull_pipeline::{Control, Engine, EngineError, Module, Now, Step};
 use eventfull_pipeline_api::{PlanOwned, RequestOwned};
-use futures_lite::future::block_on;
 
 use crate::{HostError, same_tracks};
+
+/// Wakes the thread that runs a job.
+struct Unpark(Thread);
+
+impl Wake for Unpark {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+}
 
 /// A job of a pipeline that is built into the app. It has no thread and no process of its own.
 ///
@@ -78,11 +86,29 @@ impl<R: Runs> Linked<R> {
     ///
     /// The runs failed. A pipeline that fails ends the job as [HowOwned::Failed].
     pub fn run(mut self) -> Result<HowOwned, HostError> {
-        block_on(poll_fn(|cx| self.poll_for(cx, Duration::MAX)))
+        let waker = Waker::from(Arc::new(Unpark(thread::current())));
+        let mut cx = Context::from_waker(&waker);
+        loop {
+            if let Poll::Ready(ended) = self.poll_for(&mut cx, Duration::MAX) {
+                return ended;
+            }
+            // a wake that came since the poll ends the wait at once
+            match self.wake_at() {
+                Some(at) => thread::park_timeout(at.saturating_sub(self.now.now())),
+                None => thread::park(),
+            }
+        }
+    }
+
+    /// When to call [poll_for](Self::poll_for) again although nothing woke the task, on the clock given to
+    /// [begin](Self::begin): items then waited long enough for an input that says nothing. For an app that has a timer; one
+    /// that polls each frame anyway needs no more. Asked after a poll that was pending.
+    pub fn wake_at(&self) -> Option<Duration> {
+        self.engine.as_ref().and_then(Engine::wake_at)
     }
 
     /// Works for about `time`, then gives control back: pending, and the task is woken at once where there is more to do.
-    /// One batch is the shortest turn.
+    /// One batch is the shortest turn. Where [wake_at](Self::wake_at) says a time, the task is not woken then.
     ///
     /// # Errors
     ///
