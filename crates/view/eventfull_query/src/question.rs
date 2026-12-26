@@ -327,6 +327,7 @@ pub const fn questions() -> &'static [QuestionInfo] {
                 arg("equals", ArgKind::Text, "This value: a number, 0x1f, true, or a whole text"),
                 arg("contains", ArgKind::Text, "Texts with this in them, in either case"),
                 arg("edges", ArgKind::Flag, "Only the first of the items that match one after another"),
+                arg("gap", ArgKind::Text, "The least time between two rows, 5ms: matches nearer to each other are one"),
                 LIMIT,
                 CURSOR,
             ],
