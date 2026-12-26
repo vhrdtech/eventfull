@@ -5068,6 +5068,38 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     items, cancel midway, a live run followed, everything along time and along axes); unit tests of columns, bins, quantiles and `Spread`.
   - Open: state tracks; a run another process writes is counted as far as it was held, not followed; an events
     track's open items count once sealed.
+- ✅ **AX-43 series-edges**
+  - `eventfull_edges`: where one channel of a real series crosses a level, or a bit changes. The result is an events
+    track of a run of its own. An instant per edge, its `Edge` item: whether the signal rises, and the part of a tick after the item's
+    start, so jitter under a tick is kept.
+  - A crossing lies on the straight line between the two samples around it; a bit's edge at its first new sample. An
+    edge counts once the signal is past the hysteresis on the other side. It lies at the last crossing on the way.
+    A gap, lost samples and NaN start afresh.
+  - Settings: the level and its hysteresis in the unit of the track (each stretch's scale taken in), the direction, the
+    channel, the instance, a span. Bits take no level, numbers need one.
+  - `SeriesInput::of_numbers_or_bits` takes a series of bits; `of` still refuses one, as the other producers need.
+  - Where: `eventfull_edges/src/detector.rs`, `place.rs`, `producer.rs`, `settings.rs`, `edge.rs`;
+    `eventfull_follow/src/input.rs`, `values.rs`, `follower.rs` (`Sink::stretch`).
+  - Tested: `eventfull_edges/tests/it/` (the arithmetic; known jitter over a gap at thirds of a tick, a level in volts on
+    stored millivolts, bits, live against whole, a span, refusals).
+  - Open: complex input is refused; no test drives samples lost inside a stretch.
+- ✅ **AX-44 chart-inputs**
+  - `eventfull_chart_inputs`: tracks read as plain numbers for charts of timing and protocols. Times are in seconds
+    from an origin tick, and each row has its item's number for a click. Its structs have the fields of those of `ve_chart_kinds`,
+    which this repository does not depend on: an app copies one into the other.
+  - `read_edges`: the edges of one direction of an edges track (AX-43), or the starts of any events track.
+  - `read_exchange`: messages of up to 16 tracks of one clock. A `Source` names the fields of sender, receiver, name, id
+    and fault, and which items ask and answer. An answer goes to the latest open question with its partners and id; an
+    open question asked again is another try. `Exchange::answer_times` gives the waits.
+  - `read_bus`: the frames of a track of spans by address or message id.
+  - Each read takes sealed items up to a named limit (`EDGES_MAX`, `MESSAGES_MAX`, `FRAMES_MAX`, `PARTNERS_MAX`,
+    `OWNERS_MAX`) and says in `left` how many it left out. It blocks, so a view calls it on a worker thread.
+  - `Field::in_words` reads a field as words: a text, an enum's variant, a number.
+  - Where: `eventfull_chart_inputs/src/exchange.rs`, `pairs.rs`, `words.rs`, `edges.rs`, `bus.rs`, `take.rs`;
+    `eventfull_field/src/field/mod.rs`.
+  - Tested: `eventfull_chart_inputs/tests/it/` (exchanges like USB PD, I2C and CAN with known answer times, a load, jitter
+    a day into a recording, spans, limits, refusals); unit tests of the matching; `eventfull_field/tests/it/`.
+  - Open: messages of tracks on different clocks; stretches a bus was not recorded in; samples for an eye diagram.
 
 ## Widget API (`API`)
 

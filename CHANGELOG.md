@@ -14,6 +14,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `eventfull_edges`: a series' crossings of a level, or its changes of a bit, as events finer than a tick (AX-43).
+- `SeriesInput::of_numbers_or_bits` reads a series of bits too, and `at_full_scale` takes a value in the track's unit (AX-43).
+- `Sink::stretch` tells a sink the stretch it reads next, with its scale (AX-43).
+- `eventfull_chart_inputs`: edges, messages with their answers and frames on a bus, read for charts with their items (AX-44).
+- `Field::in_words` and `read_text` read a text, an enum's variant or a number of an item as words (AX-44).
 - `eventfull_chart_api`: the contract by which a module sends a chart as marks on scales, checked against limits (DATA-13).
 - `eventfull_chart_draw`: a module's checked chart as a chart of `ve_chart`, or as layers over one of the app (DATA-14).
 - Chart axes have fine lines and numbers by their length, also inside a log axis' decade (AX-2, DATA-3).

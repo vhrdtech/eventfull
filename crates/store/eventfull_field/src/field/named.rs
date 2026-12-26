@@ -57,23 +57,34 @@ fn may_hold_number(ty: &TypeOwned, bundle: &ApiBundleOwned) -> bool {
 /// The number of the first value called `name` in `list`. An item without one holds no such field, nor does one whose
 /// value is no number: a text.
 pub(super) fn read(list: &ValueOwned, name: &str) -> Reading {
-    let ValueOwned::Vec(elements) = list else { return Reading::Unread };
-    let value = elements.iter().find_map(|element| {
+    if !matches!(list, ValueOwned::Vec(_)) {
+        return Reading::Unread;
+    }
+    find(list, name).and_then(number).map_or(Reading::Absent, Reading::Number)
+}
+
+/// The first value called `name` in `list`.
+pub(super) fn find<'v>(list: &'v ValueOwned, name: &str) -> Option<&'v ValueOwned> {
+    let ValueOwned::Vec(elements) = list else { return None };
+    elements.iter().find_map(|element| {
         let ValueOwned::Struct { fields } = element else { return None };
         let is_it = matches!(field_named(fields, NAME), Some(ValueOwned::String(called)) if called == name);
         is_it.then(|| field_named(fields, VALUE)).flatten()
-    });
-    value.and_then(number).map_or(Reading::Absent, Reading::Number)
+    })
+}
+
+/// What `value` is, or its variant holds.
+pub(super) fn held(value: &ValueOwned) -> Option<&ValueOwned> {
+    match value {
+        ValueOwned::Enum { fields: FieldsValueOwned::Unnamed(one), .. } => one.first(),
+        ValueOwned::Enum { fields, .. } => field_named(fields, VALUE),
+        value => Some(value),
+    }
 }
 
 /// The number `value` is, or its variant holds.
 fn number(value: &ValueOwned) -> Option<f64> {
-    let held = match value {
-        ValueOwned::Enum { fields: FieldsValueOwned::Unnamed(one), .. } => one.first()?,
-        ValueOwned::Enum { fields, .. } => field_named(fields, VALUE)?,
-        value => value,
-    };
-    match held {
+    match held(value)? {
         ValueOwned::Numeric(number) => Some(number.to_f64()),
         ValueOwned::Bool(is) => Some(f64::from(u8::from(*is))),
         _ => None,
