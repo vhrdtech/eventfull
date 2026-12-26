@@ -5473,9 +5473,10 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
     its file has ends it.
   - `Running::call`: a time limit per call; an exit of the module ends the wait.
   - `Running::end`: input closed, the contract's time to end by itself, then its group or job is killed. A child in a session of its own may survive:
-    closed, or named in `stays_open`. A child holding standard error open doesn't hold up the end.
+    closed, or named in `stays_open`. A module that outlived a crashed app on Linux is ended by the app's next `clear_work`, by its
+    process id and the time it began. A child holding standard error open doesn't hold up the end.
   - Standard error kept up to 64 KiB, the last bytes, without control characters.
-  - Where: `eventfull_module_host/src/{start,end,link,folder}.rs`.
+  - Where: `eventfull_module_host/src/{start,end,link,folder,leftover}.rs`.
   - Tested: `eventfull_module_trial/tests/it/{start,end}.rs`.
 - ✅ **MOD-5 module-confining**
   - `confine_self`: memory, open files, written file size and core dumps limited on Unix; Landlock rules on files, TCP, UDP and local

@@ -45,6 +45,8 @@ rustix = { workspace = true, features = ["process", "thread"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = { workspace = true }
+# the end of a module that outlived its app, waited for through its descriptor
+rustix = { workspace = true, features = ["event"] }
 # the numbers of the calls the filter refuses
 libc = { workspace = true }
 seccompiler = { workspace = true }

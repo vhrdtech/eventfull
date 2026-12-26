@@ -27,6 +27,8 @@ mod folder;
 mod grants;
 mod groups;
 mod layers;
+#[cfg(target_os = "linux")]
+mod leftover;
 #[cfg(not(target_family = "wasm"))]
 mod link;
 mod model;

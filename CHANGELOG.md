@@ -363,6 +363,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - A module on Windows runs in an app container without files or network, and in its job from its start (MOD-5).
 - A module on Windows gets no handle of the app but its three pipes (MOD-5).
+- `clear_work` ends a module on Linux that outlived a crashed app (MOD-4).
 - `items!` names a type by its public path, so items of a private module show by look and fields (MOD-18).
 - `stop` ends a pipeline program's job that waits for a silent input (MOD-20).
 - A pipeline program cannot put out a track it did not plan, or hang a job before its feed (MOD-20).

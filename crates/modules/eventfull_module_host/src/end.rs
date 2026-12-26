@@ -890,7 +890,8 @@ fn rest(took: Duration, counted: bool) -> Duration {
 ///
 /// # Errors
 ///
-/// The process can't be started, or its files can't be counted. Then `folders` are gone.
+/// The process can't be started or, on Linux, not be noted for a later start of the app, or its files can't be counted. Then
+/// `folders` are gone.
 pub(crate) fn launch(command: Command, name: String, limits: Limits, folders: PrivateFolder) -> io::Result<(Launched, Watched)> {
     let started = Instant::now();
     let (mut child, group) = Group::spawn(command)?;
@@ -914,6 +915,8 @@ pub(crate) fn launch(command: Command, name: String, limits: Limits, folders: Pr
         Ok(sized) => (counting, sized),
         Err(cause) => (Err(cause), None),
     };
+    #[cfg(target_os = "linux")]
+    let counting = counting.and_then(|counting| crate::leftover::note(folders.path(), process.id).map(|()| counting));
     let (counting, uncounted) = match counting {
         Ok(counting) => (counting, None),
         Err(cause) => (None, Some(cause)),
@@ -1317,6 +1320,29 @@ mod tests {
             }
         });
         lines
+    }
+
+    /// The private folder as an app that crashed leaves it, while its module runs on.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_module_that_outlived_its_app_is_ended_by_the_next_start() {
+        let (work, later) = (tempfile::tempdir().expect("a work folder"), tempfile::tempdir().expect("another"));
+        let (launched, watched) = unconfined(sh("exec sleep 60"), work.path());
+        let own = watched.folders.path().to_owned();
+        let left = later.path().join(own.file_name().expect("its name"));
+        std::fs::create_dir(&left).expect("the folder left");
+        for file in std::fs::read_dir(&own).expect("the folder").map(|entry| entry.expect("an entry")) {
+            if file.file_type().expect("its kind").is_file() {
+                std::fs::copy(file.path(), left.join(file.file_name())).expect("copied");
+            }
+        }
+        assert_eq!(crate::clear_work(later.path()).expect("cleared"), 1);
+        // it is over without a kill of this app
+        watched.run();
+        let Stage::Gone(Some(status)) = *launched.stage.borrow() else {
+            panic!("it was waited for")
+        };
+        assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(9), "{status}");
     }
 
     #[cfg(unix)]

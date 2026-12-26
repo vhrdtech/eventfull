@@ -61,7 +61,8 @@ pub enum OpenPart {
     /// On Windows this is open to every module: the system gives each a small folder and settings of its own, which nobody
     /// counts. They go with the module.
     Disk,
-    /// Running on after an app that ended without ending it, such as in a crash. It stays confined.
+    /// Running on after an app that ended without ending it, such as in a crash. It stays confined, and on Linux the next
+    /// start of the app ends it: [clear_work](crate::clear_work).
     OutlivesApp,
     /// Files on drives that keep no permissions, such as most USB sticks and memory cards: Windows has nothing there by which
     /// it could tell the program from the person.
