@@ -374,6 +374,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The track of an observed property shows its values with their unit, not as bytes, in old projects too (TL-93).
 - The inspector shows a type told by the track's path, on both tabs (TL-93).
 - `Field` and `numbers_of` read the items of a track whose type is told by its path (TL-93).
+- `Store::read_relations` gives a run's late items after the project was opened again; they were left out unsaid (CORE-245).
 - `items!` names a type by its public path, so items of a private module show by look and fields (MOD-18).
 - `stop` ends a pipeline program's job that waits for a silent input (MOD-20).
 - A pipeline program cannot put out a track it did not plan, or hang a job before its feed (MOD-20).

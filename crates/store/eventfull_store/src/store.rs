@@ -1340,11 +1340,11 @@ impl Store {
         Ok(out)
     }
 
-    /// Run `id` and its backfill run, read for their relations.
+    /// Run `id` and its backfill run, read for their relations. A backfill run that does not read is an error: without it
+    /// the run's late items would be missing unsaid.
     pub fn read_relations(&self, id: RunId) -> Result<HeldRelations, StoreError> {
         let run = self.read_run(id)?;
-        let backfill = self.inner.lock_backfills().iter().find(|(_, of)| **of == id).map(|(b, _)| *b);
-        let backfill = backfill.map(|b| self.read_run(b)).transpose()?;
+        let backfill = self.inner.backfill_run_of(id)?.map(|b| self.read_run(b)).transpose()?;
         Ok(HeldRelations { run, backfill })
     }
 
@@ -1582,6 +1582,34 @@ impl Inner {
             .iter()
             .filter(|(id, r)| r.closes > 0 && !r.hidden && !r.removed && **id != of)
             .find_map(|(id, _)| self.run_index(*id).ok()?.described().ok()?.notes.contains(&note).then_some(*id))
+    }
+
+    /// The backfill run of run `id`, None when it has none: the one this process wrote or read before, else found by the
+    /// id its run record gives and the store's note in it, as after a reopen. A run being written has none until its
+    /// first late item.
+    fn backfill_run_of(&self, id: RunId) -> Result<Option<RunId>, StoreError> {
+        let known = self.lock_backfills().iter().find(|(_, of)| **of == id).map(|(b, _)| *b);
+        if known.is_some() {
+            return Ok(known);
+        }
+        let Some(record) = self.record_of(id) else { return Ok(None) };
+        let Some(backfill) = crate::write::run_id(&crate::write::backfill_run(&record, id), id.nonce) else {
+            return Ok(None);
+        };
+        if matches!(self.lock_runs().get(&backfill), None | Some(Entry::Claimed)) {
+            return Ok(None);
+        }
+        let index = self.run_index(backfill)?;
+        match backfill_of(&index.reader) {
+            Some(of) if of == id => {
+                self.lock_backfills().insert(backfill, id);
+                Ok(Some(backfill))
+            }
+            // the note went with the run's definitions: whose run it is, is not known
+            None if run_of(&index.reader).is_none() => Err(StoreError::Runs(crate::RunRefused::Unreadable { run: backfill })),
+            // a producer's run under the same id
+            _ => Ok(None),
+        }
     }
 
     /// Run `id`'s share of the readers' count, for a reader of it to hold.

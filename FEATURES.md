@@ -1515,6 +1515,10 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/series.rs`, `open_series.rs`, `read/series_flags.rs`, `read/grid/flags.rs`; `eventfull_feed/src/flags.rs`.
   - Tested: `eventfull_store/tests/it/series_flags.rs`; `eventfull_feed/tests/it/` (`cut.rs`, `writer.rs`, `pump.rs`,
     `refuse/blocks.rs`); `eventfull_feed_store/tests/it/reader.rs`.
+- ✅ **CORE-245 late-items-after-a-reopen**
+  - `Store::read_relations` finds a run's backfill run in a project opened again, to write or to read, by the id its
+    record gives and the store's note. One that does not read is an error.
+  - Where: `eventfull_store/src/store.rs` (`backfill_run_of`); CORE-71. Tested: `eventfull_store/tests/it/relations.rs`.
 
 ## Timeline widget (`TL`)
 
