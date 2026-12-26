@@ -29,6 +29,10 @@ use crate::clock_names::ClockNames;
 use crate::describe::{Described, track_def_id};
 use crate::store::{Change, Store};
 
+mod fields;
+
+pub use fields::{FieldFacts, SplitTrack};
+
 /// How a track's items are stored, as placement and drawing need it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrackShape {
@@ -141,6 +145,10 @@ pub struct Tracks {
     clocks: Arc<ClockGraph>,
     /// The projects whose layers the facts keep apart
     apart: Apart,
+    /// The numbers of events tracks that are graphs of their own, by their lanes ([Self::with_fields])
+    fields: BTreeMap<LaneTrack, FieldFacts>,
+    /// The tracks with such lanes: whether their items keep a lane too
+    split: BTreeMap<LaneTrack, bool>,
 }
 
 impl Tracks {
@@ -331,7 +339,13 @@ impl Catalogue {
         }
         let version = self.tracks.version + 1;
         let apart = self.apart.clone();
-        self.tracks = Arc::new(Tracks { version, facts, clocks: Arc::new(clocks), apart });
+        self.tracks = Arc::new(Tracks {
+            version,
+            facts,
+            clocks: Arc::new(clocks),
+            apart,
+            ..Tracks::default()
+        });
         Ok(true)
     }
 }
