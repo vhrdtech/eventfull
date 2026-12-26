@@ -19,6 +19,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Sound recordings keep the flags of their samples: gaps, silence, padding and wrong device times (CORE-242).
 - The block feed carries the flags of samples, so a copy of a run keeps them (CORE-242).
 - The newest samples of a zoomed-out live series tell their flags, before their summaries are stored (CORE-242).
+- `AllowList::others` tells which other files of a module may run, and `forget_others` takes them back (MOD-3).
 - `Store::edit_paths` puts, moves and removes named values of a project by one entry, which one undo takes back (CORE-236).
 - `Store::path_value`, `paths_below` and `path_versions` read a path, list a folder by pages and tell older versions (CORE-236).
 - `StoreOptions::with_path_types` says which types go at which paths; an edit of another is refused, `StoreError::PathType` (CORE-238).

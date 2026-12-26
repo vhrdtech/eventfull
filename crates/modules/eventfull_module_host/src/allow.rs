@@ -202,6 +202,25 @@ impl AllowList {
         self.void.remove(module);
     }
 
+    /// The files of the module of `file` that may run beside it: older versions of it, or newer ones. The list keeps no
+    /// version of them, only the hash of their bytes.
+    pub fn others(&self, file: &ModuleFile) -> impl Iterator<Item = &ModuleHash> {
+        let versions = self.allowed.get(&file.shape.module).into_iter().flat_map(BTreeMap::keys);
+        versions.filter(|hash| **hash != file.hash)
+    }
+
+    /// Takes back that the [others](Self::others) of the module of `file` may run, with all they were granted. What `file`
+    /// may stays; where it was not allowed itself, the module is new again. Counts from the next start.
+    pub fn forget_others(&mut self, file: &ModuleFile) {
+        let module = &file.shape.module;
+        if let Some(versions) = self.allowed.get_mut(module) {
+            versions.retain(|hash, _| *hash == file.hash);
+            if versions.is_empty() {
+                self.allowed.remove(module);
+            }
+        }
+    }
+
     /// Takes back one permission of `module`, for all its versions. Counts from the next start. A version that can't work
     /// without it is [Standing::Lacking] from now on.
     pub fn take_back(&mut self, module: &str, grant: Grant) {
