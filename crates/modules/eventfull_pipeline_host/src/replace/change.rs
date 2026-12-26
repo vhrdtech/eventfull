@@ -2,6 +2,8 @@
 
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+use std::time::Duration;
 
 use eventfull_feed::Runs;
 use eventfull_pipeline::Module;
@@ -10,7 +12,8 @@ use eventfull_pipeline_client::PipelineProgram;
 use wire_weaver::CallContext;
 use wire_weaver::call::CallError;
 
-use crate::job::{Place, Programs};
+use crate::job::timer::within;
+use crate::job::{Place, Programs, Timer};
 use crate::{HostError, same_tracks};
 
 /// A job as it is from now on: a rebuilt module, other settings, or another text of a script.
@@ -59,7 +62,13 @@ impl<P: Programs> Programs for First<P> {
 }
 
 /// Asks the module of `change` whether it takes the tracks and the settings. No run begins.
-pub(super) async fn check<R: Runs, P: Programs>(change: Change<R, P>) -> Result<Checked<R, P>, HostError> {
+///
+/// A program that does not answer a call within `patience` is refused, and killed.
+pub(super) async fn check<R: Runs, P: Programs>(
+    change: Change<R, P>,
+    timer: Arc<dyn Timer>,
+    patience: Option<Duration>,
+) -> Result<Checked<R, P>, HostError> {
     let Change { place, request, runs } = change;
     same_tracks(&request, &runs)?;
     let place = match place {
@@ -69,9 +78,14 @@ pub(super) async fn check<R: Runs, P: Programs>(change: Change<R, P>) -> Result<
         }
         Place::Program(mut programs) => {
             let program = programs.start().await?;
-            if let Err(error) = check_program(&program, &request).await {
-                // how it ended adds nothing to why it was refused
-                drop(program.end().await);
+            if let Err(error) = check_program(&program, &request, (&timer, patience)).await {
+                if matches!(error, HostError::Program(_)) {
+                    // one that does not answer would not end by itself either: the drop kills it
+                    drop(program);
+                } else {
+                    // how it ended adds nothing to why it was refused
+                    drop(program.end().await);
+                }
                 return Err(error);
             }
             Place::Program(First { checked: Some(program), programs })
@@ -88,11 +102,16 @@ fn check_linked(module: &Module, request: &RequestOwned) -> Result<(), HostError
 }
 
 /// Asks a program, and checks its answer as the start of a job does.
-async fn check_program(program: &PipelineProgram, request: &RequestOwned) -> Result<(), HostError> {
+async fn check_program(
+    program: &PipelineProgram,
+    request: &RequestOwned,
+    (timer, patience): (&Arc<dyn Timer>, Option<Duration>),
+) -> Result<(), HostError> {
     let cx = CallContext::local();
-    let described = program.describe(&cx, request.pipeline.clone(), request.settings.clone()).await;
-    let info = described.map_err(failed)?.pipelines.pop().ok_or(PipelineErrorOwned::NoEntry)?;
-    let plan = program.check(&cx, request.clone()).await.map_err(failed)?;
+    let describe = async { program.describe(&cx, request.pipeline.clone(), request.settings.clone()).await.map_err(failed) };
+    let info = within(timer, patience, describe).await?.pipelines.pop().ok_or(PipelineErrorOwned::NoEntry)?;
+    let check = async { program.check(&cx, request.clone()).await.map_err(failed) };
+    let plan = within(timer, patience, check).await?;
     plan.check(&info, request).map_err(HostError::Module)
 }
 

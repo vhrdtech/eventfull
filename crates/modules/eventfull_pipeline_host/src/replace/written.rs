@@ -105,7 +105,7 @@ impl<R: Runs> Runs for Counting<R> {
         self.runs.newest()
     }
 
-    fn replace(&self, old: RunId, new: RunId) -> Result<(), RunsError> {
+    fn replace(&self, old: &[RunId], new: &[RunId]) -> Result<(), RunsError> {
         self.runs.replace(old, new)
     }
 

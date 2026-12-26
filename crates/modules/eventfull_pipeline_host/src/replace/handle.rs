@@ -30,8 +30,9 @@ impl<R, P> fmt::Debug for ReplacingHandle<R, P> {
 /// What an app shows of an attachment whose job may be replaced.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReplacingView {
-    /// The run that counts: an old result until the new one is whole. None while the first one is still written.
-    pub stands: Option<RunId>,
+    /// The runs that count, oldest first: an old result until the new one is whole. None while the first one is still
+    /// written; several where a job went on in a new run after its program died.
+    pub stands: Vec<RunId>,
     /// The job that was started last; None before the first.
     pub job: Option<View>,
     /// What a change waits for; None where there is none.
@@ -120,7 +121,7 @@ impl<R, P> ReplacingHandle<R, P> {
     /// How it goes.
     pub fn view(&self) -> ReplacingView {
         let state = self.0.lock();
-        let (stands, job, waits, refused) = (state.stands, state.job.clone(), state.waits, state.refused.clone());
+        let (stands, job, waits, refused) = (state.stands.clone(), state.job.clone(), state.waits, state.refused.clone());
         drop(state);
         ReplacingView { stands, job: job.map(|job| job.view()), waits, refused }
     }
@@ -137,7 +138,7 @@ struct State<R, P> {
     is_stop_told: bool,
     is_over: bool,
     waker: Option<Waker>,
-    stands: Option<RunId>,
+    stands: Vec<RunId>,
     job: Option<JobHandle>,
     waits: Option<Waits>,
     refused: Option<String>,
@@ -150,7 +151,7 @@ pub(super) enum News<R, P> {
 }
 
 impl<R, P> Shared<R, P> {
-    pub(super) fn new(stands: Option<RunId>, first: Change<R, P>) -> Self {
+    pub(super) fn new(stands: Vec<RunId>, first: Change<R, P>) -> Self {
         Self(Mutex::new(State {
             change: Some(first),
             is_stopped: false,
@@ -175,10 +176,11 @@ impl<R, P> Shared<R, P> {
         state.change.take().map(News::Change)
     }
 
-    /// Shows which run stands and what a change waits for.
-    pub(super) fn show(&self, stands: Option<RunId>, waits: Option<Waits>) {
+    /// Shows which runs stand and what a change waits for.
+    pub(super) fn show(&self, stands: &[RunId], waits: Option<Waits>) {
         let mut state = self.lock();
-        state.stands = stands;
+        state.stands.clear();
+        state.stands.extend_from_slice(stands);
         state.waits = waits;
     }
 
@@ -204,6 +206,7 @@ impl<R, P> Shared<R, P> {
     pub(super) fn end(&self) {
         let mut state = self.lock();
         state.is_over = true;
+        state.waits = None;
         let change = state.change.take();
         drop(state);
         drop(change);
