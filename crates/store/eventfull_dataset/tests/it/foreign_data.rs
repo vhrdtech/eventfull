@@ -10,7 +10,8 @@ use eventfull_core::{
 use eventfull_dataset::stored::{DatasetOwned, StoredTableOwned};
 use eventfull_dataset::{
     Axis, CellBox, Column, ColumnIndex, Columns, Conditions, DatasetError, GridSource, NewGrid, NewTable, OpenDataset, Parts, Quantity,
-    ReadPart, RowIndex, StoredCells, StoredRows, TableSource, TableState, TableWriter, Unit, Values, open, scan, write_grid,
+    ReadPart, RowIndex, StoredCells, StoredRows, TableDraft, TableSource, TableState, TableWriter, Unit, Values, list_tables, open, scan,
+    write_grid,
 };
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{ChunkRef, CloseAs, MEMORY_BYTES_MIN, MemoryBound, RunOptions, Store, StoreOptions};
@@ -252,6 +253,11 @@ fn a_regular_axis_whose_places_are_one_is_refused() {
     assert!(listed.is_err(), "{listed:?}");
     let regular = Axis::regular("load", "A", 1e300, 1.0, 2);
     assert!(regular.is_err(), "{regular:?}");
+    // the first two and the last two differ here, those between do not
+    let between = Axis::regular("load", "A", 9_007_199_254_740_992.0, 1.5, 5);
+    assert!(between.is_err(), "{between:?}");
+    assert!(Axis::regular("load", "A", 1e9, 1e-6, 1_000_000).is_ok());
+    assert!(Axis::regular("load", "A", 1e300, 1.0, 1).is_ok(), "one place is unlike all others");
 }
 
 /// A table whose path does not name its run opens as any other, and the next compact takes its rows.
@@ -270,6 +276,71 @@ fn a_table_whose_path_does_not_name_its_run_is_refused() {
     }
     let table = table(&store, PATH).expect("the table that opened before still opens");
     assert_eq!(table.row_count().get(), 3);
+}
+
+/// Items pushed into another run of `store` until `enough`, or until the store refuses one: whether it was enough.
+fn fill(store: &Store, enough: impl Fn(&Store) -> bool) -> bool {
+    let options = RunOptions { chunk_items: 4, ..RunOptions::deterministic() };
+    let mut other = store.begin_run(&record("other"), options).expect("a run");
+    let clock = other.add_clock(&Clock::places(ROWS, "rows".into())).expect("a clock");
+    let def = crate::read::track(1, clock, "other", ItemsOwned::RawBytes);
+    let mut items = other.add_events_track(&def).expect("a track");
+    for tick in 0..100_000 {
+        if enough(store) {
+            return true;
+        }
+        if items.push(Tick(tick), Tick(tick), 0, &[7; 1024]).is_err() {
+            return false;
+        }
+    }
+    false
+}
+
+/// The cells of a draft stay while other runs fill the bound: those are refused more, and the table is listed whole.
+#[test]
+fn a_draft_keeps_its_cells_until_it_is_listed() {
+    let store = Store::memory(StoreOptions::deterministic(), MemoryBound::dropping(MEMORY_BYTES_MIN)).expect("memory");
+    let new = NewTable {
+        path: PATH.into(),
+        columns: Columns::new(vec![Column::label("board")]).expect("columns"),
+        conditions: Conditions::new(Vec::new()).expect("none"),
+        note: String::new(),
+        replace: false,
+        by: Actor { id: ActorId(1), session: 1 },
+        record: record("draft"),
+    };
+    let mut draft = TableDraft::begin(&store, new).expect("a draft");
+    let run = draft.run();
+    let cells = Values::Texts(vec![Some("B1".into()); 1000]);
+    draft.append(vec![cells.clone()]).expect("rows");
+    let whole = draft.whole(String::new()).expect("whole");
+    assert!(
+        !fill(&store, |store| store.project().state().runs[&run].evicted.values().any(|e| !e.is_empty())),
+        "nothing of it goes"
+    );
+    list_tables(vec![whole]).expect("listed");
+    let table = table(&store, PATH).expect("opens");
+    assert_eq!(table.rows(&[FIRST], table.all_rows()).expect("rows").column(FIRST), Some(&cells));
+}
+
+/// The texts of one row take no more than any other read.
+#[test]
+fn one_row_of_many_long_texts_is_read_by_fewer_columns() {
+    const COLUMNS: usize = 80;
+    let root = tempfile::tempdir().expect("scratch");
+    let store = store(root.path());
+    let text: Arc<str> = Arc::from("a".repeat(1 << 20));
+    let mut writer = create(&store, PATH, (0..COLUMNS).map(|n| Column::label(&format!("c{n}"))).collect());
+    writer.append(vec![Values::Texts(vec![Some(text)]); COLUMNS]).expect("a row");
+    writer.finish().expect("whole");
+    let table = table(&store, PATH).expect("opens");
+    let all = table.columns().places();
+    assert!(matches!(table.rows(&all, table.all_rows()), Err(DatasetError::TooLong { .. })));
+    assert!(matches!(
+        scan(&table, &all, table.all_rows(), |_| ControlFlow::Continue(())),
+        Err(DatasetError::TooLong { .. })
+    ));
+    assert!(table.rows(&all[..60], table.all_rows()).is_ok());
 }
 
 /// A table of `cells` in one column of a memory project, put, taken back, dropped by the bound and brought back: the cells
@@ -291,17 +362,7 @@ fn brought_back(column: Column, cells: Values) -> Option<Values> {
         undone.push(store.undo().expect("undone"));
     }
 
-    let options = RunOptions { chunk_items: 4, ..RunOptions::deterministic() };
-    let mut other = store.begin_run(&record("other"), options).expect("a run");
-    let clock = other.add_clock(&Clock::places(ROWS, "rows".into())).expect("a clock");
-    let def = crate::read::track(1, clock, "other", ItemsOwned::RawBytes);
-    let mut items = other.add_events_track(&def).expect("a track");
-    let mut tick = 0;
-    while store.evicted(run, track).is_empty() {
-        assert!(tick < 100_000, "the bound drops the table");
-        items.push(Tick(tick), Tick(tick), 0, &[7; 1024]).expect("an item");
-        tick += 1;
-    }
+    assert!(fill(&store, |store| !store.evicted(run, track).is_empty()), "the bound drops the table");
     for undo in undone.into_iter().rev() {
         if store.redo_entry(undo).is_err() {
             break;

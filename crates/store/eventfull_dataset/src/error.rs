@@ -54,7 +54,7 @@ pub enum DatasetError {
         max: CellCount,
     },
     /// One read asks for texts of more bytes than [READ_BYTES_MAX](crate::READ_BYTES_MAX). Read fewer rows at a time;
-    /// [scan](crate::scan) does so by itself.
+    /// [scan](crate::scan) does so by itself. For one row: read fewer columns.
     TooLong {
         /// The most one read gives.
         max: Bytes<u64>,

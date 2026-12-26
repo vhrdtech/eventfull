@@ -712,6 +712,7 @@ fn a_draft_that_a_kill_left_is_told_at_the_next_open() {
         let whole = draft.whole(String::new()).expect("whole");
         // the file as a kill leaves it here
         std::fs::copy(root.path().join("p.wwt"), root.path().join("killed.wwt")).expect("copied");
+        assert_eq!(unlisted_runs(&store), Ok(Vec::new()), "it is held here still");
         drop(whole);
         assert_eq!(unlisted_runs(&store), Ok(Vec::new()), "one given up is hidden");
         (listed, left)
@@ -721,6 +722,22 @@ fn a_draft_that_a_kill_left_is_told_at_the_next_open() {
     assert!(!is_hidden(&store, listed));
     store.delete_run(left).expect("hidden");
     assert_eq!(unlisted_runs(&store), Ok(Vec::new()));
+}
+
+/// What a draft that is given up leaves is no edit of a person: their undo takes back their own.
+#[test]
+fn an_undo_after_a_draft_was_given_up_takes_back_the_edit_before() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = store(root.path());
+    let mut writer = create(&store, PATH, gain());
+    writer.append(vec![numbers(&[1.0])]).expect("rows");
+    writer.finish().expect("whole");
+    let given_up = draft(&store, "data/a", &[1.0]);
+    let run = given_up.run();
+    drop(given_up);
+    store.undo().expect("undone");
+    assert!(is_hidden(&store, run), "it stays hidden");
+    assert_eq!(stated(&store, PATH), None, "the finish is taken back");
 }
 
 /// A table put in the place of another leaves it one undo away, and among the older versions of the path.

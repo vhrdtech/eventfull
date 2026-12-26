@@ -49,6 +49,11 @@ impl Place {
         Ok(Self { path, replace, by })
     }
 
+    /// The path.
+    pub(super) fn path(&self) -> &str {
+        &self.path
+    }
+
     /// Begin the run of `record` for the cells, off the timeline: a row has no place in time.
     pub(super) fn begin(&self, store: &Store, record: &RunRecordOwned) -> Result<OpenRun, DatasetError> {
         let mut options = RunOptions {
@@ -190,9 +195,22 @@ impl OpenRun {
         Self { writer, closed: false, unlisted: false }
     }
 
-    /// Say whether nothing names the run: dropped so, it is hidden, and a compact frees its bytes.
-    pub(super) fn set_unlisted(&mut self, unlisted: bool) {
-        self.unlisted = unlisted;
+    /// Nothing names the run until it is listed at `path`: dropped before, it is hidden, and a compact frees its bytes. A
+    /// memory project keeps its cells until then.
+    pub(super) fn hold_for(&mut self, path: &str) -> Result<(), StoreError> {
+        self.unlisted = true;
+        self.writer.hold_for(Some(path))
+    }
+
+    /// A path names the run by now.
+    pub(super) fn set_listed(&mut self) {
+        self.unlisted = false;
+        self.let_go();
+    }
+
+    fn let_go(&self) {
+        // what it answers is of the memory that other runs hold, which their next write tells
+        drop(self.writer.hold_for(None));
     }
 
     /// Close the run as whole; every handle of a track is dropped before.
@@ -211,6 +229,7 @@ impl Drop for OpenRun {
             drop(self.writer.close(CloseAs::Aborted { why: WRITER_GONE }));
         }
         if self.unlisted {
+            self.let_go();
             drop(self.writer.hide());
         }
     }

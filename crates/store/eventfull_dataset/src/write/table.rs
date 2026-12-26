@@ -298,7 +298,7 @@ impl TableDraft {
     /// Begin the table `new`. Refused as [TableWriter::create] refuses; [list_tables] asks again whether the path is free.
     pub fn begin(store: &Store, new: NewTable) -> Result<Self, DatasetError> {
         let mut table = TableWriter::begin(store, new)?;
-        table.run.set_unlisted(true);
+        table.run.hold_for(table.place.path())?;
         Ok(Self(table))
     }
 
@@ -360,7 +360,7 @@ pub fn list_tables(mut tables: Vec<WholeTable>) -> Result<Option<EntryRef>, Data
     let all: Vec<_> = tables.iter().map(|table| (&table.place, &table.run, &table.value)).collect();
     let listed = put_all(&all)?;
     for table in &mut tables {
-        table.run.set_unlisted(false);
+        table.run.set_listed();
     }
     Ok(listed)
 }

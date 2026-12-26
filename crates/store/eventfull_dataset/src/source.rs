@@ -130,7 +130,9 @@ pub trait TableSource: Send + Sync {
 
 /// Reads `rows` of `source` a part at a time and shows each to `each`.
 ///
-/// A part has [SCAN_ROWS] rows, or fewer where their texts are long: how to look at a whole table of any length. `each` breaks to stop, once it knows enough or was cancelled.
+/// A part has [SCAN_ROWS] rows, or fewer where their texts are long: how to look at a whole table of any length. `each` breaks to
+/// stop, once it knows enough or was cancelled. Refused where the texts of one row of `columns` are longer than one read
+/// gives: read fewer columns.
 ///
 /// ```
 /// # #[cfg(feature = "fakes")] {
@@ -234,7 +236,7 @@ impl Gathered {
                 self.bytes = taken.fold(self.bytes, |bytes, text| bytes.saturating_add(text.len() as u64));
             }
         }
-        if self.bytes > READ_BYTES_MAX.get() && self.rows.len() > 1 {
+        if self.bytes > READ_BYTES_MAX.get() {
             return Err(DatasetError::TooLong { max: READ_BYTES_MAX });
         }
         for ((_, cells), (_, more)) in self.cells.iter_mut().zip(page.columns()) {

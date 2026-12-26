@@ -40,7 +40,7 @@ pub(super) fn unknown_choices(reads: &EventReads<'_>, name: &str, choices: usize
 }
 
 /// A cell for each of `rows`, as `cell` makes it of an item's bytes: None there for bytes that are none. Items take of
-/// `room` where it is given, and more than it has only for a row by itself.
+/// `room` where it is given.
 fn cells<T: Clone>(
     reads: &EventReads<'_>,
     name: &str,
@@ -66,10 +66,8 @@ fn cells<T: Clone>(
             .ok_or_else(|| damaged("its items are not in the order of the rows"))?;
         if let Some(room) = room {
             let left = room.get().checked_sub(item.payload.len() as u64);
-            if left.is_none() && rows.end - rows.start > 1 {
-                return Err(DatasetError::TooLong { max: READ_BYTES_MAX });
-            }
-            room.set(left.unwrap_or(0));
+            let left = left.ok_or(DatasetError::TooLong { max: READ_BYTES_MAX })?;
+            room.set(left);
         }
         *at = cell(&item.payload).ok_or_else(|| damaged("a cell is not of its kind"))?;
         next = row + 1;
