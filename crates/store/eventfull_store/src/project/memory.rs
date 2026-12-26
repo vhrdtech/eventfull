@@ -236,6 +236,8 @@ pub(crate) struct Ring {
     full: Arc<AtomicBool>,
     /// The runs whose pieces no bound drops, nor any piece after them: those the paths need, with such a path
     needed: BTreeMap<RunId, String>,
+    /// More such runs: those a writer holds for a path that does not name them yet, with that path
+    held_for: BTreeMap<RunId, String>,
     dropped_pieces: u64,
     dropped_bytes: u64,
     /// For each piece a chunk was placed in, oldest first: its seq and the first and last start of each run's
@@ -266,6 +268,7 @@ impl Ring {
             warned: false,
             full: Arc::default(),
             needed: BTreeMap::new(),
+            held_for: BTreeMap::new(),
             dropped_pieces: 0,
             dropped_bytes: 0,
             starts: VecDeque::new(),
@@ -309,11 +312,23 @@ impl Ring {
         if self.needed.len() == before { Ok(()) } else { self.trim() }
     }
 
+    /// Hold `run` for `path`, which does not name it yet, or let go of it with none: as if the path needed it.
+    pub(crate) fn hold_for(&mut self, run: RunId, path: Option<&str>) -> Result<(), StoreError> {
+        match path {
+            Some(path) => _ = self.held_for.insert(run, path.to_owned()),
+            None if self.held_for.remove(&run).is_none() => return Ok(()),
+            None => {}
+        }
+        self.trim()
+    }
+
     /// The seq of the oldest piece with a chunk of a run the paths need, that run and its path: the piece and those after
     /// it stay.
     fn needed_from(&self) -> Option<(u64, RunId, &str)> {
         self.starts.iter().find_map(|(seq, starts)| {
-            let needed = starts.keys().find_map(|(run, _)| self.needed.get_key_value(run));
+            let needed = starts
+                .keys()
+                .find_map(|(run, _)| self.needed.get_key_value(run).or_else(|| self.held_for.get_key_value(run)));
             needed.map(|(run, path)| (*seq, *run, path.as_str()))
         })
     }

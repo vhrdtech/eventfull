@@ -393,8 +393,13 @@ pub(super) fn known_at_end<P: PieceSources>(r: &ChainReader<P>, model: &ProjectM
     } else {
         keys.keys.iter().filter(|(k, v)| lost(k, &v.value)).map(|(k, _)| k.clone()).collect()
     };
+    // a slot the entries know nothing of is not the state of the model, wherever the head stands
+    let has_stale = || {
+        let of_model = |key: &Vec<u8>| SlotKey::from_ww_bytes(key).is_ok_and(|k| model.is_slot_stale(k));
+        keys.keys.keys().any(of_model)
+    };
     Ok(Known {
-        behind: !keys.whole || at_end != Some(model.next_place()),
+        behind: !keys.whole || at_end != Some(model.next_place()) || has_stale(),
         left_out,
         keys: keys
             .keys

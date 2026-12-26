@@ -441,8 +441,8 @@ impl ProjectModel {
         let runs_before: LazyCell<BTreeSet<RunId>, _> = LazyCell::new(|| before().flat_map(|v| v.runs.iter().copied()).collect());
         let blobs_before: LazyCell<BTreeSet<BlobRef>, _> = LazyCell::new(|| before().flat_map(PathValueOwned::needed_blobs).collect());
         for value in call.path_values() {
-            // what comes back is what was there: a run emptied since it left is not
-            if let Some(refused) = value.runs.iter().filter(|r| !blobs && !runs_before.contains(*r)).find_map(|r| self.emptied(*r)) {
+            // a path keeps what its runs hold: one that lost data is named by none that did not name it before
+            if let Some(refused) = value.runs.iter().filter(|r| !runs_before.contains(*r)).find_map(|r| self.emptied(*r)) {
                 return Err(refused);
             }
             let lost = |run: &&RunId| !self.state.runs.contains_key(run) && !runs_before.contains(run);

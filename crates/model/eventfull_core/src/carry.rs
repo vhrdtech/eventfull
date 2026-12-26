@@ -257,6 +257,16 @@ impl ProjectModel {
         self.left_out.contains(&key)
     }
 
+    /// Whether the slot `key`, live in a file whose entries gave this model, is not one of it: a writer deletes it, or it
+    /// would come to stand for what a later entry does. So is one of an entry the project does not have yet.
+    pub fn is_slot_stale(&self, key: SlotKey) -> bool {
+        self.ahead.contains(&key)
+            || match key {
+                SlotKey::PathVersion(k) => self.path_version(k).is_none(),
+                _ => !self.left_out.contains(&key) && self.slot(key).is_none(),
+            }
+    }
+
     /// `count` more slots were left out: those whose bytes did not decode, which [Self::from_held_slots] was not given.
     pub fn leave_out_slots(&mut self, count: u64) {
         self.slots_unread = self.slots_unread.saturating_add(count);

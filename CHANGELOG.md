@@ -291,6 +291,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A grid with a tile told twice and one missing is refused, not read as whole (DATA-1).
 - A grid beside a rerun with other axes reads its own cells, no longer as empty (DATA-1).
 - A table has no more rows than its cells stand for, so reading it ends (DATA-1).
+- A memory project keeps the cells of a table being imported until it is listed (DATA-1).
+- A read of one row is held to 64 MiB of texts too (DATA-1).
+- Giving up an import is no edit of the person: their undo takes back their own edit (DATA-1).
+- A regular axis whose rounded places are the same number is refused (DATA-1).
+- A path that comes to name a run with removed data is refused (CORE-236).
+- An edit past the last place a project has is refused, never lost at the next open (CORE-236).
 - A call too long for its entry is refused before it is applied, and the project stays open (CORE-236).
 - A damaged state slot in a trimmed project is left out and counted, `EntriesLost::slots` (CORE-236).
 - The undo of a keep joins its cut again; undoing the cut then brings everything back (CORE-243).

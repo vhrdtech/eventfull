@@ -219,6 +219,58 @@ fn a_slot_of_an_entry_to_come_does_not_replace_a_later_edit() {
     assert_edit_stands(&path, 3);
 }
 
+/// The same where the head slot after it is right, for each place the later edits come to.
+#[test]
+fn a_slot_of_an_entry_to_come_goes_though_the_head_is_right() {
+    for ahead in 2..=5 {
+        let root = tempfile::tempdir().expect("scratch");
+        let (path, last) = project(root.path());
+        let other = OtherWriter::of(&path);
+        other.version(last, SCRIPT, (last + ahead, last + ahead), None);
+        other.slots.flush().expect("flushed");
+        other.mux.cut().expect("cut");
+        let cut = CallOwned::PieceCut(eventfull_core::PieceCutOwned { label: None });
+        other.write(cut, Some(last + 1));
+        let head = HeadSlot { applied: last + 2, next: last + 2, base: None };
+        other.slot(last + 1, SlotKey::Head, &SlotOwned::Head(head));
+        other.close();
+
+        let store = open(&path);
+        store.edit_paths(vec![put(SCRIPT, value(3))]).expect("an edit");
+        for n in 0..6 {
+            store.edit_paths(vec![put(OTHER, value(n))]).expect("another edit");
+        }
+        store.cut().expect("cut");
+        store.close().expect("closes");
+        let store = open(&path);
+        assert_eq!(store.path_value(SCRIPT), Some(value(3)), "{ahead} after the last");
+        let versions = store.path_versions(SCRIPT);
+        assert!(versions.iter().all(|v| v.value != Some(value(FOREIGN))), "{ahead}: {versions:?}");
+    }
+}
+
+/// An edit that no later open would take is refused, not lost.
+#[test]
+fn no_edit_past_the_last_place_is_said_to_be_kept() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (path, last) = project(root.path());
+    let other = OtherWriter::of(&path);
+    let head = HeadSlot {
+        applied: eventfull_core::PLACE_MAX - 3,
+        next: last + 1,
+        base: None,
+    };
+    other.slot(last, SlotKey::Head, &SlotOwned::Head(head));
+    other.cut(last);
+    let Ok(store) = Store::open(&path, eventfull_store::StoreOptions::deterministic()) else {
+        return;
+    };
+    let kept = (0..8).filter(|n| store.edit_paths(vec![put(OTHER, value(*n))]).is_ok()).last();
+    let now = store.path_value(OTHER);
+    _ = store.close();
+    assert_eq!(open(&path).path_value(OTHER), now, "the last edit taken was {kept:?}");
+}
+
 /// A slot of a true entry, said to be applied after all that will ever be.
 #[test]
 fn a_slot_of_the_last_place_does_not_outlast_a_later_edit() {

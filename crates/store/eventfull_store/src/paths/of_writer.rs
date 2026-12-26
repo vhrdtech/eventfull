@@ -1,9 +1,12 @@
 //! Paths changed through the writer of a run (CORE-236): what a producer puts at a path when its run is closed, without the
 //! [Store] at hand.
 
-use eventfull_core::{Actor, CallOwned, EditPathsOwned, EntryRef, PathEditOwned, ProjectModel, RunId, RunOnly};
+use eventfull_core::{Actor, ActorId, CallOwned, EditPathsOwned, EntryRef, PathEditOwned, ProjectModel, RunId, RunOnly};
 
 use crate::{CallMadeError, RunOptions, Store, StoreError, StoreWriter};
+
+/// Who takes back what a producer left: no person, so no undo of one steps on it.
+const STORE_ACTOR: Actor = Actor { id: ActorId(u64::from_be_bytes(*b"evfstore")), session: 0 };
 
 impl StoreWriter {
     /// Change paths of the run's project by one entry of `actor`, as [Store::edit_paths_as] does, also once the run is
@@ -29,10 +32,18 @@ impl StoreWriter {
         Ok(at)
     }
 
-    /// Hide the run, as [Store::delete_run] does, by an entry of the open's own actor: a producer that stops takes back
-    /// what nobody was shown. Refused before it is closed, and once a path or a put names it.
+    /// Hold the run for `path`, which does not name it yet: a memory project keeps its pieces as if the path did, and refuses
+    /// data past its bound ([RunRefused::KeptByPath](crate::RunRefused::KeptByPath)). With no path it is let go again.
+    /// Nothing in a project file, which drops no piece by itself.
+    pub fn hold_for(&self, path: Option<&str>) -> Result<(), StoreError> {
+        self.inner.project.inner().ring().map_or(Ok(()), |mut ring| ring.hold_for(self.id(), path))
+    }
+
+    /// Hide the run, as [Store::delete_run] does, by an entry of the store's own actor: a producer that stops takes back
+    /// what nobody was shown, and nobody's undo brings it back. Refused before it is closed, and once a path or a put names
+    /// it.
     pub fn hide(&self) -> Result<EntryRef, StoreError> {
-        let at = self.inner.project.call(CallOwned::DeleteRun(RunOnly { run: self.id() }))?;
+        let at = self.inner.project.call_as(STORE_ACTOR, CallOwned::DeleteRun(RunOnly { run: self.id() }))?;
         self.inner.raise();
         Ok(at)
     }
@@ -57,6 +68,11 @@ impl Store {
         } else {
             RunOptions::live()
         }
+    }
+
+    /// Whether a writer of run `id` is held in this process, also once the run is closed: it may still be listed or hidden.
+    pub fn has_writer(&self, id: RunId) -> bool {
+        self.inner.project.inner().has_writer(id)
     }
 
     /// Whether run `id` is being written: begun and not closed. A run whose writer was killed is closed by the next open.

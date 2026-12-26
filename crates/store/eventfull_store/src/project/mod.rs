@@ -1736,6 +1736,12 @@ impl ProjectInner {
         writers.push(writer);
     }
 
+    /// Whether a writer of run `run` is held in this process, its run closed or not.
+    pub(crate) fn has_writer(&self, run: RunId) -> bool {
+        let writers = self.writers.held("no panic holds the project's list of writers");
+        writers.iter().filter_map(std::sync::Weak::upgrade).any(|shared| shared.id == run)
+    }
+
     /// Close the project, see [ProjectFile::close]. A second close does nothing.
     pub(crate) fn close(&self) -> Result<(), StoreError> {
         let writers: Vec<_> = std::mem::take(&mut *self.writers.held("no panic holds the project's list of writers"));
@@ -1875,6 +1881,8 @@ fn project_track(clock: ClockNum, wire: eventfull_core::WireVersion) -> TrackSpe
 /// it and `clocks` clocks, may be longer than [ENTRY_BYTES_MAX] ([Refused::EntryTooLong]): asked
 /// before the model takes the call, for an entry applied and not written stops the open.
 fn check_entry_fits(model: &ProjectModel, call: &CallOwned, clocks: usize) -> Result<(), StoreError> {
+    // the slots after it state the place of the next: no open takes them past the last place
+    model.check_place(model.next_place().saturating_add(1)).map_err(StoreError::Project)?;
     let edits = call.path_edits().len();
     if edits > EDIT_PATHS_MAX {
         return Err(StoreError::Refused(Refused::TooManyPaths { paths: edits, paths_max: EDIT_PATHS_MAX }));

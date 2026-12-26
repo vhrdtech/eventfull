@@ -5657,8 +5657,11 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
     writer went. `write_grid` writes a grid a tile at a time.
   - `TableDraft` and `list_tables` list the tables of one import together. `unlisted_runs` tells what a kill left unlisted.
   - A path in use is replaced only when the caller says so; one undo brings the older table back.
-  - One read of several rows gives at most 64 MiB of texts; `scan` reads fewer rows at a time there.
+  - One read gives at most 64 MiB of texts; `scan` reads fewer rows at a time there, and a single longer row by fewer columns.
+  - A memory project keeps the cells of a draft until it is listed or given up.
   - Open: small tables as one value of their path; `eventfull_benchmarks datasets` measures what that saves.
+  - Open: the values of one import take 3 MiB at most, which `list_tables` tells only once every table is written.
+  - Open: a limit of the rows between two cells as a table of another writer is opened; `scan` of one may take minutes.
   - Where: `eventfull_dataset/src/`. Tested: `eventfull_dataset/tests/it/`.
 - ✅ **DATA-2 rows-are-no-lanes**
   - A table of a project is a run whose rows are only in order. The timeline shows no lane and no time for it.
