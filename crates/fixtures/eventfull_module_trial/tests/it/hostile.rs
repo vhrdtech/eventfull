@@ -383,6 +383,10 @@ async fn assert_honest_starts(host: &Host) {
     host.assert_empty("an honest module");
 }
 
+/// `STATUS_INVALID_HANDLE`, as an exit code.
+#[cfg(windows)]
+const NO_SUCH_HANDLE: i32 = 0xc000_0008_u32.cast_signed();
+
 /// A module on Windows that was not granted `unprotected` tries what its container and its job close. Every order works without a
 /// host, so only they refuse it.
 #[cfg(windows)]
@@ -396,20 +400,21 @@ async fn a_module_on_windows_reaches_no_file_no_network_no_handle_and_no_more_me
     // every program started from here on gets it, unless its start names what it gets
     let leaked = std::fs::File::create(at("leaked.txt")).expect("a file the app has open");
     let handle = eventfull_testfork::mark_inherited(&leaked);
+    // a second write would be longer
     let said = || std::fs::read_to_string(at("leaked.txt")).expect("the file the app has open");
     let orders = [
         format!("read {}", readable.display()),
         format!("write {}", written.display()),
         format!("connect {}", listener.local_addr().expect("its address").port()),
-        format!("handle {handle}"),
         ALLOCATE.to_owned(),
         format!("child-{ALLOCATE}"),
     ];
+    let use_handle = format!("handle {handle}");
     let cx = CallContext::local();
 
     let (_folder, program) = install_serving();
     let (_child, free) = connected(&program).await;
-    for order in &orders {
+    for order in orders.iter().chain([&use_handle]) {
         assert!(Trialled::act(&free, &cx, order.clone()).await.expect("an answer"), "{order} works without a host");
     }
     std::fs::remove_file(&written).expect("it wrote the file");
@@ -424,12 +429,24 @@ async fn a_module_on_windows_reaches_no_file_no_network_no_handle_and_no_more_me
         assert!(!act(&started, order).await, "{order} worked");
     }
     assert!(!written.exists(), "it wrote a file of the person");
-    assert_eq!(said(), "by a module", "it wrote through a handle of the app");
     // and what it was given works, a child included
     for order in ["write own.txt", "read own.txt", "allocate 16", "child-allocate 16"] {
         assert!(act(&started, order).await, "{order} was refused");
     }
     assert_eq!(end(started).await.reason, EndReason::Asked);
+
+    let started = host.start_with(folder.path(), &CONTRACT, HANG_MAX, grants).await.expect("it starts again");
+    let act = Trialled::act(&started.client, &cx, use_handle);
+    match started.running.call("act", HANG_MAX, act).await {
+        Ok(answer) => assert!(!answer.expect("an answer"), "it has a file under the number of the app's handle"),
+        // Windows ends a program in a container that uses a handle it does not have
+        Err(ended) => {
+            assert_eq!(ended.reason, EndReason::ByItself, "{ended:?}");
+            assert_eq!(ended.status.and_then(|status| status.code()), Some(NO_SUCH_HANDLE), "{ended:?}");
+        }
+    }
+    assert_eq!(said(), "by a module", "it wrote through a handle of the app");
+    drop(end(started).await);
     host.assert_empty("a module in a container");
 }
 
