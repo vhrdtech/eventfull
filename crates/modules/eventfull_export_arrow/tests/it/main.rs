@@ -255,17 +255,17 @@ fn runs_with_other_columns_are_refused() {
 fn an_empty_range_is_a_file_with_its_columns() {
     let samples = read(mono(vec![]));
     assert_eq!(samples.names(), ["run", "frame", "A"]);
-    assert!(samples.batches.is_empty());
+    assert_eq!(samples.batches, Vec::<RecordBatch>::new());
     assert_eq!((samples.footer("rows"), samples.footer("gaps")), (json!([0]), json!([])));
     let events = read(Table::new(vec![column("Time", "", Kind::Time), end("End")], vec![]));
     assert_eq!(events.names(), ["run", "start", "duration"]);
-    assert!(events.batches.is_empty());
+    assert_eq!(events.batches, Vec::<RecordBatch>::new());
 }
 
 #[test]
 fn a_long_run_is_written_in_batches_of_a_bounded_size() {
     let count = BATCH_ROWS_MAX + 10;
-    let values: Vec<i16> = (0..count).map(|n| (n % 1000) as i16).collect();
+    let values: Vec<i16> = (0..1000_i16).cycle().take(count).collect();
     let blocks = values.chunks(50_000).map(|part| (0, part.to_vec())).collect();
     let read = read(mono(blocks));
     assert_eq!(read.batches.iter().map(RecordBatch::num_rows).collect::<Vec<_>>(), [BATCH_ROWS_MAX, 10]);
