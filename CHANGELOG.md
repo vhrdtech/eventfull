@@ -14,7 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
-- Numbers in the items of an events track draw as graphs, a lane each with its own unit and scale (TRK-9).
+- Numbers in the items of an events track draw as graphs, each with its own unit and scale (TRK-9).
 - A lane's menu has "Numbers as": the items, their graphs, or both; `Layout::numbers` sets it for every track (TRK-9).
 - `layout_items_into` lays out a graph of one field from items alone, held up to the live edge (TRK-9).
 - "Zero in range" keeps zero in a lane's value range: `LaneDef::with_zero`, `lanes.with_zero` (TL-308).
