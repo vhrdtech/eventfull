@@ -218,6 +218,15 @@ impl ValueRange {
         Self { lo: hi.negated(), hi }
     }
 
+    /// The range widened to hold zero.
+    #[must_use]
+    pub fn with_zero(self) -> Self {
+        Self {
+            lo: if self.lo.value() > 0.0 { Round::ZERO } else { self.lo },
+            hi: if self.hi.value() < 0.0 { Round::ZERO } else { self.hi },
+        }
+    }
+
     /// The lowest and highest values that fit in the range: its bounds, widened by [ROUND_SLACK] as rounding them
     /// up allows.
     pub fn fit_bounds(&self) -> (f64, f64) {

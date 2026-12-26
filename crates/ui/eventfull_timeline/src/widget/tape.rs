@@ -47,7 +47,7 @@ impl TapeFinder {
             return self.tape;
         }
         (self.due, self.on, self.waiting, self.tape) = (false, Some(to), false, None);
-        for facts in tracks.facts() {
+        for facts in tracks.stored_tracks() {
             let Ok(map) = routes.get(tracks.clock_graph(), facts.run, facts.clock, to) else {
                 continue;
             };

@@ -19,6 +19,7 @@ mod edit;
 mod expected;
 mod folds;
 mod follow_style;
+mod graphs;
 mod grid_follow;
 mod head_facts;
 mod head_grid;

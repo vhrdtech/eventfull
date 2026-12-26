@@ -21,6 +21,8 @@ pub struct ValueAxisState {
     /// Zero stays in the middle, so negative and positive values take the same scale and room (TL-308). Bounds a person
     /// gave ([RangeRule::Bounds]) stay as given.
     pub symmetric: bool,
+    /// Zero is always in the range (TRK-9), on a linear axis. Bounds a person gave stay as given.
+    pub with_zero: bool,
 }
 
 impl ValueAxisState {
@@ -45,13 +47,19 @@ impl ValueAxisState {
     /// `shared` the axis over all of them. None where the rows share it: on a log axis, whose bounds are decades, and
     /// with zero in the middle too.
     pub(super) fn row_ranges(&self, rows: &[Option<(f64, f64)>], shared: ValueAxis) -> Option<RowRanges> {
-        let own = rows.len() > 1 && self.auto.follows() && !self.symmetric && shared.scale() == ValueScale::Linear;
+        let own = rows.len() > 1 && self.auto.follows() && !self.symmetric && !self.with_zero && shared.scale() == ValueScale::Linear;
         own.then(|| RowRanges::of(rows, self.auto, shared.range)).flatten()
     }
 
-    /// `axis`, zero in its middle where [Self::symmetric].
+    /// `axis`, zero in its middle where [Self::symmetric], and in its range where [Self::with_zero].
     pub(super) fn balanced(&self, axis: ValueAxis) -> ValueAxis {
-        if self.symmetric { axis.mirrored() } else { axis }
+        if self.symmetric {
+            axis.mirrored()
+        } else if self.with_zero && axis.scale() == ValueScale::Linear {
+            ValueAxis { range: axis.range.with_zero(), ..axis }
+        } else {
+            axis
+        }
     }
 
     /// Switches between linear and log.
@@ -80,6 +88,8 @@ impl ValueAxisState {
         }
         if self.symmetric {
             text += " \u{b7} symmetric";
+        } else if self.with_zero {
+            text += " \u{b7} with zero";
         }
         text
     }

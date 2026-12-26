@@ -25,6 +25,7 @@ mod folds;
 mod follow;
 mod frames;
 mod frames_through;
+mod graphs;
 mod heatmap;
 mod heatmap_counts;
 mod heatmap_levels;

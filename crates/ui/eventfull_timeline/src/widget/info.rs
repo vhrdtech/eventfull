@@ -170,7 +170,7 @@ impl InfoWindows {
                                 let note = shown.notes.and_then(|n| n(facts));
                                 let of = Of {
                                     track: *track,
-                                    shape: facts.kind,
+                                    shape: tracks.stored(*track).map_or(facts.kind, |f| f.kind),
                                     origin: &facts.origin,
                                     hue: (shown.colour)(*track),
                                     waits: (shown.waits)(*track),

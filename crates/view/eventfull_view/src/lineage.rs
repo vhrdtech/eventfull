@@ -45,7 +45,7 @@ impl Lineage {
         let mut recorded: BTreeMap<TrackId, Vec<TrackId>> = BTreeMap::new();
         let mut spans: BTreeMap<(TrackId, TrackId), Vec<(RunId, ClockSpan)>> = BTreeMap::new();
         let mut whole: BTreeSet<(TrackId, TrackId)> = BTreeSet::new();
-        for facts in tracks.facts() {
+        for facts in tracks.stored_tracks() {
             let shown = layers.get(&facts.id).into_iter().flatten().filter(|l| l.hidden_by.is_none()).map(|l| l.run);
             let runs: BTreeSet<RunId> = shown.chain([facts.run]).collect();
             for run in runs {

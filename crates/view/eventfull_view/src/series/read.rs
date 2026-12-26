@@ -120,7 +120,7 @@ impl Acc {
                 self.count(Off::Below, 1);
             }
         } else {
-            self.count(off_of(x), 1);
+            self.count(Off::of(x), 1);
         }
     }
 
@@ -148,17 +148,6 @@ enum Marked {
     Count(u64),
     /// Some, not counted.
     Unsure,
-}
-
-/// Where a sample that is not a finite number is marked.
-fn off_of(x: f64) -> Off {
-    if x.is_nan() {
-        Off::NotANumber
-    } else if x > 0.0 {
-        Off::Above
-    } else {
-        Off::Below
-    }
 }
 
 /// A run of one channel's samples of one kind left out of its columns or line, along the lane.
@@ -277,6 +266,16 @@ impl Chan {
             self.columns.push(Column { along, min: p.min, max: p.max, mean: p.mean, first, last });
             self.turn = Some(p.turn);
         }
+    }
+
+    /// Ends the line, or the envelope where `columns`: what comes next starts another.
+    pub fn end(&mut self, columns: bool) {
+        self.end_run(if columns { self.columns.len() } else { self.points.len() });
+    }
+
+    /// Marks the number of item `index` at `along`, which the lane leaves out or has no room for.
+    pub fn leave_out(&mut self, off: Off, along: f64, index: u64) {
+        mark(&mut self.marks, (off, Some(1)), along, (index, index));
     }
 
     /// The runs of `len` items: ranges of its columns or points, none empty.
@@ -546,7 +545,7 @@ impl<'a> Lines<'a> {
                         c.points.push(TracePoint { along: a, value, index, tick });
                     } else {
                         if inside {
-                            mark(&mut c.marks, (off_of(v), Some(1)), a, (index, index));
+                            mark(&mut c.marks, (Off::of(v), Some(1)), a, (index, index));
                         }
                         c.end_run(c.points.len());
                     }

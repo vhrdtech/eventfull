@@ -213,7 +213,7 @@ impl Clocks {
     /// Those of `layers`, then of every run a track of `tracks` is shown from.
     pub fn of(store: &Store, tracks: &Tracks, layers: impl Iterator<Item = RunId>) -> Self {
         let mut runs: Vec<RunId> = layers.collect();
-        for facts in tracks.facts() {
+        for facts in tracks.stored_tracks() {
             if !runs.contains(&facts.run) {
                 runs.push(facts.run);
             }

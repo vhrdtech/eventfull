@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use eventfull_core::PlaceHint;
 use eventfull_store::LaneTrack;
 
-use crate::lanes::{Entry, TrackInfo, merged, ordered};
+use crate::lanes::{Entry, GraphInfo, TrackInfo, graph_home, merged, ordered};
 use crate::layout::{GroupDefOwned, GroupKeyOwned, LanePlaceOwned, LayoutOwned, PathGroupOwned};
 
 /// What a lane sits in.
@@ -31,11 +31,13 @@ pub enum Home {
 }
 
 impl Home {
-    /// What a group's lanes sit in.
-    fn of(key: &GroupKeyOwned) -> Self {
+    /// What the lanes of group `key` sit in, its header in `around`.
+    fn of(key: &GroupKeyOwned, around: &Self) -> Self {
         match key {
             GroupKeyOwned::User { name, .. } => Self::Group(name.clone()),
             GroupKeyOwned::Path { segments } => Self::Path(segments.clone()),
+            // a fold of what the group around it holds
+            GroupKeyOwned::MoreFields { .. } => around.clone(),
             GroupKeyOwned::Under { .. } | GroupKeyOwned::Unknown(_) => Self::Path(Vec::new()),
         }
     }
@@ -293,7 +295,8 @@ impl Block {
                     root = None;
                     let mut left = members.iter().copied().filter(|m| !self.lanes.contains(m));
                     let ends = left.next().map(|first| (first, left.next_back().unwrap_or(first)));
-                    units.push(Unit { mid, end, home, ends, opens: (!collapsed).then(|| Home::of(key)) });
+                    let opens = (!collapsed).then(|| Home::of(key, &home));
+                    units.push(Unit { mid, end, home, ends, opens });
                 }
                 Entry::Track { .. } | Entry::Group { .. } | Entry::View { .. } => {
                     if let Some(u) = units.last_mut() {
@@ -328,7 +331,7 @@ impl Homes {
         }
         let home = self.open.last().map_or(&self.top, |(_, h)| h).clone();
         if let Entry::Group { key, collapsed: false, .. } = e {
-            self.open.push((depth, Home::of(key)));
+            self.open.push((depth, Home::of(key, &home)));
         }
         home
     }
@@ -339,7 +342,7 @@ impl Homes {
 ///
 /// Every lane's place is written then, so a later change of the identity order moves none of them. A lane taken out of
 /// the pinned area is no longer pinned; one put in a group leaves the one it was in, and a group a person made that is
-/// left with no lane goes. A lane with a source or a parent stays where it is put, no longer under it ([detach
+/// left with no lane goes. A graph of a track's numbers goes with its track until it is put somewhere else. A lane with a source or a parent stays where it is put, no longer under it ([detach
 /// ](crate::layout::LaneDef::detach)). A group a person made holds tracks: in a comparison, every project's lane of a
 /// track goes in with it.
 pub fn move_lanes(layout: &mut LayoutOwned, tracks: &[TrackInfo], moved: &[LaneTrack], spot: &Spot) {
@@ -387,8 +390,21 @@ fn rehome(layout: &mut LayoutOwned, info: Option<&TrackInfo>, lane: LaneTrack, h
     if layout.lane(lane).is_some_and(|d| d.pinned) {
         layout.lane_mut(lane).pinned = false;
     }
-    let hangs = info
-        .is_some_and(|t| t.parent.is_some() || t.source.is_some() || matches!(t.hints.place, PlaceHint::Beside(_) | PlaceHint::Over(_)));
+    let number = info.is_some_and(|t| matches!(t.graph, Some(GraphInfo::Number { .. })));
+    if let (Some(t), Home::Path(segments)) = (info, home)
+        && graph_home(t, layout).as_deref() == Some(segments.as_slice())
+    {
+        // among the graphs of its own track: a number goes with the track again, wherever that is
+        if number {
+            layout.lane_mut(lane).detach = false;
+            layout.groups.iter_mut().for_each(|g| g.members.retain(|t| *t != lane.track));
+            layout.order.iter_mut().filter(|p| p.lane() == lane).for_each(|p| p.group = None);
+        }
+        return;
+    }
+    let hangs = info.is_some_and(|t| {
+        number || t.parent.is_some() || t.source.is_some() || matches!(t.hints.place, PlaceHint::Beside(_) | PlaceHint::Over(_))
+    });
     if hangs {
         layout.lane_mut(lane).detach = true;
     }
@@ -407,7 +423,8 @@ fn rehome(layout: &mut LayoutOwned, info: Option<&TrackInfo>, lane: LaneTrack, h
         let groups = t.path.len().saturating_sub(1).min(usize::from(layout.depth_max));
         t.path.get(..groups).unwrap_or_default()
     });
-    let group = (own != segments.as_slice()).then(|| PathGroupOwned { segments: segments.clone() });
+    // a number put where its track started stays there when the track moves
+    let group = (number || own != segments.as_slice()).then(|| PathGroupOwned { segments: segments.clone() });
     if let Some(p) = layout.order.iter_mut().find(|p| p.lane() == lane) {
         p.group = group;
     }

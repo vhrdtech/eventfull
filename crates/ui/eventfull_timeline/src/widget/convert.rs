@@ -60,7 +60,7 @@ pub(crate) fn convert(
     }
     let result = match ask.to {
         ConvertTo::Range => ask.from.items_as_range(|item| {
-            let facts = tracks.parts(item.track).next().ok_or(SelectionError::Unknown(*item))?;
+            let facts = tracks.stored_parts(item.track).next().ok_or(SelectionError::Unknown(*item))?;
             if facts.clock != main {
                 return Err(SelectionError::OtherClock(item.track));
             }
@@ -75,9 +75,9 @@ pub(crate) fn convert(
         ConvertTo::Items => {
             // a range over every track passes over tracks on other clocks; one naming such a track is refused
             let every = ask.from.tracks().is_none();
-            let ids = tracks.facts().map(|f| f.id);
+            let ids = tracks.stored_tracks().map(|f| f.id);
             ask.from.range_as_items(ids, |track, span: TickSpan, room| {
-                let Some(facts) = tracks.parts(track).next().filter(|f| matches!(f.kind, TrackShape::Events { .. })) else {
+                let Some(facts) = tracks.stored_parts(track).next().filter(|f| matches!(f.kind, TrackShape::Events { .. })) else {
                     return Ok(Vec::new());
                 };
                 if facts.clock != main {
@@ -114,7 +114,7 @@ pub(crate) fn item_spans(
     done.clear();
     for item in items {
         let span = tracks
-            .get(item.track)
+            .stored(item.track)
             .filter(|f| matches!(f.kind, TrackShape::Events { .. }))
             .and_then(|facts| readers.reads(store, facts).ok())
             .and_then(|layers| eventfull_view::span_of(EventLayers::Many(layers), item.ordinal).ok().flatten());

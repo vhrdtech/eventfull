@@ -4553,8 +4553,16 @@ that model; the new viewer starts here.
   - Where: `eventfull_view/src/lanes.rs`, `layout.rs`.
   - Tested: `eventfull_view/tests/it/placement.rs` (`child_levels_past_nest_max_fold_into_the_deepest_shown`).
   - Open: a depth control, folded error flags, compound items stepped into (CORE-7, CORE-38, CORE-47), layer selector.
-- 💡 **TRK-9 field-sub-lanes**
-  - A frame track opens into a sub-lane per decoded field; generalises TL-31.
+- 🚧 **TRK-9 field-sub-lanes**
+  - Numbers in the items of an events track draw as graphs, each a lane with its own unit and scale: a struct opens into
+    a group, a track of one number draws as its graph. Only a view splits (`Tracks::with_fields`); the store keeps one track.
+  - `Layout::numbers` asks for it (`Items` until a host sets it), `LaneDef::numbers` per track, "Numbers as" in the menu.
+  - Limits: `GRAPH_FIELDS_MAX` (64), `ARRAY_GRAPHS_MAX` (16); past `GRAPHS_SHOWN_MAX` (8) under a counted fold.
+  - `layout_items_into` lays a graph out from items and a path, without a timeline; it holds to the live edge.
+  - Where: `eventfull_store/src/catalogue/fields.rs`, `eventfull_view/src/{numbers,lanes}.rs`, `decode/graph.rs`,
+    `series/of_items/`, `eventfull_timeline/src/widget/{splits.rs,list/number.rs}`.
+  - Tested: `eventfull_view/tests/it/graphs.rs`, `eventfull_timeline/tests/ui/graphs.rs`; neither has run yet.
+  - Open: overlays with a graph (refused with the reason), a shape selected on a graph names the graph's lane.
 - 🚧 **TRK-10 layers-in-a-lane**
   - Overlay lanes (TRK-18, TL-97) draw other tracks' layers over a host, at most `SCALES_MAX` (2) scales.
   - Open: generic layer kinds with CSV import and export, a blend slider, hiding a layer in place. Would unify TL-20,

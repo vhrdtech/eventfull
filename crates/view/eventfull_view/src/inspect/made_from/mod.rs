@@ -433,7 +433,7 @@ impl Derived {
     fn of(runs: &Runs<'_>) -> Self {
         let mut inputs: BTreeMap<RunId, Vec<(RunId, TrackId)>> = BTreeMap::new();
         let mut by_input: BTreeMap<(RunId, TrackId), Vec<(RunId, TrackId)>> = BTreeMap::new();
-        for facts in runs.tracks.facts() {
+        for facts in runs.tracks.stored_tracks() {
             let read = inputs.entry(facts.run).or_insert_with(|| {
                 // a run whose record does not read says nothing of its inputs
                 let record = runs.store.run_record(facts.run).ok();

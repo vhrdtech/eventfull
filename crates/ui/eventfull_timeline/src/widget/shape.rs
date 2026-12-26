@@ -16,6 +16,7 @@
 
 use egui::{Button, Popup, Pos2, Rect, SetOpenCommand, Shape as EguiShape, Stroke, Ui};
 use eventfull_core::{ItemRef, TrackId};
+use eventfull_store::Tracks;
 use eventfull_time::{FloatSecs, TickSpan};
 use eventfull_view::arrange::{Arrangement, Slot, readout};
 use eventfull_view::shape::{Across, SelectTool, Shape, ShapePiece, meets_rect};
@@ -308,8 +309,9 @@ impl Timeline {
         let secondary = ui.input(|i| i.pointer.secondary_clicked());
         let on_chip = w.tools.chip_menu;
         let on_lanes = secondary
-            && window::hover_pos(ui)
-                .is_some_and(|p| window::rect(origin, a.lanes_area()).contains(p) && over_selection(view, (origin, a, axis), p));
+            && window::hover_pos(ui).is_some_and(|p| {
+                window::rect(origin, a.lanes_area()).contains(p) && over_selection((view, &self.shown.tracks), (origin, a, axis), p)
+            });
         let open = on_chip || on_lanes;
         let (host, instead) = (&self.shapes.actions, &self.shapes.comment_entries);
         let picked = Popup::menu(area)
@@ -420,7 +422,7 @@ fn built_in_entry(ui: &mut Ui, label: &str, off: Option<&str>) -> bool {
 
 /// Whether screen point `p` lies on the selection: inside a piece's box of a shape, else in the range on a lane it
 /// covers.
-pub(super) fn over_selection(view: &ViewState, (origin, a, axis): (Pos2, &Arrangement, &TimeAxis), p: Pos2) -> bool {
+pub(super) fn over_selection((view, tracks): (&ViewState, &Tracks), (origin, a, axis): (Pos2, &Arrangement, &TimeAxis), p: Pos2) -> bool {
     let s = view.selection();
     let along = f64::from(a.along_at(p.x - origin.x, p.y - origin.y));
     let Some(k) = a.slot_across(p.x - origin.x, p.y - origin.y) else {
@@ -446,7 +448,7 @@ pub(super) fn over_selection(view: &ViewState, (origin, a, axis): (Pos2, &Arrang
             slot.track().is_some_and(|l| l.track == q.track) && inside && span_on(q.span)
         });
     }
-    let covers = slot.tracks().iter().any(|t| s.covers(t.track));
+    let covers = slot.tracks().iter().any(|t| s.covers(tracks.track_of(*t).track));
     covers && s.range().is_some_and(span_on)
 }
 

@@ -74,6 +74,9 @@ pub use width::{FIT_ALL_LABEL, WIDTH_LABEL, WidthPick, open_menu as open_width_m
 
 use std::time::Duration;
 
+use eventfull_core::TrackId;
+use eventfull_store::{LaneTrack, Tracks};
+
 use egui::{Painter, PointerButton, Pos2, Rect, Sense, Ui, pos2};
 use eventfull_time::{Clock, ClockKey, Rounding, Tick, TickSpan};
 use eventfull_view::arrange::{self, Area, Arrangement, Hit, RaisedOf, ReadoutField, Slot, SlotKind, Wheel, WheelAction};
@@ -190,6 +193,16 @@ pub struct WindowInput<'a> {
     pub strips: &'a [usize],
     /// The transport's part at the readout bar's left; none leaves it out (TL-237).
     pub transport: Option<&'a transport::TransportBar>,
+    /// The tracks of the lanes: a graph of the numbers in a track's items selects that track (TRK-9). None where every lane
+    /// draws its own.
+    pub tracks: Option<&'a Tracks>,
+}
+
+impl WindowInput<'_> {
+    /// The track whose items lane `lane` shows, which a selection over the lane is of.
+    pub(crate) fn track_of(&self, lane: LaneTrack) -> TrackId {
+        self.tracks.map_or(lane, |t| t.track_of(lane)).track
+    }
 }
 
 /// What one frame of a window did.
@@ -319,7 +332,7 @@ pub fn show(
     let copied = along_time(&mut || {
         chrome::lanes(ui, (&painter, origin, theme), (input, view), content);
         chrome::markers(&painter, origin, theme, input, view);
-        chrome::marks(&painter, origin, theme, (a, view.selection()), &ruler_layout);
+        chrome::marks(&painter, origin, theme, (input, view.selection()), &ruler_layout);
         chrome::skim(&painter, origin, theme, input, view);
         if let Some(along) = ghost {
             chrome::dashed(&painter, (origin, a), along, theme.colors.accent, theme);
