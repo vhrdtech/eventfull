@@ -50,10 +50,10 @@ pub fn variables(said: &str) -> Vec<&str> {
     names.filter(|name| !is_set_by_the_system(name)).collect()
 }
 
-/// Windows opens no socket in a program that does not know where the system is.
+/// Windows opens no socket in a program that does not know where the system is, and tells each app container its own folders.
 #[cfg(windows)]
 fn is_set_by_the_system(name: &str) -> bool {
-    name.eq_ignore_ascii_case("SystemRoot")
+    ["SystemRoot", "LOCALAPPDATA", "TEMP", "TMP"].iter().any(|known| name.eq_ignore_ascii_case(known))
 }
 
 /// The runtime of a coverage build sets this one in the module itself, once it runs.

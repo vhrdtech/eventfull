@@ -45,7 +45,7 @@ pub struct Grants {
     pub gpu: bool,
     /// Network connections.
     pub network: bool,
-    /// Running where this system can't keep it out of the person's files: Windows, macOS, Linux without Landlock. The dialog
+    /// Running where this system can't keep it out of the person's files: macOS, Linux without Landlock. The dialog
     /// asks for it apart, with a clear warning: the module then reaches all the person can. [start](crate::start) refuses it
     /// without. It counts on the PC it was given on, so an app keeps its list per PC.
     pub unprotected: bool,

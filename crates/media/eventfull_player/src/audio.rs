@@ -161,7 +161,9 @@ impl Smooth {
             }
             if is_sound && self.rise > 0 {
                 let up = 1.0 - level(self.rise);
-                frame.iter_mut().for_each(|v| *v *= up);
+                for v in frame.iter_mut() {
+                    *v *= up;
+                }
                 self.rise -= 1;
             }
             if self.tail > 0 {

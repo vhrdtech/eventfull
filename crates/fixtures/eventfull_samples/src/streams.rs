@@ -4,7 +4,7 @@
 //! `ports`, an array of ports with a stream `msgs` ([MSGS]) of [Msg](eventfull_datagen::bundled::Msg) each.
 //!
 //! [metered] is another API, of observed properties: `channel`, an array with a voltage ([VOLTAGE]) and a plain count
-//! ([COUNT]) each.
+//! ([COUNT]) each, and a struct ([SAMPLED]) of a sequence number and a level, [Sampled].
 //!
 //! [write_readings] writes a stream of a struct with several numbers, [Reading].
 
@@ -44,6 +44,17 @@ pub const VOLTAGE_LABEL: &str = "adc.vdda";
 /// The values of that track in microvolts, [STEP] ticks apart.
 pub const MICROVOLTS: [i64; 3] = [3_300_000, 3_250_000, -1_500_000];
 
+/// The path of the property `sampled` of channel 2 of [metered], a [Sampled].
+pub const SAMPLED: [u32; 3] = [0, 2, 2];
+/// The label of the track [write_sampled] writes.
+pub const SAMPLED_LABEL: &str = "adc.sampled";
+/// What that track holds, [STEP] ticks apart: the sequence number wraps.
+pub const SAMPLES: [Sampled; 3] = [
+    Sampled { number: u32::MAX, level: 0.5 },
+    Sampled { number: 0, level: 0.25 },
+    Sampled { number: 1, level: -0.5 },
+];
+
 /// The path of the stream of [Reading]s in the API of [write_readings].
 pub const READINGS: [u32; 1] = [5];
 /// The label of the track [write_readings] writes.
@@ -73,6 +84,15 @@ pub struct Axis {
     pub x: f32,
     /// Up.
     pub y: f32,
+}
+
+/// A level with its running number, which [metered] describes as a `Seq<Item, u32>`.
+#[derive_shrink_wrap(owned, derive(Debug, Clone, Copy, PartialEq))]
+pub struct Sampled {
+    /// Counts the samples, and wraps.
+    pub number: u32,
+    /// What was measured.
+    pub level: f32,
 }
 
 /// A reading at `vbus` and `current`, the rest the same in each.
@@ -228,6 +248,27 @@ pub fn metered(units: &ApiBundleOwned) -> Vec<u8> {
             argument("Unbounded"),
         ],
     };
+    let sequence = TypeOwned::Instance {
+        type_idx: named("Seq"),
+        args: vec![argument("Item"), GenericArgOwned::Type(number(NumericBaseType::U32))],
+    };
+    let sampled = TypeOwned::Struct(ItemStructOwned {
+        instance_of: None,
+        size: ElementSize::Unsized,
+        crate_idx: own,
+        docs: vec![],
+        ident: "Sampled".into(),
+        path: None,
+        generics: vec![],
+        fields: FieldsOwned::Named(vec![
+            bundled::field(Some("number"), sequence),
+            bundled::field(Some("level"), number(NumericBaseType::F32)),
+        ]),
+        sparse: false,
+        extra: None,
+    });
+    let sampled_at = UNib32(u32::try_from(b.types.len()).expect("a few types"));
+    b.types.push(TypeLocationOwned::InLine { ty: sampled, crate_idx: own });
     let property = |ty| ApiItemKindOwned::Property {
         ty,
         access: PropertyAccess::ReadOnly { observe: true },
@@ -240,6 +281,7 @@ pub fn metered(units: &ApiBundleOwned) -> Vec<u8> {
         crate_idx: own,
         items: vec![
             item(VOLTAGE[2], "voltage", property(voltage), Multiplicity::Flat),
+            item(SAMPLED[2], "sampled", property(TypeOwned::OutOfLine { type_idx: sampled_at }), Multiplicity::Flat),
             item(COUNT[2], "count", property(number(NumericBaseType::U16)), Multiplicity::Flat),
         ],
         ..b.root.clone()
@@ -313,6 +355,24 @@ pub fn write_voltages(store: &Store, units: &ApiBundleOwned) -> Result<(RunId, T
     write(
         store,
         ("metered", VOLTAGE_LABEL),
+        (bundle, items),
+        payloads.collect::<Result<_, _>>().map_err(SampleError::Bytes)?,
+    )
+}
+
+/// As [write_voltages], the property [SAMPLED] with its [SAMPLES].
+///
+/// # Errors
+///
+/// The store refused the run.
+pub fn write_sampled(store: &Store, units: &ApiBundleOwned) -> Result<(RunId, TrackId), SampleError> {
+    let bundle = metered(units);
+    let items = metered_items(&ww_self::signature::api_hash(&bundle), &SAMPLED);
+    // a Seq is written as the number it is stored as
+    let payloads = SAMPLES.iter().map(SerializeShrinkWrapOwned::to_ww_bytes_owned);
+    write(
+        store,
+        ("metered", SAMPLED_LABEL),
         (bundle, items),
         payloads.collect::<Result<_, _>>().map_err(SampleError::Bytes)?,
     )

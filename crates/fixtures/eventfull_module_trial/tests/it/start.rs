@@ -476,13 +476,14 @@ async fn what_a_client_fails_with_is_shown_cleaned_and_cut() {
     assert!(cause.to_string().starts_with("fine [2J"), "{cause}");
 }
 
-/// Only Linux closes the person's files so far.
+/// Linux and Windows close the person's files, macOS does not.
 #[tokio::test]
 async fn a_module_the_system_does_not_confine_needs_the_word_of_the_person() {
     let bench = Bench::new(TRIAL, None, &shape());
     let unasked = bench.allowed_with(Grants { unprotected: false, ..granted() });
+    assert!(closes_files() || !cfg!(windows), "a container closes them");
     if closes_files() {
-        assert_eq!(std::env::consts::OS, "linux");
+        assert_ne!(std::env::consts::OS, "macos");
         bench.start_as(&unasked, &CONTRACT).await.expect("the system confines it");
         return;
     }

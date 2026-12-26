@@ -35,10 +35,10 @@ use ww_tape::{
 use ww_tape::{EntrySpan, ItemNum, TrackHash};
 use ww_tape_codecs::samples::SampleError as SampleColumnError;
 
-use crate::describe::{Described, Passed, TrackOwner, Wires};
+use crate::describe::{Described, Logged, Passed, TrackOwner, Wires};
 use crate::error::{CodecError, Refused, StoreError};
 use crate::live::{ChunkCache, ChunkKey, Dropped, OpenChunk};
-use crate::livelog::{LIVE_LOG_TRACK, LogReader};
+use crate::livelog::{LIVE_LOG_TRACK, LogReader, LogStep, LoggedBlocks};
 use crate::open_series::OpenSeries;
 use crate::relations::StoredValues;
 use crate::sync::Guarded;
@@ -78,6 +78,7 @@ mod series_reads;
 mod series_summaries;
 mod series_tail;
 mod series_timeline;
+mod shared_pages;
 mod state_ordinals;
 mod state_puts;
 mod work;
@@ -289,6 +290,8 @@ pub struct ChainReader<P: PieceSources> {
     paged: BTreeMap<u64, chunk_list::ChunkList>,
     /// The pages read for ranges of items, up to a budget
     page_cache: Mutex<chunk_list::PageCache>,
+    /// The index pages of each source whose index was given, shared with its other readers
+    shared_pages: BTreeMap<usize, Arc<shared_pages::SharedPages>>,
     /// The lists a samples read lists its chunks into, reused
     range_scratch: Mutex<chunk_list::RangeScratch>,
     /// Pages whose entries didn't read when a read needed them
@@ -486,6 +489,9 @@ pub(crate) struct PieceFound {
     pub(crate) partial: bool,
     /// The blocks of state records an open checks, offsets in the piece, ascending ([known::PieceDefinitions::check])
     pub(crate) check: Arc<[u64]>,
+    /// What the blocks of live log records did, by offset in the piece, as the project file's index read them
+    /// ([project_index]): a reader takes them unread. Empty where each reader reads the blocks
+    pub(crate) logged: Arc<LoggedBlocks>,
 }
 
 impl PieceFound {
@@ -587,6 +593,7 @@ impl<P: PieceSources> ChainReader<P> {
             summaries: BTreeMap::new(),
             paged: BTreeMap::new(),
             page_cache: Mutex::default(),
+            shared_pages: BTreeMap::new(),
             range_scratch: Mutex::default(),
             late_damage: Mutex::default(),
             bad_pages: Mutex::default(),
@@ -634,6 +641,7 @@ impl<P: PieceSources> ChainReader<P> {
             let index = indexes.get(i - first).and_then(Option::as_ref).filter(|_| mode == ReadMode::Prefix);
             let found = match index.and_then(|index| Some((index, index.taken_by(owner)?))) {
                 Some((index, (infos, len, mut found))) => {
+                    r.shared_pages.insert(i, index.pages());
                     r.damage.extend(index.damage().iter().map(|d| Damage { source: i, ..*d }));
                     found.iter_mut().flatten().for_each(|f| f.pass_known(&mut named));
                     Ok((infos, len, found))
@@ -753,13 +761,32 @@ impl<P: PieceSources> ChainReader<P> {
     }
 
     /// The chunk and record blocks each piece's index lists, see [index_piece]; read ahead from a piece file when `holds`.
+    /// Blocks of live log records the index read already are taken as it read them. Where an item of theirs is in no
+    /// chunk (a run not closed), its bytes are needed: the pieces are taken again, those blocks read.
     fn index_by_entries(&mut self, mut entries: Vec<Vec<Option<PieceFound>>>, holds: bool) -> Result<(), StoreError> {
+        let (described, damage) = (Arc::clone(&self.described), self.damage.clone());
+        self.index_pieces(&entries, holds)?;
+        if !self.log.lacks_items() {
+            return Ok(());
+        }
+        entries.iter_mut().flatten().flatten().for_each(|f| f.logged = Arc::default());
+        (self.described, self.damage) = (described, damage);
+        (self.log, self.puts) = (LogReader::default(), state_puts::StatePuts::default());
+        self.records.clear();
+        self.entry_order.clear();
+        self.record_marks = Numbered::starting_at(self.pieces.first());
+        self.definitions = Arc::from([]);
+        self.index_pieces(&entries, holds)
+    }
+
+    /// One pass of [Self::index_by_entries] over the pieces.
+    fn index_pieces(&mut self, entries: &[Vec<Option<PieceFound>>], holds: bool) -> Result<(), StoreError> {
         let mut added = refresh::Added::default();
         let first = self.infos.first();
         for i in self.pieces.first()..self.pieces.end() {
             self.mark_records(i);
             let at = *self.pieces.get(i).expect("i is below the count");
-            let Some(found) = entries.get_mut(at.source - first).and_then(|e| e.get_mut(at.piece)).and_then(Option::take) else {
+            let Some(found) = entries.get(at.source - first).and_then(|e| e.get(at.piece)).and_then(Option::as_ref) else {
                 // a piece whose index doesn't read: its state records are not known
                 self.puts.unknown = true;
                 continue;
@@ -773,7 +800,7 @@ impl<P: PieceSources> ChainReader<P> {
                 let listed = found.entries.iter().filter(|e| !state(e) || found.check.binary_search(&e.offset).is_ok());
                 file.read_ahead(opened_blocks(info, listed));
             }
-            self.index_found(i, &found, &mut added)?;
+            self.index_found(i, found, &mut added)?;
             drop(held);
         }
         self.chunks = added.chunks.into_iter().map(|(k, v)| (k, Held::from(v))).collect();
@@ -2063,6 +2090,7 @@ where
                 lost: at.lost.into(),
                 partial: at.partial,
                 check: at.check.into(),
+                logged: Arc::default(),
             }))
         }
         // the source failing is no fact of the piece: the read fails, and the next one reads it again
@@ -2198,26 +2226,30 @@ where
         }
         if last_read != Some(e.offset) {
             last_read = Some(e.offset);
-            take_listed_records(src, (source, info.start), e, &mut buf, &mut into)?;
+            take_listed_records(src, (source, info.start), e, found.logged.get(&e.offset).map(|s| &**s), &mut buf, &mut into)?;
         }
     }
     take_paged_puts(src, (source, info), found, &bad_blocks, into)?;
     Ok(taken.into())
 }
 
-/// Take the records of the block that index entry `e` lists, of the piece at `start` of source `source`: none for a block
-/// of another kind. One that doesn't read is damage, and so is a coded one, which no writer of this crate makes: its
+/// Take the records of the block that index entry `e` lists, of the piece at `start` of source `source`: by the steps
+/// `logged` when the index read them and they do, the block unread; none for a block of another kind. One that doesn't read is damage, and so is a coded one, which no writer of this crate makes: its
 /// records are lost, and the live log of every track loses its place.
 fn take_listed_records<S: ByteSource + ?Sized>(
     src: &S,
     (source, start): (usize, u64),
     e: &IndexEntry,
+    logged: Option<&[LogStep]>,
     buf: &mut Vec<u8>,
     into: &mut Taken<'_>,
 ) -> Result<(), StoreError>
 where
     S::Error: core::fmt::Debug + Send + Sync + 'static,
 {
+    if logged.is_some_and(|steps| into.log.take_steps(into.described, steps)) {
+        return Ok(());
+    }
     let offset = start + e.offset;
     let block = match e.kind {
         BlockKind::Records => {
@@ -2429,11 +2461,9 @@ pub(crate) fn take_records(
         if !d.reads(track) {
             continue;
         }
-        let mark = d.is_log_track(track);
-        let logged =
-            mark || (!d.is_entry_track(track) && d.tracks.get(&track).is_some_and(|t| matches!(t.kind, TrackKindOwned::Events(_))));
-        if logged {
+        if let Some(logged) = d.logged(track) {
             // the log reader names the mark track by the store's number for it, whatever the file numbers it
+            let mark = logged == Logged::Marks;
             log.record(if mark { LIVE_LOG_TRACK } else { track }, at.ticks, r.item);
         } else {
             if d.is_entry_track(track) {

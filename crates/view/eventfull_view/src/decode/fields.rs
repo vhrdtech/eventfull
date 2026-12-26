@@ -541,7 +541,7 @@ fn number_of(v: &ValueOwned, ty: Option<&TypeOwned>, bundle: &ApiBundleOwned) ->
     }
     match v {
         ValueOwned::Numeric(n) => Some((n.to_f64(), None)),
-        _ => None,
+        v => Some((eventfull_field::counter_in(v, ty?, bundle)?, None)),
     }
 }
 

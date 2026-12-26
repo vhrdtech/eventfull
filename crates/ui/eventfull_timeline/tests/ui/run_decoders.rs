@@ -84,7 +84,7 @@ fn a_recorded_streams_values_show_by_its_runs_bundle() {
 
 /// The same for a property: an observed voltage reads in volts, not as bytes.
 #[test]
-fn a_recorded_propertys_values_show_with_their_unit() {
+fn the_values_of_a_recorded_property_show_with_their_unit() {
     let units = crate::inspector::exact_units();
     let texts = lane_texts(|store| eventfull_samples::streams::write_voltages(store, units).expect("the run").1);
     assert_eq!(texts, ["3.30 V", "3.25 V", "\u{2212}1.50 V"]);

@@ -25,6 +25,7 @@ use eventfull_core::LiveLogMark;
 use shrink_wrap::prelude::*;
 use ww_tape::{BlockKind, BlockWriter, ClockNum, ClockTime, EventRecord, EventsDef, TrackNum};
 
+use crate::describe::{Described, Logged};
 use crate::error::{CodecError, Refused, StoreError, push_error};
 use crate::live::OpenChunk;
 
@@ -320,6 +321,60 @@ impl LogWriter {
     }
 }
 
+/// What records of a block did to one track's log, as the reader of a project file's index read them: a later reader
+/// follows the log by them without reading the block again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LogStep {
+    /// The records' track: the marks' own, or the items'
+    pub track: u32,
+    pub what: Stepped,
+}
+
+/// The records of a [LogStep].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Stepped {
+    /// A mark's bytes
+    Mark(Box<[u8]>),
+    /// Items one after the other, and their bytes
+    Items { count: usize, bytes: usize },
+}
+
+/// The steps of a piece's blocks of live log records, by the block's offset in the piece.
+pub(crate) type LoggedBlocks = BTreeMap<u64, Box<[LogStep]>>;
+
+/// The steps of one block, taken record by record.
+#[derive(Debug, Default)]
+pub(crate) struct LogSteps {
+    steps: Vec<LogStep>,
+    /// Where the last items of each track are in `steps`, those before its newest mark left out
+    items: BTreeMap<u32, usize>,
+}
+
+impl LogSteps {
+    /// The next record: `item` of track `track`, which is what `logged` says.
+    pub(crate) fn push(&mut self, track: u32, logged: Logged, item: &[u8]) {
+        if logged == Logged::Marks {
+            self.steps.push(LogStep { track, what: Stepped::Mark(item.into()) });
+            // the items after it are another step: the mark may be of any track
+            self.items.clear();
+            return;
+        }
+        let at = *self.items.entry(track).or_insert(self.steps.len());
+        if at == self.steps.len() {
+            self.steps.push(LogStep { track, what: Stepped::Items { count: 0, bytes: 0 } });
+        }
+        if let Some(LogStep { what: Stepped::Items { count, bytes }, .. }) = self.steps.get_mut(at) {
+            *count += 1;
+            *bytes += item.len();
+        }
+    }
+
+    /// The block's steps, in order.
+    pub(crate) fn into_steps(self) -> Box<[LogStep]> {
+        self.steps.into()
+    }
+}
+
 /// One track's log as a reader keeps it.
 #[derive(Debug, Default, Clone)]
 struct TrackLog {
@@ -330,6 +385,9 @@ struct TrackLog {
     clear_next: bool,
     /// (start, record item), in log order
     items: Vec<(i64, Vec<u8>)>,
+    /// Items logged beside those of `items`, known by a [LogStep] alone
+    unread: usize,
+    /// Bytes of all of them, at most: a chunk that takes some of `unread` leaves theirs counted
     bytes: usize,
     /// Counts every change of `items`
     changes: u64,
@@ -341,6 +399,9 @@ pub struct LogReader {
     tracks: BTreeMap<u32, TrackLog>,
     /// Tracks whose log went past [LOG_ITEMS_MAX] or [LOG_BYTES_MAX], or held a mark that doesn't decode
     damaged: Vec<u32>,
+    /// Items known by a [LogStep] alone don't tell what a log holds: its limit is near, or a chunk took some of a log
+    /// of which others are read
+    unsure: bool,
 }
 
 impl LogReader {
@@ -368,7 +429,8 @@ impl LogReader {
         let Some(t) = self.tracks.get_mut(&track).filter(|t| t.on) else {
             return;
         };
-        if t.items.len() >= LOG_ITEMS_MAX || t.bytes + item.len() > LOG_BYTES_MAX {
+        if t.items.len() + t.unread >= LOG_ITEMS_MAX || t.bytes + item.len() > LOG_BYTES_MAX {
+            self.unsure |= t.unread > 0;
             *t = TrackLog { changes: t.changes + 1, ..TrackLog::default() };
             self.damaged.push(track);
             return;
@@ -376,6 +438,49 @@ impl LogReader {
         t.changes += 1;
         t.bytes += item.len();
         t.items.push((at, item.to_vec()));
+    }
+
+    /// Take the `steps` of a block a reader of the tracks `d` describes doesn't read; false, nothing taken, where `d`
+    /// has a track of theirs as something else: the block is to be read.
+    pub(crate) fn take_steps(&mut self, d: &Described, steps: &[LogStep]) -> bool {
+        let is_so = |s: &LogStep| {
+            let logged = if matches!(s.what, Stepped::Mark(_)) {
+                Logged::Marks
+            } else {
+                Logged::Items
+            };
+            !d.reads(s.track) || d.logged(s.track) == Some(logged)
+        };
+        if !steps.iter().all(is_so) {
+            return false;
+        }
+        for s in steps.iter().filter(|s| d.reads(s.track)) {
+            match &s.what {
+                Stepped::Mark(item) => self.record(LIVE_LOG_TRACK, 0, item),
+                Stepped::Items { count, bytes } => self.unread(s.track, *count, *bytes),
+            }
+        }
+        true
+    }
+
+    /// `count` items of track `track`, of `bytes` together, as [Self::record] takes them, their bytes not known.
+    fn unread(&mut self, track: u32, count: usize, bytes: usize) {
+        let Some(t) = self.tracks.get_mut(&track).filter(|t| t.on) else {
+            return;
+        };
+        t.changes += count as u64;
+        // at which item it went past a limit, its blocks say
+        if t.items.len() + t.unread + count > LOG_ITEMS_MAX || t.bytes + bytes > LOG_BYTES_MAX {
+            self.unsure = true;
+            return;
+        }
+        t.unread += count;
+        t.bytes += bytes;
+    }
+
+    /// Whether an item in no chunk is known by a [LogStep] alone: the log is to be read again from its blocks.
+    pub(crate) fn lacks_items(&self) -> bool {
+        self.unsure || self.tracks.values().any(|t| t.unread > 0)
     }
 
     /// A chunk of track `track` holding items `first_item` on, `count` of them.
@@ -386,8 +491,19 @@ impl LogReader {
             *t = TrackLog { base: end, changes: t.changes + 1, ..TrackLog::default() };
             return;
         }
-        let drop = usize::try_from(end.saturating_sub(t.base)).unwrap_or(usize::MAX).min(t.items.len());
-        if drop > 0 {
+        let logged = t.items.len() + t.unread;
+        let drop = usize::try_from(end.saturating_sub(t.base)).unwrap_or(usize::MAX).min(logged);
+        if drop > 0 && t.unread > 0 {
+            if drop == logged {
+                t.items.clear();
+                (t.unread, t.bytes) = (0, 0);
+            } else {
+                // which items are the oldest, only bytes tell
+                self.unsure |= !t.items.is_empty();
+                t.unread = t.unread.saturating_sub(drop);
+            }
+            t.changes += 1;
+        } else if drop > 0 {
             t.items.sort_by_key(|(start, _)| *start);
             let gone: usize = t.items.drain(..drop).map(|(_, i)| i.len()).sum();
             t.bytes -= gone;

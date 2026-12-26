@@ -26,7 +26,7 @@ use ve_theme::menu::{
 use super::{Choice, LaneKind, LanePicture, Setting, TrackMenu, choice, choose, gradient};
 use crate::widget::PAIR_DATA_MIN_PX;
 use crate::widget::lane_id::LaneId;
-use crate::widget::splits::HeldNumbers;
+use crate::widget::splits::{HeldCounters, HeldNumbers, NumberShape};
 
 /// The side of an icon button beside a choice and its gap, in points.
 const TOGGLE_PX: f32 = 32.0;
@@ -114,18 +114,18 @@ impl TrackMenu<'_> {
     /// How the numbers in the track's items draw (TRK-9). A graph's menu sets it for its whole track: the way back to one
     /// lane.
     fn shown_as(&self, ui: &mut Ui, layout: &mut LayoutOwned) {
-        let (held, track) = self.laid.numbers.unwrap_or((HeldNumbers::None, self.track));
+        let (held, track) = self.laid.numbers.unwrap_or((HeldNumbers::default(), self.track));
         let mut choices = vec![choice(
             LaneNumbers::Items,
             Some(LanePicture::MARKS),
             "Items",
             "One lane of the items as they are: marks, or a band from each state to the next.",
         )];
-        if held != HeldNumbers::One {
+        if held.shape != NumberShape::One {
             choices.push(choice(
                 LaneNumbers::Graphs,
                 Some(LanePicture::BOTH),
-                "Both",
+                "Items and graphs",
                 "A graph for each number, with its own unit and scale, and beside them the items' lane where they hold more \
                  than numbers.",
             ));
@@ -136,12 +136,35 @@ impl TrackMenu<'_> {
             "Graphs",
             "A graph for each number, with its own unit and scale, and no lane of the items.",
         ));
+        let counters = layout.lane(track).is_some_and(|d| d.counters);
+        let only_counters = held.counters == HeldCounters::All;
         let now = match layout.numbers(track) {
-            LaneNumbers::Graphs if held == HeldNumbers::One => LaneNumbers::GraphsOnly,
+            _ if only_counters && !counters => LaneNumbers::Items,
+            LaneNumbers::Graphs if held.shape == NumberShape::One => LaneNumbers::GraphsOnly,
             now => now,
         };
-        if let Some(numbers) = choose(ui, self.theme, &now, choices) {
-            layout.lane_mut(track).numbers = numbers;
+        let room = vec2(ui.available_width() - TOGGLE_PX, CHOICE_PX);
+        let picked = ui.allocate_ui(room, |ui| choose(ui, self.theme, &now, choices)).inner;
+        if let Some(numbers) = picked {
+            let lane = layout.lane_mut(track);
+            lane.numbers = numbers;
+            // graphs asked for where every number is a counter are graphs of those
+            lane.counters |= only_counters && numbers.graphs();
+        }
+        let off = match held.counters {
+            HeldCounters::None => Some("None of its numbers only counts items: each has a graph."),
+            _ if !now.graphs() => Some("The lane shows its items as they are: choose graphs first."),
+            _ => None,
+        };
+        let too = IconButton::new(LanePicture::COUNTERS.picture(self.theme.colors.accent), "Counters too")
+            .on(counters && off.is_none())
+            .tooltip(
+                "Counters too: a graph also for each number that only counts items, an index or a sequence number. Off, only \
+                 what was measured has one.",
+            )
+            .disabled_because(off);
+        if ui.add(too).clicked() {
+            layout.lane_mut(track).counters = !counters;
         }
     }
 

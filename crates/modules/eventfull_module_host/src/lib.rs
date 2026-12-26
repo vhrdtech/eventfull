@@ -27,16 +27,22 @@ mod folder;
 mod grants;
 mod groups;
 mod layers;
+#[cfg(target_os = "linux")]
+mod leftover;
 #[cfg(not(target_family = "wasm"))]
 mod link;
 mod model;
 #[cfg(not(target_family = "wasm"))]
 mod reports;
 mod shape_file;
+#[cfg(unix)]
+mod size;
 #[cfg(not(target_family = "wasm"))]
 mod start;
 
 pub use allow::{AllowList, AllowListError, KeptList, MissingGrants, Standing, VoidEntry};
+#[cfg(windows)]
+pub use confine::windows::{Contained, ContainedCommand, ContainedJob, Container};
 #[cfg(not(target_family = "wasm"))]
 pub use confine::{ConfineError, Confined, Confinement, MemoryRoom, OpenPart, Relay, closes_files, confine_self, relay_main, stays_open};
 #[cfg(not(target_family = "wasm"))]
@@ -52,5 +58,7 @@ pub use model::{GroupModel, ModelError};
 #[cfg(not(target_family = "wasm"))]
 pub use reports::ShownReport;
 pub use shape_file::{ModuleFile, ModuleFileError, ModuleHash, path_text, read_module};
+#[cfg(unix)]
+pub use size::grows_past;
 #[cfg(not(target_family = "wasm"))]
 pub use start::{ClientError, LinkError, ModuleClient, StartError, Started, Starter, start};

@@ -35,7 +35,7 @@ use super::applies::{LaneKind, NO_ICON_WHY, Setting};
 use super::heads::LaneAction;
 use super::hidden::Hidden;
 use super::lane_id::LaneId;
-use super::splits::HeldNumbers;
+use super::splits::{HeldNumbers, NumberShape};
 use super::status::state_mark;
 use crate::theme::Theme;
 use host::Holds;
@@ -161,7 +161,8 @@ pub(super) fn show(
 }
 
 /// What Hide does on the lane of items whose numbers have graphs beside it.
-const HIDE_ITEMS: &str = "Hide lane: the graphs of its numbers stay. Numbers as, in the menu of one of them, brings it back: Both.";
+const HIDE_ITEMS: &str =
+    "Hide lane: the graphs of its numbers stay. Numbers as, in the menu of one of them, brings it back: Items and graphs.";
 /// Why a view lane has no sync lock.
 const SYNC_LOCK_OFF: &str = "Only an edit track has clips a ripple could move.";
 
@@ -366,7 +367,7 @@ impl TrackMenu<'_> {
     fn numbers_off(&self, layout: &LayoutOwned) -> Option<&'static str> {
         match self.laid.numbers {
             None => Some(NOT_LAID_OUT),
-            Some((HeldNumbers::None, _)) => Some("Its items hold no numbers to draw as graphs."),
+            Some((HeldNumbers { shape: NumberShape::None, .. }, _)) => Some("Its items hold no numbers to draw as graphs."),
             Some(_) if self.laid.packets => Some("Packet rows show each item whole."),
             Some(_) if layout.overlay_of(self.track).is_some_and(|o| !o.layers.is_empty()) => {
                 Some("Tracks are drawn over this lane: take them out for a graph of each number.")

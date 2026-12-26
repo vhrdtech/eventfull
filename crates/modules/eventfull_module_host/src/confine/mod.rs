@@ -1,8 +1,14 @@
 //! What a module may reach: memory, files, network.
 //!
 //! On Linux and macOS the app starts its own program again as a relay. The relay limits itself, then becomes the module
-//! by `exec`: no `unsafe` and no window in which the module runs free. On Windows the job object limits it a moment
-//! after its start.
+//! by `exec`: no `unsafe` and no window in which the module runs free. On Windows the app starts the module in an app
+//! container and a job, both there before its first instruction: [windows].
+//!
+//! macOS closes neither files nor network here. What Apple offers other programs than those of its store for that is
+//! deprecated (`sandbox_init`, `sandbox-exec`) or needs the program itself signed for it (the App Sandbox), which a module
+//! of others is not. So there the relay sets what the system documents: limits on memory, open files and the size of a
+//! file, no core dumps, nothing of the app left open, and a process group that ends together. As it holds no program to a
+//! limit of memory, the host looks at the size of a module and ends one that takes too much. The rest is named as open.
 
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod calls;
@@ -18,6 +24,8 @@ mod relay;
 mod room;
 #[cfg(target_os = "linux")]
 mod rules;
+#[cfg(windows)]
+pub(crate) mod windows;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -47,17 +55,19 @@ pub struct Confinement {
     /// Files and folders it may read and run, besides the system's libraries. Each must exist.
     pub read: Vec<PathBuf>,
     /// Folders it may read and write in, such as its own working folder. Each must exist. The system starts no program
-    /// from there. The loader of the system's libraries still runs one it is given: that stays as confined.
+    /// from there. The loader of the system's libraries still runs one it is given: that stays as confined. Windows does
+    /// start one from there, as confined and in the same job.
     ///
     /// On Linux the program makes, writes and cuts files there, and makes folders. It removes and renames nothing and
     /// opens no file without a name, so whoever counts the bytes in the folder finds them all.
     pub write: Vec<PathBuf>,
     /// The most bytes in one file it writes. `None`: not a byte. The system limits no sum: the host counts it. The system
     /// ends a program that writes more into a file, by the signal SIGXFSZ. With [gpu](Self::gpu) one file may have as
-    /// many bytes as [memory](Self::memory), as the system limits shared memory the same way.
+    /// many bytes as [memory](Self::memory), as the system limits shared memory the same way. Windows has no such limit.
     pub written: Option<Bytes<u64>>,
     /// Whether it may use the network: TCP and UDP, to the internet, to the devices of the local network and to programs of
-    /// this PC that wait at a network address. It waits for no connection itself.
+    /// this PC that wait at a network address. It waits for no connection itself. Windows keeps the programs of this PC
+    /// closed all the same.
     ///
     /// The files that name the servers for names, such as `/etc/resolv.conf`, are those there at the start: where the
     /// system replaces one later, as after joining another network, a running program may find no names any more until it
@@ -141,7 +151,7 @@ pub fn confine_self(confinement: &Confinement, parent: u32) -> Result<Confined, 
     }
     #[cfg(not(unix))]
     {
-        // Windows limits a process from outside: the job object the host puts it in
+        // Windows limits a process from outside, as it starts: `windows::ContainedCommand`
         let _ = (confinement, parent);
         Err(ConfineError::Unsupported)
     }
@@ -173,8 +183,9 @@ pub fn relay_main(args: impl IntoIterator<Item = OsString>) -> ConfineError {
 /// What stays open to a program confined as `confinement` says on this system, what it asked for included: the dialog
 /// that allows a module says so before anything is started.
 ///
-/// On Windows and macOS that is every part: nothing is closed there yet. Of a module with the GPU it names
-/// [OpenPart::Gpu] and [OpenPart::Memory] on Linux too.
+/// On macOS that is every part. Windows closes files, network, signals and the end of the app, for a program started in an
+/// app container. It closes the GPU to none, so it always names [OpenPart::Gpu] and [OpenPart::Memory]; Linux names them of
+/// a program with the GPU.
 pub fn stays_open(confinement: &Confinement) -> Vec<OpenPart> {
     open::parts(&open::Closes::here(), confinement)
 }
@@ -182,7 +193,7 @@ pub fn stays_open(confinement: &Confinement) -> Vec<OpenPart> {
 /// Whether this system closes the person's files to a confined program, to read and to write, whatever else stays open.
 ///
 /// Where it does not, a module reaches all the person can, and only their own word starts one. True on Linux with Landlock
-/// of version 3 or newer, never on Windows and macOS.
+/// of version 3 or newer and on Windows, never on macOS.
 pub fn closes_files() -> bool {
     open::Closes::here().files()
 }

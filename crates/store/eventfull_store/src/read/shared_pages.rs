@@ -1,0 +1,68 @@
+//! The index pages read of piece files, shared by all the readers of a file in the process (CORE-225).
+//!
+//! The runs of one producer have tracks of one identity, so a project file lists their chunks in pages of several runs:
+//! each run's reader needs them all. A run's reader also needs a page more than once: for its live log, its chunk
+//! directory and its first read of items. A page is read and checked against its row once, and kept while there is
+//! room. One that doesn't read is not kept: each reader reads it itself and tells the damage.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+
+use ww_tape::index::IndexEntry;
+use ww_tape::{ByteSource, IndexPage, PieceInfo, ReadError};
+
+use super::chunk_list::PageCache;
+use crate::sync::Guarded;
+
+/// Bytes of the index pages the process keeps, about, the least recently used let go first.
+const SHARED_PAGES_BYTES_MAX: usize = 32 << 20;
+
+/// The pages kept, by the file's [SharedPages::file] and where their entries start in it.
+// spirit-level: allow(static-interior-mutability) a file's index pages are shared by every reader of it in the process, as its index is
+static PAGES: LazyLock<Mutex<PageCache<(u64, u64)>>> = LazyLock::new(|| Mutex::new(PageCache::new(SHARED_PAGES_BYTES_MAX)));
+
+/// The index pages kept of one file as its index was read: let go with it.
+#[derive(Debug)]
+pub(crate) struct SharedPages {
+    file: u64,
+}
+
+impl Default for SharedPages {
+    /// Those of a file read now: none yet.
+    fn default() -> Self {
+        // a number no other file of the process has
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self { file: NEXT.fetch_add(1, Ordering::Relaxed) }
+    }
+}
+
+impl SharedPages {
+    /// The entries of `page` of piece `info`: as read before, else read from `src` and checked against the page's row
+    /// ([IndexPage::read_entries]).
+    pub(crate) fn read<S: ByteSource + ?Sized>(
+        &self,
+        src: &S,
+        info: &PieceInfo,
+        page: &IndexPage,
+    ) -> Result<Arc<[IndexEntry]>, ReadError<S::Error>> {
+        // a page of entries a scan gave is in memory already
+        let Some((at, _)) = page.span() else {
+            return page.read_entries(src, info).map(Arc::from);
+        };
+        let key = (self.file, info.start.saturating_add(at));
+        let kept = PAGES.held("no panic holds the shared pages").get(key);
+        if let Some(entries) = kept {
+            return Ok(entries);
+        }
+        // read with no lock held: other files' readers go on meanwhile
+        let entries: Arc<[IndexEntry]> = page.read_entries(src, info)?.into();
+        PAGES.held("no panic holds the shared pages").put(key, Arc::clone(&entries));
+        Ok(entries)
+    }
+}
+
+impl Drop for SharedPages {
+    fn drop(&mut self) {
+        PAGES.held("no panic holds the shared pages").drop_in((self.file, 0)..=(self.file, u64::MAX));
+    }
+}

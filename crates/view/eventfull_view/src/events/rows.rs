@@ -223,13 +223,14 @@ impl RowIndex {
                 let row = match (t, key) {
                     // an item its layer's route places nowhere shows nowhere: row 0 keeps the walk going
                     (None, _) => 0,
-                    (Some(t), Some(k)) => match self.key_row((o, t.flags), k)? {
-                        Some(row) => row,
-                        None => {
+                    (Some(t), Some(k)) => {
+                        if let Some(row) = self.key_row((o, t.flags), k)? {
+                            row
+                        } else {
                             self.waits = true;
                             break;
                         }
-                    },
+                    }
                     (Some(t), None) => {
                         let row = self.packed_row(t.start);
                         self.walk.active.push(Reverse((t.end.max(t.start), row)));

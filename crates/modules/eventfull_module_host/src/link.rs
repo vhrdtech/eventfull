@@ -9,8 +9,11 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use eventfull_module_api::Contract;
+#[cfg(windows)]
+pub(crate) use tokio::fs::{File as ErrorsPipe, File as InputPipe, File as OutputPipe};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::process::{ChildStdin, ChildStdout};
+#[cfg(unix)]
+pub(crate) use tokio::process::{ChildStderr as ErrorsPipe, ChildStdin as InputPipe, ChildStdout as OutputPipe};
 use tokio_util::compat::TokioAsyncReadCompatExt;
 use wire_weaver_client::snapshots::Resolver;
 use wire_weaver_client::{ClientConfig, StreamOpener};
@@ -66,14 +69,14 @@ pub(crate) struct Link {
 
 /// The module's input, until it is closed.
 struct Input {
-    pipe: Option<ChildStdin>,
+    pipe: Option<InputPipe>,
     /// The writer that waits for room in the pipe.
     waiting: Option<Waker>,
 }
 
 impl Link {
     /// A link over the module's `input`.
-    pub(crate) fn new(input: ChildStdin) -> Arc<Self> {
+    pub(crate) fn new(input: InputPipe) -> Arc<Self> {
         Arc::new(Self {
             input: Mutex::new(Input { pipe: Some(input), waiting: None }),
             left: AtomicBool::new(false),
@@ -115,7 +118,7 @@ impl Link {
     fn with_input<T>(
         &self,
         cx: &mut Context<'_>,
-        write: impl FnOnce(Pin<&mut ChildStdin>, &mut Context<'_>) -> Poll<io::Result<T>>,
+        write: impl FnOnce(Pin<&mut InputPipe>, &mut Context<'_>) -> Poll<io::Result<T>>,
     ) -> Poll<io::Result<T>> {
         let mut input = lock(&self.input);
         let Some(pipe) = input.pipe.as_mut() else {
@@ -157,7 +160,7 @@ impl Drop for ModuleInput {
 
 /// The client's end of the module's output.
 pub(crate) struct ModuleOutput {
-    pub(crate) pipe: ChildStdout,
+    pub(crate) pipe: OutputPipe,
     pub(crate) link: Arc<Link>,
 }
 

@@ -79,9 +79,9 @@ fn is_refusal(error: &io::Error) -> bool {
 ///
 /// Never call it on the thread of a window: it waits for the disk, up to a minute for each folder that is left.
 ///
-/// The app holds the folder, not the module. A module that outlived its app, which
-/// [OpenPart::OutlivesApp](crate::OpenPart::OutlivesApp) names, loses its folder here while it still runs: it is not ended,
-/// and its files go. On Windows a program ends with its app, and the system keeps the file of one that runs.
+/// The app holds the folder, not the module. On Linux a module that outlived its app, which
+/// [OpenPart::OutlivesApp](crate::OpenPart::OutlivesApp) names, is ended here before its folder goes. On macOS it loses its
+/// folder and still runs. On Windows a program ends with its app, and its container goes here with the folder.
 ///
 /// # Errors
 ///
@@ -131,7 +131,14 @@ fn clear_entry(entry: &fs::DirEntry) -> io::Result<bool> {
 fn clear(path: &Path, open: impl Fn(&Path) -> io::Result<File>) -> io::Result<bool> {
     let mut patience = Patience(LOOKS_MAX);
     match patience.ask(|| hold(path, open(&path.join(LOCK))?))? {
-        Some(Some(lock)) => remove(path, lock, delete).map(|()| true),
+        Some(Some(lock)) => {
+            // before the folder, which names it
+            #[cfg(target_os = "linux")]
+            crate::leftover::end(path)?;
+            #[cfg(windows)]
+            crate::Container::remove(&container_of(path))?;
+            remove(path, lock, delete).map(|()| true)
+        }
         // an app holds it, or another clear_work was first
         Some(None) => Ok(false),
         // made or removed only in part, so it is empty. One that is not is no folder of ours, and the system keeps it.
@@ -183,6 +190,12 @@ impl PrivateFolder {
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
+
+    /// The name of the container of the module in it.
+    #[cfg(windows)]
+    pub(crate) fn container(&self) -> String {
+        container_of(&self.path)
+    }
 }
 
 impl Drop for PrivateFolder {
@@ -191,6 +204,13 @@ impl Drop for PrivateFolder {
             drop(remove(&self.path, lock, delete));
         }
     }
+}
+
+/// The name of the container of the module in the private folder at `path`: a [clear_work] finds it by the folder.
+#[cfg(windows)]
+fn container_of(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default();
+    format!("eventfull-{}", name.to_string_lossy())
 }
 
 /// What the files of a module take.

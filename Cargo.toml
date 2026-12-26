@@ -249,7 +249,7 @@ rustix = { version = "1", default-features = false, features = ["fs", "std"] }
 fs4 = { version = "~1.0", default-features = false, features = ["sync"] }
 # A storage location's marker file (eventfull_locations), the format Zyablik's markers already have
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
-# eventfull_testfork: fork, pipe, read, _exit and waitpid
+# eventfull_testfork on Unix: fork, pipe, read, _exit and waitpid
 libc = { version = "0.2", default-features = false }
 # eventfull_async: Stream only, no runtime
 futures-core = { version = "0.3", default-features = false, features = ["std"] }
@@ -266,13 +266,14 @@ drm = { version = "0.15", default-features = false }
 nix = { version = "0.32", default-features = false, features = ["process", "ptrace", "signal", "uio"] }
 # the version egui-wgpu takes: its web backend (eventfull_export_picture), and tests of a confined program on the GPU
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan", "metal", "dx12"] }
-# Confining a module (eventfull_module_host): Landlock on Linux, the job object that ends and limits it on Windows
+# Confining a module (eventfull_module_host): Landlock on Linux; on Windows one start with an app
+# container, a job and a list of handles, by win-custody, over windows-sys only, pinned as it holds the unsafe code of that
 landlock = { version = "0.4.8", default-features = false }
 # What an app has open marked as closed on exec (MOD-8), over libc only
 close_fds = { version = "0.3.2", default-features = false }
 # The system call filter of a confined module (MOD-8), by rust-vmm, over libc only
 seccompiler = { version = "0.5", default-features = false }
-job-limits = { version = "=0.1.0", default-features = false, features = ["tokio"] }
+win-custody = { version = "=0.1.7", default-features = false }
 yoke = { version = "0.8", default-features = false, features = ["alloc", "derive"] }
 # The spectrogram's fast engine (eventfull_spectrogram): pure Rust, SIMD on x86_64 (SSE, AVX) and aarch64 (NEON);
 # realfft its real-input transform over rustfft

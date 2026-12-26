@@ -18,8 +18,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Movie` reads single frames of a film; `copy_with_mix` copies a film with one sound, its index first (MOD-27).
 - `Offscreen::next_frame`, `Offscreen::render_into` and `FrameRing` draw a film of a view, frame by frame (MOD-27).
 - `Pixels::copy_to` gives the rows of a picture without gaps (MOD-27).
+- `Container`, `ContainedCommand`, `Contained` and `ContainedJob` start any program of an app confined on Windows (MOD-5).
+- `grows_past` watches the memory of a program from outside; `EndReason::TooMuchMemory` ends a module by it on macOS (MOD-5).
+- `OpenPart::PlainDrives` and `OpenPart::Desktop` name drives without permissions, and the clipboard and screen on Windows (MOD-5).
 - Numbers in the items of an events track draw as graphs, each with its own unit and scale (TRK-9).
 - A lane's menu has "Numbers as": the items, their graphs, or both; `Layout::numbers` sets it for every track (TRK-9).
+- An index or a sequence number has no graph until "Counters too" in the lane's menu asks for it (TRK-9).
 - `layout_items_into` lays out a graph of one field from items alone, held up to the live edge (TRK-9).
 - "Zero in range" keeps zero in a lane's value range: `LaneDef::with_zero`, `lanes.with_zero` (TL-308).
 - Play waiting at the end of a run still written fades out and in, without a click: `PlayerSettings::hole_fade` (TL-376).
@@ -29,6 +33,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Decoders::show_track` shows a track by a script, module or decoder behind `ShowHost`; drawing never waits (TL-375).
 - `Timeline::settled` is false while such a host is asked, so a picture waits for its answer (TL-375).
 - A lane whose host failed shows plain fields, and its head says why (TL-375).
+- `ReadTimes::jumps` counts the reads far from the one before: seeks on a hard disk (CORE-225).
 - `check_steps_but` checks a module whose steps need more than the fewest columns, such as three scans (DATA-9).
 - `combine_scans` makes one curve of repeated scans, with an error at each point and without cosmic rays (DATA-9).
 - `known_band` gives the height of a band at a known place, or the greatest height that can hide there (DATA-9).
@@ -271,9 +276,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- On Windows a module needs no `unprotected` grant any more, and `closes_files` is true there (MOD-5).
 - Breaking: `KeyOf` and `LaneDecoder::key` answer `Keyed` in place of `bool`; use `Keyed::from(bool)` (TL-375).
 - Breaking: `Group` has `summary` and `waits`, `GroupCard` has `summary`; literals without `..Default` need them (TL-375).
 - **Breaking:** `SavedType::entry` is None for a built-in type; `SavedType::of_items` finds a type by name or path (TL-93).
+- **Breaking:** `ReadTimes` has a field `jumps` and counts ww_tape's reads in an open to write (CORE-225).
+- Closed runs open from the project index: 4,464 reads to search 700 runs, not 528,500 (CORE-225).
+- An open to write reads each place once: 1,049 reads for 700 closed runs, not 22,853 (CORE-225).
 - `Runs::replace` takes lists of runs; `Ended::runs` and `View::runs` replace `run` (MOD-20).
 - `StoreRuns` writes with `StoreOutput` instead of `StoreSink`; name the outputs' store by `with_output` where it is another (MOD-20).
 - A pipeline program's status counts an item as done only once its output arrived (MOD-20).
@@ -375,6 +384,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A module on Windows starts in an app container without files or network, and in its job (MOD-5).
+- A module on Windows gets no handle of the app but its three pipes (MOD-5).
+- `clear_work` ends a module on Linux that outlived a crashed app (MOD-4).
 - The track of an observed property shows its values with their unit, not as bytes, in old projects too (TL-93).
 - The inspector shows a type told by the track's path, on both tabs (TL-93).
 - `Field` and `numbers_of` read the items of a track whose type is told by its path (TL-93).

@@ -20,4 +20,4 @@ pub use field::{FIELDS_MAX, Field, FieldError, NumberAt, Reading, numbers_of};
 pub use filter::{Filter, FilterError, FilterOwned, PATH_SEGMENTS_MAX, path_in_range};
 pub use known::{StoredAt, find_stored, instantiate, known_type};
 pub use stream::{StreamItem, known_stream, stream_item};
-pub use units::{FieldUnit, named_prefix, named_unit, unit_symbol, without_ratios};
+pub use units::{FieldUnit, counter_in, is_counter, named_prefix, named_unit, unit_symbol, without_ratios};

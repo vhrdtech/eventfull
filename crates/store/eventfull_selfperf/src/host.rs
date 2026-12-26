@@ -142,6 +142,7 @@ impl ManualHost {
         r.read_time += more.read_time;
         r.read_bytes += more.read_bytes;
         r.reads += more.reads;
+        r.jumps += more.jumps;
         r.parse_time += more.parse_time;
         r.parses += more.parses;
     }

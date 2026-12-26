@@ -297,6 +297,8 @@ commands! {
     SetLaneWithZero(Track: TrackId, "track"; Bool: bool, "on") => "lanes.with_zero", "Zero in value range", "Takes zero into a series lane's value range wherever its values lie, or gives the values the whole lane.", None;
     /// Sets whether the numbers in a track's items draw as graphs (TRK-9).
     SetLaneNumbers(Track: TrackId, "track"; LaneNumbers: LaneNumbers, "numbers") => "lanes.numbers", "Lane numbers", "Draws the numbers in a track's items as a graph each, with the items beside them or alone, or the items as they are.", None;
+    /// Takes the numbers that only count a track's items into its graphs, or leaves them out (TRK-9).
+    SetLaneCounters(Track: TrackId, "track"; Bool: bool, "on") => "lanes.counters", "Counters as graphs", "Draws a graph also for each number that only counts a track's items, an index or a sequence number, or leaves those out.", None;
     /// Turns a track's sync lock on or off: whether a ripple on an edit track moves its clips too (TL-165).
     SetLaneSyncLock(Track: TrackId, "track"; Bool: bool, "on") => "lanes.sync_lock", "Sync lock", "Moves a lane's clips with a ripple on another edit track so they stay in sync, or keeps them in place.", None;
     /// Sets where the pointer puts the cursor: on any tick, a track's samples or a period's multiples (TL-156).
@@ -524,6 +526,7 @@ fn run(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env: &dyn 
         Command::SetLaneSymmetric(t, on) => layout.lane_mut(*t).symmetric = *on,
         Command::SetLaneWithZero(t, on) => layout.lane_mut(*t).with_zero = *on,
         Command::SetLaneNumbers(t, n) => layout.lane_mut(*t).numbers = *n,
+        Command::SetLaneCounters(t, on) => layout.lane_mut(*t).counters = *on,
         Command::SetLaneSyncLock(t, on) => layout.lane_mut(*t).sync_off = !*on,
         Command::PlayPause => view.toggle_through(),
         Command::Pause => view.pause(),

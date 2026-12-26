@@ -460,6 +460,15 @@ impl LanePicture {
             Line(&[[53, 85], [70, 102], [87, 85]]),
         ],
     );
+    /// A count that goes up by one.
+    pub(super) const COUNTERS: Self = Self::new(
+        [14, 14],
+        &[
+            Line(&[[20, 120], [45, 120], [45, 90], [70, 90], [70, 60], [95, 60], [95, 30], [120, 30]]),
+            Faint(&[[20, 20], [20, 60]]),
+            Faint(&[[10, 40], [30, 40]]),
+        ],
+    );
     /// A value axis that stands on zero.
     pub(super) const WITH_ZERO: Self = Self::new(
         [14, 14],

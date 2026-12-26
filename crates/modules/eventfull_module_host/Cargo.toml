@@ -45,12 +45,17 @@ rustix = { workspace = true, features = ["process", "thread"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = { workspace = true }
+# the end of a module that outlived its app, waited for through its descriptor
+rustix = { workspace = true, features = ["event"] }
 # the numbers of the calls the filter refuses
 libc = { workspace = true }
 seccompiler = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-job-limits = { workspace = true }
+# the ends of a module's pipes, which are plain files there
+tokio = { workspace = true, features = ["fs"] }
+# the app container, the job and the start that sets both
+win-custody = { workspace = true }
 
 [dev-dependencies]
 # the reports of a long call

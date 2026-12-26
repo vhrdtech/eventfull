@@ -7,7 +7,7 @@
 //! chunk. The two never overlap: a parse starts on bytes already read. Opening a chain (piece heads, indexes and
 //! definitions read as found) counts as reads only.
 //!
-//! Counting off, each of those costs one relaxed load more; on, two clock reads and three atomic adds. Time is
+//! Counting off, each of those costs one relaxed load more; on, two clock reads and four atomic adds. Time is
 //! read from the [LiveClock] the counting was started with, so a test sets it; a set clock is read under a lock.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -18,6 +18,10 @@ use exact_units::Nanos;
 
 use crate::livelog::LiveClock;
 
+/// Bytes past the end of a file's read before within which its next read goes on: the system reads that far ahead, so
+/// such a read is no seek ([ReadTimes::jumps]).
+const READ_ON_MAX: u64 = 128 << 10;
+
 /// Counters one kind of work adds to together: each on its own cache line, so reads and parses on two threads
 /// don't share one.
 #[repr(align(64))]
@@ -26,6 +30,8 @@ struct Line {
     time: AtomicU64,
     count: AtomicU64,
     bytes: AtomicU64,
+    /// Reads that were a jump ([ReadTimes::jumps]); none for parses
+    jumps: AtomicU64,
 }
 
 impl Line {
@@ -34,6 +40,7 @@ impl Line {
             time: AtomicU64::new(0),
             count: AtomicU64::new(0),
             bytes: AtomicU64::new(0),
+            jumps: AtomicU64::new(0),
         }
     }
 
@@ -117,6 +124,9 @@ pub struct ReadTimes {
     pub read_bytes: u64,
     /// Piece file reads.
     pub reads: u64,
+    /// Those reads that did not go on within 128 KiB after the end of the file's read before: on a hard disk each
+    /// is a seek.
+    pub jumps: u64,
     /// Time parsing and decoding what was read.
     pub parse_time: Nanos<u64>,
     /// Parses and decodes.
@@ -130,6 +140,7 @@ impl ReadTimes {
             read_time: READS.time(),
             read_bytes: READS.bytes.load(Ordering::Relaxed),
             reads: READS.count.load(Ordering::Relaxed),
+            jumps: READS.jumps.load(Ordering::Relaxed),
             parse_time: PARSES.time(),
             parses: PARSES.count.load(Ordering::Relaxed),
         }
@@ -142,6 +153,7 @@ impl ReadTimes {
             read_time: self.read_time.wrapping_sub(earlier.read_time),
             read_bytes: self.read_bytes.wrapping_sub(earlier.read_bytes),
             reads: self.reads.wrapping_sub(earlier.reads),
+            jumps: self.jumps.wrapping_sub(earlier.jumps),
             parse_time: self.parse_time.wrapping_sub(earlier.parse_time),
             parses: self.parses.wrapping_sub(earlier.parses),
         }
@@ -162,15 +174,35 @@ fn now() -> Option<Duration> {
 /// A read or a parse being timed; started only while counting is on.
 pub(crate) struct Timer(Option<Duration>);
 
+/// Where the last read of a file ended: what tells a jump ([ReadTimes::jumps]).
+#[derive(Debug)]
+pub(crate) struct ReadEnd(AtomicU64);
+
+impl Default for ReadEnd {
+    /// No read yet: the first is a jump.
+    fn default() -> Self {
+        Self(AtomicU64::new(u64::MAX))
+    }
+}
+
+impl ReadEnd {
+    /// Counts the file's read of `bytes` from `offset` on that `t` was started for.
+    pub(crate) fn read(&self, t: Timer, offset: u64, bytes: usize) {
+        let before = self.0.swap(offset.saturating_add(bytes as u64), Ordering::Relaxed);
+        t.read(bytes, offset.checked_sub(before).is_none_or(|gap| gap > READ_ON_MAX));
+    }
+}
+
 impl Timer {
     pub(crate) fn start() -> Self {
         Self(now())
     }
 
-    /// Counts a read of `bytes` that took from the start to now.
-    pub(crate) fn read(self, bytes: usize) {
+    /// Counts a read of `bytes` that took from the start to now, a jump when `jumped`.
+    fn read(self, bytes: usize, jumped: bool) {
         if let Some(t) = self.elapsed() {
             READS.add_time(t);
+            READS.jumps.fetch_add(u64::from(jumped), Ordering::Relaxed);
             READS.bytes.fetch_add(bytes as u64, Ordering::Relaxed);
             READS.count.fetch_add(1, Ordering::Relaxed);
         }
@@ -208,7 +240,7 @@ mod tests {
         let before = ReadTimes::now();
         let t = Timer::start();
         ns.fetch_add(70, Ordering::Release);
-        t.read(512);
+        t.read(512, true);
         let t = Timer::start();
         ns.fetch_add(5, Ordering::Release);
         t.parse();
@@ -219,6 +251,7 @@ mod tests {
                 read_time: Nanos::new(70),
                 read_bytes: 512,
                 reads: 1,
+                jumps: 1,
                 parse_time: Nanos::new(5),
                 parses: 1
             }
