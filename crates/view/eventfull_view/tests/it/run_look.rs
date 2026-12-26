@@ -246,11 +246,9 @@ fn two_outputs_of_one_type_have_each_its_own_look() {
     let payload = bytes(&MSGS[0]);
     assert_eq!(labels(&project.decoder(&decoders, 1), &payload), ["sent 0.25"]);
     assert_eq!(labels(&project.decoder(&decoders, 2), &payload), ["got 0.25"]);
-    assert_eq!(
-        labels(&project.decoder(&decoders, 3), &payload),
-        ["got 0.25"],
-        "a track of no output: the first output's"
-    );
+    let other = project.decoder(&decoders, 3);
+    assert_eq!(other.kind(), DecoderKind::Fields, "an output that states no look");
+    assert_eq!(labels(&other, &payload).first().map(String::as_str), Some(BY_FIELD));
     let (_store, described) = project.read();
     let by_type = decoders.for_described_track(&def(&described, 1).items, &described);
     assert_eq!(labels(&by_type, &payload), ["got 0.25"], "the type alone: the first output's");
