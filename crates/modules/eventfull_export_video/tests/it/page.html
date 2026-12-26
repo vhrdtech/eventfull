@@ -30,8 +30,8 @@ const look = async name => {
   canvas.height = video.videoHeight
   const brush = canvas.getContext('2d')
   const points = []
-  // the block is at 140 in frame 30 and at 260 in frame 60
-  for (const [frame, x] of [[30, 140], [60, 260], [60, 140]]) {
+  // the block is at 140 in frame 30 and at 200 in frame 45; the film that still grows ends with frame 59
+  for (const [frame, x] of [[30, 140], [45, 200], [45, 140]]) {
     const sought = event(video, 'seeked')
     video.currentTime = (frame + 0.5) / 30
     await sought

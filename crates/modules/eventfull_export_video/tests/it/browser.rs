@@ -137,8 +137,7 @@ fn check(said: &str) {
         assert!((length - 3.0).abs() < 0.1 || name == "growing.mp4" && length > 1.9, "{said}");
         assert_eq!(size, "320x192", "{said}");
         assert!(is_colour(first, [230, 180, 40]), "{name}: the block in frame 30\n{said}");
-        // the pictures of the growing film end at frame 59: its last second is not written yet
-        assert!(name == "growing.mp4" || is_colour(second, [230, 180, 40]), "{name}: the block in frame 60\n{said}");
+        assert!(is_colour(second, [230, 180, 40]), "{name}: the block in frame 45\n{said}");
         assert!(is_colour(gone, [20, 22, 28]), "{name}: the block moved on\n{said}");
         let strengths = [data, voice].map(|strength| strength.parse::<f64>().expect("a number") > 0.2);
         assert_eq!(strengths, [true, has_voice], "{name}\n{said}");
