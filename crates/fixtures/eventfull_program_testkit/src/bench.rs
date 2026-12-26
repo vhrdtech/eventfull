@@ -59,6 +59,11 @@ impl<P> Bench<P> {
         Self { program: change(self.program), ..self }
     }
 
+    /// Lets `work` use the program, on the runtime that serves its link.
+    pub fn run<T>(&self, work: impl AsyncFnOnce(&P) -> T) -> T {
+        self.runtime.block_on(work(&self.program))
+    }
+
     /// Ends the program by `end`, and says how it ended.
     pub fn end<F: Future<Output = Ended>>(self, end: impl FnOnce(P) -> F) -> Ended {
         let Self { program, folders, runtime } = self;

@@ -158,6 +158,13 @@ impl fmt::Display for AttachError {
     }
 }
 
+/// A stream that did not open, or a call that the program's end left without an answer.
+impl From<wire_weaver::call::Error> for AttachError {
+    fn from(error: wire_weaver::call::Error) -> Self {
+        Self::Call(LinkError::of(&error))
+    }
+}
+
 impl StdError for AttachError {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         match self {

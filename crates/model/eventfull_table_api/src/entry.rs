@@ -21,8 +21,10 @@ pub enum EntryPart {
     Settings,
     /// A step's place in a menu.
     Menu,
-    /// The tables a step takes, and the columns it needs.
+    /// The tables a step takes and the columns it needs, or the tracks a pipeline takes.
     Inputs,
+    /// The tracks a pipeline gives.
+    Outputs,
     /// The settings a person draws.
     Drawn,
     /// The file extensions of a reader.
@@ -40,6 +42,7 @@ impl fmt::Display for EntryPart {
             Self::Settings => "settings groups",
             Self::Menu => "place in the menu",
             Self::Inputs => "inputs",
+            Self::Outputs => "outputs",
             Self::Drawn => "drawn settings",
             Self::Extensions => "file extensions",
             Self::Signatures => "first bytes",
