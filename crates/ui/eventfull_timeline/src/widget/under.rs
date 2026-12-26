@@ -31,7 +31,7 @@ pub struct Under {
 /// One track under an area.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UnderTrack {
-    /// The track.
+    /// The track; for the graph of a number of its items (TRK-9) the one that holds them.
     pub track: LaneTrack,
     /// The track whose lane it is drawn in: its own, or the host of an overlay lane.
     pub lane: LaneTrack,
@@ -184,7 +184,7 @@ impl Timeline {
 
     fn track_under(&self, track: LaneTrack, lane: LaneTrack, over: &Over<'_>) -> UnderTrack {
         let mut out = UnderTrack {
-            track,
+            track: self.shown.tracks.track_of(track),
             lane,
             body: !over.stretches.is_empty(),
             items: Vec::new(),

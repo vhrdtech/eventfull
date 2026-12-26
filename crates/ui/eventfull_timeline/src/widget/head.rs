@@ -321,7 +321,7 @@ impl Content<'_, '_> {
     /// The state of `t`'s lane as the store and the host say it, and whether a layer's data is missing.
     pub(super) fn lane_status(&mut self, t: LaneTrack) -> (LaneStatus, bool) {
         let missing = self.sources.badge(t).is_some_and(|b| b.tone == Tone::Missing);
-        (self.lights.status(t, self.list.statuses.get(&t)), missing)
+        (self.lights.status(self.list.tracks.track_of(t), self.list.statuses.get(&t)), missing)
     }
 
     /// The chips of the lane planned: one per layer, none for a lane of one track.

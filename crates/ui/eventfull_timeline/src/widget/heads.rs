@@ -367,7 +367,9 @@ impl Heads {
                         cut::name(ui, &row.cuts);
                     }
                     let of = lane_menu::Of::Track { facts, laid: moves(*track), writes_lock };
-                    (resp, of, actions.map(|f| f(*track)).unwrap_or_default(), name.unwrap_or_default(), kind)
+                    // the host knows the track, not a lane of one of its numbers
+                    let entries = actions.map(|f| f(tracks.track_of(*track))).unwrap_or_default();
+                    (resp, of, entries, name.unwrap_or_default(), kind)
                 }
                 LaneId::View(id) => {
                     let Some(m) = views.measured(id) else { continue };
@@ -398,7 +400,7 @@ impl Heads {
                         .max_height(room)
                         .min_scrolled_height(room)
                         .show(ui, |ui| {
-                            let status = lane.track().map(|t| lights.status(t, statuses.get(&t))).unwrap_or_default();
+                            let status = lane.track().map(|t| lights.status(tracks.track_of(t), statuses.get(&t))).unwrap_or_default();
                             let line = match &of {
                                 lane_menu::Of::Track { facts: Some(facts), .. } => notes.and_then(|f| f(facts)?.line),
                                 _ => None,

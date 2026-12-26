@@ -1482,7 +1482,7 @@ impl Timeline {
         };
         let picked = self.sources.frame(ui, theme, (&self.shown.tracks, &clocks), &self.store, |host| self.peeking(host));
         let unsaved = self.sources.unsaved.frame(ui);
-        let again = self.lights.frame(ui, self.actions.as_ref());
+        let again = self.lights.frame(ui, &self.shown.tracks, self.actions.as_ref());
         organize.heads(ui, (rect.min, &a), &|l| self.lane_name(l), (&self.lanes, layout), reached..a.slots.len());
         self.organize = organize;
         let resized = self.heads.edges(ui, (rect.min, &a, &mut self.scroll), layout);
@@ -1565,7 +1565,11 @@ impl Timeline {
             edit,
             resized,
             view_resized,
-            lane_action: lane_action.or(again).or(on_card),
+            // the host knows the track, not a lane of one of its numbers (TRK-9)
+            lane_action: lane_action
+                .or(again)
+                .or(on_card)
+                .map(|c| LaneActionChosen { track: self.shown.tracks.track_of(c.track), ..c }),
             converted,
             opened,
             selection_action: menu.action,
@@ -2624,7 +2628,7 @@ impl LaneContent for Content<'_, '_> {
         let clipped = painter.with_clip_rect(data.intersect(painter.clip_rect()));
         crate::unrecorded::names(&clipped, (data, o), self.theme, &bands, &beside.taken);
         // what a derived run being written has still to compute, over its data row (TL-243)
-        let status = self.lights.status(host, self.list.statuses.get(&host));
+        let status = self.lights.status(self.list.tracks.track_of(host), self.list.statuses.get(&host));
         status::paint_pending(painter, self.theme, (data, o), (axis, self.tiling.view), &status);
         if self.parts.len() > 1
             && let Some((part, lane)) = self.series_on(1)

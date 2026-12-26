@@ -293,6 +293,10 @@ impl TrackMenu<'_> {
 
     /// What the track holds, as an analysis takes it.
     fn holds(&self) -> Holds {
+        // a graph of the items' numbers has the shape of a series, its track holds events (TRK-9)
+        if self.laid.kind == Some(LaneKind::Graph) {
+            return Holds::Input(LaneInput::Events);
+        }
         match self.facts.map(|f| f.kind) {
             Some(TrackShape::Series { .. }) => Holds::Input(LaneInput::Samples),
             Some(TrackShape::Events { .. }) => Holds::Input(LaneInput::Events),

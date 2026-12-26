@@ -72,7 +72,7 @@ pub(crate) fn unrecorded(
     let Some(aff) = axis.anchor().same_clock(&r.clock) else { return };
     for ask in r.lanes.iter().filter(|a| a.clock.is_none() && a.track.run.is_none()) {
         let Some(facts) = tracks.stored(ask.track) else { continue };
-        if let Some((_, span)) = r.computed.iter().find(|(t, _)| *t == ask.track) {
+        if let Some((_, span)) = r.computed.iter().find(|(t, _)| *t == tracks.track_of(ask.track)) {
             recorded.clear();
             recorded.push(Recorded { from: span.start(), to: Some(span.end()) });
             eventfull_view::unrecorded::spans(recorded, within, gaps);

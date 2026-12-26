@@ -127,10 +127,11 @@ impl Timeline {
     fn band_card(&self, track: LaneTrack, mark: &UnrecordedMark, clock: &Clock) -> NoDataHit {
         // the end moves on while a run is written: the band is the one that starts here
         let stretch = (Some(mark.span.start()), None);
+        let of = self.shown.tracks.track_of(track);
         if mark.absence == Absence::NotComputed
-            && let Some(over) = self.computed.get(&track)
+            && let Some(over) = self.computed.get(&of)
         {
-            let entries = self.actions.as_ref().map(|of| of(track)).unwrap_or_default();
+            let entries = self.actions.as_ref().map(|entries| entries(of)).unwrap_or_default();
             let hit = self.hit(track, NoDataCard::not_computed(&over.text), clock, stretch);
             return NoDataHit {
                 entries: entries.into_iter().filter(|e| e.on_empty).collect(),
@@ -150,7 +151,7 @@ impl Timeline {
         let found = self.shown.empty.as_ref().filter(|j| j.ask == ask)?.ends.as_ref().ok()?;
         let near = |name: &'static str| move |at: Tick| Near { name, at };
         let around = (found.before.map(near(LAST)), found.after.map(near(NEXT)));
-        let status = self.lights.status(track, self.shown.statuses.get(&track));
+        let status = self.lights.status(self.shown.tracks.track_of(track), self.shown.statuses.get(&track));
         let run = self.shown.tracks.get(track)?.run;
         let edge = self.request.edges.iter().find(|e| e.run == run && e.clock == clock.key()).map(|e| e.at);
         let pointed = Pointed {

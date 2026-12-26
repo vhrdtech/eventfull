@@ -7,9 +7,10 @@ use egui_kittest::kittest::Queryable as _;
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
 use eventfull_samples::streams::{READING_NUMBERS, READINGS_LABEL, VOLTAGE_LABEL, reading, write_readings, write_voltages};
-use eventfull_store::Store;
+use eventfull_store::{LaneTrack, Store};
 use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::surface::Body;
+use eventfull_timeline::widget::{LaneAction, LaneActionChosen};
 use eventfull_view::lanes::Entry;
 use eventfull_view::numbers::LaneNumbers;
 use eventfull_view::{ViewState, Window};
@@ -155,4 +156,36 @@ fn a_range_selected_on_a_graph_is_of_its_track() {
     let at = |share: f32| pos2(rect.left() + rect.width() * share, rect.center().y);
     drag(&mut h, Modifiers::NONE, at(0.2), at(0.6));
     assert_eq!(h.state().view.selection().tracks(), Some([track].as_slice()), "the track the store has");
+}
+
+#[test]
+fn a_host_is_asked_for_the_track_of_a_graph() {
+    let (mut h, track) = meter();
+    let vbus = number(&h, "vbus");
+    let t = h.state_mut().timeline.as_mut().expect("timeline");
+    t.set_lane_actions(Some(Box::new(|of| {
+        vec![LaneAction {
+            id: "count".to_owned(),
+            label: format!("Count {:x}", of.track.0),
+            hover: "Counts its items".to_owned(),
+            ..LaneAction::default()
+        }]
+    })));
+    open_menu(&mut h, vbus);
+    menu_click(&mut h, &format!("Count {:x}", track.0));
+    assert_eq!(h.state().lane_actions, [LaneActionChosen { track: LaneTrack::of(track), id: "count".to_owned() }]);
+}
+
+#[test]
+fn an_area_over_a_graph_tells_the_values_of_its_track() {
+    let (h, track) = meter();
+    let vbus = number(&h, "vbus");
+    let area = lane_rect(&h, vbus).shrink(1.0);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let under = t.under_area(area, &|r| r.intersects(area));
+    let [one] = under.tracks.as_slice() else {
+        panic!("one lane: {under:?}")
+    };
+    assert_eq!((one.track, one.lane), (LaneTrack::of(track), LaneTrack::of(vbus)));
+    assert_eq!(one.values.iter().map(|v| (v.low, v.high)).collect::<Vec<_>>(), [(4.5, 5.0)]);
 }

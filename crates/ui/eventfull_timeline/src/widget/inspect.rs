@@ -43,7 +43,7 @@ impl Timeline {
             tracks: &self.shown.tracks,
             colour: &|t| self.colours.get(&t).map_or(theme.colors.ink3, |hue| theme.colors.lane(hue.colour)),
             state: &|t| {
-                let status = self.lights.status(t, self.shown.statuses.get(&t));
+                let status = self.lights.status(self.shown.tracks.track_of(t), self.shown.statuses.get(&t));
                 Some((HeadState::of(&status, false)?, status.top()?.line()))
             },
             from: info_read::From {
