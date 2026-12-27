@@ -20,6 +20,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Store::covered_of`: up to where one track of a run is written, whatever its other tracks do (TL-377).
 - `SmallLane::about`: a line of help under the value in the card (TL-377).
 - Small lanes share one reader per store: each run opens once, only changed lanes are laid out (TL-377).
+- A small lane whose lowest and highest value read the same says them once, in the middle, with the unit (TL-377).
 - The gallery shows small lanes: every state, scale and size, and 64 live lanes over one reader (TL-377).
 - The timeline draws a project on another PC without waiting: missing stretches say `loading` until their bytes come (TL-378).
 - Every lane says that the other PC is not reached, and keeps what was read on screen (TL-378).
