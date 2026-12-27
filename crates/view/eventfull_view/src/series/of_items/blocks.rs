@@ -9,13 +9,15 @@
 //! its bytes, which are read again and decoded only where they changed.
 
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{BuildHasherDefault, Hash, Hasher as _};
 use std::sync::Arc;
 
 use eventfull_store::{ItemTimes, StoreError};
 
 use crate::decode::{LayerDecoders, NumberField};
 use crate::events::{LayerReads, Part};
+
+use super::fold_hash::FoldHasher;
 
 /// Items in a block.
 pub(super) const BLOCK_ITEMS: u64 = 64;
@@ -84,6 +86,9 @@ impl Summary {
 /// A block: the index of its layer and the block's number in the run.
 type Key = (usize, u64);
 
+/// A map by [Key]: every item drawn is looked up in each layout.
+type ByKey<T> = HashMap<Key, T, BuildHasherDefault<FoldHasher>>;
+
 /// The items of a block by their place in it; None for an ordinal its run lacks.
 pub(super) type Items = Arc<[Option<Item>]>;
 
@@ -98,10 +103,10 @@ struct Single {
 /// when a layer's run or decoder changes ([Self::clear]).
 #[derive(Debug, Default)]
 pub struct NumberBlocks {
-    summaries: HashMap<Key, Summary>,
-    items: HashMap<Key, Items>,
+    summaries: ByKey<Summary>,
+    items: ByKey<Items>,
     /// By layer and ordinal.
-    singles: HashMap<Key, Single>,
+    singles: ByKey<Single>,
     /// The least and the greatest number read so far.
     known: Option<(f64, f64)>,
     /// The first range found whole, for a lane that keeps it.
@@ -159,7 +164,7 @@ impl NumberBlocks {
             return Ok(None);
         };
         let hash = reads.with_payload(o, |p| {
-            let mut h = DefaultHasher::new();
+            let mut h = FoldHasher::default();
             (p, times.start, times.flags).hash(&mut h);
             h.finish()
         })?;

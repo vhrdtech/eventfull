@@ -39,6 +39,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `StoreError::NotHere` names bytes not here yet, `StoreError::Link` a link that gave nothing; neither is damage (CORE-247).
 - `ReadView::take_missed`, `Store::arrivals` and `Store::link_error` say what reads lacked, and when to read again (CORE-247).
 - `ReadWait::read` waits for another PC until `ReadWait::end` calls the read back, and tells when it lacks bytes (CORE-247).
+- An opening asks another PC for all the blocks it knows it needs at once, not one after another (CORE-247).
 - `StoreFiles::bring_soon` brings bytes of another PC before their use; a played packet track asks for 2 s ahead (CORE-247).
 - `PacketTrackError::is_away` tells bytes of another PC not here yet from damage; `TapeFrames` reads such groups again (CORE-247).
 - `Catalogue::refresh` reads a run again once its bytes came from another PC (CORE-247).
@@ -321,6 +322,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Takes wire_weaver 0.27.0 and ww_tape 0.35.0; files stay as before (CORE-63).
 - **Breaking:** `SeriesLook::unit` and `IconTrack::unit` are a `LaneUnit` with the kind; `NumberField::symbol` is a method (TL-377).
 - A lane parses its unit once, not in each layout: small lanes take far less time per frame (TL-377).
+- Small lanes that only time moved on take turns: few are laid out per frame, the longest waiting first (TL-377).
 - `StoreFiles::follow` and `StoreFiles::map` give a `FollowChain` and a `MapTape`, so other files can implement them (CORE-247).
 - `ItemNumbers::unknown`: the gaps of a graph from items; a caller without gaps gives `&[]` (TRK-9).
 - **Breaking:** `PlayerSettings` has the new field `renew_fade` (10 ms); a literal without `..Default` needs it (TL-104).

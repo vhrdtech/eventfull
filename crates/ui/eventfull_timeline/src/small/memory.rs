@@ -22,7 +22,7 @@ use super::window::{self, Shown, SpanError};
 use super::{Extremes, LanePoint, LaneSource, LaneState, SmallLane, points, range};
 use crate::kept::Kept;
 use crate::lane::layout::{DecodersRef, LaneAsk, LaneBody, LaneFrame};
-use crate::lane::{Found, LaneReader};
+use crate::lane::{Found, Laid, LaneReader, Turn};
 use crate::theme::Theme;
 
 /// Layouts of one frame at most: the second where the first one's numbers need a wider strip.
@@ -43,6 +43,8 @@ pub(super) struct Memory {
     decoders: DecodersRef,
     track: Option<LaneTrack>,
     axis: Option<TimeAxis>,
+    /// The window its body shows; none before its first layout.
+    shown: Option<Shown>,
     /// Its layout.
     pub body: LaneBody,
     /// What it lacks, its bytes on another PC; None where it is whole (TL-378).
@@ -92,6 +94,7 @@ impl Memory {
             decoders: DecodersRef(Arc::clone(reader.decoders())),
             track: None,
             axis: None,
+            shown: None,
             body: LaneBody::default(),
             lacking: None,
             painted: Kept::default(),
@@ -236,9 +239,18 @@ impl Memory {
             let laid_out = place.painter.layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER);
             f64::from(laid_out.size().x)
         };
-        let has_moved = reader.lay_out((&ask, &value), (frame, axis), &width, &mut self.body).map_err(|e| e.to_string())?;
+        let turn = if place.pointer.is_some() { Turn::Now } else { Turn::MayWait };
+        let laid = reader
+            .lay_out((&ask, &value), (frame, axis, turn), &width, &mut self.body)
+            .map_err(|e| e.to_string())?;
+        if let (Laid::Later, Some(was)) = (laid, self.shown) {
+            // the pointer and the ages are read on the time the body shows
+            self.renew_axis(&was).map_err(|e| e.to_string())?;
+            return Ok(was);
+        }
+        self.shown = Some(shown);
         self.lacking = reader.lacking().cloned();
-        if has_moved {
+        if laid == Laid::Anew {
             self.absorb((reader.unit(track), lane.names), place, &shown);
         } else if let Some(lacking) = &self.lacking {
             // the body is an older one: what it held at the pointer was read there for another moment
