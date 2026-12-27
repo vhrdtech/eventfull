@@ -118,16 +118,29 @@ impl<P: PieceSources> ChainReader<P> {
         if is_built || list.pieces().iter().all(|p| p.stretches.is_some()) {
             return Ok(None);
         }
+        self.series_ticks_by_entries(track)
+    }
+
+    /// The ticks from the first to the last chunk of series track `track`, by their index entries: a chunk whose head doesn't
+    /// read counts too. Closed pieces that state their stretches are left out; None without another chunk.
+    pub(crate) fn series_ticks_by_entries(&self, track: TrackId) -> Result<Option<TickSpan>, StoreError> {
         let mut ends: Option<(ChunkRef, ChunkRef)> = None;
-        for n in 0..list.pieces().len() {
-            for c in self.piece_chunks(track.0, list, n)? {
-                let (first, last) = ends.get_or_insert((c, c));
-                if c.first_item < first.first_item {
-                    *first = c;
-                }
-                if c.end_item() > last.end_item() {
-                    *last = c;
-                }
+        let mut take = |c: ChunkRef| {
+            let (first, last) = ends.get_or_insert((c, c));
+            if c.first_item < first.first_item {
+                *first = c;
+            }
+            if c.end_item() > last.end_item() {
+                *last = c;
+            }
+        };
+        if let Some(held) = self.chunks.get(&track.0) {
+            // in order of their items
+            held.first().into_iter().chain(held.last()).for_each(|c| take(*c));
+        }
+        if let Some(list) = self.paged.get(&track.0) {
+            for (n, _) in list.pieces().iter().enumerate().filter(|(_, p)| p.stretches.is_none()) {
+                self.piece_chunks(track.0, list, n)?.into_iter().for_each(&mut take);
             }
         }
         Ok(ends.and_then(|(a, b)| TickSpan::new(Tick(a.first_tick), Tick(b.last_tick.saturating_add(1)))))

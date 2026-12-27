@@ -688,3 +688,82 @@ fn a_close_without_room_for_what_was_written_fails() {
         assert!(closed.is_err(), "the edit is not in the file");
     }
 }
+
+/// A base with a series run of three times `values` samples and an overlay with a run of `values` over it, from the same
+/// tick on: their runs, and the overlay's path.
+fn series_over_series(root: &Path, values: i32) -> (RunId, RunId, PathBuf) {
+    let options = || StoreOptions { project: never(), ..StoreOptions::deterministic() };
+    let shown = |store: Store, seed: u64, values: i32| {
+        let run = long_run(store.project(), seed, values);
+        // another run of the series, shown nowhere: the index states no stretches of either, their chunks' heads do
+        long_run(store.project(), 10 + seed, 1000);
+        store.close().expect("closed");
+        run
+    };
+    let show = |path: &Path, run: RunId| {
+        let store = Store::open(path, options()).expect("a store");
+        store.put(run, &[id(&voltage())], None, Aborted::Refuse).expect("put");
+        store.close().expect("closed");
+    };
+    let (base, over) = (common::project_path(root), root.join("over.wwt"));
+    let below = shown(Store::open(&base, options()).expect("the base"), 1, 3 * values);
+    show(&base, below);
+    let on = crate::overlay::base_read(root);
+    let above = shown(Store::open_on(&over, options(), on).expect("an overlay"), 2, values);
+    show(&over, above);
+    (below, above, over)
+}
+
+/// The chunks of the series of run `run` in the project at `path`, each with where its block starts in the file.
+fn series_chunks(path: &Path, run: RunId) -> Vec<(eventfull_store::ChunkRef, usize)> {
+    let r = eventfull_store::RunReader::open(path, run, eventfull_store::ReadMode::Prefix).expect("the run opens");
+    let spans = common::piece_spans(path);
+    let at = |c: &eventfull_store::ChunkRef| spans[c.piece].start + usize::try_from(c.offset).expect("small");
+    r.events.chunks(id(&voltage())).expect("chunks").iter().map(|c| (*c, at(c))).collect()
+}
+
+/// The runs that own the ticks of `chunk` in the project at `path`, in order, of which byte `at` is changed.
+fn owners_with_damage(path: &Path, chunk: &eventfull_store::ChunkRef, at: usize) -> Vec<Option<RunId>> {
+    let mut bytes = std::fs::read(path).expect("the file");
+    bytes[at] ^= 0x10;
+    let bad = path.with_file_name("bad.wwt");
+    std::fs::write(&bad, bytes).expect("written");
+    let store = Store::open_read(&bad, StoreOptions::deterministic(), Follow::OnRefresh).expect("a store");
+    let track = store.timeline().expect("a timeline").track(id(&voltage())).expect("the track");
+    let ticks = TickSpan::new(Tick(chunk.first_tick), Tick(chunk.last_tick)).expect("ordered");
+    let owners = track.coverage(ticks).iter().map(|c| c.owner.map(|o| o.run)).collect();
+    owners
+}
+
+/// A chunk of a series whose head does not read still counts in its layer's reach: its ticks show nothing, never the layer
+/// below, whose samples would pass for the layer's own. So it is in a run closed, and in one still written.
+#[test]
+fn a_series_chunk_that_does_not_read_hides_the_layer_below() {
+    const VALUES: i32 = 600_000;
+    // in the head of a chunk, after its block's
+    const HEAD: usize = 70;
+    let root = tempfile::tempdir().expect("scratch");
+    let (below, above, path) = series_over_series(root.path(), VALUES);
+    let chunks = series_chunks(&path, above);
+    assert_eq!(chunks.len(), 3, "{chunks:?}");
+    for (n, (chunk, at)) in chunks.iter().enumerate() {
+        assert_eq!(owners_with_damage(&path, chunk, at + HEAD), [Some(above)], "chunk {n}, not {below:?}");
+        let bad = path.with_file_name("bad.wwt");
+        let r = eventfull_store::RunReader::open(&bad, above, eventfull_store::ReadMode::Prefix).expect("the run opens");
+        let (_, damage) = r.events.series_timeline(id(&voltage())).expect("reads");
+        // the head of a chunk that goes on is read with its samples
+        assert_eq!(damage.len(), usize::from(chunk.grid_start), "chunk {n} is named: {damage:?}");
+    }
+
+    let store = Store::open(&path, StoreOptions { project: never(), ..StoreOptions::deterministic() }).expect("opened");
+    let w = store.reopen(above, RunOptions::deterministic()).expect("reopened");
+    let mut s = w.series(w.track_number(id(&voltage())).expect("its track")).expect("its writer");
+    s.continue_grid().expect("goes on");
+    let noise = (0..VALUES).map(|v| v.wrapping_mul(0x9E37_79B1_u32.cast_signed()));
+    s.push_samples(&noise.collect::<Vec<_>>()).expect("samples");
+    s.seal().expect("sealed");
+    store.project().flush().expect("flushed");
+    for (n, (chunk, at)) in chunks.iter().enumerate() {
+        assert_eq!(owners_with_damage(&path, chunk, at + HEAD), [Some(above)], "chunk {n} of a run still written");
+    }
+}

@@ -58,7 +58,13 @@ impl SeriesAt {
             (Some(extent), OnceLock::new())
         } else {
             let (timeline, _) = chain.series_timeline(track).ok()?;
-            (series_extent(&timeline), OnceLock::from(timeline))
+            // a chunk whose head does not read is in no stretch: its ticks stay the layer's
+            let (a, b) = (series_extent(&timeline), chain.series_ticks_by_entries(track).ok()?);
+            let extent = match (a, b) {
+                (Some(a), Some(b)) => Some(a.hull(b)),
+                (a, b) => a.or(b),
+            };
+            (extent, OnceLock::from(timeline))
         };
         Some(Self {
             number: def.number.get(),
