@@ -10,8 +10,12 @@
 //! removals of a writer name the file system's paths themselves.
 //!
 //! What the process keeps per file (indexes, verdicts) it keeps by [FileStat::id], so files of two implementations are
-//! never taken for one another ([Volume]). An error of a link is no damage: an implementation puts its cause in the
-//! [io::Error] of the error it gives ([io::Error::get_ref] finds it again).
+//! never taken for one another ([Volume]).
+//!
+//! Files of another PC may lack bytes. A read waits for them, or answers at once inside [ReadView::read]. An implementation
+//! says so with [NotHere], and with [LinkError] when the other PC gives nothing, in the [io::Error] of the error it
+//! gives. The store answers [StoreError::NotHere](crate::StoreError::NotHere) and
+//! [StoreError::Link](crate::StoreError::Link) then, and keeps neither as damage.
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -24,10 +28,19 @@ use ww_tape_fs::follow::{ChainFollower, FollowError, FollowFrom, FollowOptions};
 use ww_tape_fs::mapped::{MapError, MappedTape};
 use ww_tape_fs::{FileSource, FsError};
 
+pub(crate) mod away;
+mod grown;
 #[cfg(feature = "fakes")]
 mod moved;
+mod view;
+
+pub use away::{LinkError, NotHere};
+pub use grown::FollowChain;
+#[cfg(any(unix, windows))]
+pub use grown::{MapChunk, MapTape};
 #[cfg(feature = "fakes")]
 pub use moved::MovedFiles;
+pub use view::{ReadView, SourceView};
 
 /// The paths of a folder, each read as it is asked for.
 pub type Listing<'a> = Box<dyn Iterator<Item = io::Result<PathBuf>> + 'a>;
@@ -132,16 +145,27 @@ pub trait StoreFiles: core::fmt::Debug + Send + Sync {
     /// `path` as every path to the same file reads: whole, no link in it.
     fn canonical(&self, path: &Path) -> io::Result<PathBuf>;
 
-    /// Follow the chain at `path` as `options` say, from `from` on when given. Its [wake](ChainFollower::wake) waits for a
+    /// Follow the chain at `path` as `options` say, from `from` on when given. Its [wake](FollowChain::wake) waits for a
     /// change of the files.
-    fn follow(&self, path: &Path, options: FollowOptions, from: Option<FollowFrom>) -> Result<ChainFollower, FollowError>;
+    fn follow(&self, path: &Path, options: FollowOptions, from: Option<FollowFrom>) -> Result<Box<dyn FollowChain>, FollowError>;
 
     /// The tape in the file at `path`, mapped.
     #[cfg(any(unix, windows))]
-    fn map(&self, path: &Path) -> Result<MappedTape, MapError>;
+    fn map(&self, path: &Path) -> Result<Box<dyn MapTape>, MapError>;
 
     /// What these files are, for a person: "the file system".
     fn name(&self) -> &'static str;
+
+    /// A number that changes whenever bytes came or the files changed at another PC: what met [NotHere] is read again
+    /// once it differs. Always 0 for files that are never away.
+    fn arrivals(&self) -> u64 {
+        0
+    }
+
+    /// Why the PC that holds the files is not reached; None while it is, and for files of this PC.
+    fn link_error(&self) -> Option<LinkError> {
+        None
+    }
 
     /// Whether the paths are this PC's file system's own: a project opened to write is written there.
     fn is_file_system(&self) -> bool {
@@ -243,16 +267,16 @@ impl StoreFiles for FileSystem {
         std::fs::canonicalize(path)
     }
 
-    fn follow(&self, path: &Path, options: FollowOptions, from: Option<FollowFrom>) -> Result<ChainFollower, FollowError> {
-        match from {
-            Some(from) => ChainFollower::from_checkpoint(path, options, from),
-            None => ChainFollower::new(path, options),
-        }
+    fn follow(&self, path: &Path, options: FollowOptions, from: Option<FollowFrom>) -> Result<Box<dyn FollowChain>, FollowError> {
+        Ok(Box::new(match from {
+            Some(from) => ChainFollower::from_checkpoint(path, options, from)?,
+            None => ChainFollower::new(path, options)?,
+        }))
     }
 
     #[cfg(any(unix, windows))]
-    fn map(&self, path: &Path) -> Result<MappedTape, MapError> {
-        MappedTape::open(path)
+    fn map(&self, path: &Path) -> Result<Box<dyn MapTape>, MapError> {
+        Ok(Box::new(MappedTape::open(path)?))
     }
 
     fn name(&self) -> &'static str {

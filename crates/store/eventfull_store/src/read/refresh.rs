@@ -614,7 +614,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
                 };
                 let bytes = match next {
                     Ok(bytes) => bytes,
-                    Err(FileError::Io(e)) => return Err(StoreError::Read(Box::new(e))),
+                    Err(FileError::Io(e)) => return Err(StoreError::read(e)),
                     Err(FileError::Cut { why: Cut::Truncated { .. }, .. }) => break Walked::Waiting { bad: false },
                     Err(FileError::Cut { .. }) => break Walked::Waiting { bad: true },
                     Err(_) => break Walked::Unexpected,

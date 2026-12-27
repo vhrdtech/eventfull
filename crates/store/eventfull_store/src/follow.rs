@@ -1,9 +1,9 @@
 //! Following a project file another process writes: [ProjectFollower], the reader of a store open to read
 //! ([Store::open_read](crate::Store::open_read)).
 //!
-//! One [ChainFollower] walks the project file as it grows and hands out each block once it checks, in file order,
+//! One [ChainFollower](ww_tape_fs::follow::ChainFollower) walks the project file as it grows and hands out each block once it checks, in file order,
 //! never one a resume of the writer may still take back. Each block goes to whose it is, by the owner its track's
-//! definition names, as [ChainFollower::track_of] tells owners apart:
+//! definition names, as [ChainFollower::track_of](ww_tape_fs::follow::ChainFollower::track_of) tells owners apart:
 //!
 //! - entries, of the project track and of every run's facts track, are applied to the project's model in file order
 //!   ([ProjectInner::apply_followed]): runs begun, closed or reopened, puts and withdrawals;
@@ -55,13 +55,13 @@ use shrink_wrap::prelude::*;
 use ww_tape::index::IndexEntry;
 use ww_tape::piece::PieceHeadBlock;
 use ww_tape::{Block, BlockKind, Cut, DescribeOwned, OwnerId, PieceTapes, RecordTrack, TrackKindOwned};
-use ww_tape_fs::follow::{ChainFollower, FollowError, FollowOptions, FollowStart, FollowWake, Followed};
+use ww_tape_fs::follow::{ChainWake, FollowError, FollowOptions, FollowStart, Followed};
 
 use crate::clock_graph::RunClocks;
 use crate::describe::{Described, Passed, TrackOwner, track_def_id};
 use crate::error::{Refused, StoreError};
 use crate::file_hold::Hold;
-use crate::files::{FileId, StoreFiles};
+use crate::files::{FileId, FollowChain, ReadView, StoreFiles};
 use crate::live::{ChunkList, ChunkLoc, OpenChunk, PieceHome, PieceLoc, RunSnapshot, TrackSnapshot};
 use crate::livelog::{LIVE_LOG_TRACK, LogReader};
 use crate::project::ProjectInner;
@@ -155,7 +155,7 @@ fn piece_loc(last: &mut Option<Arc<PieceLoc>>, (run, chain): (RunId, u64), home:
 
 /// Where `chain`, reading piece `piece` of `home`, whose files are of `files`, stopped: at damage, the rest of the piece's file from `end`, the
 /// end of the last block handed out; at a block being written or the end, nothing.
-fn stopped_at(files: &dyn StoreFiles, chain: &ChainFollower, home: &PieceHome, piece: u64, end: u64) -> Result<Vec<Damage>, StoreError> {
+fn stopped_at(files: &dyn StoreFiles, chain: &dyn FollowChain, home: &PieceHome, piece: u64, end: u64) -> Result<Vec<Damage>, StoreError> {
     Ok(match chain.stopped() {
         None | Some(Cut::Truncated { .. }) => Vec::new(),
         Some(_) => {
@@ -186,7 +186,7 @@ struct StreamFollow {
     through: Arc<dyn StoreFiles>,
     /// The stream file
     home: PieceHome,
-    chain: ChainFollower,
+    chain: Box<dyn FollowChain>,
     /// The file's own definitions: which tracks its chunks are of
     described: Described,
     /// The sequence number of the piece read now, as its head names it
@@ -272,7 +272,7 @@ impl StreamFollow {
             let f = match self.chain.try_next() {
                 Ok(Some(f)) => f,
                 Ok(None) => break,
-                Err(FollowError::Io(e)) => return Err(StoreError::Read(Box::new(e))),
+                Err(FollowError::Io(e)) => return Err(StoreError::read(e)),
                 Err(_) => {
                     *passed += 1;
                     continue;
@@ -303,7 +303,7 @@ impl StreamFollow {
         if let Some(refused) = self.described.refused() {
             return Err(StoreError::Refused(refused));
         }
-        let damage = stopped_at(&*self.through, &self.chain, &self.home, self.piece, self.end)?;
+        let damage = stopped_at(&*self.through, &*self.chain, &self.home, self.piece, self.end)?;
         if damage != self.damage {
             self.damage = damage;
             changed = true;
@@ -595,7 +595,7 @@ pub(crate) struct ProjectFollower {
     files: PathBuf,
     /// How often a wait looks again at least
     poll: Duration,
-    chain: ChainFollower,
+    chain: Box<dyn FollowChain>,
     project: Arc<ProjectInner>,
     /// The project's owner: of its pieces, and of the tracks defined with no owner
     owner: OwnerId,
@@ -849,8 +849,8 @@ impl ProjectFollower {
         Ok(())
     }
 
-    /// A wait for the project file to change, without the follower ([ChainFollower::wake]).
-    pub(crate) fn wake(&self) -> FollowWake {
+    /// A wait for the project file to change, without the follower ([FollowChain::wake]).
+    pub(crate) fn wake(&self) -> Box<dyn ChainWake> {
         self.chain.wake()
     }
 
@@ -896,7 +896,7 @@ impl ProjectFollower {
     /// handed out still, or a chunk passed over.
     fn failed(&mut self, e: FollowError) -> Result<(), StoreError> {
         if let FollowError::Io(e) = e {
-            return Err(StoreError::Read(Box::new(e)));
+            return Err(StoreError::read(e));
         }
         self.passed += 1;
         Ok(())
@@ -977,7 +977,7 @@ impl ProjectFollower {
                 }
                 BlockKind::Records | BlockKind::KeyedPuts => {
                     buf.resize(e.len as usize, 0);
-                    ww_tape::ByteSource::read_at(&*src, offset, &mut buf).map_err(|e| StoreError::Read(Box::new(e)))?;
+                    ww_tape::ByteSource::read_at(&*src, offset, &mut buf).map_err(StoreError::read)?;
                     match Block::read(&buf) {
                         Ok(b) => self.records(&b, part, out),
                         Err(_) => self.passed += 1,
@@ -997,7 +997,8 @@ impl ProjectFollower {
         }
         // the walk goes on in the piece it reads
         let piece = self.piece;
-        let taken = (|| {
+        // the walk can't come back to this block, so it waits for the bytes here, whichever thread it is on
+        let taken = ReadView::waiting(|| {
             // the project file before the block taken now; in a folder, each piece file held up to the one read now
             let files: Vec<(PathBuf, u64)> = match &self.home {
                 PieceHome::Folder(folder) => folder
@@ -1030,7 +1031,7 @@ impl ProjectFollower {
                 self.take_indexed((index, files), &owned, Part::Data(&one), out)?;
             }
             Ok::<_, StoreError>(true)
-        })();
+        });
         self.piece = piece;
         if !matches!(taken, Ok(true)) {
             // a read that failed leaves the run as the walk found it, with the definitions every run takes
@@ -1274,7 +1275,7 @@ impl ProjectFollower {
 
     /// Where the walk stopped now: at damage, the rest of the file; at a block being written or the end, nothing.
     fn note_damage(&mut self, out: &mut Refreshed) -> Result<(), StoreError> {
-        let damage = stopped_at(&**self.project.through(), &self.chain, &self.home, self.piece, self.end)?;
+        let damage = stopped_at(&**self.project.through(), &*self.chain, &self.home, self.piece, self.end)?;
         if damage != self.damage {
             self.damage = damage;
             out.damage = true;
@@ -1355,7 +1356,7 @@ fn stream_seed(through: &Arc<dyn StoreFiles>, path: &Path) -> Option<(ww_tape_fs
 /// A follower's error as the store's.
 pub(crate) fn follow_error(e: FollowError) -> StoreError {
     match e {
-        FollowError::Io(e) => StoreError::Read(Box::new(e)),
-        other => StoreError::Read(Box::new(other)),
+        FollowError::Io(e) => StoreError::read(e),
+        other => StoreError::read(other),
     }
 }

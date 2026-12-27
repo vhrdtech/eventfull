@@ -1477,11 +1477,20 @@ checked against the code on 3 Dec 2026.
   - The projects a store references, their copies, stream files, piece files, the check and `Measure` go through the same files.
   - A project is written on the file system alone: `Store::open` and `Store::memory` over others are refused (`Refused::NotWritable`).
   - What the process keeps per file goes by `FileId`, so the files of two implementations are never confused.
-  - An implementation puts its own cause into the `io::Error` it gives.
-  - Open: the store keeps any read error of a link as it keeps one of a disk. `eventfull_query` asks the file system for the
-    sizes it shows.
+  - An implementation puts its own cause into the `io::Error` it gives (CORE-247).
+  - Open: `eventfull_query` asks the file system for the sizes it shows.
   - Where: `eventfull_store/src/files/mod.rs`, `sources.rs`; `eventfull_packets/src/read.rs`.
   - Tested: `eventfull_store/tests/it/store_files.rs`, `eventfull_packets/tests/it/follow.rs`.
+- 🚧 **CORE-247 remote-store**
+  - `RemoteStoreFiles` gives a store the files of a folder on another PC, kept in a block cache: `Store::open_read` opens,
+    follows and maps a project there, the projects it references in the folder included.
+  - A read waits for its bytes, for a time the caller sets. Inside `ReadView::read` it answers at once.
+  - Bytes that are not here yet are `StoreError::NotHere` with their range, an error of the link is `StoreError::Link`.
+    Neither is damage and neither is kept: the same read asks again.
+  - A file replaced at the other PC has another `FileId`, one that grows keeps its own.
+  - `StoreFiles::arrivals` changes when bytes came; `StoreFiles::link_error` says why the other PC is not reached.
+  - A crate of its own: the seam (CORE-246) needs nothing more, and `eventfull_store` takes no new dependency.
+  - Where: `eventfull_remote_store`; `eventfull_store/src/files/away.rs`, `view.rs`, `grown.rs`.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

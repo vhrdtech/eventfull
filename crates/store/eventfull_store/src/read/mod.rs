@@ -421,7 +421,11 @@ impl<E: core::fmt::Debug> core::fmt::Display for SourceFailure<E> {
     }
 }
 
-impl<E: core::fmt::Debug> std::error::Error for SourceFailure<E> {}
+impl<E: core::fmt::Debug + 'static> std::error::Error for SourceFailure<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        crate::files::away::as_error(&self.0)
+    }
+}
 
 /// An [std::io::Read] over a [ByteSource] from its start.
 struct SourceRead<'s, S: ?Sized> {
@@ -455,12 +459,12 @@ pub(crate) fn read_err<E: core::fmt::Debug + Send + Sync + 'static>(e: ww_tape::
         {
             StoreError::Refused(r)
         }
-        e => StoreError::Read(Box::new(e)),
+        e => StoreError::read(e),
     }
 }
 
 fn source_err<E: core::fmt::Debug + Send + Sync + 'static>(e: E) -> StoreError {
-    StoreError::Read(Box::new(SourceFailure(e)))
+    StoreError::read(SourceFailure(e))
 }
 
 /// What pass one found of a piece in [ReadMode::Prefix]: its index entries and the definitions in force at its end.
@@ -909,9 +913,9 @@ impl<P: PieceSources> ChainReader<P> {
                         last_chunk = None;
                         continue;
                     }
-                    Err(FileError::Io(e)) => return Err(StoreError::Read(Box::new(e))),
+                    Err(FileError::Io(e)) => return Err(StoreError::read(e)),
                     Err(FileError::Cut { .. }) => break,
-                    Err(e) => return Err(StoreError::Read(Box::new(e))),
+                    Err(e) => return Err(StoreError::read(e)),
                 };
                 last_chunk = None;
                 let block = Block::read(&bytes).or_else(|_| Block::salvage(&bytes)).map_err(StoreError::Block)?;

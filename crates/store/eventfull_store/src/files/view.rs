@@ -1,0 +1,123 @@
+//! Whether a read waits for bytes that are not on this PC: [ReadView].
+//!
+//! A read waits by default: an opening, a player and an export do, each on a thread that may wait. What draws reads
+//! inside [ReadView::read] instead. Every read of the store on that thread then answers at once, whichever reader, cache or
+//! timeline it goes through, and gives [NotHere](super::NotHere) for bytes that are not here. They are asked for in the
+//! background, for that view.
+//!
+//! The choice goes with the thread and not with a reader, because the readers of a store share the runs they opened: one
+//! run's index serves a lane that must not wait and an export that does. Files of this PC answer from the disk either way.
+
+use std::any::Any;
+use std::cell::RefCell;
+use std::sync::{Arc, Mutex};
+
+use crate::sync::Guarded;
+
+/// A part of the screen that reads without waiting, such as a lane.
+///
+/// Its clones are the same view. What it asked for is fetched before what a waiting read needs, and no longer once the
+/// last clone is dropped.
+#[derive(Clone, Default)]
+pub struct ReadView(Arc<Mutex<Vec<(u64, Arc<dyn SourceView>)>>>);
+
+/// What an implementation of [StoreFiles](super::StoreFiles) keeps of a [ReadView]: what the view asked its files for.
+pub trait SourceView: Any + Send + Sync {
+    /// The view shows something else now ([ReadView::renew]).
+    fn renew(&self);
+}
+
+thread_local! {
+    // spirit-level: allow(static-interior-mutability) which view the thread reads for; set by [ReadView::read] alone, for as long as it runs
+    static READS_FOR: RefCell<Option<ReadView>> = const { RefCell::new(None) };
+}
+
+/// Puts back the view the thread read for before, also when a read panics.
+struct Before(Option<ReadView>);
+
+impl Drop for Before {
+    fn drop(&mut self) {
+        READS_FOR.set(self.0.take());
+    }
+}
+
+impl ReadView {
+    /// A view that asked for nothing yet.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Run `f`, whose reads on this thread never wait for another PC.
+    ///
+    /// A read of bytes that are not here gives [StoreError::NotHere](crate::StoreError::NotHere) and asks for them. Reads
+    /// that `f` makes on other threads wait as ever.
+    pub fn read<R>(&self, f: impl FnOnce() -> R) -> R {
+        let _before = Before(READS_FOR.replace(Some(self.clone())));
+        f()
+    }
+
+    /// Run `f`, whose reads on this thread wait, also inside [Self::read].
+    pub(crate) fn waiting<R>(f: impl FnOnce() -> R) -> R {
+        let _before = Before(READS_FOR.replace(None));
+        f()
+    }
+
+    /// The view shows something else now, such as after a jump: what it asked for and did not get is not fetched, unless
+    /// it asks again.
+    pub fn renew(&self) {
+        let asked: Vec<_> = self.0.held("no panic holds a view's files").iter().map(|(_, v)| Arc::clone(v)).collect();
+        for view in asked {
+            view.renew();
+        }
+    }
+
+    /// The view this thread reads for; None where its reads wait. What an implementation of
+    /// [StoreFiles](super::StoreFiles) asks at each read.
+    pub fn current() -> Option<Self> {
+        READS_FOR.with_borrow(Clone::clone)
+    }
+
+    /// What the files numbered `files` ([Volume::Other](super::Volume::Other)) keep of this view, made by `make` when
+    /// they keep nothing yet.
+    pub fn of_files(&self, files: u64, make: impl FnOnce() -> Arc<dyn SourceView>) -> Arc<dyn SourceView> {
+        let mut kept = self.0.held("no panic holds a view's files");
+        if let Some((_, view)) = kept.iter().find(|(of, _)| *of == files) {
+            return Arc::clone(view);
+        }
+        let view = make();
+        kept.push((files, Arc::clone(&view)));
+        view
+    }
+}
+
+impl core::fmt::Debug for ReadView {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ReadView").finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn same(a: &ReadView, b: Option<&ReadView>) -> bool {
+        b.is_some_and(|b| Arc::ptr_eq(&a.0, &b.0))
+    }
+
+    /// The view holds for the reads inside, the one around it again after, and no other thread sees it.
+    #[test]
+    fn a_view_lasts_as_long_as_its_reads() {
+        let (outer, inner) = (ReadView::new(), ReadView::new());
+        assert!(ReadView::current().is_none());
+        outer.read(|| {
+            assert!(same(&outer, ReadView::current().as_ref()));
+            inner.read(|| assert!(same(&inner, ReadView::current().as_ref())));
+            assert!(same(&outer, ReadView::current().as_ref()));
+            ReadView::waiting(|| assert!(ReadView::current().is_none()));
+            std::thread::scope(|s| {
+                s.spawn(|| assert!(ReadView::current().is_none()));
+            });
+        });
+        assert!(ReadView::current().is_none());
+    }
+}
