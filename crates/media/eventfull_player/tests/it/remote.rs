@@ -272,6 +272,8 @@ fn it_waits_says_so_and_goes_on() {
     let (far, mut r) = far();
     let mut view = view_of_media();
     view.transport_mut().set_source(PlaySource::Host);
+    // the player follows the transport it drives, which plays too
+    view.transport_mut().play(Speed::FORWARD);
     r.player.play(Speed::FORWARD);
     r.plays_past(1.0);
     assert_eq!(r.player.waiting(), None, "what is here plays");

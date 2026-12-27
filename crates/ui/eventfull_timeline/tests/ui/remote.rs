@@ -137,15 +137,17 @@ fn lane(h: &Harness<'_, State>, track: TrackId) -> SeriesLane {
     }
 }
 
-/// The other PC never answers: the whole widget is laid out and drawn, with the pointer over it, through jumps and zooms,
+/// The other PC answers no more: the whole widget is laid out and drawn, with the pointer over it, through jumps and zooms,
 /// and no read of it waited. It says what it lacks, and once at rest it asks for no frame.
 #[test]
 fn nothing_drawn_waits_for_a_pc_that_never_answers() {
     let b = both();
     let mut h = b.far();
+    // what the first frames asked for is here before the gate shuts: that of [THERE] is not among it
+    b.complete(&mut h);
     b.home.shut();
     let given = b.home.given().len();
-    for window in [HERE, THERE, (0.0, 100.0), (69.0, 2.0), HERE] {
+    for window in [HERE, THERE, (0.0, 100.0), HERE, (69.0, 2.0), THERE] {
         show(&mut h, window);
         rest(&mut h);
         for y in [10.0, 40.0, 120.0, 240.0, 400.0, 690.0] {
@@ -169,7 +171,9 @@ fn nothing_drawn_waits_for_a_pc_that_never_answers() {
 fn a_lane_completes_as_its_bytes_come() {
     let b = both();
     let mut h = b.far();
+    b.complete(&mut h);
     b.home.shut();
+    show(&mut h, THERE);
     rest(&mut h);
     assert_eq!(lacks(&h, b.track), Some(Missed::NotHere));
     let (tell, told) = channel();
@@ -178,7 +182,7 @@ fn a_lane_completes_as_its_bytes_come() {
     b.home.open_gate();
     told.recv_timeout(LONG).expect("the bytes that came ask for a frame");
     b.complete(&mut h);
-    assert_eq!(lane(&h, b.track), b.local(HERE), "the lane over the files of this PC");
+    assert_eq!(lane(&h, b.track), b.local(THERE), "the lane over the files of this PC");
 }
 
 /// A lost link leaves what is drawn, a place not read yet says that the other PC is not reached, and once it is back the
