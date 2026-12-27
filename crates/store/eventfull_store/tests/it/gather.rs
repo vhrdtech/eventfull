@@ -767,6 +767,64 @@ fn a_question_of_undo_in_a_project_open_to_read_reads_nothing() {
     assert_eq!((reads(), next), (opened, None));
 }
 
+/// Projects that rest on another or reference one are gathered too, by a close and on their own, nothing of the other written.
+#[test]
+fn a_project_over_others_is_gathered() {
+    use crate::overlay::{base_read, files, starts_and_runs, write};
+    let dir = tempfile::tempdir().expect("scratch");
+    let options = |project: ProjectOptions| StoreOptions { project, ..StoreOptions::deterministic() };
+    let base = common::project_path(dir.path());
+    let store = Store::open(&base, options(never())).expect("the base");
+    let old = write(&store, 1, &(0..20).collect::<Vec<_>>());
+    let track = crate::live::track_id();
+    store.put(old, &[track], None, Aborted::Refuse).expect("put");
+    store.close().expect("closed");
+    let before = files(dir.path());
+
+    let over = dir.path().join("over.wwt");
+    let store = Store::open_on(&over, options(never()), base_read(dir.path())).expect("an overlay");
+    let new = write(&store, 2, &(5..10).collect::<Vec<_>>());
+    store.put(new, &[track], None, Aborted::Refuse).expect("put");
+    let want = starts_and_runs(&store.timeline().expect("a timeline"));
+    store.close().expect("closed");
+
+    let shown = |path: &Path| {
+        let store = Store::open(path, options(never())).expect("opened");
+        let shown = starts_and_runs(&store.timeline().expect("a timeline"));
+        store.close().expect("closed");
+        shown
+    };
+    assert_eq!(ProjectFile::gather_at(&over, always()).expect("gathered"), Gathered::Done);
+    assert_eq!(shown(&unread(&over, "over-gathered.wwt")), want);
+    let checked = check(&over, &StoreOptions::deterministic()).expect("checked");
+    assert_eq!(checked.verdict(), Verdict::Whole, "{checked:?}");
+    let store = Store::open_on(&over, options(always()), base_read(dir.path())).expect("opened");
+    write(&store, 3, &[30]);
+    let closed = store.close_told().expect("closed");
+    assert!(matches!(closed.gathered, Some(Ok(Gathered::Done))), "{closed:?}");
+    assert_eq!(shown(&over), want);
+    assert_eq!(files(dir.path()).get(&base), before.get(&base), "nothing of the base is written");
+
+    let lib = tempfile::tempdir().expect("scratch");
+    let (x, run) = crate::references::project_with(&lib.path().join("x.wwt"), 1, &(0..20).collect::<Vec<_>>());
+    let path = lib.path().join("p.wwt");
+    let own = crate::references::own_id();
+    let p = Store::open(
+        &path,
+        StoreOptions {
+            project: ProjectOptions { gather: never().gather, ..own.project.clone() },
+            ..own
+        },
+    )
+    .expect("created");
+    p.refer(x, "x.wwt", false).expect("a reference");
+    p.put_from(x, run, &[track], None, Aborted::Refuse).expect("put");
+    let want = starts_and_runs(&p.timeline().expect("a timeline"));
+    p.close().expect("closed");
+    assert_eq!(ProjectFile::gather_at(&path, always()).expect("gathered"), Gathered::Done);
+    assert_eq!(shown(&path), want);
+}
+
 /// A base with a series run of three times `values` samples and an overlay with a run of `values` over it, from the same
 /// tick on: their runs, and the overlay's path.
 fn series_over_series(root: &Path, values: i32) -> (RunId, RunId, PathBuf) {

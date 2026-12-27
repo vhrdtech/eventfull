@@ -373,22 +373,29 @@ impl ProjectFile {
     ///
     /// Where nothing is gained it only reads what an opening reads, and leaves the file's bytes as they were. A project in
     /// a folder of pieces is opened from its newest piece file already.
+    ///
+    /// The projects it rests on or references are found as [Store::open](crate::Store::open) finds them, by the paths recorded
+    /// and among the files beside it; nothing of them is written. One that only a host's
+    /// [Finder](crate::references::Finder) finds is an error here: such a project is gathered by the close of its store.
     pub fn gather_at(path: &Path, options: ProjectOptions) -> Result<Gathered, StoreError> {
         let files = FileSystem::shared();
         let stat = files.stat(path).map_err(crate::error::io("looking at the project file", path))?;
         if files.is_dir(path) || stat.len < options.gather.bytes_min.get() {
             return Ok(Gathered::NothingToDo);
         }
-        let Some(read) = super::read_model(&files, path, None, ReadFor::Writing)? else {
+        let of_store = crate::StoreOptions::new(options.clone());
+        let registry = crate::references::Registry::new(&of_store, crate::Follow::OnRefresh);
+        let resolver = crate::references::Resolver::root(registry, path)?;
+        let Some(read) = super::read_model(&files, path, Some(&*resolver), ReadFor::Writing)? else {
             return Ok(Gathered::NothingToDo);
         };
-        if read.model.state.runs.values().any(|r| !r.is_closed()) {
+        if read.model.state.runs.iter().any(|(run, r)| !r.is_closed() && !read.model.is_foreign(*run)) {
             return Ok(Gathered::RunOpen);
         }
         if read.gain.is_some_and(|gain| !options.gather.is_due(gain.passed, gain.held)) {
             return Ok(Gathered::NothingToDo);
         }
-        let project = match Self::open(path, options) {
+        let project = match Self::open_resolved(path, options, None, resolver) {
             Ok(project) => project,
             Err(e) if e.is_locked() => return Ok(Gathered::BeingWritten),
             Err(e) => return Err(e),
