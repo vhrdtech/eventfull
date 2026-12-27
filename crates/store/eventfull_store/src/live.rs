@@ -10,7 +10,7 @@
 //! no lock of the writer: sealed chunks are read from their pieces through a [ChunkCache], which checks each chunk
 //! once and keeps it parsed.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use eventfull_core::{LiveLogMark, RunId, TrackId};
 use eventfull_time::{ClockKey, TickSpan};
-use ww_tape::{ByteSource, EventsDef, MAX_BLOCK_LEN, TrackDefOwned, UnitHash};
+use ww_tape::{ByteSource, EventsDef, KeyedItem, MAX_BLOCK_LEN, TrackDefOwned, UnitHash};
 
 use crate::describe::{Described, Seen};
 use crate::error::{ItemRule, Neighbour, Refused, StoreError, fs_err, io};
@@ -394,6 +394,14 @@ impl ChunkList {
         Arc::make_mut(&mut self.dir).set_dropped(c.end_item(), c.last_tick);
     }
 
+    /// Count `n` more items as dropped, the last of them starting at `last_tick`: puts of a state track, which are in no
+    /// chunk.
+    fn pass_puts(&mut self, n: usize, last_tick: i64) {
+        self.end_item += n as u64;
+        let last_tick = self.dropped_last_tick().map_or(last_tick, |t| t.max(last_tick));
+        Arc::make_mut(&mut self.dir).set_dropped(self.end_item, last_tick);
+    }
+
     /// The chunks, in order of sealing.
     pub fn iter(&self) -> impl Iterator<Item = &ChunkLoc> {
         self.segments.iter().flat_map(|s| s.iter()).map(|l| &l.loc)
@@ -735,6 +743,28 @@ impl OpenChunk {
         }
     }
 
+    /// The items whose place `keep` holds true for, in as much memory as they take. `keep` has a place per item.
+    fn kept(&self, keep: &[bool]) -> Self {
+        fn of<T: core::marker::Copy>(column: &[T], keep: &[bool]) -> Vec<T> {
+            let mut out = Vec::with_capacity(keep.iter().filter(|k| **k).count());
+            out.extend(column.iter().zip(keep).filter(|(_, k)| **k).map(|(v, _)| *v));
+            out
+        }
+        let lengths = of(&self.lengths, keep);
+        let mut payload = Vec::with_capacity(lengths.iter().map(|l| *l as usize).sum());
+        for (p, _) in self.payloads().zip(keep).filter(|(_, k)| **k) {
+            payload.extend_from_slice(p);
+        }
+        Self {
+            starts: of(&self.starts, keep),
+            ends: of(&self.ends, keep),
+            flags: of(&self.flags, keep),
+            lengths,
+            payload,
+            relations: self.relations.iter().map(|c| of(c, keep)).collect(),
+        }
+    }
+
     /// Drop the first `n` items.
     fn drain_front(&mut self, n: usize) {
         let bytes: usize = self.lengths.drain(..n).map(|l| l as usize).sum();
@@ -802,7 +832,7 @@ struct TrackState {
     /// A seal drops both: the open chunk then holds only the items after the sealed ones, cheap to copy anew, and a
     /// track no reader takes snapshots of keeps no copy past its next seal
     copies: [Option<OpenCopy>; 2],
-    /// Items that left the open chunk to be sealed, over the track's life: an open item's place plus this is its
+    /// Items that left the open chunk, sealed or dropped, over the track's life: an open item's place plus this is its
     /// place among every item that was ever open
     drained: u64,
     /// Items copied into snapshots' copies of the open chunk, for tests
@@ -817,9 +847,12 @@ struct TrackState {
     /// The first open items taken out to be sealed: written as a chunk, or about to be, so the live log counts them
     /// as sealed
     sealing: usize,
-    /// Per open item, at its place: the sequence number of its live log record, [IN_FILES] for a state track's item
-    /// (put in the files before it is open), [NOT_LOGGED] for one not in the log
+    /// Per open item, at its place: the sequence number of its live log record, [NOT_LOGGED] for one not in the log; of a
+    /// state track's item, which no log holds, how many puts came before it
     seqs: Vec<u64>,
+    /// Of a state track in memory, oldest first: every put but those past the first so many is in this piece or one
+    /// before it ([LiveTrack::puts_placed])
+    placed: VecDeque<(u64, u64)>,
     /// The first open items known to be in the files: final, and their log records written ([LiveTrack::durable])
     durable: usize,
     /// The track's log was switched off before a seal of this many items: the open items past them leave the log at
@@ -834,8 +867,6 @@ struct TrackState {
     sealed_last: Vec<u64>,
 }
 
-/// [TrackState::seqs] of an item in the files before it is open.
-const IN_FILES: u64 = 0;
 /// [TrackState::seqs] of an item not in the live log.
 const NOT_LOGGED: u64 = u64::MAX;
 
@@ -854,6 +885,7 @@ impl TrackState {
             open_since: None,
             sealing: 0,
             seqs: Vec::new(),
+            placed: VecDeque::new(),
             durable: 0,
             durable_cap: None,
             front_bytes: 0,
@@ -900,6 +932,37 @@ impl TrackState {
         copy
     }
 
+    /// The puts of a state track so far: each was open once, and is still or was dropped.
+    fn puts(&self) -> u64 {
+        self.drained + self.open.len() as u64
+    }
+
+    /// Drop the open items of a state track that are in pieces before `seq`, but for the value in force where the items
+    /// left begin: the last of them by start, of each key of a `keyed` track.
+    fn drop_puts(&mut self, seq: u64, keyed: bool) {
+        let gone = self.placed.partition_point(|(piece, _)| *piece < seq);
+        let Some((_, puts)) = self.placed.drain(..gone).next_back() else {
+            return;
+        };
+        let mut keep: Vec<bool> = self.seqs.iter().map(|n| *n >= puts).collect();
+        for at in in_force(&self.open, &keep, keyed) {
+            if let Some(k) = keep.get_mut(at) {
+                *k = true;
+            }
+        }
+        let starts = self.open.starts.iter().zip(&keep);
+        let Some(last_tick) = starts.rev().find(|(_, kept)| !**kept).map(|(start, _)| *start) else {
+            return;
+        };
+        let before = self.open.len();
+        self.open = self.open.kept(&keep);
+        self.seqs = self.seqs.iter().zip(&keep).filter(|(_, k)| **k).map(|(n, _)| *n).collect();
+        let dropped = before - self.open.len();
+        self.drained += dropped as u64;
+        self.sealed.pass_puts(dropped, last_tick);
+        self.copies = [None, None];
+    }
+
     #[cfg(test)]
     fn count_copied(&mut self, items: usize) {
         self.copied += items as u64;
@@ -908,6 +971,35 @@ impl TrackState {
     #[cfg(not(test))]
     #[expect(clippy::unused_self, reason = "the test build's twin counts on self")]
     fn count_copied(&mut self, _items: usize) {}
+}
+
+/// The places in `open`, a state track's items, of those `keep` lets go that say a value held where the items left begin:
+/// the last by start; of a `keyed` track the last of each key, but a deletion only while an item of its key before it
+/// stays, which would else be in force again.
+fn in_force(open: &OpenChunk, keep: &[bool], keyed: bool) -> Vec<usize> {
+    if !keyed {
+        return keep.iter().rposition(|k| !k).into_iter().collect();
+    }
+    /// What the items of a key passed so far leave.
+    #[derive(Default)]
+    struct Key {
+        /// An item of it stays
+        stays: bool,
+        /// Its last item let go, when it is to stay
+        last: Option<usize>,
+    }
+    let mut keys: BTreeMap<&[u8], Key> = BTreeMap::new();
+    for ((at, item), kept) in open.payloads().enumerate().zip(keep) {
+        // the writer encoded every item of the track
+        let Ok(item) = KeyedItem::read(item) else { continue };
+        let key = keys.entry(item.key).or_default();
+        if *kept {
+            key.stays = true;
+        } else {
+            key.last = (item.value.is_some() || key.stays).then_some(at);
+        }
+    }
+    keys.into_values().filter_map(|k| k.last).collect()
 }
 
 /// The live log of a run as a track's writer and its ticker reach it: the waiting records and the time now.
@@ -1006,7 +1098,7 @@ impl LiveTrack {
         let mut s = self.lock();
         self.check_values(&s, start, values)?;
         let rules = self.rules;
-        let mut seq = if rules.puts { IN_FILES } else { NOT_LOGGED };
+        let mut seq = if rules.puts { s.puts() } else { NOT_LOGGED };
         if let Some(log) = log {
             if s.logged {
                 let p = Pending::item(self.kind, self.def.number.get(), self.def.clock.get(), item, values)?;
@@ -1163,10 +1255,23 @@ impl LiveTrack {
         s.open.front(n)
     }
 
-    /// Drop the sealed chunks in pieces before `seq` ([LiveRun::drop_pieces_before]).
+    /// The puts of a state track so far; None for another track, whose items are in the files once sealed.
+    pub(crate) fn puts(&self) -> Option<u64> {
+        self.rules.puts.then(|| self.lock().puts())
+    }
+
+    /// The first `puts` puts of a state track are in piece `seq` or one before it, so they go once the pieces up to it are
+    /// dropped ([Self::drop_pieces_before]).
+    pub(crate) fn puts_placed(&self, puts: u64, seq: u64) {
+        self.lock().placed.push_back((seq, puts));
+    }
+
+    /// Drop the sealed chunks in pieces before `seq` ([LiveRun::drop_pieces_before]), and of a state track the puts known
+    /// to be in them ([Self::puts_placed]); the value in force where the puts left begin stays.
     pub(crate) fn drop_pieces_before(&self, seq: u64) {
         let mut s = self.lock();
         s.sealed.drop_before(seq);
+        s.drop_puts(seq, self.def.repeat.is_keyed());
         s.version += 1;
         drop(s);
         self.notify.raise();
@@ -1294,12 +1399,12 @@ impl LiveTrack {
         }
     }
 
-    /// The first open items in the files: final, with every one's log record written (or put before it was open).
+    /// The first open items in the files: final, with every one's log record written.
     /// Items before them never change, so the count only grows past what it was until a seal takes them.
     fn durable(&self, s: &mut TrackState, final_open: usize) -> usize {
         let written = self.log_written.load(Ordering::Acquire);
         let upto = s.durable_cap.map_or(final_open, |cap| cap.min(final_open));
-        while s.durable < upto && s.seqs.get(s.durable).is_some_and(|q| *q == IN_FILES || *q <= written) {
+        while s.durable < upto && s.seqs.get(s.durable).is_some_and(|q| *q <= written) {
             s.durable += 1;
         }
         s.durable.min(upto)
@@ -1341,6 +1446,7 @@ impl ItemCounts {
 
 /// The items of a track that a run kept in memory dropped with its oldest pieces.
 ///
+/// Of a state track the value in force before the first put held stays, at the tick it was put, and is not among them.
 /// Every dropped item starts at or before [Self::last_tick_dropped], and no item of the track starts after it and
 /// before [Self::first_tick_held]. An item may run past its start: where the dropped items end is not known, as the
 /// pieces held name only where the track's starts went on from.
@@ -1440,7 +1546,7 @@ impl TrackSnapshot {
         if self.state { self.len() } else { self.sealed.items() }
     }
 
-    /// Items in sealed chunks, held or dropped: their ordinals are final.
+    /// Items in sealed chunks, held or dropped, and a state track's puts dropped: their ordinals are final.
     pub fn sealed_items(&self) -> u64 {
         self.sealed.items()
     }
@@ -1465,8 +1571,8 @@ impl TrackSnapshot {
     /// crash must change nothing, read [Self::durable_items].
     ///
     /// A follower knows no window: its stable items are the sealed ones. A backfill run's open items are never
-    /// stable: they take any order. A state track has none: it is read by tick ([state_at](crate::ChainReader::state_at)),
-    /// never by ordinal, and a put may come at any tick.
+    /// stable: they take any order. A state track has none but those dropped: it is read by tick
+    /// ([state_at](crate::ChainReader::state_at)), never by ordinal, and a put may come at any tick.
     pub fn stable_items(&self) -> u64 {
         self.sealed.items() + self.final_open as u64
     }

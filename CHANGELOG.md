@@ -391,6 +391,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A bounded store in memory lets go of a state track's old values, live too; the value in force stays (CORE-98).
+- A flush of a memory project drops past its bound; few state values wait uncounted (CORE-98).
 - A module on Windows starts in an app container without files or network, and in its job (MOD-5).
 - A module on Windows gets no handle of the app but its three pipes (MOD-5).
 - `clear_work` ends a module on Linux that outlived a crashed app (MOD-4).
