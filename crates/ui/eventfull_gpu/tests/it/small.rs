@@ -19,7 +19,8 @@ use eventfull_timeline::surface::{Surface, SurfaceProvider};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
-use eventfull_view::series::AutoRange;
+use eventfull_view::decode::Decoders;
+use eventfull_view::series::{AutoRange, SeriesLook};
 use eventfull_view::{LayoutOwned, ViewState, Window};
 
 use crate::gpu_harness;
@@ -71,6 +72,7 @@ fn rows() -> (SampleStore, Vec<Row>) {
     let end = Tick(READING * i64::try_from(currents.len()).expect("a few readings"));
     let (gapped, measured) = (Span::Between(SHOWN.0, SHOWN.1), Span::Between(Tick(0), end));
     let current = || Row::new(meter, Some("current"), measured);
+    let level_of = |from_ms: i64, to_ms: i64| Row::new(level, None, Span::Between(Tick(from_ms * 1_000_000), Tick(to_ms * 1_000_000)));
     let rows = vec![
         current(),
         Row { scale: Scale::Fitted, ..current() },
@@ -79,6 +81,8 @@ fn rows() -> (SampleStore, Vec<Row>) {
         Row::new(level, None, gapped),
         // quiet: the series ended
         Row::new(level, None, Span::Between(Tick(2_500_000_000), Tick(4_000_000_000))),
+        // as wide in milliamperes as the row with the gap in amperes
+        level_of(500, 650),
         // waiting: no such track
         Row::new(TrackId(u64::MAX), None, measured),
         Row::new(meter, Some("voltage"), measured),
@@ -101,6 +105,10 @@ fn board(theme: &'static Theme, name: &str) {
     // a body each: a provider draws one lane a frame
     let mut lanes: Vec<GpuLanes> = Vec::new();
     let mut reader = LaneReader::new(Arc::clone(&sample.store), eventfull_samples::ns_clock().expect("clock"));
+    let look = Arc::new(SeriesLook { unit: "A".to_owned(), ..SeriesLook::default() });
+    let mut decoders = Decoders::default();
+    decoders.set_series_looks(Arc::new(move |_: &str| Some(Arc::clone(&look))));
+    reader.set_decoders(Arc::new(decoders));
     let mut h = builder.with_size(vec2(WIDE.x + 2.0 * GAP_PX, height)).build_ui(move |ui| {
         if !theme::install_fonts(ui.ctx()) {
             return;
