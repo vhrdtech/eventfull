@@ -396,6 +396,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A graph from items ends where its source was lost, no longer held over the open gap to the live edge (TRK-9).
+- A line of steps shorter than about a pixel is connected, no longer a row of dashes (TRK-9).
 - A module on Windows starts in an app container without files or network, and in its job (MOD-5).
 - A module on Windows gets no handle of the app but its three pipes (MOD-5).
 - `clear_work` ends a module on Linux that outlived a crashed app (MOD-4).
