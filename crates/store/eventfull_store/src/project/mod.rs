@@ -1892,6 +1892,13 @@ impl ProjectInner {
         writers.iter().filter_map(std::sync::Weak::upgrade).any(|shared| shared.id == run)
     }
 
+    /// Whether a writer of a run is held in this process and not closed, whatever the project's entries say of the run.
+    pub(crate) fn has_open_writer(&self) -> bool {
+        let writers = self.writers.held("no panic holds the project's list of writers");
+        let open = |w: Arc<crate::write::Shared>| !w.closed.load(std::sync::atomic::Ordering::Acquire);
+        writers.iter().filter_map(std::sync::Weak::upgrade).any(open)
+    }
+
     /// Close the project, see [ProjectFile::close]. A second close does nothing.
     pub(crate) fn close(&self) -> Result<(), StoreError> {
         self.close_told().map(drop)

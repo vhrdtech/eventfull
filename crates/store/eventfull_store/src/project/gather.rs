@@ -266,6 +266,8 @@ impl ProjectInner {
             return Ok(Gathered::NothingToDo);
         };
         let mux = self.mux()?;
+        // asked before the lock, which the last holder of a writer takes as it lets go
+        let is_written = self.has_open_writer();
         let mut w = self.lock();
         let bounds = self.options.gather;
         let stat = FileSystem::shared().stat(path);
@@ -274,7 +276,8 @@ impl ProjectInner {
             return Ok(Gathered::NothingToDo);
         }
         let open = |(run, r): (&eventfull_core::RunId, &eventfull_core::RunState)| !r.is_closed() && !w.model.is_foreign(*run);
-        if w.model.state.runs.iter().any(open) {
+        // a host may end a run by an entry of its own while the run's writer goes on
+        if is_written || w.model.state.runs.iter().any(open) {
             return Ok(Gathered::RunOpen);
         }
         // spirit-level: allow(lock-held-across) a definition put between the flush and the cut would be missing from the piece gathered
@@ -282,8 +285,7 @@ impl ProjectInner {
         let Some(mut in_force) = InForce::read(path)? else {
             return Ok(Gathered::NothingToDo);
         };
-        let told = super::stream_tracks::told(path, &w.only_in_streams, &self.options);
-        if !has_room(&self.options, in_force.count().saturating_add(told.len())) {
+        if !has_room(&self.options, in_force.count()) {
             return Ok(Gathered::NothingToDo);
         }
         let slots = w.slots.as_ref().map_or(0, super::state::SlotsWritten::bytes);
@@ -300,6 +302,11 @@ impl ProjectInner {
         }
         let logs = ToldLogs::read(path, &open_files_over(&self.files), &w.model)?;
         if !bounds.is_due(passed, held.saturating_add(logs.bytes())) {
+            return Ok(Gathered::NothingToDo);
+        }
+        // a file is opened for each track: only once a gather is due
+        let told = super::stream_tracks::told(path, &w.only_in_streams, &self.options);
+        if !has_room(&self.options, in_force.count().saturating_add(told.len())) {
             return Ok(Gathered::NothingToDo);
         }
         if self.options.outlasts == Outlasts::PowerFailure {

@@ -640,6 +640,24 @@ fn a_gather_not_due_defines_no_stream_track() {
     }
 }
 
+/// A run whose writer goes on is no closed one, though the host wrote the entry of its close itself.
+#[test]
+fn a_run_with_a_writer_is_open_to_a_gather() {
+    let root = tempfile::tempdir().expect("scratch");
+    let project = common::project_with(root.path(), always());
+    let w = run_with_stream(&project, 1);
+    let mut other = common::W::begin_in(&project, &common::run_record(2), RunOptions::deterministic()).expect("begun");
+    let closed = eventfull_core::RunOnly { run: other.id() };
+    w.close(CloseAs::Closed).expect("closed");
+    project.call(CallOwned::Closed(closed)).expect("the host's own entry");
+    assert!(project.state().runs.values().all(eventfull_core::RunState::is_closed));
+    assert_eq!(project.gather().expect("asked"), Gathered::RunOpen);
+    common::add_clocks(&mut other);
+    drop(other);
+    assert_eq!(project.gather().expect("asked"), Gathered::Done, "its writer is gone");
+    project.close().expect("closed");
+}
+
 /// A gather that has no room on the disk fails no close: what was written before it is there, and the close tells of it.
 #[cfg(unix)]
 #[test]
