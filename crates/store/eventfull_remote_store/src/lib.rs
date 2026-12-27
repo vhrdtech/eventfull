@@ -11,7 +11,8 @@
 //! A read waits for bytes that are not here, at most the time given to [RemoteStoreFiles::open]: an opening and a player
 //! read so, on a thread that may wait. Inside [ReadView::read] a read answers at once, with
 //! [StoreError::NotHere](eventfull_store::StoreError::NotHere) and the range it lacks, and asks for it. The follower's
-//! thread of a store reads so too, and goes on when the bytes came.
+//! thread of a store reads so too, and goes on when the bytes came. A read that waits inside
+//! [ReadWait::read](eventfull_store::ReadWait::read) can be called back, such as a player's at a seek.
 //!
 //! When the other PC gives nothing, a read gives [StoreError::Link](eventfull_store::StoreError::Link). Neither answer
 //! is damage and neither is kept: what was read before still reads, and the same read asks again.
@@ -32,6 +33,7 @@ mod file;
 use std::any::Any;
 use std::collections::BTreeSet;
 use std::io::{self, Read};
+use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -186,15 +188,13 @@ impl Shown {
         path
     }
 
-    /// How a read on this thread reads now.
-    fn reading(&self) -> Reading {
-        let Some(view) = ReadView::current() else {
-            return Reading::Wait(self.wait);
-        };
+    /// The view a read on this thread is for; None where it waits.
+    fn view(&self) -> Option<View> {
+        let view = ReadView::current()?;
         let kept = view.of_files(self.number, || Arc::new(FolderView(self.folder.view())));
         let kept: &dyn Any = &*kept;
         let FolderView(view) = kept.downcast_ref().expect("only this folder keeps a view under its number");
-        Reading::Present(view.clone())
+        Some(view.clone())
     }
 
     /// What the file `name` of generation `generation` is, `len` long.
@@ -306,6 +306,18 @@ impl StoreFiles for RemoteStoreFiles {
         let opened = self.file(path);
         let file = opened.map_err(|error| MapError::Fs(FsError::Io { what: "opening the file", path: path.to_path_buf(), error }))?;
         Ok(Box::new(MappedTape::over(file)?))
+    }
+
+    /// The blocks are asked for as those of a view of their own: a read asks later than they were, so it comes first.
+    fn bring_soon(&self, path: &Path, range: Range<u64>) -> Option<Box<dyn Any + Send + Sync>> {
+        let name = self.0.name_of(path).ok()?;
+        // an error is no answer to anybody here: the read that needs the bytes meets it too, and tells it
+        let file = self.0.folder.file(&name, Reading::Wait(self.0.wait)).ok()?;
+        let view = self.0.folder.view();
+        let end = range.end.min(file.status().len);
+        file.ask(&view, range.start.min(end)..end).ok()?;
+        // the file with it: the blocks of a file nobody holds open are not fetched
+        Some(Box::new((file, view)))
     }
 
     fn name(&self) -> &'static str {

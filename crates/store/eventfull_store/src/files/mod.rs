@@ -17,7 +17,9 @@
 //! gives. The store answers [StoreError::NotHere](crate::StoreError::NotHere) and
 //! [StoreError::Link](crate::StoreError::Link) then, and keeps neither as damage.
 
+use std::any::Any;
 use std::io::{self, Read};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -33,6 +35,7 @@ mod grown;
 #[cfg(feature = "fakes")]
 mod moved;
 mod view;
+mod wait;
 
 pub use away::{LinkError, NotHere};
 pub use grown::FollowChain;
@@ -41,6 +44,7 @@ pub use grown::{MapChunk, MapTape};
 #[cfg(feature = "fakes")]
 pub use moved::MovedFiles;
 pub use view::{Missed, ReadView, SourceView};
+pub use wait::{Lacking, ReadWait};
 
 /// The paths of a folder, each read as it is asked for.
 pub type Listing<'a> = Box<dyn Iterator<Item = io::Result<PathBuf>> + 'a>;
@@ -155,6 +159,14 @@ pub trait StoreFiles: core::fmt::Debug + Send + Sync {
     /// The tape in the file at `path`, mapped.
     #[cfg(any(unix, windows))]
     fn map(&self, path: &Path) -> Result<Box<dyn MapTape>, MapError>;
+
+    /// Bring the bytes `range` of the file at `path` in the background: a reader needs them soon, a player the next
+    /// seconds. They come after what a read waits for, as far as such small requests can keep to it. What is not brought
+    /// once the answer is dropped is not wanted any more. None for files that are never away, which do nothing.
+    fn bring_soon(&self, path: &Path, range: Range<u64>) -> Option<Box<dyn Any + Send + Sync>> {
+        let _ = (path, range);
+        None
+    }
 
     /// What these files are, for a person: "the file system".
     fn name(&self) -> &'static str;

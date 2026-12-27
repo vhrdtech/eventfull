@@ -7,11 +7,13 @@
 //!
 //! The choice goes with the thread and not with a reader, because the readers of a store share the runs they opened: one
 //! run's index serves a lane that must not wait and an export that does. Files of this PC answer from the disk either way.
+//! What waits and must be free to stop waiting, such as a player at a seek, reads inside [ReadWait::read].
 
 use std::any::Any;
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
+use super::wait::ReadWait;
 use crate::sync::Guarded;
 
 /// A part of the screen that reads without waiting, such as a lane.
@@ -45,13 +47,40 @@ pub trait SourceView: Any + Send + Sync {
     fn renew(&self);
 }
 
-thread_local! {
-    // spirit-level: allow(static-interior-mutability) which view the thread reads for; set by [ReadView::read] alone, for as long as it runs
-    static READS_FOR: RefCell<Option<ReadView>> = const { RefCell::new(None) };
+/// For whom a thread reads.
+#[derive(Clone)]
+pub(super) enum ReadsFor {
+    View(ReadView),
+    Wait(ReadWait),
 }
 
-/// Puts back the view the thread read for before, also when a read panics.
-struct Before(Option<ReadView>);
+thread_local! {
+    // spirit-level: allow(static-interior-mutability) for whom the thread reads; set by [ReadsFor::run] and [ReadView::waiting] alone, for as long as they run
+    static READS_FOR: RefCell<Option<ReadsFor>> = const { RefCell::new(None) };
+}
+
+impl ReadsFor {
+    /// Run `f`, whose reads on this thread are for `self`.
+    pub(super) fn run<R>(self, f: impl FnOnce() -> R) -> R {
+        let _before = Before(READS_FOR.replace(Some(self)));
+        f()
+    }
+
+    pub(super) fn current() -> Option<Self> {
+        READS_FOR.with_borrow(Clone::clone)
+    }
+
+    /// Note that a read lacked bytes.
+    pub(super) fn note_missed(&self, missed: Missed) {
+        match self {
+            Self::View(view) => view.note_missed(missed),
+            Self::Wait(wait) => wait.note_missed(missed),
+        }
+    }
+}
+
+/// Puts back what the thread read for before, also when a read panics.
+struct Before(Option<ReadsFor>);
 
 impl Drop for Before {
     fn drop(&mut self) {
@@ -70,12 +99,14 @@ impl ReadView {
     /// A read of bytes that are not here gives [StoreError::NotHere](crate::StoreError::NotHere) and asks for them. Reads
     /// that `f` makes on other threads wait as ever.
     pub fn read<R>(&self, f: impl FnOnce() -> R) -> R {
-        let _before = Before(READS_FOR.replace(Some(self.clone())));
-        f()
+        ReadsFor::View(self.clone()).run(f)
     }
 
-    /// Run `f`, whose reads on this thread wait, also inside [Self::read].
+    /// Run `f`, whose reads on this thread wait, also inside [Self::read]. Those of a [ReadWait] can still be called back.
     pub(crate) fn waiting<R>(f: impl FnOnce() -> R) -> R {
+        if Self::current().is_none() {
+            return f();
+        }
         let _before = Before(READS_FOR.replace(None));
         f()
     }
@@ -92,7 +123,10 @@ impl ReadView {
     /// The view this thread reads for; None where its reads wait. What an implementation of
     /// [StoreFiles](super::StoreFiles) asks at each read.
     pub fn current() -> Option<Self> {
-        READS_FOR.with_borrow(Clone::clone)
+        match ReadsFor::current()? {
+            ReadsFor::View(view) => Some(view),
+            ReadsFor::Wait(_) => None,
+        }
     }
 
     /// The worst answer about bytes that are away a read inside this view, not one inside another view within it, got

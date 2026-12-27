@@ -1,9 +1,12 @@
 //! What a store says when the other PC gives nothing, or must not be written to, and how much an opening asks of it.
 
+use std::sync::Arc;
+use std::sync::mpsc::sync_channel;
 use std::time::Duration;
 
 use eventfull_remote_store::LONG;
-use eventfull_store::{Follow, Missed, ReadView, Refused, Store, StoreError};
+use eventfull_store::{FileSystem, Follow, Missed, ReadView, ReadWait, Refused, Store, StoreError, StoreFiles};
+use ww_tape_remote::BLOCK_LEN;
 
 use crate::project::{closed, noise, one_run, packets_id, writer_in};
 use crate::reads::{all_paths, items, same};
@@ -125,4 +128,69 @@ fn an_opening_fetches_a_small_part() {
     w.home.open_gate();
     let got = w.bell.until(|| here(view.read(|| store.attachment(&blob))));
     assert!(got == attached, "the attachment's bytes");
+}
+
+/// A read that waits says so, is called back, and waits again: what a player needs at a seek.
+#[test]
+fn a_read_that_waits_is_called_back() {
+    let (w, run) = World::new(one_run);
+    let want = items(&w.local(), run, packets_id()).expect("the local read");
+    let store = w.remote();
+    w.home.shut();
+    let (told, heard) = sync_channel(64);
+    let wait = ReadWait::new(Arc::new(move || _ = told.try_send(())));
+    let read = || wait.read(|| items(&store, run, packets_id()));
+    std::thread::scope(|s| {
+        let reading = s.spawn(read);
+        heard.recv_timeout(LONG).expect("the read lacks bytes");
+        assert!(wait.is_waiting());
+        wait.end();
+        let got = reading.join().expect("the read ends");
+        assert!(matches!(got, Err(StoreError::NotHere(_))), "called back: {got:?}");
+    });
+    assert!(!wait.is_waiting());
+    assert_eq!(wait.take_missed(), Some(Missed::NotHere));
+    assert!(matches!(read(), Err(StoreError::NotHere(_))), "no read waits before it may again");
+    wait.take_missed();
+    // what the two said is heard
+    while heard.try_recv().is_ok() {}
+
+    wait.again();
+    std::thread::scope(|s| {
+        let reading = s.spawn(read);
+        heard.recv_timeout(LONG).expect("the read lacks bytes again");
+        w.home.open_gate();
+        assert_eq!(reading.join().expect("the read ends").expect("the bytes came"), want);
+    });
+    assert!(!wait.is_waiting());
+    assert_eq!(wait.take_missed(), None, "every byte came");
+}
+
+/// Bytes brought ahead of their use are here when a read asks for them.
+#[test]
+fn bytes_brought_ahead_are_here_when_they_are_read() {
+    let (w, blob) = World::new(|folder| {
+        let store = writer_in(folder);
+        let blob = store.put_attachment(&noise(9, 2 << 20)).expect("attach");
+        store.close().expect("close the project");
+        blob
+    });
+    let store = w.remote();
+    let view = ReadView::new();
+    assert!(FileSystem.bring_soon(&w.folder.join(PROJECT), 0..1).is_none(), "a file of this PC is here");
+    let listing = w.files.folder().listing();
+    // past the end is no fault: a file is brought up to its end
+    let bring = |name: &str| w.files.bring_soon(&shown(name), 0..u64::MAX).expect("a file of the other PC");
+    let _asked: Vec<_> = listing.files.iter().map(|f| bring(&f.name)).collect();
+    let block = BLOCK_LEN.get();
+    let all_given = || {
+        let given = w.home.given();
+        let has = |name: &str, at: u64| given.iter().any(|(n, r)| n == name && r.contains(&at));
+        listing.files.iter().all(|f| (0..f.len.div_ceil(block)).all(|k| has(&f.name, k * block)))
+    };
+    w.bell.until(|| all_given().then_some(()));
+    // the last block is given a moment before it is kept, which the bell tells: the read needs no new one
+    w.home.shut();
+    w.bell.until(|| here(view.read(|| store.attachment(&blob))));
+    w.home.open_gate();
 }

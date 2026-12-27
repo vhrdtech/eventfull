@@ -3,17 +3,21 @@
 use std::io::{self, Read};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use eventfull_store::{FileStat, StoreFile};
+use eventfull_store::{FileStat, ReadWait, StoreFile};
 use ww_tape::ByteSource;
 use ww_tape_fs::FsError;
 use ww_tape_fs::follow::FollowedFile;
 #[cfg(any(unix, windows))]
 use ww_tape_fs::mapped::{Look, MapSource};
-use ww_tape_remote::RemoteFile;
+use ww_tape_remote::{Reading, RemoteError, RemoteFile};
 
 use crate::Shown;
-use crate::error::{again, fs_error};
+use crate::error::{fs_error, io_error};
+
+/// How long a read waits before it looks whether it was called back ([ReadWait::end]).
+const CALLED_BACK_WITHIN: Duration = Duration::from_millis(20);
 
 /// A [RemoteFile] whose every read waits or not as the thread that makes it reads
 /// ([ReadView::read](eventfull_store::ReadView::read)).
@@ -30,9 +34,42 @@ impl RemoteStoreFile {
         Self { files: Arc::clone(files), file, path: Arc::from(path) }
     }
 
-    /// The file as this thread reads it now.
-    fn now(&self) -> RemoteFile {
-        self.file.reading(self.files.reading())
+    /// What `read` gives of the file, waiting or not as this thread reads now.
+    fn read<T>(&self, mut read: impl FnMut(&RemoteFile) -> Result<T, RemoteError>) -> Result<T, RemoteError> {
+        if let Some(view) = self.files.view() {
+            return read(&self.file.reading(Reading::Present(view)));
+        }
+        match read(&self.file.reading(Reading::Wait(Duration::ZERO))) {
+            Err(RemoteError::Late { .. }) => self.wait(read),
+            // the bytes are here, or never come
+            done => done,
+        }
+    }
+
+    /// What `read` gives once its bytes came: late after the files' wait, not here once it is called back.
+    fn wait<T>(&self, mut read: impl FnMut(&RemoteFile) -> Result<T, RemoteError>) -> Result<T, RemoteError> {
+        let deadline = Instant::now().checked_add(self.files.wait);
+        // the newest view's asks are fetched first: before the bytes brought ahead of their use
+        let view = self.files.folder.view();
+        let range = match read(&self.file.reading(Reading::Present(view.clone()))) {
+            Err(RemoteError::NotHere { range }) => range,
+            done => return done,
+        };
+        let Some(wait) = ReadWait::current() else {
+            return read(&self.file.reading(Reading::Wait(self.files.wait)));
+        };
+        if wait.is_ended() {
+            return Err(RemoteError::NotHere { range });
+        }
+        let _lacking = wait.lacking();
+        loop {
+            let left = deadline.map_or(CALLED_BACK_WITHIN, |d| d.saturating_duration_since(Instant::now()));
+            match read(&self.file.reading(Reading::Wait(left.min(CALLED_BACK_WITHIN)))) {
+                Err(RemoteError::Late { range, .. }) if wait.is_ended() => return Err(RemoteError::NotHere { range }),
+                Err(RemoteError::Late { .. }) if left > CALLED_BACK_WITHIN || deadline.is_none() => {}
+                done => return done,
+            }
+        }
     }
 }
 
@@ -50,7 +87,7 @@ impl ByteSource for RemoteStoreFile {
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), FsError> {
-        self.now().read_at(offset, buf).map_err(|e| fs_error(e, &self.path))
+        self.read(|f| f.read_at(offset, buf)).map_err(|e| fs_error(e, &self.path))
     }
 }
 
@@ -62,7 +99,12 @@ impl StoreFile for RemoteStoreFile {
 
 impl FollowedFile for RemoteStoreFile {
     fn read_some(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
-        self.now().read_some(offset, buf).map_err(|e| again(e, &self.path))
+        // the crate gives its error inside an io::Error here
+        let some = |f: &RemoteFile| match f.read_some(offset, buf) {
+            Ok(n) => Ok(Ok(n)),
+            Err(e) => e.downcast::<RemoteError>().map_or_else(|e| Ok(Err(e)), Err),
+        };
+        self.read(some).map_err(|e| io_error(e, &self.path))?
     }
 
     fn is_replaced(&self) -> bool {
@@ -101,7 +143,7 @@ impl MapSource for RemoteStoreFile {
     }
 
     fn bring(&self, range: core::ops::Range<u64>) -> Result<bool, FsError> {
-        self.now().bring(range).map_err(|e| fs_error(e, &self.path))
+        self.read(|f| f.bring(range.clone())).map_err(|e| fs_error(e, &self.path))
     }
 
     fn reserve(&self, len: u64) -> Result<(), FsError> {
