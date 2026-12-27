@@ -4,14 +4,15 @@
 use std::sync::{Arc, Mutex};
 
 use eventfull_core::{
-    Actor, ActorId, AnchorOwned, CallOwned, EntryRef, EventsDef, OnOwned, Place, ProjectRef, ProjectState, PutOwned, Refusal, RunId,
-    RunOnly, TrackId, TypedItemOwned, UserItemOwned,
+    Actor, ActorId, AnchorOwned, CLIP_EFFECTS_MAX, CLIP_PATH, CallOwned, ClipOwned, ClipSource, EntryRef, EventsDef, OnOwned, Place,
+    ProjectRef, ProjectState, PutOwned, Refusal, RunId, RunOnly, TrackId, TypedItemOwned, UserItemOwned,
 };
 use eventfull_store::{
     CallHook, CloseAs, HookVerdict, ProjectFile, ProjectOptions, Refused, RunOptions, RunWriter, StoreError, WallClock, WallSource,
     describe::track_def_id,
 };
-use eventfull_time::Tick;
+use eventfull_time::{Tick, TickSpan};
+use shrink_wrap::prelude::*;
 
 use crate::common::{HOST, clock, run_record, track};
 
@@ -270,4 +271,55 @@ fn the_wall_time_of_an_entry_reads_back_over_a_reopen() {
     assert_eq!([first, second, never].map(|e| project.wall_of(e)), [Some(Tick(1_000)), Some(Tick(7_000)), None]);
     let project = reopen(project, &path, 1);
     assert_eq!([first, second].map(|e| project.wall_of(e)), [Some(Tick(1_000)), Some(Tick(7_000))]);
+}
+
+/// A clip with as many effects as one may hold, each of `len` bytes, all `fill`.
+fn full_clip(project: &ProjectFile, len: usize, fill: u8) -> UserItemOwned {
+    let span = TickSpan::new(Tick(0), Tick(600_000)).expect("in order");
+    let effect = TypedItemOwned {
+        ty: eventfull_core::type_ref_owned("Bleep"),
+        value: vec![fill; len],
+    };
+    let clip = ClipOwned {
+        name: String::new(),
+        colour: None,
+        sources: vec![ClipSource {
+            anchor: 0,
+            track: TrackId(7),
+            clock: HOST,
+            range: span,
+            run: None,
+        }],
+        effects: vec![effect; CLIP_EFFECTS_MAX],
+    };
+    let anchor = AnchorOwned {
+        clock: HOST,
+        place: Place::Span(span),
+        on: OnOwned::Track(TrackId(8)),
+        run: None,
+    };
+    let payload = TypedItemOwned {
+        ty: eventfull_core::type_ref_owned(CLIP_PATH),
+        value: clip.to_ww_bytes_owned().expect("encodes"),
+    };
+    UserItemOwned { anchors: vec![anchor], payload, ..marker(project, 1, 0) }
+}
+
+/// A clip at the limit of its effects is put, changed whole and taken back, and each step reads back after a reopen: no
+/// limit on an entry or on what undoes it comes first.
+#[test]
+fn a_clip_with_the_most_effects_is_stored_changed_undone_and_read_back() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("p.wwt");
+    let project = ProjectFile::create(&path, options(1)).expect("created");
+    let (first, second) = (full_clip(&project, 200, 1), full_clip(&project, 200, 2));
+    project.call(CallOwned::PutItem(first.clone())).expect("put");
+    let project = reopen(project, &path, 1);
+    assert_eq!(project.state().items.get(&first.id), Some(&first), "put");
+    project.call(CallOwned::PutItem(second.clone())).expect("changed");
+    let project = reopen(project, &path, 1);
+    assert_eq!(project.state().items.get(&first.id), Some(&second), "changed");
+    project.undo().expect("undone");
+    let project = reopen(project, &path, 1);
+    assert_eq!(project.state().items.get(&first.id), Some(&first), "undone");
 }

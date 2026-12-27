@@ -3287,15 +3287,17 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-163 clip-tracks**
   - An edit track (an events track of `Clip` items) holds clips as user items: a `Clip` plays ranges of source tracks
     over its anchors' spans, one anchor per track, so linked picture and sound are one item. The store refuses a
-    malformed clip (`UserRefusal::BadClip`); the shape takes several sources, speed, effects, a parent and an author.
+    malformed clip (`UserRefusal::BadClip`); the shape takes several sources, speed, effects (up to 4096), a parent and an
+    author.
   - `Editor::place_clip`, `move_clip`, `delete`: one entry each, undone per actor (API-5); a clip never lies over
     another of its track (`IntentError::Overlap`); a drag moves every half alike. A picture source draws its frames
     (TL-38), a series its waveform (`Timeline::set_waveform` names one for a sound source), each through the map of its
     range onto the clip's span.
   - Where: `eventfull_core/src/user.rs` (`Clip`), `eventfull_view/src/clips.rs`, `intent.rs`;
     `eventfull_timeline/src/widget/clips.rs`, `widget/edit.rs`; gallery page Clips; `SampleStore::with_clips`.
-  - Tested: core `tests/it/clip.rs`; view `tests/it/clips.rs` (place, move, remove, undo, redo, reopen); timeline
-    kittest `tests/ui/clips.rs`. Open: clips on another clock than the view's (TL-112); a derived clip's drawing; unlink.
+  - Tested: core `tests/it/clip.rs`; store `tests/it/user_layer.rs` (a clip with the most effects); view
+    `tests/it/clips.rs` (place, move, remove, undo, redo, reopen); timeline kittest `tests/ui/clips.rs`. Open:
+    clips on another clock than the view's (TL-112); a derived clip's drawing; unlink.
 - ✅ **TL-164 blade**
   - The blade (B) stays picked until Escape: a click on a clip cuts it at the click on every track it lies on. A split at
     the playhead (Ctrl+B) needs no tool and cuts every clip under it. A host binds either key; neither is a mode for

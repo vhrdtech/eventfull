@@ -50,8 +50,8 @@ pub const TAG_BYTES_MAX: usize = 48;
 pub const ACTOR_NAME_BYTES_MAX: usize = 128;
 /// Sources one clip may play ([Clip::sources]).
 pub const CLIP_SOURCES_MAX: usize = 16;
-/// Effects one clip may hold ([Clip::effects]).
-pub const CLIP_EFFECTS_MAX: usize = 32;
+/// Effects one clip may hold ([Clip::effects]): an effect over each word of a long recording fits.
+pub const CLIP_EFFECTS_MAX: usize = 4096;
 /// Bytes of a clip's name ([Clip::name]).
 pub const CLIP_NAME_BYTES_MAX: usize = 256;
 /// The path [type_ref](crate::type_ref) names [Clip] by: the payload of a clip, the item type of an edit track.
