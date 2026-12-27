@@ -811,6 +811,19 @@ impl Timeline {
             && !self.request.decoders.0.is_asking()
     }
 
+    /// What `track`'s lane lacked as last laid out, its bytes on another PC (TL-378); None for a lane drawn whole, as
+    /// every lane over files of this PC is.
+    ///
+    /// The lane is laid out again, and a repaint asked for, when bytes come.
+    pub fn lane_lacks(&self, track: impl Into<LaneTrack>) -> Option<&eventfull_view::away::Lacking> {
+        self.shown.away.get(&track.into()).map(|a| &a.lacking)
+    }
+
+    /// The worst answer a read of the last list got from another PC (TL-378); None while all it asked for was here.
+    pub fn missed(&self) -> Option<eventfull_store::Missed> {
+        self.shown.missed
+    }
+
     /// How long the list drawn took to lay out, in its frame: its lanes, their reads and the hover's.
     pub fn list_time(&self) -> std::time::Duration {
         self.shown.took
@@ -1122,6 +1135,19 @@ impl Timeline {
         frame: &Frame<'_>,
         provider: Option<&mut dyn SurfaceProvider>,
         head_extras: Option<&mut dyn HeadExtras>,
+    ) -> Result<TimelineResponse, WindowError> {
+        // nothing the frame reads waits for another PC: lanes, cards, texts, the overview, marks (TL-378)
+        let reads = self.list_layout.reads().clone();
+        reads.read(|| self.show_in((ui, rect), theme, (view, layout, frame), (provider, head_extras)))
+    }
+
+    /// [Self::show_with] with every read on this thread made for the frame.
+    fn show_in(
+        &mut self,
+        (ui, rect): (&mut Ui, Rect),
+        theme: &Theme,
+        (view, layout, frame): (&mut ViewState, &mut LayoutOwned, &Frame<'_>),
+        (provider, head_extras): (Option<&mut dyn SurfaceProvider>, Option<&mut dyn HeadExtras>),
     ) -> Result<TimelineResponse, WindowError> {
         self.list_layout.keep_apart(&layout.apart());
         self.list_layout.set_pinned(&self.pinned_runs());
@@ -2627,6 +2653,10 @@ impl LaneContent for Content<'_, '_> {
         crate::unrecorded::names(&clipped, (data, o), self.theme, &bands, &beside.taken);
         // what a derived run being written has still to compute, over its data row (TL-243)
         let status = self.lights.status(self.list.tracks.track_of(host), self.list.statuses.get(&host));
+        let away = self.parts.iter().filter(|p| p.drawn).find_map(|p| self.list.away.get(&p.track));
+        if let Some(away) = away {
+            crate::away::paint(&clipped, (data, o), self.theme, &away.lacking);
+        }
         status::paint_pending(painter, self.theme, (data, o), (axis, self.tiling.view), &status);
         if self.parts.len() > 1
             && let Some((part, lane)) = self.series_on(1)
@@ -2664,18 +2694,47 @@ impl Content<'_, '_> {
         crate::ruler::paint_clock_comb(painter, rect, o, self.theme, &comb);
     }
 
-    /// Draws one part of a lane in `rect`, its row: its body through the provider, its texts over it. A picture lane is
-    /// tiled here, along `axis` or its group's own (TL-38).
+    /// Draws one part of a lane in `rect`, its row: its body, or of a lane that is not whole the stretches it has
+    /// (TL-378).
     fn part(&mut self, painter: &Painter, part: &Part, rect: Rect, (o, axis, beside): (Orientation, &TimeAxis, &mut Beside<'_>)) {
-        let track = part.track;
         let list = self.list;
-        let body = match list.lanes.get(&track) {
-            Some(LaneBody::Events(lane)) => Body::Events(lane),
-            Some(LaneBody::Series(lane)) => Body::Series(lane),
-            Some(LaneBody::Packets(lane)) => Body::Packets(lane),
-            Some(LaneBody::Icons(lane)) => Body::Icons(lane),
-            Some(LaneBody::Heatmap(lane)) => Body::Heatmap(lane),
-            Some(LaneBody::Pictures(found)) => {
+        let Some(body) = list.lanes.get(&part.track) else { return };
+        let Some(away) = list.away.get(&part.track) else {
+            return self.lane_body(painter, part, body, (rect, true), (o, axis, beside));
+        };
+        let frame = crate::frame::Frame { rect, o, k: 1.0, pixels: crate::frame::PixelGrid::POINTS };
+        let row = |from: f64, to: f64| frame.rect(from, to, 0.0, frame.thick());
+        for (from, to) in &away.covered {
+            let cut = painter.with_clip_rect(row(*from, *to).intersect(painter.clip_rect()));
+            self.lane_body(&cut, part, body, (rect, true), (o, axis, beside));
+        }
+        for (from, to, body) in &away.parts {
+            let rect = row(*from, *to);
+            let cut = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+            self.lane_body(&cut, part, body, (rect, false), (o, axis, beside));
+        }
+    }
+
+    /// Draws `body` of `part` over `rect` through the provider, its texts over it; `whole` says the rect is the lane's
+    /// row and not a stretch of it. A picture lane is tiled here, along `axis` or its group's own (TL-38).
+    fn lane_body(
+        &mut self,
+        painter: &Painter,
+        part: &Part,
+        body: &LaneBody,
+        (rect, whole): (Rect, bool),
+        (o, axis, beside): (Orientation, &TimeAxis, &mut Beside<'_>),
+    ) {
+        let track = part.track;
+        // the project's ends lie along the whole lane
+        let tape = self.tape.filter(|_| whole);
+        let body = match body {
+            LaneBody::Events(lane) => Body::Events(lane),
+            LaneBody::Series(lane) => Body::Series(lane),
+            LaneBody::Packets(lane) => Body::Packets(lane),
+            LaneBody::Icons(lane) => Body::Icons(lane),
+            LaneBody::Heatmap(lane) => Body::Heatmap(lane),
+            LaneBody::Pictures(found) => {
                 let thick = match o {
                     Orientation::Horizontal => rect.height(),
                     Orientation::Vertical => rect.width(),
@@ -2691,9 +2750,9 @@ impl Content<'_, '_> {
                     None => return,
                 }
             }
-            Some(LaneBody::Clips(lane)) => return self.clips(painter, part, lane, rect, (o, axis)),
-            Some(LaneBody::Failed(e)) => return failed(painter, self.theme, rect, e),
-            Some(LaneBody::Empty) | None => return,
+            LaneBody::Clips(lane) => return self.clips(painter, part, lane, rect, (o, axis)),
+            LaneBody::Failed(e) => return failed(painter, self.theme, rect, e),
+            LaneBody::Empty => return,
         };
         let clip = rect.intersect(painter.clip_rect());
         let highlight = self
@@ -2713,13 +2772,13 @@ impl Content<'_, '_> {
         };
         if let Some(p) = self.provider.as_deref_mut() {
             // a series' zero line ends with the tape; an event's mark and its texts may reach past it (TL-311)
-            if let (Body::Series(_), Some(ends)) = (&surface.body, &self.tape) {
+            if let (Body::Series(_), Some(ends)) = (&surface.body, &tape) {
                 surface.clip = crate::tape::inside(clip, (rect, o), ends);
             }
             p.surface(self.theme, &surface);
             surface.clip = clip;
         }
-        crate::surface::paint_texts_in(painter, self.theme, &surface, (self.tape.as_ref(), beside));
+        crate::surface::paint_texts_in(painter, self.theme, &surface, (tape.as_ref(), beside));
     }
 }
 
@@ -2747,6 +2806,11 @@ impl Content<'_, '_> {
             let body = match shows {
                 clips::Shows::Nothing => continue,
                 clips::Shows::Failed(e) => {
+                    if let Some(why) = e.away(list.missed) {
+                        let lacking = eventfull_view::away::Lacking { why, stretches: vec![(a, b)] };
+                        crate::away::paint(&painter.with_clip_rect(cut), (rect, o), self.theme, &lacking);
+                        continue;
+                    }
                     failed(&painter.with_clip_rect(cut), self.theme, cut, e);
                     continue;
                 }

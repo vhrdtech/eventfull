@@ -5,6 +5,7 @@
 //! (IX-23).
 
 pub mod active;
+mod away;
 pub mod card;
 pub mod comment_panel;
 pub mod cut;

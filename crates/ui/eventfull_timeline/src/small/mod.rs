@@ -165,7 +165,7 @@ impl<'a> SmallLane<'a> {
         let (mut chosen, mut group) = (None, None);
         if is_visible {
             let mut lines = Vec::new();
-            if let Some(words) = paint::words(&memory.state, self.source.field.as_deref()) {
+            if let Some(words) = paint::instead(memory, self.source.field.as_deref()) {
                 if !paint::say(&painter, theme, rect, &words) {
                     lines.push(words);
                 }
@@ -214,7 +214,7 @@ impl<'a> SmallLane<'a> {
     /// Says the lane to accessibility: its name, the newest value, and the lowest and highest; else how it stands.
     fn name(&self, ui: &Ui, response: &Response, memory: &Memory) {
         response.widget_info(|| {
-            let words = paint::words(&memory.state, self.source.field.as_deref());
+            let words = paint::instead(memory, self.source.field.as_deref());
             let said = words.unwrap_or_else(|| {
                 let newest = memory.newest.as_ref().map(|p| p.text.clone());
                 let extremes = memory.extremes.as_ref().map(|e| e.text.clone());

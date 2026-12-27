@@ -14,8 +14,11 @@ use std::time::Duration;
 
 use egui::Context;
 use eventfull_core::RunId;
-use eventfull_store::{Catalogue, Change, HeldRun, LaneTrack, SplitTrack, Store, StoreError, Subscription, TrackFacts, TrackShape, Tracks};
+use eventfull_store::{
+    Catalogue, Change, HeldRun, LaneTrack, Missed, ReadView, SplitTrack, Store, StoreError, Subscription, TrackFacts, TrackShape, Tracks,
+};
 use eventfull_time::{AxisAnchor, Clock, FloatSecs, Tick};
+use eventfull_view::away::Lacking;
 use eventfull_view::decode::{Decoders, GraphFields};
 use eventfull_view::events::FlagTable;
 use eventfull_view::inspect::type_tree::{PartRole, Shape, TypeNode};
@@ -27,6 +30,8 @@ use super::reads::{Edge, LaneError, Readers, Runs};
 use super::routes::Routes;
 use crate::small::LaneSource;
 use crate::wake::Waker;
+use crate::widget::list::Came;
+use crate::widget::list::away::RemoteLane;
 use crate::widget::splits::graphs_of;
 use crate::widget::{BIN_BUILD_COST_PER_LIST, info_read};
 
@@ -290,6 +295,14 @@ pub struct LaneReader {
     stamps: BTreeMap<usize, Stamp>,
     /// The last call of [Self::lay_out] left something unread.
     pending: bool,
+    /// What the body of the last call of [Self::lay_out] lacks, its bytes on another PC.
+    lacking: Option<Lacking>,
+    /// What the reads beside the lanes' own are made in: none waits for another PC.
+    reads: ReadView,
+    /// The worst answer a read got from another PC since the runs were opened.
+    missed: Option<Missed>,
+    /// What had come from the other PC when the runs were opened.
+    came: Came,
     /// Bodies laid out so far.
     #[cfg(test)]
     laid_out: u64,
@@ -311,6 +324,7 @@ impl LaneReader {
         });
         let catalogue = Catalogue::new();
         let tracks = Arc::clone(catalogue.tracks());
+        let came = Came::of(&store);
         Self {
             store,
             clock,
@@ -334,6 +348,10 @@ impl LaneReader {
             routes: Routes::default(),
             stamps: BTreeMap::new(),
             pending: false,
+            lacking: None,
+            reads: ReadView::new(),
+            missed: None,
+            came,
             #[cfg(test)]
             laid_out: 0,
             #[cfg(test)]
@@ -348,12 +366,19 @@ impl LaneReader {
         }
         self.decoders = decoders;
         // which numbers an item holds is theirs to say
-        self.read_numbers_again(|_, _| true);
+        let reads = self.reads.clone();
+        reads.read(|| self.read_numbers_again(|_, _| true));
     }
 
     /// Takes in what the store changed since the last frame, for a frame drawn in `ctx` at `now`. A later change asks `ctx`
     /// for a repaint; this call asks for none.
     pub fn follow(&mut self, ctx: &Context, now: Tick) {
+        let reads = self.reads.clone();
+        reads.read(|| self.follow_in(ctx, now));
+    }
+
+    /// [Self::follow] in the reader's own view.
+    fn follow_in(&mut self, ctx: &Context, now: Tick) {
         self.waker.aim(ctx);
         self.frame += 1;
         self.now = Some(now);
@@ -395,6 +420,12 @@ impl LaneReader {
     /// The lane that draws `source`, opened from now on. A number of an item is found by its path in the item's type,
     /// so it is found before any item holds it.
     pub(crate) fn find(&mut self, source: &LaneSource) -> Found {
+        let reads = self.reads.clone();
+        reads.read(|| self.find_in(source))
+    }
+
+    /// [Self::find] in the reader's own view.
+    fn find_in(&mut self, source: &LaneSource) -> Found {
         let path = source.field.as_deref().unwrap_or_default();
         let Some(facts) = self.catalogue.tracks().get(source.track) else {
             return Found::Waiting;
@@ -438,6 +469,11 @@ impl LaneReader {
         self.pending
     }
 
+    /// What the body of the last call of [Self::lay_out] lacks, its bytes on another PC; None where it is whole.
+    pub(crate) fn lacking(&self) -> Option<&Lacking> {
+        self.lacking.as_ref()
+    }
+
     /// Lays `ask`'s track out into `body` on the value range `value`, as `frame` says and along `axis`, which counts
     /// [Self::clock]; `width` measures its texts.
     ///
@@ -445,6 +481,9 @@ impl LaneReader {
     /// the window, the cursor and the run's edge moved by less than a pixel of the screen since `body` was laid out.
     /// A body is known by its place on the heap, so two lanes may draw one track. The frame's lists of clips, pictures
     /// and lanes shown in place of others are not compared: a small lane has none.
+    ///
+    /// `remote` is what is kept beside the body over files of another PC. Where some of the lane's bytes are not here yet,
+    /// the body stays as it was, moved to `axis`, the answer is `false` and [Self::lacking] says what is missing.
     ///
     /// # Errors
     ///
@@ -454,9 +493,22 @@ impl LaneReader {
         (ask, value): (&LaneAsk, &ValueAxisState),
         (frame, axis): (LaneFrame<'_>, &TimeAxis),
         width: &dyn Fn(&str) -> f64,
-        body: &mut LaneBody,
+        (body, remote): (&mut LaneBody, &mut RemoteLane),
+    ) -> Result<bool, LaneError> {
+        let reads = self.reads.clone();
+        reads.read(|| self.lay_out_in((ask, value), (frame, axis), width, (body, remote)))
+    }
+
+    /// [Self::lay_out] in the reader's own view, the lane's reads in the lane's.
+    fn lay_out_in(
+        &mut self,
+        (ask, value): (&LaneAsk, &ValueAxisState),
+        (frame, axis): (LaneFrame<'_>, &TimeAxis),
+        width: &dyn Fn(&str) -> f64,
+        (body, remote): (&mut LaneBody, &mut RemoteLane),
     ) -> Result<bool, LaneError> {
         self.pending = false;
+        self.lacking = None;
         if !self.ask(ask.track) {
             return Err(LaneError::NotReadable);
         }
@@ -474,7 +526,24 @@ impl LaneReader {
         if let Some(at) = was {
             self.stamps.remove(&at);
         }
-        let behind_edge = self.lay_out_anew((ask, value), (frame, axis), width, body)?;
+        let behind_edge = if self.store.is_file_system() {
+            self.lay_out_anew((ask, value), (frame, axis), width, body)?
+        } else {
+            remote.turn_to(axis);
+            let opened = self.epoch.with_dependent(|_, readers| readers.away());
+            let clock = self.clock.clone();
+            let mut behind = false;
+            let laid = remote.lay_out((axis, &clock), body, opened, &mut |on, body, _| {
+                behind = self.lay_out_anew((ask, value), (frame, on), width, body)?;
+                Ok(())
+            });
+            self.missed = self.missed.max(remote.view().take_missed());
+            if let Some(away) = laid? {
+                self.lacking = Some(away.body_lacks());
+                return Ok(false);
+            }
+            behind
+        };
         self.pending = is_pending(body, self.bins.get(&ask.track));
         if let Some(at) = address(body) {
             let stamp = Stamp {
@@ -619,13 +688,21 @@ impl LaneReader {
     /// Takes in what the store raised since the last look.
     fn take_changes(&mut self) {
         let changes = self.sub.take();
+        let came = Came::of(&self.store);
+        self.missed = self.missed.max(self.reads.take_missed());
+        // what a read made of bytes that were not here is not kept once some came
+        let again = self.missed.is_some() && came != self.came;
+        if again {
+            (self.missed, self.came) = (None, came);
+            self.numbers.values_mut().for_each(|n| n.refused.clear());
+        }
         let Self { store, epoch, catalogue, .. } = self;
         epoch.with_dependent_mut(|_, readers| readers.changed(store));
         // a failed snapshot leaves the catalogue as it was; the next change tries again
         let moved = catalogue.refresh(store, &changes).unwrap_or(false);
         self.revision += 1;
         let revision = self.revision;
-        if moved || self.epoch.borrow_owner().touched(&changes) {
+        if moved || again || self.epoch.borrow_owner().touched(&changes) {
             if moved {
                 self.read_numbers_again(|numbers, facts| numbers.run != facts.run);
             }
@@ -695,6 +772,8 @@ impl LaneReader {
                 Ok(())
             }
             Ok(None) => Err(Found::Waiting),
+            // the change that brings its bytes has the lane ask again
+            Err(e) if e.is_away() => Err(Found::Waiting),
             Err(e) => Err(Found::Failed(e.to_string())),
         }
     }
@@ -780,6 +859,9 @@ impl LaneReader {
             return why.clone();
         }
         let why = self.why_no_number(of, path);
+        if why == Found::Waiting {
+            return why;
+        }
         if let Some(numbers) = self.numbers.get_mut(&of) {
             if numbers.refused.len() >= REFUSED_PATHS_MAX {
                 numbers.refused.clear();
@@ -791,8 +873,13 @@ impl LaneReader {
 
     /// What the type of the items of events track `of` holds at `path`, where it is no number to graph.
     fn why_no_number(&self, of: LaneTrack, path: &str) -> Found {
-        let tree = self.catalogue.tracks().get(of).and_then(|facts| {
-            let described = self.store.described(facts.run).ok()?;
+        let facts = self.catalogue.tracks().get(of);
+        let described = facts.map(|facts| self.store.described(facts.run));
+        if matches!(&described, Some(Err(e)) if e.is_away()) {
+            return Found::Waiting;
+        }
+        let tree = facts.zip(described).and_then(|(facts, described)| {
+            let described = described.ok()?;
             let def = described.track_by_id(facts.id)?;
             info_read::tree(def, &described, self.decoders.known_types())
         });
@@ -950,7 +1037,12 @@ mod tests {
             ..LaneAsk::of(track, None, HeatmapFloor::default())
         };
         let frame = LaneFrame::still(&clock, &decoders, 12.0);
-        reader.lay_out((&ask, &ValueAxisState::default()), (frame, &axis), &|t| t.len() as f64 * 6.0, body)
+        reader.lay_out(
+            (&ask, &ValueAxisState::default()),
+            (frame, &axis),
+            &|t| t.len() as f64 * 6.0,
+            (body, &mut RemoteLane::default()),
+        )
     }
 
     /// Draws the lanes of `sources` in a frame of their own until nothing is left unread.
