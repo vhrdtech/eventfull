@@ -10,11 +10,10 @@ use eventfull_export_module::api::{
 };
 use eventfull_export_module::settings::{OriginSettings, read};
 use eventfull_export_module::text::Wording;
-use eventfull_export_module::{Result, losses, unfit};
+use eventfull_export_module::{Result, Times, losses, unfit};
 use serde_json::{Value, json};
 
 use crate::table::{self, Column};
-use crate::times::Times;
 use crate::{RUN_FACT, samples, told, unlike};
 
 /// The column of the run's number.

@@ -72,6 +72,7 @@ mod recorded;
 mod request;
 pub mod settings;
 pub mod text;
+mod times;
 
 /// The contract's types, and those of what a module says about itself.
 pub use eventfull_export_api as api;
@@ -85,3 +86,4 @@ pub use files::{Files, OutFile, WAITING_MAX};
 pub use format::{End, Format, Result, Writer, bad_block, failed, too_large, unfit};
 pub use module::Module;
 pub use recorded::{BlockFormat, BlockJob, BlockWriting, InputItems, Items, NoFeed, ReadFault, Stretch, items};
+pub use times::Times;

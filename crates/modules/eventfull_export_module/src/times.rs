@@ -1,11 +1,11 @@
-//! Ticks of a clock as nanoseconds.
+//! Ticks of a clock as nanoseconds, for formats whose times are whole numbers.
 
 use core::time::Duration;
-use eventfull_export_module::api::{Clock, Ratio};
+use eventfull_export_api::{Clock, Ratio};
 
-/// The times of one run.
+/// The times of one run, as whole nanoseconds.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Times {
+pub struct Times {
     /// Nanoseconds a tick, as a fraction without a common divisor.
     num: i128,
     den: i128,
@@ -16,7 +16,8 @@ pub(crate) struct Times {
 }
 
 impl Times {
-    pub(crate) fn of(clock: Clock) -> Self {
+    /// The times of what lies on `clock`.
+    pub fn of(clock: Clock) -> Self {
         let Ratio { num, den } = clock.ticks_per_second;
         let (nanos, ticks) = (Duration::from_secs(1).as_nanos() * u128::from(den), u128::from(num));
         let common = gcd(nanos, ticks).max(1);
@@ -31,38 +32,39 @@ impl Times {
     }
 
     /// Whether every tick is a whole number of nanoseconds.
-    pub(crate) const fn is_exact(&self) -> bool {
+    pub const fn is_exact(&self) -> bool {
         self.den == 1
     }
 
-    pub(crate) const fn has_date(&self) -> bool {
+    /// Whether the clock has a date.
+    pub const fn has_date(&self) -> bool {
         self.wall_zero.is_some()
     }
 
     /// `ticks` in nanoseconds, a half rounded up; none where they are beyond 64 bits.
-    // spirit-level: allow(exact-units-quantity) Arrow's columns take plain i64 nanoseconds, exact_units has no i128 to compute in
+    // spirit-level: allow(exact-units-quantity) columns of files take plain i64 nanoseconds, exact_units has no i128 to compute in
     fn nanos(&self, ticks: i128) -> Option<i64> {
         let twice = ticks.checked_mul(self.num)?.checked_mul(2)?.checked_add(self.den)?;
         i64::try_from(twice.div_euclid(self.den.checked_mul(2)?)).ok()
     }
 
-    /// From the start of the run to `tick`.
-    pub(crate) fn since_start(&self, tick: i64) -> Option<i64> {
+    /// From the start of the run to `tick`; none beyond 64 bits.
+    pub fn since_start(&self, tick: i64) -> Option<i64> {
         self.between(self.start, tick)
     }
 
-    /// From tick `from` to tick `to`.
-    pub(crate) fn between(&self, from: i64, to: i64) -> Option<i64> {
+    /// From tick `from` to tick `to`; none beyond 64 bits.
+    pub fn between(&self, from: i64, to: i64) -> Option<i64> {
         self.nanos(i128::from(to) - i128::from(from))
     }
 
     /// From the Unix epoch to `tick`; none for a clock without a date too.
-    pub(crate) fn since_epoch(&self, tick: i64) -> Option<i64> {
+    pub fn since_epoch(&self, tick: i64) -> Option<i64> {
         self.nanos(tick.into())?.checked_add(self.wall_zero?)
     }
 
     /// From the Unix epoch to the start of the run.
-    pub(crate) fn start_since_epoch(&self) -> Option<i64> {
+    pub fn start_since_epoch(&self) -> Option<i64> {
         self.since_epoch(self.start)
     }
 }

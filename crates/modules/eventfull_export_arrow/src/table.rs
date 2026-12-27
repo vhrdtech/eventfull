@@ -10,10 +10,9 @@ use arrow_array::builder::{
 use arrow_schema::{DataType, Field, TimeUnit};
 use eventfull_export_module::api::{CellsOwned, ColumnOwned, Kind, LossKind, LossOwned, Place, Role};
 use eventfull_export_module::text::Wording;
-use eventfull_export_module::{Cell, Result, bad_block};
+use eventfull_export_module::{Cell, Result, Times, bad_block};
 
 use crate::plan::{Names, described};
-use crate::times::Times;
 use crate::told::fraction;
 
 /// The column of the time a row starts at.

@@ -83,7 +83,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_export_json`](crates/modules/eventfull_export_json) | modules | JSON for the exports of eventfull: a table as one object with its facts and columns, written in pieces |
 | [`eventfull_export_mf4`](crates/modules/eventfull_export_mf4) | modules | ASAM MDF 4 for the exports of eventfull: tables, samples and CAN frames in one measurement file, typed, with units and times |
 | [`eventfull_export_module`](crates/modules/eventfull_export_module) | modules | The author's kit for export modules of eventfull: a format and its writer as two plain traits, output files to write and seek in, shared settings, exact numbers as text |
-| [`eventfull_export_npy`](crates/modules/eventfull_export_npy) | modules | NumPy arrays for the exports of eventfull: samples as an .npz archive in the type they were recorded in |
+| [`eventfull_export_npy`](crates/modules/eventfull_export_npy) | modules | NumPy arrays for the exports of eventfull: samples as an .npz archive in the type they were recorded in, a table as an array a column |
 | [`eventfull_export_picture`](crates/modules/eventfull_export_picture) | modules | A view of eventfull as a PNG or SVG picture, with where it is from |
 | [`eventfull_export_program`](crates/modules/eventfull_export_program) | modules | The main of an export module of eventfull that is a program of its own: serves its formats to an app, and writes its shape file |
 | [`eventfull_export_sound`](crates/modules/eventfull_export_sound) | modules | WAV and FLAC for the exports of eventfull: samples as they were recorded, with date and tags |

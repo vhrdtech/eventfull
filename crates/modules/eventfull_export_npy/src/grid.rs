@@ -6,11 +6,10 @@ use eventfull_export_module::api::{
     AxisOwned, BlockOwned, ChannelOwned, Clock, DataOwned, FactOwned, GridStepsOwned, LossOwned, Place, Ratio, RequestOwned, ScalarOwned,
     ShapeOwned, Stored, sentence,
 };
-use eventfull_export_module::settings::{OriginSettings, read};
 use eventfull_export_module::{End, OutFile, Result, Writer, bad_block, failed, unfit};
 use zip::ZipWriter;
 
-use crate::{Element, Head, channel_lines, element, encode, entry, fraction, header, line, put, scales, start};
+use crate::{Element, Head, channel_lines, element, encode, entry, fraction, header, line, put, scales, split, start};
 
 /// The most steps of time a grid has: their times are held until its end.
 pub const STEPS_MAX: u64 = 1 << 24;
@@ -26,11 +25,10 @@ pub(crate) struct Plan {
 
 impl Plan {
     pub(crate) fn of(request: RequestOwned) -> Result<Self> {
-        let origin: OriginSettings = read(&request)?;
-        let Some(track) = request.tracks.into_iter().next() else {
+        let Some((head, shape)) = split(request)? else {
             return Err(unfit(Place::Export, "There is no grid to write."));
         };
-        let ShapeOwned::Grid { cell, stored, axis, steps } = track.shape else {
+        let ShapeOwned::Grid { cell, stored, axis, steps } = shape else {
             return Err(unfit(Place::Track(0), "The track is no grid."));
         };
         let Some(steps) = steps else {
@@ -43,16 +41,6 @@ impl Plan {
         }
         // at most 2^24 steps of 2^32 values of 8 bytes
         element(stored)?;
-        let head = Head {
-            title: request.title,
-            program: request.program,
-            name: track.name,
-            source: track.source,
-            clock: track.clock,
-            export_facts: request.facts,
-            facts: track.facts,
-            with_facts: origin.facts,
-        };
         Ok(Self { head, cell, stored, axis, steps })
     }
 

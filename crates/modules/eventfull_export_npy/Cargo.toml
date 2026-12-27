@@ -1,6 +1,6 @@
 [package]
 name = "eventfull_export_npy"
-description = "NumPy arrays for the exports of eventfull: samples as an .npz archive in the type they were recorded in"
+description = "NumPy arrays for the exports of eventfull: samples as an .npz archive in the type they were recorded in, a table as an array a column"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true

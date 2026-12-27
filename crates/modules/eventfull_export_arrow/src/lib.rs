@@ -18,7 +18,6 @@
 mod plan;
 mod samples;
 mod table;
-mod times;
 mod told;
 mod write;
 
