@@ -39,6 +39,12 @@ pub const STRETCH_SEEK: Millis<u32> = Millis::new(10);
 /// Short enough to pass unheard, long enough for the edge of the sound not to click.
 pub const HOLE_FADE: Millis<u32> = Millis::new(5);
 
+/// How long the new sound takes to take over from the old one when the sound is renewed while it plays
+/// ([Player::renew_sound](crate::Player::renew_sound)).
+///
+/// Short enough to be heard at once, long enough for a change of the level not to click.
+pub const RENEW_FADE: Millis<u32> = Millis::new(10);
+
 /// The player's limits, each defaulting to its constant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlayerSettings {
@@ -68,6 +74,8 @@ pub struct PlayerSettings {
     pub stretch_seek: Millis<u32>,
     /// [HOLE_FADE]; 0 for the bare sound.
     pub hole_fade: Millis<u32>,
+    /// [RENEW_FADE]; 0 for a hard cut.
+    pub renew_fade: Millis<u32>,
 }
 
 impl Default for PlayerSettings {
@@ -86,6 +94,7 @@ impl Default for PlayerSettings {
             stretch_frame: STRETCH_FRAME,
             stretch_seek: STRETCH_SEEK,
             hole_fade: HOLE_FADE,
+            renew_fade: RENEW_FADE,
         }
     }
 }

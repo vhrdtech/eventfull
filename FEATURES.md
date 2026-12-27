@@ -2337,6 +2337,11 @@ checked against the code on 3 Dec 2026.
     scrub, J/K/L; sound at every forward speed (TL-154).
   - Where: `crates/media/eventfull_player/src/` (`player.rs`, `readers.rs`, `audio.rs`, `frames.rs`).
   - `Player::drive` takes in the view's linked context first: a cursor put in another view while playing is a seek.
+  - `Player::renew_sound` opens the sound's source anew while it plays, for a host whose mix changed or whose take begins.
+    The old sound plays on until the new one is ready and crosses over in `PlayerSettings::renew_fade`; the playhead goes on.
+  - A new sound later than what the feed holds leaves silence with the playhead going on (`RenewalState::Late`).
+  - Renewal: `src/renew.rs`, `audio.rs`, `readers.rs`; its tests `src/renew.rs`, `tests/it/renew.rs`. Missing: the first
+    compile and test run.
   - Tested: `eventfull_player` `tests/it/` (`play.rs`, `synth.rs`, `fast.rs`; sound only and live runs `live.rs`, TL-177).
     Clicks while playing: `eventfull_gallery` `media.rs`, `eventfull_timeline` `tests/ui/transport.rs`.
   - Open: reverse and fast play measured on a real recording.

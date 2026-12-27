@@ -6,6 +6,9 @@
 //!   ahead of the playhead ([PlayerSettings::pictures_ahead]), the sound reader keeps about half a second of sound in
 //!   the device's [SoundFeed] ([PlayerSettings::sound_ahead]), the thumbnail reader decodes the picture lane's
 //!   tiles while the picture reader is not short of frames.
+//! - The sound renewed while it plays: [Player::renew_sound] opens the source anew where the device is, for a host whose
+//!   sound changed, such as a mix. The old sound plays on until the new one is ready and takes over in
+//!   [PlayerSettings::renew_fade]; the playhead never stops ([RenewalState]).
 //! - The clock: while sound plays, the samples the [AudioOut] device took from the feed minus its latency, the
 //!   sample heard by now times the speed; without sound (none, muted, a failed device, backward) the wall clock times
 //!   the speed.
@@ -50,6 +53,7 @@ mod index;
 mod no_video;
 mod player;
 mod readers;
+mod renew;
 mod settings;
 mod shared;
 mod stretch;
@@ -62,9 +66,11 @@ pub use frames::PlayerFrames;
 pub use index::fixed_rate_of;
 pub use no_video::NoVideo;
 pub use player::{FastVideo, Player, PlayerError, PlayerInput, VideoInput};
+pub use renew::{RenewalState, Renewed};
 pub use settings::{
-    FAST_ABOVE, HOLE_FADE, KEYFRAME_SEARCH_FRAMES_MAX, PICTURES_AHEAD, PlayerSettings, REVERSE_GROUP_FRAMES_MAX, REVERSE_GROUP_FRAMES_MIN,
-    SCRUB_SETTLE, SOUND_AHEAD, SOUND_CHUNK_SAMPLES, STRETCH_FRAME, STRETCH_SEEK, THUMB_REQUESTS_MAX, THUMBS_KEPT_MAX,
+    FAST_ABOVE, HOLE_FADE, KEYFRAME_SEARCH_FRAMES_MAX, PICTURES_AHEAD, PlayerSettings, RENEW_FADE, REVERSE_GROUP_FRAMES_MAX,
+    REVERSE_GROUP_FRAMES_MIN, SCRUB_SETTLE, SOUND_AHEAD, SOUND_CHUNK_SAMPLES, STRETCH_FRAME, STRETCH_SEEK, THUMB_REQUESTS_MAX,
+    THUMBS_KEPT_MAX,
 };
 pub use shared::{OnScreen, ReaderFault, ReaderKind, Repaint};
 
