@@ -10,6 +10,7 @@
 //! change holds: its value is the last one told, up to the live edge or to where its source was lost.
 
 mod blocks;
+mod fold_hash;
 mod pen;
 
 use eventfull_store::StoreError;
