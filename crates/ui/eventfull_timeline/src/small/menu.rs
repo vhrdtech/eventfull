@@ -3,6 +3,7 @@
 use egui::{Button, Id, Key, Modifiers, Painter, Popup, Rect, RectAlign, Response, RichText, Ui, vec2};
 use eventfull_time::Tick;
 use eventfull_view::time_text::duration_of;
+use exact_units::Millis;
 use ve_theme::Tip;
 use ve_theme::segments::{Segment, SegmentSize, Segments};
 
@@ -49,7 +50,7 @@ fn words(what: Chosen) -> String {
         Chosen::Scale(Scale::FromZero) => "From zero".to_owned(),
         Chosen::Scale(Scale::Fitted) => "Fitted to the values".to_owned(),
         Chosen::Scale(Scale::Fixed(_)) => "Fixed bounds".to_owned(),
-        Chosen::Span(length) => format!("Last {}", length_text(length.get())),
+        Chosen::Span(length) => format!("Last {}", length_text(length)),
         Chosen::Show(_) => "Show on the timeline".to_owned(),
     }
 }
@@ -60,7 +61,7 @@ fn short(what: Chosen) -> (String, String) {
         Chosen::Scale(Scale::FromZero) => ("From 0".to_owned(), "The scale always starts at zero.".to_owned()),
         Chosen::Scale(_) => ("Fit".to_owned(), "The scale fits the values shown.".to_owned()),
         Chosen::Span(length) => {
-            let text = length_text(length.get());
+            let text = length_text(length);
             let tip = format!("Shows the last {text}.");
             (text, tip)
         }
@@ -68,8 +69,8 @@ fn short(what: Chosen) -> (String, String) {
     }
 }
 
-fn length_text(length_ms: u32) -> String {
-    duration_of(i128::from(length_ms), 1_000).to_string()
+fn length_text(length: Millis<u32>) -> String {
+    duration_of(i128::from(length.get()), 1_000).to_string()
 }
 
 /// Draws the button group in `body` where it fits beside the newest values, and answers where it stands and what was
@@ -165,8 +166,6 @@ fn entries(ui: &mut Ui, theme: &Theme, choices: &[Choice], present: Present) -> 
 
 #[cfg(test)]
 mod tests {
-    use exact_units::Millis;
-
     use super::*;
 
     #[test]

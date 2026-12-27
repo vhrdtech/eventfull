@@ -137,8 +137,8 @@ pub(super) fn focus(painter: &Painter, theme: &Theme, response: &Response) {
     }
 }
 
-/// The lines of the card at the pointer: the value and its age, then what the lane has no room for.
-pub(super) fn card_lines(memory: &Memory, (now, why_not_shown): (Option<Tick>, Option<String>)) -> Vec<String> {
+/// The lines of the card at the pointer: the value and its age, `about` under it, then what the lane has no room for.
+pub(super) fn card_lines(memory: &Memory, (now, why_not_shown): (Option<Tick>, Option<String>), about: Option<&str>) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some(p) = &memory.pointer {
         let age = now.map(|now| points::age(memory.clock(), (p.tick, now), memory.s_per_px())).unwrap_or_default();
@@ -148,6 +148,7 @@ pub(super) fn card_lines(memory: &Memory, (now, why_not_shown): (Option<Tick>, O
             (None, false) => p.text.clone(),
             (None, true) => age,
         });
+        lines.extend(about.map(str::to_owned));
     }
     if let Some(extremes) = memory.extremes.as_ref().filter(|_| !memory.room.has_numbers) {
         lines.push(extremes.text.clone());

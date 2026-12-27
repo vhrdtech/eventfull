@@ -3978,7 +3978,9 @@ checked against the code on 3 Dec 2026.
   - One lane as a widget outside the timeline, for a panel (`SmallLane`): a measured value over time, drawn as the timeline draws it.
   - It starts at zero; fitted to the values and fixed bounds are the other scales. The last stretch up to now, or from tick to tick.
   - The lowest and highest value shown always stand in a strip at its end, with the unit, and never lie over the line.
-  - On hover: a line at the pointer, a card with the value and its time, and a small button group where it has room.
+  - From zero it goes to a `reach` at least, where the host gives one: noise far below it stays a flat line.
+  - A value the host names (`words`), such as low and high, is said by its name in place of the number.
+  - On hover: a line at the pointer, a card with the value and its time, a line of help (`about`) where the host gives one, and a small button group where it has room.
   - A right click opens the whole menu. A choice that cannot be used stays, disabled with its reason. The host carries out what was chosen.
   - All small lanes of a window share one `LaneReader` per store: a run is opened once, a write lays out the lanes of its track alone.
   - Missing: the reader, the layout, the drawing and the menu; the types, and the choices with their reasons, are there.
@@ -4638,7 +4640,8 @@ that model; the new viewer starts here.
   - An `Index`, `IndexFrom1` or `Seq` only counts items, so it has no graph until `LaneDef::counters` ("Counters too" in
     the menu) asks for it. The type decides (`eventfull_field::is_counter`), not the name.
   - Limits: `GRAPH_FIELDS_MAX` (64), `ARRAY_GRAPHS_MAX` (16); past `GRAPHS_SHOWN_MAX` (8) under a counted fold.
-  - `layout_items_into` lays a graph out from items and a path, without a timeline; it holds to the live edge.
+  - `layout_items_into` lays a graph out from items and a path, without a timeline; it holds to the live edge,
+    or to where a gap starts (`ItemNumbers::unknown`).
   - Where: `eventfull_store/src/catalogue/fields.rs`, `eventfull_view/src/{numbers,lanes}.rs`, `decode/graph.rs`,
     `series/of_items/`, `eventfull_timeline/src/widget/{splits.rs,list/number.rs}`.
   - Tested: `eventfull_view/tests/it/graphs.rs`, `eventfull_timeline/tests/ui/graphs.rs`; neither has run yet.

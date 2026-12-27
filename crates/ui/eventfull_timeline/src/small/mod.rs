@@ -9,6 +9,7 @@ mod answer;
 mod choice;
 mod memory;
 mod menu;
+mod names;
 mod paint;
 mod points;
 mod range;
@@ -30,6 +31,7 @@ use crate::theme::Theme;
 
 use memory::{Memory, Place};
 use menu::Present;
+use names::Names;
 
 /// The size of a lane whose host gives none, in points.
 pub const SIZE_DEFAULT: Vec2 = vec2(236.0, 40.0);
@@ -52,6 +54,9 @@ pub struct SmallLane<'a> {
     span: Span,
     scale: Scale,
     limit: Option<f64>,
+    reach: Option<f64>,
+    names: Names<'a>,
+    about: Option<&'a str>,
     size: Vec2,
     colour: Option<Color32>,
     offer: Offer<'a>,
@@ -67,6 +72,9 @@ impl<'a> SmallLane<'a> {
             span: Span::default(),
             scale: Scale::default(),
             limit: None,
+            reach: None,
+            names: Names::default(),
+            about: None,
             size: SIZE_DEFAULT,
             colour: None,
             offer: Offer::default(),
@@ -89,6 +97,26 @@ impl<'a> SmallLane<'a> {
     /// A dashed line at a limit the device has, in the lane's own unit.
     pub fn limit(mut self, limit: Option<f64>) -> Self {
         self.limit = limit;
+        self
+    }
+
+    /// The value a lane [from zero](Scale::FromZero) goes to at least, in its own unit, a negative one down to it: noise
+    /// far below it stays a flat line. The two values said stay the lowest and highest shown.
+    pub fn reach(mut self, reach: Option<f64>) -> Self {
+        self.reach = reach;
+        self
+    }
+
+    /// Names for exact values, such as `(0.0, "low")` and `(1.0, "high")`: said in place of the number wherever the lane
+    /// says a value. A value without one stays a number.
+    pub fn words(mut self, names: &'a [(f64, &'a str)]) -> Self {
+        self.names = Names(names);
+        self
+    }
+
+    /// A line of help on what the lane measures, under the value in the card.
+    pub fn about(mut self, about: Option<&'a str>) -> Self {
+        self.about = about;
         self
     }
 
@@ -182,7 +210,7 @@ impl<'a> SmallLane<'a> {
                 if self.offer.why_not_shown.is_some() && memory.pointed.is_some() && why_not.is_none() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
-                lines.extend(paint::card_lines(memory, (reader.now(), why_not)));
+                lines.extend(paint::card_lines(memory, (reader.now(), why_not), self.about));
                 paint::card(ui, theme, response, (at, &lines));
             }
         }

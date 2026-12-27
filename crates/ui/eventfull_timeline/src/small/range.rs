@@ -26,9 +26,11 @@ fn with_limit(b: ValueBounds, limit: Option<f64>) -> ValueBounds {
 }
 
 /// The range of a lane that shows values from `lo` to `hi` and a dashed line at `limit`.
-pub(super) fn drawn((lo, hi): (f64, f64), scale: Scale, limit: Option<f64>) -> ValueRange {
+/// From zero it goes to `reach` at least.
+pub(super) fn drawn((lo, hi): (f64, f64), scale: Scale, (limit, reach): (Option<f64>, Option<f64>)) -> ValueRange {
     let limit = limit.filter(|l| l.is_finite());
-    let (lo, hi) = limit.map_or((lo, hi), |l| (lo.min(l), hi.max(l)));
+    let reach = reach.filter(|r| r.is_finite() && scale == Scale::FromZero);
+    let (lo, hi) = limit.into_iter().chain(reach).fold((lo, hi), |(lo, hi), v| (lo.min(v), hi.max(v)));
     match scale {
         Scale::Fixed(b) => {
             let b = with_limit(b, limit);
@@ -91,7 +93,7 @@ mod tests {
     use super::*;
 
     fn bounds(values: (f64, f64), scale: Scale, limit: Option<f64>) -> (f64, f64) {
-        let range = drawn(values, scale, limit);
+        let range = drawn(values, scale, (limit, None));
         (range.lo.value(), range.hi.value())
     }
 
@@ -120,5 +122,19 @@ mod tests {
         assert_eq!(bounds((0.2, 0.5), Scale::Fixed(given), Some(2.0)), (0.0, 2.0));
         assert_eq!(bounds((0.2, 0.5), Scale::Fixed(given), None), (0.0, 1.0));
         assert_eq!(bounds((0.2, 0.5), Scale::FromZero, Some(f64::NAN)), (0.0, 0.5));
+    }
+
+    #[test]
+    fn a_lane_from_zero_goes_to_its_reach_at_least() {
+        let bounds = |values, scale, reach| {
+            let range = drawn(values, scale, (None, Some(reach)));
+            (range.lo.value(), range.hi.value())
+        };
+        assert_eq!(bounds((1e-5, 2e-5), Scale::FromZero, 0.01), (0.0, 0.01));
+        assert_eq!(bounds((0.0, 0.0), Scale::FromZero, 0.01), (0.0, 0.01));
+        assert_eq!(bounds((0.2, 0.5), Scale::FromZero, 0.01), (0.0, 0.5), "values past it");
+        assert_eq!(bounds((0.002, 0.005), Scale::FromZero, -0.01), (-0.01, 0.005), "a negative one");
+        assert_eq!(bounds((0.2, 0.5), Scale::Fitted, 2.0), (0.2, 0.5), "a fitted lane has none");
+        assert_eq!(bounds((0.2, 0.5), Scale::FromZero, f64::NAN), (0.0, 0.5));
     }
 }

@@ -16,6 +16,7 @@ use eventfull_view::series::{Channels, DisplayUnit};
 use eventfull_view::{IdleMode, NO_SPANS, TimeAxis};
 
 use super::menu::MenuMemory;
+use super::names::Names;
 use super::strip::{Room, Strip};
 use super::window::{self, Shown, SpanError};
 use super::{Extremes, LanePoint, LaneSource, LaneState, SmallLane, points, range};
@@ -62,6 +63,8 @@ pub(super) struct Memory {
     pub pointed: Option<Tick>,
     /// The value there.
     pub pointer: Option<LanePoint>,
+    /// The names of values its texts were written with.
+    names: Vec<(f64, String)>,
     /// The lowest and highest value it shows, as numbers.
     values: Option<(f64, f64)>,
     /// Them as it writes them.
@@ -99,6 +102,7 @@ impl Memory {
             newest: None,
             pointed: None,
             pointer: None,
+            names: Vec::new(),
             values: None,
             extremes: None,
             menu: MenuMemory::default(),
@@ -157,6 +161,10 @@ impl Memory {
         };
         if self.track != Some(track) {
             (self.track, self.body, self.hue) = (Some(track), LaneBody::default(), None);
+        }
+        if !lane.names.are(&self.names) {
+            // every text is written again
+            (self.names, self.body, self.strip) = (lane.names.to_kept(), LaneBody::default(), Strip::default());
         }
         if self.hue.is_none() {
             self.hue = reader.facts(track).map(hue);
@@ -230,14 +238,14 @@ impl Memory {
         let has_moved = reader.lay_out((&ask, &value), (frame, axis), &width, &mut self.body).map_err(|e| e.to_string())?;
         self.lacking = reader.lacking().cloned();
         if has_moved {
-            self.absorb(reader.unit(track), place, &shown);
+            self.absorb((reader.unit(track), lane.names), place, &shown);
         } else if let Some(lacking) = &self.lacking {
             // the body is an older one: what it held at the pointer was read there for another moment
             let text = away::words(lacking.why);
             self.pointer = self.pointed.map(|tick| LanePoint { tick, value: None, text: text.to_owned() });
         }
         if let (LaneBody::Series(series), Some(values)) = (&mut self.body, self.values) {
-            range::rescale(series, range::drawn(values, lane.scale, lane.limit));
+            range::rescale(series, range::drawn(values, lane.scale, (lane.limit, lane.reach)));
         }
         Ok(shown)
     }
@@ -253,7 +261,7 @@ impl Memory {
 
     /// Takes the values out of a body just laid out. The cursor and the pointer are taken from it: the lane draws them in
     /// its own way.
-    fn absorb(&mut self, unit: DisplayUnit<'_>, place: &Place<'_>, shown: &Shown) {
+    fn absorb(&mut self, (unit, names): (DisplayUnit<'_>, Names<'_>), place: &Place<'_>, shown: &Shown) {
         let LaneBody::Series(series) = &mut self.body else {
             (self.newest, self.values, self.extremes) = (None, None, None);
             self.pointer = self.pointed.map(|tick| LanePoint { tick, value: None, text: String::new() });
@@ -262,7 +270,7 @@ impl Memory {
             return;
         };
         let (edge, hover) = (series.cursor.take(), series.hover.take());
-        let newest = edge.and_then(|c| points::value_at(series, &c));
+        let newest = edge.and_then(|c| points::value_at(series, &c, names));
         let len_px = shown.viewport.len_px();
         let is_old = newest.is_none() || points::ends_in_a_hole(series, len_px);
         let laid_out = series.axis.map(|axis| axis.range);
@@ -270,7 +278,7 @@ impl Memory {
         let last = || {
             let (axis, clock) = (self.axis.as_ref()?, &self.clock);
             let tick_at = |along| axis.anchor().tick_at(clock, axis.offset_at(along), Rounding::NearestEven);
-            points::last_shown(series, len_px, (laid_out?, unit), tick_at)
+            points::last_shown(series, len_px, (laid_out?, unit, names), tick_at)
         };
         self.newest = newest.or_else(last).or_else(|| self.newest.take());
         self.values = range::extremes(series);
@@ -280,7 +288,7 @@ impl Memory {
             (true, false) => LaneState::Waiting,
         };
         self.pointer = hover.map(|c| {
-            points::value_at(series, &c).unwrap_or_else(|| LanePoint {
+            points::value_at(series, &c, names).unwrap_or_else(|| LanePoint {
                 tick: c.tick,
                 value: None,
                 text: points::why_none(series, c.along),
@@ -288,7 +296,8 @@ impl Memory {
         });
         self.extremes = self.values.zip(laid_out).map(|(values, range)| {
             let (height, at) = (place.rect.height(), shown.at);
-            self.strip.take((place.painter, place.theme), values, (range, unit), (height, at, shown.ticks))
+            self.strip
+                .take((place.painter, place.theme), values, (range, unit, names), (height, at, shown.ticks))
         });
         if self.extremes.is_none() {
             self.strip.clear();
