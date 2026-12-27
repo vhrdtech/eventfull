@@ -343,6 +343,34 @@ impl ProjectModel {
         *self.next.entry(track).or_insert(0) += 1;
     }
 
+    /// Whether the model started from slots and lacks the entries before them ([Self::from_slots]).
+    pub fn starts_from_slots(&self) -> bool {
+        !self.horizon.is_empty()
+    }
+
+    /// Whether entry `at` lies before the slots the model started from, so that its call is not held.
+    pub fn is_before_slots(&self, at: EntryRef) -> bool {
+        self.before_horizon(at)
+    }
+
+    /// The place of entry `at` among the project's entries, from 0; none for an entry neither applied nor carried.
+    pub fn place_of(&self, at: EntryRef) -> Option<u64> {
+        self.mark(at).map(|m| m.place)
+    }
+
+    /// Take `whole`, made of every entry of the project, in place of this model, which lacks those before its slots; the
+    /// projects offered to this one are offered to it. False, and nothing changed, where it is not of the same state at
+    /// the same place.
+    pub fn take_history(&mut self, mut whole: Self) -> bool {
+        whole.offered = self.offered.clone();
+        whole.remerge();
+        if whole.project != self.project || whole.applied != self.applied || whole.next != self.next || whole.slots() != self.slots() {
+            return false;
+        }
+        *self = whole;
+        true
+    }
+
     /// Whether entry `at` lies before the slots the model started from: its call is not held.
     pub(crate) fn before_horizon(&self, at: EntryRef) -> bool {
         if self.entries.contains_key(&at) || self.entry_holder(at).is_some() {

@@ -67,6 +67,26 @@ pub(crate) fn paged_entries<S: ByteSource + ?Sized>(
     known: &mut KnownDefinitions,
     ahead: super::Ahead<'_>,
 ) -> Result<FoundEntries, Found<S::Error>> {
+    entries_by_pages(t, piece, known, Some(ahead))
+}
+
+/// [paged_entries] of a piece before the newest, whose definitions `known` mostly holds: a few it lacks are looked up one
+/// by one, nothing is read ahead.
+pub(crate) fn older_entries<S: ByteSource + ?Sized>(
+    t: &TapeReader<&S>,
+    piece: usize,
+    known: &mut KnownDefinitions,
+) -> Result<FoundEntries, Found<S::Error>> {
+    entries_by_pages(t, piece, known, None)
+}
+
+/// The entries of [paged_entries], or of [older_entries] without `ahead`.
+fn entries_by_pages<S: ByteSource + ?Sized>(
+    t: &TapeReader<&S>,
+    piece: usize,
+    known: &mut KnownDefinitions,
+    ahead: Option<super::Ahead<'_>>,
+) -> Result<FoundEntries, Found<S::Error>> {
     let pages = t.piece_pages(piece).map_err(Found::Read)?;
     let listed = |p: &IndexPage| matches!(p.key.kind, BlockKind::Events | BlockKind::Series | BlockKind::Summary);
     let puts = |p: &IndexPage| p.track_id == ww_tape::index::STATE_TRACK_ID && p.key.state_track != 0;
@@ -80,8 +100,10 @@ pub(crate) fn paged_entries<S: ByteSource + ?Sized>(
         }
     }
     entries.sort_by_key(|e| e.offset);
-    if let Some(info) = t.pieces().get(piece) {
-        ahead(info, &entries);
+    match (ahead, t.pieces().get(piece)) {
+        (Some(ahead), Some(info)) => ahead(info, &entries),
+        (None, _) => known.look_up_few(t, piece, &entries).map_err(Found::Definitions)?,
+        (Some(_), None) => {}
     }
     let definitions = known.at_end(t, piece, &entries).map_err(Found::Definitions)?;
     // each track id defined: whether any definition makes it a series, and the numbers it goes by

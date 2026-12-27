@@ -2096,22 +2096,7 @@ where
         })
     };
     match found {
-        Ok((entries, pages, at)) => {
-            let (hashes, definitions): (Vec<ItemHash>, Vec<Arc<[u8]>>) = at.items.into_iter().map(|(h, k)| (h, k.item)).unzip();
-            Ok(Some(PieceFound {
-                entries,
-                pages,
-                definitions: definitions.into(),
-                hashes: hashes.into(),
-                passed: Arc::from([]),
-                wires: Wires::default(),
-                bundles: Arc::default(),
-                lost: at.lost.into(),
-                partial: at.partial,
-                check: at.check.into(),
-                logged: Arc::default(),
-            }))
-        }
+        Ok(found) => Ok(Some(PieceFound::of(found))),
         // the source failing is no fact of the piece: the read fails, and the next one reads it again
         Err(chunk_list::Found::Read(ww_tape::ReadError::Source(e))) => Err(source_err(e)),
         Err(chunk_list::Found::Definitions(e)) => Err(read_err(e)),
@@ -2162,6 +2147,24 @@ pub(crate) struct Taken<'a> {
 }
 
 impl PieceFound {
+    /// What is found of a piece's entries, pages and definitions, not classified yet.
+    fn of((entries, pages, at): chunk_list::FoundEntries) -> Self {
+        let (hashes, definitions): (Vec<ItemHash>, Vec<Arc<[u8]>>) = at.items.into_iter().map(|(h, k)| (h, k.item)).unzip();
+        Self {
+            entries,
+            pages,
+            definitions: definitions.into(),
+            hashes: hashes.into(),
+            passed: Arc::from([]),
+            wires: Wires::default(),
+            bundles: Arc::default(),
+            lost: at.lost.into(),
+            partial: at.partial,
+            check: at.check.into(),
+            logged: Arc::default(),
+        }
+    }
+
     /// Give `d` the definition `item` of hash `hash`, number `n` of [Self::definitions]; false for another owner's track
     /// or run item, which passes: read once for every reader of the file, nothing of it is decoded.
     fn give(&self, (n, item, hash): (usize, &[u8], &ItemHash), d: &mut Described) -> Result<bool, StoreError> {

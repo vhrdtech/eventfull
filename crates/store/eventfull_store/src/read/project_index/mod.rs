@@ -28,6 +28,7 @@
 //! closed there ([ProjectIndex::owned_before]), their events pages read then.
 
 mod resume;
+mod tail;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
@@ -79,6 +80,12 @@ pub(crate) struct ProjectIndex {
     from: Option<FollowFrom>,
     /// The pages of chunks and summaries its readers read
     pages: Arc<SharedPages>,
+    /// The record blocks of the pieces before the newest are left out ([tail])
+    is_tail: bool,
+    /// The place of the newest piece's first entry in such an index
+    first_place: Option<u64>,
+    /// The index with them, once asked for
+    whole: std::sync::OnceLock<Arc<Self>>,
 }
 
 /// Whether a reader of the pieces `infos` refuses none of them and takes them in this order.
@@ -190,8 +197,18 @@ enum Whose {
 }
 
 impl ProjectIndex {
-    /// Read the index of the project file or piece file `file`: its blocks in file order, each once.
+    /// Read the index of the project file or piece file `file`: from its newest piece where that stands for the pieces
+    /// before ([tail]), else whole.
     pub(crate) fn read_file(file: &Arc<PieceFile>) -> Result<Self, StoreError> {
+        let _hold = file.hold();
+        match Self::read_tail(file)? {
+            Some(index) => Ok(index),
+            None => Self::read_whole(file),
+        }
+    }
+
+    /// Read the index of every block of `file`, in file order, each once.
+    fn read_whole(file: &Arc<PieceFile>) -> Result<Self, StoreError> {
         let _hold = file.hold();
         Self::read_with(&**file, &|info, entries| file.read_ahead(opened_blocks(info, entries)))
     }
@@ -232,6 +249,9 @@ impl ProjectIndex {
             in_order,
             from,
             pages: Arc::default(),
+            is_tail: false,
+            first_place: None,
+            whole: std::sync::OnceLock::new(),
         })
     }
 
@@ -246,7 +266,8 @@ impl ProjectIndex {
 
     /// About how many bytes it holds.
     fn bytes(&self) -> usize {
-        self.pieces.iter().flatten().map(Filed::bytes).sum()
+        let whole = self.whole.get().map_or(0, |w| w.bytes());
+        self.pieces.iter().flatten().map(Filed::bytes).sum::<usize>() + whole
     }
 
     /// The pages of chunks and summaries read of the file, shared by its readers.

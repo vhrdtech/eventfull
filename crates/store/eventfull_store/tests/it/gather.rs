@@ -1,0 +1,395 @@
+//! What an opening needs, gathered in a project file's newest piece (CORE-248): how few places of the file an opening then
+//! reads, and that nothing of the project is lost by it, whatever is asked after and wherever a gather is killed.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use eventfull_core::{ActorId, CallOwned, EntryRef, ProjectState, RunId};
+use eventfull_store::check::{Verdict, check};
+use eventfull_store::{
+    CloseAs, FileStat, FileSystem, Follow, FollowChain, GatherOptions, Gathered, Listing, MapTape, ProjectFile, ProjectOptions, RunOptions,
+    Store, StoreFile, StoreFiles, StoreOptions, default_codec,
+};
+use eventfull_time::Tick;
+use exact_units::Bytes;
+use ww_tape::{ByteSource, Element, ElementDesc};
+use ww_tape_fs::FsError;
+use ww_tape_fs::follow::{FollowError, FollowFrom, FollowOptions};
+
+use crate::common::{self, W};
+use crate::common_paths::{put, value};
+use crate::open_reads::add_run;
+use crate::series::{id, voltage};
+
+/// Bytes of the blocks a window on another PC keeps of a file.
+const BLOCK_BYTES: u64 = 256 << 10;
+const DATA: &str = "data/gain";
+
+/// Options whose close gathers whatever it gains.
+fn always() -> ProjectOptions {
+    ProjectOptions {
+        gather: GatherOptions { bytes_min: Bytes::new(0), times_min: 0 },
+        ..ProjectOptions::deterministic()
+    }
+}
+
+/// Options whose close never gathers.
+fn never() -> ProjectOptions {
+    ProjectOptions {
+        gather: GatherOptions { bytes_min: Bytes::new(u64::MAX), times_min: 0 },
+        ..ProjectOptions::deterministic()
+    }
+}
+
+/// Options that gather a file of any length when it gains twice what it writes.
+fn worth_it() -> ProjectOptions {
+    ProjectOptions {
+        gather: GatherOptions { bytes_min: Bytes::new(0), times_min: 2 },
+        ..ProjectOptions::deterministic()
+    }
+}
+
+/// The file system, each read of a file noted.
+#[derive(Debug, Default)]
+struct Counted {
+    files: FileSystem,
+    reads: Arc<Mutex<Vec<(u64, u64)>>>,
+}
+
+#[derive(Debug)]
+struct CountedFile {
+    file: Box<dyn StoreFile>,
+    reads: Arc<Mutex<Vec<(u64, u64)>>>,
+}
+
+impl Counted {
+    /// The blocks the reads so far touched.
+    fn blocks(&self) -> BTreeSet<u64> {
+        let reads = self.reads.lock().expect("no test thread panicked");
+        let blocks = |(at, len): &(u64, u64)| *at / BLOCK_BYTES..=(at + len.saturating_sub(1)) / BLOCK_BYTES;
+        reads.iter().flat_map(blocks).collect()
+    }
+}
+
+impl ByteSource for CountedFile {
+    type Error = FsError;
+
+    fn size(&self) -> Result<u64, FsError> {
+        self.file.size()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), FsError> {
+        self.reads.lock().expect("no test thread panicked").push((offset, buf.len() as u64));
+        self.file.read_at(offset, buf)
+    }
+}
+
+impl StoreFile for CountedFile {
+    fn stat(&self) -> Result<FileStat, FsError> {
+        self.file.stat()
+    }
+}
+
+impl StoreFiles for Counted {
+    fn open(&self, path: &Path) -> Result<Box<dyn StoreFile>, FsError> {
+        let (file, reads) = (self.files.open(path)?, Arc::clone(&self.reads));
+        Ok(Box::new(CountedFile { file, reads }))
+    }
+
+    fn stat(&self, path: &Path) -> std::io::Result<FileStat> {
+        self.files.stat(path)
+    }
+
+    fn list(&self, dir: &Path) -> std::io::Result<Listing<'_>> {
+        self.files.list(dir)
+    }
+
+    fn canonical(&self, path: &Path) -> std::io::Result<PathBuf> {
+        self.files.canonical(path)
+    }
+
+    fn follow(&self, path: &Path, options: FollowOptions, from: Option<FollowFrom>) -> Result<Box<dyn FollowChain>, FollowError> {
+        self.files.follow(path, options, from)
+    }
+
+    fn map(&self, path: &Path) -> Result<Box<dyn MapTape>, ww_tape_fs::mapped::MapError> {
+        self.files.map(path)
+    }
+
+    fn name(&self) -> &'static str {
+        "counted files"
+    }
+}
+
+/// A copy of the project file at `path`, of which this process has read nothing.
+fn unread(path: &Path, name: &str) -> PathBuf {
+    let copy = path.with_file_name(name);
+    std::fs::copy(path, &copy).expect("copied");
+    copy
+}
+
+/// The blocks an open to read of the project at `path` touches, all its closed runs opened; how many runs those are.
+fn blocks_of_open(path: &Path) -> (u64, usize) {
+    let files = Arc::new(Counted::default());
+    let options = StoreOptions { files: files.clone(), ..StoreOptions::deterministic() };
+    let store = Store::open_read(path, options, Follow::OnRefresh).expect("a store");
+    assert!(store.follow_damage().is_empty(), "{:?}", store.follow_damage());
+    let closed = store.snapshot().expect("a snapshot").closed.clone();
+    for run in &closed {
+        store.read_run(*run).expect("the run opens");
+    }
+    (files.blocks().len() as u64, closed.len())
+}
+
+/// A closed run of `values` samples in the project's file.
+fn long_run(project: &ProjectFile, seed: u64, values: i32) -> RunId {
+    let mut w = W::begin_in(project, &common::run_record(seed), RunOptions::deterministic()).expect("begun");
+    w.chain = eventfull_store::SeriesChain::Shared;
+    common::add_clocks(&mut w);
+    w.add_series_track(&voltage(), Tick(0), default_codec(ElementDesc::of(Element::I32)))
+        .expect("a track");
+    // values no codec makes small
+    let noise = (0..values).map(|v| v.wrapping_mul(0x9E37_79B1_u32.cast_signed()) ^ i32::try_from(seed).expect("a small seed"));
+    w.push_samples(10, &noise.collect::<Vec<_>>()).expect("samples");
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("closed");
+    run
+}
+
+/// The state of the project at `path`, read by a store that follows it, and by one call.
+fn states(path: &Path) -> (ProjectState, ProjectState) {
+    let store = Store::open_read(path, StoreOptions::deterministic(), Follow::OnRefresh).expect("a store");
+    assert!(store.follow_damage().is_empty(), "{:?}", store.follow_damage());
+    (store.project().state(), ProjectFile::read_state(path).expect("the state"))
+}
+
+fn edit(project: &ProjectFile, n: u8) -> EntryRef {
+    project
+        .call(CallOwned::EditPaths(eventfull_core::EditPathsOwned { edits: vec![put(DATA, value(n))] }))
+        .expect("an edit")
+}
+
+fn at_data(path: &Path) -> Option<eventfull_core::PathValueOwned> {
+    let store = Store::open_read(path, StoreOptions::deterministic(), Follow::OnRefresh).expect("a store");
+    store.path_value(DATA)
+}
+
+/// The blocks an opening touches are those of the newest piece and of the older pieces' indexes: neither more runs nor
+/// longer ones add others.
+#[test]
+fn an_opening_touches_the_newest_piece_and_the_indexes_alone() {
+    // runs, values of each
+    for (runs, values) in [(20_u64, 500_000), (20, 1_500_000), (100, 500_000)] {
+        let root = tempfile::tempdir().expect("scratch");
+        let path = common::project_path(root.path());
+        let project = common::project_with(root.path(), never());
+        for seed in 0..runs {
+            long_run(&project, seed, values);
+        }
+        project.close().expect("closed");
+        let (before, seen) = blocks_of_open(&unread(&path, "before.wwt"));
+        assert_eq!(seen as u64, runs);
+        assert_eq!(ProjectFile::gather_at(&path, always()).expect("gathered"), Gathered::Done);
+
+        let len = std::fs::metadata(&path).expect("the file").len();
+        let newest = common::piece_spans(&path).pop().expect("a piece").len() as u64;
+        let (touched, seen) = blocks_of_open(&unread(&path, "after.wwt"));
+        assert_eq!(seen as u64, runs);
+        // the ends of both pieces, the file's head, and a block more where each stretch begins
+        let most = newest / BLOCK_BYTES + 5;
+        println!(
+            "{runs} runs of {values}: {touched} blocks of {}, {before} before, newest {newest}",
+            len / BLOCK_BYTES
+        );
+        assert!(touched <= most, "{runs} runs of {values}: {touched} blocks, at most {most}");
+        assert!(before > 2 * most, "the count sees an opening that reads the whole file: {before} blocks");
+    }
+}
+
+#[test]
+fn a_gathered_project_shows_the_same_state_and_checks_whole() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(root.path());
+    let project = common::project_with(root.path(), never());
+    let runs: Vec<RunId> = (0..12).map(|seed| add_run(&project, seed)).collect();
+    edit(&project, 3);
+    project.close().expect("closed");
+    let before = states(&path);
+    assert_eq!(ProjectFile::gather_at(&path, always()).expect("gathered"), Gathered::Done);
+    assert_eq!(states(&path), before);
+    let store = Store::open_read(&path, StoreOptions::deterministic(), Follow::OnRefresh).expect("a store");
+    for run in &runs {
+        store.track_digest(*run, id(&voltage())).expect("the run's samples read");
+    }
+    let checked = check(&path, &StoreOptions::deterministic()).expect("checked");
+    assert_eq!(checked.verdict(), Verdict::Whole, "{checked:?}");
+}
+
+/// An undo and a redo take back entries of before one gather and of before two, as they do in a file never gathered.
+#[test]
+fn undo_and_redo_reach_past_two_gathers() {
+    for options in [always, never] {
+        let root = tempfile::tempdir().expect("scratch");
+        let path = common::project_path(root.path());
+        let project = common::project_with(root.path(), options());
+        add_run(&project, 1);
+        let first = edit(&project, 1);
+        project.close().expect("closed");
+        let project = ProjectFile::open(&path, options()).expect("opened");
+        let second = edit(&project, 2);
+        project.close().expect("closed");
+
+        let project = ProjectFile::open(&path, options()).expect("opened");
+        assert!(project.call_of(first).is_some(), "the first edit is told");
+        assert!(project.undo_next().is_some(), "an undo is offered");
+        assert_ne!(project.undo().expect("undone"), second);
+        project.close().expect("closed");
+        assert_eq!(at_data(&path), Some(value(1)), "the second edit undone");
+
+        let project = ProjectFile::open(&path, options()).expect("opened");
+        project.undo().expect("undone");
+        project.close().expect("closed");
+        assert_eq!(at_data(&path), None, "the first edit undone");
+
+        for n in [1, 2] {
+            let project = ProjectFile::open(&path, options()).expect("opened");
+            assert!(project.redo_next().is_some(), "a redo is offered");
+            project.redo().expect("redone");
+            project.close().expect("closed");
+            assert_eq!(at_data(&path), Some(value(n)), "edit {n} redone");
+        }
+        let checked = check(&path, &StoreOptions::deterministic()).expect("checked");
+        assert_eq!(checked.verdict(), Verdict::Whole, "{checked:?}");
+    }
+}
+
+/// A writer that undoes an entry of before the gather and is killed leaves a project every reader opens right, one that
+/// follows it meanwhile too.
+#[test]
+fn an_undo_past_a_gather_is_read_without_a_close() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(root.path());
+    let project = common::project_with(root.path(), always());
+    edit(&project, 1);
+    edit(&project, 2);
+    project.close().expect("closed");
+
+    let reader = Store::open_read(&path, StoreOptions::deterministic(), Follow::OnRefresh).expect("a store");
+    let project = ProjectFile::open(&path, always()).expect("opened");
+    project.undo().expect("undone");
+    project.flush().expect("flushed");
+    reader.refresh().expect("refreshed");
+    assert_eq!(reader.path_value(DATA), Some(value(1)), "a reader that follows");
+    let copy = unread(&path, "killed.wwt");
+    assert_eq!(at_data(&copy), Some(value(1)), "a reader that opens then");
+    let again = ProjectFile::open(&copy, always()).expect("a writer after the kill");
+    assert!(again.lost().is_empty(), "{:?}", again.lost());
+    again.undo().expect("undone");
+    again.close().expect("closed");
+    assert_eq!(at_data(&copy), None);
+    drop(project);
+}
+
+/// A gather killed after any byte it wrote leaves a project of the state before, which opens to read and to write.
+#[test]
+fn a_gather_killed_at_any_step_leaves_the_state() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(root.path());
+    let project = common::project_with(root.path(), never());
+    for seed in 0..3 {
+        add_run(&project, seed);
+    }
+    edit(&project, 1);
+    project.close().expect("closed");
+    let before = states(&path);
+    let whole_until = common::pieces_of(&path).concat().len();
+    assert_eq!(ProjectFile::gather_at(&path, always()).expect("gathered"), Gathered::Done);
+    let bytes = std::fs::read(&path).expect("the file");
+    // the end of the piece before is written over by the piece after it: from there on, cut at each place
+    let from = common::piece_spans(&path).last().expect("a piece").start.min(whole_until);
+    let steps = (from..=bytes.len()).step_by(97).chain([bytes.len()]);
+    for (n, len) in steps.enumerate() {
+        let torn = root.path().join(format!("torn-{n}.wwt"));
+        std::fs::write(&torn, &bytes[..len]).expect("written");
+        assert_eq!(states(&torn), before, "cut at byte {len} of {}", bytes.len());
+        if n % 8 == 0 {
+            let project = ProjectFile::open(&torn, always()).unwrap_or_else(|e| panic!("cut at byte {len}: {e}"));
+            assert!(project.lost().is_empty(), "cut at byte {len}: {:?}", project.lost());
+            project.undo().expect("undone");
+            project.close().expect("closed");
+            assert_eq!(at_data(&torn), None, "cut at byte {len}");
+        }
+        std::fs::remove_file(&torn).expect("removed");
+    }
+}
+
+#[test]
+fn a_gather_that_gains_nothing_leaves_the_bytes_as_they_were() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(root.path());
+    let project = common::project_with(root.path(), never());
+    long_run(&project, 1, 1_000_000);
+    let options = ProjectOptions::deterministic();
+    assert_eq!(ProjectFile::gather_at(&path, options).expect("asked"), Gathered::NothingToDo, "a short file");
+    assert_eq!(ProjectFile::gather_at(&path, worth_it()).expect("asked"), Gathered::BeingWritten);
+    let open = W::begin_in(&project, &common::run_record(2), RunOptions::deterministic()).expect("begun");
+    project.flush().expect("flushed");
+    assert_eq!(ProjectFile::gather_at(&path, worth_it()).expect("asked"), Gathered::RunOpen);
+    assert_eq!(project.gather().expect("asked"), Gathered::NothingToDo, "by options that never gather");
+    open.close(CloseAs::Closed).expect("closed");
+    project.close().expect("closed");
+
+    assert_eq!(ProjectFile::gather_at(&path, worth_it()).expect("gathered"), Gathered::Done);
+    let bytes = std::fs::read(&path).expect("the file");
+    assert_eq!(ProjectFile::gather_at(&path, worth_it()).expect("asked"), Gathered::NothingToDo, "gathered already");
+    ProjectFile::open(&path, always()).expect("opened").close().expect("closed");
+    assert!(
+        std::fs::read(&path).expect("the file") == bytes,
+        "neither a gather asked for nor an open without a call writes"
+    );
+}
+
+/// A run of before a gather is opened again, written and closed after it.
+#[test]
+fn a_run_reopened_after_a_gather_goes_on() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = common::start(root.path(), 5, RunOptions::deterministic());
+    let written = common::push_events(&mut w, 40, 5);
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("closed");
+    let path = common::project_path(root.path());
+    assert_eq!(ProjectFile::gather_at(&path, always()).expect("gathered"), Gathered::Done);
+    common::assert_items(&common::read_run(root.path(), run), &written);
+
+    let again = common::InProject::reopen(root.path(), run, RunOptions::deterministic()).expect("opened again");
+    let reader = Store::open_read(&path, StoreOptions::deterministic(), Follow::OnRefresh).expect("a store");
+    assert!(reader.snapshot().expect("a snapshot").runs.contains_key(&run), "the run is open to a reader");
+    again.close(CloseAs::Closed).expect("closed");
+    reader.refresh().expect("refreshed");
+    assert!(reader.snapshot().expect("a snapshot").closed.contains(&run), "closed again");
+    common::assert_items(&common::read_run(root.path(), run), &written);
+}
+
+/// Damage in an entry of before the gather is no longer met by an opening; a check of the file names it.
+#[test]
+fn a_check_names_damage_before_the_gather() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(root.path());
+    let project = common::project_with(root.path(), always());
+    let first = edit(&project, 1);
+    edit(&project, 2);
+    project.close().expect("closed");
+    let mut bytes = std::fs::read(&path).expect("the file");
+    let at = bytes.windows(DATA.len()).position(|w| w == DATA.as_bytes()).expect("the first edit's bytes");
+    bytes[at] ^= 0xFF;
+    let bad = root.path().join("bad.wwt");
+    std::fs::write(&bad, bytes).expect("written");
+    assert_eq!(at_data(&bad), Some(value(2)), "the state is carried after the damage");
+    let checked = check(&bad, &StoreOptions::deterministic()).expect("checked");
+    assert_ne!(checked.verdict(), Verdict::Whole, "{checked:?}");
+    let project = ProjectFile::open(&bad, always()).expect("opened");
+    assert_eq!(project.call_of(first), None, "the entry does not read");
+    assert!(project.undo_next_of(eventfull_core::Actor { id: ActorId(0), session: 0 }).is_none());
+    project.close().expect("closed");
+}

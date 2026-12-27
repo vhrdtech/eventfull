@@ -1,0 +1,192 @@
+//! A project file's index read from its newest piece, the record blocks of the pieces before it left unread (CORE-248).
+//!
+//! A cut carries the project's state as slots into the next piece, and a close that cuts puts every definition in force
+//! there too ([gather](crate::project::gather)). An open then needs no entry of the pieces before, and no live log: the
+//! items of a closed run are in its chunks. What the index of an older piece still gives is where its chunks lie, and its
+//! definitions by hash, taken from the newest piece.
+//!
+//! It stands only where the newest piece starts from whole slots in which every run is closed
+//! ([tail_model](crate::project::tail_model)); elsewhere the whole file is read. A reader of what lies before, the
+//! history or every entry, asks for the [whole](ProjectIndex::whole) index.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::sync::Arc;
+
+use ww_tape::index::{IndexEntry, STATE_TRACK_ID};
+use ww_tape::{BlockKind, ItemHash, PieceInfo, TapeReader};
+use ww_tape_fs::FsError;
+
+use super::{Numbers, ProjectIndex, file, in_order, start_of};
+use crate::error::StoreError;
+use crate::read::known::KnownDefinitions;
+use crate::read::{PieceFound, chunk_list, kept_pieces, opened_blocks, piece_found, piece_owner, read_err};
+use crate::sources::{PieceFile, PieceSources};
+
+/// One open file as the source of a reader.
+struct OneFile(Arc<PieceFile>);
+
+impl PieceSources for OneFile {
+    type Error = FsError;
+    type Source = PieceFile;
+
+    fn count(&self) -> usize {
+        1
+    }
+
+    fn open(&self, _: usize) -> Result<Arc<PieceFile>, StoreError> {
+        Ok(Arc::clone(&self.0))
+    }
+
+    fn file(&self, _: usize) -> Option<Arc<PieceFile>> {
+        Some(Arc::clone(&self.0))
+    }
+
+    fn path(&self, _: usize) -> Option<&Path> {
+        None
+    }
+}
+
+/// Whether `e` lists a block of records that only a read of the whole file needs: of entries, a live log or definitions.
+fn is_set_aside(e: &IndexEntry) -> bool {
+    e.kind == BlockKind::Records && (e.track_id != STATE_TRACK_ID || e.state().is_some_and(|s| s.slot.is_definition()))
+}
+
+/// Whether `e` lists a block no writer of this build puts in a closed piece: only a read of the whole file says what it is.
+fn is_unknown(e: &IndexEntry) -> bool {
+    e.kind == BlockKind::CodedRecords || (e.track_id == STATE_TRACK_ID && e.state().is_none())
+}
+
+/// Closed piece `piece` of `t`, one before the newest: its chunks' pages and its definitions, its blocks of records set
+/// aside unread. None where its index doesn't read, or lists what only a read of the whole file tells.
+fn older_piece(t: &TapeReader<&PieceFile>, piece: usize, known: &mut KnownDefinitions) -> Result<Option<PieceFound>, StoreError> {
+    let found = match chunk_list::older_entries(t, piece, known) {
+        Ok(found) => found,
+        Err(chunk_list::Found::Read(ww_tape::ReadError::Source(e)) | chunk_list::Found::Definitions(ww_tape::ReadError::Source(e))) => {
+            return Err(super::source_err(e));
+        }
+        Err(_) => return Ok(None),
+    };
+    let mut found = PieceFound::of(found);
+    if found.partial || !found.lost.is_empty() || found.entries.iter().any(is_unknown) {
+        return Ok(None);
+    }
+    found.entries.retain(|e| !is_set_aside(e));
+    found.check = Arc::from([]);
+    Ok(Some(found))
+}
+
+impl ProjectIndex {
+    /// The index of `file` from its newest piece; None where it doesn't stand, and the whole file is to be read.
+    pub(super) fn read_tail(file: &Arc<PieceFile>) -> Result<Option<Self>, StoreError> {
+        let Some(mut index) = Self::newest_first(file)? else {
+            return Ok(None);
+        };
+        index.is_tail = true;
+        let index = Arc::new(index);
+        let first = crate::project::tail_model(OneFile(Arc::clone(file)), &index)?.map(|m| m.next_place());
+        Ok(Arc::into_inner(index).filter(|_| first.is_some()).map(|index| Self { first_place: first, ..index }))
+    }
+
+    /// [Self::read_tail], not asked yet whether it stands.
+    fn newest_first(src: &Arc<PieceFile>) -> Result<Option<Self>, StoreError> {
+        let mut t = TapeReader::open(&**src).map_err(read_err)?;
+        let Some(last) = t.pieces().len().checked_sub(1).filter(|last| *last > 0) else {
+            return Ok(None);
+        };
+        let is_closed = |p: &PieceInfo| p.found == ww_tape::reader::Found::Tail && p.close.is_some();
+        if !t.pieces().iter().take(last).all(is_closed) {
+            return Ok(None);
+        }
+        let (mut known, mut damage) = (KnownDefinitions::default(), Vec::new());
+        let ahead = |info: &PieceInfo, entries: &[IndexEntry]| src.read_ahead(opened_blocks(info, entries));
+        // the newest first: it holds the definitions the others name
+        let Some(newest) = piece_found(&mut t, (last, 0), true, &ahead, (&mut known, &mut damage))? else {
+            return Ok(None);
+        };
+        if !damage.is_empty() {
+            return Ok(None);
+        }
+        let mut found = Vec::with_capacity(last + 1);
+        for piece in 0..last {
+            let Some(f) = older_piece(&t, piece, &mut known)? else {
+                return Ok(None);
+            };
+            found.push(f);
+        }
+        found.push(newest);
+        let infos = kept_pieces(&t)?;
+        if !in_order(&infos) {
+            return Ok(None);
+        }
+        let mut numbers = Numbers::default();
+        let mut pieces = Vec::with_capacity(found.len());
+        for (info, f) in infos.iter().zip(found) {
+            pieces.push(Some(file(&**src, info, f, &mut numbers)?));
+        }
+        for (info, f) in infos.iter().zip(pieces.iter_mut().flatten()) {
+            f.file_shared(piece_owner(info), &numbers);
+        }
+        Ok(Some(Self {
+            infos,
+            len: t.len(),
+            damage,
+            pieces,
+            in_order: true,
+            from: start_of(&t).map_err(read_err)?,
+            pages: Arc::default(),
+            is_tail: false,
+            first_place: None,
+            whole: std::sync::OnceLock::new(),
+        }))
+    }
+
+    /// Whether the record blocks of the pieces before the newest are left out ([self]).
+    pub(crate) fn is_tail(&self) -> bool {
+        self.is_tail
+    }
+
+    /// The index with every block of the file `file` it is of: itself unless it [is a tail](Self::is_tail), else read when
+    /// first asked for.
+    pub(crate) fn whole(self: &Arc<Self>, file: &Arc<PieceFile>) -> Result<Arc<Self>, StoreError> {
+        if !self.is_tail {
+            return Ok(Arc::clone(self));
+        }
+        if let Some(whole) = self.whole.get() {
+            return Ok(Arc::clone(whole));
+        }
+        let read = Arc::new(crate::files::away::whole(|| Self::read_whole(file))?);
+        Ok(Arc::clone(self.whole.get_or_init(|| read)))
+    }
+
+    /// The definitions in force at the ends of the pieces before the newest that the newest doesn't hold, in their order.
+    pub(crate) fn older_definitions(&self) -> Vec<Arc<[u8]>> {
+        let Some((newest, older)) = self.pieces.split_last() else {
+            return Vec::new();
+        };
+        let mut seen: BTreeSet<ItemHash> = newest.iter().flat_map(|f| f.found.hashes.iter().copied()).collect();
+        let named = older.iter().flatten().flat_map(|f| f.found.hashes.iter().zip(f.found.definitions.iter()));
+        named.filter(|(hash, _)| seen.insert(**hash)).map(|(_, item)| Arc::clone(item)).collect()
+    }
+
+    /// Whether the newest piece holds all but a few of the definitions the others name: an opening then looks few blocks up.
+    pub(crate) fn names_most(&self) -> bool {
+        self.older_definitions().len() <= crate::read::known::LOOKED_UP_MAX
+    }
+
+    /// Bytes of the definitions in force at the ends of the pieces, each once: about what a gather puts again.
+    pub(crate) fn definition_bytes(&self) -> u64 {
+        let named = self.pieces.iter().flatten().flat_map(|f| f.found.hashes.iter().zip(f.found.definitions.iter()));
+        named.collect::<std::collections::BTreeMap<_, _>>().into_values().map(|d| d.len() as u64).sum()
+    }
+
+    /// The place of the first entry of the newest piece; None unless the index [is a tail](Self::is_tail).
+    pub(crate) fn first_place(&self) -> Option<u64> {
+        self.first_place
+    }
+
+    /// Bytes of the file.
+    pub(crate) fn len(&self) -> u64 {
+        self.len
+    }
+}

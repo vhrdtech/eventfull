@@ -174,6 +174,11 @@ impl SlotsWritten {
         })
     }
 
+    /// Bytes of the live slots: what a cut carries.
+    pub(super) fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
     /// Refused ([Refused::StateFull]) when `call` adds to the state of `model` at the limit of `room`: asked before it
     /// takes the call, so that no entry stands whose slots a cut can't carry.
     pub(super) fn check_room(&self, model: &ProjectModel, call: &CallOwned, room: StateRoom) -> Result<(), StoreError> {
@@ -485,6 +490,18 @@ pub(super) struct Start {
     pub applied: u64,
     pub order: usize,
     pub next: BTreeMap<u32, usize>,
+}
+
+impl Start {
+    /// At the first entry of project `project`.
+    pub(super) fn first(project: ProjectId) -> Self {
+        Self {
+            model: ProjectModel::new(project),
+            applied: 0,
+            order: 0,
+            next: BTreeMap::new(),
+        }
+    }
 }
 
 /// The place of a piece's first entry. The least of several tracks' is the piece's.

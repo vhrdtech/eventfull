@@ -647,8 +647,10 @@ pub(crate) struct ProjectFollower {
     /// Closed runs whose chunks, logged items and state records the follow does not hold: taken from the project
     /// file's index when the run is reopened
     unread: BTreeSet<[u8; 32]>,
-    /// The model was started from the slots where the pieces held lack the first
+    /// The model was started from the slots where the pieces held lack the first, or are read from the newest
     seeded: bool,
+    /// An entry walked takes back one before those slots: the next look takes the model of the whole file
+    reaches: bool,
     /// Entries may be lost, not looked at yet: the first refresh looks always, a later one after a gap, an entry or
     /// block passed over, damage, or slots past the entries
     look: bool,
@@ -756,6 +758,7 @@ impl ProjectFollower {
             block: 0,
             unread: BTreeSet::new(),
             seeded: false,
+            reaches: false,
             look: true,
             looked_passed: 0,
             slots: None,
@@ -804,6 +807,10 @@ impl ProjectFollower {
                 && let Some(model) = crate::project::model_held(self.project.through(), &self.path, self.project.project_id())?
             {
                 self.seed(model, out);
+            }
+            if let Some(seed) = self.seed.as_ref().filter(|s| s.at.is_some() && s.index.is_tail()) {
+                let model = crate::project::tail_model(seed.files.clone(), &seed.index)?;
+                self.seed(model.ok_or(StoreError::Refused(Refused::StateNotHeld))?, out);
             }
             self.seeded = true;
         }
@@ -874,8 +881,9 @@ impl ProjectFollower {
         if !self.look {
             return Ok(());
         }
-        let (changed, model) = self.project.read_lost(&self.path, seed.and_then(Seed::unchanged))?;
+        let (changed, model) = self.project.read_lost(&self.path, seed.and_then(Seed::unchanged), self.reaches)?;
         self.look = false;
+        self.reaches = false;
         self.looked_passed = self.passed;
         out.project |= changed;
         // a read of a file shorter than the walk's, one compacted meanwhile, is behind: the next refresh reads the new
@@ -991,6 +999,10 @@ impl ProjectFollower {
     /// those of the runs not closed there.
     fn take_seed(&mut self, seed: &mut Seed, at: u64, out: &mut Refreshed) -> Result<(), StoreError> {
         if !seed.shared_taken {
+            // the older pieces' blocks of definitions are left out of such an index, which holds them
+            for item in seed.index.is_tail().then(|| seed.index.older_definitions()).into_iter().flatten() {
+                self.definition(&item, false, out);
+            }
             let shared = seed.index.shared_before(at);
             ask_indexed((&seed.index, &seed.files), &shared)?;
             let took = self.take_indexed((&seed.index, &seed.files), &shared, Part::Shared, out);
@@ -1255,6 +1267,10 @@ impl ProjectFollower {
         let at = match self.project.apply_followed(Tick(wall), &entry) {
             Ok(Some(at)) => at,
             Ok(None) => return,
+            Err(eventfull_core::Refusal::Missing(eventfull_core::Missing::BeforeSnapshot(_))) => {
+                (self.look, self.reaches) = (true, true);
+                return;
+            }
             Err(_) => {
                 self.passed += 1;
                 return;
