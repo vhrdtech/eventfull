@@ -61,6 +61,7 @@
 //! own. Two chunks claiming the same first item (a copy damage left in a chain) share one verdict: a check of either
 //! moves it, so a bad one marks both bad, and the good one is read around too.
 
+use crate::files::{FileId, FileStat, FileSystem, StoreFiles};
 use crate::read::group_sums::{ChunkSums, GroupSums};
 use crate::sync::{Guarded, Shared};
 use std::collections::{BTreeMap, VecDeque};
@@ -68,7 +69,7 @@ use std::num::NonZeroU32;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use eventfull_core::{ChunkVerdictKind, ChunkVerdictRecord, RunId, TrackId};
 use ww_tape::TileCoords;
@@ -232,27 +233,18 @@ struct TrackKey {
 /// its name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum FileKey {
-    #[cfg(unix)]
-    Inode { dev: u64, ino: u64 },
-    #[cfg(not(unix))]
+    Id(FileId),
     Name(std::ffi::OsString),
 }
 
 impl FileKey {
-    #[cfg_attr(unix, expect(clippy::unnecessary_wraps, reason = "None where a path has no final name, off unix"))]
-    fn of(path: &Path, m: &std::fs::Metadata) -> Option<Self> {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let _ = path;
-            Some(Self::Inode { dev: m.dev(), ino: m.ino() })
+    /// None for a file without a number whose path has no final name.
+    fn of(path: &Path, s: &FileStat) -> Option<Self> {
+        if let Some(id) = s.id {
+            return Some(Self::Id(id));
         }
-        #[cfg(not(unix))]
-        {
-            let _ = m;
-            let name = path.file_name()?.to_string_lossy();
-            Some(Self::Name(name.into_owned().into()))
-        }
+        let name = path.file_name()?.to_string_lossy();
+        Some(Self::Name(name.into_owned().into()))
     }
 }
 
@@ -268,37 +260,21 @@ pub(crate) struct PieceId {
 }
 
 impl PieceId {
-    /// The piece file at `path` as it is now, `newest` when it is its chain's newest piece a writer still writes; None
-    /// when it can't be looked at (a read of it will say why).
-    pub(crate) fn of(path: &Path, newest: bool) -> Option<Self> {
-        Self::of_open(path, &std::fs::metadata(path).ok()?, newest)
-    }
-
-    /// The piece file opened as `path` whose open handle's metadata is `m`, as [Self::of] says.
-    pub(crate) fn of_open(path: &Path, m: &std::fs::Metadata, newest: bool) -> Option<Self> {
+    /// The piece file `path` names, which a look at the path or at its open handle found as `s`; `newest` when it is its
+    /// chain's newest piece a writer still writes. None for one that nothing tells apart from others.
+    pub(crate) fn of_open(path: &Path, s: &FileStat, newest: bool) -> Option<Self> {
         Some(Self {
-            key: FileKey::of(path, m)?,
-            size_bytes: m.len(),
-            modified: m.modified().ok(),
+            key: FileKey::of(path, s)?,
+            size_bytes: s.len,
+            modified: s.modified,
             unfinished: newest,
         })
     }
 
-    /// Whether `m`, an open file's metadata, is of this file, written again or not: its device and inode on unix.
-    /// Elsewhere std gives no stable file identity, so it never is: a name can't tell the file kept open from one
-    /// renamed over it.
-    #[cfg_attr(not(unix), expect(clippy::unused_self, reason = "std gives no file identity to compare off unix"))]
-    pub(crate) fn is_file(&self, m: &std::fs::Metadata) -> bool {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            self.key == (FileKey::Inode { dev: m.dev(), ino: m.ino() })
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = m;
-            false
-        }
+    /// Whether `s`, a look at an open file, is of this file, written again or not: by its number. Where files have none
+    /// it never is: a name can't tell the file kept open from one renamed over it.
+    pub(crate) fn is_file(&self, s: &FileStat) -> bool {
+        s.id.is_some_and(|id| self.key == FileKey::Id(id))
     }
 
     /// Whether `other` is the same bytes of the same file: as long and unchanged since, whether or not a writer still
@@ -340,38 +316,36 @@ struct Chains {
 /// inode, which ext4 and XFS hand out again at once (CORE-152); a file system without one keys by inode alone.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum RootKey {
-    #[cfg(unix)]
-    Inode {
-        dev: u64,
-        ino: u64,
-        born: Option<std::time::SystemTime>,
-    },
-    #[cfg(not(unix))]
+    File { id: FileId, born: Option<std::time::SystemTime> },
     Path(std::path::PathBuf),
 }
 
 impl RootKey {
-    fn of(root: &Path) -> std::io::Result<Self> {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let m = std::fs::metadata(root)?;
-            Ok(Self::Inode { dev: m.dev(), ino: m.ino(), born: m.created().ok() })
-        }
-        #[cfg(not(unix))]
-        {
-            std::fs::canonicalize(root).map(RootKey::Path)
+    fn of(files: &dyn StoreFiles, root: &Path) -> std::io::Result<Self> {
+        let s = files.stat(root)?;
+        match s.id {
+            Some(id) => Ok(Self::File { id, born: s.born }),
+            None => files.canonical(root).map(Self::Path),
         }
     }
+}
+
+/// The table of a project file, and where the file is looked at again.
+struct Root {
+    path: std::path::PathBuf,
+    /// The files the path is of; None for the file system's
+    files: Option<Weak<dyn StoreFiles>>,
+    table: Arc<VerdictTable>,
 }
 
 /// The table of each project file opened in this process, with the path it was opened by; its one owner is
 /// [VerdictTable::of_project]. Verdicts are facts of a file's bytes, so two stores of one project in one process (an
 /// application's recorder and viewer, or a test playing two processes) and readers opened on its runs alone share
 /// them, and a bad verdict outlives every store and reader of the root. A table stays while its path names its
-/// project: once the path names another file or none, the next open of a project drops it.
+/// project: once the path names another file or none, the next open of a project drops it. One of files that are not the
+/// file system's stays while something holds those files.
 // spirit-level: allow(static-interior-mutability) verdicts are shared by every store and reader of a project in the process
-static ROOTS: Mutex<BTreeMap<RootKey, (std::path::PathBuf, Arc<VerdictTable>)>> = Mutex::new(BTreeMap::new());
+static ROOTS: Mutex<BTreeMap<RootKey, Root>> = Mutex::new(BTreeMap::new());
 
 /// The verdicts of a project file, see the [module docs](self).
 #[derive(Debug)]
@@ -413,18 +387,35 @@ impl VerdictTable {
     /// first ask. A file that can't be looked at (gone, no access) gets a table of its own: its readers can read
     /// nothing there to share.
     pub fn of_project(root: &Path) -> Arc<Self> {
-        let Ok(key) = RootKey::of(root) else {
+        Self::of_project_in(&FileSystem::shared(), root)
+    }
+
+    /// [Self::of_project] of project file `root` of `files`.
+    pub(crate) fn of_project_in(files: &Arc<dyn StoreFiles>, root: &Path) -> Arc<Self> {
+        let Ok(key) = RootKey::of(&**files, root) else {
             return Self::new();
         };
         let lock = || ROOTS.held("no panic holds the roots' tables");
-        let known: Vec<(RootKey, std::path::PathBuf)> = lock().iter().map(|(k, (p, _))| (k.clone(), p.clone())).collect();
+        let known: Vec<_> = lock().iter().map(|(k, r)| (k.clone(), r.path.clone(), r.files.clone())).collect();
         // looked at without the lock: a root whose path names another folder now, or none, is gone
-        let gone: Vec<RootKey> = known.into_iter().filter(|(k, p)| RootKey::of(p).ok().as_ref() != Some(k)).map(|(k, _)| k).collect();
+        let is_gone = |k: &RootKey, path: &Path, of: Option<Weak<dyn StoreFiles>>| match of {
+            None => RootKey::of(&FileSystem, path).ok().as_ref() != Some(k),
+            // other files are looked at for a project of theirs alone: a link that is down holds up no other open
+            Some(of) => of
+                .upgrade()
+                .is_none_or(|of| Arc::ptr_eq(&of, files) && RootKey::of(&*of, path).ok().as_ref() != Some(k)),
+        };
+        let gone: Vec<RootKey> = known.into_iter().filter_map(|(k, p, of)| is_gone(&k, &p, of).then_some(k)).collect();
         let mut roots = lock();
         for k in gone.iter().filter(|k| **k != key) {
             roots.remove(k);
         }
-        Arc::clone(&roots.entry(key).or_insert_with(|| (root.to_path_buf(), Self::new())).1)
+        let root = roots.entry(key).or_insert_with(|| Root {
+            path: root.to_path_buf(),
+            files: (!files.is_file_system()).then(|| Arc::downgrade(files)),
+            table: Self::new(),
+        });
+        Arc::clone(&root.table)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<TrackKey, Arc<TrackVerdicts>>> {

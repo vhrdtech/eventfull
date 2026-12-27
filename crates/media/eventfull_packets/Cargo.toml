@@ -28,6 +28,7 @@ ww_tape_fs = { workspace = true }
 eventfull_ffmpeg = { workspace = true, features = ["synth"] }
 eventfull_packets = { workspace = true, features = ["synth"] }
 eventfull_sound = { workspace = true }
+eventfull_store = { workspace = true, features = ["fakes"] }
 exact_units = { workspace = true }
 tempfile = { workspace = true }
 ww_version = { workspace = true }

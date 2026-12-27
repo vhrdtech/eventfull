@@ -195,6 +195,9 @@ pub enum Refused {
     EntryTooLong { bytes: usize, bytes_max: usize },
     /// The project is open to read ([Store::open_read](crate::Store::open_read)): it takes no calls, runs or items.
     ReadOnly,
+    /// The store's files ([StoreOptions::files](crate::StoreOptions::files)) are `files`, not the file system: a project
+    /// there is opened to read ([Store::open_read](crate::Store::open_read)), never to write.
+    NotWritable { files: &'static str },
     /// The project file names base `named` and was opened on `given` (CORE-159): an overlay opens only on the project
     /// its [Create](eventfull_core::Create) names, a project of its own (`named` None) on none.
     Base {

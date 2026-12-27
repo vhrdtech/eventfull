@@ -14,6 +14,7 @@
 //! put failed. The next write or cut then puts every slot and deletes every other key.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use eventfull_core::{CallOwned, EntryOwned, EntryRef, HeadSlot, PLACE_MAX, ProjectId, ProjectModel, SLOT_PATH, SlotKey, SlotOwned};
 use eventfull_time::Tick;
@@ -25,6 +26,7 @@ use ww_tape_mux::{StateHandle, TapeMux};
 
 use crate::describe::store_key;
 use crate::error::{Refused, StoreError};
+use crate::files::StoreFiles;
 use crate::read::ChainReader;
 use crate::sink::RunTapes;
 use crate::sources::PieceSources;
@@ -352,8 +354,13 @@ fn model_at<P: PieceSources>(r: &ChainReader<P>, project: ProjectId, at: i64) ->
 /// where a follower goes on whose next entry is at `place`, those before it not read. None when the pieces held carry
 /// no whole slots there: refused ([Refused::StateNotHeld](crate::Refused::StateNotHeld)) unless the first piece is
 /// held, whose entries hold the state but for the lost ones.
-pub(crate) fn model_before(path: &std::path::Path, project: ProjectId, place: u64) -> Result<Option<ProjectModel>, StoreError> {
-    let r = super::entries_at(path)?;
+pub(crate) fn model_before(
+    files: &Arc<dyn StoreFiles>,
+    path: &std::path::Path,
+    project: ProjectId,
+    place: u64,
+) -> Result<Option<ProjectModel>, StoreError> {
+    let r = super::entries_through(files, path)?;
     let before = place.checked_sub(1).ok_or(StoreError::Refused(crate::Refused::StateNotHeld))?;
     match model_at(&r, project, read_ticks(before)?)? {
         Some((model, applied)) if applied == place => Ok(Some(model)),
@@ -365,8 +372,12 @@ pub(crate) fn model_before(path: &std::path::Path, project: ProjectId, place: u6
 /// The model an open of the project at `path`, of id `project`, starts from when the pieces held lack its first: made
 /// of the newest slots before the entries held. None when the first piece is held; refused
 /// ([Refused::StateNotHeld](crate::Refused::StateNotHeld)) when no whole slots are.
-pub(crate) fn model_held(path: &std::path::Path, project: ProjectId) -> Result<Option<ProjectModel>, StoreError> {
-    let r = super::entries_at(path)?;
+pub(crate) fn model_held(
+    files: &Arc<dyn StoreFiles>,
+    path: &std::path::Path,
+    project: ProjectId,
+) -> Result<Option<ProjectModel>, StoreError> {
+    let r = super::entries_through(files, path)?;
     if r.holds_first_piece() {
         return Ok(None);
     }

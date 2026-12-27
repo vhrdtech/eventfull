@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use eventfull_core::{
     CallOwned, EntryOwned, EntryTrack, KEPT_CLOCKS_MAX, KeptClock, KeptClocks, ProjectModel, PruneOwned, RunId, RunState, TrackId,
@@ -14,12 +15,13 @@ use eventfull_core::{
 use eventfull_time::{ClockKey, Tick};
 use shrink_wrap::prelude::*;
 
-use super::{ProjectFile, ProjectInner, entries_at, entries_in};
+use super::{ProjectFile, ProjectInner, entries_at, entries_in, entries_through};
 use crate::check::{CallAt, Lacks, StateRefused, taken};
 use crate::error::{Refused, StoreError, fs_err};
+use crate::files::StoreFiles;
 use crate::live::FolderPieces;
 use crate::read::{ChainReader, ReadMode, RunReader};
-use crate::sources::{FolderChain, ProjectPieces, default_open_files};
+use crate::sources::{FolderChain, ProjectPieces, default_open_files, open_files_over};
 
 /// One piece of a project ([ProjectFile::pieces]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,7 +74,7 @@ impl ProjectFile {
     pub fn pieces(&self) -> Result<Vec<PieceListed>, StoreError> {
         let path = self.inner.path().ok_or(StoreError::Refused(Refused::InMemory { what: "a piece list" }))?;
         let now = (!self.inner.read_only).then(|| self.inner.options.wall.now());
-        list(path, now)
+        list(&self.inner.files, path, now)
     }
 
     /// The piece being written, the last of [Self::pieces]: in a project kept in a folder the pieces before it are not
@@ -81,20 +83,21 @@ impl ProjectFile {
         let Some(folder) = self.inner.folder() else {
             return Ok(self.pieces()?.pop());
         };
-        let Some(file) = ww_tape_fs::chain::piece_files(folder.dir()).map_err(fs_err)?.pop() else {
+        let Some(file) = folder.listed()?.pop() else {
             return Ok(None);
         };
         let first_wall = match self.inner.newest {
             // a piece's start never changes, and an open to write has read it
             Some((seq, wall)) if seq == file.seq => wall,
             _ => {
-                let chain = FolderChain::within(folder.dir().to_path_buf(), default_open_files(), None, file.seq..=file.seq)?;
+                let open = open_files_over(&self.inner.files);
+                let chain = FolderChain::within(folder.dir().to_path_buf(), open, None, file.seq..=file.seq)?;
                 let r = entries_in(ProjectPieces::Folder(chain))?;
                 newest_start(&r).and_then(|(_, wall)| wall)
             }
         };
         Ok(Some(PieceListed {
-            bytes: file_bytes(&file.path)?,
+            bytes: file_bytes(&*self.inner.files, &file.path)?,
             seq: file.seq,
             path: file.path,
             label: file.label,
@@ -503,15 +506,11 @@ fn runs_trimmed(m: &ProjectModel, folder: &Path) -> Result<Vec<RunId>, StoreErro
     Ok(m.state.runs.iter().filter_map(gone).collect())
 }
 
-/// The pieces of the project at `path`, oldest first; the newest ends at `now`, or at its newest entry for none.
-pub(crate) fn list(path: &Path, now: Option<Tick>) -> Result<Vec<PieceListed>, StoreError> {
-    let folder = path.is_dir();
-    let labels: Vec<ww_tape_fs::chain::PieceFile> = if folder {
-        ww_tape_fs::chain::piece_files(path).map_err(fs_err)?
-    } else {
-        Vec::new()
-    };
-    let r = entries_at(path)?;
+/// The pieces of the project at `path` of `files`, oldest first; the newest ends at `now`, or at its newest entry for none.
+pub(crate) fn list(files: &Arc<dyn StoreFiles>, path: &Path, now: Option<Tick>) -> Result<Vec<PieceListed>, StoreError> {
+    let folder = files.is_dir(path);
+    let labels: Vec<ww_tape_fs::chain::PieceFile> = if folder { files.pieces(path).map_err(fs_err)? } else { Vec::new() };
+    let r = entries_through(files, path)?;
     let mut tracks: Vec<u32> = r.entry_order().to_vec();
     tracks.sort_unstable();
     tracks.dedup();
@@ -526,7 +525,7 @@ pub(crate) fn list(path: &Path, now: Option<Tick>) -> Result<Vec<PieceListed>, S
             let Some(file) = labels.iter().find(|f| f.seq == seq) else {
                 continue;
             };
-            (seq, file.path.clone(), file.label.clone(), file_bytes(&file.path)?)
+            (seq, file.path.clone(), file.label.clone(), file_bytes(&**files, &file.path)?)
         } else {
             let info = r.piece_info(k).expect("the reader lists the piece");
             (k as u64, path.to_path_buf(), None, info.end.saturating_sub(info.start))
@@ -551,8 +550,8 @@ pub(crate) fn list(path: &Path, now: Option<Tick>) -> Result<Vec<PieceListed>, S
 }
 
 /// The length of the piece file at `path`.
-fn file_bytes(path: &Path) -> Result<u64, StoreError> {
-    Ok(std::fs::metadata(path).map_err(crate::error::io("look at a piece file", path))?.len())
+fn file_bytes(files: &dyn StoreFiles, path: &Path) -> Result<u64, StoreError> {
+    Ok(files.stat(path).map_err(crate::error::io("look at a piece file", path))?.len)
 }
 
 /// When piece `k` of `r`, whose entry tracks are `tracks`, starts and the latest wall time of its entries: it starts at

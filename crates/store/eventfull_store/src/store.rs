@@ -31,6 +31,7 @@ use crate::checkpoints::{Absent, Gone, LineageCheck, SourceProofs, SpanCheck, ch
 use crate::claims::{Claim, ReadBy, Reads};
 use crate::describe::Described;
 use crate::error::{Refused, StoreError};
+use crate::files::{FileSystem, StoreFiles};
 use crate::follow::{ProjectFollower, Refreshed};
 use crate::input::RunLineage;
 use crate::live::{CHUNK_CACHE_BYTES_DEFAULT, ChunkCache, Count, ItemCounts, LiveRun, LiveTrack, RunSnapshot};
@@ -50,6 +51,9 @@ use crate::write::{CloseAs, RunClosed, RunOptions, RunWriter};
 pub struct StoreOptions {
     /// How the project file is opened and written: who calls, the writing thread, cuts.
     pub project: ProjectOptions,
+    /// Where the store's files lie, the projects it references among them: the file system by default. A store over
+    /// others is opened to read alone ([Refused::NotWritable]).
+    pub files: Arc<dyn StoreFiles>,
     /// Budget of the chunk cache readers share.
     pub chunk_cache_bytes: usize,
     /// Budget of the chunks' times the chunk cache keeps apart from their payloads ([ChunkCache::times_bytes]).
@@ -96,6 +100,7 @@ impl StoreOptions {
     pub fn new(project: ProjectOptions) -> Self {
         Self {
             project,
+            files: FileSystem::shared(),
             chunk_cache_bytes: CHUNK_CACHE_BYTES_DEFAULT,
             chunk_times_bytes: crate::CHUNK_TIMES_BYTES_DEFAULT,
             open_files_max: OPEN_FILES_MAX,
@@ -109,6 +114,15 @@ impl StoreOptions {
             finder: None,
             unsaved_bytes_max: crate::unsaved::UNSAVED_TOTAL_BYTES_DEFAULT,
             unsaved_warn_percent: crate::unsaved::UNSAVED_WARN_PERCENT_DEFAULT,
+        }
+    }
+
+    /// Refused ([Refused::NotWritable]) unless a store of these options may be written: on the file system.
+    pub(crate) fn check_writable(&self) -> Result<(), StoreError> {
+        if self.files.is_file_system() {
+            Ok(())
+        } else {
+            Err(StoreError::Refused(Refused::NotWritable { files: self.files.name() }))
         }
     }
 
@@ -290,7 +304,8 @@ impl core::fmt::Debug for Store {
 
 impl Store {
     /// Open the project file at `path` to write, made when missing: its entries read, every run it holds known.
-    /// Refused while another writer holds the file.
+    /// Refused while another writer holds the file, and over files that are not the file system's
+    /// ([Refused::NotWritable]).
     pub fn open(path: &Path, options: StoreOptions) -> Result<Self, StoreError> {
         Self::open_with(path, options, None)
     }
@@ -309,6 +324,7 @@ impl Store {
 
     /// [Store::open] on `base`, or on none.
     fn open_with(path: &Path, options: StoreOptions, base: Option<Arc<Self>>) -> Result<Self, StoreError> {
+        options.check_writable()?;
         let registry = crate::references::Registry::new(&options, Follow::OnRefresh);
         let below = base.as_ref().map(|b| b.project().id());
         if let Some(b) = base {
@@ -344,6 +360,7 @@ impl Store {
     /// refuses data at the bound instead and moves to a project file with [Store::spill]. No other process
     /// can open it ([Store::open_read] takes a file).
     pub fn memory(options: StoreOptions, bound: crate::MemoryBound) -> Result<Self, StoreError> {
+        options.check_writable()?;
         let project = ProjectFile::memory(options.project.clone(), bound)?;
         let registry = crate::references::Registry::new(&options, Follow::OnRefresh);
         Ok(Self::opened(project, VerdictTable::new(), (options, registry)))
@@ -406,8 +423,8 @@ impl Store {
         (resolver, given): (Arc<crate::references::Resolver>, Option<ProjectId>),
     ) -> Result<Self, StoreError> {
         let registry = Arc::clone(resolver.registry());
-        let project = ProjectFile::reading(path, options.project.clone(), Some(resolver))?;
-        let verdicts = VerdictTable::of_project(path);
+        let project = ProjectFile::reading(Arc::clone(&options.files), path, options.project.clone(), Some(resolver))?;
+        let verdicts = VerdictTable::of_project_in(&options.files, path);
         let poll = match follow {
             Follow::Watched { poll } => poll,
             Follow::OnRefresh => ww_tape_fs::follow::POLL_DEFAULT,
@@ -510,7 +527,7 @@ impl Inner {
         (follower, verdicts): (Option<ProjectFollower>, Arc<VerdictTable>),
         (options, references): (StoreOptions, Arc<crate::references::Registry>),
     ) -> Self {
-        let files = OpenFiles::new(options.open_files_max);
+        let files = OpenFiles::over(Arc::clone(&options.files), options.open_files_max);
         verdicts.limit_group_sums(options.group_sums_bytes_max);
         let cache = ChunkCache::new(options.chunk_cache_bytes, Arc::clone(&files));
         cache.set_times_budget(options.chunk_times_bytes);
@@ -914,9 +931,10 @@ impl Store {
     fn prune_claimed(&self, run: RunId, track: TrackId) -> Result<EntryRef, StoreError> {
         let project = self.inner.project.inner();
         let file = project.files_dir().map(|files| crate::layout::stream_file(&files, run, track));
+        let through = self.inner.files.through();
         let at = project.prune(run, track, || match &file {
-            Some(file) if file.try_exists().map_err(crate::error::io("looking for a stream file", file))? => {
-                crate::head::make(run, track, file)
+            Some(file) if through.try_exists(file).map_err(crate::error::io("looking for a stream file", file))? => {
+                crate::head::make(&**through, run, track, file)
             }
             _ => Err(StoreError::Runs(crate::RunRefused::NoStreamFile { run, track })),
         })?;

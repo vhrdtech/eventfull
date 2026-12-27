@@ -1,0 +1,136 @@
+//! A folder of the file system shown at a path where nothing is: what stands in for the files of another PC in tests.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use ww_tape::ByteSource;
+use ww_tape_fs::FsError;
+use ww_tape_fs::follow::{ChainFollower, FollowError, FollowFrom, FollowOptions};
+#[cfg(any(unix, windows))]
+use ww_tape_fs::mapped::{MapError, MappedTape};
+
+use super::{FileId, FileStat, FileSystem, Listing, StoreFile, StoreFiles, Volume};
+use crate::sync::Guarded;
+
+/// The files of a folder, named by paths under another one.
+///
+/// Whoever goes past the [StoreFiles] to the file system finds nothing at those paths, so a read that succeeds went
+/// through them. The paths handed out are noted ([Self::read]).
+#[derive(Debug)]
+pub struct MovedFiles {
+    system: FileSystem,
+    /// The folder the paths given are under
+    shown: PathBuf,
+    /// Where its files are
+    real: PathBuf,
+    volume: Volume,
+    read: Mutex<Vec<PathBuf>>,
+}
+
+impl MovedFiles {
+    /// The files of folder `real` under the paths of folder `shown`, their volume numbered `number`: one the process's
+    /// other [StoreFiles] don't use ([Volume::Other]).
+    pub fn new(shown: &Path, real: &Path, number: u64) -> Arc<Self> {
+        Arc::new(Self {
+            system: FileSystem,
+            shown: shown.to_path_buf(),
+            real: real.to_path_buf(),
+            volume: Volume::Other(number),
+            read: Mutex::default(),
+        })
+    }
+
+    /// Every path opened, followed or mapped so far, in order.
+    pub fn read(&self) -> Vec<PathBuf> {
+        self.read.held("no panic holds the paths read").clone()
+    }
+
+    /// Where the file at `path` is.
+    fn real(&self, path: &Path) -> io::Result<PathBuf> {
+        let within = path.strip_prefix(&self.shown).map_err(|e| io::Error::new(io::ErrorKind::NotFound, e))?;
+        Ok(self.real.join(within))
+    }
+
+    /// [Self::real] of a path whose bytes are asked for.
+    fn noted(&self, path: &Path) -> io::Result<PathBuf> {
+        let real = self.real(path)?;
+        self.read.held("no panic holds the paths read").push(path.to_path_buf());
+        Ok(real)
+    }
+}
+
+/// `stat` of a file on volume `volume`.
+fn on(volume: Volume, stat: FileStat) -> FileStat {
+    FileStat { id: stat.id.map(|id| FileId { volume, ..id }), ..stat }
+}
+
+/// `error` of opening `path`.
+fn opening(path: &Path, error: io::Error) -> FsError {
+    FsError::Io { what: "opening the file", path: path.to_path_buf(), error }
+}
+
+impl StoreFiles for MovedFiles {
+    fn open(&self, path: &Path) -> Result<Box<dyn StoreFile>, FsError> {
+        let real = self.noted(path).map_err(|e| opening(path, e))?;
+        let file = self.system.open(&real)?;
+        Ok(Box::new(MovedFile { file, volume: self.volume }))
+    }
+
+    fn stat(&self, path: &Path) -> io::Result<FileStat> {
+        Ok(on(self.volume, self.system.stat(&self.real(path)?)?))
+    }
+
+    fn list(&self, dir: &Path) -> io::Result<Listing<'_>> {
+        let listed = self.system.list(&self.real(dir)?)?;
+        let dir = dir.to_path_buf();
+        Ok(Box::new(
+            listed.map(move |path| path.map(|p| p.file_name().map_or_else(|| dir.clone(), |name| dir.join(name)))),
+        ))
+    }
+
+    fn canonical(&self, path: &Path) -> io::Result<PathBuf> {
+        self.real(path)?;
+        Ok(path.to_path_buf())
+    }
+
+    fn follow(&self, path: &Path, options: FollowOptions, from: Option<FollowFrom>) -> Result<ChainFollower, FollowError> {
+        let real = self.noted(path).map_err(FollowError::Io)?;
+        self.system.follow(&real, options, from)
+    }
+
+    #[cfg(any(unix, windows))]
+    fn map(&self, path: &Path) -> Result<MappedTape, MapError> {
+        let real = self.noted(path).map_err(|e| MapError::Fs(opening(path, e)))?;
+        self.system.map(&real)
+    }
+
+    fn name(&self) -> &'static str {
+        "moved files"
+    }
+}
+
+/// An open file of a [MovedFiles].
+#[derive(Debug)]
+struct MovedFile {
+    file: Box<dyn StoreFile>,
+    volume: Volume,
+}
+
+impl ByteSource for MovedFile {
+    type Error = FsError;
+
+    fn size(&self) -> Result<u64, FsError> {
+        self.file.size()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), FsError> {
+        self.file.read_at(offset, buf)
+    }
+}
+
+impl StoreFile for MovedFile {
+    fn stat(&self) -> Result<FileStat, FsError> {
+        self.file.stat().map(|s| on(self.volume, s))
+    }
+}

@@ -2,9 +2,10 @@
 //! the track's stream file.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use eventfull_core::{Packet, RunId, TrackId};
-use eventfull_store::{Store, layout};
+use eventfull_store::{Store, StoreFiles, layout};
 use shrink_wrap::prelude::*;
 use ww_tape_fs::mapped::{MapError, MappedBytes, MappedChunk, MappedTape};
 
@@ -58,6 +59,8 @@ impl PacketItem {
 pub struct TrackFile {
     run: RunId,
     track: TrackId,
+    /// What the stream file is mapped through: the files of the store that holds the run
+    files: Arc<dyn StoreFiles>,
     path: PathBuf,
     /// None until the stream file exists
     tape: Option<MappedTape>,
@@ -89,6 +92,7 @@ impl TrackFile {
         let mut t = Self {
             run,
             track,
+            files: Arc::clone(source.files().through()),
             path,
             tape: None,
             chunks: Vec::new(),
@@ -165,11 +169,11 @@ impl TrackFile {
     /// Map the stream file, or look at it again: a file rewritten in place by a seal of its pieces is mapped anew.
     fn map_on(&mut self) -> Result<(), PacketTrackError> {
         match self.tape.as_mut() {
-            None if self.path.exists() => self.tape = Some(MappedTape::open(&self.path)?),
+            None if self.files.exists(&self.path) => self.tape = Some(self.files.map(&self.path)?),
             None => {}
             Some(t) => match t.refresh() {
                 Ok(_) => {}
-                Err(MapError::Rewritten { .. }) => self.tape = Some(MappedTape::open(&self.path)?),
+                Err(MapError::Rewritten { .. }) => self.tape = Some(self.files.map(&self.path)?),
                 Err(e) => return Err(e.into()),
             },
         }

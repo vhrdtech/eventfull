@@ -10,6 +10,10 @@ license.workspace = true
 include.workspace = true
 publish = false
 
+[features]
+# MovedFiles: a folder shown at a path where nothing is, so a read that goes past the seam of `files` finds nothing
+fakes = []
+
 [dependencies]
 eventfull_core = { workspace = true, features = ["std"] }
 # how the items of a run are shown, the one typed item a producer may add (MOD-21)
@@ -37,6 +41,7 @@ js-sys = { workspace = true, features = ["std"] }
 eventfull_testfork = { workspace = true }
 
 [dev-dependencies]
+eventfull_store = { workspace = true, features = ["fakes"] }
 # the test binary's allocator, counting allocations per thread
 eventfull_testalloc = { workspace = true }
 eventfull_datagen = { workspace = true }

@@ -61,13 +61,14 @@ use crate::clock_graph::RunClocks;
 use crate::describe::{Described, Passed, TrackOwner, track_def_id};
 use crate::error::{Refused, StoreError};
 use crate::file_hold::Hold;
+use crate::files::{FileId, StoreFiles};
 use crate::live::{ChunkList, ChunkLoc, OpenChunk, PieceHome, PieceLoc, RunSnapshot, TrackSnapshot};
 use crate::livelog::{LIVE_LOG_TRACK, LogReader};
 use crate::project::ProjectInner;
 use crate::read::project_index::{self, ProjectIndex};
 use crate::read::{Damage, LostStates, TrackRecords, is_state_block, state_items, state_part, unowned_after};
 use crate::relations::StoredValues;
-use crate::sources::{PieceFiles, PieceSources};
+use crate::sources::{PieceFiles, PieceSources, open_files_over};
 use crate::verdicts::{PieceId, VerdictTable};
 
 /// What one [ProjectFollower::refresh] found.
@@ -152,9 +153,9 @@ fn piece_loc(last: &mut Option<Arc<PieceLoc>>, (run, chain): (RunId, u64), home:
     }
 }
 
-/// Where `chain`, reading piece `piece` of `home`, stopped: at damage, the rest of the piece's file from `end`, the
+/// Where `chain`, reading piece `piece` of `home`, whose files are of `files`, stopped: at damage, the rest of the piece's file from `end`, the
 /// end of the last block handed out; at a block being written or the end, nothing.
-fn stopped_at(chain: &ChainFollower, home: &PieceHome, piece: u64, end: u64) -> Result<Vec<Damage>, StoreError> {
+fn stopped_at(files: &dyn StoreFiles, chain: &ChainFollower, home: &PieceHome, piece: u64, end: u64) -> Result<Vec<Damage>, StoreError> {
     Ok(match chain.stopped() {
         None | Some(Cut::Truncated { .. }) => Vec::new(),
         Some(_) => {
@@ -162,7 +163,7 @@ fn stopped_at(chain: &ChainFollower, home: &PieceHome, piece: u64, end: u64) -> 
                 PieceHome::Folder(f) => f.path_of(piece)?.ok_or(StoreError::NoLongerHeld { piece })?,
                 _ => home.file().expect("a follower reads files").to_path_buf(),
             };
-            let len = std::fs::metadata(&path).map_err(crate::error::io("reading the length of", &path))?.len();
+            let len = files.stat(&path).map_err(crate::error::io("reading the length of", &path))?.len;
             let piece = usize::try_from(piece).unwrap_or(usize::MAX);
             vec![Damage::new(piece, end, len.saturating_sub(end))]
         }
@@ -181,6 +182,8 @@ enum Seeded {
 
 /// A stream file of a run, followed while the run is not closed; see the [module docs](self).
 struct StreamFollow {
+    /// Where the file lies
+    through: Arc<dyn StoreFiles>,
     /// The stream file
     home: PieceHome,
     chain: ChainFollower,
@@ -202,20 +205,16 @@ struct StreamFollow {
 }
 
 impl StreamFollow {
-    /// Follow the stream file at `path` of run `run`, a wait looking again at least every `poll`: right after the
+    /// Follow the stream file at `path` of `files`, of run `run`, a wait looking again at least every `poll`: right after the
     /// newest checkpoint of its newest piece that has one, what lies before taken from its pieces' indexes, where they hold all of
     /// it; else from its first block. The file need not be there yet.
-    fn new(path: PathBuf, run: RunId, poll: Duration) -> Result<Self, StoreError> {
+    fn new(files: &Arc<dyn StoreFiles>, path: PathBuf, run: RunId, poll: Duration) -> Result<Self, StoreError> {
         let options = FollowOptions { start: FollowStart::First, poll, tapes: PieceTapes::One };
-        let (chain, seed, end) = match stream_seed(&path) {
-            Some((from, seed)) => {
-                let end = from.offset();
-                (ChainFollower::from_checkpoint(&path, options, from), seed, end)
-            }
-            None => (ChainFollower::new(&path, options), Vec::new(), 0),
-        };
+        let (from, seed) = stream_seed(files, &path).map_or_else(|| (None, Vec::new()), |(from, seed)| (Some(from), seed));
+        let end = from.as_ref().map_or(0, ww_tape_fs::follow::FollowFrom::offset);
         Ok(Self {
-            chain: chain.map_err(follow_error)?,
+            chain: files.follow(&path, options, from).map_err(follow_error)?,
+            through: Arc::clone(files),
             home: PieceHome::File(path),
             described: Described::of(TrackOwner::Of(run.to_tape())),
             piece: 0,
@@ -304,7 +303,7 @@ impl StreamFollow {
         if let Some(refused) = self.described.refused() {
             return Err(StoreError::Refused(refused));
         }
-        let damage = stopped_at(&self.chain, &self.home, self.piece, self.end)?;
+        let damage = stopped_at(&*self.through, &self.chain, &self.home, self.piece, self.end)?;
         if damage != self.damage {
             self.damage = damage;
             changed = true;
@@ -443,10 +442,16 @@ impl RunFollow {
         self.shared = None;
     }
 
-    /// Follow each stream file of `files` its manifest names that is not followed yet, unless the run is closed;
+    /// Follow each stream file of folder `files`, of `through`, its manifest names that is not followed yet, unless the run is closed;
     /// then read what each was written since, a wait of one looking again at least every `poll`; whether anything
     /// changed.
-    fn refresh_streams(&mut self, files: &Path, poll: Duration, verdicts: &VerdictTable, passed: &mut u64) -> Result<bool, StoreError> {
+    fn refresh_streams(
+        &mut self,
+        (through, files): (&Arc<dyn StoreFiles>, &Path),
+        poll: Duration,
+        verdicts: &VerdictTable,
+        passed: &mut u64,
+    ) -> Result<bool, StoreError> {
         if self.closed {
             return Ok(false);
         }
@@ -454,7 +459,7 @@ impl RunFollow {
             let ChainRef::Stream(id) = *c else { continue };
             if !self.streams.contains_key(&id) {
                 let path = crate::layout::stream_file(files, self.run, id);
-                self.streams.insert(id, StreamFollow::new(path, self.run, poll)?);
+                self.streams.insert(id, StreamFollow::new(through, path, self.run, poll)?);
                 self.stream_defs += 1;
             }
         }
@@ -619,7 +624,7 @@ pub(crate) struct ProjectFollower {
     /// Entries passed over: not a whole entry, or a call the model refused
     passed: u64,
     /// The project file's identity when the follow began: another one at its path is a compact's copy
-    identity: Option<FileIdentity>,
+    identity: Option<FileId>,
     /// Why the file is not read on: eventfull_core's types on a wire this build doesn't read, met before the entry it
     /// holds back
     refused: Option<Refused>,
@@ -679,44 +684,29 @@ enum Part<'a> {
     Data(&'a BTreeSet<[u8; 32]>),
 }
 
-/// A file's device and inode; on a system without them, none.
-pub(crate) type FileIdentity = (u64, u64);
-
-/// The identity of the file at `path`.
-pub(crate) fn identity(path: &Path) -> Result<Option<FileIdentity>, StoreError> {
-    let meta = std::fs::metadata(path).map_err(crate::error::io("looking at the project file", path))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        Ok(Some((meta.dev(), meta.ino())))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = meta;
-        Ok(None)
-    }
+/// The identity of the file at `path` of `files`; none where files have none.
+pub(crate) fn identity(files: &dyn StoreFiles, path: &Path) -> Result<Option<FileId>, StoreError> {
+    Ok(files.stat(path).map_err(crate::error::io("looking at the project file", path))?.id)
 }
 
 impl ProjectFollower {
-    /// A follower of the project file at `path`, read into `project`, its chunks' verdicts kept in `verdicts`; a wait
+    /// A follower of the project file at `path`, through the files `project` is read through and into it, its chunks' verdicts kept in `verdicts`; a wait
     /// looks again at least every `poll`. The project file's index is read now, unless the process holds it; no
     /// block is applied before [Self::refresh].
     pub(crate) fn new(path: &Path, project: Arc<ProjectInner>, verdicts: Arc<VerdictTable>, poll: Duration) -> Result<Self, StoreError> {
         // taken before the walk opens the file: a file renamed over it between is read again at the next refresh
-        let identity = identity(path)?;
-        let folder = path.is_dir();
+        let through = Arc::clone(project.through());
+        let identity = identity(&*through, path)?;
+        let folder = through.is_dir(path);
         let tapes = if folder { PieceTapes::Each } else { PieceTapes::One };
         let options = FollowOptions { start: FollowStart::First, poll, tapes };
         // a folder is walked from its first piece file: the project file's index is of one file
-        let seed = if folder { None } else { seed_of(path)? };
-        let chain = match seed.as_ref().and_then(|s| s.index.follow_from()) {
-            Some(from) => ChainFollower::from_checkpoint(path, options, from.clone()),
-            None => ChainFollower::new(path, options),
-        }
-        .map_err(follow_error)?;
+        let seed = if folder { None } else { seed_of(&through, path)? };
+        let from = seed.as_ref().and_then(|s| s.index.follow_from()).cloned();
+        let chain = through.follow(path, options, from).map_err(follow_error)?;
         let owner = project.id_owner();
         let home = if folder {
-            PieceHome::Folder(crate::live::FolderPieces::new(path.to_path_buf()))
+            PieceHome::Folder(crate::live::FolderPieces::new(through, path.to_path_buf()))
         } else {
             PieceHome::File(path.to_path_buf())
         };
@@ -762,7 +752,7 @@ impl ProjectFollower {
     /// unseen: the follow reads on in the old file.
     pub(crate) fn refresh(&mut self) -> Result<Refreshed, StoreError> {
         let mut out = Refreshed::default();
-        if self.identity.is_some() && identity(&self.path)? != self.identity {
+        if self.identity.is_some() && identity(&**self.project.through(), &self.path)? != self.identity {
             *self = Self::new(&self.path, Arc::clone(&self.project), Arc::clone(&self.verdicts), self.poll)?;
             self.project.reset_followed();
             out.replaced = true;
@@ -771,7 +761,7 @@ impl ProjectFollower {
         if !self.seeded {
             self.seeded = true;
             if matches!(self.home, PieceHome::Folder(_))
-                && let Some(model) = crate::project::model_held(&self.path, self.project.project_id())?
+                && let Some(model) = crate::project::model_held(self.project.through(), &self.path, self.project.project_id())?
             {
                 self.seed(model, &mut out);
             }
@@ -810,7 +800,7 @@ impl ProjectFollower {
                 run.told = run.described.changes();
                 out.runs.insert(run.run);
             }
-            if run.refresh_streams(&self.files, self.poll, &self.verdicts, &mut self.passed)? {
+            if run.refresh_streams((self.project.through(), &self.files), self.poll, &self.verdicts, &mut self.passed)? {
                 out.runs.insert(run.run);
             }
         }
@@ -843,7 +833,7 @@ impl ProjectFollower {
     /// taken from now on names none of them.
     fn let_trimmed_go(&mut self, out: &mut Refreshed) -> Result<(), StoreError> {
         let PieceHome::Folder(folder) = &self.home else { return Ok(()) };
-        let files = ww_tape_fs::chain::piece_files(folder.dir()).map_err(crate::error::fs_err)?;
+        let files = folder.listed()?;
         let Some(first) = files.first().map(|f| f.seq).filter(|f| *f > self.first_piece) else {
             return Ok(());
         };
@@ -1010,8 +1000,8 @@ impl ProjectFollower {
         let taken = (|| {
             // the project file before the block taken now; in a folder, each piece file held up to the one read now
             let files: Vec<(PathBuf, u64)> = match &self.home {
-                PieceHome::Folder(folder) => ww_tape_fs::chain::piece_files(folder.dir())
-                    .map_err(crate::error::fs_err)?
+                PieceHome::Folder(folder) => folder
+                    .listed()?
                     .into_iter()
                     .filter(|f| f.seq <= piece)
                     .map(|f| (f.path, if f.seq == piece { self.block } else { u64::MAX }))
@@ -1020,7 +1010,7 @@ impl ProjectFollower {
             };
             let mut indexed = Vec::with_capacity(files.len());
             for (path, before) in files {
-                let files = PieceFiles::pinned(path, crate::sources::default_open_files())?;
+                let files = PieceFiles::pinned(path, open_files_over(self.project.through()))?;
                 let Some(id) = files.pinned_id(true) else { return Ok(false) };
                 let index = project_index::kept(&id, || ProjectIndex::read_file(&files.open(0)?))?;
                 indexed.push((files, index, before));
@@ -1171,7 +1161,7 @@ impl ProjectFollower {
         // Their state is in the slots; where the slots are lost too the walk goes on without it
         if let Some(place) = entry.place.filter(|p| *p > self.project.followed_place()) {
             self.look = true;
-            match crate::project::model_before(&self.path, self.project.project_id(), place) {
+            match crate::project::model_before(self.project.through(), &self.path, self.project.project_id(), place) {
                 Ok(Some(model)) => self.seed(model, out),
                 Ok(None) => {}
                 Err(e) => {
@@ -1284,7 +1274,7 @@ impl ProjectFollower {
 
     /// Where the walk stopped now: at damage, the rest of the file; at a block being written or the end, nothing.
     fn note_damage(&mut self, out: &mut Refreshed) -> Result<(), StoreError> {
-        let damage = stopped_at(&self.chain, &self.home, self.piece, self.end)?;
+        let damage = stopped_at(&**self.project.through(), &self.chain, &self.home, self.piece, self.end)?;
         if damage != self.damage {
             self.damage = damage;
             out.damage = true;
@@ -1296,8 +1286,8 @@ impl ProjectFollower {
 
 /// The project file at `path` pinned, with its index as the process holds it or reads it now; None when the file
 /// can't be looked at, which the walk then says.
-fn seed_of(path: &Path) -> Result<Option<Seed>, StoreError> {
-    let files = PieceFiles::pinned(path.to_path_buf(), crate::sources::default_open_files())?;
+fn seed_of(through: &Arc<dyn StoreFiles>, path: &Path) -> Result<Option<Seed>, StoreError> {
+    let files = PieceFiles::pinned(path.to_path_buf(), open_files_over(through))?;
     let Some(id) = files.pinned_id(false) else { return Ok(None) };
     let file = files.open(0)?;
     let hold = file.hold();
@@ -1312,8 +1302,8 @@ fn seed_of(path: &Path) -> Result<Option<Seed>, StoreError> {
 /// that has one, and what lies before, from its pieces' indexes: None where the file isn't there or can't be read, a
 /// piece's index doesn't read, no piece has a checkpoint or close, or the scan passed over anything before it. The walk then reads the file
 /// from its first block, and says what it finds.
-fn stream_seed(path: &Path) -> Option<(ww_tape_fs::follow::FollowFrom, Vec<Seeded>)> {
-    let files = PieceFiles::pinned(path.to_path_buf(), crate::sources::default_open_files()).ok()?;
+fn stream_seed(through: &Arc<dyn StoreFiles>, path: &Path) -> Option<(ww_tape_fs::follow::FollowFrom, Vec<Seeded>)> {
+    let files = PieceFiles::pinned(path.to_path_buf(), open_files_over(through)).ok()?;
     let src = files.open(0).ok()?;
     let mut t = ww_tape::TapeReader::open(&*src).ok()?;
     // a stream file is one file: its pieces follow each other in it; a piece just cut has no checkpoint yet, the

@@ -1471,6 +1471,17 @@ checked against the code on 3 Dec 2026.
   - Open: the index of a file that grew is read whole again. A folder's older pieces are read by the resume a block at a time.
   - Where: `eventfull_store/src/file_hold.rs`, `held_open.rs`, `sources.rs`, `read/project_index/`, `follow.rs`.
   - Tested: `eventfull_store/tests/it/open_reads.rs`, `follow.rs`, `check.rs`.
+- ✅ **CORE-246 store-files**
+  - Every file of a store that is read is opened, looked at, listed, followed and mapped through `StoreFiles`. The file
+    system is the default; `StoreOptions::files` and `OpenFiles::over` take others, for a project of another PC.
+  - The projects a store references, their copies, stream files, piece files, the check and `Measure` go through the same files.
+  - A project is written on the file system alone: `Store::open` and `Store::memory` over others are refused (`Refused::NotWritable`).
+  - What the process keeps per file goes by `FileId`, so the files of two implementations are never confused.
+  - An implementation puts its own cause into the `io::Error` it gives.
+  - Open: the store keeps any read error of a link as it keeps one of a disk. `eventfull_query` asks the file system for the
+    sizes it shows.
+  - Where: `eventfull_store/src/files.rs`, `sources.rs`; `eventfull_packets/src/read.rs`.
+  - Tested: `eventfull_store/tests/it/store_files.rs`, `eventfull_packets/tests/it/follow.rs`.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

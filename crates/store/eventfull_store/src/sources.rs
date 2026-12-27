@@ -14,12 +14,13 @@ use std::sync::{Arc, Mutex};
 
 use ww_tape::ByteSource;
 use ww_tape::sink::{MemError, MemPiece};
-use ww_tape_fs::{FileSource, FsError};
+use ww_tape_fs::FsError;
 
 use eventfull_core::RunId;
 
 use crate::error::{StoreError, fs_err};
 use crate::file_hold::{self, HeldBytes, Hold};
+use crate::files::{FileSystem, StoreFile, StoreFiles};
 use crate::head::{HeadError, HeadImage};
 use crate::read_times::ReadEnd;
 use crate::sink::{Found, MemTapes};
@@ -339,7 +340,7 @@ impl FolderChain {
 
     /// The pieces in the folder: the first seq of the newest run of consecutive seqs, and their files.
     fn list(&self) -> Result<(u64, Vec<PathBuf>), StoreError> {
-        let mut files = ww_tape_fs::chain::piece_files(&self.dir).map_err(fs_err)?;
+        let mut files = self.open.through().pieces(&self.dir).map_err(fs_err)?;
         files.retain(|f| self.within.contains(&f.seq));
         let start = files
             .windows(2)
@@ -624,7 +625,7 @@ impl PieceSources for ProjectPieces {
 /// One open piece file, counted in its [OpenFiles] while it lives.
 #[derive(Debug)]
 pub struct PieceFile {
-    source: FileSource,
+    source: Box<dyn StoreFile>,
     live: Arc<AtomicUsize>,
     /// What is kept of its bytes while an open holds it
     held: Mutex<HeldBytes>,
@@ -650,7 +651,7 @@ impl PieceFile {
 
     /// The file as it is now, opened as `path`; None when it can't be looked at.
     pub(crate) fn id_now(&self, path: &Path, newest: bool) -> Option<PieceId> {
-        PieceId::of_open(path, &self.source.metadata().ok()?, newest)
+        PieceId::of_open(path, &self.source.stat().ok()?, newest)
     }
 
     /// Read `blocks` of the file in file order, neighbours together, and keep them for the reads to come. Nothing without
@@ -751,6 +752,8 @@ impl ByteSource for PieceFile {
 /// A bounded set of open piece files, the least recently read closed first; shared by the chains of a run.
 #[derive(Debug)]
 pub struct OpenFiles {
+    /// Where the files lie
+    through: Arc<dyn StoreFiles>,
     max_open: usize,
     /// Least recently read first
     open: Mutex<VecDeque<(PathBuf, Arc<PieceFile>)>>,
@@ -759,14 +762,25 @@ pub struct OpenFiles {
 }
 
 impl OpenFiles {
-    /// A set that keeps at most `max_open` files open.
+    /// A set that keeps at most `max_open` files of the file system open.
     pub fn new(max_open: NonZeroUsize) -> Arc<Self> {
+        Self::over(FileSystem::shared(), max_open)
+    }
+
+    /// A set that keeps at most `max_open` files open, each opened through `files`.
+    pub fn over(files: Arc<dyn StoreFiles>, max_open: NonZeroUsize) -> Arc<Self> {
         Arc::new(Self {
+            through: files,
             max_open: max_open.get(),
             open: Mutex::new(VecDeque::new()),
             live: Arc::new(AtomicUsize::new(0)),
             peak: AtomicUsize::new(0),
         })
+    }
+
+    /// What opens the files, and what a read asks for anything else of them.
+    pub fn through(&self) -> &Arc<dyn StoreFiles> {
+        &self.through
     }
 
     /// Most files kept open.
@@ -803,7 +817,7 @@ impl OpenFiles {
             if open.len() >= self.max_open { open.pop_front() } else { None }
         };
         drop(evicted);
-        let source = FileSource::open(path)?;
+        let source = self.through.open(path)?;
         self.live.fetch_add(1, Ordering::Relaxed);
         let file = Arc::new(PieceFile {
             source,
@@ -828,10 +842,10 @@ impl OpenFiles {
     /// the one there. Where the system gives no file identity ([PieceId::is_file]) a kept file is always closed: it
     /// is opened again rather than trusted. None when the file can't be looked at.
     pub(crate) fn look(&self, path: &Path, newest: bool) -> Option<PieceId> {
-        let now = PieceId::of(path, newest)?;
+        let now = PieceId::of_open(path, &self.through.stat(path).ok()?, newest)?;
         let kept = self.lock().iter().find(|(p, _)| p == path).map(|(_, f)| Arc::clone(f));
         if let Some(kept) = kept
-            && !kept.source.metadata().is_ok_and(|m| now.is_file(&m))
+            && !kept.source.stat().is_ok_and(|s| now.is_file(&s))
         {
             let mut gone = None;
             {
@@ -921,9 +935,14 @@ impl PieceSources for PieceFiles {
     }
 }
 
-/// The default set of open files, [OPEN_FILES_MAX].
+/// The default set of open files of the file system, [OPEN_FILES_MAX].
 pub(crate) fn default_open_files() -> Arc<OpenFiles> {
     OpenFiles::new(OPEN_FILES_MAX)
+}
+
+/// A set of as many files opened through `files`.
+pub(crate) fn open_files_over(files: &Arc<dyn StoreFiles>) -> Arc<OpenFiles> {
+    OpenFiles::over(Arc::clone(files), OPEN_FILES_MAX)
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use eventfull_core::RunId;
 use eventfull_ffmpeg::{FfmpegError, Next, PacketKind, PacketSink, PacketSource, Pump, PumpOptions, SourcePacket, StreamParams};
 use eventfull_packets::{Keys, PacketTape, PacketTrackError, PacketWriter, TapePackets};
-use eventfull_store::{CloseAs, Follow, Store, StoreOptions};
+use eventfull_store::{CloseAs, Follow, MovedFiles, Store, StoreOptions};
 use eventfull_time::Tick;
 
 use crate::common;
@@ -116,6 +116,25 @@ fn a_reader_of_the_project_file_follows_the_run_to_its_close() {
         let project = dir.path().join("project.wwp");
         let reader = Arc::new(Store::open_read(&project, StoreOptions::deterministic(), Follow::Watched { poll }).expect("open to read"));
         follow(&reader, run, &path, go);
+    });
+}
+
+#[test]
+fn a_reader_over_other_files_maps_the_packets_through_them() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let path = common::write(dir.path(), "rec.ts", &common::recording());
+    let store = common::store(&dir.path().join("real"));
+    let shown = dir.path().join("shown");
+    let files = MovedFiles::new(&shown, &dir.path().join("real"), 1);
+    let poll = std::time::Duration::from_millis(20);
+    written_while_read(&store, &path, &[90], |run, go| {
+        let options = StoreOptions { files: files.clone(), ..StoreOptions::deterministic() };
+        let project = shown.join("project.wwp");
+        let reader = Arc::new(Store::open_read(&project, options, Follow::Watched { poll }).expect("open to read"));
+        follow(&reader, run, &path, go);
+        let (video, _) = common::defs();
+        let stream = eventfull_store::layout::stream_file(&eventfull_store::layout::files_dir(&project), run, video.packets_id());
+        assert!(files.read().contains(&stream), "the video's stream file is asked of the files given");
     });
 }
 

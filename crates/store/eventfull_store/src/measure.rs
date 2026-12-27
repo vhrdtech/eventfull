@@ -14,12 +14,14 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use ww_tape::{Cut, PieceTapes};
 use ww_tape_fs::follow::{ChainFollower, FollowError, FollowOptions, FollowStart, POLL_DEFAULT};
 
 use crate::error::{Refused, StoreError};
-use crate::follow::{FileIdentity, follow_error, identity};
+use crate::files::{FileId, FileSystem, StoreFiles};
+use crate::follow::{follow_error, identity};
 use crate::layout::{files_dir, parse_stream_file};
 
 /// Default of [Measure::new]'s `open_max`: stream files followed at once, each holding a file open.
@@ -53,6 +55,8 @@ pub struct Measured {
 
 /// Measures a project's files as another process writes them; see the [module docs](self).
 pub struct Measure {
+    /// Where the files lie
+    through: Arc<dyn StoreFiles>,
     project: Walk,
     files: PathBuf,
     streams: BTreeMap<String, Walk>,
@@ -63,9 +67,15 @@ impl Measure {
     /// A measure of the project at `project`, a file or a folder of piece files, holding at most `open_max` stream
     /// files open. Nothing is read before [Self::measure]; the project need not be there yet.
     pub fn new(project: &Path, open_max: u32) -> Self {
-        let tapes = if project.is_dir() { PieceTapes::Each } else { PieceTapes::One };
+        Self::over(FileSystem::shared(), project, open_max)
+    }
+
+    /// [Self::new] of the project at `project` of `files`.
+    pub fn over(files: Arc<dyn StoreFiles>, project: &Path, open_max: u32) -> Self {
+        let tapes = if files.is_dir(project) { PieceTapes::Each } else { PieceTapes::One };
         Self {
-            project: Walk::new(project.to_path_buf(), tapes),
+            project: Walk::new(Arc::clone(&files), project.to_path_buf(), tapes),
+            through: files,
             files: files_dir(project),
             streams: BTreeMap::new(),
             open_max,
@@ -76,15 +86,17 @@ impl Measure {
     /// with [Refused::OwnChainsMax] when more than `open_max` stream files are not closed.
     pub fn measure(&mut self) -> Result<Measured, StoreError> {
         let project = self.project.measure()?;
-        let entries = match std::fs::read_dir(&self.files) {
+        let entries = match self.through.list(&self.files) {
             Ok(entries) => entries.collect::<Result<Vec<_>, _>>().map_err(crate::error::io("listing", &self.files))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(crate::error::io("listing", &self.files)(e)),
         };
-        for entry in entries {
-            let Ok(name) = entry.file_name().into_string() else { continue };
+        for path in entries {
+            let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
+                continue;
+            };
             if parse_stream_file(&name).is_some() && !self.streams.contains_key(&name) {
-                self.streams.insert(name, Walk::new(entry.path(), PieceTapes::One));
+                self.streams.insert(name, Walk::new(Arc::clone(&self.through), path, PieceTapes::One));
             }
         }
         let mut streams = Vec::with_capacity(self.streams.len());
@@ -101,11 +113,13 @@ impl Measure {
 
 /// One file, or a folder of piece files, walked by a follower that is let go once the file is closed.
 struct Walk {
+    /// Where the file lies
+    through: Arc<dyn StoreFiles>,
     path: PathBuf,
     tapes: PieceTapes,
     chain: Option<ChainFollower>,
     /// The file's identity when it was last measured; none for a folder, or a file not there.
-    identity: Option<FileIdentity>,
+    identity: Option<FileId>,
     /// The end of the last block handed out, by piece sequence number (0 for a chain of one file).
     ends: BTreeMap<u64, u64>,
     closed: bool,
@@ -113,8 +127,9 @@ struct Walk {
 }
 
 impl Walk {
-    fn new(path: PathBuf, tapes: PieceTapes) -> Self {
+    fn new(through: Arc<dyn StoreFiles>, path: PathBuf, tapes: PieceTapes) -> Self {
         Self {
+            through,
             path,
             tapes,
             chain: None,
@@ -129,12 +144,12 @@ impl Walk {
     fn measure(&mut self) -> Result<Vec<FileEnd>, StoreError> {
         // taken before the walk opens the file: a file renamed over it between is seen at the next measure
         let now = match self.tapes {
-            PieceTapes::One if self.path.try_exists().map_err(crate::error::io("looking at", &self.path))? => identity(&self.path)?,
+            PieceTapes::One if self.is_there()? => identity(&*self.through, &self.path)?,
             _ => None,
         };
         let replaced = self.identity.is_some() && now != self.identity;
         if replaced {
-            *self = Self::new(std::mem::take(&mut self.path), self.tapes);
+            *self = Self::new(Arc::clone(&self.through), std::mem::take(&mut self.path), self.tapes);
         }
         self.identity = now;
         if self.closed && self.grew()? {
@@ -150,7 +165,7 @@ impl Walk {
     fn walk(&mut self) -> Result<(), StoreError> {
         if self.chain.is_none() {
             let options = FollowOptions { start: FollowStart::First, poll: POLL_DEFAULT, tapes: self.tapes };
-            self.chain = Some(ChainFollower::new(&self.path, options).map_err(follow_error)?);
+            self.chain = Some(self.through.follow(&self.path, options, None).map_err(follow_error)?);
         }
         let chain = self.chain.as_mut().expect("opened above");
         loop {
@@ -177,7 +192,7 @@ impl Walk {
     /// Whether a closed file holds more than was handed out of it: a writer appended after its close.
     fn grew(&self) -> Result<bool, StoreError> {
         for (seq, path) in self.files()? {
-            let len = std::fs::metadata(&path).map_err(crate::error::io("reading the length of", &path))?.len();
+            let len = self.through.stat(&path).map_err(crate::error::io("reading the length of", &path))?.len;
             if self.ends.get(&seq).is_none_or(|&end| len > end) {
                 return Ok(true);
             }
@@ -185,17 +200,24 @@ impl Walk {
         Ok(false)
     }
 
+    /// Whether the walk's file, or its folder, is there.
+    fn is_there(&self) -> Result<bool, StoreError> {
+        self.through.try_exists(&self.path).map_err(crate::error::io("looking at", &self.path))
+    }
+
     /// The files of the walk by piece sequence number: the one file, or each piece file of the folder.
     fn files(&self) -> Result<Vec<(u64, PathBuf)>, StoreError> {
         Ok(match self.tapes {
             PieceTapes::One => {
-                if self.path.try_exists().map_err(crate::error::io("looking at", &self.path))? {
+                if self.is_there()? {
                     vec![(0, self.path.clone())]
                 } else {
                     Vec::new()
                 }
             }
-            PieceTapes::Each => ww_tape_fs::chain::piece_files(&self.path)
+            PieceTapes::Each => self
+                .through
+                .pieces(&self.path)
                 .map_err(crate::error::fs_err)?
                 .into_iter()
                 .map(|f| (f.seq, f.path))
