@@ -501,14 +501,11 @@ impl Ending {
     /// Writes the next part of the first array; how many bytes. The array is gone once it is whole.
     fn part(&mut self, zip: &mut ZipWriter<OutFile>, rows: u64) -> Result<usize> {
         let Some(array) = self.arrays.front() else { return Ok(0) };
-        let at = match self.at {
-            Some(at) => at,
-            None => {
-                start(zip, &format!("{}.npy", array.name), true)?;
-                put(zip, &header(&format!("'{}'", array.descr), &[rows])?)?;
-                0
-            }
-        };
+        if self.at.is_none() {
+            start(zip, &format!("{}.npy", array.name), true)?;
+            put(zip, &header(&format!("'{}'", array.descr), &[rows])?)?;
+        }
+        let at = self.at.unwrap_or(0);
         let (written, to, is_whole) = match &array.cells {
             Cells::Fixed(bytes) => {
                 let to = bytes.len().min(at + STEP_BYTES);

@@ -344,6 +344,12 @@ fn a_table_is_an_array_for_each_column() {
     assert_eq!(array::<String>(&archive, "Note.npy").1, ["plain", "=SUM(A1;\"B, C\")\nnext", "", "n/a", ""]);
     assert_eq!(array::<bool>(&archive, "Note_missing.npy").1, [false, false, true, false, false]);
     assert_eq!(array::<String>(&archive, "Data.npy").1, ["0aff", "", "", "", ""]);
+}
+
+/// A cell without a value is NaN in floats, so nothing stands beside them.
+#[test]
+fn numbers_with_a_point_need_no_array_of_what_is_missing() {
+    let archive = npz_of(every_kind());
     let (_, mean) = array::<f64>(&archive, "Mean.npy");
     assert_eq!(mean[..2], [0.1, 5e-324]);
     assert!(mean[2].is_nan() && mean[4].is_nan());
