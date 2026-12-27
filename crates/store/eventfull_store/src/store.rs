@@ -502,6 +502,12 @@ impl Store {
         self.inner.options.files.link_error()
     }
 
+    /// Whether the files of the project are those of this PC's file system ([StoreFiles::is_file_system]): no read of them
+    /// gives [StoreError::NotHere] or [StoreError::Link].
+    pub fn is_file_system(&self) -> bool {
+        self.inner.options.files.is_file_system()
+    }
+
     /// The newest failure of the follower's thread to read on since the last call ([Follow::Watched]); it goes on
     /// after one, and reads the same bytes again at the next wake.
     pub fn take_follow_failure(&self) -> Option<StoreError> {

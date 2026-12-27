@@ -3000,6 +3000,7 @@ dependencies = [
  "eventfull_ffmpeg",
  "eventfull_packets",
  "eventfull_picture",
+ "eventfull_remote_store",
  "eventfull_sound",
  "eventfull_store",
  "eventfull_time",
@@ -3302,10 +3303,18 @@ name = "eventfull_remote_store"
 version = "0.132.0"
 dependencies = [
  "blake3",
+ "eventfull_core",
+ "eventfull_remote_store",
  "eventfull_store",
+ "eventfull_time",
+ "exact_units",
+ "shrink_wrap",
+ "tempfile",
  "ww_tape",
  "ww_tape_fs",
  "ww_tape_remote",
+ "ww_tape_summary",
+ "ww_version",
 ]
 
 [[package]]

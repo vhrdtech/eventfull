@@ -1,0 +1,128 @@
+//! What a store says when the other PC gives nothing, or must not be written to, and how much an opening asks of it.
+
+use std::time::Duration;
+
+use eventfull_remote_store::LONG;
+use eventfull_store::{Follow, Missed, ReadView, Refused, Store, StoreError};
+
+use crate::project::{closed, noise, one_run, packets_id, writer_in};
+use crate::reads::{all_paths, items, same};
+use crate::{PROJECT, SHOWN, World, here, open, options, shown, until_told};
+
+/// Most bytes an opening of a closed project may fetch, read ahead of their use included: 16 blocks.
+const OPENING_BYTES_MAX: u64 = 1 << 20;
+
+/// While the link is down, what was read before reads on, and what was not is an error of the link each time it is asked
+/// for. Once the link is back the same store gives everything: no damage was kept.
+#[test]
+fn a_lost_link_is_told_as_such_and_not_remembered() {
+    let (w, run) = World::new(one_run);
+    let want = all_paths(&w.local(), run).expect("the local reads");
+    let packets = |s: &Store| items(s, run, packets_id());
+    {
+        // what the opening and one path need, kept in the cache
+        let (files, _) = w.files_in("kept", LONG);
+        packets(&open(&files, Follow::OnRefresh)).expect("the packets");
+    }
+    // reads that wait for no time at all: what is not here is late at once
+    let (files, bell) = w.files_in("kept", Duration::ZERO);
+    let store = open(&files, Follow::OnRefresh);
+    w.home.set_down(true);
+    bell.until(|| store.link_error());
+    for _ in 0..2 {
+        match all_paths(&store, run) {
+            Err(StoreError::Link(e)) => assert!(e.path.starts_with(SHOWN), "{}", e.path.display()),
+            other => panic!("the link is down: {other:?}"),
+        }
+        assert_eq!(Some(&packets(&store).expect("read before")), want.first(), "what was read before");
+    }
+    w.home.set_down(false);
+    bell.until(|| store.link_error().is_none().then_some(()));
+    let view = ReadView::new();
+    let got = bell.until(|| here(view.read(|| all_paths(&store, run))));
+    same(&got, &want, "after the link came back");
+}
+
+/// A PC that never answered said nothing of its files: a project there is not missing.
+#[test]
+fn a_project_nobody_listed_is_not_missing() {
+    let (w, run) = World::new(one_run);
+    let missing = Store::open_read(&shown("other.wwt"), options(&w.files), Follow::OnRefresh);
+    let missing = missing.expect_err("there is no such project");
+    assert!(!missing.is_away(), "the other PC has no such file: {missing}");
+
+    w.home.set_down(true);
+    let (files, bell) = w.files_in("empty", LONG);
+    match Store::open_read(&shown(PROJECT), options(&files), Follow::OnRefresh) {
+        Err(StoreError::Link(_)) => {}
+        Err(e) => panic!("the link is down: {e}"),
+        Ok(_) => panic!("opened without a byte of it"),
+    }
+    w.home.set_down(false);
+    bell.until(|| files.folder().listing().file(PROJECT).map(|_| ()));
+    let store = open(&files, Follow::OnRefresh);
+    let got = all_paths(&store, run).expect("the reads");
+    same(&got, &all_paths(&w.local(), run).expect("the local reads"), "once it is reached");
+}
+
+#[test]
+fn an_open_to_write_is_refused() {
+    let (w, _) = World::new(one_run);
+    match Store::open(&shown(PROJECT), options(&w.files)) {
+        Err(StoreError::Refused(Refused::NotWritable { files })) => assert_eq!(files, "the files of another PC"),
+        Err(e) => panic!("refused for another reason: {e}"),
+        Ok(_) => panic!("opened to write"),
+    }
+    let remote = w.remote();
+    assert!(!remote.is_file_system(), "its files are another PC's");
+    assert!(w.local().is_file_system(), "its files are this PC's");
+}
+
+/// The subscribers of a store hear that bytes came, that the link is lost and that it is back.
+#[test]
+fn subscribers_are_told_of_what_comes() {
+    let (w, run) = World::new(one_run);
+    let store = w.remote();
+    let mut told = store.subscribe();
+    w.home.shut();
+    let view = ReadView::new();
+    let read = || here(view.read(|| items(&store, run, packets_id())));
+    let before = store.arrivals();
+    assert_eq!(read(), None, "nothing comes yet");
+    assert_eq!(view.take_missed(), Some(Missed::NotHere));
+    w.home.open_gate();
+    until_told(&mut told, || read().is_some());
+    assert_ne!(store.arrivals(), before, "bytes came");
+
+    assert!(store.link_error().is_none(), "the other PC is reached");
+    w.home.set_down(true);
+    until_told(&mut told, || store.link_error().is_some());
+    w.home.set_down(false);
+    until_told(&mut told, || store.link_error().is_none());
+}
+
+/// An opening fetches a small part of a project, whatever the project holds. An attachment reads through the link too.
+#[test]
+fn an_opening_fetches_a_small_part() {
+    let attached = noise(9, 8 << 20);
+    let (w, blob) = World::new(|folder| {
+        let store = writer_in(folder);
+        let blob = store.put_attachment(&attached).expect("attach");
+        closed(&store, 1);
+        store.close().expect("close the project");
+        blob
+    });
+    let store = w.remote();
+    let given = w.home.given();
+    let bytes: u64 = given.iter().map(|(_, r)| r.end - r.start).sum();
+    assert!(bytes > 0, "an opening reads through the link");
+    assert!(bytes <= OPENING_BYTES_MAX, "an opening fetched {bytes} bytes: {given:?}");
+
+    w.home.shut();
+    let view = ReadView::new();
+    let not_here = view.read(|| store.attachment(&blob));
+    assert!(matches!(not_here, Err(StoreError::NotHere(_))), "the attachment is not here yet");
+    w.home.open_gate();
+    let got = w.bell.until(|| here(view.read(|| store.attachment(&blob))));
+    assert!(got == attached, "the attachment's bytes");
+}

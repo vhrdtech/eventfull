@@ -20,9 +20,13 @@
 //!
 //! A file is told by its name and [Generation]. One the other PC replaced, such as by a compaction, has a
 //! new number ([FileStat::id]), so the store reads it anew. A file that grows keeps its number.
+//!
+//! Feature `fakes` gives `FakeHome`, another PC in memory.
 
 mod chain;
 mod error;
+#[cfg(feature = "fakes")]
+mod fake;
 mod file;
 
 use std::any::Any;
@@ -46,6 +50,8 @@ use ww_tape_remote::{BlockCache, Generation, OnNews, Reading, RemoteError, Remot
 
 use crate::chain::RemoteStoreChain;
 use crate::error::io_error;
+#[cfg(feature = "fakes")]
+pub use crate::fake::{Bell, FakeHome, LONG};
 use crate::file::{InOrder, RemoteStoreFile};
 
 /// The files of a [RemoteFolder] as the files of a store that is read; see the [crate docs](crate).

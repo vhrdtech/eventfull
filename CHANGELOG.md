@@ -17,6 +17,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_remote_store`: `RemoteStoreFiles` opens a project on another PC to read, through a block cache (CORE-247).
 - `ReadView::read` makes the reads inside answer at once instead of waiting for another PC (CORE-247).
 - `StoreError::NotHere` names bytes not here yet, `StoreError::Link` a link that gave nothing; neither is damage (CORE-247).
+- `ReadView::take_missed`, `Store::arrivals` and `Store::link_error` say what reads lacked, and when to read again (CORE-247).
+- `Store::is_file_system` says whether the files of a project are those of this PC (CORE-247).
+- `eventfull_remote_store` feature `fakes`: `FakeHome`, another PC in memory, and `Bell`, which waits for its news (CORE-247).
 - `StoreOptions::files` takes a `StoreFiles`: a store reads its project through it, the file system by default (CORE-246).
 - `OpenFiles::over` and `Measure::over` take the same files; `Refused::NotWritable` refuses an open to write over others (CORE-246).
 - `small::SmallLane` and `lane::LaneReader`: the types of a lane outside the timeline; it draws nothing yet (TL-377).
