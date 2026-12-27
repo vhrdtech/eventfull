@@ -295,6 +295,9 @@ pub struct LaneReader {
     stamps: BTreeMap<usize, Stamp>,
     /// The last call of [Self::lay_out] left something unread.
     pending: bool,
+    /// What is kept beside each lane's body over files of another PC, by its track and [address], with the frame it was
+    /// laid out in.
+    remotes: BTreeMap<(LaneTrack, usize), (u64, RemoteLane)>,
     /// What the body of the last call of [Self::lay_out] lacks, its bytes on another PC.
     lacking: Option<Lacking>,
     /// What the reads beside the lanes' own are made in: none waits for another PC.
@@ -348,6 +351,7 @@ impl LaneReader {
             routes: Routes::default(),
             stamps: BTreeMap::new(),
             pending: false,
+            remotes: BTreeMap::new(),
             lacking: None,
             reads: ReadView::new(),
             missed: None,
@@ -470,7 +474,7 @@ impl LaneReader {
     }
 
     /// What the body of the last call of [Self::lay_out] lacks, its bytes on another PC; None where it is whole.
-    pub(crate) fn lacking(&self) -> Option<&Lacking> {
+    pub fn lacking(&self) -> Option<&Lacking> {
         self.lacking.as_ref()
     }
 
@@ -482,8 +486,8 @@ impl LaneReader {
     /// A body is known by its place on the heap, so two lanes may draw one track. The frame's lists of clips, pictures
     /// and lanes shown in place of others are not compared: a small lane has none.
     ///
-    /// `remote` is what is kept beside the body over files of another PC. Where some of the lane's bytes are not here yet,
-    /// the body stays as it was, moved to `axis`, the answer is `false` and [Self::lacking] says what is missing.
+    /// Over files of another PC, where some of the lane's bytes are not here yet, the body stays as it was, moved to
+    /// `axis`. The answer is `false` then and [Self::lacking] says what is missing.
     ///
     /// # Errors
     ///
@@ -493,10 +497,10 @@ impl LaneReader {
         (ask, value): (&LaneAsk, &ValueAxisState),
         (frame, axis): (LaneFrame<'_>, &TimeAxis),
         width: &dyn Fn(&str) -> f64,
-        (body, remote): (&mut LaneBody, &mut RemoteLane),
+        body: &mut LaneBody,
     ) -> Result<bool, LaneError> {
         let reads = self.reads.clone();
-        reads.read(|| self.lay_out_in((ask, value), (frame, axis), width, (body, remote)))
+        reads.read(|| self.lay_out_in((ask, value), (frame, axis), width, body))
     }
 
     /// [Self::lay_out] in the reader's own view, the lane's reads in the lane's.
@@ -505,7 +509,7 @@ impl LaneReader {
         (ask, value): (&LaneAsk, &ValueAxisState),
         (frame, axis): (LaneFrame<'_>, &TimeAxis),
         width: &dyn Fn(&str) -> f64,
-        (body, remote): (&mut LaneBody, &mut RemoteLane),
+        body: &mut LaneBody,
     ) -> Result<bool, LaneError> {
         self.pending = false;
         self.lacking = None;
@@ -526,9 +530,12 @@ impl LaneReader {
         if let Some(at) = was {
             self.stamps.remove(&at);
         }
-        let behind_edge = if self.store.is_file_system() {
+        let behind_edge = if self.store.files().through().is_file_system() {
             self.lay_out_anew((ask, value), (frame, axis), width, body)?
         } else {
+            // kept by the body it lays out, a lane with none yet by its track
+            let kept = self.remotes.remove(&(ask.track, was.unwrap_or_default()));
+            let mut remote = kept.map_or_else(RemoteLane::default, |(_, remote)| remote);
             remote.turn_to(axis);
             let opened = self.epoch.with_dependent(|_, readers| readers.away());
             let clock = self.clock.clone();
@@ -538,6 +545,7 @@ impl LaneReader {
                 Ok(())
             });
             self.missed = self.missed.max(remote.view().take_missed());
+            self.remotes.insert((ask.track, address(body).unwrap_or_default()), (self.frame, remote));
             if let Some(away) = laid? {
                 self.lacking = Some(away.body_lacks());
                 return Ok(false);
@@ -669,6 +677,7 @@ impl LaneReader {
         let frame = self.frame;
         let is_old = |asked: u64| frame.saturating_sub(asked) > FRAMES_UNASKED_MAX;
         self.stamps.retain(|_, s| !is_old(s.frame));
+        self.remotes.retain(|_, (frame, _)| !is_old(*frame));
         let before = self.asked.len();
         self.asked.retain(|_, a| !is_old(a.frame));
         if self.asked.len() == before {
@@ -1037,12 +1046,7 @@ mod tests {
             ..LaneAsk::of(track, None, HeatmapFloor::default())
         };
         let frame = LaneFrame::still(&clock, &decoders, 12.0);
-        reader.lay_out(
-            (&ask, &ValueAxisState::default()),
-            (frame, &axis),
-            &|t| t.len() as f64 * 6.0,
-            (body, &mut RemoteLane::default()),
-        )
+        reader.lay_out((&ask, &ValueAxisState::default()), (frame, &axis), &|t| t.len() as f64 * 6.0, body)
     }
 
     /// Draws the lanes of `sources` in a frame of their own until nothing is left unread.

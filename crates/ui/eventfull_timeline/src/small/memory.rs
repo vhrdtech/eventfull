@@ -9,7 +9,6 @@ use egui::{Id, Painter, Pos2, Rect, Ui};
 use eventfull_core::{ColourFamily, ColourHint};
 use eventfull_store::{LaneTrack, TrackFacts};
 use eventfull_time::{Clock, Rounding, Tick};
-use eventfull_view::away::Lacking;
 use eventfull_view::colour::{LaneColour, LaneHue};
 use eventfull_view::heatmap::HeatmapFloor;
 use eventfull_view::series::{Channels, DisplayUnit};
@@ -23,7 +22,6 @@ use crate::kept::Kept;
 use crate::lane::layout::{DecodersRef, LaneAsk, LaneBody, LaneFrame};
 use crate::lane::{Found, LaneReader};
 use crate::theme::Theme;
-use crate::widget::list::away::RemoteLane;
 
 /// Layouts of one frame at most: the second where the first one's numbers need a wider strip.
 const PASSES_MAX: usize = 2;
@@ -45,10 +43,6 @@ pub(super) struct Memory {
     axis: Option<TimeAxis>,
     /// Its layout.
     pub body: LaneBody,
-    /// What is kept beside it over files of another PC.
-    remote: RemoteLane,
-    /// What it lacks, its bytes on another PC; none where it is whole.
-    pub lacking: Option<Lacking>,
     /// What the painter of its body keeps.
     pub painted: Kept,
     /// The strip with the lowest and highest value.
@@ -93,8 +87,6 @@ impl Memory {
             track: None,
             axis: None,
             body: LaneBody::default(),
-            remote: RemoteLane::default(),
-            lacking: None,
             painted: Kept::default(),
             strip: Strip::default(),
             room: Room::default(),
@@ -118,7 +110,6 @@ impl Memory {
     pub(super) fn stand(&mut self, state: LaneState) {
         (self.newest, self.pointed, self.pointer) = (None, None, None);
         (self.values, self.extremes) = (None, None);
-        self.lacking = None;
         self.state = state;
     }
 
@@ -157,7 +148,6 @@ impl Memory {
         };
         if self.track != Some(track) {
             (self.track, self.body, self.hue) = (Some(track), LaneBody::default(), None);
-            self.remote = RemoteLane::default();
         }
         if self.hue.is_none() {
             self.hue = reader.facts(track).map(hue);
@@ -228,10 +218,7 @@ impl Memory {
             let laid_out = place.painter.layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER);
             f64::from(laid_out.size().x)
         };
-        let has_moved = reader
-            .lay_out((&ask, &value), (frame, axis), &width, (&mut self.body, &mut self.remote))
-            .map_err(|e| e.to_string())?;
-        self.lacking = reader.lacking().cloned();
+        let has_moved = reader.lay_out((&ask, &value), (frame, axis), &width, &mut self.body).map_err(|e| e.to_string())?;
         if has_moved {
             self.absorb(reader.unit(track), place, &shown);
         }

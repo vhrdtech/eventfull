@@ -658,7 +658,7 @@ impl ListLayout {
             remote_rows,
             ..
         } = self;
-        let remote = !store.is_file_system();
+        let remote = !store.files().through().is_file_system();
         let lanes = Lanes {
             list: self.lists,
             axis,

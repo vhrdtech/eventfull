@@ -73,9 +73,6 @@ pub(super) fn graph(
         };
         cut::show(ui, &paint_lane(&inside, provider, theme, &surface));
     }
-    if let Some(lacking) = &memory.lacking {
-        crate::away::paint(&inside, (room.body, Orientation::Horizontal), theme, lacking);
-    }
     limit(&inside, theme, room.body, (lane, memory));
     if let Some(along) = memory.pointed.and_then(|tick| memory.along(tick)) {
         let x = room.body.left() + along as f32;
@@ -93,14 +90,6 @@ fn limit(painter: &Painter, theme: &Theme, body: Rect, (lane, memory): (&SmallLa
     let line = [pos2(body.left(), y), pos2(body.right(), y)];
     let (dash, gap) = LIMIT_DASH_PX;
     painter.extend(Shape::dashed_line(&line, Stroke::new(theme.sizes.hairline_px, theme.colors.warn), dash, gap));
-}
-
-/// What a lane says in place of its graph: before its first value, that its bytes are on another PC; else [words].
-pub(super) fn instead(memory: &Memory, field: Option<&str>) -> Option<String> {
-    match (&memory.state, &memory.lacking) {
-        (LaneState::Waiting, Some(l)) => Some(eventfull_view::away::words(l.why).to_owned()),
-        (state, _) => words(state, field),
-    }
 }
 
 /// What a lane without a graph says; none for one that has one.
