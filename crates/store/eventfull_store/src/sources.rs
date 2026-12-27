@@ -656,12 +656,15 @@ impl PieceFile {
 
     /// Read `blocks` of the file in file order, neighbours together, and keep them for the reads to come. Nothing without
     /// a [hold](Self::hold). Bytes that don't read are left to the read that asks for them, which says so.
+    ///
+    /// Another PC is asked for all of them before the first read, so that no read waits a way there and back of its own.
     pub(crate) fn read_ahead(&self, blocks: Vec<std::ops::Range<u64>>) {
         if !self.held_bytes().is_on() {
             return;
         }
         let Ok(size) = self.source.size() else { return };
         let missing = self.held_bytes().missing(blocks, size);
+        let _asked = self.source.bring_soon(&missing);
         let mut buf = Vec::new();
         for together in file_hold::reads_of(&missing) {
             let (Some(first), Some(last)) = (together.first(), together.last()) else {
@@ -953,6 +956,71 @@ mod tests {
         let mut buf = vec![0; usize::try_from(f.size().expect("size")).expect("small")];
         f.read_at(0, &mut buf).expect("read");
         buf
+    }
+
+    /// How a file was asked for bytes, and for which.
+    type Ask = (&'static str, Vec<std::ops::Range<u64>>);
+
+    /// A file that keeps what is asked of it, in order.
+    #[derive(Debug)]
+    struct Asked {
+        len: u64,
+        asked: Arc<Mutex<Vec<Ask>>>,
+    }
+
+    impl Asked {
+        fn add(&self, how: &'static str, ranges: Vec<std::ops::Range<u64>>) {
+            self.asked.lock().expect("no test panics here").push((how, ranges));
+        }
+    }
+
+    impl ByteSource for Asked {
+        type Error = FsError;
+
+        fn size(&self) -> Result<u64, FsError> {
+            Ok(self.len)
+        }
+
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), FsError> {
+            self.add("read", std::iter::once(offset..offset + buf.len() as u64).collect());
+            Ok(())
+        }
+    }
+
+    impl StoreFile for Asked {
+        fn stat(&self) -> Result<crate::files::FileStat, FsError> {
+            unreachable!("a read ahead looks at no file")
+        }
+
+        fn bring_soon(&self, ranges: &[std::ops::Range<u64>]) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+            self.add("soon", ranges.to_vec());
+            None
+        }
+    }
+
+    /// Blocks far apart are all asked for before the first of them is read, and only those that are missing.
+    #[test]
+    fn blocks_read_ahead_are_asked_for_together() {
+        let asked = Arc::default();
+        let file = Arc::new(PieceFile {
+            source: Box::new(Asked { len: 100 << 20, asked: Arc::clone(&asked) }),
+            live: Arc::new(AtomicUsize::new(1)),
+            held: Mutex::default(),
+            read_to: ReadEnd::default(),
+        });
+        let far = |n: u64| (n * (10 << 20))..(n * (10 << 20) + 100);
+        let _hold = file.hold();
+        file.read_ahead(vec![far(1)]);
+        file.read_ahead(vec![far(3), far(1), far(2)]);
+        let asked = std::mem::take(&mut *asked.lock().expect("no test panics here"));
+        let want = [
+            ("soon", vec![far(1)]),
+            ("read", vec![far(1)]),
+            ("soon", vec![far(2), far(3)]),
+            ("read", vec![far(2)]),
+            ("read", vec![far(3)]),
+        ];
+        assert_eq!(asked, want);
     }
 
     /// A piece replaced by a rename while a reader holds it open: a look by path closes the kept file, the next get

@@ -1,6 +1,8 @@
 //! [RemoteStoreFile]: an open file of another PC as a store reads, follows and maps it.
 
+use std::any::Any;
 use std::io::{self, Read};
+use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -112,6 +114,19 @@ impl ByteSource for RemoteStoreFile {
 impl StoreFile for RemoteStoreFile {
     fn stat(&self) -> Result<FileStat, FsError> {
         Ok(self.files.stat_of(self.file.name(), self.file.generation(), self.file.status().len))
+    }
+
+    fn bring_soon(&self, ranges: &[Range<u64>]) -> Option<Box<dyn Any + Send + Sync>> {
+        let view = self.files.folder.view();
+        let len = self.file.status().len;
+        // of one view's asks the newest is fetched first: the last range is asked for first
+        for range in ranges.iter().rev() {
+            let end = range.end.min(len);
+            // an error is no answer to anybody here: the read that needs the bytes meets it too, and tells it
+            self.file.ask(&view, range.start.min(end)..end).ok()?;
+        }
+        // the file with it: the blocks of a file nobody holds open are not fetched
+        Some(Box::new((self.file.clone(), view)))
     }
 }
 

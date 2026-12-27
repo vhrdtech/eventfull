@@ -34,6 +34,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `StoreError::NotHere` names bytes not here yet, `StoreError::Link` a link that gave nothing; neither is damage (CORE-247).
 - `ReadView::take_missed`, `Store::arrivals` and `Store::link_error` say what reads lacked, and when to read again (CORE-247).
 - `ReadWait::read` waits for another PC until `ReadWait::end` calls the read back, and tells when it lacks bytes (CORE-247).
+- An opening asks another PC for all the blocks it knows it needs at once, not one after another (CORE-247).
 - `StoreFiles::bring_soon` brings bytes of another PC before their use; a played packet track asks for 2 s ahead (CORE-247).
 - `PacketTrackError::is_away` tells bytes of another PC not here yet from damage; `TapeFrames` reads such groups again (CORE-247).
 - `Catalogue::refresh` reads a run again once its bytes came from another PC (CORE-247).
