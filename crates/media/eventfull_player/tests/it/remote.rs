@@ -215,7 +215,7 @@ impl Far {
     }
 }
 
-/// The media on another PC, their first [HERE] seconds here and nothing more given for now.
+/// The media on another PC, their first [HERE] seconds here and nothing more given yet.
 fn far() -> (Far, Rig) {
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let folder = scratch.path().join("home");

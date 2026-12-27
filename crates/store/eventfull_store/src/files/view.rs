@@ -54,8 +54,8 @@ pub(super) enum ReadsFor {
     Wait(ReadWait),
 }
 
+// spirit-level: allow(static-interior-mutability) for whom the thread reads; set by [ReadsFor::run] and [ReadView::waiting] alone, for as long as they run
 thread_local! {
-    // spirit-level: allow(static-interior-mutability) for whom the thread reads; set by [ReadsFor::run] and [ReadView::waiting] alone, for as long as they run
     static READS_FOR: RefCell<Option<ReadsFor>> = const { RefCell::new(None) };
 }
 
@@ -70,7 +70,7 @@ impl ReadsFor {
         READS_FOR.with_borrow(Clone::clone)
     }
 
-    /// Note that a read lacked bytes.
+    /// Keep that a read lacked bytes.
     pub(super) fn note_missed(&self, missed: Missed) {
         match self {
             Self::View(view) => view.note_missed(missed),
@@ -139,7 +139,7 @@ impl ReadView {
         self.0.missed.held("no panic holds what a view missed").take()
     }
 
-    /// Note that a read inside this view lacked bytes. [NotHere](super::NotHere) and [LinkError](super::LinkError) do so
+    /// Keep that a read inside this view lacked bytes. [NotHere](super::NotHere) and [LinkError](super::LinkError) do so
     /// when they are made the error of a read.
     pub fn note_missed(&self, missed: Missed) {
         let mut worst = self.0.missed.held("no panic holds what a view missed");

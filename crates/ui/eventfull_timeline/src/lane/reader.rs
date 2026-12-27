@@ -499,7 +499,7 @@ impl LaneReader {
         self.pending
     }
 
-    /// What the body of the last call of [Self::lay_out] lacks, its bytes on another PC; None where it is whole. Without a
+    /// What the body last laid out lacks, its bytes on another PC; None where it is whole. Without a
     /// stretch where the lane itself is not found yet for that reason.
     pub fn lacking(&self) -> Option<&Lacking> {
         self.lacking.as_ref()
