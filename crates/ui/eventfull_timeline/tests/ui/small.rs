@@ -622,3 +622,85 @@ fn a_value_that_comes_back_unchanged_goes_on_after_the_gap() {
         assert!((tick.0 - ms(5_000).0).abs() < 50_000_000, "{tick:?}, {is_put}");
     }
 }
+
+/// Twenty lanes of the last 8 s of the first track of [HeldReadings], and what each answered.
+struct Rack {
+    sample: SampleStore,
+    reader: Option<LaneReader>,
+    source: LaneSource,
+    now: Tick,
+    answers: Vec<SmallLaneAnswer>,
+}
+
+/// Lanes in a [Rack].
+const LANES: usize = 20;
+/// Those of them laid out in one frame because time moved them on.
+const TURNS: usize = 4;
+
+/// A rack over a run that measured 0.5 at tick 0.
+fn rack() -> (Harness<'static, Rack>, HeldReadings) {
+    let sample = SampleStore::short(1).expect("a store");
+    let mut run = HeldReadings::begin(&sample.store, &["meter.held"], true).expect("a run");
+    run.tell(0, ms(0), Some(&reading(None, 0.5))).expect("a reading");
+    run.cover(0, ms(0));
+    let source = LaneSource {
+        track: LaneTrack::of(run.track(0).expect("the track")),
+        field: Some("current".to_owned()),
+    };
+    let host = Rack { sample, reader: None, source, now: ms(0), answers: Vec::new() };
+    let mut h = Harness::builder().with_size(vec2(420.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, s: &mut Rack| {
+            if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
+                return;
+            }
+            let clock = || eventfull_samples::ns_clock().expect("a clock");
+            let reader = s.reader.get_or_insert_with(|| LaneReader::new(Arc::clone(&s.sample.store), clock()));
+            reader.follow(ui.ctx(), s.now);
+            let theme = Theme::for_egui(egui::Theme::Light);
+            s.answers.clear();
+            for k in 0..LANES {
+                let name = format!("Current {k}");
+                let lane = SmallLane::new(&s.source, &name).size(vec2(400.0, 40.0)).span(Span::Last(Millis::new(8_000)));
+                s.answers.push(lane.show(ui, reader, &mut Nobody, &theme));
+            }
+        },
+        host,
+    );
+    h.run_steps(FRAMES);
+    (h, run)
+}
+
+/// The lanes of `h` whose newest value is `value`.
+fn that_say(h: &Harness<'_, Rack>, value: f64) -> usize {
+    let says = |a: &&SmallLaneAnswer| a.newest.as_ref().and_then(|p| p.value) == Some(value);
+    h.state().answers.iter().filter(says).count()
+}
+
+#[test]
+fn a_new_value_reaches_many_lanes_a_few_in_each_frame() {
+    let (mut h, mut run) = rack();
+    assert_eq!(that_say(&h, 0.5), LANES);
+    run.tell(0, ms(1_000), Some(&reading(None, 0.75))).expect("a reading");
+    run.cover(0, ms(1_000));
+    h.state_mut().now = ms(1_000);
+    for frame in 1..=LANES / TURNS {
+        h.step();
+        assert_eq!(that_say(&h, 0.75), frame * TURNS, "frame {frame}");
+        let next = h.output().viewport_output[&ViewportId::ROOT].repaint_delay;
+        assert!(frame == LANES / TURNS || next.is_zero(), "the lanes that wait ask for a frame at once: {next:?}");
+    }
+}
+
+#[test]
+fn many_lanes_of_a_steady_value_stay_live() {
+    let (mut h, run) = rack();
+    for now in (0..=10_000).step_by(20) {
+        if now % 500 == 0 {
+            run.cover(0, ms(now));
+        }
+        h.state_mut().now = ms(now);
+        h.step();
+        assert_eq!(that_say(&h, 0.5), LANES, "at {now} ms");
+        assert!(h.state().answers.iter().all(|a| a.state == LaneState::Live), "at {now} ms");
+    }
+}

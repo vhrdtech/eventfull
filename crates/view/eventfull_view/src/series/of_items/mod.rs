@@ -10,6 +10,7 @@
 //! change holds: its value is the last one told, up to the live edge or to where its source was lost.
 
 mod blocks;
+mod fold_hash;
 mod pen;
 
 use eventfull_store::StoreError;
@@ -371,6 +372,7 @@ fn value_at(
         axis_of: &axis_of,
         rows: &mut steady.rows,
         channels: if pointer { &mut steady.pointer } else { &mut steady.cursor },
+        made: &mut steady.made,
     };
     let reads = if pointer { at_pointer } else { at_cursor };
     let texts = cursor::one_text(value, &mut forms, (&mut out.texts, reads));

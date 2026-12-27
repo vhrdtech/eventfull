@@ -308,6 +308,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Takes wire_weaver 0.26.0 and shrink_wrap 8081630, as ww_tape and vhrd_egui do; files stay as before (CORE-63).
 - **Breaking:** `SeriesLook::unit` and `IconTrack::unit` are a `LaneUnit` with the kind; `NumberField::symbol` is a method (TL-377).
 - A lane parses its unit once, not in each layout: small lanes take far less time per frame (TL-377).
+- A lane parses the text of its unit once, not again in each layout, which took most of a small lane's time (TL-377).
+- Small lanes that only time moved on take turns: few are laid out in one frame, the longest waiting first (TL-377).
 - `StoreFiles::follow` and `StoreFiles::map` give a `FollowChain` and a `MapTape`, so other files can implement them (CORE-247).
 - `ItemNumbers::unknown`: the gaps of a graph from items; a caller without gaps gives `&[]` (TRK-9).
 - **Breaking:** `PlayerSettings` has the new field `renew_fade` (10 ms); a literal without `..Default` needs it (TL-104).

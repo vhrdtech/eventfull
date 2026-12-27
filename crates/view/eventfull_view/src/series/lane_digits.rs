@@ -419,6 +419,37 @@ const fn is_power_of_ten(mut x: u128) -> bool {
     x == 1
 }
 
+/// A readout's form and what it was made from beside its unit, so a layout over the same range makes it no second time.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Made {
+    range: ValueRange,
+    digits: (u8, DigitsFrom),
+    width: NumberWidth,
+    /// What was held before.
+    held: Held,
+    form: LaneDigits,
+}
+
+impl Made {
+    /// [LaneDigits::of_lane_held], taken from `made` where that was made from the same.
+    pub(super) fn of_lane_held(
+        made: &mut Option<Self>,
+        held: &mut Held,
+        (range, digits): (ValueRange, (u8, DigitsFrom)),
+        (unit, width): (DisplayUnit<'_>, NumberWidth),
+    ) -> LaneDigits {
+        let kept = made.filter(|m| (m.range, m.digits, m.width, m.held) == (range, digits, width, *held));
+        if let Some(kept) = kept {
+            *held = kept.form.held;
+            return kept.form;
+        }
+        let before = *held;
+        let form = LaneDigits::of_lane_held(held, range, digits, (unit, width));
+        *made = Some(Self { range, digits, width, held: before, form });
+        form
+    }
+}
+
 /// What a lane's numbers keep from frame to frame: the prefix of each row's range and what each channel's readout
 /// held, for one unit and one count of digits.
 #[derive(Default)]
@@ -431,6 +462,8 @@ pub(super) struct Steady {
     pub(super) cursor: Vec<Held>,
     /// By channel, at the pointer.
     pub(super) pointer: Vec<Held>,
+    /// The form last made.
+    pub(super) made: Option<Made>,
     /// The age of the sample held at the cursor.
     pub(super) cursor_age: HeldLength,
     /// The age of the sample held at the pointer.
@@ -446,6 +479,7 @@ impl Steady {
             self.rows.clear();
             self.cursor.clear();
             self.pointer.clear();
+            self.made = None;
         }
         self.rows.resize(rows, Held::new());
         self.cursor.resize(channels, Held::new());
@@ -457,6 +491,20 @@ impl Steady {
 mod tests {
     use super::*;
     use crate::series::FIGURE_SPACE as F;
+
+    #[test]
+    fn a_form_kept_is_the_one_made_anew() {
+        let unit = DisplayUnit::new("A", None);
+        let (mut made, mut held, mut anew) = (None, Held::new(), Held::new());
+        let digits = (4, DigitsFrom::Span);
+        // to and fro over a power of a thousand, each twice, where what is held decides the prefix
+        for hi in [0.3, 0.3, 1.1, 1.1, 0.9, 0.9, 1.3, 1.3, 0.3] {
+            let range = ValueRange::tight(0.0, hi);
+            let kept = Made::of_lane_held(&mut made, &mut held, (range, digits), (unit, NumberWidth::Natural));
+            let fresh = LaneDigits::of_lane_held(&mut anew, range, digits, (unit, NumberWidth::Natural));
+            assert_eq!((kept, held), (fresh, anew), "up to {hi} A");
+        }
+    }
 
     /// The text of a value without the spaces before it: what it says, not where it stands.
     trait Said: Copy {
