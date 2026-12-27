@@ -13,7 +13,7 @@ use exact_units::format::Held;
 use shrink_wrap::prelude::*;
 use ww_tape::{Element, SeriesStretch};
 
-use super::lane_digits::LaneDigits;
+use super::lane_digits::{LaneDigits, Made};
 use super::scale::{Digits, DigitsFrom, NumberWidth, ValueAxis};
 use super::{DisplayUnit, SeriesChains, SeriesTrack, read};
 use crate::time_text::{Fineness, HeldLength};
@@ -162,6 +162,8 @@ pub(super) struct Forms<'a> {
     pub(super) rows: &'a mut [Held],
     /// By channel.
     pub(super) channels: &'a mut [Held],
+    /// The form last made.
+    pub(super) made: &'a mut Option<Made>,
 }
 
 impl Forms<'_> {
@@ -182,7 +184,7 @@ impl Forms<'_> {
             return LaneDigits::following(self.channels.get_mut(c).unwrap_or(&mut fresh), most, digits, self.unit);
         }
         let held = self.rows.get_mut(row).unwrap_or(&mut fresh);
-        LaneDigits::of_lane_held(held, axis.range, (digits, self.from), (self.unit, self.width))
+        Made::of_lane_held(self.made, held, (axis.range, (digits, self.from)), (self.unit, self.width))
     }
 }
 

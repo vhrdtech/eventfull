@@ -1568,6 +1568,7 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
             axis_of: &axis_of,
             rows: &mut steady.rows,
             channels: if pointer { &mut steady.pointer } else { &mut steady.cursor },
+            made: &mut steady.made,
         };
         let (texts, held) = cursor::texts(
             chains,

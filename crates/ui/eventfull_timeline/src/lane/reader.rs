@@ -130,9 +130,9 @@ struct Seen {
 }
 
 impl Seen {
-    /// Whether a body laid out from `self` still shows what `now` asks for, on `axis` of `clock`.
-    fn holds(&self, now: &Self, (clock, axis): (&Clock, &TimeAxis)) -> bool {
-        let as_given = self.len_px == now.len_px
+    /// Whether `now` asks for the same size, looks and pointer.
+    fn is_as_given(&self, now: &Self) -> bool {
+        self.len_px == now.len_px
             && self.pixels_per_point == now.pixels_per_point
             && self.orientation == now.orientation
             && self.labels == now.labels
@@ -140,8 +140,11 @@ impl Seen {
             && self.moved_px == now.moved_px
             && self.pointed == now.pointed
             && self.selected == now.selected
-            && (self.revision, self.answered) == (now.revision, now.answered);
-        if !as_given {
+    }
+
+    /// Whether a body laid out from `self` still shows what `now` asks for, on `axis` of `clock`.
+    fn holds(&self, now: &Self, (clock, axis): (&Clock, &TimeAxis)) -> bool {
+        if !self.is_as_given(now) || (self.revision, self.answered) != (now.revision, now.answered) {
             return false;
         }
         let px = f64::from(now.pixels_per_point);
@@ -178,11 +181,106 @@ struct Stamp {
 }
 
 impl Stamp {
+    /// Whether nothing but time and new items moved its lane on.
+    fn moved_on(&self, (ask, value): (&LaneAsk, &ValueAxisState), (now, decoders): (&Seen, &DecodersRef)) -> bool {
+        self.ask == *ask && self.value == *value && self.decoders == *decoders && self.seen.is_as_given(now) && now.pointed.is_none()
+    }
+
     /// Whether its body still shows what is asked for.
     fn holds(&self, (ask, value): (&LaneAsk, &ValueAxisState), (now, decoders): (&Seen, &DecodersRef), on: (&Clock, &TimeAxis)) -> bool {
         // folds move with the idle stretches, which nothing here compares
         let settled = !self.pending && on.1.folds().is_empty() && !(self.behind_edge && self.seen.edge != now.edge);
         settled && self.ask == *ask && self.value == *value && self.decoders == *decoders && self.seen.holds(now, on)
+    }
+}
+
+/// What a lane does when it is due while others are laid out in the same frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Turn {
+    /// It is laid out at once: a person points at it.
+    Now,
+    /// It may wait a frame or a few, where nothing but time moved it on.
+    MayWait,
+}
+
+/// What [LaneReader::lay_out] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Laid {
+    /// The body was laid out.
+    Anew,
+    /// The body still shows what is asked for, or shows an older time because the bytes of this one are on another PC.
+    Kept,
+    /// The body shows the time of its last layout: other lanes went first. It is due in the next frame.
+    Later,
+}
+
+/// The lanes laid out in one frame that only time moved on, where few are shown. The windows of lanes of one length move in
+/// the same frame, so without a limit all of them are laid out in one frame and none in the next.
+const TURNS_MIN: usize = 4;
+/// The frames a lane waits at most: with many lanes more than [TURNS_MIN] have their turn in one frame.
+const WAIT_FRAMES_MAX: usize = 8;
+
+/// The lanes of `lanes` that may be laid out in one frame because time moved them on.
+fn turns_of(lanes: usize) -> usize {
+    lanes.div_ceil(WAIT_FRAMES_MAX).max(TURNS_MIN)
+}
+
+/// Which lanes are laid out in a frame: those that waited longest first.
+#[derive(Debug, Default)]
+struct Turns {
+    /// The lanes that wait, those with a turn in this frame first.
+    waiting: Vec<Waiting>,
+    /// Turns nobody waited for.
+    free: usize,
+}
+
+/// A lane that waits for its turn.
+#[derive(Debug, Clone, Copy)]
+struct Waiting {
+    /// Its body's [address].
+    body: usize,
+    /// The frame it began to wait in.
+    since: u64,
+    /// The frame it was last due in.
+    due: u64,
+    has_turn: bool,
+}
+
+impl Turns {
+    /// Gives the turns of frame `frame` to `lanes` lanes. One that was not due in the last frame is gone.
+    fn begin(&mut self, frame: u64, lanes: usize) {
+        let turns = turns_of(lanes);
+        self.waiting.retain(|w| w.due + 1 == frame);
+        self.waiting.sort_unstable_by_key(|w| (w.since, w.body));
+        for (i, w) in self.waiting.iter_mut().enumerate() {
+            w.has_turn = i < turns;
+        }
+        self.free = turns.saturating_sub(self.waiting.len());
+    }
+
+    /// Whether the lane of `body`, due in `frame`, is laid out in it; else it waits.
+    fn take(&mut self, body: usize, frame: u64) -> bool {
+        let at = self.waiting.iter().position(|w| w.body == body);
+        let has_turn = at.and_then(|i| self.waiting.get(i)).is_some_and(|w| w.has_turn);
+        if has_turn || self.free > 0 {
+            if !has_turn {
+                self.free -= 1;
+            }
+            if let Some(i) = at {
+                self.waiting.swap_remove(i);
+            }
+            return true;
+        }
+        match at.and_then(|i| self.waiting.get_mut(i)) {
+            Some(w) => w.due = frame,
+            None => self.waiting.push(Waiting { body, since: frame, due: frame, has_turn: false }),
+        }
+        false
+    }
+
+    /// Counts a layout that could not wait.
+    fn count(&mut self) {
+        self.free = self.free.saturating_sub(1);
     }
 }
 
@@ -295,6 +393,7 @@ pub struct LaneReader {
     routes: Routes,
     /// By [address].
     stamps: BTreeMap<usize, Stamp>,
+    turns: Turns,
     /// The last call of [Self::lay_out] left something unread.
     pending: bool,
     /// What is kept beside each lane's body over files of another PC, by its track and [address], with the frame it was
@@ -352,6 +451,7 @@ impl LaneReader {
             looks: BTreeMap::new(),
             routes: Routes::default(),
             stamps: BTreeMap::new(),
+            turns: Turns::default(),
             pending: false,
             remotes: BTreeMap::new(),
             lacking: None,
@@ -387,6 +487,7 @@ impl LaneReader {
     fn follow_in(&mut self, ctx: &Context, now: Tick) {
         self.waker.aim(ctx);
         self.frame += 1;
+        self.turns.begin(self.frame, self.stamps.len());
         self.now = Some(now);
         self.time = Duration::try_from_secs_f64(ctx.input(|i| i.time)).unwrap_or_default();
         self.budget = BIN_BUILD_COST_PER_LIST;
@@ -522,22 +623,22 @@ impl LaneReader {
     pub(crate) fn lay_out(
         &mut self,
         (ask, value): (&LaneAsk, &ValueAxisState),
-        (frame, axis): (LaneFrame<'_>, &TimeAxis),
+        (frame, axis, turn): (LaneFrame<'_>, &TimeAxis, Turn),
         width: &dyn Fn(&str) -> f64,
         body: &mut LaneBody,
-    ) -> Result<bool, LaneError> {
+    ) -> Result<Laid, LaneError> {
         let reads = self.reads.clone();
-        reads.read(|| self.lay_out_in((ask, value), (frame, axis), width, body))
+        reads.read(|| self.lay_out_in((ask, value), (frame, axis, turn), width, body))
     }
 
     /// [Self::lay_out] in the reader's own view, the lane's reads in the lane's.
     fn lay_out_in(
         &mut self,
         (ask, value): (&LaneAsk, &ValueAxisState),
-        (frame, axis): (LaneFrame<'_>, &TimeAxis),
+        (frame, axis, turn): (LaneFrame<'_>, &TimeAxis, Turn),
         width: &dyn Fn(&str) -> f64,
         body: &mut LaneBody,
-    ) -> Result<bool, LaneError> {
+    ) -> Result<Laid, LaneError> {
         self.pending = false;
         self.lacking = None;
         if !self.ask(ask.track) {
@@ -552,7 +653,17 @@ impl LaneReader {
             && stamp.holds((ask, value), (&seen, frame.decoders), (&self.clock, axis))
         {
             stamp.frame = self.frame;
-            return Ok(false);
+            return Ok(Laid::Kept);
+        }
+        let moved_on = |(_, s): &(usize, &mut Stamp)| turn == Turn::MayWait && s.moved_on((ask, value), (&seen, frame.decoders));
+        match was.and_then(|at| Some((at, self.stamps.get_mut(&at)?))).filter(moved_on) {
+            Some((at, stamp)) if !self.turns.take(at, self.frame) => {
+                stamp.frame = self.frame;
+                self.pending = true;
+                return Ok(Laid::Later);
+            }
+            Some(_) => {}
+            None => self.turns.count(),
         }
         if let Some(at) = was {
             self.stamps.remove(&at);
@@ -575,7 +686,7 @@ impl LaneReader {
             self.remotes.insert((ask.track, address(body).unwrap_or_default()), (self.frame, remote));
             if let Some(away) = laid? {
                 self.lacking = Some(away.body_lacks());
-                return Ok(false);
+                return Ok(Laid::Kept);
             }
             behind
         };
@@ -592,7 +703,7 @@ impl LaneReader {
             };
             self.stamps.insert(at, stamp);
         }
-        Ok(true)
+        Ok(Laid::Anew)
     }
 
     /// Lays `ask`'s track out into `body` whatever it shows; whether the track may hold more past its run's edge.
@@ -1074,7 +1185,8 @@ mod tests {
             ..LaneAsk::of(track, None, HeatmapFloor::default())
         };
         let frame = LaneFrame::still(&clock, &decoders, 12.0);
-        reader.lay_out((&ask, &ValueAxisState::default()), (frame, &axis), &|t| t.len() as f64 * 6.0, body)
+        let laid = reader.lay_out((&ask, &ValueAxisState::default()), (frame, &axis, Turn::Now), &|t| t.len() as f64 * 6.0, body);
+        laid.map(|laid| laid == Laid::Anew)
     }
 
     /// Draws the lanes of `sources` in a frame of their own until nothing is left unread.
@@ -1090,6 +1202,36 @@ mod tests {
             }
         }
         panic!("the lanes come to rest");
+    }
+
+    #[test]
+    fn every_lane_that_moves_on_has_its_turn_and_few_in_one_frame() {
+        for (lanes, turns_a_frame, wait_max) in [(3, 3, 1), (20, 4, 5), (64, 8, 8), (256, 32, 8)] {
+            let mut turns = Turns::default();
+            let mut last = vec![0_u64; lanes];
+            for frame in 1..=40 {
+                turns.begin(frame, lanes);
+                // all are due in every frame, asked in the same order
+                let went: Vec<_> = (0..lanes).filter(|lane| turns.take(*lane, frame)).collect();
+                assert_eq!(went.len(), turns_a_frame, "frame {frame} of {lanes} lanes");
+                for lane in went {
+                    assert!(frame - last[lane] <= wait_max, "lane {lane} of {lanes} waited from {} to {frame}", last[lane]);
+                    last[lane] = frame;
+                }
+            }
+            assert!(last.iter().all(|at| 40 - at < wait_max), "none of {lanes} lanes is left out: {last:?}");
+        }
+    }
+
+    #[test]
+    fn a_lane_that_is_gone_keeps_no_turn() {
+        let mut turns = Turns::default();
+        turns.begin(1, 20);
+        assert_eq!((0..20).filter(|lane| turns.take(*lane, 1)).count(), TURNS_MIN);
+        // the lanes that wait are closed: in the frame after the next every turn is free
+        turns.begin(2, 20);
+        turns.begin(3, 20);
+        assert_eq!((100..120).filter(|lane| turns.take(*lane, 3)).count(), TURNS_MIN);
     }
 
     fn empty_bodies(n: usize) -> Vec<LaneBody> {
