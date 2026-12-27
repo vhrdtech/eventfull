@@ -373,7 +373,7 @@ fn a_quick_card_s_title_falls_back_to_the_first_row() {
 fn series_looks_come_from_the_host_by_label() {
     let mut decoders = Decoders::default();
     assert_eq!(decoders.series_look("audio.bands"), None, "no looks given");
-    let bands = Arc::new(crate::series::SeriesLook { unit: "dB".to_owned(), ..Default::default() });
+    let bands = Arc::new(crate::series::SeriesLook { unit: "dB".into(), ..Default::default() });
     let given = Arc::clone(&bands);
     decoders.set_series_looks(Arc::new(move |label: &str| label.starts_with("audio.bands").then(|| Arc::clone(&given))));
     assert_eq!(decoders.series_look("audio.bands[input=voice]"), Some(bands));

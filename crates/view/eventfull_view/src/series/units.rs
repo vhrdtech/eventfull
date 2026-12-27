@@ -10,6 +10,8 @@
 //! and takes prefixes ("mg", "kg"). "g" of any other kind takes none, since a prefix would read as grams: an
 //! acceleration in g is exact_units' standard gravity, written "g_n", which takes none.
 
+use std::sync::Arc;
+
 use exact_units::format::{Format, NoUnit};
 use exact_units::registry::ParsedUnit;
 use exact_units::tree::{Node, Tree};
@@ -63,9 +65,59 @@ pub struct DisplayUnit<'a> {
     tree: UnitTree<'a>,
 }
 
+/// A unit read once from its symbol and kept, by the look of a lane or the field of a track: a layout takes it as a
+/// [DisplayUnit] without reading the symbol again.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LaneUnit {
+    symbol: String,
+    /// What exact_units read; none for a unit known by its symbol only, and for no unit.
+    read: Option<Arc<ParsedUnit<'static>>>,
+}
+
+impl LaneUnit {
+    /// `symbol` of a quantity of dimension `kind`, where it is known, read as [DisplayUnit::new] reads it.
+    pub fn new(symbol: impl Into<String>, kind: Option<Dim<'_>>) -> Self {
+        let symbol = symbol.into();
+        let read = match DisplayUnit::new(&symbol, kind).tree {
+            UnitTree::Read(unit) => Some(Arc::new(unit)),
+            UnitTree::Symbol(_) | UnitTree::None => None,
+        };
+        Self { symbol, read }
+    }
+
+    /// The symbol: "mm/s", "g", or empty.
+    pub fn symbol(&self) -> &str {
+        &self.symbol
+    }
+
+    /// Whether there is no unit.
+    pub fn is_empty(&self) -> bool {
+        self.symbol.is_empty()
+    }
+
+    /// It as a lane writes it.
+    pub fn display(&self) -> DisplayUnit<'_> {
+        let symbol = self.symbol.as_str();
+        let tree = match &self.read {
+            Some(unit) => UnitTree::Read(**unit),
+            None if symbol.is_empty() => UnitTree::None,
+            None => UnitTree::Symbol(symbol),
+        };
+        DisplayUnit { symbol, tree }
+    }
+}
+
+/// A unit of no known kind.
+impl From<&str> for LaneUnit {
+    fn from(symbol: &str) -> Self {
+        Self::new(symbol, None)
+    }
+}
+
 impl<'a> DisplayUnit<'a> {
     /// `symbol` of a quantity of dimension `kind`, where it is known: read by exact_units with that dimension first
-    /// ("g" of a mass is a gram), then, unless it is in [UNPREFIXED], without one.
+    /// ("g" of a mass is a gram), then, unless it is in [UNPREFIXED], without one. That takes a while: what draws the same
+    /// unit in each frame keeps a [LaneUnit].
     pub fn new(symbol: &'a str, kind: Option<Dim<'_>>) -> Self {
         let bare = |u: &ParsedUnit<'static>| u.factors().all(|f| f.reading.prefix == Prefix::Unit);
         let read = || {
@@ -145,7 +197,7 @@ mod tests {
     use exact_units::Unit as _;
     use exact_units::units::{Acceleration, Gram, Meter, Second, StandardGravity};
 
-    use super::{DisplayUnit, takes_prefix};
+    use super::{DisplayUnit, LaneUnit, takes_prefix};
 
     /// TL-45: SI units and those the SI lets take a prefix do; degrees, standard gravity, ratios, levels, units already
     /// prefixed and units exact_units marks as taking none do not.
@@ -163,6 +215,22 @@ mod tests {
 
     /// TL-160: "g" decides by its kind. A gram, a mass, takes prefixes; standard gravity, an acceleration, takes none;
     /// with no kind known it takes none. A symbol of one kind takes what it takes alone, whatever the kind says.
+    #[test]
+    fn a_kept_unit_is_the_one_read_anew() {
+        for (symbol, kind) in [
+            ("A", None),
+            ("", None),
+            ("g", None),
+            ("g", Some(Gram::DIM)),
+            ("g", Some(Acceleration::DIM)),
+            ("mm/s", None),
+            ("ticks", None),
+        ] {
+            assert_eq!(LaneUnit::new(symbol, kind).display(), DisplayUnit::new(symbol, kind), "{symbol:?} of {kind:?}");
+        }
+        assert_eq!(LaneUnit::default(), LaneUnit::from(""));
+    }
+
     #[test]
     fn g_takes_a_prefix_as_a_mass_and_none_as_an_acceleration() {
         assert!(DisplayUnit::new("g", Some(Gram::DIM)).takes_prefix(), "grams: mg, kg");

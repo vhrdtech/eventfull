@@ -138,7 +138,7 @@ fn board(theme: &'static Theme, name: &str) {
     // a body each: a provider draws one lane a frame
     let mut lanes: Vec<GpuLanes> = Vec::new();
     let mut reader = LaneReader::new(Arc::clone(&sample.store), eventfull_samples::ns_clock().expect("clock"));
-    let look = Arc::new(SeriesLook { unit: "A".to_owned(), ..SeriesLook::default() });
+    let look = Arc::new(SeriesLook { unit: "A".into(), ..SeriesLook::default() });
     let mut decoders = Decoders::default();
     decoders.set_series_looks(Arc::new(move |_: &str| Some(Arc::clone(&look))));
     reader.set_decoders(Arc::new(decoders));

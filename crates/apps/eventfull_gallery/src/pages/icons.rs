@@ -158,27 +158,24 @@ impl Data {
         let f = eventfull_core::Element::F32;
         match self {
             Self::Heading => IconTrack {
-                unit: "rad".to_owned(),
+                unit: "rad".into(),
                 wrap: Some(Wrap::PlusMinusPi),
                 ..IconTrack::series("pose.yaw", f, 1)
             },
             // the pose's box spans its x and y, never the heading's wider values
             Self::Pose => IconTrack {
-                unit: "m".to_owned(),
+                unit: "m".into(),
                 names: names(&["x", "y", "heading"]),
                 ..IconTrack::series("robot.pose", f, 3)
             },
             Self::TwoTracks => IconTrack {
-                unit: "m".to_owned(),
+                unit: "m".into(),
                 names: names(&["x", "y"]),
-                inputs: vec![IconTrack {
-                    unit: "rad".to_owned(),
-                    ..IconTrack::series("physics.heading", f, 1)
-                }],
+                inputs: vec![IconTrack { unit: "rad".into(), ..IconTrack::series("physics.heading", f, 1) }],
                 ..IconTrack::series("physics.position", f, 2)
             },
             Self::Point => IconTrack {
-                unit: "m".to_owned(),
+                unit: "m".into(),
                 names: names(&["x", "y"]),
                 ..IconTrack::series("robot.target", f, 2)
             },
@@ -187,10 +184,7 @@ impl Data {
                 ..IconTrack::series("sensors.state", eventfull_core::Element::Bool, 3)
             },
             Self::Mode => IconTrack::states("drive.mode"),
-            Self::Current => IconTrack {
-                unit: "A".to_owned(),
-                ..IconTrack::series("supply.current", f, 1)
-            },
+            Self::Current => IconTrack { unit: "A".into(), ..IconTrack::series("supply.current", f, 1) },
         }
     }
 

@@ -63,12 +63,11 @@ use std::fmt;
 use std::sync::Arc;
 
 use eventfull_time::Tick;
-use exact_units::Dim;
 use shrink_wrap::prelude::*;
 use ww_tape::{Element, ItemsOwned, TrackDefOwned, TrackKindOwned};
 
 use crate::decode::ItemType;
-use crate::series::{Wrap, radians_per};
+use crate::series::{LaneUnit, Wrap, radians_per};
 
 pub use defaults::{AngleIcon, DefaultIcon, FlagIcon, GaugeIcon, PointIcon, StateIcon};
 pub use lane::{
@@ -136,9 +135,7 @@ pub struct IconTrack {
     /// Its channels' names, by channel, from the host's look of it; empty where it gives none.
     pub names: Vec<String>,
     /// Its values' unit, "rad", "m", or empty.
-    pub unit: String,
-    /// The kind of quantity its values are, where the unit's symbol names several (TL-160).
-    pub kind: Option<Dim<'static>>,
+    pub unit: LaneUnit,
     /// The range of its values, low and high, as a series lane's axis holds it; none for a state track.
     pub range: Option<(f64, f64)>,
     /// The range its values wrap in, for angles.
@@ -241,7 +238,7 @@ impl IconTrack {
     /// Radians in one unit of its values where they are angles: by the unit, as exact_units names it ("rad", "°",
     /// "deg", "rev"), else by the range they wrap in. None for values that are no angle.
     pub fn radians_per(&self) -> Option<f64> {
-        radians_per(&self.unit).or(match self.wrap {
+        radians_per(self.unit.symbol()).or(match self.wrap {
             Some(Wrap::PlusMinusPi | Wrap::ZeroToTwoPi) => Some(1.0),
             Some(Wrap::PlusMinus180Deg | Wrap::ZeroTo360Deg) => Some(core::f64::consts::PI / 180.0),
             None => None,

@@ -60,7 +60,7 @@ pub(super) fn lay_out_number(
         orientation: c.frame.orientation,
         across_px,
         channels: Channels::Overlay,
-        unit: look.as_ref().map_or(DisplayUnit::default(), |l| DisplayUnit::new(&l.unit, l.kind)),
+        unit: look.as_ref().map_or(DisplayUnit::default(), |l| l.unit.display()),
         names: &[],
         value: value.unwrap_or(&own),
         cursor: c.frame.cursor.filter(|_| main),
