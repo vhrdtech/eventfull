@@ -1572,7 +1572,10 @@ checked against the code on 3 Dec 2026.
   - Runs in view come first. A lane says `loading` over the stretches of runs not open, and draws the others.
   - One thread for files of this PC, up to 8 for another PC, where each waits most of the time. They end when nothing is asked for, and a
     close or a drop of the store calls them back at their next block.
+  - A panic while a run is opened is kept as the reason the run does not open: its stretches say that the run does not read.
+  - Open: a track known only from runs that do not open has no lane, so nothing says why (`Catalogue::failed` lists the runs).
   - Open: each run's reader still clones and hashes the typed items of the whole file, about 0.7 us an item and run, on the thread.
+    Decoding them once in the index, as bundles are, would share them, but `Described::items` would then become a method.
   - Where: `eventfull_store/src/opener.rs`, `describe/mod.rs`; `eventfull_timeline/src/lane/reads.rs`, `widget/list/{mod,away}.rs`.
   - Tested: `eventfull_remote_store/tests/it/opener.rs`, kittests `eventfull_timeline/tests/ui/remote.rs`.
 - 🚧 **CORE-236 dataset-paths**

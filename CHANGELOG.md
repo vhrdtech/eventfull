@@ -51,6 +51,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Store::opened_run` gives a run that all its readers share, with where its tracks end (CORE-250).
 - `Store::came` says when a read that lacked something may read on; `Store::openings_of` counts a run's openings (CORE-250).
 - `FakeHome::let_through` and `FakeHome::let_files_through` let single answers or files through its shut gate (CORE-250).
+- `MovedFiles::panic_at`, a fake for tests, makes whoever opens a file of that name panic (CORE-250).
 - `Store::is_file_system` says whether the files of a project are those of this PC (CORE-247).
 - `eventfull_remote_store` feature `fakes`: `FakeHome`, another PC in memory, and `Bell`, which waits for its news (CORE-247).
 - `StoreOptions::files` takes a `StoreFiles`: a store reads its project through it, the file system by default (CORE-246).
@@ -450,6 +451,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Runs of a project with 1,000 runs open in 0.8 s in all, before 6.2 s (CORE-250).
 - A project with many runs no longer freezes the window: runs open beside the frames, their stretches say `loading` (CORE-250).
 - Over another PC each run is opened once, not again at every block that comes (CORE-250).
+- A run whose opening panics is said not to read; its lanes no longer say `loading` for ever (CORE-250).
 - A scenario `Worker` refuses commands after `wait` returns None also when its thread panicked (SCN-1).
 - A bounded store in memory drops a state track's old values, live too; the value in force stays (CORE-98).
 - A flush of a memory project drops past its bound; few state values wait uncounted (CORE-98).

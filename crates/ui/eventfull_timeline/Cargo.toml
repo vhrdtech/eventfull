@@ -51,6 +51,7 @@ eventfull_show_api = { workspace = true, features = ["std"] }
 eventfull_picture = { workspace = true }
 # Lanes over another PC (tests/ui/remote.rs)
 eventfull_remote_store = { workspace = true, features = ["fakes"] }
+eventfull_store = { workspace = true, features = ["fakes"] }
 eventfull_sample_decoders = { workspace = true }
 eventfull_samples = { workspace = true }
 # Headless UI tests: input, AccessKit queries, pixel reads and image snapshots (tests/ui)

@@ -14,7 +14,8 @@ use eventfull_core::RunId;
 use eventfull_core::TrackId;
 use eventfull_remote_store::{Bell, FakeHome, LONG, RemoteStoreFiles};
 use eventfull_samples::store::SampleStore;
-use eventfull_store::{Follow, LaneTrack, Missed, Store, StoreFiles as _, StoreOptions};
+use eventfull_store::files::MovedFiles;
+use eventfull_store::{Follow, HoleWhy, LaneTrack, Missed, Missing, Store, StoreFiles as _, StoreOptions};
 use eventfull_time::{FloatSecs, Tick};
 use eventfull_timeline::lane::LaneReader;
 use eventfull_timeline::small::{LaneSource, LaneState, SmallLane, SmallLaneAnswer, Span};
@@ -436,4 +437,42 @@ fn a_lane_draws_the_runs_that_are_open() {
     b.home.open_gate();
     b.complete(&mut h);
     assert_eq!(lane(&h, b.track), b.local((0.0, 3.0)), "the lane over the files of this PC");
+}
+
+/// A run whose opening panics is told as one that does not read (CORE-250): its stretch of the lane does not load for ever,
+/// the other runs are drawn, and no frame opens it again.
+#[test]
+fn a_run_whose_opening_panics_is_told_as_failed() {
+    let near = SampleStore::short(1).expect("a sample store");
+    let track = near.chunk_series("mic.level", 3).expect("a series");
+    near.store.project().flush().expect("on disk");
+    let project = near.project_path();
+    let files = MovedFiles::new(Path::new(SHOWN), project.parent().expect("a folder"), 1);
+    let options = StoreOptions { files: files.clone(), ..StoreOptions::deterministic() };
+    let path = Path::new(SHOWN).join(project.file_name().expect("a name"));
+    let store = Arc::new(Store::open_read(&path, options, Follow::OnRefresh).expect("the project"));
+    let runs = store.project().state().runs.clone();
+    let bad = *runs.iter().find(|(_, r)| r.tracks.contains(&track)).expect("a run of the lane").0;
+    files.panic_at(&eventfull_store::layout::run_name(&bad));
+
+    let mut sample = SampleStore::short(2).expect("a sample store");
+    sample.store = Arc::clone(&store);
+    let mut h = harness_of(state_of(sample));
+    show(&mut h, (0.0, 3.0));
+    let holes = until_told(&store, || {
+        rest(&mut h);
+        let is_whole = timeline_missed(&h).is_none() && lacks(&h, track).is_none();
+        is_whole.then(|| lane(&h, track).holes)
+    });
+    let [hole] = &holes[..] else {
+        panic!("the stretch of one run: {holes:?}")
+    };
+    assert_eq!(hole.hole.why, HoleWhy::Missing(Missing::Unreadable));
+    assert_eq!(hole.hole.run, bad);
+
+    let openings = store.openings_of(bad);
+    for _ in 0..5 {
+        h.step();
+    }
+    assert_eq!(store.openings_of(bad), openings, "no frame opens it again");
 }
