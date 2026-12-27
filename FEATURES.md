@@ -1480,7 +1480,7 @@ checked against the code on 3 Dec 2026.
   - An implementation puts its own cause into the `io::Error` it gives.
   - Open: the store keeps any read error of a link as it keeps one of a disk. `eventfull_query` asks the file system for the
     sizes it shows.
-  - Where: `eventfull_store/src/files.rs`, `sources.rs`; `eventfull_packets/src/read.rs`.
+  - Where: `eventfull_store/src/files/mod.rs`, `sources.rs`; `eventfull_packets/src/read.rs`.
   - Tested: `eventfull_store/tests/it/store_files.rs`, `eventfull_packets/tests/it/follow.rs`.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and

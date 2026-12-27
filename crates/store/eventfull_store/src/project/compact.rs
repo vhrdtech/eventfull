@@ -20,7 +20,6 @@
 //! first: the compact is committed then, and the project is left closed in this process with the lock's error.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::File;
 use std::path::Path;
 
 use eventfull_core::{
@@ -99,7 +98,7 @@ fn sync_parent(path: &Path) -> Result<(), StoreError> {
 )]
 pub(crate) fn sync_folder(dir: &Path) -> Result<(), StoreError> {
     #[cfg(unix)]
-    File::open(dir).and_then(|d| d.sync_all()).map_err(io("syncing a project's folder", dir))?;
+    std::fs::File::open(dir).and_then(|d| d.sync_all()).map_err(io("syncing a project's folder", dir))?;
     #[cfg(not(unix))]
     let _ = dir;
     Ok(())
