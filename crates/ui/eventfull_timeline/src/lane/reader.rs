@@ -535,8 +535,10 @@ impl LaneReader {
         // what was missed before is not this lane's
         self.missed = self.missed.max(reads.take_missed());
         let found = reads.read(|| self.find_in(source));
-        if let Some(why) = reads.take_missed() {
-            self.missed = self.missed.max(Some(why));
+        let missed = reads.take_missed();
+        self.missed = self.missed.max(missed);
+        // a track is not known before the definitions of its run are here
+        if let Some(why) = missed.max(self.catalogue.missed().filter(|_| matches!(found, Found::Waiting))) {
             self.lacking = Some(Lacking { why, stretches: Vec::new() });
         }
         found

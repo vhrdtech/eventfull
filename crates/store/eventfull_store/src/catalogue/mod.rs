@@ -27,6 +27,7 @@ use crate::apart::{Apart, LaneTrack};
 use crate::clock_graph::{ClockGraph, graph_of};
 use crate::clock_names::ClockNames;
 use crate::describe::{Described, track_def_id};
+use crate::files::Missed;
 use crate::files::away::met;
 use crate::store::{Change, Store};
 
@@ -215,8 +216,8 @@ pub struct Catalogue {
     apart: Apart,
     /// The first refresh was done
     built: bool,
-    /// [Store::arrivals] before a refresh that lacked bytes of another PC: once it differs, the next one reads again
-    away_at: Option<u64>,
+    /// What a refresh lacked of another PC, and [Store::arrivals] before it: once that differs, the next one reads again
+    away_at: Option<(Missed, u64)>,
 }
 
 impl Catalogue {
@@ -262,17 +263,30 @@ impl Catalogue {
         })
     }
 
+    /// What the last refresh lacked of another PC: the tracks of some runs are not known yet. A refresh after their bytes
+    /// came takes them in.
+    pub fn missed(&self) -> Option<Missed> {
+        self.away_at.map(|(missed, _)| missed)
+    }
+
     /// Take `changes` from `store`; the first call reads whatever the store shows. True when the version moved.
     /// Reads files only for runs not read before; a run whose definitions don't read is listed in [Self::failed]. One
     /// whose bytes are away is read again once bytes came, whatever `changes` says.
     pub fn refresh(&mut self, store: &Store, changes: &[Change]) -> Result<bool, StoreError> {
         let arrivals = store.arrivals();
-        let came = self.away_at.is_some_and(|at| at != arrivals);
+        let came = self.away_at.is_some_and(|(_, at)| at != arrivals);
         if self.built && !came && !self.structural(changes) {
             return Ok(false);
         }
         let (moved, away) = met(|| self.read(store, changes));
-        self.away_at = away.map(|_| arrivals);
+        self.away_at = away.map(|e| {
+            let missed = if matches!(e, StoreError::NotHere(_)) {
+                Missed::NotHere
+            } else {
+                Missed::Link
+            };
+            (missed, arrivals)
+        });
         moved
     }
 
@@ -502,10 +516,10 @@ mod tests {
 
         let run = RunId { record: [1; 16], nonce: 0 };
         c.failed.insert(run, StoreError::Refused(Refused::ReadOnly));
-        c.away_at = Some(store.arrivals());
+        c.away_at = Some((Missed::NotHere, store.arrivals()));
         c.refresh(&store, &[]).expect("nothing came");
         assert_eq!(c.failed.len(), 1, "not read again before bytes came");
-        c.away_at = Some(store.arrivals() + 1);
+        c.away_at = Some((Missed::NotHere, store.arrivals() + 1));
         c.refresh(&store, &[]).expect("bytes came");
         assert!(c.failed.is_empty(), "read again");
         assert_eq!(c.away_at, None);
