@@ -15,6 +15,7 @@ use exact_units::Millis;
 use crate::audio::SoundFeed;
 use crate::away::{RETRY_AFTER, has_missed, read_in};
 use crate::index::{extent_of, keyframe_at_or_after, keyframe_at_or_before};
+use crate::renew::Reading;
 use crate::settings::PlayerSettings;
 use crate::shared::{OnScreen, Pace, PictureOrder, Pictures, ReaderFault, ReaderKind, Shared, SoundOrder};
 use crate::stretch::Stretch;
@@ -409,6 +410,8 @@ impl PictureJob {
 }
 
 /// The sound reader: fills the feed from each order's tick until the sound ends or a newer order comes.
+///
+/// A renewal of the order's sound opens the source anew at the next sample the device takes.
 pub(crate) fn sound_thread<S: SoundRead>(mut sound: S, shared: &Shared, shape: SoundShape, settings: PlayerSettings) {
     let Some(feed) = &shared.feed else { return };
     let channels = usize::from(shape.channels.get());
@@ -416,34 +419,43 @@ pub(crate) fn sound_thread<S: SoundRead>(mut sound: S, shared: &Shared, shape: S
     let wait = shared.sound().wait.clone();
     let mut done = None;
     loop {
-        let (generation, from, times) = {
+        let (reading, first, from, times) = {
             let s = shared.sound();
             let s = shared
                 .sound_order
-                .wait_while(s, |s| !s.stopped && Some(s.generation) == done)
+                .wait_while(s, |s| !s.stopped && Some(s.reading()) == done)
                 .expect("the sound order's lock is not poisoned");
             if s.stopped {
                 return;
             }
             // under the lock a newer order ends the wait in
             wait.iter().for_each(ReadWait::again);
-            (s.generation, s.from, s.times)
+            let reading = s.reading();
+            (reading, feed.begin(reading), s.from, s.times)
         };
-        done = Some(generation);
+        done = Some(reading);
         let Some(from) = from else { continue };
         // above real time the sound is made shorter at its own pitch; at real time it plays as read
         let stretch = (times > 1).then(|| {
             let hop = samples_of(shape, Millis::new(settings.stretch_frame.get() / 2)).max(1);
             Stretch::new(channels, times, hop, samples_of(shape, settings.stretch_seek))
         });
-        let job = SoundJob { shared, feed, wait: wait.as_ref(), generation, shape, from };
-        match job.serve(&mut sound, &mut buf, stretch) {
-            Ok(()) => feed.end(generation),
+        let read = first.saturating_mul(u64::from(times));
+        let told = wait.is_none() && reading.renewal == 0;
+        let at = SoundDone { read, stretch, out: Vec::new(), works: false, told };
+        let job = SoundJob { shared, feed, wait: wait.as_ref(), reading, shape, from };
+        match job.serve(&mut sound, &mut buf, at) {
+            Ok(()) => feed.end(reading),
             Err(Halt::Stale) => {}
             Err(Halt::Failed(cause)) => {
-                feed.end(generation);
+                // said before the renewal is over, so who waits for its end reads it
                 shared.fault(ReaderFault { reader: ReaderKind::Sound, cause });
+                feed.fail(reading);
             }
+        }
+        if reading.renewal > 0 {
+            // it is over: what the host says of it goes
+            shared.repaint();
         }
     }
 }
@@ -454,37 +466,38 @@ struct SoundJob<'a> {
     feed: &'a SoundFeed,
     /// What its reads wait in, over files of another PC.
     wait: Option<&'a ReadWait>,
-    generation: u64,
+    reading: Reading,
     shape: SoundShape,
-    /// The tick of its first sample.
+    /// The tick of its generation's first sample.
     from: Tick,
 }
 
 /// How far a [SoundJob] is.
 struct SoundDone {
-    /// Samples of the source read from [SoundJob::from].
+    /// Samples of the source from [SoundJob::from] to the next one read; a renewal starts past those played.
     read: u64,
     stretch: Option<Stretch>,
     /// What the stretch gave last.
     out: Vec<f32>,
-    /// The host was told that the feed holds enough for play to go on.
+    /// The source gave sound, or its end.
+    works: bool,
+    /// The host was told that the feed holds enough: for play that stands to go on, for a renewal that is over.
     told: bool,
 }
 
 impl SoundJob<'_> {
     /// Feeds the sound to its end. Where bytes of another PC ended a read, it reads on from the sample after the last one
     /// once some came.
-    fn serve<S: SoundRead>(&self, sound: &mut S, buf: &mut [f32], stretch: Option<Stretch>) -> Result<(), Halt> {
+    fn serve<S: SoundRead>(&self, sound: &mut S, buf: &mut [f32], mut at: SoundDone) -> Result<(), Halt> {
         // what an earlier order missed is not this one's
         has_missed(self.wait);
-        let mut at = SoundDone { read: 0, stretch, out: Vec::new(), told: self.wait.is_none() };
         while !read_in(self.wait, || self.run(sound, buf, &mut at))? {
             self.stall()?;
         }
         if let Some(s) = &mut at.stretch {
             at.out.clear();
             s.finish(&mut at.out);
-            if !self.feed.push(self.generation, &at.out) {
+            if !self.feed.push(self.reading, &at.out) {
                 return Err(Halt::Stale);
             }
         }
@@ -493,7 +506,7 @@ impl SoundJob<'_> {
 
     /// Reads on from where `at` is: whether to the sound's end, or a live extent's end; false where bytes are away.
     fn run<S: SoundRead>(&self, sound: &mut S, buf: &mut [f32], at: &mut SoundDone) -> Result<bool, Halt> {
-        let Self { shared, feed, generation, shape, .. } = *self;
+        let Self { shared, feed, reading, shape, .. } = *self;
         let channels = usize::from(shape.channels.get());
         let start = i64::try_from(at.read).ok().and_then(|read| shape.tick_of(self.from, read));
         let Some(span) = start.and_then(|start| TickSpan::new(start, OPEN_END.max(start))) else {
@@ -504,7 +517,7 @@ impl SoundJob<'_> {
             opened => opened?,
         };
         loop {
-            let room = room_before_edge(shared, feed, generation, (shape, self.from, at.read))?;
+            let room = room_before_edge(shared, feed, reading, (shape, self.from, at.read))?;
             let room = room.map_or(usize::MAX, |r| usize::try_from(r).unwrap_or(usize::MAX).saturating_mul(channels));
             let room = room.min(buf.len());
             let (ask, _) = buf.split_at_mut(room);
@@ -514,6 +527,10 @@ impl SoundJob<'_> {
                 return Ok(false);
             }
             let n = got?;
+            if !at.works {
+                at.works = true;
+                shared.sound_works();
+            }
             let Some(values) = buf.get(..n).filter(|v| !v.is_empty()) else {
                 return Ok(true);
             };
@@ -526,14 +543,14 @@ impl SoundJob<'_> {
                 }
                 None => values,
             };
-            if !values.is_empty() && !feed.push(generation, values) {
+            if !values.is_empty() && !feed.push(reading, values) {
                 return Err(Halt::Stale);
             }
             if self.wait.is_some() {
                 shared.sound().stalled = false;
             }
             // play that stands for the sound goes on at the host's next frame
-            if !at.told && feed.is_half_full(generation) {
+            if !at.told && feed.is_half_full(reading.generation) {
                 at.told = true;
                 shared.repaint();
             }
@@ -544,7 +561,7 @@ impl SoundJob<'_> {
     fn stall(&self) -> Result<(), Halt> {
         let Some(away) = &self.shared.away else { return Ok(()) };
         let seen = away.files().arrivals();
-        let serves = |s: &SoundOrder| !s.stopped && s.generation == self.generation;
+        let serves = |s: &SoundOrder| serves(s, self.feed, self.reading);
         let mut s = self.shared.sound();
         if !serves(&s) {
             return Err(Halt::Stale);
@@ -561,14 +578,19 @@ impl SoundJob<'_> {
     }
 }
 
+/// Whether the sound reader goes on with `reading` under the order `order`.
+fn serves(order: &SoundOrder, feed: &SoundFeed, reading: Reading) -> bool {
+    !order.stopped && order.generation == reading.generation && feed.serves(reading)
+}
+
 /// Samples the reader may read before a live extent's end, more than 0, once there are some: it waits at the end
 /// until the end moves on. None while the extent is not live. `at` is the sound's shape, its sample 0's tick and the
 /// samples read.
-fn room_before_edge(shared: &Shared, feed: &SoundFeed, generation: u64, at: (SoundShape, Tick, u64)) -> Result<Option<u64>, Halt> {
+fn room_before_edge(shared: &Shared, feed: &SoundFeed, reading: Reading, at: (SoundShape, Tick, u64)) -> Result<Option<u64>, Halt> {
     let (shape, from, read) = at;
     let mut s = shared.sound();
     loop {
-        if s.stopped || s.generation != generation {
+        if !serves(&s, feed, reading) {
             return Err(Halt::Stale);
         }
         let Some(edge) = s.edge else { return Ok(None) };
@@ -577,13 +599,17 @@ fn room_before_edge(shared: &Shared, feed: &SoundFeed, generation: u64, at: (Sou
             return Ok(Some(room));
         }
         // marked under the order's lock: a new end clears the mark before the next look at it
-        feed.wait_at_edge(generation);
+        feed.wait_at_edge(reading);
+        // a renewal that took over with this may have a later one behind it, asked before the wait began
+        if !serves(&s, feed, reading) {
+            return Err(Halt::Stale);
+        }
         s = shared.sound_order.wait(s).expect("the sound order's lock is not poisoned");
     }
 }
 
 /// Samples of sound whose sample 0 is at `from` that start before `edge`: those at `from + k / rate < edge`.
-fn samples_before(shape: SoundShape, from: Tick, edge: Tick) -> u64 {
+pub(crate) fn samples_before(shape: SoundShape, from: Tick, edge: Tick) -> u64 {
     let ticks = i128::from(edge.0) - i128::from(from.0);
     if ticks <= 0 {
         return 0;

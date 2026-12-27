@@ -14,7 +14,7 @@ use eventfull_view::{PlayClock, PlaySource, Speed, ViewState, WindowError};
 use exact_units::Millis;
 
 use crate::TICKS_PER_SECOND;
-use crate::audio::{AudioFault, AudioOut, Gate, Heard, SoundFeed};
+use crate::audio::{AudioFault, AudioOut, Fades, Gate, Heard, SoundFeed};
 use crate::away::Away;
 use crate::extent::{Extent, ExtentSource};
 use crate::frames::PlayerFrames;
@@ -22,6 +22,7 @@ use eventfull_picture::FrameIndex;
 
 use crate::index::{extent_held, extent_known, extent_of, fixed_rate_of};
 use crate::readers::{PictureJob, picture_thread, sound_thread, thumbs_thread};
+use crate::renew::{RenewalState, Renewed};
 use crate::settings::PlayerSettings;
 use crate::shared::{OnScreen, Pace, PictureOrder, Pictures, ReaderFault, Repaint, Shared};
 
@@ -282,9 +283,13 @@ impl Player {
         let extent = reach.extent();
         let shape = out.as_ref().map(|o| o.shape());
         let has_sound = sound.is_some() && shape.is_some();
-        let feed = shape
-            .filter(|_| has_sound)
-            .map(|shape| SoundFeed::new(shape, samples_in(shape, settings.sound_ahead).max(1), samples_in(shape, settings.hole_fade)));
+        let feed = shape.filter(|_| has_sound).map(|shape| {
+            let fades = Fades {
+                hole: samples_in(shape, settings.hole_fade),
+                renew: samples_in(shape, settings.renew_fade),
+            };
+            SoundFeed::new(shape, samples_in(shape, settings.sound_ahead).max(1), fades)
+        });
         let shared = Arc::new(Shared::new(feed.clone(), repaint, away));
         tell_arrivals(&shared);
         shared.set_edge(extent.live.then_some(extent.span.end()));
@@ -435,7 +440,8 @@ impl Player {
         self.fault.as_ref()
     }
 
-    /// The last failure of a reader to read.
+    /// The last failure of a reader to read; one of the sound's source is over once [Player::renew_sound] made it give sound
+    /// again.
     pub fn reader_fault(&self) -> Option<ReaderFault> {
         self.shared.pictures().fault.clone()
     }
@@ -611,6 +617,59 @@ impl Player {
                 self.start_clock(t);
             }
         }
+    }
+
+    /// Opens the sound's source anew while it plays, for a host whose sound changed: a track muted, a track that begins.
+    /// It returns at once, waiting for neither the source nor the device.
+    ///
+    /// The sound heard plays on from what the feed holds, at most [PlayerSettings::sound_ahead]. The new one is read from
+    /// the next sample the device takes and takes over in [PlayerSettings::renew_fade] once it is ready; the playhead
+    /// neither jumps nor stops, and the pictures are untouched. A new sound later than that is [RenewalState::Late]:
+    /// silence, the playhead going on, until it comes in at its place. A new source that fails says so by
+    /// [Player::reader_fault]: the old sound plays out and the wall clock goes on, and a later call tries again.
+    ///
+    /// A call during a renewal lets that one take over first, unless it had [PlayerSettings::sound_ahead] of play and is
+    /// still not ready; then the source is opened once more for every call meanwhile. A pause, a seek, a change of speed and
+    /// a loop's wrap order the sound anew and end the renewal.
+    pub fn renew_sound(&mut self) -> Renewed {
+        let t = self.position();
+        let Some(speed) = self.speed.filter(|&s| self.sound_plays(s)) else {
+            return Renewed::Idle;
+        };
+        self.shared.sound_retried.store(true, Ordering::Release);
+        if let Some(held) = self.held {
+            self.hold(speed, t);
+            if let Some(again) = &mut self.held {
+                again.lacked |= held.lacked;
+            }
+            return Renewed::Anew;
+        }
+        if let TimeBase::Sound { generation, .. } = self.base {
+            self.shared.renew_sound(generation);
+            Renewed::Crossing
+        } else {
+            self.start_clock(t);
+            Renewed::Anew
+        }
+    }
+
+    /// Where the renewal of the sound under way stands ([Player::renew_sound]); none once the new sound took over or failed,
+    /// and while none is asked.
+    pub fn renewal(&self) -> Option<RenewalState> {
+        let TimeBase::Sound { generation, .. } = self.base else {
+            return None;
+        };
+        self.shared.feed.as_ref()?.renewal(generation)
+    }
+
+    /// Waits until no renewal of the sound is under way or `timeout` passes: whether none is. For tests and offline renders
+    /// on a manual clock, as [Player::wait_ready].
+    ///
+    /// # Panics
+    ///
+    /// A thread panicked while it held the sound feed.
+    pub fn wait_renewed(&self, timeout: Duration) -> bool {
+        self.shared.feed.as_ref().is_none_or(|f| f.wait_renewed(timeout))
     }
 
     /// How long the sound device takes to play a sample given to it now; zero without sound.

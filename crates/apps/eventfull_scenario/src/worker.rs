@@ -85,11 +85,11 @@ impl Worker {
         std::thread::Builder::new()
             .name(format!("scenario {}", entry.name))
             .spawn(move || {
+                // Locals drop in reverse order, on a panic too: the commands' end goes before the events', so a send
+                // is refused once [Worker::wait] says the worker ended.
                 let tell = Tell { tx: event_tx, wake };
-                work(entry, &options, &command_rx, &tell);
-                // Commands close before events, so a `send` after `wait` has told the end fails.
-                drop(command_rx);
-                drop(tell);
+                let commands = command_rx;
+                work(entry, &options, &commands, &tell);
             })
             .map_err(WorkerError::Spawn)?;
         Ok(Self { commands, events })
@@ -114,7 +114,8 @@ impl Worker {
         }
     }
 
-    /// The next event, waiting for it; None once the worker has ended and told everything.
+    /// The next event, waiting for it; None once the worker has ended and told everything. [Worker::send] is refused
+    /// from then on.
     pub fn wait(&self) -> Option<Event> {
         self.events.recv().ok()
     }

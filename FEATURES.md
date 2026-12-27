@@ -2377,6 +2377,11 @@ checked against the code on 3 Dec 2026.
     scrub, J/K/L; sound at every forward speed (TL-154).
   - Where: `crates/media/eventfull_player/src/` (`player.rs`, `readers.rs`, `audio.rs`, `frames.rs`).
   - `Player::drive` takes in the view's linked context first: a cursor put in another view while playing is a seek.
+  - `Player::renew_sound` opens the sound's source anew while it plays, for a host whose mix changed or whose take begins.
+    The old sound plays on until the new one is ready and crosses over in `PlayerSettings::renew_fade`; the playhead goes on.
+  - A new sound later than what the feed holds leaves silence with the playhead going on (`RenewalState::Late`).
+  - Renewal: `src/renew.rs`, `audio.rs`, `readers.rs`; its tests `src/renew.rs`, `tests/it/renew.rs`. Missing: the first
+    compile and test run.
   - Tested: `eventfull_player` `tests/it/` (`play.rs`, `synth.rs`, `fast.rs`; sound only and live runs `live.rs`, TL-177).
     Clicks while playing: `eventfull_gallery` `media.rs`, `eventfull_timeline` `tests/ui/transport.rs`.
   - Open: reverse and fast play measured on a real recording.
@@ -4020,6 +4025,7 @@ checked against the code on 3 Dec 2026.
   - One lane as a widget outside the timeline, for a panel (`SmallLane`): a measured value over time, drawn as the timeline draws it.
   - It starts at zero; fitted to the values and fixed bounds are the other scales. The last stretch up to now, or from tick to tick.
   - The lowest and highest value shown always stand in a strip at its end, with the unit, and never lie over the line.
+  - Where the two read the same, one label stands in the middle; the strip keeps its width, so nothing moves when they part.
   - From zero it goes to a `reach` at least, where the host gives one: noise far below it stays a flat line.
   - A value the host names (`words`), such as low and high, is said by its name in place of the number.
   - On hover: a line at the pointer, a card with the value and its time, a line of help (`about`) where the host gives one, and a small button group where it has room.
@@ -4208,11 +4214,14 @@ checked against the code on 3 Dec 2026.
     the scale at the edge toward the lane. Nothing a lane has or lacks moves a part; a part without room hides.
   - Under the name: channel chips in their colours, the source badge, the state in words with the lane's facts
     (`eventfull_view::inspect::words::facts_line`), a heat map's colours. A cut text shows whole on hover.
+  - Beside a host's widgets (TL-215) the words and the facts start on the next line where they would take more rows or
+    break inside a word there; never where that cuts what shows whole.
   - The light's colour is the lane's state. Something computing fills a pie; a sector turns while the share is unknown,
     still under reduced motion (vhrd_egui DASH-5).
   - Where: `eventfull_timeline/src/head/` (`LaneHead`, `HeadGrid`, `HeadIcon`, `HeadState`, `scale`),
     `src/widget/head.rs`, `src/ruler/mod.rs` (`paint_clock_head`); the gallery's page "Every kind in every state".
-  - Tested: `eventfull_timeline/tests/ui/head_grid.rs`, `head_tools.rs`; `eventfull_gallery/tests/it/cut.rs`.
+  - Tested: `eventfull_timeline/tests/ui/head_grid.rs`, `facts_beside.rs`, `head_tools.rs`;
+    `eventfull_gallery/tests/it/cut.rs`.
 - ✅ **TL-313 lanes-fold**
   - A click on the arrow in the kind icon's place folds a lane to one line, 22 points by default
     (`Layout::folded_px`, 16 to 32): its name, light and one value. A drag of the lane's edge folds and opens it too;
@@ -5326,6 +5335,7 @@ steps; the same steps run in a window or headless with a report.
 
 - ✅ **SCN-1 scenario-frame**
   - A `Scenario`'s steps run in order (`run`, or a `Worker` thread), timed, with metrics and checks as report tables.
+  - Once `Worker::wait` says the worker ended, `Worker::send` refuses, also after a panic.
   - Where: `crates/apps/eventfull_scenario/`.
   - Tested: `eventfull_scenario/tests/it/main.rs`.
 - ✅ **SCN-2 scenarios-window**

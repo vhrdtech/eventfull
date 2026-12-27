@@ -162,7 +162,7 @@ fn add_series(w: &mut Written) {
 /// 64 samples of a series, as a device sends them.
 fn samples(i: i64) -> [i32; 64] {
     core::array::from_fn(|k| {
-        i32::from_le_bytes(reading(i * 64 + i64::try_from(k).expect("below 64"))[12..].try_into().expect("four bytes"))
+        i32::from_le_bytes(reading(i * 64 + i64::try_from(k).expect("under 64"))[12..].try_into().expect("four bytes"))
     })
 }
 

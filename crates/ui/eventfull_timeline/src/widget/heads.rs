@@ -77,8 +77,8 @@ impl HeadPlace {
 pub trait HeadExtras {
     /// Adds the widgets of `track`'s head to `ui`, a right-to-left row: each widget added goes left of the one before.
     /// The row ends before the gear where the whole name keeps its room, else at the end of the line under it, before
-    /// which the chips, the badge and the facts stop. A head with neither shows none, and lays them out unseen. Adding
-    /// none leaves the head as it is.
+    /// which the chips, the badge and the facts stop; facts that read better at the full width start on the next line.
+    /// A head with neither shows none, and lays them out unseen. Adding none leaves the head as it is.
     fn head_extra(&mut self, track: LaneTrack, ui: &mut Ui);
 }
 

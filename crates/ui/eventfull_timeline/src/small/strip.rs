@@ -24,7 +24,7 @@ pub(super) struct Strip {
     wide_at: Option<Tick>,
     lowest: String,
     highest: String,
-    /// Both in one row.
+    /// Both in one row; one of them where they read the same.
     both: String,
 }
 
@@ -140,7 +140,7 @@ impl Strip {
             name.map_or_else(written, str::to_owned)
         };
         (self.lowest, self.highest) = (say(lowest, low_name), say(highest, high_name));
-        self.both = format!("{}{TO}{}", number(&self.lowest, has_one_unit), self.highest);
+        self.both = both(&self.lowest, &self.highest, has_one_unit);
         Extremes { lowest, highest, text: self.both.clone() }
     }
 
@@ -151,22 +151,30 @@ impl Strip {
         self.both.clear();
     }
 
-    /// Draws the two values in the strip of `room`.
+    /// Draws the two values in the strip of `room`: one label in its middle where they read the same.
     pub(super) fn paint(&self, painter: &Painter, theme: &Theme, room: &Room) {
         if self.highest.is_empty() {
             return;
         }
         let (r, font, ink) = (room.strip, theme.tick_font(), theme.colors.ink2);
         match rows(r.height(), line_px(painter, theme)) {
-            Rows::Two => {
+            Rows::Two if self.lowest != self.highest => {
                 painter.text(r.right_top(), Align2::RIGHT_TOP, &self.highest, font.clone(), ink);
                 painter.text(r.right_bottom(), Align2::RIGHT_BOTTOM, &self.lowest, font, ink);
             }
-            Rows::One => {
+            Rows::One | Rows::Two => {
                 painter.text(r.right_center(), Align2::RIGHT_CENTER, &self.both, font, ink);
             }
         }
     }
+}
+
+/// The two values in one row; a steady value once.
+fn both(lowest: &str, highest: &str, has_one_unit: bool) -> String {
+    if lowest == highest {
+        return highest.to_owned();
+    }
+    format!("{}{TO}{highest}", number(lowest, has_one_unit))
 }
 
 /// `text` without its unit.
@@ -216,6 +224,14 @@ mod tests {
         assert!(!room(50.0, vec2(40.0, 40.0)).has_numbers, "too narrow for the numbers");
         let flat = room(50.0, vec2(236.0, 8.0));
         assert!(!flat.has_numbers && !flat.has_line, "too flat for them");
+    }
+
+    #[test]
+    fn two_values_that_read_the_same_are_said_once() {
+        assert_eq!(both("69.0 mA", "69.0 mA", true), "69.0 mA");
+        assert_eq!(both("68.9 mA", "69.0 mA", true), "68.9 to 69.0 mA");
+        assert_eq!(both("low", "low", false), "low");
+        assert_eq!(both("low", "high", false), "low to high");
     }
 
     #[test]

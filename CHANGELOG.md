@@ -19,12 +19,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ProjectModel::starts_from_slots`, `is_before_slots`, `place_of` and `take_history` tell and fill in entries not held (CORE-248).
 - `StoreError::is_locked` tells that another writer has the project open (CORE-248).
 - `ProjectFile::close_told` and `Store::close_told` tell what the close's gather did, a failed one included (CORE-248).
+- `Player::renew_sound`: a host's changed sound takes over while it plays, without a gap, a click or a stop (TL-104).
+- `Player::renewal` and `wait_renewed`: whether the new sound is awaited or late, and a wait for it (TL-104).
 - Small lanes: one measured value over time in a panel, drawn as the timeline draws it (TL-377).
 - `SmallLane::reach`: the value a lane from zero goes to at least, so noise stays a flat line (TL-377).
 - `SmallLane::words`: names for exact values, such as low and high, said in place of their numbers (TL-377).
 - `Store::covered_of`: up to where one track of a run is written, whatever its other tracks do (TL-377).
 - `SmallLane::about`: a line of help under the value in the card (TL-377).
 - Small lanes share one reader per store: each run opens once, only changed lanes are laid out (TL-377).
+- A small lane says a steady value once, in the middle, with the unit (TL-377).
 - The gallery shows small lanes: every state, scale and size, and 64 live lanes over one reader (TL-377).
 - The timeline draws a project on another PC without waiting: missing stretches say `loading` until their bytes come (TL-378).
 - Every lane says that the other PC is not reached, and keeps what was read on screen (TL-378).
@@ -314,6 +317,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Damaged entries and definitions before a project file's newest piece are told by their first read or the check (CORE-248).
 - `StoreFiles::follow` and `StoreFiles::map` give a `FollowChain` and a `MapTape`, so other files can implement them (CORE-247).
 - `ItemNumbers::unknown`: the gaps of a graph from items; a caller without gaps gives `&[]` (TRK-9).
+- **Breaking:** `PlayerSettings` has the new field `renew_fade` (10 ms); a literal without `..Default` needs it (TL-104).
 - On Windows a module needs no `unprotected` grant any more, and `closes_files` is true there (MOD-5).
 - Breaking: `KeyOf` and `LaneDecoder::key` answer `Keyed` in place of `bool`; use `Keyed::from(bool)` (TL-375).
 - Breaking: `Group` has `summary` and `waits`, `GroupCard` has `summary`; literals without `..Default` need them (TL-375).
@@ -422,6 +426,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A scenario `Worker` refuses commands after `wait` returns None also when its thread panicked (SCN-1).
 - A bounded store in memory drops a state track's old values, live too; the value in force stays (CORE-98).
 - A flush of a memory project drops past its bound; few state values wait uncounted (CORE-98).
 - A failed seek of `TapePackets` leaves it where it was; stream parameters not given yet are not lost (TL-124).
@@ -485,6 +490,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - "Not recording" marks, held values, folds and jumps agree: a recording ends at Stop, not at its last item (TL-277).
 - An XY view draws a path of thousands of pictures right, not as one dot or nothing (TL-374).
 - A picture of a view whose light takes many passes has all of it (TL-61, TL-374).
+- A head's facts go under a host's widgets where they would break inside a word beside them (TL-312).
 
 ## [0.132.0] - 2026-12-24
 

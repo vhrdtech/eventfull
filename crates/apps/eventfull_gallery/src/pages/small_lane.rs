@@ -97,6 +97,8 @@ const FIELD: &str = "current";
 const UNIT: &str = "A";
 /// The voltage of every reading, volts.
 const VBUS: f32 = 5.0;
+/// The current of the source that never changes, amperes.
+const STEADY: f64 = 0.069;
 /// The limit drawn on one lane, amperes.
 const LIMIT: f64 = 0.5;
 
@@ -445,9 +447,10 @@ impl Board {
             (Sends::WITH_GAPS, above),
             (Sends::NEVER, above),
             (Sends::MOSTLY_LOST, above),
+            (Sends::ALWAYS, (STEADY, STEADY)),
         ];
         Self::new(&defs, |store, tracks| {
-            let &[steady, both_ways, with_gaps, empty, lost] = tracks else {
+            let &[steady, both_ways, with_gaps, empty, lost, idle] = tracks else {
                 return Err(SampleError::Empty);
             };
             let mut fitted = Lane::new("Fitted", "The same values from the lowest to the highest.", steady);
@@ -461,6 +464,7 @@ impl Board {
                 fitted,
                 limited,
                 Lane::new("Below zero", "A current that also flows back.", both_ways),
+                Lane::new("One value", "A current that stays: its value once.", idle),
                 Lane::new("Gaps", "The link is lost for 1.5 s in every 5 s.", with_gaps),
                 Lane::new("No value yet", "The device has not sent its first value.", empty),
                 Lane::new("Device lost", "The device answers for 3 s, then is lost for 7 s.", lost),

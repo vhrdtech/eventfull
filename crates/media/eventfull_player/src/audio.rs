@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use eventfull_sound::SoundShape;
 
+use crate::renew::{Reading, RenewalState, Renewals, cross};
+
 /// Why a sound device stopped playing: it disappeared, changed or refused the stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioFault {
@@ -66,7 +68,8 @@ pub trait AudioOut: Send + Sync {
 pub struct Taken {
     /// The feed's generation the sound is of; a buffer of silence carries the generation it was taken in.
     pub generation: u64,
-    /// Samples of sound at the buffer's start; silence after them.
+    /// Samples of sound at the buffer's start; silence after them. Silence in place of sound that is late counts as sound
+    /// ([SoundFeed::fill]).
     pub samples: usize,
 }
 
@@ -93,13 +96,21 @@ struct FeedInner {
     shape: SoundShape,
     /// Values the feed holds at most.
     room_values: usize,
-    /// Samples the sound takes to die away where play waits at a live extent's end, and to come back; 0 for none.
-    fade: usize,
+    fades: Fades,
     state: Mutex<FeedState>,
     /// Room freed, a new generation or a stop: the reader waits on it.
     room: Condvar,
     /// Samples added or the sound ended: a waiting device waits on it.
     filled: Condvar,
+}
+
+/// The feed's fades, in samples; 0 for none.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Fades {
+    /// The sound dies away for so long where play waits at a live extent's end, and comes back for so long.
+    pub(crate) hole: usize,
+    /// The new sound takes over from the old for so long in a renewal.
+    pub(crate) renew: usize,
 }
 
 #[derive(Debug, Default)]
@@ -108,10 +119,19 @@ struct FeedState {
     /// Whether the current generation plays sound at all.
     active: bool,
     values: VecDeque<f32>,
-    /// Samples taken by the device in this generation.
+    /// Samples taken by the device in this generation, with the silence that stood for sound while a renewal was late: the
+    /// number of the next sample it takes, which is the front of `values`.
+    ///
+    /// The samples added are never counted on their own: they are these and those of `values`. So silence that counts keeps
+    /// the two together, and with them the device's count ([Taken]), the clock and the end of the sound.
     taken: u64,
-    /// Samples added by the reader in this generation.
-    added: u64,
+    /// Samples of the generation before the reader's edge: silence stands for no sound past it. None without an edge.
+    edge: Option<u64>,
+    /// Samples the reader gives next that the device passed already: it reached an edge behind the device.
+    skip: u64,
+    renewals: Renewals,
+    /// The last renewal failed: the sound that plays ends in mid-play, so it dies away.
+    cut: bool,
     /// The reader reached the end of the sound in this generation.
     ended: bool,
     /// The reader read up to a live extent's end in this generation and waits for it to move on: the feed holds all
@@ -160,6 +180,9 @@ impl Smooth {
             } else if !is_sound && hole && !self.in_hole && !self.last.is_empty() {
                 self.in_hole = true;
                 self.tail = fade;
+            } else if !is_sound && !hole && self.tail == 0 {
+                // silence was heard since: a hole that begins later has nothing to die away from
+                self.last.clear();
             }
             if is_sound && self.rise > 0 {
                 let up = 1.0 - level(self.rise);
@@ -202,14 +225,82 @@ pub(crate) struct FeedPosition {
     pub(crate) at_edge: bool,
 }
 
+impl FeedState {
+    /// Whether the reader goes on with `reading`; `room` samples is what the feed holds at most.
+    fn serves(&self, reading: Reading, room: u64) -> bool {
+        !self.stopped && self.generation == reading.generation && self.renewals.serves(reading.renewal, self.taken, room)
+    }
+
+    /// Whether the feed plays the sound of `reading` and no later one is asked.
+    fn is_current(&self, reading: Reading) -> bool {
+        self.generation == reading.generation && self.renewals.is_current(reading.renewal)
+    }
+
+    /// Whether silence the device gets now is a hole in the sound, to be smoothed.
+    fn is_hole(&self) -> bool {
+        self.cut || (self.active && !self.ended && (self.smooths || self.renewals.under_way()))
+    }
+
+    /// Samples of `silent` ones given to the device that stand for sound: while a renewal is late the playhead goes on. Not
+    /// before the generation's first sample, nor past the edge, where play stands.
+    fn counted(&self, silent: usize) -> usize {
+        if !self.active || self.shut || self.taken == 0 || !self.renewals.under_way() {
+            return 0;
+        }
+        let left = self.edge.map_or(u64::MAX, |e| e.saturating_sub(self.taken));
+        silent.min(usize::try_from(left).unwrap_or(usize::MAX))
+    }
+
+    /// Adds the next of `values` to the sound that plays, `room_values` at most in it: the rest.
+    fn add<'v>(&mut self, values: &'v [f32], (channels, room_values): (usize, usize)) -> &'v [f32] {
+        let passed = usize::try_from(self.skip).unwrap_or(usize::MAX).min(values.len() / channels);
+        self.skip -= passed as u64;
+        let (_, values) = values.split_at(passed * channels);
+        let room = room_values.saturating_sub(self.values.len()) / channels * channels;
+        let (now, rest) = values.split_at(room.max(channels).min(values.len()));
+        self.values.extend(now);
+        rest
+    }
+
+    /// The new sound takes over at the next sample the device takes: it fades in over `fade` samples while the old fades out.
+    /// With `ends` it is all there is of it.
+    ///
+    /// Where nothing of the old is heard, before the device took any or in a hole, it takes the place outright; the hole's
+    /// own fade brings it in.
+    fn take_over(&mut self, (channels, fade): (usize, usize), ends: bool) {
+        let Some(next) = self.renewals.take_over() else { return };
+        let new = &mut self.renewals.values;
+        let crosses = self.taken > 0 && !self.smooth.in_hole;
+        if ends && crosses {
+            // a sound that is over fades to silence
+            let len = self.values.len().min(fade.saturating_mul(channels));
+            if new.len() < len {
+                new.resize(len, 0.0);
+            }
+        }
+        // at an edge without a sample left before it, the old sound plays up to it
+        if ends || !new.is_empty() {
+            if crosses {
+                cross(&self.values, &self.smooth.last, new, (channels, fade));
+            }
+            std::mem::swap(&mut self.values, new);
+            new.clear();
+        }
+        self.skip = (self.taken + (self.values.len() / channels) as u64).saturating_sub(next);
+    }
+}
+
 impl SoundFeed {
-    pub(crate) fn new(shape: SoundShape, room_samples: usize, fade: usize) -> Self {
+    pub(crate) fn new(shape: SoundShape, room_samples: usize, fades: Fades) -> Self {
         let room_values = room_samples.max(1) * usize::from(shape.channels.get());
+        let mut state = FeedState::default();
+        // the device's thread copies into it, so it is made here
+        state.smooth.last.reserve_exact(usize::from(shape.channels.get()));
         let inner = FeedInner {
             shape,
             room_values,
-            fade,
-            state: Mutex::new(FeedState::default()),
+            fades,
+            state: Mutex::new(state),
             room: Condvar::new(),
             filled: Condvar::new(),
         };
@@ -219,6 +310,15 @@ impl SoundFeed {
     /// The rate and channels of its samples.
     pub fn shape(&self) -> SoundShape {
         self.inner.shape
+    }
+
+    fn channels(&self) -> usize {
+        usize::from(self.inner.shape.channels.get())
+    }
+
+    /// Samples the feed holds at most.
+    fn room_samples(&self) -> u64 {
+        (self.inner.room_values / self.channels()) as u64
     }
 
     fn lock(&self) -> MutexGuard<'_, FeedState> {
@@ -231,6 +331,9 @@ impl SoundFeed {
     /// Where play waits at a live extent's end, the last sample dies away into that silence and the sound comes back
     /// from it over [HOLE_FADE](crate::HOLE_FADE), so the wait does not click; [Taken] counts none of the fade.
     ///
+    /// While a renewal of the sound is late ([RenewalState::Late]) the same silence stands for the sound missing: [Taken]
+    /// counts it, so the playhead goes on.
+    ///
     /// A device calls it from its own thread as it plays and books the [Taken] with the time it plays it:
     /// [AudioOut::heard] counts from there.
     pub fn fill(&self, out: &mut [f32]) -> Taken {
@@ -242,13 +345,18 @@ impl SoundFeed {
             *o = v;
         }
         out.iter_mut().skip(n).for_each(|o| *o = 0.0);
-        let samples = n / channels;
-        s.taken += samples as u64;
+        let heard = n / channels;
+        s.taken += heard as u64;
         let generation = s.generation;
-        if self.inner.fade > 0 && s.smooths {
-            let hole = s.active && !s.ended;
-            s.smooth.apply(out, channels, (samples, hole), self.inner.fade);
+        if self.inner.fades.hole > 0 {
+            let hole = s.is_hole();
+            s.smooth.apply(out, channels, (heard, hole), self.inner.fades.hole);
         }
+        let silent = s.counted(whole / channels - heard);
+        s.taken += silent as u64;
+        let taken = s.taken;
+        s.renewals.pass(taken, channels);
+        let samples = heard + silent;
         drop(s);
         if n > 0 {
             self.inner.room.notify_all();
@@ -279,18 +387,22 @@ impl SoundFeed {
     }
 
     /// Starts generation `generation`, dropping the waiting sound; `active` when it plays sound. Behind a shut `gate` the
-    /// sound heard last dies away into the wait.
-    pub(crate) fn restart(&self, generation: u64, active: bool, gate: Gate) {
+    /// sound heard last dies away into the wait. `edge` is the samples before the reader's edge, none without one.
+    pub(crate) fn restart(&self, generation: u64, active: bool, gate: Gate, edge: Option<u64>) {
         let mut s = self.lock();
         s.generation = generation;
         s.active = active;
         s.values.clear();
         s.taken = 0;
-        s.added = 0;
+        s.edge = edge;
+        s.skip = 0;
+        s.renewals.reset();
+        // a sound cut off goes on dying away once nothing plays
+        s.cut &= !active;
         s.ended = false;
         s.at_edge = false;
         s.shut = gate == Gate::Shut;
-        if !s.shut {
+        if !s.shut && !s.cut {
             s.smooth.reset();
         }
         drop(s);
@@ -298,26 +410,92 @@ impl SoundFeed {
         self.inner.filled.notify_all();
     }
 
-    /// Adds `values` to generation `generation`, waiting for room: false when the generation changed or the feed
-    /// stopped, so the reader drops the rest.
-    pub(crate) fn push(&self, generation: u64, mut values: &[f32]) -> bool {
-        let channels = usize::from(self.inner.shape.channels.get());
+    /// Asks for `renewal` of generation `generation`'s sound: whether the reader reads what nobody wants any more, so a read
+    /// that waits ends.
+    ///
+    /// The generation's sound is not over any more, whatever its old source said: the new one says so.
+    pub(crate) fn renew(&self, generation: u64, renewal: u64) -> bool {
+        let mut s = self.lock();
+        if s.generation != generation {
+            return false;
+        }
+        let drops = !s.renewals.in_time(s.taken, self.room_samples());
+        s.renewals.ask(renewal);
+        s.ended = false;
+        s.at_edge = false;
+        s.cut = false;
+        drop(s);
+        self.inner.room.notify_all();
+        drops
+    }
+
+    /// The reader begins `reading`: the number of the first sample it gives, for a renewal the next one the device takes.
+    pub(crate) fn begin(&self, reading: Reading) -> u64 {
+        let mut s = self.lock();
+        if reading.renewal == 0 || s.generation != reading.generation {
+            return 0;
+        }
+        let taken = s.taken;
+        s.renewals.begin(reading.renewal, taken);
+        taken
+    }
+
+    /// Whether the reader goes on with `reading`: false after a newer order, a later renewal that goes first, or a stop.
+    pub(crate) fn serves(&self, reading: Reading) -> bool {
+        self.lock().serves(reading, self.room_samples())
+    }
+
+    /// Where the renewal of generation `generation`'s sound stands; none while none is under way.
+    pub(crate) fn renewal(&self, generation: u64) -> Option<RenewalState> {
+        let s = self.lock();
+        (s.generation == generation && s.active && s.renewals.under_way()).then_some(if s.taken > 0 && s.values.is_empty() {
+            RenewalState::Late
+        } else {
+            RenewalState::Waiting
+        })
+    }
+
+    /// Waits until no renewal is under way, or until `timeout`: whether none is.
+    pub(crate) fn wait_renewed(&self, timeout: Duration) -> bool {
+        let is_under_way = |s: &FeedState| s.active && !s.stopped && s.renewals.under_way();
+        let (s, _) = self
+            .inner
+            .filled
+            .wait_timeout_while(self.lock(), timeout, |s| is_under_way(s))
+            .expect("the sound feed's lock is not poisoned");
+        !is_under_way(&s)
+    }
+
+    /// Adds `values` to the sound of `reading`, waiting for room: false when the reader drops the rest ([Self::serves]).
+    ///
+    /// The sound of a renewal waits beside the old one until it holds its fade and half of what the feed may hold, then it
+    /// takes over.
+    pub(crate) fn push(&self, reading: Reading, mut values: &[f32]) -> bool {
+        let channels = self.channels();
+        let (room_values, room) = (self.inner.room_values, self.room_samples());
+        let fade = self.inner.fades.renew;
+        let ready = fade.saturating_mul(channels).saturating_add(room_values / 2).min(room_values);
         let mut s = self.lock();
         while !values.is_empty() {
             s = self
                 .inner
                 .room
-                .wait_while(s, |s| !s.stopped && s.generation == generation && s.values.len() >= self.inner.room_values)
+                .wait_while(s, |s| {
+                    s.serves(reading, room) && !s.renewals.is_coming(reading.renewal) && s.values.len() >= room_values
+                })
                 .expect("the sound feed's lock is not poisoned");
-            if s.stopped || s.generation != generation {
+            if !s.serves(reading, room) {
                 return false;
             }
-            let room = (self.inner.room_values - s.values.len()) / channels * channels;
-            let n = room.max(channels).min(values.len());
-            let (now, rest) = values.split_at(n);
-            s.values.extend(now);
-            s.added += (n / channels) as u64;
-            values = rest;
+            if s.renewals.is_coming(reading.renewal) {
+                let taken = s.taken;
+                values = s.renewals.add(values, taken, (channels, room_values));
+                if s.renewals.values.len() >= ready {
+                    s.take_over((channels, fade), false);
+                }
+            } else {
+                values = s.add(values, (channels, room_values));
+            }
             self.inner.filled.notify_all();
         }
         true
@@ -331,31 +509,51 @@ impl SoundFeed {
         }
     }
 
-    /// Whether the feed holds half of what it may of generation `generation`, or all there is; true for another
-    /// generation, which nobody waits for.
+    /// Whether the feed holds half of what it may of generation `generation`, or all there is, and no renewal is under way;
+    /// true for another generation, which nobody waits for.
     pub(crate) fn is_half_full(&self, generation: u64) -> bool {
         let s = self.lock();
-        s.generation != generation || s.ended || s.at_edge || s.stopped || s.values.len() >= self.inner.room_values / 2
+        let is_filled = s.ended || s.at_edge || s.values.len() >= self.inner.room_values / 2;
+        s.generation != generation || s.stopped || (is_filled && !s.renewals.under_way())
     }
 
-    /// Marks the end of generation `generation`'s sound.
-    pub(crate) fn end(&self, generation: u64) {
-        let mut s = self.lock();
-        if s.generation == generation {
-            s.ended = true;
-        }
+    /// Marks the end of the sound of `reading`: a renewal takes over with what it has.
+    pub(crate) fn end(&self, reading: Reading) {
+        let mut s = self.whole(reading, true);
+        s.ended |= s.is_current(reading);
         drop(s);
         self.inner.filled.notify_all();
     }
 
-    /// Marks that generation `generation`'s reader read up to the live extent's end and waits for it to move on.
-    pub(crate) fn wait_at_edge(&self, generation: u64) {
+    /// Marks that the source of `reading` failed. The sound given so far plays out; a renewal that did not take over leaves
+    /// the old sound, which then dies away.
+    pub(crate) fn fail(&self, reading: Reading) {
         let mut s = self.lock();
-        if s.generation == generation {
-            s.at_edge = true;
+        if s.generation == reading.generation && s.renewals.is_coming(reading.renewal) {
+            s.renewals.give_up();
+            s.cut = true;
         }
+        s.ended |= s.is_current(reading);
         drop(s);
         self.inner.filled.notify_all();
+    }
+
+    /// Marks that the reader of `reading` read up to the live extent's end and waits for it to move on: a renewal takes over
+    /// with what it has.
+    pub(crate) fn wait_at_edge(&self, reading: Reading) {
+        let mut s = self.whole(reading, false);
+        s.at_edge |= s.is_current(reading);
+        drop(s);
+        self.inner.filled.notify_all();
+    }
+
+    /// The feed's state once the renewal of `reading`, if it is the one read, took over with all there is of it.
+    fn whole(&self, reading: Reading, ends: bool) -> MutexGuard<'_, FeedState> {
+        let mut s = self.lock();
+        if s.generation == reading.generation && s.renewals.is_coming(reading.renewal) {
+            s.take_over((self.channels(), self.inner.fades.renew), ends);
+        }
+        s
     }
 
     /// Whether holes in the sound are smoothed from now: at a live extent's end, not where play wraps or pauses.
@@ -363,9 +561,12 @@ impl SoundFeed {
         self.lock().smooths = smooths;
     }
 
-    /// The live extent's end moved: the reader reads on, so the feed no longer holds all there is.
-    pub(crate) fn edge_moved(&self) {
-        self.lock().at_edge = false;
+    /// The live extent's end moved, `edge` samples of the generation before it, none without an end: the reader reads on, so
+    /// the feed no longer holds all there is.
+    pub(crate) fn edge_moved(&self, edge: Option<u64>) {
+        let mut s = self.lock();
+        s.at_edge = false;
+        s.edge = edge;
     }
 
     /// Stops the feed for good: a waiting reader or device returns.
@@ -380,7 +581,7 @@ impl SoundFeed {
         FeedPosition {
             generation: s.generation,
             taken: s.taken,
-            added: s.added,
+            added: s.taken + (s.values.len() / self.channels()) as u64,
             ended: s.ended,
             at_edge: s.at_edge,
         }

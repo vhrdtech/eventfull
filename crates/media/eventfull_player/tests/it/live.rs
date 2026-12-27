@@ -31,7 +31,7 @@ fn shape() -> SoundShape {
 }
 
 /// A run being written from tick 0: what its writer covered so far (`Store::covered`), and whether it still writes.
-struct Run {
+pub struct Run {
     covered: AtomicI64,
     live: AtomicBool,
     /// A sample was asked past the covered ticks while the run was live.
@@ -39,7 +39,7 @@ struct Run {
 }
 
 impl Run {
-    fn new(covered: i64) -> Arc<Self> {
+    pub fn new(covered: i64) -> Arc<Self> {
         Arc::new(Self {
             covered: AtomicI64::new(covered),
             live: AtomicBool::new(true),
@@ -47,11 +47,11 @@ impl Run {
         })
     }
 
-    fn cover_to(&self, t: i64) {
+    pub fn cover_to(&self, t: i64) {
         self.covered.store(t, Ordering::Release);
     }
 
-    fn close(&self) {
+    pub fn close(&self) {
         self.live.store(false, Ordering::Release);
     }
 }
