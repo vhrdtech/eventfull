@@ -23,25 +23,61 @@
 //! stretches to [TimelineTrack::series_merge_with]: the layer's reach follows them.
 
 use std::ops::Range;
+use std::sync::{Arc, OnceLock};
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_time::{ClockMap, Rounding, Tick, TickSpan};
 use exact_units::Ratio64;
-use ww_tape::{ItemNum, Sample, SampleShape, SeriesGrid, SeriesStretch, SeriesTimeline};
+use ww_tape::{ItemNum, Sample, SampleShape, SeriesGrid, SeriesStretch, SeriesTimeline, TrackDefOwned};
 
 use crate::error::{Refused, StoreError};
 use crate::merge::Owned;
 use crate::parts::RunIndex;
 use crate::read::{ChainReader, SamplesRead, SeriesColumns, SummaryRead};
 use crate::sources::ProjectPieces;
-use crate::timeline::{Hole, HoleWhy, TimelineTrack, TrackState};
+use crate::timeline::{Hole, HoleWhy, Missing, TimelineTrack, TrackState};
 
-/// A layer's run's series track: its chain, kept open, and its stretches when the track was built.
+/// A layer's run's series track: its chain, kept open, and its stretches.
 pub(crate) struct SeriesAt {
     pub number: u32,
-    pub index: std::sync::Arc<RunIndex>,
+    pub index: Arc<RunIndex>,
     pub shape: SampleShape,
-    pub timeline: SeriesTimeline,
+    /// The ticks its samples take
+    pub extent: Option<TickSpan>,
+    /// Its stretches: read by the first merge where they take chunk heads, for a head lies in a block of the file of
+    /// its own and most tracks of a project are not drawn
+    timeline: OnceLock<SeriesTimeline>,
+}
+
+impl SeriesAt {
+    /// Of series `def` of track `track`, in the run opened as `index`. None where it does not read.
+    pub(crate) fn of(index: &Arc<RunIndex>, track: TrackId, def: &TrackDefOwned) -> Option<Self> {
+        let chain = index.reader.chain_of(track);
+        let shape = crate::series::series_shape(def)?;
+        let (extent, timeline) = match chain.series_ticks_before_heads(track).ok()? {
+            Some(extent) => (Some(extent), OnceLock::new()),
+            None => {
+                let (timeline, _) = chain.series_timeline(track).ok()?;
+                (series_extent(&timeline), OnceLock::from(timeline))
+            }
+        };
+        Some(Self {
+            number: def.number.get(),
+            index: Arc::clone(index),
+            shape,
+            extent,
+            timeline,
+        })
+    }
+
+    /// Its stretches. A read that fails is not kept: the next ask reads again.
+    fn timeline(&self, track: TrackId) -> Result<&SeriesTimeline, StoreError> {
+        if let Some(t) = self.timeline.get() {
+            return Ok(t);
+        }
+        let (read, _) = crate::files::away::whole(|| self.index.reader.chain_of(track).series_timeline(track))?;
+        Ok(self.timeline.get_or_init(|| read))
+    }
 }
 
 /// The ticks a series' samples take: its first sample's tick to one past its last's; None without samples.
@@ -192,14 +228,27 @@ impl SeriesMerge {
     }
 }
 
-/// The merge of `runs`' series over `owned`, each run's stretches from `timeline_of`.
-fn merge<'t>(track: &TimelineTrack, owned: &[Owned], timeline_of: impl Fn(usize) -> Option<&'t SeriesTimeline>) -> SeriesMerge {
+/// A run's stretches as a merge takes them.
+#[derive(Clone, Copy)]
+enum Stretches<'t> {
+    Of(&'t SeriesTimeline),
+    /// It gives none
+    None,
+    /// They don't read: its ticks are a hole
+    Unreadable,
+}
+
+/// The merge of `runs`' series over `owned`, each run's stretches from `timelines`, by its slot.
+fn merge(track: &TimelineTrack, owned: &[Owned], timelines: &[Stretches<'_>]) -> SeriesMerge {
     let runs = track.runs();
     let mut out = SeriesMerge::default();
     let mut source_of = Vec::with_capacity(runs.len());
     let mut placed_of: Vec<Option<Vec<Placed>>> = Vec::with_capacity(runs.len());
     for (slot, r) in runs.iter().enumerate() {
-        let t = timeline_of(slot).filter(|_| r.state.reads());
+        let t = match timelines.get(slot) {
+            Some(Stretches::Of(t)) if r.state.reads() => Some(*t),
+            _ => None,
+        };
         let p = t.map(|t| placed(t, r.route().map(AsRef::as_ref)));
         let source = t.map(|t| {
             out.sources.push(SeriesSource {
@@ -217,7 +266,12 @@ fn merge<'t>(track: &TimelineTrack, owned: &[Owned], timeline_of: impl Fn(usize)
     let mut last_owner: Option<(TickSpan, Option<usize>)> = None;
     for o in owned {
         let Some(r) = runs.get(o.run) else { continue };
-        if let TrackState::Missing(m) = r.state {
+        let missing = match (r.state, timelines.get(o.run)) {
+            (TrackState::Missing(m), _) => Some(m),
+            (_, Some(Stretches::Unreadable)) => Some(Missing::Unreadable),
+            _ => None,
+        };
+        if let Some(m) = missing {
             out.holes.push(Hole { layer: r.run, run: r.run, span: o.span, why: HoleWhy::Missing(m) });
             last_owner = Some((o.span, None));
             continue;
@@ -302,9 +356,18 @@ impl TimelineTrack {
             let r = runs.get(slot)?;
             fresh.iter().find(|(run, _)| *run == r.run).map(|(_, t)| *t)
         };
-        let timeline_of = |slot: usize| fresh_of(slot).or_else(|| runs.get(slot)?.series.as_ref().map(|s| &s.timeline));
+        let mut timelines = Vec::with_capacity(runs.len());
+        for (slot, r) in runs.iter().enumerate() {
+            let read = fresh_of(slot).map(Ok).or_else(|| Some(r.series.as_ref()?.timeline(self.id)));
+            timelines.push(match read {
+                Some(Ok(t)) => Stretches::Of(t),
+                Some(Err(e)) if e.is_away() => return Err(e),
+                Some(Err(_)) => Stretches::Unreadable,
+                None => Stretches::None,
+            });
+        }
         if fresh.is_empty() {
-            return Ok(merge(self, self.owned(), timeline_of));
+            return Ok(merge(self, self.owned(), &timelines));
         }
         // on the track's clock, as the layers' reaches are
         let on_track = |run: RunId, span: TickSpan| match self.run_at(run).and_then(|r| r.route()) {
@@ -313,7 +376,7 @@ impl TimelineTrack {
         };
         let extents: Vec<(RunId, Option<TickSpan>)> =
             fresh.iter().map(|(run, t)| (*run, series_extent(t).and_then(|s| on_track(*run, s)))).collect();
-        Ok(merge(self, &self.owned_with(&extents), timeline_of))
+        Ok(merge(self, &self.owned_with(&extents), &timelines))
     }
 
     /// The chain of `run`'s series of this track, as the track opened it; None for a run giving none.

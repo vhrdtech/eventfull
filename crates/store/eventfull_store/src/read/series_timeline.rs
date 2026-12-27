@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use eventfull_core::TrackId;
+use eventfull_time::{Tick, TickSpan};
 use ww_tape::{ChunkHead, GridFollow, ItemNum, SeriesGrid, SeriesTimeline, StretchRow};
 
 use super::{ChainReader, ChunkParsed, ChunkRef, Damage};
@@ -105,6 +106,33 @@ fn push_stretches(timeline: &mut SeriesTimeline, rows: &[StretchRow]) -> bool {
 }
 
 impl<P: PieceSources> ChainReader<P> {
+    /// The ticks the samples of series track `track` take, by its index entries, where its timeline is yet to read chunk
+    /// heads: all its chunks lie in closed pieces, one of which states no stretches. None elsewhere, as the timeline
+    /// then costs no more. A chunk whose head turns out not to read counts by its entry.
+    pub(crate) fn series_ticks_before_heads(&self, track: TrackId) -> Result<Option<TickSpan>, StoreError> {
+        let held = self.chunks.get(&track.0).is_some_and(|c| c.last().is_some()) || self.open.contains_key(&track);
+        let Some(list) = self.paged.get(&track.0).filter(|_| !held) else {
+            return Ok(None);
+        };
+        let is_built = self.timelines.held("no panic holds the timelines").contains_key(&track);
+        if is_built || list.pieces().iter().all(|p| p.stretches.is_some()) {
+            return Ok(None);
+        }
+        let mut ends: Option<(ChunkRef, ChunkRef)> = None;
+        for n in 0..list.pieces().len() {
+            for c in self.piece_chunks(track.0, list, n)? {
+                let (first, last) = ends.get_or_insert((c, c));
+                if c.first_item < first.first_item {
+                    *first = c;
+                }
+                if c.end_item() > last.end_item() {
+                    *last = c;
+                }
+            }
+        }
+        Ok(ends.and_then(|(a, b)| TickSpan::new(Tick(a.first_tick), Tick(b.last_tick.saturating_add(1)))))
+    }
+
     /// The timeline of series track `track` up to sample `end`: of every chunk starting before it, and of the paged
     /// pieces whose first chunk does. A chunk's grid is judged against the chunks before it, back to the track's first,
     /// so a read of a range takes the stretches of the pieces before the range's end, and the entries and heads of the

@@ -63,7 +63,7 @@ use crate::read::{Damage, EventItem};
 use crate::store::Inner;
 use crate::store::{backfill_of, run_of};
 use crate::sync::Guarded;
-use crate::timeline_series::{SeriesAt, series_extent};
+use crate::timeline_series::SeriesAt;
 use crate::write::backfill_run;
 
 /// Most backfill runs below a run that a read follows. A run written now has at most one; v0.10.x gave a backfill
@@ -357,7 +357,7 @@ impl RunAt {
     /// The span the run's items of the track take on the track's clock: of every source together, and the stretches
     /// a memory bound dropped.
     pub(crate) fn extent(&self) -> Option<TickSpan> {
-        let series = self.series.as_ref().and_then(|s| series_extent(&s.timeline));
+        let series = self.series.as_ref().and_then(|s| s.extent);
         let own = self.sources.iter().filter_map(Source::extent).chain(series).chain(self.grid).reduce(TickSpan::hull);
         let own = match self.route() {
             Some(m) => own.and_then(|s| crate::placed::span_on(m, s)),
@@ -1271,16 +1271,9 @@ impl Timeline {
         if matches!(def.kind, TrackKindOwned::Series(_)) {
             // a series has no backfill run: its layer's run gives it, from its chain, kept open
             if at.series.is_none() {
-                match (chain.series_timeline(track), crate::series::series_shape(def)) {
-                    (Ok((timeline, _)), Some(shape)) => {
-                        at.series = Some(SeriesAt {
-                            number: def.number.get(),
-                            index: Arc::clone(index),
-                            shape,
-                            timeline,
-                        });
-                    }
-                    _ => at.state = TrackState::Missing(Missing::Unreadable),
+                match SeriesAt::of(index, track, def) {
+                    Some(series) => at.series = Some(series),
+                    None => at.state = TrackState::Missing(Missing::Unreadable),
                 }
             }
             return;
