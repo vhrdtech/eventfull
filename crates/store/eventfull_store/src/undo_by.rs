@@ -69,7 +69,7 @@ impl ProjectFile {
 
     fn step_by(&self, actor: Actor, over: UndoKinds, next: Next, nothing: Refused) -> Result<Undone, StoreError> {
         // where no entry held is next, those before the slots of the open are read first
-        self.inner().ask_history(|m| next(m, actor.id, over));
+        self.inner().history_unless(|m| next(m, actor.id, over))?;
         let mut chosen = None;
         let made = self.call_made_as(actor, |model, _| -> Result<CallOwned, Refused> {
             let UndoStep { call, edit, stepped_over } = next(model, actor.id, over).ok_or(nothing)?;

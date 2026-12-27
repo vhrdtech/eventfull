@@ -1139,6 +1139,11 @@ impl<P: PieceSources> ChainReader<P> {
         &self.unread
     }
 
+    /// Why the first of [Self::unread] did not open, taken out of them.
+    pub(crate) fn take_unread(&mut self) -> Option<StoreError> {
+        (!self.unread.is_empty()).then(|| self.unread.remove(0).1)
+    }
+
     /// The chain's sources.
     pub fn sources(&self) -> &P {
         &self.sources

@@ -282,9 +282,8 @@ struct Written {
     tail: gather::Tail,
     /// Tracks of runs closed before this open that only their stream files define
     only_in_streams: stream_tracks::OnlyInStreams,
-    /// The entries before the slots the model started from are not read any more ([history]): they don't give its state,
-    /// or a cut ended the undo history
-    history_ended: bool,
+    /// What is known of the entries before the slots the model started from
+    history: history::History,
 }
 
 /// An open project file, written by this process; see the [module docs](self). Its runs' writers share it.
@@ -323,6 +322,8 @@ pub(crate) struct ProjectInner {
     /// None in a project open to read
     tracks: Option<EntryTracks>,
     written: Mutex<Written>,
+    /// Held by who reads the entries before the slots ([history]), taken before the writer and the model
+    reading_history: Mutex<()>,
     /// Entries applied since the open, read without the model's lock
     version: std::sync::atomic::AtomicU64,
     /// Compacts made since the open ([compact])
@@ -724,6 +725,7 @@ impl ProjectFile {
     /// [ProjectFile::call] made by `actor` instead of the open's: a widget's edits under its own actor, an agent's
     /// through the host that writes the project. Its entry names `actor`, and so do the hook and the undo stack.
     pub fn call_as(&self, actor: Actor, call: CallOwned) -> Result<EntryRef, StoreError> {
+        self.inner.history_before(&call)?;
         self.inner.call_checked(actor, |_| Ok(call))
     }
 
@@ -738,6 +740,7 @@ impl ProjectFile {
         refuse: impl FnOnce(&CallOwned) -> Result<(), StoreError>,
     ) -> Result<EntryRef, StoreError> {
         let actor = actor.unwrap_or(self.inner.options.actor);
+        self.inner.history_before(&call)?;
         self.inner.call_picked(actor, names, |_, _| refuse(&call).map(|()| call))?
     }
 
@@ -775,7 +778,7 @@ impl ProjectFile {
     /// [ProjectFile::undo] of `actor`'s newest edit, made by `actor`.
     pub fn undo_as(&self, actor: Actor) -> Result<EntryRef, StoreError> {
         // the entries before the slots of the open are read first when none held is to undo
-        self.undo_next_of(actor);
+        self.inner.history_unless(|m| m.undo_next(actor.id))?;
         self.inner.call_checked(actor, |m| m.undo_next(actor.id).ok_or(Refused::NothingToUndo))
     }
 
@@ -787,7 +790,7 @@ impl ProjectFile {
 
     /// [ProjectFile::redo] of `actor`'s newest undo, made by `actor`.
     pub fn redo_as(&self, actor: Actor) -> Result<EntryRef, StoreError> {
-        self.redo_next_of(actor);
+        self.inner.history_unless(|m| m.redo_next(actor.id))?;
         self.inner.call_checked(actor, |m| m.redo_next(actor.id).ok_or(Refused::NothingToRedo))
     }
 
@@ -1084,8 +1087,9 @@ impl ProjectInner {
                 fresh: BTreeSet::new(),
                 tail: gather::Tail::default(),
                 only_in_streams: stream_tracks::OnlyInStreams::new(),
-                history_ended: false,
+                history: history::History::default(),
             }),
+            reading_history: Mutex::default(),
             version: std::sync::atomic::AtomicU64::new(0),
             compacts: std::sync::atomic::AtomicU64::new(0),
             lost: Mutex::default(),
@@ -1255,8 +1259,9 @@ impl ProjectInner {
                 fresh: BTreeSet::new(),
                 tail: gather::Tail::default(),
                 only_in_streams: stream_tracks::OnlyInStreams::new(),
-                history_ended: false,
+                history: history::History::default(),
             }),
+            reading_history: Mutex::default(),
             version: std::sync::atomic::AtomicU64::new(0),
             compacts: std::sync::atomic::AtomicU64::new(0),
             lost: Mutex::default(),
@@ -1462,6 +1467,7 @@ impl ProjectInner {
     /// changes and writes nothing. The first call of an open writes the open's
     /// [Opened](eventfull_core::Call::Opened) entry before it.
     pub(crate) fn call(&self, call: CallOwned) -> Result<EntryRef, StoreError> {
+        self.history_before(&call)?;
         // held until the entry is placed: a close waits for it
         let mux = self.mux()?;
         let mut w = self.lock();
@@ -1493,7 +1499,7 @@ impl ProjectInner {
             CallOwned::PutBlob(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "Store::put_attachment" })),
             _ => {}
         }
-        self.history_for(w, &call)?;
+        self.history_for(mux, w, &call)?;
         w.model.check_attachments(&call).map_err(StoreError::Project)?;
         let copies = self.attachments_to_copy(mux, w, actor, &call)?;
         if copies.is_empty() {
@@ -1650,7 +1656,7 @@ impl ProjectInner {
         if w.slots.is_some() {
             // the undo history ends with a cut that was asked for, for as long as this open lasts
             w.model = w.model.compacted();
-            w.history_ended = true;
+            w.history = history::History::Ended;
         }
         Ok(())
     }
