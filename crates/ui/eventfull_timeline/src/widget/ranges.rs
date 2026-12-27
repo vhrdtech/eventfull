@@ -3,8 +3,8 @@
 use eventfull_store::{LaneTrack, Store, Tracks};
 use eventfull_view::series::{Extents, RangeRule, ValueAxisState};
 
-use super::list::LaneAsk;
-use super::reads::Readers;
+use crate::lane::layout::LaneAsk;
+use crate::lane::reads::Readers;
 
 /// A shared value range of a request: an overlay lane's host and which of its two ranges.
 pub(crate) type RangeKey = (LaneTrack, u8);

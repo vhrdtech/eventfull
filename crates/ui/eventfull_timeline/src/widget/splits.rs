@@ -17,8 +17,8 @@ use eventfull_view::packets::LaneLook;
 use eventfull_view::{LaneDef, LayoutOwned};
 use ww_tape::TrackDefOwned;
 
-use super::list::DecodersRef;
-use super::reads::Readers;
+use crate::lane::layout::DecodersRef;
+use crate::lane::reads::Readers;
 
 /// The numbers in the items of track `def`, of a run `described`, that draw as graphs; none where a decoder of the host's
 /// shows the items its own way.

@@ -11,8 +11,8 @@ use eventfull_view::tape::{Tape, TapeEnds};
 use eventfull_view::unrecorded::along;
 
 use super::Timeline;
-use super::reads::{Reach, Readers};
-use super::routes::Routes;
+use crate::lane::reads::{Reach, Readers};
+use crate::lane::routes::Routes;
 
 /// The tape found last, and whether it is due again.
 #[derive(Debug, Default)]

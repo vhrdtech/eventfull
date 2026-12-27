@@ -19,6 +19,7 @@ pub mod icons;
 pub mod input;
 mod inspector;
 pub mod kept;
+pub mod lane;
 pub mod lane_view;
 pub mod overlay;
 pub mod packets;

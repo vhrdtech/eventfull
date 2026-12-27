@@ -21,7 +21,7 @@ use eventfull_view::{Orientation, TimeAxis, ViewState};
 
 use super::Timeline;
 use super::lane_id::LaneId;
-use super::routes::Routes;
+use crate::lane::routes::Routes;
 use crate::theme::Theme;
 use crate::window;
 

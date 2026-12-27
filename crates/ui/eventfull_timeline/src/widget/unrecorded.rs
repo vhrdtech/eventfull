@@ -14,8 +14,8 @@ use eventfull_view::unrecorded::{Recorded, UnrecordedMark};
 
 use super::Timeline;
 use super::list::Request;
-use super::reads::Readers;
-use super::routes::Routes;
+use crate::lane::reads::Readers;
+use crate::lane::routes::Routes;
 
 /// What the runs of a lane recorded and the stretches between, refilled per lane (TL-277).
 pub(crate) type UnrecordedScratch = (Vec<Recorded>, Vec<TickSpan>);

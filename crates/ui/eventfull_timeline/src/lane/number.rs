@@ -12,7 +12,8 @@ use eventfull_view::events::{EventLayer, EventLayers};
 use eventfull_view::series::{Between, Channels, DisplayUnit, ItemNumbers, RangeRule, SeriesLaneInput, ValueAxisState, layout_items_into};
 use eventfull_view::{LaneMap, TimeAxis};
 
-use super::{Common, LaneAsk, LaneBody, LaneError, LayerBins, Readers, around_damage, run_end};
+use super::layout::{Common, LaneAsk, LaneBody, LayerBins, around_damage, run_end};
+use super::reads::{LaneError, Readers};
 
 /// Lays out the graph of the number `field`, `across_px` thick, into `body`, what was read of it kept in `bins`: on the
 /// range `value` where it shares one, the run a person peeks at alone where they do. What a property or a state last told

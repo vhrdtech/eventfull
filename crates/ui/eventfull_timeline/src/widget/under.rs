@@ -13,7 +13,7 @@ use eventfull_view::series::{Lane, SeriesLane};
 use eventfull_view::{Orientation, Sweep, TimeAxis, Viewport};
 
 use super::Timeline;
-use super::list::LaneBody;
+use crate::lane::layout::LaneBody;
 
 /// How many items of one track [Timeline::under_area] tells, the first along time; [UnderTrack::left_out] counts the rest.
 pub const UNDER_ITEMS_MAX: usize = 64;

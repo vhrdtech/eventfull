@@ -13,7 +13,7 @@ use eventfull_time::{Clock, ClockKey, ClockMap, Tick};
 use eventfull_view::frames::{FrameSource, PictureLane, PictureLaneInput};
 use eventfull_view::{LaneMap, Orientation, TimeAxis};
 
-use super::reads::LaneError;
+use crate::lane::reads::LaneError;
 
 /// What the list's layout found for a picture lane: the frames' clock and its route to the axis' clock.
 #[derive(Debug, Clone)]

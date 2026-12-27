@@ -9,7 +9,7 @@ use eventfull_view::series::SeriesLane;
 use eventfull_view::{TimeAxis, ViewState};
 
 use super::Timeline;
-use super::list::{LaneAsk, LaneBody};
+use crate::lane::layout::{LaneAsk, LaneBody};
 
 /// What the pointer reads on a lane of values: its track and the card.
 pub(super) type LanePointed = (LaneTrack, LaneCard);

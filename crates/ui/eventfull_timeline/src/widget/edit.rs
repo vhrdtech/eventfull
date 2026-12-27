@@ -23,8 +23,8 @@ use eventfull_view::edit::{
 };
 use eventfull_view::{Orientation, TimeAxis, ViewState};
 
-use super::list::LaneBody;
 use crate::frame::{Frame, PixelGrid};
+use crate::lane::layout::LaneBody;
 use crate::theme::Theme;
 
 /// Points either side of a tick item that take a press, and the width of a span's end handles.

@@ -19,10 +19,11 @@ use eventfull_view::lineage::Lineage;
 use eventfull_view::{IdleMode, Spans};
 use ww_tape::{ItemsOwned, TrackDefOwned};
 
-use super::glyphs::Glyphs;
-use super::list::{DecodersRef, LaneBody, Request, lay_out_alone};
-use super::reads::{Edge, LaneError, Readers, Runs};
+use super::list::Request;
 use crate::inspector::read::{Reader, Reading};
+use crate::lane::glyphs::Glyphs;
+use crate::lane::layout::{DecodersRef, LaneBody, lay_out_alone};
+use crate::lane::reads::{Edge, LaneError, Readers, Runs};
 
 /// The size of the picture in an info window, in points.
 pub(crate) const PICTURE_PX: (f32, f32) = (432.0, 72.0);

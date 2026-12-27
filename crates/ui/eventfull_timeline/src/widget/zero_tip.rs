@@ -5,8 +5,8 @@ use eventfull_view::TimeAxis;
 use eventfull_view::arrange::{Arrangement, Hit};
 
 use super::Timeline;
-use super::list::LaneBody;
 use crate::frame::{Frame, PixelGrid};
+use crate::lane::layout::LaneBody;
 use crate::lane_view::ViewHit;
 use crate::theme::Theme;
 use crate::zero::{ZERO_OUTSIDE, row_at};

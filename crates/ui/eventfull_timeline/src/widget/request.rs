@@ -7,7 +7,8 @@ use egui::FontId;
 use eventfull_time::Clock;
 use eventfull_view::{IdleMode, Orientation, Spans, Window};
 
-use super::list::{DecodersRef, FoldingRef, Request};
+use super::list::{FoldingRef, Request};
+use crate::lane::layout::DecodersRef;
 
 impl Request {
     /// No lanes yet, `window` on `clock` with the idle stretches `folding` folded as `idle` says, time across.

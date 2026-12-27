@@ -17,7 +17,7 @@ use eventfull_view::holes::hole_at;
 use eventfull_view::series::SeriesLane;
 use eventfull_view::unrecorded::UnrecordedMark;
 
-use super::list::LaneBody;
+use crate::lane::layout::LaneBody;
 use crate::scale_texts::texts_with_room;
 use crate::surface::Layer;
 use crate::theme::Theme;
