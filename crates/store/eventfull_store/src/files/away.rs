@@ -104,12 +104,12 @@ struct Met {
     quiet: bool,
 }
 
+// spirit-level: allow(static-interior-mutability) what the thread's reads met; taken by [met] alone, and never outlives the read it is asked around
 thread_local! {
-    // spirit-level: allow(static-interior-mutability) what the thread's reads met; taken by [met] alone, and never outlives the read it is asked around
     static MET: RefCell<Met> = const { RefCell::new(Met { first: None, quiet: false }) };
 }
 
-/// Note that a read on this thread met bytes that are away.
+/// Keep that a read on this thread met bytes that are away.
 fn note(away: impl FnOnce() -> Away, missed: Missed) {
     let said = MET.with_borrow_mut(|m| {
         if !m.quiet {

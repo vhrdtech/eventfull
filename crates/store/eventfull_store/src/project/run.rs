@@ -600,6 +600,7 @@ impl TrackOut {
         handle.put(ticks, item).map_err(StoreError::Mux)?;
         *current = Some(item.to_vec());
         self.project.trim_memory()?;
+        self.project.place_puts()?;
         Ok(true)
     }
 
@@ -614,7 +615,8 @@ impl TrackOut {
             None => handle.delete_key(ticks, key),
         };
         sent.and_then(|_| handle.flush()).map_err(keyed_refusal)?;
-        self.project.trim_memory()
+        self.project.trim_memory()?;
+        self.project.place_puts()
     }
 
     /// The summary leaves of an events chunk of items `starts`, `ends`, `flags`, taken from the track's runs; None for a
@@ -669,6 +671,7 @@ impl TrackOut {
             let items = u64::from(head.count);
             ring.placed(at.piece, (self.run, head.track_id.get()), (head.first_tick, head.last_tick), items)?;
         }
+        self.project.place_puts()?;
         self.project.write_evicted()?;
         if let Some(bound) = self.project.shared_bound() {
             bound.enforce()?;

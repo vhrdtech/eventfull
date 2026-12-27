@@ -36,6 +36,7 @@ mod cursor;
 mod ease;
 mod edges;
 mod lane_digits;
+mod moved;
 mod of_items;
 mod range;
 pub(crate) mod read;

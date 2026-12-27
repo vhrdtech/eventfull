@@ -29,7 +29,7 @@ pub struct LanePoint {
     pub tick: Tick,
     /// The value in the lane's unit; none in a gap and for an item that is no number.
     pub value: Option<f64>,
-    /// The value with its unit as the lane writes it, `0.482 A`; in a gap why none is there.
+    /// The value with its unit as the lane writes it, `0.482 A`, or its [name](super::SmallLane::words); in a gap why none is there.
     pub text: String,
 }
 
@@ -40,7 +40,7 @@ pub struct Extremes {
     pub lowest: f64,
     /// The highest, in the lane's unit.
     pub highest: f64,
-    /// Both with their unit as the lane writes them: `0.12 to 0.48 A`.
+    /// Both with their unit as the lane writes them, `0.12 to 0.48 A`, or by their [names](super::SmallLane::words).
     pub text: String,
 }
 
@@ -49,9 +49,9 @@ pub struct Extremes {
 pub enum LaneState {
     /// Its track has no value yet, or the store has no such track.
     Waiting,
-    /// It shows values up to now.
+    /// It shows values up to now, or up to where its writer last said it is, a moment ago.
     Live,
-    /// Its newest value is old: a gap goes on since.
+    /// Its newest value is old: a gap goes on since, or nobody said for a while that it still holds.
     Quiet,
     /// The items have no field of the path asked for.
     NoField,

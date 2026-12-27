@@ -83,11 +83,9 @@ fn a_packet_track_of_another_pc_is_read_in_place() {
     let (store, bell) = open("at-once");
     home.shut();
     let view = ReadView::new();
-    let opened = view.read(|| TrackFile::open(&store, run, video.packets_id()));
-    assert!(
-        matches!(opened, Err(PacketTrackError::Store(StoreError::NotHere(_)))),
-        "no byte of the track is here"
-    );
+    // the opening read the file's ends, for its clocks: the track may open, its packets are not here
+    let all = view.read(|| packets(&mut TrackFile::open(&store, run, video.packets_id())?));
+    assert!(matches!(all, Err(PacketTrackError::Store(StoreError::NotHere(_)))), "the packets are not here");
     home.open_gate();
     let mut file = bell.until(|| here(view.read(|| TrackFile::open(&store, run, video.packets_id()))));
     let got = bell.until(|| here(view.read(|| packets(&mut file))));

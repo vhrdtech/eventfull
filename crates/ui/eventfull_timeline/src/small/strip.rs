@@ -6,6 +6,7 @@ use eventfull_time::Tick;
 use eventfull_view::series::{Digits, DigitsFrom, DisplayUnit, LaneDigits, ValueRange};
 
 use super::Extremes;
+use super::names::Names;
 use crate::theme::Theme;
 
 /// Between the body and the strip, in points.
@@ -23,6 +24,8 @@ pub(super) struct Strip {
     wide_at: Option<Tick>,
     lowest: String,
     highest: String,
+    /// Both in one row.
+    both: String,
 }
 
 /// Where the parts of a lane lie.
@@ -99,47 +102,53 @@ impl Strip {
     }
 
     /// Takes the lowest and highest value, on a lane over `range` in `unit`, in a frame at `at` whose window spans `ticks`.
-    /// The strip gives up width only once no number needed it for a whole span.
+    /// A value with a name is said by it. The strip gives up width only once nothing needed it for a whole span.
     pub(super) fn take(
         &mut self,
         (painter, theme): (&Painter, &Theme),
         (lowest, highest): (f64, f64),
-        (range, unit): (ValueRange, DisplayUnit<'_>),
+        (range, unit, names): (ValueRange, DisplayUnit<'_>, Names<'_>),
         (height, at, ticks): (f32, Tick, i64),
     ) -> Extremes {
         let digits = LaneDigits::of_lane(range, (Digits::DEFAULT.get(), DigitsFrom::Span), unit);
-        let (low, high) = (digits.value_text(lowest, unit), digits.value_text(highest, unit));
-        let has_unit = !unit.is_empty();
         let font = theme.tick_font();
-        let widest = widest(&high, unit);
         let of = |text: &str| width(painter, text.to_owned(), font.clone());
-        let line = line_px(painter, theme);
-        let needed = match rows(height, line) {
-            Rows::Two => of(&low).max(of(&high)).max(of(&widest)),
-            Rows::One => {
-                let number = of(number(&low, has_unit)).max(of(number(&widest, has_unit)));
-                number + of(TO) + of(&high).max(of(&widest))
+        let (low_name, high_name) = (names.of(lowest), names.of(highest));
+        let numbers = [(lowest, low_name), (highest, high_name)].into_iter().filter(|(_, name)| name.is_none());
+        // the room of each value alone, and of the lower one where the unit stands once behind both
+        let (mut alone, mut before) = (names.all().map(of).fold(0.0, f32::max), 0.0_f32);
+        // where one of the two may be a name, the other keeps its unit
+        let has_one_unit = !unit.is_empty() && names.all().next().is_none();
+        for (value, _) in numbers {
+            let text = digits.value_text(value, unit);
+            for text in [widest(&text, unit), text] {
+                alone = alone.max(of(&text));
+                before = before.max(of(number(&text, has_one_unit)));
             }
+        }
+        let needed = match rows(height, line_px(painter, theme)) {
+            Rows::Two => alone,
+            Rows::One if has_one_unit => before + of(TO) + alone,
+            Rows::One => alone + of(TO) + alone,
         };
         let is_over = self.wide_at.is_none_or(|t| at.0.saturating_sub(t.0) > ticks || at < t);
         if needed >= self.width_px || is_over {
             (self.width_px, self.wide_at) = (needed, Some(at));
         }
-        self.lowest.clear();
-        self.lowest.push_str(low.trim());
-        self.highest.clear();
-        self.highest.push_str(high.trim());
-        Extremes {
-            lowest,
-            highest,
-            text: format!("{}{TO}{}", number(&self.lowest, has_unit), self.highest),
-        }
+        let say = |value, name: Option<&str>| {
+            let written = || digits.value_text(value, unit).trim().to_owned();
+            name.map_or_else(written, str::to_owned)
+        };
+        (self.lowest, self.highest) = (say(lowest, low_name), say(highest, high_name));
+        self.both = format!("{}{TO}{}", number(&self.lowest, has_one_unit), self.highest);
+        Extremes { lowest, highest, text: self.both.clone() }
     }
 
     /// Says nothing, its width kept: the window shows no value now.
     pub(super) fn clear(&mut self) {
         self.lowest.clear();
         self.highest.clear();
+        self.both.clear();
     }
 
     /// Draws the two values in the strip of `room`.
@@ -154,10 +163,7 @@ impl Strip {
                 painter.text(r.right_bottom(), Align2::RIGHT_BOTTOM, &self.lowest, font, ink);
             }
             Rows::One => {
-                // a number without a unit has no space to end at
-                let has_unit = self.highest.contains(' ');
-                let text = format!("{}{TO}{}", number(&self.lowest, has_unit), self.highest);
-                painter.text(r.right_center(), Align2::RIGHT_CENTER, text, font, ink);
+                painter.text(r.right_center(), Align2::RIGHT_CENTER, &self.both, font, ink);
             }
         }
     }

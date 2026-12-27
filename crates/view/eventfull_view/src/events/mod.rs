@@ -34,6 +34,7 @@ mod labels;
 mod layer_reads;
 mod layers;
 pub(crate) mod merge;
+mod moved;
 mod pointed;
 mod read;
 mod rows;

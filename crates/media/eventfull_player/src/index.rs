@@ -49,6 +49,14 @@ pub(crate) fn extent_of(index: &dyn FrameIndex) -> Option<TickSpan> {
     TickSpan::new(first.span.start(), last.span.end())
 }
 
+/// [extent_of] from what the index holds in memory; none while it reads either end.
+pub(crate) fn extent_known(index: &dyn FrameIndex) -> Option<TickSpan> {
+    let (Poll::Ready(Some(first)), Poll::Ready(Some(last))) = (index.poll_key(0), index.poll_frame(index.len().checked_sub(1)?)) else {
+        return None;
+    };
+    TickSpan::new(first.start, last.span.end())
+}
+
 /// The extent from what the index holds in memory, for the UI's thread: frame 0's start as key 0's, the last frame's
 /// end; `opened`'s end where the index is reading either.
 pub(crate) fn extent_held(index: &dyn FrameIndex, opened: TickSpan) -> TickSpan {

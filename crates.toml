@@ -299,6 +299,7 @@ eventfull_packets = { layer = "media", desc = "Media packets on tape: the packet
 eventfull_player = { layer = "media", desc = "A media player for eventfull: decode ahead on threads, the sound device as the clock, seek, scrub, J/K/L speeds, reverse", deps = [
     "eventfull_picture",
     "eventfull_sound",
+    "eventfull_store",
     "eventfull_time",
     "eventfull_view",
 ] }

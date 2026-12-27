@@ -34,6 +34,11 @@ impl TapeFinder {
         self.due |= moved || self.waiting || changes.iter().any(|c| !matches!(c, Change::Track { .. } | Change::Covered { .. }));
     }
 
+    /// Has the tape found again: a read of the last look lacked bytes of another PC that came since.
+    pub(crate) fn again(&mut self) {
+        self.due = true;
+    }
+
     /// The tape on the view's clock `to`, found again after a change; none while no run holds anything. A track
     /// without a map to that clock is left out: it draws on an axis of its own.
     pub(crate) fn find(

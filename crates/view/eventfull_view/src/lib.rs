@@ -65,7 +65,9 @@ pub mod absence;
 pub mod alone;
 pub mod amount;
 pub mod arrange;
+pub mod away;
 mod axis;
+mod axis_move;
 pub mod card;
 pub mod card_place;
 pub mod clips;
@@ -136,6 +138,7 @@ ww_api::source_bundle!();
 pub use axis::{
     FOLD_ALONG_PX, FOLD_MIN_PX, FOLD_RAMP_PX, FOLD_SHARE_MAX, FOLD_STRETCH_MAX, Fold, FoldOptions, IdleMode, Orientation, Piece, TimeAxis,
 };
+pub use axis_move::AxisMove;
 pub use command::{
     ArgKind, CARD_ACTS_MAX, COMMANDS, CardAct, Command, CommandArg, CommandEnv, CommandError, CommandHistory, CommandSpec, Direction,
     HISTORY_MAX, apply,

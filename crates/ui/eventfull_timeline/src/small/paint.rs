@@ -73,6 +73,9 @@ pub(super) fn graph(
         };
         cut::show(ui, &paint_lane(&inside, provider, theme, &surface));
     }
+    if let Some(lacking) = &memory.lacking {
+        crate::away::paint(&inside, (room.body, Orientation::Horizontal), theme, lacking);
+    }
     limit(&inside, theme, room.body, (lane, memory));
     if let Some(along) = memory.pointed.and_then(|tick| memory.along(tick)) {
         let x = room.body.left() + along as f32;
@@ -90,6 +93,14 @@ fn limit(painter: &Painter, theme: &Theme, body: Rect, (lane, memory): (&SmallLa
     let line = [pos2(body.left(), y), pos2(body.right(), y)];
     let (dash, gap) = LIMIT_DASH_PX;
     painter.extend(Shape::dashed_line(&line, Stroke::new(theme.sizes.hairline_px, theme.colors.warn), dash, gap));
+}
+
+/// What `memory` says in place of its graph: before its first value that its bytes are on another PC, else [words].
+pub(super) fn instead(memory: &Memory, field: Option<&str>) -> Option<String> {
+    match (&memory.state, &memory.lacking) {
+        (LaneState::Waiting, Some(lacking)) => Some(eventfull_view::away::words(lacking.why).to_owned()),
+        (state, _) => words(state, field),
+    }
 }
 
 /// What a lane without a graph says; none for one that has one.
@@ -126,8 +137,8 @@ pub(super) fn focus(painter: &Painter, theme: &Theme, response: &Response) {
     }
 }
 
-/// The lines of the card at the pointer: the value and its age, then what the lane has no room for.
-pub(super) fn card_lines(memory: &Memory, (now, why_not_shown): (Option<Tick>, Option<String>)) -> Vec<String> {
+/// The lines of the card at the pointer: the value and its age, `about` under it, then what the lane has no room for.
+pub(super) fn card_lines(memory: &Memory, (now, why_not_shown): (Option<Tick>, Option<String>), about: Option<&str>) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some(p) = &memory.pointer {
         let age = now.map(|now| points::age(memory.clock(), (p.tick, now), memory.s_per_px())).unwrap_or_default();
@@ -137,6 +148,7 @@ pub(super) fn card_lines(memory: &Memory, (now, why_not_shown): (Option<Tick>, O
             (None, false) => p.text.clone(),
             (None, true) => age,
         });
+        lines.extend(about.map(str::to_owned));
     }
     if let Some(extremes) = memory.extremes.as_ref().filter(|_| !memory.room.has_numbers) {
         lines.push(extremes.text.clone());

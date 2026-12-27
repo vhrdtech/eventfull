@@ -487,7 +487,7 @@ fn a_linked_view_goes_on_between_two_calls_of_the_player() {
     assert_eq!((head.at, head.moves), (view.cursor(), false), "paused: where the player stands");
 }
 
-fn view_of_media() -> ViewState {
+pub(crate) fn view_of_media() -> ViewState {
     let clock =
         Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Free, Rate::new(Magnitude::pow10(9)), "media".to_owned()).expect("valid");
     let window = Window::new(AxisAnchor::new(ClockKey(1), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(10.0)).expect("valid");

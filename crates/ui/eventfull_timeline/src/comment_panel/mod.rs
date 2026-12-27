@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use egui::{Button, ComboBox, RichText, ScrollArea, TextEdit, Ui, WidgetInfo, WidgetType};
 use eventfull_core::{ActorId, EntryRef, ThreadState, TrackId};
-use eventfull_store::{Openness, Scope, Store, ThreadFilter, Tracks, ViewClock};
+use eventfull_store::{Openness, ReadView, Scope, Store, ThreadFilter, Tracks, ViewClock};
 use eventfull_view::ViewState;
 use eventfull_view::comments::{
     AnchorEnv, Batch, CommentFilter, CommentView, CommentWriter, ShownThread, author_name, first_line, post_author, thread_time,
@@ -95,6 +95,8 @@ pub struct CommentPanel {
     tags: BTreeSet<String>,
     scopes: BTreeSet<TrackId>,
     status: Option<Status>,
+    /// What the panel reads for.
+    reads: ReadView,
 }
 
 impl Default for CommentPanel {
@@ -118,6 +120,7 @@ impl CommentPanel {
             tags: BTreeSet::new(),
             scopes: BTreeSet::new(),
             status: None,
+            reads: ReadView::new(),
         }
     }
 
@@ -148,11 +151,21 @@ impl CommentPanel {
 
     /// Draws the panel into `ui`, filling it: filters, batch actions, the thread list, and the focused thread below.
     pub fn show(&mut self, ui: &mut Ui, theme: &Theme, cx: PanelContext<'_>) -> PanelResponse {
+        // the panel waits for no other PC (TL-378)
+        let reads = self.reads.clone();
+        reads.read(|| self.show_in(ui, theme, cx))
+    }
+
+    /// [Self::show] with every read on this thread made for the panel.
+    fn show_in(&mut self, ui: &mut Ui, theme: &Theme, cx: PanelContext<'_>) -> PanelResponse {
         let PanelContext { store, comments, writer, view, env, tracks } = cx;
         let mut out = PanelResponse::default();
         comments.set_filter(self.filter(view));
         let view_clock = tracks.map(|tracks| ViewClock { clock: view.clock().key(), tracks });
-        if let Err(e) = comments.refresh(store, view_clock, env) {
+        // threads on another PC are read again at the next frame: those shown stay
+        if let Err(e) = comments.refresh(store, view_clock, env)
+            && !e.is_away()
+        {
             self.status = Some(Status { text: e.to_string(), error: true });
         }
         self.learn(comments.threads());

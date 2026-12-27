@@ -6,4 +6,5 @@ mod fast;
 mod join;
 mod live;
 mod play;
+mod remote;
 mod synth;

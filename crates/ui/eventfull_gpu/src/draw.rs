@@ -48,6 +48,35 @@ pub(crate) fn line(b: &mut Batch, points: [Pos2; 2], stroke: Stroke) {
     b.segment(points, &LineStyle::solid(stroke));
 }
 
+/// The length in pixels under which an axis-aligned segment may round to nothing: [line] takes a quarter pixel off each
+/// end, then rounds both to pixel centres.
+const SHORT_PX: f32 = 1.5;
+
+/// A solid segment of a line through several points, at `ppp` pixels a point: as [line], but a short one along an axis
+/// still reaches both its ends, so a line of small steps has no holes.
+pub(crate) fn link(b: &mut Batch, [mut p, mut q]: [Pos2; 2], stroke: Stroke, ppp: f32) {
+    let is_level = p.y == q.y;
+    if !(is_level || p.x == q.x) || p.distance(q) * ppp >= SHORT_PX {
+        return line(b, [p, q], stroke);
+    }
+    let width_px = stroke.width * ppp;
+    let is_odd = width_px <= 1.0 || width_px.round() % 2.0 == 1.0;
+    // across, on the pixels a longer segment beside it takes
+    let sharp = |v: f32| {
+        if is_odd {
+            ((v * ppp).floor() + 0.5) / ppp
+        } else {
+            (v * ppp).round() / ppp
+        }
+    };
+    if is_level {
+        (p.y, q.y) = (sharp(p.y), sharp(q.y));
+    } else {
+        (p.x, q.x) = (sharp(p.x), sharp(q.x));
+    }
+    b.segment([p, q], &LineStyle { snap: false, ..LineStyle::solid(stroke) });
+}
+
 /// A dashed line segment, its dashes from `points[0]`.
 pub(crate) fn dashed(b: &mut Batch, points: [Pos2; 2], stroke: Stroke) {
     b.segment(points, &LineStyle::dashed(stroke, Dash { length: DASH_PX, gap: DASH_GAP_PX }));

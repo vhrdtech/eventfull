@@ -27,6 +27,9 @@ pub const PATHS: [(&str, Path); 12] = [
     ("a track's digest", |s, r| Ok(format!("{:?}", s.track_digest(r, packets_id())?))),
 ];
 
+/// The paths that read every item or sample of a stream file: an opening fetched no such file whole.
+const READS_A_STREAM_FILE: [&str; 3] = ["the items of a stream file", "the samples", "the timeline's items of a stream file"];
+
 /// Longer than every track.
 fn all() -> TickSpan {
     TickSpan::new(Tick(0), Tick(1 << 40)).expect("ordered")
@@ -52,6 +55,12 @@ fn tree(store: &Store, run: RunId) -> Result<String, StoreError> {
     let nodes = levels.iter().map(|(level, _)| chain.event_tree(packets_id(), *level, 0..end(&r, packets_id())?));
     let nodes: Result<Vec<_>, _> = nodes.collect();
     Ok(format!("{levels:?} {:?}", nodes?.iter().map(|n| (&n.nodes, n.stopped)).collect::<Vec<_>>()))
+}
+
+/// Past the last sealed sample of run `run`'s series.
+pub fn samples_end(store: &Store, run: RunId) -> Result<u64, StoreError> {
+    let r = store.read_run(run)?;
+    end(&r, volts_id())
 }
 
 /// Past the last sealed item of `track`.
@@ -118,8 +127,8 @@ fn every_path_waits_and_gives_what_the_local_one_gives() {
     same(&all_paths(&w.remote(), run).expect("the reads"), &want, "the other PC");
 }
 
-/// Each path alone over an empty cache: while nothing comes it says at once which bytes it lacks, and the same read gives
-/// the local answer once they came.
+/// Each path alone over a cache that holds what the opening read: while nothing comes it says at once which bytes it
+/// lacks, or gives the local answer and lacked none. Once the bytes came the same read gives the local answer.
 #[test]
 fn every_path_at_once_says_what_is_not_here_and_then_gives_it() {
     let (w, run) = World::new(one_run);
@@ -137,7 +146,13 @@ fn every_path_at_once_says_what_is_not_here_and_then_gives_it() {
                 assert!(missing.range.end <= len, "{name}: {:?} of {len} bytes", missing.range);
             }
             Err(e) => panic!("{name}: bytes on their way are {e}"),
-            Ok(_) => panic!("{name}: read without its bytes"),
+            Ok(got) => {
+                assert!(!READS_A_STREAM_FILE.contains(name), "{name}: read without its bytes");
+                assert!(got == *want, "{name}: bytes lacked and none said so");
+                assert_eq!(view.take_missed(), None, "{name}: whole");
+                w.home.open_gate();
+                continue;
+            }
         }
         assert_eq!(view.take_missed(), Some(Missed::NotHere), "{name}");
         w.home.open_gate();

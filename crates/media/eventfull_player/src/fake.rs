@@ -69,6 +69,15 @@ impl FakeAudioOut {
         n
     }
 
+    /// One callback as a real device makes it: takes what the feed has of `samples` samples and waits for no reader, so it
+    /// may run dry. The samples of sound taken.
+    pub fn play_what_is_there(&self, samples: usize) -> usize {
+        let Some(feed) = self.lock().feed.clone() else { return 0 };
+        let n = self.take_from(&feed, samples);
+        self.book();
+        n
+    }
+
     /// The first half of a callback: takes `samples` samples from the feed, silence where it has none, without
     /// booking them: the samples of sound taken.
     ///
@@ -78,6 +87,11 @@ impl FakeAudioOut {
     pub fn take(&self, samples: usize) -> usize {
         let Some(feed) = self.lock().feed.clone() else { return 0 };
         assert!(feed.wait_for(samples, self.wait_max), "the sound reader did not fill {samples} samples in time");
+        self.take_from(&feed, samples)
+    }
+
+    /// Takes `samples` samples from `feed`, silence where it has none: the samples of sound taken.
+    fn take_from(&self, feed: &SoundFeed, samples: usize) -> usize {
         let mut out = vec![0.0; samples * usize::from(self.shape.channels.get())];
         let taken = feed.fill(&mut out);
         let mut s = self.lock();

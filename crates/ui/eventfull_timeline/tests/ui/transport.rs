@@ -636,6 +636,30 @@ fn the_bars_play_button_plays_pause_holds_and_stop_goes_back() {
     assert!(disabled(&h, STOP_LABEL), "at the play start: nothing to go back to");
 }
 
+/// TL-379: while the host's player waits for another PC the bar says for what, and takes the words away after.
+#[test]
+fn the_bar_says_what_the_hosts_player_waits_for() {
+    let mut h = harness((0.0, 4.0));
+    settle(&mut h);
+    h.state_mut().view.transport_mut().set_source(PlaySource::Host);
+    let words = |why| eventfull_view::away::player_words(why);
+    let (coming, lost) = (words(eventfull_store::Missed::NotHere), words(eventfull_store::Missed::Link));
+    for (why, said, not_said) in [
+        (Some(eventfull_store::Missed::NotHere), Some(coming), Some(lost)),
+        (Some(eventfull_store::Missed::Link), Some(lost), Some(coming)),
+        (None, None, Some(coming)),
+    ] {
+        h.state_mut().view.transport_mut().set_waiting(why);
+        tick(&mut h);
+        tick(&mut h);
+        if let Some(said) = said {
+            h.get_by_label(said);
+        }
+        assert!(not_said.is_none_or(|n| h.query_by_label(n).is_none()), "{why:?}: only its own words");
+        h.get_by_label(PLAY_LABEL);
+    }
+}
+
 /// TL-359: the jumps put the playhead at the end and the start of what is recorded, in view, by their buttons and
 /// keys, and leave play as it is; each is off where it goes nowhere.
 #[test]

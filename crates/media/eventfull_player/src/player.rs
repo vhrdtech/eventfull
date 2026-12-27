@@ -2,22 +2,25 @@
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
+use std::task::Poll;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use eventfull_picture::VideoRead;
 use eventfull_sound::{SoundRead, SoundShape};
+use eventfull_store::{Missed, ReadWait, StoreFiles};
 use eventfull_time::{ClockKey, FloatSecs, Tick, TickSpan};
 use eventfull_view::{PlayClock, PlaySource, Speed, ViewState, WindowError};
 use exact_units::Millis;
 
 use crate::TICKS_PER_SECOND;
-use crate::audio::{AudioFault, AudioOut, Heard, SoundFeed};
+use crate::audio::{AudioFault, AudioOut, Gate, Heard, SoundFeed};
+use crate::away::Away;
 use crate::extent::{Extent, ExtentSource};
 use crate::frames::PlayerFrames;
 use eventfull_picture::FrameIndex;
 
-use crate::index::{extent_held, extent_of, fixed_rate_of};
+use crate::index::{extent_held, extent_known, extent_of, fixed_rate_of};
 use crate::readers::{PictureJob, picture_thread, sound_thread, thumbs_thread};
 use crate::settings::PlayerSettings;
 use crate::shared::{OnScreen, Pace, PictureOrder, Pictures, ReaderFault, Repaint, Shared};
@@ -150,6 +153,15 @@ enum Join {
     Joined,
 }
 
+/// Play that stands until its readers have read enough ahead, over files of another PC (TL-379).
+#[derive(Debug, Clone, Copy)]
+struct Held {
+    /// The sound ordered behind a shut gate: its first tick and the feed's generation; none where none plays.
+    sound: Option<(Tick, u64)>,
+    /// A reader lacked bytes while play stood: said until play goes on, so the word does not blink.
+    lacked: bool,
+}
+
 /// A scrub's exact frame, waiting for the playhead to stand still.
 #[derive(Debug, Clone, Copy)]
 struct Settle {
@@ -211,6 +223,8 @@ pub struct Player {
     looped: Option<TickSpan>,
     /// Where play pauses short of the extent's ends (TL-359).
     until: Option<Tick>,
+    /// Play stands at [TimeBase::Still] while its readers read ahead; only over files of another PC.
+    held: Option<Held>,
 }
 
 impl Player {
@@ -220,6 +234,31 @@ impl Player {
     ///
     /// No index, an empty index, neither video nor extent source, a setting of 0, or a thread that could not start.
     pub fn new<V, S>(input: PlayerInput<V, S>) -> Result<Self, PlayerError>
+    where
+        V: VideoRead + Send + 'static,
+        S: SoundRead + Send + 'static,
+    {
+        Self::made(input, None)
+    }
+
+    /// [Self::new] for sources that read `files`, the store's ([StoreOptions::files](eventfull_store::StoreOptions::files)):
+    /// where they are another PC's, play waits for their bytes and goes on by itself (TL-379), see [Self::waiting].
+    ///
+    /// Make it on a thread that may wait: it reads the ends of the video's index.
+    ///
+    /// # Errors
+    ///
+    /// As [Self::new].
+    pub fn over<V, S>(input: PlayerInput<V, S>, files: &Arc<dyn StoreFiles>) -> Result<Self, PlayerError>
+    where
+        V: VideoRead + Send + 'static,
+        S: SoundRead + Send + 'static,
+    {
+        let away = Away::over(Arc::clone(files), input.repaint.clone());
+        Self::made(input, away)
+    }
+
+    fn made<V, S>(input: PlayerInput<V, S>, away: Option<Away>) -> Result<Self, PlayerError>
     where
         V: VideoRead + Send + 'static,
         S: SoundRead + Send + 'static,
@@ -246,7 +285,8 @@ impl Player {
         let feed = shape
             .filter(|_| has_sound)
             .map(|shape| SoundFeed::new(shape, samples_in(shape, settings.sound_ahead).max(1), samples_in(shape, settings.hole_fade)));
-        let shared = Arc::new(Shared::new(feed.clone(), repaint));
+        let shared = Arc::new(Shared::new(feed.clone(), repaint, away));
+        tell_arrivals(&shared);
         shared.set_edge(extent.live.then_some(extent.span.end()));
         let mut player = Self {
             shared: Arc::clone(&shared),
@@ -271,6 +311,7 @@ impl Player {
             settle: None,
             looped: None,
             until: None,
+            held: None,
         };
         if let (Some(VideoInput { video, thumbs, index: _, fast }), Some(index)) = (video, index) {
             let job = || PictureJob {
@@ -278,6 +319,7 @@ impl Player {
                 index: Arc::clone(&index),
                 settings,
                 fast: None,
+                wait: shared.pictures().wait.clone(),
             };
             let picture = job();
             player.spawn("eventfull-player-picture", move || picture_thread(video, &picture))?;
@@ -313,9 +355,12 @@ impl Player {
         let Some(video_index) = self.index.clone() else {
             return Err(PlayerError::NoVideo);
         };
+        let wait = self.shared.away.as_ref().map(Away::wait);
         let number = {
             let mut p = self.shared.pictures();
             p.fast += 1;
+            let earlier = core::mem::replace(&mut p.fast_wait, wait.clone());
+            earlier.iter().for_each(ReadWait::end);
             p.fast
         };
         // the earlier reader drops its order and ends
@@ -326,6 +371,7 @@ impl Player {
             index: Arc::clone(&index),
             settings: self.settings,
             fast: Some((video_index, number)),
+            wait,
         };
         let spawned = self.spawn("eventfull-player-fast", move || picture_thread(video, &job));
         if spawned.is_ok() {
@@ -444,7 +490,9 @@ impl Player {
 
     /// Whether the fast video's frames reach over `t`.
     fn fast_covers(&self, t: Tick) -> bool {
-        self.fast.as_ref().and_then(|f| extent_of(&**f)).is_some_and(|e| e.start() <= t && t < e.end())
+        // over another PC from memory alone: the host's thread waits for no read
+        let extent = if self.shared.away.is_some() { extent_known } else { extent_of };
+        self.fast.as_ref().and_then(|f| extent(&**f)).is_some_and(|e| e.start() <= t && t < e.end())
     }
 
     fn order_play(&mut self, from: Tick, mode: Mode) {
@@ -465,6 +513,7 @@ impl Player {
     /// Stops at `t`: no speed, the sound quiet, and after fast play the video's frame at `t` ordered.
     fn halt(&mut self, t: Tick) {
         self.speed = None;
+        self.held = None;
         self.base = TimeBase::Still(t);
         self.quiet();
         if matches!(self.mode, Mode::Play { pace: Pace::Fast | Pace::Keyframes { .. }, .. }) {
@@ -520,6 +569,18 @@ impl Player {
         FloatSecs::of(f64::from(self.settings.scrub_settle.get()) / 1000.0)
     }
 
+    /// The video's frame on screen at `t`; over another PC none while its index reads it.
+    fn ordinal_at(&self, t: Tick) -> Option<u64> {
+        let index = self.index.as_ref()?;
+        if self.shared.away.is_none() {
+            return index.ordinal_at(t);
+        }
+        match index.poll_ordinal_at(t) {
+            Poll::Ready(o) => o,
+            Poll::Pending => None,
+        }
+    }
+
     /// Orders the exact frame of the last scrub once the playhead stood still long enough, unless the preview is it.
     fn settle_scrub(&mut self) {
         let Some(s) = self.settle else { return };
@@ -531,7 +592,7 @@ impl Player {
             return;
         }
         self.settle = None;
-        let o = self.index.as_ref().and_then(|i| i.ordinal_at(s.at));
+        let o = self.ordinal_at(s.at);
         let p = self.shared.pictures();
         let exact = o.is_some_and(|o| p.queue.back().is_some_and(|f| !f.stand_in && f.stands_for(o)));
         drop(p);
@@ -565,8 +626,22 @@ impl Player {
     ///
     /// The sound starts the device's latency ahead of `t`, no further than the extent's end, and the wall moves the
     /// playhead on from `t` until the sound is heard ([Join]).
+    ///
+    /// Over files of another PC play stands at `t` until its readers have read ahead ([Held]).
     fn start_clock(&mut self, t: Tick) {
         let Some(speed) = self.speed else { return };
+        if self.shared.away.is_some() {
+            self.hold(speed, t);
+            self.hold_or_go();
+        } else {
+            let sound = self.start_sound(speed, t, Gate::Open);
+            self.run_clock(speed, t, sound);
+        }
+    }
+
+    /// Orders the sound that plays from `t` at `speed`, behind `gate`: its first tick and generation; none, and the sound
+    /// quiet, where none plays.
+    fn start_sound(&self, speed: Speed, t: Tick, gate: Gate) -> Option<(Tick, u64)> {
         if self.sound_plays(speed) {
             let times = speed.magnitude();
             let extent = self.reach.extent();
@@ -578,19 +653,125 @@ impl Player {
                 .looped
                 .map_or(extent.span, |l| TickSpan::new(l.start(), l.end().min(extent.span.end())).unwrap_or(l));
             let from = Tick(t.0.saturating_add(ahead)).min(last_tick(end)).max(t);
-            let generation = self.shared.order_sound(Some(from), times);
-            let join = Join::Wall { from: t, wall: self.wall.now() };
-            self.base = TimeBase::Sound { from, generation, heard: 0, times, join };
+            Some((from, self.shared.order_sound(Some(from), times, gate)))
         } else {
             self.quiet();
-            self.base = TimeBase::Wall { from: t, wall: self.wall.now(), times: speed.times() };
+            None
         }
+    }
+
+    /// Runs the clock from `t` at `speed`: on `sound` as [Self::start_sound] ordered it, else on the wall.
+    fn run_clock(&mut self, speed: Speed, t: Tick, sound: Option<(Tick, u64)>) {
+        let wall = self.wall.now();
+        self.base = match sound {
+            Some((from, generation)) => TimeBase::Sound {
+                from,
+                generation,
+                heard: 0,
+                times: speed.magnitude(),
+                join: Join::Wall { from: t, wall },
+            },
+            None => TimeBase::Wall { from: t, wall, times: speed.times() },
+        };
+    }
+
+    /// Stands play at `t`, its sound ordered from there and kept from the device, until [Self::hold_or_go] lets it go on:
+    /// the picture and the sound then start together.
+    fn hold(&mut self, speed: Speed, t: Tick) {
+        self.base = TimeBase::Still(t);
+        let sound = self.start_sound(speed, t, Gate::Shut);
+        self.held = Some(Held { sound, lacked: self.lacks(speed) });
+    }
+
+    /// Over files of another PC: stands play where a reader ran short of bytes, and lets it go on once every reader has
+    /// read half of what it keeps ahead.
+    fn hold_or_go(&mut self) {
+        let (Some(speed), true) = (self.speed, self.shared.away.is_some()) else {
+            return;
+        };
+        let Some(mut held) = self.held else {
+            if self.is_short(speed) {
+                let t = self.position();
+                // the clock may have reached an end or a loop's, which orders anew
+                if self.speed == Some(speed) && self.held.is_none() {
+                    self.hold(speed, t);
+                }
+            }
+            return;
+        };
+        held.lacked |= self.lacks(speed);
+        self.held = Some(held);
+        let (true, TimeBase::Still(t)) = (self.is_filled(held), self.base) else {
+            return;
+        };
+        self.held = None;
+        if let (Some((_, generation)), Some(feed)) = (held.sound, &self.shared.feed) {
+            feed.open_gate(generation);
+        }
+        self.run_clock(speed, t, held.sound);
+    }
+
+    /// Whether a reader that plays at `speed` lacks bytes of another PC now.
+    fn lacks(&self, speed: Speed) -> bool {
+        let picture = self.index.is_some() && self.shared.pictures().lacks();
+        picture || (self.sound_plays(speed) && self.shared.sound().lacks())
+    }
+
+    /// Whether play at `speed` has run out of pictures or of sound because bytes are away.
+    fn is_short(&self, speed: Speed) -> bool {
+        if self.index.is_some() {
+            let p = self.shared.pictures();
+            if p.queue.is_empty() && p.lacks() {
+                return true;
+            }
+        }
+        let (TimeBase::Sound { generation, .. }, Some(feed)) = (self.base, &self.shared.feed) else {
+            return false;
+        };
+        let p = feed.position();
+        let is_dry = p.generation == generation && !p.ended && !p.at_edge && p.taken >= p.added;
+        is_dry && self.sound_plays(speed) && self.shared.sound().lacks()
+    }
+
+    /// Whether the readers hold half of what they keep ahead, or all there is.
+    fn is_filled(&self, held: Held) -> bool {
+        let half = (self.settings.pictures_ahead / 2).max(1);
+        let picture = self.index.is_none() || {
+            let p = self.shared.pictures();
+            p.done || p.queue.len() >= half
+        };
+        let sound = match (held.sound, &self.shared.feed) {
+            (Some((_, generation)), Some(feed)) => feed.is_half_full(generation),
+            _ => true,
+        };
+        picture && sound
+    }
+
+    /// What the player waits for, over files of another PC ([Self::over], TL-379): [Missed::NotHere] while bytes are on their
+    /// way, [Missed::Link] while the other PC is not reached; none while it has what it needs, and for files of this PC.
+    ///
+    /// Playing, it says so where the playhead stands for bytes: play goes on through what is here, also without the link.
+    /// Paused, where the frame at the playhead is not on screen yet. It goes on by itself when the bytes come.
+    pub fn waiting(&self) -> Option<Missed> {
+        let away = self.shared.away.as_ref()?;
+        let waits = match (self.held, self.speed) {
+            (Some(held), _) => held.lacked,
+            (None, Some(_)) => false,
+            (None, None) => {
+                let t = self.shared.playhead();
+                let shown = self.ordinal_at(t).zip(self.on_screen());
+                let is_shown = shown.is_some_and(|(o, f)| !f.stand_in && f.stands_for(o));
+                let p = self.shared.pictures();
+                self.index.is_some() && p.lacks() && !is_shown && !self.ready(&p, t)
+            }
+        };
+        waits.then(|| away.why())
     }
 
     /// Stops the sound reader and drops the waiting sound.
     fn quiet(&self) {
         if self.has_sound {
-            self.shared.order_sound(None, 1);
+            self.shared.order_sound(None, 1, Gate::Open);
         }
     }
 
@@ -642,7 +823,8 @@ impl Player {
     fn tell_edge(&self, extent: Extent) {
         self.shared.set_edge(self.edge(extent));
         if let Some(feed) = &self.shared.feed {
-            feed.set_smooths(extent.live && !self.stop_edge());
+            // over another PC the sound also dies away into a wait for its bytes
+            feed.set_smooths((extent.live || self.shared.away.is_some()) && !self.stop_edge());
         }
     }
 
@@ -733,7 +915,10 @@ impl Player {
 
     /// Reads the clock and takes the frame on screen at it from the queue: the frame shown now. Fast play moves
     /// between the fast video and the video's keyframes where the playhead crosses an end of the fast video.
+    ///
+    /// Over files of another PC it also stands play where bytes are missing and lets it go on ([Self::waiting]).
     pub fn update(&mut self) -> Option<&OnScreen> {
+        self.hold_or_go();
         let t = self.position();
         self.shared.playhead.store(t.0, Ordering::Release);
         self.settle_scrub();
@@ -831,6 +1016,9 @@ impl Player {
 
     /// The clock the playhead goes by over `extent` until the next look: the sound heard, else the wall.
     fn play_clock(&self, extent: TickSpan) -> Arc<dyn PlayClock> {
+        if self.held.is_some() {
+            return Arc::new(StillClock);
+        }
         match (self.base, &self.out, &self.shared.feed) {
             (TimeBase::Sound { from, generation, heard, times, join }, Some(out), Some(feed)) => Arc::new(SoundClock {
                 base: SoundBase { from, generation, held: heard, times, join },
@@ -879,6 +1067,7 @@ impl Player {
         if self.speed.is_none() && view.transport().playing().is_some() {
             view.transport_mut().pause();
         }
+        view.transport_mut().set_waiting(self.waiting());
         let extent = self.reach.extent().span;
         let end = TickSpan::new(extent.start(), last_tick(extent));
         view.drive_by(&self.play_clock(extent), t, end)?;
@@ -898,6 +1087,29 @@ impl Drop for Player {
             let _panicked = t.join();
         }
     }
+}
+
+/// The clock of play that stands: the views linked to the player's stand with it.
+#[derive(Debug)]
+struct StillClock;
+
+impl PlayClock for StillClock {
+    fn now(&self) -> FloatSecs {
+        FloatSecs::of(0.0)
+    }
+}
+
+/// Wakes the readers of `shared` when bytes of another PC came, for as long as the player is here.
+fn tell_arrivals(shared: &Arc<Shared>) {
+    let Some(away) = &shared.away else { return };
+    let player = Arc::downgrade(shared);
+    away.files().on_arrival(Arc::new(move || {
+        let player = player.upgrade();
+        if let Some(shared) = &player {
+            shared.arrived();
+        }
+        player.is_some()
+    }));
 }
 
 impl Reach {

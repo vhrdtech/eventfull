@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use eventfull_core::{ItemRef, TrackId};
 
-use eventfull_store::{Store, TrackShape, Tracks};
+use eventfull_store::{Missed, Store, TrackShape, Tracks};
 use eventfull_time::{ClockKey, TickSpan};
 use eventfull_view::events::EventLayers;
 use eventfull_view::{Selection, SelectionError};
@@ -37,6 +37,11 @@ pub(crate) struct Converted {
     pub ask: ConvertAsk,
     /// The selection it became, or why it did not.
     pub result: Result<Selection, SelectionError>,
+}
+
+/// Whether `e` lacks bytes of another PC, or a run that is not open does, by `opened`.
+fn lacks(e: &Arc<dyn core::error::Error + Send + Sync>, opened: Option<Missed>) -> bool {
+    e.downcast_ref::<LaneError>().is_some_and(|e| e.away(opened).is_some())
 }
 
 /// A track's read failure as a selection's.
@@ -96,6 +101,11 @@ pub(crate) fn convert(
             })
         }
     };
+    // items on another PC are asked for: the selection stays as it is until they come
+    if matches!(&result, Err(SelectionError::Read(_, e)) if lacks(e, readers.away())) {
+        *done = None;
+        return;
+    }
     *done = Some(Converted { ask: ask.clone(), result });
 }
 

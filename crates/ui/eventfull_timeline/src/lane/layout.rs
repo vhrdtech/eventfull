@@ -254,9 +254,7 @@ pub(crate) fn ease_range(
 /// serves only a lane on it (`main`). A closed run holds no further than its own end ([Readers::holds_to]): the frame's
 /// may lie as far as a later run reaches (TRK-2).
 pub(super) fn run_end(readers: &Readers<'_>, c: &Common<'_>, (facts, main): (&TrackFacts, bool)) -> Option<Tick> {
-    let frame = readers
-        .edge(facts.run, facts.clock)
-        .or(c.frame.end.filter(|_| main && facts.clock == c.frame.clock.key()));
+    let frame = readers.edge(facts).or(c.frame.end.filter(|_| main && facts.clock == c.frame.clock.key()));
     if facts.live {
         return frame;
     }
@@ -395,6 +393,8 @@ pub(crate) fn lay_out_lane(
                 with_zero: ask.with_zero,
                 ..look.as_ref().map_or_else(|| c.value.clone(), |l| l.value.clone())
             };
+            // a stretch laid out alone fits what the rest of its lane fits
+            let own = ValueAxisState { fitted: c.value.fitted.clone().or(own.fitted), ..own };
             let input = SeriesLaneInput {
                 budget: c.series,
                 digits: ask.digits,
@@ -770,7 +770,7 @@ fn lay_out_events(
         readers.layer_runs(facts),
         (&c.frame.decoders.0, digits, LayerDecoders::Each(&decoders).fault().is_some()),
     );
-    let edge = readers.edge(facts.run, facts.clock).filter(|_| facts.live);
+    let edge = readers.edge(facts).filter(|_| facts.live);
     let (reads, holes) = readers.reads_with_holes(store, facts)?;
     // the lane's kept looks, out of its bins while the bins' caches are lent to the layout
     let looks = bins.entry(facts.lane()).or_default().take_looks();

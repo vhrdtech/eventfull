@@ -337,7 +337,8 @@ impl StoreFiles for RemoteStoreFiles {
         Some(LinkError { path: self.0.root.clone(), range: None, cause: Arc::new(cause) })
     }
 
-    /// The blocks after the one read are asked for with it, so a copy does not wait for each.
+    /// From the second read on the blocks after the one read are asked for with it, so a copy does not wait for each. A
+    /// reader of the file's head alone brings one block.
     fn reader(&self, path: &Path) -> io::Result<Box<dyn Read + Send>> {
         Ok(Box::new(InOrder::new(self.file(path)?)))
     }
