@@ -12,7 +12,7 @@ use eventfull_core::{CallOwned, RunId, TracksOwned};
 use eventfull_time::Clock;
 use shrink_wrap::prelude::*;
 use ww_tape::{
-    ChunkHead, ClockDefOwned, ClockNum, ClockSpec, ColumnSpec, Describe, ItemNum, OwnerId, Sample, SeriesGrid, TrackDef, TrackDefOwned,
+    ChunkHead, ClockDefOwned, ClockNum, ClockSpec, ColumnSpec, Describe, ItemNum, OwnerId, Sample, SeriesGrid, TrackDefOwned,
     TrackNum,
 };
 use ww_tape::{DescribeError, InputError, WriteError};
@@ -416,11 +416,7 @@ impl ProjectRun {
     /// Define track `def` in the mux, its definition not put into the file yet.
     fn define_only(&self, def: &TrackDefOwned) -> Result<TrackNum, StoreError> {
         let clock = LogOut::clock(self, def.number.get(), def.clock.get())?;
-        let bytes = def.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-        let mut spec = TrackDef::from_ww_bytes(&bytes).map_err(StoreError::Encode)?.spec();
-        spec.clock = clock;
-        spec.owner = self.owner.0;
-        self.project.mux()?.define_track(spec).map_err(StoreError::Mux)
+        super::stream_tracks::define_owned(&*self.project.mux()?, def, clock, self.owner.0)
     }
 
     /// Define state track `def`, kept by the store for the run ([Self::define_unnumbered]), and its handle.
@@ -453,6 +449,16 @@ impl ProjectRun {
         log.flush(self, now)?;
         self.records.flush().map_err(StoreError::Mux)?;
         self.project.trim_memory()
+    }
+
+    /// Define tracks `defs`, each in a stream file of its own, in the project file too, as the run is about to end: an
+    /// opening knows their clocks without the stream files ([super::stream_tracks]).
+    pub(crate) fn define_streams(&mut self, defs: &[TrackDefOwned]) -> Result<(), StoreError> {
+        for def in defs {
+            let number = self.define_unnumbered(def)?;
+            self.note_clock(def, number)?;
+        }
+        Ok(())
     }
 
     /// End the run's session in the project: its `facts` (an abort or a recovery, then the close) on its facts track,
@@ -534,7 +540,7 @@ impl LogOut for ProjectRun {
 }
 
 /// Clock `def` as ww_tape takes it, `owner`'s.
-fn clock_spec(def: &ClockDefOwned, owner: [u8; 32]) -> ClockSpec<'_> {
+pub(super) fn clock_spec(def: &ClockDefOwned, owner: [u8; 32]) -> ClockSpec<'_> {
     ClockSpec {
         key: def.key,
         rate: def.rate,

@@ -47,11 +47,16 @@ impl ProjectInner {
         }
     }
 
+    /// Have every entry held that an undo can reach: what it needs is not let go of.
+    pub(super) fn hold_history(&self) -> Result<(), StoreError> {
+        self.read_history(&mut self.lock()).map(drop)
+    }
+
     /// Read the entries before the slots the model of `w` started from; false where it lacks none, or they don't give
     /// this state.
     fn read_history(&self, w: &mut Written) -> Result<bool, StoreError> {
         let Home::File(path) = &self.home else { return Ok(false) };
-        if w.history_lost || !w.model.starts_from_slots() {
+        if w.history_ended || !w.model.starts_from_slots() {
             return Ok(false);
         }
         if !self.read_only {
@@ -63,7 +68,7 @@ impl ProjectInner {
         let until = w.model.next_place();
         let read = away::whole(|| super::replay(&r, (start, Some(until)), None, self.resolver.as_deref()))?;
         let took = read.refused.is_empty() && read.missing.is_empty() && w.model.take_history(read.model);
-        w.history_lost = !took;
+        w.history_ended = !took;
         Ok(took)
     }
 }

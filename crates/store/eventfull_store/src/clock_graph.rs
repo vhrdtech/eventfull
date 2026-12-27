@@ -41,11 +41,9 @@ use shrink_wrap::prelude::*;
 
 use crate::chain::ClosedPiece;
 use crate::clock_names::{ClockNames, Said};
-use crate::describe::{Described, TrackOwner, track_def_id};
+use crate::describe::{Described, track_def_id};
 use crate::error::StoreError;
 use crate::files::away::whole;
-use crate::read::{ChainReader, ReadMode};
-use crate::sources::{PieceFiles, ProjectPieces};
 use crate::store::Inner;
 use crate::timeline::{Hole, Timeline};
 
@@ -1066,11 +1064,8 @@ impl Inner {
             if self.files.look(&file, self.project.inner().grows()).is_none() {
                 continue;
             }
-            let pieces = PieceFiles::new(vec![file], Arc::clone(&self.files));
-            // of one owner: read as it is, no index of it filed for other readers
-            let owner = TrackOwner::Of(run.to_tape());
-            if let Ok(stream) = ChainReader::open_indexed(ProjectPieces::File(pieces), ReadMode::Prefix, owner, &[None]) {
-                crate::parts::take_stream_def(d, *track, stream.described())?;
+            if let Ok(stream) = crate::project::stream_tracks::described(file, &self.files, run.to_tape()) {
+                crate::parts::take_stream_def(d, *track, &stream)?;
             }
         }
         Ok(())

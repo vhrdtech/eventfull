@@ -4,7 +4,8 @@
 //! ([ProjectIndex::is_tail](crate::read::project_index::ProjectIndex::is_tail)): the entries, live logs and definitions
 //! of the pieces before are not read. A gather makes such a piece: it cuts, which carries the state's slots, and puts
 //! every definition in force beside them. The entries stay where they are: undo and history read them when asked
-//! ([super::history]).
+//! ([super::history]). The tracks that only stream files define are defined in the project file first
+//! ([super::stream_tracks]): an opening then opens no stream file.
 //!
 //! The close of an open that wrote gathers when it is worth its bytes ([GatherOptions]), and [ProjectFile::gather_at]
 //! does it for a project that nothing writes. A kill at any step leaves a newest piece without an entry or one whose
@@ -250,24 +251,31 @@ impl ProjectInner {
         let mux = self.mux()?;
         let mut w = self.lock();
         let bounds = self.options.gather;
+        let told = super::stream_tracks::told(path, &w.only_in_streams);
+        if !told.is_empty() {
+            for run in self.define_stream_tracks(&mux, &told)? {
+                w.only_in_streams.remove(&run);
+            }
+        }
+        let otherwise = |g| if told.is_empty() { g } else { Gathered::Done };
         let len = std::fs::metadata(path).map_err(crate::error::io("looking at the project file", path))?.len();
         if w.tail == Tail::Never || w.unwritten || len < bounds.bytes_min.get() {
-            return Ok(Gathered::NothingToDo);
+            return Ok(otherwise(Gathered::NothingToDo));
         }
         let open = |(run, r): (&eventfull_core::RunId, &eventfull_core::RunState)| !r.is_closed() && !w.model.is_foreign(*run);
         if w.model.state.runs.iter().any(open) {
-            return Ok(Gathered::RunOpen);
+            return Ok(otherwise(Gathered::RunOpen));
         }
         mux.flush().map_err(StoreError::Mux)?;
         let Some(in_force) = InForce::read(path)? else {
-            return Ok(Gathered::NothingToDo);
+            return Ok(otherwise(Gathered::NothingToDo));
         };
         let slots = w.slots.as_ref().map_or(0, super::state::SlotsWritten::bytes);
         let newest = mux.watch().get().piece;
         let stands = matches!(w.tail, Tail::From { piece, .. } if piece == newest);
         let passed = if stands { in_force.piece_bytes } else { in_force.file_bytes };
         if !bounds.is_due(passed, in_force.bytes().saturating_add(slots)) {
-            return Ok(Gathered::NothingToDo);
+            return Ok(otherwise(Gathered::NothingToDo));
         }
         let place = w.model.next_place() + u64::from(!w.opened);
         self.cut_locked(&mux, &mut w, |mux| in_force.put(mux))?;
@@ -314,7 +322,8 @@ impl ProjectFile {
     pub fn gather_at(path: &Path, options: ProjectOptions) -> Result<Gathered, StoreError> {
         let files = FileSystem::shared();
         let stat = files.stat(path).map_err(crate::error::io("looking at the project file", path))?;
-        if files.is_dir(path) || stat.len < options.gather.bytes_min.get() {
+        let has_streams = files.is_dir(&crate::layout::files_dir(path));
+        if files.is_dir(path) || (stat.len < options.gather.bytes_min.get() && !has_streams) {
             return Ok(Gathered::NothingToDo);
         }
         let Some(read) = super::read_model(&files, path, None, ReadFor::Writing)? else {
@@ -323,8 +332,8 @@ impl ProjectFile {
         if read.model.state.runs.values().any(|r| !r.is_closed()) {
             return Ok(Gathered::RunOpen);
         }
-        if let Some(gain) = read.gain
-            && !options.gather.is_due(gain.passed, gain.held)
+        if read.gain.is_some_and(|gain| !options.gather.is_due(gain.passed, gain.held))
+            && super::stream_tracks::told(path, &read.only_in_streams).is_empty()
         {
             return Ok(Gathered::NothingToDo);
         }

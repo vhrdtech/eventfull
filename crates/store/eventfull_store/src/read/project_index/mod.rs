@@ -1053,6 +1053,9 @@ mod tests {
             pieces: filed.into_iter().map(Some).collect(),
             from: None,
             pages: Arc::default(),
+            is_tail: false,
+            start: None,
+            whole: std::sync::OnceLock::new(),
         };
         for (owner, expected) in [(A, [vec![5, 6], vec![6], vec![5, 6]]), (B, [vec![7], vec![5, 7], vec![7]])] {
             let (_, _, given) = index.of(owner);

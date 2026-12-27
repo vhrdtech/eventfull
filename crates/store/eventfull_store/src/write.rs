@@ -359,7 +359,7 @@ fn remove_unread(path: &std::path::Path) -> Result<(), StoreError> {
 /// Refused when `hash` is not the ApiHash of `bytes`.
 ///
 /// One mux holds the bundles of all runs of a project by their hash: another run's types would be read by these bytes.
-fn check_bundle(hash: &[u8], bytes: &[u8]) -> Result<(), StoreError> {
+pub(crate) fn check_bundle(hash: &[u8], bytes: &[u8]) -> Result<(), StoreError> {
     if ww_self::signature::api_hash(bytes) == hash {
         Ok(())
     } else {
@@ -1451,6 +1451,8 @@ impl Shared {
             failed.of(core.write_log(&log));
         }
         failed.of(core.write_checkpoints(true));
+        let defs = core.describe.tracks_of(streams.keys());
+        failed.of(defs.and_then(|defs| core.project.define_streams(&defs)));
         let facts = how.facts_of(self.id, &self.options).into_iter().map(|e| e.call).collect();
         if let Err(e) = core.project.end(facts) {
             return Err(failed.take().unwrap_or(e));

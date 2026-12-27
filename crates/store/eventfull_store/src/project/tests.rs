@@ -402,7 +402,7 @@ fn compacted(path: &Path, times: usize) -> ProjectFile {
 
 /// The slots of the project at `path` alone are `state`, after every entry.
 fn assert_slots_are(path: &Path, state: &eventfull_core::ProjectState) {
-    let r = ChainReader::open_as(entry_pieces(path).expect("pieces"), ReadMode::Prefix, TrackOwner::Entries).expect("reads");
+    let r = super::entries_through(&crate::files::FileSystem::shared(), path).expect("reads");
     let end = state::end(&r, file_project(path).expect("id")).expect("slots read").expect("whole slots");
     assert_eq!(end.model.state, *state, "the slots alone are the state");
     assert_eq!(end.applied, r.entry_order().len() as u64, "after every entry");

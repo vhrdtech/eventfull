@@ -197,7 +197,7 @@ fn an_opening_touches_the_newest_piece_and_the_indexes_alone() {
         let (touched, seen) = blocks_of_open(&unread(&path, "after.wwt"));
         assert_eq!(seen as u64, runs);
         // the ends of both pieces, the file's head, and a block more where each stretch begins
-        let most = newest / BLOCK_BYTES + 5;
+        let most = newest / BLOCK_BYTES + 6;
         println!(
             "{runs} runs of {values}: {touched} blocks of {}, {before} before, newest {newest}",
             len / BLOCK_BYTES

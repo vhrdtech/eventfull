@@ -133,6 +133,7 @@ impl ProjectInner {
         let Some(tracks) = self.tracks else {
             return Err(StoreError::Refused(Refused::ReadOnly));
         };
+        self.hold_history()?;
         let mut writer = self.mux.writing("no panic holds the project's writer");
         let Some(mux) = writer.as_ref() else {
             return Err(StoreError::Refused(Refused::ProjectClosed));

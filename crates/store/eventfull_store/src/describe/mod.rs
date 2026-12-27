@@ -813,6 +813,20 @@ impl DescribeState {
         self.manifest.get(&ChainRef::Shared).map_or(&[], Vec::as_slice)
     }
 
+    /// The definitions of the tracks `ids` of the run.
+    pub(crate) fn tracks_of<'a>(&self, ids: impl Iterator<Item = &'a TrackId>) -> Result<Vec<TrackDefOwned>, StoreError> {
+        let ids: BTreeSet<TrackId> = ids.copied().collect();
+        let mut defs = Vec::with_capacity(ids.len());
+        for (_, bytes) in self.tracks.values() {
+            if let DescribeOwned::Track(def) = DescribeOwned::from_ww_bytes_owned(bytes).map_err(StoreError::Encode)?
+                && ids.contains(&track_def_id(&def))
+            {
+                defs.push(def);
+            }
+        }
+        Ok(defs)
+    }
+
     /// The records of every addition from `from` on, whatever chain holds them, for a reader in the writer's
     /// process ([Described::take]): the run's describe with the notes added, the manifest left out.
     pub fn records_since(&self, from: Seen, out: &mut Vec<Vec<u8>>) -> Result<(), StoreError> {

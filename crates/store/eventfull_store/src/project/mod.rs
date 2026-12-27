@@ -280,8 +280,11 @@ struct Written {
     fresh: BTreeSet<eventfull_core::ContentHash>,
     /// What the next opening reads of the file
     tail: gather::Tail,
-    /// The entries before the slots the model started from were read and don't give its state ([history])
-    history_lost: bool,
+    /// Tracks of runs closed before this open that only their stream files define
+    only_in_streams: stream_tracks::OnlyInStreams,
+    /// The entries before the slots the model started from are not read any more ([history]): they don't give its state,
+    /// or a cut ended the undo history
+    history_ended: bool,
 }
 
 /// An open project file, written by this process; see the [module docs](self). Its runs' writers share it.
@@ -1014,7 +1017,7 @@ impl ProjectInner {
         read: ModelRead,
         (base, resolver): (Option<ProjectId>, Option<Arc<dyn Resolve>>),
     ) -> Result<Self, StoreError> {
-        let ModelRead { project: read, model, lost, known, newest, hole, wire, gain } = read;
+        let ModelRead { project: read, model, lost, known, newest, hole, wire, gain, only_in_streams } = read;
         if read != id {
             return Err(StoreError::Refused(Refused::NotAProject));
         }
@@ -1023,7 +1026,11 @@ impl ProjectInner {
         }
         check_offered(&model, base, resolver.is_some())?;
         let mut project = Self::start(home, id, options, mux, (model, known.unwrap_or_default(), wire))?;
-        project.lock().tail = gain.map_or_else(Default::default, |g| g.tail);
+        {
+            let mut w = project.lock();
+            w.tail = gain.map_or_else(Default::default, |g| g.tail);
+            w.only_in_streams = only_in_streams;
+        }
         project.lost = Mutex::new(Arc::new(lost));
         project.newest = newest;
         project.resolver = resolver;
@@ -1063,7 +1070,8 @@ impl ProjectInner {
                 wire: eventfull_core::VERSION,
                 fresh: BTreeSet::new(),
                 tail: gather::Tail::default(),
-                history_lost: false,
+                only_in_streams: stream_tracks::OnlyInStreams::new(),
+                history_ended: false,
             }),
             version: std::sync::atomic::AtomicU64::new(0),
             compacts: std::sync::atomic::AtomicU64::new(0),
@@ -1233,7 +1241,8 @@ impl ProjectInner {
                 wire,
                 fresh: BTreeSet::new(),
                 tail: gather::Tail::default(),
-                history_lost: false,
+                only_in_streams: stream_tracks::OnlyInStreams::new(),
+                history_ended: false,
             }),
             version: std::sync::atomic::AtomicU64::new(0),
             compacts: std::sync::atomic::AtomicU64::new(0),
@@ -1624,11 +1633,17 @@ impl ProjectInner {
         let mux = self.mux()?;
         let mut w = self.lock();
         before(&mux)?;
-        self.cut_locked(&mux, &mut w, |_| Ok(()))
+        self.cut_locked(&mux, &mut w, |_| Ok(()))?;
+        if w.slots.is_some() {
+            // the undo history ends with a cut that was asked for, for as long as this open lasts
+            w.model = w.model.compacted();
+            w.history_ended = true;
+        }
+        Ok(())
     }
 
-    /// [Self::cut] under the model's lock, `after` putting into the next piece what is to stand before its first entry. In
-    /// a project in one file the model keeps its entries: every piece is still there.
+    /// Cut under the model's lock, `after` putting into the next piece what is to stand before its first entry. The model
+    /// keeps its entries.
     fn cut_locked(
         &self,
         mux: &TapeMux<RunTapes>,
@@ -1644,9 +1659,6 @@ impl ProjectInner {
             slots.catch_up(&w.model)?;
         }
         mux.cut().map_err(StoreError::Mux)?;
-        if w.slots.is_some() && !matches!(self.home, Home::File(_)) {
-            w.model = w.model.compacted();
-        }
         after(mux)?;
         let cut = CallOwned::PieceCut(eventfull_core::PieceCutOwned { label });
         self.write(mux, w, self.options.actor, cut.into())?;
@@ -2034,6 +2046,8 @@ pub(crate) struct ModelRead {
     wire: Option<eventfull_core::WireVersion>,
     /// What a gather would gain the next opening of a project in one file; None for another
     gain: Option<gather::Gain>,
+    /// For an open to write a project in one file: the tracks that only stream files define
+    only_in_streams: stream_tracks::OnlyInStreams,
 }
 
 /// What an open does with the entries it reads.
@@ -2139,8 +2153,10 @@ fn read_entries(
         index = Some(whole);
     }
     Ok(read.map(|(read, failed)| {
-        let gain = index.and_then(|i| gather::Gain::of(&i, &read));
-        (ModelRead { newest: newest_piece, gain, ..read }, failed)
+        let gain = index.as_ref().and_then(|i| gather::Gain::of(i, &read));
+        let written_on = index.filter(|_| read_for == ReadFor::Writing && open.through().is_file_system());
+        let only_in_streams = written_on.map(|i| stream_tracks::only_in_streams(&i, &read)).unwrap_or_default();
+        (ModelRead { newest: newest_piece, gain, only_in_streams, ..read }, failed)
     }))
 }
 
@@ -2226,6 +2242,7 @@ fn read_chain(
             hole,
             wire,
             gain: None,
+            only_in_streams: stream_tracks::OnlyInStreams::new(),
         },
         read.failed,
     )))
@@ -2686,6 +2703,7 @@ pub(crate) mod run;
 mod run_file;
 pub(crate) mod shared_bound;
 pub(crate) mod spill;
+pub(crate) mod stream_tracks;
 mod unsaved;
 pub use run_file::RunFile;
 #[cfg(test)]
