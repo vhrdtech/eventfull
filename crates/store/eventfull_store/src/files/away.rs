@@ -104,7 +104,7 @@ struct Met {
     quiet: bool,
 }
 
-// spirit-level: allow(static-interior-mutability) what the thread's reads met; taken by [met] alone, and never outlives the read it is asked around
+// What the thread's reads met; taken by [met] alone, and never outlives the read it is asked around
 thread_local! {
     static MET: RefCell<Met> = const { RefCell::new(Met { first: None, quiet: false }) };
 }
