@@ -9,7 +9,7 @@
 //!
 //! ww_tape owns every byte: this crate maps eventfull's model onto ww_tape's describe records, chunk blocks,
 //! summary blocks and pieces ([describe], [write](mod@write)) and reads it back through ww_tape's positional reader
-//! ([read](mod@read)), opening piece files only while it reads them ([sources]).
+//! ([read](mod@read)), opening piece files only while it reads them ([sources]), each through one seam ([files]).
 //! A piece is a stretch of its file from its first byte; whether it is finished is read from its close and tail.
 
 mod apart;
@@ -29,6 +29,7 @@ mod error;
 mod events;
 mod file_bytes;
 mod file_hold;
+pub mod files;
 mod follow;
 mod grid_tiles;
 mod grid_writer;
@@ -94,6 +95,7 @@ pub use contain::Contained;
 pub use describe::{Described, TrackOwner};
 pub use error::{BlockWriteError, CodecError, ItemRule, KeyedRefused, Neighbour, Refused, RepeatRefused, RunRefused, StoreError};
 pub use events::EventsWriter;
+pub use files::{FileId, FileKind, FileStat, FileSystem, Listing, StoreFile, StoreFiles, Volume};
 pub use grid_tiles::GridTiles;
 pub use grid_writer::{GridValue, GridWriter};
 pub use input::{
