@@ -944,12 +944,27 @@ pub(crate) fn kept(id: &PieceId, read: impl FnOnce() -> Result<ProjectIndex, Sto
         let index = Arc::clone(&index);
         kept.push_back((id.clone(), KeptIndex { index, bytes }));
     }
+    drop_past_max(&mut kept);
+    Ok(index)
+}
+
+/// Count what the kept index `index` holds again: it took more in.
+fn count_again(index: &Arc<ProjectIndex>) {
+    let bytes = index.bytes();
+    let mut kept = KEPT.held("no panic holds the project indexes");
+    if let Some((_, k)) = kept.iter_mut().find(|(_, k)| Arc::ptr_eq(&k.index, index)) {
+        k.bytes = bytes;
+        drop_past_max(&mut kept);
+    }
+}
+
+/// Let the least recently used indexes go past [PROJECT_INDEXES_MAX] and [PROJECT_INDEXES_BYTES_MAX].
+fn drop_past_max(kept: &mut Kept) {
     let mut bytes: usize = kept.iter().map(|(_, k)| k.bytes).sum();
     while kept.len() > PROJECT_INDEXES_MAX || (kept.len() > PROJECT_INDEXES_KEPT && bytes > PROJECT_INDEXES_BYTES_MAX) {
         let Some((_, gone)) = kept.pop_front() else { break };
         bytes -= gone.bytes;
     }
-    Ok(index)
 }
 
 /// The index of the project file at `path` as a reader of its runs takes it now, `newest` as of this moment; None where

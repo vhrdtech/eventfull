@@ -200,7 +200,9 @@ impl ProjectIndex {
             return Ok(Arc::clone(whole));
         }
         let read = Arc::new(crate::files::away::whole(|| Self::read_whole(file))?);
-        Ok(Arc::clone(self.whole.get_or_init(|| read)))
+        let whole = Arc::clone(self.whole.get_or_init(|| read));
+        super::count_again(self);
+        Ok(whole)
     }
 
     /// The definitions in force at the ends of the pieces before the newest that the newest doesn't hold, in their order.
