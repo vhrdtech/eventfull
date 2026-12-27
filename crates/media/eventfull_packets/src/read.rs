@@ -186,14 +186,16 @@ impl TrackFile {
 
     /// Map the stream file, or look at it again: a file rewritten in place by a seal of its pieces is mapped anew.
     fn map_on(&mut self) -> Result<(), PacketTrackError> {
-        match self.tape.as_mut() {
-            None if self.is_there()? => self.tape = Some(self.files.map(&self.path)?),
-            None => {}
-            Some(t) => match t.refresh() {
-                Ok(_) => {}
-                Err(MapError::Rewritten { .. }) => self.tape = Some(self.files.map(&self.path)?),
-                Err(e) => return Err(e.into()),
-            },
+        let Some(tape) = self.tape.as_mut() else {
+            if self.is_there()? {
+                self.tape = Some(self.files.map(&self.path)?);
+            }
+            return Ok(());
+        };
+        match tape.refresh() {
+            Ok(_) => {}
+            Err(MapError::Rewritten { .. }) => self.tape = Some(self.files.map(&self.path)?),
+            Err(e) => return Err(e.into()),
         }
         Ok(())
     }

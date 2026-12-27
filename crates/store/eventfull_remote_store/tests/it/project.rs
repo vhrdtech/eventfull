@@ -137,7 +137,7 @@ impl Writing {
         let packets = writer.add_events_track_with(&packets(), own).expect("packets");
         let notes = writer.add_events_track(&notes()).expect("notes");
         let codec = default_codec(ElementDesc::of(Element::I32));
-        let volts = writer.add_series_track(&volts(), Tick(0), codec, SeriesChain::Own).expect("volts");
+        let volts = writer.add_series_track(&volts(), Tick(0), Some(codec), SeriesChain::Own).expect("volts");
         Self { writer, packets, notes, volts, written: 0 }
     }
 

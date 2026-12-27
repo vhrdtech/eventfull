@@ -236,7 +236,7 @@ impl Error for LinkError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::StoreError;
+    use crate::{ReadView, StoreError};
 
     fn not_here() -> NotHere {
         NotHere { path: "a.wwt".into(), range: 3..9 }
