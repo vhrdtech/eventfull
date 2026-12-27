@@ -1,8 +1,9 @@
 //! A project file's index read from its newest piece, the record blocks of the pieces before it left unread (CORE-248).
 //!
 //! A cut carries the project's state as slots into the next piece, and a close that cuts puts every definition in force
-//! there too ([gather](crate::project::gather)). An open then needs no entry of the pieces before, and no live log: the
-//! items of a closed run are in its chunks. What the index of an older piece still gives is where its chunks lie, and its
+//! there too ([gather](crate::project::gather)). An open then needs no entry of the pieces before, and no live log of a run
+//! that the newest piece tells to have its items in chunks ([told_logs](crate::project::told_logs)); any other run that
+//! logged is opened by the [whole](ProjectIndex::whole) index. What the index of an older piece still gives is where its chunks lie, and its
 //! definitions by hash, taken from the newest piece.
 //!
 //! It stands only where the newest piece starts from whole slots in which every run is closed
@@ -14,11 +15,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use ww_tape::index::{IndexEntry, STATE_TRACK_ID};
-use ww_tape::{BlockKind, ItemHash, PieceInfo, TapeReader};
+use ww_tape::{BlockKind, ItemHash, OwnerId, PieceInfo, TapeReader};
 use ww_tape_fs::FsError;
 
-use super::{Numbers, ProjectIndex, file, in_order, start_of};
+use super::{Filed, Numbers, ProjectIndex, Whose, file, in_order, start_of};
+use crate::describe::Logged;
 use crate::error::StoreError;
+use crate::livelog::Stepped;
 use crate::project::Start;
 use crate::read::known::KnownDefinitions;
 use crate::read::{PieceFound, chunk_list, kept_pieces, opened_blocks, piece_found, piece_owner, read_err};
@@ -77,6 +80,29 @@ fn older_piece(t: &TapeReader<&PieceFile>, piece: usize, known: &mut KnownDefini
     Ok(Some(found))
 }
 
+/// Whose logs in the pieces before the newest of `pieces` may hold items that no chunk does: every run's with a log and an
+/// events track there, unless the newest piece tells of each such track first that its log is off. None where whose a
+/// logged track is can't be told.
+fn untold(pieces: &[Option<Filed>]) -> Option<BTreeSet<[u8; 32]>> {
+    let (newest, older) = pieces.split_last()?;
+    let marks = newest.iter().flat_map(|f| f.found.logged.values()).flat_map(|steps| steps.iter());
+    let told = crate::project::told_logs::first_told(marks.filter_map(|s| match &s.what {
+        Stepped::Mark(item) => Some(&**item),
+        Stepped::Items { .. } => None,
+    }));
+    let (mut logs, mut untold) = (BTreeSet::new(), BTreeSet::new());
+    for (whose, number, logged) in older.iter().flatten().flat_map(|f| f.logs.iter()) {
+        match (whose, logged) {
+            (Whose::Every, _) => return None,
+            (Whose::Nobody, _) => {}
+            (Whose::Of(owner), Logged::Marks) => _ = logs.insert(*owner),
+            (Whose::Of(owner), Logged::Items) if told.get(number) != Some(&true) => _ = untold.insert(*owner),
+            (Whose::Of(_), Logged::Items) => {}
+        }
+    }
+    Some(untold.intersection(&logs).copied().collect())
+}
+
 impl ProjectIndex {
     /// The index of `file` from its newest piece; None where it doesn't stand, and the whole file is to be read.
     pub(super) fn read_tail(file: &Arc<PieceFile>) -> Result<Option<Self>, StoreError> {
@@ -125,6 +151,9 @@ impl ProjectIndex {
         for (info, f) in infos.iter().zip(found) {
             pieces.push(Some(file(&**src, info, f, &mut numbers)?));
         }
+        let Some(untold) = untold(&pieces) else {
+            return Ok(None);
+        };
         for (info, f) in infos.iter().zip(pieces.iter_mut().flatten()) {
             f.file_shared(piece_owner(info), &numbers);
         }
@@ -138,6 +167,7 @@ impl ProjectIndex {
             pages: Arc::default(),
             is_tail: false,
             start: None,
+            untold,
             whole: std::sync::OnceLock::new(),
         }))
     }
@@ -145,6 +175,20 @@ impl ProjectIndex {
     /// Whether the record blocks of the pieces before the newest are left out ([self]).
     pub(crate) fn is_tail(&self) -> bool {
         self.is_tail
+    }
+
+    /// Whether it lists every block of the live log that a reader of `owner`'s tracks needs: where not, the reader takes
+    /// the [whole](Self::whole) index.
+    pub(crate) fn tells_log_of(&self, owner: OwnerId) -> bool {
+        !self.untold.contains(&owner.0)
+    }
+
+    /// The index a reader of `owner`'s tracks takes of `file`, the file it is of.
+    pub(crate) fn for_owner(self: &Arc<Self>, file: &Arc<PieceFile>, owner: OwnerId) -> Result<Arc<Self>, StoreError> {
+        if self.tells_log_of(owner) {
+            return Ok(Arc::clone(self));
+        }
+        self.whole(file)
     }
 
     /// The index with every block of the file `file` it is of: itself unless it [is a tail](Self::is_tail), else read when

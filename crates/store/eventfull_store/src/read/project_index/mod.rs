@@ -84,6 +84,8 @@ pub(crate) struct ProjectIndex {
     is_tail: bool,
     /// Where an opening starts by such an index: read once for all that ask
     start: Option<crate::project::Start>,
+    /// Of a tail, the runs whose logs in the pieces before may hold items that no chunk does
+    untold: BTreeSet<[u8; 32]>,
     /// The index with them, once asked for
     whole: std::sync::OnceLock<Arc<Self>>,
 }
@@ -132,6 +134,8 @@ struct Filed {
     tracks: BTreeMap<u32, Whose>,
     /// Whose each track id its definitions name is, every reader's where they name several owners
     ids: BTreeMap<u64, Whose>,
+    /// The tracks its definitions name that the live log holds records of, whose each is; empty as [Self::tracks]
+    logs: Vec<(Whose, u32, Logged)>,
     /// Positions in the entries of each owner's, in order
     by_owner: BTreeMap<[u8; 32], Vec<u32>>,
     /// Positions of the entries every reader takes, in order
@@ -254,6 +258,7 @@ impl ProjectIndex {
             pages: Arc::default(),
             is_tail: false,
             start: None,
+            untold: BTreeSet::new(),
             whole: std::sync::OnceLock::new(),
         })
     }
@@ -594,6 +599,7 @@ impl Filed {
             matches!(passed, Some(Some(_))) || item.is_some_and(|item| says_of_clocks(item))
         };
         self.clocks_for_every = self.definitions.every.iter().copied().filter(of_clocks).collect();
+        self.logs = Vec::new();
         // a number this piece doesn't define may be one a reader holds from the piece before
         let (tracks, ids) = (std::mem::take(&mut self.tracks), std::mem::take(&mut self.ids));
         let of_number = |n: u32| tracks.contains_key(&n).then(|| numbers.tracks.get(&n).copied()).flatten().unwrap_or(Whose::Every);
@@ -688,6 +694,7 @@ where
     let piece = piece_owner(info);
     // whose each track number is, by the definitions in force at the piece's end, as a reader holds them
     let mut tracks: BTreeMap<u32, Whose> = BTreeMap::new();
+    let mut logged_tracks = Vec::new();
     // and each track id's, every reader's where two definitions name other owners
     let mut ids: BTreeMap<u64, Whose> = BTreeMap::new();
     for passed in found.passed.iter().flatten() {
@@ -701,6 +708,7 @@ where
     for t in defined {
         let whose = whose_track(t.owner, (t.number, t.entry), piece);
         tracks.insert(t.number, whose);
+        logged_tracks.extend(t.logged.map(|logged| (whose, t.number, logged)));
         for known in [ids.entry(t.id.0).or_insert(whose), numbers.tracks.entry(t.number).or_insert(whose)] {
             if *known != whose {
                 *known = Whose::Every;
@@ -777,6 +785,7 @@ where
         found,
         tracks,
         ids,
+        logs: logged_tracks,
         by_owner,
         every,
         shared,
@@ -1077,6 +1086,7 @@ mod tests {
             pages: Arc::default(),
             is_tail: false,
             start: None,
+            untold: BTreeSet::new(),
             whole: std::sync::OnceLock::new(),
         };
         for (owner, expected) in [(A, [vec![5, 6], vec![6], vec![5, 6]]), (B, [vec![7], vec![5, 7], vec![7]])] {

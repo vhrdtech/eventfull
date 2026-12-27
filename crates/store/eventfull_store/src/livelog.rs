@@ -527,6 +527,16 @@ impl LogReader {
         }
     }
 
+    /// Whether every item logged is in a chunk, and no log was lost.
+    pub(crate) fn is_in_chunks(&self) -> bool {
+        self.damaged.is_empty() && !self.lacks_items() && self.tracks.values().all(|t| t.items.is_empty())
+    }
+
+    /// The ordinal of the first item of track `track` that the log knows in no chunk; 0 for a track it never held.
+    pub(crate) fn first_ordinal(&self, track: u32) -> u64 {
+        self.tracks.get(&track).map_or(0, |t| t.base)
+    }
+
     /// Whether no record of the live log was read: no mark, no item, nothing damaged.
     pub fn is_empty(&self) -> bool {
         self.tracks.is_empty() && self.damaged.is_empty()
@@ -617,6 +627,27 @@ mod tests {
         // a chunk read again (a copy) drops nothing more
         log.chunk(1, 10, 2);
         assert_eq!(starts(&log), [4, 5, 5]);
+    }
+
+    /// What a gather may say of a log: that it holds nothing more, only where all of it was read and all is in chunks.
+    #[test]
+    fn a_log_is_in_chunks_only_when_read_whole_and_emptied() {
+        let mut log = LogReader::default();
+        assert!(log.is_in_chunks(), "nothing was logged");
+        on(&mut log, 0);
+        log.record(1, 1, &item(1, 0));
+        assert!(!log.is_in_chunks(), "an item in the log alone");
+        log.chunk(1, 0, 1);
+        assert!(log.is_in_chunks());
+        assert_eq!(log.first_ordinal(1), 1);
+        log.record(LIVE_LOG_TRACK, 0, &[]);
+        assert!(!log.is_in_chunks(), "a mark that does not decode");
+
+        let mut log = LogReader::default();
+        on(&mut log, 0);
+        (0..=LOG_ITEMS_MAX as i64).for_each(|i| log.record(1, i, &item(i, 0)));
+        assert_eq!(starts(&log), [0_i64; 0], "let go past the bound");
+        assert!(!log.is_in_chunks(), "a log let go was not read whole");
     }
 
     #[test]

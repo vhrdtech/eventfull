@@ -658,6 +658,15 @@ impl<P: PieceSources> ChainReader<P> {
             let file = if holds { r.sources.file(i) } else { None };
             let held = file.as_ref().map(crate::sources::PieceFile::hold);
             let index = indexes.get(i - first).and_then(Option::as_ref).filter(|_| mode == ReadMode::Prefix);
+            // a run whose log the newest piece doesn't tell of is read by every block of the file
+            let whole = match (index, owner) {
+                (Some(index), TrackOwner::Of(of)) if !index.tells_log_of(of) => match r.sources.file(i) {
+                    Some(file) => Some(index.whole(&file)?),
+                    None => None,
+                },
+                _ => None,
+            };
+            let index = whole.as_ref().or(index);
             let found = match index.and_then(|index| Some((index, index.taken_by(owner)?))) {
                 Some((index, (infos, len, mut found))) => {
                     r.shared_pages.insert(i, index.pages());

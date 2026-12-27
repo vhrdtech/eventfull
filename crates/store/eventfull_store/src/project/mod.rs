@@ -1591,6 +1591,11 @@ impl ProjectInner {
         self.state_wire(mux, &mut self.lock(), eventfull_core::WIRE_OF_OWNED_CLOCKS)
     }
 
+    /// Whether the file states that wire already, so that definitions of owned clocks shut no build out that reads it now.
+    pub(crate) fn states_owned_clocks(&self) -> bool {
+        self.lock().wire >= eventfull_core::WIRE_OF_OWNED_CLOCKS
+    }
+
     /// Begin run `run`: check its [Began](eventfull_core::Call::Began) entry as the model would, with nothing written,
     /// then let `put` send the run's describe items, its record among them, and write the entry after them. Every run
     /// the file names has its record there: a kill before the entry leaves describe items no entry names, never read.
@@ -2751,6 +2756,7 @@ mod run_file;
 pub(crate) mod shared_bound;
 pub(crate) mod spill;
 pub(crate) mod stream_tracks;
+pub(crate) mod told_logs;
 mod unsaved;
 pub use run_file::RunFile;
 #[cfg(test)]

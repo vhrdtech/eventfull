@@ -457,7 +457,10 @@ impl ProjectRun {
             return Ok(());
         }
         let mux = self.project.mux()?;
-        self.project.state_owned_clocks(&mux)?;
+        // no reason to shut an older build out of a file it reads: a gather defines them there
+        if !self.project.states_owned_clocks() {
+            return Ok(());
+        }
         for (def, clock) in defs {
             ProjectInner::define_stream_track(&mux, self.run, def, clock)?;
         }

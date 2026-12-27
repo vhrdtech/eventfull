@@ -1012,10 +1012,15 @@ impl ProjectFollower {
         let (open, closed): (Vec<_>, Vec<_>) = self.runs.iter().partition(|(_, r)| !r.closed);
         let open: BTreeSet<[u8; 32]> = open.into_iter().map(|(o, _)| o.0).collect();
         self.unread = closed.into_iter().map(|(o, _)| o.0).collect();
-        let (owned, unread) = seed.index.owned_before(&*seed.files.open(0)?, &open, at)?;
-        ask_indexed((&seed.index, &seed.files), &owned)?;
+        let index = if open.iter().all(|o| seed.index.tells_log_of(OwnerId(*o))) {
+            Arc::clone(&seed.index)
+        } else {
+            seed.index.whole(&seed.files.open(0)?)?
+        };
+        let (owned, unread) = index.owned_before(&*seed.files.open(0)?, &open, at)?;
+        ask_indexed((&index, &seed.files), &owned)?;
         self.passed += unread;
-        let took = self.take_indexed((&seed.index, &seed.files), &owned, Part::Data(&open), out);
+        let took = self.take_indexed((&index, &seed.files), &owned, Part::Data(&open), out);
         self.all_or_anew(took)?;
         // a run closed at the walk's start keeps no definitions: a reopen takes them from the index
         for f in self.runs.values_mut().filter(|f| f.closed) {
@@ -1109,6 +1114,7 @@ impl ProjectFollower {
             }
             let one = BTreeSet::from([owner.0]);
             for (files, index, before) in &indexed {
+                let index = &index.for_owner(&files.open(0)?, owner)?;
                 let (owned, unread) = index.owned_before(&*files.open(0)?, &one, *before)?;
                 self.passed += unread;
                 self.take_indexed((index, files), &owned, Part::Data(&one), out)?;

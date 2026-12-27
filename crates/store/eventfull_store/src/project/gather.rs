@@ -3,8 +3,8 @@
 //! A project in one file is opened from its newest piece where that starts from whole slots with every run closed
 //! ([ProjectIndex::is_tail](crate::read::project_index::ProjectIndex::is_tail)): the entries, live logs and definitions
 //! of the pieces before are not read. A gather makes such a piece: it cuts, which carries the state's slots, and puts
-//! every definition in force beside them. The entries stay where they are: undo and history read them when asked
-//! ([super::history]). The tracks that only stream files define are defined in the project file first
+//! every definition in force beside them, and which runs' live logs hold nothing more ([super::told_logs]). The entries
+//! stay where they are: undo and history read them when asked ([super::history]). The tracks that only stream files define are defined in the project file first
 //! ([super::stream_tracks]): an opening then opens no stream file.
 //!
 //! The close of an open that wrote gathers when that saves the next opening enough ([GatherOptions]), and [ProjectFile::gather_at]
@@ -18,13 +18,14 @@ use eventfull_core::CallOwned;
 use ww_tape::{BlockId, BlockKind, BlockWriter, ClockNum, DefinitionKind, Definitions, SessionTag, Slot, TapeReader};
 use ww_tape_mux::{RelayMode, TapeMux};
 
+use super::told_logs::ToldLogs;
 use super::{Home, ModelRead, Outlasts, ProjectFile, ProjectInner, ProjectOptions, ReadFor, Written};
 use crate::error::{Refused, StoreError};
 use crate::files::FileSystem;
 use crate::read::project_index::ProjectIndex;
 use crate::read::read_err;
 use crate::sink::RunTapes;
-use crate::sources::{OPEN_FILES_MAX, OpenFiles};
+use crate::sources::{OPEN_FILES_MAX, OpenFiles, open_files_over};
 use crate::sync::Shared as _;
 
 /// Bytes of definitions one block takes: a longer one has a block of its own.
@@ -293,7 +294,12 @@ impl ProjectInner {
             return Ok(Gathered::NothingToDo);
         }
         let passed = if stands { in_force.piece_bytes } else { in_force.file_bytes };
-        if !bounds.is_due(passed, in_force.bytes().saturating_add(slots)) {
+        let held = in_force.bytes().saturating_add(slots);
+        if !bounds.is_due(passed, held) {
+            return Ok(Gathered::NothingToDo);
+        }
+        let logs = ToldLogs::read(path, &open_files_over(&self.files), &w.model)?;
+        if !bounds.is_due(passed, held.saturating_add(logs.bytes())) {
             return Ok(Gathered::NothingToDo);
         }
         if self.options.outlasts == Outlasts::PowerFailure {
@@ -309,7 +315,10 @@ impl ProjectInner {
             in_force = InForce::read(path)?.unwrap_or(in_force);
         }
         let place = w.model.next_place() + u64::from(!w.opened);
-        self.cut_locked(&mux, &mut w, |mux| in_force.put(mux))?;
+        self.cut_locked(&mux, &mut w, |mux| {
+            in_force.put(mux)?;
+            logs.put(mux)
+        })?;
         w.tail = Tail::From { piece: mux.watch().get().piece, place };
         Ok(Gathered::Done)
     }

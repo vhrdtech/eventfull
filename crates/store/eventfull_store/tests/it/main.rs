@@ -34,6 +34,7 @@ mod foreign_slots;
 mod format;
 mod gaps;
 mod gather;
+mod gather_logs;
 mod grid;
 mod grid_marks;
 mod grid_tracks;

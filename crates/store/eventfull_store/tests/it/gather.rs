@@ -689,6 +689,84 @@ fn a_close_without_room_for_what_was_written_fails() {
     }
 }
 
+/// A reader that follows the file while a gather writes it shows the state and the runs of before at every step.
+#[test]
+fn a_reader_follows_a_gather() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(root.path());
+    let project = common::project_with(root.path(), never());
+    let runs: Vec<RunId> = (0..3).map(|seed| crate::gather_logs::logged_run_closed(&project, seed)).collect();
+    edit(&project, 1);
+    project.close().expect("closed");
+    let before = std::fs::read(&path).expect("the file");
+    assert_eq!(ProjectFile::gather_at(&path, always()).expect("gathered"), Gathered::Done);
+    let after = std::fs::read(&path).expect("the file");
+    assert!(after.starts_with(&before), "a gather writes after what is there");
+
+    let growing = root.path().join("growing.wwt");
+    std::fs::write(&growing, &before).expect("written");
+    let store = Store::open_read(&growing, StoreOptions::deterministic(), Follow::OnRefresh).expect("a store");
+    let shows = |store: &Store| {
+        let track = crate::live::track_id();
+        let each = |run: &RunId| {
+            let r = store.read_run(*run).expect("the run opens");
+            assert!(r.events.damage().is_empty(), "{:?}", r.events.damage());
+            (
+                r.events.items(track, None).expect("items").items,
+                r.events.unsealed(track).map(|(first, open)| (first, open.starts)),
+            )
+        };
+        (store.project().state(), runs.iter().map(each).collect::<Vec<_>>())
+    };
+    let want = shows(&store);
+    for len in (before.len()..after.len()).step_by(211).chain([after.len()]) {
+        std::fs::write(&growing, &after[..len]).expect("written");
+        store.refresh().expect("refreshed");
+        assert_eq!(shows(&store), want, "{len} of {} bytes", after.len());
+        assert!(store.follow_damage().is_empty(), "{:?}", store.follow_damage());
+    }
+}
+
+/// Undo and redo over kinds and by a call on an entry reach past a gather as past nothing.
+#[test]
+fn undo_by_redo_by_and_revert_reach_past_a_gather() {
+    let none = eventfull_core::UndoKinds::NONE;
+    for options in [always, never] {
+        let root = tempfile::tempdir().expect("scratch");
+        let path = common::project_path(root.path());
+        let project = common::project_with(root.path(), options());
+        let actor = options().actor;
+        let first = edit(&project, 1);
+        project.close().expect("closed");
+        let after = |step: &dyn Fn(&ProjectFile)| {
+            let project = ProjectFile::open(&path, options()).expect("opened");
+            step(&project);
+            project.close().expect("closed");
+            at_data(&path)
+        };
+        assert_eq!(after(&|p| _ = p.undo_by(actor, none).expect("undone")), None);
+        assert_eq!(after(&|p| _ = p.redo_by(actor, none).expect("redone")), Some(value(1)));
+        assert_eq!(after(&|p| _ = p.call(CallOwned::Undo(eventfull_core::Undo { of: first })).expect("reverted")), None);
+    }
+}
+
+/// A view may ask at each frame what an undo would take back: in a project open to read that reads nothing.
+#[test]
+fn a_question_of_undo_in_a_project_open_to_read_reads_nothing() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(root.path());
+    let project = common::project_with(root.path(), always());
+    edit(&project, 1);
+    project.close().expect("closed");
+    let files = Arc::new(Counted::default());
+    let options = StoreOptions { files: files.clone(), ..StoreOptions::deterministic() };
+    let store = Store::open_read(&unread(&path, "copy.wwt"), options, Follow::OnRefresh).expect("a store");
+    let reads = || files.reads.lock().expect("no test thread panicked").len();
+    let opened = reads();
+    let next = store.project().undo_next();
+    assert_eq!((reads(), next), (opened, None));
+}
+
 /// A base with a series run of three times `values` samples and an overlay with a run of `values` over it, from the same
 /// tick on: their runs, and the overlay's path.
 fn series_over_series(root: &Path, values: i32) -> (RunId, RunId, PathBuf) {
