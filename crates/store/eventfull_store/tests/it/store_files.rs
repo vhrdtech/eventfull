@@ -248,7 +248,7 @@ const NAME_THE_FILE_SYSTEM: [&str; 17] = [
     "attach.rs",
     "chain.rs",
     "contain.rs",
-    "files.rs",
+    "files/mod.rs",
     "head.rs",
     "held_open.rs",
     "join.rs",
