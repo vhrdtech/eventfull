@@ -33,7 +33,7 @@ where
     B: ByteSource + ?Sized,
     B::Error: std::error::Error + Send + Sync + 'static,
 {
-    let read = |e| StoreError::Read(Box::new(e));
+    let read = |e| StoreError::read(e);
     let mut at = piece.start().map_err(read)?;
     assert_eq!(at, 0, "a memory project's pieces keep their front: a copied piece is whole");
     let mut buf = vec![0; usize::try_from(end).unwrap_or(usize::MAX).min(COPY_BYTES_MAX)];
@@ -163,7 +163,7 @@ impl SpillFile {
         B: ByteSource + ?Sized,
         B::Error: std::error::Error + Send + Sync + 'static,
     {
-        let end = piece.size().map_err(|e| StoreError::Read(Box::new(e)))?;
+        let end = piece.size().map_err(StoreError::read)?;
         let copied = self.with_sink(|sink| {
             let start = TapeSink::size(&*sink)?;
             let copied = copy_piece(piece, end, |chunk| sink.write_all(chunk).map_err(write_err("copying a piece to a spill file")));

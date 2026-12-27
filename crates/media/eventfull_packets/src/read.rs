@@ -1,15 +1,21 @@
 //! A run's packet track read in place: its sealed chunks as the store lists them, their items through a mapping of
 //! the track's stream file.
 
+use std::any::Any;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use eventfull_core::{Packet, RunId, TrackId};
-use eventfull_store::{Store, StoreFiles, layout};
+use eventfull_store::{MapChunk, MapTape, Store, StoreError, StoreFiles, layout};
 use shrink_wrap::prelude::*;
-use ww_tape_fs::mapped::{MapError, MappedBytes, MappedChunk, MappedTape};
+use ww_tape_fs::mapped::{MapError, MappedBytes};
 
 use crate::error::PacketTrackError;
+
+/// How far past the open chunk packets are brought before their use, in ticks of the media clock: 2 s.
+const AHEAD_TICKS: i64 = 2_000_000_000;
+/// The most bytes brought so.
+const AHEAD_BYTES_MAX: u64 = 8 << 20;
 
 /// A sealed chunk of the track, as the store lists it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,8 +40,18 @@ impl ChunkAt {
 struct Opened {
     /// Its place in [TrackFile::chunks].
     at: usize,
-    chunk: MappedChunk,
+    chunk: Box<dyn MapChunk>,
     starts: Vec<i64>,
+}
+
+/// The chunks after one, brought before their use ([StoreFiles::bring_soon]).
+struct Ahead {
+    /// The chunk they come after, its place in [TrackFile::chunks]
+    of: usize,
+    /// Chunks listed when they were asked for
+    listed: usize,
+    /// What keeps them asked for; None for files that are never away
+    _asked: Option<Box<dyn Any + Send + Sync>>,
 }
 
 /// An item of a packet track read in place: its start, its bytes in the mapping, its packet decoded from them.
@@ -63,9 +79,10 @@ pub struct TrackFile {
     files: Arc<dyn StoreFiles>,
     path: PathBuf,
     /// None until the stream file exists
-    tape: Option<MappedTape>,
+    tape: Option<Box<dyn MapTape>>,
     chunks: Vec<ChunkAt>,
     open: Option<Opened>,
+    ahead: Option<Ahead>,
     /// The run had a writer at the last look: more may come
     writing: bool,
 }
@@ -97,6 +114,7 @@ impl TrackFile {
             tape: None,
             chunks: Vec::new(),
             open: None,
+            ahead: None,
             writing: true,
         };
         t.refresh(store)?;
@@ -169,7 +187,7 @@ impl TrackFile {
     /// Map the stream file, or look at it again: a file rewritten in place by a seal of its pieces is mapped anew.
     fn map_on(&mut self) -> Result<(), PacketTrackError> {
         match self.tape.as_mut() {
-            None if self.files.exists(&self.path) => self.tape = Some(self.files.map(&self.path)?),
+            None if self.is_there()? => self.tape = Some(self.files.map(&self.path)?),
             None => {}
             Some(t) => match t.refresh() {
                 Ok(_) => {}
@@ -178,6 +196,12 @@ impl TrackFile {
             },
         }
         Ok(())
+    }
+
+    /// Whether the stream file exists.
+    fn is_there(&self) -> Result<bool, PacketTrackError> {
+        let looked = self.files.try_exists(&self.path);
+        looked.map_err(|error| StoreError::looking("looking at the packet track's file", &self.path, error).into())
     }
 
     /// Items sealed: the next item's number.
@@ -231,6 +255,33 @@ impl TrackFile {
         Ok(n.checked_sub(1).map(|i| first + i as u64))
     }
 
+    /// Bring the chunks after the open one before a read needs them, about 2 s of packets: what a player gives next.
+    /// Nothing for files of this PC.
+    pub(crate) fn bring_ahead(&mut self) {
+        let Some(of) = self.open.as_ref().map(|o| o.at) else { return };
+        let listed = self.chunks.len();
+        if self.ahead.as_ref().is_some_and(|a| (a.of, a.listed) == (of, listed)) {
+            return;
+        }
+        let (Some(open), Some(next)) = (self.chunks.get(of), self.chunks.get(of + 1)) else {
+            return;
+        };
+        let until = open.last_tick.saturating_add(AHEAD_TICKS);
+        // the first chunk past them, the next one brought however long it is
+        let after = self.chunks.partition_point(|c| c.first_tick <= until).max(of + 2);
+        let max = next.offset.saturating_add(AHEAD_BYTES_MAX);
+        let sealed = self.tape.as_ref().map_or(next.offset, |t| t.sealed());
+        let end = self.chunks.get(after).map_or(sealed, |c| c.offset).min(max);
+        // asked for before the asks for the chunk before are let go: what both want stays wanted
+        let asked = (end > next.offset).then(|| self.files.bring_soon(&self.path, next.offset..end)).flatten();
+        self.ahead = Some(Ahead { of, listed, _asked: asked });
+    }
+
+    /// What [Self::bring_ahead] asked for is not wanted any more, as after a seek.
+    pub(crate) fn drop_ahead(&mut self) {
+        self.ahead = None;
+    }
+
     /// Chunk `at` of [Self::chunks], opened through the mapping once.
     fn opened(&mut self, at: usize) -> Result<&Opened, PacketTrackError> {
         if self.open.as_ref().is_none_or(|o| o.at != at) {
@@ -245,7 +296,7 @@ impl TrackFile {
     }
 
     /// The chunk at `offset`, mapping the file on where the store listed it before the mapping saw it.
-    fn chunk_at(&mut self, offset: u64) -> Result<MappedChunk, PacketTrackError> {
+    fn chunk_at(&mut self, offset: u64) -> Result<Box<dyn MapChunk>, PacketTrackError> {
         if self.tape.as_ref().is_none_or(|t| t.sealed() <= offset) {
             self.map_on()?;
         }

@@ -12,6 +12,7 @@ use super::save::holds_clock;
 use super::{Came, ClockNames, RunSays, Said};
 use crate::StoreError;
 use crate::clock_graph::{RunClocks, Session, can_tell_clocks};
+use crate::files::away::met;
 use crate::store::Inner;
 
 /// How far a store's entries, files and written runs are: while it stays the same, so does what its runs say.
@@ -73,6 +74,8 @@ pub(crate) struct NamesMade {
     runs: Vec<RunNow>,
     /// Some run did not read: it is asked again whenever something changed
     unread: bool,
+    /// Bytes they rest on were away, at these [arrivals](crate::StoreFiles::arrivals): they are made again after any other
+    away_at: Option<u64>,
     says: SaysOf,
     names: Arc<ClockNames>,
 }
@@ -214,6 +217,7 @@ impl Inner {
         let of = self.names_of();
         if let Some(made) = self.lock_clock_names().as_ref()
             && made.of == of
+            && made.away_at.is_none_or(|at| at == self.options.files.arrivals())
         {
             return (Arc::clone(&made.names), Arc::clone(&made.says));
         }
@@ -229,7 +233,9 @@ impl Inner {
             (made.of, made.runs) = (of, runs);
             return (Arc::clone(&made.names), Arc::clone(&made.says));
         }
-        let (says, unread) = self.runs_say(&runs);
+        // bytes that come while it reads make the names be made once more
+        let arrivals = self.options.files.arrivals();
+        let ((says, unread), away) = met(|| self.runs_say(&runs));
         let mut names = ClockNames::of(says.iter().map(AsRef::as_ref));
         names.idle = Arc::clone(&self.lock_idle_clocks());
         let says = Arc::new(says);
@@ -242,7 +248,8 @@ impl Inner {
         *held = Some(NamesMade {
             of,
             runs,
-            unread,
+            unread: unread || away.is_some(),
+            away_at: away.map(|_| arrivals),
             says: Arc::clone(&says),
             names: Arc::clone(&names),
         });

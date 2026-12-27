@@ -19,6 +19,7 @@ use eventfull_core::{ProjectId, ProjectModel, RunId, TrackId};
 
 use crate::error::StoreError;
 use crate::files::StoreFiles;
+use crate::files::away::met;
 use crate::project::Resolve;
 use crate::store::{Follow, Store, StoreOptions};
 use crate::sync::Guarded;
@@ -413,7 +414,14 @@ impl Resolve for Resolver {
             return Err(StoreError::Reference(ReferenceError::TooMany { max }));
         }
         let folders = (self.folder.as_deref(), self.files.as_deref());
-        let (store, looked, copied) = match self.registry.search(folders, project, recorded) {
+        let (found, away) = met(|| self.registry.search(folders, project, recorded));
+        // not found may be not here yet: it is no missing project
+        if found.is_err()
+            && let Some(e) = away
+        {
+            return Err(e);
+        }
+        let (store, looked, copied) = match found {
             Ok(Located::Store(store, looked)) => (store, looked, None),
             Ok(Located::Path(path, looked)) => (self.open(&path, chain, None)?, looked, None),
             Ok(Located::Copy(path, runs, looked)) => (self.open(&path, chain, Some(runs))?, looked, Some(())),

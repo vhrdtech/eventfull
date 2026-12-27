@@ -1,0 +1,38 @@
+[package]
+name = "eventfull_remote_store"
+description = "A project on another PC opened to read: the files of a ww_tape_remote folder as the files of a store"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[features]
+# another PC in memory, for the tests of what reads through these files
+fakes = ["dep:exact_units"]
+
+[dependencies]
+eventfull_store = { workspace = true }
+# the number of a file: its name and generation hashed
+blake3 = { workspace = true }
+# the limits of the cache of `fakes`
+exact_units = { workspace = true, optional = true }
+ww_tape = { workspace = true, features = ["std"] }
+ww_tape_fs = { workspace = true }
+ww_tape_remote = { workspace = true }
+
+[dev-dependencies]
+eventfull_core = { workspace = true, features = ["std"] }
+eventfull_remote_store = { workspace = true, features = ["fakes"] }
+eventfull_time = { workspace = true, features = ["shrink_wrap", "std"] }
+exact_units = { workspace = true }
+shrink_wrap = { workspace = true, features = ["std"] }
+tempfile = { workspace = true }
+ww_tape_summary = { workspace = true }
+ww_version = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

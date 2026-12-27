@@ -27,6 +27,7 @@ use ww_tape_mux::{StateHandle, TapeMux};
 use crate::describe::store_key;
 use crate::error::{Refused, StoreError};
 use crate::files::StoreFiles;
+use crate::files::away::whole;
 use crate::read::ChainReader;
 use crate::sink::RunTapes;
 use crate::sources::PieceSources;
@@ -362,7 +363,7 @@ pub(crate) fn model_before(
 ) -> Result<Option<ProjectModel>, StoreError> {
     let r = super::entries_through(files, path)?;
     let before = place.checked_sub(1).ok_or(StoreError::Refused(crate::Refused::StateNotHeld))?;
-    match model_at(&r, project, read_ticks(before)?)? {
+    match whole(|| model_at(&r, project, read_ticks(before)?))? {
         Some((model, applied)) if applied == place => Ok(Some(model)),
         _ if r.holds_first_piece() => Ok(None),
         _ => Err(StoreError::Refused(crate::Refused::StateNotHeld)),
@@ -381,7 +382,7 @@ pub(crate) fn model_held(
     if r.holds_first_piece() {
         return Ok(None);
     }
-    match start(&r, project)? {
+    match whole(|| start(&r, project))? {
         Some(s) => Ok(Some(s.model)),
         None => Err(StoreError::Refused(crate::Refused::StateNotHeld)),
     }

@@ -10,10 +10,16 @@
 //! removals of a writer name the file system's paths themselves.
 //!
 //! What the process keeps per file (indexes, verdicts) it keeps by [FileStat::id], so files of two implementations are
-//! never taken for one another ([Volume]). An error of a link is no damage: an implementation puts its cause in the
-//! [io::Error] of the error it gives ([io::Error::get_ref] finds it again).
+//! never taken for one another ([Volume]).
+//!
+//! Files of another PC may lack bytes. A read waits for them, or answers at once inside [ReadView::read]. An implementation
+//! says so with [NotHere], and with [LinkError] when the other PC gives nothing, in the [io::Error] of the error it
+//! gives. The store answers [StoreError::NotHere](crate::StoreError::NotHere) and
+//! [StoreError::Link](crate::StoreError::Link) then, and keeps neither as damage.
 
+use std::any::Any;
 use std::io::{self, Read};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -24,10 +30,21 @@ use ww_tape_fs::follow::{ChainFollower, FollowError, FollowFrom, FollowOptions};
 use ww_tape_fs::mapped::{MapError, MappedTape};
 use ww_tape_fs::{FileSource, FsError};
 
+pub(crate) mod away;
+mod grown;
 #[cfg(feature = "fakes")]
 mod moved;
+mod view;
+mod wait;
+
+pub use away::{LinkError, NotHere};
+pub use grown::FollowChain;
+#[cfg(any(unix, windows))]
+pub use grown::{MapChunk, MapTape};
 #[cfg(feature = "fakes")]
 pub use moved::MovedFiles;
+pub use view::{Missed, ReadView, SourceView};
+pub use wait::{Lacking, ReadWait};
 
 /// The paths of a folder, each read as it is asked for.
 pub type Listing<'a> = Box<dyn Iterator<Item = io::Result<PathBuf>> + 'a>;
@@ -118,6 +135,9 @@ impl StoreFile for FileSource {
     }
 }
 
+/// What [StoreFiles::on_arrival] calls; false once it is not to be called any more.
+pub type OnArrival = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// Where the files of a store that is read lie; see the [module docs](self).
 pub trait StoreFiles: core::fmt::Debug + Send + Sync {
     /// The file at `path`, opened to read. [io::ErrorKind::NotFound] in an [FsError::Io] says that none is there.
@@ -132,16 +152,42 @@ pub trait StoreFiles: core::fmt::Debug + Send + Sync {
     /// `path` as every path to the same file reads: whole, no link in it.
     fn canonical(&self, path: &Path) -> io::Result<PathBuf>;
 
-    /// Follow the chain at `path` as `options` say, from `from` on when given. Its [wake](ChainFollower::wake) waits for a
+    /// Follow the chain at `path` as `options` say, from `from` on when given. Its [wake](FollowChain::wake) waits for a
     /// change of the files.
-    fn follow(&self, path: &Path, options: FollowOptions, from: Option<FollowFrom>) -> Result<ChainFollower, FollowError>;
+    fn follow(&self, path: &Path, options: FollowOptions, from: Option<FollowFrom>) -> Result<Box<dyn FollowChain>, FollowError>;
 
     /// The tape in the file at `path`, mapped.
     #[cfg(any(unix, windows))]
-    fn map(&self, path: &Path) -> Result<MappedTape, MapError>;
+    fn map(&self, path: &Path) -> Result<Box<dyn MapTape>, MapError>;
+
+    /// Bring the bytes `range` of the file at `path` in the background: a reader needs them soon, a player the next
+    /// seconds. They come after what a read waits for, as far as such small requests can keep to it. What is not brought
+    /// once the answer is dropped is not wanted any more. None for files that are never away, which do nothing.
+    fn bring_soon(&self, path: &Path, range: Range<u64>) -> Option<Box<dyn Any + Send + Sync>> {
+        let _ = (path, range);
+        None
+    }
 
     /// What these files are, for a person: "the file system".
     fn name(&self) -> &'static str;
+
+    /// A number that changes whenever bytes came or the files changed at another PC: what met [NotHere] is read again
+    /// once it differs. Always 0 for files that are never away.
+    fn arrivals(&self) -> u64 {
+        0
+    }
+
+    /// Call `told` after each change of [Self::arrivals], and after the PC that holds the files is no longer reached or is
+    /// again, for as long as it returns true. It is called on the thread that brought the news, with no lock held, and is
+    /// short. Files that are never away never call it, and let go of it at once.
+    fn on_arrival(&self, told: OnArrival) {
+        drop(told);
+    }
+
+    /// Why the PC that holds the files is not reached; None while it is, and for files of this PC.
+    fn link_error(&self) -> Option<LinkError> {
+        None
+    }
 
     /// Whether the paths are this PC's file system's own: a project opened to write is written there.
     fn is_file_system(&self) -> bool {
@@ -243,16 +289,16 @@ impl StoreFiles for FileSystem {
         std::fs::canonicalize(path)
     }
 
-    fn follow(&self, path: &Path, options: FollowOptions, from: Option<FollowFrom>) -> Result<ChainFollower, FollowError> {
-        match from {
-            Some(from) => ChainFollower::from_checkpoint(path, options, from),
-            None => ChainFollower::new(path, options),
-        }
+    fn follow(&self, path: &Path, options: FollowOptions, from: Option<FollowFrom>) -> Result<Box<dyn FollowChain>, FollowError> {
+        Ok(Box::new(match from {
+            Some(from) => ChainFollower::from_checkpoint(path, options, from)?,
+            None => ChainFollower::new(path, options)?,
+        }))
     }
 
     #[cfg(any(unix, windows))]
-    fn map(&self, path: &Path) -> Result<MappedTape, MapError> {
-        MappedTape::open(path)
+    fn map(&self, path: &Path) -> Result<Box<dyn MapTape>, MapError> {
+        Ok(Box::new(MappedTape::open(path)?))
     }
 
     fn name(&self) -> &'static str {
