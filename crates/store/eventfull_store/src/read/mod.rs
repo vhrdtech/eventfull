@@ -464,7 +464,7 @@ pub(crate) fn read_err<E: core::fmt::Debug + Send + Sync + 'static>(e: ww_tape::
     }
 }
 
-fn source_err<E: core::fmt::Debug + Send + Sync + 'static>(e: E) -> StoreError {
+pub(crate) fn source_err<E: core::fmt::Debug + Send + Sync + 'static>(e: E) -> StoreError {
     StoreError::read(SourceFailure(e))
 }
 

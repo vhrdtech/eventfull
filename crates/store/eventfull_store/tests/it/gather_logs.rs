@@ -104,6 +104,7 @@ fn assert_whole(path: &Path, run: RunId, want: &[EventItem], why: &str) {
     assert_eq!(items(path, run), want, "{why}");
     let checked = check(path, &StoreOptions::deterministic()).expect("checked");
     assert_eq!(checked.verdict(), Verdict::Whole, "{why}: {checked:?}");
+    assert_eq!(checked.lost_items, [], "{why}");
 }
 
 fn opened(path: &Path, project: ProjectOptions) -> Store {

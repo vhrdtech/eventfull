@@ -296,6 +296,20 @@ impl ProjectIndex {
         Some(ends)
     }
 
+    /// Where the blocks with records of the live logs of `owner`'s tracks lie, in file order: the piece of each, its place
+    /// in the file and its length.
+    pub(crate) fn log_blocks(&self, owner: OwnerId) -> Vec<(usize, u64, u32)> {
+        let mut blocks = Vec::new();
+        for (n, (info, f)) in self.infos.iter().zip(&self.pieces).enumerate() {
+            let Some(f) = f else { continue };
+            let own = f.by_owner.get(&owner.0).map_or(&[][..], Vec::as_slice);
+            let entries = own.iter().filter_map(|i| f.found.entries.get(*i as usize));
+            let logged = entries.filter(|e| f.found.logged.contains_key(&e.offset));
+            blocks.extend(logged.map(|e| (n, info.start.saturating_add(e.offset), e.len)));
+        }
+        blocks
+    }
+
     /// The pieces as found.
     pub(crate) fn infos(&self) -> &[KeptPiece] {
         &self.infos

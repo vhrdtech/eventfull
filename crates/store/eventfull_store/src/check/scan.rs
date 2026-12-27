@@ -10,12 +10,14 @@ use ww_tape::index::IndexBlock;
 use ww_tape::{Block, BlockKind, DescribeOwned, FileBlocks, FileError, KeyedItem, RecordTrack, Recovery, SessionTag};
 
 use crate::check::Step;
+use crate::check::logged::LoggedItems;
 use crate::check::shared::SharedDefinitions;
 use crate::describe::{is_entry_key, store_key};
 use crate::error::{Refused, StoreError, fs_err, io};
 use crate::files::StoreFiles;
 use crate::project::attachments::Parts;
 use crate::project::state::STATE_TRACK;
+use crate::read::is_state_block;
 
 /// Bytes between two words on how far a scan is.
 const STEP_BYTES: u64 = 8 << 20;
@@ -84,6 +86,8 @@ pub(crate) struct Scan {
     pub parts: Parts,
     /// What the definitions say of the clocks that runs of older builds share
     pub shared: SharedDefinitions,
+    /// The live logs held against the chunks
+    pub logged: LoggedItems,
 }
 
 /// The files of the project at `path`, oldest first.
@@ -134,6 +138,7 @@ pub(crate) fn scan(files: &dyn StoreFiles, path: &Path, told: &mut dyn FnMut(Ste
                 Ok(b) => b,
                 Err(FileError::Io(e)) => return Err(io("read a project file to check it", path)(e)),
                 Err(e) => {
+                    s.logged.gap();
                     bad.push(Bad { what: e.to_string(), after: s.entries.len() });
                     continue;
                 }
@@ -146,6 +151,7 @@ pub(crate) fn scan(files: &dyn StoreFiles, path: &Path, told: &mut dyn FnMut(Ste
                 let head = chunk.head();
                 s.parts.add(head.track_id, head.first_item.get(), block.bytes().len() as u64);
             }
+            s.logged.chunk(&block, w.block);
             let (first, head) = (s.entries.len(), block.kind == BlockKind::PieceHead);
             s.sessions.entry(block.session).or_insert(w.block);
             match block.kind {
@@ -155,7 +161,8 @@ pub(crate) fn scan(files: &dyn StoreFiles, path: &Path, told: &mut dyn FnMut(Ste
                 },
                 k if k.holds_records() => {
                     let plain = block.decode(&mut buf).map_err(StoreError::Block)?;
-                    s.records(&plain, block.session, &mut w)?;
+                    let is_log = block.kind == BlockKind::Records && !is_state_block(&block);
+                    s.records(&plain, (block.session, is_log), &mut w)?;
                 }
                 _ => {}
             }
@@ -178,7 +185,32 @@ pub(crate) fn scan(files: &dyn StoreFiles, path: &Path, told: &mut dyn FnMut(Ste
     if s.project.is_none() {
         return Err(StoreError::Refused(Refused::NotAProject));
     }
+    s.logged.ended();
+    if let Some(end) = s.logged.suspects_end() {
+        count_twice(files, &paths, &mut s.logged, end)?;
+    }
     Ok(s)
+}
+
+/// Read the first `end` blocks of `paths` once more, for the items that `logged` holds twice.
+fn count_twice(files: &dyn StoreFiles, paths: &[PathBuf], logged: &mut LoggedItems, end: u64) -> Result<(), StoreError> {
+    let mut n = 0;
+    for path in paths {
+        let file = files.reader(path).map_err(io("open a project file to check it", path))?;
+        let mut blocks = FileBlocks::with_recovery(file, Recovery::Resync);
+        while n < end
+            && let Some(block) = blocks.next_block()
+        {
+            match block {
+                Ok(block) => logged.held_twice(&block, n),
+                Err(FileError::Io(e)) => return Err(io("read a project file to check it", path)(e)),
+                // told by the first pass, which numbers the good blocks alone
+                Err(_bad) => continue,
+            }
+            n += 1;
+        }
+    }
+    Ok(())
 }
 
 impl Scan {
@@ -226,7 +258,8 @@ impl Scan {
         }
     }
 
-    fn records(&mut self, block: &Block<'_>, session: SessionTag, w: &mut Walk) -> Result<(), StoreError> {
+    /// Take the records of `block`, of session `session`; those of data may be a live log's with `is_log`.
+    fn records(&mut self, block: &Block<'_>, (session, is_log): (SessionTag, bool), w: &mut Walk) -> Result<(), StoreError> {
         for record in block.records() {
             let record = record.map_err(StoreError::Block)?;
             let RecordTrack::Data(track) = record.track else {
@@ -240,6 +273,7 @@ impl Scan {
                         w.tracks.state = Some(t.number.get());
                     }
                 }
+                self.logged.define(&definition);
                 self.shared.take(definition);
                 continue;
             };
@@ -262,6 +296,8 @@ impl Scan {
                 });
             } else if w.tracks.state == Some(track.get()) {
                 self.slot(record.item, record.at.map(|t| t.ticks), &mut w.waiting);
+            } else if let Some(at) = record.at.filter(|_| is_log) {
+                self.logged.record(track.get(), at.ticks, record.item);
             }
         }
         Ok(())

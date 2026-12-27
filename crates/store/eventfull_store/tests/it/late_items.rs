@@ -63,6 +63,7 @@ impl Late {
         assert_eq!(by_number(items(&stopped, run)), want, "{why}: recovered");
         let checked = check(&stopped, &StoreOptions::deterministic()).expect("checked");
         assert_eq!(checked.verdict(), Verdict::Whole, "{why}: {checked:?}");
+        assert_eq!(checked.lost_items, [], "{why}");
     }
 }
 
@@ -111,6 +112,7 @@ fn late_items_logged_before_a_cut_stay_when_the_run_goes_on() {
     assert_eq!(by_number(items(&path, run)), want);
     let checked = check(&path, &StoreOptions::deterministic()).expect("checked");
     assert_eq!(checked.verdict(), Verdict::Whole, "{checked:?}");
+    assert_eq!(checked.lost_items, []);
 }
 
 /// Readers that follow the run: one that looks after every cut, and one that finds a piece begun and closed since it looked.

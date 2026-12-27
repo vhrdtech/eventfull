@@ -154,6 +154,17 @@ fn damaged_data_is_told_and_no_call_is_missing() {
     assert!(out.contains("recorded data is damaged in 1 place; no call is missing there"), "{out}");
 }
 
+/// A file of the store's tests, recovered by a build that lost five items (CORE-249).
+#[test]
+fn lost_items_are_listed_with_their_run_track_and_numbers() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../store/eventfull_store/tests/fixtures/lost_items/late.wwt");
+    let (code, out, err) = check(&[], &[&path]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("runs logged items that no read shows, on 1 track."), "{out}");
+    let row = "5 items, ticks 0 to 4, other items have their numbers, 16 to 20, 5 of them held twice";
+    assert!(out.contains(row), "{out}");
+}
+
 #[test]
 fn a_trimmed_project_exits_with_2() {
     let root = tempfile::tempdir().expect("scratch");

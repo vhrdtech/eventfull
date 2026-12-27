@@ -1117,7 +1117,7 @@ pub(crate) fn tracks_defined_by(d: &DescribeOwned) -> Vec<Defined> {
 }
 
 /// `track` of each track definition `d` defines, itself or in a [Declared](eventfull_core::Declared) item.
-fn defs_of<T>(d: &DescribeOwned, track: impl Fn(&TrackDefOwned) -> T) -> Vec<T> {
+pub(crate) fn defs_of<T>(d: &DescribeOwned, track: impl Fn(&TrackDefOwned) -> T) -> Vec<T> {
     match d {
         DescribeOwned::Track(t) => vec![track(t)],
         DescribeOwned::Item(item) => declared_of(item)

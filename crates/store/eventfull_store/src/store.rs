@@ -86,6 +86,9 @@ pub struct StoreOptions {
     /// Whether a call that rewrites the project from its state ([Store::compact], [Store::self_contain],
     /// [Store::transfer]) is refused when it can't be told that the state holds every call.
     pub unsure_state: crate::check::UnsureState,
+    /// Whether [Store::compact] is refused when a run it would remove logged items that no read shows, whose only copy goes
+    /// with it.
+    pub lost_items: crate::check::LostItemsRule,
     /// The host's way to find referenced projects, asked after the path a reference recorded.
     pub finder: Option<Arc<dyn crate::references::Finder>>,
     /// Bytes every unsaved run's pieces may hold together ([Storage::Unsaved](crate::Storage::Unsaved)): past it the
@@ -112,6 +115,7 @@ impl StoreOptions {
             references_max: crate::references::REFERENCES_MAX_DEFAULT,
             missing_references: crate::references::MissingReferences::default(),
             unsure_state: crate::check::UnsureState::default(),
+            lost_items: crate::check::LostItemsRule::default(),
             finder: None,
             unsaved_bytes_max: crate::unsaved::UNSAVED_TOTAL_BYTES_DEFAULT,
             unsaved_warn_percent: crate::unsaved::UNSAVED_WARN_PERCENT_DEFAULT,

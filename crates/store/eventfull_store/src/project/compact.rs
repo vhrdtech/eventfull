@@ -36,7 +36,7 @@ use ww_tape_mux::TapeMux;
 use super::attachments::NamedParts;
 use super::hook::HookVerdict;
 use super::{EntryTracks, Home, ProjectInner, RunHole, chain_options, entry_block};
-use crate::check::{StateRefused, Undecided, UnsureState, Verdict, check_open};
+use crate::check::{Check, LostItemsRule, StateRefused, Undecided, UnsureState, Verdict, check_open};
 use crate::describe::{ItemOf, is_entry_key, item_of, track_def_id};
 use crate::error::{Refused, StoreError, io};
 use crate::files::{FileSystem, StoreFiles};
@@ -104,6 +104,23 @@ pub(crate) fn sync_folder(dir: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Refused, unless `rule` lets them go, when a run of `runs`, which a compact of the project at `path` would remove, logged
+/// items that no read shows.
+fn keeps_lost_items(path: &Path, found: &Check, runs: &[RunId], rule: LostItemsRule) -> Result<(), StoreError> {
+    let lost_items: Vec<_> = found.lost_items.iter().filter(|l| runs.contains(&l.run)).cloned().collect();
+    if lost_items.is_empty() || rule == LostItemsRule::Drop {
+        return Ok(());
+    }
+    Err(StoreError::State(Box::new(StateRefused {
+        what: "a compact",
+        path: path.to_path_buf(),
+        lacks: Vec::new(),
+        differs: Vec::new(),
+        undecided: Vec::new(),
+        lost_items,
+    })))
+}
+
 /// A compact that found nothing to remove from a file of `bytes` bytes, the runs `kept` for the paths that name them.
 fn as_it_was(kept: Vec<RunId>, bytes: u64) -> FileCompacted {
     FileCompacted {
@@ -120,11 +137,12 @@ fn as_it_was(kept: Vec<RunId>, bytes: u64) -> FileCompacted {
 impl ProjectInner {
     /// Compact the project file, see the [module docs](self). `check` is asked, with the runs to remove and the
     /// writer held (no call or run can start meanwhile), whether they may go and what the project keeps of their clocks; its
-    /// refusal writes nothing, and neither does that of a state that lacks calls ([Self::state_whole]). With no run, no
+    /// refusal writes nothing, and neither does that of a state that lacks calls ([Self::state_whole]) or, as `lost` says,
+    /// of runs to remove with logged items no read shows. With no run, no
     /// attachment and no parts of a put that ended early to remove, nothing is written either.
     pub(crate) fn compact(
         &self,
-        unsure: UnsureState,
+        (unsure, lost): (UnsureState, LostItemsRule),
         check: impl FnOnce(&[RunId]) -> Result<Vec<KeptClock>, StoreError>,
     ) -> Result<FileCompacted, StoreError> {
         let Home::File(path) = &self.home else {
@@ -152,7 +170,7 @@ impl ProjectInner {
         let drop_blobs = (!hashes.is_empty()).then_some(CallOwned::DropBlobs(DropBlobsOwned { hashes }));
         let calls = call.into_iter().chain(drop_blobs);
         mux.flush().and_then(|()| mux.sync()).map_err(StoreError::Mux)?;
-        let unsure = self.state_whole("a compact", path, unsure)?;
+        let unsure = self.lets_go(path, &runs, (unsure, lost))?;
         let bytes_before = file_len(path)?;
         let (entries, made) = self.compact_entries(&mut model, tracks, !opened, calls)?;
         self.write_copy(path, Removed::new(&runs).attachments_but(&model.state.blobs), &entries)?;
@@ -192,10 +210,18 @@ impl ProjectInner {
         Ok(mux)
     }
 
+    /// Refused when the state is not whole ([Self::state_whole]), or when a run of `runs`, which a compact would remove, has
+    /// logged items no read shows and `lost` keeps them; else why the state can't be told whole, if so.
+    fn lets_go(&self, path: &Path, runs: &[RunId], (unsure, lost): (UnsureState, LostItemsRule)) -> Result<Vec<Undecided>, StoreError> {
+        let state = self.state_whole("a compact", path, unsure)?;
+        keeps_lost_items(path, &state, runs, lost)?;
+        Ok(state.undecided)
+    }
+
     /// Refused as `what` when the state this open holds, or the one in the project file at `path`, lacks calls the file
-    /// holds, and with [UnsureState::Refuse] when that can't be told; else why it can't, if so. The caller holds the
+    /// holds, and with [UnsureState::Refuse] when that can't be told; else what the check found. The caller holds the
     /// project's writer, flushed.
-    fn state_whole(&self, what: &'static str, path: &Path, unsure: UnsureState) -> Result<Vec<Undecided>, StoreError> {
+    fn state_whole(&self, what: &'static str, path: &Path, unsure: UnsureState) -> Result<Check, StoreError> {
         let state = self.with_model(ProjectModel::clone);
         let check = check_open(path, state, self.resolver.as_deref())?;
         let refused = match check.verdict() {
@@ -204,7 +230,7 @@ impl ProjectInner {
             Verdict::Undecidable => unsure == UnsureState::Refuse,
         };
         if !refused {
-            return Ok(check.undecided);
+            return Ok(check);
         }
         Err(StoreError::State(Box::new(StateRefused {
             what,
@@ -212,6 +238,7 @@ impl ProjectInner {
             lacks: check.lacks,
             differs: check.differs,
             undecided: check.undecided,
+            lost_items: Vec::new(),
         })))
     }
 
@@ -223,7 +250,7 @@ impl ProjectInner {
             return Err(StoreError::Refused(Refused::ProjectClosed));
         };
         mux.flush().map_err(StoreError::Mux)?;
-        self.state_whole(what, path, unsure)
+        Ok(self.state_whole(what, path, unsure)?.undecided)
     }
 
     /// Write the copy of project file `path` without what `removed` names, ended by the blocks `entries`, and rename

@@ -396,7 +396,9 @@ fn compacted(path: &Path, times: usize) -> ProjectFile {
         }
     }
     p.call(CallOwned::DeleteRun(RunOnly { run: a })).expect("hidden");
-    p.inner.compact(crate::check::UnsureState::Refuse, |_| Ok(Vec::new())).expect("compacted");
+    p.inner
+        .compact((crate::check::UnsureState::Refuse, crate::check::LostItemsRule::Refuse), |_| Ok(Vec::new()))
+        .expect("compacted");
     p
 }
 
@@ -532,7 +534,9 @@ fn a_cut_an_older_build_left_is_no_damage() {
     let p = ProjectFile::open(&path, options()).expect("opened");
     assert!(p.lost().is_empty(), "{:?}", p.lost());
     assert!(!is_cut(&p), "undone, as the entries say");
-    p.inner.compact(crate::check::UnsureState::Refuse, |_| Ok(Vec::new())).expect("compacted");
+    p.inner
+        .compact((crate::check::UnsureState::Refuse, crate::check::LostItemsRule::Refuse), |_| Ok(Vec::new()))
+        .expect("compacted");
     p.close().expect("closed");
     let checked = crate::check::check(&path, &crate::StoreOptions::deterministic()).expect("checked");
     assert_eq!(checked.verdict(), crate::check::Verdict::Whole, "{checked:?}");

@@ -150,6 +150,11 @@ impl Pending {
         }
         Ok(Self { track, clock, at: start, item: bytes })
     }
+
+    /// The record alone.
+    pub fn into_record(self) -> Vec<u8> {
+        self.item
+    }
 }
 
 /// Where a live log's record blocks go: the numbers it gives the run's tracks and clocks, and the blocks.
@@ -371,6 +376,11 @@ impl LogEnds {
                 }
             }
         }
+    }
+
+    /// Whether track `track` has a log.
+    pub(crate) fn knows(&self, track: u32) -> bool {
+        self.0.contains_key(&track)
     }
 
     /// Where the log of track `track` ends; 0 for one never switched on.

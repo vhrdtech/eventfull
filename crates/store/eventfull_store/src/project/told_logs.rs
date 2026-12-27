@@ -7,6 +7,8 @@
 //! of its events tracks. A run without them is opened by the index of the whole file
 //! ([ProjectIndex::tells_log_of]): slower, and as every opening before gathers was. The items stay where they are, once.
 //!
+//! A run whose items an older build lost to a fault gets none either (CORE-249): a check finds them by its log.
+//!
 //! The marks say of the log what is so already: a reader of the whole file, of an older build too, takes them and shows
 //! the same. A run opened again writes a mark of its own before it logs.
 //!
@@ -18,14 +20,15 @@ use shrink_wrap::{DeserializeShrinkWrap, SerializeShrinkWrapOwned};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
-use ww_tape::{BlockId, BlockKind, BlockWriter, ClockNum, ClockTime, SessionTag, TrackNum};
+use ww_tape::{Block, BlockId, BlockKind, BlockWriter, ByteSource, ClockNum, ClockTime, SessionTag, TrackNum};
 use ww_tape_mux::TapeMux;
 
+use crate::check::LoggedItems;
 use crate::describe::{Logged, TrackOwner, track_def_id};
 use crate::error::{StoreError, push_error};
 use crate::livelog::{LIVE_LOG_TRACK, LogEnds};
 use crate::read::project_index::{self, ProjectIndex};
-use crate::read::{ChainReader, ReadMode};
+use crate::read::{ChainReader, ReadMode, source_err};
 use crate::sink::RunTapes;
 use crate::sources::{OpenFiles, PieceFiles, PieceSources, ProjectPieces};
 
@@ -120,7 +123,53 @@ fn marks_of((files, index): (&PieceFiles, &Arc<ProjectIndex>), ends: &LogEnds, r
         }
         off.push(LiveLogMark { track: number, on: false, first_ordinal: sealed });
     }
+    if !is_whole((files, index), &r, ends, run)? {
+        return Ok(None);
+    }
     Ok(Some(Marks { track: marks.number, clock: marks.clock, marks: off }))
+}
+
+/// Whether each item that run `run` logged is in the chunk of its number (CORE-249), `r` its reader. Items were lost only
+/// where a later piece went on with a run, so one whose log and chunks lie in one piece is whole, and nothing is read of it.
+fn is_whole(
+    (files, index): (&PieceFiles, &ProjectIndex),
+    r: &ChainReader<ProjectPieces>,
+    ends: &LogEnds,
+    run: RunId,
+) -> Result<bool, StoreError> {
+    let logs = index.log_blocks(run.to_tape());
+    let mut logged = LoggedItems::default();
+    let mut blocks: Vec<(usize, u64, u32, bool)> = logs.into_iter().map(|(piece, at, len)| (piece, at, len, true)).collect();
+    for t in r.described().tracks.values() {
+        logged.define_track(t);
+        if !ends.knows(t.number.get()) {
+            continue;
+        }
+        for c in r.chunks(track_def_id(t))? {
+            blocks.push((c.piece, c.offset, c.len, false));
+        }
+    }
+    let first = blocks.first().map(|b| b.0);
+    if blocks.iter().all(|b| Some(b.0) == first) {
+        return Ok(true);
+    }
+    blocks.sort_unstable_by_key(|b| b.1);
+    let file = files.open(0)?;
+    let mut buf = Vec::new();
+    for (n, (_, at, len, is_log)) in (0..).zip(blocks) {
+        buf.resize(len as usize, 0);
+        file.read_at(at, &mut buf).map_err(source_err)?;
+        let Ok(block) = Block::read(&buf) else { return Ok(false) };
+        if !is_log {
+            logged.chunk(&block, n);
+        } else if !logged.log_block(&block) {
+            return Ok(false);
+        }
+        if !logged.is_whole_so_far() {
+            return Ok(false);
+        }
+    }
+    Ok(logged.is_whole())
 }
 
 /// Whether the first mark of each track among `marks`, those of a piece in order, switches its log off. Where every run was
@@ -142,6 +191,20 @@ const _: () = assert!(BLOCK_HEAD_BYTES + MARKS_MAX * MARK_BYTES <= 128 << 10, "a
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::project::ReadFor;
+    use crate::{FileSystem, StoreFiles};
+
+    /// A run and its backfill run, recovered by a build that lost five late items of the second (CORE-249): only the first is
+    /// told to be whole, so an opening goes on to read the log of the other.
+    #[test]
+    fn a_run_that_lost_logged_items_gets_no_mark() {
+        let path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/lost_items/late.wwt"));
+        let files: Arc<dyn StoreFiles> = FileSystem::shared();
+        let read = crate::project::read_model(&files, path, None, ReadFor::State).expect("read").expect("a project");
+        assert_eq!(read.model.state.runs.len(), 2);
+        let told = ToldLogs::read(path, &crate::sources::open_files_over(&files), &read.model).expect("read");
+        assert_eq!(told.0.len(), 1);
+    }
 
     #[test]
     fn a_block_holds_the_most_marks_of_the_largest_numbers() {
