@@ -86,6 +86,8 @@ struct Asked {
 struct Numbers {
     /// The run whose definitions they are of.
     run: RunId,
+    /// How many type definitions the run had: one that comes later may tell what the items are.
+    definitions: usize,
     fields: GraphFields,
     /// The lane of each, by its path in an item.
     lanes: Vec<(String, LaneTrack)>,
@@ -644,6 +646,7 @@ impl LaneReader {
             self.open_asked();
             return;
         }
+        self.take_definitions(&changes);
         let written: BTreeSet<_> = changes
             .iter()
             .filter_map(|c| match c {
@@ -653,6 +656,23 @@ impl LaneReader {
             .collect();
         for asked in self.asked.values_mut().filter(|a| written.contains(&a.of.track)) {
             asked.revision = revision;
+        }
+    }
+
+    /// Reads the numbers again of the tracks that had none, where `changes` say that their run may define more types now.
+    fn take_definitions(&mut self, changes: &[Change]) {
+        let said = |run: RunId| changes.iter().any(|c| matches!(c, Change::Covered { run: r } if *r == run));
+        let is_new = |n: &Numbers| {
+            let defined = || self.store.described(n.run).is_ok_and(|d| d.bundles.len() != n.definitions);
+            n.fields.is_empty() && said(n.run) && defined()
+        };
+        let due: BTreeSet<RunId> = self.numbers.values().filter(|n| is_new(n)).map(|n| n.run).collect();
+        if !due.is_empty() {
+            self.read_numbers_again(|numbers, _| numbers.fields.is_empty() && due.contains(&numbers.run));
+            // the reads keep the definitions they were made with
+            self.open_asked();
+            let revision = self.revision;
+            self.asked.values_mut().for_each(|a| a.revision = revision);
         }
     }
 
@@ -703,6 +723,7 @@ impl LaneReader {
         };
         Ok(described.track_by_id(facts.id).map(|def| Numbers {
             run: facts.run,
+            definitions: described.bundles.len(),
             fields: graphs_of(&self.decoders, (def, &described)),
             lanes: Vec::new(),
             refused: Vec::new(),
@@ -831,7 +852,8 @@ mod tests {
     }
 
     impl Meters {
-        fn begin(store: &Store, name: &'static str) -> Self {
+        /// A run whose tracks name a type no definition is at hand of.
+        fn begin_undefined(store: &Store, name: &'static str) -> Self {
             let record = RunRecordOwned {
                 producer: ProducerOwned {
                     id: name.to_owned(),
@@ -845,16 +867,26 @@ mod tests {
                 aliases: Vec::new(),
                 covers_parts: Vec::new(),
             };
-            let mut options = RunOptions::deterministic();
-            let bundle = readings_bundle();
-            options.bundles.push((ww_self::signature::api_hash(&bundle).to_vec(), bundle));
-            let mut run = store.begin_run(&record, options).expect("a run");
+            let mut run = store.begin_run(&record, RunOptions::deterministic()).expect("a run");
             let clock_number = run.add_clock(&ns_clock().expect("a clock")).expect("added");
             let mut meters = Self { run, clock_number, tracks: Vec::new(), lanes: Vec::new(), name };
             for _ in 0..TRACKS {
                 meters.add();
             }
             meters
+        }
+
+        /// As [Self::begin_undefined], with the types of its items defined.
+        fn begin(store: &Store, name: &'static str) -> Self {
+            let mut meters = Self::begin_undefined(store, name);
+            meters.define();
+            meters
+        }
+
+        fn define(&mut self) {
+            let bundle = readings_bundle();
+            let hash = ww_self::signature::api_hash(&bundle);
+            self.run.add_bundle(&hash, &bundle).expect("the readings' types");
         }
 
         /// One more track of readings.
@@ -1088,6 +1120,18 @@ mod tests {
         meters.push(TRACKS, 0, &streams::reading(Some(5.0), 1.0));
         follow(&mut reader);
         assert!(draw_from(&mut reader, &late, 0, &mut LaneBody::Empty).expect("laid out"));
+    }
+
+    #[test]
+    fn a_number_is_found_once_its_type_is_defined() {
+        let store = memory();
+        let mut meters = Meters::begin_undefined(&store, "live");
+        let mut reader = reader(&store);
+        follow(&mut reader);
+        assert_eq!(reader.find(&meters.current(0)), Found::NoField, "nothing says what the items hold");
+        meters.define();
+        follow(&mut reader);
+        assert!(matches!(reader.find(&meters.current(0)), Found::Lane(_)));
     }
 
     #[test]
