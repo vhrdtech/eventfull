@@ -413,6 +413,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A scenario `Worker` refuses commands after `wait` returns None also when its thread panicked (SCN-1).
 - A bounded store in memory drops a state track's old values, live too; the value in force stays (CORE-98).
 - A flush of a memory project drops past its bound; few state values wait uncounted (CORE-98).
 - A failed seek of `TapePackets` leaves it where it was; stream parameters not given yet are not lost (TL-124).

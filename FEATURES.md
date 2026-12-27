@@ -5287,6 +5287,7 @@ steps; the same steps run in a window or headless with a report.
 
 - ✅ **SCN-1 scenario-frame**
   - A `Scenario`'s steps run in order (`run`, or a `Worker` thread), timed, with metrics and checks as report tables.
+  - Once `Worker::wait` says the worker ended, `Worker::send` refuses, also after a panic.
   - Where: `crates/apps/eventfull_scenario/`.
   - Tested: `eventfull_scenario/tests/it/main.rs`.
 - ✅ **SCN-2 scenarios-window**
