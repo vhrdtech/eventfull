@@ -29,12 +29,19 @@
 //!   the end without pausing and goes on as it moves; the sound dies away into that wait and comes back from it
 //!   without a click ([PlayerSettings::hole_fade]). A closed run's end pauses play.
 //!
+//! - Over files of another PC ([Player::over], TL-379) the readers wait for their bytes on their own threads. Play goes on
+//!   through what is here; where a reader runs short, the playhead stands and the sound dies away, and both go on together
+//!   by themselves once half of what is kept ahead is here again. [Player::waiting] says so meanwhile. A seek, a pause and
+//!   a drop end a read that waits.
+//!
 //! Ticks count the source's media clock, 1 ns each ([TICKS_PER_SECOND]), the clock of the view the player drives.
 //! Feature `fakes` gives `FakeAudioOut`, a sound device on a manual clock.
 //!
-//! Its items in `FEATURES.md`: `TL-104`, sound only and live runs `TL-177`, the wait without a click `TL-376`.
+//! Its items in `FEATURES.md`: `TL-104`, sound only and live runs `TL-177`, the wait without a click `TL-376`,
+//! the wait for bytes of another PC `TL-379`.
 
 mod audio;
+mod away;
 mod extent;
 #[cfg(feature = "fakes")]
 mod fake;
