@@ -29,6 +29,8 @@ libm = { workspace = true }
 [dev-dependencies]
 eventfull_ffmpeg = { workspace = true, features = ["synth"] }
 eventfull_player = { workspace = true, features = ["fakes"] }
+# files of another PC, held back (tests/it/remote.rs)
+eventfull_remote_testkit = { workspace = true }
 exact_units = { workspace = true }
 tempfile = { workspace = true }
 

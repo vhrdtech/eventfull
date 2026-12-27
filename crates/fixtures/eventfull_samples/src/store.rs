@@ -1083,6 +1083,27 @@ impl SampleStore {
         Ok(id)
     }
 
+    /// Writes series track `label` as one closed run of `n` samples at 10 kHz from tick 0, noise from `seed` over the
+    /// whole range of an i16: what no codec makes smaller, so its stream file holds two bytes a sample and more. The run is
+    /// put over its ticks.
+    ///
+    /// # Errors
+    ///
+    /// No sample, or the store refused.
+    pub fn noise_series(&self, label: &str, n: usize, seed: u64) -> Result<TrackId, SampleError> {
+        let period = Ticks(100_000);
+        let (mut w, number) = self.chunk_run(label, 0)?;
+        let ratio = Ratio64::new(period.0.unsigned_abs(), 1).ok_or(SampleError::Empty)?;
+        let d = crate::series::def(label, number, (1, Element::I16), ratio, Magnitude::pow10(-3))?;
+        let mut s = w.add_series_track(&d, Tick(0), None, SeriesChain::Own)?;
+        let mut rng = eventfull_datagen::Rng::new(seed);
+        let samples: Vec<i16> = (0..n).map(|_| rng.next_u64() as i16).collect();
+        s.push_samples(&samples)?;
+        drop(s);
+        let end = i64::try_from(n).ok().and_then(|n| n.checked_mul(period.0)).ok_or(SampleError::Empty)?;
+        self.put_over(w, &d, (0, end))
+    }
+
     /// Writes state events track `label` as one closed run of `items` (start tick, payload), each the track's state
     /// from its start on, put over the first chunk's ticks ([CHUNK] from tick 0).
     ///

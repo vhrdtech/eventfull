@@ -67,6 +67,7 @@ eventfull_project_args = { path = "crates/apps/eventfull_project_args" }
 eventfull_query_mcp = { path = "crates/view/eventfull_query_mcp" }
 eventfull_rate = { path = "crates/store/eventfull_rate" }
 eventfull_remote_store = { path = "crates/store/eventfull_remote_store" }
+eventfull_remote_testkit = { path = "crates/fixtures/eventfull_remote_testkit" }
 eventfull_spectrogram = { path = "crates/store/eventfull_spectrogram" }
 eventfull_ffmpeg = { path = "crates/media/eventfull_ffmpeg" }
 eventfull_gallery = { path = "crates/apps/eventfull_gallery" }

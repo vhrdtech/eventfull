@@ -7,7 +7,7 @@
 //! to the window's bar or a host's. A control that cannot act now is drawn disabled, its tooltip saying why and what
 //! would enable it. What a click asks comes back as a [TransportAsk] in the [BarAsk](super::bar::BarAsk).
 
-use egui::{Id, Painter, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2};
+use egui::{Painter, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2};
 use eventfull_store::Missed;
 use eventfull_time::{AxisAnchor, TickSpan};
 use eventfull_view::arrange::{RunPlace, run_place};
@@ -198,7 +198,7 @@ impl TransportBar {
         let size = text.size();
         let at = pos2(left + WAITING_GAP_PX, bar.center().y - size.y / 2.0);
         painter.galley(at, text, theme.colors.ink2);
-        let label = ui.interact(Rect::from_min_size(at, size), Id::new("eventfull-transport-waiting"), Sense::hover());
+        let label = ui.interact(Rect::from_min_size(at, size), ui.id().with("eventfull-transport-waiting"), Sense::hover());
         label.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, words));
         at.x + size.x + WAITING_GAP_PX
     }

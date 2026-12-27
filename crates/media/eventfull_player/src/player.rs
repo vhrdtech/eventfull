@@ -758,8 +758,11 @@ impl Player {
             (Some(held), _) => held.lacked,
             (None, Some(_)) => false,
             (None, None) => {
+                let t = self.shared.playhead();
+                let shown = self.ordinal_at(t).zip(self.on_screen());
+                let is_shown = shown.is_some_and(|(o, f)| !f.stand_in && f.stands_for(o));
                 let p = self.shared.pictures();
-                self.index.is_some() && p.lacks() && !self.ready(&p, self.shared.playhead())
+                self.index.is_some() && p.lacks() && !is_shown && !self.ready(&p, t)
             }
         };
         waits.then(|| away.why())

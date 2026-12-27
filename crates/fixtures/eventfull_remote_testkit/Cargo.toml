@@ -1,0 +1,21 @@
+[package]
+name = "eventfull_remote_testkit"
+description = "Tests only: another PC in memory, whose files a store reads through eventfull_remote_store and whose answers a test holds back"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_remote_store = { workspace = true }
+eventfull_store = { workspace = true }
+exact_units = { workspace = true }
+tempfile = { workspace = true }
+ww_tape_remote = { workspace = true }
+
+[lints]
+workspace = true
