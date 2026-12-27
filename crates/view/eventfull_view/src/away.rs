@@ -2,9 +2,11 @@
 
 use eventfull_store::{Missed, StoreError};
 
-/// Why the read that gave `e` lacks bytes of another PC; None for any other error.
+/// What the read that gave `e` waits for: bytes of another PC, or a run that is still being opened; None for any other
+/// error.
 pub fn missed(e: &StoreError) -> Option<Missed> {
     match e {
+        StoreError::Opening { .. } => Some(Missed::Opening),
         StoreError::NotHere(_) => Some(Missed::NotHere),
         StoreError::Link(_) => Some(Missed::Link),
         _ => None,
@@ -14,7 +16,7 @@ pub fn missed(e: &StoreError) -> Option<Missed> {
 /// What a lane says of a place whose data is on another PC, as short as a lane's words are.
 pub fn words(why: Missed) -> &'static str {
     match why {
-        Missed::NotHere => "loading",
+        Missed::Opening | Missed::NotHere => "loading",
         Missed::Link => "the other PC is not reached",
     }
 }
@@ -22,7 +24,7 @@ pub fn words(why: Missed) -> &'static str {
 /// What the transport says of a player that waits for data of another PC (TL-379).
 pub fn player_words(why: Missed) -> &'static str {
     match why {
-        Missed::NotHere => "waiting for data",
+        Missed::Opening | Missed::NotHere => "waiting for data",
         Missed::Link => "the other PC is not reached",
     }
 }

@@ -54,12 +54,12 @@ use crate::apart::LaneTrack;
 use crate::clock_graph::ClockGraph;
 use crate::clock_names::ClockNames;
 use crate::error::{Refused, StoreError};
-use crate::files::away::whole;
+use crate::files::away::{apart, whole};
 use crate::item_name::{ItemName, ProvisionalItem};
 use crate::kept_timeline::KeptTracks;
 use crate::merge::{Engine, Out, Owned, PartStream, ReadStats, owners};
 use crate::parts::{RunIndex, Source, Stamp};
-use crate::read::{Damage, EventItem};
+use crate::read::{Damage, EventItem, RunReader};
 use crate::store::Inner;
 use crate::store::{backfill_of, run_of};
 use crate::sync::Guarded;
@@ -116,6 +116,9 @@ pub enum Missing {
     OtherShape,
     /// Its track was pruned ([Store::prune_track](crate::Store::prune_track)): a backfill run's items are gone.
     Pruned,
+    /// It is still being opened, or its files are on another PC: only of a timeline made inside
+    /// [RunOpener::read](crate::RunOpener::read), which says so of each run and gives the others.
+    Away(crate::Missed),
 }
 
 /// One layer of a track as the timeline takes it.
@@ -941,7 +944,7 @@ impl Timeline {
             let slot = if let Some(i) = slot_of.get(&l.run) {
                 *i
             } else {
-                runs.push(self.run_at(l.run, track)?);
+                runs.push(self.run_or_away(l.run, track)?);
                 slot_of.insert(l.run, runs.len() - 1);
                 runs.len() - 1
             };
@@ -1060,6 +1063,20 @@ impl Timeline {
             items = items.saturating_add(s.kept_items()?);
         }
         Ok(Some(items))
+    }
+
+    /// [Self::run_at], or inside [RunOpener::read](crate::RunOpener::read) a run that gives nothing yet where it is still
+    /// being opened or its bytes are away: the other runs of the track do not wait for it.
+    fn run_or_away(&self, run: RunId, track: TrackId) -> Result<RunAt, StoreError> {
+        if crate::RunOpener::of(&self.inner).is_none() {
+            return self.run_at(run, track);
+        }
+        let (at, away) = apart(|| self.run_at(run, track));
+        let Some(why) = away else { return at };
+        let mut missing = RunAt::missing(run, Missing::Away(why));
+        // what is known of it says where its hole lies
+        missing.record = at.ok().and_then(|at| at.record);
+        Ok(missing)
     }
 
     /// Run `run` as a layer of `track` reads it, with its backfill runs.
@@ -1469,33 +1486,58 @@ impl Inner {
     }
 
     /// Run `id`'s files opened, kept for later timelines ([Readers](crate::parts::Readers)), and opened again once its
-    /// files changed: any run may be written on after its close. Files are read outside the lock of the kept set.
+    /// files changed: any run may be written on after its close. Inside [RunOpener::read](crate::RunOpener::read) the
+    /// store's threads open it.
     pub(crate) fn run_index(&self, id: RunId) -> Result<Arc<RunIndex>, StoreError> {
-        // a run's bytes change only while this process writes it: its closes count each session that did, its prunes
-        // each stream file replaced by its head, the compacts each project file written anew
-        let compacts = self.project.inner().compacts();
-        let dropped = self.project.inner().memory_tracks().dropped_of(id) + self.unsaved_dropped(id);
-        let stamp = self
-            .run_state(id)
-            .map_or(Stamp(0, 0, compacts, dropped), |r| Stamp(r.closes, r.pruned.len(), compacts, dropped));
-        let kept = self.lock_readers().get(id);
-        let changing = self.writes(id) || self.followed_of(id).is_some();
-        if let Some((index, was)) = kept
-            && was == stamp
-            && !changing
+        match crate::RunOpener::of(self) {
+            Some(opener) => opener.index(self, id),
+            None => self.open_index(id),
+        }
+    }
+
+    /// [Self::run_index], opened on this thread where it is not kept. Files are read outside the lock of the kept set.
+    pub(crate) fn open_index(&self, id: RunId) -> Result<Arc<RunIndex>, StoreError> {
+        let stamp = self.run_stamp(id);
+        if !stamp.is_changing()
+            && let Some(index) = self.kept_index(id, stamp)
         {
             return Ok(index);
         }
-        // a run written here: its series' open frames, taken before its chain, so a seal between leaves no frame out
+        let index = Arc::new(RunIndex::new(self.open_run_with_series(id)?, self.hold(id)));
+        if !stamp.is_changing() {
+            self.lock_readers().put(id, Arc::clone(&index), stamp);
+        }
+        Ok(index)
+    }
+
+    /// Run `id` as the store keeps it opened, when its files had `stamp`.
+    pub(crate) fn kept_index(&self, id: RunId, stamp: Stamp) -> Option<Arc<RunIndex>> {
+        self.lock_readers().get(id).filter(|(_, was)| *was == stamp).map(|(index, _)| index)
+    }
+
+    /// The state of the files of run `id`. They change only while this process writes the run: its closes count each session
+    /// that did, its prunes each stream file replaced by its head, the compacts each project file written anew.
+    pub(crate) fn run_stamp(&self, id: RunId) -> Stamp {
+        let compacts = self.project.inner().compacts();
+        let dropped = self.project.inner().memory_tracks().dropped_of(id) + self.unsaved_dropped(id);
+        let is_changing = self.is_changing(id);
+        self.with_run_state(id, |r| Stamp(r.closes, r.pruned.len(), compacts, dropped, is_changing))
+            .unwrap_or(Stamp(0, 0, compacts, dropped, is_changing))
+    }
+
+    /// Whether run `id` is being written, here or by the process this one follows.
+    pub(crate) fn is_changing(&self, id: RunId) -> bool {
+        self.writes(id) || self.followed_of(id).is_some()
+    }
+
+    /// Run `id` read from its files, one written here with its series' open frames.
+    pub(crate) fn open_run_with_series(&self, id: RunId) -> Result<RunReader, StoreError> {
+        // taken before its chain, so a seal between leaves no frame out
         let open = self.live_of(id).map(|l| l.series_snapshot());
         let mut reader = self.open_run(id)?;
         if let Some(open) = open {
             reader.set_open_series(open)?;
         }
-        let index = Arc::new(RunIndex::new(reader, self.hold(id)));
-        if !changing {
-            self.lock_readers().put(id, Arc::clone(&index), stamp);
-        }
-        Ok(index)
+        Ok(reader)
     }
 }

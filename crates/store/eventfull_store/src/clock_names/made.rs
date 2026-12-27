@@ -12,7 +12,8 @@ use super::save::holds_clock;
 use super::{Came, ClockNames, RunSays, Said};
 use crate::StoreError;
 use crate::clock_graph::{RunClocks, Session, can_tell_clocks};
-use crate::files::away::met;
+use crate::files::away::lacking;
+use crate::opener::Lacked;
 use crate::store::Inner;
 
 /// How far a store's entries, files and written runs are: while it stays the same, so does what its runs say.
@@ -74,8 +75,8 @@ pub(crate) struct NamesMade {
     runs: Vec<RunNow>,
     /// Some run did not read: it is asked again whenever something changed
     unread: bool,
-    /// Bytes they rest on were away, at these [arrivals](crate::StoreFiles::arrivals): they are made again after any other
-    away_at: Option<u64>,
+    /// Bytes they rest on were away, or runs still being opened: they are made again once some came
+    lacked: Option<Lacked>,
     says: SaysOf,
     names: Arc<ClockNames>,
 }
@@ -217,7 +218,7 @@ impl Inner {
         let of = self.names_of();
         if let Some(made) = self.lock_clock_names().as_ref()
             && made.of == of
-            && made.away_at.is_none_or(|at| at == self.options.files.arrivals())
+            && made.lacked.is_none_or(|lacked| !lacked.may_read_on(self))
         {
             return (Arc::clone(&made.names), Arc::clone(&made.says));
         }
@@ -234,8 +235,8 @@ impl Inner {
             return (Arc::clone(&made.names), Arc::clone(&made.says));
         }
         // bytes that come while it reads make the names be made once more
-        let arrivals = self.options.files.arrivals();
-        let ((says, unread), away) = met(|| self.runs_say(&runs));
+        let came = self.came();
+        let ((says, unread), missed) = lacking(|| self.runs_say(&runs));
         let mut names = ClockNames::of(says.iter().map(AsRef::as_ref));
         names.idle = Arc::clone(&self.lock_idle_clocks());
         let says = Arc::new(says);
@@ -248,8 +249,8 @@ impl Inner {
         *held = Some(NamesMade {
             of,
             runs,
-            unread: unread || away.is_some(),
-            away_at: away.map(|_| arrivals),
+            unread: unread || missed.is_some(),
+            lacked: missed.map(|missed| Lacked { missed, came }),
             says: Arc::clone(&says),
             names: Arc::clone(&names),
         });

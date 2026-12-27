@@ -625,6 +625,7 @@ impl PieceSources for ProjectPieces {
 /// One open piece file, counted in its [OpenFiles] while it lives.
 #[derive(Debug)]
 pub struct PieceFile {
+    path: PathBuf,
     source: Box<dyn StoreFile>,
     live: Arc<AtomicUsize>,
     /// What is kept of its bytes while an open holds it
@@ -730,6 +731,12 @@ impl PieceFile {
 
     /// One read of the file.
     fn read_file(&self, offset: u64, buf: &mut [u8]) -> Result<(), FsError> {
+        if crate::files::ReadWait::is_stopped_here() {
+            let range = offset..offset.saturating_add(buf.len() as u64);
+            let path = self.path.clone();
+            let error = crate::NotHere { path: path.clone(), range }.into();
+            return Err(FsError::Io { what: "reading", path, error });
+        }
         let t = crate::read_times::Timer::start();
         let read = self.source.read_at(offset, buf);
         self.read_to.read(t, offset, buf.len());
@@ -823,6 +830,7 @@ impl OpenFiles {
         let source = self.through.open(path)?;
         self.live.fetch_add(1, Ordering::Relaxed);
         let file = Arc::new(PieceFile {
+            path: path.to_path_buf(),
             source,
             live: Arc::clone(&self.live),
             held: Mutex::default(),
@@ -1003,6 +1011,7 @@ mod tests {
     fn blocks_read_ahead_are_asked_for_together() {
         let asked = Arc::default();
         let file = Arc::new(PieceFile {
+            path: PathBuf::from("asked"),
             source: Box::new(Asked { len: 100 << 20, asked: Arc::clone(&asked) }),
             live: Arc::new(AtomicUsize::new(1)),
             held: Mutex::default(),

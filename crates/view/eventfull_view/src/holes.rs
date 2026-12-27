@@ -6,7 +6,7 @@
 //! Holes of one kind closer than [HOLE_JOIN_PX] are one mark: a lane draws a bounded number of them however many the
 //! track holds.
 
-use eventfull_store::{Hole, HoleWhy, Missing};
+use eventfull_store::{Hole, HoleWhy, Missed, Missing};
 use eventfull_time::{FloatSecs, Tick, TickSpan};
 
 use crate::axis::TimeAxis;
@@ -138,5 +138,8 @@ pub fn missing_text(m: Missing) -> &'static str {
         Missing::UnknownClock => "names a clock it does not define",
         Missing::OtherShape => "holds samples of another shape",
         Missing::Pruned => "was pruned",
+        Missing::Away(Missed::Opening) => "is still being opened",
+        Missing::Away(Missed::NotHere) => "is on its way from another PC",
+        Missing::Away(Missed::Link) => "is on another PC, which is not reached",
     }
 }

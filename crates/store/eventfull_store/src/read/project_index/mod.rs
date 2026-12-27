@@ -643,6 +643,11 @@ impl Filed {
     }
 }
 
+/// Whether `d`, what is known of a run, leaves out a track with a stream file of its own ([ProjectIndex::take_beside]).
+pub(crate) fn lacks_streams(d: &Described) -> bool {
+    streams_of(d).into_iter().any(|t| d.track_by_id(t).is_none())
+}
+
 /// The tracks that the manifest of `d` says have stream files of their own.
 fn streams_of(d: &Described) -> Vec<TrackId> {
     let stream = |c: &ChainRef| if let ChainRef::Stream(t) = c { Some(*t) } else { None };

@@ -13,6 +13,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use eventfull_core::RunId;
 use ww_tape::ReadError;
 use ww_tape_fs::FsError;
 
@@ -81,6 +82,8 @@ impl From<NotHere> for io::Error {
 enum Away {
     NotHere(NotHere),
     Link(LinkError),
+    /// A run that a thread of the store opens now
+    Opening(RunId),
 }
 
 impl From<Away> for StoreError {
@@ -88,6 +91,7 @@ impl From<Away> for StoreError {
         match e {
             Away::NotHere(e) => Self::NotHere(e),
             Away::Link(e) => Self::Link(e),
+            Away::Opening(run) => Self::Opening { run },
         }
     }
 }
@@ -100,19 +104,21 @@ impl From<Away> for StoreError {
 struct Met {
     /// The first one since the innermost [met] began
     first: Option<Away>,
+    worst: Option<Missed>,
     /// Inside [unsaid]
     quiet: bool,
 }
 
 // What the thread's reads met; taken by [met] alone, and never outlives the read it is asked around
 thread_local! {
-    static MET: RefCell<Met> = const { RefCell::new(Met { first: None, quiet: false }) };
+    static MET: RefCell<Met> = const { RefCell::new(Met { first: None, worst: None, quiet: false }) };
 }
 
 /// Keep that a read on this thread met bytes that are away.
 fn note(away: impl FnOnce() -> Away, missed: Missed) {
     let said = MET.with_borrow_mut(|m| {
         if !m.quiet {
+            m.worst = m.worst.max(Some(missed));
             m.first.get_or_insert_with(away);
         }
         !m.quiet
@@ -127,7 +133,7 @@ struct Outer(Met);
 
 impl Outer {
     fn start(quiet: bool) -> Self {
-        Self(MET.replace(Met { first: None, quiet }))
+        Self(MET.replace(Met { quiet, ..Met::default() }))
     }
 }
 
@@ -135,8 +141,12 @@ impl Drop for Outer {
     fn drop(&mut self) {
         let before = std::mem::take(&mut self.0);
         // a quiet read noted nothing
-        let inside = MET.take().first;
-        MET.set(Met { first: before.first.or(inside), ..before });
+        let inside = MET.take();
+        MET.set(Met {
+            first: before.first.or(inside.first),
+            worst: before.worst.max(inside.worst),
+            ..before
+        });
     }
 }
 
@@ -147,6 +157,50 @@ pub(crate) fn met<R>(f: impl FnOnce() -> R) -> (R, Option<StoreError>) {
     let out = f();
     let first = MET.with_borrow(|m| m.first.clone());
     (out, first.map(StoreError::from))
+}
+
+/// The answer of `f`, and the worst its reads lacked: what is kept of them is read again once that came.
+pub(crate) fn lacking<R>(f: impl FnOnce() -> R) -> (R, Option<Missed>) {
+    let _outer = Outer::start(false);
+    let out = f();
+    let worst = MET.with_borrow(|m| m.worst);
+    (out, worst)
+}
+
+/// [lacking], for a part of an answer that says itself what it lacks: what is made of the rest is whole without it.
+pub(crate) fn apart<R>(f: impl FnOnce() -> R) -> (R, Option<Missed>) {
+    let _outer = Outer::start(false);
+    let out = f();
+    (out, MET.take().worst)
+}
+
+/// That run `run` is still being opened, noted as bytes that are away are.
+pub(crate) fn opening(run: RunId) -> StoreError {
+    note(|| Away::Opening(run), Missed::Opening);
+    StoreError::Opening { run }
+}
+
+/// That what was read of a run is older than what is being opened: the view alone is told, for the answer is whole.
+pub(crate) fn older() {
+    if let Some(reads) = ReadsFor::current() {
+        reads.note_missed(Missed::Opening);
+    }
+}
+
+/// `why`, an answer about bytes that are away, given once more and noted as the first time; as a read that failed for any
+/// other.
+pub(crate) fn said(why: &Arc<StoreError>) -> StoreError {
+    match &**why {
+        StoreError::NotHere(e) => {
+            note(|| Away::NotHere(e.clone()), Missed::NotHere);
+            StoreError::NotHere(e.clone())
+        }
+        StoreError::Link(e) => {
+            note(|| Away::Link(e.clone()), Missed::Link);
+            StoreError::Link(e.clone())
+        }
+        _ => StoreError::Read(Box::new(Arc::clone(why))),
+    }
 }
 
 /// What `f` gives when every byte its reads on this thread asked for was here, else why one was not: an answer made

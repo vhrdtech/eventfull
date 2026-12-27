@@ -30,8 +30,8 @@ use std::sync::Arc;
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{
     Apart, ChainReader, Change, ClockNames, Damage, DamagedChunk, Described, EventReads, EventSummary, GridIndex, HeldRun, Hole, HoleWhy,
-    LaneTrack, LayerPlace, Missed, ProjectPieces, REFIT_TICKS_MAX, RouteRefused, RunReader, SeriesMerge, Store, StoreError, StoreSnapshot,
-    StretchKind, Timeline, TimelineTrack, TrackBytes, TrackFacts, TrackShape, Tracks,
+    LaneTrack, LayerPlace, Missed, Missing, OpenedRun, ProjectPieces, REFIT_TICKS_MAX, RouteRefused, RunReader, SeriesMerge, Store,
+    StoreError, StoreSnapshot, StretchKind, Timeline, TimelineTrack, TrackBytes, TrackFacts, TrackShape, TrackState, Tracks,
 };
 use eventfull_time::{Clock, ClockKey, ClockMap, Refit, Tick, TickSpan};
 use eventfull_view::LaneMap;
@@ -131,7 +131,7 @@ impl From<SeriesLaneError> for LaneError {
 /// layers.
 #[derive(Default)]
 pub(crate) struct Runs {
-    open: BTreeMap<RunId, HeldRun>,
+    open: BTreeMap<RunId, OpenedRun>,
     /// Runs that would not open, with why.
     failed: BTreeMap<RunId, StoreError>,
     /// Each events track's stretches of ticks a layer's run owns, in order; none for a track no put shows.
@@ -145,6 +145,9 @@ pub(crate) struct Runs {
     /// Each track's stretches of ticks a layer owns that gives nothing to read, such as one whose file is missing:
     /// recorded, though nothing reads there (TL-277).
     unread: BTreeMap<LaneTrack, Vec<TickSpan>>,
+    /// Each track's stretches of ticks a layer owns whose run is still being opened, or on another PC: among those of
+    /// [Self::unread] too, and told as loading.
+    waiting: BTreeMap<LaneTrack, Vec<Waiting>>,
     /// Each events track's holes known without a read, in order of start (TL-230); none for a track without.
     holes: BTreeMap<LaneTrack, Vec<Hole>>,
     /// The runs being written in this process as the epoch began: read from their snapshots.
@@ -170,6 +173,14 @@ pub(crate) struct Runs {
     /// Closed runs opened from their files for these runs, those taken over from others not counted.
     #[cfg(test)]
     pub(crate) opened: u64,
+}
+
+/// A stretch of a track's ticks whose run is not open yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Waiting {
+    pub span: TickSpan,
+    pub run: RunId,
+    pub why: Missed,
 }
 
 /// The ticks the items of a layer take, on the track's clock.
@@ -338,6 +349,7 @@ impl Runs {
             want.push(f.run);
         }
         let track = timeline.and_then(|t| t.lane(f.lane()).ok());
+        self.waiting.extend(track.as_ref().map(|t| (f.lane(), waiting(t))).filter(|(_, w)| !w.is_empty()));
         if let (TrackShape::Events { .. }, Some(t), Some(track)) = (&f.kind, timeline, &track) {
             let stretches = stretches(track, &self.live, &mut unread);
             // no put shows the track: its lane is the run alone, whose entries say its holes
@@ -345,7 +357,7 @@ impl Runs {
             let holes = if alone {
                 t.run_holes(f.run, f.id).unwrap_or_default()
             } else {
-                track.holes(None)
+                track.holes(None).into_iter().filter(|h| !is_waiting(h)).collect()
             };
             if !holes.is_empty() {
                 self.holes.insert(f.lane(), holes);
@@ -559,10 +571,10 @@ fn open_one(store: &Store, runs: &mut Runs, run: RunId) {
     {
         runs.opened += 1;
     }
-    match store.read_run(run) {
+    match store.opened_run(run) {
         Ok(r) => {
             if let Ok(ends) = r.ends() {
-                let ends = ends.into_iter().map(|(key, end)| (runs.names.name(run, key), end));
+                let ends = ends.iter().map(|(key, end)| (runs.names.name(run, *key), *end));
                 runs.ends.insert(run, ends.collect());
             }
             runs.open.insert(run, r);
@@ -571,6 +583,21 @@ fn open_one(store: &Store, runs: &mut Runs, run: RunId) {
             runs.failed.insert(run, e);
         }
     }
+}
+
+/// The stretches of `track`'s ticks whose run is not open yet, in order.
+fn waiting(track: &TimelineTrack) -> Vec<Waiting> {
+    let every = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).expect("the whole tick line is ordered");
+    let of = |c: eventfull_store::Covered| match c.owner?.state {
+        TrackState::Missing(Missing::Away(why)) => Some(Waiting { span: c.span, run: c.owner?.run, why }),
+        _ => None,
+    };
+    track.coverage(every).into_iter().filter_map(of).collect()
+}
+
+/// Whether hole `h` is only a run that is not open yet, which the lane tells as loading.
+fn is_waiting(h: &Hole) -> bool {
+    matches!(h.why, HoleWhy::Missing(Missing::Away(_)))
 }
 
 /// The stretches of `track`'s ticks each run owns, neighbours of one run joined, in order; a run that gives nothing
@@ -667,6 +694,9 @@ fn grid_layers(track: &TimelineTrack) -> Vec<GridLayer> {
     let mut out: Vec<GridLayer> = Vec::new();
     for c in track.coverage(every) {
         let Some(owner) = c.owner else { continue };
+        if matches!(owner.state, TrackState::Missing(Missing::Away(_))) {
+            continue;
+        }
         match out.iter_mut().find(|l| l.run == owner.run) {
             Some(l) => l.owns.push(c.span),
             None => out.push(GridLayer {
@@ -917,6 +947,16 @@ impl<'r> Readers<'r> {
         self.runs.failed.values().filter_map(eventfull_view::away::missed).max()
     }
 
+    /// The stretches of `lane` whose run is not open yet, in order.
+    pub(crate) fn waiting(&self, lane: LaneTrack) -> &[Waiting] {
+        self.runs.waiting.get(&lane).map_or(&[], Vec::as_slice)
+    }
+
+    /// The worst that a stretch of a lane or a run of one waits for; None where every run is open.
+    pub(crate) fn waits(&self) -> Option<Missed> {
+        self.runs.waiting.values().flatten().map(|w| w.why).max().max(self.away())
+    }
+
     /// Holds every read from now on to the edges of a frame: the live `edges` it read, and its run's `end` on the
     /// `view`'s clock for a run being written that said none.
     pub(crate) fn pin(&mut self, edges: &[Edge], end: Option<Tick>, view: ClockKey) {
@@ -991,7 +1031,7 @@ impl<'r> Readers<'r> {
     }
 
     /// The closed run `run`.
-    fn run(&self, run: RunId) -> Result<&'r HeldRun, LaneError> {
+    fn run(&self, run: RunId) -> Result<&'r OpenedRun, LaneError> {
         let runs = self.runs;
         runs.open.get(&run).ok_or(LaneError::RunFailed)
     }
@@ -1694,6 +1734,12 @@ impl Series {
     }
 }
 
+/// `merge` without the holes of runs that are not open yet.
+fn without_waiting(mut merge: SeriesMerge) -> SeriesMerge {
+    merge.holes.retain(|h| !is_waiting(h));
+    merge
+}
+
 /// The merge of `layers`, the run `live` taken as followed in `followed` now.
 fn merged(
     layers: &TimelineTrack,
@@ -1702,9 +1748,9 @@ fn merged(
     track: TrackId,
 ) -> Result<SeriesMerge, LaneError> {
     let Some((run, chain)) = live.and_then(|r| Some((r, followed.get(&r)?.chain_of(track)))) else {
-        return Ok(layers.series_merge()?);
+        return Ok(without_waiting(layers.series_merge()?));
     };
-    Ok(layers.series_merge_with(&[(run, chain)])?)
+    Ok(without_waiting(layers.series_merge_with(&[(run, chain)])?))
 }
 
 /// The sealed chunks of the series track `track` in `chain`, from its directory.

@@ -984,14 +984,20 @@ impl Inner {
         {
             return Ok(Some(Arc::clone(held)));
         }
-        // not through the readers kept for timelines: this may be every run of the project, each asked once
-        let mut d = crate::parts::described_of(&self.open_run(run)?)?;
+        // not through the readers kept for timelines: this may be every run of the project, each asked once. What draws
+        // keeps them open itself
+        let mut d = match crate::RunOpener::of(self) {
+            Some(_) => self.run_index(run)?.described()?,
+            None => crate::parts::described_of(&self.open_run(run)?)?,
+        };
         let project = self.project.inner();
         // a stream file that is lost or damaged leaves its track's clock to what the project file says of it
         let index = project
             .path()
             .and_then(|path| crate::read::project_index::index_at(path, &self.files, project.grows()));
-        if let Some(index) = index {
+        if let Some(index) = index
+            && crate::read::project_index::lacks_streams(&d)
+        {
             index.take_beside(Arc::make_mut(&mut d), run);
         }
         let read = Arc::new(RunClocks::of(&d));

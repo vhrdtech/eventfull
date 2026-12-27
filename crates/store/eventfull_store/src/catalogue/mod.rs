@@ -28,7 +28,8 @@ use crate::clock_graph::{ClockGraph, graph_of};
 use crate::clock_names::ClockNames;
 use crate::describe::{Described, track_def_id};
 use crate::files::Missed;
-use crate::files::away::met;
+use crate::files::away::lacking;
+use crate::opener::{Lacked, RunOpener};
 use crate::store::{Change, Store};
 
 mod fields;
@@ -216,8 +217,8 @@ pub struct Catalogue {
     apart: Apart,
     /// The first refresh was done
     built: bool,
-    /// What a refresh lacked of another PC, and [Store::arrivals] before it: once that differs, the next one reads again
-    away_at: Option<(Missed, u64)>,
+    /// What a refresh lacked, bytes of another PC or runs still being opened: once some came, the next one reads again
+    lacked: Option<Lacked>,
 }
 
 impl Catalogue {
@@ -263,31 +264,38 @@ impl Catalogue {
         })
     }
 
-    /// What the last refresh lacked of another PC: the tracks of some runs are not known yet. A refresh after their bytes
-    /// came takes them in.
+    /// What the last refresh lacked: bytes of another PC, or runs that are still being opened ([RunOpener]). A refresh
+    /// after some of it came takes in the tracks of those runs.
     pub fn missed(&self) -> Option<Missed> {
-        self.away_at.map(|(missed, _)| missed)
+        self.lacked.map(|l| l.missed)
     }
 
     /// Take `changes` from `store`; the first call reads whatever the store shows. True when the version moved.
     /// Reads files only for runs not read before; a run whose definitions don't read is listed in [Self::failed]. One
     /// whose bytes are away is read again once bytes came, whatever `changes` says.
     pub fn refresh(&mut self, store: &Store, changes: &[Change]) -> Result<bool, StoreError> {
-        let arrivals = store.arrivals();
-        let came = self.away_at.is_some_and(|(_, at)| at != arrivals);
+        let now = store.came();
+        let came = self.lacked.is_some_and(|lacked| lacked.may_read_on(&store.inner));
         if self.built && !came && !self.structural(changes) {
             return Ok(false);
         }
-        let (moved, away) = met(|| self.read(store, changes));
-        self.away_at = away.map(|e| {
-            let missed = if matches!(e, StoreError::NotHere(_)) {
-                Missed::NotHere
-            } else {
-                Missed::Link
-            };
-            (missed, arrivals)
-        });
+        let (moved, missed) = lacking(|| self.read(store, changes));
+        self.lacked = missed.map(|missed| Lacked { missed, came: now });
         moved
+    }
+
+    /// Take the definitions of `run`, or why they don't read.
+    fn describe(&mut self, store: &Store, run: RunId) {
+        match store.described(run) {
+            Ok(d) => _ = self.runs.insert(run, d),
+            Err(e) => {
+                self.runs.remove(&run);
+                // one still being opened did not fail
+                if !matches!(e, StoreError::Opening { .. }) {
+                    self.failed.insert(run, e);
+                }
+            }
+        }
     }
 
     /// [Self::refresh], whatever `changes` are.
@@ -311,16 +319,12 @@ impl Catalogue {
         want.extend(snap.layers.values().flatten().map(|l| l.run));
         self.runs.retain(|r, _| want.contains(r));
         self.failed.clear();
+        if let Some(opener) = RunOpener::of(&store.inner) {
+            opener.plan(&store.inner, &newest_first(&lanes, |run| want.contains(run) && !self.runs.contains_key(run)));
+        }
         for &run in &want {
-            if self.runs.contains_key(&run) && !snap.runs.contains_key(&run) {
-                continue;
-            }
-            match store.described(run) {
-                Ok(d) => _ = self.runs.insert(run, d),
-                Err(e) => {
-                    self.runs.remove(&run);
-                    self.failed.insert(run, e);
-                }
+            if !self.runs.contains_key(&run) || snap.runs.contains_key(&run) {
+                self.describe(store, run);
             }
         }
         let names = store.inner.clock_names();
@@ -375,6 +379,20 @@ impl Catalogue {
         });
         Ok(true)
     }
+}
+
+/// The runs of the layers of `lanes` that `is_wanted` says so of, those of the newest layers first: each track is known
+/// after its first run.
+fn newest_first(lanes: &BTreeMap<LaneTrack, Vec<eventfull_core::Layer>>, is_wanted: impl Fn(&RunId) -> bool) -> Vec<RunId> {
+    let mut by_depth: BTreeMap<RunId, usize> = BTreeMap::new();
+    for layers in lanes.values() {
+        for (depth, l) in layers.iter().rev().enumerate().filter(|(_, l)| is_wanted(&l.run)) {
+            by_depth.entry(l.run).and_modify(|d| *d = (*d).min(depth)).or_insert(depth);
+        }
+    }
+    let mut runs: Vec<(usize, RunId)> = by_depth.into_iter().map(|(run, depth)| (depth, run)).collect();
+    runs.sort_unstable();
+    runs.into_iter().map(|(_, run)| run).collect()
 }
 
 /// The facts of track `id` defined by `def` in run `run`, described by `d`, its
@@ -512,16 +530,16 @@ mod tests {
         let store = Store::open(&folder.path().join("p.wwt"), StoreOptions::deterministic()).expect("create");
         let mut c = Catalogue::new();
         c.refresh(&store, &[]).expect("the first refresh");
-        assert_eq!(c.away_at, None, "files of this PC are never away");
+        assert_eq!(c.lacked, None, "files of this PC are never away");
 
         let run = RunId { record: [1; 16], nonce: 0 };
         c.failed.insert(run, StoreError::Refused(Refused::ReadOnly));
-        c.away_at = Some((Missed::NotHere, store.arrivals()));
+        c.lacked = Some(Lacked { missed: Missed::NotHere, came: store.came() });
         c.refresh(&store, &[]).expect("nothing came");
         assert_eq!(c.failed.len(), 1, "not read again before bytes came");
-        c.away_at = Some((Missed::NotHere, store.arrivals() + 1));
+        c.lacked = c.lacked.map(Lacked::before);
         c.refresh(&store, &[]).expect("bytes came");
         assert!(c.failed.is_empty(), "read again");
-        assert_eq!(c.away_at, None);
+        assert_eq!(c.lacked, None);
     }
 }

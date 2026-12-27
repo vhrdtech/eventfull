@@ -10,6 +10,7 @@ use std::sync::mpsc::channel;
 use egui::{pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use eventfull_core::RunId;
 use eventfull_core::TrackId;
 use eventfull_remote_store::{Bell, FakeHome, LONG, RemoteStoreFiles};
 use eventfull_samples::store::SampleStore;
@@ -47,8 +48,13 @@ struct Both {
 }
 
 fn both() -> Both {
+    both_of(|near| near.noise_series("mic.level", SAMPLES, 7).expect("a series"))
+}
+
+/// The project that `write` writes, the track it answers the one looked at.
+fn both_of(write: impl FnOnce(&SampleStore) -> TrackId) -> Both {
     let near = SampleStore::short(1).expect("a sample store");
-    let track = near.noise_series("mic.level", SAMPLES, 7).expect("a series");
+    let track = write(&near);
     near.store.project().flush().expect("on disk");
     let dir = near.project_path().parent().expect("a folder");
     let home = FakeHome::of(dir).expect("its files");
@@ -88,9 +94,10 @@ impl Both {
         lane(&h, self.track)
     }
 
-    /// Steps as bytes come until the timeline lacks none.
+    /// Steps as the store tells of bytes and of opened runs until the timeline lacks none.
     fn complete(&self, h: &mut Harness<'_, State>) {
-        self.bell.until(|| {
+        let store = Arc::clone(&h.state().sample.store);
+        until_told(&store, || {
             rest(h);
             (timeline_missed(h).is_none() && lacks(h, self.track).is_none()).then_some(())
         });
@@ -100,6 +107,20 @@ impl Both {
     fn set_down(&self, down: bool) {
         self.home.set_down(down);
         self.bell.until(|| (self.files.link_error().is_some() == down).then_some(()));
+    }
+}
+
+/// Looks until there is an answer, again each time `store` tells its subscribers something: bytes that came, runs that
+/// its threads opened.
+fn until_told<T>(store: &Store, mut look: impl FnMut() -> Option<T>) -> T {
+    let mut told = store.subscribe();
+    loop {
+        if let Some(found) = look() {
+            return found;
+        }
+        let since = std::time::Instant::now();
+        told.wait(LONG);
+        assert!(since.elapsed() < LONG, "the store told nothing that ends the wait");
     }
 }
 
@@ -257,13 +278,162 @@ fn a_small_lane_says_that_it_loads_and_completes() {
     let b = both();
     let store = b.far_store();
     b.home.shut();
-    let mut h = small(store, b.track);
+    let mut h = small(Arc::clone(&store), b.track);
     assert_eq!(answer(&mut h).state, LaneState::Waiting);
     let said = h.get_by_label("Level").accesskit_node().value().expect("the lane says how it stands");
     assert_eq!(said, "loading");
 
     b.home.open_gate();
-    let far = b.bell.until(|| answer(&mut h).extremes.clone());
+    let far = until_told(&store, || answer(&mut h).extremes.clone());
     let mut near = small(Arc::clone(&b.near.store), b.track);
     assert_eq!(Some(far), answer(&mut near).extremes, "the values over the files of this PC");
+}
+
+/// The runs of the project of `store`.
+fn runs_of(store: &Store) -> Vec<RunId> {
+    store.project().state().runs.keys().copied().collect()
+}
+
+/// The runs of the project in `h`, and how often each was opened.
+fn openings(h: &Harness<'_, State>) -> Vec<(RunId, u64)> {
+    let store = &h.state().sample.store;
+    runs_of(store).into_iter().map(|run| (run, store.openings_of(run))).collect()
+}
+
+/// Runs over a link (CORE-250): behind the shut gate every frame ends and says that they are on their way, and blocks that
+/// come one at a time complete the lanes without a run being opened twice.
+#[test]
+fn runs_over_a_link_are_opened_once_as_blocks_come() {
+    let b = both_of(|near| {
+        let one = |k: u64| near.noise_series(&format!("mic.{k}"), SAMPLES / 10, k).expect("a series");
+        for k in 1..11 {
+            one(k);
+        }
+        one(11)
+    });
+    let store = b.far_store();
+    b.home.shut();
+    let given = b.home.given().len();
+    let mut sample = SampleStore::short(2).expect("a sample store");
+    sample.store = Arc::clone(&store);
+    let mut h = harness_of(state_of(sample));
+    show(&mut h, (4.0, 0.05));
+    rest(&mut h);
+    assert_eq!(timeline_missed(&h), Some(Missed::Opening), "the runs are being opened");
+    assert_eq!(b.home.given().len(), given, "not one answer came, and every frame ended");
+
+    until_told(&store, || {
+        rest(&mut h);
+        b.home.let_through(1);
+        (timeline_missed(&h).is_none() && lacks(&h, b.track).is_none()).then_some(())
+    });
+    b.home.open_gate();
+    let openings = openings(&h);
+    assert!(openings.len() >= 11, "{openings:?}");
+    assert!(openings.iter().all(|(_, count)| *count == 1), "{openings:?}");
+    assert_eq!(lane(&h, b.track), b.local((4.0, 0.05)), "the lane over the files of this PC");
+}
+
+/// A project of `runs` closed runs in one lane, and their track.
+fn many_runs(runs: u32) -> (SampleStore, TrackId) {
+    let near = SampleStore::short(1).expect("a sample store");
+    let track = near.chunk_events("many", runs, 3).expect("runs");
+    near.store.project().flush().expect("on disk");
+    (near, track)
+}
+
+/// The project of `near` opened anew from its files.
+fn anew(near: &SampleStore) -> SampleStore {
+    let mut sample = SampleStore::short(2).expect("a sample store");
+    let opened = Store::open_read(near.project_path(), StoreOptions::deterministic(), Follow::OnRefresh);
+    sample.store = Arc::new(opened.expect("the project"));
+    sample
+}
+
+fn events_lane(h: &Harness<'_, State>, track: TrackId) -> String {
+    match h.state().timeline.as_ref().and_then(|t| t.body(track)) {
+        Some(Body::Events(lane)) => format!("{lane:?}"),
+        other => panic!("an event lane: {other:?}"),
+    }
+}
+
+/// More runs than a frame opens itself are opened by the store's thread, each once, and the lane is then the one drawn
+/// where all of them were open before the first frame.
+#[test]
+fn many_runs_of_this_pc_are_opened_once_beside_the_frames() {
+    let (near, track) = many_runs(200);
+    let sample = anew(&near);
+    let store = Arc::clone(&sample.store);
+    let mut h = harness_of(state_of(sample));
+    show(&mut h, (0.0, 250.0));
+    until_told(&store, || {
+        rest(&mut h);
+        timeline_missed(&h).is_none().then_some(())
+    });
+    assert_eq!(lacks(&h, track), None);
+    let openings = openings(&h);
+    assert!(openings.len() >= 200, "{}", openings.len());
+    assert!(openings.iter().all(|(_, count)| *count == 1), "{openings:?}");
+
+    let sample = anew(&near);
+    let store = Arc::clone(&sample.store);
+    let _open: Vec<_> = runs_of(&store).into_iter().map(|run| store.opened_run(run).expect("it opens")).collect();
+    let mut before = harness_of(state_of(sample));
+    show(&mut before, (0.0, 250.0));
+    rest(&mut before);
+    assert_eq!(timeline_missed(&before), None);
+    assert_eq!(events_lane(&h, track), events_lane(&before, track));
+}
+
+/// A small project shows whole in the first frame its timeline draws: images and figures are made of one frame.
+#[test]
+fn a_small_project_is_whole_in_its_first_frame() {
+    let (near, track) = many_runs(20);
+    let mut h = harness_of(state_of(anew(&near)));
+    while h.state().timeline.as_ref().and_then(|t| t.body(track)).is_none() {
+        assert!(h.state().timeline.as_ref().is_none_or(|t| t.missed().is_none()), "no frame lacked a run");
+        h.step();
+    }
+    assert_eq!(timeline_missed(&h), None);
+    assert_eq!(lacks(&h, track), None);
+}
+
+/// A run on its way holds up its own stretch of a lane alone (CORE-250): the lane draws the run that is open and says
+/// that the other two load.
+#[test]
+fn a_lane_draws_the_runs_that_are_open() {
+    let b = both_of(|near| near.chunk_series("mic.level", 3).expect("a series"));
+    let store = b.far_store();
+    b.home.shut();
+    let mut sample = SampleStore::short(2).expect("a sample store");
+    sample.store = Arc::clone(&store);
+    let mut h = harness_of(state_of(sample));
+    show(&mut h, (0.0, 3.0));
+    rest(&mut h);
+    let snap = store.project().state();
+    let of_lane = |run: &&RunId| snap.runs[*run].tracks.contains(&b.track);
+    let run = *snap.runs.keys().find(of_lane).expect("a run of the lane");
+    let project = b.near.project_path().file_name().expect("a name");
+    b.home.let_files_through(&project.to_string_lossy());
+    b.home.let_files_through(&eventfull_store::layout::run_name(&run));
+
+    let waiting = |h: &Harness<'_, State>| {
+        let lacking = h.state().timeline.as_ref().expect("a timeline").lane_lacks(b.track)?;
+        Some((lacking.why, lacking.stretches.iter().map(|(from, to)| to - from).sum::<f64>()))
+    };
+    let whole = h.ctx.content_rect().width();
+    let (why, len) = until_told(&store, || {
+        rest(&mut h);
+        let is_drawn = matches!(h.state().timeline.as_ref()?.body(b.track), Some(Body::Series(_)));
+        (is_drawn && store.openings_of(run) == 1)
+            .then(|| waiting(&h))
+            .flatten()
+            .filter(|(_, len)| *len < f64::from(whole) * 0.7)
+    });
+    assert_eq!(why, Missed::Opening);
+    assert!(len > f64::from(whole) * 0.4, "two of three stretches wait: {len} of {whole} points");
+
+    b.home.open_gate();
+    b.complete(&mut h);
+    assert_eq!(lane(&h, b.track), b.local((0.0, 3.0)), "the lane over the files of this PC");
 }

@@ -1139,7 +1139,7 @@ impl Timeline {
         head_extras: Option<&mut dyn HeadExtras>,
     ) -> Result<TimelineResponse, WindowError> {
         // nothing the frame reads waits for another PC: lanes, cards, texts, the overview, marks (TL-378)
-        let reads = self.list_layout.reads().clone();
+        let reads = self.list_layout.reads();
         reads.read(|| self.show_in((ui, rect), theme, (view, layout, frame), (provider, head_extras)))
     }
 

@@ -10,16 +10,17 @@
 //! no session wrote it since ([Stamp]). Any run may be reopened and written on after its close, so a timeline checks
 //! that once per run it reads.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use eventfull_core::{RunId, TrackId};
-use eventfull_time::{ClockMap, Rounding, Tick, TickSpan};
+use eventfull_time::{ClockKey, ClockMap, Rounding, Tick, TickSpan};
 use shrink_wrap::prelude::SerializeShrinkWrapOwned as _;
 use ww_tape::DescribeOwned;
 
 use crate::describe::Described;
 use crate::error::StoreError;
+use crate::files::away::unsaid;
 use crate::live::{ChunkCache, ChunkLoc, OpenChunk, OpenPart, OpenStarts, TrackSnapshot};
 use crate::merge::{Loaded, Owned, PartStream, Sealed, keep_owned, owned_parts, owner_at, owns_all, touches};
 use crate::read::{ChunkRef, Damage, EventItem, ItemColumns, RunReader, StatePart, decode_items, overlaps};
@@ -35,6 +36,8 @@ pub(crate) struct RunIndex {
     orders: Mutex<BTreeMap<TrackId, Arc<ChunkOrder<ChunkRef>>>>,
     /// The run's definitions, series in chains of their own included, made on first ask
     described: OnceLock<Arc<Described>>,
+    /// Where the run ends on each clock, read on first ask
+    ends: OnceLock<Arc<BTreeMap<ClockKey, Tick>>>,
     /// The store's count of readers of the run ([RunHolds]): held while this index is
     _hold: Arc<RunHold>,
 }
@@ -45,6 +48,7 @@ impl RunIndex {
             reader,
             orders: Mutex::default(),
             described: OnceLock::new(),
+            ends: OnceLock::new(),
             _hold: hold,
         }
     }
@@ -56,6 +60,32 @@ impl RunIndex {
         }
         let d = described_of(&self.reader)?;
         Ok(Arc::clone(self.described.get_or_init(|| d)))
+    }
+
+    /// Where the run ends on each clock its tracks count ([RunReader::ends]): read once.
+    pub(crate) fn ends(&self) -> Result<Arc<BTreeMap<ClockKey, Tick>>, StoreError> {
+        if let Some(e) = self.ends.get() {
+            return Ok(Arc::clone(e));
+        }
+        let ends = Arc::new(self.reader.ends()?);
+        Ok(Arc::clone(self.ends.get_or_init(|| ends)))
+    }
+
+    /// Reads what a timeline of `tracks` asks of the run before it reads an item, so that it is here when asked. What does
+    /// not read is left to the read that needs it.
+    pub(crate) fn read_ahead(&self, tracks: &BTreeSet<TrackId>) {
+        unsaid(|| {
+            _ = self.described();
+            _ = self.ends();
+            for track in tracks {
+                let chain = self.reader.chain_of(*track);
+                match chain.described().track_by_id(*track).map(|def| &def.kind) {
+                    Some(ww_tape::TrackKindOwned::Series(_)) => _ = chain.series_timeline(*track),
+                    Some(ww_tape::TrackKindOwned::Events(_)) => _ = self.order(*track),
+                    _ => {}
+                }
+            }
+        });
     }
 
     /// The sealed items of `track`, an events track, a series or a grid: held or dropped.
@@ -245,9 +275,17 @@ impl RunHolds {
 /// of the project's compacts, and of the pieces dropped of its memory-only tracks. A run's bytes in the project file
 /// change only while a writer writes it, and each such session ends with a close; a prune replaces a stream file by
 /// its head; a compact writes the project file anew, every run's bytes at other places; a reader of a memory-only
-/// track holds the pieces it found until it is opened again.
+/// track holds the pieces it found until it is opened again. Last, whether the run was being written: a refresh counts a
+/// close before it has read the run's last pieces, and a run opened between the two lacks them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Stamp(pub u64, pub usize, pub u64, pub u64);
+pub(crate) struct Stamp(pub u64, pub usize, pub u64, pub u64, pub bool);
+
+impl Stamp {
+    /// Whether the run was being written.
+    pub(crate) fn is_changing(self) -> bool {
+        self.4
+    }
+}
 
 /// The opened runs a store keeps, see the [module docs](self).
 #[derive(Default)]
@@ -862,7 +900,7 @@ mod tests {
         let mut r = Readers::default();
         let id = |n: usize| RunId { record: [0; 16], nonce: n as u64 + 1 };
         let i = index(root.path());
-        let stamp = Stamp(0, 0, 0, 0);
+        let stamp = Stamp(0, 0, 0, 0, false);
         for n in 0..RUN_READERS_MAX {
             r.put(id(n), Arc::clone(&i), stamp);
         }

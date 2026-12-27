@@ -15,7 +15,7 @@ use std::time::Duration;
 use egui::Context;
 use eventfull_core::RunId;
 use eventfull_store::{
-    Catalogue, Change, HeldRun, LaneTrack, Missed, ReadView, SplitTrack, Store, StoreError, Subscription, TrackFacts, TrackShape, Tracks,
+    Came, Catalogue, Change, HeldRun, LaneTrack, Missed, SplitTrack, Store, StoreError, Subscription, TrackFacts, TrackShape, Tracks,
 };
 use eventfull_time::{AxisAnchor, Clock, FloatSecs, Rounding, Tick};
 use eventfull_view::away::Lacking;
@@ -23,15 +23,15 @@ use eventfull_view::decode::{Decoders, GraphFields};
 use eventfull_view::events::FlagTable;
 use eventfull_view::inspect::type_tree::{PartRole, Shape, TypeNode};
 use eventfull_view::series::{DisplayUnit, RangeRule, SeriesBudget, SeriesLook, ValueAxisState};
-use eventfull_view::{Orientation, TimeAxis};
+use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
 use super::layout::{Common, DecodersRef, LaneAsk, LaneBody, LaneFrame, LayerBins, lay_out_lane};
 use super::reads::{Edge, LaneError, Readers, Runs};
 use super::routes::Routes;
 use crate::small::LaneSource;
 use crate::wake::Waker;
-use crate::widget::list::Came;
-use crate::widget::list::away::RemoteLane;
+use crate::widget::list::FrameReads;
+use crate::widget::list::away::{RemoteLane, Waits};
 use crate::widget::splits::graphs_of;
 use crate::widget::{BIN_BUILD_COST_PER_LIST, info_read};
 
@@ -130,6 +130,12 @@ struct Seen {
 }
 
 impl Seen {
+    /// The axis a lane was laid out on, but for its folds.
+    fn axis(&self, clock: &Clock) -> Option<TimeAxis> {
+        let window = Window::new(self.anchor, self.window.0, self.window.1 - self.window.0).ok()?;
+        TimeAxis::new(clock, window, Viewport::new(self.len_px)?, NO_SPANS, IdleMode::TrueTime).ok()
+    }
+
     /// Whether `now` asks for the same size, looks and pointer.
     fn is_as_given(&self, now: &Self) -> bool {
         self.len_px == now.len_px
@@ -401,11 +407,13 @@ pub struct LaneReader {
     remotes: BTreeMap<(LaneTrack, usize), (u64, RemoteLane)>,
     /// What the lane last found or laid out lacks, its bytes on another PC.
     lacking: Option<Lacking>,
-    /// What the reads beside the lanes' own are made in: none waits for another PC.
-    reads: ReadView,
-    /// The worst answer a read got from another PC since the runs were opened.
+    /// What the reads beside the lanes' own are made in: none waits for another PC or for a run to open.
+    reads: FrameReads,
+    /// The runs not open yet that the lanes of this frame show.
+    front: BTreeSet<RunId>,
+    /// The worst that a read lacked since [Self::came].
     missed: Option<Missed>,
-    /// What had come from the other PC when the runs were opened.
+    /// What had come when the runs were opened.
     came: Came,
     /// Bodies laid out so far.
     #[cfg(test)]
@@ -428,7 +436,7 @@ impl LaneReader {
         });
         let catalogue = Catalogue::new();
         let tracks = Arc::clone(catalogue.tracks());
-        let came = Came::of(&store);
+        let (came, reads) = (store.came(), FrameReads::new(&store));
         Self {
             store,
             clock,
@@ -455,7 +463,8 @@ impl LaneReader {
             pending: false,
             remotes: BTreeMap::new(),
             lacking: None,
-            reads: ReadView::new(),
+            reads,
+            front: BTreeSet::new(),
             missed: None,
             came,
             #[cfg(test)]
@@ -496,6 +505,7 @@ impl LaneReader {
         if self.changed.swap(false, Ordering::AcqRel) {
             self.take_changes();
         }
+        self.reads.opener().put_first(core::mem::take(&mut self.front));
         self.edges.clear();
         for (lane, asked) in &self.asked {
             if let Some(facts) = self.catalogue.tracks().get(asked.of) {
@@ -529,15 +539,12 @@ impl LaneReader {
     pub(crate) fn find(&mut self, source: &LaneSource) -> Found {
         self.lacking = None;
         let reads = self.reads.clone();
-        if self.store.is_file_system() {
-            return reads.read(|| self.find_in(source));
-        }
         // what was missed before is not this lane's
         self.missed = self.missed.max(reads.take_missed());
         let found = reads.read(|| self.find_in(source));
         let missed = reads.take_missed();
         self.missed = self.missed.max(missed);
-        // a track is not known before the definitions of its run are here
+        // a track is not known before its run is open
         if let Some(why) = missed.max(self.catalogue.missed().filter(|_| matches!(found, Found::Waiting))) {
             self.lacking = Some(Lacking { why, stretches: Vec::new() });
         }
@@ -667,20 +674,25 @@ impl LaneReader {
             Some(_) => {}
             None => self.turns.count(),
         }
-        if let Some(at) = was {
-            self.stamps.remove(&at);
-        }
-        let behind_edge = if self.store.is_file_system() {
+        let stamp = was.and_then(|at| self.stamps.remove(&at));
+        let waits = self.epoch.with_dependent(|_, readers| readers.waits());
+        let behind_edge = if self.store.is_file_system() && waits.is_none() {
+            self.remotes.remove(&(ask.track, was.unwrap_or_default()));
             self.lay_out_anew((ask, value), (frame, axis), width, body)?
         } else {
             // kept by the body it lays out, a lane with none yet by its track
             let kept = self.remotes.remove(&(ask.track, was.unwrap_or_default()));
             let mut remote = kept.map_or_else(RemoteLane::default, |(_, remote)| remote);
+            // drawn before anything was away: it stays until what replaces it is here
+            if let Some(drawn) = stamp.and_then(|s| s.seen.axis(&self.clock)) {
+                remote.begin(&drawn, body);
+            }
             remote.turn_to(axis);
             let opened = self.epoch.with_dependent(|_, readers| readers.away());
             let clock = self.clock.clone();
+            let waits = self.waits_of(ask.track, axis);
             let mut behind = false;
-            let laid = remote.lay_out((axis, &clock), body, opened, &mut |on, body, _| {
+            let laid = remote.lay_out((axis, &clock), body, (opened, waits), &mut |on, body, _| {
                 behind = self.lay_out_anew((ask, value), (frame, on), width, body)?;
                 Ok(())
             });
@@ -706,6 +718,25 @@ impl LaneReader {
             self.stamps.insert(at, stamp);
         }
         Ok(Laid::Anew)
+    }
+
+    /// The stretches of lane `lane` on `axis` whose runs are not open yet: they are opened before the others.
+    fn waits_of(&mut self, lane: LaneTrack, axis: &TimeAxis) -> Waits {
+        let Self { tracks, epoch, routes, clock, front, .. } = self;
+        // a lane of one run alone waits for that run, not for the track's others
+        let Some(facts) = tracks.stored(lane) else {
+            return Waits::default();
+        };
+        epoch.with_dependent(|_, readers| {
+            if readers.away().is_some() {
+                front.insert(lane.run.unwrap_or(facts.run));
+            }
+            if lane.run.is_some() {
+                return Waits::default();
+            }
+            let map = routes.get(tracks.clock_graph(), facts.run, facts.clock, clock.key());
+            Waits::of(readers.waiting(facts.lane()), (axis, clock, map.ok().flatten()), front)
+        })
     }
 
     /// Lays `ask`'s track out into `body` whatever it shows; whether the track may hold more past its run's edge.
@@ -838,10 +869,11 @@ impl LaneReader {
     /// Takes in what the store raised since the last look.
     fn take_changes(&mut self) {
         let changes = self.sub.take();
-        let came = Came::of(&self.store);
+        let came = self.store.came();
+        self.reads.opener().begin();
         self.missed = self.missed.max(self.reads.take_missed());
         // what a read made of bytes that were not here is not kept once some came
-        let again = self.missed.is_some() && came != self.came;
+        let again = self.came.may_read_on(came, self.missed);
         if again {
             (self.missed, self.came) = (None, came);
             self.numbers.values_mut().for_each(|n| n.refused.clear());
@@ -852,14 +884,19 @@ impl LaneReader {
         let moved = catalogue.refresh(store, &changes).unwrap_or(false);
         self.revision += 1;
         let revision = self.revision;
-        if moved || again || self.epoch.borrow_owner().touched(&changes) {
+        let touched = moved || self.epoch.borrow_owner().touched(&changes);
+        if touched || again {
             if moved {
                 self.read_numbers_again(|numbers, facts| numbers.run != facts.run);
             }
             self.asked.values_mut().for_each(|a| a.revision = revision);
-            // what the epoch read is let go before the runs are opened again
-            self.epoch = nothing_open();
+            if touched {
+                self.reads.opener().renew();
+                // what the epoch read is let go before the runs are opened again
+                self.epoch = nothing_open();
+            }
             self.open_asked();
+            self.reads.opener().let_go();
             return;
         }
         self.take_definitions(&changes);

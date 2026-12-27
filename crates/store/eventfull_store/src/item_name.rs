@@ -182,7 +182,7 @@ impl Store {
         let timeline = self.timeline()?;
         let track = timeline.run_track(item.run, item.track)?;
         let state = track.layers.first().map_or(TrackState::Missing(Missing::Gone), |l| l.state);
-        crate::lineage::gives_items(item.run, item.track, state).map_err(StoreError::Runs)?;
+        crate::lineage::gives_items(&self.inner, item.run, item.track, state)?;
         let found = track.items(Some(TickSpan::instant(Tick(item.start))))?;
         // an item sealed or still open keeps its order among those of its run with its start
         let mut same = found
