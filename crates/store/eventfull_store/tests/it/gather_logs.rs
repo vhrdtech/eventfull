@@ -101,7 +101,7 @@ fn items_a_closed_run_has_in_its_log_alone_outlast_a_gather() {
     let root = tempfile::tempdir().expect("scratch");
     let (path, run) = left_over(root.path());
     let want = items(&path, run);
-    assert_eq!(want.len() as i64, ITEMS, "eight of them in the log");
+    assert_eq!(i64::try_from(want.len()), Ok(ITEMS), "eight of them in the log");
 
     for n in 1..=2 {
         let project = ProjectFile::open(&path, always()).expect("opened");
@@ -205,7 +205,7 @@ fn a_long_log_whose_items_are_in_chunks_is_no_damage() {
     let run = w.id();
     drop(w);
     // no damage told, and no item missing
-    assert_eq!(items(&copy, run).len() as i64, long);
+    assert_eq!(i64::try_from(items(&copy, run).len()), Ok(long));
 }
 
 /// A run with items left over, opened again after a gather and written on, keeps them: a follower and an opening show each

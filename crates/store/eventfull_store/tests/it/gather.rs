@@ -873,8 +873,7 @@ fn owners_with_damage(path: &Path, chunk: &eventfull_store::ChunkRef, at: usize)
     let store = Store::open_read(&bad, StoreOptions::deterministic(), Follow::OnRefresh).expect("a store");
     let track = store.timeline().expect("a timeline").track(id(&voltage())).expect("the track");
     let ticks = TickSpan::new(Tick(chunk.first_tick), Tick(chunk.last_tick)).expect("ordered");
-    let owners = track.coverage(ticks).iter().map(|c| c.owner.map(|o| o.run)).collect();
-    owners
+    track.coverage(ticks).iter().map(|c| c.owner.map(|o| o.run)).collect()
 }
 
 /// A chunk of a series whose head does not read still counts in its layer's reach: its ticks show nothing, never the layer

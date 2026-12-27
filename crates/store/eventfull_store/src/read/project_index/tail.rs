@@ -94,10 +94,9 @@ fn untold(pieces: &[Option<Filed>]) -> Option<BTreeSet<[u8; 32]>> {
     for (whose, number, logged) in older.iter().flatten().flat_map(|f| f.logs.iter()) {
         match (whose, logged) {
             (Whose::Every, _) => return None,
-            (Whose::Nobody, _) => {}
             (Whose::Of(owner), Logged::Marks) => _ = logs.insert(*owner),
             (Whose::Of(owner), Logged::Items) if told.get(number) != Some(&true) => _ = untold.insert(*owner),
-            (Whose::Of(_), Logged::Items) => {}
+            (Whose::Nobody, _) | (Whose::Of(_), Logged::Items) => {}
         }
     }
     Some(untold.intersection(&logs).copied().collect())

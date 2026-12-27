@@ -666,7 +666,9 @@ mod tests {
         let items = |count| step(1, Stepped::Items { count, bytes: count });
         let ends = |steps: &[LogStep]| {
             let mut ends = LogEnds::default();
-            steps.iter().for_each(|s| ends.take(s));
+            for s in steps {
+                ends.take(s);
+            }
             ends.of(1)
         };
         let many = LOG_ITEMS_MAX;
