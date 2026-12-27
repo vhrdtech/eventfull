@@ -17,6 +17,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Small lanes: one measured value over time in a panel, drawn as the timeline draws it (TL-377).
 - `SmallLane::reach`: the value a lane from zero goes to at least, so noise stays a flat line (TL-377).
 - `SmallLane::words`: names for exact values, such as low and high, said in place of their numbers (TL-377).
+- `Store::covered_of`: up to where one track of a run is written, whatever its other tracks do (TL-377).
 - `SmallLane::about`: a line of help under the value in the card (TL-377).
 - Small lanes share one reader per store: each run opens once, only changed lanes are laid out (TL-377).
 - The gallery shows small lanes: every state, scale and size, and 64 live lanes over one reader (TL-377).
@@ -395,6 +396,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A small lane keeps a value that stays the same live, up to where its own track is written (TL-377).
+- A small lane pinned to one run holds its last value to the live edge and marks its gaps (TL-377).
+- A state told again unchanged after a gap goes on there, in its lane and its graphs (TRK-9).
 - A graph from items ends where its source was lost, no longer held over the open gap to the live edge (TRK-9).
 - A line of steps shorter than about a pixel is connected, no longer a row of dashes (TRK-9).
 - A module on Windows starts in an app container without files or network, and in its job (MOD-5).

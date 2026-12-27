@@ -2217,7 +2217,7 @@ fn edges(store: &Store, tracks: &Tracks, r: &mut Request) {
             continue;
         }
         if let Some(at) = store.covered(f.run, f.clock) {
-            edges.push(Edge { run: f.run, clock: f.clock, at });
+            edges.push(Edge { run: f.run, track: None, clock: f.clock, at });
         }
     }
     r.edges = edges;

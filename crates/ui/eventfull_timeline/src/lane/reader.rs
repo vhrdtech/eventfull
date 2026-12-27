@@ -15,7 +15,7 @@ use std::time::Duration;
 use egui::Context;
 use eventfull_core::RunId;
 use eventfull_store::{Catalogue, Change, HeldRun, LaneTrack, SplitTrack, Store, StoreError, Subscription, TrackFacts, TrackShape, Tracks};
-use eventfull_time::{AxisAnchor, Clock, FloatSecs, Tick};
+use eventfull_time::{AxisAnchor, Clock, FloatSecs, Rounding, Tick};
 use eventfull_view::decode::{Decoders, GraphFields};
 use eventfull_view::events::FlagTable;
 use eventfull_view::inspect::type_tree::{PartRole, Shape, TypeNode};
@@ -239,14 +239,16 @@ fn holds_path(node: &TypeNode, path: &[&str]) -> bool {
     }
 }
 
-/// Adds the live edge of the run of `facts` to `edges`, as `store` has it now; nothing for a run not written here, or
-/// whose writer said none.
-fn read_edge(store: &Store, facts: &TrackFacts, edges: &mut Vec<Edge>) {
-    if !facts.live || edges.iter().any(|e| e.run == facts.run && e.clock == facts.clock) {
+/// Adds how far the track of `facts` is written in run `run` to `edges`, as `store` has it now: what its writer said of the track,
+/// which no other track of the run holds back, else the run's live edge. Nothing for a run not written here, or
+/// whose writer said neither.
+fn read_edge(store: &Store, (facts, run): (&TrackFacts, RunId), edges: &mut Vec<Edge>) {
+    if (run == facts.run && !facts.live) || edges.iter().any(|e| e.is_of((run, facts.id), facts.clock)) {
         return;
     }
-    if let Some(at) = store.covered(facts.run, facts.clock) {
-        edges.push(Edge { run: facts.run, clock: facts.clock, at });
+    let own = store.covered_of(run, facts.id, facts.clock);
+    if let Some(at) = own.or_else(|| store.covered(run, facts.clock)) {
+        edges.push(Edge { run, track: Some(facts.id), clock: facts.clock, at });
     }
 }
 
@@ -280,7 +282,7 @@ pub struct LaneReader {
     /// The last [Asked::revision] given.
     revision: u64,
     epoch: Epoch,
-    /// The live edge of each run being written that a lane draws, read once a frame.
+    /// The live edge of each track being written that a lane draws, read once a frame.
     edges: Vec<Edge>,
     bins: BTreeMap<LaneTrack, LayerBins>,
     /// The host's look of each lane it has one for.
@@ -365,9 +367,9 @@ impl LaneReader {
             self.take_changes();
         }
         self.edges.clear();
-        for asked in self.asked.values() {
+        for (lane, asked) in &self.asked {
             if let Some(facts) = self.catalogue.tracks().get(asked.of) {
-                read_edge(&self.store, facts, &mut self.edges);
+                read_edge(&self.store, (facts, lane.run.unwrap_or(facts.run)), &mut self.edges);
             }
         }
     }
@@ -431,6 +433,19 @@ impl LaneReader {
         }
         let field = self.bins.get(&track).and_then(|b| b.number.field());
         field.map_or_else(DisplayUnit::default, |f| f.unit())
+    }
+
+    /// How far the track of lane `track` is written, on [Self::clock], as its writer said by this frame; none for a run no
+    /// longer written, one whose writer said nothing, and a track no map places there.
+    pub(crate) fn written_to(&mut self, track: LaneTrack) -> Option<Tick> {
+        let facts = self.tracks.stored(track)?;
+        let run = track.run.unwrap_or(facts.run);
+        let at = self.edges.iter().find(|e| e.is_of((run, facts.id), facts.clock))?.at;
+        let map = self.routes.get(self.tracks.clock_graph(), facts.run, facts.clock, self.clock.key());
+        match map.ok()? {
+            None => Some(at),
+            Some(map) => map.segment_at(at)?.map(at, Rounding::Floor),
+        }
     }
 
     /// Whether the last call of [Self::lay_out] left something unread, to be read by the same call in the next frame.
@@ -540,7 +555,8 @@ impl LaneReader {
         let facts = self.tracks.stored(track)?;
         let revision = self.asked.get(&track)?.revision;
         let on_clock = facts.clock == self.clock.key();
-        let said = self.edges.iter().find(|e| e.run == facts.run && e.clock == facts.clock).map(|e| e.at);
+        let run = track.run.unwrap_or(facts.run);
+        let said = self.edges.iter().find(|e| e.is_of((run, facts.id), facts.clock)).map(|e| e.at);
         Some(Seen {
             anchor: axis.anchor(),
             window: (axis.start(), axis.end()),
@@ -577,7 +593,7 @@ impl LaneReader {
             return true;
         }
         let of = facts.lane();
-        read_edge(&self.store, facts, &mut self.edges);
+        read_edge(&self.store, (facts, lane.run.unwrap_or(facts.run)), &mut self.edges);
         // a lane of one run alone reads that run, whoever reads the track
         let is_open = lane.run.is_none() && self.asked.iter().any(|(l, a)| a.of == of && l.run.is_none());
         self.revision += 1;

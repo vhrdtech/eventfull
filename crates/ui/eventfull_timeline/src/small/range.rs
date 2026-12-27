@@ -82,8 +82,9 @@ pub(super) fn extremes(lane: &SeriesLane) -> Option<(f64, f64)> {
     let held = lane.traces.iter().filter_map(|t| {
         let points = lane.points_of(t);
         let (p, q) = points.iter().zip(points.iter().skip(1)).find(|(_, q)| q.along > 0.0)?;
-        // a value held has a corner at each end; a line between two samples shows no value of its own
-        (p.along < 0.0 && p.value == q.value && p.value.is_finite()).then_some((p.value, p.value))
+        // a value held has a corner at each end, the first also where it is known again after a gap; a line between two
+        // samples shows no value of its own
+        (p.value == q.value && p.value.is_finite()).then_some((p.value, p.value))
     });
     held.chain(lane.seen.whole()).reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))
 }

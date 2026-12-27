@@ -10,12 +10,12 @@ use egui_kittest::kittest::NodeT as _;
 use egui_kittest::kittest::Queryable;
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
-use eventfull_samples::streams::{reading, write_held_readings, write_readings};
+use eventfull_samples::streams::{HeldReadings, reading, write_held_readings, write_readings};
 use eventfull_store::LaneTrack;
 use eventfull_time::{Tick, Ticks};
 use eventfull_timeline::lane::LaneReader;
 use eventfull_timeline::small::{Chosen, LaneSource, LaneState, Offer, Scale, SmallLane, SmallLaneAnswer, Span, SpanOffer};
-use eventfull_timeline::surface::{Surface, SurfaceProvider};
+use eventfull_timeline::surface::{Body, Surface, SurfaceProvider};
 use eventfull_timeline::theme::Theme;
 use eventfull_view::decode::Decoders;
 use eventfull_view::series::SeriesLook;
@@ -68,14 +68,23 @@ fn a_lane_without_values_waits_and_says_what_its_host_refuses() {
     assert_eq!(state(None, Some(refused)), LaneState::Refused(refused.to_owned()));
 }
 
-/// Keeps where the last body was drawn, and draws none.
+/// Keeps where the last body was drawn and its lines, and draws none.
 #[derive(Default)]
-struct Seen(Option<Rect>);
+struct Seen {
+    rect: Option<Rect>,
+    /// The lines of the last body, each its points along the lane with their values.
+    lines: Vec<Vec<(f64, f64)>>,
+}
 
 impl SurfaceProvider for Seen {
     fn begin(&mut self) {}
     fn surface(&mut self, _theme: &Theme, surface: &Surface<'_>) {
-        self.0 = Some(surface.rect);
+        self.rect = Some(surface.rect);
+        self.lines.clear();
+        if let Body::Series(lane) = surface.body {
+            let line = |t| lane.points_of(t).iter().map(|p| (p.along, p.value)).collect();
+            self.lines.extend(lane.traces.iter().map(line));
+        }
     }
     fn finish(&mut self) -> Option<egui::Shape> {
         None
@@ -215,7 +224,7 @@ fn harness(host: Host) -> Harness<'static, Host> {
 
 /// The point of the lane's body at `part` of its length.
 fn at(h: &Harness<'_, Host>, part: f32) -> Pos2 {
-    let body = h.state().seen.0.expect("a body was drawn");
+    let body = h.state().seen.rect.expect("a body was drawn");
     body.left_center() + vec2(body.width() * part, 0.0)
 }
 
@@ -344,7 +353,7 @@ fn texts_at_one_width(span: Millis<u32>, has_unit: bool) -> BTreeSet<String> {
     let mut host = gapped(2_000, Span::Last(span), Tick(3_000_000_000));
     host.has_unit = has_unit;
     let mut h = harness(host);
-    let width = |h: &Harness<'_, Host>| h.state().seen.0.expect("a body was drawn").width();
+    let width = |h: &Harness<'_, Host>| h.state().seen.rect.expect("a body was drawn").width();
     let first = width(&h);
     let mut texts = BTreeSet::new();
     for _ in 0..100 {
@@ -488,5 +497,109 @@ fn a_lost_source_leaves_the_last_value_with_its_own_time() {
         h.run_steps(2);
         let gap = h.state().answer().pointer.clone().expect("the pointer is on the lane");
         assert_eq!(gap.value, None, "nothing was measured there: {gap:?}");
+    }
+}
+
+/// A tick `ms` milliseconds after tick 0.
+fn ms(ms: i64) -> Tick {
+    Tick(ms * 1_000_000)
+}
+
+/// A lane of the last 8 s of a run still written: the current of its first track, on the timeline or not. Its second track
+/// is another device's.
+fn held(is_put: bool) -> (Harness<'static, Host>, HeldReadings) {
+    let sample = SampleStore::short(1).expect("a store");
+    let mut run = HeldReadings::begin(&sample.store, &["meter.held", "other.held"], is_put).expect("a run");
+    run.tell(0, ms(0), Some(&reading(None, 0.5))).expect("a reading");
+    run.cover(0, ms(0));
+    let track = run.track(0).expect("the first track");
+    let mut host = Host::of(sample, track, Some("current"), Span::Last(Millis::new(8_000)), ms(0));
+    if !is_put {
+        host.source.track.run = Some(run.run().id());
+    }
+    (harness(host), run)
+}
+
+/// Moves `h` on to `now` and gives the lane time to read.
+fn move_on(h: &mut Harness<'_, Host>, now: Tick) {
+    h.state_mut().now = now;
+    h.run_steps(FRAMES);
+}
+
+fn newest(h: &Harness<'_, Host>) -> Option<f64> {
+    h.state().answer().newest.as_ref().and_then(|p| p.value)
+}
+
+#[test]
+fn a_value_that_stays_the_same_is_live_whatever_another_track_does() {
+    for (is_put, other) in [(true, None), (true, Some(1_000)), (false, None), (false, Some(1_000))] {
+        let (mut h, run) = held(is_put);
+        if let Some(to) = other {
+            run.cover(1, ms(to));
+        }
+        for now in (0..=20_000).step_by(100) {
+            if now % 500 == 0 {
+                run.cover(0, ms(now));
+            }
+            h.state_mut().now = ms(now);
+            h.step();
+            let answer = h.state().answer();
+            assert_eq!((&answer.state, newest(&h)), (&LaneState::Live, Some(0.5)), "at {now} ms, {is_put} {other:?}");
+        }
+        move_on(&mut h, ms(20_000));
+        let extremes = h.state().answer().extremes.clone().expect("a value is shown");
+        assert_eq!((extremes.lowest, extremes.highest), (0.5, 0.5));
+        let width = f64::from(h.state().seen.rect.expect("a body was drawn").width());
+        let [line] = h.state().seen.lines.as_slice() else {
+            panic!("one line: {:?}", h.state().seen.lines)
+        };
+        let ends = line.first().zip(line.last()).expect("two ends");
+        assert!(ends.0.0 <= 0.0 && ends.1.0 >= width - 2.0, "over the window of {width}: {line:?}");
+        assert!(line.iter().all(|p| p.1 == 0.5), "{line:?}");
+        // nobody says that it still holds
+        move_on(&mut h, ms(21_000));
+        assert_eq!(h.state().answer().state, LaneState::Live, "a step may take that long");
+        move_on(&mut h, ms(21_100));
+        assert_eq!((&h.state().answer().state, newest(&h)), (&LaneState::Quiet, Some(0.5)));
+        run.cover(0, ms(21_100));
+        h.run_steps(FRAMES);
+        assert_eq!(h.state().answer().state, LaneState::Live, "said again");
+    }
+}
+
+#[test]
+fn a_value_that_comes_back_unchanged_goes_on_after_the_gap() {
+    for is_put in [true, false] {
+        let (mut h, mut run) = held(is_put);
+        run.cover(0, ms(2_000));
+        run.tell(0, ms(2_000), None).expect("lost");
+        run.cover(0, ms(4_000));
+        move_on(&mut h, ms(4_000));
+        assert_eq!((&h.state().answer().state, newest(&h)), (&LaneState::Quiet, Some(0.5)), "lost, {is_put}");
+        run.tell(0, ms(5_000), Some(&reading(None, 0.5))).expect("the same again");
+        run.cover(0, ms(6_000));
+        move_on(&mut h, ms(6_000));
+        assert_eq!((&h.state().answer().state, newest(&h)), (&LaneState::Live, Some(0.5)), "{is_put}");
+        let px_per_s = f64::from(h.state().seen.rect.expect("a body was drawn").width()) / 8.0;
+        let at_s: Vec<Vec<f64>> = h.state().seen.lines.iter().map(|l| l.iter().map(|p| p.0 / px_per_s - 2.0).collect()).collect();
+        let [before, after] = at_s.as_slice() else {
+            panic!("a line on each side of the gap: {at_s:?}")
+        };
+        let ends = |l: &[f64]| (l.first().copied().unwrap_or(f64::NAN), l.last().copied().unwrap_or(f64::NAN));
+        let near = |(a, b): (f64, f64), (c, d): (f64, f64)| (a - c).abs() < 0.05 && (b - d).abs() < 0.05;
+        assert!(near(ends(before), (0.0, 2.0)) && near(ends(after), (5.0, 6.0)), "{at_s:?}");
+        // only the value after the gap is left in the window
+        run.cover(0, ms(12_000));
+        move_on(&mut h, ms(12_000));
+        let answer = h.state().answer();
+        assert_eq!(answer.extremes.as_ref().map(|e| (e.lowest, e.highest)), Some((0.5, 0.5)), "{is_put}");
+        // lost again: it was measured last where it came back
+        run.tell(0, ms(12_000), None).expect("lost");
+        run.cover(0, ms(14_000));
+        move_on(&mut h, ms(14_000));
+        let answer = h.state().answer();
+        assert_eq!(answer.state, LaneState::Quiet);
+        let tick = answer.newest.as_ref().expect("the last value").tick;
+        assert!((tick.0 - ms(5_000).0).abs() < 50_000_000, "{tick:?}, {is_put}");
     }
 }

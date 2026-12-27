@@ -136,6 +136,9 @@ pub(crate) struct Runs {
     failed: BTreeMap<RunId, StoreError>,
     /// Each events track's stretches of ticks a layer's run owns, in order; none for a track no put shows.
     stretches: BTreeMap<LaneTrack, Vec<Stretch>>,
+    /// The stretches of a state track as its items are read, where they differ: those of one run joined over its gaps
+    /// ([joined_over_gaps]).
+    joined: BTreeMap<LaneTrack, Vec<Stretch>>,
     /// Each other track's stretches of ticks a layer's run owns, in order, for where it was recorded (TL-277); none
     /// for a track no put shows.
     owned: BTreeMap<LaneTrack, Vec<Stretch>>,
@@ -303,7 +306,7 @@ impl Runs {
         // without a timeline each events track is its run alone
         let timeline = store.timeline_apart(&runs.apart).ok();
         for f in of {
-            for run in runs.track(f, timeline.as_ref(), pinned) {
+            for run in runs.track(store, (f, timeline.as_ref()), pinned) {
                 runs.take_over(run, &mut kept);
                 open_one(store, &mut runs, run);
             }
@@ -328,7 +331,7 @@ impl Runs {
 
     /// Takes what `timeline` says of the track of `f`: its stretches, holes, grid layers, the places of the runs of
     /// `pinned`, and the spans it recorded nothing to read (TL-277). Answers the closed runs its lane reads.
-    fn track(&mut self, f: &TrackFacts, timeline: Option<&Timeline>, pinned: &BTreeSet<RunId>) -> Vec<RunId> {
+    fn track(&mut self, store: &Store, (f, timeline): (&TrackFacts, Option<&Timeline>), pinned: &BTreeSet<RunId>) -> Vec<RunId> {
         let mut want: Vec<RunId> = Vec::new();
         let mut unread: Vec<TickSpan> = Vec::new();
         if !f.live {
@@ -352,6 +355,9 @@ impl Runs {
                 if let Ok(Some(p)) = t.place(track, *run) {
                     self.pinned.insert((LaneTrack { run: None, ..f.lane() }, *run), p);
                 }
+            }
+            if let Some(joined) = joined_over_gaps(store, f, &stretches) {
+                self.joined.insert(f.lane(), joined);
             }
             if !stretches.is_empty() {
                 self.stretches.insert(f.lane(), stretches);
@@ -433,6 +439,11 @@ impl Runs {
     /// The stretches of `lane` its layers' runs own, in order; none for a track no put shows.
     fn stretches_of(&self, lane: LaneTrack) -> &[Stretch] {
         self.stretches.get(&lane).or_else(|| self.owned.get(&lane)).map_or(&[], Vec::as_slice)
+    }
+
+    /// The stretches of events track `lane` its layers are read by, one each; none for a track no put shows.
+    fn read_by(&self, lane: LaneTrack) -> &[Stretch] {
+        self.joined.get(&lane).or_else(|| self.stretches.get(&lane)).map_or(&[], Vec::as_slice)
     }
 
     /// Whether a put shows `lane`; else it is its run alone.
@@ -595,6 +606,35 @@ fn stretches(track: &TimelineTrack, live: &BTreeSet<RunId>, unread: &mut Vec<Tic
     out
 }
 
+/// The `stretches` of the track of `facts`, those of one run joined where a gap the run told is all that lies between; none
+/// where no two join, and for a track that holds no state. A value told again unchanged after a gap writes no item: it is
+/// the one before the gap, which a stretch of its own after it would not hold.
+fn joined_over_gaps(store: &Store, facts: &TrackFacts, stretches: &[Stretch]) -> Option<Vec<Stretch>> {
+    // a run on another clock tells its gaps on that one
+    let of_one_run = |a: &Stretch, b: &Stretch| a.run == b.run && a.place.is_none() && b.place.is_none();
+    let mut out: Vec<Stretch> = Vec::with_capacity(stretches.len());
+    let mut told: Option<(RunId, Vec<TickSpan>)> = None;
+    for st in stretches {
+        if let Some(last) = out.last_mut().filter(|last| of_one_run(last, st))
+            && let Some(between) = last.to.and_then(|to| TickSpan::new(Tick(to), Tick(st.from)))
+        {
+            if told.as_ref().is_none_or(|(run, _)| *run != st.run) {
+                let described = store.described(st.run).ok();
+                let is_state = described.and_then(|d| Some(d.track_by_id(facts.id)?.repeat.state().is_some())).unwrap_or(false);
+                told = Some((st.run, if is_state { store.gaps(st.run, facts.id) } else { Vec::new() }));
+            }
+            let gaps = told.as_ref().map_or(&[][..], |(_, gaps)| gaps);
+            let gap = gaps.get(gaps.partition_point(|g| g.end() < between.end()));
+            if gap.is_some_and(|g| g.start() <= between.start()) {
+                (last.to, last.put_to, last.ended) = (st.to, st.put_to, st.ended);
+                continue;
+            }
+        }
+        out.push(st.clone());
+    }
+    (out.len() < stretches.len()).then_some(out)
+}
+
 /// Whether each put of `track` that shows a run in `live` ends: the runs are written on, the track no more (TL-370).
 /// False where no put shows such a run.
 fn stopped(track: &TimelineTrack, live: &BTreeSet<RunId>) -> bool {
@@ -651,15 +691,25 @@ pub(crate) struct Reach {
     pub live: bool,
 }
 
-/// How far a run being written shows on one of its clocks: its live edge as the frame read it ([Store::covered]).
+/// How far a run being written shows on one of its clocks: its live edge as the frame read it ([Store::covered]), or how
+/// far one track of it does ([Store::covered_of]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Edge {
     /// The run.
     pub run: RunId,
+    /// The one track it is the edge of; none for every track of the run.
+    pub track: Option<TrackId>,
     /// The clock the edge counts.
     pub clock: ClockKey,
     /// The tick its tracks show up to, inclusive.
     pub at: Tick,
+}
+
+impl Edge {
+    /// Whether it says how far track `track` of run `run` shows on `clock`.
+    pub(crate) fn is_of(&self, (run, track): (RunId, TrackId), clock: ClockKey) -> bool {
+        self.run == run && self.clock == clock && self.track.is_none_or(|t| t == track)
+    }
 }
 
 /// The edges reads are held to: the frame's.
@@ -676,9 +726,10 @@ struct Pin {
 }
 
 impl Pin {
-    /// How far run `run` shows on `clock`: its live edge, else the frame's run end where `clock` is the view's.
-    fn edge(&self, run: RunId, clock: ClockKey) -> Option<i64> {
-        let edge = self.edges.iter().find(|e| e.run == run && e.clock == clock).map(|e| e.at);
+    /// How far track `track` of run `run` shows on `clock`: its live edge, else the frame's run end where `clock` is the
+    /// view's.
+    fn edge(&self, (run, track): (RunId, TrackId), clock: ClockKey) -> Option<i64> {
+        let edge = self.edges.iter().find(|e| e.is_of((run, track), clock)).map(|e| e.at);
         edge.or(self.end.filter(|_| self.view == Some(clock))).map(|t| t.0)
     }
 }
@@ -880,10 +931,33 @@ impl<'r> Readers<'r> {
         self.follow.extend(rules);
     }
 
-    /// How far run `run` shows on `clock` in the frame pinned: its live edge, else the frame's run end where `clock`
-    /// is the view's.
-    pub(crate) fn edge(&self, run: RunId, clock: ClockKey) -> Option<Tick> {
-        self.pin.edge(run, clock).map(Tick)
+    /// How far the run of `facts` shows its track in the frame pinned: its live edge, else the frame's run end where the
+    /// track counts the view's clock.
+    pub(crate) fn edge(&self, facts: &TrackFacts) -> Option<Tick> {
+        self.pin.edge((facts.run, facts.id), facts.clock).map(Tick)
+    }
+
+    /// How far run `run` alone writes the track of `facts`, on the track's clock, where the frame read an edge of the track
+    /// itself; none for a run that counts it on another clock.
+    pub(crate) fn written_to(&self, facts: &TrackFacts, run: RunId) -> Option<Tick> {
+        if self.peek_place(facts, run).is_some() {
+            return None;
+        }
+        let own = |e: &&Edge| e.track.is_some() && e.is_of((run, facts.id), facts.clock);
+        self.pin.edges.iter().find(own).map(|e| e.at)
+    }
+
+    /// The gaps of the track of `facts` in run `run` alone, as holes in order of start and as the ticks where its value is
+    /// unknown; none for a run that counts it on another clock.
+    pub(crate) fn gaps_of_run(&self, store: &Store, facts: &TrackFacts, run: RunId) -> (Vec<Hole>, Vec<TickSpan>) {
+        if self.peek_place(facts, run).is_some() {
+            return (Vec::new(), Vec::new());
+        }
+        let open = store.open_gap(run, facts.id).and_then(|from| TickSpan::new(from, Tick(i64::MAX)));
+        let gaps = store.gaps(run, facts.id).into_iter().chain(open);
+        let holes: Vec<Hole> = gaps.map(|span| Hole { layer: run, run, span, why: HoleWhy::Gap }).collect();
+        let unknown = unknown(&holes);
+        (holes, unknown)
     }
 
     /// The stretches of `facts`' track its runs recorded ([Runs::recorded]).
@@ -921,7 +995,7 @@ impl<'r> Readers<'r> {
     /// it, or the track's run alone where no put shows it. A layer of a run being written is held to the run's edge.
     pub(crate) fn reads(&mut self, store: &Store, facts: &TrackFacts) -> Result<&[EventLayer<'r>], LaneError> {
         let runs = self.runs;
-        let stretches: &[Stretch] = runs.stretches.get(&facts.lane()).map_or(&[], Vec::as_slice);
+        let stretches = runs.read_by(facts.lane());
         let alone = [Stretch {
             run: facts.run,
             from: i64::MIN,
@@ -993,7 +1067,7 @@ impl<'r> Readers<'r> {
                     continue;
                 };
                 // the edge counts the run's clock: the first item past it on that clock
-                let end = match pin.edge(st.run, st.clock(facts.clock)) {
+                let end = match pin.edge((st.run, facts.id), st.clock(facts.clock)) {
                     Some(edge) => layer.reads().run_reads().lower_bound(edge.saturating_add(1))?.min(full),
                     None => full,
                 };
@@ -1054,7 +1128,7 @@ impl<'r> Readers<'r> {
 
     /// The runs of `facts`' events track's layers, in order, as [Self::reads] gives them.
     pub(crate) fn layer_runs(&self, facts: &TrackFacts) -> impl Iterator<Item = RunId> + '_ {
-        let stretches = self.runs.stretches.get(&facts.lane()).map(Vec::as_slice).filter(|s| !s.is_empty());
+        let stretches = Some(self.runs.read_by(facts.lane())).filter(|s| !s.is_empty());
         let alone = stretches.is_none().then_some(facts.run);
         stretches.into_iter().flatten().map(|s| s.run).chain(alone)
     }
@@ -1543,7 +1617,7 @@ impl<'r> Readers<'r> {
         }
         let pin = &self.pin;
         let s = self.series.get_mut(&facts.lane()).ok_or(LaneError::NotReadable)?;
-        if s.track.hold_to(s.live.and_then(|run| pin.edge(run, facts.clock))) {
+        if s.track.hold_to(s.live.and_then(|run| pin.edge((run, facts.id), facts.clock))) {
             s.blocks_fresh = false;
         }
         Ok(s)

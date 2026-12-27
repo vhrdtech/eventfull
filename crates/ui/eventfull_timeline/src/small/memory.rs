@@ -202,6 +202,7 @@ impl Memory {
         let shown = window::shown(&self.clock, (lane.span, now), (pixels, len_px)).map_err(|e| e.to_string())?;
         self.renew_axis(&shown).map_err(|e| e.to_string())?;
         let axis = self.axis.as_ref().ok_or_else(|| SpanError::NoRoom.to_string())?;
+        let written_to = reader.written_to(track);
         self.pointed = place.pointer.filter(|p| body.contains(*p)).and_then(|p| {
             let offset = axis.offset_at(f64::from(p.x - body.left()));
             let tick = axis.anchor().tick_at(&self.clock, offset, Rounding::NearestEven)?;
@@ -218,7 +219,7 @@ impl Memory {
         let line_px = place.painter.ctx().fonts_mut(|f| f.row_height(&font));
         let frame = LaneFrame {
             pixels_per_point: ppp,
-            cursor: Some(shown.at),
+            cursor: Some(window::newest_at(&self.clock, (shown.at, written_to), axis.s_per_px())),
             pointed: self.pointed.map(|tick| (track, tick)),
             ..LaneFrame::still(&self.clock, &self.decoders, f64::from(line_px))
         };
@@ -256,9 +257,10 @@ impl Memory {
             return;
         };
         let (edge, hover) = (series.cursor.take(), series.hover.take());
-        let newest = edge.and_then(|c| points::value_at(series, &c, names));
         let len_px = shown.viewport.len_px();
-        let is_old = newest.is_none() || points::ends_in_a_hole(series, len_px);
+        let is_old = edge.as_ref().is_none_or(|c| points::is_in_a_hole(series, c.along));
+        let newest = edge.and_then(|c| points::value_at(series, &c, names));
+        let is_old = is_old || newest.is_none();
         let laid_out = series.axis.map(|axis| axis.range);
         // a window that goes on after the last value still shows it
         let last = || {

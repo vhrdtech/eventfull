@@ -49,9 +49,9 @@ pub struct Extremes {
 pub enum LaneState {
     /// Its track has no value yet, or the store has no such track.
     Waiting,
-    /// It shows values up to now.
+    /// It shows values up to now, or up to where its writer last said it is, a moment ago.
     Live,
-    /// Its newest value is old: a gap goes on since.
+    /// Its newest value is old: a gap goes on since, or nobody said for a while that it still holds.
     Quiet,
     /// The items have no field of the path asked for.
     NoField,

@@ -3941,6 +3941,9 @@ checked against the code on 3 Dec 2026.
   - A value the host names (`words`), such as low and high, is said by its name in place of the number.
   - On hover: a line at the pointer, a card with the value and its time, a line of help (`about`) where the host gives one, and a small button group where it has room.
   - A right click opens the whole menu. A choice that cannot be used stays, disabled with its reason. The host carries out what was chosen.
+  - It shows values up to where its own track is written (`Store::covered_of`), else its run; a track of another device holds nothing back.
+  - A writer says so in steps: the lane is live until that lies more than 1 s, or 2 pixels, behind now. Then it is quiet and keeps its last value.
+  - After a gap the same value is a value again: the line goes on where the gap ends, though a state track writes no item for it.
   - All small lanes of a window share one `LaneReader` per store: a run is opened once, a write lays out the lanes of its track alone.
   - Missing: the reader, the layout, the drawing and the menu; the types, and the choices with their reasons, are there.
   - Where: `eventfull_timeline/src/small/`, `src/lane/` (one lane's reads and layout, which the timeline and the info window call too).
