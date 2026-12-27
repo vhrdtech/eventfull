@@ -1505,6 +1505,11 @@ checked against the code on 3 Dec 2026.
   - An attachment's part that is away is not called damaged, and the same `BlobReader` gives it once it came.
   - Open: an opening reads the ends of each closed run's stream files, one after another, for clocks only they define.
   - Open: how many bytes an opening fetches was not measured; its test allows 12 blocks of 256 KiB for one closed run.
+- 🚧 **CORE-250 many-runs-without-freeze**
+  - A run's reader takes the typed items of every run in its project file. Each is looked up by hash (`ItemPlaces`), no longer compared
+    with all before it. A catalogue over 1,000 closed runs takes 0.8 s, before 6.2 s.
+  - Missing: the timeline opens the runs on the thread that draws, so its first frame still waits for all of them.
+  - Where: `eventfull_store/src/describe/mod.rs`.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

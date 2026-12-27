@@ -422,6 +422,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- Runs of a project with 1,000 runs open in 0.8 s in all, before 6.2 s (CORE-250).
 - A scenario `Worker` refuses commands after `wait` returns None also when its thread panicked (SCN-1).
 - A bounded store in memory drops a state track's old values, live too; the value in force stays (CORE-98).
 - A flush of a memory project drops past its bound; few state values wait uncounted (CORE-98).
