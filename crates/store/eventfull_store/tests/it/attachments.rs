@@ -379,6 +379,25 @@ fn copies(path: &Path, needle: &[u8]) -> usize {
     bytes.windows(64).filter(|w| *w == &needle[..64]).count()
 }
 
+/// A compact after a gather (CORE-248) lets go of no picture that an undo from before the gather brings back.
+#[test]
+fn a_compact_after_a_gather_keeps_what_an_undo_needs() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let path = project_path(dir.path());
+    let gather = eventfull_store::GatherOptions { bytes_min: Bytes::new(0), times_min: 0 };
+    let project = ProjectOptions { gather, ..ProjectOptions::deterministic() };
+    let options = StoreOptions { project, ..StoreOptions::deterministic() };
+    let store = Store::open(&path, options.clone()).expect("open");
+    let blob = put(&store, 1, &picture(1));
+    delete(&store, 1);
+    store.close().expect("gathered");
+
+    let store = Store::open(&path, options).expect("open");
+    assert_eq!(store.compact().expect("a compact").attachments, Vec::new());
+    store.undo().expect("the delete undone");
+    assert_eq!(store.attachment(&blob).expect("reads"), picture(1));
+}
+
 /// The base's comments edited, deleted, and deleted and undone in the overlay; then the base deletes them all and lets
 /// their pictures go. The overlay reads each, also the one only an undo brings back, and holds each once.
 #[test]

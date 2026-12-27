@@ -55,6 +55,7 @@ fn worth_it() -> ProjectOptions {
 struct Counted {
     files: FileSystem,
     reads: Arc<Mutex<Vec<(u64, u64)>>>,
+    opened: Mutex<BTreeSet<PathBuf>>,
 }
 
 #[derive(Debug)]
@@ -93,6 +94,7 @@ impl StoreFile for CountedFile {
 
 impl StoreFiles for Counted {
     fn open(&self, path: &Path) -> Result<Box<dyn StoreFile>, FsError> {
+        self.opened.lock().expect("no test thread panicked").insert(path.to_path_buf());
         let (file, reads) = (self.files.open(path)?, Arc::clone(&self.reads));
         Ok(Box::new(CountedFile { file, reads }))
     }
@@ -157,6 +159,36 @@ fn long_run(project: &ProjectFile, seed: u64, values: i32) -> RunId {
     run
 }
 
+/// A run with a series in a stream file of its own, on a clock that nothing else of the run counts, still written.
+fn run_with_stream(project: &ProjectFile, seed: u64) -> W<eventfull_store::RunWriter> {
+    let mut w = W::begin_in(project, &common::run_record(seed), RunOptions::deterministic()).expect("begun");
+    w.chain = eventfull_store::SeriesChain::Own;
+    common::add_clocks(&mut w);
+    w.add_series_track(&voltage(), Tick(0), default_codec(ElementDesc::of(Element::I32)))
+        .expect("a track");
+    w.push_samples(10, &(0..5000).collect::<Vec<i32>>()).expect("samples");
+    w
+}
+
+/// The files an open to read of the project at `path` opens, the project file left out.
+fn others_opened(path: &Path) -> Vec<PathBuf> {
+    let files = Arc::new(Counted::default());
+    let options = StoreOptions { files: files.clone(), ..StoreOptions::deterministic() };
+    let store = Store::open_read(path, options, Follow::OnRefresh).expect("a store");
+    assert!(store.follow_damage().is_empty(), "{:?}", store.follow_damage());
+    let opened = files.opened.lock().expect("no test thread panicked");
+    opened.iter().filter(|p| p.as_path() != path).cloned().collect()
+}
+
+/// The chunks and samples the store reads of the series [run_with_stream] writes.
+fn assert_stream_reads(root: &Path, run: RunId) {
+    let r = common::run_reader(root, run);
+    let track = id(&voltage());
+    assert!(r.streams.contains_key(&track), "read in its stream file");
+    let samples: u64 = r.chain_of(track).chunks(track).expect("chunks").iter().map(|c| c.count).sum();
+    assert_eq!(samples, 5000);
+}
+
 /// The state of the project at `path`, read by a store that follows it, and by one call.
 fn states(path: &Path) -> (ProjectState, ProjectState) {
     let store = Store::open_read(path, StoreOptions::deterministic(), Follow::OnRefresh).expect("a store");
@@ -192,19 +224,74 @@ fn an_opening_touches_the_newest_piece_and_the_indexes_alone() {
         assert_eq!(seen as u64, runs);
         assert_eq!(ProjectFile::gather_at(&path, always()).expect("gathered"), Gathered::Done);
 
-        let len = std::fs::metadata(&path).expect("the file").len();
+        assert_eq!(common::piece_spans(&path).len(), 2, "gathered once, not again by the close");
         let newest = common::piece_spans(&path).pop().expect("a piece").len() as u64;
         let (touched, seen) = blocks_of_open(&unread(&path, "after.wwt"));
         assert_eq!(seen as u64, runs);
         // the ends of both pieces, the file's head, and a block more where each stretch begins
-        let most = newest / BLOCK_BYTES + 6;
-        println!(
-            "{runs} runs of {values}: {touched} blocks of {}, {before} before, newest {newest}",
-            len / BLOCK_BYTES
-        );
+        let most = newest / BLOCK_BYTES + 5;
         assert!(touched <= most, "{runs} runs of {values}: {touched} blocks, at most {most}");
         assert!(before > 2 * most, "the count sees an opening that reads the whole file: {before} blocks");
     }
+}
+
+/// A run's clocks are known from the project file alone: its close defines the tracks of its stream files there too.
+#[test]
+fn an_opening_opens_no_stream_file() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(root.path());
+    let project = common::project_with(root.path(), never());
+    let runs: Vec<RunId> = (0..3)
+        .map(|seed| {
+            let w = run_with_stream(&project, seed);
+            let run = w.id();
+            w.close(CloseAs::Closed).expect("closed");
+            run
+        })
+        .collect();
+    project.close().expect("closed");
+    assert_eq!(others_opened(&path), Vec::<PathBuf>::new());
+    for run in &runs {
+        assert_stream_reads(root.path(), *run);
+    }
+
+    // a run taken up again writes on in its stream file, and closes the same
+    let w = common::InProject::reopen(root.path(), runs[0], RunOptions::deterministic()).expect("reopened");
+    w.close(CloseAs::Closed).expect("closed");
+    assert_eq!(others_opened(&path), Vec::<PathBuf>::new());
+    assert_stream_reads(root.path(), runs[0]);
+}
+
+/// A closed run whose stream tracks the project file does not define, as an older build and a recovery leave it, gains
+/// from the next gather.
+#[test]
+fn a_gather_defines_the_stream_tracks_of_older_runs() {
+    let (from, to) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
+    let project = common::project_with(from.path(), never());
+    let mut w = run_with_stream(&project, 1);
+    w.seal_all().expect("sealed");
+    let run = w.id();
+    // the files as a kill leaves them
+    let (path, files) = (common::project_path(from.path()), common::stream_path(from.path(), run, id(&voltage())));
+    let (copy, copied) = (common::project_path(to.path()), common::stream_path(to.path(), run, id(&voltage())));
+    std::fs::create_dir_all(copied.parent().expect("a folder")).expect("made");
+    std::fs::copy(&path, &copy).expect("copied");
+    std::fs::copy(&files, &copied).expect("copied");
+    w.close(CloseAs::Closed).expect("closed");
+    project.close().expect("closed");
+
+    let store = Store::open(&copy, StoreOptions { project: never(), ..StoreOptions::deterministic() }).expect("recovered");
+    store.close().expect("closed");
+    assert_eq!(others_opened(&copy), [copied.clone()], "only its stream file says what clock it counts");
+    let state = states(&copy).1;
+
+    assert_eq!(ProjectFile::gather_at(&copy, worth_it()).expect("gathered"), Gathered::Done);
+    assert_eq!(others_opened(&copy), Vec::<PathBuf>::new());
+    let after = states(&copy).1;
+    assert_eq!((after.runs.len(), &after.items), (state.runs.len(), &state.items));
+    let bytes = std::fs::read(&copy).expect("the file");
+    assert_eq!(ProjectFile::gather_at(&copy, worth_it()).expect("asked again"), Gathered::NothingToDo);
+    assert!(std::fs::read(&copy).expect("the file") == bytes, "asked again it writes nothing");
 }
 
 #[test]

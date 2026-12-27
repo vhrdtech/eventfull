@@ -608,7 +608,11 @@ fn a_project_of_more_than_256_mib_is_one_piece() {
     w.close(CloseAs::Closed).expect("closed");
     project.close().expect("closed");
     assert!(held_peak < held_bytes_max, "writing {file_bytes} bytes held at most {held_peak} bytes");
-    assert_eq!(crate::common::piece_spans(&path).len(), 1, "one piece in a file of {file_bytes} bytes");
+    // the second piece is the close's own: it gathers what the next opening needs (CORE-248)
+    let pieces = crate::common::piece_spans(&path);
+    assert_eq!(pieces.len(), 2, "one piece written, and the one its close gathered");
+    assert!(pieces[0].len() as u64 >= file_bytes, "one piece holds all {file_bytes} bytes written");
+    assert!(pieces[1].len() < 1 << 20, "the gathered piece is small: {:?}", pieces[1]);
     let r = crate::common::read_run(dir.path(), id);
     let track = eventfull_store::describe::track_def_id(&def);
     let listed: u64 = r.chunks(track).expect("chunks").iter().map(|c| c.count).sum();

@@ -273,6 +273,10 @@ impl ProjectInner {
         let slots = w.slots.as_ref().map_or(0, super::state::SlotsWritten::bytes);
         let newest = mux.watch().get().piece;
         let stands = matches!(w.tail, Tail::From { piece, .. } if piece == newest);
+        // the cut's own entry is all that came since
+        if matches!(w.tail, Tail::From { place, .. } if stands && w.model.next_place() <= place.saturating_add(1)) {
+            return Ok(otherwise(Gathered::NothingToDo));
+        }
         let passed = if stands { in_force.piece_bytes } else { in_force.file_bytes };
         if !bounds.is_due(passed, in_force.bytes().saturating_add(slots)) {
             return Ok(otherwise(Gathered::NothingToDo));

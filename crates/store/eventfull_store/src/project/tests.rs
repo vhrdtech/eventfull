@@ -428,7 +428,8 @@ fn a_compact_keeps_the_newest_put_of_each_slot() {
     p.close().expect("closed");
     assert_slots_are(&short, &state_of_short);
     assert_slots_are(&path, &state);
-    let r = ChainReader::open_as(entry_pieces(&path).expect("pieces"), ReadMode::Prefix, TrackOwner::Entries).expect("reads");
+    // every piece read: an opening passes over the first
+    let r = super::entries_through(&crate::files::FileSystem::shared(), &path).expect("reads");
     let start = state::start(&r, file_project(&path).expect("id"))
         .expect("slots read")
         .expect("whole slots at the cut");
