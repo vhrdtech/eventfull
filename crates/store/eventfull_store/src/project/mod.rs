@@ -1153,7 +1153,7 @@ impl ProjectInner {
                 let read = |index: &Arc<ProjectIndex>| {
                     let pieces = crate::sources::ProjectPieces::File(files.clone());
                     let r = ChainReader::open_indexed(pieces, ReadMode::Prefix, TrackOwner::Entries, &[Some(Arc::clone(index))])?;
-                    away::whole(|| read_chain(&r, None, None, resolver, ReadFor::State))
+                    away::whole(|| read_chain(&r, index.tail_start().cloned(), None, resolver, ReadFor::State))
                 };
                 let first = read(index)?;
                 if index.is_tail() && first.as_ref().is_none_or(|(r, _)| !r.lost.is_empty()) {
@@ -2048,7 +2048,7 @@ pub(crate) enum ReadFor {
 /// A reader of the entries of the project in folder `path`, of id `project`, from its newest piece holding one, with
 /// where an open starts there: the pieces before it are not read, the slots stand for them (CORE-165). None for a
 /// project in one file, and where that piece can't start from whole slots: then the whole chain is read.
-fn newest_entries(path: &Path, project: ProjectId, open: &Arc<OpenFiles>) -> Result<Option<(HeldEntries, state::Start)>, StoreError> {
+fn newest_entries(path: &Path, project: ProjectId, open: &Arc<OpenFiles>) -> Result<Option<(HeldEntries, Start)>, StoreError> {
     use crate::sources::{FolderChain, ProjectPieces};
     if !open.through().is_dir(path) {
         return Ok(None);
@@ -2076,7 +2076,7 @@ fn newest_entries(path: &Path, project: ProjectId, open: &Arc<OpenFiles>) -> Res
 /// A reader of the entries of the project at `path` and where an open starts in them: from the newest piece of a
 /// folder holding one when its slots are whole, else the whole chain, the start then still to find. The files are opened
 /// through `open`.
-fn entries_reader(path: &Path, open: &Arc<OpenFiles>) -> Result<(HeldEntries, Option<state::Start>), StoreError> {
+fn entries_reader(path: &Path, open: &Arc<OpenFiles>) -> Result<(HeldEntries, Option<Start>), StoreError> {
     let newest = if open.through().is_dir(path) {
         newest_entries(path, file_project_in(&**open.through(), path)?, open)?
     } else {
@@ -2125,6 +2125,7 @@ fn read_entries(
         None
     };
     // an entry that is away is not a lost one
+    let newest = newest.or_else(|| held.index.as_ref()?.tail_start().cloned());
     let mut read = away::whole(|| read_chain(&held.reader, newest, given, resolver, read_for))?;
     let mut index = held.index.clone();
     if let (Some(i), Some(file)) = (&held.index, &held.file)
@@ -2146,7 +2147,7 @@ fn read_entries(
 /// [read_entries] of the pieces `r` reads, from `newest` where it is known where an open starts in them.
 fn read_chain(
     r: &ChainReader<crate::sources::ProjectPieces>,
-    newest: Option<state::Start>,
+    newest: Option<Start>,
     given: Option<ProjectId>,
     resolver: Option<&dyn Resolve>,
     read_for: ReadFor,
@@ -2171,7 +2172,7 @@ fn read_chain(
     };
     let start = match start {
         Some(s) => s,
-        None if r.holds_first_piece() => state::Start::first(id),
+        None if r.holds_first_piece() => Start::first(id),
         None => return Err(StoreError::Refused(Refused::StateNotHeld)),
     };
     let mut read = replay(r, (start, None), given, resolver)?;
@@ -2183,7 +2184,7 @@ fn read_chain(
         )
     };
     if read.refused.iter().any(reaches) && r.holds_first_piece() {
-        let whole = replay(r, (state::Start::first(id), None), given, resolver)?;
+        let whole = replay(r, (Start::first(id), None), given, resolver)?;
         if whole.refused.is_empty() && whole.missing.is_empty() {
             read = whole;
         }
@@ -2253,11 +2254,11 @@ impl Replayed {
 /// Apply the entries of the chain `r` from `start` on, in file order, to its model: those before place `until` when given.
 fn replay(
     r: &ChainReader<crate::sources::ProjectPieces>,
-    (start, until): (state::Start, Option<u64>),
+    (start, until): (Start, Option<u64>),
     given: Option<ProjectId>,
     resolver: Option<&dyn Resolve>,
 ) -> Result<Replayed, StoreError> {
-    let state::Start { model, applied, order, mut next } = start;
+    let Start { model, applied, order, mut next } = start;
     let mut read = Replayed {
         model,
         missing: Vec::new(),
@@ -2414,7 +2415,7 @@ fn entries_of(
 
 /// Whether the entries of the chain `r` say all an opening needs, its older pieces' records left out: it starts from whole
 /// slots before the newest piece's first entry, with every run of the project closed there. The model it starts from.
-fn tail_start<P: PieceSources>(r: &ChainReader<P>) -> Result<Option<state::Start>, StoreError> {
+fn start_with_all_closed<P: PieceSources>(r: &ChainReader<P>) -> Result<Option<Start>, StoreError> {
     let owner = r.piece_info(r.pieces().first()).and_then(crate::read::piece_owner);
     let Some(id) = owner.and_then(|o| ProjectId::from_tape(&o)) else {
         return Ok(None);
@@ -2427,12 +2428,12 @@ fn tail_start<P: PieceSources>(r: &ChainReader<P>) -> Result<Option<state::Start
     Ok(start.filter(|s| closed(&s.model)))
 }
 
-/// The model an opening from the newest piece starts from, by the index `index` of the file `source`. None where it doesn't
-/// read: the whole file says why.
-pub(crate) fn tail_model<P: PieceSources>(source: P, index: &Arc<ProjectIndex>) -> Result<Option<ProjectModel>, StoreError> {
+/// Where an opening from the newest piece starts, by the index `index` of the file `source`. None where it doesn't read: the
+/// whole file says why.
+pub(crate) fn tail_start<P: PieceSources>(source: P, index: &Arc<ProjectIndex>) -> Result<Option<Start>, StoreError> {
     let read = ChainReader::open_indexed(source, ReadMode::Prefix, TrackOwner::Entries, &[Some(Arc::clone(index))]);
-    match read.and_then(|r| tail_start(&r)) {
-        Ok(start) => Ok(start.map(|s| s.model)),
+    match read.and_then(|r| start_with_all_closed(&r)) {
+        Ok(start) => Ok(start),
         Err(e) if e.is_away() => Err(e),
         Err(_) => Ok(None),
     }
@@ -2678,6 +2679,7 @@ pub(crate) mod memory_tracks;
 mod pieces;
 pub(crate) mod state;
 pub use memory_tracks::MEMORY_TRACKS_BYTES_DEFAULT;
+pub(crate) use state::Start;
 pub(crate) use state::{head_applied, model_before, model_held, state_id};
 pub(crate) mod resume;
 pub(crate) mod run;

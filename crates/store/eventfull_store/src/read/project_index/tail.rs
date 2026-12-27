@@ -6,7 +6,7 @@
 //! definitions by hash, taken from the newest piece.
 //!
 //! It stands only where the newest piece starts from whole slots in which every run is closed
-//! ([tail_model](crate::project::tail_model)); elsewhere the whole file is read. A reader of what lies before, the
+//! ([tail_start](crate::project::tail_start)); elsewhere the whole file is read. A reader of what lies before, the
 //! history or every entry, asks for the [whole](ProjectIndex::whole) index.
 
 use std::collections::BTreeSet;
@@ -19,6 +19,7 @@ use ww_tape_fs::FsError;
 
 use super::{Numbers, ProjectIndex, file, in_order, start_of};
 use crate::error::StoreError;
+use crate::project::Start;
 use crate::read::known::KnownDefinitions;
 use crate::read::{PieceFound, chunk_list, kept_pieces, opened_blocks, piece_found, piece_owner, read_err};
 use crate::sources::{PieceFile, PieceSources};
@@ -84,8 +85,8 @@ impl ProjectIndex {
         };
         index.is_tail = true;
         let index = Arc::new(index);
-        let first = crate::project::tail_model(OneFile(Arc::clone(file)), &index)?.map(|m| m.next_place());
-        Ok(Arc::into_inner(index).filter(|_| first.is_some()).map(|index| Self { first_place: first, ..index }))
+        let start = crate::project::tail_start(OneFile(Arc::clone(file)), &index)?;
+        Ok(Arc::into_inner(index).filter(|_| start.is_some()).map(|index| Self { start, ..index }))
     }
 
     /// [Self::read_tail], not asked yet whether it stands.
@@ -136,7 +137,7 @@ impl ProjectIndex {
             from: start_of(&t).map_err(read_err)?,
             pages: Arc::default(),
             is_tail: false,
-            first_place: None,
+            start: None,
             whole: std::sync::OnceLock::new(),
         }))
     }
@@ -182,7 +183,12 @@ impl ProjectIndex {
 
     /// The place of the first entry of the newest piece; None unless the index [is a tail](Self::is_tail).
     pub(crate) fn first_place(&self) -> Option<u64> {
-        self.first_place
+        self.start.as_ref().map(|s| s.model.next_place())
+    }
+
+    /// Where an opening starts by such an index: the state before the newest piece's first entry; None for another index.
+    pub(crate) fn tail_start(&self) -> Option<&Start> {
+        self.start.as_ref()
     }
 
     /// Bytes of the file.

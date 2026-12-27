@@ -808,9 +808,9 @@ impl ProjectFollower {
             {
                 self.seed(model, out);
             }
-            if let Some(seed) = self.seed.as_ref().filter(|s| s.at.is_some() && s.index.is_tail()) {
-                let model = crate::project::tail_model(seed.files.clone(), &seed.index)?;
-                self.seed(model.ok_or(StoreError::Refused(Refused::StateNotHeld))?, out);
+            let from_tail = self.seed.as_ref().filter(|s| s.at.is_some()).and_then(|s| s.index.tail_start());
+            if let Some(model) = from_tail.map(|start| start.model.clone()) {
+                self.seed(model, out);
             }
             self.seeded = true;
         }

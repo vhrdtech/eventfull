@@ -82,8 +82,8 @@ pub(crate) struct ProjectIndex {
     pages: Arc<SharedPages>,
     /// The record blocks of the pieces before the newest are left out ([tail])
     is_tail: bool,
-    /// The place of the newest piece's first entry in such an index
-    first_place: Option<u64>,
+    /// Where an opening starts by such an index: read once for all that ask
+    start: Option<crate::project::Start>,
     /// The index with them, once asked for
     whole: std::sync::OnceLock<Arc<Self>>,
 }
@@ -196,6 +196,9 @@ enum Whose {
     Nobody,
 }
 
+/// About how many bytes the state of a run takes in memory.
+const RUN_BYTES: usize = 2 << 10;
+
 impl ProjectIndex {
     /// Read the index of the project file or piece file `file`: from its newest piece where that stands for the pieces
     /// before ([tail]), else whole.
@@ -250,7 +253,7 @@ impl ProjectIndex {
             from,
             pages: Arc::default(),
             is_tail: false,
-            first_place: None,
+            start: None,
             whole: std::sync::OnceLock::new(),
         })
     }
@@ -267,7 +270,8 @@ impl ProjectIndex {
     /// About how many bytes it holds.
     fn bytes(&self) -> usize {
         let whole = self.whole.get().map_or(0, |w| w.bytes());
-        self.pieces.iter().flatten().map(Filed::bytes).sum::<usize>() + whole
+        let runs = self.start.as_ref().map_or(0, |s| s.model.state.runs.len());
+        self.pieces.iter().flatten().map(Filed::bytes).sum::<usize>() + whole + runs * RUN_BYTES
     }
 
     /// The pages of chunks and summaries read of the file, shared by its readers.

@@ -485,7 +485,8 @@ fn ticks(place: u64) -> i64 {
 
 /// Where an open's read of the entries starts: the model made of the slots before them, the place of the first
 /// entry it takes, and where that entry's piece starts in the entry order and in each entry track's records.
-pub(super) struct Start {
+#[derive(Debug, Clone)]
+pub(crate) struct Start {
     pub model: ProjectModel,
     pub applied: u64,
     pub order: usize,
