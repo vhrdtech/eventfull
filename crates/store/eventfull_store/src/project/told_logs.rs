@@ -21,8 +21,9 @@ use std::sync::Arc;
 use ww_tape::{BlockId, BlockKind, BlockWriter, ClockNum, ClockTime, SessionTag, TrackNum};
 use ww_tape_mux::TapeMux;
 
-use crate::describe::{Logged, TrackOwner};
+use crate::describe::{Logged, TrackOwner, track_def_id};
 use crate::error::{StoreError, push_error};
+use crate::livelog::{LIVE_LOG_TRACK, LogEnds};
 use crate::read::project_index::{self, ProjectIndex};
 use crate::read::{ChainReader, ReadMode};
 use crate::sink::RunTapes;
@@ -56,9 +57,12 @@ impl ToldLogs {
             None => Arc::new(ProjectIndex::read_file(&file)?),
         };
         let index = index.whole(&file)?;
+        let Some(ends) = index.log_ends() else {
+            return Ok(Self(Vec::new()));
+        };
         let own = |(run, r): &(&RunId, &eventfull_core::RunState)| r.is_closed() && !r.removed && !model.is_foreign(**run);
         let runs = model.state.runs.iter().filter(own).map(|(run, _)| *run);
-        let marks = runs.map(|run| marks_of(&files, &index, run)).filter_map(Result::transpose);
+        let marks = runs.map(|run| marks_of((&files, &index), &ends, run)).filter_map(Result::transpose);
         marks.collect::<Result<_, _>>().map(Self)
     }
 
@@ -95,27 +99,28 @@ impl Marks {
     }
 }
 
-/// The marks of run `run` of the project file `files`, whose index is `index`; None for a run that has no log, one with
-/// items in its log alone, and one of which anything doesn't read.
-fn marks_of(files: &PieceFiles, index: &Arc<ProjectIndex>, run: RunId) -> Result<Option<Marks>, StoreError> {
+/// The marks of run `run` of the project file `files`, whose index is `index` and whose logs end at `ends`; None for a run
+/// that has no log, one with items in its log alone, and one of which anything doesn't read. An item is in a chunk where
+/// its track's chunks reach past the log's end: a chunk takes a track's oldest items, and numbers them on.
+fn marks_of((files, index): (&PieceFiles, &Arc<ProjectIndex>), ends: &LogEnds, run: RunId) -> Result<Option<Marks>, StoreError> {
     let pieces = ProjectPieces::File(files.clone());
     let r = ChainReader::open_indexed(pieces, ReadMode::Prefix, TrackOwner::Of(run.to_tape()), &[Some(Arc::clone(index))])?;
-    if !r.unread().is_empty() || !r.damage().is_empty() || !r.log().is_in_chunks() {
+    if !r.unread().is_empty() || !r.damage().is_empty() || r.log().damaged().contains(&LIVE_LOG_TRACK) {
         return Ok(None);
     }
     let d = r.described();
     let log = |logged| d.tracks.values().filter(move |t| d.logged(t.number.get()) == Some(logged));
     let Some(marks) = log(Logged::Marks).next() else { return Ok(None) };
-    let off = |number: u32| LiveLogMark {
-        track: number,
-        on: false,
-        first_ordinal: r.log().first_ordinal(number),
-    };
-    Ok(Some(Marks {
-        track: marks.number,
-        clock: marks.clock,
-        marks: log(Logged::Items).map(|t| off(t.number.get())).collect(),
-    }))
+    let mut off = Vec::new();
+    for t in log(Logged::Items) {
+        let number = t.number.get();
+        let sealed = r.last_chunk(track_def_id(t))?.map_or(0, |c| c.end_item());
+        if ends.of(number) > sealed {
+            return Ok(None);
+        }
+        off.push(LiveLogMark { track: number, on: false, first_ordinal: sealed });
+    }
+    Ok(Some(Marks { track: marks.number, clock: marks.clock, marks: off }))
 }
 
 /// Whether the first mark of each track among `marks`, those of a piece in order, switches its log off. Where every run was

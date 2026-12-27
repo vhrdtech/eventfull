@@ -47,7 +47,7 @@ use super::{
 use crate::describe::{Defined, Described, ItemOf, Logged, Passed, TrackOwner, Wires, item_of, tracks_defined_by};
 use crate::error::StoreError;
 use crate::files::away::whole;
-use crate::livelog::{LIVE_LOG_TRACK, LogStep, LogSteps, LoggedBlocks};
+use crate::livelog::{LIVE_LOG_TRACK, LogEnds, LogStep, LogSteps, LoggedBlocks};
 use crate::sources::{OpenFiles, PieceFile, PieceFiles, PieceSources};
 use crate::sync::Guarded;
 use crate::verdicts::PieceId;
@@ -136,6 +136,8 @@ struct Filed {
     ids: BTreeMap<u64, Whose>,
     /// The tracks its definitions name that the live log holds records of, whose each is; empty as [Self::tracks]
     logs: Vec<(Whose, u32, Logged)>,
+    /// A block holds records of a live log and others, so [PieceFound::logged] says nothing of it: of no writer of this crate
+    has_unstepped: bool,
     /// Positions in the entries of each owner's, in order
     by_owner: BTreeMap<[u8; 32], Vec<u32>>,
     /// Positions of the entries every reader takes, in order
@@ -282,6 +284,16 @@ impl ProjectIndex {
     /// The pages of chunks and summaries read of the file, shared by its readers.
     pub(crate) fn pages(&self) -> Arc<SharedPages> {
         Arc::clone(&self.pages)
+    }
+
+    /// Where the live log of each track ends in the file; None where the index doesn't tell it of every block.
+    pub(crate) fn log_ends(&self) -> Option<LogEnds> {
+        let mut ends = LogEnds::default();
+        for piece in &self.pieces {
+            let piece = piece.as_ref().filter(|p| !p.has_unstepped && self.in_order)?;
+            piece.found.logged.values().flat_map(|steps| steps.iter()).for_each(|s| ends.take(s));
+        }
+        Some(ends)
     }
 
     /// The pieces as found.
@@ -695,6 +707,7 @@ where
     // whose each track number is, by the definitions in force at the piece's end, as a reader holds them
     let mut tracks: BTreeMap<u32, Whose> = BTreeMap::new();
     let mut logged_tracks = Vec::new();
+    let mut has_unstepped = false;
     // and each track id's, every reader's where two definitions name other owners
     let mut ids: BTreeMap<u64, Whose> = BTreeMap::new();
     for passed in found.passed.iter().flatten() {
@@ -755,6 +768,7 @@ where
                     Some(listed) if e.track_id == STATE_TRACK_ID && !found.lost.contains(&e.offset) => state_owners(listed, &of_track),
                     _ => {
                         let owners = block_owners(src, info, e, &found.lost, (&of_track, &logs), &mut buf)?;
+                        has_unstepped |= owners.steps.is_none() && owners.is_logged;
                         if let Some(steps) = owners.steps {
                             logged.insert(e.offset, steps);
                         }
@@ -786,6 +800,7 @@ where
         tracks,
         ids,
         logs: logged_tracks,
+        has_unstepped,
         by_owner,
         every,
         shared,
@@ -809,7 +824,12 @@ fn block_owners<S: ByteSource + ?Sized>(
 where
     S::Error: core::fmt::Debug + Send + Sync + 'static,
 {
-    let every = BlockOwners { whose: vec![Whose::Every], shared: true, steps: None };
+    let every = BlockOwners {
+        whose: vec![Whose::Every],
+        shared: true,
+        steps: None,
+        is_logged: false,
+    };
     if lost.contains(&e.offset) {
         return Ok(every);
     }
@@ -825,10 +845,12 @@ where
     let mut whose = Vec::new();
     let mut shared = false;
     let mut steps = Some(LogSteps::default());
+    let mut is_logged = false;
     for r in block.records() {
         let Ok(r) = r else { return Ok(every) };
         match r.track {
             RecordTrack::Data(track) => {
+                is_logged |= logs.get(&track.get()).copied().flatten().is_some();
                 match (&mut steps, logs.get(&track.get()).copied().flatten()) {
                     // a record without a tick is no item to any reader
                     (Some(_), _) if r.at.is_none() => {}
@@ -844,7 +866,8 @@ where
             RecordTrack::Definitions => shared = true,
         }
     }
-    Ok(BlockOwners { whose, shared, steps: steps.map(LogSteps::into_steps) })
+    let steps = steps.map(LogSteps::into_steps);
+    Ok(BlockOwners { whose, shared, steps, is_logged })
 }
 
 /// What [block_owners] tells of a block of records.
@@ -854,6 +877,8 @@ struct BlockOwners {
     shared: bool,
     /// What its records did to the live log; None for a block that doesn't read or holds a record of another kind
     steps: Option<Box<[LogStep]>>,
+    /// Whether it holds a record of a live log
+    is_logged: bool,
 }
 
 /// Whose the records of a block of state records are, by its index entries `listed`, one per record, as

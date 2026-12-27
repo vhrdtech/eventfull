@@ -24,13 +24,19 @@ const ITEMS: i64 = 40;
 /// A run of [ITEMS] items, the last 8 of them in its log alone, still written.
 fn logged_run(project: &ProjectFile, seed: u64) -> W<eventfull_store::RunWriter> {
     let clock = Arc::new(AtomicU64::new(0));
-    let live_log = LiveLog { latency: LATENCY, clock: LiveClock::Manual(Arc::clone(&clock)) };
-    let options = RunOptions { live_log: Some(live_log), ..options(16, 0) };
+    let mut w = begin_logged(project, seed, &clock, 16);
+    push(&mut w, &clock, 0..ITEMS);
+    w
+}
+
+/// A run with one track, logged on `clock`, its chunks of `chunk` items.
+fn begin_logged(project: &ProjectFile, seed: u64, clock: &Arc<AtomicU64>, chunk: u32) -> W<eventfull_store::RunWriter> {
+    let live_log = LiveLog { latency: LATENCY, clock: LiveClock::Manual(Arc::clone(clock)) };
+    let options = RunOptions { live_log: Some(live_log), ..options(chunk, 0) };
     let mut w = W::begin_in(project, &common::run_record(seed), options).expect("begun");
     common::add_clocks(&mut w);
     let kind = eventfull_core::EventsDef { ends: eventfull_core::Ends::Instants, flags: true };
     w.add_events_track(&common::track(1, 1, "rx", "a", kind)).expect("a track");
-    push(&mut w, &clock, 0..ITEMS);
     w
 }
 
@@ -159,6 +165,22 @@ fn a_project_with_a_damaged_log_is_not_gathered() {
     assert_eq!(check(&bad, &StoreOptions::deterministic()).expect("checked").verdict(), told);
 }
 
+/// A run still written that logged more items than a reader keeps of a log, 131,072, most of them in chunks since; how many.
+fn long_logged_run(project: &ProjectFile) -> (W<eventfull_store::RunWriter>, i64) {
+    const LONG: i64 = 140_000;
+    let clock = Arc::new(AtomicU64::new(0));
+    let mut w = begin_logged(project, 3, &clock, 4096);
+    for i in 0..LONG {
+        w.push(1, Tick(i), Tick(i), 0, &i.to_le_bytes()).expect("an item");
+        // no chunk fills within the latency: every item is logged
+        clock.fetch_add(1_000_000, Ordering::Release);
+        if i % 64 == 0 {
+            w.tick().expect("logged");
+        }
+    }
+    (w, LONG)
+}
+
 /// Where the blocks of records of live logs start in the project file `bytes`.
 fn log_blocks(bytes: &[u8]) -> Vec<usize> {
     let t = ww_tape::TapeReader::open(bytes).expect("a tape");
@@ -168,6 +190,22 @@ fn log_blocks(bytes: &[u8]) -> Vec<usize> {
         .iter()
         .filter(|e| e.kind == ww_tape::BlockKind::Records && e.track_id != ww_tape::index::STATE_TRACK_ID);
     records.map(|e| usize::try_from(start + e.offset).expect("small")).collect()
+}
+
+/// A stopped writer's log longer than a reader keeps, most of it in chunks, is read as it is.
+#[test]
+#[ignore = "CORE-249: a closed piece's chunks are taken after its whole log, which counts as too long"]
+fn a_long_log_whose_items_are_in_chunks_is_no_damage() {
+    let root = tempfile::tempdir().expect("scratch");
+    let project = common::project_with(root.path(), never());
+    let (w, long) = long_logged_run(&project);
+    // the piece is closed under the run, as a cut in a long recording does
+    project.cut().expect("cut");
+    let copy = unread(&common::project_path(root.path()), "stopped.wwt");
+    let run = w.id();
+    drop(w);
+    // no damage told, and no item missing
+    assert_eq!(items(&copy, run).len() as i64, long);
 }
 
 /// A run with items left over, opened again after a gather and written on, keeps them: a follower and an opening show each
@@ -230,7 +268,8 @@ fn whole_items(path: &Path, run: RunId) -> Vec<EventItem> {
     items
 }
 
-/// Runs whose logs are proven to hold nothing are opened without a block of them: the bytes read don't grow with the logs.
+/// Runs whose logs are told to hold nothing are opened without a block of them: the bytes read don't grow with the logs, nor
+/// with a log longer than a reader keeps of one.
 #[test]
 fn an_opening_reads_no_log_of_runs_closed_whole() {
     let root = tempfile::tempdir().expect("scratch");
@@ -240,18 +279,25 @@ fn an_opening_reads_no_log_of_runs_closed_whole() {
         logged_run(&project, seed).close(CloseAs::Closed).expect("closed");
         crate::gather::long_run(&project, 100 + seed, 300_000);
     }
+    let (w, count) = long_logged_run(&project);
+    let long = w.id();
+    w.close(CloseAs::Closed).expect("closed");
     project.close().expect("closed");
-    let touched = |name: &str| {
+    let logs = log_blocks(&std::fs::read(&path).expect("the file"));
+    let logs_read = |name: &str| {
         let files = Arc::new(Counted::default());
         let options = StoreOptions { files: files.clone(), ..StoreOptions::deterministic() };
         let store = Store::open_read(&unread(&path, name), options, Follow::OnRefresh).expect("a store");
         for run in &store.snapshot().expect("a snapshot").closed {
             store.read_run(*run).expect("the run opens");
         }
-        files.blocks().len()
+        logs.iter().copied().filter(|at| files.has_read(*at as u64)).collect::<Vec<_>>()
     };
-    let before = touched("before.wwt");
+    assert_eq!(logs_read("before.wwt"), logs, "every block of a log is read before the gather");
     assert_eq!(ProjectFile::gather_at(&path, always()).expect("gathered"), Gathered::Done);
-    let after = touched("after.wwt");
-    assert!(after <= 5 && before > 2 * after, "{before} blocks before the gather, {after} after it");
+    // an open reads the head of the file at once with what lies after it
+    let read = logs_read("after.wwt");
+    assert!(read.iter().all(|at| *at < 64 << 10), "{} of {} blocks: {read:?}", read.len(), logs.len());
+    let read = items(&path, long);
+    assert!(read.iter().map(|i| i.start).eq(0..count), "{} items", read.len());
 }

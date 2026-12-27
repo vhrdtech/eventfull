@@ -342,6 +342,37 @@ pub(crate) enum Stepped {
 /// The steps of a piece's blocks of live log records, by the block's offset in the piece.
 pub(crate) type LoggedBlocks = BTreeMap<u64, Box<[LogStep]>>;
 
+/// Where the live log of each track ends, by its steps in order: the ordinal past its last item. The items are counted, not
+/// kept, so it is known of a log longer than a reader keeps ([LOG_ITEMS_MAX]).
+#[derive(Debug, Default)]
+pub(crate) struct LogEnds(BTreeMap<u32, (bool, u64)>);
+
+impl LogEnds {
+    /// The next step. A mark that doesn't decode is passed over: a reader of the track's log tells it.
+    pub(crate) fn take(&mut self, step: &LogStep) {
+        match &step.what {
+            Stepped::Mark(item) => {
+                let Ok(mark) = LiveLogMark::from_ww_bytes(item) else { return };
+                let (on, end) = self.0.entry(mark.track).or_default();
+                *on = mark.on;
+                if mark.on {
+                    *end = mark.first_ordinal;
+                }
+            }
+            Stepped::Items { count, .. } => {
+                if let Some((true, end)) = self.0.get_mut(&step.track) {
+                    *end = end.saturating_add(*count as u64);
+                }
+            }
+        }
+    }
+
+    /// Where the log of track `track` ends; 0 for one never switched on.
+    pub(crate) fn of(&self, track: u32) -> u64 {
+        self.0.get(&track).map_or(0, |(_, end)| *end)
+    }
+}
+
 /// The steps of one block, taken record by record.
 #[derive(Debug, Default)]
 pub(crate) struct LogSteps {
@@ -527,16 +558,6 @@ impl LogReader {
         }
     }
 
-    /// Whether every item logged is in a chunk, and no log was lost.
-    pub(crate) fn is_in_chunks(&self) -> bool {
-        self.damaged.is_empty() && !self.lacks_items() && self.tracks.values().all(|t| t.items.is_empty())
-    }
-
-    /// The ordinal of the first item of track `track` that the log knows in no chunk; 0 for a track it never held.
-    pub(crate) fn first_ordinal(&self, track: u32) -> u64 {
-        self.tracks.get(&track).map_or(0, |t| t.base)
-    }
-
     /// Whether no record of the live log was read: no mark, no item, nothing damaged.
     pub fn is_empty(&self) -> bool {
         self.tracks.is_empty() && self.damaged.is_empty()
@@ -629,25 +650,31 @@ mod tests {
         assert_eq!(starts(&log), [4, 5, 5]);
     }
 
-    /// What a gather may say of a log: that it holds nothing more, only where all of it was read and all is in chunks.
-    #[test]
-    fn a_log_is_in_chunks_only_when_read_whole_and_emptied() {
-        let mut log = LogReader::default();
-        assert!(log.is_in_chunks(), "nothing was logged");
-        on(&mut log, 0);
-        log.record(1, 1, &item(1, 0));
-        assert!(!log.is_in_chunks(), "an item in the log alone");
-        log.chunk(1, 0, 1);
-        assert!(log.is_in_chunks());
-        assert_eq!(log.first_ordinal(1), 1);
-        log.record(LIVE_LOG_TRACK, 0, &[]);
-        assert!(!log.is_in_chunks(), "a mark that does not decode");
+    fn step(track: u32, what: Stepped) -> LogStep {
+        LogStep { track, what }
+    }
 
-        let mut log = LogReader::default();
-        on(&mut log, 0);
-        (0..=LOG_ITEMS_MAX as i64).for_each(|i| log.record(1, i, &item(i, 0)));
-        assert_eq!(starts(&log), [0_i64; 0], "let go past the bound");
-        assert!(!log.is_in_chunks(), "a log let go was not read whole");
+    fn mark(on: bool, first_ordinal: u64) -> LogStep {
+        let mark = LiveLogMark { track: 1, on, first_ordinal }.to_ww_bytes_owned().expect("encodes");
+        step(9, Stepped::Mark(mark.into()))
+    }
+
+    /// Where a log's items end is known by their count, whatever a reader could keep of them; a log switched on again
+    /// replaces the one before, as for a reader.
+    #[test]
+    fn a_log_ends_after_as_many_items_as_it_took() {
+        let items = |count| step(1, Stepped::Items { count, bytes: count });
+        let ends = |steps: &[LogStep]| {
+            let mut ends = LogEnds::default();
+            steps.iter().for_each(|s| ends.take(s));
+            ends.of(1)
+        };
+        let many = LOG_ITEMS_MAX;
+        assert_eq!(ends(&[]), 0);
+        assert_eq!(ends(&[items(5)]), 0, "a reader takes no item of a log not on");
+        assert_eq!(ends(&[mark(true, 10), items(many), items(3)]), 10 + many as u64 + 3);
+        assert_eq!(ends(&[mark(true, 10), items(4), mark(false, 14), items(2)]), 14);
+        assert_eq!(ends(&[mark(true, 10), items(4), mark(true, 12), items(1)]), 13);
     }
 
     #[test]

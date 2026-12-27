@@ -71,6 +71,12 @@ impl Counted {
         let blocks = |(at, len): &(u64, u64)| *at / BLOCK_BYTES..=(at + len.saturating_sub(1)) / BLOCK_BYTES;
         reads.iter().flat_map(blocks).collect()
     }
+
+    /// Whether a read so far took the byte at `at`.
+    pub fn has_read(&self, at: u64) -> bool {
+        let reads = self.reads.lock().expect("no test thread panicked");
+        reads.iter().any(|(from, len)| (*from..from + len).contains(&at))
+    }
 }
 
 impl ByteSource for CountedFile {
