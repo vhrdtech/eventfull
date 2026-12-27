@@ -5,13 +5,13 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use eventfull_core::{ActorId, CallOwned, EntryRef, ProjectState, RunId};
+use eventfull_core::{ActorId, CallOwned, ClockSpan, EntryRef, ProjectState, RunId};
 use eventfull_store::check::{Verdict, check};
 use eventfull_store::{
-    CloseAs, FileStat, FileSystem, Follow, FollowChain, GatherOptions, Gathered, Listing, MapTape, ProjectFile, ProjectOptions, RunOptions,
-    Store, StoreFile, StoreFiles, StoreOptions, default_codec,
+    Aborted, CloseAs, FileStat, FileSystem, Follow, FollowChain, GatherOptions, Gathered, Listing, MapTape, ProjectFile, ProjectOptions,
+    RunOptions, Store, StoreFile, StoreFiles, StoreOptions, default_codec,
 };
-use eventfull_time::Tick;
+use eventfull_time::{Tick, TickSpan};
 use exact_units::Bytes;
 use ww_tape::{ByteSource, Element, ElementDesc};
 use ww_tape_fs::FsError;
@@ -146,11 +146,15 @@ fn blocks_of_open(path: &Path) -> (u64, usize) {
 
 /// A closed run of `values` samples in the project's file.
 fn long_run(project: &ProjectFile, seed: u64, values: i32) -> RunId {
+    long_run_from(project, seed, values, Tick(0))
+}
+
+/// [long_run], its first sample at `from`.
+fn long_run_from(project: &ProjectFile, seed: u64, values: i32, from: Tick) -> RunId {
     let mut w = W::begin_in(project, &common::run_record(seed), RunOptions::deterministic()).expect("begun");
     w.chain = eventfull_store::SeriesChain::Shared;
     common::add_clocks(&mut w);
-    w.add_series_track(&voltage(), Tick(0), default_codec(ElementDesc::of(Element::I32)))
-        .expect("a track");
+    w.add_series_track(&voltage(), from, default_codec(ElementDesc::of(Element::I32))).expect("a track");
     // values no codec makes small
     let noise = (0..values).map(|v| v.wrapping_mul(0x9E37_79B1_u32.cast_signed()) ^ i32::try_from(seed).expect("a small seed"));
     w.push_samples(10, &noise.collect::<Vec<_>>()).expect("samples");
@@ -260,6 +264,52 @@ fn an_opening_opens_no_stream_file() {
     w.close(CloseAs::Closed).expect("closed");
     assert_eq!(others_opened(&path), Vec::<PathBuf>::new());
     assert_stream_reads(root.path(), runs[0]);
+}
+
+/// Which layer shows where is known from the runs' indexes: asking for a series track reads no chunk of its runs. Its merge
+/// reads the head of each run's first chunk.
+#[test]
+fn a_series_track_is_asked_without_a_chunk_of_its_runs() {
+    const RUNS: i64 = 6;
+    const VALUES: i32 = 200_000;
+    let root = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(root.path());
+    let project = common::project_with(root.path(), always());
+    let apart = 1_000_000_000_000;
+    let runs: Vec<RunId> = (0..RUNS).map(|k| long_run_from(&project, k.cast_unsigned(), VALUES, Tick(k * apart))).collect();
+    project.close().expect("closed");
+    let options = StoreOptions { project: always(), ..StoreOptions::deterministic() };
+    let store = Store::open(&path, options).expect("a store");
+    // the first shows as far as its samples reach, each other over a range
+    for (k, run) in (0..RUNS).zip(&runs) {
+        let span = TickSpan::new(Tick(k * apart), Tick((k + 1) * apart)).expect("ordered");
+        let range = (k > 0).then_some(ClockSpan { clock: common::HOST, span });
+        store.put(*run, &[id(&voltage())], range, Aborted::Refuse).expect("put");
+    }
+    store.close().expect("closed");
+
+    let files = Arc::new(Counted::default());
+    let options = StoreOptions { files: files.clone(), ..StoreOptions::deterministic() };
+    let store = Store::open_read(&unread(&path, "copy.wwt"), options, Follow::OnRefresh).expect("a store");
+    for run in &runs {
+        store.read_run(*run).expect("the run opens");
+    }
+    let opened = files.blocks();
+    let track = store.timeline().expect("a timeline").track(id(&voltage())).expect("the track");
+    let asked: Vec<u64> = files.blocks().difference(&opened).copied().collect();
+    assert_eq!(asked, Vec::<u64>::new(), "blocks read to know which run shows where");
+
+    let reach = track.coverage(TickSpan::new(Tick(0), Tick(apart)).expect("ordered"));
+
+    let merge = track.series_merge().expect("a merge");
+    let last = merge.stretches[0].last_tick().expect("a last sample");
+    let shown: Vec<_> = reach.iter().filter(|c| c.owner.is_some()).map(|c| c.span).collect();
+    assert_eq!(shown, [TickSpan::new(Tick(0), Tick(last + 1)).expect("ordered")], "the reach is the samples'");
+    let first: Vec<Option<i64>> = merge.stretches.iter().map(eventfull_store::LayerStretch::first_tick).collect();
+    assert_eq!(first, (0..RUNS).map(|k| Some(k * apart)).collect::<Vec<_>>());
+    assert!(merge.stretches.iter().all(|s| s.samples() == (0..u64::from(VALUES.cast_unsigned()))), "{merge:?}");
+    assert!(merge.holes.is_empty(), "{:?}", merge.holes);
+    assert!(files.blocks().len() > opened.len(), "the runs' chunks lie in blocks of their own");
 }
 
 /// To a reader of the run the project file still holds no stream track: an older build takes such a run up again as
