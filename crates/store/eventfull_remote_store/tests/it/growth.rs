@@ -6,11 +6,11 @@ use std::time::Duration;
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{Aborted, Follow, ReadView, Store, StoreFiles, StoreOptions};
 
-use crate::project::{Writing, closed, notes_id, packets_id, put, tracks, writer_in};
-use crate::reads::{all_paths, items, same, timeline_items};
+use crate::project::{Writing, closed, hidden, notes_id, packets_id, put, tracks, writer_in};
+use crate::reads::{all_paths, items, same, samples_end, timeline_items};
 use crate::{PROJECT, World, here, open, shown, until_told};
 
-/// The sealed chunks of each track of run `run`, which another process writes; empty before the store knows the run.
+/// The sealed chunks of each events track of run `run`, which another process writes; empty before the store knows the run.
 fn sealed(store: &Store, run: RunId) -> Vec<(TrackId, usize)> {
     let snap = store.snapshot().expect("snapshot");
     snap.runs
@@ -52,14 +52,23 @@ fn a_growing_run_reads_as_the_local_one_at_every_step() {
         local.refresh().expect("refresh the local one");
         let want = all_paths(&local, run).expect("the local reads");
         let chunks = sealed(&local, run);
-        assert_eq!(chunks.len(), tracks().len(), "step {step}: the tracks are known");
+        let known: Vec<TrackId> = chunks.iter().map(|(track, _)| *track).collect();
+        let mut events = [packets_id(), notes_id()];
+        events.sort();
+        assert_eq!(known, events, "step {step}: the events tracks are known");
+        let samples = samples_end(&local, run).expect("the local series");
         // the writer goes on, which nobody published
         writing.push(100);
 
         let view = (step % 2 == 1).then_some(&at_once);
         w.bell.until(|| {
             here(through(view, || remote.refresh()))?;
-            (sealed(&remote, run) == chunks).then_some(())
+            if sealed(&remote, run) != chunks {
+                return None;
+            }
+            // a snapshot holds no chunk of a series: its file grows here on its own
+            let grown = here(through(view, || samples_end(&remote, run)))?;
+            (grown == samples).then_some(())
         });
         let got = w.bell.until(|| here(through(view, || all_paths(&remote, run))));
         same(&got, &want, &format!("step {step}"));
@@ -82,7 +91,7 @@ fn a_growing_run_reads_as_the_local_one_at_every_step() {
 fn a_compaction_is_followed() {
     let (w, (writer, a, b)) = World::new(|folder| {
         let store = writer_in(folder);
-        let (a, b) = (closed(&store, 1), closed(&store, 2));
+        let (a, b) = (hidden(&store, 1), closed(&store, 2));
         store.project().flush().expect("flush");
         (store, a, b)
     });

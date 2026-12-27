@@ -1,5 +1,6 @@
 //! What a store says when the other PC gives nothing, or must not be written to, and how much an opening asks of it.
 
+use std::io::Read;
 use std::sync::Arc;
 use std::sync::mpsc::sync_channel;
 use std::time::Duration;
@@ -12,8 +13,9 @@ use crate::project::{closed, noise, one_run, packets_id, writer_in};
 use crate::reads::{all_paths, items, same};
 use crate::{PROJECT, SHOWN, World, here, open, options, shown, until_told};
 
-/// Most bytes an opening of a closed project may fetch, read ahead of their use included: 16 blocks.
-const OPENING_BYTES_MAX: u64 = 1 << 20;
+/// Most blocks an opening of a project with one closed run may fetch: 4 of each of its three files. It reads the first
+/// block of a file, its index at the end, and definitions, which may lie in a block beside each.
+const OPENING_BLOCKS_MAX: u64 = 12;
 
 /// While the link is down, what was read before reads on, and what was not is an error of the link each time it is asked
 /// for. Once the link is back the same store gives everything: no damage was kept.
@@ -119,7 +121,7 @@ fn an_opening_fetches_a_small_part() {
     let given = w.home.given();
     let bytes: u64 = given.iter().map(|(_, r)| r.end - r.start).sum();
     assert!(bytes > 0, "an opening reads through the link");
-    assert!(bytes <= OPENING_BYTES_MAX, "an opening fetched {bytes} bytes: {given:?}");
+    assert!(bytes <= OPENING_BLOCKS_MAX * BLOCK_LEN.get(), "an opening fetched {bytes} bytes: {given:?}");
 
     w.home.shut();
     let view = ReadView::new();
@@ -128,6 +130,36 @@ fn an_opening_fetches_a_small_part() {
     w.home.open_gate();
     let got = w.bell.until(|| here(view.read(|| store.attachment(&blob))));
     assert!(got == attached, "the attachment's bytes");
+}
+
+/// Who reads the head of a file brings the block it lies in, and a copy gives every byte.
+#[test]
+fn a_head_brings_one_block() {
+    let (w, ()) = World::new(|folder| std::fs::write(folder.join("long"), noise(3, 4 << 20)).expect("a long file"));
+    let mut head = [0; 100];
+    let mut reader = w.files.reader(&shown("long")).expect("the file");
+    reader.read_exact(&mut head).expect("its head");
+    assert_eq!(w.home.given(), [("long".to_owned(), 0..BLOCK_LEN.get())]);
+    let mut all = head.to_vec();
+    reader.read_to_end(&mut all).expect("the rest");
+    assert!(all == noise(3, 4 << 20), "every byte");
+}
+
+/// A read at once says that the other PC is not reached, not that its bytes are on their way, and gives them once it is.
+#[test]
+fn a_view_is_told_of_a_lost_link() {
+    let (w, run) = World::new(one_run);
+    let want = items(&w.local(), run, packets_id()).expect("the local read");
+    let store = w.remote();
+    w.home.set_down(true);
+    w.bell.until(|| store.link_error());
+    let view = ReadView::new();
+    let read = || view.read(|| items(&store, run, packets_id()));
+    assert!(matches!(read(), Err(StoreError::Link(_))), "the link is down");
+    assert_eq!(view.take_missed(), Some(Missed::Link));
+    w.home.set_down(false);
+    w.bell.until(|| store.link_error().is_none().then_some(()));
+    assert!(w.bell.until(|| here(read())) == want, "once it is reached");
 }
 
 /// A read that waits says so, is called back, and waits again: what a player needs at a seek.

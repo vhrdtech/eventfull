@@ -3,6 +3,7 @@
 use std::io::{self, Read};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use eventfull_store::{FileStat, ReadWait, StoreFile};
@@ -11,13 +12,16 @@ use ww_tape_fs::FsError;
 use ww_tape_fs::follow::FollowedFile;
 #[cfg(any(unix, windows))]
 use ww_tape_fs::mapped::{Look, MapSource};
-use ww_tape_remote::{Reading, RemoteError, RemoteFile};
+use ww_tape_remote::{BLOCK_LEN, Reading, RemoteError, RemoteFile};
 
 use crate::Shown;
 use crate::error::{fs_error, io_error};
 
 /// How long a read waits before it looks whether it was called back ([ReadWait::end]).
 const CALLED_BACK_WITHIN: Duration = Duration::from_millis(20);
+
+/// [RemoteStoreFile::read_to] before the first read: no read starts there.
+const NOTHING_READ: u64 = u64::MAX;
 
 /// A [RemoteFile] whose every read waits or not as the thread that makes it reads
 /// ([ReadView::read](eventfull_store::ReadView::read)).
@@ -27,17 +31,31 @@ pub(crate) struct RemoteStoreFile {
     file: RemoteFile,
     /// Where the store sees it
     path: Arc<Path>,
+    /// Where the last read of [FollowedFile::read_some] ended: one that starts there reads the file in order
+    read_to: Arc<AtomicU64>,
 }
 
 impl RemoteStoreFile {
     pub(crate) fn new(files: &Arc<Shown>, path: &Path, file: RemoteFile) -> Self {
-        Self { files: Arc::clone(files), file, path: Arc::from(path) }
+        Self {
+            files: Arc::clone(files),
+            file,
+            path: Arc::from(path),
+            read_to: Arc::new(AtomicU64::new(NOTHING_READ)),
+        }
     }
 
     /// What `read` gives of the file, waiting or not as this thread reads now.
     fn read<T>(&self, mut read: impl FnMut(&RemoteFile) -> Result<T, RemoteError>) -> Result<T, RemoteError> {
         if let Some(view) = self.files.view() {
-            return read(&self.file.reading(Reading::Present(view)));
+            return read(&self.file.reading(Reading::Present(view))).map_err(|e| match e {
+                // still asked for, but nothing is on its way while the other PC is not reached
+                RemoteError::NotHere { range } => match self.files.folder.link_error() {
+                    Some(link) => RemoteError::Late { range, link: Some(link) },
+                    None => RemoteError::NotHere { range },
+                },
+                e => e,
+            });
         }
         match read(&self.file.reading(Reading::Wait(Duration::ZERO))) {
             Err(RemoteError::Late { .. }) => self.wait(read),
@@ -97,14 +115,42 @@ impl StoreFile for RemoteStoreFile {
     }
 }
 
-impl FollowedFile for RemoteStoreFile {
-    fn read_some(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+impl RemoteStoreFile {
+    /// Read from `offset` into `buf`, at most to the end of its block and of the file, and ask for no block after it.
+    fn read_in_block(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+        let block = BLOCK_LEN.get();
+        let end = (offset - offset % block).saturating_add(block).min(self.file.status().len);
+        let left = usize::try_from(end.saturating_sub(offset)).unwrap_or(usize::MAX);
+        let len = left.min(buf.len());
+        let Some(part) = buf.get_mut(..len).filter(|p| !p.is_empty()) else {
+            return Ok(0);
+        };
+        self.read(|f| f.read_at(offset, part)).map_err(|e| io_error(e, &self.path))?;
+        Ok(len)
+    }
+
+    /// [Self::read_in_block], and when it lacks bytes the blocks after it are asked for too.
+    fn read_on(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
         // the crate gives its error inside an io::Error here
         let some = |f: &RemoteFile| match f.read_some(offset, buf) {
             Ok(n) => Ok(Ok(n)),
             Err(e) => e.downcast::<RemoteError>().map_or_else(|e| Ok(Err(e)), Err),
         };
         self.read(some).map_err(|e| io_error(e, &self.path))?
+    }
+}
+
+impl FollowedFile for RemoteStoreFile {
+    /// Only a read that goes on where the last one ended asks for the blocks after it: the head of a file, or the one
+    /// block a follower checks, brings nothing else.
+    fn read_some(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+        let n = if self.read_to.load(Ordering::Relaxed) == offset {
+            self.read_on(offset, buf)?
+        } else {
+            self.read_in_block(offset, buf)?
+        };
+        self.read_to.store(offset.saturating_add(n as u64), Ordering::Relaxed);
+        Ok(n)
     }
 
     fn is_replaced(&self) -> bool {

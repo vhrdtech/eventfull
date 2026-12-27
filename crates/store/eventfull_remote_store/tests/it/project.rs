@@ -21,8 +21,11 @@ use crate::PROJECT;
 const PERIOD: u64 = 1_000;
 /// Items of each events track of a closed run.
 const ITEMS: u64 = 3_000;
-/// Samples written with each item: every stream file is longer than a few blocks of the cache.
-const SAMPLES: u64 = 16;
+/// Samples written with each item.
+const SAMPLES: u64 = 100;
+/// Bytes of each item. An opening reads the first and the last block of a stream file, for the clocks only that file
+/// defines. With these every file of a closed run is over 3 blocks long, so that some of its data is in neither.
+const PAYLOAD_BYTES: usize = 400;
 
 fn record(seed: u64) -> RunRecordOwned {
     RunRecordOwned {
@@ -149,7 +152,7 @@ impl Writing {
     pub fn push(&mut self, items: u64) {
         for i in self.written..self.written + items {
             let at = i64::try_from(i * PERIOD).expect("small");
-            let payload = noise(i + 1, 40);
+            let payload = noise(i + 1, PAYLOAD_BYTES);
             self.packets
                 .push(Tick(at), Tick(at + 700), u32::from(i.is_multiple_of(3)), &payload)
                 .expect("a packet");
@@ -192,11 +195,16 @@ pub fn writer_in(folder: &Path) -> Store {
     Store::open(&folder.join(PROJECT), StoreOptions::deterministic()).expect("open to write")
 }
 
-/// A closed run of seed `seed` in `store`.
-pub fn closed(store: &Store, seed: u64) -> RunId {
+/// A closed run of seed `seed` in `store`, on no timeline.
+pub fn hidden(store: &Store, seed: u64) -> RunId {
     let mut w = Writing::begin(store, seed);
     w.push(ITEMS);
-    let run = w.close();
+    w.close()
+}
+
+/// A closed run of seed `seed` in `store`, on the timeline.
+pub fn closed(store: &Store, seed: u64) -> RunId {
+    let run = hidden(store, seed);
     put(store, run);
     run
 }
