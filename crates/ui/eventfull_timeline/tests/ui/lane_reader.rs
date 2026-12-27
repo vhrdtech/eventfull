@@ -98,6 +98,9 @@ fn a_frame_without_a_change_follows_the_store_without_an_allocation() {
     let mut reader = reader(&sample);
     let mut h = Harness::builder().with_size(vec2(400.0, 200.0)).build_ui_state(
         move |ui, drawn: &mut Drawn| {
+            if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
+                return;
+            }
             let before = crate::alloc::count();
             reader.follow(ui.ctx(), NOW);
             drawn.follow_allocations = crate::alloc::count() - before;

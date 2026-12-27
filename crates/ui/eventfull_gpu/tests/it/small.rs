@@ -94,7 +94,7 @@ fn rows() -> (SampleStore, Vec<Row>) {
     (sample, rows)
 }
 
-fn board(theme: Theme, name: &str) {
+fn board(theme: &'static Theme, name: &str) {
     let (sample, rows) = rows();
     let height = rows.iter().map(|r| r.size.y + GAP_PX).sum::<f32>() + GAP_PX;
     let (builder, render_state) = gpu_harness::<()>();
@@ -117,7 +117,7 @@ fn board(theme: Theme, name: &str) {
             let mut ui = ui.new_child(UiBuilder::new().id_salt(k).max_rect(place));
             let lane = SmallLane::new(&row.source, "Current").span(row.span).scale(row.scale);
             let lane = lane.limit(row.limit).size(row.size).refused(row.refused);
-            lane.show(&mut ui, &mut reader, &mut lanes[k], &theme);
+            lane.show(&mut ui, &mut reader, &mut lanes[k], theme);
         }
     });
     h.run_steps(FRAMES);
@@ -126,12 +126,12 @@ fn board(theme: Theme, name: &str) {
 
 #[test]
 fn small_lanes_show_each_of_their_states_light() {
-    board(Theme::LIGHT, "small_lanes_light");
+    board(&Theme::LIGHT, "small_lanes_light");
 }
 
 #[test]
 fn small_lanes_show_each_of_their_states_dark() {
-    board(Theme::DARK, "small_lanes_dark");
+    board(&Theme::DARK, "small_lanes_dark");
 }
 
 /// Draws through the lanes it holds, and keeps where the last body was drawn.

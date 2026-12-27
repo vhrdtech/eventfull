@@ -147,6 +147,9 @@ fn gapped(n: usize, span: Span, now: Tick) -> Host {
 fn harness(host: Host) -> Harness<'static, Host> {
     let mut h = Harness::builder().with_size(vec2(420.0, 300.0)).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, s: &mut Host| {
+            if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
+                return;
+            }
             let clock = eventfull_samples::ns_clock().expect("a clock");
             let reader = s.reader.get_or_insert_with(|| LaneReader::new(Arc::clone(&s.sample.store), clock));
             reader.follow(ui.ctx(), s.now);
@@ -342,6 +345,9 @@ fn a_warm_frame_allocates_its_texts_alone() {
         let clock = eventfull_samples::ns_clock().expect("a clock");
         let mut reader = LaneReader::new(Arc::clone(&sample.store), clock);
         let mut h = Harness::builder().with_size(vec2(420.0, 80.0)).build_ui(move |ui| {
+            if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
+                return;
+            }
             reader.follow(ui.ctx(), end);
             let theme = Theme::for_egui(egui::Theme::Light);
             crate::alloc::count_this_thread();

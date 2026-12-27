@@ -118,6 +118,7 @@ impl<'a> SmallLane<'a> {
 
     /// Draws it with what `reader` read, its body through `provider`.
     ///
+    /// The theme's fonts must be bound: [install_fonts](crate::theme::install_fonts) answered true this frame.
     /// It asks for the next frame when its window will have moved by a pixel, and for none while nothing in it moves.
     pub fn show(self, ui: &mut Ui, reader: &mut LaneReader, provider: &mut dyn SurfaceProvider, theme: &Theme) -> SmallLaneAnswer {
         let (_, response) = ui.allocate_exact_size(self.size, Sense::click());
@@ -164,18 +165,15 @@ impl<'a> SmallLane<'a> {
         let (mut chosen, mut group) = (None, None);
         if is_visible {
             let mut lines = Vec::new();
-            match paint::words(&memory.state, self.source.field.as_deref()) {
-                Some(words) => {
-                    if !paint::say(&painter, theme, rect, &words) {
-                        lines.push(words);
-                    }
+            if let Some(words) = paint::words(&memory.state, self.source.field.as_deref()) {
+                if !paint::say(&painter, theme, rect, &words) {
+                    lines.push(words);
                 }
-                None => {
-                    paint::graph(ui, (&painter, theme), provider, (self, memory));
-                    if pointer.is_some() && memory.room.has_line {
-                        let at = (memory.room.body, response.id);
-                        (group, chosen) = menu::group(ui, (&painter, theme), (&self.offer, present), at);
-                    }
+            } else {
+                paint::graph(ui, (&painter, theme), provider, (self, memory));
+                if pointer.is_some() && memory.room.has_line {
+                    let at = (memory.room.body, response.id);
+                    (group, chosen) = menu::group(ui, (&painter, theme), (&self.offer, present), at);
                 }
             }
             paint::focus(&painter, theme, response);
