@@ -230,7 +230,7 @@ impl Page for XyPage {
 
 /// The pose's looks on the timeline: x and y in metres, the heading in radians wrapping at ±π (TL-20).
 fn pose_looks() -> Decoders {
-    let look = |unit: &str, wrap| Arc::new(SeriesLook { unit: unit.to_owned(), wrap, ..SeriesLook::default() });
+    let look = |unit: &str, wrap| Arc::new(SeriesLook { unit: unit.into(), wrap, ..SeriesLook::default() });
     let (metres, heading) = (look("m", None), look("rad", Some(Wrap::PlusMinusPi)));
     let [x, y, h] = POSE_LABELS;
     let mut d = Decoders::default();

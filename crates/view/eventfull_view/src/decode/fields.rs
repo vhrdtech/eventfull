@@ -9,8 +9,8 @@ use std::fmt::{self, Display as _, Write as _};
 use std::sync::Arc;
 
 use eventfull_field::{StoredAt, StreamItem};
-use exact_units::Prefix;
 use exact_units::format::{Decimals, Field, Held, Value as Exact};
+use exact_units::{DimOwned, Prefix};
 use ww_self::{ApiBundleOwned, FieldsOwned, FieldsValueOwned, NumericBaseType, TypeOwned, ValueOwned, enum_set};
 
 use super::ItemType;
@@ -22,7 +22,7 @@ use super::number::NumberField;
 use super::packet::Packet;
 use super::resolution::{Peers, Resolution, Written};
 use super::tooltip::Tooltip;
-use crate::series::{DisplayUnit, UnitTree};
+use crate::series::{DisplayUnit, LaneUnit, UnitTree};
 use crate::texts::Texts;
 use crate::time_text::long_time;
 
@@ -138,23 +138,25 @@ impl Fields {
     /// The number at `path` of `payload`: a field's names joined by dots, empty for the item itself, an element of an
     /// array or a tuple by its index. None where an `Option` on the way holds nothing.
     pub(super) fn number(&self, payload: &[u8], path: &str) -> Option<f64> {
-        self.number_with_unit(payload, path).map(|(x, _)| x)
+        self.found(payload, path).map(|(x, _)| x)
     }
 
-    /// The number at `path` of `payload` as [Self::number], and what it is: its unit where it has one.
+    /// The number at `path` of `payload` as [Self::number], and what it is: its unit where it has one. Reading a unit takes
+    /// a while, so a lane asks for it once and for each further value by [Self::number].
     pub(super) fn number_with_unit(&self, payload: &[u8], path: &str) -> Option<(f64, NumberField)> {
+        let (x, unit) = self.found(payload, path)?;
+        Some((x, field_of(path, unit)))
+    }
+
+    /// The number at `path` of `payload`, with the symbol and the kind of its unit.
+    fn found(&self, payload: &[u8], path: &str) -> Option<(f64, Option<Unit>)> {
         let root = self.decode(payload)?;
         let cx = Cx::new(&self.bundle, 0);
         let mut at = cx.filled((&root, Some(&self.ty)))?;
         for name in path.split('.').filter(|n| !n.is_empty()).take(DEPTH_MAX) {
             at = cx.filled(cx.part(at, name)?)?;
         }
-        let (x, unit) = number_of(at.0, at.1, &self.bundle)?;
-        let field = match unit {
-            Some((symbol, kind)) => NumberField { path: path.to_owned(), symbol, kind },
-            None => NumberField::plain(path),
-        };
-        Some((x, field))
+        number_of(at.0, at.1, &self.bundle)
     }
 
     /// The numbers of the type that draw as graphs (TRK-9).
@@ -500,13 +502,18 @@ impl<'b> Cx<'b> {
     }
 }
 
+/// The number at `path` in `unit`, given by its symbol and its kind.
+fn field_of(path: &str, unit: Option<Unit>) -> NumberField {
+    match unit {
+        Some((symbol, kind)) => NumberField::new(path, LaneUnit::new(symbol, kind.as_ref().map(DimOwned::as_dim))),
+        None => NumberField::plain(path),
+    }
+}
+
 /// Adds the numbers in `v` of type `ty` to `out`, at `path` and below, down to [DEPTH_MAX] levels.
 fn numbers_in((v, ty): (&ValueOwned, Option<&TypeOwned>), cx: Cx<'_>, (path, depth): (&mut String, usize), out: &mut Vec<NumberField>) {
     if let Some((_, unit)) = number_of(v, ty, cx.bundle) {
-        out.push(match unit {
-            Some((symbol, kind)) => NumberField { path: path.clone(), symbol, kind },
-            None => NumberField::plain(path),
-        });
+        out.push(field_of(path, unit));
         return;
     }
     let (ValueOwned::Struct { fields: FieldsValueOwned::Named(f) } | ValueOwned::Enum { fields: FieldsValueOwned::Named(f), .. }) = v
@@ -532,7 +539,7 @@ fn numbers_in((v, ty): (&ValueOwned, Option<&TypeOwned>), cx: Cx<'_>, (path, dep
 type Typed<'t> = (&'t ValueOwned, Option<&'t TypeOwned>);
 
 /// A quantity's unit: its symbol and, where known, its kind.
-type Unit = (String, Option<exact_units::DimOwned>);
+type Unit = (String, Option<DimOwned>);
 
 /// `v` as a number, with its unit's symbol and kind where it is a quantity; None where it is neither.
 fn number_of(v: &ValueOwned, ty: Option<&TypeOwned>, bundle: &ApiBundleOwned) -> Option<(f64, Option<Unit>)> {
@@ -583,14 +590,14 @@ fn field_peers(fields: &FieldsValueOwned, defs: Option<&FieldsOwned>, bundle: &A
 struct Quantity {
     x: f64,
     symbol: String,
-    kind: Option<exact_units::DimOwned>,
+    kind: Option<DimOwned>,
     resolution: Resolution,
 }
 
 impl Quantity {
     /// Its unit, of its kind.
     fn unit(&self) -> DisplayUnit<'_> {
-        DisplayUnit::new(&self.symbol, self.kind.as_ref().map(exact_units::DimOwned::as_dim))
+        DisplayUnit::new(&self.symbol, self.kind.as_ref().map(DimOwned::as_dim))
     }
 
     /// The lane's digits of the number among `peers`, in a prefix where the unit of its kind takes one.

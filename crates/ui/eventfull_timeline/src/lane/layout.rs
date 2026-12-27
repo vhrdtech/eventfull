@@ -413,7 +413,7 @@ pub(crate) fn lay_out_lane(
                     (None, _, Some(l)) => l.channels,
                     (None, _, None) => Channels::Auto,
                 },
-                unit: look.as_ref().map_or(DisplayUnit::default(), |l| DisplayUnit::new(&l.unit, l.kind)),
+                unit: look.as_ref().map_or(DisplayUnit::default(), |l| l.unit.display()),
                 names: look.as_ref().map_or(&[], |l| l.names.as_slice()),
                 value: value.unwrap_or(&own),
                 cursor,
@@ -600,7 +600,6 @@ fn icon_track(decoders: &Decoders, facts: &TrackFacts, base: IconTrack) -> IconT
     if let Some(look) = decoders.series_look(&facts.label) {
         track.names.clone_from(&look.names);
         track.unit.clone_from(&look.unit);
-        track.kind = look.kind;
         track.wrap = look.wrap;
     }
     track

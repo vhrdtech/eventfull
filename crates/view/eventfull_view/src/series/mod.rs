@@ -79,7 +79,7 @@ pub use scale::{
     ValueMap, ValueRange, ValueScale, round_up,
 };
 pub(crate) use units::UnitTree;
-pub use units::{DisplayUnit, UNPREFIXED, radians_per, takes_prefix};
+pub use units::{DisplayUnit, LaneUnit, UNPREFIXED, radians_per, takes_prefix};
 pub use wrap::Wrap;
 pub use zero::Zero;
 
@@ -852,11 +852,10 @@ pub struct Cut {
 pub struct SeriesLook {
     /// The channels' names, by channel: the fields of the record a sample holds.
     pub names: Vec<String>,
-    /// The values' unit, as the ticks and the cursor's value write it: "dB", "LUFS", or empty.
-    pub unit: String,
-    /// The kind of quantity the values are, where the unit's symbol names several (TL-160): "g" of an acceleration
-    /// (`units::Acceleration::DIM`) takes no SI prefix, of a mass (`units::Gram::DIM`) it does. None: as the symbol says.
-    pub kind: Option<exact_units::Dim<'static>>,
+    /// The values' unit, as the ticks and the cursor's value write it: "dB", "LUFS", or empty. Of a symbol that names
+    /// several (TL-160) its kind decides: "g" of an acceleration (`units::Acceleration::DIM`) takes no SI prefix, of a mass
+    /// (`units::Gram::DIM`) it does.
+    pub unit: LaneUnit,
     /// How the channels share the lane.
     pub channels: Channels,
     /// The value axis a lane starts with: its scale.

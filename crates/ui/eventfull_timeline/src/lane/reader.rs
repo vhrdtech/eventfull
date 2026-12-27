@@ -475,7 +475,7 @@ impl LaneReader {
     /// layout read one.
     pub(crate) fn unit(&self, track: LaneTrack) -> DisplayUnit<'_> {
         if let Some(look) = self.looks.get(&track).filter(|l| !l.unit.is_empty()) {
-            return DisplayUnit::new(&look.unit, look.kind);
+            return look.unit.display();
         }
         let field = self.bins.get(&track).and_then(|b| b.number.field());
         field.map_or_else(DisplayUnit::default, |f| f.unit())
