@@ -474,6 +474,9 @@ pub enum RunRefused {
     /// The run is not whole: a chain failed to open or is missing, or no chain holds its run record. gc and delete
     /// refuse while they would need to know what such a run reads.
     Unreadable { run: RunId },
+    /// The run's live log holds more items in no chunk than a reader keeps: they can't be taken back, and their records
+    /// stay in the file.
+    LoggedItemsLost { run: RunId, lost: crate::livelog::LostLog },
     /// The run's last close was an abort or a recovery; [Aborted::Allow](crate::Aborted::Allow) lets a pointer name it.
     Aborted { run: RunId },
     /// The run holds no track with this id, so a pointer of the track can't name it.

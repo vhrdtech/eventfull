@@ -69,6 +69,8 @@ pub(crate) fn recover(project: &Arc<ProjectInner>, id: RunId) -> Result<Vec<Stor
     // a stream file gone, or one in which no piece reads: its samples are lost
     let unread = reader.streams.values().filter(|c| c.pieces().is_empty() || !c.unread().is_empty()).count() + reader.missing.len();
     holes.extend((0..unread).map(|_| StoreError::Runs(RunRefused::Unreadable { run: id })));
+    let lost = reader.events.log().lost();
+    holes.extend(lost.map(|lost| StoreError::Runs(RunRefused::LoggedItemsLost { run: id, lost })));
     for def in &tracks {
         let TrackKindOwned::Events(kind) = def.kind else { continue };
         let track = track_def_id(def);

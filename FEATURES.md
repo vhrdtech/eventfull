@@ -1539,17 +1539,18 @@ checked against the code on 3 Dec 2026.
     `project/told_logs.rs`, `read/project_index/tail.rs`, `follow.rs`;
     `eventfull_core/src/carry.rs` (`take_history`).
   - Tested: `eventfull_store/tests/it/gather.rs`, `gather_logs.rs`.
-- 🐛 **CORE-249 long-log-in-a-closed-piece**
+- 🚧 **CORE-249 long-log-in-a-closed-piece**
   - Since v0.80.0 (7 Dec 2026) a reader takes the chunks of a closed piece after all of its live log. Two faults came of it,
     both where a cut closed the piece while its run was open and the writer then stopped. A piece not closed has neither.
   - Late items: fixed. A chunk dropped the items of the lowest starts from the log, those logged after it too, so a backfill
     run showed some items twice and others not at all, and a recovery kept it so. 21 late items were enough. Each logged item
     now keeps the place of its block, and a chunk drops only items logged before it. An open reads no block more for it.
-  - A long log: a track that logged more than 131,072 items (`LOG_ITEMS_MAX`) in one piece counts as damaged, though its
-    items are in chunks. Those logged after the last chunk are not shown and not recovered. They stay in the file, readable.
-  - Known by the ignored test `a_long_log_whose_items_are_in_chunks_is_no_damage`. A closed run loses nothing by it.
+  - A long log: fixed. A track that logged more than 131,072 items (`LOG_ITEMS_MAX`) in one piece counted as damaged, though
+    its items were in chunks; those logged after the last chunk were not shown and not recovered. A log past the bound is now
+    read again beside the chunks. Only more items than that in no chunk at all are damage, told with their track and count.
+  - Missing: a check that tells what an older build's recovery lost.
   - Where: `eventfull_store/src/livelog.rs` (`LogReader`), `read/refresh.rs` (`log_pages`), `read/mod.rs` (`index_piece`).
-  - Tested: `eventfull_store/tests/it/late_items.rs`.
+  - Tested: `eventfull_store/tests/it/late_items.rs`, `long_logs.rs`.
 - 🚧 **CORE-250 many-runs-without-freeze**
   - A run's reader takes the typed items of every run in its project file. Each is looked up by hash (`ItemPlaces`), no longer compared
     with all before it. A catalogue over 1,000 closed runs takes 0.8 s, before 6.2 s.

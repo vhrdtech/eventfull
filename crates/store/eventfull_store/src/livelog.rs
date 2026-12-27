@@ -14,7 +14,8 @@
 //!
 //! A closed piece's index lists its chunks apart from its records, so a reader takes them after the piece's log. Each
 //! logged item keeps the place of its block, and a chunk drops only items logged before it: a backfill run seals its
-//! items in any order of start, so which ones a chunk holds depends on when it was sealed.
+//! items in any order of start, so which ones a chunk holds depends on when it was sealed. Where a log grows past what
+//! a reader keeps, the chunks written up to there are taken first.
 //!
 //! An item of a track whose relations carry values (ww_tape `RelationValues::Stored`) has its values after the
 //! [EventRecord], one u64 per such relation in definition order, little endian: a reader takes them off the record's
@@ -45,9 +46,10 @@ pub const LIVE_LATENCY_DEFAULT: Duration = Duration::from_millis(50);
 const LOG_BLOCK_BYTES: usize = 64 << 10;
 /// Most clocks a log record block names; more start a new block.
 const LOG_BLOCK_CLOCKS_MAX: usize = 16;
-/// Most items a reader keeps logged for one track; past it the track's log is dropped as damage.
+/// Most items in no chunk a reader keeps logged for one track; past it the track's log is dropped as damage. A writer
+/// keeps at most a chunk and a reorder window open.
 pub const LOG_ITEMS_MAX: usize = 1 << 17;
-/// Most payload bytes a reader keeps logged for one track; past it the track's log is dropped as damage.
+/// Most payload bytes in no chunk a reader keeps logged for one track; past it the track's log is dropped as damage.
 pub const LOG_BYTES_MAX: usize = 64 << 20;
 
 /// Where a live writer reads the time.
@@ -339,8 +341,8 @@ pub(crate) struct LogStep {
 pub(crate) enum Stepped {
     /// A mark's bytes
     Mark(Box<[u8]>),
-    /// Items one after the other, and their bytes
-    Items { count: usize, bytes: usize },
+    /// Items one after the other
+    Items { count: usize },
 }
 
 /// The steps of a piece's blocks of live log records, by the block's offset in the piece.
@@ -363,7 +365,7 @@ impl LogEnds {
                     *end = mark.first_ordinal;
                 }
             }
-            Stepped::Items { count, .. } => {
+            Stepped::Items { count } => {
                 if let Some((true, end)) = self.0.get_mut(&step.track) {
                     *end = end.saturating_add(*count as u64);
                 }
@@ -396,11 +398,10 @@ impl LogSteps {
         }
         let at = *self.items.entry(track).or_insert(self.steps.len());
         if at == self.steps.len() {
-            self.steps.push(LogStep { track, what: Stepped::Items { count: 0, bytes: 0 } });
+            self.steps.push(LogStep { track, what: Stepped::Items { count: 0 } });
         }
-        if let Some(LogStep { what: Stepped::Items { count, bytes }, .. }) = self.steps.get_mut(at) {
+        if let Some(LogStep { what: Stepped::Items { count }, .. }) = self.steps.get_mut(at) {
             *count += 1;
-            *bytes += item.len();
         }
     }
 
@@ -422,10 +423,26 @@ struct TrackLog {
     items: Vec<LoggedItem>,
     /// Items logged beside those of `items`, known by a [LogStep] alone
     unread: usize,
-    /// Bytes of all of them, at most: a chunk that takes some of `unread` leaves theirs counted
+    /// Bytes of `items`
     bytes: usize,
+    /// The items dropped since the log's last mark, as it held more than a reader keeps: those from `base` on. Boxed, as
+    /// few logs have any and each reader of a run keeps its logs
+    lost: Option<Box<LostLog>>,
     /// Counts every change of `items`
     changes: u64,
+}
+
+/// Logged items a reader dropped, as the track had more in no chunk than one keeps ([LOG_ITEMS_MAX], [LOG_BYTES_MAX]).
+/// Their records are still in the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LostLog {
+    /// The track's number
+    pub track: u32,
+    /// How many are in no chunk
+    pub items: u64,
+    /// The earliest and the latest start of all that were dropped, in ticks of the track's clock
+    pub first: i64,
+    pub last: i64,
 }
 
 /// An item of a log.
@@ -437,16 +454,34 @@ struct LoggedItem {
     bytes: Vec<u8>,
 }
 
+impl TrackLog {
+    /// Whether it holds more than a reader keeps. Items known by a [LogStep] alone take no memory: where some of them are
+    /// in no chunk at the end, their blocks are read.
+    fn is_over(&self) -> bool {
+        self.items.len() > LOG_ITEMS_MAX || self.bytes > LOG_BYTES_MAX
+    }
+}
+
+/// What is wrong with the logs of a chain.
+#[derive(Debug, Clone, Default)]
+struct LogFaults {
+    /// Tracks whose log went past [LOG_ITEMS_MAX] or [LOG_BYTES_MAX], or held a mark that doesn't decode
+    damaged: Vec<u32>,
+    /// What logs that a mark or a lost block ended since had lost
+    lost: Vec<LostLog>,
+}
+
 /// The logged items of every events track of a chain not yet in a chunk, see the [module docs](self).
 #[derive(Debug, Default, Clone)]
 pub struct LogReader {
     tracks: BTreeMap<u32, TrackLog>,
     /// Where in the piece the block of the records taken now is
     at: u64,
-    /// Tracks whose log went past [LOG_ITEMS_MAX] or [LOG_BYTES_MAX], or held a mark that doesn't decode
-    damaged: Vec<u32>,
-    /// Items known by a [LogStep] alone don't tell what a log holds: its limit is near, or a chunk took some of a log
-    /// of which others are read
+    /// The chunks of the piece being taken come after its log ([Self::piece])
+    chunks_after: bool,
+    /// None for most logs: each reader of a run keeps this
+    faults: Option<Box<LogFaults>>,
+    /// Items known by a [LogStep] alone don't tell what a log holds: a chunk took some of a log of which others are read
     unsure: bool,
 }
 
@@ -455,12 +490,15 @@ impl LogReader {
     pub fn record(&mut self, track: u32, at: i64, item: &[u8]) {
         if track == LIVE_LOG_TRACK {
             let Ok(mark) = LiveLogMark::from_ww_bytes(item) else {
-                self.damaged.push(track);
+                self.faults.get_or_insert_default().damaged.push(track);
                 return;
             };
             let at_block = self.at;
             let t = self.tracks.entry(mark.track).or_default();
             if mark.on {
+                if let Some(lost) = t.lost.as_deref() {
+                    self.faults.get_or_insert_default().lost.push(*lost);
+                }
                 *t = TrackLog {
                     on: true,
                     base: mark.first_ordinal,
@@ -473,23 +511,27 @@ impl LogReader {
             }
             return;
         }
-        let Some(t) = self.tracks.get_mut(&track).filter(|t| t.on) else {
-            return;
-        };
-        if t.items.len() + t.unread >= LOG_ITEMS_MAX || t.bytes + item.len() > LOG_BYTES_MAX {
-            self.unsure |= t.unread > 0;
-            *t = TrackLog { changes: t.changes + 1, ..TrackLog::default() };
-            self.damaged.push(track);
+        let Some(t) = self.tracks.get_mut(&track) else { return };
+        if let Some(lost) = &mut t.lost {
+            lost.items += 1;
+            (lost.first, lost.last) = (lost.first.min(at), lost.last.max(at));
+        }
+        if !t.on {
             return;
         }
         t.changes += 1;
         t.bytes += item.len();
         t.items.push(LoggedItem { start: at, at: self.at, bytes: item.to_vec() });
+        if !self.chunks_after {
+            self.drop_over(track);
+        }
     }
 
-    /// A piece's blocks come now: every item taken so far was logged before them.
-    pub(crate) fn piece(&mut self) {
-        self.at = 0;
+    /// A piece's blocks come now: every item taken so far was logged before them. With `chunks_after`, its chunks come
+    /// after its records, each with its place ([Self::chunk_at]): until [Self::piece_end] a log past what is kept waits
+    /// for them ([Self::over]).
+    pub(crate) fn piece(&mut self, chunks_after: bool) {
+        (self.at, self.chunks_after) = (0, chunks_after);
         for t in self.tracks.values_mut() {
             t.off_at = t.off_at.map(|_| 0);
             t.items.iter_mut().for_each(|i| i.at = 0);
@@ -499,6 +541,46 @@ impl LogReader {
     /// The records taken from now on are of the block at `offset` of the piece.
     pub(crate) fn block(&mut self, offset: u64) {
         self.at = offset;
+    }
+
+    /// The place of the block whose records are taken ([Self::block]).
+    pub(crate) fn place(&self) -> u64 {
+        self.at
+    }
+
+    /// Every record of the piece is taken.
+    pub(crate) fn piece_end(&mut self) {
+        self.chunks_after = false;
+    }
+
+    /// The tracks that hold more logged items than a reader keeps, each with its log's base: chunks of the piece not
+    /// taken yet may hold most of them.
+    pub(crate) fn over(&self) -> Vec<(u32, u64)> {
+        if !self.chunks_after {
+            return Vec::new();
+        }
+        self.tracks.iter().filter(|(_, t)| t.is_over()).map(|(&n, t)| (n, t.base)).collect()
+    }
+
+    /// Drop the log of track `track` as damaged where it holds more than a reader keeps.
+    pub(crate) fn drop_over(&mut self, track: u32) {
+        let Some(t) = self.tracks.get_mut(&track).filter(|t| t.is_over()) else {
+            return;
+        };
+        self.unsure |= t.unread > 0;
+        let starts = t.items.iter().map(|i| i.start);
+        let lost = starts
+            .clone()
+            .min()
+            .zip(starts.max())
+            .map(|(first, last)| Box::new(LostLog { track, items: t.items.len() as u64, first, last }));
+        *t = TrackLog {
+            base: t.base,
+            changes: t.changes + 1,
+            lost,
+            ..TrackLog::default()
+        };
+        self.faults.get_or_insert_default().damaged.push(track);
     }
 
     /// Take the `steps` of a block a reader of the tracks `d` describes doesn't read; false, nothing taken, where `d`
@@ -518,25 +600,19 @@ impl LogReader {
         for s in steps.iter().filter(|s| d.reads(s.track)) {
             match &s.what {
                 Stepped::Mark(item) => self.record(LIVE_LOG_TRACK, 0, item),
-                Stepped::Items { count, bytes } => self.unread(s.track, *count, *bytes),
+                Stepped::Items { count } => self.unread(s.track, *count),
             }
         }
         true
     }
 
-    /// `count` items of track `track`, of `bytes` together, as [Self::record] takes them, their bytes not known.
-    fn unread(&mut self, track: u32, count: usize, bytes: usize) {
+    /// `count` items of track `track`, as [Self::record] takes them, their bytes not known.
+    fn unread(&mut self, track: u32, count: usize) {
         let Some(t) = self.tracks.get_mut(&track).filter(|t| t.on) else {
             return;
         };
         t.changes += count as u64;
-        // at which item it went past a limit, its blocks say
-        if t.items.len() + t.unread + count > LOG_ITEMS_MAX || t.bytes + bytes > LOG_BYTES_MAX {
-            self.unsure = true;
-            return;
-        }
-        t.unread += count;
-        t.bytes += bytes;
+        t.unread = t.unread.saturating_add(count);
     }
 
     /// Whether an item in no chunk is known by a [LogStep] alone: the log is to be read again from its blocks.
@@ -557,6 +633,10 @@ impl LogReader {
             *t = TrackLog { base: end, changes: t.changes + 1, ..TrackLog::default() };
             return;
         }
+        if let Some(lost) = &mut t.lost {
+            lost.items = lost.items.saturating_sub(end.saturating_sub(t.base));
+        }
+        t.lost.take_if(|l| l.items == 0);
         let logged = t.items.len() + t.unread;
         let drop = usize::try_from(end.saturating_sub(t.base)).unwrap_or(usize::MAX).min(logged);
         if drop > 0 && t.unread > 0 {
@@ -597,14 +677,16 @@ impl LogReader {
     /// are dropped and it counts as damaged until a mark switches it on again.
     pub fn gap(&mut self) {
         for (&track, t) in self.tracks.iter_mut().filter(|(_, t)| t.on || !t.items.is_empty()) {
+            let faults = self.faults.get_or_insert_default();
+            faults.lost.extend(t.lost.as_deref());
             *t = TrackLog { changes: t.changes + 1, ..TrackLog::default() };
-            self.damaged.push(track);
+            faults.damaged.push(track);
         }
     }
 
     /// Whether no record of the live log was read: no mark, no item, nothing damaged.
     pub fn is_empty(&self) -> bool {
-        self.tracks.is_empty() && self.damaged.is_empty()
+        self.tracks.is_empty() && self.damaged().is_empty()
     }
 
     /// Changes of track `track`'s logged items so far.
@@ -617,9 +699,15 @@ impl LogReader {
         self.tracks.values().map(|t| t.changes).sum()
     }
 
+    /// The logged items dropped that are in no chunk since.
+    pub fn lost(&self) -> impl Iterator<Item = LostLog> {
+        let ended = self.faults.iter().flat_map(|f| &f.lost).copied();
+        ended.chain(self.tracks.values().filter_map(|t| t.lost.as_deref().copied()))
+    }
+
     /// Tracks whose log was dropped as damaged, by number.
     pub fn damaged(&self) -> &[u32] {
-        &self.damaged
+        self.faults.as_ref().map_or(&[], |f| &f.damaged)
     }
 
     /// The logged items of track `track` (kind `kind`, `values` relation values per item) not in a chunk, sorted as
@@ -698,7 +786,7 @@ mod tests {
     #[test]
     fn a_chunk_taken_late_holds_only_items_logged_before_it() {
         let mut log = LogReader::default();
-        log.piece();
+        log.piece(true);
         log.block(10);
         on(&mut log, 0);
         for s in [100, 101, 102] {
@@ -714,7 +802,7 @@ mod tests {
         log.chunk_at(1, (2, 1), 40);
         assert_eq!(starts(&log), [1, 102]);
         // in the next piece, every item of this one was logged before any chunk
-        whole.piece();
+        whole.piece(true);
         whole.chunk_at(1, (0, 2), 20);
         assert_eq!(starts(&whole), [100, 101, 102]);
     }
@@ -723,7 +811,7 @@ mod tests {
     #[test]
     fn a_chunk_before_the_switch_off_does_not_clear_the_log() {
         let mut log = LogReader::default();
-        log.piece();
+        log.piece(true);
         log.block(10);
         on(&mut log, 0);
         for s in [1, 2, 3] {
@@ -751,7 +839,7 @@ mod tests {
     /// replaces the one before, as for a reader.
     #[test]
     fn a_log_ends_after_as_many_items_as_it_took() {
-        let items = |count| step(1, Stepped::Items { count, bytes: count });
+        let items = |count| step(1, Stepped::Items { count });
         let ends = |steps: &[LogStep]| {
             let mut ends = LogEnds::default();
             for s in steps {

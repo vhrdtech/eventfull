@@ -50,6 +50,7 @@ mod live;
 mod live_series;
 mod livelog;
 mod lone;
+mod long_logs;
 mod marks_attacked;
 mod memory;
 mod memory_bound;

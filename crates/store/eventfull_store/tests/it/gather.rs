@@ -74,8 +74,13 @@ impl Counted {
 
     /// Whether a read so far took the byte at `at`.
     pub fn has_read(&self, at: u64) -> bool {
+        self.times_read(at) > 0
+    }
+
+    /// How many reads so far took the byte at `at`.
+    pub fn times_read(&self, at: u64) -> usize {
         let reads = self.reads.lock().expect("no test thread panicked");
-        reads.iter().any(|(from, len)| (*from..from + len).contains(&at))
+        reads.iter().filter(|(from, len)| (*from..from + len).contains(&at)).count()
     }
 }
 

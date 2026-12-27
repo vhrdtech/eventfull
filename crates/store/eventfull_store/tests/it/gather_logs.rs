@@ -31,13 +31,27 @@ fn logged_run(project: &ProjectFile, seed: u64) -> W<eventfull_store::RunWriter>
 
 /// A run with one track, logged on `clock`, its chunks of `chunk` items.
 pub fn begin_logged(project: &ProjectFile, seed: u64, clock: &Arc<AtomicU64>, chunk: u32) -> W<eventfull_store::RunWriter> {
-    let live_log = LiveLog { latency: LATENCY, clock: LiveClock::Manual(Arc::clone(clock)) };
-    let options = RunOptions { live_log: Some(live_log), ..options(chunk, 0) };
-    let mut w = W::begin_in(project, &common::run_record(seed), options).expect("begun");
+    begin_logged_in(project, seed, clock, (chunk, 0))
+}
+
+/// [begin_logged], items up to `window` ticks late put in order.
+pub fn begin_logged_in(
+    project: &ProjectFile,
+    seed: u64,
+    clock: &Arc<AtomicU64>,
+    (chunk, window): (u32, u32),
+) -> W<eventfull_store::RunWriter> {
+    let mut w = W::begin_in(project, &common::run_record(seed), logged_options(clock, (chunk, window))).expect("begun");
     common::add_clocks(&mut w);
     let kind = eventfull_core::EventsDef { ends: eventfull_core::Ends::Instants, flags: true };
     w.add_events_track(&common::track(1, 1, "rx", "a", kind)).expect("a track");
     w
+}
+
+/// Options of a run logged on `clock`, its chunks of `chunk` items, those up to `window` ticks late put in order.
+pub fn logged_options(clock: &Arc<AtomicU64>, (chunk, window): (u32, u32)) -> RunOptions {
+    let live_log = LiveLog { latency: LATENCY, clock: LiveClock::Manual(Arc::clone(clock)) };
+    RunOptions { live_log: Some(live_log), ..options(chunk, window) }
 }
 
 /// [logged_run], closed.
@@ -165,24 +179,32 @@ fn a_project_with_a_damaged_log_is_not_gathered() {
     assert_eq!(check(&bad, &StoreOptions::deterministic()).expect("checked").verdict(), told);
 }
 
-/// A run still written that logged more items than a reader keeps of a log, 131,072, most of them in chunks since; how many.
-fn long_logged_run(project: &ProjectFile) -> (W<eventfull_store::RunWriter>, i64) {
-    const LONG: i64 = 140_000;
-    let clock = Arc::new(AtomicU64::new(0));
-    let mut w = begin_logged(project, 3, &clock, 4096);
-    for i in 0..LONG {
-        w.push(1, Tick(i), Tick(i), 0, &i.to_le_bytes()).expect("an item");
-        // no chunk fills within the latency: every item is logged
+/// Items of a run that logs more than a reader keeps of a log, 131,072.
+pub const LONG: i64 = 140_000;
+
+/// Push `items` to `w`, each at the start `at` gives, every one logged: no chunk of 4,096 fills within the latency.
+pub fn push_long(w: &mut W<eventfull_store::RunWriter>, clock: &AtomicU64, items: std::ops::Range<i64>, at: impl Fn(i64) -> i64) {
+    for i in items {
+        w.push(1, Tick(at(i)), Tick(at(i)), 0, &i.to_le_bytes()).expect("an item");
         clock.fetch_add(1_000_000, Ordering::Release);
         if i % 64 == 0 {
             w.tick().expect("logged");
         }
     }
+    clock.fetch_add(u64::try_from(LATENCY.as_nanos()).expect("short"), Ordering::Release);
+    w.tick().expect("logged");
+}
+
+/// A run still written that logged more items than a reader keeps of a log, most of them in chunks since; how many.
+fn long_logged_run(project: &ProjectFile) -> (W<eventfull_store::RunWriter>, i64) {
+    let clock = Arc::new(AtomicU64::new(0));
+    let mut w = begin_logged(project, 3, &clock, 4096);
+    push_long(&mut w, &clock, 0..LONG, |i| i);
     (w, LONG)
 }
 
 /// Where the blocks of records of live logs start in the project file `bytes`.
-fn log_blocks(bytes: &[u8]) -> Vec<usize> {
+pub fn log_blocks(bytes: &[u8]) -> Vec<usize> {
     let t = ww_tape::TapeReader::open(bytes).expect("a tape");
     let start = t.pieces()[0].start;
     let entries = t.entries(0).expect("an index");
@@ -190,22 +212,6 @@ fn log_blocks(bytes: &[u8]) -> Vec<usize> {
         .iter()
         .filter(|e| e.kind == ww_tape::BlockKind::Records && e.track_id != ww_tape::index::STATE_TRACK_ID);
     records.map(|e| usize::try_from(start + e.offset).expect("small")).collect()
-}
-
-/// A stopped writer's log longer than a reader keeps, most of it in chunks, is read as it is.
-#[test]
-#[ignore = "CORE-249: a closed piece's chunks are taken after its whole log, which counts as too long"]
-fn a_long_log_whose_items_are_in_chunks_is_no_damage() {
-    let root = tempfile::tempdir().expect("scratch");
-    let project = common::project_with(root.path(), never());
-    let (w, long) = long_logged_run(&project);
-    // the piece is closed under the run, as a cut in a long recording does
-    project.cut().expect("cut");
-    let copy = unread(&common::project_path(root.path()), "stopped.wwt");
-    let run = w.id();
-    drop(w);
-    // no damage told, and no item missing
-    assert_eq!(i64::try_from(items(&copy, run).len()), Ok(long));
 }
 
 /// A run with items left over, opened again after a gather and written on, keeps them: a follower and an opening show each
