@@ -21,6 +21,7 @@ use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
 
 use crate::error::{Refused, StoreError};
+use crate::files::FileSystem;
 use crate::project::Resolve;
 use crate::references::{MissingReferences, Registry, Resolver};
 use crate::store::{Follow, StoreOptions};
@@ -280,19 +281,22 @@ pub fn check(path: &Path, options: &StoreOptions) -> Result<Check, StoreError> {
 
 /// [check], telling how far it is.
 pub fn check_told(path: &Path, options: &StoreOptions, told: &mut dyn FnMut(Step)) -> Result<Check, StoreError> {
-    let scan = scan::scan(path, told)?;
+    let scan = scan::scan(&*options.files, path, told)?;
     told(Step::Replay);
     let options = StoreOptions { missing_references: MissingReferences::Listed, ..options.clone() };
     let registry = Registry::new(&options, Follow::OnRefresh);
     let resolver = Resolver::root(registry.clone(), path)?;
-    let read = || Ok(crate::project::read_model(path, None, Some(&*resolver), crate::project::ReadFor::State)?.map(|read| read.model));
+    let read = || {
+        let read = crate::project::read_model(&options.files, path, Some(&*resolver), crate::project::ReadFor::State)?;
+        Ok(read.map(|read| read.model))
+    };
     compare(&scan, Some(&*resolver), read, || registry.not_found().into_iter().collect())
 }
 
 /// [check] of the project at `path` that this process writes, against `state`, the one it holds, in place of the one
 /// an open would read. The project's writer is held and flushed, so the file holds what `state` was made of.
 pub(crate) fn check_open(path: &Path, state: ProjectModel, resolver: Option<&dyn Resolve>) -> Result<Check, StoreError> {
-    let scan = scan::scan(path, &mut |_| {})?;
+    let scan = scan::scan(&FileSystem, path, &mut |_| {})?;
     compare(&scan, resolver, || Ok(Some(state)), Vec::new)
 }
 

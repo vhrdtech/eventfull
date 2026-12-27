@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 use eventfull_core::{ProjectId, ProjectModel, RunId, TrackId};
 
 use crate::error::StoreError;
+use crate::files::StoreFiles;
 use crate::project::Resolve;
 use crate::store::{Follow, Store, StoreOptions};
 use crate::sync::Guarded;
@@ -202,10 +203,10 @@ impl Registry {
     /// Take the copies the project file at `path` lays beside it, if it has a folder of copies.
     pub(crate) fn take_copies(&self, path: &Path) -> Result<(), StoreError> {
         let files = crate::layout::files_dir(path);
-        if !crate::layout::refs_dir(&files).is_dir() {
+        if !self.options.files.is_dir(&crate::layout::refs_dir(&files)) {
             return Ok(());
         }
-        let copies = crate::project::copies_named(path)?;
+        let copies = crate::project::copies_named(&self.options.files, path)?;
         if !copies.is_empty() {
             self.lock().copies.push((files, copies));
         }
@@ -264,15 +265,16 @@ impl Registry {
     /// The candidates for `project` in order, each with what it holds; the first that is the project ends the walk.
     /// Look for `project`, recorded at `recorded`, from the referencing project's folder and its folder of files.
     fn search(&self, (folder, files): (Option<&Path>, Option<&Path>), project: ProjectId, recorded: &str) -> Result<Located, Vec<Looked>> {
+        let through = &*self.options.files;
         let mut looked = Vec::new();
-        let take = |path: PathBuf, looked: &mut Vec<Looked>| match crate::ProjectFile::read_id(&path) {
+        let take = |path: PathBuf, looked: &mut Vec<Looked>| match crate::ProjectFile::read_id_in(through, &path) {
             Ok(id) if id == project => Some(path),
             Ok(id) => {
                 looked.push(Looked { path, held: Held::Other(id) });
                 None
             }
             Err(e) => {
-                let held = if path.exists() {
+                let held = if through.exists(&path) {
                     Held::Unreadable(e.to_string())
                 } else {
                     Held::Nothing
@@ -314,16 +316,16 @@ impl Registry {
                 Found::Missing => {}
             }
         }
-        let mut folders: Vec<PathBuf> = folder.into_iter().chain(files.filter(|f| f.is_dir())).map(Path::to_path_buf).collect();
+        let mut folders: Vec<PathBuf> = folder.into_iter().chain(files.filter(|f| through.is_dir(f))).map(Path::to_path_buf).collect();
         folders.extend(self.lock().folders.iter().cloned());
         folders.dedup();
         for dir in folders {
             let mut projects = Vec::new();
-            for path in candidate_files(&dir) {
+            for path in candidate_files(through, &dir) {
                 if looked.iter().any(|l| l.path == path) {
                     continue;
                 }
-                match crate::ProjectFile::read_id(&path) {
+                match crate::ProjectFile::read_id_in(through, &path) {
                     Ok(id) if id == project => return Ok(Located::Path(path, looked)),
                     Ok(id) => projects.push(id),
                     // not a project file: a folder holds other files too
@@ -344,18 +346,13 @@ enum Located {
     Store(Arc<Store>, Vec<Looked>),
 }
 
-/// The files of folder `dir` that may be projects, by name, at most [SEARCH_FILES_MAX]: a project file's name is the
+/// The files of folder `dir` of `files` that may be projects, by name, at most [SEARCH_FILES_MAX]: a project file's name is the
 /// host's, so every file is.
-fn candidate_files(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut files: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.is_file())
-        .take(SEARCH_FILES_MAX)
-        .collect();
-    files.sort();
-    files
+fn candidate_files(files: &dyn StoreFiles, dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = files.list(dir) else { return Vec::new() };
+    let mut found: Vec<PathBuf> = entries.filter_map(Result::ok).filter(|p| files.is_file(p)).take(SEARCH_FILES_MAX).collect();
+    found.sort();
+    found
 }
 
 /// How one project's references are resolved: through the open's registry, from that project's folder.
@@ -374,7 +371,7 @@ pub(crate) struct Resolver {
 impl Resolver {
     /// The resolver of the open project at `path`, the copies it lays beside it taken.
     pub(crate) fn root(registry: Arc<Registry>, path: &Path) -> Result<Arc<Self>, StoreError> {
-        if path.exists() {
+        if registry.options.files.exists(path) {
             registry.take_copies(path)?;
         }
         Ok(Arc::new(Self {
@@ -464,7 +461,8 @@ impl Resolver {
             return false;
         };
         let path = folder.join(recorded);
-        store.path().is_some_and(|p| p != path) && crate::ProjectFile::read_id(&path).is_ok_and(|id| id == store.project().id())
+        store.path().is_some_and(|p| p != path)
+            && crate::ProjectFile::read_id_in(&*self.registry.options.files, &path).is_ok_and(|id| id == store.project().id())
     }
 
     /// Open the project at `path` to read, reached through `chain`, holding only the runs `copied` when a copy.

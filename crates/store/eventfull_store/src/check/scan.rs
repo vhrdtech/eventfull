@@ -2,7 +2,6 @@
 //! writer's state slots counted after each: the entries a file holds, whatever a reader by its indexes finds.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use eventfull_core::{EntryOwned, EntryTrack, HeadSlot, ProjectId, SlotKey, SlotOwned};
@@ -14,6 +13,7 @@ use crate::check::Step;
 use crate::check::shared::SharedDefinitions;
 use crate::describe::{is_entry_key, store_key};
 use crate::error::{Refused, StoreError, fs_err, io};
+use crate::files::StoreFiles;
 use crate::project::attachments::Parts;
 use crate::project::state::STATE_TRACK;
 
@@ -87,11 +87,11 @@ pub(crate) struct Scan {
 }
 
 /// The files of the project at `path`, oldest first.
-fn files(path: &Path) -> Result<Vec<PathBuf>, StoreError> {
-    if !path.is_dir() {
+fn pieces_of(files: &dyn StoreFiles, path: &Path) -> Result<Vec<PathBuf>, StoreError> {
+    if !files.is_dir(path) {
         return Ok(vec![path.to_path_buf()]);
     }
-    Ok(ww_tape_fs::chain::piece_files(path).map_err(fs_err)?.into_iter().map(|f| f.path).collect())
+    Ok(files.pieces(path).map_err(fs_err)?.into_iter().map(|f| f.path).collect())
 }
 
 /// What the entry tracks and the state track are numbered in the chain.
@@ -115,17 +115,17 @@ struct Walk {
     unlisted: BTreeMap<u64, core::ops::Range<usize>>,
 }
 
-/// Scan the project at `path`, opened to read alone: no lock is taken.
-pub(crate) fn scan(path: &Path, told: &mut dyn FnMut(Step)) -> Result<Scan, StoreError> {
+/// Scan the project at `path` of `files`, opened to read alone: no lock is taken.
+pub(crate) fn scan(files: &dyn StoreFiles, path: &Path, told: &mut dyn FnMut(Step)) -> Result<Scan, StoreError> {
     let mut s = Scan::default();
     let mut w = Walk::default();
     let mut buf = Vec::new();
-    let paths = files(path)?;
-    let len = |p: &PathBuf| std::fs::metadata(p).map_or(0, |m| m.len());
+    let paths = pieces_of(files, path)?;
+    let len = |p: &PathBuf| files.stat(p).map_or(0, |s| s.len);
     let of = paths.iter().map(len).sum();
     let (mut read, mut say_at) = (0, 0);
     for path in &paths {
-        let file = File::open(path).map_err(io("open a project file to check it", path))?;
+        let file = files.reader(path).map_err(io("open a project file to check it", path))?;
         let mut blocks = FileBlocks::with_recovery(file, Recovery::Resync);
         // damage is a torn end until a good block comes after it
         let mut bad = Vec::new();

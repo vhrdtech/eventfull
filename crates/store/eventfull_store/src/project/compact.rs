@@ -40,6 +40,7 @@ use super::{EntryTracks, Home, ProjectInner, RunHole, chain_options, entry_block
 use crate::check::{StateRefused, Undecided, UnsureState, Verdict, check_open};
 use crate::describe::{ItemOf, is_entry_key, item_of, track_def_id};
 use crate::error::{Refused, StoreError, io};
+use crate::files::{FileSystem, StoreFiles};
 use crate::sink::RunTapes;
 use crate::sync::Guarded;
 use crate::sync::Shared;
@@ -231,7 +232,7 @@ impl ProjectInner {
     fn write_copy(&self, path: &Path, removed: Removed, entries: &[Vec<u8>]) -> Result<(), StoreError> {
         let part = crate::layout::compact_part(path);
         remove_part(path)?;
-        if let Err(e) = copy(path, &part, (self.id.to_tape(), self.options.index), removed, entries) {
+        if let Err(e) = copy(&FileSystem, path, &part, (self.id.to_tape(), self.options.index), removed, entries) {
             // the part file is never the project: a failed copy leaves the old file as it was, and a part file this
             // removal leaves is removed by the next open
             drop(std::fs::remove_file(&part));
@@ -341,7 +342,7 @@ impl ProjectInner {
         };
         mux.flush().map_err(StoreError::Mux)?;
         mux.sync().map_err(StoreError::Mux)?;
-        copy_without(path, to, self.id, self.options.index, left)
+        copy_without(&FileSystem, path, to, self.id, self.options.index, left)
     }
 
     /// Ask the host's hook of `call`, against the state of `model`: a veto, or an adjust that changes the call
@@ -421,29 +422,31 @@ pub(crate) fn remove_stream_files(files: &Path, runs: &[RunId], forget: impl Fn(
     Ok(gone)
 }
 
-/// Copy the project file of `project` at `from` into a new file at `to` without the blocks of runs `left`: every entry
+/// Copy the project file of `project` at `from` of `files` into a new file at `to` without the blocks of runs `left`: every entry
 /// kept, the facts of the runs left among them ([Store::self_contain](crate::Store::self_contain)).
 pub(crate) fn copy_without(
+    files: &dyn StoreFiles,
     from: &Path,
     to: &Path,
     project: ProjectId,
     index: ww_tape::IndexPolicy,
     left: &[RunId],
 ) -> Result<(), StoreError> {
-    copy(from, to, (project.to_tape(), index), Removed::new(left), &[])?;
+    copy(files, from, to, (project.to_tape(), index), Removed::new(left), &[])?;
     sync_parent(to)
 }
 
-/// Copy the project file at `from` into a new chain at `to` without the blocks of the runs `removed` names, then
+/// Copy the project file at `from` of `files` into a new chain at `to` without the blocks of the runs `removed` names, then
 /// `entries`; closed and synced. `owner` and `index` are the project's.
 fn copy(
+    files: &dyn StoreFiles,
     from: &Path,
     to: &Path,
     (owner, index): (OwnerId, ww_tape::IndexPolicy),
     mut removed: Removed,
     entries: &[Vec<u8>],
 ) -> Result<(), StoreError> {
-    let file = File::open(from).map_err(io("opening the project file to compact it", from))?;
+    let file = files.reader(from).map_err(io("opening the project file to compact it", from))?;
     let mut blocks = FileBlocks::new(file);
     // cut where the old file was cut, nowhere else
     let cut = CutPolicy { bytes: exact_units::Bytes::new(0), ..CutPolicy::default() };

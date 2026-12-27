@@ -65,6 +65,7 @@ impl Store {
     /// - [Refused::PieceSeq], [Refused::PieceUnclosed], [Refused::Hole], [StoreError::Read] or [StoreError::Mux] for
     ///   broken bytes.
     pub fn from_file_bytes(bytes: &[u8], options: StoreOptions, bound: MemoryBound) -> Result<Self, StoreError> {
+        options.check_writable()?;
         let registry = Registry::new(&options, Follow::OnRefresh);
         let resolver = Resolver::unplaced(Arc::clone(&registry));
         let project = ProjectFile::from_file_bytes(bytes, options.project.clone(), bound, resolver)?;

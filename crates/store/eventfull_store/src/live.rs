@@ -23,6 +23,7 @@ use ww_tape::{ByteSource, EventsDef, MAX_BLOCK_LEN, TrackDefOwned, UnitHash};
 
 use crate::describe::{Described, Seen};
 use crate::error::{ItemRule, Neighbour, Refused, StoreError, fs_err, io};
+use crate::files::StoreFiles;
 use crate::layout::open_piece;
 use crate::livelog::{LogWriter, Pending};
 use crate::notify::{Attached, Notify, TrackWaits, WaitsEnded};
@@ -79,6 +80,8 @@ pub enum PieceHome {
 /// equal.
 #[derive(Debug, Clone)]
 pub struct FolderPieces {
+    /// Where the folder lies
+    files: Arc<dyn StoreFiles>,
     dir: PathBuf,
     names: Arc<Mutex<BTreeMap<u64, PathBuf>>>,
     lives: Arc<Mutex<Vec<Weak<LiveRun>>>>,
@@ -87,9 +90,10 @@ pub struct FolderPieces {
 }
 
 impl FolderPieces {
-    /// The piece files of folder `dir`.
-    pub(crate) fn new(dir: PathBuf) -> Self {
+    /// The piece files of folder `dir` of `files`.
+    pub(crate) fn new(files: Arc<dyn StoreFiles>, dir: PathBuf) -> Self {
         Self {
+            files,
             dir,
             names: Arc::default(),
             lives: Arc::default(),
@@ -102,13 +106,18 @@ impl FolderPieces {
         &self.dir
     }
 
+    /// The piece files in the folder now, by seq.
+    pub(crate) fn listed(&self) -> Result<Vec<ww_tape_fs::chain::PieceFile>, StoreError> {
+        self.files.pieces(&self.dir).map_err(fs_err)
+    }
+
     /// The file of piece `seq`; None when the folder holds none (a piece trimmed, or not yet made).
     pub(crate) fn path_of(&self, seq: u64) -> Result<Option<PathBuf>, StoreError> {
         let mut names = self.names.held("no panic holds a folder's piece names");
         if let Some(path) = names.get(&seq) {
             return Ok(Some(path.clone()));
         }
-        let files = ww_tape_fs::chain::piece_files(&self.dir).map_err(fs_err)?;
+        let files = self.listed()?;
         names.clear();
         names.extend(files.into_iter().map(|f| (f.seq, f.path)));
         Ok(names.get(&seq).cloned())

@@ -14,10 +14,10 @@ use shrink_wrap::prelude::*;
 use ww_tape::bytes_track::ValueId;
 use ww_tape::chunk::{CHUNK_HEAD_PREFIX, ChunkHead};
 use ww_tape::{BlockKind, ByteSource, CRC_LEN, ClockNum, ItemNum, Items, TapeReader, TrackKind, TrackRepeat, TrackSpec};
-use ww_tape_fs::FileSource;
 
 use crate::describe::store_key;
 use crate::error::{RunRefused, StoreError, fs_err, io};
+use crate::files::StoreFiles;
 use crate::read::read_err;
 use crate::sources::{PieceSources, ProjectPieces};
 
@@ -49,11 +49,12 @@ fn heads_id() -> ww_tape::TrackId {
     ww_tape::track_id(store_key(HEADS_TRACK), [])
 }
 
-/// The head of track `track` of run `run`, taken from its stream file at `path`: every byte but its chunks' payloads,
+/// The head of track `track` of run `run`, taken from its stream file at `path` of `files`: every byte but its chunks' payloads,
 /// runs of zeros left out. Refused for a file with a piece not closed ([RunRefused::Unclosed]) and for a head above
 /// [HEAD_BYTES_MAX] ([RunRefused::HeadAboveMax]).
-pub(crate) fn make(run: RunId, track: TrackId, path: &Path) -> Result<TrackHeadOwned, StoreError> {
-    let reader = TapeReader::open(FileSource::open(path).map_err(fs_err)?).map_err(read_err)?;
+pub(crate) fn make(files: &dyn StoreFiles, run: RunId, track: TrackId, path: &Path) -> Result<TrackHeadOwned, StoreError> {
+    let file = files.open(path).map_err(fs_err)?;
+    let reader = TapeReader::open(&*file).map_err(read_err)?;
     let src = reader.source();
     let len = src.size().map_err(fs_err)?;
     let mut pruned = Vec::new();

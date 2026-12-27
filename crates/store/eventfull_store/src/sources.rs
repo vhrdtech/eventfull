@@ -940,6 +940,11 @@ pub(crate) fn default_open_files() -> Arc<OpenFiles> {
     OpenFiles::new(OPEN_FILES_MAX)
 }
 
+/// A set of as many files opened through `files`.
+pub(crate) fn open_files_over(files: &Arc<dyn StoreFiles>) -> Arc<OpenFiles> {
+    OpenFiles::over(Arc::clone(files), OPEN_FILES_MAX)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -11,11 +11,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use eventfull_core::{AbsorbOwned, CallOwned, ProjectId, RunId, TrackId};
 
 use crate::check::Undecided;
 use crate::error::{Refused, StoreError, io};
+use crate::files::{FileSystem, StoreFiles};
 use crate::layout::{files_dir, parse_run_name, ref_file};
 use crate::read::{ReadMode, RunReader};
 use crate::references::{MissingReferences, ReferenceError, ReferenceInfo};
@@ -98,7 +100,7 @@ impl Store {
         refuse_missing(&refs)?;
         let unsure = self.project().inner().state_checked("a transfer", self.inner.options.unsure_state)?;
         self.project().inner().copy_to(to)?;
-        copy_stream_files(&files_dir(path), &files_dir(to), |_| true)?;
+        copy_stream_files(&FileSystem, &files_dir(path), &files_dir(to), |_| true)?;
         let options = StoreOptions {
             missing_references: MissingReferences::Listed,
             ..self.inner.options.clone()
@@ -233,6 +235,7 @@ fn lay_copy(
     index: ww_tape::IndexPolicy,
 ) -> Result<(), StoreError> {
     let from = source.project().inner().one_file("a copy of a referenced project")?;
+    let files = source.files().through();
     let state = source.project().state();
     let own = |run: &RunId| source.project().data_in(*run) == Some(project);
     for run in runs {
@@ -255,11 +258,11 @@ fn lay_copy(
     if source.project().id() == project && !source.is_read_only() {
         source.project().inner().copy_without_to(&staged, &left)?;
     } else {
-        crate::project::compact::copy_without(from, &staged, project, index, &left)?;
+        crate::project::compact::copy_without(&**files, from, &staged, project, index, &left)?;
     }
-    copy_stream_files(&files_dir(from), &files_dir(&staged), |run| runs.contains(&run))?;
+    copy_stream_files(&**files, &files_dir(from), &files_dir(&staged), |run| runs.contains(&run))?;
     for run in runs {
-        check_copy(from, &staged, *run)?;
+        check_copy((files, from), &staged, *run)?;
     }
     let place_files = files_dir(place);
     remove_dir(&place_files)?;
@@ -271,22 +274,21 @@ fn lay_copy(
     crate::project::compact::sync_folder(&dir)
 }
 
-/// Copy the stream files of folder `from` whose run `take` takes into folder `to`; none when `from` isn't there.
-fn copy_stream_files(from: &Path, to: &Path, take: impl Fn(RunId) -> bool) -> Result<(), StoreError> {
-    let entries = match std::fs::read_dir(from) {
+/// Copy the stream files of folder `from` of `files` whose run `take` takes into folder `to`; none when `from` isn't there.
+fn copy_stream_files(files: &dyn StoreFiles, from: &Path, to: &Path, take: impl Fn(RunId) -> bool) -> Result<(), StoreError> {
+    let entries = match files.list(from) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(io("listing a project's stream files", from)(e)),
     };
     for entry in entries {
-        let entry = entry.map_err(io("listing a project's stream files", from))?;
-        let path = entry.path();
-        let name = entry.file_name();
+        let path = entry.map_err(io("listing a project's stream files", from))?;
+        let Some(name) = path.file_name() else { continue };
         let run = name.to_str().and_then(|n| n.get(..2 * RunId::LEN)).and_then(parse_run_name);
         match run {
-            Some(run) if path.is_file() && take(run) => {
+            Some(run) if files.is_file(&path) && take(run) => {
                 std::fs::create_dir_all(to).map_err(io("making a project's folder", to))?;
-                std::fs::copy(&path, to.join(&name)).map_err(io("copying a stream file", &path))?;
+                files.fetch(&path, &to.join(name)).map_err(io("copying a stream file", &path))?;
             }
             // the copies' folder, and files of no run
             _ => {}
@@ -295,9 +297,9 @@ fn copy_stream_files(from: &Path, to: &Path, take: impl Fn(RunId) -> bool) -> Re
     Ok(())
 }
 
-/// Refused unless every track of run `run` in the project file at `copy` hashes as in the one at `from`.
-fn check_copy(from: &Path, copy: &Path, run: RunId) -> Result<(), StoreError> {
-    let a = RunReader::open(from, run, ReadMode::Prefix)?;
+/// Refused unless every track of run `run` in the project file at `copy` hashes as in the one at `from` of `files`.
+fn check_copy((files, from): (&Arc<dyn StoreFiles>, &Path), copy: &Path, run: RunId) -> Result<(), StoreError> {
+    let a = RunReader::open_in(files, from, run, ReadMode::Prefix)?;
     let b = RunReader::open(copy, run, ReadMode::Prefix)?;
     let tracks =
         |r: &RunReader| -> BTreeSet<TrackId> { r.manifest.values().flatten().copied().chain(r.events.tracks().map(|(t, _)| t)).collect() };
@@ -313,12 +315,13 @@ fn check_copy(from: &Path, copy: &Path, run: RunId) -> Result<(), StoreError> {
 /// begin with the source's, and runs `runs` hash alike ([ReferenceError::Diverged]).
 fn same_project(source: &Store, at: &Path, project: ProjectId, runs: &BTreeSet<RunId>) -> Result<(), StoreError> {
     let from = source.project().inner().one_file("a transfer")?;
+    let files = source.files().through();
     let diverged = StoreError::Reference(ReferenceError::Diverged { project });
-    if !crate::project::entry_digests(at)?.starts_with(&crate::project::entry_digests(from)?) {
+    if !crate::project::entry_digests(&FileSystem::shared(), at)?.starts_with(&crate::project::entry_digests(files, from)?) {
         return Err(diverged);
     }
     for run in runs {
-        match check_copy(from, at, *run) {
+        match check_copy((files, from), at, *run) {
             Err(StoreError::Reference(ReferenceError::CopyHash { .. })) => return Err(diverged),
             other => other?,
         }

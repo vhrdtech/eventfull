@@ -37,6 +37,7 @@ use ww_tape_codecs::samples::SampleError as SampleColumnError;
 
 use crate::describe::{Described, Logged, Passed, TrackOwner, Wires};
 use crate::error::{CodecError, Refused, StoreError};
+use crate::files::{FileSystem, StoreFiles};
 use crate::live::{ChunkCache, ChunkKey, Dropped, OpenChunk};
 use crate::livelog::{LIVE_LOG_TRACK, LogReader, LogStep, LoggedBlocks};
 use crate::open_series::OpenSeries;
@@ -2511,11 +2512,23 @@ impl RunReader {
     /// once. A [ReadMode::Prefix] reader keeps its chunks' verdicts in the project's table, which its stores share; a
     /// [ReadMode::Salvage] reader, which takes its entries from the blocks, in a table of its own.
     pub fn open(path: &std::path::Path, run: RunId, mode: ReadMode) -> Result<Self, StoreError> {
+        Self::open_in(&FileSystem::shared(), path, run, mode)
+    }
+
+    /// [Self::open] of the project file at `path` of `files`.
+    pub(crate) fn open_in(files: &Arc<dyn StoreFiles>, path: &std::path::Path, run: RunId, mode: ReadMode) -> Result<Self, StoreError> {
         let verdicts = match mode {
-            ReadMode::Prefix => VerdictTable::of_project(path),
+            ReadMode::Prefix => VerdictTable::of_project_in(files, path),
             ReadMode::Salvage => VerdictTable::new(),
         };
-        Self::open_project(path, run, mode, (&crate::sources::default_open_files(), &ChunkCache::process()), &verdicts, false)
+        let open = crate::sources::open_files_over(files);
+        // the process's cache reads the file system
+        let cache = if files.is_file_system() {
+            ChunkCache::process()
+        } else {
+            ChunkCache::new(crate::live::CHUNK_CACHE_BYTES_DEFAULT, Arc::clone(&open))
+        };
+        Self::open_project(path, run, mode, (&open, &cache), &verdicts, false)
     }
 
     /// Read run `run` of the project file at `path`, or of the project kept in the folder at `path` as its piece
@@ -2554,7 +2567,7 @@ impl RunReader {
             ChainReader::open_indexed(ProjectPieces::File(files), mode, TrackOwner::Of(run.to_tape()), &[index])
                 .map(|r| r.with_verdicts(Arc::clone(verdicts), run, generation).with_cache(cache, (run, number)))
         };
-        let events = if path.is_dir() {
+        let events = if open.through().is_dir(path) {
             // a folder of piece files, the first ones perhaps trimmed: a reader of the run reads it as cut there
             let place = ChainPlace { run, chain: crate::write::EVENTS_CHAIN, files: verdicts.id() };
             let pieces = crate::sources::FolderChain::new(path.to_path_buf(), Arc::clone(open), Some(place))?;
@@ -2581,7 +2594,7 @@ impl RunReader {
         for c in manifest.keys() {
             let ChainRef::Stream(id) = *c else { continue };
             let file = crate::layout::stream_file(&files, run, id);
-            if !file.try_exists().unwrap_or(true) {
+            if !open.through().try_exists(&file).unwrap_or(true) {
                 missing.push(*c);
                 continue;
             }

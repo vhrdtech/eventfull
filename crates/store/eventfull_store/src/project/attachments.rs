@@ -24,14 +24,14 @@ use ww_tape::{BlockKind, ClockNum, Dimension, Items, TapeReader, TrackDefOwned, 
 use ww_tape_mux::{BytesHandle, CallError, MuxError, TapeMux};
 
 use super::blob_parts::{BLOB_PART_BYTES, BLOB_TURN_BYTES, BlobReader, ValueReader};
-use super::{Home, ProjectInner, WhenFull, Written, entry_pieces, project_track};
+use super::{Home, ProjectInner, WhenFull, Written, pieces_through, project_track};
 use crate::attachments::AttachmentLimits;
 use crate::describe::store_key;
 use crate::error::{Refused, StoreError};
 use crate::live::FolderPieces;
 use crate::read::read_err;
 use crate::sink::{RunTapes, SinkError};
-use crate::sources::{FolderChain, PieceSources, ProjectPieces, default_open_files};
+use crate::sources::{FolderChain, PieceSources, ProjectPieces, default_open_files, open_files_over};
 use crate::sync::Guarded;
 
 /// Name of the project's attachments tracks.
@@ -635,8 +635,8 @@ impl ProjectInner {
     /// The project's pieces as they are now.
     pub(super) fn pieces(&self) -> Result<ProjectPieces, StoreError> {
         match &self.home {
-            Home::File(path) => entry_pieces(path),
-            Home::Pieces(folder) => entry_pieces(folder.dir()),
+            Home::File(path) => pieces_through(path, open_files_over(&self.files)),
+            Home::Pieces(folder) => pieces_through(folder.dir(), open_files_over(&self.files)),
             Home::Memory { ring, .. } => {
                 let tapes = ring.held("no panic holds the memory project's pieces").tapes.clone();
                 super::bytes::entry_chain(&tapes).map(ProjectPieces::Memory)

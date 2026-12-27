@@ -1034,7 +1034,7 @@ impl Inner {
             runs.retain(|(run, session)| held.get(run).is_none_or(|(of, _)| of != session));
         }
         let project = self.project.inner();
-        let Some(path) = project.path().filter(|p| !runs.is_empty() && p.is_file()) else {
+        let Some(path) = project.path().filter(|p| !runs.is_empty() && self.files.through().is_file(p)) else {
             return;
         };
         let Some(index) = crate::read::project_index::index_at(path, &self.files, project.grows()) else {
