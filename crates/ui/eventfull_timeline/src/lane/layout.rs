@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use eventfull_core::RunId;
+use eventfull_core::{RunId, TrackId};
 use eventfull_store::{LaneTrack, Store, StoreError, TrackFacts, TrackShape, Tracks};
 use eventfull_time::{Clock, ClockKey, ClockMap, Tick};
 use eventfull_view::decode::{Decoders, ItemLooks, LaneDecoder, LayerDecoders};
@@ -24,10 +24,8 @@ use eventfull_view::{LaneDef, LaneMap, Orientation, ROWS_SHOWN_DEFAULT, TimeAxis
 
 use super::number;
 use super::reads::{LaneError, Readers, StateReads};
-use crate::widget::clips::{self, ClipInput, ClipLane};
-use crate::widget::list::Request;
+use crate::widget::clips::{self, ClipAsk, ClipInput, ClipLane};
 use crate::widget::pictures::Pictured;
-use crate::widget::ranges::RangeKey;
 
 /// One lane a frame asks for.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -156,13 +154,80 @@ pub(crate) enum LaneBody {
     Failed(Arc<LaneError>),
 }
 
-/// What every lane of a request is laid out with.
+/// A value range lanes share: an overlay lane's host and which of its two ranges.
+pub(crate) type RangeKey = (LaneTrack, u8);
+
+/// No sound source has a series drawn for its clips.
+static NO_WAVEFORMS: BTreeMap<TrackId, TrackId> = BTreeMap::new();
+
+/// What a frame says about every lane it lays out, lent for the layout.
+#[derive(Clone, Copy)]
+pub(crate) struct LaneFrame<'a> {
+    /// The view's reference clock, which the axis counts.
+    pub clock: &'a Clock,
+    /// Where the run ends on [Self::clock], a live run's newest tick.
+    pub end: Option<Tick>,
+    /// Pixels per point of the screen: a heat map's columns are a pixel wide.
+    pub pixels_per_point: f32,
+    /// Which way time runs.
+    pub orientation: Orientation,
+    /// The cursor, for a series lane's value at it.
+    pub cursor: Option<Tick>,
+    /// Whether event lanes lay out labels.
+    pub labels: bool,
+    /// The line height of the label font, in points.
+    pub line_px: f64,
+    /// The series lane under the pointer and the tick there (TL-131).
+    pub pointed: Option<(LaneTrack, Tick)>,
+    /// The other tracks drawn in that lane (TL-350).
+    pub pointed_beside: &'a [LaneTrack],
+    /// What decodes the items of event lanes.
+    pub decoders: &'a DecodersRef,
+    /// The selected item: its packet row is outlined.
+    pub selected: Option<(LaneTrack, u64)>,
+    /// The most points a frame of the last few moved a time on screen; 0 at rest (TL-197).
+    pub moved_px: f64,
+    /// A lane shown as its hidden layer of one run, by host (TRK-23).
+    pub instead: &'a [(LaneTrack, RunId)],
+    /// The clips of each edit track's lane (TL-163).
+    pub clips: &'a [ClipAsk],
+    /// The tracks the host handed frames for.
+    pub framed: &'a [LaneTrack],
+    /// The series drawn for a sound source's clips, by source.
+    pub waveforms: &'a BTreeMap<TrackId, TrackId>,
+}
+
+impl<'a> LaneFrame<'a> {
+    /// A still frame on `clock` with time across, its texts `line_px` high: no labels, no cursor and nothing pointed at.
+    pub(crate) fn still(clock: &'a Clock, decoders: &'a DecodersRef, line_px: f64) -> Self {
+        Self {
+            clock,
+            end: None,
+            pixels_per_point: 1.0,
+            orientation: Orientation::Horizontal,
+            cursor: None,
+            labels: false,
+            line_px,
+            pointed: None,
+            pointed_beside: &[],
+            decoders,
+            selected: None,
+            moved_px: 0.0,
+            instead: &[],
+            clips: &[],
+            framed: &[],
+            waveforms: &NO_WAVEFORMS,
+        }
+    }
+}
+
+/// What every lane of a frame is laid out with.
 pub(crate) struct Common<'a> {
     /// The view's axis.
     pub(crate) main: &'a TimeAxis,
     /// The catalogue's tracks: an icon lane binds its renderer's inputs among them.
     pub(crate) tracks: &'a Tracks,
-    pub(crate) r: &'a Request,
+    pub(crate) frame: LaneFrame<'a>,
     pub(crate) width: &'a dyn Fn(&str) -> f64,
     pub(crate) flags: &'a FlagTable,
     pub(crate) value: &'a ValueAxisState,
@@ -184,12 +249,14 @@ pub(crate) fn ease_range(
     lane.easing()
 }
 
-/// How far the run of `facts` holds its tracks' values on the track's clock, as the request's frame read it: the live
-/// edge its writer said ([Request::edges]), else the run's end the frame gives, which counts the view's clock and
+/// How far the run of `facts` holds its tracks' values on the track's clock, as the frame read it: the live
+/// edge its writer said ([Readers::edge]), else the run's end the frame gives, which counts the view's clock and
 /// serves only a lane on it (`main`). A closed run holds no further than its own end ([Readers::holds_to]): the frame's
 /// may lie as far as a later run reaches (TRK-2).
 pub(super) fn run_end(readers: &Readers<'_>, c: &Common<'_>, (facts, main): (&TrackFacts, bool)) -> Option<Tick> {
-    let frame = readers.edge(facts.run, facts.clock).or(c.r.end.filter(|_| main && facts.clock == c.r.clock.key()));
+    let frame = readers
+        .edge(facts.run, facts.clock)
+        .or(c.frame.end.filter(|_| main && facts.clock == c.frame.clock.key()));
     if facts.live {
         return frame;
     }
@@ -203,11 +270,11 @@ pub(super) fn run_end(readers: &Readers<'_>, c: &Common<'_>, (facts, main): (&Tr
 const ALONE_LAYOUTS_MAX: usize = 4096;
 
 /// The lane of `facts` alone along the axis `main`, `across_px` thick, for a picture of its track: its marks as glyphs, its
-/// channels in one lane, its bins built whole. `r` has the decoders and the font; `width` measures its texts.
+/// channels in one lane, its bins built whole. `width` measures its texts.
 pub(crate) fn lay_out_alone(
     store: &Store,
     readers: &mut Readers,
-    (r, main, tracks): (&Request, &TimeAxis, &Tracks),
+    (frame, main, tracks): (LaneFrame<'_>, &TimeAxis, &Tracks),
     (facts, across_px): (&TrackFacts, f32),
     width: &dyn Fn(&str) -> f64,
 ) -> Result<LaneBody, LaneError> {
@@ -221,7 +288,7 @@ pub(crate) fn lay_out_alone(
     let common = Common {
         main,
         tracks,
-        r,
+        frame,
         width,
         flags: &FlagTable::default(),
         value: &ValueAxisState::default(),
@@ -265,9 +332,9 @@ pub(crate) fn lay_out_lane(
     }
     let described = readers.described(store, facts.run)?;
     let clock = described.clocks.values().find(|k| k.key() == facts.clock).ok_or(LaneError::NoClock)?;
-    let pinned = ask.track.run.or_else(|| c.r.instead.iter().find(|(t, _)| *t == ask.track).map(|(_, run)| *run));
+    let pinned = ask.track.run.or_else(|| c.frame.instead.iter().find(|(t, _)| *t == ask.track).map(|(_, run)| *run));
     if let Some(run) = pinned {
-        let through = map?.map(|m| LaneMap { map: m, axis_clock: &c.r.clock });
+        let through = map?.map(|m| LaneMap { map: m, axis_clock: c.frame.clock });
         return lay_out_peek(store, readers, (c, axis, clock, through), (facts, across_px, ask), (body, run));
     }
     if ask.pictures {
@@ -279,24 +346,25 @@ pub(crate) fn lay_out_lane(
         return Ok(());
     }
     let states = def.is_some_and(|d| d.repeat.state().is_some());
-    if ask.form == LaneForm::Icons && def.is_some_and(|d| IconTrack::drawable(d) && icons_fit(&c.r.decoders.0, facts, IconTrack::of_def(d)))
+    if ask.form == LaneForm::Icons
+        && def.is_some_and(|d| IconTrack::drawable(d) && icons_fit(&c.frame.decoders.0, facts, IconTrack::of_def(d)))
     {
         return lay_out_icons(store, readers, (c, axis, clock), (facts, across_px, value), body);
     }
     match facts.kind {
-        TrackShape::Events { .. } if c.r.orientation == Orientation::Vertical && packets(store, readers, (c, facts), ask.look)? => {
+        TrackShape::Events { .. } if c.frame.orientation == Orientation::Vertical && packets(store, readers, (c, facts), ask.look)? => {
             around_damage(readers, facts.lane(), |readers| {
                 lay_out_packets(store, readers, (c, axis, clock), (facts, across_px, ask), (&mut *body, &mut *bins, &mut *budget))
             })
         }
         TrackShape::Events { .. } if states => {
-            let through = map?.map(|m| LaneMap { map: m, axis_clock: &c.r.clock });
+            let through = map?.map(|m| LaneMap { map: m, axis_clock: c.frame.clock });
             around_damage(readers, facts.lane(), |readers| {
                 lay_out_states(store, readers, (c, axis, clock, through), (facts, across_px, ask.digits), &mut *body)
             })
         }
         TrackShape::Events { .. } => {
-            let through = map?.map(|m| LaneMap { map: m, axis_clock: &c.r.clock });
+            let through = map?.map(|m| LaneMap { map: m, axis_clock: c.frame.clock });
             around_damage(readers, facts.lane(), |readers| {
                 lay_out_events(
                     store,
@@ -316,11 +384,11 @@ pub(crate) fn lay_out_lane(
             };
             // the cursor and the pointer's tick count the view's clock, which a lane on a clock of its own cannot read
             let main = core::ptr::eq(axis, c.main);
-            let cursor = c.r.cursor.filter(|_| main);
-            let reads = |t: LaneTrack| t == facts.lane() || c.r.pointed_beside.contains(&facts.lane());
-            let hover = c.r.pointed.filter(|(t, _)| main && reads(*t)).map(|(_, tick)| tick);
+            let cursor = c.frame.cursor.filter(|_| main);
+            let reads = |t: LaneTrack| t == facts.lane() || c.frame.pointed_beside.contains(&facts.lane());
+            let hover = c.frame.pointed.filter(|(t, _)| main && reads(*t)).map(|(_, tick)| tick);
             // the host's look of the track: its channels' names, unit, how they share the lane, its value scale
-            let look = c.r.decoders.0.series_look(&facts.label);
+            let look = c.frame.decoders.0.series_look(&facts.label);
             let own = ValueAxisState {
                 auto: ask.auto,
                 symmetric: ask.symmetric,
@@ -336,8 +404,8 @@ pub(crate) fn lay_out_lane(
                 end: run_end(readers, c, (facts, main)),
                 axis,
                 clock,
-                map: map?.map(|m| LaneMap { map: m, axis_clock: &c.r.clock }),
-                orientation: c.r.orientation,
+                map: map?.map(|m| LaneMap { map: m, axis_clock: c.frame.clock }),
+                orientation: c.frame.orientation,
                 across_px,
                 channels: match (value, ask.channels, look.as_ref()) {
                     (Some(_), _, _) => Channels::Overlay,
@@ -353,7 +421,7 @@ pub(crate) fn lay_out_lane(
                 wrap: look.as_ref().and_then(|l| l.wrap),
             };
             readers.series(store, facts, &input, lane)?;
-            lane.hide_moving_dots(c.r.moved_px);
+            lane.hide_moving_dots(c.frame.moved_px);
             lane.mean = look.as_ref().map_or_else(Default::default, |l| l.mean);
             Ok(())
         }
@@ -367,11 +435,11 @@ pub(crate) fn lay_out_lane(
             let input = HeatmapLaneInput {
                 axis,
                 clock,
-                map: map?.map(|m| LaneMap { map: m, axis_clock: &c.r.clock }),
-                orientation: c.r.orientation,
+                map: map?.map(|m| LaneMap { map: m, axis_clock: c.frame.clock }),
+                orientation: c.frame.orientation,
                 direction: ask.direction,
                 across_px,
-                pixels_per_point: c.r.pixels_per_point,
+                pixels_per_point: c.frame.pixels_per_point,
                 budget: HeatmapBudget::default(),
                 floor: ask.floor,
             };
@@ -380,8 +448,8 @@ pub(crate) fn lay_out_lane(
     }
 }
 
-/// Lays out the lane of `facts`, an edit track, `across_px` thick, into `body` (TL-163): what each of its clips on the
-/// request's list shows. Its clips are on the view's clock, so a lane on another axis shows none.
+/// Lays out the lane of `facts`, an edit track, `across_px` thick, into `body` (TL-163): what each of its clips in the
+/// frame shows. Its clips are on the view's clock, so a lane on another axis shows none.
 fn lay_out_clips(
     store: &Store,
     readers: &mut Readers,
@@ -396,17 +464,22 @@ fn lay_out_clips(
         unreachable!("set to a clip lane above")
     };
     let main = core::ptr::eq(axis, c.main);
-    let clips = c.r.clips.iter().find(|(t, _)| *t == facts.lane() && main).map_or(&[][..], |(_, l)| l.as_slice());
+    let clips = c
+        .frame
+        .clips
+        .iter()
+        .find(|(t, _)| *t == facts.lane() && main)
+        .map_or(&[][..], |(_, l)| l.as_slice());
     let input = ClipInput {
         axis,
-        view: &c.r.clock,
+        view: c.frame.clock,
         tracks: c.tracks,
-        framed: &c.r.framed,
-        waveforms: &c.r.waveforms,
+        framed: c.frame.framed,
+        waveforms: c.frame.waveforms,
         across_px,
-        orientation: c.r.orientation,
+        orientation: c.frame.orientation,
         budget: c.series,
-        decoders: &c.r.decoders.0,
+        decoders: &c.frame.decoders.0,
     };
     clips::lay_out(store, readers, &input, clips, lane);
 }
@@ -452,7 +525,7 @@ pub(crate) fn lay_out_icon_row(
 }
 
 /// Lays out the icon lane of `facts`, a series or an events track, `across_px` thick, into `body` (TL-162, TL-203): its renderer
-/// the one the request's decoders give it, a series on the shared range `value` read on that range.
+/// the one the frame's decoders give it, a series on the shared range `value` read on that range.
 fn lay_out_icons(
     store: &Store,
     readers: &mut Readers,
@@ -468,7 +541,7 @@ fn lay_out_icons(
     };
     // the cursor counts the view's clock, which a lane on a clock of its own cannot read
     let main = core::ptr::eq(axis, c.main);
-    let decoders = &c.r.decoders.0;
+    let decoders = &c.frame.decoders.0;
     let described = readers.described(store, facts.run)?;
     let def = described.track_by_id(facts.id).ok_or(LaneError::NotReadable)?;
     let mut track = icon_track(decoders, facts, IconTrack::of_def(def));
@@ -479,7 +552,7 @@ fn lay_out_icons(
     let renderer = Arc::clone(decoders.icon_renderer(&track));
     let inputs = bind_inputs(store, readers, (c.tracks, decoders), facts, renderer.inputs());
     track.inputs = inputs.iter().map(|(t, _)| t.clone()).collect();
-    let cursor = c.r.cursor.filter(|_| main);
+    let cursor = c.frame.cursor.filter(|_| main);
     let input = IconLaneInput {
         axis,
         clock,
@@ -595,7 +668,7 @@ pub(crate) fn packets(
         LaneLook::Packets => true,
         LaneLook::Glyphs => false,
         LaneLook::Auto | LaneLook::Unknown(_) => {
-            LayerDecoders::Each(&readers.decoders(store, facts, (&c.r.decoders.0, Digits::DEFAULT))?).packets()
+            LayerDecoders::Each(&readers.decoders(store, facts, (&c.frame.decoders.0, Digits::DEFAULT))?).packets()
         }
     })
 }
@@ -616,10 +689,10 @@ fn lay_out_packets(
     let LaneBody::Packets(lane) = body else {
         unreachable!("set to a packet lane above")
     };
-    let decoders = readers.decoders(store, facts, (&c.r.decoders.0, digits))?;
+    let decoders = readers.decoders(store, facts, (&c.frame.decoders.0, digits))?;
     let runs = bins.entry(facts.lane()).or_default().sync(
         readers.layer_runs(facts),
-        (&c.r.decoders.0, digits, LayerDecoders::Each(&decoders).fault().is_some()),
+        (&c.frame.decoders.0, digits, LayerDecoders::Each(&decoders).fault().is_some()),
     );
     let reads = readers.reads(store, facts)?;
     let input = PacketLaneInput {
@@ -630,7 +703,7 @@ fn lay_out_packets(
         scale: ask.scale,
         rows,
         width: c.width,
-        selected: c.r.selected.filter(|(t, _)| *t == facts.lane()).map(|(_, o)| o),
+        selected: c.frame.selected.filter(|(t, _)| *t == facts.lane()).map(|(_, o)| o),
     };
     let caches = bins.entry(facts.lane()).or_default().caches(runs, *budget);
     let laid = eventfull_view::packets::layout_layers_into(reads, &input, &*decoders, caches, lane);
@@ -692,10 +765,10 @@ fn lay_out_events(
     let LaneBody::Events(lane) = body else {
         unreachable!("set to an event lane above")
     };
-    let decoders = readers.decoders(store, facts, (&c.r.decoders.0, digits))?;
+    let decoders = readers.decoders(store, facts, (&c.frame.decoders.0, digits))?;
     let runs = bins.entry(facts.lane()).or_default().sync(
         readers.layer_runs(facts),
-        (&c.r.decoders.0, digits, LayerDecoders::Each(&decoders).fault().is_some()),
+        (&c.frame.decoders.0, digits, LayerDecoders::Each(&decoders).fault().is_some()),
     );
     let edge = readers.edge(facts.run, facts.clock).filter(|_| facts.live);
     let (reads, holes) = readers.reads_with_holes(store, facts)?;
@@ -719,14 +792,14 @@ fn lay_out_events(
         axis,
         clock,
         map,
-        orientation: c.r.orientation,
+        orientation: c.frame.orientation,
         across_px,
         flags: LayerDecoders::Each(&decoders).flags().unwrap_or(c.flags),
         glyph: ask.glyph,
         scale: ask.scale,
-        labels: c.r.labels,
+        labels: c.frame.labels,
         width: c.width,
-        line_px: c.r.font.1,
+        line_px: c.frame.line_px,
         look: &look,
         shown_at: moved.then_some(&shown_at as &dyn Fn(u64) -> Option<Tick>),
         explain: false,
@@ -792,14 +865,14 @@ fn lay_out_peek(
         axis,
         clock,
         map,
-        orientation: c.r.orientation,
+        orientation: c.frame.orientation,
         across_px,
         flags: c.flags,
         glyph: ask.glyph,
         scale: ask.scale,
         labels: false,
         width: c.width,
-        line_px: c.r.font.1,
+        line_px: c.frame.line_px,
         look: &look,
         shown_at: None,
         explain: false,
@@ -838,7 +911,7 @@ fn lay_out_states(
     let LaneBody::Events(lane) = body else {
         unreachable!("set to an event lane above")
     };
-    let decoders = readers.decoders(store, facts, (&c.r.decoders.0, digits))?;
+    let decoders = readers.decoders(store, facts, (&c.frame.decoders.0, digits))?;
     let end = run_end(readers, c, (facts, core::ptr::eq(axis, c.main)));
     let StateReads { layers: reads, holes, unknown } = readers.state_reads(store, facts)?;
     let lane_decoder = LaneDecoder::new(&*decoders, reads);
@@ -851,9 +924,9 @@ fn lay_out_states(
         clock,
         map,
         across_px,
-        labels: c.r.labels,
+        labels: c.frame.labels,
         width: c.width,
-        line_px: c.r.font.1,
+        line_px: c.frame.line_px,
         look: &look,
         category: &category,
         end,
@@ -896,7 +969,7 @@ pub(crate) struct LayerBins {
 }
 
 impl LayerBins {
-    /// Takes the runs of the lane's layers, in order, and the decoders of the request with the lane's digits: a cache
+    /// Takes the runs of the lane's layers, in order, and the decoders of the frame with the lane's digits: a cache
     /// whose layer's run changed is emptied, one per layer kept; the looks are let go when any layer's run, the
     /// decoders or the digits changed, or what shows the items `failed`. Answers how many layers there are.
     pub(crate) fn sync(&mut self, runs: impl Iterator<Item = RunId>, (decoders, digits, failed): (&Arc<Decoders>, Digits, bool)) -> usize {

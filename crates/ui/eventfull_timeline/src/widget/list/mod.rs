@@ -39,14 +39,14 @@ use super::clips::ClipAsk;
 use super::convert::{self, ConvertAsk, Converted};
 use super::hovered::{HoverAsk, HoverAt, HoverAxis, Hovered, hover, place_of};
 use super::quiet::Quiet;
-use super::ranges::{RangeKey, share_ranges, share_shown};
+use super::ranges::{share_ranges, share_shown};
 use super::settings::SnapAsk;
 use super::splits::{HeldNumbers, Splits, graphs_of};
 use super::tape::{self, TapeFinder};
 use super::unrecorded::{UnrecordedScratch, unrecorded};
 use crate::lane::glyphs::Glyphs;
 use crate::lane::layout::{
-    Built, Common, DecodersRef, LaneAsk, LaneBody, LayerBins, ease_range, icons_fit, lay_out_icon_row, lay_out_lane, packets,
+    Built, Common, DecodersRef, LaneAsk, LaneBody, LayerBins, RangeKey, ease_range, icons_fit, lay_out_icon_row, lay_out_lane, packets,
 };
 use crate::lane::reads::{Edge, LaneError, Readers, Runs};
 use crate::lane::routes::Routes;
@@ -722,7 +722,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     let common = Common {
         main: axis,
         tracks,
-        r,
+        frame: r.frame(),
         width: &width,
         flags: &FlagTable::default(),
         value: &ValueAxisState::default(),
@@ -731,7 +731,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     list.lane_times.clear();
     let started = Instant::now();
     // what the lanes' own builds spent is not spent again by the list
-    budget = budget.saturating_sub(build_bins(store, readers, (&common, own, routes), (bins, budget, number)));
+    budget = budget.saturating_sub(build_bins(store, readers, (&common, &r.lanes), (own, routes), (bins, budget, number)));
     list.bins_took = started.elapsed();
     share_shown(&r.lanes, ranges, |ask, shown| {
         let Some(facts) = tracks.get(ask.track).filter(|f| matches!(f.kind, TrackShape::Series { .. })) else {
@@ -1036,7 +1036,7 @@ impl BinsJob<'_, '_> {
     }
 }
 
-/// Builds the bins of the glyph and packet lanes the request asks for that do not hold them: lanes new to the list,
+/// Builds the bins of the glyph and packet lanes `asks` that do not hold them: lanes new to the list,
 /// back in it, or at another scale. Each such lane's bins are built on a thread of rayon's pool, the lanes taken by
 /// work stealing, each within `budget`, and the frame goes on when all are done. Answers what they spent.
 ///
@@ -1045,11 +1045,12 @@ impl BinsJob<'_, '_> {
 fn build_bins(
     store: &Store,
     readers: &mut Readers,
-    (c, own, routes): (&Common<'_>, &[OwnAxis], &mut Routes),
+    (c, asks): (&Common<'_>, &[LaneAsk]),
+    (own, routes): (&[OwnAxis], &mut Routes),
     (bins, budget, list): (&mut BTreeMap<LaneTrack, LayerBins>, u64, u64),
 ) -> u64 {
     let mut cold: Vec<ColdLane<'_>> = Vec::new();
-    for ask in &c.r.lanes {
+    for ask in asks {
         let Some(facts) = c.tracks.get(ask.track) else { continue };
         let axis = match ask.clock {
             None => Some(c.main),
@@ -1061,7 +1062,7 @@ fn build_bins(
         let lane = bins.entry(facts.lane()).or_default();
         // whether the decoders gave up is told by the lane's own layout; warming keeps what it said
         let failed = lane.failed;
-        lane.sync(readers.layer_runs(facts), (&c.r.decoders.0, ask.digits, failed));
+        lane.sync(readers.layer_runs(facts), (&c.frame.decoders.0, ask.digits, failed));
         let now = Built { s_per_px: axis.s_per_px(), list };
         let warm = lane.built.is_some_and(|b| b.s_per_px == now.s_per_px && b.list + 1 >= list);
         lane.built = Some(now);
@@ -1072,7 +1073,7 @@ fn build_bins(
             continue;
         };
         // a lane of the view's group on another clock builds its bins through its route, as its layout reads them
-        let to = if ask.clock.is_none() { c.r.clock.key() } else { facts.clock };
+        let to = if ask.clock.is_none() { c.frame.clock.key() } else { facts.clock };
         let Ok(map) = routes.get(c.tracks.clock_graph(), facts.run, facts.clock, to) else {
             continue;
         };
@@ -1081,7 +1082,7 @@ fn build_bins(
             axis,
             described,
             clock: facts.clock,
-            map: map.map(|m| (Arc::clone(m), &c.r.clock)),
+            map: map.map(|m| (Arc::clone(m), c.frame.clock)),
             across_px: f64::from(ask.across_px),
             kind,
         });
@@ -1108,7 +1109,7 @@ fn build_bins(
             lane: cold,
             layers,
             caches,
-            orientation: c.r.orientation,
+            orientation: c.frame.orientation,
             pending: true,
         };
         jobs.push((job, built));
@@ -1140,7 +1141,7 @@ fn bins_of(
     if ask.form == LaneForm::Icons && def.is_some_and(IconTrack::drawable) {
         return Ok(None);
     }
-    if c.r.orientation == Orientation::Vertical && packets(store, readers, (c, facts), ask.look)? {
+    if c.frame.orientation == Orientation::Vertical && packets(store, readers, (c, facts), ask.look)? {
         return Ok(Some(BinsLane::Rows(ask.rows)));
     }
     Ok(def.is_none_or(|d| d.repeat.state().is_none()).then_some(BinsLane::Glyphs))

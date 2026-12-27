@@ -1,13 +1,10 @@
 //! The value ranges lanes share: an overlay's series on one range, by the rules of its lanes (TL-45, TL-308).
 
-use eventfull_store::{LaneTrack, Store, Tracks};
+use eventfull_store::{Store, Tracks};
 use eventfull_view::series::{Extents, RangeRule, ValueAxisState};
 
-use crate::lane::layout::LaneAsk;
+use crate::lane::layout::{LaneAsk, RangeKey};
 use crate::lane::reads::Readers;
-
-/// A shared value range of a request: an overlay lane's host and which of its two ranges.
-pub(crate) type RangeKey = (LaneTrack, u8);
 
 /// Holds each value range the lanes `asks` share at the bounds of its first lane defined with some
 /// ([RangeRule::Bounds]): every lane on the range follows that rule. A range follows the window as its first lane that

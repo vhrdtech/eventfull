@@ -8,7 +8,7 @@ use eventfull_time::Clock;
 use eventfull_view::{IdleMode, Orientation, Spans, Window};
 
 use super::list::{FoldingRef, Request};
-use crate::lane::layout::DecodersRef;
+use crate::lane::layout::{DecodersRef, LaneFrame};
 
 impl Request {
     /// No lanes yet, `window` on `clock` with the idle stretches `folding` folded as `idle` says, time across.
@@ -47,6 +47,28 @@ impl Request {
             moved_px: 0.0,
             instead: Vec::new(),
             computed: Vec::new(),
+        }
+    }
+
+    /// What each of its lanes is laid out with.
+    pub(super) fn frame(&self) -> LaneFrame<'_> {
+        LaneFrame {
+            clock: &self.clock,
+            end: self.end,
+            pixels_per_point: self.pixels_per_point,
+            orientation: self.orientation,
+            cursor: self.cursor,
+            labels: self.labels,
+            line_px: self.font.1,
+            pointed: self.pointed,
+            pointed_beside: &self.pointed_beside,
+            decoders: &self.decoders,
+            selected: self.selected,
+            moved_px: self.moved_px,
+            instead: &self.instead,
+            clips: &self.clips,
+            framed: &self.framed,
+            waveforms: &self.waveforms,
         }
     }
 }
