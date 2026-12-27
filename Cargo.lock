@@ -3582,6 +3582,7 @@ dependencies = [
  "eventfull_core",
  "eventfull_datagen",
  "eventfull_look",
+ "eventfull_store",
  "eventfull_testalloc",
  "eventfull_testfork",
  "eventfull_time",

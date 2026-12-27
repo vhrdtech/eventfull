@@ -24,6 +24,11 @@ use ww_tape_fs::follow::{ChainFollower, FollowError, FollowFrom, FollowOptions};
 use ww_tape_fs::mapped::{MapError, MappedTape};
 use ww_tape_fs::{FileSource, FsError};
 
+#[cfg(feature = "fakes")]
+mod moved;
+#[cfg(feature = "fakes")]
+pub use moved::MovedFiles;
+
 /// The paths of a folder, each read as it is asked for.
 pub type Listing<'a> = Box<dyn Iterator<Item = io::Result<PathBuf>> + 'a>;
 

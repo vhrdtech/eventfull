@@ -92,6 +92,7 @@ mod stale_reads;
 mod state_gaps;
 mod state_ordinals;
 mod store;
+mod store_files;
 mod straighten;
 mod taken_marks;
 mod threads;

@@ -95,6 +95,8 @@ pub use contain::Contained;
 pub use describe::{Described, TrackOwner};
 pub use error::{BlockWriteError, CodecError, ItemRule, KeyedRefused, Neighbour, Refused, RepeatRefused, RunRefused, StoreError};
 pub use events::EventsWriter;
+#[cfg(feature = "fakes")]
+pub use files::MovedFiles;
 pub use files::{FileId, FileKind, FileStat, FileSystem, Listing, StoreFile, StoreFiles, Volume};
 pub use grid_tiles::GridTiles;
 pub use grid_writer::{GridValue, GridWriter};
