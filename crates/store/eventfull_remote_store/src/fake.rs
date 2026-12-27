@@ -36,6 +36,10 @@ struct State {
     generation: u64,
     down: bool,
     shut: bool,
+    /// Requests that pass the shut gate
+    passes: usize,
+    /// Parts of the names of files whose requests pass the shut gate
+    passing: Vec<String>,
     given: Vec<(String, Range<u64>)>,
     /// Asked for and not given yet: they stay while the gate is shut
     waiting: Vec<(String, Range<u64>)>,
@@ -98,7 +102,20 @@ impl FakeHome {
 
     /// Bytes asked for wait from now on, until [Self::open_gate]. The files are listed as ever.
     pub fn shut(&self) {
-        self.change(|s| s.shut = true);
+        self.change(|s| {
+            (s.shut, s.passes) = (true, 0);
+            s.passing.clear();
+        });
+    }
+
+    /// Lets `count` more requests through the shut gate: those that wait, or the next ones.
+    pub fn let_through(&self, count: usize) {
+        self.change(|s| s.passes += count);
+    }
+
+    /// Lets through the shut gate what is asked for of files with `part` in their name.
+    pub fn let_files_through(&self, part: &str) {
+        self.change(|s| s.passing.push(part.to_owned()));
     }
 
     /// Bytes come again. A test opens the gate before it ends.
@@ -192,8 +209,12 @@ impl Transport for FakeHome {
     fn fetch(&self, name: &str, generation: &Generation, range: Range<u64>, out: &mut Vec<u8>) -> Result<(), TransportError> {
         let asked = (name.to_owned(), range.clone());
         self.change(|s| s.waiting.push(asked.clone()));
-        let waited = self.0.1.wait_while(self.lock(), |s| s.shut && !s.down);
+        let is_passing = |s: &State| s.passing.iter().any(|part| name.contains(part.as_str()));
+        let waited = self.0.1.wait_while(self.lock(), |s| s.shut && s.passes == 0 && !is_passing(s) && !s.down);
         let mut state = waited.unwrap_or_else(PoisonError::into_inner);
+        if state.shut && !is_passing(&state) {
+            state.passes = state.passes.saturating_sub(1);
+        }
         if let Some(at) = state.waiting.iter().position(|w| *w == asked) {
             state.waiting.remove(at);
         }

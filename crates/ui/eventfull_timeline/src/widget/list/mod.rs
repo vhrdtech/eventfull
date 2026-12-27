@@ -19,7 +19,9 @@ use web_time::Instant;
 use egui::{Context, FontId};
 use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_store::LaneTrack;
-use eventfull_store::{Apart, Catalogue, FieldFacts, LayerPlace, Missed, ReadView, Store, Subscription, TrackFacts, TrackShape, Tracks};
+use eventfull_store::{
+    Apart, Came, Catalogue, FieldFacts, LayerPlace, Missed, ReadView, RunOpener, Store, Subscription, TrackFacts, TrackShape, Tracks,
+};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, Tick, TickSpan};
 use eventfull_view::decode::{Decoders, LayerDecoders};
 use eventfull_view::events::{BinCache, CountScale, EventLaneInput, EventLayer, FlagTable, GroupGlyph};
@@ -34,7 +36,7 @@ use eventfull_view::{
     IdleMode, LaneEdges, LaneMap, LayoutOwned, NO_SPANS, Orientation, Spans, TimeAxis, ViewState, Viewport, Window, WindowError,
 };
 
-use self::away::{AwayLane, RemoteLane, Remotes};
+use self::away::{AwayLane, RemoteLane, Remotes, Waits};
 use super::applies::LaneKind;
 use super::clips::ClipAsk;
 use super::convert::{self, ConvertAsk, Converted};
@@ -381,9 +383,9 @@ self_cell::self_cell!(
     }
 );
 
-/// The runs `tracks` name, opened, with no read yet; `pinned` names a hidden layer's run a lane peeks at (TRK-23).
-fn open(store: &Store, tracks: &Tracks, pinned: &BTreeSet<RunId>) -> Epoch {
-    Epoch::new(Runs::open(store, tracks, pinned), |runs| Readers::new(runs))
+/// An epoch with no run open.
+fn nothing_open() -> Epoch {
+    Epoch::new(Runs::default(), |runs| Readers::new(runs))
 }
 
 /// The layout of a timeline's draw lists, kept across frames.
@@ -435,26 +437,42 @@ pub(crate) struct ListLayout {
     lists: u64,
     /// The origin of the caches' time.
     started: Instant,
-    /// What the frame reads for beside its lanes: heads, cards, the overview, the tape. A read of it never waits.
-    reads: ReadView,
-    /// What is kept of each lane laid out over files of another PC; empty over files of this PC.
+    /// What the frame reads for beside its lanes: heads, cards, the overview, the tape. A read of it never waits, and its
+    /// opener opens the runs, on threads of the store where there is much to open (CORE-250).
+    reads: FrameReads,
+    /// What is kept of each lane laid out over files of another PC, or while runs are being opened; else empty.
     remotes: Remotes,
-    /// The worst answer a read got from another PC since the runs were opened: they are opened again when bytes come.
+    /// The worst that a read lacked since [Self::came]: the lanes read again once some of it came.
     missed: Option<Missed>,
-    /// What had come from the other PC when the runs were opened.
     came: Came,
+    /// The worst that opening the epoch's runs lacked, and what had come before: they are taken again once some of it came.
+    runs_missed: (Option<Missed>, Came),
 }
 
-/// How far the bytes of another PC have come: another value says a read that lacked some may go on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Came {
-    arrivals: u64,
-    linked: bool,
+/// What a frame reads for, in which no read waits and no run is opened that takes long.
+#[derive(Clone)]
+pub(crate) struct FrameReads {
+    view: ReadView,
+    opener: RunOpener,
 }
 
-impl Came {
-    pub(crate) fn of(store: &Store) -> Self {
-        Self { arrivals: store.arrivals(), linked: store.link_error().is_none() }
+impl FrameReads {
+    pub(crate) fn new(store: &Store) -> Self {
+        Self { view: ReadView::new(), opener: store.run_opener() }
+    }
+
+    /// What opens the runs of the frame.
+    pub(crate) fn opener(&self) -> &RunOpener {
+        &self.opener
+    }
+
+    /// [ReadView::take_missed] of the reads made here.
+    pub(crate) fn take_missed(&self) -> Option<Missed> {
+        self.view.take_missed()
+    }
+
+    pub(crate) fn read<R>(&self, f: impl FnOnce() -> R) -> R {
+        self.view.read(|| self.opener.read(f))
     }
 }
 
@@ -472,8 +490,7 @@ impl ListLayout {
         });
         let catalogue = Catalogue::new();
         let pinned = BTreeSet::new();
-        let reads = ReadView::new();
-        let epoch = reads.read(|| open(store, catalogue.tracks(), &pinned));
+        let came = store.came();
         Self {
             ctx: ctx.clone(),
             waker,
@@ -482,7 +499,7 @@ impl ListLayout {
             changes: 0,
             catalogue,
             splits: Splits::default(),
-            epoch,
+            epoch: nothing_open(),
             pinned,
             pins_changed: false,
             laid: None,
@@ -500,10 +517,12 @@ impl ListLayout {
             around: options.around_layout,
             lists: 0,
             started: Instant::now(),
-            reads,
+            reads: FrameReads::new(store),
             remotes: Remotes::default(),
             missed: None,
-            came: Came::of(store),
+            came,
+            // the first look opens them
+            runs_missed: (None, came),
         }
     }
 
@@ -547,14 +566,22 @@ impl ListLayout {
     /// Takes in what the store changed since the last look: new items and samples of the runs being written, the
     /// catalogue's tracks, and the runs opened anew when their files or the puts moved. `list` takes the tracks.
     pub(crate) fn follow(&mut self, store: &Store, list: &mut DrawList) {
+        self.reads().read(|| self.follow_in(store, list));
+    }
+
+    /// [Self::follow], no read of it waiting.
+    fn follow_in(&mut self, store: &Store, list: &mut DrawList) {
         if self.changed.swap(false, Ordering::AcqRel) {
             self.stale = true;
             self.changes += 1;
             let changes = self.sub.take();
-            let came = Came::of(store);
+            let came = store.came();
+            self.reads.opener.begin();
             self.missed = self.missed.max(self.reads.take_missed());
             // what a read made of bytes that were not here is not kept once some came
-            let again = self.missed.is_some() && came != self.came;
+            let again = self.came.may_read_on(came, self.missed);
+            let (runs_missed, runs_came) = self.runs_missed;
+            let runs_again = runs_came.may_read_on(came, runs_missed);
             if again {
                 (self.missed, self.came) = (None, came);
                 self.tape.again();
@@ -566,12 +593,17 @@ impl ListLayout {
             // a failed snapshot leaves the catalogue as it was; the next change tries again
             let moved = self.catalogue.refresh(store, &changes).unwrap_or(false);
             self.tape.changed(moved, &changes);
-            if moved || self.epoch.borrow_owner().touched(&changes) || self.pins_changed || again {
-                // what the epoch read is let go before the runs are opened again
-                self.epoch = Epoch::new(Runs::default(), |runs| Readers::new(runs));
-                self.epoch = open(store, self.catalogue.tracks(), &self.pinned);
-                self.pins_changed = false;
-                self.quiet.changed();
+            let touched = moved || self.epoch.borrow_owner().touched(&changes) || self.pins_changed;
+            if touched {
+                self.reads.opener.renew();
+            }
+            if touched || runs_again {
+                self.missed = self.missed.max(self.reads.take_missed());
+                self.open_runs(store, touched);
+                self.runs_missed = (self.reads.take_missed(), came);
+                self.reads.opener.let_go();
+            } else if again {
+                self.renew_readers();
             }
         }
         let Self { epoch, catalogue, splits, .. } = self;
@@ -589,9 +621,34 @@ impl ListLayout {
         }
     }
 
+    /// Takes the runs of the catalogue's tracks into a new epoch: those open are taken as they are, unless their files
+    /// changed. The runs being written are read on from where they were, unless the project was `touched`.
+    fn open_runs(&mut self, store: &Store, touched: bool) {
+        let followed = self.epoch.with_dependent_mut(|_, readers| readers.take_followed());
+        // what the epoch read is let go before the runs are opened again
+        self.epoch = nothing_open();
+        let runs = Runs::open(store, self.catalogue.tracks(), &self.pinned);
+        self.epoch = Epoch::new(runs, |runs| {
+            if touched {
+                Readers::new(runs)
+            } else {
+                Readers::with_followed(runs, followed)
+            }
+        });
+        self.pins_changed = false;
+        self.quiet.changed();
+    }
+
+    /// Has the lanes read again over the runs that are open.
+    fn renew_readers(&mut self) {
+        let mut was = core::mem::replace(&mut self.epoch, nothing_open());
+        let followed = was.with_dependent_mut(|_, readers| readers.take_followed());
+        self.epoch = Epoch::new(was.into_owner(), |runs| Readers::with_followed(runs, followed));
+    }
+
     /// What the frame reads for beside its lanes.
-    pub(crate) fn reads(&self) -> &ReadView {
-        &self.reads
+    pub(crate) fn reads(&self) -> FrameReads {
+        self.reads.clone()
     }
 
     /// How many changes of the store were taken in: what was read at another count may be old.
@@ -655,7 +712,16 @@ impl ListLayout {
             remotes,
             ..
         } = self;
-        let remote = !store.is_file_system();
+        let waits = self
+            .catalogue
+            .missed()
+            .max(self.runs_missed.0)
+            .max(epoch.with_dependent(|_, readers| readers.waits()));
+        let is_away = !store.is_file_system() || waits.is_some();
+        if !is_away {
+            *remotes = Remotes::default();
+        }
+        let mut front = BTreeSet::new();
         let lanes = Lanes {
             list: self.lists,
             axis,
@@ -669,11 +735,14 @@ impl ListLayout {
             series: self.series_budget,
             now: self.started.elapsed(),
             ease,
-            remotes: remote.then_some(remotes),
-            reads: &self.reads,
+            remotes: is_away.then_some(remotes),
+            front: &mut front,
+            reads: &self.reads.view,
         };
         epoch.with_dependent_mut(|_, readers| lay_out(store, ctx, readers, lanes, r, list));
+        self.reads.opener.put_first(front);
         self.missed = self.missed.max(list.missed);
+        list.missed = list.missed.max(waits);
         list.took = started.elapsed();
         match &mut self.laid {
             Some(laid) => laid.copy_from(r),
@@ -721,7 +790,8 @@ impl ListLayout {
         let mut out = Hovered::default();
         let ask = HoverAsk::new(track, (ordinals, false), 0.0);
         let at = place_of(tracks, track, &r.clock, &mut self.routes).ok().map(HoverAt::Named);
-        let Self { epoch, reads, .. } = self;
+        let reads = self.reads();
+        let epoch = &mut self.epoch;
         reads.read(|| {
             epoch.with_dependent_mut(|_, readers| hover(store, (readers, tracks), (r, digits), (Some(&ask), at), &mut out));
         });
@@ -748,10 +818,22 @@ struct Lanes<'a> {
     now: Duration,
     /// The wall time gone since the last frame, and how long a value range moves.
     ease: (Duration, Duration),
-    /// What is kept of the lanes and of their icon rows over files of another PC; None over files of this PC.
+    /// What is kept of the lanes and of their icon rows over files of another PC, or while runs are being opened; else
+    /// None.
     remotes: Option<&'a mut Remotes>,
+    /// Takes the runs not open yet whose stretches are in view.
+    front: &'a mut BTreeSet<RunId>,
     /// What everything beside the lanes reads for.
     reads: &'a ReadView,
+}
+
+/// Takes the `lanes` drawn on `axis` before anything was away: they stay until what replaces them is here.
+fn keep_drawn(kept: &mut Remotes, axis: &TimeAxis, r: &Request, lanes: &BTreeMap<LaneTrack, LaneBody>) {
+    for ask in r.lanes.iter().filter(|a| a.clock.is_none()) {
+        if let Some(body) = lanes.get(&ask.track) {
+            kept.lanes.entry(ask.track).or_default().begin(axis, body);
+        }
+    }
 }
 
 /// Lays out every lane `r` asks for into `list`.
@@ -770,6 +852,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         now,
         ease,
         mut remotes,
+        front,
         reads,
     } = lanes;
     let tracks = &Arc::clone(&list.tracks);
@@ -784,6 +867,9 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         b.caches.iter_mut().for_each(|c| c.set_now(now));
     }
     let Some(vp) = Viewport::new(r.along_px) else { return };
+    if let (Some(kept), Some(axis)) = (remotes.as_deref_mut().filter(|kept| kept.lanes.is_empty()), axis.as_ref()) {
+        keep_drawn(kept, axis, r, &list.lanes);
+    }
     let renewed = match axis {
         Some(a) => a.renew(&r.clock, r.window, vp, &r.idle.0.0, r.idle.1).is_ok(),
         None => TimeAxis::new(&r.clock, r.window, vp, &r.idle.0.0, r.idle.1).map(|a| *axis = Some(a)).is_ok(),
@@ -885,6 +971,9 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
             list.icon_rows.remove(&ask.track);
         }
         let route = routes.get(tracks.clock_graph(), facts.run, facts.clock, to);
+        // a lane of one run alone waits for that run, not for the track's others
+        let stored = tracks.stored(ask.track).filter(|_| ask.track.run.is_none());
+        let waiting = stored.map_or_else(Vec::new, |f| readers.waiting(f.lane()).to_vec());
         let mut lay = |on: &TimeAxis, body: &mut LaneBody, fits: Option<&Extents>| {
             let fitted = fits.map(|e| ValueAxisState { fitted: Some(e.clone()), ..common.value.clone() });
             let common = Common { value: fitted.as_ref().unwrap_or(common.value), ..common };
@@ -897,7 +986,14 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
             )
         };
         let laid = match (on, remotes.as_deref_mut().and_then(|kept| kept.lanes.get_mut(&ask.track))) {
-            (Ok(on), Some(remote)) => remote.lay_out((on, counts(ask, r, &list.clocks)), body, opened, &mut lay),
+            (Ok(on), Some(remote)) => {
+                let clock = counts(ask, r, &list.clocks);
+                let waits = Waits::of(&waiting, (on, clock, route.ok().flatten()), front);
+                if opened.is_some() {
+                    front.insert(facts.run);
+                }
+                remote.lay_out((on, clock), body, (opened, waits), &mut lay)
+            }
             (Ok(on), None) => lay(on, body, None).map(|()| None),
             // a lane group's clock is defined by a run that may not be open yet
             (Err(e), Some(_)) if e.away(opened).is_some() => Ok(None),
@@ -949,7 +1045,7 @@ fn keep_icon_row(
     let opened = readers.away();
     let mut lay = |on: &TimeAxis, row: &mut LaneBody, _: Option<&Extents>| lay_out_icon_row(store, readers, (common, on), lane, row);
     let laid = match remote {
-        Some(remote) => remote.lay_out((on, clock), row, opened, &mut lay).map(|_| ()),
+        Some(remote) => remote.lay_out((on, clock), row, (opened, Waits::default()), &mut lay).map(|_| ()),
         None => lay(on, row, None),
     };
     if let Err(e) = laid {

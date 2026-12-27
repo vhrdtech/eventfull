@@ -1,15 +1,19 @@
-//! Lanes over a store whose files are on another PC (TL-378): no read of theirs waits, and what is not here yet is asked
-//! for.
+//! Lanes over a store whose files are on another PC (TL-378), or whose runs are still being opened (CORE-250): no read of
+//! theirs waits, and what is not here yet is asked for.
+//!
+//! A run that is not open leaves out only its own stretches of a lane ([Waits]); the others are drawn.
 //!
 //! A lane is laid out beside the one drawn, and takes its place once whole. Until then the lane drawn moves with the
 //! view, the stretches it does not cover are laid out alone where their bytes are here, and the rest is marked. A heat
 //! map is laid out in place: it keeps what it read and says itself which columns it lacks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use eventfull_store::{LaneTrack, Missed, ReadView};
-use eventfull_time::Clock;
+use eventfull_core::RunId;
+use eventfull_store::{LaneTrack, LayerPlace, Missed, ReadView};
+use eventfull_time::{Clock, ClockMap, Tick, TickSpan};
+use eventfull_view::absence::Absence;
 use eventfull_view::away::{Lacking, missed};
 use eventfull_view::events::EventLaneError;
 use eventfull_view::heatmap::HeatmapError;
@@ -17,7 +21,7 @@ use eventfull_view::series::{Extents, SeriesLaneError};
 use eventfull_view::{AxisMove, IdleMode, NO_SPANS, TimeAxis, Viewport, Window};
 
 use crate::lane::layout::LaneBody;
-use crate::lane::reads::LaneError;
+use crate::lane::reads::{LaneError, Waiting};
 use crate::widget::clips::Shows;
 
 /// The most stretches of a lane laid out alone in one list while the lane is not whole.
@@ -50,10 +54,84 @@ impl AwayLane {
     }
 }
 
+/// The stretches of a lane whose runs are not open yet, along the axis it is drawn on.
+#[derive(Debug, Default)]
+pub(crate) struct Waits {
+    /// What they wait for; none without a stretch.
+    pub why: Option<Missed>,
+    /// Where they lie, in order.
+    pub stretches: Vec<(f64, f64)>,
+}
+
+impl Waits {
+    /// Those of the ticks `waiting` of a track that counts `clock`, or `view` through `map`, on `axis`; their runs are
+    /// added to `runs`.
+    pub(crate) fn of(
+        waiting: &[Waiting],
+        (axis, view, map): (&TimeAxis, &Clock, Option<&Arc<ClockMap>>),
+        runs: &mut BTreeSet<RunId>,
+    ) -> Self {
+        let mut out = Self::default();
+        if waiting.is_empty() {
+            return out;
+        }
+        let Some(aff) = axis.anchor().same_clock(view) else { return out };
+        let place = map.map(|map| LayerPlace::new(Arc::clone(map)));
+        let at = |t: Tick| place.as_ref().map_or(t, |p| Tick(p.bound(t.0)));
+        let mut marks = Vec::new();
+        for w in waiting {
+            let Some(span) = TickSpan::new(at(w.span.start()), at(w.span.end())) else {
+                continue;
+            };
+            eventfull_view::unrecorded::marks((&[span], Absence::NotRecording), axis, &aff, &mut marks);
+            for m in marks.iter().filter(|m| m.along.1 > m.along.0) {
+                out.why = out.why.max(Some(w.why));
+                runs.insert(w.run);
+                match out.stretches.last_mut() {
+                    Some(last) if m.along.0 - last.1 < 0.5 => last.1 = last.1.max(m.along.1),
+                    _ => out.stretches.push(m.along),
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether a stretch overlaps `from` to `to` by more than a point.
+    fn overlap(&self, (from, to): (f64, f64)) -> bool {
+        self.stretches.iter().any(|s| s.1.min(to) - s.0.max(from) > 1.0)
+    }
+
+    /// The rest of an axis `len` points long.
+    fn beside(&self, len: f64) -> Vec<(f64, f64)> {
+        let starts = self.stretches.iter().map(|s| s.0).chain([len]);
+        let ends = [0.0].into_iter().chain(self.stretches.iter().map(|s| s.1));
+        ends.zip(starts).filter(|(from, to)| to > from).collect()
+    }
+
+    /// What `body`, laid out on `axis` but for these stretches, lacks; None for nothing.
+    fn beside_body(self, body: &LaneBody, axis: &TimeAxis) -> Option<AwayLane> {
+        let own = partial(body, axis);
+        let Some(why) = self.why else { return own };
+        let covered = self.beside(axis.len_px());
+        let mut stretches = self.stretches;
+        let mut worst = why;
+        if let Some(own) = own {
+            stretches.extend(own.lacking.stretches);
+            stretches.sort_by(|a, b| a.0.total_cmp(&b.0));
+            worst = why.max(own.lacking.why);
+        }
+        Some(AwayLane {
+            lacking: Lacking { why: worst, stretches },
+            covered,
+            parts: Vec::new(),
+        })
+    }
+}
+
 /// Lays a lane out along an axis into a body; its value range fits the data given, where another part of the lane says so.
 pub(crate) type Lay<'a> = dyn FnMut(&TimeAxis, &mut LaneBody, Option<&Extents>) -> Result<(), LaneError> + 'a;
 
-/// What is kept of the lanes of a list over files of another PC.
+/// What is kept of the lanes of a list over files of another PC, or while runs are being opened.
 #[derive(Debug, Default)]
 pub(super) struct Remotes {
     /// The lanes themselves.
@@ -120,10 +198,18 @@ impl RemoteLane {
         self.shows = Some(axis.clone());
     }
 
+    /// Takes `body`, drawn on `axis` before anything of the lane was away, as what this keeps of the lane.
+    pub(crate) fn begin(&mut self, axis: &TimeAxis, body: &LaneBody) {
+        if self.laid.is_none() && !matches!(body, LaneBody::Empty | LaneBody::Failed(_)) {
+            self.laid = Some((axis.clone(), vec![(0.0, axis.len_px())]));
+        }
+    }
+
     /// Lays the lane out on `axis` by `lay` and leaves in `body` what is drawn of it. None when it is whole.
     ///
     /// `lay` takes the axis, the room to lay out into and the data its value range is to fit, where another part of the
-    /// lane says so. `opened` is why the lane's run could not be opened, where bytes of another PC are why.
+    /// lane says so. `opened` is why the lane's run could not be opened, where bytes of another PC are why, and `waits`
+    /// the stretches of its other runs that are not open. A stretch drawn before stays until its run is open.
     ///
     /// # Errors
     ///
@@ -132,14 +218,14 @@ impl RemoteLane {
         &mut self,
         (axis, clock): (&TimeAxis, &Clock),
         body: &mut LaneBody,
-        opened: Option<Missed>,
+        (opened, waits): (Option<Missed>, Waits),
         lay: &mut Lay<'_>,
     ) -> Result<Option<AwayLane>, LaneError> {
         let view = self.view.clone();
         view.read(|| {
             if matches!(body, LaneBody::Heatmap(_)) {
                 return match lay(axis, body, None) {
-                    Ok(()) => Ok(partial(body, axis)),
+                    Ok(()) => Ok(waits.beside_body(body, axis)),
                     Err(e) => {
                         let why = e.away(opened).ok_or(e)?;
                         Ok(Some(AwayLane {
@@ -152,11 +238,12 @@ impl RemoteLane {
             }
             let laid = lay(axis, &mut self.spare, None);
             let why = match laid {
-                Ok(()) => {
+                Ok(()) if !self.shows_more(axis, &waits) => {
                     core::mem::swap(body, &mut self.spare);
-                    self.laid = Some((axis.clone(), vec![(0.0, axis.len_px())]));
-                    return Ok(partial(body, axis));
+                    self.laid = Some((axis.clone(), waits.beside(axis.len_px())));
+                    return Ok(waits.beside_body(body, axis));
                 }
+                Ok(()) => waits.why.unwrap_or(Missed::Opening),
                 Err(e) => {
                     if let Some(why) = e.away(opened) {
                         why
@@ -184,7 +271,9 @@ impl RemoteLane {
             };
             let mut left = PARTS_MAX;
             for (from, to) in beside(&away.covered, axis) {
-                let part = (left > 0 && to - from >= PART_MIN_PX).then(|| part_axis(axis, clock, (from, to))).flatten();
+                let part = (left > 0 && !waits.overlap((from, to)) && to - from >= PART_MIN_PX)
+                    .then(|| part_axis(axis, clock, (from, to)))
+                    .flatten();
                 let mut alone = LaneBody::default();
                 let read = part.is_some_and(|part| {
                     left -= 1;
@@ -204,6 +293,19 @@ impl RemoteLane {
             }
             Ok(Some(away))
         })
+    }
+
+    /// Whether what is drawn of the lane shows on `axis` some of the stretches `waits`.
+    fn shows_more(&self, axis: &TimeAxis, waits: &Waits) -> bool {
+        let Some((from, covered)) = self.laid.as_ref().filter(|_| waits.why.is_some()) else {
+            return false;
+        };
+        let Some(by) = AxisMove::new(from, axis).filter(|by| (1.0 / STRETCH_MAX..=STRETCH_MAX).contains(&by.scale())) else {
+            return false;
+        };
+        let mut covered = covered.clone();
+        by.covered(&mut covered);
+        covered.into_iter().any(|c| waits.overlap(c))
     }
 
     /// Moves the lane's `body` from the axis it lies on to `axis`; let go where it shows nothing of it.

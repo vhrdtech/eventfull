@@ -35,6 +35,8 @@ struct Viewed {
 /// What a read inside a [ReadView] lacked: the later one is the worse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Missed {
+    /// A run that is still being opened ([RunOpener](crate::RunOpener)).
+    Opening,
     /// Bytes that are on their way ([NotHere](super::NotHere)).
     NotHere,
     /// Bytes the other PC does not give now ([LinkError](super::LinkError)).
@@ -68,6 +70,11 @@ impl ReadsFor {
 
     pub(super) fn current() -> Option<Self> {
         READS_FOR.with_borrow(Clone::clone)
+    }
+
+    /// Whether the thread reads for a wait that `is` says so of.
+    pub(super) fn is_waited_by(is: impl FnOnce(&ReadWait) -> bool) -> bool {
+        READS_FOR.with_borrow(|reads| matches!(reads, Some(Self::Wait(wait)) if is(wait)))
     }
 
     /// Keep that a read lacked bytes.

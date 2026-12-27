@@ -1547,11 +1547,23 @@ checked against the code on 3 Dec 2026.
   - A writer killed with the piece still open loses none. Since v0.80.0, which took closed pieces' chunks by index pages.
   - Known by the ignored test `a_long_log_whose_items_are_in_chunks_is_no_damage`. A closed run loses nothing by it.
   - Where: `eventfull_store/src/livelog.rs` (`LogReader::record`), `read/refresh.rs` (`log_pages`).
-- 🚧 **CORE-250 many-runs-without-freeze**
+- ✅ **CORE-250 many-runs-without-freeze**
   - A run's reader takes the typed items of every run in its project file. Each is looked up by hash (`ItemPlaces`), no longer compared
     with all before it. A catalogue over 1,000 closed runs takes 0.8 s, before 6.2 s.
-  - Missing: the timeline opens the runs on the thread that draws, so its first frame still waits for all of them.
-  - Where: `eventfull_store/src/describe/mod.rs`.
+  - The timeline and small lanes read inside a `RunOpener`: a run not open yet is opened by a thread of the store, and the read ends at
+    once with `StoreError::Opening`.
+  - The first frame over 1,000 closed runs takes 0.10 to 0.26 s, before 0.35 to 0.56 s, measured in pairs on a busy PC. Over 20 runs it
+    takes about the same, so the start of the test is most of it. The frames that take in opened runs take up to 0.07 s.
+  - A small project, about 40 runs, opens on the thread that draws and is whole in its first frame. The limit counts work, not time, so a
+    project is drawn the same way on every PC.
+  - A run is opened once for each state of its files, shared by all readers, however its blocks come. An older state is never taken for
+    the newer one. A run being written shows what it held until its newer state is open.
+  - Runs in view come first. A lane says `loading` over the stretches of runs not open, and draws the others.
+  - One thread for files of this PC, up to 8 for another PC, where each waits most of the time. They end when nothing is asked for, and a
+    close or a drop of the store calls them back at their next block.
+  - Open: each run's reader still clones and hashes the typed items of the whole file, about 0.7 us an item and run, on the thread.
+  - Where: `eventfull_store/src/opener.rs`, `describe/mod.rs`; `eventfull_timeline/src/lane/reads.rs`, `widget/list/{mod,away}.rs`.
+  - Tested: `eventfull_remote_store/tests/it/opener.rs`, kittests `eventfull_timeline/tests/ui/remote.rs`.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

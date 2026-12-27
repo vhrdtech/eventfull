@@ -32,6 +32,9 @@ pub enum StoreError {
     /// The other PC gave nothing: not reached, refused, or too late for a read that waited. No damage, and nothing is kept
     /// of it: the next read asks again.
     Link(crate::LinkError),
+    /// Run `run` is still being opened by a thread of the store, and the read did not wait
+    /// ([RunOpener::read](crate::RunOpener::read)): the same read succeeds once it is open. Nothing is kept of it.
+    Opening { run: eventfull_core::RunId },
     /// The writer a store's bytes were given to ([Store::write_file_bytes](crate::Store::write_file_bytes)) failed.
     Output(std::io::Error),
     /// Piece `piece` of a run kept in memory was dropped by its bound
@@ -83,11 +86,11 @@ impl StoreError {
         io(what, path)(error)
     }
 
-    /// Whether the read failed for bytes of another PC alone ([Self::NotHere], [Self::Link]): it says nothing of the file,
-    /// and the same read may succeed later.
+    /// Whether the read failed for bytes of another PC alone ([Self::NotHere], [Self::Link]) or for a run that is still
+    /// being opened ([Self::Opening]): it says nothing of the file, and the same read may succeed later.
     #[must_use]
     pub fn is_away(&self) -> bool {
-        matches!(self, Self::NotHere(_) | Self::Link(_))
+        matches!(self, Self::NotHere(_) | Self::Link(_) | Self::Opening { .. })
     }
 
     /// Whether an open to write was refused as another writer has the project open.
@@ -600,6 +603,7 @@ impl core::fmt::Display for StoreError {
             Self::Read(e) => write!(f, "reading a tape piece: {e}"),
             Self::NotHere(e) => write!(f, "{e}"),
             Self::Link(e) => write!(f, "{e}"),
+            Self::Opening { run } => write!(f, "run {run:?} is still being opened"),
             Self::Output(e) => write!(f, "writing out the bytes of a project: {e}"),
             Self::Block(e) => write!(f, "reading a block: {e:?}"),
             Self::Describe(e) => write!(f, "describe set: {e}"),

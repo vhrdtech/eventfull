@@ -48,6 +48,7 @@ pub mod measure;
 pub(crate) mod merge;
 pub mod notify;
 mod open_series;
+mod opener;
 pub mod origin;
 pub(crate) mod parts;
 pub mod paths;
@@ -119,6 +120,7 @@ pub use map_track::{MAP_TRACK_LABEL, MapTrackWriter, map_track_def};
 pub use measure::{FileEnd, MEASURE_OPEN_MAX_DEFAULT, Measure, Measured};
 pub use merge::{READ_ALLOC_BYTES_MAX_DEFAULT, ReadStats};
 pub use open_series::OpenSeries;
+pub use opener::{Came, OpenedRun, RunOpener};
 pub use parts::RUN_READERS_MAX;
 pub use paths::{
     PathChange, PathEntry, PathPage, PathReads, PathStep, PathTrail, PathType, PathTypeRefused, PathValueType, PathWatch, RootTypes,

@@ -17,6 +17,8 @@ pub struct ReadWait(Arc<Waited>);
 struct Waited {
     told: Arc<dyn Fn() + Send + Sync>,
     ended: AtomicBool,
+    /// Once ended, no read of a file inside gives bytes, those that are here neither ([ReadWait::stopping])
+    stops: bool,
     /// Reads that lack bytes now
     lacking: AtomicUsize,
     /// The worst since the last [ReadWait::take_missed]
@@ -27,8 +29,19 @@ impl ReadWait {
     /// `told` is called when a read inside starts to lack bytes and when it no longer does, on the thread that reads. The
     /// files hold no lock then, but the reader may hold one of its own: `told` is short and reads nothing.
     pub fn new(told: Arc<dyn Fn() + Send + Sync>) -> Self {
+        Self::made(told, false)
+    }
+
+    /// One that tells nobody, whose reads of files stop at [Self::end], also of bytes that are here: work of many reads is
+    /// called back between two of them.
+    pub(crate) fn stopping() -> Self {
+        Self::made(Arc::new(|| {}), true)
+    }
+
+    fn made(told: Arc<dyn Fn() + Send + Sync>, stops: bool) -> Self {
         Self(Arc::new(Waited {
             told,
+            stops,
             ended: AtomicBool::new(false),
             lacking: AtomicUsize::new(0),
             missed: Mutex::default(),
@@ -57,6 +70,16 @@ impl ReadWait {
     /// again and again while a read waits.
     pub fn is_ended(&self) -> bool {
         self.0.ended.load(Ordering::Acquire)
+    }
+
+    /// Whether both are clones of one.
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Whether this thread reads for one made by [Self::stopping] that ended.
+    pub(crate) fn is_stopped_here() -> bool {
+        ReadsFor::is_waited_by(|wait| wait.0.stops && wait.is_ended())
     }
 
     /// Whether a read inside lacks bytes now.

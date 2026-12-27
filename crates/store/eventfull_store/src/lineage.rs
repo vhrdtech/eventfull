@@ -25,7 +25,7 @@ use eventfull_time::{ClockKey, ClockMap, ClockSpan, Tick, TickSpan, Ticks};
 use crate::error::{RunRefused, StoreError};
 use crate::files::away::whole;
 use crate::item_name::ItemName;
-use crate::store::ReadWhole;
+use crate::store::{Inner, ReadWhole};
 use crate::timeline::{Covered, Cursor, Hole, Missing, Timeline, TimelineItem, TrackState};
 
 /// Items a join takes from either cursor at a time.
@@ -345,7 +345,7 @@ impl Timeline {
         let tb = self.run_track(b, track)?;
         for (run, t) in [(a, &ta), (b, &tb)] {
             let state = t.layers.first().map_or(TrackState::Missing(Missing::Gone), |l| l.state);
-            gives_items(run, track, state).map_err(StoreError::Runs)?;
+            gives_items(self.inner(), run, track, state)?;
         }
         if let (Some(ca), Some(cb)) = (ta.clock, tb.clock)
             && ca != cb
@@ -378,18 +378,24 @@ pub(crate) fn refusal(run: RunId, track: TrackId, m: Missing) -> RunRefused {
     match m {
         Missing::Gone => RunRefused::NotFound { run },
         Missing::NoTrack => RunRefused::NoTrack { run, track },
-        Missing::Unreadable | Missing::OtherShape => RunRefused::Unreadable { run },
+        Missing::Unreadable | Missing::OtherShape | Missing::Away(_) => RunRefused::Unreadable { run },
         Missing::OtherClock { clock } => RunRefused::OtherClock { run, track, clock },
         Missing::UnknownClock => RunRefused::UnknownClock { run, track },
         Missing::Pruned => RunRefused::Pruned { run, track },
     }
 }
 
-/// Whether run `run`, read in `state`, gives items of `track`: its refusal when it gives nothing or was pruned.
-pub(crate) fn gives_items(run: RunId, track: TrackId, state: TrackState) -> Result<(), RunRefused> {
+/// Whether run `run` of `store`, read in `state`, gives items of `track`: its refusal when it gives nothing or was pruned,
+/// and what it waits for when it is on its way.
+pub(crate) fn gives_items(store: &Inner, run: RunId, track: TrackId, state: TrackState) -> Result<(), StoreError> {
     match state {
-        TrackState::Missing(m) => Err(refusal(run, track, m)),
-        TrackState::Pruned => Err(RunRefused::Pruned { run, track }),
+        TrackState::Missing(Missing::Away(_)) => {
+            store.run_index(run)?;
+            // it came since the state was read
+            Err(crate::files::away::opening(run))
+        }
+        TrackState::Missing(m) => Err(StoreError::Runs(refusal(run, track, m))),
+        TrackState::Pruned => Err(StoreError::Runs(RunRefused::Pruned { run, track })),
         TrackState::Present | TrackState::Partial { .. } => Ok(()),
     }
 }

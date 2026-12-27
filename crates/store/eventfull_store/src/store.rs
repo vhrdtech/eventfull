@@ -254,6 +254,8 @@ pub(crate) struct Inner {
     runs: Mutex<BTreeMap<RunId, Entry>>,
     /// The unsaved runs, each in a memory project of its own, and those saved in this open (CORE-188)
     pub(crate) unsaved: crate::unsaved::Unsaved,
+    /// The threads that open runs for what draws
+    pub(crate) opens: Arc<crate::opener::Pool>,
     /// Closed runs opened for timelines, at most [RUN_READERS_MAX](crate::timeline::RUN_READERS_MAX)
     readers: Mutex<Readers>,
     /// The [RunCursor](crate::RunCursor)s that read its runs. No writer takes it
@@ -590,6 +592,7 @@ impl Inner {
             pending: Mutex::default(),
             runs: Mutex::new(runs),
             unsaved: crate::unsaved::Unsaved::new(options.unsaved_bytes_max),
+            opens: Arc::default(),
             readers: Mutex::default(),
             cursors: crate::readers::Cursors::default(),
             holds: Mutex::default(),
@@ -634,10 +637,18 @@ impl Inner {
     /// Run `id` read from the project: its file, or the pieces of a memory project.
     pub(crate) fn open_run(&self, id: RunId) -> Result<RunReader, StoreError> {
         let before = self.gaps_said(id);
+        if crate::RunOpener::of(self).is_some() {
+            self.opens.count(id);
+        }
         let mut r = self.open_run_as_found(id)?;
         r.set_index_pages_bytes_max(self.options.index_pages_bytes_max);
         self.give_gaps(id, &mut r, before)?;
         Ok(r)
+    }
+
+    /// The runs the store knows.
+    pub(crate) fn runs_known(&self) -> usize {
+        self.lock_runs().len()
     }
 
     /// The gaps run `id`'s entries said ([gaps_of]).
@@ -1270,13 +1281,17 @@ impl Store {
         if !self.inner.lock_runs().contains_key(&id) {
             return Err(StoreError::Runs(crate::RunRefused::NotFound { run: id }));
         }
-        // taken before the chains, so a seal between leaves no frame out
-        let open = self.open_series(id);
-        let mut reader = self.inner.open_run(id)?;
-        if let Some(open) = open {
-            reader.set_open_series(open)?;
+        let opener = crate::RunOpener::of(&self.inner);
+        let reader = match &opener {
+            Some(opener) => opener.own(&self.inner, id)?,
+            None => self.inner.open_run_with_series(id)?,
+        };
+        let mut held = HeldRun { reader, run: id, _hold: self.inner.hold(id) };
+        // opened by another thread a while ago: read on to what the run holds now
+        if opener.is_some() && self.inner.is_changing(id) {
+            self.refresh_held(&mut held);
         }
-        Ok(HeldRun { reader, run: id, _hold: self.inner.hold(id) })
+        Ok(held)
     }
 
     /// The open frames of run `id`'s series, those its writer holds until a seal, when this process writes it. Take
@@ -1466,6 +1481,7 @@ impl Store {
     /// [Self::close], telling what the gather at the close did ([ProjectFile::close_told]).
     pub fn close_told(&self) -> Result<crate::ProjectClosed, StoreError> {
         self.stop_watcher();
+        self.inner.opens.stop();
         let unsaved = self.inner.close_unsaved();
         let closed = self.inner.project.inner().close_told()?;
         unsaved.map(|()| closed)
@@ -1483,9 +1499,10 @@ impl Store {
 }
 
 impl Drop for Store {
-    /// Stops the follower's thread.
+    /// Stops the follower's thread and those that open runs.
     fn drop(&mut self) {
         self.stop_watcher();
+        self.inner.opens.stop();
     }
 }
 
