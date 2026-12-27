@@ -43,6 +43,7 @@ mod input;
 mod join;
 mod keyed;
 mod last_tick;
+mod late_items;
 mod layer_clocks;
 mod layout_report;
 mod live;

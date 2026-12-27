@@ -2231,6 +2231,7 @@ where
     taken.sort_unstable();
     taken.dedup();
     into.puts.0.unknown |= found.partial;
+    into.log.piece();
     let mut buf = Vec::new();
     let mut last_read = None;
     // blocks of state records holding a definition no piece before named are checked, other blocks are not read
@@ -2267,6 +2268,7 @@ where
         }
         if last_read != Some(e.offset) {
             last_read = Some(e.offset);
+            into.log.block(e.offset);
             take_listed_records(src, (source, info.start), e, found.logged.get(&e.offset).map(|s| &**s), &mut buf, &mut into)?;
         }
     }

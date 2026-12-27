@@ -17,7 +17,7 @@ use crate::common::{self, W};
 use crate::gather::{Counted, always, never, unread};
 use crate::live::{options, track_id};
 
-const LATENCY: Duration = Duration::from_millis(50);
+pub const LATENCY: Duration = Duration::from_millis(50);
 /// Items in chunks of 16, the rest logged.
 const ITEMS: i64 = 40;
 
@@ -30,7 +30,7 @@ fn logged_run(project: &ProjectFile, seed: u64) -> W<eventfull_store::RunWriter>
 }
 
 /// A run with one track, logged on `clock`, its chunks of `chunk` items.
-fn begin_logged(project: &ProjectFile, seed: u64, clock: &Arc<AtomicU64>, chunk: u32) -> W<eventfull_store::RunWriter> {
+pub fn begin_logged(project: &ProjectFile, seed: u64, clock: &Arc<AtomicU64>, chunk: u32) -> W<eventfull_store::RunWriter> {
     let live_log = LiveLog { latency: LATENCY, clock: LiveClock::Manual(Arc::clone(clock)) };
     let options = RunOptions { live_log: Some(live_log), ..options(chunk, 0) };
     let mut w = W::begin_in(project, &common::run_record(seed), options).expect("begun");
@@ -74,7 +74,7 @@ fn left_over(root: &Path) -> (PathBuf, RunId) {
 }
 
 /// The items of the logged track of run `run` in the project at `path`: of its chunks, then of its log.
-fn items(path: &Path, run: RunId) -> Vec<EventItem> {
+pub fn items(path: &Path, run: RunId) -> Vec<EventItem> {
     let r = eventfull_store::RunReader::open(path, run, eventfull_store::ReadMode::Prefix).expect("the run opens");
     assert_eq!((r.events.damage(), r.events.log().damaged()), (vec![], &[][..]));
     let track: TrackId = track_id();
