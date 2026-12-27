@@ -35,9 +35,13 @@ the wire version of its type, which a reader checks first and refuses if newer o
 - the run record.
 
 A piece is cut when it reaches its size (`PIECE_BYTES_DEFAULT`, 256 MiB, for a stream file) or a chunk count, or when
-`ProjectFile::cut` asks. A project file holds one piece: its mux cuts only at the index's state entries, when asked,
-by `ProjectOptions::cut`, which is off by default, or by a **gather**: a close puts the project's state and every
-definition in force into a new piece when an opening then reads much less (`ProjectOptions::gather`). The figure shows a project with one stream file.
+`ProjectFile::cut` asks. A project file is written as one piece: its mux cuts only at the index's state entries, when
+asked, or by `ProjectOptions::cut`, which is off by default. The figure shows a project with one stream file.
+
+A close of a project file also cuts when the next opening then reads much less (`ProjectOptions::gather`). Such a
+**gather** puts the project's state and every definition in force into the new piece. The project file also defines the
+track of each stream file of a closed run, under an owner that is not the run. An opening of a gathered project reads the
+newest piece and the indexes of the pieces before it, and opens no stream file.
 
 ```mermaid
 flowchart TB

@@ -12,8 +12,7 @@ use eventfull_core::{CallOwned, RunId, TracksOwned};
 use eventfull_time::Clock;
 use shrink_wrap::prelude::*;
 use ww_tape::{
-    ChunkHead, ClockDefOwned, ClockNum, ClockSpec, ColumnSpec, Describe, ItemNum, OwnerId, Sample, SeriesGrid, TrackDefOwned,
-    TrackNum,
+    ChunkHead, ClockDefOwned, ClockNum, ClockSpec, ColumnSpec, Describe, ItemNum, OwnerId, Sample, SeriesGrid, TrackDefOwned, TrackNum,
 };
 use ww_tape::{DescribeError, InputError, WriteError};
 use ww_tape_mux::{CallError, ChunkSender, GridHandle, GridOptions, Leaves, MuxError, RecordsHandle, SampleLeaves, StateHandle, TapeMux};
@@ -454,16 +453,15 @@ impl ProjectRun {
     /// Define tracks `defs`, each in a stream file of its own, in the project file too, with their clocks, as the run is
     /// about to end: an opening knows their clocks without the stream files ([super::stream_tracks]).
     pub(crate) fn define_streams(&self, defs: &[(TrackDefOwned, ClockDefOwned)]) -> Result<(), StoreError> {
-        if defs.is_empty() {
+        if defs.is_empty() || !super::gather::has_room(&self.project.options, defs.len()) {
             return Ok(());
         }
         let mux = self.project.mux()?;
         self.project.state_owned_clocks(&mux)?;
-        let numbers: Result<Vec<_>, _> = defs
-            .iter()
-            .map(|(def, clock)| ProjectInner::define_stream_track(&mux, self.run, def, clock))
-            .collect();
-        mux.put_definitions(&numbers?).map_err(StoreError::Mux)
+        for (def, clock) in defs {
+            ProjectInner::define_stream_track(&mux, self.run, def, clock)?;
+        }
+        Ok(())
     }
 
     /// End the run's session in the project: its `facts` (an abort or a recovery, then the close) on its facts track,

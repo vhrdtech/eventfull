@@ -1513,11 +1513,15 @@ checked against the code on 3 Dec 2026.
     When the writer dies before that close, a build without this feature shows the right state but names that undo as lost.
   - Damage in entries, definitions and live logs of closed runs before the newest piece is told by the first read that touches
     it and by the check (CORE-207), no longer by each opening. An opening that finds the newest piece not whole reads all.
-  - No saved type is new: a gathered file is one any build of this wire line reads, one without this feature as slowly as before.
-  - A 1.08 GB project of 1,001 closed runs: an opening touches 87 blocks of 256 KiB, 22 MB, not 2,860 of 749 MB, and opening
-    every run adds none. The gather writes 14 MB in 1.9 s.
+  - A run's close defines the tracks of its stream files in the project file too, and a gather those of older runs: an
+    opening knows their clocks and opens no stream file. These definitions have an owner of their own, not the run.
+  - No saved type is new: a build of this wire line without this feature reads a gathered file as slowly as before, and
+    takes a closed run of it up again. It passes over the definitions of stream tracks in the project file.
+  - A 1.08 GB project of 1,001 closed runs, 10 stream files: an opening touches 88 blocks of 256 KiB, 23 MB, in one file.
+    Before it was 3,034 blocks, 795 MB, in 11 files. The gather writes 14 MB in 1.5 s.
   - Open: a project with a run open is read whole.
-  - Where: `eventfull_store/src/project/gather.rs`, `project/history.rs`, `read/project_index/tail.rs`, `follow.rs`;
+  - Where: `eventfull_store/src/project/gather.rs`, `project/history.rs`, `project/stream_tracks.rs`,
+    `read/project_index/tail.rs`, `follow.rs`;
     `eventfull_core/src/carry.rs` (`take_history`).
   - Tested: `eventfull_store/tests/it/gather.rs`.
 - 🚧 **CORE-236 dataset-paths**

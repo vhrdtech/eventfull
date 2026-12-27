@@ -14,7 +14,7 @@ use shrink_wrap::{DeserializeShrinkWrap, SerializeShrinkWrapOwned};
 use ww_tape::{ClockDefOwned, ClockNum, Describe, DescribeOwned, OwnerId, TrackDef, TrackDefOwned, TrackNum};
 use ww_tape_mux::TapeMux;
 
-use super::{ModelRead, ProjectInner};
+use super::{ModelRead, ProjectInner, ProjectOptions};
 use crate::describe::{Described, TrackOwner};
 use crate::error::StoreError;
 use crate::files::FileSystem;
@@ -58,9 +58,10 @@ pub(super) fn only_in_streams(index: &ProjectIndex, read: &ModelRead) -> OnlyInS
 }
 
 /// What the stream files of `tracks`, of the project file at `path`, say of them. One that is gone or does not read is
-/// left out: an opening goes on to look at it.
-pub(super) fn told(path: &Path, tracks: &OnlyInStreams) -> Vec<Told> {
-    if tracks.is_empty() {
+/// left out: an opening goes on to look at it. Nothing where they are more than a piece has room for.
+pub(super) fn told(path: &Path, tracks: &OnlyInStreams, options: &ProjectOptions) -> Vec<Told> {
+    let count = tracks.values().map(Vec::len).sum();
+    if count == 0 || !super::gather::has_room(options, count) {
         return Vec::new();
     }
     let dir = crate::layout::files_dir(path);
@@ -89,10 +90,11 @@ impl ProjectInner {
     /// Define each track of `told` in the project file, with its clock and the types it names. The runs whose tracks are
     /// all defined then.
     pub(super) fn define_stream_tracks(mux: &TapeMux<RunTapes>, told: &[Told]) -> Result<BTreeSet<RunId>, StoreError> {
-        let mut numbers = Vec::with_capacity(told.len());
         for t in told {
             let Some(def) = t.said.track_by_id(t.track) else { continue };
-            let Some(clock) = t.said.clocks.get(&def.clock.get()) else { continue };
+            let Some(clock) = t.said.clocks.get(&def.clock.get()) else {
+                continue;
+            };
             for (hash, bytes) in &t.said.bundles {
                 crate::write::check_bundle(hash, bytes)?;
                 let bundle = DescribeOwned::Bundle { hash: hash.clone(), bytes: bytes.to_vec() };
@@ -101,23 +103,23 @@ impl ProjectInner {
                     .map_err(StoreError::Mux)?;
             }
             let clock = crate::describe::clock_to_tape(def.clock.get(), clock);
-            numbers.push(Self::define_stream_track(mux, t.run, def, &clock)?);
+            Self::define_stream_track(mux, t.run, def, &clock)?;
         }
-        mux.put_definitions(&numbers).map_err(StoreError::Mux)?;
         Ok(told.iter().map(|t| t.run).collect())
     }
 
-    /// Define track `def`, of a stream file of run `run`, on its clock `clock`, as [owner_of] the run's stream tracks, not
-    /// put into the file yet; its number there. The file states owned clocks before ([Self::state_owned_clocks]).
+    /// Define track `def`, of a stream file of run `run`, on its clock `clock`, as [owner_of] the run's stream tracks, and
+    /// put it into the file: one call each, so that a piece full of definitions is cut between two. The file states owned clocks before ([Self::state_owned_clocks]).
     pub(super) fn define_stream_track(
         mux: &TapeMux<RunTapes>,
         run: RunId,
         def: &TrackDefOwned,
         clock: &ClockDefOwned,
-    ) -> Result<TrackNum, StoreError> {
+    ) -> Result<(), StoreError> {
         let owner = owner_of(run);
         let clock = mux.define_clock(super::run::clock_spec(clock, owner.0)).map_err(StoreError::Mux)?;
-        define_owned(mux, def, clock, owner)
+        let number = define_owned(mux, def, clock, owner)?;
+        mux.put_definitions(&[number]).map_err(StoreError::Mux)
     }
 }
 

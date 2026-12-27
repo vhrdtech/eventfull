@@ -290,7 +290,9 @@ fn a_compact_removes_a_runs_stream_track_definitions() {
         w.add_clock(&common::clock(n, "a clock")).expect("a clock");
     }
     let codec = default_codec(ElementDesc::of(Element::I32));
-    let mut s = w.add_series_track(&voltage(), Tick(0), Some(codec), eventfull_store::SeriesChain::Own).expect("a track");
+    let mut s = w
+        .add_series_track(&voltage(), Tick(0), Some(codec), eventfull_store::SeriesChain::Own)
+        .expect("a track");
     s.push_samples(&(0..5000).collect::<Vec<i32>>()).expect("samples");
     drop(s);
     w.close(CloseAs::Closed).expect("closed");
@@ -479,6 +481,28 @@ fn a_gather_that_gains_nothing_leaves_the_bytes_as_they_were() {
         std::fs::read(&path).expect("the file") == bytes,
         "neither a gather asked for nor an open without a call writes"
     );
+}
+
+/// Definitions that would fill the new piece's index are not gathered: the close is not refused for them.
+#[test]
+fn a_close_with_too_many_definitions_to_gather_is_a_close() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut options = always();
+    options.index.state_entries_max = exact_units::Count::new(128);
+    let project = common::project_with(root.path(), options.clone());
+    let runs: Vec<RunId> = (0..12)
+        .map(|seed| {
+            let w = run_with_stream(&project, seed);
+            let run = w.id();
+            w.close(CloseAs::Closed).expect("closed");
+            run
+        })
+        .collect();
+    assert_eq!(project.gather().expect("asked"), Gathered::NothingToDo);
+    project.close().expect("closed");
+    for run in runs {
+        assert_stream_reads(root.path(), run);
+    }
 }
 
 /// A run of before a gather is opened again, written and closed after it.

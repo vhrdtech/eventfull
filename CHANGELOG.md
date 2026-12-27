@@ -296,7 +296,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
-- A 1.08 GB project of 1,001 closed runs opens over 87 blocks of 256 KiB, not 2,860; at the next close after a write (CORE-248).
+- A large project of closed runs opens from few blocks, after its next close that wrote (CORE-248).
 - **Breaking:** `ProjectOptions` has a field `gather`: a literal without `..` needs it (CORE-248).
 - An undo in a project file reaches entries from before its newest slots; a folder of pieces refuses them as before (CORE-248).
 - Damaged entries and definitions before a project file's newest piece are told by their first read or the check (CORE-248).

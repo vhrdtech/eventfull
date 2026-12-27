@@ -57,6 +57,12 @@ impl GatherOptions {
     }
 }
 
+/// Whether a piece takes `definitions` more for an opening's sake and keeps its room for what is written: an eighth of the
+/// entries it lists. A cut carries each once and a gather puts it again, beside a state of half the entries at most.
+pub(super) fn has_room(options: &ProjectOptions, definitions: usize) -> bool {
+    definitions as u64 <= options.index.state_entries_max.get() / 8
+}
+
 /// What a gather did ([ProjectFile::gather_at]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gathered {
@@ -149,6 +155,10 @@ impl InForce {
 
     fn bytes(&self) -> u64 {
         self.blocks.iter().flatten().map(|d| d.len() as u64).sum()
+    }
+
+    fn count(&self) -> usize {
+        self.blocks.iter().map(Vec::len).sum()
     }
 
     /// Put them all in the piece `mux` writes.
@@ -251,7 +261,7 @@ impl ProjectInner {
         let mux = self.mux()?;
         let mut w = self.lock();
         let bounds = self.options.gather;
-        let told = super::stream_tracks::told(path, &w.only_in_streams);
+        let told = super::stream_tracks::told(path, &w.only_in_streams, &self.options);
         if !told.is_empty() {
             self.state_wire(&mux, &mut w, eventfull_core::WIRE_OF_OWNED_CLOCKS)?;
             for run in Self::define_stream_tracks(&mux, &told)? {
@@ -259,7 +269,8 @@ impl ProjectInner {
             }
         }
         let otherwise = |g| if told.is_empty() { g } else { Gathered::Done };
-        let len = std::fs::metadata(path).map_err(crate::error::io("looking at the project file", path))?.len();
+        let stat = FileSystem::shared().stat(path);
+        let len = stat.map_err(crate::error::io("looking at the project file", path))?.len;
         if w.tail == Tail::Never || w.unwritten || len < bounds.bytes_min.get() {
             return Ok(otherwise(Gathered::NothingToDo));
         }
@@ -271,6 +282,9 @@ impl ProjectInner {
         let Some(in_force) = InForce::read(path)? else {
             return Ok(otherwise(Gathered::NothingToDo));
         };
+        if !has_room(&self.options, in_force.count()) {
+            return Ok(otherwise(Gathered::NothingToDo));
+        }
         let slots = w.slots.as_ref().map_or(0, super::state::SlotsWritten::bytes);
         let newest = mux.watch().get().piece;
         let stands = matches!(w.tail, Tail::From { piece, .. } if piece == newest);
@@ -338,7 +352,7 @@ impl ProjectFile {
             return Ok(Gathered::RunOpen);
         }
         if read.gain.is_some_and(|gain| !options.gather.is_due(gain.passed, gain.held))
-            && super::stream_tracks::told(path, &read.only_in_streams).is_empty()
+            && super::stream_tracks::told(path, &read.only_in_streams, &options).is_empty()
         {
             return Ok(Gathered::NothingToDo);
         }

@@ -1017,7 +1017,17 @@ impl ProjectInner {
         read: ModelRead,
         (base, resolver): (Option<ProjectId>, Option<Arc<dyn Resolve>>),
     ) -> Result<Self, StoreError> {
-        let ModelRead { project: read, model, lost, known, newest, hole, wire, gain, only_in_streams } = read;
+        let ModelRead {
+            project: read,
+            model,
+            lost,
+            known,
+            newest,
+            hole,
+            wire,
+            gain,
+            only_in_streams,
+        } = read;
         if read != id {
             return Err(StoreError::Refused(Refused::NotAProject));
         }
