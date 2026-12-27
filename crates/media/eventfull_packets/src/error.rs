@@ -61,6 +61,13 @@ pub enum PacketTrackError {
     },
 }
 
+impl PacketTrackError {
+    /// Whether bytes of another PC were away, and nothing else was wrong: the same read may give them later.
+    pub fn is_away(&self) -> bool {
+        matches!(self, Self::Store(e) if e.is_away())
+    }
+}
+
 impl fmt::Display for PacketTrackError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
