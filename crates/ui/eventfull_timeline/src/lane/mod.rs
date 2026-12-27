@@ -9,4 +9,4 @@ pub(crate) mod reads;
 pub(crate) mod routes;
 
 pub use reader::LaneReader;
-pub(crate) use reader::{Found, is_pending};
+pub(crate) use reader::{Found, Laid, Turn, is_pending};

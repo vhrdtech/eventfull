@@ -26,6 +26,33 @@ pub(super) struct Strip {
     highest: String,
     /// Both in one row; one of them where they read the same.
     both: String,
+    /// What they were written from; none before the first and after [Self::clear].
+    told: Option<Told>,
+}
+
+/// What the texts of a strip follow from, beside the names of values.
+#[derive(Debug, Clone, PartialEq)]
+struct Told {
+    values: (f64, f64),
+    range: ValueRange,
+    unit: String,
+    height: f32,
+    pixels_per_point: f32,
+    font: FontId,
+    /// The width they need.
+    needed: f32,
+}
+
+impl Told {
+    /// Whether texts written from it are those of `values` over `range` in `unit`, in a lane `height` high.
+    fn is_of(&self, values: (f64, f64), (range, unit): (ValueRange, &str), (height, ppp, font): (f32, f32, &FontId)) -> bool {
+        self.values == values
+            && self.range == range
+            && self.unit == unit
+            && self.height == height
+            && self.pixels_per_point == ppp
+            && self.font == *font
+    }
 }
 
 /// Where the parts of a lane lie.
@@ -110,8 +137,16 @@ impl Strip {
         (range, unit, names): (ValueRange, DisplayUnit<'_>, Names<'_>),
         (height, at, ticks): (f32, Tick, i64),
     ) -> Extremes {
+        let (font, ppp) = (theme.tick_font(), painter.pixels_per_point());
+        let was = self
+            .told
+            .as_ref()
+            .filter(|t| t.is_of((lowest, highest), (range, unit.symbol()), (height, ppp, &font)));
+        if let Some(needed) = was.map(|t| t.needed) {
+            self.widen(needed, (at, ticks));
+            return Extremes { lowest, highest, text: self.both.clone() };
+        }
         let digits = LaneDigits::of_lane(range, (Digits::DEFAULT.get(), DigitsFrom::Span), unit);
-        let font = theme.tick_font();
         let of = |text: &str| width(painter, text.to_owned(), font.clone());
         let (low_name, high_name) = (names.of(lowest), names.of(highest));
         let numbers = [(lowest, low_name), (highest, high_name)].into_iter().filter(|(_, name)| name.is_none());
@@ -131,17 +166,31 @@ impl Strip {
             Rows::One if has_one_unit => before + of(TO) + alone,
             Rows::One => alone + of(TO) + alone,
         };
-        let is_over = self.wide_at.is_none_or(|t| at.0.saturating_sub(t.0) > ticks || at < t);
-        if needed >= self.width_px || is_over {
-            (self.width_px, self.wide_at) = (needed, Some(at));
-        }
+        self.widen(needed, (at, ticks));
         let say = |value, name: Option<&str>| {
             let written = || digits.value_text(value, unit).trim().to_owned();
             name.map_or_else(written, str::to_owned)
         };
         (self.lowest, self.highest) = (say(lowest, low_name), say(highest, high_name));
         self.both = both(&self.lowest, &self.highest, has_one_unit);
+        self.told = Some(Told {
+            values: (lowest, highest),
+            range,
+            unit: unit.symbol().to_owned(),
+            height,
+            pixels_per_point: ppp,
+            font,
+            needed,
+        });
         Extremes { lowest, highest, text: self.both.clone() }
+    }
+
+    /// Takes the width `needed` in a frame at `at` whose window spans `ticks`.
+    fn widen(&mut self, needed: f32, (at, ticks): (Tick, i64)) {
+        let is_over = self.wide_at.is_none_or(|t| at.0.saturating_sub(t.0) > ticks || at < t);
+        if needed >= self.width_px || is_over {
+            (self.width_px, self.wide_at) = (needed, Some(at));
+        }
     }
 
     /// Says nothing, its width kept: the window shows no value now.
@@ -149,6 +198,7 @@ impl Strip {
         self.lowest.clear();
         self.highest.clear();
         self.both.clear();
+        self.told = None;
     }
 
     /// Draws the two values in the strip of `room`: one label in its middle where they read the same.
