@@ -307,3 +307,11 @@ fn no_reader_names_the_file_system_itself() {
 fn is_of_tests(name: &str) -> bool {
     name.ends_with("tests.rs") || name == "clock_names/anew.rs"
 }
+
+/// A service hands its followers and measures to several threads: they stay `Send` and `Sync` over any files.
+#[test]
+fn followers_are_shared_between_threads() {
+    const fn shared<T: Send + Sync>() {}
+    const { shared::<Follow>() };
+    const { shared::<Measure>() };
+}
