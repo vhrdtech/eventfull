@@ -6,6 +6,7 @@
 //! them in the error of any crate above that names its cause.
 
 use std::any::Any;
+use std::cell::RefCell;
 use std::error::Error;
 use std::io;
 use std::ops::Range;
@@ -15,6 +16,8 @@ use std::sync::Arc;
 use ww_tape::ReadError;
 use ww_tape_fs::FsError;
 
+use super::view::{Missed, ReadView};
+use crate::error::StoreError;
 use crate::sources::PieceError;
 
 /// Bytes of a file that are not on this PC yet, met by a read that does not wait
@@ -56,17 +59,110 @@ impl LinkError {
         cause_of(error)
     }
 
-    /// It as the error of a read, of kind `kind`.
+    /// It as the error of a read, of kind `kind`. The [ReadView](super::ReadView) the thread reads for notes it.
     pub fn into_io(self, kind: io::ErrorKind) -> io::Error {
+        note(|| Away::Link(self.clone()), Missed::Link);
         io::Error::new(kind, self)
     }
 }
 
 impl From<NotHere> for io::Error {
-    /// Of kind [io::ErrorKind::WouldBlock], which a follower takes for bytes on their way.
+    /// Of kind [io::ErrorKind::WouldBlock], which a follower takes for bytes on their way. The
+    /// [ReadView](super::ReadView) the thread reads for notes it.
     fn from(e: NotHere) -> Self {
+        note(|| Away::NotHere(e.clone()), Missed::NotHere);
         Self::new(io::ErrorKind::WouldBlock, e)
     }
+}
+
+/// Why bytes are away.
+#[derive(Debug, Clone)]
+enum Away {
+    NotHere(NotHere),
+    Link(LinkError),
+}
+
+impl From<Away> for StoreError {
+    fn from(e: Away) -> Self {
+        match e {
+            Away::NotHere(e) => Self::NotHere(e),
+            Away::Link(e) => Self::Link(e),
+        }
+    }
+}
+
+/// What the thread's reads met of bytes that are away.
+///
+/// A reader takes a file it cannot read for damaged and goes on without it, which is right for a disk and wrong for
+/// bytes that come later. What keeps an answer made so asks here first ([whole]) and keeps none.
+#[derive(Default)]
+struct Met {
+    /// The first one since the innermost [met] began
+    first: Option<Away>,
+    /// Inside [unsaid]
+    quiet: bool,
+}
+
+thread_local! {
+    // spirit-level: allow(static-interior-mutability) what the thread's reads met; taken by [met] alone, and never outlives the read it is asked around
+    static MET: RefCell<Met> = const { RefCell::new(Met { first: None, quiet: false }) };
+}
+
+/// Note that a read on this thread met bytes that are away.
+fn note(away: impl FnOnce() -> Away, missed: Missed) {
+    let said = MET.with_borrow_mut(|m| {
+        if !m.quiet {
+            m.first.get_or_insert_with(away);
+        }
+        !m.quiet
+    });
+    if said && let Some(view) = ReadView::current() {
+        view.note_missed(missed);
+    }
+}
+
+/// Puts back what the thread met before, and with it what it met since, also when a read panics.
+struct Outer(Met);
+
+impl Outer {
+    fn start(quiet: bool) -> Self {
+        Self(MET.replace(Met { first: None, quiet }))
+    }
+}
+
+impl Drop for Outer {
+    fn drop(&mut self) {
+        let before = std::mem::take(&mut self.0);
+        // a quiet read noted nothing
+        let inside = MET.take().first;
+        MET.set(Met { first: before.first.or(inside), ..before });
+    }
+}
+
+/// What `f` gives, and the first answer about bytes that are away its reads on this thread met, whether `f` says so or
+/// went on without them.
+pub(crate) fn met<R>(f: impl FnOnce() -> R) -> (R, Option<StoreError>) {
+    let _outer = Outer::start(false);
+    let out = f();
+    let first = MET.with_borrow(|m| m.first.clone());
+    (out, first.map(StoreError::from))
+}
+
+/// What `f` gives when every byte its reads on this thread asked for was here, else why one was not: an answer made
+/// without it is not to be kept, nor to be taken for damage.
+pub(crate) fn whole<T>(f: impl FnOnce() -> Result<T, StoreError>) -> Result<T, StoreError> {
+    match met(f) {
+        (Err(e), _) if e.is_away() => Err(e),
+        (_, Some(away)) => Err(away),
+        (out, None) => out,
+    }
+}
+
+/// What `f` gives, a read of a file's bytes made ahead of their use: bytes away are no loss to it, the read that needs
+/// them says so.
+pub(crate) fn unsaid<R>(f: impl FnOnce() -> R) -> R {
+    let _outer = Outer::start(true);
+    f()
 }
 
 /// The first error of type `T` among `error` and its causes.
@@ -174,5 +270,42 @@ mod tests {
         assert!(e.is_away() && NotHere::of(&e).is_none());
         let disk = StoreError::read(io::Error::from(io::ErrorKind::PermissionDenied));
         assert!(matches!(disk, StoreError::Read(_)) && !disk.is_away());
+    }
+
+    /// A read that went on without bytes that are away is not whole, whatever it says, and what it met reaches the reads
+    /// around it.
+    #[test]
+    fn a_read_that_went_on_without_bytes_is_not_whole() {
+        let swallowed = || drop(io::Error::from(not_here()));
+        let (kept, outer) = met(|| {
+            whole(|| {
+                swallowed();
+                Ok(3)
+            })
+        });
+        assert!(matches!(kept, Err(StoreError::NotHere(n)) if n == not_here()));
+        assert!(matches!(outer, Some(StoreError::NotHere(_))), "{outer:?}");
+        let refused: Result<(), _> = whole(|| {
+            swallowed();
+            Err(StoreError::NoLongerHeld { piece: 1 })
+        });
+        assert!(matches!(refused, Err(StoreError::NotHere(_))), "the refusal came of it: {refused:?}");
+        assert!(matches!(whole(|| Ok(4)), Ok(4)), "nothing of a read before");
+        let own: Result<(), _> = whole(|| Err(StoreError::NoLongerHeld { piece: 1 }));
+        assert!(matches!(own, Err(StoreError::NoLongerHeld { piece: 1 })), "{own:?}");
+    }
+
+    /// A read ahead of its use says nothing, also to the view, and leaves what was met before.
+    #[test]
+    fn a_read_ahead_says_nothing() {
+        let view = ReadView::new();
+        let ((), said) = view.read(|| met(|| unsaid(|| drop(io::Error::from(not_here())))));
+        assert!(said.is_none(), "{said:?}");
+        assert_eq!(view.take_missed(), None);
+        let ((), said) = met(|| {
+            drop(io::Error::from(not_here()));
+            unsaid(|| ());
+        });
+        assert!(matches!(said, Some(StoreError::NotHere(_))), "{said:?}");
     }
 }

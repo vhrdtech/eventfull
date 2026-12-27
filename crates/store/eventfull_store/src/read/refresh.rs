@@ -31,6 +31,7 @@ use super::held::Held;
 use super::{ChainReader, ChunkRef, KeptPiece, PieceAt, PieceFound, ReadMode, SourceRead, chunk_ref, read_err, source_err};
 use crate::describe::track_def_id;
 use crate::error::StoreError;
+use crate::files::away::whole;
 use crate::read::{is_state_block, take_records, take_state};
 use crate::sources::PieceSources;
 
@@ -310,7 +311,8 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         self.unsettle_last();
         let mut saved = self.save();
         let mut added = Added::default();
-        let taken = self.take_new(&mut saved, &mut added);
+        // blocks passed over because they are away would be passed over for good
+        let taken = whole(|| self.take_new(&mut saved, &mut added));
         if !matches!(taken, Ok(true)) {
             let reopened = match taken {
                 Ok(_) => self.reopen(),

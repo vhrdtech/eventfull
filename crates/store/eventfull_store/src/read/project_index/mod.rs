@@ -45,6 +45,7 @@ use super::{
 };
 use crate::describe::{Defined, Described, ItemOf, Logged, Passed, TrackOwner, Wires, item_of, tracks_defined_by};
 use crate::error::StoreError;
+use crate::files::away::whole;
 use crate::livelog::{LIVE_LOG_TRACK, LogStep, LogSteps, LoggedBlocks};
 use crate::sources::{OpenFiles, PieceFile, PieceFiles, PieceSources};
 use crate::sync::Guarded;
@@ -852,7 +853,7 @@ pub(crate) fn kept(id: &PieceId, read: impl FnOnce() -> Result<ProjectIndex, Sto
         }
     }
     // read with no lock held: another file's readers go on meanwhile
-    let index = Arc::new(read()?);
+    let index = Arc::new(whole(read)?);
     let bytes = index.bytes();
     let mut kept = KEPT.held("no panic holds the project indexes");
     // an older index of a file serves no later reader, whoever looked at the file: the newest is kept alone

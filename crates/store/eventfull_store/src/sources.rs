@@ -20,7 +20,7 @@ use eventfull_core::RunId;
 
 use crate::error::{StoreError, fs_err};
 use crate::file_hold::{self, HeldBytes, Hold};
-use crate::files::{FileSystem, StoreFile, StoreFiles};
+use crate::files::{FileSystem, StoreFile, StoreFiles, away};
 use crate::head::{HeadError, HeadImage};
 use crate::read_times::ReadEnd;
 use crate::sink::{Found, MemTapes};
@@ -671,7 +671,7 @@ impl PieceFile {
                 continue;
             };
             buf.resize(len, 0);
-            if self.read_file(first.start, &mut buf).is_ok() {
+            if away::unsaid(|| self.read_file(first.start, &mut buf)).is_ok() {
                 self.held_bytes().keep_blocks(first.start, &buf, together);
             }
         }
@@ -715,7 +715,7 @@ impl PieceFile {
         };
         let skip = (at - window) as usize;
         let mut bytes = vec![0; len];
-        if len < skip + part.len() || self.read_file(window, &mut bytes).is_err() {
+        if len < skip + part.len() || away::unsaid(|| self.read_file(window, &mut bytes)).is_err() {
             return false;
         }
         if let Some(from) = bytes.get(skip..skip + part.len()) {

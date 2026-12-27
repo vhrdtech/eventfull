@@ -37,6 +37,7 @@ use ww_tape_codecs::samples::SampleError as SampleColumnError;
 
 use crate::describe::{Described, Logged, Passed, TrackOwner, Wires};
 use crate::error::{CodecError, Refused, StoreError};
+use crate::files::away::whole;
 use crate::files::{FileSystem, StoreFiles};
 use crate::live::{ChunkCache, ChunkKey, Dropped, OpenChunk};
 use crate::livelog::{LIVE_LOG_TRACK, LogReader, LogStep, LoggedBlocks};
@@ -578,7 +579,20 @@ impl<P: PieceSources> ChainReader<P> {
     /// [Self::open_as], in [ReadMode::Prefix] the pieces of the sources from [PieceSources::first] on taken from `indexes`
     /// where one is given and `owner` is not the pieces': the project file's index read once for the readers of all its runs,
     /// each given only its own.
+    ///
+    /// Bytes that are away ([StoreError::is_away]) are the one failure of a source that fails it: a chain read without them
+    /// would pass for a damaged one.
     pub(crate) fn open_indexed(
+        sources: P,
+        mode: ReadMode,
+        owner: TrackOwner,
+        indexes: &[Option<Arc<project_index::ProjectIndex>>],
+    ) -> Result<Self, StoreError> {
+        whole(|| Self::open_with(sources, mode, owner, indexes))
+    }
+
+    /// [Self::open_indexed], a source that doesn't open [unread](Self::unread) whatever the reason.
+    fn open_with(
         sources: P,
         mode: ReadMode,
         owner: TrackOwner,
@@ -2595,6 +2609,7 @@ impl RunReader {
         }
         let files = crate::layout::files_dir(path);
         let (mut streams, mut missing, mut failed) = (BTreeMap::new(), Vec::new(), Vec::new());
+        let mut away = None;
         for c in manifest.keys() {
             let ChainRef::Stream(id) = *c else { continue };
             let file = crate::layout::stream_file(&files, run, id);
@@ -2606,8 +2621,13 @@ impl RunReader {
                 Ok(r) => {
                     streams.insert(id, r);
                 }
+                // the other files are opened first, which asks for what they lack too
+                Err(e) if e.is_away() => away = away.or(Some(e)),
                 Err(e) => failed.push((*c, e)),
             }
+        }
+        if let Some(e) = away {
+            return Err(e);
         }
         Ok(Self {
             events,

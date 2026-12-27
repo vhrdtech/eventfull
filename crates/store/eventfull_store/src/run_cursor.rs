@@ -18,6 +18,7 @@ use ww_tape::{ItemNum, TrackKindOwned, TrackRepeat};
 
 use crate::clock_graph::{ClockGraph, described_estimates};
 use crate::error::{Refused, RunRefused, StoreError};
+use crate::files::away::whole;
 use crate::layout::{files_dir, stream_file};
 use crate::live::{Dropped, LiveRun, LiveTrack, OpenChunk, TrackSnapshot};
 use crate::open_series::OpenSeries;
@@ -1048,11 +1049,14 @@ impl Backfill {
         }
         let closes = inner.with_run_state(self.run, |r| r.closes).unwrap_or_default();
         if self.in_files.as_ref().is_none_or(|(counted, _)| *counted != closes)
-            && let Ok(index) = inner.run_index(self.run)
+            // bytes that are away are counted once they came
+            && let Ok(held) = whole(|| {
+                let index = inner.run_index(self.run)?;
+                // a stream file that is gone holds nothing to count
+                Ok(tracks.iter().map(|t| sealed_items(&index.reader, *t).unwrap_or_default()).collect())
+            })
         {
-            // a stream file that is gone holds nothing to count
-            let held = tracks.iter().map(|t| sealed_items(&index.reader, *t).unwrap_or_default());
-            self.in_files = Some((closes, held.collect()));
+            self.in_files = Some((closes, held));
         }
         self.in_files.as_ref().map_or_else(Vec::new, |(_, held)| held.clone())
     }
