@@ -1902,7 +1902,7 @@ fn amperes() -> (Harness<'static, State>, TrackId) {
     let mut h = harness(3);
     h.step();
     let mut decoders = Decoders::default();
-    let look = std::sync::Arc::new(SeriesLook { unit: "A".to_owned(), ..SeriesLook::default() });
+    let look = std::sync::Arc::new(SeriesLook { unit: "A".into(), ..SeriesLook::default() });
     decoders.set_series_looks(std::sync::Arc::new(move |_: &str| Some(std::sync::Arc::clone(&look))));
     h.state_mut().timeline.as_mut().expect("timeline").set_decoders(std::sync::Arc::new(decoders));
     h.state_mut().view.set_cursor(Some(Tick(RUN_NS / 3)));

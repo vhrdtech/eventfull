@@ -202,14 +202,15 @@ fn many_names_folds_and_layers_are_drawn() {
     assert_eq!(draw(&sent), Came::Picture);
 }
 
+/// The bar is cut near the pane. `lay_out` gives no scene with a shape whose place a painter cannot count with.
 #[test]
-fn a_bar_from_far_outside_of_a_fixed_range_never_reaches_a_painter() {
+fn a_bar_from_far_outside_of_a_fixed_range_is_cut_near_the_pane() {
     for far in [1e8, 1e15, 1e30, 1e37, VALUE_MAX] {
         let came = everywhere(&[far], &|title| AxisOwned {
             range: Shown::Fixed(Region { from: 0.0, to: 1.0 }),
             ..axis(title, "V")
         });
-        assert_eq!(came, Came::NoPicture, "{far}");
+        assert_eq!(came, Came::Picture, "{far}");
     }
 }
 

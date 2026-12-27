@@ -422,7 +422,7 @@ impl Board {
         feed.write_to(now)?;
         let lanes = lanes(&store, &tracks)?;
         let mut decoders = Decoders::default();
-        let look = Arc::new(SeriesLook { unit: UNIT.to_owned(), ..SeriesLook::default() });
+        let look = Arc::new(SeriesLook { unit: UNIT.into(), ..SeriesLook::default() });
         decoders.set_series_looks(Arc::new(move |_: &str| Some(Arc::clone(&look))));
         let mut reader = LaneReader::new(store, feed.clock.clone());
         reader.set_decoders(Arc::new(decoders));

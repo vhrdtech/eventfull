@@ -248,7 +248,7 @@ impl IconRenderer for Named {
 fn a_registered_renderer_wins_by_label_then_by_type() {
     let ty = ItemType::new("robot", "DriveMode");
     let mut heading = IconTrack::series("physics.heading", Element::F32, 1);
-    heading.unit = "rad".to_owned();
+    heading.unit = "rad".into();
     let mut mode = IconTrack::states("drive.mode");
     mode.item = Some(ty.clone());
     let mut d = Decoders::default();
@@ -272,7 +272,7 @@ fn plain_numbers_fit_an_icon_only_once_one_is_registered() {
         ..IconTrack::series("tank.level", Element::I16, 1)
     };
     let heading = IconTrack {
-        unit: "rad".to_owned(),
+        unit: "rad".into(),
         ..IconTrack::series("physics.heading", Element::F32, 1)
     };
     let mut d = Decoders::default();
@@ -291,7 +291,7 @@ fn plain_numbers_fit_an_icon_only_once_one_is_registered() {
 #[test]
 fn a_track_takes_a_default_by_what_it_holds() {
     let series = |element, channels, unit: &str, names: &[&str]| IconTrack {
-        unit: unit.to_owned(),
+        unit: unit.into(),
         names: names.iter().map(|n| (*n).to_owned()).collect(),
         ..IconTrack::series("t", element, channels)
     };
@@ -339,7 +339,7 @@ fn the_angle_icon_reads_its_unit() {
     let rect = IconRect::square([50.0, 50.0], 40.0);
     let needle = |icon: AngleIcon, unit: &str, v: f64| {
         let mut track = IconTrack::series("a", Element::F32, 1);
-        track.unit = unit.to_owned();
+        track.unit = unit.into();
         let values = [v];
         let value = IconValue {
             tick: Tick(0),
@@ -470,7 +470,7 @@ fn a_renderer_reads_its_other_tracks_at_each_icons_tick() {
     let renderer = Arc::clone(decoders.icon_renderer(&track));
     assert_eq!(renderer.inputs(), [IconKey::Label("physics.heading".to_owned())], "the heading, by label");
     let mut input_track = IconTrack::series("physics.heading", Element::F32, 1);
-    input_track.unit = "rad".to_owned();
+    input_track.unit = "rad".into();
     assert!(renderer.inputs().first().is_some_and(|k| input_track.is(k)));
     track.inputs = vec![input_track];
     let a = axis(position.clock(), 0.0, 10.0, 600.0);

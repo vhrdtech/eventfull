@@ -154,7 +154,7 @@ impl Host {
 
 /// Decoders that give every series the unit ampere.
 fn amperes() -> Decoders {
-    let look = Arc::new(SeriesLook { unit: "A".to_owned(), ..SeriesLook::default() });
+    let look = Arc::new(SeriesLook { unit: "A".into(), ..SeriesLook::default() });
     let mut decoders = Decoders::default();
     decoders.set_series_looks(Arc::new(move |_: &str| Some(Arc::clone(&look))));
     decoders

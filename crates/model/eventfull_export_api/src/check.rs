@@ -99,10 +99,7 @@ impl FormatInfo<'_> {
 fn whole<'i>(bytes: &RefVec<'i, u8>) -> Result<&'i [u8], shrink_wrap::Error> {
     match bytes {
         RefVec::Slice { slice } => Ok(slice),
-        RefVec::Buf { buf, elements_count } => {
-            let mut buf = *buf;
-            buf.read_raw_slice(*elements_count)
-        }
+        RefVec::Buf(list) => list.reader().read_raw_slice(list.elements_count()),
     }
 }
 
