@@ -451,7 +451,8 @@ impl ProjectRun {
     }
 
     /// Define tracks `defs`, each in a stream file of its own, in the project file too, with their clocks, as the run is
-    /// about to end: an opening knows their clocks without the stream files ([super::stream_tracks]).
+    /// about to end: an opening knows their clocks without the stream files ([super::stream_tracks]). One the project's
+    /// writer refuses is left out, as the stream file says it: only a writer that stopped is an error.
     pub(crate) fn define_streams(&self, defs: &[(TrackDefOwned, ClockDefOwned)]) -> Result<(), StoreError> {
         if defs.is_empty() || !super::gather::has_room(&self.project.options, defs.len()) {
             return Ok(());
@@ -462,7 +463,10 @@ impl ProjectRun {
             return Ok(());
         }
         for (def, clock) in defs {
-            ProjectInner::define_stream_track(&mux, self.run, def, clock)?;
+            match ProjectInner::define_stream_track(&mux, self.run, def, clock) {
+                Err(StoreError::Mux(e @ (MuxError::Closed | MuxError::Failed(_)))) => return Err(StoreError::Mux(e)),
+                Ok(()) | Err(_) => {}
+            }
         }
         Ok(())
     }
