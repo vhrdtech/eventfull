@@ -6,6 +6,7 @@ use eventfull_view::series::{CursorSample, CursorValue, Digits, DigitsFrom, Disp
 use eventfull_view::time_text::duration_of;
 
 use super::LanePoint;
+use super::names::Names;
 
 /// How near a hole's edge the pointer is in it, in points.
 const HOLE_REACH_PX: f64 = 1.0;
@@ -14,14 +15,16 @@ const AGE_STEP_PX: f64 = 3.0;
 /// The finest step of an age: a nanosecond.
 const AGE_PER_S_MAX: i128 = 1_000_000_000;
 
-/// The value `lane` has at `c`; none where it has none.
-pub(super) fn value_at(lane: &SeriesLane, c: &CursorValue) -> Option<LanePoint> {
+/// The value `lane` has at `c`, by its name where `names` has one; none where it has none.
+pub(super) fn value_at(lane: &SeriesLane, c: &CursorValue, names: Names<'_>) -> Option<LanePoint> {
     let index = match c.at {
         CursorSample::Exact(i) | CursorSample::Past(i) | CursorSample::Between(i, _) => i,
         CursorSample::NoData => return None,
     };
-    let text = lane.list(c.texts).next().unwrap_or_default().trim().to_owned();
-    Some(LanePoint { tick: c.tick, value: number(lane, index), text })
+    let value = number(lane, index);
+    let written = || lane.list(c.texts).next().unwrap_or_default().trim();
+    let text = value.and_then(|v| names.of(v)).unwrap_or_else(written).to_owned();
+    Some(LanePoint { tick: c.tick, value, text })
 }
 
 /// The last value `lane`, `len_px` points long and written over `range` in `unit`, shows, where its newest end has none: the
@@ -29,7 +32,7 @@ pub(super) fn value_at(lane: &SeriesLane, c: &CursorValue) -> Option<LanePoint> 
 pub(super) fn last_shown(
     lane: &SeriesLane,
     len_px: f64,
-    (range, unit): (ValueRange, DisplayUnit<'_>),
+    (range, unit, names): (ValueRange, DisplayUnit<'_>, Names<'_>),
     tick_at: impl Fn(f64) -> Option<Tick>,
 ) -> Option<LanePoint> {
     // a value held on has a point at each end: it was measured at the first
@@ -40,7 +43,8 @@ pub(super) fn last_shown(
     let column = column.map(|c| (c.along, c.mean));
     let (along, value) = point.into_iter().chain(column).max_by(|a, b| a.0.total_cmp(&b.0))?;
     let digits = LaneDigits::of_lane(range, (Digits::DEFAULT.readout(), DigitsFrom::Span), unit);
-    let text = digits.value_text(value, unit).trim().to_owned();
+    let written = || digits.value_text(value, unit).trim().to_owned();
+    let text = names.of(value).map_or_else(written, str::to_owned);
     Some(LanePoint { tick: tick_at(along)?, value: Some(value), text })
 }
 

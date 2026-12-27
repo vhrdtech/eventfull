@@ -15,6 +15,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - Small lanes: one measured value over time in a panel, drawn as the timeline draws it (TL-377).
+- `SmallLane::reach`: the value a lane from zero goes to at least, so noise stays a flat line (TL-377).
+- `SmallLane::words`: names for exact values, such as low and high, said in place of their numbers (TL-377).
+- `SmallLane::about`: a line of help under the value in the card (TL-377).
 - Small lanes share one reader per store: each run opens once, only changed lanes are laid out (TL-377).
 - The gallery shows small lanes: every state, scale and size, and 64 live lanes over one reader (TL-377).
 - `StoreOptions::files` takes a `StoreFiles`: a store reads its project through it, the file system by default (CORE-246).

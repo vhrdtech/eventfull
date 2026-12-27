@@ -3937,7 +3937,9 @@ checked against the code on 3 Dec 2026.
   - One lane as a widget outside the timeline, for a panel (`SmallLane`): a measured value over time, drawn as the timeline draws it.
   - It starts at zero; fitted to the values and fixed bounds are the other scales. The last stretch up to now, or from tick to tick.
   - The lowest and highest value shown always stand in a strip at its end, with the unit, and never lie over the line.
-  - On hover: a line at the pointer, a card with the value and its time, and a small button group where it has room.
+  - From zero it goes to a `reach` at least, where the host gives one: noise far below it stays a flat line.
+  - A value the host names (`words`), such as low and high, is said by its name in place of the number.
+  - On hover: a line at the pointer, a card with the value and its time, a line of help (`about`) where the host gives one, and a small button group where it has room.
   - A right click opens the whole menu. A choice that cannot be used stays, disabled with its reason. The host carries out what was chosen.
   - All small lanes of a window share one `LaneReader` per store: a run is opened once, a write lays out the lanes of its track alone.
   - Missing: the reader, the layout, the drawing and the menu; the types, and the choices with their reasons, are there.
