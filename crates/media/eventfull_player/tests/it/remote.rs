@@ -36,10 +36,43 @@ const LATENCY: u64 = 960;
 /// The file of the media on the other PC.
 const MEDIA: &str = "media";
 
+/// Why the media of the other PC gave nothing.
+#[derive(Debug)]
+enum FarError {
+    /// The generated media refused.
+    Media(Refused),
+    /// The file's bytes did not come.
+    File(Box<dyn std::error::Error + Send + Sync>),
+}
+
+impl std::fmt::Display for FarError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Media(_) => f.write_str("the generated media refused"),
+            Self::File(_) => f.write_str("the file of the media gave nothing"),
+        }
+    }
+}
+
+impl std::error::Error for FarError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Media(e) => Some(e),
+            Self::File(e) => Some(&**e),
+        }
+    }
+}
+
+impl From<Refused> for FarError {
+    fn from(e: Refused) -> Self {
+        Self::Media(e)
+    }
+}
+
 /// Reads the byte that stands for the media at `t`.
-fn reach(file: &dyn StoreFile, t: Tick) -> Result<(), Refused> {
-    let second = u64::try_from(t.0 / S).map_err(|_| Refused)?.min(SECONDS - 1);
-    file.read_at(second * BLOCK, &mut [0]).map_err(|_| Refused)
+fn reach(file: &dyn StoreFile, t: Tick) -> Result<(), FarError> {
+    let second = u64::try_from(t.0 / S).expect("the media start at tick 0").min(SECONDS - 1);
+    file.read_at(second * BLOCK, &mut [0]).map_err(|e| FarError::File(Box::new(e)))
 }
 
 /// [Video] whose frames are read from the other PC.
@@ -54,23 +87,23 @@ struct FarFrames<'r> {
 }
 
 impl Iterator for FarFrames<'_> {
-    type Item = Result<VideoFrame, Refused>;
+    type Item = Result<VideoFrame, FarError>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let frame = self.frames.next()?;
-        Some(frame.and_then(|f| reach(self.file, f.start).map(|()| f)))
+        Some(frame.map_err(FarError::from).and_then(|f| reach(self.file, f.start).map(|()| f)))
     }
 }
 
 impl VideoRead for FarVideo {
-    type Error = Refused;
+    type Error = FarError;
     type Frames<'r> = FarFrames<'r>;
 
     fn info(&self) -> &VideoInfo {
         self.video.info()
     }
 
-    fn frames(&mut self, span: TickSpan, shape: FrameShape, step: Step) -> Result<FarFrames<'_>, Refused> {
+    fn frames(&mut self, span: TickSpan, shape: FrameShape, step: Step) -> Result<FarFrames<'_>, FarError> {
         let frames = self.video.frames(span, shape, step)?;
         Ok(FarFrames { frames, file: &*self.file })
     }
@@ -90,7 +123,7 @@ struct FarStream<'r> {
 }
 
 impl SoundStream for FarStream<'_> {
-    type Error = Refused;
+    type Error = FarError;
 
     fn shape(&self) -> SoundShape {
         self.stream.shape()
@@ -100,26 +133,26 @@ impl SoundStream for FarStream<'_> {
         self.stream.start()
     }
 
-    fn read(&mut self, out: &mut [f32]) -> Result<usize, Refused> {
-        let last = self.read + i64::try_from(out.len()).map_err(|_| Refused)? - 1;
+    fn read(&mut self, out: &mut [f32]) -> Result<usize, FarError> {
+        let last = self.read + i64::try_from(out.len()).expect("a small buffer") - 1;
         for k in [self.read, last] {
             reach(self.file, self.shape().tick_of(self.start(), k).ok_or(Refused)?)?;
         }
         let n = self.stream.read(out)?;
-        self.read += i64::try_from(n).map_err(|_| Refused)?;
+        self.read += i64::try_from(n).expect("a small buffer");
         Ok(n)
     }
 }
 
 impl SoundRead for FarSound {
-    type Error = Refused;
+    type Error = FarError;
     type Stream<'r> = FarStream<'r>;
 
     fn info(&self) -> &AudioInfo {
         self.sound.info()
     }
 
-    fn sound(&mut self, span: TickSpan, shape: SoundShape) -> Result<FarStream<'_>, Refused> {
+    fn sound(&mut self, span: TickSpan, shape: SoundShape) -> Result<FarStream<'_>, FarError> {
         let stream = self.sound.sound(span, shape)?;
         Ok(FarStream { stream, read: 0, file: &*self.file })
     }
