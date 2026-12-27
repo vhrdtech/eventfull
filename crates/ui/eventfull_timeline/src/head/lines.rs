@@ -2,10 +2,13 @@
 //! map's colours.
 //!
 //! Chips that do not fit in one line, and facts longer than one, go on in the lines the head still has. The colours
-//! keep a line of their own where the head has one for each part.
+//! keep a line of their own where the head has one for each part. Facts that would take more lines beside a host's
+//! widgets, or break inside a word there, start on the line after them.
+
+use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Align2, Color32, Painter, Rect, Stroke, StrokeKind, pos2, vec2};
+use egui::{Align2, Color32, Galley, Painter, Rect, Stroke, StrokeKind, pos2, vec2};
 use eventfull_view::heatmap::ColourMap;
 
 use super::grid::{LINE_PX, LINE_STEP_PX};
@@ -142,8 +145,80 @@ fn bound(painter: &Painter, theme: &Theme, facts: &str, room: f32) -> String {
     facts.split(SEPARATOR).map(one).collect::<Vec<_>>().join(&format!("{BOUND_SPACE}· "))
 }
 
+/// The state's words and the facts laid out from one line of a head on.
+struct Laid {
+    /// Its first line.
+    row: Rect,
+    galley: Arc<Galley>,
+    /// What it says uncut.
+    full: String,
+    /// The facts are in it.
+    said: bool,
+}
+
+impl Laid {
+    /// `words` in their state's ink, then `facts`, over at most `room` lines from `row` on, as wide as it: cut at the end
+    /// of the last.
+    fn new(painter: &Painter, theme: &Theme, (row, room): (Rect, u8), (words, facts): (Option<(&str, HeadState)>, &str)) -> Self {
+        let font = theme.tick_font();
+        let mut job = LayoutJob::default();
+        let mut left = row.width();
+        if let Some((w, state)) = words {
+            job.append(w, 0.0, TextFormat::simple(font.clone(), state.ink(theme)));
+            left -= painter.layout_no_wrap(w.to_owned(), font.clone(), theme.colors.ink3).size().x;
+        }
+        let mut full = job.text.clone();
+        let mut said = false;
+        if !facts.is_empty() {
+            let text = if words.is_some() {
+                format!("{SEPARATOR}{facts}")
+            } else {
+                facts.to_owned()
+            };
+            full.push_str(&text);
+            // after the state, a separator with a letter or none after it says nothing
+            if words.is_none() || room > 1 || left >= FACTS_ROOM_PX {
+                said = true;
+                job.append(&bound(painter, theme, &text, row.width()), 0.0, TextFormat::simple(font.clone(), theme.colors.ink3));
+            }
+        }
+        let line = line_height(painter, theme);
+        let high = f32::from(room - 1) * LINE_STEP_PX + LINE_PX;
+        job.wrap.max_width = row.width();
+        job.wrap.max_rows = ((high / line).floor() as usize).max(1);
+        job.wrap.break_anywhere = job.wrap.max_rows == 1;
+        job.wrap.overflow_character = Some(ELLIPSIS);
+        let galley = painter.layout_job(job);
+        Self { row, galley, full, said }
+    }
+
+    /// Whether a row ends inside a word.
+    fn breaks_a_word(&self) -> bool {
+        let is_in_word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+        self.galley.rows.windows(2).any(|pair| {
+            let [row, next] = pair else { return false };
+            is_in_word(row.text().chars().next_back()) && is_in_word(next.text().chars().next())
+        })
+    }
+
+    /// Whether it reads better at the head's full width than `beside` the host's widgets: in fewer rows, or without the
+    /// break inside a word. Never where it leaves out what `beside` says.
+    fn is_better_than(&self, beside: &Self) -> bool {
+        let is_shorter = self.galley.rows.len() < beside.galley.rows.len();
+        let is_cut = self.galley.elided && !beside.galley.elided || beside.said && !self.said;
+        !is_cut && (is_shorter || beside.breaks_a_word() && !self.breaks_a_word())
+    }
+}
+
+/// The height of a row of the lines' text.
+fn line_height(painter: &Painter, theme: &Theme) -> f32 {
+    painter.layout_no_wrap("0".to_owned(), theme.tick_font(), theme.colors.ink3).size().y
+}
+
 /// The state's words in its ink, then the lane's facts of `head`, over at most `room` lines from line `first`: cut at the end of
-/// the last, and then whole in `out`. How many lines they took.
+/// the last, and then whole in `out`. How many lines they took, one left to the host's widgets among them.
+///
+/// Beside the host's widgets where they read as well there, else from the next line on at the full width.
 fn facts(
     painter: &Painter,
     theme: &Theme,
@@ -151,38 +226,16 @@ fn facts(
     (words, head): (Option<(&str, HeadState)>, &LaneHead<'_>),
     out: &mut PaintedHead,
 ) -> u8 {
-    let facts = head.facts;
     let Some(row) = line(&out.grid, first, head.extras) else { return 0 };
-    let font = theme.tick_font();
-    let mut job = LayoutJob::default();
-    let mut left = row.width();
-    if let Some((w, state)) = words {
-        job.append(w, 0.0, TextFormat::simple(font.clone(), state.ink(theme)));
-        left -= painter.layout_no_wrap(w.to_owned(), font.clone(), theme.colors.ink3).size().x;
-    }
-    let mut full = job.text.clone();
-    let mut said = false;
-    if !facts.is_empty() {
-        let text = if words.is_some() {
-            format!("{SEPARATOR}{facts}")
-        } else {
-            facts.to_owned()
-        };
-        full.push_str(&text);
-        // after the state, a separator with a letter or none after it says nothing
-        if words.is_none() || room > 1 || left >= FACTS_ROOM_PX {
-            said = true;
-            job.append(&bound(painter, theme, &text, row.width()), 0.0, TextFormat::simple(font.clone(), theme.colors.ink3));
-        }
-    }
-    let line = painter.layout_no_wrap("0".to_owned(), font, theme.colors.ink3).size().y;
-    let high = f32::from(room - 1) * LINE_STEP_PX + LINE_PX;
-    job.wrap.max_width = row.width();
-    job.wrap.max_rows = ((high / line).floor() as usize).max(1);
-    job.wrap.break_anywhere = job.wrap.max_rows == 1;
-    job.wrap.overflow_character = Some(ELLIPSIS);
-    let galley = painter.layout_job(job);
-    let at = pos2(row.left(), row.top() + ((LINE_PX - line) / 2.0).round());
+    let lay = |row: Rect, room: u8| Laid::new(painter, theme, (row, room), (words, head.facts));
+    let beside = lay(row, room);
+    let shares = first == 0 && matches!(head.extras, Some(ExtrasAt::Under(_)));
+    let next = out.grid.line(first + 1).filter(|_| shares && room > 1 && beside.galley.rows.len() > 1);
+    let under = next.map(|row| lay(row, room - 1)).filter(|under| under.is_better_than(&beside));
+    let (laid, skipped) = under.map_or((beside, 0), |under| (under, 1));
+    let room = room - skipped;
+    let Laid { row, galley, full, said } = laid;
+    let at = pos2(row.left(), row.top() + ((LINE_PX - line_height(painter, theme)) / 2.0).round());
     let rect = Rect::from_min_size(at, galley.size());
     out.facts = said.then_some(rect);
     if galley.elided {
@@ -191,7 +244,8 @@ fn facts(
         out.cuts.push(Cut { rect, shown, full });
     }
     painter.galley(at, galley, theme.colors.ink3);
-    (1..room).find(|n| rect.height() <= f32::from(n - 1) * LINE_STEP_PX + LINE_PX).unwrap_or(room)
+    let took = (1..room).find(|n| rect.height() <= f32::from(n - 1) * LINE_STEP_PX + LINE_PX).unwrap_or(room);
+    skipped + took
 }
 
 /// A heat map's colours from its lowest to its highest level in `row`, between their words.

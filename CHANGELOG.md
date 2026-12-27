@@ -476,6 +476,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - "Not recording" marks, held values, folds and jumps agree: a recording ends at Stop, not at its last item (TL-277).
 - An XY view draws a path of thousands of pictures right, not as one dot or nothing (TL-374).
 - A picture of a view whose light takes many passes has all of it (TL-61, TL-374).
+- A head's facts go under a host's widgets where they would break inside a word beside them (TL-312).
 
 ## [0.132.0] - 2026-12-24
 

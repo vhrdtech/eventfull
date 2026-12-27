@@ -17,6 +17,7 @@ mod compare;
 mod edge_pan;
 mod edit;
 mod expected;
+mod facts_beside;
 mod folds;
 mod follow_style;
 mod graphs;

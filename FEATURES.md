@@ -4169,11 +4169,14 @@ checked against the code on 3 Dec 2026.
     the scale at the edge toward the lane. Nothing a lane has or lacks moves a part; a part without room hides.
   - Under the name: channel chips in their colours, the source badge, the state in words with the lane's facts
     (`eventfull_view::inspect::words::facts_line`), a heat map's colours. A cut text shows whole on hover.
+  - Beside a host's widgets (TL-215) the words and the facts start on the next line where they would take more rows or
+    break inside a word there; never where that cuts what shows whole.
   - The light's colour is the lane's state. Something computing fills a pie; a sector turns while the share is unknown,
     still under reduced motion (vhrd_egui DASH-5).
   - Where: `eventfull_timeline/src/head/` (`LaneHead`, `HeadGrid`, `HeadIcon`, `HeadState`, `scale`),
     `src/widget/head.rs`, `src/ruler/mod.rs` (`paint_clock_head`); the gallery's page "Every kind in every state".
-  - Tested: `eventfull_timeline/tests/ui/head_grid.rs`, `head_tools.rs`; `eventfull_gallery/tests/it/cut.rs`.
+  - Tested: `eventfull_timeline/tests/ui/head_grid.rs`, `facts_beside.rs`, `head_tools.rs`;
+    `eventfull_gallery/tests/it/cut.rs`.
 - ✅ **TL-313 lanes-fold**
   - A click on the arrow in the kind icon's place folds a lane to one line, 22 points by default
     (`Layout::folded_px`, 16 to 32): its name, light and one value. A drag of the lane's edge folds and opens it too;
