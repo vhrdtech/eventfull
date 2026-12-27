@@ -906,5 +906,16 @@ fn a_series_chunk_that_does_not_read_hides_the_layer_below() {
     store.project().flush().expect("flushed");
     for (n, (chunk, at)) in chunks.iter().enumerate() {
         assert_eq!(owners_with_damage(&path, chunk, at + HEAD), [Some(above)], "chunk {n} of a run still written");
+        // a run read on since the track was asked for
+        let bad = path.with_file_name("bad.wwt");
+        let store = Store::open_read(&bad, StoreOptions::deterministic(), Follow::OnRefresh).expect("a store");
+        let track = store.timeline().expect("a timeline").track(id(&voltage())).expect("the track");
+        let r = eventfull_store::RunReader::open(&bad, above, eventfull_store::ReadMode::Prefix).expect("the run opens");
+        let merge = track.series_merge_with(&[(above, &r.events)]).expect("merged");
+        let owned = merge.stretches.iter().map(|s| s.owned).reduce(TickSpan::hull).expect("stretches");
+        assert!(
+            owned.start().0 <= chunk.first_tick && chunk.last_tick < owned.end().0,
+            "chunk {n} of a run read on: {owned:?}"
+        );
     }
 }

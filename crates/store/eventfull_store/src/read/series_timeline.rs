@@ -79,6 +79,11 @@ pub(super) fn lift_open(read: &mut Arc<SeriesRead>) {
     }
 }
 
+/// The ticks from `first` to `last`, both held; None where they are not in order.
+fn ticks_of(first: i64, last: i64) -> Option<TickSpan> {
+    TickSpan::new(Tick(first), Tick(last.saturating_add(1)))
+}
+
 /// Push `rows`, stretches of a piece in sample order, into `timeline`: all of them, or none when the timeline refuses
 /// one or a row's ticks are not those its grid gives its first and last sample.
 fn push_stretches(timeline: &mut SeriesTimeline, rows: &[StretchRow]) -> bool {
@@ -121,8 +126,9 @@ impl<P: PieceSources> ChainReader<P> {
         self.series_ticks_by_entries(track)
     }
 
-    /// The ticks from the first to the last chunk of series track `track`, by their index entries: a chunk whose head doesn't
-    /// read counts too. Closed pieces that state their stretches are left out; None without another chunk.
+    /// The ticks from the first to the last sample of series track `track`, no chunk head read: by the stretches of the
+    /// closed pieces that state them, by the index entries of the other chunks, one whose head doesn't read among them.
+    /// None without a chunk.
     pub(crate) fn series_ticks_by_entries(&self, track: TrackId) -> Result<Option<TickSpan>, StoreError> {
         let mut ends: Option<(ChunkRef, ChunkRef)> = None;
         let mut take = |c: ChunkRef| {
@@ -138,12 +144,19 @@ impl<P: PieceSources> ChainReader<P> {
             // in order of their items
             held.first().into_iter().chain(held.last()).for_each(|c| take(*c));
         }
+        let mut stated: Option<TickSpan> = None;
         if let Some(list) = self.paged.get(&track.0) {
-            for (n, _) in list.pieces().iter().enumerate().filter(|(_, p)| p.stretches.is_none()) {
-                self.piece_chunks(track.0, list, n)?.into_iter().for_each(&mut take);
+            for (n, p) in list.pieces().iter().enumerate() {
+                if let Some(rows) = p.stretches.as_deref() {
+                    let span = rows.first().zip(rows.last()).and_then(|(a, b)| ticks_of(a.first_tick, b.last_tick));
+                    stated = stated.into_iter().chain(span).reduce(TickSpan::hull);
+                } else {
+                    self.piece_chunks(track.0, list, n)?.into_iter().for_each(&mut take);
+                }
             }
         }
-        Ok(ends.and_then(|(a, b)| TickSpan::new(Tick(a.first_tick), Tick(b.last_tick.saturating_add(1)))))
+        let listed = ends.and_then(|(a, b)| ticks_of(a.first_tick, b.last_tick));
+        Ok(stated.into_iter().chain(listed).reduce(TickSpan::hull))
     }
 
     /// The timeline of series track `track` up to sample `end`: of every chunk starting before it, and of the paged

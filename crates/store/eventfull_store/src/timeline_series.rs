@@ -58,13 +58,7 @@ impl SeriesAt {
             (Some(extent), OnceLock::new())
         } else {
             let (timeline, _) = chain.series_timeline(track).ok()?;
-            // a chunk whose head does not read is in no stretch: its ticks stay the layer's
-            let (a, b) = (series_extent(&timeline), chain.series_ticks_by_entries(track).ok()?);
-            let extent = match (a, b) {
-                (Some(a), Some(b)) => Some(a.hull(b)),
-                (a, b) => a.or(b),
-            };
-            (extent, OnceLock::from(timeline))
+            (read_extent(chain, track, &timeline).ok()?, OnceLock::from(timeline))
         };
         Some(Self {
             number: def.number.get(),
@@ -91,6 +85,13 @@ pub(crate) fn series_extent(t: &SeriesTimeline) -> Option<TickSpan> {
     let a = first.grid.tick(t.period(), first.first_item)?;
     let b = last.grid.tick(t.period(), ItemNum::new(last.end_item.get().checked_sub(1)?))?;
     TickSpan::new(Tick(a), Tick(b.saturating_add(1)))
+}
+
+/// The ticks the samples of series `track` of `chain` take, whose stretches are `timeline`. A chunk whose head does not read
+/// is in no stretch: its ticks stay the series'.
+fn read_extent(chain: &ChainReader<ProjectPieces>, track: TrackId, timeline: &SeriesTimeline) -> Result<Option<TickSpan>, StoreError> {
+    let listed = chain.series_ticks_by_entries(track)?;
+    Ok(series_extent(timeline).into_iter().chain(listed).reduce(TickSpan::hull))
 }
 
 /// A series' stretch on the track's clock, with its ticks per sample there.
@@ -352,14 +353,20 @@ impl TimelineTrack {
         self.series_merge_with(&[])
     }
 
-    /// [Self::series_merge] with the stretches of each run in `fresh` taken instead of those it had when the track was
-    /// built: a run read on since, its layer reaching its newer samples when it has no range.
-    pub fn series_merge_with(&self, fresh: &[(RunId, &SeriesTimeline)]) -> Result<SeriesMerge, StoreError> {
+    /// [Self::series_merge] with the samples of each run in `fresh` taken from the chain beside it, not as they were when
+    /// the track was built: a run read on since, its layer reaching its newer samples when it has no range.
+    pub fn series_merge_with(&self, fresh: &[(RunId, &ChainReader<ProjectPieces>)]) -> Result<SeriesMerge, StoreError> {
         self.refuse_events()?;
+        let read = |(run, chain): &(RunId, &ChainReader<ProjectPieces>)| -> Result<_, StoreError> {
+            let (timeline, _) = chain.series_timeline(self.id)?;
+            let extent = read_extent(chain, self.id, &timeline)?;
+            Ok((*run, timeline, extent))
+        };
+        let fresh = fresh.iter().map(read).collect::<Result<Vec<_>, _>>()?;
         let runs = self.runs();
         let fresh_of = |slot: usize| {
             let r = runs.get(slot)?;
-            fresh.iter().find(|(run, _)| *run == r.run).map(|(_, t)| *t)
+            fresh.iter().find(|(run, ..)| *run == r.run).map(|(_, t, _)| t)
         };
         let mut timelines = Vec::with_capacity(runs.len());
         for (slot, r) in runs.iter().enumerate() {
@@ -380,7 +387,7 @@ impl TimelineTrack {
             None => Some(span),
         };
         let extents: Vec<(RunId, Option<TickSpan>)> =
-            fresh.iter().map(|(run, t)| (*run, series_extent(t).and_then(|s| on_track(*run, s)))).collect();
+            fresh.iter().map(|(run, _, extent)| (*run, extent.and_then(|s| on_track(*run, s)))).collect();
         Ok(merge(self, &self.owned_with(&extents), &timelines))
     }
 

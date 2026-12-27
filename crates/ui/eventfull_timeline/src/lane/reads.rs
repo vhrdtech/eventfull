@@ -1704,8 +1704,7 @@ fn merged(
     let Some((run, chain)) = live.and_then(|r| Some((r, followed.get(&r)?.chain_of(track)))) else {
         return Ok(layers.series_merge()?);
     };
-    let (fresh, _) = chain.series_timeline(track)?;
-    Ok(layers.series_merge_with(&[(run, &fresh)])?)
+    Ok(layers.series_merge_with(&[(run, chain)])?)
 }
 
 /// The sealed chunks of the series track `track` in `chain`, from its directory.

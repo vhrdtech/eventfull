@@ -225,3 +225,57 @@ fn an_events_track_is_refused(b) {
     assert!(t.series_merge().is_err());
 }
 }
+
+/// A run whose samples lie in a piece of its own and in one it shares with another run of the series: its layer reaches
+/// all of them. The index states the stretches of the first piece alone, and of none where the other run is there from the
+/// start.
+#[test]
+fn a_layer_reaches_the_samples_of_every_piece() {
+    const N: usize = 100_000;
+    for shared_first in [true, false] {
+        let root = tempfile::tempdir().expect("scratch");
+        let path = common::project_path(root.path());
+        let store = Store::open(&path, StoreOptions::deterministic()).expect("a store");
+        let begin = |seed| {
+            let mut w = common::W::new(store.begin_run(&common::run_record(seed), RunOptions::deterministic()).expect("begin"));
+            w.chain = eventfull_store::SeriesChain::Shared;
+            common::add_clocks(&mut w);
+            w.add_series_track(&def(Element::I32), Tick(0), default_codec(ww_tape::ElementDesc::of(Element::I32)))
+                .expect("track");
+            w
+        };
+        // another run of the series, shown nowhere
+        let other = || {
+            let mut w = begin(3);
+            w.push_samples(10, &wave_i32(100, 3)).expect("samples");
+            w.close(CloseAs::Closed).expect("closed");
+        };
+        let mut w = begin(2);
+        let values = wave_i32(2 * N, 1);
+        if shared_first {
+            other();
+        }
+        w.push_samples(10, &values[..N]).expect("samples");
+        w.seal_all().expect("sealed");
+        store.cut().expect("cut");
+        if !shared_first {
+            other();
+        }
+        w.push_samples(10, &values[N..]).expect("samples");
+        let run = w.id();
+        w.close(CloseAs::Closed).expect("closed");
+        layers(&store, &[whole(run)]);
+        store.close().expect("closed");
+
+        let store = Store::open_read(&path, StoreOptions::deterministic(), eventfull_store::Follow::OnRefresh).expect("opened anew");
+        let track = store.timeline().expect("a timeline").track(id()).expect("the track");
+        let all = span(0, (i64::try_from(2 * N).expect("small") - 1) * PERIOD + 1);
+        let owners: Vec<_> = track.coverage(all).iter().map(|c| c.owner.map(|o| o.run)).collect();
+        assert_eq!(owners, [Some(run)], "shared first: {shared_first}");
+        let mut read = Vec::new();
+        for p in track.series().expect("reads").samples::<i32>(all).expect("samples") {
+            p.read.runs.iter().for_each(|r| read.extend_from_slice(&r.values));
+        }
+        assert!(read == values, "shared first: {shared_first}, {} samples", read.len());
+    }
+}
