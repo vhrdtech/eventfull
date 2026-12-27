@@ -76,9 +76,9 @@ impl<'a> AxisMove<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::axis::{IdleMode, Viewport};
+    use crate::axis::IdleMode;
     use crate::spans::NO_SPANS;
-    use crate::window::Window;
+    use crate::window::{Viewport, Window};
     use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, Rate, Tick};
     use exact_units::Magnitude;
 
