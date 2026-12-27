@@ -162,6 +162,25 @@ fn nothing_is_drawn_over_a_gap_with_an_end_or_without() {
     assert_eq!(at(90), CursorSample::Past(2));
 }
 
+/// After a gap that ends without an item the number is known again and has not changed; of a line nothing is.
+#[test]
+fn a_number_told_again_unchanged_goes_on_after_the_gap() {
+    let unknown = &[(50, 60), (90, 100)];
+    let again = |cursor| graph(&three(), &Ask { cursor, unknown, ..HELD }).0;
+    let held = [
+        vec![(0, 0.5), (40, 0.5), (40, 0.25), (50, 0.25)],
+        vec![(60, 0.25), (80, 0.25), (80, -0.5), (90, -0.5)],
+        vec![(100, -0.5), (120, -0.5)],
+    ];
+    assert_eq!(lines(&again(None)), held);
+    let at = |tick| again(Some(tick)).cursor.expect("on the axis");
+    assert_eq!([at(55).at, at(95).at], [CursorSample::NoData; 2]);
+    assert_eq!((at(70).at, at(110).at), (CursorSample::Between(1, 2), CursorSample::Past(2)));
+    assert_eq!(at(110).held.expect("held").tick, Tick(100), "known since then");
+    let straight = graph(&three(), &Ask { unknown, between: Between::Line, ..HELD }).0;
+    assert_eq!(lines(&straight), [vec![(0, 0.5), (40, 0.25)], vec![(80, -0.5)]]);
+}
+
 /// Columns too: the last number ends where its source was lost.
 #[test]
 fn columns_end_where_the_source_was_lost() {

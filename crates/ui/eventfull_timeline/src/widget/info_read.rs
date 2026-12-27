@@ -171,7 +171,7 @@ fn read(store: &Store, tracks: &Tracks, shown: &TrackFacts, lineage: &Lineage, l
     let mut readers = Readers::new(&runs);
     // everything below holds to one edge of a run being written
     let edge = store.covered(facts.run, facts.clock).filter(|_| facts.live);
-    let edges: Vec<Edge> = edge.map(|at| Edge { run: facts.run, clock: facts.clock, at }).into_iter().collect();
+    let edges: Vec<Edge> = edge.map(|at| Edge { run: facts.run, track: None, clock: facts.clock, at }).into_iter().collect();
     readers.pin(&edges, None, facts.clock);
 
     let described = readers.described(store, facts.run)?;

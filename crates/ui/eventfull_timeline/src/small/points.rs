@@ -37,10 +37,13 @@ pub(super) fn last_shown(
 ) -> Option<LanePoint> {
     // a value held on has a point or a column at each end: it was measured at the first
     let point = lane.points.iter().rev().find(|p| p.along <= len_px && p.value.is_finite());
-    let point = point.and_then(|last| lane.points.iter().find(|p| p.index == last.index));
+    let point = point.and_then(|last| lane.points.iter().find(|p| (p.index, p.tick) == (last.index, last.tick)));
     let point = point.map(|p| (p.along, p.value));
-    let column = lane.columns.iter().rev().find(|c| c.along <= len_px && c.mean.is_finite());
-    let column = column.and_then(|last| Some((lane.columns.iter().find(|c| c.last == last.last)?.along, last.mean)));
+    let mut columns = lane.columns.iter().rev().filter(|c| c.along <= len_px && c.mean.is_finite());
+    let column = columns.next().map(|last| {
+        let first = columns.next().filter(|c| c.last == last.last).unwrap_or(last);
+        (first.along, last.mean)
+    });
     let (along, value) = point.into_iter().chain(column).max_by(|a, b| a.0.total_cmp(&b.0))?;
     let digits = LaneDigits::of_lane(range, (Digits::DEFAULT.readout(), DigitsFrom::Span), unit);
     let written = || digits.value_text(value, unit).trim().to_owned();
@@ -67,9 +70,10 @@ pub(super) fn why_none(lane: &SeriesLane, along: f64) -> String {
     if is_after_a_value { "No value here." } else { "No value yet here." }.to_owned()
 }
 
-/// Whether a hole of `lane`, `len_px` points long, goes on up to its newest end.
-pub(super) fn ends_in_a_hole(lane: &SeriesLane, len_px: f64) -> bool {
-    lane.holes.iter().any(|h| h.along.1 >= len_px - HOLE_REACH_PX && h.along.0 < h.along.1)
+/// Whether a hole of `lane` goes on up to `along`, where its newest value is read.
+pub(super) fn is_in_a_hole(lane: &SeriesLane, along: f64) -> bool {
+    let before = along - HOLE_REACH_PX;
+    lane.holes.iter().any(|h| h.along.0 <= before && before <= h.along.1)
 }
 
 /// How long before `now` the tick `at` was, `3.2 s ago`, in steps a pixel of `s_per_px` seconds can tell apart.

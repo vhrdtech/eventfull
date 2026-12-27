@@ -105,6 +105,26 @@ pub(super) fn shown(clock: &Clock, (span, now): (Span, Tick), (pixels, len_px): 
     })
 }
 
+/// How far the end of a track still written may lie behind now while its newest value counts as the value now: its writer
+/// says in steps how far it is, up to 500 ms apart.
+const BEHIND_MAX: Duration = Duration::from_secs(1);
+/// The same in pixels, for a window whose pixel is longer than [BEHIND_MAX].
+const BEHIND_PX_MAX: f64 = 2.0;
+
+/// The tick to read the newest value at: `at`, or `written_to` where the track is written up to there and that lies no
+/// further behind than a writer's steps, a pixel being `s_per_px` seconds.
+pub(super) fn newest_at(clock: &Clock, (at, written_to): (Tick, Option<Tick>), s_per_px: f64) -> Tick {
+    let Some((end, (num, den))) = written_to.zip(clock.ticks_per_second().map(|r| r.parts())) else {
+        return at;
+    };
+    let behind_s = (i128::from(at.0) - i128::from(end.0)) as f64 * den as f64 / num as f64;
+    if behind_s <= BEHIND_MAX.as_secs_f64().max(BEHIND_PX_MAX * s_per_px) {
+        at.min(end)
+    } else {
+        at
+    }
+}
+
 /// The shortest wait for the next pixel: a lane whose newest pixel ends now asks for no second frame at once.
 const NEXT_MIN: Duration = Duration::from_millis(1);
 
@@ -137,6 +157,18 @@ mod tests {
         assert_eq!(at(4_000_000).next, Some(Duration::from_millis(6)));
         let fixed = shown(&clock(), (Span::Between(Tick(0), Tick(10)), Tick(99)), (10, 10.0)).expect("a window");
         assert_eq!((fixed.next, fixed.at), (None, Tick(10)));
+    }
+
+    #[test]
+    fn the_newest_value_is_read_where_the_track_is_written_to_unless_that_is_long_ago() {
+        let read = |written_to_ms: i64, s_per_px| {
+            let ms = |t: i64| Tick(t * 1_000_000);
+            newest_at(&clock(), (ms(60_000), Some(ms(written_to_ms))), s_per_px).0 / 1_000_000
+        };
+        assert_eq!([read(59_500, 0.01), read(59_000, 0.01)], [59_500, 59_000], "between two steps");
+        assert_eq!(read(58_999, 0.01), 60_000, "too long ago");
+        assert_eq!(read(61_000, 0.01), 60_000, "written past now");
+        assert_eq!([read(40_000, 10.0), read(39_999, 10.0)], [40_000, 60_000], "two pixels of 10 s");
     }
 
     #[test]

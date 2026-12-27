@@ -120,6 +120,20 @@ fn the_live_edge_is_the_least_of_the_tracks_that_go_on() {
     assert_eq!(run.edge(HOST), Some(500), "no track of the run");
 }
 
+#[test]
+fn how_far_a_track_is_written_is_read_whatever_the_others_say() {
+    let run = Run::begin();
+    let of = |track: usize, clock| run.store.covered_of(run.run(), run.id(track), clock).map(|t| t.0);
+    assert_eq!(of(0, HOST), None, "nothing said");
+    run.cover(0, 100);
+    assert_eq!((of(0, HOST), of(1, HOST), run.edge(HOST)), (Some(100), None, None));
+    run.cover(1, 40);
+    assert_eq!((of(0, HOST), run.edge(HOST)), (Some(100), Some(40)));
+    run.writer.cover_to(&common::clock(HOST, "host"), Tick(150));
+    assert_eq!((of(0, HOST), of(1, HOST)), (Some(150), Some(150)), "what is said of the whole run");
+    assert_eq!((of(2, HOST), of(0, DEV)), (None, None), "a clock the track does not count");
+}
+
 /// A run taken again has its tracks already, of which its writer said nothing yet.
 #[test]
 fn a_reopened_run_is_covered_by_track() {

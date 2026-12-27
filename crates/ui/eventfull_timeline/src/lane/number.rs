@@ -52,8 +52,8 @@ pub(super) fn lay_out_number(
         digits_from: ask.digits_from,
         readout: ask.readout,
         width: ask.width,
-        // where a run peeked at ends, its last number does
-        end: run_end(readers, c, (facts, main)).filter(|_| peeked.is_none()),
+        // a run alone holds its last number no further than its writer said
+        end: peeked.map_or_else(|| run_end(readers, c, (facts, main)), |run| readers.written_to(facts, run)),
         axis,
         clock,
         map: map?.map(|m| LaneMap { map: m, axis_clock: c.frame.clock }),
@@ -72,11 +72,13 @@ pub(super) fn lay_out_number(
     if let Some(run) = peeked {
         let reads = readers.pinned_reads(store, facts, run)?;
         let layer = EventLayer::placed(reads, readers.peek_place(facts, run), i64::MIN, None)?;
+        let (holes, unknown) = readers.gaps_of_run(store, facts, run);
         let decoder = readers.choose(store, (run, facts.id), decoders)?;
         let kept = bins.entry(ask.track).or_default();
         kept.sync(core::iter::once(run), (decoders, ask.digits, false));
-        let numbers = numbers_of(field, EventLayers::Many(slice::from_ref(&layer)), LayerDecoders::One(&decoder), draws, &[]);
+        let numbers = numbers_of(field, EventLayers::Many(slice::from_ref(&layer)), LayerDecoders::One(&decoder), draws, &unknown);
         layout_items_into(&numbers, &input, &mut kept.number, lane)?;
+        lane.mark_holes(&holes, &input);
         lane.hide_moving_dots(c.frame.moved_px);
         return Ok(());
     }

@@ -1776,9 +1776,12 @@ impl LiveRun {
     }
 
     /// The tick up to which track `id`, on `clock`, is written: the later of what its writer said of the track and of
-    /// the whole run on the clock.
+    /// the whole run on the clock. None on a clock the track does not count.
     pub(crate) fn covered_of(&self, id: TrackId, clock: ClockKey) -> Option<i64> {
         let covered = self.covered.held("no panic holds the covered ticks");
+        if covered.tracks.get(&id).is_some_and(|(own, _)| *own != clock) {
+            return None;
+        }
         let said = covered.clocks.get(&clock).and_then(|c| c.said);
         said.max(covered.tracks.get(&id).and_then(|(_, to)| *to))
     }

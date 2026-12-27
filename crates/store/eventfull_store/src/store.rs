@@ -1341,6 +1341,16 @@ impl Store {
         live.covered(key).map(Tick)
     }
 
+    /// The tick of `clock` up to which track `track` of run `id`, which this process writes, is written: the later of what
+    /// its writer said of the track ([RunWriter::cover_track_to](crate::RunWriter::cover_track_to)) and of the whole run on the
+    /// clock. No other track of the run holds it back, as one does [Self::covered]. None for a run this process does not
+    /// write, and where neither was said.
+    pub fn covered_of(&self, id: RunId, track: TrackId, clock: ClockKey) -> Option<Tick> {
+        let live = self.inner.live_of(id)?;
+        let key = self.inner.lock_clock_names().as_ref().map_or(clock, |made| made.names().key(clock));
+        live.covered_of(track, key).map(Tick)
+    }
+
     /// The run with id `id`, as the run records the store knows say.
     pub fn claim(&self, id: RunId) -> Result<Claim, StoreError> {
         whole(|| {

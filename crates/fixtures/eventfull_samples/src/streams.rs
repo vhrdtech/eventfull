@@ -11,7 +11,7 @@
 use eventfull_core::{ClockSpan, RunId, TickSpan, TrackId};
 use eventfull_datagen::{bundled, revised};
 use eventfull_store::describe::track_def_id;
-use eventfull_store::{Aborted, CloseAs, RunOptions, Store, StoreWriter};
+use eventfull_store::{Aborted, CloseAs, EventsWriter, RunOptions, Store, StoreWriter};
 use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
 use shrink_wrap::{ElementSize, UNib32};
@@ -20,7 +20,7 @@ use ww_self::{
     ApiBundleOwned, ApiItemKindOwned, ApiItemOwned, ApiLevelLocationOwned, ApiLevelOwned, FieldsOwned, GenericArgOwned, ItemStructOwned,
     Length, Multiplicity, PropertyAccess, TypeLocationOwned, TypeOwned,
 };
-use ww_tape::{Ends, EventsDef, ItemsOwned, TrackDefOwned, TrackKindOwned, TrackRepeat, WireVersion};
+use ww_tape::{Ends, EventsDef, ItemsOwned, TrackDefOwned, TrackKindOwned, TrackNum, TrackRepeat, WireVersion};
 use ww_version::{FullVersionOwned, VersionOwned};
 
 use crate::{HOST, SampleError, ns_clock, record};
@@ -180,6 +180,79 @@ fn write_readings_as(store: &Store, names: (&str, &str), readings: &[Reading]) -
     write(store, names, (bundle, items), payloads.collect::<Result<_, _>>().map_err(SampleError::Bytes)?)
 }
 
+/// Tracks of a run still written, each what a property last told: a reading holds until the next.
+pub struct HeldReadings {
+    run: StoreWriter,
+    tracks: Vec<EventsWriter>,
+}
+
+impl HeldReadings {
+    /// Begins a run with a track by each of the names `labels`, shown on the timeline where `is_put` says so.
+    ///
+    /// # Errors
+    ///
+    /// The store refused the run.
+    pub fn begin(store: &Store, labels: &[&str], is_put: bool) -> Result<Self, SampleError> {
+        let bundle = readings_bundle();
+        let hash = ww_self::signature::api_hash(&bundle);
+        let mut options = RunOptions::deterministic();
+        options.bundles.push((hash.to_vec(), bundle));
+        let mut made_by = record();
+        made_by.producer.id = labels.concat();
+        let mut run = store.begin_run(&made_by, options)?;
+        let clock = run.add_clock(&ns_clock()?)?;
+        let mut tracks = Vec::new();
+        for (number, label) in (1..).zip(labels) {
+            tracks.push(run.add_events_track(&TrackDefOwned {
+                number: TrackNum::new(number),
+                items: items(&hash, &READINGS, Some(bundled::WIRE)),
+                label: (*label).into(),
+                key: ww_tape::track_key(0x57e, &[ww_tape::Segment::Name(label)]),
+                repeat: TrackRepeat::STATE,
+                kind: TrackKindOwned::Events(EventsDef::INSTANTS),
+                ..crate::frames::frames_def(clock)
+            })?);
+        }
+        if is_put {
+            let ids: Vec<TrackId> = tracks.iter().map(EventsWriter::id).collect();
+            let span = TickSpan::new(Tick(0), Tick(i64::MAX)).ok_or(SampleError::Empty)?;
+            store.put(run.id(), &ids, Some(ClockSpan { clock: HOST, span }), Aborted::Refuse)?;
+        }
+        Ok(Self { run, tracks })
+    }
+
+    /// The writer of the run.
+    pub fn run(&self) -> &StoreWriter {
+        &self.run
+    }
+
+    /// The id of track `track`, counted as its name was given.
+    pub fn track(&self, track: usize) -> Option<TrackId> {
+        self.tracks.get(track).map(EventsWriter::id)
+    }
+
+    /// Track `track` tells `reading` at tick `at`; none is its source lost there.
+    ///
+    /// # Errors
+    ///
+    /// The store refused it, or the run has no such track.
+    pub fn tell(&mut self, track: usize, at: Tick, reading: Option<&Reading>) -> Result<(), SampleError> {
+        let writer = self.tracks.get_mut(track).ok_or(SampleError::Empty)?;
+        match reading {
+            Some(r) => writer.push(at, at, 0, &r.to_ww_bytes_owned().map_err(SampleError::Bytes)?)?,
+            None => _ = writer.gap_from(at)?,
+        }
+        Ok(())
+    }
+
+    /// Track `track` is written up to tick `to`; one the run does not have is passed over.
+    pub fn cover(&self, track: usize, to: Tick) {
+        if let Some(id) = self.track(track) {
+            self.run.cover_track_to(id, to);
+        }
+    }
+}
+
 /// A run still written, its one track what a property last told: `readings` [STEP] ticks apart, each holding until the
 /// next. None is a source lost at that tick, whose value is unknown until the next reading.
 ///
@@ -187,41 +260,15 @@ fn write_readings_as(store: &Store, names: (&str, &str), readings: &[Reading]) -
 ///
 /// The store refused the run.
 pub fn write_held_readings(store: &Store, label: &str, readings: &[Option<Reading>]) -> Result<(StoreWriter, TrackId), SampleError> {
-    let bundle = readings_bundle();
-    let hash = ww_self::signature::api_hash(&bundle);
-    let mut options = RunOptions::deterministic();
-    options.bundles.push((hash.to_vec(), bundle));
-    let mut made_by = record();
-    label.clone_into(&mut made_by.producer.id);
-    let mut w = store.begin_run(&made_by, options)?;
-    let clock = ns_clock()?;
-    let def = TrackDefOwned {
-        items: items(&hash, &READINGS, Some(bundled::WIRE)),
-        label: label.into(),
-        key: ww_tape::track_key(0x57e, &[ww_tape::Segment::Name(label)]),
-        repeat: TrackRepeat::STATE,
-        kind: TrackKindOwned::Events(EventsDef::INSTANTS),
-        ..crate::frames::frames_def(w.add_clock(&clock)?)
-    };
-    let mut track = w.add_events_track(&def)?;
+    let mut held = HeldReadings::begin(store, &[label], true)?;
     let mut end = Tick(0);
     for reading in readings {
-        match reading {
-            Some(r) => {
-                track.push(end, end, 0, &r.to_ww_bytes_owned().map_err(SampleError::Bytes)?)?;
-            }
-            None => {
-                track.gap_from(end)?;
-            }
-        }
+        held.tell(0, end, reading.as_ref())?;
         end.0 += STEP;
     }
-    let id = track.id();
-    drop(track);
-    w.cover_to(&clock, end);
-    let span = TickSpan::new(Tick(0), Tick(i64::MAX)).ok_or(SampleError::Empty)?;
-    store.put(w.id(), &[id], Some(ClockSpan { clock: HOST, span }), Aborted::Refuse)?;
-    Ok((w, id))
+    let id = held.track(0).ok_or(SampleError::Empty)?;
+    held.run.cover_to(&ns_clock()?, end);
+    Ok((held.run, id))
 }
 
 fn item(id: u32, ident: &str, kind: ApiItemKindOwned, multiplicity: Multiplicity) -> ApiItemOwned {

@@ -99,7 +99,7 @@ impl<'a> Pen<'a> {
         }
     }
 
-    /// The start of the item whose number the line goes on from.
+    /// The tick the line goes on from: the start of its last item, or where that one's number was known again.
     pub fn last_tick(&self) -> Option<i64> {
         self.last.map(|(_, at)| at.tick)
     }
@@ -119,6 +119,20 @@ impl<'a> Pen<'a> {
         }
         self.last = None;
         self.chan.end(self.envelope);
+    }
+
+    /// Ends the line at a gap that starts `from` points along; where the number held is known `again`, points along and
+    /// ticks, it goes on from there.
+    pub fn gap(&mut self, from: f64, again: Option<(f64, i64)>) {
+        let held = self.last.filter(|_| self.between == Between::Held);
+        self.lift(Some(from));
+        if let (Some((v, at)), Some((along, tick))) = (held, again) {
+            let at = At { along, tick, ..at };
+            if !self.envelope {
+                self.chan.points.push(point(v, at));
+            }
+            self.last = Some((v, at));
+        }
     }
 
     fn inside(&self, along: f64) -> bool {
