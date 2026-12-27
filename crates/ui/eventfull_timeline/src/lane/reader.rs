@@ -298,7 +298,7 @@ pub struct LaneReader {
     /// What is kept beside each lane's body over files of another PC, by its track and [address], with the frame it was
     /// laid out in.
     remotes: BTreeMap<(LaneTrack, usize), (u64, RemoteLane)>,
-    /// What the body of the last call of [Self::lay_out] lacks, its bytes on another PC.
+    /// What the lane last found or laid out lacks, its bytes on another PC.
     lacking: Option<Lacking>,
     /// What the reads beside the lanes' own are made in: none waits for another PC.
     reads: ReadView,
@@ -424,8 +424,19 @@ impl LaneReader {
     /// The lane that draws `source`, opened from now on. A number of an item is found by its path in the item's type,
     /// so it is found before any item holds it.
     pub(crate) fn find(&mut self, source: &LaneSource) -> Found {
+        self.lacking = None;
         let reads = self.reads.clone();
-        reads.read(|| self.find_in(source))
+        if self.store.is_file_system() {
+            return reads.read(|| self.find_in(source));
+        }
+        // what was missed before is not this lane's
+        self.missed = self.missed.max(reads.take_missed());
+        let found = reads.read(|| self.find_in(source));
+        if let Some(why) = reads.take_missed() {
+            self.missed = self.missed.max(Some(why));
+            self.lacking = Some(Lacking { why, stretches: Vec::new() });
+        }
+        found
     }
 
     /// [Self::find] in the reader's own view.
@@ -473,7 +484,8 @@ impl LaneReader {
         self.pending
     }
 
-    /// What the body of the last call of [Self::lay_out] lacks, its bytes on another PC; None where it is whole.
+    /// What the body of the last call of [Self::lay_out] lacks, its bytes on another PC; None where it is whole. Without a
+    /// stretch where the lane itself is not found yet for that reason.
     pub fn lacking(&self) -> Option<&Lacking> {
         self.lacking.as_ref()
     }

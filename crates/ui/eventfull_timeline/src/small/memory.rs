@@ -9,6 +9,7 @@ use egui::{Id, Painter, Pos2, Rect, Ui};
 use eventfull_core::{ColourFamily, ColourHint};
 use eventfull_store::{LaneTrack, TrackFacts};
 use eventfull_time::{Clock, Rounding, Tick};
+use eventfull_view::away::{self, Lacking};
 use eventfull_view::colour::{LaneColour, LaneHue};
 use eventfull_view::heatmap::HeatmapFloor;
 use eventfull_view::series::{Channels, DisplayUnit};
@@ -43,6 +44,8 @@ pub(super) struct Memory {
     axis: Option<TimeAxis>,
     /// Its layout.
     pub body: LaneBody,
+    /// What it lacks, its bytes on another PC; None where it is whole (TL-378).
+    pub lacking: Option<Lacking>,
     /// What the painter of its body keeps.
     pub painted: Kept,
     /// The strip with the lowest and highest value.
@@ -87,6 +90,7 @@ impl Memory {
             track: None,
             axis: None,
             body: LaneBody::default(),
+            lacking: None,
             painted: Kept::default(),
             strip: Strip::default(),
             room: Room::default(),
@@ -110,6 +114,7 @@ impl Memory {
     pub(super) fn stand(&mut self, state: LaneState) {
         (self.newest, self.pointed, self.pointer) = (None, None, None);
         (self.values, self.extremes) = (None, None);
+        self.lacking = None;
         self.state = state;
     }
 
@@ -138,7 +143,11 @@ impl Memory {
     pub(super) fn lay_out(&mut self, lane: &SmallLane<'_>, reader: &mut LaneReader, place: &Place<'_>) -> Option<Duration> {
         let track = match reader.find(&self.source) {
             Found::Lane(track) => track,
-            Found::Waiting => return self.stop(LaneState::Waiting),
+            Found::Waiting => {
+                self.stand(LaneState::Waiting);
+                self.lacking = reader.lacking().cloned();
+                return None;
+            }
             Found::NoField => return self.stop(LaneState::NoField),
             Found::NotANumber => return self.stop(LaneState::NotANumber),
             Found::Failed(why) => return self.stop(LaneState::Failed(why)),
@@ -219,8 +228,13 @@ impl Memory {
             f64::from(laid_out.size().x)
         };
         let has_moved = reader.lay_out((&ask, &value), (frame, axis), &width, &mut self.body).map_err(|e| e.to_string())?;
+        self.lacking = reader.lacking().cloned();
         if has_moved {
             self.absorb(reader.unit(track), place, &shown);
+        } else if let Some(lacking) = &self.lacking {
+            // the body is an older one: what it held at the pointer was read there for another moment
+            let text = away::words(lacking.why);
+            self.pointer = self.pointed.map(|tick| LanePoint { tick, value: None, text: text.to_owned() });
         }
         if let (LaneBody::Series(series), Some(values)) = (&mut self.body, self.values) {
             range::rescale(series, range::drawn(values, lane.scale, lane.limit));

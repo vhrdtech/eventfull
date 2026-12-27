@@ -7,17 +7,22 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::channel;
 
-use egui::pos2;
+use egui::{pos2, vec2};
 use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use eventfull_core::TrackId;
 use eventfull_remote_store::{Bell, FakeHome, LONG, RemoteStoreFiles};
 use eventfull_samples::store::SampleStore;
-use eventfull_store::{Follow, Missed, Store, StoreFiles as _, StoreOptions};
-use eventfull_time::FloatSecs;
+use eventfull_store::{Follow, LaneTrack, Missed, Store, StoreFiles as _, StoreOptions};
+use eventfull_time::{FloatSecs, Tick};
+use eventfull_timeline::lane::LaneReader;
+use eventfull_timeline::small::{LaneSource, LaneState, SmallLane, SmallLaneAnswer, Span};
 use eventfull_timeline::surface::Body;
+use eventfull_timeline::theme::Theme;
 use eventfull_view::Window;
 use eventfull_view::series::SeriesLane;
 
+use crate::small::Nobody;
 use crate::widget::{State, harness_of, lane_frames, state, state_of};
 
 /// Samples of the lane tested: 100 s at 10 kHz, two bytes each.
@@ -56,15 +61,20 @@ fn both() -> Both {
 impl Both {
     /// The timeline over the link, its store open and no lane read yet.
     fn far(&self) -> Harness<'static, State> {
-        let name = self.near.project_path().file_name().expect("a name");
-        let options = StoreOptions { files: self.files.clone(), ..StoreOptions::deterministic() };
-        let store = Store::open_read(&Path::new(SHOWN).join(name), options, Follow::OnRefresh).expect("the project over the link");
         // the harness reads the store of a sample: here the one over the link
         let mut sample = SampleStore::short(2).expect("a sample store");
-        sample.store = Arc::new(store);
+        sample.store = self.far_store();
         let mut h = harness_of(state_of(sample));
         show(&mut h, HERE);
         h
+    }
+
+    /// The project opened over the link.
+    fn far_store(&self) -> Arc<Store> {
+        let name = self.near.project_path().file_name().expect("a name");
+        let options = StoreOptions { files: self.files.clone(), ..StoreOptions::deterministic() };
+        let store = Store::open_read(&Path::new(SHOWN).join(name), options, Follow::OnRefresh).expect("the project over the link");
+        Arc::new(store)
     }
 
     /// The lane as it is drawn over the files of this PC, in `window`.
@@ -198,4 +208,58 @@ fn a_lane_outlives_a_lost_link() {
     b.set_down(false);
     b.complete(&mut h);
     assert_eq!(lane(&h, b.track), b.local(THERE), "nothing of the lost link is kept");
+}
+
+/// What a small lane of the series over [HERE] answered last.
+struct Panel {
+    store: Arc<Store>,
+    reader: Option<LaneReader>,
+    source: LaneSource,
+    answer: Option<SmallLaneAnswer>,
+}
+
+/// A small lane of `track` in `store`, drawn over [HERE].
+fn small(store: Arc<Store>, track: TrackId) -> Harness<'static, Panel> {
+    let source = LaneSource { track: LaneTrack::of(track), field: None };
+    let panel = Panel { store, reader: None, source, answer: None };
+    let draw = |ui: &mut egui::Ui, s: &mut Panel| {
+        if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
+            return;
+        }
+        let clock = eventfull_samples::ns_clock().expect("a clock");
+        let reader = s.reader.get_or_insert_with(|| LaneReader::new(Arc::clone(&s.store), clock));
+        let (from, to) = (Tick(40_000_000_000), Tick(40_050_000_000));
+        reader.follow(ui.ctx(), to);
+        let lane = SmallLane::new(&s.source, "Level").size(vec2(400.0, 60.0)).span(Span::Between(from, to));
+        s.answer = Some(lane.show(ui, reader, &mut Nobody, &Theme::for_egui(egui::Theme::Light)));
+    };
+    Harness::builder().with_size(vec2(420.0, 100.0)).build_ui_state(draw, panel)
+}
+
+/// Steps the panel until it asks for no frame, and gives what its lane answered.
+fn answer<'a>(h: &'a mut Harness<'_, Panel>) -> &'a SmallLaneAnswer {
+    for _ in 0..200 {
+        h.step();
+        if h.state().answer.is_some() && !h.ctx.has_requested_repaint() {
+            return h.state().answer.as_ref().expect("looked at above");
+        }
+    }
+    panic!("the small lane asks for frame after frame");
+}
+
+/// A lane outside the timeline waits for nothing either: it says that its data is on its way, then shows its values.
+#[test]
+fn a_small_lane_says_that_it_loads_and_completes() {
+    let b = both();
+    let store = b.far_store();
+    b.home.shut();
+    let mut h = small(store, b.track);
+    assert_eq!(answer(&mut h).state, LaneState::Waiting);
+    let said = h.get_by_label("Level").accesskit_node().value().expect("the lane says how it stands");
+    assert_eq!(said, "loading");
+
+    b.home.open_gate();
+    let far = b.bell.until(|| answer(&mut h).extremes.clone());
+    let mut near = small(Arc::clone(&b.near.store), b.track);
+    assert_eq!(Some(far), answer(&mut near).extremes, "the values over the files of this PC");
 }

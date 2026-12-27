@@ -18,7 +18,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Small lanes share one reader per store: each run opens once, only changed lanes are laid out (TL-377).
 - The gallery shows small lanes: every state, scale and size, and 64 live lanes over one reader (TL-377).
 - The timeline draws a project on another PC without waiting: missing stretches say `loading` and fill in as bytes come (TL-378).
-- A lane says that the other PC is not reached, and keeps what was read on screen (TL-378).
+- A lane, a small one too, says that the other PC is not reached, and keeps what was read on screen (TL-378).
 - `Timeline::lane_lacks`, `Timeline::missed` and `LaneReader::lacking` say what a lane lacks of another PC (TL-378).
 - `Player::over` plays a project on another PC: it waits where bytes are missing and goes on by itself (TL-379).
 - `Player::waiting` and `Transport::waiting` say what the player waits for; the transport bar shows it (TL-379).

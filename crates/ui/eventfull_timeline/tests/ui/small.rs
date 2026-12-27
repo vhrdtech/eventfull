@@ -22,7 +22,7 @@ use eventfull_view::series::SeriesLook;
 use exact_units::Millis;
 
 /// Draws no bodies: a test here reads what a lane answers.
-struct Nobody;
+pub(crate) struct Nobody;
 
 impl eventfull_timeline::surface::SurfaceProvider for Nobody {
     fn begin(&mut self) {}

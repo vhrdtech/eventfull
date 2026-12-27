@@ -3967,7 +3967,8 @@ checked against the code on 3 Dec 2026.
   - `the other PC is not reached` stands there while the link is down. What was read stays, and neither answer is kept as a fault.
   - Bytes that come ask for one frame; waiting asks for none. After a jump or a zoom, what is on screen is fetched first.
   - Bins built on the thread pool read inside their lane's view. Over files of this PC nothing changes.
-  - Missing: the first compile and test run; a small lane (TL-377) that says what it lacks.
+  - A small lane (TL-377) keeps its values and says the same; before its first value the words stand in place of its graph.
+  - Missing: the first compile and test run.
   - Where: `eventfull_timeline/src/widget/list/away.rs`, `src/away.rs`, `src/lane/reader.rs`; `eventfull_view/src/away.rs`, `axis_move.rs`.
   - Tested: kittests `eventfull_timeline/tests/ui/remote.rs`, over another PC in memory.
 - 🚧 **TL-377 small-lane**
