@@ -2,6 +2,7 @@
 //! body is the one the timeline draws.
 
 use std::cell::Cell;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -10,8 +11,9 @@ use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_core::TrackId;
 use eventfull_gpu::GpuLanes;
 use eventfull_samples::store::SampleStore;
-use eventfull_samples::streams::{reading, write_named_readings, write_readings};
+use eventfull_samples::streams::{reading, write_held_readings, write_named_readings, write_readings};
 use eventfull_store::LaneTrack;
+use eventfull_store::StoreWriter;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan, Ticks};
 use eventfull_timeline::lane::LaneReader;
 use eventfull_timeline::small::{LaneSource, LaneState, Scale, SmallLane, Span};
@@ -38,6 +40,10 @@ const SETTLE_MAX: usize = 64;
 /// The board's margin, and the gap between two of its lanes.
 const GAP_PX: f32 = 8.0;
 const WIDE: Vec2 = vec2(236.0, 40.0);
+/// The readings of [held], those lost and found again, and the first of those lost for good.
+const HELD: usize = 160;
+const LOST: Range<usize> = 60..75;
+const LOST_FROM: usize = 130;
 
 /// One lane of the board.
 struct Row {
@@ -66,8 +72,17 @@ impl Row {
     }
 }
 
+/// Readings a property tells, as many as [HELD]: a current in small steps, unknown in [LOST] and from [LOST_FROM] on.
+/// The run is written while its writer is held.
+fn held(sample: &SampleStore) -> (StoreWriter, TrackId) {
+    let current = |k: usize| 0.2 + 0.1 * (k as f32 * 0.1).sin() + 0.01 * (k as f32 * 12.99).sin();
+    let is_told = |k: usize| !LOST.contains(&k) && k < LOST_FROM;
+    let readings: Vec<_> = (0..HELD).map(|k| is_told(k).then(|| reading(None, current(k)))).collect();
+    write_held_readings(&sample.store, "meter.held", &readings).expect("readings")
+}
+
 /// A store with a series that has a gap and readings that go below zero, and a row for each thing a lane may show.
-fn rows() -> (SampleStore, Vec<Row>) {
+fn rows() -> (SampleStore, StoreWriter, Vec<Row>) {
     let sample = SampleStore::short(1).expect("a store");
     let level = sample.gapped_series("meter.level", PERIOD, &[(0, 100), (2_000_000_000, 100)]).expect("a series");
     let currents = [0.12, 0.3, 0.48, 0.4, 0.2, 0.25, 0.45, 0.3];
@@ -79,6 +94,7 @@ fn rows() -> (SampleStore, Vec<Row>) {
     let (_, pin) = write_named_readings(&sample.store, "pin.level", &levels).expect("readings");
     let end = Tick(READING * i64::try_from(currents.len()).expect("a few readings"));
     let (gapped, measured) = (Span::Between(SHOWN.0, SHOWN.1), Span::Between(Tick(0), end));
+    let (writer, told) = held(&sample);
     let current = || Row::new(meter, Some("current"), measured);
     let level_of = |from_ms: i64, to_ms: i64| Row::new(level, None, Span::Between(Tick(from_ms * 1_000_000), Tick(to_ms * 1_000_000)));
     let rows = vec![
@@ -96,6 +112,8 @@ fn rows() -> (SampleStore, Vec<Row>) {
         Row::new(level, None, gapped),
         // quiet: the series ended
         Row::new(level, None, Span::Between(Tick(2_500_000_000), Tick(4_000_000_000))),
+        // small steps held from value to value, a gap, and a source lost for good
+        Row::new(told, Some("current"), Span::Between(Tick(0), Tick(READING * 160))),
         // as wide in milliamperes as the row with the gap in amperes
         level_of(500, 650),
         // waiting: no such track
@@ -110,11 +128,11 @@ fn rows() -> (SampleStore, Vec<Row>) {
             ..Row::new(meter, Some("voltage"), measured)
         },
     ];
-    (sample, rows)
+    (sample, writer, rows)
 }
 
 fn board(theme: &'static Theme, name: &str) {
-    let (sample, rows) = rows();
+    let (sample, _writer, rows) = rows();
     let height = rows.iter().map(|r| r.size.y + GAP_PX).sum::<f32>() + GAP_PX;
     let (builder, render_state) = gpu_harness::<()>();
     // a body each: a provider draws one lane a frame
@@ -255,6 +273,11 @@ fn on_the_timeline(sample: &SampleStore, track: TrackId) -> (Rect, Vec<bool>) {
 /// The body of a small lane of `track` over [SHOWN], as large as `body`: its coloured pixels.
 fn small(sample: &SampleStore, track: TrackId, body: Vec2) -> Vec<bool> {
     let source = LaneSource { track: LaneTrack::of(track), field: None };
+    small_of(sample, source, SHOWN, body)
+}
+
+/// As [small], the lane of `source` over `shown`.
+fn small_of(sample: &SampleStore, source: LaneSource, shown: (Tick, Tick), body: Vec2) -> Vec<bool> {
     let drawn = Rc::new(Cell::new(Rect::ZERO));
     let size = Rc::new(Cell::new(vec2(body.x + 60.0, body.y)));
     let (builder, render_state) = gpu_harness::<()>();
@@ -271,10 +294,10 @@ fn small(sample: &SampleStore, track: TrackId, body: Vec2) -> Vec<bool> {
             lanes: GpuLanes::new(ui.ctx(), Some(&render_state)).expect("a wgpu render state"),
             body: Rc::clone(&seen),
         });
-        reader.follow(ui.ctx(), SHOWN.1);
+        reader.follow(ui.ctx(), shown.1);
         let place = Rect::from_min_size(pos2(10.0, 10.0), asked.get());
         let mut ui = ui.new_child(UiBuilder::new().max_rect(place));
-        let lane = SmallLane::new(&source, "Level").span(Span::Between(SHOWN.0, SHOWN.1)).size(asked.get());
+        let lane = SmallLane::new(&source, "Level").span(Span::Between(shown.0, shown.1)).size(asked.get());
         let answer = lane.show(&mut ui, &mut reader, provider, &theme);
         assert!(!matches!(answer.state, LaneState::Failed(_)), "{:?}", answer.state);
     });
@@ -299,4 +322,38 @@ fn a_small_lane_draws_the_body_the_timeline_draws() {
     assert_eq!(timeline.len(), small.len());
     let other = timeline.iter().zip(&small).filter(|(a, b)| a != b).count();
     assert!(other * 100 <= line, "{other} of {line} pixels differ");
+}
+
+/// The rows of the coloured pixels in column `x` of `pixels`, `width` across: the first and the last.
+fn drawn_in(pixels: &[bool], width: usize, x: usize) -> Option<(usize, usize)> {
+    let mut rows = pixels.chunks(width).enumerate().filter(|(_, row)| row.get(x) == Some(&true)).map(|(y, _)| y);
+    let first = rows.next()?;
+    Some((first, rows.next_back().unwrap_or(first)))
+}
+
+/// A number held from reading to reading, about a point each: one connected line, and none where its source was lost.
+#[test]
+fn small_steps_are_one_line_that_ends_where_the_source_was_lost() {
+    let sample = SampleStore::short(1).expect("a store");
+    let (_writer, track) = held(&sample);
+    let source = LaneSource { track: LaneTrack::of(track), field: Some("current".to_owned()) };
+    let end = Tick(READING * i64::try_from(HELD).expect("a few readings"));
+    // over and under a point a reading: a line through each, and columns
+    for width in [184_usize, 88] {
+        let pixels = small_of(&sample, source.clone(), (Tick(0), end), vec2(width as f32, 40.0));
+        let column = |k: usize| k * width / HELD;
+        for (from, to) in [(0, LOST.start), (LOST.end, LOST_FROM)] {
+            let mut before: Option<(usize, usize)> = None;
+            for x in column(from) + 2..column(to) - 2 {
+                let now = drawn_in(&pixels, width, x).unwrap_or_else(|| panic!("a hole at {x} of {width}"));
+                if let Some(b) = before {
+                    assert!(now.0 <= b.1 + 1 && b.0 <= now.1 + 1, "a break at {x} of {width}: {b:?}, {now:?}");
+                }
+                before = Some(now);
+            }
+        }
+        for x in (column(LOST.start) + 3..column(LOST.end) - 3).chain(column(LOST_FROM) + 3..width) {
+            assert_eq!(drawn_in(&pixels, width, x), None, "nothing was measured at {x} of {width}");
+        }
+    }
 }

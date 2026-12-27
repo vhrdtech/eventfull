@@ -6,14 +6,14 @@ use std::sync::Arc;
 
 use eventfull_core::RunId;
 use eventfull_store::{FieldFacts, LaneTrack, Store};
-use eventfull_time::ClockMap;
+use eventfull_time::{ClockMap, TickSpan};
 use eventfull_view::decode::LayerDecoders;
 use eventfull_view::events::{EventLayer, EventLayers};
 use eventfull_view::series::{Between, Channels, DisplayUnit, ItemNumbers, RangeRule, SeriesLaneInput, ValueAxisState, layout_items_into};
 use eventfull_view::{LaneMap, TimeAxis};
 
 use super::layout::{Common, LaneAsk, LaneBody, LayerBins, around_damage, run_end};
-use super::reads::{LaneError, Readers};
+use super::reads::{LaneError, Readers, StateReads};
 
 /// Lays out the graph of the number `field`, `across_px` thick, into `body`, what was read of it kept in `bins`: on the
 /// range `value` where it shares one, the run a person peeks at alone where they do. What a property or a state last told
@@ -75,7 +75,7 @@ pub(super) fn lay_out_number(
         let decoder = readers.choose(store, (run, facts.id), decoders)?;
         let kept = bins.entry(ask.track).or_default();
         kept.sync(core::iter::once(run), (decoders, ask.digits, false));
-        let numbers = numbers_of(field, EventLayers::Many(slice::from_ref(&layer)), LayerDecoders::One(&decoder), draws);
+        let numbers = numbers_of(field, EventLayers::Many(slice::from_ref(&layer)), LayerDecoders::One(&decoder), draws, &[]);
         layout_items_into(&numbers, &input, &mut kept.number, lane)?;
         lane.hide_moving_dots(c.frame.moved_px);
         return Ok(());
@@ -84,8 +84,8 @@ pub(super) fn lay_out_number(
         let chosen = readers.decoders(store, facts, (decoders, ask.digits))?;
         let kept = bins.entry(ask.track).or_default();
         kept.sync(readers.layer_runs(facts), (decoders, ask.digits, false));
-        let (items, holes) = readers.reads_with_holes(store, facts)?;
-        let numbers = numbers_of(field, EventLayers::Many(items), LayerDecoders::Each(&chosen), draws);
+        let StateReads { layers: items, holes, unknown } = readers.state_reads(store, facts)?;
+        let numbers = numbers_of(field, EventLayers::Many(items), LayerDecoders::Each(&chosen), draws, unknown);
         layout_items_into(&numbers, &input, &mut kept.number, lane)?;
         lane.mark_holes(holes, &input);
         lane.hide_moving_dots(c.frame.moved_px);
@@ -93,15 +93,17 @@ pub(super) fn lay_out_number(
     })
 }
 
-/// The number `field` of `items`, decoded by `decoders`, drawn between two items and ranged as `draws` says.
+/// The number `field` of `items`, decoded by `decoders`, drawn between two items and ranged as `draws` says, and
+/// `unknown` in its gaps.
 fn numbers_of<'a, 'r>(
     field: &'a FieldFacts,
     items: EventLayers<'a, 'r>,
     decoders: LayerDecoders<'a>,
     draws: (Between, RangeRule),
+    unknown: &'a [TickSpan],
 ) -> ItemNumbers<'a, 'r> {
     let (between, rule) = draws;
-    ItemNumbers { items, decoders, path: &field.path, between, rule }
+    ItemNumbers { items, decoders, path: &field.path, between, unknown, rule }
 }
 
 /// The run whose items alone the lane of `ask` shows: its own, or the one shown in place of the track's top layer.

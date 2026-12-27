@@ -4599,7 +4599,8 @@ that model; the new viewer starts here.
   - An `Index`, `IndexFrom1` or `Seq` only counts items, so it has no graph until `LaneDef::counters` ("Counters too" in
     the menu) asks for it. The type decides (`eventfull_field::is_counter`), not the name.
   - Limits: `GRAPH_FIELDS_MAX` (64), `ARRAY_GRAPHS_MAX` (16); past `GRAPHS_SHOWN_MAX` (8) under a counted fold.
-  - `layout_items_into` lays a graph out from items and a path, without a timeline; it holds to the live edge.
+  - `layout_items_into` lays a graph out from items and a path, without a timeline; it holds to the live edge,
+    or to where a gap starts (`ItemNumbers::unknown`).
   - Where: `eventfull_store/src/catalogue/fields.rs`, `eventfull_view/src/{numbers,lanes}.rs`, `decode/graph.rs`,
     `series/of_items/`, `eventfull_timeline/src/widget/{splits.rs,list/number.rs}`.
   - Tested: `eventfull_view/tests/it/graphs.rs`, `eventfull_timeline/tests/ui/graphs.rs`; neither has run yet.

@@ -7,13 +7,13 @@
 //! what lies in them.
 //!
 //! Between two items a line either holds the last number or goes straight to the next ([Between]). A property told on
-//! change holds: its value is the last one told, up to the live edge.
+//! change holds: its value is the last one told, up to the live edge or to where its source was lost.
 
 mod blocks;
 mod pen;
 
 use eventfull_store::StoreError;
-use eventfull_time::{FloatSecs, Tick};
+use eventfull_time::{FloatSecs, Tick, TickSpan};
 use exact_units::Magnitude;
 
 use super::cursor::{self, CursorReadout, CursorSample, CursorValue, HeldSample};
@@ -24,7 +24,7 @@ use super::{
     card, lanes, through, value_maps, value_ticks,
 };
 use crate::decode::{LayerDecoders, NumberField};
-use crate::events::{EventLayers, Part};
+use crate::events::{EventLayers, Part, known_from};
 use blocks::{BLOCK_ITEMS, placed};
 use pen::{At, Folded, Pen};
 
@@ -54,6 +54,8 @@ pub struct ItemNumbers<'a, 'r> {
     pub path: &'a str,
     /// What is drawn between two items.
     pub between: Between,
+    /// Where the number is unknown, on the track's clock, in order and apart: its gaps. Nothing is drawn over them.
+    pub unknown: &'a [TickSpan],
     /// How the value range follows the numbers. Without bounds given it is the one around every number read so far.
     pub rule: RangeRule,
 }
@@ -61,6 +63,12 @@ pub struct ItemNumbers<'a, 'r> {
 impl<'a> ItemNumbers<'a, '_> {
     fn what(&self) -> (LayerDecoders<'a>, &'a str) {
         (self.decoders, self.path)
+    }
+
+    /// Where the first gap after tick `from` starts, before tick `to`.
+    fn gap_after(&self, from: i64, to: i64) -> Option<i64> {
+        let i = self.unknown.partition_point(|g| g.start().0 <= from);
+        self.unknown.get(i).map(|g| g.start().0).filter(|start| *start < to)
     }
 }
 
@@ -199,6 +207,12 @@ fn draw(
     let (part, reads) = (&s.part, s.part.reads);
     let along = |t: i64| along_ext(input.axis, s.drawn.aff.x(Tick(t)));
     let at = |o: u64, start: i64| placed(reads, start).map(|tick| At { along: along(tick), index: part.lane(o), tick });
+    // a gap between the last number and what comes at `to` ends the line where it starts
+    let cut = |pen: &mut Pen<'_>, to: i64| {
+        if let Some(gap) = pen.last_tick().and_then(|from| numbers.gap_after(from, to)) {
+            pen.lift(Some(along(gap)));
+        }
+    };
     let sealed = reads.open_first();
     let mut o = s.ordinals.start;
     while o < s.ordinals.end {
@@ -210,7 +224,12 @@ fn draw(
         if !whole {
             for o in o..next {
                 match kept.item(numbers.what(), (part.index, reads), o)? {
-                    Some(item) => at(o, item.start).into_iter().for_each(|at| pen.item(item.value, at)),
+                    Some(item) => {
+                        if let Some(at) = at(o, item.start) {
+                            cut(pen, at.tick);
+                            pen.item(item.value, at);
+                        }
+                    }
                     None => pen.lift(None),
                 }
             }
@@ -230,6 +249,7 @@ fn draw(
             && b.along - a.along <= BLOCK_PX_MAX
         {
             let folded = Folded { min: sum.min, max: sum.max, sum: sum.sum, count: sum.count };
+            cut(pen, a.tick);
             pen.block(folded, (a.along, b.along), (a.index, b.index), sum.last.map(|v| (v, b)));
             o = next;
             continue;
@@ -240,6 +260,7 @@ fn draw(
                     if let Some(item) = item
                         && let Some(at) = at(o, item.start)
                     {
+                        cut(pen, at.tick);
                         pen.item(item.value, at);
                     }
                 }
@@ -250,6 +271,9 @@ fn draw(
     }
     // the last item of the part drawn: its number holds to where the part ends, or to the live edge
     let until = (s.ordinals.end == part.own.end).then(|| part.to.or(input.end.map(|e| e.0))).flatten();
+    if let Some(until) = until {
+        cut(pen, until);
+    }
     pen.lift(until.map(along));
     Ok(())
 }
@@ -262,7 +286,8 @@ struct Found {
     next: Option<(i64, Option<f64>)>,
 }
 
-/// The item of `numbers` whose number holds at the track's tick `t`; None before the first and past what the last covers.
+/// The item of `numbers` whose number holds at the track's tick `t`; None before the first, past what the last covers and
+/// in a gap.
 fn found(numbers: &ItemNumbers<'_, '_>, (t, end): (i64, Option<i64>), kept: &mut NumberBlocks) -> Result<Option<Found>, StoreError> {
     let mut out = None;
     for part in numbers.items.parts() {
@@ -280,12 +305,10 @@ fn found(numbers: &ItemNumbers<'_, '_>, (t, end): (i64, Option<i64>), kept: &mut
             (Some(_), _) | (None, Some(_)) => covered,
             (None, None) => end.is_some_and(|e| t <= e),
         };
-        out = read(past - 1)?.filter(|(tick, _)| *tick == t || holds).map(|(tick, value)| Found {
-            index: part.lane(past - 1),
-            tick,
-            value,
-            next,
-        });
+        let is_known = |tick: i64| known_from(numbers.unknown, tick, t) == Some(tick);
+        out = read(past - 1)?
+            .filter(|(tick, _)| *tick == t || (holds && is_known(*tick)))
+            .map(|(tick, value)| Found { index: part.lane(past - 1), tick, value, next });
     }
     Ok(out)
 }
