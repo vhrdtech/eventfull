@@ -334,6 +334,13 @@ impl Strips {
         Ok(read)
     }
 
+    /// The strip drawn last beside `key`, with rows on the same scale: what stands in for steps on another PC.
+    pub(super) fn drawn_last(&self, key: &StripKey) -> Option<StripKey> {
+        let used = |s: &Strip| s.units.values().map(|u| u.used).max().filter(|u| *u > 0);
+        let like = self.strips.iter().filter(|s| s.key != *key && s.key.rows == key.rows && s.key.scale == key.scale);
+        like.filter_map(|s| Some((used(s)?, s.key))).max_by_key(|(used, _)| *used).map(|(_, k)| k)
+    }
+
     /// Draw the units of `columns` of strip `key` onto `canvas`, keeping the highest level of each point; a preview
     /// only above the rows the main strip covers, the main strip marking them. The blocks that met them and didn't read.
     pub(super) fn draw<F: Fn(i64, i64) -> Range<usize>>(

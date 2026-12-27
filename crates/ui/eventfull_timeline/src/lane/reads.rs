@@ -30,7 +30,7 @@ use std::sync::Arc;
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{
     Apart, ChainReader, Change, ClockNames, Damage, DamagedChunk, Described, EventReads, EventSummary, GridIndex, HeldRun, Hole, HoleWhy,
-    LaneTrack, LayerPlace, ProjectPieces, REFIT_TICKS_MAX, RouteRefused, RunReader, SeriesMerge, Store, StoreError, StoreSnapshot,
+    LaneTrack, LayerPlace, Missed, ProjectPieces, REFIT_TICKS_MAX, RouteRefused, RunReader, SeriesMerge, Store, StoreError, StoreSnapshot,
     StretchKind, Timeline, TimelineTrack, TrackBytes, TrackFacts, TrackShape, Tracks,
 };
 use eventfull_time::{Clock, ClockKey, ClockMap, Refit, Tick, TickSpan};
@@ -859,6 +859,11 @@ impl<'r> Readers<'r> {
         for lane in failed {
             self.series.remove(&lane);
         }
+    }
+
+    /// Why a run of the lanes is not open, where bytes of another PC are why.
+    pub(crate) fn away(&self) -> Option<Missed> {
+        self.runs.failed.values().filter_map(eventfull_view::away::missed).max()
     }
 
     /// Holds every read from now on to the edges of a frame: the live `edges` it read, and its run's `end` on the

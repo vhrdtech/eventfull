@@ -112,7 +112,7 @@ fn list(tapes: &MemTapes) -> Result<Vec<(u64, Found, u64)>, StoreError> {
             Found::Memory(piece) => ww_tape::ByteSource::size(piece).map_err(mem_err("sizing a piece"))?,
             Found::Spilled(file) => {
                 let piece = SpillSink::closed(file, seq).expect("a piece found in a spill file stays there");
-                ww_tape::ByteSource::size(&piece).map_err(|e| StoreError::Read(Box::new(e)))?
+                ww_tape::ByteSource::size(&piece).map_err(StoreError::read)?
             }
         };
         out.push((seq, piece, len));

@@ -39,7 +39,7 @@ use ww_tape_mux::{MuxOptions, TapeMux};
 use crate::attachments::AttachmentLimits;
 use crate::describe::{TrackOwner, store_key};
 use crate::error::{Refused, StoreError, push_error};
-use crate::files::{FileSystem, StoreFiles};
+use crate::files::{FileSystem, StoreFiles, away};
 use crate::held_open::HeldOpen;
 use crate::read::project_index::{self, ProjectIndex};
 use crate::read::{ChainReader, ReadMode};
@@ -1140,7 +1140,7 @@ impl ProjectInner {
                 let pieces = crate::sources::ProjectPieces::File(files.clone());
                 let indexes = [Some(Arc::clone(index))];
                 let r = ChainReader::open_indexed(pieces, ReadMode::Prefix, TrackOwner::Entries, &indexes)?;
-                read_chain(&r, None, None, resolver, ReadFor::State)?
+                away::whole(|| read_chain(&r, None, None, resolver, ReadFor::State))?
             }
             None => read_entries(path, None, resolver, ReadFor::State, &open_files_over(&self.files))?,
         };
@@ -2038,7 +2038,11 @@ fn newest_entries(path: &Path, project: ProjectId, open: &Arc<OpenFiles>) -> Res
     };
     for f in files.iter().rev() {
         // the pieces after this one hold no entry; one that doesn't read is left to the read of the whole chain
-        let Ok(r) = reader(f.seq..=u64::MAX) else { return Ok(None) };
+        let r = match reader(f.seq..=u64::MAX) {
+            Ok(r) => r,
+            Err(e) if e.is_away() => return Err(e),
+            Err(_) => return Ok(None),
+        };
         if r.reader.entry_order().is_empty() {
             continue;
         }
@@ -2098,7 +2102,8 @@ fn read_entries(
     } else {
         None
     };
-    let read = read_chain(&held.reader, newest, given, resolver, read_for)?;
+    // an entry that is away is not a lost one
+    let read = away::whole(|| read_chain(&held.reader, newest, given, resolver, read_for))?;
     Ok(read.map(|(read, failed)| (ModelRead { newest: newest_piece, ..read }, failed)))
 }
 

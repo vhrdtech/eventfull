@@ -233,7 +233,7 @@ impl PieceLoc {
                 let file = open_piece(path, |p| files.get_fs(p))
                     .map_err(fs_err)?
                     .ok_or_else(|| io("opening a project file", path)(std::io::ErrorKind::NotFound.into()))?;
-                file.read_at(offset, buf).map_err(|e| StoreError::Read(Box::new(e)))
+                file.read_at(offset, buf).map_err(StoreError::read)
             }
             PieceHome::Folder(f) => {
                 let gone = || StoreError::NoLongerHeld { piece: self.seq };
@@ -244,13 +244,13 @@ impl PieceLoc {
                     f.forget(self.seq);
                     gone()
                 })?;
-                file.read_at(offset, buf).map_err(|e| StoreError::Read(Box::new(e)))
+                file.read_at(offset, buf).map_err(StoreError::read)
             }
             PieceHome::Memory(MemoryHome { tapes, .. }) => match tapes.find(self.seq)? {
-                Some(Found::Memory(tape)) => tape.read_at(offset, buf).map_err(|e| StoreError::Read(Box::new(e))),
+                Some(Found::Memory(tape)) => tape.read_at(offset, buf).map_err(StoreError::read),
                 Some(Found::Spilled(file)) => {
                     let piece = tapes.open_spilled(self.seq, &file, files)?;
-                    piece.read_at(offset, buf).map_err(|e| StoreError::Read(Box::new(e)))
+                    piece.read_at(offset, buf).map_err(StoreError::read)
                 }
                 None => Err(StoreError::NoLongerHeld { piece: self.seq }),
             },

@@ -8,13 +8,15 @@ use std::task::Poll;
 
 use eventfull_picture::{FrameIndex, FrameRef, FrameShape, PixelFormat, Step, VideoFrame, VideoRead};
 use eventfull_sound::{SoundRead, SoundShape, SoundStream};
+use eventfull_store::ReadWait;
 use eventfull_time::{Tick, TickSpan};
 use exact_units::Millis;
 
 use crate::audio::SoundFeed;
+use crate::away::{RETRY_AFTER, has_missed, read_in};
 use crate::index::{extent_of, keyframe_at_or_after, keyframe_at_or_before};
 use crate::settings::PlayerSettings;
-use crate::shared::{OnScreen, Pace, PictureOrder, Pictures, ReaderFault, ReaderKind, Shared};
+use crate::shared::{OnScreen, Pace, PictureOrder, Pictures, ReaderFault, ReaderKind, Shared, SoundOrder};
 use crate::stretch::Stretch;
 
 type Cause = Arc<dyn std::error::Error + Send + Sync>;
@@ -28,6 +30,8 @@ pub(crate) struct PictureJob {
     /// The fast video's reader: the video's index its pictures are placed on, and the number of the fast video it
     /// reads ([Pictures::fast](crate::shared::Pictures::fast)). None for the picture reader and the thumbnail reader.
     pub(crate) fast: Option<(Arc<dyn FrameIndex>, u64)>,
+    /// What the picture reader's or the fast video's reader's reads wait in, over files of another PC.
+    pub(crate) wait: Option<ReadWait>,
 }
 
 /// Why a step of a reader ended early.
@@ -59,22 +63,15 @@ pub(crate) fn picture_thread<V: VideoRead>(mut video: V, job: &PictureJob) {
             if p.stopped || job.replaced(p.fast) {
                 return;
             }
+            // under the lock a newer order ends the waits in
+            job.wait.iter().for_each(ReadWait::again);
             (p.generation, p.order)
         };
         if order.is_fast() != job.fast.is_some() {
             done = Some(generation);
             continue;
         }
-        let ran = match order {
-            PictureOrder::Idle => Ok(()),
-            PictureOrder::Exact { at } => job.exact(&mut video, generation, at),
-            PictureOrder::Preview { at, fast: _ } => job.preview(&mut video, generation, at),
-            PictureOrder::Play { from, reverse: false, pace: Pace::Every | Pace::Fast } => job.forward(&mut video, generation, from),
-            PictureOrder::Play { from, reverse: true, pace: Pace::Every | Pace::Fast } => job.backward(&mut video, generation, from),
-            PictureOrder::Play { from, reverse, pace: Pace::Keyframes { stride } } => {
-                job.keyframes(&mut video, generation, from, reverse, stride)
-            }
-        };
+        let ran = job.serve(&mut video, generation, order);
         if let Err(Halt::Failed(cause)) = ran {
             let reader = if job.fast.is_some() {
                 ReaderKind::Fast
@@ -86,6 +83,7 @@ pub(crate) fn picture_thread<V: VideoRead>(mut video: V, job: &PictureJob) {
         let mut p = job.shared.pictures();
         if job.serves(&p, generation) {
             p.done = true;
+            p.stalled = false;
         }
         drop(p);
         job.shared.pushed.notify_all();
@@ -94,6 +92,65 @@ pub(crate) fn picture_thread<V: VideoRead>(mut video: V, job: &PictureJob) {
 }
 
 impl PictureJob {
+    /// Decodes `order` to its end. Where bytes of another PC ended a read, it reads on after the last frame queued once
+    /// some came.
+    fn serve<V: VideoRead>(&self, video: &mut V, generation: u64, order: PictureOrder) -> Result<(), Halt> {
+        let wait = self.wait.as_ref();
+        // what an earlier order missed is not this one's
+        has_missed(wait);
+        let mut after = None;
+        loop {
+            let ran = read_in(wait, || self.run(video, generation, order, after));
+            if matches!(ran, Err(Halt::Stale)) || !has_missed(wait) {
+                return ran;
+            }
+            after = self.stall(generation)?;
+        }
+    }
+
+    /// Decodes `order`, or what is left of it after the frame that starts at `after`.
+    fn run<V: VideoRead>(&self, video: &mut V, generation: u64, order: PictureOrder, after: Option<Tick>) -> Result<(), Halt> {
+        match order {
+            PictureOrder::Idle => Ok(()),
+            PictureOrder::Exact { at } => self.exact(video, generation, at),
+            PictureOrder::Preview { at, fast: _ } => self.preview(video, generation, at),
+            PictureOrder::Play { from, reverse: false, pace: Pace::Every | Pace::Fast } => self.forward(video, generation, (from, after)),
+            PictureOrder::Play { from, reverse: true, pace: Pace::Every | Pace::Fast } => {
+                let from = after.map_or(from, |t| Tick(t.0.saturating_sub(1)));
+                self.backward(video, generation, from)
+            }
+            PictureOrder::Play { from, reverse, pace: Pace::Keyframes { stride } } => {
+                self.keyframes(video, generation, (from, after), reverse, stride)
+            }
+        }
+    }
+
+    /// Waits until bytes of another PC came, or [RETRY_AFTER], the order said to be short of them meanwhile: where the
+    /// last frame queued starts.
+    fn stall(&self, generation: u64) -> Result<Option<Tick>, Halt> {
+        let Some(away) = &self.shared.away else { return Ok(None) };
+        let seen = away.files().arrivals();
+        let mut p = self.shared.pictures();
+        if !self.serves(&p, generation) {
+            return Err(Halt::Stale);
+        }
+        p.stalled = true;
+        drop(p);
+        self.shared.repaint();
+        let (p, _) = self
+            .shared
+            .picture_order
+            .wait_timeout_while(self.shared.pictures(), RETRY_AFTER, |p| {
+                self.serves(p, generation) && away.files().arrivals() == seen
+            })
+            .expect("the picture queue's lock is not poisoned");
+        if self.serves(&p, generation) {
+            Ok(p.pushed_at)
+        } else {
+            Err(Halt::Stale)
+        }
+    }
+
     /// Whether this is a fast video's reader another fast video replaced: `serving` is the one that plays now.
     fn replaced(&self, serving: u64) -> bool {
         self.fast.as_ref().is_some_and(|(_, own)| *own != serving)
@@ -157,6 +214,8 @@ impl PictureJob {
         if !self.serves(&p, generation) {
             return Err(Halt::Stale);
         }
+        p.pushed_at = Some(frame.start);
+        p.stalled = false;
         p.queue.push_back(frame);
         drop(p);
         self.shared.pushed.notify_all();
@@ -194,9 +253,10 @@ impl PictureJob {
     }
 
     /// Every frame on from `from` to the file's end, each once the index holds it: an index that grows while this
-    /// plays is followed. A file that is still written reads on from the frame after its end once the index has it.
-    fn forward<V: VideoRead>(&self, video: &mut V, generation: u64, from: Tick) -> Result<(), Halt> {
-        let mut from = from;
+    /// plays is followed. A file that is still written reads on from the frame after its end once the index has it. With
+    /// `after`, only the frames that start after it.
+    fn forward<V: VideoRead>(&self, video: &mut V, generation: u64, (from, after): (Tick, Option<Tick>)) -> Result<(), Halt> {
+        let mut from = after.unwrap_or(from);
         loop {
             let Some(span) = TickSpan::new(from, OPEN_END.max(from)) else {
                 return Ok(());
@@ -207,6 +267,9 @@ impl PictureJob {
                 let start = f.start;
                 self.await_index(generation, |index| end_of(index) > start)?;
                 last = Some(start);
+                if after.is_some_and(|a| start <= a) {
+                    continue;
+                }
                 if let Some(f) = self.on_screen(f) {
                     self.push(generation, f)?;
                 }
@@ -258,11 +321,19 @@ impl PictureJob {
         self.index.ordinal_at(self.shared.playhead())
     }
 
-    /// Keyframes only, about one per `stride` frames, never behind the playhead.
-    fn keyframes<V: VideoRead>(&self, video: &mut V, generation: u64, from: Tick, reverse: bool, stride: u64) -> Result<(), Halt> {
+    /// Keyframes only, about one per `stride` frames, never behind the playhead: on from the one that starts at `after`,
+    /// where it is given.
+    fn keyframes<V: VideoRead>(
+        &self,
+        video: &mut V,
+        generation: u64,
+        (from, after): (Tick, Option<Tick>),
+        reverse: bool,
+        stride: u64,
+    ) -> Result<(), Halt> {
         let search = self.settings.keyframe_search_frames_max;
         let Some(first) = self.index.ordinal_at(from) else { return Ok(()) };
-        let mut last: Option<u64> = None;
+        let mut last = after.and_then(|t| self.index.ordinal_at(t));
         loop {
             let next = match last {
                 None => Some(keyframe_at_or_before(&*self.index, first, search)),
@@ -342,7 +413,7 @@ pub(crate) fn sound_thread<S: SoundRead>(mut sound: S, shared: &Shared, shape: S
     let Some(feed) = &shared.feed else { return };
     let channels = usize::from(shape.channels.get());
     let mut buf = vec![0.0; settings.sound_chunk_samples.max(1) * channels];
-    let mut out = Vec::new();
+    let wait = shared.sound().wait.clone();
     let mut done = None;
     loop {
         let (generation, from, times) = {
@@ -354,54 +425,19 @@ pub(crate) fn sound_thread<S: SoundRead>(mut sound: S, shared: &Shared, shape: S
             if s.stopped {
                 return;
             }
+            // under the lock a newer order ends the wait in
+            wait.iter().for_each(ReadWait::again);
             (s.generation, s.from, s.times)
         };
         done = Some(generation);
         let Some(from) = from else { continue };
         // above real time the sound is made shorter at its own pitch; at real time it plays as read
-        let mut stretch = (times > 1).then(|| {
+        let stretch = (times > 1).then(|| {
             let hop = samples_of(shape, Millis::new(settings.stretch_frame.get() / 2)).max(1);
             Stretch::new(channels, times, hop, samples_of(shape, settings.stretch_seek))
         });
-        let ran = (|| {
-            // to the sound's end, or a live extent's end: the clock stops at the extent
-            let Some(span) = TickSpan::new(from, OPEN_END.max(from)) else {
-                return Ok(());
-            };
-            let mut stream = sound.sound(span, shape).map_err(cause)?;
-            // samples of the source read from `from`
-            let mut read = 0u64;
-            loop {
-                let room = room_before_edge(shared, feed, generation, (shape, from, read))?;
-                let room = room.map_or(usize::MAX, |r| usize::try_from(r).unwrap_or(usize::MAX).saturating_mul(channels));
-                let room = room.min(buf.len());
-                let (ask, _) = buf.split_at_mut(room);
-                let n = stream.read(ask).map_err(cause)?;
-                read += (n / channels) as u64;
-                let Some(values) = buf.get(..n).filter(|v| !v.is_empty()) else {
-                    if let Some(s) = &mut stretch {
-                        out.clear();
-                        s.finish(&mut out);
-                        if !feed.push(generation, &out) {
-                            return Err(Halt::Stale);
-                        }
-                    }
-                    return Ok(());
-                };
-                let values = match &mut stretch {
-                    Some(s) => {
-                        out.clear();
-                        s.push(values, &mut out);
-                        &out[..]
-                    }
-                    None => values,
-                };
-                if !values.is_empty() && !feed.push(generation, values) {
-                    return Err(Halt::Stale);
-                }
-            }
-        })();
-        match ran {
+        let job = SoundJob { shared, feed, wait: wait.as_ref(), generation, shape, from };
+        match job.serve(&mut sound, &mut buf, stretch) {
             Ok(()) => feed.end(generation),
             Err(Halt::Stale) => {}
             Err(Halt::Failed(cause)) => {
@@ -409,6 +445,119 @@ pub(crate) fn sound_thread<S: SoundRead>(mut sound: S, shared: &Shared, shape: S
                 shared.fault(ReaderFault { reader: ReaderKind::Sound, cause });
             }
         }
+    }
+}
+
+/// One order of the sound reader.
+struct SoundJob<'a> {
+    shared: &'a Shared,
+    feed: &'a SoundFeed,
+    /// What its reads wait in, over files of another PC.
+    wait: Option<&'a ReadWait>,
+    generation: u64,
+    shape: SoundShape,
+    /// The tick of its first sample.
+    from: Tick,
+}
+
+/// How far a [SoundJob] is.
+struct SoundDone {
+    /// Samples of the source read from [SoundJob::from].
+    read: u64,
+    stretch: Option<Stretch>,
+    /// What the stretch gave last.
+    out: Vec<f32>,
+    /// The host was told that the feed holds enough for play to go on.
+    told: bool,
+}
+
+impl SoundJob<'_> {
+    /// Feeds the sound to its end. Where bytes of another PC ended a read, it reads on from the sample after the last one
+    /// once some came.
+    fn serve<S: SoundRead>(&self, sound: &mut S, buf: &mut [f32], stretch: Option<Stretch>) -> Result<(), Halt> {
+        // what an earlier order missed is not this one's
+        has_missed(self.wait);
+        let mut at = SoundDone { read: 0, stretch, out: Vec::new(), told: self.wait.is_none() };
+        while !read_in(self.wait, || self.run(sound, buf, &mut at))? {
+            self.stall()?;
+        }
+        if let Some(s) = &mut at.stretch {
+            at.out.clear();
+            s.finish(&mut at.out);
+            if !self.feed.push(self.generation, &at.out) {
+                return Err(Halt::Stale);
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads on from where `at` is: whether to the sound's end, or a live extent's end; false where bytes are away.
+    fn run<S: SoundRead>(&self, sound: &mut S, buf: &mut [f32], at: &mut SoundDone) -> Result<bool, Halt> {
+        let Self { shared, feed, generation, shape, .. } = *self;
+        let channels = usize::from(shape.channels.get());
+        let start = i64::try_from(at.read).ok().and_then(|read| shape.tick_of(self.from, read));
+        let Some(span) = start.and_then(|start| TickSpan::new(start, OPEN_END.max(start))) else {
+            return Ok(true);
+        };
+        let mut stream = match sound.sound(span, shape).map_err(cause) {
+            Err(_) if has_missed(self.wait) => return Ok(false),
+            opened => opened?,
+        };
+        loop {
+            let room = room_before_edge(shared, feed, generation, (shape, self.from, at.read))?;
+            let room = room.map_or(usize::MAX, |r| usize::try_from(r).unwrap_or(usize::MAX).saturating_mul(channels));
+            let room = room.min(buf.len());
+            let (ask, _) = buf.split_at_mut(room);
+            let got = stream.read(ask).map_err(cause);
+            // also a read that went on without the bytes: its samples are read again
+            if has_missed(self.wait) {
+                return Ok(false);
+            }
+            let n = got?;
+            let Some(values) = buf.get(..n).filter(|v| !v.is_empty()) else {
+                return Ok(true);
+            };
+            at.read += (n / channels) as u64;
+            let values = match &mut at.stretch {
+                Some(s) => {
+                    at.out.clear();
+                    s.push(values, &mut at.out);
+                    &at.out[..]
+                }
+                None => values,
+            };
+            if !values.is_empty() && !feed.push(generation, values) {
+                return Err(Halt::Stale);
+            }
+            if self.wait.is_some() {
+                shared.sound().stalled = false;
+            }
+            // play that stands for the sound goes on at the host's next frame
+            if !at.told && feed.is_half_full(generation) {
+                at.told = true;
+                shared.repaint();
+            }
+        }
+    }
+
+    /// Waits until bytes of another PC came, or [RETRY_AFTER], the order said to be short of them meanwhile.
+    fn stall(&self) -> Result<(), Halt> {
+        let Some(away) = &self.shared.away else { return Ok(()) };
+        let seen = away.files().arrivals();
+        let serves = |s: &SoundOrder| !s.stopped && s.generation == self.generation;
+        let mut s = self.shared.sound();
+        if !serves(&s) {
+            return Err(Halt::Stale);
+        }
+        s.stalled = true;
+        drop(s);
+        self.shared.repaint();
+        let (s, _) = self
+            .shared
+            .sound_order
+            .wait_timeout_while(self.shared.sound(), RETRY_AFTER, |s| serves(s) && away.files().arrivals() == seen)
+            .expect("the sound order's lock is not poisoned");
+        if serves(&s) { Ok(()) } else { Err(Halt::Stale) }
     }
 }
 
@@ -452,7 +601,10 @@ fn samples_of(shape: SoundShape, d: Millis<u32>) -> usize {
 /// The thumbnail reader: decodes the newest request while the picture reader is not short of frames, with the other
 /// requests of its group, the frames from its keyframe to the next, in one read from one seek. A keyframe asked alone
 /// decodes alone.
+///
+/// Thumbnails whose bytes are on another PC are asked for again, behind the others, once some bytes came.
 pub(crate) fn thumbs_thread<V: VideoRead>(mut video: V, job: &PictureJob, size: [u32; 2]) {
+    let wait = job.shared.thumbs().wait.clone();
     loop {
         let batch = {
             let t = job.shared.thumbs();
@@ -496,16 +648,26 @@ pub(crate) fn thumbs_thread<V: VideoRead>(mut video: V, job: &PictureJob, size: 
         }
         drop(p);
         let Some(&(_, height)) = batch.first() else { continue };
-        let frames: Vec<FrameRef> = batch.iter().filter_map(|(o, _)| job.index.frame(*o)).collect();
         let shape = thumb_shape(size, height);
-        let read = match frames.as_slice() {
-            [] => continue,
-            [one] if one.keyframe => video.keyframe_at(one.span.start(), shape).map(|f| vec![f]),
-            _ => {
-                let ticks: Vec<Tick> = frames.iter().map(|f| f.span.start()).collect();
-                video.frames_at(&ticks, shape)
-            }
-        };
+        let (frames, read) = read_in(wait.as_ref(), || {
+            let frames: Vec<FrameRef> = batch.iter().filter_map(|(o, _)| job.index.frame(*o)).collect();
+            let read = match frames.as_slice() {
+                [] => Ok(Vec::new()),
+                [one] if one.keyframe => video.keyframe_at(one.span.start(), shape).map(|f| vec![f]),
+                _ => {
+                    let ticks: Vec<Tick> = frames.iter().map(|f| f.span.start()).collect();
+                    video.frames_at(&ticks, shape)
+                }
+            };
+            (frames, read)
+        });
+        if has_missed(wait.as_ref()) {
+            ask_later(job, batch);
+            continue;
+        }
+        if frames.is_empty() {
+            continue;
+        }
         match read {
             Ok(got) => {
                 for (frame, got) in frames.iter().zip(got) {
@@ -518,6 +680,24 @@ pub(crate) fn thumbs_thread<V: VideoRead>(mut video: V, job: &PictureJob, size: 
             Err(e) => job.shared.fault(ReaderFault { reader: ReaderKind::Thumbs, cause: Arc::new(e) }),
         }
     }
+}
+
+/// Puts the requests `batch`, whose bytes are away, behind the others and waits until some bytes came, or [RETRY_AFTER].
+fn ask_later(job: &PictureJob, batch: Vec<(u64, u32)>) {
+    let Some(away) = &job.shared.away else { return };
+    let seen = away.files().arrivals();
+    let mut t = job.shared.thumbs();
+    for r in batch {
+        if t.requests.len() < job.settings.thumb_requests_max && !t.requests.contains(&r) {
+            t.requests.push_back(r);
+        }
+    }
+    let waited = job
+        .shared
+        .thumb_asked
+        .wait_timeout_while(t, RETRY_AFTER, |t| !t.stopped && away.files().arrivals() == seen)
+        .expect("the thumbnails' lock is not poisoned");
+    drop(waited);
 }
 
 /// The ordinals of the group frame `ordinal` is in, from the index's memory: from its key to the next; none while the

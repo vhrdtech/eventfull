@@ -212,7 +212,7 @@ pub(crate) fn read(project: &ProjectPieces, run: RunId, track: TrackId, head: He
         bytes.extend_from_slice(b);
         Ok(())
     })
-    .map_err(|e| StoreError::Read(Box::new(e)))?;
+    .map_err(StoreError::read)?;
     if seal.len != head.len || seal.hash != head.hash {
         return Err(StoreError::Read(Box::new(HeadError::Changed)));
     }
@@ -220,7 +220,7 @@ pub(crate) fn read(project: &ProjectPieces, run: RunId, track: TrackId, head: He
     if h.run != run || h.track != track {
         return Err(StoreError::Read(Box::new(HeadError::OtherTrack { run: h.run, track: h.track })));
     }
-    HeadImage::of(h).map_err(|e| StoreError::Read(Box::new(e)))
+    HeadImage::of(h).map_err(StoreError::read)
 }
 
 /// A stream file as its head keeps it: what a reader of a pruned track reads in its place.

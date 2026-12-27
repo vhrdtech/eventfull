@@ -75,7 +75,7 @@ pub(crate) fn draw(b: &mut Batch, (f, clip): (&Frame, Rect), theme: &Theme, (dra
     }
     for t in &drawn.traces {
         b.set_clip(lane(t.lane));
-        trace(b, &moved, (theme, colour(t.channel)), t, drawn);
+        trace(b, (&moved, ppp), (theme, colour(t.channel)), t, drawn);
     }
     b.set_clip(clip);
     for m in &drawn.marks {
@@ -185,13 +185,13 @@ fn envelope(
 
 /// A trace through the samples, a ring on each when the lane asks for them; a wrapping series' trace from and to the
 /// lane's edges where it wraps.
-fn trace(b: &mut Batch, f: &Frame, (theme, c): (&Theme, Color32), t: &Trace, drawn: &SeriesLane) {
+fn trace(b: &mut Batch, (f, ppp): (&Frame, f32), (theme, c): (&Theme, Color32), t: &Trace, drawn: &SeriesLane) {
     let points = drawn.points_of(t);
     let at = |k: usize| points.get(k).map(|p| f.pt(p.along, t.map.across(p.value) as f32));
     let n = points.len();
     for k in 1..n {
         if let (Some(p), Some(q)) = (at(k - 1), at(k)) {
-            line(b, [p, q], Stroke::new(LINE_PX, c));
+            draw::link(b, [p, q], Stroke::new(LINE_PX, c), ppp);
         }
     }
     let edge = |e: &WrapEnd| f.pt(e.along, t.map.across(e.value) as f32);

@@ -199,6 +199,9 @@ eventfull_rate = { layer = "store", deterministic = true, desc = "The rate produ
     "eventfull_store",
     "eventfull_time",
 ] }
+eventfull_remote_store = { layer = "store", desc = "A project on another PC opened to read: the files of a ww_tape_remote folder as the files of a store", deps = [
+    "eventfull_store",
+] }
 eventfull_selfperf = { layer = "store", desc = "eventfull's own frame times, store read times, memory and ingest rate recorded as ordinary tracks of a run", deps = [
     "eventfull_core",
     "eventfull_store",
@@ -296,6 +299,7 @@ eventfull_packets = { layer = "media", desc = "Media packets on tape: the packet
 eventfull_player = { layer = "media", desc = "A media player for eventfull: decode ahead on threads, the sound device as the clock, seek, scrub, J/K/L speeds, reverse", deps = [
     "eventfull_picture",
     "eventfull_sound",
+    "eventfull_store",
     "eventfull_time",
     "eventfull_view",
 ] }
@@ -843,6 +847,7 @@ ww_tape = { git = "https://github.com/vhrdtech/ww_tape", role = "model" }
 ww_tape_codecs = { git = "https://github.com/vhrdtech/ww_tape", role = "store" }
 ww_tape_fs = { git = "https://github.com/vhrdtech/ww_tape", role = "store" }
 ww_tape_mux = { git = "https://github.com/vhrdtech/ww_tape", role = "store" }
+ww_tape_remote = { git = "https://github.com/vhrdtech/ww_tape", role = "store" }
 ww_tape_summary = { git = "https://github.com/vhrdtech/ww_tape", role = "store" }
 example_capture = { git = "https://github.com/vhrdtech/ww_tape", role = "store" }
 example_drive = { git = "https://github.com/vhrdtech/ww_tape", role = "store" }

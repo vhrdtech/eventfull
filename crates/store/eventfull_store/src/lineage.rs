@@ -23,6 +23,7 @@ use eventfull_core::{RunId, StoreNote, TrackId};
 use eventfull_time::{ClockKey, ClockMap, ClockSpan, Tick, TickSpan, Ticks};
 
 use crate::error::{RunRefused, StoreError};
+use crate::files::away::whole;
 use crate::item_name::ItemName;
 use crate::store::ReadWhole;
 use crate::timeline::{Covered, Cursor, Hole, Missing, Timeline, TimelineItem, TrackState};
@@ -215,6 +216,11 @@ impl Timeline {
     /// (R7); direct inputs only, see the [module docs](crate::lineage). Inputs naming no track (a backfill run's
     /// mark of its run) are not inputs here.
     pub fn stale(&self, track: TrackId) -> Result<Vec<StaleInput>, StoreError> {
+        whole(|| self.stale_as_read(track))
+    }
+
+    /// [Self::stale] of what reads, bytes that are away taken for none.
+    fn stale_as_read(&self, track: TrackId) -> Result<Vec<StaleInput>, StoreError> {
         let t = self.track(track)?;
         let mut out = Vec::new();
         for run in t.current() {

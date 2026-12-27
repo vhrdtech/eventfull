@@ -1478,11 +1478,32 @@ checked against the code on 3 Dec 2026.
   - The projects a store references, their copies, stream files, piece files, the check and `Measure` go through the same files.
   - A project is written on the file system alone: `Store::open` and `Store::memory` over others are refused (`Refused::NotWritable`).
   - What the process keeps per file goes by `FileId`, so the files of two implementations are never confused.
-  - An implementation puts its own cause into the `io::Error` it gives.
-  - Open: the store keeps any read error of a link as it keeps one of a disk. `eventfull_query` asks the file system for the
-    sizes it shows.
+  - An implementation puts its own cause into the `io::Error` it gives (CORE-247).
+  - Open: `eventfull_query` asks the file system for the sizes it shows.
   - Where: `eventfull_store/src/files/mod.rs`, `sources.rs`; `eventfull_packets/src/read.rs`.
   - Tested: `eventfull_store/tests/it/store_files.rs`, `eventfull_packets/tests/it/follow.rs`.
+- ✅ **CORE-247 remote-store**
+  - `RemoteStoreFiles` gives a store the files of a folder on another PC, kept in a block cache: `Store::open_read` opens,
+    follows and maps a project there, the projects it references in the folder included.
+  - A read waits for its bytes, for a time the caller sets. Inside `ReadView::read` it answers at once.
+  - Bytes that are not here yet are `StoreError::NotHere` with their range, an error of the link is `StoreError::Link`.
+    Neither is damage and neither is kept: the same read asks again.
+  - A read inside `ReadWait::read` waits until it is called back: a player's seek does not sit behind it, and is told when
+    a read lacks bytes. The wait is looked at every 20 ms.
+  - A packet track brings about 2 s of packets, 8 MiB at most, after the chunk a player reads (`StoreFiles::bring_soon`).
+  - A frame index reads a group again whose bytes were away, and answers from memory while a thread waits for others.
+  - A file replaced at the other PC has another `FileId`, one that grows keeps its own.
+  - `StoreFiles::arrivals` changes when bytes came; `StoreFiles::link_error` says why the other PC is not reached.
+  - A crate of its own: the seam (CORE-246) needs nothing more, and `eventfull_store` takes no new dependency.
+  - Where: `eventfull_remote_store`; `eventfull_store/src/files/away.rs`, `view.rs`, `wait.rs`, `grown.rs`; `eventfull_packets/src/read.rs`.
+  - Tested: `eventfull_remote_store/tests/it/`, `eventfull_packets/tests/it/remote.rs`, over another PC in memory.
+  - Open: a read at once of a series or an index page asks for the blocks it lacks one after another, a round trip each.
+  - Open: the follower of a reopened run waits for its earlier blocks on its own thread, up to the files' wait.
+  - The blocks after a read are asked for only when it goes on where the last one ended: an opening reads the head of a file
+    without the 8 MiB behind it. Inside `ReadView::read` a missing byte is `StoreError::Link` while the link is down.
+  - An attachment's part that is away is not called damaged, and the same `BlobReader` gives it once it came.
+  - Open: an opening reads the ends of each closed run's stream files, one after another, for clocks only they define.
+  - Open: how many bytes an opening fetches was not measured; its test allows 12 blocks of 256 KiB for one closed run.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.
@@ -2760,6 +2781,16 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_player/src/audio.rs` (`Smooth`), `player.rs` (`tell_edge`); `PlayerSettings::hole_fade`.
   - Tested: `eventfull_player/tests/it/live.rs`
     `a_wait_at_the_live_edge_dies_away_and_comes_back_without_a_step`.
+- 🚧 **TL-379 player-over-another-pc**
+  - `Player::over` takes the files its sources read. Over another PC the readers wait for bytes on their own threads.
+  - Play goes on through what is here. Where a reader runs short the playhead stands and the sound dies away.
+  - Picture and sound start again together, once half of what is kept ahead is here. No key is needed.
+  - A seek, a pause and a drop end a read that waits. A read that lacked bytes is no fault.
+  - `Player::waiting` says `NotHere` or `Link`; `Player::drive` passes it to the transport, whose bar says it beside the keys.
+  - Missing: the first compile and test run.
+  - Where: `eventfull_player/src/away.rs`, `player.rs` (`Held`), `readers.rs`, `audio.rs` (`Gate`); `eventfull_timeline/src/window/transport.rs`.
+  - Tested: `eventfull_player/tests/it/remote.rs`; kittest `eventfull_timeline/tests/ui/transport.rs`
+    `the_bar_says_what_the_hosts_player_waits_for`.
 - ✅ **TL-190 play-from-the-press**
   - Play on the sound moves the playhead on the wall clock from the press and joins the sound heard without a step.
   - The sound starts the device's latency ahead (`AudioOut::latency`, `Player::latency`); a gap closes at 10 %.
@@ -3934,11 +3965,24 @@ checked against the code on 3 Dec 2026.
     lower one too. It settles on the range of the whole grid once the run is closed, and starts there in a new lane.
   - Where: `eventfull_view/src/heatmap/range.rs` (`RangeFold::shown`).
   - Tested: `eventfull_view/tests/it/heatmap_levels.rs` `a_growing_grids_colours_do_not_jump`.
+- 🚧 **TL-378 lanes-over-another-pc**
+  - No read of a frame waits for another PC: lanes, cards, the overview, the ruler, search marks and jumps read inside a `ReadView`.
+  - A lane whose bytes are away draws what it has, moved with the view. A quiet band says `loading` over each stretch it lacks.
+  - A new layout takes the lane's place once it is whole. The stretches beside the old one are laid out alone where they are here.
+  - `the other PC is not reached` stands there while the link is down. What was read stays, and neither answer is kept as a fault.
+  - Bytes that come ask for one frame; waiting asks for none. After a jump or a zoom, what is on screen is fetched first.
+  - Bins built on the thread pool read inside their lane's view. Over files of this PC nothing changes.
+  - A small lane (TL-377) keeps its values and says the same; before its first value the words stand in place of its graph.
+  - Missing: the first compile and test run.
+  - Where: `eventfull_timeline/src/widget/list/away.rs`, `src/away.rs`, `src/lane/reader.rs`; `eventfull_view/src/away.rs`, `axis_move.rs`.
+  - Tested: kittests `eventfull_timeline/tests/ui/remote.rs`, over another PC in memory.
 - 🚧 **TL-377 small-lane**
   - One lane as a widget outside the timeline, for a panel (`SmallLane`): a measured value over time, drawn as the timeline draws it.
   - It starts at zero; fitted to the values and fixed bounds are the other scales. The last stretch up to now, or from tick to tick.
   - The lowest and highest value shown always stand in a strip at its end, with the unit, and never lie over the line.
-  - On hover: a line at the pointer, a card with the value and its time, and a small button group where it has room.
+  - From zero it goes to a `reach` at least, where the host gives one: noise far below it stays a flat line.
+  - A value the host names (`words`), such as low and high, is said by its name in place of the number.
+  - On hover: a line at the pointer, a card with the value and its time, a line of help (`about`) where the host gives one, and a small button group where it has room.
   - A right click opens the whole menu. A choice that cannot be used stays, disabled with its reason. The host carries out what was chosen.
   - All small lanes of a window share one `LaneReader` per store: a run is opened once, a write lays out the lanes of its track alone.
   - Missing: the reader, the layout, the drawing and the menu; the types, and the choices with their reasons, are there.
@@ -4598,7 +4642,8 @@ that model; the new viewer starts here.
   - An `Index`, `IndexFrom1` or `Seq` only counts items, so it has no graph until `LaneDef::counters` ("Counters too" in
     the menu) asks for it. The type decides (`eventfull_field::is_counter`), not the name.
   - Limits: `GRAPH_FIELDS_MAX` (64), `ARRAY_GRAPHS_MAX` (16); past `GRAPHS_SHOWN_MAX` (8) under a counted fold.
-  - `layout_items_into` lays a graph out from items and a path, without a timeline; it holds to the live edge.
+  - `layout_items_into` lays a graph out from items and a path, without a timeline; it holds to the live edge,
+    or to where a gap starts (`ItemNumbers::unknown`).
   - Where: `eventfull_store/src/catalogue/fields.rs`, `eventfull_view/src/{numbers,lanes}.rs`, `decode/graph.rs`,
     `series/of_items/`, `eventfull_timeline/src/widget/{splits.rs,list/number.rs}`.
   - Tested: `eventfull_view/tests/it/graphs.rs`, `eventfull_timeline/tests/ui/graphs.rs`; neither has run yet.

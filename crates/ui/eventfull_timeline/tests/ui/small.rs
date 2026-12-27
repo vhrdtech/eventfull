@@ -10,7 +10,7 @@ use egui_kittest::kittest::NodeT as _;
 use egui_kittest::kittest::Queryable;
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
-use eventfull_samples::streams::{reading, write_readings};
+use eventfull_samples::streams::{reading, write_held_readings, write_readings};
 use eventfull_store::LaneTrack;
 use eventfull_time::{Tick, Ticks};
 use eventfull_timeline::lane::LaneReader;
@@ -22,7 +22,7 @@ use eventfull_view::series::SeriesLook;
 use exact_units::Millis;
 
 /// Draws no bodies: a test here reads what a lane answers.
-struct Nobody;
+pub(crate) struct Nobody;
 
 impl eventfull_timeline::surface::SurfaceProvider for Nobody {
     fn begin(&mut self) {}
@@ -101,6 +101,9 @@ struct Host {
     span: Span,
     scale: Scale,
     limit: Option<f64>,
+    reach: Option<f64>,
+    names: &'static [(f64, &'static str)],
+    about: Option<&'static str>,
     /// Its values are amperes.
     has_unit: bool,
     /// Why no moment can be shown; none when every one can.
@@ -123,6 +126,9 @@ impl Host {
             span,
             scale: Scale::default(),
             limit: None,
+            reach: None,
+            names: &[],
+            about: None,
             has_unit: false,
             why_not_shown: None,
             above_px: 0.0,
@@ -193,6 +199,9 @@ fn harness(host: Host) -> Harness<'static, Host> {
                 .span(s.span)
                 .scale(s.scale)
                 .limit(s.limit)
+                .reach(s.reach)
+                .words(s.names)
+                .about(s.about)
                 .offer(offer);
             let answer = lane.show(ui, reader, &mut s.seen, &theme);
             s.chosen.extend(answer.chosen);
@@ -415,4 +424,69 @@ fn a_warm_frame_allocates_its_texts_alone() {
     let (few, many) = (warm(20), warm(4_000));
     assert_eq!(few, many, "nothing is laid out again, however much the lane shows");
     assert!(few <= 32, "the texts it draws and answers with: {few}");
+}
+
+#[test]
+fn a_reach_leaves_the_two_values_as_they_are() {
+    let mut host = readings(&[1e-5, 2e-5, 4e-6], "current");
+    host.reach = Some(0.01);
+    let h = harness(host);
+    let extremes = h.state().answer().extremes.clone().expect("values are shown");
+    assert!((extremes.lowest - 4e-6).abs() < 1e-9 && (extremes.highest - 2e-5).abs() < 1e-9, "{extremes:?}");
+}
+
+#[test]
+fn a_named_value_is_said_by_its_name_and_another_by_its_number() {
+    let mut host = readings(&[0.0, 1.0, 0.0, 1.0, 1.0], "current");
+    host.names = &[(0.0, "low"), (1.0, "high")];
+    let mut h = harness(host);
+    let answer = h.state().answer();
+    assert_eq!(answer.extremes.as_ref().map(|e| e.text.as_str()), Some("low to high"));
+    assert_eq!(answer.newest.as_ref().map(|p| (p.value, p.text.as_str())), Some((Some(1.0), "high")));
+    let said = h.get_by_label("Current").accesskit_node().value().expect("the lane says its values");
+    assert_eq!(said, "high, low to high");
+    h.hover_at(at(&h, 0.1));
+    h.run_steps(2);
+    assert_eq!(h.state().answer().pointer.as_ref().map(|p| p.text.as_str()), Some("low"));
+    assert!(h.query_by_label_contains("low, ").is_some(), "the card says the name");
+    h.state_mut().names = &[(0.0, "off")];
+    h.run_steps(2);
+    let text = h.state().answer().extremes.as_ref().map(|e| e.text.clone()).expect("values are shown");
+    assert!(text.starts_with("off to 1"), "other names at once, and a number without one: {text}");
+}
+
+#[test]
+fn the_card_says_what_the_lane_measures_under_the_value() {
+    let mut host = readings(&[0.12, 0.48, 0.3], "current");
+    host.about = Some("What the board draws.");
+    let mut h = harness(host);
+    assert!(h.query_by_label("What the board draws.").is_none(), "only in the card");
+    h.hover_at(at(&h, 0.5));
+    h.run_steps(2);
+    let help = h.get_by_label("What the board draws.").rect();
+    let value = h.get_by_label_contains(", ").rect();
+    assert!(help.top() >= value.bottom(), "{help:?} under {value:?}");
+}
+
+#[test]
+fn a_lost_source_leaves_the_last_value_with_its_own_time() {
+    for n in [3_usize, 600] {
+        let sample = SampleStore::short(1).expect("a store");
+        let mut told: Vec<_> = (0..n).map(|k| Some(reading(None, if k + 1 == n { 0.3 } else { 0.1 }))).collect();
+        told.extend(vec![None; n]);
+        let (_writer, track) = write_held_readings(&sample.store, "meter.held", &told).expect("readings");
+        let ticks = |k: usize| Tick(READING * i64::try_from(k).expect("a few readings"));
+        let end = ticks(2 * n);
+        let mut h = harness(Host::of(sample, track, Some("current"), Span::Between(Tick(0), end), end));
+        let answer = h.state().answer();
+        assert_eq!(answer.state, LaneState::Quiet);
+        let newest = answer.newest.as_ref().expect("the last value");
+        assert!(newest.value.is_some_and(|v| (v - 0.3).abs() < 1e-6), "{newest:?}");
+        // to a point of the lane
+        assert!((newest.tick.0 - ticks(n - 1).0).abs() <= end.0 / 300, "{newest:?} of {n}");
+        h.hover_at(at(&h, 0.75));
+        h.run_steps(2);
+        let gap = h.state().answer().pointer.clone().expect("the pointer is on the lane");
+        assert_eq!(gap.value, None, "nothing was measured there: {gap:?}");
+    }
 }

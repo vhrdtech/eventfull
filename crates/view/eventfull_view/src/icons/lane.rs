@@ -11,7 +11,7 @@ use super::{IconRenderer, IconSource, IconTrack, IconValue};
 use crate::events::{EventLayers, known_from, value_category};
 use crate::frames::along_of;
 use crate::series::{RangeRule, SeriesChains, SeriesLaneError, SeriesTrack, ValueScale, held_values};
-use crate::{Text, Texts, TimeAxis};
+use crate::{AxisMove, Text, Texts, TimeAxis};
 
 /// The smallest side of an icon, in points, however thin the lane.
 pub const ICON_MIN_PX: f64 = 10.0;
@@ -185,6 +185,16 @@ pub fn step_ticks(axis: &TimeAxis, clock: &Clock, spacing_px: f64) -> Option<i64
 }
 
 impl IconLane {
+    /// Moves the icons as `by` says, to be drawn on another axis than the one they were laid out on. None is at the
+    /// cursor any more.
+    pub fn move_along(&mut self, by: &AxisMove<'_>) {
+        for i in &mut self.icons {
+            by.point(&mut i.along);
+            i.at_cursor = false;
+            i.room_px *= by.scale().min(1.0);
+        }
+    }
+
     /// The value `icon` shows, with its inputs'; none where its track has no data there.
     pub fn value(&self, icon: &Icon) -> Option<IconValue<'_>> {
         let r = icon.read.as_ref()?;

@@ -15,8 +15,26 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - Small lanes: one measured value over time in a panel, drawn as the timeline draws it (TL-377).
+- `SmallLane::reach`: the value a lane from zero goes to at least, so noise stays a flat line (TL-377).
+- `SmallLane::words`: names for exact values, such as low and high, said in place of their numbers (TL-377).
+- `SmallLane::about`: a line of help under the value in the card (TL-377).
 - Small lanes share one reader per store: each run opens once, only changed lanes are laid out (TL-377).
 - The gallery shows small lanes: every state, scale and size, and 64 live lanes over one reader (TL-377).
+- The timeline draws a project on another PC without waiting: missing stretches say `loading` and fill in as bytes come (TL-378).
+- A lane, a small one too, says that the other PC is not reached, and keeps what was read on screen (TL-378).
+- `Timeline::lane_lacks`, `Timeline::missed` and `LaneReader::lacking` say what a lane lacks of another PC (TL-378).
+- `Player::over` plays a project on another PC: it waits where bytes are missing and goes on by itself (TL-379).
+- `Player::waiting` and `Transport::waiting` say what the player waits for; the transport bar shows it (TL-379).
+- `eventfull_remote_store`: `RemoteStoreFiles` opens a project on another PC to read, through a block cache (CORE-247).
+- `ReadView::read` makes the reads inside answer at once instead of waiting for another PC (CORE-247).
+- `StoreError::NotHere` names bytes not here yet, `StoreError::Link` a link that gave nothing; neither is damage (CORE-247).
+- `ReadView::take_missed`, `Store::arrivals` and `Store::link_error` say what reads lacked, and when to read again (CORE-247).
+- `ReadWait::read` waits for another PC until `ReadWait::end` calls the read back, and tells when it lacks bytes (CORE-247).
+- `StoreFiles::bring_soon` brings bytes of another PC before their use; a played packet track asks for 2 s ahead (CORE-247).
+- `PacketTrackError::is_away` tells bytes of another PC not here yet from damage; `TapeFrames` reads such groups again (CORE-247).
+- `Catalogue::refresh` reads a run again once its bytes came from another PC (CORE-247).
+- `Store::is_file_system` says whether the files of a project are those of this PC (CORE-247).
+- `eventfull_remote_store` feature `fakes`: `FakeHome`, another PC in memory, and `Bell`, which waits for its news (CORE-247).
 - `StoreOptions::files` takes a `StoreFiles`: a store reads its project through it, the file system by default (CORE-246).
 - `OpenFiles::over` and `Measure::over` take the same files; `Refused::NotWritable` refuses an open to write over others (CORE-246).
 - `small::SmallLane` and `lane::LaneReader`: the types of a lane outside the timeline; it draws nothing yet (TL-377).
@@ -283,6 +301,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- `StoreFiles::follow` and `StoreFiles::map` give a `FollowChain` and a `MapTape`, so other files can implement them (CORE-247).
+- `ItemNumbers::unknown`: the gaps of a graph from items; a caller without gaps gives `&[]` (TRK-9).
 - On Windows a module needs no `unprotected` grant any more, and `closes_files` is true there (MOD-5).
 - Breaking: `KeyOf` and `LaneDecoder::key` answer `Keyed` in place of `bool`; use `Keyed::from(bool)` (TL-375).
 - Breaking: `Group` has `summary` and `waits`, `GroupCard` has `summary`; literals without `..Default` need them (TL-375).
@@ -393,6 +413,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - A bounded store in memory lets go of a state track's old values, live too; the value in force stays (CORE-98).
 - A flush of a memory project drops past its bound; few state values wait uncounted (CORE-98).
+- A seek of `TapePackets` that fails leaves it where it was, and stream parameters not given yet are not lost (TL-124).
+- A graph from items ends where its source was lost, no longer held over the open gap to the live edge (TRK-9).
+- A line of steps shorter than about a pixel is connected, no longer a row of dashes (TRK-9).
 - A module on Windows starts in an app container without files or network, and in its job (MOD-5).
 - A module on Windows gets no handle of the app but its three pipes (MOD-5).
 - `clear_work` ends a module on Linux that outlived a crashed app (MOD-4).

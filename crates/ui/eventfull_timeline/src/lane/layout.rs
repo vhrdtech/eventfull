@@ -395,6 +395,8 @@ pub(crate) fn lay_out_lane(
                 with_zero: ask.with_zero,
                 ..look.as_ref().map_or_else(|| c.value.clone(), |l| l.value.clone())
             };
+            // a stretch laid out alone fits what the rest of its lane fits
+            let own = ValueAxisState { fitted: c.value.fitted.clone().or(own.fitted), ..own };
             let input = SeriesLaneInput {
                 budget: c.series,
                 digits: ask.digits,

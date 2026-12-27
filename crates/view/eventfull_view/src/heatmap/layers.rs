@@ -10,6 +10,7 @@ use eventfull_time::{Clock, ClockMap, Tick, TickSpan};
 
 use super::{Columns, HeatmapError, HeatmapLane, HeatmapLaneInput, Source, layout_into};
 use crate::LaneMap;
+use crate::away::{Lacking, missed};
 use crate::lane_map::Place;
 
 /// One layer of a heat-map lane drawn over several: the chain holding its run's grid and the ticks it owns.
@@ -91,6 +92,9 @@ pub fn layout_layers_into<P: PieceSources>(
             Ok(()) => versions.push(part.version),
             Err(e) => {
                 versions.push(0);
+                // a layer on another PC lacks its whole stretch: it is not a layer that does not read
+                let why = if let HeatmapError::Store(e) = &e { missed(e) } else { None };
+                part.away = why.map(|why| Lacking { why, stretches: vec![(0.0, input.axis.len_px())] });
                 first_error.get_or_insert(e);
             }
         }
@@ -132,7 +136,7 @@ fn compose(parts: &[HeatmapLane], composed: Composed, input: &HeatmapLaneInput<'
             }
         }
     }
-    let failed = composed.versions.iter().filter(|v| **v == 0).count();
+    let failed = composed.versions.iter().zip(parts).filter(|(v, p)| **v == 0 && p.away.is_none()).count();
     lane.range = laid
         .iter()
         .filter_map(|i| parts.get(*i))
@@ -149,9 +153,29 @@ fn compose(parts: &[HeatmapLane], composed: Composed, input: &HeatmapLaneInput<'
     lane.blocks = parts.iter().map(|p| p.blocks).sum();
     lane.unread = parts.iter().map(|p| p.unread).sum::<usize>() + failed;
     lane.pending = parts.iter().any(|p| p.pending);
-    // a pending part lays out again on the next layout: so does the lane
-    lane.composed = (!lane.pending).then_some(composed);
+    lane.away = lacking(parts, &owner, raster);
+    // a pending part, or one whose data is on another PC, lays out again on the next layout: so does the lane
+    lane.composed = (!lane.pending && lane.away.is_none()).then_some(composed);
     Ok(true)
+}
+
+/// What the lane lacks of its layers' data: of each layer's stretches, those of the columns it owns.
+fn lacking(parts: &[HeatmapLane], owner: &[Option<usize>], raster: Columns) -> Option<Lacking> {
+    let why = parts.iter().filter_map(|p| p.away.as_ref()).map(|a| a.why).max()?;
+    let mut stretches: Vec<(f64, f64)> = Vec::new();
+    for (x, i) in owner.iter().enumerate() {
+        let from = raster.start_px + x as f64 * raster.column_px;
+        let (mid, to) = (from + raster.column_px / 2.0, from + raster.column_px);
+        let away = i.and_then(|i| parts.get(i)?.away.as_ref());
+        if !away.is_some_and(|a| a.stretches.iter().any(|s| s.0 <= mid && mid <= s.1)) {
+            continue;
+        }
+        match stretches.last_mut() {
+            Some(last) if from <= last.1 + raster.column_px / 2.0 => last.1 = to,
+            _ => stretches.push((from, to)),
+        }
+    }
+    Some(Lacking { why, stretches })
 }
 
 /// The layer each column of `raster` shows: the one owning its ticks; a column two layers share, the
