@@ -250,7 +250,8 @@ fn a_run_with_items_left_over_goes_on_after_a_gather() {
         follower.refresh().expect("refreshed");
         let whole = whole_items(&path, run);
         assert_eq!(items(&unread(&path, "going.wwt"), run), whole, "left over: {left}, an opening while it is written");
-        assert!(whole.len() > 5 && (left || whole.len() == before.len() + 5), "{}", whole.len());
+        assert_eq!(whole.len(), before.len() + 5, "left over: {left}");
+        assert_eq!(whole[..before.len()], before, "left over: {left}, under the numbers they had");
         drop(t);
         w.close(CloseAs::Closed).expect("closed");
         project.close().expect("closed");

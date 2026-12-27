@@ -11,7 +11,8 @@
 //! its last whole block, then ends the run with [Recovered](eventfull_core::Call::Recovered) and
 //! [Closed](eventfull_core::Call::Closed) entries: the open chunks of tracks the log did not hold are lost, every
 //! sealed one stays. A reopen writes a [Reopened](eventfull_core::Call::Reopened) entry and parks every track: an
-//! events track at its next ordinal, its chunks in the files listed for live reads, its stream file taken again; a
+//! events track at its next ordinal, its chunks in the files listed for live reads, the items its live log alone holds
+//! open again, its stream file taken again; a
 //! series needing a time ([SeriesWriter::gap](crate::SeriesWriter::gap),
 //! [SeriesWriter::continue_grid](crate::SeriesWriter::continue_grid)), its stream file taken again.
 //!
@@ -85,14 +86,7 @@ pub(crate) fn recover(project: &Arc<ProjectInner>, id: RunId) -> Result<Vec<Stor
         // the window is the writer's, never recorded: a recovered run's open items are sealed by its end alone
         let rules = TrackRules { window: 0, ordered: false, puts: false, logs: true };
         let live = shared.live.add_track(def.clone(), kind, track, clock_key(&shared, def), rules);
-        let logged = items.payloads().enumerate().try_for_each(|(i, payload)| {
-            let (Some(&start), Some(&end), Some(&flags)) = (items.starts.get(i), items.ends.get(i), items.flags.get(i)) else {
-                return Ok(());
-            };
-            let values: Vec<u64> = items.relations.iter().map(|c| *c.get(i).expect("a value per item")).collect();
-            live.insert((start, end, flags, payload), &values, None).map(drop)
-        });
-        if let Err(why) = logged {
+        if let Err(why) = take_open(&live, &items) {
             // the track's logged items are lost; what its chunks hold stays
             holes.push(why);
             continue;
@@ -105,6 +99,17 @@ pub(crate) fn recover(project: &Arc<ProjectInner>, id: RunId) -> Result<Vec<Stor
     holes.extend(close_streams(project, &reader, &shared));
     shared.end(Ending::Recovered)?;
     Ok(holes)
+}
+
+/// Put `items`, those a track's log holds past its chunks, back in the open chunk of `live`.
+fn take_open(live: &crate::live::LiveTrack, items: &crate::live::OpenChunk) -> Result<(), StoreError> {
+    items.payloads().enumerate().try_for_each(|(i, payload)| {
+        let (Some(&start), Some(&end), Some(&flags)) = (items.starts.get(i), items.ends.get(i), items.flags.get(i)) else {
+            return Ok(());
+        };
+        let values: Vec<u64> = items.relations.iter().map(|c| *c.get(i).expect("a value per item")).collect();
+        live.insert((start, end, flags, payload), &values, None).map(drop)
+    })
 }
 
 /// Recover each run of `project` whose writer stopped without closing it, those of other projects (`foreign`) left
@@ -172,6 +177,7 @@ pub(crate) fn reopen(
                     puts: state,
                     logs: stream.is_none(),
                 };
+                let own_stream = stream.is_some();
                 let (next_item, final_last) = (sealed.items(), sealed.last_tick());
                 let live = shared.live.add_track_sealed(def.clone(), kind, track, clock_key(&shared, def), rules, sealed);
                 let out = if let Some((_, path)) = stream {
@@ -196,6 +202,13 @@ pub(crate) fn reopen(
                     if let Some(at) = t.open_gap.and_then(|from| part.first_from(from)) {
                         t.end_open_gap(&shared, at)?;
                     }
+                }
+                // a run closed by its entries alone has items in its log that no chunk holds
+                if !state
+                    && !own_stream
+                    && let Some((_, items)) = reader.events.unsealed(track)
+                {
+                    take_open(&t.live, &items)?;
                 }
                 if let Some(log) = shared.log_at()
                     && !state
@@ -256,6 +269,12 @@ fn take(
     // a recovery leaves a stream file that doesn't read as a hole; a reopen would write on past it
     if how == Retake::Reopen && !reader.failed.is_empty() {
         return Err(StoreError::Runs(RunRefused::Unreadable { run: id }));
+    }
+    // items more than a reader keeps, in the log alone: a writer would give their numbers to others
+    if how == Retake::Reopen
+        && let Some(lost) = reader.events.log().lost().next()
+    {
+        return Err(StoreError::Runs(RunRefused::LoggedItemsLost { run: id, lost }));
     }
     let d = reader.events.described();
     let Some(record) = d.run.clone() else {
