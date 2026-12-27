@@ -1213,7 +1213,7 @@ impl ProjectFollower {
         if let Some(owner) = own {
             if self.runs.contains_key(&owner) {
                 self.own_definition(owner, d, walked, out);
-            } else {
+            } else if RunId::from_tape(&owner).is_some() {
                 self.early.entry(owner).or_default().push(d);
             }
             return;

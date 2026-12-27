@@ -5,7 +5,7 @@ use std::any::Any;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use eventfull_core::{ChainRef, Packet, RunId, TrackId};
+use eventfull_core::{Packet, RunId, TrackId};
 use eventfull_store::{MapChunk, MapTape, Store, StoreError, StoreFiles, layout};
 use shrink_wrap::prelude::*;
 use ww_tape_fs::mapped::{MapError, MappedBytes};
@@ -163,8 +163,7 @@ impl TrackFile {
         }
         let held = store.read_run(run)?;
         let Some(chain) = held.streams.get(&track) else {
-            let in_stream = held.manifest.contains_key(&ChainRef::Stream(track));
-            if !in_stream && held.events.described().track_by_id(track).is_some() {
+            if held.events.described().track_by_id(track).is_some() {
                 return Err(PacketTrackError::Track { run, track, not: "in a stream file of its own" });
             }
             // a stream file cut before the track's definition holds no packet of it

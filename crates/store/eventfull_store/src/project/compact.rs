@@ -583,7 +583,7 @@ impl Removed {
     fn new(runs: &[RunId]) -> Self {
         Self {
             runs: runs.iter().copied().collect(),
-            owners: runs.iter().map(|r| r.to_tape().0).collect(),
+            owners: runs.iter().flat_map(|r| [r.to_tape(), super::stream_tracks::owner_of(*r)]).map(|o| o.0).collect(),
             tracks: BTreeSet::new(),
             clocks: BTreeSet::new(),
             attachments: None,

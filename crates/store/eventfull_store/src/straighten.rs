@@ -100,10 +100,6 @@ impl Store {
         let mut checked = vec![run];
         for def in described.tracks.values() {
             let id = crate::describe::track_def_id(def);
-            // a track with a stream file of its own is not copied: it is listed above
-            if crate::project::stream_tracks::has_stream(described, id) {
-                continue;
-            }
             if matches!(def.kind, TrackKindOwned::Series(_)) {
                 series_left.push(id);
                 continue;

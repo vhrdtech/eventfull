@@ -261,11 +261,8 @@ fn take(
     };
     // each track's clock number is its own chain's: a stream file numbers the clocks it holds from 1
     let mut producer = Vec::new();
-    // a track defined in the project file and in its stream file is taken from there, once
-    let in_project = |t: &TrackDefOwned| !super::stream_tracks::has_stream(d, track_def_id(t));
     for chain in std::iter::once(d).chain(reader.streams.values().map(|c| c.described())) {
-        let is_project = std::ptr::eq(chain, d);
-        for t in producer_tracks(chain).into_iter().filter(|t| !is_project || in_project(t)) {
+        for t in producer_tracks(chain) {
             let n = t.clock.get();
             let clock = chain.clocks.get(&n).ok_or(StoreError::Refused(Refused::UnknownClockNumber { number: n }))?;
             producer.push((t, clock.clone()));

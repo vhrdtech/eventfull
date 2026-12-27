@@ -34,7 +34,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 use std::sync::{Arc, LazyLock, Mutex};
 
-use eventfull_core::{ChainRef, TrackId};
+use eventfull_core::{ChainRef, RunId, TrackId};
 use shrink_wrap::prelude::*;
 use ww_tape::index::{IndexEntry, STATE_TRACK_ID};
 use ww_tape::{Block, BlockKind, ByteSource, DescribeOwned, ItemHash, OwnerId, PieceInfo, ReadError, RecordTrack, Slot, TapeReader};
@@ -373,21 +373,37 @@ impl ProjectIndex {
     }
 
     /// The definitions that say what clocks the run of `owner` has, and what it notes of itself, as a reader of its tracks
-    /// takes them, with the tracks that only their stream files define: each brings its clock from there. None where the
+    /// takes them, its tracks with stream files of their own as the project file defines them beside
+    /// ([stream_tracks](crate::project::stream_tracks)), and those that only their stream files define: each brings its clock from there. None where the
     /// index can't tell for such a reader: a file it may refuse or whose pieces it takes in another order, a run without
     /// a describe item, a definition that does not decode. The run is to be opened then.
     pub(crate) fn clocks_of(&self, owner: OwnerId) -> Option<(Described, Vec<TrackId>)> {
         if !self.in_order {
             return None;
         }
-        let d = self.says_of(owner, |p| matches!(p, None | Some(Passed::Clock { .. } | Passed::Run { describe: true, .. })))?;
-        let stream = |c: &ChainRef| if let ChainRef::Stream(t) = c { Some(*t) } else { None };
-        let mut elsewhere: Vec<TrackId> = d.manifest.keys().filter_map(stream).collect();
+        let mut d = self.says_of(owner, |p| matches!(p, None | Some(Passed::Clock { .. } | Passed::Run { describe: true, .. })))?;
+        let mut elsewhere = streams_of(&d);
         if !elsewhere.is_empty() {
             let here = self.tracks_of(owner);
             elsewhere.retain(|t| !here.contains(t));
         }
+        if let Some(run) = d.id.filter(|_| !elsewhere.is_empty()) {
+            self.take_beside(&mut d, run)?;
+            elsewhere.retain(|t| d.track_by_id(*t).is_none());
+        }
         (d.id.is_some() && d.refused().is_none()).then_some((d, elsewhere))
+    }
+
+    /// Take into `d`, what is known of run `run`, its tracks with stream files of their own that `d` does not define, as
+    /// the project file defines them beside ([stream_tracks](crate::project::stream_tracks)). None when a definition does
+    /// not decode.
+    pub(crate) fn take_beside(&self, d: &mut Described, run: RunId) -> Option<()> {
+        let beside = crate::project::stream_tracks::owner_of(run);
+        let told = self.says_of(beside, |p| matches!(p, None | Some(Passed::Clock { .. } | Passed::Track { .. })))?;
+        for track in streams_of(d) {
+            crate::parts::take_stream_def(d, track, &told).ok()?;
+        }
+        Some(())
     }
 
     /// The definitions a reader of `owner`'s tracks takes, those among them that `of` takes and that may say something of
@@ -593,6 +609,12 @@ impl Filed {
             self.puts.put(n, of_number(page.key.state_track));
         }
     }
+}
+
+/// The tracks that the manifest of `d` says have stream files of their own.
+fn streams_of(d: &Described) -> Vec<TrackId> {
+    let stream = |c: &ChainRef| if let ChainRef::Stream(t) = c { Some(*t) } else { None };
+    d.manifest.keys().filter_map(stream).collect()
 }
 
 /// Whether definition `record`, one of no single owner, may give a reader a clock: a clock or a map, or a declaration of

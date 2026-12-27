@@ -985,7 +985,16 @@ impl Inner {
             return Ok(Some(Arc::clone(held)));
         }
         // not through the readers kept for timelines: this may be every run of the project, each asked once
-        let read = Arc::new(RunClocks::of(crate::parts::described_of(&self.open_run(run)?)?.as_ref()));
+        let mut d = crate::parts::described_of(&self.open_run(run)?)?;
+        let project = self.project.inner();
+        // a stream file that is lost or damaged leaves its track's clock to what the project file says of it
+        let index = project
+            .path()
+            .and_then(|path| crate::read::project_index::index_at(path, &self.files, project.grows()));
+        if let Some(index) = index {
+            index.take_beside(Arc::make_mut(&mut d), run);
+        }
+        let read = Arc::new(RunClocks::of(&d));
         self.lock_run_clocks().insert(run, (session, Arc::clone(&read)));
         Ok(Some(read))
     }

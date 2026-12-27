@@ -307,7 +307,21 @@ fn says_opened(inner: &Inner, run: RunId, elsewhere: Option<ProjectId>) -> Resul
     if inner.with_run_state(run, |r| r.removed) != Some(false) {
         return Ok(None);
     }
-    Ok(Some(RunClocks::of(crate::parts::described_of(&inner.open_run(run)?)?.as_ref())))
+    let mut d = crate::parts::described_of(&inner.open_run(run)?)?;
+    // what the project file defines beside of the run's stream files, read by no index kept
+    if let Some(path) = inner.project.inner().path().filter(|p| p.is_file()) {
+        let files: Arc<dyn crate::files::StoreFiles> = crate::files::FileSystem::shared();
+        let beside = crate::project::stream_tracks::described(
+            path.to_path_buf(),
+            &crate::sources::open_files_over(&files),
+            crate::project::stream_tracks::owner_of(run),
+        )?;
+        let streams: Vec<TrackId> = beside.tracks.values().map(crate::describe::track_def_id).collect();
+        for track in streams {
+            crate::parts::take_stream_def(Arc::make_mut(&mut d), track, &beside)?;
+        }
+    }
+    Ok(Some(RunClocks::of(&d)))
 }
 
 /// A project with its writers.

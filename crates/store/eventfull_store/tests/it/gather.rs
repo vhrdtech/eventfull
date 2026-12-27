@@ -262,6 +262,50 @@ fn an_opening_opens_no_stream_file() {
     assert_stream_reads(root.path(), runs[0]);
 }
 
+/// To a reader of the run the project file still holds no stream track: an older build takes such a run up again as
+/// it is.
+#[test]
+fn a_run_does_not_own_its_stream_tracks_in_the_project_file() {
+    let root = tempfile::tempdir().expect("scratch");
+    let project = common::project_with(root.path(), always());
+    let w = run_with_stream(&project, 0);
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("closed");
+    project.close().expect("closed");
+    let r = common::run_reader(root.path(), run);
+    assert!(r.events.described().track_by_id(id(&voltage())).is_none());
+    assert_eq!(r.streams.len(), 1);
+}
+
+/// A run's stream tracks go with it: a compact leaves none of their definitions.
+#[test]
+fn a_compact_removes_a_runs_stream_track_definitions() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(root.path());
+    let options = StoreOptions { project: never(), ..StoreOptions::deterministic() };
+    let store = Store::open(&path, options).expect("a store");
+    let mut w = store.begin_run(&common::run_record(3), RunOptions::deterministic()).expect("begun");
+    let run = w.id();
+    for n in [common::HOST, common::DEV] {
+        w.add_clock(&common::clock(n, "a clock")).expect("a clock");
+    }
+    let codec = default_codec(ElementDesc::of(Element::I32));
+    let mut s = w.add_series_track(&voltage(), Tick(0), Some(codec), eventfull_store::SeriesChain::Own).expect("a track");
+    s.push_samples(&(0..5000).collect::<Vec<i32>>()).expect("samples");
+    drop(s);
+    w.close(CloseAs::Closed).expect("closed");
+    let label = |path: &Path| {
+        let bytes = std::fs::read(path).expect("the file");
+        bytes.windows(5).any(|b| b == b"adc.v")
+    };
+    assert!(label(&path), "defined in the project file");
+    store.delete_run(run).expect("hidden");
+    let done = store.compact().expect("compacted");
+    assert_eq!(done.runs, vec![run], "{done:?}");
+    store.close().expect("closed");
+    assert!(!label(&path), "gone with the run");
+}
+
 /// A closed run whose stream tracks the project file does not define, as an older build and a recovery leave it, gains
 /// from the next gather.
 #[test]

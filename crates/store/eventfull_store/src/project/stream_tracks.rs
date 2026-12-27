@@ -2,15 +2,16 @@
 //!
 //! What a run says of clocks takes the clock of each of its tracks. Without these definitions an opening reads every
 //! stream file for the clock of its one track. The close of a run writes them ([Shared::end_whole]); for closed runs
-//! that an older build wrote, a gather does ([super::gather]). The stream file stays where the track is read.
+//! that an older build wrote, a gather does ([super::gather]). They have an owner of their own ([owner_of]): the run's
+//! readers and writers pass them over, and the stream file stays where the track is read.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use eventfull_core::{ChainRef, RunId, TrackId};
+use eventfull_core::{RunId, TrackId};
 use shrink_wrap::{DeserializeShrinkWrap, SerializeShrinkWrapOwned};
-use ww_tape::{Describe, DescribeOwned, OwnerId, TrackDef, TrackDefOwned};
+use ww_tape::{ClockDefOwned, ClockNum, Describe, DescribeOwned, OwnerId, TrackDef, TrackDefOwned, TrackNum};
 use ww_tape_mux::TapeMux;
 
 use super::{ModelRead, ProjectInner};
@@ -32,11 +33,16 @@ pub(super) struct Told {
     said: Arc<Described>,
 }
 
-/// Whether the manifest of `d` says that track `track` has a stream file of its own: that is where it is read and
-/// written, its definition in the project file or not.
-pub(crate) fn has_stream(d: &Described, track: TrackId) -> bool {
-    let in_shared = d.manifest.get(&ChainRef::Shared).is_some_and(|ids| ids.contains(&track));
-    !in_shared && d.manifest.contains_key(&ChainRef::Stream(track))
+/// What an owner id ends with that names the tracks of a run's stream files: a run's own ends with zeros.
+const BESIDE: [u8; 8] = *b"streams\0";
+
+/// Who owns the definitions of run `run`'s stream tracks in the project file. It is not the run: to a reader or a writer
+/// of the run, of an older build too, the project file defines the tracks it holds and no other.
+pub(crate) fn owner_of(run: RunId) -> OwnerId {
+    let mut owner = run.to_tape();
+    let (_, end) = owner.0.split_at_mut(24);
+    end.copy_from_slice(&BESIDE);
+    owner
 }
 
 /// The tracks of the closed runs of `read`, the project file whose index is `index`, that only their stream files
@@ -80,12 +86,11 @@ pub(crate) fn described(file: std::path::PathBuf, open: &Arc<OpenFiles>, owner: 
 }
 
 impl ProjectInner {
-    /// Define each track of `told` in the project file, with its clock and the types it names, as its run's. The runs
-    /// whose tracks are all defined then.
-    pub(super) fn define_stream_tracks(&self, mux: &TapeMux<RunTapes>, told: &[Told]) -> Result<BTreeSet<RunId>, StoreError> {
+    /// Define each track of `told` in the project file, with its clock and the types it names. The runs whose tracks are
+    /// all defined then.
+    pub(super) fn define_stream_tracks(mux: &TapeMux<RunTapes>, told: &[Told]) -> Result<BTreeSet<RunId>, StoreError> {
         let mut numbers = Vec::with_capacity(told.len());
         for t in told {
-            let owner = t.run.to_tape().0;
             let Some(def) = t.said.track_by_id(t.track) else { continue };
             let Some(clock) = t.said.clocks.get(&def.clock.get()) else { continue };
             for (hash, bytes) in &t.said.bundles {
@@ -96,24 +101,31 @@ impl ProjectInner {
                     .map_err(StoreError::Mux)?;
             }
             let clock = crate::describe::clock_to_tape(def.clock.get(), clock);
-            let clock = mux.define_clock(super::run::clock_spec(&clock, owner)).map_err(StoreError::Mux)?;
-            numbers.push(define_owned(mux, def, clock, owner)?);
+            numbers.push(Self::define_stream_track(mux, t.run, def, &clock)?);
         }
         mux.put_definitions(&numbers).map_err(StoreError::Mux)?;
         Ok(told.iter().map(|t| t.run).collect())
     }
+
+    /// Define track `def`, of a stream file of run `run`, on its clock `clock`, as [owner_of] the run's stream tracks, not
+    /// put into the file yet; its number there. The file states owned clocks before ([Self::state_owned_clocks]).
+    pub(super) fn define_stream_track(
+        mux: &TapeMux<RunTapes>,
+        run: RunId,
+        def: &TrackDefOwned,
+        clock: &ClockDefOwned,
+    ) -> Result<TrackNum, StoreError> {
+        let owner = owner_of(run);
+        let clock = mux.define_clock(super::run::clock_spec(clock, owner.0)).map_err(StoreError::Mux)?;
+        define_owned(mux, def, clock, owner)
+    }
 }
 
 /// Define track `def` on clock `clock` of the project file as `owner`'s, not put into the file yet; its number there.
-pub(super) fn define_owned(
-    mux: &TapeMux<RunTapes>,
-    def: &TrackDefOwned,
-    clock: ww_tape::ClockNum,
-    owner: [u8; 32],
-) -> Result<ww_tape::TrackNum, StoreError> {
+pub(super) fn define_owned(mux: &TapeMux<RunTapes>, def: &TrackDefOwned, clock: ClockNum, owner: OwnerId) -> Result<TrackNum, StoreError> {
     let bytes = def.to_ww_bytes_owned().map_err(StoreError::Encode)?;
     let mut spec = TrackDef::from_ww_bytes(&bytes).map_err(StoreError::Encode)?.spec();
     spec.clock = clock;
-    spec.owner = owner;
+    spec.owner = owner.0;
     mux.define_track(spec).map_err(StoreError::Mux)
 }

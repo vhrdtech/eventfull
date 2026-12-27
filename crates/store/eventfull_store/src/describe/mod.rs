@@ -813,15 +813,26 @@ impl DescribeState {
         self.manifest.get(&ChainRef::Shared).map_or(&[], Vec::as_slice)
     }
 
-    /// The definitions of the tracks `ids` of the run.
-    pub(crate) fn tracks_of<'a>(&self, ids: impl Iterator<Item = &'a TrackId>) -> Result<Vec<TrackDefOwned>, StoreError> {
+    /// The definitions of the tracks `ids` of the run, each with its clock's.
+    pub(crate) fn tracks_of<'a>(&self, ids: impl Iterator<Item = &'a TrackId>) -> Result<Vec<(TrackDefOwned, ClockDefOwned)>, StoreError> {
         let ids: BTreeSet<TrackId> = ids.copied().collect();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut clocks = BTreeMap::new();
+        for bytes in &self.defs {
+            if let DescribeOwned::Clock(clock) = DescribeOwned::from_ww_bytes_owned(bytes).map_err(StoreError::Encode)? {
+                clocks.insert(clock.number, clock);
+            }
+        }
         let mut defs = Vec::with_capacity(ids.len());
         for (_, bytes) in self.tracks.values() {
             if let DescribeOwned::Track(def) = DescribeOwned::from_ww_bytes_owned(bytes).map_err(StoreError::Encode)?
                 && ids.contains(&track_def_id(&def))
             {
-                defs.push(def);
+                let clock = clocks.get(&def.clock).cloned();
+                let clock = clock.ok_or(StoreError::Refused(Refused::UnknownClockNumber { number: def.clock.get() }))?;
+                defs.push((def, clock));
             }
         }
         Ok(defs)

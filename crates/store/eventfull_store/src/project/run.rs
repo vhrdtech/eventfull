@@ -416,7 +416,7 @@ impl ProjectRun {
     /// Define track `def` in the mux, its definition not put into the file yet.
     fn define_only(&self, def: &TrackDefOwned) -> Result<TrackNum, StoreError> {
         let clock = LogOut::clock(self, def.number.get(), def.clock.get())?;
-        super::stream_tracks::define_owned(&*self.project.mux()?, def, clock, self.owner.0)
+        super::stream_tracks::define_owned(&*self.project.mux()?, def, clock, self.owner)
     }
 
     /// Define state track `def`, kept by the store for the run ([Self::define_unnumbered]), and its handle.
@@ -451,14 +451,19 @@ impl ProjectRun {
         self.project.trim_memory()
     }
 
-    /// Define tracks `defs`, each in a stream file of its own, in the project file too, as the run is about to end: an
-    /// opening knows their clocks without the stream files ([super::stream_tracks]).
-    pub(crate) fn define_streams(&mut self, defs: &[TrackDefOwned]) -> Result<(), StoreError> {
-        for def in defs {
-            let number = self.define_unnumbered(def)?;
-            self.note_clock(def, number)?;
+    /// Define tracks `defs`, each in a stream file of its own, in the project file too, with their clocks, as the run is
+    /// about to end: an opening knows their clocks without the stream files ([super::stream_tracks]).
+    pub(crate) fn define_streams(&self, defs: &[(TrackDefOwned, ClockDefOwned)]) -> Result<(), StoreError> {
+        if defs.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        let mux = self.project.mux()?;
+        self.project.state_owned_clocks(&mux)?;
+        let numbers: Result<Vec<_>, _> = defs
+            .iter()
+            .map(|(def, clock)| ProjectInner::define_stream_track(&mux, self.run, def, clock))
+            .collect();
+        mux.put_definitions(&numbers?).map_err(StoreError::Mux)
     }
 
     /// End the run's session in the project: its `facts` (an abort or a recovery, then the close) on its facts track,

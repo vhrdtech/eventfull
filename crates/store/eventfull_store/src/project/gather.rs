@@ -253,7 +253,8 @@ impl ProjectInner {
         let bounds = self.options.gather;
         let told = super::stream_tracks::told(path, &w.only_in_streams);
         if !told.is_empty() {
-            for run in self.define_stream_tracks(&mux, &told)? {
+            self.state_wire(&mux, &mut w, eventfull_core::WIRE_OF_OWNED_CLOCKS)?;
+            for run in Self::define_stream_tracks(&mux, &told)? {
                 w.only_in_streams.remove(&run);
             }
         }
