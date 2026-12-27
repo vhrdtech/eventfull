@@ -258,9 +258,9 @@ impl Rig {
         let heard = self.heard().expect("sound without a break");
         assert!((heard.0 - t.0).abs() <= 2_000, "the sound heard {} is the playhead's {}", heard.0, t.0);
         assert!(self.player.wait_ready(LONG), "the picture caught up");
+        let want = self.index.ordinal_at(self.player.position()).expect("inside the video");
         let shown = self.player.on_screen().expect("a frame on screen");
         assert_eq!(ordinal_of(&shown.picture), shown.ordinal, "the picture is its frame's");
-        let want = self.index.ordinal_at(self.player.position()).expect("inside the video");
         assert!(shown.ordinal.abs_diff(want) <= 1, "frame {} on screen, the playhead's is {want}", shown.ordinal);
     }
 }

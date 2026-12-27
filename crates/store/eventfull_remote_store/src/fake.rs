@@ -221,7 +221,8 @@ impl Bell {
                 return found;
             }
             let waited = self.0.1.wait_timeout_while(self.rung(), LONG, |rung| *rung == seen);
-            let (_, late) = waited.unwrap_or_else(PoisonError::into_inner);
+            let (rung, late) = waited.unwrap_or_else(PoisonError::into_inner);
+            drop(rung);
             assert!(!late.timed_out(), "nothing came that ends the wait");
         }
     }
