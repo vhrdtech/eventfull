@@ -14,6 +14,7 @@
 //! across; a painter maps both by [Orientation]. Texts never turn.
 
 mod card;
+mod moved;
 mod text;
 
 use std::ops::Range;
