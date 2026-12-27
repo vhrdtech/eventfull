@@ -302,6 +302,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Takes wire_weaver 0.26.0 and shrink_wrap 8081630, as ww_tape and vhrd_egui do; files are written and read as before (CORE-63).
 - `StoreFiles::follow` and `StoreFiles::map` give a `FollowChain` and a `MapTape`, so other files can implement them (CORE-247).
 - `ItemNumbers::unknown`: the gaps of a graph from items; a caller without gaps gives `&[]` (TRK-9).
 - On Windows a module needs no `unprotected` grant any more, and `closes_files` is true there (MOD-5).
