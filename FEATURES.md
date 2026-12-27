@@ -1541,7 +1541,9 @@ checked against the code on 3 Dec 2026.
 - 🐛 **CORE-249 long-log-in-a-closed-piece**
   - A reader takes the chunks of a closed piece after all of its live log. A track that logged more than 131,072 items
     (`LOG_ITEMS_MAX`) in one piece then counts as damaged, though its items are in chunks.
-  - In a run whose writer stopped, the items it logged after the last chunk are not shown and not recovered.
+  - Items are lost when such a piece was closed while its run was open, by a cut, and the writer then stopped: those logged
+    after the last chunk are not shown and not recovered, and nothing tells it. They stay in the file, readable.
+  - A writer killed with the piece still open loses none. Since v0.80.0, which took closed pieces' chunks by index pages.
   - Known by the ignored test `a_long_log_whose_items_are_in_chunks_is_no_damage`. A closed run loses nothing by it.
   - Where: `eventfull_store/src/livelog.rs` (`LogReader::record`), `read/refresh.rs` (`log_pages`).
 - 🚧 **CORE-236 dataset-paths**

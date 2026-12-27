@@ -45,6 +45,12 @@ newest piece and the indexes of the pieces before it, and opens no stream file. 
 nothing that its chunks lack, the gather also writes marks that switch the log off. Any other run is opened by the whole
 file's index, so its last items show too.
 
+A close gathers when the open wrote something, no run is open, and the bytes an opening would pass over reach both 32 MiB
+and four times what the gather writes. The close then takes longer: 2.5 s for a project of 1.08 GB and 1,001 runs, which
+gets 14 MB. Everything the user wrote is in the file before the gather starts. A process killed during it leaves a project
+that opens as it was, and the next close that wrote gathers again. A gather that fails, on a full disk for example, does
+not fail the close: `ProjectFile::close_told` tells it.
+
 ```mermaid
 flowchart TB
     P[name.wwt: project file chain] --> P0[piece 0] --> P1[piece 1]
