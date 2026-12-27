@@ -10,7 +10,7 @@ use ww_tape_fs::follow::{ChainFiles, ChainFollower, ChainWake, FollowError, Foll
 use ww_tape_fs::mapped::{MapError, MapSource, MappedBytes, MappedChunk, MappedTape};
 
 /// A chain read on as it grows, wherever its files lie: a [ChainFollower] over the files of an implementation.
-pub trait FollowChain: Send {
+pub trait FollowChain: Send + Sync {
     /// The next block when one is there now ([ChainFollower::try_next]). Bytes that are not here yet are a
     /// [FollowError::Io] with [NotHere](super::NotHere) inside, and the blocks before them are handed out first.
     fn try_next(&mut self) -> Result<Option<Followed>, FollowError>;
@@ -27,8 +27,8 @@ pub trait FollowChain: Send {
 
 impl<F> FollowChain for ChainFollower<F>
 where
-    F: ChainFiles + Send,
-    F::File: Send,
+    F: ChainFiles + Send + Sync,
+    F::File: Send + Sync,
     F::Wake: 'static,
 {
     fn try_next(&mut self) -> Result<Option<Followed>, FollowError> {
@@ -50,7 +50,7 @@ where
 
 /// A tape file mapped, wherever it lies: a [MappedTape] over the file of an implementation.
 #[cfg(any(unix, windows))]
-pub trait MapTape: Send {
+pub trait MapTape: Send + Sync {
     /// Look at the file again ([MappedTape::refresh]).
     fn refresh(&mut self) -> Result<bool, MapError>;
 
@@ -75,7 +75,7 @@ pub trait MapChunk: Send {
 impl<S> MapTape for MappedTape<S>
 where
     S: MapSource<Error = FsError> + Send + Sync + 'static,
-    S::Identity: Send,
+    S::Identity: Send + Sync,
 {
     fn refresh(&mut self) -> Result<bool, MapError> {
         Self::refresh(self)
