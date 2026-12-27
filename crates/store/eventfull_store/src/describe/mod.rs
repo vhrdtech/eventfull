@@ -8,7 +8,9 @@
 
 mod looks;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use eventfull_core::{ChainEntryOwned, ChainRef, RunDescribeOwned, RunId, RunRecordOwned, StoreNote, TrackId, WireVersion};
@@ -1250,6 +1252,8 @@ pub struct Described {
     pub bundles: BTreeMap<Vec<u8>, Arc<[u8]>>,
     /// Typed items not of `eventfull_core`, and of it where they don't decode; in file order, each once.
     pub items: Vec<TypedItemOwned>,
+    /// Where each of [Self::items] is
+    item_places: ItemPlaces,
     /// What the store noted about the run, each once.
     pub notes: Vec<StoreNote>,
     /// Tracks of other owners it passed over, by identity, with the owner each names: there, but not its to read. A
@@ -1312,6 +1316,49 @@ impl PartialEq for Changes {
     fn eq(&self, _: &Self) -> bool {
         true
     }
+}
+
+/// The places of typed items in their list, by hash: a project file with many runs gives the reader of each run the items
+/// of all of them, and a search of the list for each would cost the square of their count (CORE-250).
+#[derive(Debug, Clone, Default)]
+struct ItemPlaces {
+    by_hash: HashMap<u64, Vec<usize>>,
+    /// Items of the list whose places it has
+    known: usize,
+}
+
+impl PartialEq for ItemPlaces {
+    /// It follows from the list, which is compared by itself.
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl ItemPlaces {
+    /// Add `item` to `items` unless it is there; whether it was added.
+    fn push_new(&mut self, items: &mut Vec<TypedItemOwned>, item: &TypedItemOwned) -> bool {
+        // the list is open to its readers: one changed in length is looked through anew
+        if self.known != items.len() {
+            self.by_hash.clear();
+            for (at, item) in items.iter().enumerate() {
+                self.by_hash.entry(hash_of(item)).or_default().push(at);
+            }
+        }
+        let places = self.by_hash.entry(hash_of(item)).or_default();
+        let is_new = !places.iter().any(|at| items.get(*at) == Some(item));
+        if is_new {
+            places.push(items.len());
+            items.push(item.clone());
+        }
+        self.known = items.len();
+        is_new
+    }
+}
+
+fn hash_of(item: &TypedItemOwned) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    item.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Whether `rows` fit a [TrackOrigin](eventfull_core::TrackOrigin): few enough, each name given once, not empty and
@@ -1768,11 +1815,8 @@ impl Described {
             put(&mut self.track_origins, o.track, rows) || revised
         } else if looks::run_of(item).is_some_and(|run| !self.owns_run(run)) {
             false
-        } else if !self.items.contains(item) {
-            self.items.push(item.clone());
-            true
         } else {
-            false
+            self.item_places.push_new(&mut self.items, item)
         };
         Ok(changed)
     }
@@ -1889,6 +1933,27 @@ mod tests {
             wire: None,
         };
         ww_tape::TypedItemOwned { ty, value: vec![value] }
+    }
+
+    /// Typed items stay in file order, each once, also after a reader changed the list; each is compared with those of its
+    /// hash alone, not with all before it.
+    #[test]
+    fn typed_items_are_kept_once_and_found_by_hash() {
+        let mut d = Described::of(TrackOwner::Of(A.to_tape()));
+        let all: Vec<_> = (0..250).flat_map(|value| [settings(1, value), settings(2, value)]).collect();
+        let take = |d: &mut Described, item: &ww_tape::TypedItemOwned| {
+            let before = d.changes();
+            d.take_decoded(&super::DescribeOwned::Item(item.clone())).expect("taken");
+            d.changes() != before
+        };
+        assert!(all.iter().all(|item| take(&mut d, item)));
+        assert!(!all.iter().any(|item| take(&mut d, item)), "each once");
+        assert_eq!(d.items, all);
+        assert!(d.item_places.by_hash.values().all(|places| places.len() == 1), "no two share a hash");
+        d.items.remove(0);
+        assert!(take(&mut d, &settings(1, 0)), "no longer in the list");
+        assert!(!take(&mut d, &settings(2, 249)), "still in it");
+        assert_eq!(d.items.last(), Some(&settings(1, 0)));
     }
 
     /// The typed items of other crates that `state` puts.
