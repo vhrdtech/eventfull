@@ -658,7 +658,7 @@ impl ListLayout {
             remote_rows,
             ..
         } = self;
-        let remote = !store.files().through().is_file_system();
+        let remote = !store.is_file_system();
         let lanes = Lanes {
             list: self.lists,
             axis,
@@ -1110,7 +1110,7 @@ fn step(
     routes: &mut Routes,
     (facts, from): (&TrackFacts, Tick),
 ) -> Result<Neighbours, String> {
-    let described = readers.described(store, facts.run).map_err(|e| e.to_string())?;
+    let described = readers.described(store, facts.run).map_err(|e| said(&e))?;
     let lane = described
         .clocks
         .values()
@@ -1134,7 +1134,12 @@ fn step(
         lane_ticks_per_px: s_per_px * ticks_per_second(lane)?,
         clock,
     };
-    readers.neighbours(store, facts, &step).map_err(|e| e.to_string())
+    readers.neighbours(store, facts, &step).map_err(|e| said(&e))
+}
+
+/// `e` for a person: of bytes on another PC only that they are on their way, or that it is not reached.
+fn said(e: &LaneError) -> String {
+    e.away(None).map_or_else(|| e.to_string(), |why| eventfull_view::away::words(why).to_owned())
 }
 
 /// The rate of `clock` as a float, or why it has none.

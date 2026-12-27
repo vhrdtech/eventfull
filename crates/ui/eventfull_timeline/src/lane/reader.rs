@@ -530,7 +530,7 @@ impl LaneReader {
         if let Some(at) = was {
             self.stamps.remove(&at);
         }
-        let behind_edge = if self.store.files().through().is_file_system() {
+        let behind_edge = if self.store.is_file_system() {
             self.lay_out_anew((ask, value), (frame, axis), width, body)?
         } else {
             // kept by the body it lays out, a lane with none yet by its track

@@ -3,15 +3,16 @@
 //!
 //! A read that waited behind the shut gate would hang the test: the frames that end have shown that none did.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::channel;
 
 use egui::pos2;
 use egui_kittest::Harness;
 use eventfull_core::TrackId;
-use eventfull_remote_testkit::{BLOCK_LEN, Home, LONG, Link};
+use eventfull_remote_store::{Bell, FakeHome, LONG, RemoteStoreFiles};
 use eventfull_samples::store::SampleStore;
-use eventfull_store::Missed;
+use eventfull_store::{Follow, Missed, Store, StoreFiles as _, StoreOptions};
 use eventfull_time::FloatSecs;
 use eventfull_timeline::surface::Body;
 use eventfull_view::Window;
@@ -25,12 +26,19 @@ const SAMPLES: usize = 1_000_000;
 const HERE: (f64, f64) = (40.0, 0.05);
 const THERE: (f64, f64) = (70.0, 0.05);
 
+/// Where the other PC's folder is shown: nothing is there on this PC.
+const SHOWN: &str = "/other-pc/project";
+
 /// A project with a long series, read here and through a link.
 struct Both {
     /// The project's owner on this PC.
     near: SampleStore,
     track: TrackId,
-    link: Link,
+    home: FakeHome,
+    files: Arc<RemoteStoreFiles>,
+    bell: Bell,
+    /// The folder of the block cache.
+    _cache: tempfile::TempDir,
 }
 
 fn both() -> Both {
@@ -38,18 +46,22 @@ fn both() -> Both {
     let track = near.noise_series("mic.level", SAMPLES, 7).expect("a series");
     near.store.project().flush().expect("on disk");
     let dir = near.project_path().parent().expect("a folder");
-    let link = Link::open(Home::of_folder(dir).expect("its files"));
-    assert!(SAMPLES as u64 * 2 > 4 * BLOCK_LEN.get(), "the series is many blocks long");
-    Both { near, track, link }
+    let home = FakeHome::of(dir).expect("its files");
+    let cache = tempfile::tempdir().expect("a scratch folder");
+    let files = home.files(cache.path(), Path::new(SHOWN), LONG);
+    let bell = Bell::of(&files);
+    Both { near, track, home, files, bell, _cache: cache }
 }
 
 impl Both {
     /// The timeline over the link, its store open and no lane read yet.
     fn far(&self) -> Harness<'static, State> {
-        let name = self.near.project_path().file_name().and_then(|n| n.to_str()).expect("a name");
+        let name = self.near.project_path().file_name().expect("a name");
+        let options = StoreOptions { files: self.files.clone(), ..StoreOptions::deterministic() };
+        let store = Store::open_read(&Path::new(SHOWN).join(name), options, Follow::OnRefresh).expect("the project over the link");
         // the harness reads the store of a sample: here the one over the link
         let mut sample = SampleStore::short(2).expect("a sample store");
-        sample.store = Arc::new(self.link.store(name).expect("the project over the link"));
+        sample.store = Arc::new(store);
         let mut h = harness_of(state_of(sample));
         show(&mut h, HERE);
         h
@@ -68,14 +80,16 @@ impl Both {
 
     /// Steps as bytes come until the timeline lacks none.
     fn complete(&self, h: &mut Harness<'_, State>) {
-        loop {
-            let seen = self.link.news();
+        self.bell.until(|| {
             rest(h);
-            if timeline_missed(h).is_none() && lacks(h, self.track).is_none() {
-                return;
-            }
-            self.link.wait_news(seen);
-        }
+            (timeline_missed(h).is_none() && lacks(h, self.track).is_none()).then_some(())
+        });
+    }
+
+    /// Takes the link down or brings it back, and waits until the files know.
+    fn set_down(&self, down: bool) {
+        self.home.set_down(down);
+        self.bell.until(|| (self.files.link_error().is_some() == down).then_some(()));
     }
 }
 
@@ -119,8 +133,8 @@ fn lane(h: &Harness<'_, State>, track: TrackId) -> SeriesLane {
 fn nothing_drawn_waits_for_a_pc_that_never_answers() {
     let b = both();
     let mut h = b.far();
-    b.link.home.shut();
-    let (asked, answered) = (b.link.home.asked(), b.link.home.answered());
+    b.home.shut();
+    let given = b.home.given().len();
     for window in [HERE, THERE, (0.0, 100.0), (69.0, 2.0), HERE] {
         show(&mut h, window);
         rest(&mut h);
@@ -131,13 +145,13 @@ fn nothing_drawn_waits_for_a_pc_that_never_answers() {
     }
     assert_eq!(lacks(&h, b.track), Some(Missed::NotHere), "the lane says that its data is on its way");
     assert!(h.state().timeline.as_ref().is_some_and(|t| t.lane_error(b.track).is_none()), "no fault of the lane");
-    b.link.home.wait_asked(asked);
-    assert_eq!(b.link.home.answered(), answered, "not one answer came, and every frame ended");
+    assert_eq!(b.home.given().len(), given, "not one answer came, and every frame ended");
 
     h.remove_cursor();
     rest(&mut h);
     h.step();
     assert!(!h.ctx.has_requested_repaint(), "waiting asks for no frame");
+    b.home.open_gate();
 }
 
 /// Bytes that come ask for a frame, and the lane is then the one drawn over the files of this PC.
@@ -145,13 +159,13 @@ fn nothing_drawn_waits_for_a_pc_that_never_answers() {
 fn a_lane_completes_as_its_bytes_come() {
     let b = both();
     let mut h = b.far();
-    b.link.home.shut();
+    b.home.shut();
     rest(&mut h);
     assert_eq!(lacks(&h, b.track), Some(Missed::NotHere));
     let (tell, told) = channel();
     // the context may outlive the test's interest in it
     h.ctx.set_request_repaint_callback(move |_| tell.send(()).unwrap_or_default());
-    b.link.home.open_gate();
+    b.home.open_gate();
     told.recv_timeout(LONG).expect("the bytes that came ask for a frame");
     b.complete(&mut h);
     assert_eq!(lane(&h, b.track), b.local(HERE), "the lane over the files of this PC");
@@ -167,7 +181,7 @@ fn a_lane_outlives_a_lost_link() {
     let here = b.local(HERE);
     assert_eq!(lane(&h, b.track), here);
 
-    b.link.set_down(true);
+    b.set_down(true);
     rest(&mut h);
     assert_eq!(lane(&h, b.track), here, "what was read stays");
     assert_eq!(lacks(&h, b.track), None, "and lacks nothing");
@@ -181,7 +195,7 @@ fn a_lane_outlives_a_lost_link() {
 
     show(&mut h, THERE);
     rest(&mut h);
-    b.link.set_down(false);
+    b.set_down(false);
     b.complete(&mut h);
     assert_eq!(lane(&h, b.track), b.local(THERE), "nothing of the lost link is kept");
 }

@@ -564,7 +564,7 @@ impl Timeline {
                 eventfull_store::Refused::ReadOnly,
             )));
         };
-        e.editor.run(&self.store, action)
+        self.list_layout.reads().read(|| e.editor.run(&self.store, action))
     }
 
     /// Sends the clips' edits to `writer` from the next frame on, in place of the editor (TL-192): the blade's cuts,
@@ -582,10 +582,12 @@ impl Timeline {
     /// names on `ctx`'s clipboard. None while editing is off or when it did nothing.
     pub fn command(&mut self, ctx: &egui::Context, view: &ViewState, command: eventfull_view::edit::EditCommand) -> Option<EditEvent> {
         let e = self.editing.as_mut()?;
-        e.editor.set_clock(view.clock().key());
-        e.editor.refresh(&self.store);
-        let target = edit::target(view, hovered_item(&self.shown, &self.request));
-        e.command(ctx, &self.store, command, &target)
+        self.list_layout.reads().read(|| {
+            e.editor.set_clock(view.clock().key());
+            e.editor.refresh(&self.store);
+            let target = edit::target(view, hovered_item(&self.shown, &self.request));
+            e.command(ctx, &self.store, command, &target)
+        })
     }
 
     /// Shows `lane` alone from the next frame on, with the tracks drawn over it: for a picture of one lane (TL-61). No group,

@@ -618,10 +618,6 @@ eventfull_program_testkit = { layer = "fixtures", desc = "Tests only: a module o
     "eventfull_module_client",
     "eventfull_module_host",
 ] }
-eventfull_remote_testkit = { layer = "fixtures", desc = "Tests only: another PC in memory, whose files a store reads through eventfull_remote_store and whose answers a test holds back", deps = [
-    "eventfull_remote_store",
-    "eventfull_store",
-] }
 eventfull_sample_decoders = { layer = "fixtures", desc = "Decoders of eventfull_samples' tracks for eventfull_view: CAN frames as labels, colour categories and packets; generated video as a frame source", deps = [
     "eventfull_datagen",
     "eventfull_picture",

@@ -3184,7 +3184,7 @@ dependencies = [
  "eventfull_ffmpeg",
  "eventfull_picture",
  "eventfull_player",
- "eventfull_remote_testkit",
+ "eventfull_remote_store",
  "eventfull_sound",
  "eventfull_store",
  "eventfull_time",
@@ -3320,17 +3320,6 @@ dependencies = [
  "ww_tape_remote",
  "ww_tape_summary",
  "ww_version",
-]
-
-[[package]]
-name = "eventfull_remote_testkit"
-version = "0.132.0"
-dependencies = [
- "eventfull_remote_store",
- "eventfull_store",
- "exact_units",
- "tempfile",
- "ww_tape_remote",
 ]
 
 [[package]]
@@ -3809,7 +3798,7 @@ dependencies = [
  "eventfull_headless",
  "eventfull_look",
  "eventfull_picture",
- "eventfull_remote_testkit",
+ "eventfull_remote_store",
  "eventfull_sample_decoders",
  "eventfull_samples",
  "eventfull_show_api",
@@ -3823,6 +3812,7 @@ dependencies = [
  "rayon",
  "self_cell",
  "shrink_wrap",
+ "tempfile",
  "ve_chart_ui",
  "ve_dash",
  "ve_theme",

@@ -6,12 +6,13 @@
 //! from the file of the other PC.
 
 use std::num::{NonZeroU16, NonZeroU32};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use eventfull_picture::{FixedRate, FrameShape, Step, VideoFrame, VideoInfo, VideoRead};
 use eventfull_player::{AudioOut, FakeAudioOut, Player, PlayerInput, PlayerSettings, VideoInput};
-use eventfull_remote_testkit::{BLOCK_LEN, Home, LONG, Link};
+use eventfull_remote_store::{Bell, FakeHome, LONG, RemoteStoreFiles};
 use eventfull_sound::{AudioInfo, SoundRead, SoundShape, SoundStream};
 use eventfull_store::{FileSystem, Missed, StoreFile, StoreFiles};
 use eventfull_time::{ClockKey, FloatSecs, Tick, TickSpan};
@@ -23,6 +24,10 @@ use crate::play::view_of_media;
 const S: i64 = 1_000_000_000;
 /// Seconds of media, each in a block of its own.
 const SECONDS: u64 = 10;
+/// The bytes that come in one request, a block of the cache.
+const BLOCK: u64 = 256 << 10;
+/// The seconds of media here before the gate shuts.
+const HERE: u64 = 3;
 const FRAMES: u64 = SECONDS * 30;
 const STEP_S: f64 = 1.0 / 120.0;
 const STEP_SAMPLES: usize = 400;
@@ -34,7 +39,7 @@ const MEDIA: &str = "media";
 /// Reads the byte that stands for the media at `t`.
 fn reach(file: &dyn StoreFile, t: Tick) -> Result<(), Refused> {
     let second = u64::try_from(t.0 / S).map_err(|_| Refused)?.min(SECONDS - 1);
-    file.read_at(second * BLOCK_LEN.get(), &mut [0]).map_err(|_| Refused)
+    file.read_at(second * BLOCK, &mut [0]).map_err(|_| Refused)
 }
 
 /// [Video] whose frames are read from the other PC.
@@ -128,7 +133,7 @@ struct Rig {
 }
 
 /// The player over the media in the file at `path` of `files`, its first frame on screen.
-fn rig(files: &Arc<dyn StoreFiles>, path: &std::path::Path) -> Rig {
+fn rig(files: &Arc<dyn StoreFiles>, path: &Path) -> Rig {
     let log = Log::default();
     let open = || files.open(path).expect("the file of the media");
     let video = Video::new(FRAMES, &log);
@@ -160,14 +165,51 @@ fn rig(files: &Arc<dyn StoreFiles>, path: &std::path::Path) -> Rig {
     Rig { player, out, wall, index }
 }
 
-/// The media on another PC, its seconds from `held_s` on not given yet.
-fn far(held_s: u64) -> (Link, Rig) {
-    let home = Home::default();
-    home.put(MEDIA, vec![0; usize::try_from(SECONDS * BLOCK_LEN.get()).expect("small")]);
-    home.hold_from(held_s * BLOCK_LEN.get());
-    let link = Link::open(home);
-    let rig = rig(&link.files, &link.path(MEDIA));
-    (link, rig)
+/// The other PC with the media's file, and what tells of its news.
+struct Far {
+    home: FakeHome,
+    files: Arc<RemoteStoreFiles>,
+    bell: Bell,
+    /// The other PC's folder and the block cache.
+    _scratch: tempfile::TempDir,
+}
+
+impl Far {
+    /// Takes the link down or brings it back, and waits until the files know.
+    fn set_down(&self, down: bool) {
+        self.home.set_down(down);
+        self.bell.until(|| (self.files.link_error().is_some() == down).then_some(()));
+    }
+}
+
+/// The media on another PC, their first [HERE] seconds here and nothing more given for now.
+fn far() -> (Far, Rig) {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let folder = scratch.path().join("home");
+    std::fs::create_dir(&folder).expect("the other PC's folder");
+    write_media(&folder.join(MEDIA));
+    let home = FakeHome::of(&folder).expect("the folder reads");
+    let files = home.files(&scratch.path().join("cache"), Path::new("/other-pc"), LONG);
+    let bell = Bell::of(&files);
+    let path = Path::new("/other-pc").join(MEDIA);
+    let file = files.open(&path).expect("the file of the media");
+    for second in 0..HERE {
+        file.read_at(second * BLOCK, &mut [0]).expect("the other PC gives it");
+    }
+    home.shut();
+    let given = home.given();
+    assert!(
+        given.iter().all(|(_, range)| range.end <= HERE * BLOCK),
+        "only the first seconds are here: {given:?}"
+    );
+    let shared: Arc<dyn StoreFiles> = files.clone();
+    let rig = rig(&shared, &path);
+    (Far { home, files, bell, _scratch: scratch }, rig)
+}
+
+fn write_media(path: &Path) {
+    let len = usize::try_from(SECONDS * BLOCK).expect("small");
+    std::fs::write(path, vec![0; len]).expect("written");
 }
 
 impl Rig {
@@ -227,7 +269,7 @@ impl Rig {
 /// by itself, picture and sound together.
 #[test]
 fn it_waits_says_so_and_goes_on() {
-    let (link, mut r) = far(3);
+    let (far, mut r) = far();
     let mut view = view_of_media();
     view.transport_mut().set_source(PlaySource::Host);
     r.player.play(Speed::FORWARD);
@@ -250,7 +292,7 @@ fn it_waits_says_so_and_goes_on() {
     r.player.drive(&mut view).expect("driven");
     assert_eq!(view.transport().waiting(), Some(Missed::NotHere), "the transport is told");
 
-    link.home.open_gate();
+    far.home.open_gate();
     r.plays_past(4.0);
     assert_eq!(r.player.waiting(), None);
     r.check_together();
@@ -262,7 +304,7 @@ fn it_waits_says_so_and_goes_on() {
 /// A seek, a pause and the end of the player answer while the readers wait for bytes that never come.
 #[test]
 fn a_seek_a_pause_and_a_drop_end_a_wait() {
-    let (_link, mut r) = far(3);
+    let (far, mut r) = far();
     let away = Tick(6 * S);
     r.player.seek(away);
     r.until(|r| r.player.waiting().is_some());
@@ -284,21 +326,22 @@ fn a_seek_a_pause_and_a_drop_end_a_wait() {
     r.player.seek(away);
     r.until(|r| r.player.waiting().is_some());
     drop(r);
+    far.home.open_gate();
 }
 
 /// Without the link play goes through what is here and then says that the other PC is not reached; once the link is back it
 /// goes on by itself.
 #[test]
 fn it_outlives_a_lost_link() {
-    let (link, mut r) = far(3);
+    let (far, mut r) = far();
     r.player.play(Speed::FORWARD);
     r.plays_past(1.0);
-    link.set_down(true);
+    far.set_down(true);
     r.until(|r| r.player.waiting().is_some());
     assert_eq!(r.player.waiting(), Some(Missed::Link), "the other PC is not reached");
     assert!(r.player.position() <= Tick(3 * S));
-    link.home.open_gate();
-    link.set_down(false);
+    far.home.open_gate();
+    far.set_down(false);
     r.plays_past(4.0);
     assert_eq!(r.player.waiting(), None);
     r.check_together();
@@ -310,7 +353,7 @@ fn it_outlives_a_lost_link() {
 fn files_of_this_pc_start_at_once() {
     let dir = tempfile::tempdir().expect("a scratch folder");
     let path = dir.path().join(MEDIA);
-    std::fs::write(&path, vec![0; usize::try_from(SECONDS * BLOCK_LEN.get()).expect("small")]).expect("written");
+    write_media(&path);
     let mut r = rig(&FileSystem::shared(), &path);
     r.player.play(Speed::FORWARD);
     assert!(r.player.on_sound_clock(), "the clock runs from the first frame");

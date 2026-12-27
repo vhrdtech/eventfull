@@ -2776,6 +2776,16 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_player/src/audio.rs` (`Smooth`), `player.rs` (`tell_edge`); `PlayerSettings::hole_fade`.
   - Tested: `eventfull_player/tests/it/live.rs`
     `a_wait_at_the_live_edge_dies_away_and_comes_back_without_a_step`.
+- 🚧 **TL-379 player-over-another-pc**
+  - `Player::over` takes the files its sources read. Over another PC the readers wait for bytes on their own threads.
+  - Play goes on through what is here. Where a reader runs short the playhead stands and the sound dies away.
+  - Picture and sound start again together, once half of what is kept ahead is here. No key is needed.
+  - A seek, a pause and a drop end a read that waits. A read that lacked bytes is no fault.
+  - `Player::waiting` says `NotHere` or `Link`; `Player::drive` passes it to the transport, whose bar says it beside the keys.
+  - Missing: the first compile and test run.
+  - Where: `eventfull_player/src/away.rs`, `player.rs` (`Held`), `readers.rs`, `audio.rs` (`Gate`); `eventfull_timeline/src/window/transport.rs`.
+  - Tested: `eventfull_player/tests/it/remote.rs`; kittest `eventfull_timeline/tests/ui/transport.rs`
+    `the_bar_says_what_the_hosts_player_waits_for`.
 - ✅ **TL-190 play-from-the-press**
   - Play on the sound moves the playhead on the wall clock from the press and joins the sound heard without a step.
   - The sound starts the device's latency ahead (`AudioOut::latency`, `Player::latency`); a gap closes at 10 %.
@@ -3950,6 +3960,16 @@ checked against the code on 3 Dec 2026.
     lower one too. It settles on the range of the whole grid once the run is closed, and starts there in a new lane.
   - Where: `eventfull_view/src/heatmap/range.rs` (`RangeFold::shown`).
   - Tested: `eventfull_view/tests/it/heatmap_levels.rs` `a_growing_grids_colours_do_not_jump`.
+- 🚧 **TL-378 lanes-over-another-pc**
+  - No read of a frame waits for another PC: lanes, cards, the overview, the ruler, search marks and jumps read inside a `ReadView`.
+  - A lane whose bytes are away draws what it has, moved with the view. A quiet band says `loading` over each stretch it lacks.
+  - A new layout takes the lane's place once it is whole. The stretches beside the old one are laid out alone where they are here.
+  - `the other PC is not reached` stands there while the link is down. What was read stays, and neither answer is kept as a fault.
+  - Bytes that come ask for one frame; waiting asks for none. After a jump or a zoom, what is on screen is fetched first.
+  - Bins built on the thread pool read inside their lane's view. Over files of this PC nothing changes.
+  - Missing: the first compile and test run; a small lane (TL-377) that says what it lacks.
+  - Where: `eventfull_timeline/src/widget/list/away.rs`, `src/away.rs`, `src/lane/reader.rs`; `eventfull_view/src/away.rs`, `axis_move.rs`.
+  - Tested: kittests `eventfull_timeline/tests/ui/remote.rs`, over another PC in memory.
 - 🚧 **TL-377 small-lane**
   - One lane as a widget outside the timeline, for a panel (`SmallLane`): a measured value over time, drawn as the timeline draws it.
   - It starts at zero; fitted to the values and fixed bounds are the other scales. The last stretch up to now, or from tick to tick.
