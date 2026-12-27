@@ -10,7 +10,7 @@
 //! ([tail_start](crate::project::tail_start)); elsewhere the whole file is read. A reader of what lies before, the
 //! history or every entry, asks for the [whole](ProjectIndex::whole) index.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -24,7 +24,7 @@ use crate::error::StoreError;
 use crate::livelog::Stepped;
 use crate::project::Start;
 use crate::read::known::KnownDefinitions;
-use crate::read::{PieceFound, chunk_list, kept_pieces, opened_blocks, piece_found, piece_owner, read_err};
+use crate::read::{KeptPiece, PieceFound, chunk_list, kept_pieces, opened_blocks, piece_found, piece_owner, read_err};
 use crate::sources::{PieceFile, PieceSources};
 
 /// One open file as the source of a reader.
@@ -85,11 +85,7 @@ fn older_piece(t: &TapeReader<&PieceFile>, piece: usize, known: &mut KnownDefini
 /// logged track is can't be told.
 fn untold(pieces: &[Option<Filed>]) -> Option<BTreeSet<[u8; 32]>> {
     let (newest, older) = pieces.split_last()?;
-    let marks = newest.iter().flat_map(|f| f.found.logged.values()).flat_map(|steps| steps.iter());
-    let told = crate::project::told_logs::first_told(marks.filter_map(|s| match &s.what {
-        Stepped::Mark(item) => Some(&**item),
-        Stepped::Items { .. } => None,
-    }));
+    let told = told_first(newest.as_ref());
     let (mut logs, mut untold) = (BTreeSet::new(), BTreeSet::new());
     for (whose, number, logged) in older.iter().flatten().flat_map(|f| f.logs.iter()) {
         match (whose, logged) {
@@ -102,7 +98,24 @@ fn untold(pieces: &[Option<Filed>]) -> Option<BTreeSet<[u8; 32]>> {
     Some(untold.intersection(&logs).copied().collect())
 }
 
+/// Whether the first mark of each logged track in `piece` switches its log off
+/// ([first_told](crate::project::told_logs::first_told)).
+fn told_first(piece: Option<&Filed>) -> BTreeMap<u32, bool> {
+    let marks = piece.into_iter().flat_map(|f| f.found.logged.values()).flat_map(|steps| steps.iter());
+    crate::project::told_logs::first_told(marks.filter_map(|s| match &s.what {
+        Stepped::Mark(item) => Some(&**item),
+        Stepped::Items { .. } => None,
+    }))
+}
+
 impl ProjectIndex {
+    /// Whether the first mark of each logged track in the piece of seq `seq` switches its log off; none for no such piece.
+    pub(crate) fn told_first_in(&self, seq: u64) -> BTreeMap<u32, bool> {
+        let is_it = |info: &KeptPiece| info.head_read().and_then(|h| h.head.as_ref()).is_some_and(|(h, _)| h.ident.seq == seq);
+        let piece = self.infos.iter().position(is_it).and_then(|n| self.pieces.get(n));
+        told_first(piece.and_then(Option::as_ref))
+    }
+
     /// The index of `file` from its newest piece; None where it doesn't stand, and the whole file is to be read.
     pub(super) fn read_tail(file: &Arc<PieceFile>) -> Result<Option<Self>, StoreError> {
         let Some(mut index) = Self::newest_first(file)? else {

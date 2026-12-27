@@ -1554,7 +1554,8 @@ checked against the code on 3 Dec 2026.
     `ef check` lists the track, how many are lost, their starts, the numbers, and how many items show twice. It holds each
     chunk against the log, so without the log's records it tells nothing. Nothing repairs or renumbers them.
   - A compact is refused where it would remove such a run, unless `StoreOptions::lost_items` lets it. A trim removes them with
-    their pieces. A gather gives such a run no mark, so an opening still reads its log.
+    their pieces. A gather gives such a run no mark, so an opening still reads its log. To know, a gather reads the chunks of
+    runs recovered, aborted or opened again, once each; of other runs it reads none.
   - Where: `eventfull_store/src/livelog.rs` (`LogReader`), `read/refresh.rs` (`log_pages`), `read/mod.rs` (`index_piece`), `check/logged.rs`.
   - Tested: `eventfull_store/tests/it/late_items.rs`, `long_logs.rs`, `lost_items.rs`.
 - 🚧 **CORE-250 many-runs-without-freeze**

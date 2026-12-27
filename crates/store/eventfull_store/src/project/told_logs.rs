@@ -7,7 +7,9 @@
 //! of its events tracks. A run without them is opened by the index of the whole file
 //! ([ProjectIndex::tells_log_of]): slower, and as every opening before gathers was. The items stay where they are, once.
 //!
-//! A run whose items an older build lost to a fault gets none either (CORE-249): a check finds them by its log.
+//! A run whose items an older build lost to a fault gets none either (CORE-249): a check finds them by its log. That takes a
+//! read of its log and its chunks, so it is asked only of a run that a build has read back and written on: one recovered,
+//! aborted or opened again. One that the last gather marked is not asked again until it is opened again.
 //!
 //! The marks say of the log what is so already: a reader of the whole file, of an older build too, takes them and shows
 //! the same. A run opened again writes a mark of its own before it logs.
@@ -15,7 +17,7 @@
 //! Series need none: a series is never logged, so samples not sealed when a run closed are in no block of the file, and
 //! no reader of it has ever shown them.
 
-use eventfull_core::{LiveLogMark, ProjectModel, RunId};
+use eventfull_core::{LiveLogMark, ProjectModel, RunId, RunState};
 use shrink_wrap::{DeserializeShrinkWrap, SerializeShrinkWrapOwned};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -23,6 +25,7 @@ use std::sync::Arc;
 use ww_tape::{Block, BlockId, BlockKind, BlockWriter, ByteSource, ClockNum, ClockTime, SessionTag, TrackNum};
 use ww_tape_mux::TapeMux;
 
+use super::gather::Tail;
 use crate::check::LoggedItems;
 use crate::describe::{Logged, TrackOwner, track_def_id};
 use crate::error::{StoreError, push_error};
@@ -50,8 +53,9 @@ struct Marks {
 pub(super) struct ToldLogs(Vec<Marks>);
 
 impl ToldLogs {
-    /// Of the closed runs of `model` in its project file at `path`, all written so far placed, opened through `open`.
-    pub(super) fn read(path: &Path, open: &Arc<OpenFiles>, model: &ProjectModel) -> Result<Self, StoreError> {
+    /// Of the closed runs of `model` in its project file at `path`, all written so far placed, opened through `open`; `tail`
+    /// says where the last gather's piece is.
+    pub(super) fn read(path: &Path, open: &Arc<OpenFiles>, model: &ProjectModel, tail: Tail) -> Result<Self, StoreError> {
         let files = PieceFiles::pinned(path.to_path_buf(), Arc::clone(open))?;
         let file = files.open(0)?;
         let _hold = file.hold();
@@ -63,9 +67,12 @@ impl ToldLogs {
         let Some(ends) = index.log_ends() else {
             return Ok(Self(Vec::new()));
         };
-        let own = |(run, r): &(&RunId, &eventfull_core::RunState)| r.is_closed() && !r.removed && !model.is_foreign(**run);
-        let runs = model.state.runs.iter().filter(own).map(|(run, _)| *run);
-        let marks = runs.map(|run| marks_of((&files, &index), &ends, run)).filter_map(Result::transpose);
+        let own = |(run, r): &(&RunId, &RunState)| r.is_closed() && !r.removed && !model.is_foreign(**run);
+        let before = Before::of(&index, tail);
+        let runs = model.state.runs.iter().filter(own);
+        let marks = runs
+            .map(|(run, r)| marks_of((&files, &index), &ends, (*run, r), &before))
+            .filter_map(Result::transpose);
         marks.collect::<Result<_, _>>().map(Self)
     }
 
@@ -102,10 +109,46 @@ impl Marks {
     }
 }
 
-/// The marks of run `run` of the project file `files`, whose index is `index` and whose logs end at `ends`; None for a run
-/// that has no log, one with items in its log alone, and one of which anything doesn't read. An item is in a chunk where
-/// its track's chunks reach past the log's end: a chunk takes a track's oldest items, and numbers them on.
-fn marks_of((files, index): (&PieceFiles, &Arc<ProjectIndex>), ends: &LogEnds, run: RunId) -> Result<Option<Marks>, StoreError> {
+/// What the last gather told, where an opening still starts at its piece.
+#[derive(Default)]
+struct Before {
+    /// The place of the piece's first entry: a run opened later has written since
+    place: u64,
+    /// By the number of each track: whether its log was told off
+    off: BTreeMap<u32, bool>,
+}
+
+impl Before {
+    fn of(index: &ProjectIndex, tail: Tail) -> Self {
+        match tail {
+            Tail::From { piece, place } => Self { place, off: index.told_first_in(piece) },
+            Tail::Whole | Tail::Never => Self::default(),
+        }
+    }
+
+    /// Whether it told the same of run `r`, whose marks are `marks`, and the run was not opened since.
+    fn has_told(&self, r: &RunState, marks: &[LiveLogMark]) -> bool {
+        r.opened < self.place && marks.iter().all(|m| self.off.get(&m.track) == Some(&true))
+    }
+}
+
+/// Whether a build read run `r` back from the file and wrote on by what it read, which is where one with a fault lost items.
+/// A run that one session wrote and closed is written from memory alone. Each recovery writes its entry, also one that failed
+/// and ended the run by its entries; a run opened again closes twice.
+fn was_taken_back(r: &RunState) -> bool {
+    r.recovered || r.aborted || r.opened != r.began || r.closes > 1
+}
+
+/// The marks of run `run`, in state `state`, of the project file `files`, whose index is `index` and whose logs end at
+/// `ends`, `before` told by the last gather; None for a run that has no log, one with items in its log alone, and one of
+/// which anything doesn't read. An item is in a chunk where its track's chunks reach past the log's end: a chunk takes a
+/// track's oldest items, and numbers them on.
+fn marks_of(
+    (files, index): (&PieceFiles, &Arc<ProjectIndex>),
+    ends: &LogEnds,
+    (run, state): (RunId, &RunState),
+    before: &Before,
+) -> Result<Option<Marks>, StoreError> {
     let pieces = ProjectPieces::File(files.clone());
     let r = ChainReader::open_indexed(pieces, ReadMode::Prefix, TrackOwner::Of(run.to_tape()), &[Some(Arc::clone(index))])?;
     if !r.unread().is_empty() || !r.damage().is_empty() || r.log().damaged().contains(&LIVE_LOG_TRACK) {
@@ -123,7 +166,7 @@ fn marks_of((files, index): (&PieceFiles, &Arc<ProjectIndex>), ends: &LogEnds, r
         }
         off.push(LiveLogMark { track: number, on: false, first_ordinal: sealed });
     }
-    if !is_whole((files, index), &r, ends, run)? {
+    if was_taken_back(state) && !before.has_told(state, &off) && !is_whole((files, index), &r, ends, run)? {
         return Ok(None);
     }
     Ok(Some(Marks { track: marks.number, clock: marks.clock, marks: off }))
@@ -202,7 +245,7 @@ mod tests {
         let files: Arc<dyn StoreFiles> = FileSystem::shared();
         let read = crate::project::read_model(&files, path, None, ReadFor::State).expect("read").expect("a project");
         assert_eq!(read.model.state.runs.len(), 2);
-        let told = ToldLogs::read(path, &crate::sources::open_files_over(&files), &read.model).expect("read");
+        let told = ToldLogs::read(path, &crate::sources::open_files_over(&files), &read.model, Tail::Whole).expect("read");
         assert_eq!(told.0.len(), 1);
     }
 

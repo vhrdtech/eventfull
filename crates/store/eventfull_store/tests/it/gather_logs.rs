@@ -9,7 +9,8 @@ use std::time::Duration;
 use eventfull_core::{CallOwned, RunId, RunOnly, TrackId};
 use eventfull_store::check::{Verdict, check};
 use eventfull_store::{
-    CloseAs, EventItem, Follow, Gathered, LiveClock, LiveLog, ProjectFile, ProjectOptions, RunOptions, Store, StoreOptions,
+    CloseAs, EventItem, Follow, Gathered, LiveClock, LiveLog, ProjectFile, ProjectOptions, ReadTimes, RunOptions, Store, StoreOptions,
+    count_read_times,
 };
 use eventfull_time::Tick;
 
@@ -308,4 +309,88 @@ fn an_opening_reads_no_log_of_runs_closed_whole() {
     assert!(read.iter().all(|at| *at < 64 << 10), "{} of {} blocks: {read:?}", read.len(), logs.len());
     let read = items(&path, long);
     assert!(read.iter().map(|i| i.start).eq(0..count), "{} items", read.len());
+}
+
+/// Bytes of one item of [big_run], and its chunks' bytes in all: far more than an opening and a gather read beside them.
+const BIG_ITEM: usize = 48 << 10;
+const BIG_CHUNKS: u64 = BIG_ITEMS as u64 * BIG_ITEM as u64;
+const BIG_ITEMS: i64 = 192;
+
+/// Bytes of item `i`, which no codec makes shorter.
+fn noise(i: i64) -> Vec<u8> {
+    let mut x = i.unsigned_abs() + 1;
+    let next = || {
+        x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (x >> 56) as u8
+    };
+    std::iter::repeat_with(next).take(BIG_ITEM).collect()
+}
+
+/// A run of [BIG_ITEMS] in chunks of 16 over three pieces, still written, and its clock. Few of them are logged too, as a
+/// gather reads every log.
+fn big_run(project: &ProjectFile, seed: u64) -> (W<eventfull_store::RunWriter>, Arc<AtomicU64>) {
+    let clock = Arc::new(AtomicU64::new(0));
+    let mut w = begin_logged(project, seed, &clock, 16);
+    for i in 0..BIG_ITEMS {
+        w.push(1, Tick(i), Tick(i), 0, &noise(i)).expect("an item");
+        if i < 4 {
+            clock.fetch_add(u64::try_from(LATENCY.as_nanos()).expect("short"), Ordering::Release);
+            w.tick().expect("logged");
+        }
+        if i == 24 || i == 56 {
+            project.cut().expect("cut");
+        }
+    }
+    (w, clock)
+}
+
+/// The bytes read by the close of the project at `path` with a gather, after `write` wrote to it.
+fn read_by_a_gather(path: &Path, write: impl FnOnce(&ProjectFile)) -> u64 {
+    let project = ProjectFile::open(path, always()).expect("opened");
+    write(&project);
+    let before = ReadTimes::now();
+    let counting = count_read_times(LiveClock::System).expect("counting");
+    let closed = project.close_told().expect("closed");
+    drop(counting);
+    assert!(matches!(closed.gathered, Some(Ok(Gathered::Done))), "{closed:?}");
+    ReadTimes::now().since(&before).read_bytes
+}
+
+/// A gather compares the log of a run with its chunks only where a build may have lost items of it (CORE-249): it reads no
+/// chunk of a run closed by its writer, and those of a recovered run once, until that is opened again.
+#[test]
+fn a_gather_reads_the_chunks_of_a_run_taken_back_alone_and_once() {
+    let root = tempfile::tempdir().expect("scratch");
+    let project = common::project_with(root.path(), never());
+    let (w, clock) = big_run(&project, 1);
+    let run = w.id();
+    project.flush().expect("flushed");
+    let recovered = unread(&common::project_path(root.path()), "recovered.wwt");
+    w.close(CloseAs::Closed).expect("closed");
+    project.close().expect("closed");
+    let closed = unread(&common::project_path(root.path()), "closed.wwt");
+    ProjectFile::open(&recovered, never()).expect("recovered").close().expect("closed");
+
+    let small = |seed| move |project: &ProjectFile| _ = logged_run_closed(project, seed);
+    let few = BIG_CHUNKS / 3;
+    for seed in [2, 3] {
+        let read = read_by_a_gather(&closed, small(seed));
+        assert!(read < few, "{read} bytes, closed by its writer");
+    }
+    let read = read_by_a_gather(&recovered, small(2));
+    assert!(read > BIG_CHUNKS, "{read} bytes, recovered");
+    let read = read_by_a_gather(&recovered, |project| {
+        small(3)(project);
+        project.cut().expect("cut");
+        small(4)(project);
+    });
+    assert!(read < few, "{read} bytes, told by the gather before");
+    let read = read_by_a_gather(&recovered, |project| {
+        let mut w = eventfull_store::RunWriter::reopen_in(project, run, logged_options(&clock, (16, 0))).expect("opened again");
+        w.close(CloseAs::Closed).expect("closed");
+    });
+    assert!(read > BIG_CHUNKS, "{read} bytes, opened again");
+    for path in [&closed, &recovered] {
+        assert_eq!(i64::try_from(items(path, run).len()), Ok(BIG_ITEMS));
+    }
 }
