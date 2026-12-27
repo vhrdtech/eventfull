@@ -164,6 +164,9 @@ pub(crate) struct Runs {
     /// Where each run an events lane peeks at lies on the track's clock, when it counts another (TRK-23, TL-263): by
     /// the host lane, not pinned to a run.
     pinned: BTreeMap<(LaneTrack, RunId), LayerPlace>,
+    /// Closed runs opened from their files for these runs, those taken over from others not counted.
+    #[cfg(test)]
+    pub(crate) opened: u64,
 }
 
 /// The ticks the items of a layer take, on the track's clock.
@@ -263,16 +266,32 @@ impl Runs {
     /// Opens every closed run `tracks` names, every closed run owning a stretch of an events track's layers, and
     /// every closed run of `pinned`: a hidden layer a lane peeks at (TRK-23), which owns no stretch of its own.
     pub(crate) fn open(store: &Store, tracks: &Tracks, pinned: &BTreeSet<RunId>) -> Self {
-        Self::open_for(store, tracks, tracks.facts(), pinned)
+        Self::open_for(store, tracks, (tracks.facts(), pinned), Self::default())
     }
 
     /// The runs the track of `facts` alone reads, opened.
     pub(crate) fn open_one_track(store: &Store, tracks: &Tracks, facts: &TrackFacts) -> Self {
-        Self::open_for(store, tracks, core::iter::once(facts), &BTreeSet::new())
+        Self::open_for(store, tracks, (core::iter::once(facts), &BTreeSet::new()), Self::default())
     }
 
-    /// [Self::open] for the tracks `of`, among those of `tracks`.
-    fn open_for<'a>(store: &Store, tracks: &Tracks, of: impl Iterator<Item = &'a TrackFacts>, pinned: &BTreeSet<RunId>) -> Self {
+    /// The runs the tracks `of` read, and those of `pinned`, opened: one that `kept` has open is taken over as it is. The
+    /// store must not have [touched](Self::touched) the runs of `kept` since.
+    pub(crate) fn open_some<'a>(
+        store: &Store,
+        tracks: &Tracks,
+        of: (impl Iterator<Item = &'a TrackFacts>, &BTreeSet<RunId>),
+        kept: Self,
+    ) -> Self {
+        Self::open_for(store, tracks, of, kept)
+    }
+
+    /// [Self::open] for the tracks `of`, among those of `tracks`; what `kept` has open is not opened again.
+    fn open_for<'a>(
+        store: &Store,
+        tracks: &Tracks,
+        (of, pinned): (impl Iterator<Item = &'a TrackFacts>, &BTreeSet<RunId>),
+        mut kept: Self,
+    ) -> Self {
         let mut runs = Self {
             names: Arc::clone(tracks.clock_graph().names()),
             ..Self::default()
@@ -285,14 +304,26 @@ impl Runs {
         let timeline = store.timeline_apart(&runs.apart).ok();
         for f in of {
             for run in runs.track(f, timeline.as_ref(), pinned) {
+                runs.take_over(run, &mut kept);
                 open_one(store, &mut runs, run);
             }
         }
         let closed_pins: Vec<RunId> = pinned.iter().filter(|r| !runs.live.contains(r)).copied().collect();
         for run in closed_pins {
+            runs.take_over(run, &mut kept);
             open_one(store, &mut runs, run);
         }
         runs
+    }
+
+    /// Takes `run` over from `kept` where it is open there.
+    fn take_over(&mut self, run: RunId, kept: &mut Self) {
+        if let Some(held) = kept.open.remove(&run) {
+            self.open.insert(run, held);
+            if let Some(ends) = kept.ends.remove(&run) {
+                self.ends.insert(run, ends);
+            }
+        }
     }
 
     /// Takes what `timeline` says of the track of `f`: its stretches, holes, grid layers, the places of the runs of
@@ -513,6 +544,10 @@ fn open_one(store: &Store, runs: &mut Runs, run: RunId) {
     if runs.open.contains_key(&run) || runs.failed.contains_key(&run) {
         return;
     }
+    #[cfg(test)]
+    {
+        runs.opened += 1;
+    }
     match store.read_run(run) {
         Ok(r) => {
             if let Ok(ends) = r.ends() {
@@ -723,6 +758,16 @@ impl<'r> Readers<'r> {
             snapshot: None,
             lights: BTreeMap::new(),
         }
+    }
+
+    /// As [Self::new], the runs being written `followed` read on where [Self::take_followed] left them.
+    pub(crate) fn with_followed(runs: &'r Runs, followed: BTreeMap<RunId, HeldRun>) -> Self {
+        Self { followed, ..Self::new(runs) }
+    }
+
+    /// The runs being written that are read from their files, for the readers that take the place of these.
+    pub(crate) fn take_followed(&mut self) -> BTreeMap<RunId, HeldRun> {
+        core::mem::take(&mut self.followed)
     }
 
     /// What the store says of `facts`' track for its light (TL-243), its run kept in RAM only if `unsaved`: taken once

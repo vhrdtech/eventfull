@@ -2736,8 +2736,11 @@ dependencies = [
  "image",
  "inventory",
  "serde",
+ "shrink_wrap",
  "tempfile",
  "ve_basics",
+ "ww_self",
+ "ww_tape",
  "ww_version",
 ]
 

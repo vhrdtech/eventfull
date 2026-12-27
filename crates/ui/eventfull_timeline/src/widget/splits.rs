@@ -22,7 +22,7 @@ use crate::lane::reads::Readers;
 
 /// The numbers in the items of track `def`, of a run `described`, that draw as graphs; none where a decoder of the host's
 /// shows the items its own way.
-pub(super) fn graphs_of(decoders: &Decoders, (def, described): (&TrackDefOwned, &Described)) -> GraphFields {
+pub(crate) fn graphs_of(decoders: &Decoders, (def, described): (&TrackDefOwned, &Described)) -> GraphFields {
     if eventfull_view::clips::is_clip_track(def) || decoders.per_run(&def.items, described) {
         return GraphFields::default();
     }

@@ -130,7 +130,11 @@ struct Sends {
 
 impl Sends {
     /// All the time.
-    const ALWAYS: Self = Self { every: Ticks(TICKS_PER_S), from: Ticks(0), to: Ticks(TICKS_PER_S) };
+    const ALWAYS: Self = Self {
+        every: Ticks(TICKS_PER_S),
+        from: Ticks(0),
+        to: Ticks(TICKS_PER_S),
+    };
     /// Never yet.
     const NEVER: Self = Self { every: Ticks(TICKS_PER_S), from: Ticks(0), to: Ticks(0) };
     /// With a gap of 1.5 s in every 5 s, the last one before [HISTORY] ends 2 s before it.
@@ -220,13 +224,7 @@ impl Feed {
         store.put(writer.id(), &tracks, Some(shown), Aborted::Refuse)?;
         let sources = defs.iter().zip(outs).zip(SEED..);
         let sources = sources.map(|((&(sends, range), out), seed)| Source { sends, walk: Walk::new(seed, range), out, lost: true });
-        let feed = Self {
-            sources: sources.collect(),
-            writer,
-            clock,
-            next: 0,
-            values: 0,
-        };
+        let feed = Self { sources: sources.collect(), writer, clock, next: 0, values: 0 };
         Ok((feed, tracks))
     }
 
@@ -415,10 +413,7 @@ struct Board {
 impl Board {
     /// A store in memory with a source per entry of `defs`, written up to [HISTORY], and the lanes `lanes` makes of it and
     /// its tracks.
-    fn new(
-        defs: &[SourceDef],
-        lanes: impl FnOnce(&Store, &[TrackId]) -> Result<Vec<Lane>, SampleError>,
-    ) -> Result<Self, SampleError> {
+    fn new(defs: &[SourceDef], lanes: impl FnOnce(&Store, &[TrackId]) -> Result<Vec<Lane>, SampleError>) -> Result<Self, SampleError> {
         let store = Arc::new(Store::memory(StoreOptions::deterministic(), MemoryBound::dropping(LIVE_MEMORY.get()))?);
         let (mut feed, tracks) = Feed::begin(&store, defs)?;
         let now = Tick(HISTORY.0);

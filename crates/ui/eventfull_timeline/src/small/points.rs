@@ -59,7 +59,11 @@ pub(super) fn age(clock: &Clock, (at, now): (Tick, Tick), s_per_px: f64) -> Stri
         per_s *= 10;
     }
     let steps = (ago_s * per_s as f64).round() as i128;
-    if steps <= 0 { "now".to_owned() } else { format!("{} ago", duration_of(steps, per_s)) }
+    if steps <= 0 {
+        "now".to_owned()
+    } else {
+        format!("{} ago", duration_of(steps, per_s))
+    }
 }
 
 #[cfg(test)]

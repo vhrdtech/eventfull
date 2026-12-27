@@ -54,7 +54,7 @@ mod select;
 mod settings;
 mod shape;
 mod sources;
-mod splits;
+pub(crate) mod splits;
 mod status;
 mod strip;
 mod tape;

@@ -158,7 +158,11 @@ pub(super) fn card(ui: &Ui, theme: &Theme, response: &Response, (at, lines): (Po
             let ink: Color32 = if i == 0 { theme.colors.ink } else { theme.colors.ink2 };
             let text = RichText::new(line).font(theme.ui_font()).color(ink);
             // a value holds its line; a sentence may take several
-            let wrap = if line.len() < WHOLE_LINE_BYTES_MAX { TextWrapMode::Extend } else { TextWrapMode::Wrap };
+            let wrap = if line.len() < WHOLE_LINE_BYTES_MAX {
+                TextWrapMode::Extend
+            } else {
+                TextWrapMode::Wrap
+            };
             ui.add(Label::new(text).wrap_mode(wrap));
         }
     });

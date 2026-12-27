@@ -51,10 +51,7 @@ struct Row {
 impl Row {
     fn new(track: TrackId, field: Option<&str>, span: Span) -> Self {
         Self {
-            source: LaneSource {
-                track: LaneTrack::of(track),
-                field: field.map(str::to_owned),
-            },
+            source: LaneSource { track: LaneTrack::of(track), field: field.map(str::to_owned) },
             span,
             scale: Scale::default(),
             limit: None,
@@ -67,9 +64,7 @@ impl Row {
 /// A store with a series that has a gap and readings that go below zero, and a row for each thing a lane may show.
 fn rows() -> (SampleStore, Vec<Row>) {
     let sample = SampleStore::short(1).expect("a store");
-    let level = sample
-        .gapped_series("meter.level", PERIOD, &[(0, 100), (2_000_000_000, 100)])
-        .expect("a series");
+    let level = sample.gapped_series("meter.level", PERIOD, &[(0, 100), (2_000_000_000, 100)]).expect("a series");
     let currents = [0.12, 0.3, 0.48, 0.4, 0.2, 0.25, 0.45, 0.3];
     let readings: Vec<_> = currents.iter().map(|c| reading(None, *c)).collect();
     let (_, meter) = write_readings(&sample.store, &readings).expect("readings");
@@ -273,9 +268,7 @@ fn small(sample: &SampleStore, track: TrackId, body: Vec2) -> Vec<bool> {
 #[test]
 fn a_small_lane_draws_the_body_the_timeline_draws() {
     let sample = SampleStore::short(1).expect("a store");
-    let track = sample
-        .gapped_series("meter.level", PERIOD, &[(0, 100), (2_000_000_000, 100)])
-        .expect("a series");
+    let track = sample.gapped_series("meter.level", PERIOD, &[(0, 100), (2_000_000_000, 100)]).expect("a series");
     let (body, timeline) = on_the_timeline(&sample, track);
     let small = small(&sample, track, body.size());
     let line = timeline.iter().filter(|c| **c).count();

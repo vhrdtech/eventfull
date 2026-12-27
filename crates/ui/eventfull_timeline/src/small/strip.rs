@@ -41,7 +41,12 @@ pub(super) struct Room {
 impl Default for Room {
     /// No room yet.
     fn default() -> Self {
-        Self { body: Rect::ZERO, strip: Rect::ZERO, has_line: false, has_numbers: false }
+        Self {
+            body: Rect::ZERO,
+            strip: Rect::ZERO,
+            has_line: false,
+            has_numbers: false,
+        }
     }
 }
 

@@ -34,8 +34,11 @@ eventfull_view = { workspace = true }
 exact_units = { workspace = true }
 inventory = { workspace = true }
 serde = { workspace = true }
+shrink_wrap = { workspace = true }
 tempfile = { workspace = true }
 ve_basics = { workspace = true }
+ww_self = { workspace = true }
+ww_tape = { workspace = true }
 ww_version = { workspace = true, features = ["std"] }
 
 [dev-dependencies]

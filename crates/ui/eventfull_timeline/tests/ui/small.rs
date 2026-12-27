@@ -109,10 +109,7 @@ impl Host {
         Self {
             sample,
             reader: None,
-            source: LaneSource {
-                track: LaneTrack::of(track),
-                field: field.map(str::to_owned),
-            },
+            source: LaneSource { track: LaneTrack::of(track), field: field.map(str::to_owned) },
             now,
             span,
             scale: Scale::default(),
@@ -142,45 +139,40 @@ fn readings(currents: &[f32], field: &str) -> Host {
 /// A lane of a series from -1 to 1 with a gap from 1 s to 2 s, `n` samples after it.
 fn gapped(n: usize, span: Span, now: Tick) -> Host {
     let sample = SampleStore::short(1).expect("a store");
-    let track = sample
-        .gapped_series("meter.level", PERIOD, &[(0, 100), (2_000_000_000, n)])
-        .expect("a series");
+    let track = sample.gapped_series("meter.level", PERIOD, &[(0, 100), (2_000_000_000, n)]).expect("a series");
     Host::of(sample, track, None, span, now)
 }
 
 fn harness(host: Host) -> Harness<'static, Host> {
-    let mut h = Harness::builder()
-        .with_size(vec2(420.0, 300.0))
-        .with_step_dt(1.0 / 60.0)
-        .build_ui_state(
-            |ui, s: &mut Host| {
-                let clock = eventfull_samples::ns_clock().expect("a clock");
-                let reader = s.reader.get_or_insert_with(|| LaneReader::new(Arc::clone(&s.sample.store), clock));
-                reader.follow(ui.ctx(), s.now);
-                ui.add_space(s.above_px);
-                let theme = Theme::for_egui(egui::Theme::Light);
-                let spans = [
-                    SpanOffer { length: Millis::new(1_000), why_not: None },
-                    SpanOffer {
-                        length: Millis::new(600_000),
-                        why_not: Some("Record it to see more."),
-                    },
-                ];
-                let why = s.why_not_shown;
-                let why_not = |_: Tick| why.map(str::to_owned);
-                let offer = Offer { spans: &spans, why_not_shown: Some(&why_not) };
-                let lane = SmallLane::new(&s.source, "Current")
-                    .size(vec2(400.0, 60.0))
-                    .span(s.span)
-                    .scale(s.scale)
-                    .limit(s.limit)
-                    .offer(offer);
-                let answer = lane.show(ui, reader, &mut s.seen, &theme);
-                s.chosen.extend(answer.chosen);
-                s.answer = Some(answer);
-            },
-            host,
-        );
+    let mut h = Harness::builder().with_size(vec2(420.0, 300.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, s: &mut Host| {
+            let clock = eventfull_samples::ns_clock().expect("a clock");
+            let reader = s.reader.get_or_insert_with(|| LaneReader::new(Arc::clone(&s.sample.store), clock));
+            reader.follow(ui.ctx(), s.now);
+            ui.add_space(s.above_px);
+            let theme = Theme::for_egui(egui::Theme::Light);
+            let spans = [
+                SpanOffer { length: Millis::new(1_000), why_not: None },
+                SpanOffer {
+                    length: Millis::new(600_000),
+                    why_not: Some("Record it to see more."),
+                },
+            ];
+            let why = s.why_not_shown;
+            let why_not = |_: Tick| why.map(str::to_owned);
+            let offer = Offer { spans: &spans, why_not_shown: Some(&why_not) };
+            let lane = SmallLane::new(&s.source, "Current")
+                .size(vec2(400.0, 60.0))
+                .span(s.span)
+                .scale(s.scale)
+                .limit(s.limit)
+                .offer(offer);
+            let answer = lane.show(ui, reader, &mut s.seen, &theme);
+            s.chosen.extend(answer.chosen);
+            s.answer = Some(answer);
+        },
+        host,
+    );
     h.run_steps(FRAMES);
     h
 }
@@ -263,7 +255,9 @@ fn a_click_and_enter_show_the_moment_on_the_timeline() {
     let mut h = harness(gapped(100, Span::Between(Tick(0), end), end));
     let middle = at(&h, 0.8);
     click(&mut h, middle, PointerButton::Primary);
-    let [Chosen::Show(shown)] = h.state().chosen[..] else { panic!("{:?}", h.state().chosen) };
+    let [Chosen::Show(shown)] = h.state().chosen[..] else {
+        panic!("{:?}", h.state().chosen)
+    };
     assert!((shown.0 - 2_400_000_000).abs() < 20_000_000, "{shown:?}");
     h.state_mut().chosen.clear();
     h.remove_cursor();

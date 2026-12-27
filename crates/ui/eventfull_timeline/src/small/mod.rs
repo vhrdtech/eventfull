@@ -205,7 +205,11 @@ impl<'a> SmallLane<'a> {
         if !response.clicked() {
             return None;
         }
-        let at = if response.clicked_by(egui::PointerButton::Primary) { pointed } else { newest };
+        let at = if response.clicked_by(egui::PointerButton::Primary) {
+            pointed
+        } else {
+            newest
+        };
         at.filter(|_| self.why_not_shown(at).is_none()).map(Chosen::Show)
     }
 

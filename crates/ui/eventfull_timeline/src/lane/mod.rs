@@ -8,4 +8,5 @@ mod reader;
 pub(crate) mod reads;
 pub(crate) mod routes;
 
+pub(crate) use reader::Found;
 pub use reader::LaneReader;

@@ -143,7 +143,9 @@ impl Memory {
             Found::NotANumber => return self.stop(LaneState::NotANumber),
             Found::Failed(why) => return self.stop(LaneState::Failed(why)),
         };
-        let Some(now) = reader.now() else { return self.stop(LaneState::Waiting) };
+        let Some(now) = reader.now() else {
+            return self.stop(LaneState::Waiting);
+        };
         if self.track != Some(track) {
             (self.track, self.body, self.hue) = (Some(track), LaneBody::default(), None);
         }
@@ -216,9 +218,7 @@ impl Memory {
             let laid_out = place.painter.layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER);
             f64::from(laid_out.size().x)
         };
-        let has_moved = reader
-            .lay_out((&ask, &value), (frame, axis), &width, &mut self.body)
-            .map_err(|e| e.to_string())?;
+        let has_moved = reader.lay_out((&ask, &value), (frame, axis), &width, &mut self.body).map_err(|e| e.to_string())?;
         if has_moved {
             self.absorb(reader.unit(track), place, &shown);
         }
@@ -268,8 +268,7 @@ impl Memory {
         let laid_out = series.axis.map(|axis| axis.range);
         self.extremes = self.values.zip(laid_out).map(|(values, range)| {
             let (height, at) = (place.rect.height(), shown.at);
-            self.strip
-                .take((place.painter, place.theme), values, (range, unit), (height, at, shown.ticks))
+            self.strip.take((place.painter, place.theme), values, (range, unit), (height, at, shown.ticks))
         });
         if self.extremes.is_none() {
             self.strip.clear();

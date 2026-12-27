@@ -14,6 +14,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- Small lanes: one measured value over time in a panel, drawn as the timeline draws it (TL-377).
+- Small lanes share one reader per store: each run opens once, only changed lanes are laid out (TL-377).
+- The gallery shows small lanes: every state, scale and size, and 64 live lanes over one reader (TL-377).
 - `StoreOptions::files` takes a `StoreFiles`: a store reads its project through it, the file system by default (CORE-246).
 - `OpenFiles::over` and `Measure::over` take the same files; `Refused::NotWritable` refuses an open to write over others (CORE-246).
 - `small::SmallLane` and `lane::LaneReader`: the types of a lane outside the timeline; it draws nothing yet (TL-377).

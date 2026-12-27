@@ -513,18 +513,7 @@ impl LaneReader {
         if let Some(bins) = self.bins.get_mut(&ask.track) {
             bins.caches.iter_mut().for_each(|c| c.set_now(self.time));
         }
-        let Self {
-            store,
-            clock,
-            now,
-            budget,
-            asked,
-            epoch,
-            edges,
-            bins,
-            routes,
-            ..
-        } = self;
+        let Self { store, clock, now, budget, asked, epoch, edges, bins, routes, .. } = self;
         let view = clock.key();
         let map = routes.get(tracks.clock_graph(), facts.run, facts.clock, view).map_err(LaneError::Route);
         epoch.with_dependent_mut(|_, readers| {
@@ -737,7 +726,11 @@ impl LaneReader {
         let mut numbers = BTreeMap::new();
         for (of, kept) in was {
             let Some(facts) = self.catalogue.tracks().get(of) else { continue };
-            let kept = if is_due(&kept, facts) { self.read_numbers(of).ok().flatten() } else { Some(kept) };
+            let kept = if is_due(&kept, facts) {
+                self.read_numbers(of).ok().flatten()
+            } else {
+                Some(kept)
+            };
             if let Some(kept) = kept {
                 numbers.insert(of, kept);
             }
@@ -1080,7 +1073,10 @@ mod tests {
                 break;
             }
         }
-        assert!(first_item(&reader, &source[0]).is_none_or(|o| o > 0), "the store dropped a piece and the reader its items");
+        assert!(
+            first_item(&reader, &source[0]).is_none_or(|o| o > 0),
+            "the store dropped a piece and the reader its items"
+        );
         settle(&mut reader, &source, &mut bodies);
     }
 
@@ -1179,9 +1175,7 @@ mod tests {
         let meters = Meters::begin(&store, "live");
         let mut reader = reader(&store);
         follow(&mut reader);
-        let mut at = |path: &str| {
-            reader.find(&LaneSource { track: meters.lanes[0], field: Some(path.to_owned()) })
-        };
+        let mut at = |path: &str| reader.find(&LaneSource { track: meters.lanes[0], field: Some(path.to_owned()) });
         assert!(matches!(at("axis.x"), Found::Lane(_)));
         assert_eq!(at("axis"), Found::NotANumber);
         assert_eq!(at("on"), Found::NotANumber);

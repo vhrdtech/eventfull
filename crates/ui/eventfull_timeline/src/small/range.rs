@@ -12,11 +12,7 @@ const EQUAL_MARGIN: f64 = 0.1;
 
 /// How the layout ranges a lane of `scale`: what its axis follows and the rule its samples keep.
 pub(super) fn asked(scale: Scale, limit: Option<f64>) -> (ValueAxisState, RangeRule) {
-    let follows = |with_zero| ValueAxisState {
-        auto: AutoRange::MinMax,
-        with_zero,
-        ..ValueAxisState::default()
-    };
+    let follows = |with_zero| ValueAxisState { auto: AutoRange::MinMax, with_zero, ..ValueAxisState::default() };
     match scale {
         Scale::FromZero => (follows(true), RangeRule::default()),
         Scale::Fitted => (follows(false), RangeRule::default()),
