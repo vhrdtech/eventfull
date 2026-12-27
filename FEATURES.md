@@ -1498,7 +1498,10 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_remote_store/tests/it/`, `eventfull_packets/tests/it/remote.rs`, over another PC in memory.
   - Open: a read at once of a series or an index page asks for the blocks it lacks one after another, a round trip each.
   - Open: the follower of a reopened run waits for its earlier blocks on its own thread, up to the files' wait.
-  - Open: how many bytes an opening fetches was not measured; its test allows 1 MiB for a small project.
+  - The blocks after a read are asked for only when it goes on where the last one ended: an opening reads the head of a file
+    without the 8 MiB behind it. Inside `ReadView::read` a missing byte is `StoreError::Link` while the link is down.
+  - Open: an opening reads the ends of each closed run's stream files, one after another, for clocks only they define.
+  - Open: how many bytes an opening fetches was not measured; its test allows 12 blocks of 256 KiB for one closed run.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.
