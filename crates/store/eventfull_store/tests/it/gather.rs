@@ -27,7 +27,7 @@ const BLOCK_BYTES: u64 = 256 << 10;
 const DATA: &str = "data/gain";
 
 /// Options whose close gathers whatever it gains.
-fn always() -> ProjectOptions {
+pub fn always() -> ProjectOptions {
     ProjectOptions {
         gather: GatherOptions { bytes_min: Bytes::new(0), times_min: 0 },
         ..ProjectOptions::deterministic()
@@ -35,7 +35,7 @@ fn always() -> ProjectOptions {
 }
 
 /// Options whose close never gathers.
-fn never() -> ProjectOptions {
+pub fn never() -> ProjectOptions {
     ProjectOptions {
         gather: GatherOptions { bytes_min: Bytes::new(u64::MAX), times_min: 0 },
         ..ProjectOptions::deterministic()
@@ -52,7 +52,7 @@ fn worth_it() -> ProjectOptions {
 
 /// The file system, each read of a file noted.
 #[derive(Debug, Default)]
-struct Counted {
+pub struct Counted {
     files: FileSystem,
     reads: Arc<Mutex<Vec<(u64, u64)>>>,
     opened: Mutex<BTreeSet<PathBuf>>,
@@ -66,7 +66,7 @@ struct CountedFile {
 
 impl Counted {
     /// The blocks the reads so far touched.
-    fn blocks(&self) -> BTreeSet<u64> {
+    pub fn blocks(&self) -> BTreeSet<u64> {
         let reads = self.reads.lock().expect("no test thread panicked");
         let blocks = |(at, len): &(u64, u64)| *at / BLOCK_BYTES..=(at + len.saturating_sub(1)) / BLOCK_BYTES;
         reads.iter().flat_map(blocks).collect()
@@ -125,7 +125,7 @@ impl StoreFiles for Counted {
 }
 
 /// A copy of the project file at `path`, of which this process has read nothing.
-fn unread(path: &Path, name: &str) -> PathBuf {
+pub fn unread(path: &Path, name: &str) -> PathBuf {
     let copy = path.with_file_name(name);
     std::fs::copy(path, &copy).expect("copied");
     copy
@@ -145,7 +145,7 @@ fn blocks_of_open(path: &Path) -> (u64, usize) {
 }
 
 /// A closed run of `values` samples in the project's file.
-fn long_run(project: &ProjectFile, seed: u64, values: i32) -> RunId {
+pub fn long_run(project: &ProjectFile, seed: u64, values: i32) -> RunId {
     long_run_from(project, seed, values, Tick(0))
 }
 
@@ -172,6 +172,27 @@ fn run_with_stream(project: &ProjectFile, seed: u64) -> W<eventfull_store::RunWr
         .expect("a track");
     w.push_samples(10, &(0..5000).collect::<Vec<i32>>()).expect("samples");
     w
+}
+
+/// A copy in `to` of a project written in `from`, of a run whose stream track the project file does not define: a killed
+/// writer's, recovered.
+fn recovered_without_stream_tracks(from: &Path, to: &Path) -> PathBuf {
+    let project = common::project_with(from, never());
+    let mut w = run_with_stream(&project, 1);
+    w.seal_all().expect("sealed");
+    let run = w.id();
+    // the files as a kill leaves them
+    let (path, files) = (common::project_path(from), common::stream_path(from, run, id(&voltage())));
+    let (copy, copied) = (common::project_path(to), common::stream_path(to, run, id(&voltage())));
+    std::fs::create_dir_all(copied.parent().expect("a folder")).expect("made");
+    std::fs::copy(&path, &copy).expect("copied");
+    std::fs::copy(&files, &copied).expect("copied");
+    w.close(CloseAs::Closed).expect("closed");
+    project.close().expect("closed");
+
+    let store = Store::open(&copy, StoreOptions { project: never(), ..StoreOptions::deterministic() }).expect("recovered");
+    store.close().expect("closed");
+    copy
 }
 
 /// The files an open to read of the project at `path` opens, the project file left out.
@@ -363,30 +384,16 @@ fn a_compact_removes_a_runs_stream_track_definitions() {
 #[test]
 fn a_gather_defines_the_stream_tracks_of_older_runs() {
     let (from, to) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
-    let project = common::project_with(from.path(), never());
-    let mut w = run_with_stream(&project, 1);
-    w.seal_all().expect("sealed");
-    let run = w.id();
-    // the files as a kill leaves them
-    let (path, files) = (common::project_path(from.path()), common::stream_path(from.path(), run, id(&voltage())));
-    let (copy, copied) = (common::project_path(to.path()), common::stream_path(to.path(), run, id(&voltage())));
-    std::fs::create_dir_all(copied.parent().expect("a folder")).expect("made");
-    std::fs::copy(&path, &copy).expect("copied");
-    std::fs::copy(&files, &copied).expect("copied");
-    w.close(CloseAs::Closed).expect("closed");
-    project.close().expect("closed");
-
-    let store = Store::open(&copy, StoreOptions { project: never(), ..StoreOptions::deterministic() }).expect("recovered");
-    store.close().expect("closed");
-    assert_eq!(others_opened(&copy), [copied.clone()], "only its stream file says what clock it counts");
+    let copy = recovered_without_stream_tracks(from.path(), to.path());
+    assert_eq!(others_opened(&copy).len(), 1, "only its stream file says what clock it counts");
     let state = states(&copy).1;
 
-    assert_eq!(ProjectFile::gather_at(&copy, worth_it()).expect("gathered"), Gathered::Done);
+    assert_eq!(ProjectFile::gather_at(&copy, always()).expect("gathered"), Gathered::Done);
     assert_eq!(others_opened(&copy), Vec::<PathBuf>::new());
     let after = states(&copy).1;
     assert_eq!((after.runs.len(), &after.items), (state.runs.len(), &state.items));
     let bytes = std::fs::read(&copy).expect("the file");
-    assert_eq!(ProjectFile::gather_at(&copy, worth_it()).expect("asked again"), Gathered::NothingToDo);
+    assert_eq!(ProjectFile::gather_at(&copy, always()).expect("asked again"), Gathered::NothingToDo);
     assert!(std::fs::read(&copy).expect("the file") == bytes, "asked again it writes nothing");
 }
 
@@ -597,4 +604,87 @@ fn a_check_names_damage_before_the_gather() {
     assert_eq!(project.call_of(first), None, "the entry does not read");
     assert!(project.undo_next_of(eventfull_core::Actor { id: ActorId(0), session: 0 }).is_none());
     project.close().expect("closed");
+}
+
+/// A project whose close would not gather is left as an older build reads it: no definition of a stream file's track goes
+/// into it, and no newer wire.
+#[test]
+fn a_gather_not_due_defines_no_stream_track() {
+    let (from, to) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
+    let copy = recovered_without_stream_tracks(from.path(), to.path());
+    let bytes = std::fs::read(&copy).expect("the file");
+    let far = ProjectOptions {
+        gather: GatherOptions { bytes_min: Bytes::new(1 << 40), times_min: 2 },
+        ..ProjectOptions::deterministic()
+    };
+    let costly = ProjectOptions {
+        gather: GatherOptions { bytes_min: Bytes::new(0), times_min: 1_000_000 },
+        ..ProjectOptions::deterministic()
+    };
+    for (options, why) in [(never(), "turned off"), (far, "too short"), (costly, "too dear")] {
+        assert_eq!(ProjectFile::gather_at(&copy, options.clone()).expect("asked"), Gathered::NothingToDo, "{why}");
+        assert!(std::fs::read(&copy).expect("the file") == bytes, "{why}: asked, it writes nothing");
+        let project = ProjectFile::open(&copy, options).expect("opened");
+        assert_eq!(project.gather().expect("asked"), Gathered::NothingToDo, "{why}, of an open project");
+        project.close().expect("closed");
+        assert!(
+            std::fs::read(&copy).expect("the file") == bytes,
+            "{why}: an open project is asked, it writes nothing"
+        );
+    }
+}
+
+/// A gather that has no room on the disk fails no close: what was written before it is there, and the close tells of it.
+#[cfg(unix)]
+#[test]
+fn a_gather_without_room_fails_no_close() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(root.path());
+    let project = common::project_with(root.path(), never());
+    long_run(&project, 1, 100_000);
+    edit(&project, 1);
+    project.close().expect("closed");
+    let (mut failed, mut done) = (0, 0);
+    // from no room at all to more than the gather takes
+    for room in (0..24).map(|n| 400_u64 * n * n) {
+        let copy = unread(&path, "full.wwt");
+        let project = ProjectFile::open(&copy, always()).expect("opened");
+        edit(&project, 2);
+        project.flush().expect("flushed");
+        let len = std::fs::metadata(&copy).expect("the file").len();
+        let full = eventfull_testfork::FileSizeMax::set(len + room);
+        let closed = project.close_told();
+        drop(full);
+        match closed.unwrap_or_else(|e| panic!("{room} bytes of room: {e}")).gathered {
+            Some(Ok(Gathered::Done)) => done += 1,
+            Some(Err(_)) => failed += 1,
+            other => panic!("{room} bytes of room: {other:?}"),
+        }
+        assert_eq!(at_data(&copy), Some(value(2)), "{room} bytes of room");
+        let again = ProjectFile::open(&copy, always()).expect("opened again");
+        assert!(again.lost().is_empty(), "{room} bytes of room: {:?}", again.lost());
+        again.undo().expect("undone");
+        again.close().expect("closed");
+        assert_eq!(at_data(&copy), Some(value(1)), "{room} bytes of room");
+    }
+    assert!(failed > 0 && done > 0, "{failed} without room, {done} with it");
+}
+
+/// What the program wrote itself and the disk has no room for fails the close, with a gather due or not.
+#[cfg(unix)]
+#[test]
+fn a_close_without_room_for_what_was_written_fails() {
+    for options in [always(), never()] {
+        let root = tempfile::tempdir().expect("scratch");
+        let path = common::project_path(root.path());
+        let project = common::project_with(root.path(), options);
+        long_run(&project, 1, 100_000);
+        project.flush().expect("flushed");
+        let full = eventfull_testfork::FileSizeMax::set(std::fs::metadata(&path).expect("the file").len());
+        let edited = project.call(CallOwned::EditPaths(eventfull_core::EditPathsOwned { edits: vec![put(DATA, value(1))] }));
+        assert!(edited.is_err(), "no room for the edit");
+        let closed = project.close();
+        drop(full);
+        assert!(closed.is_err(), "the edit is not in the file");
+    }
 }

@@ -47,7 +47,7 @@ use crate::sink::{MemTapes, RunTapes};
 use crate::sources::{OpenFiles, PieceFiles, PieceSources, open_files_over};
 use crate::sync::{Guarded, Shared};
 use crate::write::WallClock;
-pub use gather::{GatherOptions, Gathered};
+pub use gather::{GatherOptions, Gathered, ProjectClosed};
 pub use memory::{
     MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_CHUNK_BYTES_MAX, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld, MemoryKept, WhenFull,
 };
@@ -900,8 +900,15 @@ impl ProjectFile {
     /// whose writer is still held is closed, or aborted when a handle of one of its tracks is out; its writer and
     /// every other handle of the project refuse their next call ([Refused::ProjectClosed]). An open that wrote nothing
     /// leaves the file's bytes as they were, except a last piece a stopped writer left unclosed, which it closes.
+    ///
+    /// A gather at the close ([ProjectOptions::gather]) that fails fails no close; [Self::close_told] tells of it.
     pub fn close(self) -> Result<(), StoreError> {
-        self.inner.close()
+        self.close_told().map(drop)
+    }
+
+    /// [Self::close], telling what the gather at the close did.
+    pub fn close_told(self) -> Result<ProjectClosed, StoreError> {
+        self.inner.close_told()
     }
 }
 
@@ -1882,6 +1889,11 @@ impl ProjectInner {
 
     /// Close the project, see [ProjectFile::close]. A second close does nothing.
     pub(crate) fn close(&self) -> Result<(), StoreError> {
+        self.close_told().map(drop)
+    }
+
+    /// [Self::close], telling what the gather at it did.
+    pub(crate) fn close_told(&self) -> Result<ProjectClosed, StoreError> {
         let writers: Vec<_> = std::mem::take(&mut *self.writers.held("no panic holds the project's list of writers"));
         let mut first_error = None;
         for shared in writers.iter().filter_map(std::sync::Weak::upgrade) {
@@ -1889,19 +1901,13 @@ impl ProjectInner {
                 first_error.get_or_insert(e);
             }
         }
-        // a second close finds no writer
-        if first_error.is_none()
-            && self.mux().is_ok()
-            && let Err(e) = self.gather_at_close()
-        {
-            first_error = Some(e);
-        }
-        let mux = self.mux.writing("no panic holds the project's writer").take();
-        if let Some(mux) = mux {
-            mux.close().map(drop).map_err(StoreError::Mux)?;
-        }
+        let gathered = if first_error.is_some() {
+            self.end_mux().map(|()| None)
+        } else {
+            self.gather_and_end()
+        }?;
         self.release_spill()?;
-        first_error.map_or(Ok(()), Err)
+        first_error.map_or(Ok(ProjectClosed { gathered }), Err)
     }
 
     /// Let go of the file a memory project spilled to, its writer gone: it opens as a project file now, though a

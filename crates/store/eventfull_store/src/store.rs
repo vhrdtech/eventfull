@@ -1460,9 +1460,15 @@ impl Store {
     /// subscription holding it refuses what would write from then on ([Refused::ProjectClosed]) and reads what the
     /// file held. The unsaved runs are lost with it, unless taken off before ([Store::take_unsaved]).
     pub fn close(&self) -> Result<(), StoreError> {
+        self.close_told().map(drop)
+    }
+
+    /// [Self::close], telling what the gather at the close did ([ProjectFile::close_told]).
+    pub fn close_told(&self) -> Result<crate::ProjectClosed, StoreError> {
         self.stop_watcher();
         let unsaved = self.inner.close_unsaved();
-        self.inner.project.inner().close().and(unsaved)
+        let closed = self.inner.project.inner().close_told()?;
+        unsaved.map(|()| closed)
     }
 
     /// Stop the follower's thread and wait for it: at most its poll interval.
