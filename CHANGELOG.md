@@ -305,6 +305,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - **Breaking:** `SeriesLook::unit` and `IconTrack::unit` are a `LaneUnit` with the kind; `NumberField::symbol` is a method (TL-377).
 - A lane parses the text of its unit once, not again in each layout, which took most of a small lane's time (TL-377).
+- Small lanes that only time moved on take turns: few are laid out in one frame, the longest waiting first (TL-377).
 - `StoreFiles::follow` and `StoreFiles::map` give a `FollowChain` and a `MapTape`, so other files can implement them (CORE-247).
 - `ItemNumbers::unknown`: the gaps of a graph from items; a caller without gaps gives `&[]` (TRK-9).
 - On Windows a module needs no `unprotected` grant any more, and `closes_files` is true there (MOD-5).
