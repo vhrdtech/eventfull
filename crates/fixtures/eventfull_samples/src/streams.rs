@@ -161,15 +161,23 @@ pub fn readings_bundle() -> Vec<u8> {
 ///
 /// The store refused the run.
 pub fn write_readings(store: &Store, readings: &[Reading]) -> Result<(RunId, TrackId), SampleError> {
+    write_readings_as(store, ("readings", READINGS_LABEL), readings)
+}
+
+/// [write_readings] by a producer and on a track named `label`: a store may hold several.
+///
+/// # Errors
+///
+/// The store refused the run.
+pub fn write_named_readings(store: &Store, label: &str, readings: &[Reading]) -> Result<(RunId, TrackId), SampleError> {
+    write_readings_as(store, (label, label), readings)
+}
+
+fn write_readings_as(store: &Store, names: (&str, &str), readings: &[Reading]) -> Result<(RunId, TrackId), SampleError> {
     let bundle = readings_bundle();
     let items = items(&ww_self::signature::api_hash(&bundle), &READINGS, Some(bundled::WIRE));
     let payloads = readings.iter().map(SerializeShrinkWrapOwned::to_ww_bytes_owned);
-    write(
-        store,
-        ("readings", READINGS_LABEL),
-        (bundle, items),
-        payloads.collect::<Result<_, _>>().map_err(SampleError::Bytes)?,
-    )
+    write(store, names, (bundle, items), payloads.collect::<Result<_, _>>().map_err(SampleError::Bytes)?)
 }
 
 fn item(id: u32, ident: &str, kind: ApiItemKindOwned, multiplicity: Multiplicity) -> ApiItemOwned {

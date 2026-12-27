@@ -10,7 +10,7 @@ use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_core::TrackId;
 use eventfull_gpu::GpuLanes;
 use eventfull_samples::store::SampleStore;
-use eventfull_samples::streams::{reading, write_readings};
+use eventfull_samples::streams::{reading, write_named_readings, write_readings};
 use eventfull_store::LaneTrack;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan, Ticks};
 use eventfull_timeline::lane::LaneReader;
@@ -45,6 +45,8 @@ struct Row {
     span: Span,
     scale: Scale,
     limit: Option<f64>,
+    reach: Option<f64>,
+    names: &'static [(f64, &'static str)],
     size: Vec2,
     refused: Option<&'static str>,
 }
@@ -56,6 +58,8 @@ impl Row {
             span,
             scale: Scale::default(),
             limit: None,
+            reach: None,
+            names: &[],
             size: WIDE,
             refused: None,
         }
@@ -69,6 +73,10 @@ fn rows() -> (SampleStore, Vec<Row>) {
     let currents = [0.12, 0.3, 0.48, 0.4, 0.2, 0.25, 0.45, 0.3];
     let readings: Vec<_> = currents.iter().map(|c| reading(None, *c)).collect();
     let (_, meter) = write_readings(&sample.store, &readings).expect("readings");
+    let noise: Vec<_> = [4e-6, 2e-5, 9e-6, 1.6e-5, 1e-6, 1.2e-5, 2e-5, 7e-6].map(|c| reading(None, c)).into();
+    let (_, idle) = write_named_readings(&sample.store, "meter.idle", &noise).expect("readings");
+    let levels: Vec<_> = [0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0].map(|c| reading(None, c)).into();
+    let (_, pin) = write_named_readings(&sample.store, "pin.level", &levels).expect("readings");
     let end = Tick(READING * i64::try_from(currents.len()).expect("a few readings"));
     let (gapped, measured) = (Span::Between(SHOWN.0, SHOWN.1), Span::Between(Tick(0), end));
     let current = || Row::new(meter, Some("current"), measured);
@@ -77,6 +85,13 @@ fn rows() -> (SampleStore, Vec<Row>) {
         current(),
         Row { scale: Scale::Fitted, ..current() },
         Row { limit: Some(0.6), ..current() },
+        // noise of 20 uA is a flat line at the bottom, its values as they are
+        Row { reach: Some(0.01), ..Row::new(idle, Some("current"), measured) },
+        // two values with a name each
+        Row {
+            names: &[(0.0, "low"), (1.0, "high")],
+            ..Row::new(pin, Some("current"), measured)
+        },
         // below zero and a gap
         Row::new(level, None, gapped),
         // quiet: the series ended
@@ -124,7 +139,7 @@ fn board(theme: &'static Theme, name: &str) {
             top += row.size.y + GAP_PX;
             let mut ui = ui.new_child(UiBuilder::new().id_salt(k).max_rect(place));
             let lane = SmallLane::new(&row.source, "Current").span(row.span).scale(row.scale);
-            let lane = lane.limit(row.limit).size(row.size).refused(row.refused);
+            let lane = lane.limit(row.limit).reach(row.reach).words(row.names).size(row.size).refused(row.refused);
             lane.show(&mut ui, &mut reader, &mut lanes[k], theme);
         }
     });
