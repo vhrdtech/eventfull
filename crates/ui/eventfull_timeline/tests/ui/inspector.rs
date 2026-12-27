@@ -369,7 +369,10 @@ fn a_type_the_file_only_names_is_shown_from_the_program() {
 /// A version the program does not know is said, with the one it knows (TL-358).
 #[test]
 fn a_version_the_program_does_not_know_is_said() {
-    let h = named_only((9, 1, 0), "It names exact_units 9.1.0; Bench knows exact_units 0.2.0");
+    let known = SNAPSHOTS.versions().filter(|krate| krate.crate_id == "exact_units").map(|krate| krate.version);
+    // the newest it knows is the one it was built with
+    let (major, minor, patch) = known.map(|v| (v.major.0, v.minor.0, v.patch.0)).max().expect("built with exact_units");
+    let h = named_only((9, 1, 0), &format!("It names exact_units 9.1.0; Bench knows exact_units {major}.{minor}.{patch}"));
     assert!(!has(&h, "Known to Bench"));
 }
 
