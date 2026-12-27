@@ -1,6 +1,8 @@
 //! A folder of the file system shown at a path where nothing is: what stands in for the files of another PC in tests.
 
+use std::any::Any;
 use std::io;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -134,5 +136,9 @@ impl ByteSource for MovedFile {
 impl StoreFile for MovedFile {
     fn stat(&self) -> Result<FileStat, FsError> {
         self.file.stat().map(|s| on(self.volume, s))
+    }
+
+    fn bring_soon(&self, ranges: &[Range<u64>]) -> Option<Box<dyn Any + Send + Sync>> {
+        self.file.bring_soon(ranges)
     }
 }

@@ -37,6 +37,8 @@ struct State {
     down: bool,
     shut: bool,
     given: Vec<(String, Range<u64>)>,
+    /// Asked for and not given yet: they stay while the gate is shut
+    waiting: Vec<(String, Range<u64>)>,
 }
 
 /// Another PC in memory: a [Transport] that gives a folder as it was at the last [Self::publish].
@@ -109,6 +111,22 @@ impl FakeHome {
         self.lock().given.clone()
     }
 
+    /// Wait until `count` requests wait at the shut gate, and give them, in the order of the file's bytes.
+    ///
+    /// # Panics
+    ///
+    /// When they don't come within [LONG].
+    pub fn wait_asked(&self, count: usize) -> Vec<(String, Range<u64>)> {
+        let few = |s: &mut State| s.waiting.len() < count;
+        let waited = self.0.1.wait_timeout_while(self.lock(), LONG, few);
+        let (state, late) = waited.unwrap_or_else(PoisonError::into_inner);
+        let mut asked = state.waiting.clone();
+        drop(state);
+        assert!(!late.timed_out(), "only {asked:?} is asked for at once");
+        asked.sort_by(|(a, x), (b, y)| (a, x.start).cmp(&(b, y.start)));
+        asked
+    }
+
     /// The files of this PC under the path `root`, kept in a cache in the folder `cache`: requests of one block, made
     /// again soon after a failure. `wait` is that of [RemoteStoreFiles::open].
     ///
@@ -172,8 +190,13 @@ impl Transport for FakeHome {
     }
 
     fn fetch(&self, name: &str, generation: &Generation, range: Range<u64>, out: &mut Vec<u8>) -> Result<(), TransportError> {
+        let asked = (name.to_owned(), range.clone());
+        self.change(|s| s.waiting.push(asked.clone()));
         let waited = self.0.1.wait_while(self.lock(), |s| s.shut && !s.down);
         let mut state = waited.unwrap_or_else(PoisonError::into_inner);
+        if let Some(at) = state.waiting.iter().position(|w| *w == asked) {
+            state.waiting.remove(at);
+        }
         if state.down {
             return Err(is_down());
         }

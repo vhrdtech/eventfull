@@ -259,3 +259,25 @@ fn bytes_brought_ahead_are_here_when_they_are_read() {
     w.bell.until(|| here(view.read(|| store.attachment(&blob))));
     w.home.open_gate();
 }
+
+/// Places of an open file that lie apart are on their way together, each asked for before the first one came.
+#[test]
+fn places_apart_are_asked_for_at_once() {
+    let (w, ()) = World::new(|folder| std::fs::write(folder.join("far"), noise(3, 3 << 20)).expect("write"));
+    let block = BLOCK_LEN.get();
+    let places = [0, 3, 7, 11].map(|n| n * block..n * block + 10);
+    let file = w.files.open(&shown("far")).expect("open the file of the other PC");
+    w.home.shut();
+    let asked = file.bring_soon(&places).expect("a file of the other PC");
+    let blocks = places.clone().map(|r| ("far".to_owned(), r.start..r.start + block));
+    assert_eq!(w.home.wait_asked(places.len()), blocks);
+    w.home.open_gate();
+    for place in places {
+        let mut got = [0; 10];
+        file.read_at(place.start, &mut got).expect("the bytes came");
+        let at = usize::try_from(place.start).expect("small");
+        assert_eq!(noise(3, 3 << 20).get(at..at + 10), Some(&got[..]));
+    }
+    assert_eq!(w.home.given().len(), 4, "nothing is fetched twice");
+    drop(asked);
+}

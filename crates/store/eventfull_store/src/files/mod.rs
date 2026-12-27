@@ -127,6 +127,13 @@ impl FileStat {
 pub trait StoreFile: ByteSource<Error = FsError> + core::fmt::Debug + Send + Sync {
     /// The open file as it is now, not what its path names now.
     fn stat(&self) -> Result<FileStat, FsError>;
+
+    /// Bring the bytes `ranges` in the background, the first ones first: this thread reads them next, one after another.
+    /// [StoreFiles::bring_soon] of an open file, for places that lie apart. None for a file that is never away.
+    fn bring_soon(&self, ranges: &[Range<u64>]) -> Option<Box<dyn Any + Send + Sync>> {
+        let _ = ranges;
+        None
+    }
 }
 
 impl StoreFile for FileSource {

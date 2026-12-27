@@ -1491,6 +1491,7 @@ checked against the code on 3 Dec 2026.
   - A read inside `ReadWait::read` waits until it is called back: a player's seek does not sit behind it, and is told when
     a read lacks bytes. The wait is looked at every 20 ms.
   - A packet track brings about 2 s of packets, 8 MiB at most, after the chunk a player reads (`StoreFiles::bring_soon`).
+  - An opening asks for the blocks an index names all at once (`StoreFile::bring_soon`), then reads them in file order.
   - A frame index reads a group again whose bytes were away, and answers from memory while a thread waits for others.
   - A file replaced at the other PC has another `FileId`, one that grows keeps its own.
   - `StoreFiles::arrivals` changes when bytes came; `StoreFiles::link_error` says why the other PC is not reached.

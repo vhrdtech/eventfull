@@ -310,14 +310,7 @@ impl StoreFiles for RemoteStoreFiles {
 
     /// The blocks are asked for as those of a view of their own: a read asks later than they were, so it comes first.
     fn bring_soon(&self, path: &Path, range: Range<u64>) -> Option<Box<dyn Any + Send + Sync>> {
-        let name = self.0.name_of(path).ok()?;
-        // an error is no answer to anybody here: the read that needs the bytes meets it too, and tells it
-        let file = self.0.folder.file(&name, Reading::Wait(self.0.wait)).ok()?;
-        let view = self.0.folder.view();
-        let end = range.end.min(file.status().len);
-        file.ask(&view, range.start.min(end)..end).ok()?;
-        // the file with it: the blocks of a file nobody holds open are not fetched
-        Some(Box::new((file, view)))
+        self.file(path).ok()?.bring_soon(&[range])
     }
 
     fn name(&self) -> &'static str {
