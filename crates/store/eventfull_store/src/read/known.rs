@@ -5,7 +5,7 @@
 //!
 //! [ChainReader::verify_pieces]: super::ChainReader::verify_pieces
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ww_tape::index::{IndexEntry, STATE_TRACK_ID};
@@ -24,6 +24,9 @@ pub(crate) struct Known {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct KnownDefinitions(BTreeMap<ItemHash, Known>);
 
+/// Definitions of a piece looked up one by one at most: past it one lookup of all of them reads fewer blocks.
+pub(crate) const LOOKED_UP_MAX: usize = 64;
+
 /// The definitions in force at a piece's end, as [KnownDefinitions::at_end] finds them.
 #[derive(Debug, Default)]
 pub(crate) struct PieceDefinitions {
@@ -39,6 +42,35 @@ pub(crate) struct PieceDefinitions {
 }
 
 impl KnownDefinitions {
+    /// Read the few definitions in force at the end of piece `piece` of `t` that no piece read before named, each by its
+    /// hash, so that [Self::at_end] reads no other block of the piece. Nothing where they are many or one doesn't read:
+    /// [Self::at_end] then looks all of them up.
+    pub(crate) fn look_up_few<S: ByteSource + ?Sized>(
+        &mut self,
+        t: &TapeReader<&S>,
+        piece: usize,
+        entries: &[IndexEntry],
+    ) -> Result<(), ReadError<S::Error>> {
+        let states = entries.iter().filter(|e| e.kind == BlockKind::Records && e.track_id == STATE_TRACK_ID);
+        let definitions = states.filter_map(IndexEntry::state).filter(|s| s.slot.is_definition());
+        let newest: BTreeMap<Slot, ItemHash> = definitions.map(|s| (s.slot, s.hash)).collect();
+        let missing: BTreeSet<ItemHash> = newest.into_values().filter(|h| !self.0.contains_key(h)).collect();
+        if missing.len() > LOOKED_UP_MAX {
+            return Ok(());
+        }
+        for hash in missing {
+            let Some(found) = t.item_by_hash(piece, hash)?.item else {
+                return Ok(());
+            };
+            let known = Known {
+                tracks: tracks_defined(&found.item).into(),
+                item: found.item.into(),
+            };
+            self.0.insert(hash, known);
+        }
+        Ok(())
+    }
+
     /// The definitions in force at the end of piece `piece` of `t`, whose index entries `entries` holds in file
     /// order. Looked up by ww_tape ([TapeReader::definitions_at]) where a slot's newest record names a hash not read
     /// before; otherwise taken from those read, no block read. A lookup never fails on damage: what didn't read is

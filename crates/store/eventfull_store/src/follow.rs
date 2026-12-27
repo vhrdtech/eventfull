@@ -647,8 +647,10 @@ pub(crate) struct ProjectFollower {
     /// Closed runs whose chunks, logged items and state records the follow does not hold: taken from the project
     /// file's index when the run is reopened
     unread: BTreeSet<[u8; 32]>,
-    /// The model was started from the slots where the pieces held lack the first
+    /// The model was started from the slots where the pieces held lack the first, or are read from the newest
     seeded: bool,
+    /// An entry walked takes back one before those slots: the next look takes the model of the whole file
+    reaches: bool,
     /// Entries may be lost, not looked at yet: the first refresh looks always, a later one after a gap, an entry or
     /// block passed over, damage, or slots past the entries
     look: bool,
@@ -756,6 +758,7 @@ impl ProjectFollower {
             block: 0,
             unread: BTreeSet::new(),
             seeded: false,
+            reaches: false,
             look: true,
             looked_passed: 0,
             slots: None,
@@ -803,6 +806,10 @@ impl ProjectFollower {
             if matches!(self.home, PieceHome::Folder(_))
                 && let Some(model) = crate::project::model_held(self.project.through(), &self.path, self.project.project_id())?
             {
+                self.seed(model, out);
+            }
+            let from_tail = self.seed.as_ref().filter(|s| s.at.is_some()).and_then(|s| s.index.tail_start());
+            if let Some(model) = from_tail.map(|start| start.model.clone()) {
                 self.seed(model, out);
             }
             self.seeded = true;
@@ -874,8 +881,9 @@ impl ProjectFollower {
         if !self.look {
             return Ok(());
         }
-        let (changed, model) = self.project.read_lost(&self.path, seed.and_then(Seed::unchanged))?;
+        let (changed, model) = self.project.read_lost(&self.path, seed.and_then(Seed::unchanged), self.reaches)?;
         self.look = false;
+        self.reaches = false;
         self.looked_passed = self.passed;
         out.project |= changed;
         // a read of a file shorter than the walk's, one compacted meanwhile, is behind: the next refresh reads the new
@@ -991,6 +999,10 @@ impl ProjectFollower {
     /// those of the runs not closed there.
     fn take_seed(&mut self, seed: &mut Seed, at: u64, out: &mut Refreshed) -> Result<(), StoreError> {
         if !seed.shared_taken {
+            // the older pieces' blocks of definitions are left out of such an index, which holds them
+            for item in seed.index.is_tail().then(|| seed.index.older_definitions()).into_iter().flatten() {
+                self.definition(&item, false, out);
+            }
             let shared = seed.index.shared_before(at);
             ask_indexed((&seed.index, &seed.files), &shared)?;
             let took = self.take_indexed((&seed.index, &seed.files), &shared, Part::Shared, out);
@@ -1000,10 +1012,15 @@ impl ProjectFollower {
         let (open, closed): (Vec<_>, Vec<_>) = self.runs.iter().partition(|(_, r)| !r.closed);
         let open: BTreeSet<[u8; 32]> = open.into_iter().map(|(o, _)| o.0).collect();
         self.unread = closed.into_iter().map(|(o, _)| o.0).collect();
-        let (owned, unread) = seed.index.owned_before(&*seed.files.open(0)?, &open, at)?;
-        ask_indexed((&seed.index, &seed.files), &owned)?;
+        let index = if open.iter().all(|o| seed.index.tells_log_of(OwnerId(*o))) {
+            Arc::clone(&seed.index)
+        } else {
+            seed.index.whole(&seed.files.open(0)?)?
+        };
+        let (owned, unread) = index.owned_before(&*seed.files.open(0)?, &open, at)?;
+        ask_indexed((&index, &seed.files), &owned)?;
         self.passed += unread;
-        let took = self.take_indexed((&seed.index, &seed.files), &owned, Part::Data(&open), out);
+        let took = self.take_indexed((&index, &seed.files), &owned, Part::Data(&open), out);
         self.all_or_anew(took)?;
         // a run closed at the walk's start keeps no definitions: a reopen takes them from the index
         for f in self.runs.values_mut().filter(|f| f.closed) {
@@ -1097,6 +1114,7 @@ impl ProjectFollower {
             }
             let one = BTreeSet::from([owner.0]);
             for (files, index, before) in &indexed {
+                let index = &index.for_owner(&files.open(0)?, owner)?;
                 let (owned, unread) = index.owned_before(&*files.open(0)?, &one, *before)?;
                 self.passed += unread;
                 self.take_indexed((index, files), &owned, Part::Data(&one), out)?;
@@ -1201,7 +1219,7 @@ impl ProjectFollower {
         if let Some(owner) = own {
             if self.runs.contains_key(&owner) {
                 self.own_definition(owner, d, walked, out);
-            } else {
+            } else if RunId::from_tape(&owner).is_some() {
                 self.early.entry(owner).or_default().push(d);
             }
             return;
@@ -1255,6 +1273,10 @@ impl ProjectFollower {
         let at = match self.project.apply_followed(Tick(wall), &entry) {
             Ok(Some(at)) => at,
             Ok(None) => return,
+            Err(eventfull_core::Refusal::Missing(eventfull_core::Missing::BeforeSnapshot(_))) => {
+                (self.look, self.reaches) = (true, true);
+                return;
+            }
             Err(_) => {
                 self.passed += 1;
                 return;

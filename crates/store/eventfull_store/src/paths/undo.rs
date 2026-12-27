@@ -35,14 +35,13 @@ impl Store {
     /// The paths entry `at` changed, in the order of its edits; those of the edit it takes back or brings back for an undo, a
     /// redo or a revert. Empty for an entry that changes no path, and for one before the pieces held, whose call is not known.
     pub fn paths_changed_by(&self, at: EntryRef) -> Vec<String> {
-        self.inner.project.inner().with_model(|m| {
-            let mut call = m.call_of(at);
-            // an entry names one applied before it, so this ends
-            while let Some(of) = call.and_then(CallOwned::of) {
-                call = m.call_of(of);
-            }
-            let edits = call.map_or(&[][..], CallOwned::path_edits);
-            edits.iter().filter_map(PathEditOwned::path).map(str::to_owned).collect()
-        })
+        let project = self.inner.project.inner();
+        let mut call = project.ask_entry(at, |m| m.call_of(at).cloned());
+        // an entry names one applied before it, so this ends
+        while let Some(of) = call.as_ref().and_then(CallOwned::of) {
+            call = project.ask_entry(of, |m| m.call_of(of).cloned());
+        }
+        let edits = call.as_ref().map_or(&[][..], CallOwned::path_edits);
+        edits.iter().filter_map(PathEditOwned::path).map(str::to_owned).collect()
     }
 }

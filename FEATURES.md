@@ -919,8 +919,8 @@ checked against the code on 3 Dec 2026.
   - An open reads the newest slots before the newest piece holding entries and applies only the entries after them; a
     folder is read from that piece on. A piece opened alone shows the project as of its start. Pieces that carry no
     whole slots where the entries held start are refused (`Refused::StateNotHeld`).
-  - Undo stops at the snapshot: an undo, redo or revert of an entry before it is refused with
-    `Missing::BeforeSnapshot`.
+  - Undo stops at the snapshot in a folder: an undo, redo or revert of an entry before it is refused with
+    `Missing::BeforeSnapshot`. A project in one file holds every entry and reads those before (CORE-248).
   - Entries state their place, so an open to write says which are missing (`EntriesLost::missing`), and takes the
     state from the slots at the end (`from_slots`), which a poorer model would overwrite. A cut that already lost calls
     is not seen by an open: it reads the newest piece only.
@@ -1503,8 +1503,50 @@ checked against the code on 3 Dec 2026.
   - The blocks after a read are asked for only when it goes on where the last one ended: an opening reads the head of a file
     without the 8 MiB behind it. Inside `ReadView::read` a missing byte is `StoreError::Link` while the link is down.
   - An attachment's part that is away is not called damaged, and the same `BlobReader` gives it once it came.
-  - Open: an opening reads the ends of each closed run's stream files, one after another, for clocks only they define.
   - Open: how many bytes an opening fetches was not measured; its test allows 12 blocks of 256 KiB for one closed run.
+- ✅ **CORE-248 open-from-a-few-blocks**
+  - A project in one file opens from its newest piece where that carries the whole state with every run closed: the
+    entries, live logs and definitions of the pieces before are not read. Of those, an opening reads the index alone.
+  - The close of an open that wrote makes such a piece when that saves enough (a gather): it cuts, which carries the state's
+    slots, and puts every definition in force beside them. `ProjectOptions::gather` says when: 32 MiB passed over since the
+    last, and 4 times what it writes, so a file grows by a quarter at most. With a run open it does nothing.
+  - `ProjectFile::gather_at` does it for a project nothing writes, `ProjectFile::gather` for an open one. Both say when
+    nothing is gained and wait for no one. A project written before gains by either, or at its next close after a write.
+  - The entries before stay in the file. The first undo, redo, revert or `call_of` that needs one reads them all, once. In a
+    project open to read `undo_next` and `redo_next` read none: they say what the entries held give.
+  - An undo of an entry from before the gather makes the next opening read the whole file, until the next close gathers again.
+    When the writer dies before that close, a build without this feature shows the right state but names that undo as lost.
+  - Damage in entries, definitions and live logs of closed runs before the newest piece is told by the first read that touches
+    it and by the check (CORE-207), no longer by each opening. An opening that finds the newest piece not whole reads all.
+  - A closed run may hold items in its live log alone: closed by its entries, or its recovery refused some. A gather reads
+    each closed run's log and writes, for a run with nothing left in it, marks that say so. A run without these marks is
+    opened by the whole file's index and shows every item. The items stay where they are, once, under their numbers.
+  - A project with a log or definition that does not read is not gathered. A gather that fails at a close fails no close:
+    `ProjectFile::close_told` and `Store::close_told` tell what it did. What the user wrote and could not be written does.
+  - The entries are read with no lock held, on the thread that asks: 0.4 s for the project below. A failed read is
+    remembered for questions, and tried again by a call.
+  - `gather_at` finds the projects an overlay or a reference names as `Store::open` does, without a host's `Finder`.
+  - A series chunk whose head does not read counts in its layer's reach by its index entry, in a run still written too.
+  - A run's close defines the tracks of its stream files in the project file too, and a gather those of older runs: an
+    opening knows their clocks and opens no stream file. These definitions have an owner of their own, not the run. A close
+    writes them only in a file whose wire line knows owned clocks, so it shuts no older build out of a file by them.
+  - No saved type is new: a build of this wire line without this feature reads a gathered file as slowly as before, and
+    takes a closed run of it up again. It passes over the definitions of stream tracks in the project file.
+  - A 1.08 GB project of 1,001 closed runs, 10 stream files: an opening touches 90 blocks of 256 KiB, 23 MB, in one file.
+    Before it was 3,034 blocks, 795 MB, in 11 files. Every run opened: 264 blocks, 69 MB. The gather writes 14 MB in 2.5 s.
+  - Open: a project with a run open is read whole.
+  - Where: `eventfull_store/src/project/gather.rs`, `project/history.rs`, `project/stream_tracks.rs`,
+    `project/told_logs.rs`, `read/project_index/tail.rs`, `follow.rs`;
+    `eventfull_core/src/carry.rs` (`take_history`).
+  - Tested: `eventfull_store/tests/it/gather.rs`, `gather_logs.rs`.
+- 🐛 **CORE-249 long-log-in-a-closed-piece**
+  - A reader takes the chunks of a closed piece after all of its live log. A track that logged more than 131,072 items
+    (`LOG_ITEMS_MAX`) in one piece then counts as damaged, though its items are in chunks.
+  - Items are lost when such a piece was closed while its run was open, by a cut, and the writer then stopped: those logged
+    after the last chunk are not shown and not recovered, and nothing tells it. They stay in the file, readable.
+  - A writer killed with the piece still open loses none. Since v0.80.0, which took closed pieces' chunks by index pages.
+  - Known by the ignored test `a_long_log_whose_items_are_in_chunks_is_no_damage`. A closed run loses nothing by it.
+  - Where: `eventfull_store/src/livelog.rs` (`LogReader::record`), `read/refresh.rs` (`log_pages`).
 - 🚧 **CORE-250 many-runs-without-freeze**
   - A run's reader takes the typed items of every run in its project file. Each is looked up by hash (`ItemPlaces`), no longer compared
     with all before it. A catalogue over 1,000 closed runs takes 0.8 s, before 6.2 s.

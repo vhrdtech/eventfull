@@ -658,6 +658,8 @@ impl<P: PieceSources> ChainReader<P> {
             let file = if holds { r.sources.file(i) } else { None };
             let held = file.as_ref().map(crate::sources::PieceFile::hold);
             let index = indexes.get(i - first).and_then(Option::as_ref).filter(|_| mode == ReadMode::Prefix);
+            let whole = index.map(|index| whole_for(index, owner, || r.sources.file(i))).transpose()?.flatten();
+            let index = whole.as_ref().or(index);
             let found = match index.and_then(|index| Some((index, index.taken_by(owner)?))) {
                 Some((index, (infos, len, mut found))) => {
                     r.shared_pages.insert(i, index.pages());
@@ -1137,6 +1139,11 @@ impl<P: PieceSources> ChainReader<P> {
     /// Sources that didn't open or hold no tape ww_tape reads, by index, with why.
     pub fn unread(&self) -> &[(usize, StoreError)] {
         &self.unread
+    }
+
+    /// Why the first of [Self::unread] did not open, taken out of them.
+    pub(crate) fn take_unread(&mut self) -> Option<StoreError> {
+        (!self.unread.is_empty()).then(|| self.unread.remove(0).1)
     }
 
     /// The chain's sources.
@@ -2096,22 +2103,7 @@ where
         })
     };
     match found {
-        Ok((entries, pages, at)) => {
-            let (hashes, definitions): (Vec<ItemHash>, Vec<Arc<[u8]>>) = at.items.into_iter().map(|(h, k)| (h, k.item)).unzip();
-            Ok(Some(PieceFound {
-                entries,
-                pages,
-                definitions: definitions.into(),
-                hashes: hashes.into(),
-                passed: Arc::from([]),
-                wires: Wires::default(),
-                bundles: Arc::default(),
-                lost: at.lost.into(),
-                partial: at.partial,
-                check: at.check.into(),
-                logged: Arc::default(),
-            }))
-        }
+        Ok(found) => Ok(Some(PieceFound::of(found))),
         // the source failing is no fact of the piece: the read fails, and the next one reads it again
         Err(chunk_list::Found::Read(ww_tape::ReadError::Source(e))) => Err(source_err(e)),
         Err(chunk_list::Found::Definitions(e)) => Err(read_err(e)),
@@ -2131,6 +2123,18 @@ where
                 Ok(None)
             }
         }
+    }
+}
+
+/// The index of every block of `file`, where the newest piece doesn't tell of the log of `owner`'s run. None: `index` does.
+fn whole_for(
+    index: &Arc<project_index::ProjectIndex>,
+    owner: TrackOwner,
+    file: impl FnOnce() -> Option<Arc<crate::sources::PieceFile>>,
+) -> Result<Option<Arc<project_index::ProjectIndex>>, StoreError> {
+    match owner {
+        TrackOwner::Of(of) if !index.tells_log_of(of) => file().map(|file| index.whole(&file)).transpose(),
+        _ => Ok(None),
     }
 }
 
@@ -2162,6 +2166,24 @@ pub(crate) struct Taken<'a> {
 }
 
 impl PieceFound {
+    /// What is found of a piece's entries, pages and definitions, not classified yet.
+    fn of((entries, pages, at): chunk_list::FoundEntries) -> Self {
+        let (hashes, definitions): (Vec<ItemHash>, Vec<Arc<[u8]>>) = at.items.into_iter().map(|(h, k)| (h, k.item)).unzip();
+        Self {
+            entries,
+            pages,
+            definitions: definitions.into(),
+            hashes: hashes.into(),
+            passed: Arc::from([]),
+            wires: Wires::default(),
+            bundles: Arc::default(),
+            lost: at.lost.into(),
+            partial: at.partial,
+            check: at.check.into(),
+            logged: Arc::default(),
+        }
+    }
+
     /// Give `d` the definition `item` of hash `hash`, number `n` of [Self::definitions]; false for another owner's track
     /// or run item, which passes: read once for every reader of the file, nothing of it is decoded.
     fn give(&self, (n, item, hash): (usize, &[u8], &ItemHash), d: &mut Described) -> Result<bool, StoreError> {

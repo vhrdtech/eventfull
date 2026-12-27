@@ -47,6 +47,7 @@ use crate::sink::{MemTapes, RunTapes};
 use crate::sources::{OpenFiles, PieceFiles, PieceSources, open_files_over};
 use crate::sync::{Guarded, Shared};
 use crate::write::WallClock;
+pub use gather::{GatherOptions, Gathered, ProjectClosed};
 pub use memory::{
     MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_CHUNK_BYTES_MAX, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld, MemoryKept, WhenFull,
 };
@@ -112,6 +113,8 @@ pub struct ProjectOptions {
     /// ([ww_tape::IndexPolicy::state_entries_max]) or when asked ([ProjectFile::cut]). A long unattended recording
     /// sets a size, as [PROJECT_CUT_BYTES_DEFAULT], so an open after a stopped writer replays the last piece alone.
     pub cut: ww_tape::CutPolicy,
+    /// When a close gathers what the next opening needs in a new piece, so that it reads few places of a long file.
+    pub gather: GatherOptions,
     /// What each piece's index lists, and the most state entries a piece holds before the mux cuts it:
     /// [STATE_ENTRIES_DEFAULT] by default. Half of them is the most slots the project's state takes: past it a call that
     /// adds to the state is refused ([Refused::StateFull]).
@@ -191,6 +194,7 @@ impl ProjectOptions {
             wall: WallClock::System,
             mux: MuxOptions::default(),
             cut: ww_tape::CutPolicy::default(),
+            gather: GatherOptions::default(),
             index: ww_tape::IndexPolicy {
                 state_entries_max: STATE_ENTRIES_DEFAULT,
                 ..ww_tape::IndexPolicy::default()
@@ -274,6 +278,12 @@ struct Written {
     wire: eventfull_core::WireVersion,
     /// The blobs put in this open that no item named since: kept by a compact
     fresh: BTreeSet<eventfull_core::ContentHash>,
+    /// What the next opening reads of the file
+    tail: gather::Tail,
+    /// Tracks of runs closed before this open that only their stream files define
+    only_in_streams: stream_tracks::OnlyInStreams,
+    /// What is known of the entries before the slots the model started from
+    history: history::History,
 }
 
 /// An open project file, written by this process; see the [module docs](self). Its runs' writers share it.
@@ -312,6 +322,8 @@ pub(crate) struct ProjectInner {
     /// None in a project open to read
     tracks: Option<EntryTracks>,
     written: Mutex<Written>,
+    /// Held by who reads the entries before the slots ([history]), taken before the writer and the model
+    reading_history: Mutex<()>,
     /// Entries applied since the open, read without the model's lock
     version: std::sync::atomic::AtomicU64,
     /// Compacts made since the open ([compact])
@@ -713,6 +725,7 @@ impl ProjectFile {
     /// [ProjectFile::call] made by `actor` instead of the open's: a widget's edits under its own actor, an agent's
     /// through the host that writes the project. Its entry names `actor`, and so do the hook and the undo stack.
     pub fn call_as(&self, actor: Actor, call: CallOwned) -> Result<EntryRef, StoreError> {
+        self.inner.history_before(&call)?;
         self.inner.call_checked(actor, |_| Ok(call))
     }
 
@@ -727,6 +740,7 @@ impl ProjectFile {
         refuse: impl FnOnce(&CallOwned) -> Result<(), StoreError>,
     ) -> Result<EntryRef, StoreError> {
         let actor = actor.unwrap_or(self.inner.options.actor);
+        self.inner.history_before(&call)?;
         self.inner.call_picked(actor, names, |_, _| refuse(&call).map(|()| call))?
     }
 
@@ -763,6 +777,8 @@ impl ProjectFile {
 
     /// [ProjectFile::undo] of `actor`'s newest edit, made by `actor`.
     pub fn undo_as(&self, actor: Actor) -> Result<EntryRef, StoreError> {
+        // the entries before the slots of the open are read first when none held is to undo
+        self.inner.history_unless(|m| m.undo_next(actor.id))?;
         self.inner.call_checked(actor, |m| m.undo_next(actor.id).ok_or(Refused::NothingToUndo))
     }
 
@@ -774,6 +790,7 @@ impl ProjectFile {
 
     /// [ProjectFile::redo] of `actor`'s newest undo, made by `actor`.
     pub fn redo_as(&self, actor: Actor) -> Result<EntryRef, StoreError> {
+        self.inner.history_unless(|m| m.redo_next(actor.id))?;
         self.inner.call_checked(actor, |m| m.redo_next(actor.id).ok_or(Refused::NothingToRedo))
     }
 
@@ -784,7 +801,7 @@ impl ProjectFile {
 
     /// The undo [ProjectFile::undo_as] would make now for `actor`.
     pub fn undo_next_of(&self, actor: Actor) -> Option<CallOwned> {
-        self.inner.lock().model.undo_next(actor.id)
+        self.inner.ask_history(|m| m.undo_next(actor.id))
     }
 
     /// The redo [ProjectFile::redo] would make now, naming the undo it takes back; none when there is none.
@@ -794,18 +811,18 @@ impl ProjectFile {
 
     /// The redo [ProjectFile::redo_as] would make now for `actor`.
     pub fn redo_next_of(&self, actor: Actor) -> Option<CallOwned> {
-        self.inner.lock().model.redo_next(actor.id)
+        self.inner.ask_history(|m| m.redo_next(actor.id))
     }
 
     /// The actor who made entry `at` ([ProjectModel::actor_of]).
     pub fn actor_of(&self, at: EntryRef) -> Option<eventfull_core::ActorId> {
-        self.inner.lock().model.actor_of(at)
+        self.inner.ask_entry(at, |m| m.actor_of(at))
     }
 
     /// The wall time entry `at` was written at, Unix nanoseconds ([ENTRY_CLOCK]); none for an entry the project doesn't
     /// hold ([ProjectModel::wall_of]).
     pub fn wall_of(&self, at: EntryRef) -> Option<Tick> {
-        self.inner.lock().model.wall_of(at)
+        self.inner.ask_entry(at, |m| m.wall_of(at))
     }
 
     /// The entry in force that took user item `id` away, which a revert takes back ([ProjectModel::item_gone_by]).
@@ -815,7 +832,7 @@ impl ProjectFile {
 
     /// The call entry `at` made; none for an entry the project doesn't hold.
     pub fn call_of(&self, at: EntryRef) -> Option<CallOwned> {
-        self.inner.lock().model.call_of(at).cloned()
+        self.inner.ask_entry(at, |m| m.call_of(at).cloned())
     }
 
     /// The version of user item `id`: the entry in force that last put it ([ProjectModel::item_version]). An edit
@@ -883,8 +900,15 @@ impl ProjectFile {
     /// whose writer is still held is closed, or aborted when a handle of one of its tracks is out; its writer and
     /// every other handle of the project refuse their next call ([Refused::ProjectClosed]). An open that wrote nothing
     /// leaves the file's bytes as they were, except a last piece a stopped writer left unclosed, which it closes.
+    ///
+    /// A gather at the close ([ProjectOptions::gather]) that fails fails no close; [Self::close_told] tells of it.
     pub fn close(self) -> Result<(), StoreError> {
-        self.inner.close()
+        self.close_told().map(drop)
+    }
+
+    /// [Self::close], telling what the gather at the close did.
+    pub fn close_told(self) -> Result<ProjectClosed, StoreError> {
+        self.inner.close_told()
     }
 }
 
@@ -1006,7 +1030,17 @@ impl ProjectInner {
         read: ModelRead,
         (base, resolver): (Option<ProjectId>, Option<Arc<dyn Resolve>>),
     ) -> Result<Self, StoreError> {
-        let ModelRead { project: read, model, lost, known, newest, hole, wire } = read;
+        let ModelRead {
+            project: read,
+            model,
+            lost,
+            known,
+            newest,
+            hole,
+            wire,
+            gain,
+            only_in_streams,
+        } = read;
         if read != id {
             return Err(StoreError::Refused(Refused::NotAProject));
         }
@@ -1015,6 +1049,11 @@ impl ProjectInner {
         }
         check_offered(&model, base, resolver.is_some())?;
         let mut project = Self::start(home, id, options, mux, (model, known.unwrap_or_default(), wire))?;
+        {
+            let mut w = project.lock();
+            w.tail = gain.map_or_else(Default::default, |g| g.tail);
+            w.only_in_streams = only_in_streams;
+        }
         project.lost = Mutex::new(Arc::new(lost));
         project.newest = newest;
         project.resolver = resolver;
@@ -1053,7 +1092,11 @@ impl ProjectInner {
                 slots: None,
                 wire: eventfull_core::VERSION,
                 fresh: BTreeSet::new(),
+                tail: gather::Tail::default(),
+                only_in_streams: stream_tracks::OnlyInStreams::new(),
+                history: history::History::default(),
             }),
+            reading_history: Mutex::default(),
             version: std::sync::atomic::AtomicU64::new(0),
             compacts: std::sync::atomic::AtomicU64::new(0),
             lost: Mutex::default(),
@@ -1127,25 +1170,34 @@ impl ProjectInner {
 
     /// The project file read as an open to write reads it, nothing written: what it passes over is
     /// [ProjectFile::lost] from now on. Whether that changed, and the model the read made when anything is lost.
-    /// The entries are taken from `held`, the project file and its index, when it is given: read just now.
+    /// The entries are taken from `held`, the project file and its index, when it is given: read just now. The model is
+    /// given too when it is `wanted`.
     pub(crate) fn read_lost(
         &self,
         path: &Path,
         held: Option<(&PieceFiles, &Arc<ProjectIndex>)>,
+        wanted: bool,
     ) -> Result<(bool, Option<ProjectModel>), StoreError> {
         // a project the entries name and that isn't found is the walk's to say
         let resolver = self.resolver.as_deref();
         let read = match held {
             Some((files, index)) => {
-                let pieces = crate::sources::ProjectPieces::File(files.clone());
-                let indexes = [Some(Arc::clone(index))];
-                let r = ChainReader::open_indexed(pieces, ReadMode::Prefix, TrackOwner::Entries, &indexes)?;
-                away::whole(|| read_chain(&r, None, None, resolver, ReadFor::State))?
+                let read = |index: &Arc<ProjectIndex>| {
+                    let pieces = crate::sources::ProjectPieces::File(files.clone());
+                    let r = ChainReader::open_indexed(pieces, ReadMode::Prefix, TrackOwner::Entries, &[Some(Arc::clone(index))])?;
+                    away::whole(|| read_chain(&r, index.tail_start().cloned(), None, resolver, ReadFor::State))
+                };
+                let first = read(index)?;
+                if index.is_tail() && first.as_ref().is_none_or(|(r, _)| !r.lost.is_empty()) {
+                    read(&index.whole(&files.open(0)?)?)?
+                } else {
+                    first
+                }
             }
             None => read_entries(path, None, resolver, ReadFor::State, &open_files_over(&self.files))?,
         };
         let (model, lost) = read.map_or((None, EntriesLost::default()), |(r, _)| (Some(r.model), r.lost));
-        let any = !lost.is_empty();
+        let any = wanted || !lost.is_empty();
         let mut held = self.lost.held("no panic holds what the read passed over");
         let changed = **held != lost;
         if changed {
@@ -1212,7 +1264,11 @@ impl ProjectInner {
                 slots: Some(slots),
                 wire,
                 fresh: BTreeSet::new(),
+                tail: gather::Tail::default(),
+                only_in_streams: stream_tracks::OnlyInStreams::new(),
+                history: history::History::default(),
             }),
+            reading_history: Mutex::default(),
             version: std::sync::atomic::AtomicU64::new(0),
             compacts: std::sync::atomic::AtomicU64::new(0),
             lost: Mutex::default(),
@@ -1418,6 +1474,7 @@ impl ProjectInner {
     /// changes and writes nothing. The first call of an open writes the open's
     /// [Opened](eventfull_core::Call::Opened) entry before it.
     pub(crate) fn call(&self, call: CallOwned) -> Result<EntryRef, StoreError> {
+        self.history_before(&call)?;
         // held until the entry is placed: a close waits for it
         let mux = self.mux()?;
         let mut w = self.lock();
@@ -1449,6 +1506,7 @@ impl ProjectInner {
             CallOwned::PutBlob(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "Store::put_attachment" })),
             _ => {}
         }
+        self.history_for(mux, w, &call)?;
         w.model.check_attachments(&call).map_err(StoreError::Project)?;
         let copies = self.attachments_to_copy(mux, w, actor, &call)?;
         if copies.is_empty() {
@@ -1533,6 +1591,11 @@ impl ProjectInner {
         self.state_wire(mux, &mut self.lock(), eventfull_core::WIRE_OF_OWNED_CLOCKS)
     }
 
+    /// Whether the file states that wire already, so that definitions of owned clocks shut no build out that reads it now.
+    pub(crate) fn states_owned_clocks(&self) -> bool {
+        self.lock().wire >= eventfull_core::WIRE_OF_OWNED_CLOCKS
+    }
+
     /// Begin run `run`: check its [Began](eventfull_core::Call::Began) entry as the model would, with nothing written,
     /// then let `put` send the run's describe items, its record among them, and write the entry after them. Every run
     /// the file names has its record there: a kill before the entry leaves describe items no entry names, never read.
@@ -1600,22 +1663,36 @@ impl ProjectInner {
     pub(crate) fn cut(&self, before: impl FnOnce(&TapeMux<RunTapes>) -> Result<(), StoreError>) -> Result<(), StoreError> {
         let mux = self.mux()?;
         let mut w = self.lock();
-        let w = &mut *w;
         before(&mux)?;
+        self.cut_locked(&mux, &mut w, |_| Ok(()))?;
+        if w.slots.is_some() {
+            // the undo history ends with a cut that was asked for, for as long as this open lasts
+            w.model = w.model.compacted();
+            w.history = history::History::Ended;
+        }
+        Ok(())
+    }
+
+    /// Cut under the model's lock, `after` putting into the next piece what is to stand before its first entry. The model
+    /// keeps its entries.
+    fn cut_locked(
+        &self,
+        mux: &TapeMux<RunTapes>,
+        w: &mut Written,
+        after: impl FnOnce(&TapeMux<RunTapes>) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
         let label = mux.with_store(|tapes| tapes.label().map(str::to_owned)).map_err(StoreError::Mux)?;
         if !w.opened {
             // the open's Opened entry goes in the piece cut, so the next one starts with its cut entry
-            self.write_opened(&mux, w)?;
+            self.write_opened(mux, w)?;
         }
         if let Some(slots) = w.slots.as_mut() {
             slots.catch_up(&w.model)?;
         }
         mux.cut().map_err(StoreError::Mux)?;
-        if w.slots.is_some() {
-            w.model = w.model.compacted();
-        }
+        after(mux)?;
         let cut = CallOwned::PieceCut(eventfull_core::PieceCutOwned { label });
-        self.write(&mux, w, self.options.actor, cut.into())?;
+        self.write(mux, w, self.options.actor, cut.into())?;
         Ok(())
     }
 
@@ -1666,6 +1743,7 @@ impl ProjectInner {
         }
         // the entry stands: what fails from here on takes back neither it nor what is told of it
         w.wrote = true;
+        w.note_reach(&entry.call);
         self.path_watches.tell(&w.model, at, &entry.inverse);
         self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
         self.paths_need(&w.model, &entry.call)?;
@@ -1814,8 +1892,20 @@ impl ProjectInner {
         writers.iter().filter_map(std::sync::Weak::upgrade).any(|shared| shared.id == run)
     }
 
+    /// Whether a writer of a run is held in this process and not closed, whatever the project's entries say of the run.
+    pub(crate) fn has_open_writer(&self) -> bool {
+        let writers = self.writers.held("no panic holds the project's list of writers");
+        let open = |w: Arc<crate::write::Shared>| !w.closed.load(std::sync::atomic::Ordering::Acquire);
+        writers.iter().filter_map(std::sync::Weak::upgrade).any(open)
+    }
+
     /// Close the project, see [ProjectFile::close]. A second close does nothing.
     pub(crate) fn close(&self) -> Result<(), StoreError> {
+        self.close_told().map(drop)
+    }
+
+    /// [Self::close], telling what the gather at it did.
+    pub(crate) fn close_told(&self) -> Result<ProjectClosed, StoreError> {
         let writers: Vec<_> = std::mem::take(&mut *self.writers.held("no panic holds the project's list of writers"));
         let mut first_error = None;
         for shared in writers.iter().filter_map(std::sync::Weak::upgrade) {
@@ -1823,12 +1913,13 @@ impl ProjectInner {
                 first_error.get_or_insert(e);
             }
         }
-        let mux = self.mux.writing("no panic holds the project's writer").take();
-        if let Some(mux) = mux {
-            mux.close().map(drop).map_err(StoreError::Mux)?;
-        }
+        let gathered = if first_error.is_some() {
+            self.end_mux().map(|()| None)
+        } else {
+            self.gather_and_end()
+        }?;
         self.release_spill()?;
-        first_error.map_or(Ok(()), Err)
+        first_error.map_or(Ok(ProjectClosed { gathered }), Err)
     }
 
     /// Let go of the file a memory project spilled to, its writer gone: it opens as a project file now, though a
@@ -2012,6 +2103,10 @@ pub(crate) struct ModelRead {
     hole: Option<u64>,
     /// The wire version its project track states
     wire: Option<eventfull_core::WireVersion>,
+    /// What a gather would gain the next opening of a project in one file; None for another
+    gain: Option<gather::Gain>,
+    /// For an open to write a project in one file: the tracks that only stream files define
+    only_in_streams: stream_tracks::OnlyInStreams,
 }
 
 /// What an open does with the entries it reads.
@@ -2026,7 +2121,7 @@ pub(crate) enum ReadFor {
 /// A reader of the entries of the project in folder `path`, of id `project`, from its newest piece holding one, with
 /// where an open starts there: the pieces before it are not read, the slots stand for them (CORE-165). None for a
 /// project in one file, and where that piece can't start from whole slots: then the whole chain is read.
-fn newest_entries(path: &Path, project: ProjectId, open: &Arc<OpenFiles>) -> Result<Option<(HeldEntries, state::Start)>, StoreError> {
+fn newest_entries(path: &Path, project: ProjectId, open: &Arc<OpenFiles>) -> Result<Option<(HeldEntries, Start)>, StoreError> {
     use crate::sources::{FolderChain, ProjectPieces};
     if !open.through().is_dir(path) {
         return Ok(None);
@@ -2054,7 +2149,7 @@ fn newest_entries(path: &Path, project: ProjectId, open: &Arc<OpenFiles>) -> Res
 /// A reader of the entries of the project at `path` and where an open starts in them: from the newest piece of a
 /// folder holding one when its slots are whole, else the whole chain, the start then still to find. The files are opened
 /// through `open`.
-fn entries_reader(path: &Path, open: &Arc<OpenFiles>) -> Result<(HeldEntries, Option<state::Start>), StoreError> {
+fn entries_reader(path: &Path, open: &Arc<OpenFiles>) -> Result<(HeldEntries, Option<Start>), StoreError> {
     let newest = if open.through().is_dir(path) {
         newest_entries(path, file_project_in(&**open.through(), path)?, open)?
     } else {
@@ -2103,14 +2198,31 @@ fn read_entries(
         None
     };
     // an entry that is away is not a lost one
-    let read = away::whole(|| read_chain(&held.reader, newest, given, resolver, read_for))?;
-    Ok(read.map(|(read, failed)| (ModelRead { newest: newest_piece, ..read }, failed)))
+    let newest = newest.or_else(|| held.index.as_ref()?.tail_start().cloned());
+    let mut read = away::whole(|| read_chain(&held.reader, newest, given, resolver, read_for))?;
+    let mut index = held.index.clone();
+    if let (Some(i), Some(file)) = (&held.index, &held.file)
+        && i.is_tail()
+        && read.as_ref().is_none_or(|(read, _)| !read.lost.is_empty())
+    {
+        // something at the tail doesn't check: the whole file says what
+        let whole = i.whole(file)?;
+        let r = entries_of(path, open, &whole)?;
+        read = away::whole(|| read_chain(&r, None, given, resolver, read_for))?;
+        index = Some(whole);
+    }
+    Ok(read.map(|(read, failed)| {
+        let gain = index.as_ref().and_then(|i| gather::Gain::of(i, &read));
+        let written_on = index.filter(|_| read_for == ReadFor::Writing && open.through().is_file_system());
+        let only_in_streams = written_on.map(|i| stream_tracks::only_in_streams(&i, &read)).unwrap_or_default();
+        (ModelRead { newest: newest_piece, gain, only_in_streams, ..read }, failed)
+    }))
 }
 
 /// [read_entries] of the pieces `r` reads, from `newest` where it is known where an open starts in them.
 fn read_chain(
     r: &ChainReader<crate::sources::ProjectPieces>,
-    newest: Option<state::Start>,
+    newest: Option<Start>,
     given: Option<ProjectId>,
     resolver: Option<&dyn Resolve>,
     read_for: ReadFor,
@@ -2135,15 +2247,23 @@ fn read_chain(
     };
     let start = match start {
         Some(s) => s,
-        None if r.holds_first_piece() => state::Start {
-            model: ProjectModel::new(id),
-            applied: 0,
-            order: 0,
-            next: BTreeMap::new(),
-        },
+        None if r.holds_first_piece() => Start::first(id),
         None => return Err(StoreError::Refused(Refused::StateNotHeld)),
     };
-    let mut read = replay(r, start, given, resolver)?;
+    let mut read = replay(r, (start, None), given, resolver)?;
+    // an entry that takes back one before the slots ([history]) needs them all
+    let reaches = |(_, why): &(Tick, LostEntry)| {
+        matches!(
+            why,
+            LostEntry::Refused(eventfull_core::Refusal::Missing(eventfull_core::Missing::BeforeSnapshot(_)))
+        )
+    };
+    if read.refused.iter().any(reaches) && r.holds_first_piece() {
+        let whole = replay(r, (Start::first(id), None), given, resolver)?;
+        if whole.refused.is_empty() && whole.missing.is_empty() {
+            read = whole;
+        }
+    }
     read.missed(state::applied_at_end(r)?);
     let mut lost = EntriesLost {
         damage: r.damage(),
@@ -2158,7 +2278,7 @@ fn read_chain(
     if (!lost.missing.is_empty() || !lost.refused.is_empty())
         && let Some(end) = state::end(r, id)?
     {
-        let again = replay(r, end, given, resolver)?;
+        let again = replay(r, (end, None), given, resolver)?;
         if again.missing.is_empty() && again.refused.is_empty() {
             (read.model, read.failed) = (again.model, again.failed);
             lost.from_slots = true;
@@ -2180,6 +2300,8 @@ fn read_chain(
             newest: None,
             hole,
             wire,
+            gain: None,
+            only_in_streams: stream_tracks::OnlyInStreams::new(),
         },
         read.failed,
     )))
@@ -2205,14 +2327,14 @@ impl Replayed {
     }
 }
 
-/// Apply the entries of the chain `r` from `start` on, in file order, to its model.
+/// Apply the entries of the chain `r` from `start` on, in file order, to its model: those before place `until` when given.
 fn replay(
     r: &ChainReader<crate::sources::ProjectPieces>,
-    start: state::Start,
+    (start, until): (Start, Option<u64>),
     given: Option<ProjectId>,
     resolver: Option<&dyn Resolve>,
 ) -> Result<Replayed, StoreError> {
-    let state::Start { model, applied, order, mut next } = start;
+    let Start { model, applied, order, mut next } = start;
     let mut read = Replayed {
         model,
         missing: Vec::new(),
@@ -2239,6 +2361,7 @@ fn replay(
         match entry.place {
             // taken by the slots
             Some(p) if p < applied => continue,
+            Some(p) if until.is_some_and(|until| p >= until) => break,
             None if applied > 0 => continue,
             Some(p) => {
                 if let Err(why) = read.model.check_place(p) {
@@ -2349,8 +2472,47 @@ pub(crate) fn entries_through(files: &Arc<dyn StoreFiles>, path: &Path) -> Resul
 fn entries_in(pieces: crate::sources::ProjectPieces) -> Result<ChainReader<crate::sources::ProjectPieces>, StoreError> {
     let only = only_file(&pieces);
     let _hold = only.as_ref().map(|f| f.hold());
-    let indexes = project_index::indexes_of(&pieces, false);
+    let mut indexes = project_index::indexes_of(&pieces, false);
+    if let (Some(file), [Some(index)]) = (&only, indexes.as_mut_slice()) {
+        *index = index.whole(file)?;
+    }
     ChainReader::open_indexed(pieces, ReadMode::Prefix, TrackOwner::Entries, &indexes)
+}
+
+/// A reader of the entries of the project file at `path`, opened through `open`, by its index `index`.
+fn entries_of(
+    path: &Path,
+    open: &Arc<OpenFiles>,
+    index: &Arc<ProjectIndex>,
+) -> Result<ChainReader<crate::sources::ProjectPieces>, StoreError> {
+    let pieces = pieces_through(path, Arc::clone(open))?;
+    ChainReader::open_indexed(pieces, ReadMode::Prefix, TrackOwner::Entries, &[Some(Arc::clone(index))])
+}
+
+/// Whether the entries of the chain `r` say all an opening needs, its older pieces' records left out: it starts from whole
+/// slots before the newest piece's first entry, with every run of the project closed there. The model it starts from.
+fn start_with_all_closed<P: PieceSources>(r: &ChainReader<P>) -> Result<Option<Start>, StoreError> {
+    let owner = r.piece_info(r.pieces().first()).and_then(crate::read::piece_owner);
+    let Some(id) = owner.and_then(|o| ProjectId::from_tape(&o)) else {
+        return Ok(None);
+    };
+    if r.entry_order().is_empty() {
+        return Ok(None);
+    }
+    let start = away::whole(|| state::start(r, id))?;
+    let closed = |m: &ProjectModel| m.state.runs.iter().all(|(run, r)| r.is_closed() || m.is_foreign(*run));
+    Ok(start.filter(|s| closed(&s.model)))
+}
+
+/// Where an opening from the newest piece starts, by the index `index` of the file `source`. None where it doesn't read: the
+/// whole file says why.
+pub(crate) fn tail_start<P: PieceSources>(source: P, index: &Arc<ProjectIndex>) -> Result<Option<Start>, StoreError> {
+    let read = ChainReader::open_indexed(source, ReadMode::Prefix, TrackOwner::Entries, &[Some(Arc::clone(index))]);
+    match read.and_then(|r| start_with_all_closed(&r)) {
+        Ok(start) => Ok(start),
+        Err(e) if e.is_away() => Err(e),
+        Err(_) => Ok(None),
+    }
 }
 
 /// The file of `pieces` when they are one file: held from its index on, a reader takes the blocks the index read.
@@ -2362,10 +2524,13 @@ fn only_file(pieces: &crate::sources::ProjectPieces) -> Option<Arc<crate::source
 /// file are read before it, in file order, and kept while it lives.
 struct HeldEntries {
     reader: ChainReader<crate::sources::ProjectPieces>,
+    /// The project's one file and its index
+    file: Option<Arc<crate::sources::PieceFile>>,
+    index: Option<Arc<ProjectIndex>>,
     _hold: Option<crate::file_hold::Hold>,
 }
 
-/// [entries_in] with the blocks of the state kept too.
+/// [entries_in] with the blocks of the state kept too, the entries of older pieces left out where the newest stands for them.
 fn entries_held(pieces: crate::sources::ProjectPieces) -> Result<HeldEntries, StoreError> {
     let only = only_file(&pieces);
     let hold = only.as_ref().map(|f| f.hold());
@@ -2374,7 +2539,8 @@ fn entries_held(pieces: crate::sources::ProjectPieces) -> Result<HeldEntries, St
         file.read_ahead(index.shared_blocks());
     }
     let reader = ChainReader::open_indexed(pieces, ReadMode::Prefix, TrackOwner::Entries, &indexes)?;
-    Ok(HeldEntries { reader, _hold: hold })
+    let index = indexes.into_iter().next().flatten().filter(|_| only.is_some());
+    Ok(HeldEntries { reader, file: only, index, _hold: hold })
 }
 
 /// The pieces of the project at `path`, read for its entries: its file, or the piece files of its folder held now.
@@ -2579,7 +2745,9 @@ pub(crate) mod attachments;
 pub(crate) mod blob_parts;
 mod bytes;
 pub(crate) mod compact;
+mod gather;
 mod held;
+mod history;
 pub mod hook;
 pub use compact::COMPACT_ADJUSTED;
 pub(crate) mod memory;
@@ -2587,12 +2755,15 @@ pub(crate) mod memory_tracks;
 mod pieces;
 pub(crate) mod state;
 pub use memory_tracks::MEMORY_TRACKS_BYTES_DEFAULT;
+pub(crate) use state::Start;
 pub(crate) use state::{head_applied, model_before, model_held, state_id};
 pub(crate) mod resume;
 pub(crate) mod run;
 mod run_file;
 pub(crate) mod shared_bound;
 pub(crate) mod spill;
+pub(crate) mod stream_tracks;
+pub(crate) mod told_logs;
 mod unsaved;
 pub use run_file::RunFile;
 #[cfg(test)]

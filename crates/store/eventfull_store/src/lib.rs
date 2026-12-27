@@ -129,10 +129,11 @@ pub use project::blob_parts::{BLOB_PART_BYTES, BlobReader, BlobWriter};
 pub use project::hook::{CallHook, HookVerdict};
 pub use project::memory::DroppedOf;
 pub use project::{
-    COMPACT_ADJUSTED, COPY_FIRST_PROCESS, CallMadeError, EntriesLost, LostEntry, MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN,
-    MEMORY_CHUNK_BYTES_MAX, MEMORY_PIECE_BYTES_MAX, MEMORY_TRACKS_BYTES_DEFAULT, MemoryBound, MemoryHeld, MemoryKept, Outlasts,
-    PROJECT_CUT_BYTES_DEFAULT, PRUNE_ADJUSTED, PUT_TRACKS_MAX, PieceListed, ProjectFile, ProjectLayout, ProjectOptions, RunFile, RunHole,
-    STATE_BYTES_CEILING, STATE_BYTES_DEFAULT, STATE_ENTRIES_DEFAULT, TrimLeft, Trimmed, WhenFull, is_store_clock,
+    COMPACT_ADJUSTED, COPY_FIRST_PROCESS, CallMadeError, EntriesLost, GatherOptions, Gathered, LostEntry, MEMORY_BYTES_DEFAULT,
+    MEMORY_BYTES_MIN, MEMORY_CHUNK_BYTES_MAX, MEMORY_PIECE_BYTES_MAX, MEMORY_TRACKS_BYTES_DEFAULT, MemoryBound, MemoryHeld, MemoryKept,
+    Outlasts, PROJECT_CUT_BYTES_DEFAULT, PRUNE_ADJUSTED, PUT_TRACKS_MAX, PieceListed, ProjectClosed, ProjectFile, ProjectLayout,
+    ProjectOptions, RunFile, RunHole, STATE_BYTES_CEILING, STATE_BYTES_DEFAULT, STATE_ENTRIES_DEFAULT, TrimLeft, Trimmed, WhenFull,
+    is_store_clock,
 };
 pub use read::project_index::PROJECT_INDEXES_MAX;
 pub use read::{

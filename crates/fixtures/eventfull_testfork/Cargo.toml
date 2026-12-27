@@ -1,6 +1,6 @@
 [package]
 name = "eventfull_testfork"
-description = "Tests only, the unsafe calls of tests: a child forked and held with the parent's descriptors (unix), a handle inherited unnamed (Windows)"
+description = "Tests only, the unsafe calls of tests: a child forked and held with the parent's descriptors, a limit on the size of files (unix), a handle inherited unnamed (Windows)"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true

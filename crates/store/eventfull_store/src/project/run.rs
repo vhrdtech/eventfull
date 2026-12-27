@@ -12,8 +12,7 @@ use eventfull_core::{CallOwned, RunId, TracksOwned};
 use eventfull_time::Clock;
 use shrink_wrap::prelude::*;
 use ww_tape::{
-    ChunkHead, ClockDefOwned, ClockNum, ClockSpec, ColumnSpec, Describe, ItemNum, OwnerId, Sample, SeriesGrid, TrackDef, TrackDefOwned,
-    TrackNum,
+    ChunkHead, ClockDefOwned, ClockNum, ClockSpec, ColumnSpec, Describe, ItemNum, OwnerId, Sample, SeriesGrid, TrackDefOwned, TrackNum,
 };
 use ww_tape::{DescribeError, InputError, WriteError};
 use ww_tape_mux::{CallError, ChunkSender, GridHandle, GridOptions, Leaves, MuxError, RecordsHandle, SampleLeaves, StateHandle, TapeMux};
@@ -416,11 +415,7 @@ impl ProjectRun {
     /// Define track `def` in the mux, its definition not put into the file yet.
     fn define_only(&self, def: &TrackDefOwned) -> Result<TrackNum, StoreError> {
         let clock = LogOut::clock(self, def.number.get(), def.clock.get())?;
-        let bytes = def.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-        let mut spec = TrackDef::from_ww_bytes(&bytes).map_err(StoreError::Encode)?.spec();
-        spec.clock = clock;
-        spec.owner = self.owner.0;
-        self.project.mux()?.define_track(spec).map_err(StoreError::Mux)
+        super::stream_tracks::define_owned(&*self.project.mux()?, def, clock, self.owner)
     }
 
     /// Define state track `def`, kept by the store for the run ([Self::define_unnumbered]), and its handle.
@@ -453,6 +448,27 @@ impl ProjectRun {
         log.flush(self, now)?;
         self.records.flush().map_err(StoreError::Mux)?;
         self.project.trim_memory()
+    }
+
+    /// Define tracks `defs`, each in a stream file of its own, in the project file too, with their clocks, as the run is
+    /// about to end: an opening knows their clocks without the stream files ([super::stream_tracks]). One the project's
+    /// writer refuses is left out, as the stream file says it: only a writer that stopped is an error.
+    pub(crate) fn define_streams(&self, defs: &[(TrackDefOwned, ClockDefOwned)]) -> Result<(), StoreError> {
+        if defs.is_empty() || !super::gather::has_room(&self.project.options, defs.len()) {
+            return Ok(());
+        }
+        let mux = self.project.mux()?;
+        // no reason to shut an older build out of a file it reads: a gather defines them there
+        if !self.project.states_owned_clocks() {
+            return Ok(());
+        }
+        for (def, clock) in defs {
+            let defined = ProjectInner::define_stream_track(&mux, self.run, def, clock);
+            if let Err(StoreError::Mux(e @ (MuxError::Closed | MuxError::Failed(_)))) = defined {
+                return Err(StoreError::Mux(e));
+            }
+        }
+        Ok(())
     }
 
     /// End the run's session in the project: its `facts` (an abort or a recovery, then the close) on its facts track,
@@ -534,7 +550,7 @@ impl LogOut for ProjectRun {
 }
 
 /// Clock `def` as ww_tape takes it, `owner`'s.
-fn clock_spec(def: &ClockDefOwned, owner: [u8; 32]) -> ClockSpec<'_> {
+pub(super) fn clock_spec(def: &ClockDefOwned, owner: [u8; 32]) -> ClockSpec<'_> {
     ClockSpec {
         key: def.key,
         rate: def.rate,

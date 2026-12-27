@@ -90,6 +90,13 @@ impl StoreError {
         matches!(self, Self::NotHere(_) | Self::Link(_))
     }
 
+    /// Whether an open to write was refused as another writer has the project open.
+    #[must_use]
+    pub fn is_locked(&self) -> bool {
+        let first: Option<&(dyn std::error::Error + 'static)> = Some(self);
+        std::iter::successors(first, |e| e.source()).any(|e| matches!(e.downcast_ref(), Some(ww_tape_fs::FsError::Locked(_))))
+    }
+
     /// Whether an open to write refused the project's newest piece for what lies past its last good end: damage, or a
     /// hole a power failure left before good blocks ([Outlasts::Process](crate::Outlasts::Process)). Nothing was
     /// changed. What lies before still reads, and a program that must go on begins another project.

@@ -28,12 +28,13 @@
 //! closed there ([ProjectIndex::owned_before]), their events pages read then.
 
 mod resume;
+mod tail;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 use std::sync::{Arc, LazyLock, Mutex};
 
-use eventfull_core::{ChainRef, TrackId};
+use eventfull_core::{ChainRef, RunId, TrackId};
 use shrink_wrap::prelude::*;
 use ww_tape::index::{IndexEntry, STATE_TRACK_ID};
 use ww_tape::{Block, BlockKind, ByteSource, DescribeOwned, ItemHash, OwnerId, PieceInfo, ReadError, RecordTrack, Slot, TapeReader};
@@ -46,7 +47,7 @@ use super::{
 use crate::describe::{Defined, Described, ItemOf, Logged, Passed, TrackOwner, Wires, item_of, tracks_defined_by};
 use crate::error::StoreError;
 use crate::files::away::whole;
-use crate::livelog::{LIVE_LOG_TRACK, LogStep, LogSteps, LoggedBlocks};
+use crate::livelog::{LIVE_LOG_TRACK, LogEnds, LogStep, LogSteps, LoggedBlocks};
 use crate::sources::{OpenFiles, PieceFile, PieceFiles, PieceSources};
 use crate::sync::Guarded;
 use crate::verdicts::PieceId;
@@ -79,6 +80,14 @@ pub(crate) struct ProjectIndex {
     from: Option<FollowFrom>,
     /// The pages of chunks and summaries its readers read
     pages: Arc<SharedPages>,
+    /// The record blocks of the pieces before the newest are left out ([tail])
+    is_tail: bool,
+    /// Where an opening starts by such an index: read once for all that ask
+    start: Option<crate::project::Start>,
+    /// Of a tail, the runs whose logs in the pieces before may hold items that no chunk does
+    untold: BTreeSet<[u8; 32]>,
+    /// The index with them, once asked for
+    whole: std::sync::OnceLock<Arc<Self>>,
 }
 
 /// Whether a reader of the pieces `infos` refuses none of them and takes them in this order.
@@ -125,6 +134,10 @@ struct Filed {
     tracks: BTreeMap<u32, Whose>,
     /// Whose each track id its definitions name is, every reader's where they name several owners
     ids: BTreeMap<u64, Whose>,
+    /// The tracks its definitions name that the live log holds records of, whose each is; empty as [Self::tracks]
+    logs: Vec<(Whose, u32, Logged)>,
+    /// A block holds records of a live log and others, so [PieceFound::logged] says nothing of it: of no writer of this crate
+    has_unstepped: bool,
     /// Positions in the entries of each owner's, in order
     by_owner: BTreeMap<[u8; 32], Vec<u32>>,
     /// Positions of the entries every reader takes, in order
@@ -189,9 +202,22 @@ enum Whose {
     Nobody,
 }
 
+/// About how many bytes the state of a run takes in memory.
+const RUN_BYTES: usize = 2 << 10;
+
 impl ProjectIndex {
-    /// Read the index of the project file or piece file `file`: its blocks in file order, each once.
+    /// Read the index of the project file or piece file `file`: from its newest piece where that stands for the pieces
+    /// before ([tail]), else whole.
     pub(crate) fn read_file(file: &Arc<PieceFile>) -> Result<Self, StoreError> {
+        let _hold = file.hold();
+        match Self::read_tail(file)? {
+            Some(index) => Ok(index),
+            None => Self::read_whole(file),
+        }
+    }
+
+    /// Read the index of every block of `file`, in file order, each once.
+    fn read_whole(file: &Arc<PieceFile>) -> Result<Self, StoreError> {
         let _hold = file.hold();
         Self::read_with(&**file, &|info, entries| file.read_ahead(opened_blocks(info, entries)))
     }
@@ -232,6 +258,10 @@ impl ProjectIndex {
             in_order,
             from,
             pages: Arc::default(),
+            is_tail: false,
+            start: None,
+            untold: BTreeSet::new(),
+            whole: std::sync::OnceLock::new(),
         })
     }
 
@@ -246,12 +276,24 @@ impl ProjectIndex {
 
     /// About how many bytes it holds.
     fn bytes(&self) -> usize {
-        self.pieces.iter().flatten().map(Filed::bytes).sum()
+        let whole = self.whole.get().map_or(0, |w| w.bytes());
+        let runs = self.start.as_ref().map_or(0, |s| s.model.state.runs.len());
+        self.pieces.iter().flatten().map(Filed::bytes).sum::<usize>() + whole + runs * RUN_BYTES
     }
 
     /// The pages of chunks and summaries read of the file, shared by its readers.
     pub(crate) fn pages(&self) -> Arc<SharedPages> {
         Arc::clone(&self.pages)
+    }
+
+    /// Where the live log of each track ends in the file; None where the index doesn't tell it of every block.
+    pub(crate) fn log_ends(&self) -> Option<LogEnds> {
+        let mut ends = LogEnds::default();
+        for piece in &self.pieces {
+            let piece = piece.as_ref().filter(|p| !p.has_unstepped && self.in_order)?;
+            piece.found.logged.values().flat_map(|steps| steps.iter()).for_each(|s| ends.take(s));
+        }
+        Some(ends)
     }
 
     /// The pieces as found.
@@ -348,21 +390,37 @@ impl ProjectIndex {
     }
 
     /// The definitions that say what clocks the run of `owner` has, and what it notes of itself, as a reader of its tracks
-    /// takes them, with the tracks that only their stream files define: each brings its clock from there. None where the
+    /// takes them, its tracks with stream files of their own as the project file defines them beside
+    /// ([stream_tracks](crate::project::stream_tracks)), and those that only their stream files define: each brings its clock from there. None where the
     /// index can't tell for such a reader: a file it may refuse or whose pieces it takes in another order, a run without
     /// a describe item, a definition that does not decode. The run is to be opened then.
     pub(crate) fn clocks_of(&self, owner: OwnerId) -> Option<(Described, Vec<TrackId>)> {
         if !self.in_order {
             return None;
         }
-        let d = self.says_of(owner, |p| matches!(p, None | Some(Passed::Clock { .. } | Passed::Run { describe: true, .. })))?;
-        let stream = |c: &ChainRef| if let ChainRef::Stream(t) = c { Some(*t) } else { None };
-        let mut elsewhere: Vec<TrackId> = d.manifest.keys().filter_map(stream).collect();
+        let mut d = self.says_of(owner, |p| matches!(p, None | Some(Passed::Clock { .. } | Passed::Run { describe: true, .. })))?;
+        let mut elsewhere = streams_of(&d);
         if !elsewhere.is_empty() {
             let here = self.tracks_of(owner);
             elsewhere.retain(|t| !here.contains(t));
         }
+        if let Some(run) = d.id.filter(|_| !elsewhere.is_empty()) {
+            self.take_beside(&mut d, run)?;
+            elsewhere.retain(|t| d.track_by_id(*t).is_none());
+        }
         (d.id.is_some() && d.refused().is_none()).then_some((d, elsewhere))
+    }
+
+    /// Take into `d`, what is known of run `run`, its tracks with stream files of their own that `d` does not define, as
+    /// the project file defines them beside ([stream_tracks](crate::project::stream_tracks)). None when a definition does
+    /// not decode.
+    pub(crate) fn take_beside(&self, d: &mut Described, run: RunId) -> Option<()> {
+        let beside = crate::project::stream_tracks::owner_of(run);
+        let told = self.says_of(beside, |p| matches!(p, None | Some(Passed::Clock { .. } | Passed::Track { .. })))?;
+        for track in streams_of(d) {
+            crate::parts::take_stream_def(d, track, &told).ok()?;
+        }
+        Some(())
     }
 
     /// The definitions a reader of `owner`'s tracks takes, those among them that `of` takes and that may say something of
@@ -553,6 +611,7 @@ impl Filed {
             matches!(passed, Some(Some(_))) || item.is_some_and(|item| says_of_clocks(item))
         };
         self.clocks_for_every = self.definitions.every.iter().copied().filter(of_clocks).collect();
+        self.logs = Vec::new();
         // a number this piece doesn't define may be one a reader holds from the piece before
         let (tracks, ids) = (std::mem::take(&mut self.tracks), std::mem::take(&mut self.ids));
         let of_number = |n: u32| tracks.contains_key(&n).then(|| numbers.tracks.get(&n).copied()).flatten().unwrap_or(Whose::Every);
@@ -568,6 +627,12 @@ impl Filed {
             self.puts.put(n, of_number(page.key.state_track));
         }
     }
+}
+
+/// The tracks that the manifest of `d` says have stream files of their own.
+fn streams_of(d: &Described) -> Vec<TrackId> {
+    let stream = |c: &ChainRef| if let ChainRef::Stream(t) = c { Some(*t) } else { None };
+    d.manifest.keys().filter_map(stream).collect()
 }
 
 /// Whether definition `record`, one of no single owner, may give a reader a clock: a clock or a map, or a declaration of
@@ -641,6 +706,8 @@ where
     let piece = piece_owner(info);
     // whose each track number is, by the definitions in force at the piece's end, as a reader holds them
     let mut tracks: BTreeMap<u32, Whose> = BTreeMap::new();
+    let mut logged_tracks = Vec::new();
+    let mut has_unstepped = false;
     // and each track id's, every reader's where two definitions name other owners
     let mut ids: BTreeMap<u64, Whose> = BTreeMap::new();
     for passed in found.passed.iter().flatten() {
@@ -654,6 +721,7 @@ where
     for t in defined {
         let whose = whose_track(t.owner, (t.number, t.entry), piece);
         tracks.insert(t.number, whose);
+        logged_tracks.extend(t.logged.map(|logged| (whose, t.number, logged)));
         for known in [ids.entry(t.id.0).or_insert(whose), numbers.tracks.entry(t.number).or_insert(whose)] {
             if *known != whose {
                 *known = Whose::Every;
@@ -700,6 +768,7 @@ where
                     Some(listed) if e.track_id == STATE_TRACK_ID && !found.lost.contains(&e.offset) => state_owners(listed, &of_track),
                     _ => {
                         let owners = block_owners(src, info, e, &found.lost, (&of_track, &logs), &mut buf)?;
+                        has_unstepped |= owners.steps.is_none() && owners.is_logged;
                         if let Some(steps) = owners.steps {
                             logged.insert(e.offset, steps);
                         }
@@ -730,6 +799,8 @@ where
         found,
         tracks,
         ids,
+        logs: logged_tracks,
+        has_unstepped,
         by_owner,
         every,
         shared,
@@ -753,7 +824,12 @@ fn block_owners<S: ByteSource + ?Sized>(
 where
     S::Error: core::fmt::Debug + Send + Sync + 'static,
 {
-    let every = BlockOwners { whose: vec![Whose::Every], shared: true, steps: None };
+    let every = BlockOwners {
+        whose: vec![Whose::Every],
+        shared: true,
+        steps: None,
+        is_logged: false,
+    };
     if lost.contains(&e.offset) {
         return Ok(every);
     }
@@ -769,10 +845,12 @@ where
     let mut whose = Vec::new();
     let mut shared = false;
     let mut steps = Some(LogSteps::default());
+    let mut is_logged = false;
     for r in block.records() {
         let Ok(r) = r else { return Ok(every) };
         match r.track {
             RecordTrack::Data(track) => {
+                is_logged |= logs.get(&track.get()).copied().flatten().is_some();
                 match (&mut steps, logs.get(&track.get()).copied().flatten()) {
                     // a record without a tick is no item to any reader
                     (Some(_), _) if r.at.is_none() => {}
@@ -788,7 +866,8 @@ where
             RecordTrack::Definitions => shared = true,
         }
     }
-    Ok(BlockOwners { whose, shared, steps: steps.map(LogSteps::into_steps) })
+    let steps = steps.map(LogSteps::into_steps);
+    Ok(BlockOwners { whose, shared, steps, is_logged })
 }
 
 /// What [block_owners] tells of a block of records.
@@ -798,6 +877,8 @@ struct BlockOwners {
     shared: bool,
     /// What its records did to the live log; None for a block that doesn't read or holds a record of another kind
     steps: Option<Box<[LogStep]>>,
+    /// Whether it holds a record of a live log
+    is_logged: bool,
 }
 
 /// Whose the records of a block of state records are, by its index entries `listed`, one per record, as
@@ -863,12 +944,27 @@ pub(crate) fn kept(id: &PieceId, read: impl FnOnce() -> Result<ProjectIndex, Sto
         let index = Arc::clone(&index);
         kept.push_back((id.clone(), KeptIndex { index, bytes }));
     }
+    drop_past_max(&mut kept);
+    Ok(index)
+}
+
+/// Count what the kept index `index` holds again: it took more in.
+fn count_again(index: &Arc<ProjectIndex>) {
+    let bytes = index.bytes();
+    let mut kept = KEPT.held("no panic holds the project indexes");
+    if let Some((_, k)) = kept.iter_mut().find(|(_, k)| Arc::ptr_eq(&k.index, index)) {
+        k.bytes = bytes;
+        drop_past_max(&mut kept);
+    }
+}
+
+/// Let the least recently used indexes go past [PROJECT_INDEXES_MAX] and [PROJECT_INDEXES_BYTES_MAX].
+fn drop_past_max(kept: &mut Kept) {
     let mut bytes: usize = kept.iter().map(|(_, k)| k.bytes).sum();
     while kept.len() > PROJECT_INDEXES_MAX || (kept.len() > PROJECT_INDEXES_KEPT && bytes > PROJECT_INDEXES_BYTES_MAX) {
         let Some((_, gone)) = kept.pop_front() else { break };
         bytes -= gone.bytes;
     }
-    Ok(index)
 }
 
 /// The index of the project file at `path` as a reader of its runs takes it now, `newest` as of this moment; None where
@@ -1028,6 +1124,10 @@ mod tests {
             pieces: filed.into_iter().map(Some).collect(),
             from: None,
             pages: Arc::default(),
+            is_tail: false,
+            start: None,
+            untold: BTreeSet::new(),
+            whole: std::sync::OnceLock::new(),
         };
         for (owner, expected) in [(A, [vec![5, 6], vec![6], vec![5, 6]]), (B, [vec![7], vec![5, 7], vec![7]])] {
             let (_, _, given) = index.of(owner);

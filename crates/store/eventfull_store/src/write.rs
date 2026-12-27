@@ -359,7 +359,7 @@ fn remove_unread(path: &std::path::Path) -> Result<(), StoreError> {
 /// Refused when `hash` is not the ApiHash of `bytes`.
 ///
 /// One mux holds the bundles of all runs of a project by their hash: another run's types would be read by these bytes.
-fn check_bundle(hash: &[u8], bytes: &[u8]) -> Result<(), StoreError> {
+pub(crate) fn check_bundle(hash: &[u8], bytes: &[u8]) -> Result<(), StoreError> {
     if ww_self::signature::api_hash(bytes) == hash {
         Ok(())
     } else {
@@ -1451,6 +1451,10 @@ impl Shared {
             failed.of(core.write_log(&log));
         }
         failed.of(core.write_checkpoints(true));
+        // for an opening's sake alone: a definition that can't be made fails no close
+        if let Ok(defs) = core.describe.tracks_of(streams.keys()) {
+            failed.of(core.project.define_streams(&defs));
+        }
         let facts = how.facts_of(self.id, &self.options).into_iter().map(|e| e.call).collect();
         if let Err(e) = core.project.end(facts) {
             return Err(failed.take().unwrap_or(e));
@@ -2000,6 +2004,26 @@ mod tests {
             Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "host".into()).expect("a clock");
         w.add_clock(&clock).expect("clock");
         w
+    }
+
+    /// The definition of a stream file's track that the project's writer refuses is left out: an opening needs it for speed
+    /// alone. A writer that is gone is an error.
+    #[test]
+    fn a_refused_definition_of_a_stream_track_fails_no_close() {
+        let dir = tempfile::tempdir().expect("scratch");
+        let project = crate::ProjectFile::create(&dir.path().join("p.wwt"), crate::ProjectOptions::deterministic()).expect("created");
+        let w = begin(&project, &record(), RunOptions::deterministic(), None);
+        assert!(project.inner().states_owned_clocks(), "else nothing is defined");
+        let rate = Rate::new(Magnitude::pow10(9));
+        let clock = Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, rate, "host".into()).expect("a clock");
+        let clock = crate::describe::clock_to_tape(1, &clock);
+        let mut refused = track();
+        // out of the order of their names
+        refused.dimensions.insert(0, DimensionOwned { name: "z".into(), value: "a".into() });
+        let defs = [(refused, clock)];
+        w.shared.core().project.define_streams(&defs).expect("passed over");
+        project.close().expect("closed");
+        w.shared.core().project.define_streams(&defs).expect_err("the writer is gone");
     }
 
     /// A closed run of `run` in `project` holding `starts`; its id.

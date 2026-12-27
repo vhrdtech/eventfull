@@ -133,6 +133,7 @@ impl ProjectInner {
         let Some(tracks) = self.tracks else {
             return Err(StoreError::Refused(Refused::ReadOnly));
         };
+        self.hold_history()?;
         let mut writer = self.mux.writing("no panic holds the project's writer");
         let Some(mux) = writer.as_ref() else {
             return Err(StoreError::Refused(Refused::ProjectClosed));
@@ -150,8 +151,7 @@ impl ProjectInner {
         let hashes: Vec<_> = attachments.iter().map(|b| b.hash).collect();
         let drop_blobs = (!hashes.is_empty()).then_some(CallOwned::DropBlobs(DropBlobsOwned { hashes }));
         let calls = call.into_iter().chain(drop_blobs);
-        mux.flush().map_err(StoreError::Mux)?;
-        mux.sync().map_err(StoreError::Mux)?;
+        mux.flush().and_then(|()| mux.sync()).map_err(StoreError::Mux)?;
         let unsure = self.state_whole("a compact", path, unsure)?;
         let bytes_before = file_len(path)?;
         let (entries, made) = self.compact_entries(&mut model, tracks, !opened, calls)?;
@@ -582,7 +582,7 @@ impl Removed {
     fn new(runs: &[RunId]) -> Self {
         Self {
             runs: runs.iter().copied().collect(),
-            owners: runs.iter().map(|r| r.to_tape().0).collect(),
+            owners: runs.iter().flat_map(|r| [r.to_tape(), super::stream_tracks::owner_of(*r)]).map(|o| o.0).collect(),
             tracks: BTreeSet::new(),
             clocks: BTreeSet::new(),
             attachments: None,

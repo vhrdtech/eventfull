@@ -152,3 +152,27 @@ fn a_page_that_does_not_read_is_told_by_each_reader() {
         other.read(&bytes[..], &info, &page).expect_err("damage is never kept");
     }
 }
+
+/// An index kept of a gathered file counts the index of the whole file once a reader asked for it: the bound on the bytes
+/// kept holds for both.
+#[test]
+fn an_index_is_counted_again_with_the_whole_in_it() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let path = dir.path().join("p.wwt");
+    logged_project(&path, true);
+    let gather = crate::GatherOptions { bytes_min: exact_units::Bytes::new(0), times_min: 0 };
+    let options = crate::ProjectOptions { gather, ..crate::ProjectOptions::deterministic() };
+    assert_eq!(crate::ProjectFile::gather_at(&path, options).expect("gathered"), crate::Gathered::Done);
+    let files = PieceFiles::pinned(path, crate::sources::default_open_files()).expect("pinned");
+    let id = files.pinned_id(false).expect("the file's look");
+    let file = files.open(0).expect("open");
+    let index = kept(&id, || ProjectIndex::read_file(&file)).expect("the index");
+    let counted = || {
+        let kept = KEPT.held("no panic holds the project indexes");
+        kept.iter().find(|(_, k)| Arc::ptr_eq(&k.index, &index)).expect("kept").1.bytes
+    };
+    let before = counted();
+    let whole = index.whole(&file).expect("read");
+    assert!(!Arc::ptr_eq(&whole, &index), "the index is of the newest piece alone");
+    assert_eq!(counted(), before + whole.bytes());
+}
