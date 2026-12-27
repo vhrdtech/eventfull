@@ -20,11 +20,11 @@ use ve_theme::shows_focus;
 use super::head::shape_icon;
 use super::heads::LaneNote;
 use super::info_read::TrackInfo;
-use super::list::LaneBody;
 use crate::card::Card;
 use crate::frame::{Frame, PixelGrid};
 use crate::head::{HeadState, ICON_PX, LIGHT_PX};
 use crate::kept::Kept;
+use crate::lane::layout::LaneBody;
 use crate::surface::{Body, Layer, Surface};
 use crate::theme::{FAMILY_MONO_BOLD, Theme};
 

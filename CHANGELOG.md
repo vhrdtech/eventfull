@@ -16,6 +16,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `StoreOptions::files` takes a `StoreFiles`: a store reads its project through it, the file system by default (CORE-246).
 - `OpenFiles::over` and `Measure::over` take the same files; `Refused::NotWritable` refuses an open to write over others (CORE-246).
+- `small::SmallLane` and `lane::LaneReader`: the types of a lane outside the timeline; it draws nothing yet (TL-377).
 - `eventfull_export_video` writes frames and sound as an MP4 film in pure Rust, and `repair` finishes one after a crash (MOD-27).
 - `Movie` reads single frames of a film; `copy_with_mix` copies a film with one sound, its index first (MOD-27).
 - `Offscreen::next_frame`, `Offscreen::render_into` and `FrameRing` draw a film of a view, frame by frame (MOD-27).

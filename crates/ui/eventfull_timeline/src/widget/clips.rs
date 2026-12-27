@@ -20,7 +20,7 @@ use eventfull_view::series::{Channels, CursorReadout, Digits, DigitsFrom, Displa
 use eventfull_view::{LaneMap, TimeAxis};
 
 use super::pictures::Tiling;
-use super::reads::{LaneError, Readers};
+use crate::lane::reads::{LaneError, Readers};
 
 /// The clips of one lane a frame asks for: its track and its clips on the view's clock, in time order.
 pub(crate) type ClipAsk = (LaneTrack, Vec<ClipOn>);

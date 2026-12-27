@@ -13,10 +13,11 @@ use eventfull_view::status::LaneStatus;
 use super::expected::ExpectedLane;
 use super::heads::HeadRow;
 use super::layers;
-use super::list::{LaneBody, TrackWords};
+use super::list::TrackWords;
 use super::{Content, LaneId, split_across};
 use crate::cut::Cut;
 use crate::head::{self, Buttons, ExtrasAt, HeadBadge, HeadChip, HeadGrid, HeadIcon, HeadState, LaneHead, Rail};
+use crate::lane::layout::LaneBody;
 use crate::lane_view::COMMENTS_VIEW;
 use crate::{events, heatmap, series};
 

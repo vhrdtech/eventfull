@@ -15,7 +15,8 @@ use eventfull_view::{TimeAxis, ViewState};
 
 use super::Timeline;
 use super::hover::NoDataHit;
-use super::list::{JumpAsk, LaneBody};
+use super::list::JumpAsk;
+use crate::lane::layout::LaneBody;
 
 /// What the event before a point where nothing happened is called: both distances fit on one line of a card.
 const LAST: &str = "the last";

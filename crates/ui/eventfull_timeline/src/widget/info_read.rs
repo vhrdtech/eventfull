@@ -16,13 +16,12 @@ use eventfull_view::inspect::time::TimeFacts;
 use eventfull_view::inspect::type_tree::{SavedType, TypeTree};
 use eventfull_view::known_types::KnownTypes;
 use eventfull_view::lineage::Lineage;
-use eventfull_view::{IdleMode, Spans};
 use ww_tape::{ItemsOwned, TrackDefOwned};
 
-use super::glyphs::Glyphs;
-use super::list::{DecodersRef, LaneBody, Request, lay_out_alone};
-use super::reads::{Edge, LaneError, Readers, Runs};
 use crate::inspector::read::{Reader, Reading};
+use crate::lane::glyphs::Glyphs;
+use crate::lane::layout::{DecodersRef, LaneBody, LaneFrame, lay_out_alone};
+use crate::lane::reads::{Edge, LaneError, Readers, Runs};
 
 /// The size of the picture in an info window, in points.
 pub(crate) const PICTURE_PX: (f32, f32) = (432.0, 72.0);
@@ -182,7 +181,7 @@ fn read(store: &Store, tracks: &Tracks, shown: &TrackFacts, lineage: &Lineage, l
     let size = look.size;
     let decoders = look.decoders.clone();
     let picture = Picture::of(def, clock, &figures, f64::from(size.0)).map(|p| {
-        let body = lay_out(store, &mut readers, tracks, (shown, clock), (&p, edges, look));
+        let body = lay_out(store, &mut readers, tracks, (shown, clock), (&p, look));
         (p, body.unwrap_or_else(|e| LaneBody::Failed(Arc::new(e))))
     });
     let (measured, damage) = measure(store, &mut readers, facts, clock)?;
@@ -226,22 +225,17 @@ fn lay_out(
     readers: &mut Readers<'_>,
     tracks: &Tracks,
     (facts, clock): (&TrackFacts, &Clock),
-    (picture, edges, look): (&Picture, Vec<Edge>, Look),
+    (picture, look): (&Picture, Look),
 ) -> Result<LaneBody, LaneError> {
-    let request = Request {
-        edges,
-        along_px: f64::from(look.size.0),
+    let frame = LaneFrame {
         pixels_per_point: look.pixels_per_point,
-        labels: false,
-        font: (look.font.clone(), 0.0),
-        decoders: look.decoders,
-        ..Request::new(clock.clone(), picture.window, (Arc::new(Spans::default()), IdleMode::TrueTime))
+        ..LaneFrame::still(clock, &look.decoders, 0.0)
     };
     let mut glyphs = Glyphs::new();
     glyphs.use_font(&look.ctx, &look.font);
     let glyphs = RefCell::new(&mut glyphs);
     let width = |text: &str| Glyphs::text(&glyphs, &look.ctx, text);
-    lay_out_alone(store, readers, (&request, &picture.axis, tracks), (facts, look.size.1), &width)
+    lay_out_alone(store, readers, (frame, &picture.axis, tracks), (facts, look.size.1), &width)
 }
 
 /// The numbers of `facts`' track that its summaries and its items' times give, and what of a grid does not read. Damage

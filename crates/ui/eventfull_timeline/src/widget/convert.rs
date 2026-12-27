@@ -10,7 +10,7 @@ use eventfull_time::{ClockKey, TickSpan};
 use eventfull_view::events::EventLayers;
 use eventfull_view::{Selection, SelectionError};
 
-use super::reads::{LaneError, Readers};
+use crate::lane::reads::{LaneError, Readers};
 
 /// The form a selection is to take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

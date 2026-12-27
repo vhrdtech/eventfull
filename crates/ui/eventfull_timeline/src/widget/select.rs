@@ -17,7 +17,7 @@ use eventfull_view::{SELECTION_ITEMS_MAX, Selection, SelectionError, ViewState};
 use super::Timeline;
 use super::convert::{ConvertAsk, ConvertTo};
 use super::hovered::HoverAsk;
-use super::list::LaneBody;
+use crate::lane::layout::LaneBody;
 
 impl Timeline {
     /// Turns the view's selected items into one range over their tracks, once the layout has read their spans: a later

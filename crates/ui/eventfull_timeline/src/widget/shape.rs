@@ -23,9 +23,9 @@ use eventfull_view::shape::{Across, SelectTool, Shape, ShapePiece, meets_rect};
 use eventfull_view::{Orientation, SELECTION_ITEMS_MAX, Selection, Speed, TimeAxis, ViewState, WindowError};
 
 use super::heads::LaneAction;
-use super::list::LaneBody;
 use super::{Timeline, window};
 use crate::frame::{Frame, PixelGrid};
+use crate::lane::layout::LaneBody;
 use crate::theme::Theme;
 
 /// A host's entries in the selection's menu (TL-207), above the built-in ones; empty: none. Called while the menu is

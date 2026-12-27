@@ -15,8 +15,8 @@ use eventfull_store::{LaneTrack, LayerPlace, TrackFacts, Tracks};
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::{LaneEdges, LayoutOwned, Spans};
 
-use super::reads::{Reach, Runs};
-use super::routes::Routes;
+use crate::lane::reads::{Reach, Runs};
+use crate::lane::routes::Routes;
 
 /// The quiet stretches found last, and whether they are due again.
 #[derive(Debug, Default)]

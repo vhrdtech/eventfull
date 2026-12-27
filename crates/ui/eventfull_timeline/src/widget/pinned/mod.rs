@@ -36,10 +36,10 @@ use eventfull_view::{CardAct, Orientation, TimeAxis, ViewState};
 use self::items::{ItemList, Line, Read};
 use super::hover::Told;
 use super::hovered::{HoverAsk, Hovered};
-use super::list::LaneBody;
 use super::{Timeline, layers};
 use crate::card::{self, Card, items_text};
 use crate::cut::fit;
+use crate::lane::layout::LaneBody;
 use crate::theme::Theme;
 use crate::window;
 

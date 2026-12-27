@@ -12,8 +12,8 @@ use eventfull_view::series::Digits;
 use eventfull_view::{TimeAxis, Window};
 
 use super::list::{OwnAxis, OwnClock, Request};
-use super::reads::Readers;
-use super::routes::Routes;
+use crate::lane::reads::Readers;
+use crate::lane::routes::Routes;
 
 /// Items under the pointer: a mark of an event lane.
 #[derive(Debug, Clone, PartialEq)]

@@ -24,6 +24,8 @@ eventfull_spread = { workspace = true }
 eventfull_view = { workspace = true }
 # Ticks and tick spans of the window's markers, cursor and run (window)
 eventfull_time = { workspace = true }
+# How far back a small lane reaches (small)
+exact_units = { workspace = true }
 # The runs opened and the reads kept over them, owned together across frames (widget/list/mod.rs)
 self_cell = { workspace = true }
 # The time a frame's reads take, in a browser too (widget/list/mod.rs, xy)
@@ -51,7 +53,6 @@ eventfull_samples = { workspace = true }
 egui_kittest = { workspace = true, features = ["snapshot"] }
 # The harness on a CPU rasteriser (tests/ui/main.rs)
 eventfull_headless = { workspace = true }
-exact_units = { workspace = true }
 # The board of hover cards, cut from rendered frames (tests/ui/hover.rs)
 image = { workspace = true }
 # A saved layout read back (tests/ui/lane_fold.rs, head_strip.rs)

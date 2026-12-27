@@ -1,0 +1,11 @@
+//! One lane of a track: what it reads and how it is laid out. The [widget](crate::widget), a track's info window and a
+//! folded group's strips lay their lanes out here. [Small lanes](crate::small) read through a [LaneReader].
+
+pub(crate) mod glyphs;
+pub(crate) mod layout;
+mod number;
+mod reader;
+pub(crate) mod reads;
+pub(crate) mod routes;
+
+pub use reader::LaneReader;

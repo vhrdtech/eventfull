@@ -15,9 +15,9 @@ use eventfull_view::{GroupKeyOwned, LayoutOwned, Orientation, TimeAxis};
 use ve_theme::Tip;
 
 use super::lane_id::LaneId;
-use super::list::{LaneAsk, LaneBody};
 use super::{Content, edit};
 use crate::frame::{Frame, PixelGrid};
+use crate::lane::layout::{LaneAsk, LaneBody};
 use crate::surface::{Body, Layer, Surface};
 use crate::theme::Theme;
 use crate::window;

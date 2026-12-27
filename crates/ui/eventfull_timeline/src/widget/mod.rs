@@ -14,13 +14,12 @@
 mod applies;
 mod bar;
 mod calm;
-mod clips;
+pub(crate) mod clips;
 mod comments;
 mod convert;
 mod edit;
 mod expected;
 mod fold;
-mod glyphs;
 pub(crate) mod head;
 mod head_extras;
 mod head_facts;
@@ -38,20 +37,18 @@ mod lane_id;
 mod lane_menu;
 mod layers;
 mod lineage;
-mod list;
+pub(crate) mod list;
 mod motion;
 mod moved;
 mod no_data;
 mod organize;
 mod overview;
 mod pair;
-mod pictures;
+pub(crate) mod pictures;
 mod pinned;
 mod quiet;
-mod ranges;
-mod reads;
+pub(crate) mod ranges;
 mod request;
-mod routes;
 mod rows_note;
 mod select;
 mod settings;
@@ -92,6 +89,9 @@ use eventfull_view::{
 };
 
 use crate::inspector::Inspector;
+use crate::lane::layout::{DecodersRef, LaneAsk, LaneBody};
+use crate::lane::reads::Edge;
+pub use crate::lane::reads::LaneError;
 use applies::LaneKind;
 pub use comments::ThreadPart;
 pub use edit::{EditEvent, paint_drawing, paint_on_picture};
@@ -116,11 +116,9 @@ pub use lane_menu::{FOLD_LANE_LABEL, LaneActionControl, LaneActionGroup, LaneInp
 use layers::{Colours, Drawn, Part};
 pub use lineage::LinkDrawn;
 pub use list::BIN_BUILD_COST_PER_LIST;
-use list::{DrawList, JumpAsk, LaneAsk, LaneBody, ListLayout, Request};
+use list::{DrawList, JumpAsk, ListLayout, Request};
 pub use pair::PairOver;
 pub use pinned::{COPY_LABEL, GO_TO_LABEL, PINNED_CARDS_MAX, PINNED_WIDTH_PX_MAX, PastEdge, PinLine, PinnedAt, UNPIN_LABEL};
-use reads::Edge;
-pub use reads::LaneError;
 pub(crate) use settings::popover_open as settings_open;
 pub use settings::{
     FOLD_AGAIN_LABEL, FOLD_LANES_LABEL, FOLDED_LABEL, FOLDED_SIZE_LABEL, HEADS_CHOICE_LABEL, LINK_WINDOWS_LABEL, PAGE_LABEL,
@@ -898,7 +896,7 @@ impl Timeline {
     /// Decodes the items of event lanes by `decoders` from the next frame on: their labels, colour categories and
     /// tooltip lines. Until then, and without it, items show as text or hex.
     pub fn set_decoders(&mut self, decoders: Arc<Decoders>) {
-        self.request.decoders = list::DecodersRef(decoders);
+        self.request.decoders = DecodersRef(decoders);
     }
 
     /// The selected item, its track and ordinal: its packet row is outlined and grows its card (E14).
