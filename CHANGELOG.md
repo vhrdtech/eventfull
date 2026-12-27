@@ -14,6 +14,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `eventfull_export_video` writes frames and sound as an MP4 film in pure Rust, and `repair` finishes one after a crash (MOD-27).
+- `Movie` reads single frames of a film; `copy_with_mix` copies a film with one sound, its index first (MOD-27).
+- `Offscreen::next_frame`, `Offscreen::render_into` and `FrameRing` draw a film of a view, frame by frame (MOD-27).
+- `Pixels::copy_to` gives the rows of a picture without gaps (MOD-27).
 - `Container`, `ContainedCommand`, `Contained` and `ContainedJob` start any program of an app confined on Windows (MOD-5).
 - `grows_past` watches the memory of a program from outside; `EndReason::TooMuchMemory` ends a module by it on macOS (MOD-5).
 - `OpenPart::PlainDrives` and `OpenPart::Desktop` name drives without permissions, and the clipboard and screen on Windows (MOD-5).

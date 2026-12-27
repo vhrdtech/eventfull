@@ -1,5 +1,6 @@
 //! PNG: a view drawn off screen, read back and compressed.
 
+use std::collections::VecDeque;
 use std::io::Write;
 use std::ops::ControlFlow;
 use std::path::Path;
@@ -77,6 +78,8 @@ pub struct Offscreen {
     size: PictureSize,
     caption: String,
     passes: u32,
+    /// The passes the picture gets at least.
+    passes_min: u32,
     /// The textures egui freed with the last pass: its shapes may still show them.
     freed: Vec<TextureId>,
 }
@@ -106,7 +109,15 @@ impl Offscreen {
         let mut state = state.clone();
         state.renderer = Arc::new(RwLock::new(Renderer::new(&state.device, FORMAT, options)));
         state.target_format = FORMAT;
-        Ok(Self { ctx, state, size, caption, passes: 0, freed: Vec::new() })
+        Ok(Self {
+            ctx,
+            state,
+            size,
+            caption,
+            passes: 0,
+            passes_min: LAYOUT_PASSES_MIN,
+            freed: Vec::new(),
+        })
     }
 
     /// The context the view is laid out in, to set up what the app keeps in its own, such as its colours.
@@ -131,6 +142,14 @@ impl Offscreen {
     /// Before the first [Offscreen::layout].
     pub fn fonts(&self) -> FontDefinitions {
         self.ctx.fonts(|fonts| fonts.definitions().clone())
+    }
+
+    /// Goes on to the next frame of a film of the view: [Offscreen::layout] gives shapes again, and the frame has
+    /// [LAYOUT_PASSES_MAX] passes of its own. What the view keeps in its context stays.
+    pub fn next_frame(&mut self) {
+        self.passes = 0;
+        // its widgets have their places from the frame before
+        self.passes_min = 1;
     }
 
     /// Runs one pass of the view at `time` of the app: call it once a frame until it gives the shapes.
@@ -168,7 +187,7 @@ impl Offscreen {
             });
         });
         let shapes = self.take_textures(output);
-        if readiness == Readiness::Waiting || self.passes < LAYOUT_PASSES_MIN {
+        if readiness == Readiness::Waiting || self.passes < self.passes_min {
             self.prepare(shapes);
             return Ok(None);
         }
@@ -217,31 +236,34 @@ impl Offscreen {
 
     /// Draws `shapes` of the last pass over `ground`, or over nothing, and starts to read the picture back.
     pub fn render(&self, shapes: Vec<ClippedShape>, ground: Color32) -> Readback {
+        self.render_on(None, shapes, ground)
+    }
+
+    /// Draws a frame of a film as [Offscreen::render] does, on what an earlier frame of `ring` was drawn on.
+    ///
+    /// # Errors
+    ///
+    /// Gives `shapes` back when the ring has no room: take a frame out first.
+    pub fn render_into(&self, ring: &mut FrameRing, shapes: Vec<ClippedShape>, ground: Color32) -> Result<(), Vec<ClippedShape>> {
+        if !ring.has_room() {
+            return Err(shapes);
+        }
+        let surface = ring.free.pop().filter(|surface| surface.size == self.size.pixels());
+        ring.waiting.push_back(self.render_on(surface, shapes, ground));
+        Ok(())
+    }
+
+    /// Draws on `surface`, or on a new one.
+    fn render_on(&self, surface: Option<Surface>, shapes: Vec<ClippedShape>, ground: Color32) -> Readback {
         let RenderState { device, queue, renderer, .. } = &self.state;
         let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let [width, height] = self.size.pixels();
-        let extent = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("eventfull_export_picture"),
-            size: extent,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let row_bytes = self.size.row_bytes();
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("eventfull_export_picture"),
-            size: u64::from(row_bytes) * u64::from(height),
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let surface = surface.unwrap_or_else(|| Surface::new(device, self.size));
+        let Surface { texture, buffer, size: [width, height], row_bytes } = &surface;
+        let extent = texture.size();
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         let screen = ScreenDescriptor {
-            size_in_pixels: [width, height],
+            size_in_pixels: [*width, *height],
             pixels_per_point: self.size.scale(),
         };
         let jobs = self.ctx.tessellate(shapes, self.size.scale());
@@ -266,8 +288,8 @@ impl Offscreen {
                 .forget_lifetime();
             renderer.render(&mut pass, &jobs, &screen);
         }
-        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row_bytes), rows_per_image: None };
-        encoder.copy_texture_to_buffer(texture.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &buffer, layout }, extent);
+        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(*row_bytes), rows_per_image: None };
+        encoder.copy_texture_to_buffer(texture.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer, layout }, extent);
         commands.push(encoder.finish());
         queue.submit(commands);
         // Within the error scopes too: an error outside of them ends the app.
@@ -275,13 +297,108 @@ impl Offscreen {
         // A readback that was dropped has nobody who waits.
         buffer.map_async(wgpu::MapMode::Read, .., move |answer| drop(sender.send(answer)));
         let failures: Vec<Failure> = vec![Box::pin(validation.pop()), Box::pin(memory.pop())];
-        Readback {
-            device: device.clone(),
-            buffer,
-            size: [width, height],
-            row_bytes,
-            mapped,
-            failures,
+        Readback { device: device.clone(), surface, mapped, failures }
+    }
+}
+
+/// What a picture is drawn on, and the memory it is read back from.
+struct Surface {
+    texture: wgpu::Texture,
+    buffer: wgpu::Buffer,
+    size: [u32; 2],
+    row_bytes: u32,
+}
+
+impl Surface {
+    fn new(device: &wgpu::Device, size: PictureSize) -> Self {
+        let [width, height] = size.pixels();
+        let row_bytes = size.row_bytes();
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("eventfull_export_picture"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("eventfull_export_picture"),
+            size: u64::from(row_bytes) * u64::from(height),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self { texture, buffer, size: [width, height], row_bytes }
+    }
+}
+
+/// The most frames of a film on their way from the GPU at once: enough that it never waits for the reader.
+pub const RING_FRAMES_MAX: usize = 3;
+
+/// The frames of a film on their way from the GPU, the oldest first.
+///
+/// A frame is drawn where an earlier one was, once that is read: a film takes no new memory of the GPU for each frame.
+#[derive(Default)]
+pub struct FrameRing {
+    waiting: VecDeque<Readback>,
+    free: Vec<Surface>,
+}
+
+impl FrameRing {
+    /// A ring without frames.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether [Offscreen::render_into] takes a frame.
+    pub fn has_room(&self) -> bool {
+        self.waiting.len() < RING_FRAMES_MAX
+    }
+
+    /// Whether no frame is on its way.
+    pub fn is_empty(&self) -> bool {
+        self.waiting.is_empty()
+    }
+
+    /// Hands the oldest frame to `read` and gives what that gives; `None` while it is on its way. It never waits.
+    ///
+    /// # Errors
+    ///
+    /// When the GPU did not draw the frame or does not give it back. That frame is gone.
+    pub fn take<T>(&mut self, read: impl FnOnce(&Pixels) -> T) -> Result<Option<T>, PictureError> {
+        let Some(oldest) = self.waiting.front_mut() else {
+            return Ok(None);
+        };
+        let answer = match oldest.poll() {
+            Ok(None) => return Ok(None),
+            Ok(Some(pixels)) => Ok(Some(read(&pixels))),
+            Err(error) => Err(error),
+        };
+        if let Some(read) = self.waiting.pop_front()
+            && answer.is_ok()
+        {
+            read.surface.buffer.unmap();
+            self.free.push(read.surface);
+        }
+        answer
+    }
+
+    /// Lets the GPU go on for at most `patience`, or until what it was given is done: a thread of its own calls it when
+    /// [FrameRing::take] gave nothing. Never on the thread of a window.
+    ///
+    /// # Errors
+    ///
+    /// When the GPU is gone.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn wait(&self, patience: Duration) -> Result<(), PictureError> {
+        let Some(oldest) = self.waiting.front() else {
+            return Ok(());
+        };
+        let patience = wgpu::PollType::Wait { submission_index: None, timeout: Some(patience) };
+        match oldest.device.poll(patience) {
+            Ok(_) | Err(wgpu::PollError::Timeout) => Ok(()),
+            Err(error) => Err(PictureError::Poll(error)),
         }
     }
 }
@@ -325,9 +442,7 @@ type Failure = Pin<Box<dyn Future<Output = Option<wgpu::Error>>>>;
 /// A picture on its way from the GPU.
 pub struct Readback {
     device: wgpu::Device,
-    buffer: wgpu::Buffer,
-    size: [u32; 2],
-    row_bytes: u32,
+    surface: Surface,
     mapped: Receiver<Result<(), wgpu::BufferAsyncError>>,
     /// The errors of the drawing that did not answer yet.
     failures: Vec<Failure>,
@@ -362,10 +477,10 @@ impl Readback {
             Err(TryRecvError::Empty) => return Ok(None),
             Err(TryRecvError::Disconnected) => return Err(PictureError::Lost),
         }
-        let view = self.buffer.get_mapped_range(..).map_err(PictureError::Reach)?;
+        let view = self.surface.buffer.get_mapped_range(..).map_err(PictureError::Reach)?;
         Ok(Some(Pixels {
-            size: self.size,
-            row_bytes: self.row_bytes as usize,
+            size: self.surface.size,
+            row_bytes: self.surface.row_bytes as usize,
             bytes: Bytes::Mapped(view),
         }))
     }
@@ -403,6 +518,12 @@ impl Pixels {
         let [width, height] = self.size.map(|side| side as usize);
         let bytes: Vec<u8> = self.rows().flatten().copied().collect();
         egui::ColorImage::from_rgba_premultiplied([width, height], &bytes)
+    }
+
+    /// Puts its rows into `into` without gaps, in place of what is there: RGBA from the top, as a film takes them.
+    pub fn copy_to(&self, into: &mut Vec<u8>) {
+        into.clear();
+        self.rows().for_each(|row| into.extend_from_slice(row));
     }
 
     /// The rows from the top, each as long as the picture is wide.

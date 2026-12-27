@@ -10,6 +10,10 @@ numer = "numer"
 hda = "hda"
 # the format switch of Windows' tasklist
 FO = "FO"
+# the box of one track in an MP4 file
+trak = "trak"
+# the event of a video element in a browser
+seeked = "seeked"
 # the kernel's inheritable capabilities, CapInh in /proc/PID/status
 Inh = "Inh"
 # the extension of a Windows Explorer command file

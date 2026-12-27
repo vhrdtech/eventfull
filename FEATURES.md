@@ -81,6 +81,8 @@ checked against the code on 3 Dec 2026.
 | `eventfull_coverage` | Binary `eventfull-coverage`: line coverage of an lcov file per crate, as a Markdown table (not published). |
 | `eventfull_store_ops` | Tests only: a store's operations as data, a naive model, a check of a memory and a file store against it; the fuzz corpus. |
 | `eventfull_testalloc` | Tests only: a counting global allocator, per thread. |
+| `eventfull_film_trial` | Tests only: damaged and cut films, and the body of their fuzz target. |
+| `eventfull_export_video` | Frames and sound as an MP4 film, written as it grows, and single frames read back. |
 | `eventfull_testfork` | Tests only (unix): a child forked and held at a chosen point, to force the races a fork opens. |
 | `eventfull_benchmarks` | Benchmarks of time codecs, live append, store reads and lane rendering, with allocations per frame (binary, not published). |
 | `eventfull_headless` | egui_kittest harnesses on a CPU rasteriser, so a rendered picture is the same on every PC. |
@@ -5703,6 +5705,13 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - Where: `eventfull_show_api/src/`; the app's side is TL-375.
   - Tested: `eventfull_show_api/tests/it/`.
   - Open: no kit and no client for modules that are programs yet; `ShowModuleApi` is their contract.
+- ✅ **MOD-27 film-export**
+  - Frames and sound become an MP4 film with H.264 and AAC-LC in pure Rust. It grows on disk second by second, and `repair` finishes it after a crash.
+    Data sound and voice are mixed for players and kept as tracks of their own. `Movie` reads single frames, `copy_with_mix` makes a copy to send.
+  - `Offscreen::next_frame` and `FrameRing` draw the frames of a film of a view with one context and at most three textures.
+  - Where: `eventfull_export_video/src/`, `eventfull_export_picture/src/png.rs`.
+  - Tested: `eventfull_export_video/tests/it/` (read back by FFmpeg, Chromium and Firefox where the PC has them), fuzz target `film-damage` (`eventfull_film_trial`),
+    `eventfull_export_picture/tests/it/main.rs`.
 
 ## Block feed (`FEED`)
 

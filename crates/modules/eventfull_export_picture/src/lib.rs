@@ -10,6 +10,9 @@
 //! 3. For an SVG, [Drawing::new] turns the shapes into elements. What has no shape, such as a waveform the GPU draws, is
 //!    rendered as for a PNG and embedded; [Drawing::pictured] names it. [save_svg] writes the file.
 //!
+//! For a film, [Offscreen::next_frame] goes on after each frame, [Offscreen::render_into] draws into a [FrameRing] that
+//! uses its memory of the GPU again, and `eventfull_export_video` writes the frames.
+//!
 //! PNG follows the PNG Specification, Third Edition (W3C), SVG follows Scalable Vector Graphics 1.1, Second Edition
 //! (W3C).
 
@@ -17,7 +20,7 @@ mod png;
 mod shapes;
 mod svg;
 
-pub use crate::png::{LAYOUT_PASSES_MAX, Offscreen, Painted, Pixels, Readback, Readiness, save_png, write_png};
+pub use crate::png::{FrameRing, LAYOUT_PASSES_MAX, Offscreen, Painted, Pixels, RING_FRAMES_MAX, Readback, Readiness, save_png, write_png};
 pub use crate::shapes::{Drawing, PICTURE_REGIONS_MAX, Pictured, SVG_POINTS_MAX, SVG_SHAPES_MAX};
 pub use crate::svg::{MissingPixels, save_svg, write_svg};
 /// How a write is paced and stopped, and how it fails.
@@ -32,6 +35,7 @@ const _: () = {
     const fn sendable<T: Send>() {}
     sendable::<Offscreen>();
     sendable::<Readback>();
+    sendable::<FrameRing>();
     sendable::<Drawing>();
     sendable::<Pixels>();
 };

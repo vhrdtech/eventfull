@@ -1,0 +1,27 @@
+[package]
+name = "eventfull_export_video"
+description = "Frames and sound as an MP4 film that plays anywhere, written as it grows, and single frames read back from it"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+# H.264 in pure Rust, coding and decoding
+rusty_h264 = { workspace = true }
+# AAC-LC in pure Rust
+rusty_aac = { workspace = true }
+# the boxes of an MP4 file, without I/O
+shiguredo_mp4 = { workspace = true }
+
+[dev-dependencies]
+# counts what a film being made holds
+eventfull_testalloc = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

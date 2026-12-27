@@ -1,0 +1,60 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Plays the films of the test and tells what it saw</title>
+<script>
+// one line a film: its name, its length, its size, whether it played to its end, the colour of a point in two frames,
+// and the strength of the two tones in the sound a player takes
+const strength = (samples, rate, hertz) => {
+  let sine = 0, cosine = 0
+  for (let i = 0; i < rate; i++) {
+    const angle = 2 * Math.PI * hertz * i / rate
+    sine += samples[i] * Math.sin(angle)
+    cosine += samples[i] * Math.cos(angle)
+  }
+  return 2 * Math.hypot(sine, cosine) / rate
+}
+const event = (target, name) => new Promise((done, failed) => {
+  target.addEventListener(name, done, { once: true })
+  target.addEventListener('error', () => failed(target.error?.message ?? 'an error'), { once: true })
+})
+const look = async name => {
+  const bytes = await (await fetch(name)).arrayBuffer()
+  const video = document.createElement('video')
+  video.muted = true
+  const loaded = event(video, 'loadeddata')
+  video.src = URL.createObjectURL(new Blob([bytes], { type: 'video/mp4' }))
+  document.body.append(video)
+  await loaded
+  const canvas = document.createElement('canvas')
+  canvas.width = video.videoWidth
+  canvas.height = video.videoHeight
+  const brush = canvas.getContext('2d')
+  const points = []
+  // the block is at 140 in frame 30 and at 200 in frame 45; the film that still grows ends with frame 59
+  for (const [frame, x] of [[30, 140], [45, 200], [45, 140]]) {
+    const sought = event(video, 'seeked')
+    video.currentTime = (frame + 0.5) / 30
+    await sought
+    brush.drawImage(video, 0, 0)
+    points.push(brush.getImageData(x, 80, 1, 1).data.slice(0, 3).join(','))
+  }
+  const back = event(video, 'seeked')
+  video.currentTime = 0
+  await back
+  const ended = event(video, 'ended')
+  await video.play()
+  await ended
+  const context = new OfflineAudioContext(2, 48000, 48000)
+  const sound = await context.decodeAudioData(bytes)
+  const tones = [440, 1000].map(hertz => strength(sound.getChannelData(0), sound.sampleRate, hertz).toFixed(2))
+  return [name, video.duration.toFixed(2), `${video.videoWidth}x${video.videoHeight}`, 'ended', ...points, ...tones].join(' ')
+}
+addEventListener('load', async () => {
+  const said = []
+  for (const name of ['film.mp4', 'both.mp4', 'copy.mp4', 'growing.mp4']) {
+    said.push(await look(name).catch(error => `${name} failed: ${error}`))
+  }
+  await fetch('said', { method: 'POST', body: said.join('\n') })
+})
+</script>
+<body></body>

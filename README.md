@@ -89,6 +89,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_export_sound`](crates/modules/eventfull_export_sound) | modules | WAV and FLAC for the exports of eventfull: samples as they were recorded, with date and tags |
 | [`eventfull_export_text`](crates/modules/eventfull_export_text) | modules | CSV and tab-separated text for the exports of eventfull: a table as lines of cells, its facts above them |
 | [`eventfull_export_vcd`](crates/modules/eventfull_export_vcd) | modules | A value change dump for the exports of eventfull: the levels of digital signals for waveform viewers |
+| [`eventfull_export_video`](crates/modules/eventfull_export_video) | modules | Frames and sound as an MP4 film that plays anywhere, written as it grows, and single frames read back from it |
 | [`eventfull_export_xlsx`](crates/modules/eventfull_export_xlsx) | modules | XLSX for the exports of eventfull: a table as a sheet of numbers, its facts on a sheet of their own, streamed |
 | [`eventfull_module`](crates/modules/eventfull_module) | modules | The author's kit for modules of eventfull: a program that serves a contract on its input and output, and writes its shape file |
 | [`eventfull_module_client`](crates/modules/eventfull_module_client) | modules | A module of eventfull that is a program of its own, called by an app as one built in: started, each call with a limit, ended; for any contract |
@@ -117,6 +118,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_example_step`](crates/fixtures/eventfull_example_step) | fixtures | The example step of the guide to modules: a running mean over rows, in the app and as a program |
 | [`eventfull_export_testkit`](crates/fixtures/eventfull_export_testkit) | fixtures | What the export formats of eventfull are tested with: the check of the contract, tracks of every shape, golden files |
 | [`eventfull_export_trial`](crates/fixtures/eventfull_export_trial) | fixtures | Tests only: export modules as programs of their own, an honest one and one that never answers, started as an app does |
+| [`eventfull_film_trial`](crates/fixtures/eventfull_film_trial) | fixtures | Tests only: damaged and cut films, and the body of their fuzz target |
 | [`eventfull_headless`](crates/fixtures/eventfull_headless) | fixtures | egui_kittest harnesses that render on a CPU rasteriser, so a picture is the same on every PC |
 | [`eventfull_module_trial`](crates/fixtures/eventfull_module_trial) | fixtures | Tests only: the trial module, one that misbehaves on request, and the client that calls them |
 | [`eventfull_module_trial_api`](crates/fixtures/eventfull_module_trial_api) | fixtures | Tests only: a small contract for the kit and the host of modules |
