@@ -58,18 +58,18 @@ impl ProjectFile {
     /// The undo [ProjectFile::undo_by] would make now, and what it would step over; none when no edit is left. Whether it
     /// would be refused is not told.
     pub fn undo_next_by(&self, actor: Actor, over: UndoKinds) -> Option<UndoStep> {
-        self.inner().ask_history_to_write(|m| m.undo_step(actor.id, over))
+        self.inner().ask_history(|m| m.undo_step(actor.id, over))
     }
 
     /// The redo [ProjectFile::redo_by] would make now, and what it would step over; none when there is none. Whether it
     /// would be refused is not told.
     pub fn redo_next_by(&self, actor: Actor, over: UndoKinds) -> Option<UndoStep> {
-        self.inner().ask_history_to_write(|m| m.redo_step(actor.id, over))
+        self.inner().ask_history(|m| m.redo_step(actor.id, over))
     }
 
     fn step_by(&self, actor: Actor, over: UndoKinds, next: Next, nothing: Refused) -> Result<Undone, StoreError> {
         // where no entry held is next, those before the slots of the open are read first
-        self.inner().ask_history_to_write(|m| next(m, actor.id, over));
+        self.inner().ask_history(|m| next(m, actor.id, over));
         let mut chosen = None;
         let made = self.call_made_as(actor, |model, _| -> Result<CallOwned, Refused> {
             let UndoStep { call, edit, stepped_over } = next(model, actor.id, over).ok_or(nothing)?;

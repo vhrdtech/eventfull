@@ -795,7 +795,7 @@ impl ProjectFile {
 
     /// The undo [ProjectFile::undo_as] would make now for `actor`.
     pub fn undo_next_of(&self, actor: Actor) -> Option<CallOwned> {
-        self.inner.ask_history_to_write(|m| m.undo_next(actor.id))
+        self.inner.ask_history(|m| m.undo_next(actor.id))
     }
 
     /// The redo [ProjectFile::redo] would make now, naming the undo it takes back; none when there is none.
@@ -805,18 +805,18 @@ impl ProjectFile {
 
     /// The redo [ProjectFile::redo_as] would make now for `actor`.
     pub fn redo_next_of(&self, actor: Actor) -> Option<CallOwned> {
-        self.inner.ask_history_to_write(|m| m.redo_next(actor.id))
+        self.inner.ask_history(|m| m.redo_next(actor.id))
     }
 
     /// The actor who made entry `at` ([ProjectModel::actor_of]).
     pub fn actor_of(&self, at: EntryRef) -> Option<eventfull_core::ActorId> {
-        self.inner.lock().model.actor_of(at)
+        self.inner.ask_entry(at, |m| m.actor_of(at))
     }
 
     /// The wall time entry `at` was written at, Unix nanoseconds ([ENTRY_CLOCK]); none for an entry the project doesn't
     /// hold ([ProjectModel::wall_of]).
     pub fn wall_of(&self, at: EntryRef) -> Option<Tick> {
-        self.inner.lock().model.wall_of(at)
+        self.inner.ask_entry(at, |m| m.wall_of(at))
     }
 
     /// The entry in force that took user item `id` away, which a revert takes back ([ProjectModel::item_gone_by]).
@@ -826,7 +826,7 @@ impl ProjectFile {
 
     /// The call entry `at` made; none for an entry the project doesn't hold.
     pub fn call_of(&self, at: EntryRef) -> Option<CallOwned> {
-        self.inner.ask_history(|m| m.call_of(at).cloned())
+        self.inner.ask_entry(at, |m| m.call_of(at).cloned())
     }
 
     /// The version of user item `id`: the entry in force that last put it ([ProjectModel::item_version]). An edit

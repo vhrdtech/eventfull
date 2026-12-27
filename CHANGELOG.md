@@ -14,6 +14,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `ProjectFile::gather_at` and `ProjectFile::gather` put what an opening needs in one place of a project file (CORE-248).
+- `ProjectOptions::gather` says when a close does so: after 32 MiB, and 4 times what it writes (CORE-248).
+- `ProjectModel::starts_from_slots`, `is_before_slots`, `place_of` and `take_history` tell and fill in entries not held (CORE-248).
+- `StoreError::is_locked` tells that another writer has the project open (CORE-248).
 - Small lanes: one measured value over time in a panel, drawn as the timeline draws it (TL-377).
 - Small lanes share one reader per store: each run opens once, only changed lanes are laid out (TL-377).
 - The gallery shows small lanes: every state, scale and size, and 64 live lanes over one reader (TL-377).
@@ -292,6 +296,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- A 1.08 GB project of 1,001 closed runs opens over 87 blocks of 256 KiB, not 2,860; at the next close after a write (CORE-248).
+- **Breaking:** `ProjectOptions` has a field `gather`: a literal without `..` needs it (CORE-248).
+- An undo in a project file reaches entries from before its newest slots; a folder of pieces refuses them as before (CORE-248).
+- Damaged entries and definitions before a project file's newest piece are told by their first read or the check (CORE-248).
 - `StoreFiles::follow` and `StoreFiles::map` give a `FollowChain` and a `MapTape`, so other files can implement them (CORE-247).
 - On Windows a module needs no `unprotected` grant any more, and `closes_files` is true there (MOD-5).
 - Breaking: `KeyOf` and `LaneDecoder::key` answer `Keyed` in place of `bool`; use `Keyed::from(bool)` (TL-375).

@@ -8,7 +8,7 @@
 //!
 //! [Missing::BeforeSnapshot]: eventfull_core::Missing::BeforeSnapshot
 
-use eventfull_core::{CallOwned, ProjectModel};
+use eventfull_core::{CallOwned, EntryRef, ProjectModel};
 
 use super::{Home, ProjectInner, Written, state};
 use crate::error::StoreError;
@@ -16,24 +16,27 @@ use crate::files::away;
 
 impl ProjectInner {
     /// What `ask` finds in the model; asked again with every entry held where it finds nothing in a model that lacks
-    /// some.
+    /// some. A project open to read reads no entry for it: only a writer acts on the answer, and a view that asks at each
+    /// frame would read the whole file.
     pub(crate) fn ask_history<R>(&self, ask: impl Fn(&ProjectModel) -> Option<R>) -> Option<R> {
         let mut w = self.lock();
-        if let Some(found) = ask(&w.model) {
-            return Some(found);
+        let found = ask(&w.model);
+        // entries that don't read are told by the check; the answer stays none
+        if found.is_some() || self.read_only || !self.read_history(&mut w).unwrap_or(false) {
+            return found;
         }
-        // entries that don't read are told by the next open; the answer stays none
-        let read = self.read_history(&mut w).unwrap_or(false);
-        if read { ask(&w.model) } else { None }
+        ask(&w.model)
     }
 
-    /// [Self::ask_history] of what only a writer can act on: a project open to read reads no entry for it, as a view that
-    /// asks at each frame would read the whole file.
-    pub(crate) fn ask_history_to_write<R>(&self, ask: impl Fn(&ProjectModel) -> Option<R>) -> Option<R> {
-        if self.read_only {
-            return ask(&self.lock().model);
+    /// What `ask` finds of entry `at` alone: nothing is read where it doesn't lie before the slots of the open, as for an
+    /// entry the project never held.
+    pub(crate) fn ask_entry<R>(&self, at: EntryRef, ask: impl Fn(&ProjectModel) -> Option<R>) -> Option<R> {
+        let mut w = self.lock();
+        let found = ask(&w.model);
+        if found.is_some() || !w.model.is_before_slots(at) || !self.read_history(&mut w).unwrap_or(false) {
+            return found;
         }
-        self.ask_history(ask)
+        ask(&w.model)
     }
 
     /// Have every entry held where the model lacks that which `call` takes back.

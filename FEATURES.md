@@ -918,8 +918,8 @@ checked against the code on 3 Dec 2026.
   - An open reads the newest slots before the newest piece holding entries and applies only the entries after them; a
     folder is read from that piece on. A piece opened alone shows the project as of its start. Pieces that carry no
     whole slots where the entries held start are refused (`Refused::StateNotHeld`).
-  - Undo stops at the snapshot: an undo, redo or revert of an entry before it is refused with
-    `Missing::BeforeSnapshot`.
+  - Undo stops at the snapshot in a folder: an undo, redo or revert of an entry before it is refused with
+    `Missing::BeforeSnapshot`. A project in one file holds every entry and reads those before (CORE-248).
   - Entries state their place, so an open to write says which are missing (`EntriesLost::missing`), and takes the
     state from the slots at the end (`from_slots`), which a poorer model would overwrite. A cut that already lost calls
     is not seen by an open: it reads the newest piece only.
@@ -1499,6 +1499,27 @@ checked against the code on 3 Dec 2026.
   - Open: a read at once of a series or an index page asks for the blocks it lacks one after another, a round trip each.
   - Open: the follower of a reopened run waits for its earlier blocks on its own thread, up to the files' wait.
   - Open: how many bytes an opening fetches was not measured; its test allows 1 MiB for a small project.
+- ✅ **CORE-248 open-from-a-few-blocks**
+  - A project in one file opens from its newest piece where that carries the whole state with every run closed: the
+    entries, live logs and definitions of the pieces before are not read. Of those, an opening reads the index alone.
+  - The close of an open that wrote makes such a piece when it is worth it (a gather): it cuts, which carries the state's
+    slots, and puts every definition in force beside them. `ProjectOptions::gather` says when: 32 MiB passed over since the
+    last, and 4 times what it writes, so a file grows by a quarter at most. With a run open it does nothing.
+  - `ProjectFile::gather_at` does it for a project nothing writes, `ProjectFile::gather` for an open one. Both say when
+    nothing is gained and wait for no one. A project written before gains by either, or at its next close after a write.
+  - The entries before stay in the file. The first undo, redo, revert or `call_of` that needs one reads them all, once. In a
+    project open to read `undo_next` and `redo_next` read none: they say what the entries held give.
+  - An undo of an entry from before the gather makes the next opening read the whole file, until the next close gathers again.
+    When the writer dies before that close, a build without this feature shows the right state but names that undo as lost.
+  - Damage in entries, definitions and live logs of closed runs before the newest piece is told by the first read that touches
+    it and by the check (CORE-207), no longer by each opening. An opening that finds the newest piece not whole reads all.
+  - No saved type is new: a gathered file is one any build of this wire line reads, one without this feature as slowly as before.
+  - A 1.08 GB project of 1,001 closed runs: an opening touches 87 blocks of 256 KiB, 22 MB, not 2,860 of 749 MB, and opening
+    every run adds none. The gather writes 14 MB in 1.9 s.
+  - Open: a project with a run open is read whole.
+  - Where: `eventfull_store/src/project/gather.rs`, `project/history.rs`, `read/project_index/tail.rs`, `follow.rs`;
+    `eventfull_core/src/carry.rs` (`take_history`).
+  - Tested: `eventfull_store/tests/it/gather.rs`.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.
