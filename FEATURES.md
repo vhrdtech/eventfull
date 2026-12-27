@@ -3920,6 +3920,16 @@ checked against the code on 3 Dec 2026.
     lower one too. It settles on the range of the whole grid once the run is closed, and starts there in a new lane.
   - Where: `eventfull_view/src/heatmap/range.rs` (`RangeFold::shown`).
   - Tested: `eventfull_view/tests/it/heatmap_levels.rs` `a_growing_grids_colours_do_not_jump`.
+- 🚧 **TL-377 small-lane**
+  - One lane as a widget outside the timeline, for a panel (`SmallLane`): a measured value over time, drawn as the timeline draws it.
+  - It starts at zero; fitted to the values and fixed bounds are the other scales. The last stretch up to now, or from tick to tick.
+  - The lowest and highest value shown always stand in a strip at its end, with the unit, and never lie over the line.
+  - On hover: a line at the pointer, a card with the value and its time, and a small button group where it has room.
+  - A right click opens the whole menu. A choice that cannot be used stays, disabled with its reason. The host carries out what was chosen.
+  - All small lanes of a window share one `LaneReader` per store: a run is opened once, a write lays out the lanes of its track alone.
+  - Missing: the reader, the layout, the drawing and the menu; the types, and the choices with their reasons, are there.
+  - Where: `eventfull_timeline/src/small/`, `src/lane/` (one lane's reads and layout, which the timeline and the info window call too).
+  - Tested: `small::choice::tests`; kittest `eventfull_timeline/tests/ui/small.rs`.
 - ✅ **TL-371 range-free-of-chunks**
   - The colours of a growing heat map don't depend on how its writer cut the grid into chunks. Without a summary level
     yet the floor took one mean per chunk: a loud moment in a long chunk raised the floor over the noise around it, by

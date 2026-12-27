@@ -29,6 +29,7 @@ pub mod pictures;
 pub mod ruler;
 mod scale_texts;
 pub mod series;
+pub mod small;
 pub mod surface;
 mod tape;
 pub mod theme;
