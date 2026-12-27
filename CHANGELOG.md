@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- A NumPy archive takes a table as an array a column, and says where whole numbers are missing (CORE-229).
 - `Container`, `ContainedCommand`, `Contained` and `ContainedJob` start any program of an app confined on Windows (MOD-5).
 - `grows_past` watches the memory of a program from outside; `EndReason::TooMuchMemory` ends a module by it on macOS (MOD-5).
 - `OpenPart::PlainDrives` and `OpenPart::Desktop` name drives without permissions, and the clipboard and screen on Windows (MOD-5).

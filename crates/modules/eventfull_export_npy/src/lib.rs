@@ -22,6 +22,18 @@
 //! | `scale.npy` | only with scaled values: one record with the factor and offset |
 //! | `facts.npy` | one text: what the axes are, names, units, dates and facts, a line each |
 //!
+//! A table is an archive with an array for each column:
+//!
+//! | Entry | Array |
+//! |---|---|
+//! | `NAME.npy` | the cells of the column `NAME`: `|b1`, `<i8`, `<u8`, `<f4`, `<f8`, or `<U` for texts |
+//! | `NAME_missing.npy` | `|b1`, true where the cell has no value; only for a column with such cells that holds no floats |
+//! | `facts.npy` | one text: the array, unit and type of each column, names, dates and facts, a line each |
+//!
+//! Times are whole nanoseconds, from the Unix epoch where the clock has a date and else from the start. Decimals and fractions
+//! are doubles. A cell without a value is NaN in floats, and 0 or an empty text elsewhere. No array needs `allow_pickle`. Where
+//! two names are the same, a number is added to the later one.
+//!
 //! Frames that were not recorded are 0 in integer arrays and NaN in float arrays; `missing.npy` says where they are, so
 //! they differ from a recorded 0. A fact that was not recorded is `n/a`, an empty one has no text. A scaled channel keeps
 //! its stored numbers.
@@ -33,6 +45,7 @@
 //! [`numpy.lib.format`]: https://numpy.org/doc/stable/reference/generated/numpy.lib.format.html
 
 mod grid;
+mod table;
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -51,6 +64,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 pub use grid::STEPS_MAX;
+pub use table::{HELD_BYTES_MAX, TEXTS_BYTES_MAX};
 
 /// The most gaps of missing frames that `missing.npy` holds.
 pub const GAPS_MAX: usize = 1 << 16;
@@ -70,10 +84,14 @@ impl Format for Npy {
         FormatInfoOwned {
             id: "npz".to_owned(),
             label: "NumPy".to_owned(),
-            about: "Samples or a spectrogram as an array for numpy.load, in the type they were recorded in.".to_owned(),
+            about:
+                "Samples or a spectrogram as an array for numpy.load, in the type they were recorded in, or a table as an array per column."
+                    .to_owned(),
             extensions: vec!["npz".to_owned()],
             media_type: "application/zip".to_owned(),
-            takes: [ShapeKind::Samples, ShapeKind::Grid].map(|shape| Takes { shape, tracks_max: 1 }).to_vec(),
+            takes: [ShapeKind::Samples, ShapeKind::Grid, ShapeKind::Table]
+                .map(|shape| Takes { shape, tracks_max: 1 })
+                .to_vec(),
             preview: Preview::Arrays,
             settings: vec![OriginSettings::ID.to_owned()],
         }
@@ -85,6 +103,10 @@ impl Format for Npy {
         if is_grid(request) {
             let about = grid::Plan::of(request.clone())?.about()?;
             return Ok(VerdictOwned { losses: vec![], files, about });
+        }
+        if is_table(request) {
+            let plan = table::Plan::of(request.clone())?;
+            return Ok(VerdictOwned { losses: plan.losses(), files, about: plan.about() });
         }
         let plan = Plan::of(request.clone())?;
         let shape = [plan.frames, plan.channels.len() as u64];
@@ -99,6 +121,9 @@ impl Format for Npy {
         only_one(&request)?;
         if is_grid(&request) {
             return grid::Plan::of(request)?.begin(ZipWriter::new(files.file(0)));
+        }
+        if is_table(&request) {
+            return Ok(table::Plan::of(request)?.begin(ZipWriter::new(files.file(0))));
         }
         let plan = Plan::of(request)?;
         let mut zip = ZipWriter::new(files.file(0));
@@ -125,6 +150,10 @@ fn only_one(request: &RequestOwned) -> Result<()> {
 
 fn is_grid(request: &RequestOwned) -> bool {
     request.tracks.first().is_some_and(|track| matches!(track.shape, ShapeOwned::Grid { .. }))
+}
+
+fn is_table(request: &RequestOwned) -> bool {
+    request.tracks.first().is_some_and(|track| matches!(track.shape, ShapeOwned::Table { .. }))
 }
 
 /// The fact `name` about an archive.
@@ -216,6 +245,25 @@ impl Head {
     }
 }
 
+/// What `request` says of its first track, and the shape of that; `None` without a track.
+fn split(request: RequestOwned) -> Result<Option<(Head, ShapeOwned)>> {
+    let origin: OriginSettings = read(&request)?;
+    let Some(track) = request.tracks.into_iter().next() else {
+        return Ok(None);
+    };
+    let head = Head {
+        title: request.title,
+        program: request.program,
+        name: track.name,
+        source: track.source,
+        clock: track.clock,
+        export_facts: request.facts,
+        facts: track.facts,
+        with_facts: origin.facts,
+    };
+    Ok(Some((head, track.shape)))
+}
+
 /// What the archive holds but for its samples.
 struct Plan {
     head: Head,
@@ -230,11 +278,10 @@ struct Plan {
 
 impl Plan {
     fn of(request: RequestOwned) -> Result<Self> {
-        let origin: OriginSettings = read(&request)?;
-        let Some(track) = request.tracks.into_iter().next() else {
+        let Some((head, shape)) = split(request)? else {
             return Err(unfit(Place::Export, "There are no samples to write."));
         };
-        let ShapeOwned::Samples { channels, stored, rate, first, frames, missing } = track.shape else {
+        let ShapeOwned::Samples { channels, stored, rate, first, frames, missing } = shape else {
             return Err(unfit(Place::Track(0), "The track holds no samples."));
         };
         let Some(frames) = frames else {
@@ -246,24 +293,7 @@ impl Plan {
         if frames.checked_mul(channels.len() as u64).and_then(|n| n.checked_mul(size)).is_none() {
             return Err(unfit(Place::Track(0), "The array would be larger than can be counted. Export a shorter span."));
         }
-        Ok(Self {
-            head: Head {
-                title: request.title,
-                program: request.program,
-                name: track.name,
-                source: track.source,
-                clock: track.clock,
-                export_facts: request.facts,
-                facts: track.facts,
-                with_facts: origin.facts,
-            },
-            channels,
-            stored,
-            rate,
-            first,
-            frames,
-            missing,
-        })
+        Ok(Self { head, channels, stored, rate, first, frames, missing })
     }
 
     /// What is said of frames that were not recorded; nothing where there are none.

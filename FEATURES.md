@@ -247,6 +247,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-229 export-npy**
   - Samples as an `.npz` archive that `numpy.load` opens: the samples, the rate, the gaps and the facts. A grid, such as a
     spectrogram, as an array of time and frequency with the places of both axes.
+  - A table as an array a column. A missing value is NaN in floats; other columns say it in an array `NAME_missing`.
   - Where: `crates/modules/eventfull_export_npy`.
   - Tested: `eventfull_export_npy/tests/it/`, read back by another parser.
 - ✅ **CORE-244 export-arrow**

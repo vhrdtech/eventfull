@@ -6,11 +6,13 @@
 use std::io::{Cursor, Read as _};
 use std::path::Path;
 
-use eventfull_export_module::Module;
-use eventfull_export_module::api::{DataOwned, LossKind, LossOwned, Place, Scale, ShapeOwned, Stored, ValuesOwned};
+use eventfull_export_module::api::{DataOwned, Kind, LossKind, LossOwned, Place, Scale, ShapeOwned, Stored, ValuesOwned};
 use eventfull_export_module::settings::OriginSettings;
+use eventfull_export_module::{Cell, Module};
 use eventfull_export_npy::{GAPS_MAX, Npy};
-use eventfull_export_testkit::{Recorded, channel, check, clip, golden, order, samples, spectrogram, with, written};
+use eventfull_export_testkit::{
+    Recorded, Table, channel, check, clip, column, every_kind, golden, order, samples, spectrogram, with, written,
+};
 use flate2 as _;
 use npyz::{Deserialize, NpyFile, NpyHeader};
 use zip::{CompressionMethod, ZipArchive};
@@ -310,4 +312,144 @@ fn the_shape_the_type_and_the_size_are_said_before() {
         "{:?}",
         said(spectrogram())
     );
+}
+
+/// The archive of `table` with the default settings.
+fn npz_of(table: Table<'_>) -> Vec<u8> {
+    written(&module(), &order(&module(), "npz", "Bench run"), table)
+}
+
+/// The type the array `name` states.
+fn descr(archive: &[u8], name: &str) -> String {
+    let (bytes, _) = entry(archive, name).unwrap();
+    NpyHeader::from_reader(&bytes[..]).unwrap().dtype().descr()
+}
+
+/// The names of the arrays in their order.
+fn names(archive: &[u8]) -> Vec<String> {
+    let mut zip = ZipArchive::new(Cursor::new(archive)).unwrap();
+    (0..zip.len()).map(|n| zip.by_index(n).unwrap().name().to_owned()).collect()
+}
+
+/// Whole numbers stay whole: what is missing stands in an array beside them, and only there.
+#[test]
+fn a_table_is_an_array_for_each_column() {
+    let archive = npz_of(every_kind());
+    let gone = vec![false, false, true, true, true];
+    assert_eq!(descr(&archive, "Frame.npy"), "'<u8'");
+    assert_eq!(array::<u64>(&archive, "Frame.npy"), (vec![5], vec![1, u64::MAX, 0, 0, 0]));
+    assert_eq!(array::<bool>(&archive, "Frame_missing.npy"), (vec![5], gone.clone()));
+    assert_eq!(array::<bool>(&archive, "Ack.npy").1, [true, false, false, false, false]);
+    assert_eq!(array::<bool>(&archive, "Ack_missing.npy").1, gone);
+    assert_eq!(array::<String>(&archive, "Note.npy").1, ["plain", "=SUM(A1;\"B, C\")\nnext", "", "n/a", ""]);
+    assert_eq!(array::<bool>(&archive, "Note_missing.npy").1, [false, false, true, false, false]);
+    assert_eq!(array::<String>(&archive, "Data.npy").1, ["0aff", "", "", "", ""]);
+    let (_, mean) = array::<f64>(&archive, "Mean.npy");
+    assert_eq!(mean[..2], [0.1, 5e-324]);
+    assert!(mean[2].is_nan() && mean[4].is_nan());
+    assert_eq!(mean[3].to_bits(), (-0.0_f64).to_bits());
+    let (_, voltage) = array::<f64>(&archive, "Voltage.npy");
+    assert_eq!(voltage[..2], [3.3, -12_345_678_901_234.568]);
+    assert_eq!(array::<f64>(&archive, "Step.npy").1[..2], [11.718_75, 1.0 / 3.0]);
+    assert_eq!(array::<f32>(&archive, "Level.npy").1[..2], [-60.1, f32::NEG_INFINITY]);
+    for floats in ["Voltage", "Step", "Level", "Mean"] {
+        assert!(entry(&archive, &format!("{floats}_missing.npy")).is_none(), "{floats} has NaN");
+    }
+}
+
+#[test]
+fn times_of_a_table_are_whole_nanoseconds() {
+    const ZERO: i64 = 1_763_200_000_000_000_000;
+    let archive = npz_of(every_kind());
+    assert_eq!(descr(&archive, "Time.npy"), "'<i8'");
+    let dated = [ZERO + 1_000_000_000, ZERO + 1_250_001_000, ZERO + 2_000_000_000, 0, 0];
+    assert_eq!(array::<i64>(&archive, "Time.npy").1, dated);
+    assert_eq!(array::<bool>(&archive, "Time_missing.npy").1, [false, false, false, true, true]);
+    let mut table = every_kind();
+    table.track.clock.wall_zero = None;
+    let archive = npz_of(table);
+    assert_eq!(array::<i64>(&archive, "Time.npy").1, [0, 250_001_000, 1_000_000_000, 0, 0]);
+    let text = facts(&archive);
+    assert!(text.lines().any(|line| line == "Column 1 unit: ns from the start of the recording"), "{text}");
+}
+
+#[test]
+fn the_facts_name_the_array_the_unit_and_the_conditions() {
+    let text = facts(&npz_of(every_kind()));
+    for line in [
+        "Rows: 5",
+        "Column 1 unit: ns from 1970-01-01T00:00:00Z",
+        "Column 2 array: Frame.npy",
+        "Column 2 cells without a value: 3, true in Frame_missing.npy",
+        "Column 3 unit: V",
+        "Column 6 cells without a value: 2, NaN",
+        "Averaged: true",
+        "Date: n/a",
+    ] {
+        assert!(text.lines().any(|l| l == line), "{line:?} not in {text}");
+    }
+}
+
+/// Names stay unique, also where a column is called as the array of what another one lacks.
+#[test]
+fn a_column_that_ends_in_missing_keeps_its_name() {
+    let int = Kind::Int { min: 0, max: 9 };
+    let columns = ["n", "n_missing", "n", "facts"].map(|name| column(name, "", int)).to_vec();
+    let rows = vec![[1, 2, 3, 4].map(Cell::Int).to_vec(), vec![Cell::Empty; 4]];
+    let archive = npz_of(Table::new(columns, rows));
+    assert_eq!(
+        names(&archive),
+        [
+            "n.npy",
+            "n_missing_2.npy",
+            "n_missing.npy",
+            "n_missing_missing.npy",
+            "n_2.npy",
+            "n_2_missing.npy",
+            "facts_2.npy",
+            "facts_2_missing.npy",
+            "facts.npy",
+        ]
+    );
+    assert_eq!(array::<i64>(&archive, "n_missing.npy").1, [2, 0]);
+    assert_eq!(array::<bool>(&archive, "n_missing_2.npy").1, [false, true]);
+}
+
+#[test]
+fn a_column_with_every_value_has_no_array_beside() {
+    let columns = vec![
+        column("n", "", Kind::Int { min: -1, max: 1 }),
+        column("note", "", Kind::Text { chars_max: None }),
+    ];
+    let archive = npz_of(Table::new(columns, vec![vec![Cell::Int(-1), Cell::Text("é🦀")]]));
+    assert_eq!(names(&archive), ["n.npy", "note.npy", "facts.npy"]);
+    assert_eq!(descr(&archive, "note.npy"), "'<U2'");
+    assert_eq!(array::<String>(&archive, "note.npy").1, ["é🦀"]);
+}
+
+/// The end is written in parts, so a table larger than a step goes out whole.
+#[test]
+fn a_table_larger_than_a_step_is_written_whole() {
+    const ROWS: i64 = 200_000;
+    let columns = vec![
+        column("n", "", Kind::Int { min: 0, max: ROWS.into() }),
+        column("t", "", Kind::Text { chars_max: Some(9) }),
+    ];
+    let texts: Vec<String> = (0..ROWS).map(|n| format!("row {}", n % 1000)).collect();
+    let rows = (0..ROWS).zip(&texts).map(|(n, text)| vec![Cell::Int(n.into()), Cell::Text(text)]).collect();
+    let mut table = Table::new(columns, rows);
+    table.piece = 1000;
+    let archive = npz_of(table);
+    assert_eq!(array::<i64>(&archive, "n.npy").1, (0..ROWS).collect::<Vec<_>>());
+    assert_eq!(array::<String>(&archive, "t.npy").1, texts);
+}
+
+#[test]
+fn what_a_table_loses_is_told_before() {
+    let losses = check(&module(), &order(&module(), "npz", "Bench run"), every_kind()).unwrap().losses;
+    let at = |place, kind| losses.iter().any(|loss| loss.place == place && loss.kind == kind);
+    assert!(at(Place::Track(0), LossKind::Filled), "{losses:?}");
+    assert!(at(Place::Part { track: 0, part: 2 }, LossKind::Rounded), "20 digits of a decimal: {losses:?}");
+    assert!(at(Place::Part { track: 0, part: 8 }, LossKind::AsText), "bytes: {losses:?}");
+    assert!(!losses.iter().any(|loss| loss.kind == LossKind::Renamed), "{losses:?}");
 }

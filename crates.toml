@@ -376,7 +376,7 @@ eventfull_export_module = { layer = "modules", wasm = true, desc = "The author's
     "eventfull_module_kit",
     "eventfull_time",
 ] }
-eventfull_export_npy = { layer = "modules", wasm = true, desc = "NumPy arrays for the exports of eventfull: samples as an .npz archive in the type they were recorded in", deps = [
+eventfull_export_npy = { layer = "modules", wasm = true, desc = "NumPy arrays for the exports of eventfull: samples as an .npz archive in the type they were recorded in, a table as an array a column", deps = [
     "eventfull_export_module",
 ] }
 eventfull_export_picture = { layer = "modules", wasm = true, desc = "A view of eventfull as a PNG or SVG picture, with where it is from", deps = [
