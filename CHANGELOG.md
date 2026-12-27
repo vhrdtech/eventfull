@@ -18,6 +18,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ProjectOptions::gather` says when a close does so: after 32 MiB, and 4 times what it writes (CORE-248).
 - `ProjectModel::starts_from_slots`, `is_before_slots`, `place_of` and `take_history` tell and fill in entries not held (CORE-248).
 - `StoreError::is_locked` tells that another writer has the project open (CORE-248).
+- `ProjectFile::close_told` and `Store::close_told` tell what the close's gather did, a failed one included (CORE-248).
 - Small lanes: one measured value over time in a panel, drawn as the timeline draws it (TL-377).
 - `SmallLane::reach`: the value a lane from zero goes to at least, so noise stays a flat line (TL-377).
 - `SmallLane::words`: names for exact values, such as low and high, said in place of their numbers (TL-377).
@@ -309,6 +310,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A large project of closed runs opens from few blocks, after its next close that wrote (CORE-248).
 - **Breaking:** `ProjectOptions` has a field `gather`: a literal without `..` needs it (CORE-248).
 - An undo in a project file reaches entries from before its newest slots; a folder of pieces still refuses (CORE-248).
+- A series chunk whose head does not read stays in its layer's reach in a run still written too (CORE-248).
 - Damaged entries and definitions before a project file's newest piece are told by their first read or the check (CORE-248).
 - `StoreFiles::follow` and `StoreFiles::map` give a `FollowChain` and a `MapTape`, so other files can implement them (CORE-247).
 - `ItemNumbers::unknown`: the gaps of a graph from items; a caller without gaps gives `&[]` (TRK-9).

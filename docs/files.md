@@ -41,7 +41,9 @@ asked, or by `ProjectOptions::cut`, which is off by default. The figure shows a 
 A close of a project file also cuts when the next opening then reads much less (`ProjectOptions::gather`). Such a
 **gather** puts the project's state and every definition in force into the new piece. The project file also defines the
 track of each stream file of a closed run, under an owner that is not the run. An opening of a gathered project reads the
-newest piece and the indexes of the pieces before it, and opens no stream file.
+newest piece and the indexes of the pieces before it, and opens no stream file. For each closed run whose live log holds
+nothing that its chunks lack, the gather also writes marks that switch the log off. Any other run is opened by the whole
+file's index, so its last items show too.
 
 ```mermaid
 flowchart TB
