@@ -171,19 +171,16 @@ fn number(text: &str, has_unit: bool) -> &str {
     }
 }
 
-/// The widest number of three digits in the unit of `text`: with a sign, a point and a prefix.
+/// The widest number of a lane's three digits in the unit of `text`, with its sign: a prefix keeps three digits before
+/// or about the point, and a number without one may start with a zero before all three.
 fn widest(text: &str, unit: DisplayUnit<'_>) -> String {
-    let mut out = "\u{2212}00.0".to_owned();
-    if unit.is_empty() {
-        return out;
+    if !unit.takes_prefix() || unit.is_empty() {
+        let space = if unit.is_empty() { "" } else { " " };
+        return format!("\u{2212}0.000{space}{}", unit.symbol());
     }
     let shown = text.rsplit_once(' ').map_or(unit.symbol(), |(_, unit)| unit);
-    out.push(' ');
-    if shown == unit.symbol() && unit.takes_prefix() {
-        out.push('m');
-    }
-    out.push_str(shown);
-    out
+    let prefix = if shown == unit.symbol() { "m" } else { "" };
+    format!("\u{2212}00.0 {prefix}{shown}")
 }
 
 #[cfg(test)]
@@ -222,6 +219,6 @@ mod tests {
         let amperes = DisplayUnit::new("A", None);
         assert_eq!(widest("0.48 A", amperes), "\u{2212}00.0 mA");
         assert_eq!(widest("480 mA", amperes), "\u{2212}00.0 mA");
-        assert_eq!(widest("4", DisplayUnit::default()), "\u{2212}00.0");
+        assert_eq!(widest("4", DisplayUnit::default()), "\u{2212}0.000");
     }
 }

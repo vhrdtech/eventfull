@@ -1,5 +1,6 @@
 //! A lane outside the timeline (TL-377).
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,6 +17,8 @@ use eventfull_timeline::lane::LaneReader;
 use eventfull_timeline::small::{Chosen, LaneSource, LaneState, Offer, Scale, SmallLane, SmallLaneAnswer, Span, SpanOffer};
 use eventfull_timeline::surface::{Surface, SurfaceProvider};
 use eventfull_timeline::theme::Theme;
+use eventfull_view::decode::Decoders;
+use eventfull_view::series::SeriesLook;
 use exact_units::Millis;
 
 /// Draws no bodies: a test here reads what a lane answers.
@@ -42,6 +45,9 @@ fn state(field: Option<&str>, why: Option<&'static str>) -> LaneState {
     let mut reader = LaneReader::new(Arc::clone(&sample.store), eventfull_samples::ns_clock().expect("a clock"));
     let mut h = Harness::builder().with_size(vec2(400.0, 80.0)).build_ui_state(
         move |ui, state: &mut Option<LaneState>| {
+            if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
+                return;
+            }
             reader.follow(ui.ctx(), Tick(0));
             let theme = Theme::for_egui(egui::Theme::Light);
             let lane = SmallLane::new(&source, "Current").size(vec2(236.0, 40.0)).refused(why);
@@ -95,6 +101,8 @@ struct Host {
     span: Span,
     scale: Scale,
     limit: Option<f64>,
+    /// Its values are amperes.
+    has_unit: bool,
     /// Why no moment can be shown; none when every one can.
     why_not_shown: Option<&'static str>,
     /// Above the lane, in points: enough of it puts the lane out of sight.
@@ -115,6 +123,7 @@ impl Host {
             span,
             scale: Scale::default(),
             limit: None,
+            has_unit: false,
             why_not_shown: None,
             above_px: 0.0,
             seen: Seen::default(),
@@ -128,12 +137,20 @@ impl Host {
     }
 }
 
-/// A lane of the field `field` of readings that measured `currents`, over exactly their ticks.
+/// Decoders that give every series the unit ampere.
+fn amperes() -> Decoders {
+    let look = Arc::new(SeriesLook { unit: "A".to_owned(), ..SeriesLook::default() });
+    let mut decoders = Decoders::default();
+    decoders.set_series_looks(Arc::new(move |_: &str| Some(Arc::clone(&look))));
+    decoders
+}
+
+/// A lane of the field `field` of readings that measured `currents`, from the first to the last of them.
 fn readings(currents: &[f32], field: &str) -> Host {
     let sample = SampleStore::short(1).expect("a store");
     let items: Vec<_> = currents.iter().map(|c| reading(None, *c)).collect();
     let (_, track) = write_readings(&sample.store, &items).expect("readings");
-    let end = Tick(READING * i64::try_from(currents.len()).expect("a few readings"));
+    let end = Tick(READING * i64::try_from(currents.len() - 1).expect("a few readings"));
     Host::of(sample, track, Some(field), Span::Between(Tick(0), end), end)
 }
 
@@ -151,7 +168,13 @@ fn harness(host: Host) -> Harness<'static, Host> {
                 return;
             }
             let clock = eventfull_samples::ns_clock().expect("a clock");
-            let reader = s.reader.get_or_insert_with(|| LaneReader::new(Arc::clone(&s.sample.store), clock));
+            let reader = s.reader.get_or_insert_with(|| {
+                let mut reader = LaneReader::new(Arc::clone(&s.sample.store), clock);
+                if s.has_unit {
+                    reader.set_decoders(Arc::new(amperes()));
+                }
+                reader
+            });
             reader.follow(ui.ctx(), s.now);
             ui.add_space(s.above_px);
             let theme = Theme::for_egui(egui::Theme::Light);
@@ -307,19 +330,48 @@ fn the_menu_offers_every_choice_by_the_pointer_and_by_a_key() {
     h.get_by_label("Show on the timeline");
 }
 
-#[test]
-fn the_two_values_keep_their_width_while_they_change() {
-    let mut h = harness(gapped(2_000, Span::Last(Millis::new(500)), Tick(3_000_000_000)));
+/// The texts of the two values in 100 frames of a lane of the last `span`, the width of its body the same in each.
+fn texts_at_one_width(span: Millis<u32>, has_unit: bool) -> BTreeSet<String> {
+    let mut host = gapped(2_000, Span::Last(span), Tick(3_000_000_000));
+    host.has_unit = has_unit;
+    let mut h = harness(host);
     let width = |h: &Harness<'_, Host>| h.state().seen.0.expect("a body was drawn").width();
     let first = width(&h);
-    let mut texts = std::collections::BTreeSet::new();
+    let mut texts = BTreeSet::new();
     for _ in 0..100 {
         h.state_mut().now.0 += 50_000_000;
         h.step();
-        assert_eq!(width(&h).to_bits(), first.to_bits(), "at {:?}", h.state().now);
-        texts.extend(h.state().answer().extremes.as_ref().map(|e| e.text.clone()));
+        let answer = h.state().answer();
+        texts.extend(answer.extremes.as_ref().map(|e| e.text.clone()));
+        assert_eq!(width(&h).to_bits(), first.to_bits(), "at {:?}: {:?}", h.state().now, answer.extremes);
     }
+    texts
+}
+
+#[test]
+fn the_two_values_keep_their_width_while_they_change() {
+    let texts = texts_at_one_width(Millis::new(500), false);
     assert!(texts.len() > 10, "the values changed: {texts:?}");
+}
+
+#[test]
+fn the_two_values_keep_their_width_while_their_unit_changes_its_prefix() {
+    let texts = texts_at_one_width(Millis::new(100), true);
+    let with = |unit: &str| texts.iter().filter(|t| t.ends_with(unit)).count();
+    assert!(with(" mA") > 5 && with(" A") > 5, "both prefixes: {texts:?}");
+}
+
+#[test]
+fn a_window_that_ends_after_the_last_value_still_says_it() {
+    let mut host = readings(&[0.12, 0.48, 0.3], "current");
+    let end = Tick(4 * READING);
+    (host.span, host.now) = (Span::Between(Tick(0), end), end);
+    let h = harness(host);
+    let answer = h.state().answer();
+    assert_eq!(answer.state, LaneState::Quiet, "the run ended before the window does");
+    let newest = answer.newest.as_ref().expect("the last value");
+    assert_eq!(newest.tick, Tick(2 * READING));
+    assert!(newest.value.is_some_and(|v| (v - 0.3).abs() < 1e-6) && newest.text.starts_with("0.3"), "{newest:?}");
 }
 
 #[test]

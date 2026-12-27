@@ -2,7 +2,7 @@
 
 use eventfull_time::{Clock, Tick};
 use eventfull_view::holes::{hole_at, why_text};
-use eventfull_view::series::{CursorSample, CursorValue, SeriesLane};
+use eventfull_view::series::{CursorSample, CursorValue, Digits, DigitsFrom, DisplayUnit, LaneDigits, SeriesLane, ValueRange};
 use eventfull_view::time_text::duration_of;
 
 use super::LanePoint;
@@ -22,6 +22,26 @@ pub(super) fn value_at(lane: &SeriesLane, c: &CursorValue) -> Option<LanePoint> 
     };
     let text = lane.list(c.texts).next().unwrap_or_default().trim().to_owned();
     Some(LanePoint { tick: c.tick, value: number(lane, index), text })
+}
+
+/// The last value `lane`, `len_px` points long and written over `range` in `unit`, shows, where its newest end has none: the
+/// run ended before it, or a gap goes on since. `tick_at` gives the time at a place along the lane.
+pub(super) fn last_shown(
+    lane: &SeriesLane,
+    len_px: f64,
+    (range, unit): (ValueRange, DisplayUnit<'_>),
+    tick_at: impl Fn(f64) -> Option<Tick>,
+) -> Option<LanePoint> {
+    // a value held on has a point at each end: it was measured at the first
+    let point = lane.points.iter().rev().find(|p| p.along <= len_px && p.value.is_finite());
+    let point = point.and_then(|last| lane.points.iter().find(|p| p.index == last.index));
+    let point = point.map(|p| (p.along, p.value));
+    let column = lane.columns.iter().rev().find(|c| c.along <= len_px && c.mean.is_finite());
+    let column = column.map(|c| (c.along, c.mean));
+    let (along, value) = point.into_iter().chain(column).max_by(|a, b| a.0.total_cmp(&b.0))?;
+    let digits = LaneDigits::of_lane(range, (Digits::DEFAULT.readout(), DigitsFrom::Span), unit);
+    let text = digits.value_text(value, unit).trim().to_owned();
+    Some(LanePoint { tick: tick_at(along)?, value: Some(value), text })
 }
 
 /// The number of sample `index`: its own where the lane draws it alone, else the mean of the pixel it is in.

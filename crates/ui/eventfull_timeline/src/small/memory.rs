@@ -251,7 +251,14 @@ impl Memory {
         let newest = edge.and_then(|c| points::value_at(series, &c));
         let len_px = shown.viewport.len_px();
         let is_old = newest.is_none() || points::ends_in_a_hole(series, len_px);
-        self.newest = newest.or_else(|| self.newest.take());
+        let laid_out = series.axis.map(|axis| axis.range);
+        // a window that goes on after the last value still shows it
+        let last = || {
+            let (axis, clock) = (self.axis.as_ref()?, &self.clock);
+            let tick_at = |along| axis.anchor().tick_at(clock, axis.offset_at(along), Rounding::NearestEven);
+            points::last_shown(series, len_px, (laid_out?, unit), tick_at)
+        };
+        self.newest = newest.or_else(last).or_else(|| self.newest.take());
         self.values = range::extremes(series);
         self.state = match (is_old, self.newest.is_some() || self.values.is_some()) {
             (false, _) => LaneState::Live,
@@ -265,7 +272,6 @@ impl Memory {
                 text: points::why_none(series, c.along),
             })
         });
-        let laid_out = series.axis.map(|axis| axis.range);
         self.extremes = self.values.zip(laid_out).map(|(values, range)| {
             let (height, at) = (place.rect.height(), shown.at);
             self.strip.take((place.painter, place.theme), values, (range, unit), (height, at, shown.ticks))
