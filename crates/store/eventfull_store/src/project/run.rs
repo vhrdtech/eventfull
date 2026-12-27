@@ -463,9 +463,9 @@ impl ProjectRun {
             return Ok(());
         }
         for (def, clock) in defs {
-            match ProjectInner::define_stream_track(&mux, self.run, def, clock) {
-                Err(StoreError::Mux(e @ (MuxError::Closed | MuxError::Failed(_)))) => return Err(StoreError::Mux(e)),
-                Ok(()) | Err(_) => {}
+            let defined = ProjectInner::define_stream_track(&mux, self.run, def, clock);
+            if let Err(StoreError::Mux(e @ (MuxError::Closed | MuxError::Failed(_)))) = defined {
+                return Err(StoreError::Mux(e));
             }
         }
         Ok(())
