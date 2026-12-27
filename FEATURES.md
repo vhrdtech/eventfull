@@ -1481,16 +1481,24 @@ checked against the code on 3 Dec 2026.
   - Open: `eventfull_query` asks the file system for the sizes it shows.
   - Where: `eventfull_store/src/files/mod.rs`, `sources.rs`; `eventfull_packets/src/read.rs`.
   - Tested: `eventfull_store/tests/it/store_files.rs`, `eventfull_packets/tests/it/follow.rs`.
-- 🚧 **CORE-247 remote-store**
+- ✅ **CORE-247 remote-store**
   - `RemoteStoreFiles` gives a store the files of a folder on another PC, kept in a block cache: `Store::open_read` opens,
     follows and maps a project there, the projects it references in the folder included.
   - A read waits for its bytes, for a time the caller sets. Inside `ReadView::read` it answers at once.
   - Bytes that are not here yet are `StoreError::NotHere` with their range, an error of the link is `StoreError::Link`.
     Neither is damage and neither is kept: the same read asks again.
+  - A read inside `ReadWait::read` waits until it is called back: a player's seek does not sit behind it, and is told when
+    a read lacks bytes. The wait is looked at every 20 ms.
+  - A packet track brings about 2 s of packets, 8 MiB at most, after the chunk a player reads (`StoreFiles::bring_soon`).
+  - A frame index reads a group again whose bytes were away, and answers from memory while a thread waits for others.
   - A file replaced at the other PC has another `FileId`, one that grows keeps its own.
   - `StoreFiles::arrivals` changes when bytes came; `StoreFiles::link_error` says why the other PC is not reached.
   - A crate of its own: the seam (CORE-246) needs nothing more, and `eventfull_store` takes no new dependency.
-  - Where: `eventfull_remote_store`; `eventfull_store/src/files/away.rs`, `view.rs`, `grown.rs`.
+  - Where: `eventfull_remote_store`; `eventfull_store/src/files/away.rs`, `view.rs`, `wait.rs`, `grown.rs`; `eventfull_packets/src/read.rs`.
+  - Tested: `eventfull_remote_store/tests/it/`, `eventfull_packets/tests/it/remote.rs`, over another PC in memory.
+  - Open: a read at once of a series or an index page asks for the blocks it lacks one after another, a round trip each.
+  - Open: the follower of a reopened run waits for its earlier blocks on its own thread, up to the files' wait.
+  - Open: how many bytes an opening fetches was not measured; its test allows 1 MiB for a small project.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

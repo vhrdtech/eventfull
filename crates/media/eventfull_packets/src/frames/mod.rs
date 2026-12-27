@@ -16,13 +16,14 @@ mod reader;
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::task::Poll;
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_picture::{FrameIndex, FrameRef, KeyRef};
-use eventfull_store::Store;
+use eventfull_store::{ReadView, ReadWait, Store};
 use eventfull_time::{Tick, TickSpan, Ticks};
 
 use crate::error::PacketTrackError;
@@ -34,6 +35,9 @@ use crate::source::TrackIds;
 use kept::Kept;
 use reader::Reader;
 pub use reader::Ready;
+
+/// How long a thread leaves a read alone whose bytes were away, before it makes it again.
+const AWAY_PAUSE: Duration = Duration::from_secs(1);
 
 /// A key whose frame's place is known, its ordinal the index's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,11 +61,9 @@ impl From<Placed> for Frame {
     }
 }
 
-/// The frames after the last anchor, read on as packets are sealed.
-#[derive(Debug)]
+/// The frames after the last anchor, as the packets sealed so far place them.
+#[derive(Debug, Default)]
 struct Tail {
-    replay: Replay,
-    placement: Placement,
     /// The tick of the anchor it starts at: frames before it belong to the group before
     from: Option<i64>,
     frames: Vec<Frame>,
@@ -71,36 +73,56 @@ struct Tail {
     ended: bool,
 }
 
-impl Tail {
-    fn new(file: &TrackFile, anchor: Option<Anchor>) -> Self {
-        let placement = Placement::default();
+/// The reading of the packets the tail is placed from, behind a lock of its own: it may wait for another PC, and the
+/// index answers meanwhile.
+#[derive(Debug)]
+struct TailRead {
+    file: TrackFile,
+    replay: Replay,
+    placement: Placement,
+    /// As [Tail::ended]
+    ended: bool,
+}
+
+impl TailRead {
+    /// The packets of `file` from `anchor`'s on, from its first one without an anchor.
+    fn new(file: TrackFile, anchor: Option<Anchor>) -> Self {
         Self {
             replay: Replay::from(anchor.map_or_else(|| file.first_item(), |a| a.item)),
-            placement,
-            from: anchor.map(|a| a.at),
-            frames: Vec::new(),
-            first: anchor.map_or(0, |a| a.ordinal),
+            file,
+            placement: Placement::default(),
             ended: false,
         }
     }
 
-    /// Read the packets sealed since; whether frames were placed.
-    fn read_on(&mut self, file: &mut TrackFile) -> Result<bool, PacketTrackError> {
-        let before = self.frames.len();
-        let (frames, from) = (&mut self.frames, self.from);
-        let mut keep = |p: Placed| {
-            if from.is_none_or(|f| p.start >= f) {
-                frames.push(p.into());
-            }
-        };
-        while let Some(p) = self.replay.step(file)? {
+    /// Read the packets sealed since; the frames they place go to `placed`, also those before an error.
+    fn read_on(&mut self, placed: &mut Vec<Placed>) -> Result<(), PacketTrackError> {
+        let mut keep = |p: Placed| placed.push(p);
+        while let Some(p) = self.replay.step(&mut self.file)? {
             self.placement.packet(p.decode, p.frame, &mut keep);
         }
-        if !self.ended && !file.is_written() {
+        if !self.ended && !self.file.is_written() {
             self.placement.finish(&mut keep);
             self.ended = true;
         }
-        Ok(self.frames.len() > before)
+        Ok(())
+    }
+}
+
+impl Tail {
+    fn new(anchor: Option<Anchor>) -> Self {
+        Self {
+            from: anchor.map(|a| a.at),
+            first: anchor.map_or(0, |a| a.ordinal),
+            ..Self::default()
+        }
+    }
+
+    /// Take the frames `placed` after those it holds.
+    fn take(&mut self, placed: Vec<Placed>) {
+        let from = self.from;
+        self.frames
+            .extend(placed.into_iter().filter(|p| from.is_none_or(|f| p.start >= f)).map(Frame::from));
     }
 
     /// The tail's ordinal of the frame at `at`; None where it has not placed it.
@@ -121,7 +143,11 @@ impl Tail {
 /// What the index holds, behind its lock.
 #[derive(Debug)]
 struct Inner {
-    file: TrackFile,
+    /// The run and the track
+    place: (RunId, TrackId),
+    /// The track's first item, and the items sealed, at the last look
+    first_item: u64,
+    items: u64,
     anchors: Vec<Anchor>,
     /// Key ordinals less the index's: the frames a track whose first packets were dropped no longer holds
     base: Option<u64>,
@@ -131,6 +157,8 @@ struct Inner {
     first_start: Option<i64>,
     tail: Tail,
     fault: Option<Arc<PacketTrackError>>,
+    /// Why the last read got no bytes of another PC; None once a read got its bytes
+    away: Option<Arc<PacketTrackError>>,
     /// Groups the reader thread failed to read: the `poll_` calls answer none for them and ask no more
     failed: BTreeSet<usize>,
 }
@@ -176,13 +204,7 @@ impl Inner {
     fn group_at(&self, g: usize) -> Option<GroupAt> {
         let upper = *self.anchors.get(g)?;
         let lower = g.checked_sub(1).and_then(|i| self.anchors.get(i)).copied();
-        Some(GroupAt {
-            g,
-            lower,
-            upper,
-            first: self.group_first(g),
-            items: self.file.items(),
-        })
+        Some(GroupAt { g, lower, upper, first: self.group_first(g), items: self.items })
     }
 
     /// What the reader thread reads for group `g`; none where it is kept or failed already.
@@ -195,22 +217,40 @@ impl Inner {
         if at.g == 0 {
             self.first_start = frames.first().map(|f| f.start);
         }
+        self.away = None;
         self.kept.put(at.g, frames);
     }
 
-    /// Take the reader thread's read of the group at `at`: kept, or failed for good.
+    /// Keep why a read failed: for good, or until a read gets its bytes where they were away.
+    fn fail(&mut self, e: PacketTrackError) {
+        let kept = if e.is_away() { &mut self.away } else { &mut self.fault };
+        *kept = Some(Arc::new(e));
+    }
+
+    /// Take what the reading of the tail `read` placed, up to an error or whole.
+    fn grow(&mut self, read: &TailRead, placed: Vec<Placed>) {
+        self.first_item = read.file.first_item();
+        self.items = read.file.items();
+        self.tail.take(placed);
+        self.tail.ended = read.ended;
+    }
+
+    /// Take the reader thread's read of the group at `at`: kept, unread still where its bytes were away, or failed for
+    /// good.
     fn took(&mut self, at: GroupAt, read: Result<Arc<[Frame]>, PacketTrackError>) {
         match read {
             Ok(frames) => self.keep(at, frames),
             Err(e) => {
-                self.failed.insert(at.g);
-                self.fault = Some(Arc::new(e));
+                if !e.is_away() {
+                    self.failed.insert(at.g);
+                }
+                self.fail(e);
             }
         }
     }
 
     fn disagree(&self) -> PacketTrackError {
-        let (run, track) = self.file.place();
+        let (run, track) = self.place;
         disagree(run, track)
     }
 
@@ -288,8 +328,8 @@ impl Inner {
 
     /// Take the anchors among `keys` past the last one held whose frames the tail has placed.
     fn take_anchors(&mut self, keys: &Keys) -> Result<(), PacketTrackError> {
-        let (run, _) = self.file.place();
-        let (first_item, sealed) = (self.file.first_item(), self.file.items());
+        let (run, _) = self.place;
+        let (first_item, sealed) = (self.first_item, self.items);
         let mut found: Vec<(u64, i64, u64)> = keys
             .all()
             .iter()
@@ -408,11 +448,17 @@ pub struct GroupReads {
 /// held only to look and to keep, so a call that finds its frames in memory never waits for a read. The `poll_` calls
 /// never read: a group they miss is asked of the reader thread ([Self::start_reader]) and they answer pending until
 /// it is kept. A read that fails answers None, and [Self::fault] tells why.
+///
+/// Bytes of another PC may be away. The reader thread waits for them and tries again while a group lacks them, and the
+/// `poll_` calls answer pending; a blocking call answers None, and reads again when it is called again. A
+/// [refresh](Self::refresh) reads with no lock held that another call takes, so the index answers meanwhile.
 pub struct TapeFrames {
     store: Arc<Store>,
     run: RunId,
     ids: TrackIds,
     inner: Arc<Mutex<Inner>>,
+    /// Locked before [Self::inner], never after it
+    tail: Mutex<TailRead>,
     /// The keys as last read: a refresh reads only those sealed since
     keys: Mutex<Option<Keys>>,
     /// The file the blocking calls read groups with, opened at their first read
@@ -435,24 +481,29 @@ impl core::fmt::Debug for TapeFrames {
 impl TapeFrames {
     /// The frame index of the video packet track `ids` of run `run` in `store`.
     pub fn open(store: Arc<Store>, run: RunId, ids: TrackIds) -> Result<Self, PacketTrackError> {
-        let file = TrackFile::open(&store, run, ids.packets)?;
-        let tail = Tail::new(&file, None);
+        let mut file = TrackFile::open(&store, run, ids.packets)?;
         let base = (file.first_item() == 0).then_some(0);
         let mut inner = Inner {
-            file,
+            place: file.place(),
+            first_item: file.first_item(),
+            items: file.items(),
             anchors: Vec::new(),
             base,
             kept: Kept::default(),
             first_start: None,
-            tail,
+            tail: Tail::new(None),
             fault: None,
+            away: None,
             failed: BTreeSet::new(),
         };
         let keys = ids.keys.map(|k| Keys::read(&store, run, k)).transpose()?;
-        if let Some(keys) = &keys {
-            open_at_last_anchor(&mut inner, keys)?;
-        }
-        inner.tail.read_on(&mut inner.file)?;
+        let last = match &keys {
+            Some(keys) => open_at_last_anchor(&mut inner, &mut file, keys)?,
+            None => None,
+        };
+        let (mut tail, mut placed) = (TailRead::new(file, last), Vec::new());
+        tail.read_on(&mut placed)?;
+        inner.grow(&tail, placed);
         if let Some(last) = inner.anchors.last()
             && inner.tail.frames.first().map(|f| f.start) != Some(last.at)
         {
@@ -466,6 +517,7 @@ impl TapeFrames {
             run,
             ids,
             inner: Arc::new(Mutex::new(inner)),
+            tail: Mutex::new(tail),
             keys: Mutex::new(keys),
             reading: Mutex::new(None),
             reader: Arc::new(Reader::default()),
@@ -482,7 +534,8 @@ impl TapeFrames {
         self.keys.lock().expect("the keys' lock is not poisoned")
     }
 
-    /// Look at the store again and read the packets and keys sealed since; whether the index grew.
+    /// Look at the store again and read the packets and keys sealed since; whether the index grew. Inside a
+    /// [ReadView::read] while another thread is at it, nothing is read and the answer is false.
     pub fn refresh(&self) -> Result<bool, PacketTrackError> {
         if self.store.is_read_only() {
             self.store.refresh()?;
@@ -490,7 +543,15 @@ impl TapeFrames {
         // taken out while they are read: a refresh beside this one reads them whole
         let mut keys = self.kept().take();
         match (&mut keys, self.ids.keys) {
-            (Some(keys), Some(track)) => _ = keys.read_on(&self.store, self.run, track)?,
+            (Some(read), Some(track)) => {
+                if let Err(e) = read.read_on(&self.store, self.run, track) {
+                    if e.is_away() {
+                        // none of them was taken: the next refresh reads on from those held
+                        *self.kept() = keys;
+                    }
+                    return Err(e);
+                }
+            }
             (None, Some(track)) => keys = Some(Keys::read(&self.store, self.run, track)?),
             (_, None) => {}
         }
@@ -501,11 +562,27 @@ impl TapeFrames {
 
     /// The packets sealed since placed, and the anchors among `keys` taken; whether the index grew.
     fn place_on(&self, keys: Option<&Keys>) -> Result<bool, PacketTrackError> {
+        let mut read = if ReadView::current().is_some() {
+            match self.tail.try_lock() {
+                Ok(read) => read,
+                // another thread reads it, perhaps waiting for the other PC
+                Err(TryLockError::WouldBlock) => return Ok(false),
+                Err(TryLockError::Poisoned(_)) => self.tail.lock().expect("no panic holds the tail's reading"),
+            }
+        } else {
+            self.tail.lock().expect("no panic holds the tail's reading")
+        };
+        let read = &mut *read;
+        let mut placed = Vec::new();
+        let whole = match read.file.refresh(&self.store) {
+            Ok(_) => read.read_on(&mut placed),
+            Err(e) => Err(e),
+        };
         let mut inner = self.inner();
         let before = inner.len();
-        let inner = &mut *inner;
-        inner.file.refresh(&self.store)?;
-        inner.tail.read_on(&mut inner.file)?;
+        inner.grow(read, placed);
+        whole?;
+        inner.away = None;
         if let Some(keys) = keys {
             inner.take_anchors(keys)?;
         }
@@ -517,9 +594,11 @@ impl TapeFrames {
         self.inner().tail.ended
     }
 
-    /// Why the last read of the track failed, where one did.
+    /// Why the last read of the track failed, where one did. Bytes of another PC that were away ([PacketTrackError::is_away])
+    /// are told of until a read gets its bytes.
     pub fn fault(&self) -> Option<Arc<PacketTrackError>> {
-        self.inner().fault.clone()
+        let inner = self.inner();
+        inner.fault.clone().or_else(|| inner.away.clone())
     }
 
     /// Groups read so far, by the blocking calls and by the reader thread.
@@ -536,7 +615,7 @@ impl TapeFrames {
     }
 
     /// Reads the groups the `poll_` calls miss on a thread of its own, the newest ask first, calling `ready` after
-    /// each read; dropping the index stops and joins it. A call after the first replaces `ready` only. Until it is
+    /// each read that got its bytes; dropping the index stops and joins it. A call after the first replaces `ready` only. Until it is
     /// started, the asks wait.
     ///
     /// # Errors
@@ -562,13 +641,14 @@ impl TapeFrames {
     }
 
     /// Reads on in a thread of its own while the run is written, calling `grown` after the index grew or the reading
-    /// ended; dropping the [Following] stops it. A failed read ends the thread and is kept as [Self::fault].
+    /// ended; dropping the [Following] stops it. A failed read ends the thread and is kept as [Self::fault]; one whose
+    /// bytes were away is made again.
     ///
     /// # Errors
     ///
     /// The thread cannot start.
     pub fn follow(self: &Arc<Self>, grown: Option<Grown>) -> std::io::Result<Following> {
-        let shared = Arc::new(Shared { state: Mutex::new(Wake::default()), changed: Condvar::new() });
+        let shared = Arc::new(Shared::default());
         let mut subscription = self.store.subscribe();
         let woken = Arc::clone(&shared);
         subscription.on_change(move || woken.change(|w| w.sealed = true));
@@ -578,20 +658,28 @@ impl TapeFrames {
             loop {
                 // the look re-arms the call that wakes the wait: a seal from here on wakes it
                 subscription.take();
-                match frames.refresh() {
-                    Ok(true) => _ = tell(),
-                    Ok(false) => {}
+                let before = frames.len();
+                let mut again = None;
+                match stop.wait.read(|| frames.refresh()) {
+                    Ok(_) => {}
                     Err(e) => {
-                        frames.inner().fault = Some(Arc::new(e));
-                        _ = tell();
-                        return;
+                        let ends = !e.is_away();
+                        frames.inner().fail(e);
+                        if ends {
+                            _ = tell();
+                            return;
+                        }
+                        again = Some(AWAY_PAUSE);
                     }
+                }
+                if frames.len() > before {
+                    _ = tell();
                 }
                 if frames.is_complete() {
                     _ = tell();
                     return;
                 }
-                if !stop.wait_for_seal() {
+                if !stop.wait_for_seal(again) {
                     return;
                 }
             }
@@ -622,7 +710,7 @@ impl TapeFrames {
                 look(&mut inner).expect("a look needs one group, kept now")
             }
             Err(e) => {
-                inner.fault = Some(Arc::new(e));
+                inner.fail(e);
                 None
             }
         }
@@ -654,10 +742,11 @@ impl Drop for TapeFrames {
     }
 }
 
-/// Anchors up to the last key whose ordinal the tail can start at, the tail started there, and the base known.
-fn open_at_last_anchor(inner: &mut Inner, keys: &Keys) -> Result<(), PacketTrackError> {
-    let (run, _) = inner.file.place();
-    let (first_item, sealed) = (inner.file.first_item(), inner.file.items());
+/// Anchors up to the last key whose ordinal the tail can start at, the tail started there, and the base known. The last
+/// anchor, None without one.
+fn open_at_last_anchor(inner: &mut Inner, file: &mut TrackFile, keys: &Keys) -> Result<Option<Anchor>, PacketTrackError> {
+    let (run, _) = inner.place;
+    let (first_item, sealed) = (inner.first_item, inner.items);
     let mut found: Vec<Anchor> = keys
         .all()
         .iter()
@@ -668,13 +757,13 @@ fn open_at_last_anchor(inner: &mut Inner, keys: &Keys) -> Result<(), PacketTrack
     if found.iter().zip(found.iter().skip(1)).any(|(a, b)| b.item <= a.item || b.at <= a.at) {
         return Err(inner.disagree());
     }
-    let Some(&first) = found.first() else { return Ok(()) };
+    let Some(&first) = found.first() else { return Ok(None) };
     // where the track's first packets were dropped, the frames before the first anchor count from its first packet:
     // group 0, read to count it and kept
     let base = if let Some(b) = inner.base {
         b
     } else {
-        let group = read_between(&mut inner.file, None, first)?;
+        let group = read_between(file, None, first)?;
         let base = first.ordinal.checked_sub(group.len() as u64).ok_or_else(|| inner.disagree())?;
         inner.first_start = group.first().map(|f| f.start);
         inner.kept.put(0, group.into());
@@ -685,9 +774,9 @@ fn open_at_last_anchor(inner: &mut Inner, keys: &Keys) -> Result<(), PacketTrack
         a.ordinal = a.ordinal.checked_sub(base).ok_or_else(|| inner.disagree())?;
     }
     let last = *found.last().expect("one at least");
-    inner.tail = Tail::new(&inner.file, Some(last));
+    inner.tail = Tail::new(Some(last));
     inner.anchors = found;
-    Ok(())
+    Ok(Some(last))
 }
 
 impl FrameIndex for TapeFrames {
@@ -728,7 +817,10 @@ impl FrameIndex for TapeFrames {
 pub type Grown = Arc<dyn Fn() + Send + Sync>;
 
 /// What the following thread and its owner share.
+#[derive(Default)]
 struct Shared {
+    /// The thread's reads, called back when it is stopped
+    wait: ReadWait,
     state: Mutex<Wake>,
     changed: Condvar,
 }
@@ -750,13 +842,15 @@ impl Shared {
         self.changed.notify_all();
     }
 
-    /// Waits until the store changes or a stop; whether to go on.
-    fn wait_for_seal(&self) -> bool {
+    /// Waits until the store changes or a stop, `at_most` that long where given; whether to go on.
+    fn wait_for_seal(&self, at_most: Option<Duration>) -> bool {
         let state = self.locked();
-        let mut state = self
-            .changed
-            .wait_while(state, |s| !s.sealed && !s.stop)
-            .expect("no panic holds the following's state");
+        let idle = |s: &mut Wake| !s.sealed && !s.stop;
+        let poisoned = "no panic holds the following's state";
+        let mut state = match at_most {
+            None => self.changed.wait_while(state, idle).expect(poisoned),
+            Some(at_most) => self.changed.wait_timeout_while(state, at_most, idle).expect(poisoned).0,
+        };
         state.sealed = false;
         !state.stop
     }
@@ -784,6 +878,7 @@ impl Following {
 impl Drop for Following {
     fn drop(&mut self) {
         self.shared.change(|s| s.stop = true);
+        self.shared.wait.end();
         if let Some(thread) = self.thread.take() {
             // a thread that panicked has nothing left to stop; its panic was printed by the runtime
             thread.join().ok();

@@ -24,5 +24,7 @@ match view.read(|| store.read_run(run)) {
 ```
 
 - A read waits for its bytes, at most the time given. Inside `ReadView::read` it answers at once.
+- Inside `ReadWait::read` a read waits until `ReadWait::end` calls it back, as a player needs at a seek.
 - Bytes not here and an error of the link are answers of their own. Neither is damage, and neither is remembered.
 - An open to write is refused with `Refused::NotWritable`.
+- Feature `fakes` gives `FakeHome`, another PC in memory, for tests.

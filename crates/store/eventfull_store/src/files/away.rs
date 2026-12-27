@@ -16,14 +16,15 @@ use std::sync::Arc;
 use ww_tape::ReadError;
 use ww_tape_fs::FsError;
 
-use super::view::{Missed, ReadView};
+use super::view::{Missed, ReadsFor};
 use crate::error::StoreError;
 use crate::sources::PieceError;
 
 /// Bytes of a file that are not on this PC yet, met by a read that does not wait
 /// ([ReadView::read](super::ReadView::read)).
 ///
-/// They were asked for, and the same read succeeds once they came. It is neither damage nor a fault of the link.
+/// They were asked for, and the same read succeeds once they came. A read that waited gives it too, when it is called back
+/// ([ReadWait::end](super::ReadWait::end)). It is neither damage nor a fault of the link.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotHere {
     /// The file, as the store names it.
@@ -116,8 +117,8 @@ fn note(away: impl FnOnce() -> Away, missed: Missed) {
         }
         !m.quiet
     });
-    if said && let Some(view) = ReadView::current() {
-        view.note_missed(missed);
+    if said && let Some(reads) = ReadsFor::current() {
+        reads.note_missed(missed);
     }
 }
 
