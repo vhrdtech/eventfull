@@ -7,16 +7,29 @@
 
 mod answer;
 mod choice;
+mod memory;
+mod menu;
+mod paint;
+mod points;
+mod range;
+mod strip;
+mod window;
 
 pub use answer::{Extremes, LanePoint, LaneState, SmallLaneAnswer};
 pub use choice::{Choice, Chosen, Offer, Scale, Span, SpanOffer};
 
-use egui::{Color32, Sense, Ui, Vec2, WidgetInfo, WidgetType, vec2};
+use std::time::Duration;
+
+use egui::{Color32, CursorIcon, Response, Sense, Ui, Vec2, WidgetInfo, WidgetType, vec2};
 use eventfull_store::LaneTrack;
+use eventfull_time::Tick;
 
 use crate::lane::LaneReader;
 use crate::surface::SurfaceProvider;
 use crate::theme::Theme;
+
+use memory::{Memory, Place};
+use menu::Present;
 
 /// The size of a lane whose host gives none, in points.
 pub const SIZE_DEFAULT: Vec2 = vec2(236.0, 40.0);
@@ -32,7 +45,6 @@ pub struct LaneSource {
 }
 
 /// One lane outside the timeline, made anew each frame.
-#[expect(dead_code, reason = "TL-377: the layout and the drawing read what the host sets")]
 #[must_use = "a lane draws nothing until it is shown"]
 pub struct SmallLane<'a> {
     source: &'a LaneSource,
@@ -105,17 +117,118 @@ impl<'a> SmallLane<'a> {
     }
 
     /// Draws it with what `reader` read, its body through `provider`.
-    pub fn show(self, ui: &mut Ui, _reader: &mut LaneReader, _provider: &mut dyn SurfaceProvider, _theme: &Theme) -> SmallLaneAnswer {
+    ///
+    /// It asks for the next frame when its window will have moved by a pixel, and for none while nothing in it moves.
+    pub fn show(self, ui: &mut Ui, reader: &mut LaneReader, provider: &mut dyn SurfaceProvider, theme: &Theme) -> SmallLaneAnswer {
         let (_, response) = ui.allocate_exact_size(self.size, Sense::click());
-        response.widget_info(|| WidgetInfo::labeled(WidgetType::Other, ui.is_enabled(), self.name));
-        // TODO(TL-377): the layout, the drawing, the card, the button group and the menu
-        SmallLaneAnswer {
+        let slot = memory::slot(ui, response.id);
+        let kept = slot.lock().take().filter(|m| m.is_of(self.source, reader));
+        let mut memory = kept.unwrap_or_else(|| Box::new(Memory::new(self.source, reader)));
+        let chosen = self.show_kept(ui, &response, &mut memory, (reader, provider, theme));
+        self.name(ui, &response, &memory);
+        let answer = SmallLaneAnswer {
             response,
-            pointer: None,
-            newest: None,
-            extremes: None,
-            state: self.refused.map_or(LaneState::Waiting, |why| LaneState::Refused(why.to_owned())),
-            chosen: None,
+            pointer: memory.pointer.clone(),
+            newest: memory.newest.clone(),
+            extremes: memory.extremes.clone(),
+            state: memory.state.clone(),
+            chosen,
+        };
+        *slot.lock() = Some(memory);
+        answer
+    }
+
+    /// Lays the lane out where `memory` is not up to date, draws it and takes what a person does; what they chose.
+    fn show_kept(
+        &self,
+        ui: &Ui,
+        response: &Response,
+        memory: &mut Memory,
+        (reader, provider, theme): (&mut LaneReader, &mut dyn SurfaceProvider, &Theme),
+    ) -> Option<Chosen> {
+        let rect = response.rect;
+        let is_visible = ui.is_rect_visible(rect);
+        let painter = ui.painter_at(rect);
+        let is_menu_open = menu::is_open(response);
+        let pointer = ui.input(|i| i.pointer.latest_pos()).filter(|_| response.contains_pointer() && !is_menu_open);
+        if let Some(why) = self.refused {
+            memory.stand(LaneState::Refused(why.to_owned()));
+        } else if is_visible {
+            let place = Place { painter: &painter, theme, rect, pointer };
+            if let Some(next) = memory.lay_out(self, reader, &place) {
+                ask_for_frame(ui, next);
+            }
         }
+        let present = Present { scale: self.scale, span: self.span };
+        let newest = memory.newest.as_ref().map(|p| p.tick);
+        let (mut chosen, mut group) = (None, None);
+        if is_visible {
+            let mut lines = Vec::new();
+            match paint::words(&memory.state, self.source.field.as_deref()) {
+                Some(words) => {
+                    if !paint::say(&painter, theme, rect, &words) {
+                        lines.push(words);
+                    }
+                }
+                None => {
+                    paint::graph(ui, (&painter, theme), provider, (self, memory));
+                    if pointer.is_some() && memory.room.has_line {
+                        let at = (memory.room.body, response.id);
+                        (group, chosen) = menu::group(ui, (&painter, theme), (&self.offer, present), at);
+                    }
+                }
+            }
+            paint::focus(&painter, theme, response);
+            if let Some(at) = pointer.filter(|p| group.is_none_or(|g| !g.contains(*p))) {
+                let why_not = self.why_not_shown(memory.pointed);
+                if self.offer.why_not_shown.is_some() && memory.pointed.is_some() && why_not.is_none() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                lines.extend(paint::card_lines(memory, (reader.now(), why_not)));
+                paint::card(ui, theme, response, (at, &lines));
+            }
+        }
+        let clicked = self.clicked(response, (memory.pointed, newest));
+        let at = (memory.pointed, newest);
+        let from_menu = menu::menu(response, theme, &mut memory.menu, (&self.offer, present), at);
+        chosen.or(from_menu).or(clicked)
+    }
+
+    /// Why the moment `at` cannot be shown on the timeline; none when it can, and where the host has no timeline.
+    fn why_not_shown(&self, at: Option<Tick>) -> Option<String> {
+        self.offer.why_not_shown?(at?)
+    }
+
+    /// The moment a click shows: the one under the pointer, or for a key the newest value's.
+    fn clicked(&self, response: &Response, (pointed, newest): (Option<Tick>, Option<Tick>)) -> Option<Chosen> {
+        self.offer.why_not_shown?;
+        if !response.clicked() {
+            return None;
+        }
+        let at = if response.clicked_by(egui::PointerButton::Primary) { pointed } else { newest };
+        at.filter(|_| self.why_not_shown(at).is_none()).map(Chosen::Show)
+    }
+
+    /// Says the lane to accessibility: its name, the newest value, and the lowest and highest; else how it stands.
+    fn name(&self, ui: &Ui, response: &Response, memory: &Memory) {
+        response.widget_info(|| {
+            let words = paint::words(&memory.state, self.source.field.as_deref());
+            let said = words.unwrap_or_else(|| {
+                let newest = memory.newest.as_ref().map(|p| p.text.clone());
+                let extremes = memory.extremes.as_ref().map(|e| e.text.clone());
+                newest.into_iter().chain(extremes).collect::<Vec<_>>().join(", ")
+            });
+            WidgetInfo {
+                current_text_value: Some(said),
+                ..WidgetInfo::labeled(WidgetType::Other, ui.is_enabled(), self.name)
+            }
+        });
+    }
+}
+
+/// Asks for a frame `next` from now, unless nobody sees the window.
+fn ask_for_frame(ui: &Ui, next: Duration) {
+    if ui.input(|i| i.viewport().minimized) != Some(true) {
+        ui.ctx().request_repaint_after(next);
     }
 }
