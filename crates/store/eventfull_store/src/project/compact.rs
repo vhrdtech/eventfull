@@ -454,7 +454,7 @@ fn copy(
     let (mut heads, mut buf) = (0_u64, Vec::new());
     let mut slots = SlotPuts::default();
     while let Some(block) = blocks.next_block() {
-        let block = block.map_err(|e| StoreError::Read(Box::new(e)))?;
+        let block = block.map_err(StoreError::read)?;
         match block.kind {
             BlockKind::PieceHead => {
                 heads += 1;

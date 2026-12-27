@@ -10,7 +10,8 @@ use eventfull_time::Tick;
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum PacketTrackError {
-    /// The store refused or failed.
+    /// The store refused or failed. Bytes of another PC that are not here yet, and an error of the link to it, are always
+    /// this one, also when a read through the mapping met them: [StoreError::NotHere], [StoreError::Link].
     Store(StoreError),
     /// The track's stream file could not be mapped or read through the mapping.
     Mapped(ww_tape_fs::mapped::MapError),
@@ -100,7 +101,10 @@ impl From<StoreError> for PacketTrackError {
 
 impl From<ww_tape_fs::mapped::MapError> for PacketTrackError {
     fn from(e: ww_tape_fs::mapped::MapError) -> Self {
-        Self::Mapped(e)
+        match StoreError::of_away(&e) {
+            Some(away) => Self::Store(away),
+            None => Self::Mapped(e),
+        }
     }
 }
 

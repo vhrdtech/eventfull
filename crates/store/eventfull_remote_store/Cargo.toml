@@ -1,0 +1,22 @@
+[package]
+name = "eventfull_remote_store"
+description = "A project on another PC opened to read: the files of a ww_tape_remote folder as the files of a store"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_store = { workspace = true }
+# the number of a file: its name and generation hashed
+blake3 = { workspace = true }
+ww_tape = { workspace = true, features = ["std"] }
+ww_tape_fs = { workspace = true }
+ww_tape_remote = { workspace = true }
+
+[lints]
+workspace = true

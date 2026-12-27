@@ -25,7 +25,7 @@ use eventfull_core::{
 use eventfull_time::{Clock, ClockKey, Tick, TickSpan};
 use ww_tape::TrackHash;
 use ww_tape::piece::ChainEnd;
-use ww_tape_fs::follow::FollowWake;
+use ww_tape_fs::follow::ChainWake;
 
 use crate::checkpoints::{Absent, Gone, LineageCheck, SourceProofs, SpanCheck, check_lineage, check_span};
 use crate::claims::{Claim, ReadBy, Reads};
@@ -447,7 +447,7 @@ impl Store {
                 let weak = Arc::downgrade(&inner);
                 let thread = std::thread::Builder::new()
                     .name("eventfull-follow".to_owned())
-                    .spawn(move || watch_loop(&weak, &wake, poll))
+                    .spawn(move || watch_loop(&weak, &*wake, poll))
                     .map_err(crate::error::io("starting the follower thread of", path))?;
                 Some(thread)
             }
@@ -1413,7 +1413,7 @@ impl Drop for Store {
 /// on and takes what it found, until the store stops it or is gone. It waits without the follower's lock, so a
 /// [Store::refresh] waits only for a read in progress; a change after `wake` was made ends a wait, so none written
 /// after a read that found nothing is missed.
-fn watch_loop(inner: &Weak<Inner>, wake: &FollowWake, poll: Duration) {
+fn watch_loop(inner: &Weak<Inner>, wake: &dyn ChainWake, poll: Duration) {
     loop {
         #[cfg(test)]
         if let Some(inner) = inner.upgrade() {

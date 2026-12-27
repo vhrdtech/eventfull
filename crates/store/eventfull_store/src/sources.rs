@@ -265,7 +265,7 @@ impl PieceSources for MemoryChain {
         if self.tapes.file().is_some() {
             self.follow_spill()?;
         } else {
-            let first_there = self.tapes.memory.keys().map_err(|e| StoreError::Read(Box::new(e)))?.first().copied();
+            let first_there = self.tapes.memory.keys().map_err(StoreError::read)?.first().copied();
             if let Some(first) = first_there.filter(|f| *f > self.first) {
                 let gone = (first - self.first) as usize;
                 self.held.drain(..gone.min(self.held.len()));

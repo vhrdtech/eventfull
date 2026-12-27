@@ -6,11 +6,13 @@ use std::sync::{Arc, Mutex};
 
 use ww_tape::ByteSource;
 use ww_tape_fs::FsError;
-use ww_tape_fs::follow::{ChainFollower, FollowError, FollowFrom, FollowOptions};
+use ww_tape_fs::follow::{FollowError, FollowFrom, FollowOptions};
 #[cfg(any(unix, windows))]
-use ww_tape_fs::mapped::{MapError, MappedTape};
+use ww_tape_fs::mapped::MapError;
 
-use super::{FileId, FileStat, FileSystem, Listing, StoreFile, StoreFiles, Volume};
+#[cfg(any(unix, windows))]
+use super::MapTape;
+use super::{FileId, FileStat, FileSystem, FollowChain, Listing, StoreFile, StoreFiles, Volume};
 use crate::sync::Guarded;
 
 /// The files of a folder, named by paths under another one.
@@ -94,13 +96,13 @@ impl StoreFiles for MovedFiles {
         Ok(path.to_path_buf())
     }
 
-    fn follow(&self, path: &Path, options: FollowOptions, from: Option<FollowFrom>) -> Result<ChainFollower, FollowError> {
+    fn follow(&self, path: &Path, options: FollowOptions, from: Option<FollowFrom>) -> Result<Box<dyn FollowChain>, FollowError> {
         let real = self.noted(path).map_err(FollowError::Io)?;
         self.system.follow(&real, options, from)
     }
 
     #[cfg(any(unix, windows))]
-    fn map(&self, path: &Path) -> Result<MappedTape, MapError> {
+    fn map(&self, path: &Path) -> Result<Box<dyn MapTape>, MapError> {
         let real = self.noted(path).map_err(|e| MapError::Fs(opening(path, e)))?;
         self.system.map(&real)
     }

@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use eventfull_core::{Packet, RunId, TrackId};
-use eventfull_store::{Store, StoreFiles, layout};
+use eventfull_store::{MapChunk, MapTape, Store, StoreError, StoreFiles, layout};
 use shrink_wrap::prelude::*;
-use ww_tape_fs::mapped::{MapError, MappedBytes, MappedChunk, MappedTape};
+use ww_tape_fs::mapped::{MapError, MappedBytes};
 
 use crate::error::PacketTrackError;
 
@@ -34,7 +34,7 @@ impl ChunkAt {
 struct Opened {
     /// Its place in [TrackFile::chunks].
     at: usize,
-    chunk: MappedChunk,
+    chunk: Box<dyn MapChunk>,
     starts: Vec<i64>,
 }
 
@@ -63,7 +63,7 @@ pub struct TrackFile {
     files: Arc<dyn StoreFiles>,
     path: PathBuf,
     /// None until the stream file exists
-    tape: Option<MappedTape>,
+    tape: Option<Box<dyn MapTape>>,
     chunks: Vec<ChunkAt>,
     open: Option<Opened>,
     /// The run had a writer at the last look: more may come
@@ -169,7 +169,7 @@ impl TrackFile {
     /// Map the stream file, or look at it again: a file rewritten in place by a seal of its pieces is mapped anew.
     fn map_on(&mut self) -> Result<(), PacketTrackError> {
         match self.tape.as_mut() {
-            None if self.files.exists(&self.path) => self.tape = Some(self.files.map(&self.path)?),
+            None if self.is_there()? => self.tape = Some(self.files.map(&self.path)?),
             None => {}
             Some(t) => match t.refresh() {
                 Ok(_) => {}
@@ -178,6 +178,12 @@ impl TrackFile {
             },
         }
         Ok(())
+    }
+
+    /// Whether the stream file exists.
+    fn is_there(&self) -> Result<bool, PacketTrackError> {
+        let looked = self.files.try_exists(&self.path);
+        looked.map_err(|error| StoreError::looking("looking at the packet track's file", &self.path, error).into())
     }
 
     /// Items sealed: the next item's number.
@@ -245,7 +251,7 @@ impl TrackFile {
     }
 
     /// The chunk at `offset`, mapping the file on where the store listed it before the mapping saw it.
-    fn chunk_at(&mut self, offset: u64) -> Result<MappedChunk, PacketTrackError> {
+    fn chunk_at(&mut self, offset: u64) -> Result<Box<dyn MapChunk>, PacketTrackError> {
         if self.tape.as_ref().is_none_or(|t| t.sealed() <= offset) {
             self.map_on()?;
         }
