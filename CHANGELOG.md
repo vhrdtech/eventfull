@@ -46,6 +46,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `StoreFiles::bring_soon` brings bytes of another PC before their use; a played packet track asks for 2 s ahead (CORE-247).
 - `PacketTrackError::is_away` tells bytes of another PC not here yet from damage; `TapeFrames` reads such groups again (CORE-247).
 - `Catalogue::refresh` reads a run again once its bytes came from another PC (CORE-247).
+- `Catalogue::missed` says that tracks are not known yet, as definitions on another PC are not here (CORE-247).
 - `Store::is_file_system` says whether the files of a project are those of this PC (CORE-247).
 - `eventfull_remote_store` feature `fakes`: `FakeHome`, another PC in memory, and `Bell`, which waits for its news (CORE-247).
 - `StoreOptions::files` takes a `StoreFiles`: a store reads its project through it, the file system by default (CORE-246).
