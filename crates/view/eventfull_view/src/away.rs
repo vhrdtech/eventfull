@@ -19,6 +19,14 @@ pub fn words(why: Missed) -> &'static str {
     }
 }
 
+/// What the transport says of a player that waits for data of another PC (TL-379).
+pub fn player_words(why: Missed) -> &'static str {
+    match why {
+        Missed::NotHere => "waiting for data",
+        Missed::Link => "the other PC is not reached",
+    }
+}
+
 /// The stretches of a lane whose data is not here yet, and why.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Lacking {

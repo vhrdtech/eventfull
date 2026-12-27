@@ -7,7 +7,8 @@
 //! to the window's bar or a host's. A control that cannot act now is drawn disabled, its tooltip saying why and what
 //! would enable it. What a click asks comes back as a [TransportAsk] in the [BarAsk](super::bar::BarAsk).
 
-use egui::{Painter, Rect, Ui};
+use egui::{Id, Painter, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2};
+use eventfull_store::Missed;
 use eventfull_time::{AxisAnchor, TickSpan};
 use eventfull_view::arrange::{RunPlace, run_place};
 use eventfull_view::shape::SelectTool;
@@ -49,6 +50,9 @@ const LANE_TEXT: &str = "to the nearest start or end on any one lane.";
 /// Why a click with Shift goes nowhere, where another click does.
 const NO_LANE_TEXT: &str = "no lane starts or ends there.";
 
+/// The room before and after the words of what the player waits for.
+const WAITING_GAP_PX: f32 = 8.0;
+
 /// The forward speeds the speed menu offers up to the top speed, in times real time; the top speed joins them.
 const SPEED_STEPS: [u8; 7] = [1, 2, 4, 8, 16, 32, 64];
 
@@ -86,6 +90,8 @@ pub struct TransportBar {
     has_range: bool,
     /// The playhead's place in the run.
     place: Option<RunPlace>,
+    /// What the host's player waits for (TL-379).
+    waiting: Option<Missed>,
 }
 
 /// What a click on the transport's part asks of the timeline (TL-237).
@@ -158,6 +164,7 @@ impl TransportBar {
             rewinds: run.is_some_and(|r| view.stands_off(r.start())),
             has_range: view.selection().range().is_some_and(|s| s.start() < s.end()),
             place: run.and_then(|r| run_place(view, r)),
+            waiting: t.waiting(),
         }
     }
 
@@ -169,14 +176,39 @@ impl TransportBar {
     /// The width the part takes.
     pub(super) fn width(&self, painter: &Painter, theme: &Theme) -> f32 {
         let state = self.state(painter.ctx());
-        widget(&state, theme, 0.0).width(painter)
+        widget(&state, theme, 0.0).width(painter) + self.waiting_width(painter, theme)
+    }
+
+    /// What the host's player waits for, in words; none while it has what it needs (TL-379).
+    pub fn waiting(&self) -> Option<&'static str> {
+        self.waiting.map(eventfull_view::away::player_words)
+    }
+
+    /// The width the words of [Self::waiting] take after the keys, 0 for none.
+    fn waiting_width(&self, painter: &Painter, theme: &Theme) -> f32 {
+        let Some(words) = self.waiting() else { return 0.0 };
+        let text = painter.layout_no_wrap(words.to_owned(), theme.ui_font(), theme.colors.ink2);
+        text.size().x + 2.0 * WAITING_GAP_PX
+    }
+
+    /// Paints the words of [Self::waiting] from `left` on in `bar`; where they end.
+    fn show_waiting(&self, ui: &Ui, painter: &Painter, theme: &Theme, (bar, left): (Rect, f32)) -> f32 {
+        let Some(words) = self.waiting() else { return left };
+        let text = painter.layout_no_wrap(words.to_owned(), theme.ui_font(), theme.colors.ink2);
+        let size = text.size();
+        let at = pos2(left + WAITING_GAP_PX, bar.center().y - size.y / 2.0);
+        painter.galley(at, text, theme.colors.ink2);
+        let label = ui.interact(Rect::from_min_size(at, size), Id::new("eventfull-transport-waiting"), Sense::hover());
+        label.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, words));
+        at.x + size.x + WAITING_GAP_PX
     }
 
     /// Paints the part from the left of `bar`, as high as it and within its width, and takes its clicks; returns its right end and what
     /// they asked.
     pub(super) fn show(&self, ui: &Ui, painter: &Painter, theme: &Theme, bar: Rect) -> (f32, Option<TransportAsk>) {
         let state = self.state(ui.ctx());
-        let out = widget(&state, theme, bar.height()).room(bar.width()).show_at(ui, painter, bar.min);
+        let room = (bar.width() - self.waiting_width(painter, theme)).max(0.0);
+        let out = widget(&state, theme, bar.height()).room(room).show_at(ui, painter, bar.min);
         let ask = out.ask.and_then(|ask| match ask {
             Asked::Stop => Some(TransportAsk::Stop),
             Asked::Stretch => Some(TransportAsk::Stretch),
@@ -191,7 +223,8 @@ impl TransportBar {
             Asked::Speed(times) => Speed::new(times).map(TransportAsk::Speed),
             Asked::Record => None,
         });
-        (out.response.rect.right(), ask)
+        let right = self.show_waiting(ui, painter, theme, (bar, out.response.rect.right()));
+        (right, ask)
     }
 
     /// The part in the widget's terms: what a click on each key does now with the keyboard's keys, or why it is off.
