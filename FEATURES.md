@@ -502,8 +502,9 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-98 memory-run**
   - A run in a memory project bounded by bytes (`MemoryBound`), oldest pieces dropped, for self-performance (TL-69).
   - Each piece carries the definitions at its head once; no near copies (ww_tape's TRACK-12), which guard a file's sectors.
+  - A state track's values go with their pieces; the one in force where the held ones begin stays, one per key.
   - Where: `eventfull_store/src/project/memory.rs`, `sink.rs`, `sources.rs` (`MemoryChain`), `write.rs`; CORE-126.
-  - Tested: `tests/it/memory.rs`, `tests/it/refresh.rs`, `read::held::tests`.
+  - Tested: `tests/it/memory.rs`, `tests/it/memory_bound.rs`, `tests/it/refresh.rs`, `read::held::tests`.
   - Open: CORE-99, CORE-100.
 - 🐛 **CORE-99 memory-run-piece-entries**
   - A run in memory grows by about 0.7 KB per piece dropped, past its bound.

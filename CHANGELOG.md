@@ -412,6 +412,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A bounded store in memory lets go of a state track's old values, live too; the value in force stays (CORE-98).
+- A flush of a memory project drops past its bound; few state values wait uncounted (CORE-98).
 - A seek of `TapePackets` that fails leaves it where it was, and stream parameters not given yet are not lost (TL-124).
 - A small lane keeps a value that stays the same live, up to where its own track is written (TL-377).
 - A small lane pinned to one run holds its last value to the live edge and marks its gaps (TL-377).

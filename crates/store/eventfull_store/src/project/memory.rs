@@ -30,8 +30,10 @@ use crate::sink::{MemTapes, SinkError};
 /// growing once the bound is first reached, but for the entry ww_tape keeps for each piece ever cut (CORE-99). The
 /// bound does not cover what stays per track or per definition, the caches' own bounds
 /// ([ChunkCache](crate::ChunkCache), [SERIES_BLOCKS_KEPT](crate::SERIES_BLOCKS_KEPT)) filled with pieces held, the
-/// open chunks, live snapshots a caller keeps (each holds what it names), nor the pieces a reader not refreshed since
-/// a drop still holds: a [MemoryChain](crate::MemoryChain) lets go of them at its next rescan.
+/// open chunks, what the writer keeps of a state track's puts to show them live (about 48 bytes a put and its item, until
+/// the piece after its own is dropped), the memory ww_tape takes for a piece past its bytes (blocks of 2 MiB), live
+/// snapshots a caller keeps (each holds what it names), nor the pieces a reader not refreshed since a drop still holds: a
+/// [MemoryChain](crate::MemoryChain) lets go of them at its next rescan.
 ///
 /// Dropping stops before the first piece with data of a run that a path or an older version of one names
 /// ([ProjectModel::runs_of_paths](eventfull_core::ProjectModel::runs_of_paths)): the pieces are one chain, so none goes
@@ -133,7 +135,8 @@ impl Default for MemoryBound {
 /// What a memory project holds now and what its bound dropped ([RunWriter::memory_held](crate::RunWriter::memory_held)).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MemoryHeld {
-    /// Bytes of the pieces held, the one being written too.
+    /// Bytes of the pieces held, the one being written too. A state track's puts count once they are placed, which
+    /// [ProjectFile::flush](crate::ProjectFile::flush) waits for.
     pub bytes: u64,
     /// Pieces held.
     pub pieces: u64,
@@ -252,6 +255,8 @@ pub(crate) struct Ring {
     lives: Vec<Weak<LiveRun>>,
     /// The newest piece seen: a newer one means a cut
     newest: Option<u64>,
+    /// A piece was cut since the last [Ring::take_cut]
+    cut: bool,
 }
 
 pub(crate) fn mem_err(what: &'static str) -> impl FnOnce(MemError) -> StoreError {
@@ -276,6 +281,7 @@ impl Ring {
             dropped: BTreeMap::new(),
             lives: Vec::new(),
             newest: None,
+            cut: false,
         }
     }
 
@@ -372,7 +378,7 @@ impl Ring {
             place_in(f, (run, track), (first, last), items);
         }
         if cut || self.newest.is_none_or(|n| n < seq) {
-            self.newest = Some(seq);
+            (self.newest, self.cut) = (Some(seq), true);
             self.trim()
         } else {
             Ok(())
@@ -382,12 +388,26 @@ impl Ring {
     /// Something other than a chunk was sent (a put, records): a piece newer than any seen means a cut, after which
     /// the oldest pieces past the bound are dropped. A run of puts alone is bounded as a run of chunks is.
     pub(crate) fn wrote(&mut self) -> Result<(), StoreError> {
-        let newest = self.tapes.memory.keys().map_err(mem_err("listing the pieces"))?.last().copied();
+        let newest = self.newest_now()?;
         if newest.is_some_and(|n| self.newest.is_none_or(|seen| seen < n)) {
-            self.newest = newest;
+            (self.newest, self.cut) = (newest, true);
             return self.trim();
         }
         Ok(())
+    }
+
+    /// The seq of the newest piece in memory; None before the first.
+    pub(crate) fn newest_now(&self) -> Result<Option<u64>, StoreError> {
+        Ok(self.tapes.memory.keys().map_err(mem_err("listing the pieces"))?.last().copied())
+    }
+
+    /// The runs read in the process, when a piece was cut since the last call and the bound drops pieces: their state
+    /// tracks are to know which of their puts lie in the pieces so far ([puts_placed](crate::live::LiveTrack::puts_placed)).
+    pub(crate) fn take_cut(&mut self) -> Vec<Arc<LiveRun>> {
+        if !std::mem::take(&mut self.cut) || self.when_full != WhenFull::DropOldest {
+            return Vec::new();
+        }
+        self.lives.iter().filter_map(Weak::upgrade).collect()
     }
 
     /// Whether data is refused, read without the ring's lock: the project is kept whole and held its bound at the

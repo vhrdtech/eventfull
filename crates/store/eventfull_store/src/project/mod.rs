@@ -851,7 +851,10 @@ impl ProjectFile {
     /// Wait until every unit sent so far is placed in the file: a reader in another process
     /// ([Store::open_read](crate::Store::open_read)) can read it then. Refused once the project is closed.
     pub fn flush(&self) -> Result<(), StoreError> {
-        self.inner.mux()?.flush().map_err(StoreError::Mux)
+        self.inner.mux()?.flush().map_err(StoreError::Mux)?;
+        // what the flush placed may fill pieces past a memory project's bound
+        self.inner.trim_memory()?;
+        self.inner.place_puts()
     }
 
     /// [Self::flush], then wait until the disk holds it, whatever the project [outlasts](Outlasts): what a power
@@ -1755,6 +1758,28 @@ impl ProjectInner {
     /// whole is marked full.
     pub(crate) fn trim_memory(&self) -> Result<(), StoreError> {
         self.ring().map_or(Ok(()), |mut ring| ring.wrote())
+    }
+
+    /// After a cut of a memory project that drops its oldest pieces, tell every state track read in the process that its
+    /// puts so far lie in the pieces so far, so they go with them. A put is sent without waiting for its place: this
+    /// waits once for all of them, at the first data sent after the cut, and drops what they fill past the bound. So the
+    /// puts sent and not placed, which no count of the pieces has, stay few.
+    pub(crate) fn place_puts(&self) -> Result<(), StoreError> {
+        let lives = self.ring().map(|mut ring| ring.take_cut()).unwrap_or_default();
+        // counted before the wait: a put another thread sends meanwhile may be placed later
+        let tracks = lives.iter().flat_map(|l| l.tracks());
+        let puts: Vec<_> = tracks.filter_map(|t| t.puts().filter(|n| *n > 0).map(|n| (t, n))).collect();
+        if puts.is_empty() {
+            return Ok(());
+        }
+        self.mux()?.flush().map_err(StoreError::Mux)?;
+        let Some(newest) = self.ring().map(|ring| ring.newest_now()).transpose()?.flatten() else {
+            return Ok(());
+        };
+        for (track, n) in puts {
+            track.puts_placed(n, newest);
+        }
+        self.trim_memory()
     }
 
     /// The runs' describe items the mux holds, for one run's puts at a time.
