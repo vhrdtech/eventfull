@@ -59,7 +59,8 @@ fn tree(store: &Store, run: RunId) -> Result<String, StoreError> {
 
 /// Past the last sealed sample of run `run`'s series.
 pub fn samples_end(store: &Store, run: RunId) -> Result<u64, StoreError> {
-    end(&store.read_run(run)?, volts_id())
+    let r = store.read_run(run)?;
+    end(&r, volts_id())
 }
 
 /// Past the last sealed item of `track`.

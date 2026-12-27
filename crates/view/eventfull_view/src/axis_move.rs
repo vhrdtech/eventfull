@@ -107,9 +107,11 @@ mod tests {
         }
         let mut covered = vec![(0.0, 1000.0)];
         m.covered(&mut covered);
-        assert_eq!(covered.len(), 1);
-        near(covered[0].0, 0.0);
-        near(covered[0].1, 900.0);
+        let [(start, end)] = covered[..] else {
+            panic!("one stretch is covered: {covered:?}")
+        };
+        near(start, 0.0);
+        near(end, 900.0);
     }
 
     /// A zoom out by two leaves what was laid out over the middle half, and nothing over a window elsewhere.
