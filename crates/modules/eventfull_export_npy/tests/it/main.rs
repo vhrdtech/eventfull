@@ -328,7 +328,7 @@ fn descr(archive: &[u8], name: &str) -> String {
 /// The names of the arrays in their order.
 fn names(archive: &[u8]) -> Vec<String> {
     let mut zip = ZipArchive::new(Cursor::new(archive)).unwrap();
-    (0..zip.len()).map(|n| zip.by_index(n).unwrap().name().to_owned()).collect()
+    (0..zip.len()).map(|n| zip.by_index(n).unwrap().name().unwrap().into_owned()).collect()
 }
 
 /// Whole numbers stay whole: what is missing stands in an array beside them, and only there.
