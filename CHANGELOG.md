@@ -21,8 +21,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `SmallLane::about`: a line of help under the value in the card (TL-377).
 - Small lanes share one reader per store: each run opens once, only changed lanes are laid out (TL-377).
 - The gallery shows small lanes: every state, scale and size, and 64 live lanes over one reader (TL-377).
-- The timeline draws a project on another PC without waiting: missing stretches say `loading` and fill in as bytes come (TL-378).
-- A lane, a small one too, says that the other PC is not reached, and keeps what was read on screen (TL-378).
+- The timeline draws a project on another PC without waiting: missing stretches say `loading` until their bytes come (TL-378).
+- Every lane says that the other PC is not reached, and keeps what was read on screen (TL-378).
 - `Timeline::lane_lacks`, `Timeline::missed` and `LaneReader::lacking` say what a lane lacks of another PC (TL-378).
 - `Player::over` plays a project on another PC: it waits where bytes are missing and goes on by itself (TL-379).
 - `Player::waiting` and `Transport::waiting` say what the player waits for; the transport bar shows it (TL-379).
@@ -412,13 +412,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
-- A bounded store in memory lets go of a state track's old values, live too; the value in force stays (CORE-98).
+- A bounded store in memory drops a state track's old values, live too; the value in force stays (CORE-98).
 - A flush of a memory project drops past its bound; few state values wait uncounted (CORE-98).
-- A seek of `TapePackets` that fails leaves it where it was, and stream parameters not given yet are not lost (TL-124).
+- A failed seek of `TapePackets` leaves it where it was; stream parameters not given yet are not lost (TL-124).
 - A small lane keeps a value that stays the same live, up to where its own track is written (TL-377).
 - A small lane pinned to one run holds its last value to the live edge and marks its gaps (TL-377).
 - A state told again unchanged after a gap goes on there, in its lane and its graphs (TRK-9).
-- A graph from items ends where its source was lost, no longer held over the open gap to the live edge (TRK-9).
+- A graph from items ends where its source was lost, not held over the gap to the live edge (TRK-9).
 - A line of steps shorter than about a pixel is connected, no longer a row of dashes (TRK-9).
 - A module on Windows starts in an app container without files or network, and in its job (MOD-5).
 - A module on Windows gets no handle of the app but its three pipes (MOD-5).
