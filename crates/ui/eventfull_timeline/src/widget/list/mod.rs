@@ -34,7 +34,7 @@ use eventfull_view::{
     IdleMode, LaneEdges, LaneMap, LayoutOwned, NO_SPANS, Orientation, Spans, TimeAxis, ViewState, Viewport, Window, WindowError,
 };
 
-use self::away::{AwayLane, RemoteLane};
+use self::away::{AwayLane, RemoteLane, Remotes};
 use super::applies::LaneKind;
 use super::clips::ClipAsk;
 use super::convert::{self, ConvertAsk, Converted};
@@ -46,6 +46,7 @@ use super::splits::{HeldNumbers, Splits, graphs_of};
 use super::tape::{self, TapeFinder};
 use super::unrecorded::{UnrecordedScratch, unrecorded};
 use crate::lane::glyphs::Glyphs;
+use crate::lane::is_pending;
 use crate::lane::layout::{
     Built, Common, DecodersRef, LaneAsk, LaneBody, LayerBins, RangeKey, ease_range, icons_fit, lay_out_icon_row, lay_out_lane, packets,
 };
@@ -437,9 +438,7 @@ pub(crate) struct ListLayout {
     /// What the frame reads for beside its lanes: heads, cards, the overview, the tape. A read of it never waits.
     reads: ReadView,
     /// What is kept of each lane laid out over files of another PC; empty over files of this PC.
-    remotes: BTreeMap<LaneTrack, RemoteLane>,
-    /// The same of their icon rows.
-    remote_rows: BTreeMap<LaneTrack, RemoteLane>,
+    remotes: Remotes,
     /// The worst answer a read got from another PC since the runs were opened: they are opened again when bytes come.
     missed: Option<Missed>,
     /// What had come from the other PC when the runs were opened.
@@ -502,8 +501,7 @@ impl ListLayout {
             lists: 0,
             started: Instant::now(),
             reads,
-            remotes: BTreeMap::new(),
-            remote_rows: BTreeMap::new(),
+            remotes: Remotes::default(),
             missed: None,
             came: Came::of(store),
         }
@@ -655,7 +653,6 @@ impl ListLayout {
             routes,
             tape,
             remotes,
-            remote_rows,
             ..
         } = self;
         let remote = !store.is_file_system();
@@ -672,7 +669,7 @@ impl ListLayout {
             series: self.series_budget,
             now: self.started.elapsed(),
             ease,
-            remotes: remote.then_some((remotes, remote_rows)),
+            remotes: remote.then_some(remotes),
             reads: &self.reads,
         };
         epoch.with_dependent_mut(|_, readers| lay_out(store, ctx, readers, lanes, r, list));
@@ -752,7 +749,7 @@ struct Lanes<'a> {
     /// The wall time gone since the last frame, and how long a value range moves.
     ease: (Duration, Duration),
     /// What is kept of the lanes and of their icon rows over files of another PC; None over files of this PC.
-    remotes: Option<(&'a mut BTreeMap<LaneTrack, RemoteLane>, &'a mut BTreeMap<LaneTrack, RemoteLane>)>,
+    remotes: Option<&'a mut Remotes>,
     /// What everything beside the lanes reads for.
     reads: &'a ReadView,
 }
@@ -793,8 +790,8 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     };
     let Some(axis) = axis.as_ref().filter(|_| renewed) else { return };
     own_axes(store, readers, (tracks, r, vp), own, &mut list.clocks);
-    if let Some((lanes, rows)) = &mut remotes {
-        turn(reads, (lanes, rows), (axis, own), r);
+    if let Some(kept) = remotes.as_deref_mut() {
+        turn(reads, kept, (axis, own), r);
     }
     glyphs.use_font(ctx, &r.font.0);
     let glyphs = RefCell::new(glyphs);
@@ -819,7 +816,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         (&common, &r.lanes),
         (own, routes),
         (bins, budget, number),
-        remotes.as_ref().map(|(lanes, _)| &**lanes),
+        remotes.as_deref().map(|kept| &kept.lanes),
     ));
     list.bins_took = started.elapsed();
     share_shown(&r.lanes, ranges, |ask, shown| {
@@ -833,7 +830,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         let to = if ask.clock.is_none() { r.clock.key() } else { facts.clock };
         let map = routes.get(tracks.clock_graph(), facts.run, facts.clock, to).map_err(LaneError::Route);
         let lane = (facts, f64::from(ask.across_px), None);
-        if let Some(remote) = remotes.as_ref().and_then(|(lanes, _)| lanes.get(&ask.track)) {
+        if let Some(remote) = remotes.as_deref().and_then(|kept| kept.lanes.get(&ask.track)) {
             // what is drawn of a lane on another PC stays until the lane is whole
             let mut alone = LaneBody::default();
             let laid = remote
@@ -878,17 +875,9 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
             // without the lane's clock the data row shows why; the icon row stays empty
             match on {
                 Ok(on) => {
+                    let remote = remotes.as_deref_mut().and_then(|kept| kept.rows.get_mut(&ask.track));
                     let lane = (facts, f64::from(ask.icons_px), value);
-                    let mut lay =
-                        |on: &TimeAxis, row: &mut LaneBody, _: Option<&Extents>| lay_out_icon_row(store, readers, (&common, on), lane, row);
-                    // the lane under it says what is not here
-                    let laid = match remotes.as_mut().and_then(|(_, rows)| rows.get_mut(&ask.track)) {
-                        Some(remote) => remote.lay_out((on, counts(ask, r, &list.clocks)), row, opened, &mut lay).map(|_| ()),
-                        None => lay(on, row, None),
-                    };
-                    if let Err(e) = laid {
-                        away::fail(row, e);
-                    }
+                    keep_icon_row(store, readers, (&common, on, counts(ask, r, &list.clocks)), lane, (row, remote));
                 }
                 Err(_) => *row = LaneBody::Empty,
             }
@@ -907,7 +896,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
                 (body, &mut *bins, &mut budget),
             )
         };
-        let laid = match (on, remotes.as_mut().and_then(|(lanes, _)| lanes.get_mut(&ask.track))) {
+        let laid = match (on, remotes.as_deref_mut().and_then(|kept| kept.lanes.get_mut(&ask.track))) {
             (Ok(on), Some(remote)) => remote.lay_out((on, counts(ask, r, &list.clocks)), body, opened, &mut lay),
             (Ok(on), None) => lay(on, body, None).map(|()| None),
             // a lane group's clock is defined by a run that may not be open yet
@@ -930,14 +919,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
             }
         }
         list.easing |= ease_range(body, (ask, value), ease);
-        list.pending |= match body {
-            LaneBody::Events(l) => l.bins_pending || l.rows_pending,
-            LaneBody::Packets(l) => l.events().bins_pending,
-            LaneBody::Heatmap(l) => l.pending,
-            // a graph of items' numbers reads on in the next list
-            LaneBody::Series(_) => bins.get(&ask.track).is_some_and(|b| b.number.pending()),
-            LaneBody::Icons(_) | LaneBody::Pictures(_) | LaneBody::Clips(_) | LaneBody::Empty | LaneBody::Failed(_) => false,
-        };
+        list.pending |= is_pending(body, bins.get(&ask.track));
     }
     statuses(store, (readers, tracks), r, &mut list.statuses);
     let found = tape.find(store, (readers, tracks), routes, r.clock.key());
@@ -949,24 +931,36 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     list.jump = jump(store, (readers, tracks), (r, &list.clocks), routes, r.jump);
     list.empty = jump(store, (readers, tracks), (r, &list.clocks), routes, r.empty);
     list.snapped = r.snap.map(|ask| (ask, snap(store, (readers, tracks), &r.clock, ask)));
-    list.missed = match &remotes {
-        Some((lanes, rows)) => {
-            list.away.retain(|t, _| lanes.contains_key(t));
-            let views = lanes.values().chain(rows.values()).map(RemoteLane::view);
-            views.chain([reads]).filter_map(ReadView::take_missed).max()
-        }
-        None => None,
+    list.missed = remotes.and_then(|kept| {
+        list.away.retain(|t, _| kept.lanes.contains_key(t));
+        kept.take_missed(reads)
+    });
+}
+
+/// Lays the icon row of `lane` out into `row` along `on`, which counts `clock`, through what is kept of it over files of
+/// another PC. The lane under it says what is not here.
+fn keep_icon_row(
+    store: &Store,
+    readers: &mut Readers,
+    (common, on, clock): (&Common<'_>, &TimeAxis, &Clock),
+    lane: (&TrackFacts, f64, Option<&ValueAxisState>),
+    (row, remote): (&mut LaneBody, Option<&mut RemoteLane>),
+) {
+    let opened = readers.away();
+    let mut lay = |on: &TimeAxis, row: &mut LaneBody, _: Option<&Extents>| lay_out_icon_row(store, readers, (common, on), lane, row);
+    let laid = match remote {
+        Some(remote) => remote.lay_out((on, clock), row, opened, &mut lay).map(|_| ()),
+        None => lay(on, row, None),
     };
+    if let Err(e) = laid {
+        away::fail(row, e);
+    }
 }
 
 /// Turns the lanes `r` asks for to the axes they are drawn on, main or a group's own, and lets go of the others with
 /// what they asked for; what the frame `reads` beside them follows the view's axis `main`.
-fn turn(
-    reads: &ReadView,
-    (lanes, rows): (&mut BTreeMap<LaneTrack, RemoteLane>, &mut BTreeMap<LaneTrack, RemoteLane>),
-    (main, own): (&TimeAxis, &[OwnAxis]),
-    r: &Request,
-) {
+fn turn(reads: &ReadView, kept: &mut Remotes, (main, own): (&TimeAxis, &[OwnAxis]), r: &Request) {
+    let Remotes { lanes, rows } = kept;
     let shown = |t: &LaneTrack| r.lanes.iter().any(|a| a.track == *t);
     lanes.retain(|t, _| shown(t));
     rows.retain(|t, _| r.lanes.iter().any(|a| a.track == *t && a.icons_px > 0.0));

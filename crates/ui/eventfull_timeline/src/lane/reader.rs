@@ -206,7 +206,7 @@ fn address(body: &LaneBody) -> Option<usize> {
 }
 
 /// Whether the layout that made `body` left something unread, of the numbers in `bins` too.
-fn is_pending(body: &LaneBody, bins: Option<&LayerBins>) -> bool {
+pub(crate) fn is_pending(body: &LaneBody, bins: Option<&LayerBins>) -> bool {
     match body {
         LaneBody::Events(l) => l.bins_pending || l.rows_pending,
         LaneBody::Packets(l) => l.events().bins_pending,

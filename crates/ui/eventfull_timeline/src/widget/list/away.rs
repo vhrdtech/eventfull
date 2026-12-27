@@ -5,9 +5,10 @@
 //! view, the stretches it does not cover are laid out alone where their bytes are here, and the rest is marked. A heat
 //! map is laid out in place: it keeps what it read and says itself which columns it lacks.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use eventfull_store::{Missed, ReadView};
+use eventfull_store::{LaneTrack, Missed, ReadView};
 use eventfull_time::Clock;
 use eventfull_view::away::{Lacking, missed};
 use eventfull_view::events::EventLaneError;
@@ -46,6 +47,26 @@ impl AwayLane {
         stretches.extend(self.parts.iter().map(|(from, to, _)| (*from, *to)));
         stretches.sort_by(|a, b| a.0.total_cmp(&b.0));
         Lacking { why, stretches }
+    }
+}
+
+/// Lays a lane out along an axis into a body; its value range fits the data given, where another part of the lane says so.
+pub(crate) type Lay<'a> = dyn FnMut(&TimeAxis, &mut LaneBody, Option<&Extents>) -> Result<(), LaneError> + 'a;
+
+/// What is kept of the lanes of a list over files of another PC.
+#[derive(Debug, Default)]
+pub(super) struct Remotes {
+    /// The lanes themselves.
+    pub lanes: BTreeMap<LaneTrack, RemoteLane>,
+    /// Their icon rows.
+    pub rows: BTreeMap<LaneTrack, RemoteLane>,
+}
+
+impl Remotes {
+    /// The worst answer about bytes that are away a read of the lanes, or one made in `reads`, got since the last call.
+    pub(super) fn take_missed(&self, reads: &ReadView) -> Option<Missed> {
+        let views = self.lanes.values().chain(self.rows.values()).map(RemoteLane::view);
+        views.chain([reads]).filter_map(ReadView::take_missed).max()
     }
 }
 
@@ -112,7 +133,7 @@ impl RemoteLane {
         (axis, clock): (&TimeAxis, &Clock),
         body: &mut LaneBody,
         opened: Option<Missed>,
-        lay: &mut dyn FnMut(&TimeAxis, &mut LaneBody, Option<&Extents>) -> Result<(), LaneError>,
+        lay: &mut Lay<'_>,
     ) -> Result<Option<AwayLane>, LaneError> {
         let view = self.view.clone();
         view.read(|| {
@@ -136,13 +157,14 @@ impl RemoteLane {
                     self.laid = Some((axis.clone(), vec![(0.0, axis.len_px())]));
                     return Ok(partial(body, axis));
                 }
-                Err(e) => match e.away(opened) {
-                    Some(why) => why,
-                    None => {
+                Err(e) => {
+                    if let Some(why) = e.away(opened) {
+                        why
+                    } else {
                         self.laid = None;
                         return Err(e);
                     }
-                },
+                }
             };
             self.move_to(axis, body);
             let covered = self.laid.as_ref().map(|(_, c)| c.clone()).unwrap_or_default();
