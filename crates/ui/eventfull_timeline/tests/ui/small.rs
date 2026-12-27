@@ -10,7 +10,7 @@ use egui_kittest::kittest::NodeT as _;
 use egui_kittest::kittest::Queryable;
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
-use eventfull_samples::streams::{reading, write_readings};
+use eventfull_samples::streams::{reading, write_held_readings, write_readings};
 use eventfull_store::LaneTrack;
 use eventfull_time::{Tick, Ticks};
 use eventfull_timeline::lane::LaneReader;
@@ -466,4 +466,27 @@ fn the_card_says_what_the_lane_measures_under_the_value() {
     let help = h.get_by_label("What the board draws.").rect();
     let value = h.get_by_label_contains(", ").rect();
     assert!(help.top() >= value.bottom(), "{help:?} under {value:?}");
+}
+
+#[test]
+fn a_lost_source_leaves_the_last_value_with_its_own_time() {
+    for n in [3_usize, 600] {
+        let sample = SampleStore::short(1).expect("a store");
+        let mut told: Vec<_> = (0..n).map(|k| Some(reading(None, if k + 1 == n { 0.3 } else { 0.1 }))).collect();
+        told.extend(vec![None; n]);
+        let (_writer, track) = write_held_readings(&sample.store, "meter.held", &told).expect("readings");
+        let ticks = |k: usize| Tick(READING * i64::try_from(k).expect("a few readings"));
+        let end = ticks(2 * n);
+        let mut h = harness(Host::of(sample, track, Some("current"), Span::Between(Tick(0), end), end));
+        let answer = h.state().answer();
+        assert_eq!(answer.state, LaneState::Quiet);
+        let newest = answer.newest.as_ref().expect("the last value");
+        assert!(newest.value.is_some_and(|v| (v - 0.3).abs() < 1e-6), "{newest:?}");
+        // to a point of the lane
+        assert!((newest.tick.0 - ticks(n - 1).0).abs() <= end.0 / 300, "{newest:?} of {n}");
+        h.hover_at(at(&h, 0.75));
+        h.run_steps(2);
+        let gap = h.state().answer().pointer.clone().expect("the pointer is on the lane");
+        assert_eq!(gap.value, None, "nothing was measured there: {gap:?}");
+    }
 }

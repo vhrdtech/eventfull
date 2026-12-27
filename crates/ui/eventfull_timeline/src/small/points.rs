@@ -35,12 +35,12 @@ pub(super) fn last_shown(
     (range, unit, names): (ValueRange, DisplayUnit<'_>, Names<'_>),
     tick_at: impl Fn(f64) -> Option<Tick>,
 ) -> Option<LanePoint> {
-    // a value held on has a point at each end: it was measured at the first
+    // a value held on has a point or a column at each end: it was measured at the first
     let point = lane.points.iter().rev().find(|p| p.along <= len_px && p.value.is_finite());
     let point = point.and_then(|last| lane.points.iter().find(|p| p.index == last.index));
     let point = point.map(|p| (p.along, p.value));
     let column = lane.columns.iter().rev().find(|c| c.along <= len_px && c.mean.is_finite());
-    let column = column.map(|c| (c.along, c.mean));
+    let column = column.and_then(|last| Some((lane.columns.iter().find(|c| c.last == last.last)?.along, last.mean)));
     let (along, value) = point.into_iter().chain(column).max_by(|a, b| a.0.total_cmp(&b.0))?;
     let digits = LaneDigits::of_lane(range, (Digits::DEFAULT.readout(), DigitsFrom::Span), unit);
     let written = || digits.value_text(value, unit).trim().to_owned();

@@ -286,6 +286,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- `ItemNumbers::unknown`: the gaps of a graph from items; a caller without gaps gives `&[]` (TRK-9).
 - On Windows a module needs no `unprotected` grant any more, and `closes_files` is true there (MOD-5).
 - Breaking: `KeyOf` and `LaneDecoder::key` answer `Keyed` in place of `bool`; use `Keyed::from(bool)` (TL-375).
 - Breaking: `Group` has `summary` and `waits`, `GroupCard` has `summary`; literals without `..Default` need them (TL-375).
@@ -394,6 +395,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A graph from items ends where its source was lost, no longer held over the open gap to the live edge (TRK-9).
 - A module on Windows starts in an app container without files or network, and in its job (MOD-5).
 - A module on Windows gets no handle of the app but its three pipes (MOD-5).
 - `clear_work` ends a module on Linux that outlived a crashed app (MOD-4).

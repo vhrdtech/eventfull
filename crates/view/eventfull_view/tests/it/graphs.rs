@@ -5,7 +5,7 @@ use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
 use eventfull_samples::streams::{READING_NUMBERS, Reading, reading, write_readings};
 use eventfull_store::LaneTrack;
-use eventfull_time::{ClockKey, Tick};
+use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::decode::{Decoders, GRAPH_FIELDS_MAX, RunAt};
 use eventfull_view::lanes::{Entry, GraphInfo, TrackInfo, build};
 use eventfull_view::numbers::{GRAPHS_SHOWN_MAX, LaneNumbers};
@@ -26,6 +26,7 @@ struct Ask<'a> {
     end: Option<i64>,
     cursor: Option<i64>,
     with_zero: bool,
+    unknown: &'a [(i64, i64)],
 }
 
 /// The current held up to tick 120, a point a tick.
@@ -36,6 +37,7 @@ const HELD: Ask<'static> = Ask {
     end: Some(120),
     cursor: None,
     with_zero: false,
+    unknown: &[],
 };
 
 /// The graph `ask` asks for of `readings`, each layout reading on until every item was read, and how many it took.
@@ -49,11 +51,14 @@ fn graph(readings: &[Reading], ask: &Ask<'_>) -> (SeriesLane, usize) {
     let clock = eventfull_samples::ns_clock().expect("a clock");
     let a = axis(&clock, 0.0, ask.span_s, 160.0);
     let value = ValueAxisState { with_zero: ask.with_zero, ..ValueAxisState::default() };
+    let span = |&(from, to): &(i64, i64)| TickSpan::new(Tick(from), Tick(to)).expect("in order");
+    let unknown: Vec<_> = ask.unknown.iter().map(span).collect();
     let numbers = ItemNumbers {
         items: (&reads).into(),
         decoders: (&decoder).into(),
         path: ask.path,
         between: ask.between,
+        unknown: &unknown,
         rule: RangeRule::Widen,
     };
     let input = SeriesLaneInput {
@@ -140,6 +145,36 @@ fn an_empty_option_is_a_gap() {
     assert_eq!(at(60), CursorSample::NoData, "nothing there, not the value before");
     assert_eq!(at(80), CursorSample::Exact(2));
     assert_eq!(at(100), CursorSample::Past(2), "held to the live edge");
+}
+
+/// Where its source was lost a number is unknown: the line ends there, until the next item or for good.
+#[test]
+fn nothing_is_drawn_over_a_gap_with_an_end_or_without() {
+    let unknown = &[(20, 40), (100, i64::MAX)];
+    let lost = |cursor| graph(&three(), &Ask { cursor, unknown, ..HELD }).0;
+    let held = [vec![(0, 0.5), (20, 0.5)], vec![(40, 0.25), (80, 0.25), (80, -0.5), (100, -0.5)]];
+    assert_eq!(lines(&lost(None)), held);
+    let straight = graph(&three(), &Ask { unknown, between: Between::Line, ..HELD }).0;
+    assert_eq!(lines(&straight), [vec![(0, 0.5)], vec![(40, 0.25), (80, -0.5)]]);
+    let at = |tick| lost(Some(tick)).cursor.expect("on the axis").at;
+    assert_eq!(at(10), CursorSample::Between(0, 1));
+    assert_eq!([at(30), at(110)], [CursorSample::NoData; 2]);
+    assert_eq!(at(90), CursorSample::Past(2));
+}
+
+/// Columns too: the last number ends where its source was lost.
+#[test]
+fn columns_end_where_the_source_was_lost() {
+    const LAST: i64 = 1999 * 40;
+    let ask = Ask {
+        span_s: 100e-6,
+        end: Some(100_000),
+        unknown: &[(LAST + 5_000, i64::MAX)],
+        ..HELD
+    };
+    let (lane, _) = graph(&vec![reading(None, 0.5); 2000], &ask);
+    let last = lane.columns.last().expect("columns").along;
+    assert!((last - 136.0).abs() < 1.0, "{last}: 85 of 100 us over 160 points");
 }
 
 #[test]

@@ -99,6 +99,11 @@ impl<'a> Pen<'a> {
         }
     }
 
+    /// The start of the item whose number the line goes on from.
+    pub fn last_tick(&self) -> Option<i64> {
+        self.last.map(|(_, at)| at.tick)
+    }
+
     /// Ends the line, its last number held up to `until`.
     pub fn lift(&mut self, until: Option<f64>) {
         self.close();
