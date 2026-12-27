@@ -14,6 +14,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Player::renew_sound`: a host's changed sound takes over while it plays, without a gap, a click or a stop (TL-104).
+- `Player::renewal` and `wait_renewed`: whether the new sound is awaited or late, and a wait for it (TL-104).
 - Small lanes: one measured value over time in a panel, drawn as the timeline draws it (TL-377).
 - `SmallLane::reach`: the value a lane from zero goes to at least, so noise stays a flat line (TL-377).
 - `SmallLane::words`: names for exact values, such as low and high, said in place of their numbers (TL-377).
@@ -305,6 +307,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `StoreFiles::follow` and `StoreFiles::map` give a `FollowChain` and a `MapTape`, so other files can implement them (CORE-247).
 - `ItemNumbers::unknown`: the gaps of a graph from items; a caller without gaps gives `&[]` (TRK-9).
+- **Breaking:** `PlayerSettings` has the new field `renew_fade` (10 ms); a literal without `..Default` needs it (TL-104).
 - On Windows a module needs no `unprotected` grant any more, and `closes_files` is true there (MOD-5).
 - Breaking: `KeyOf` and `LaneDecoder::key` answer `Keyed` in place of `bool`; use `Keyed::from(bool)` (TL-375).
 - Breaking: `Group` has `summary` and `waits`, `GroupCard` has `summary`; literals without `..Default` need them (TL-375).

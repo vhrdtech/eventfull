@@ -1,15 +1,18 @@
 //! What the player and its reader threads share: the picture queue and its orders, the sound order, thumbnails.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use eventfull_picture::Picture;
+use eventfull_sound::SoundShape;
 use eventfull_store::ReadWait;
 use eventfull_time::Tick;
 
 use crate::audio::{Gate, SoundFeed};
 use crate::away::Away;
+use crate::readers::samples_before;
+use crate::renew::Reading;
 
 /// A picture of the video with its place: what the frame view shows.
 ///
@@ -148,6 +151,8 @@ impl Pictures {
 
 pub(crate) struct SoundOrder {
     pub(crate) generation: u64,
+    /// The renewal of its sound asked last, 0 for the order as given.
+    pub(crate) renewal: u64,
     pub(crate) from: Option<Tick>,
     /// How many times real time the sound plays, forward.
     pub(crate) times: u8,
@@ -162,6 +167,17 @@ pub(crate) struct SoundOrder {
 }
 
 impl SoundOrder {
+    /// What the sound reader reads for it.
+    pub(crate) fn reading(&self) -> Reading {
+        Reading { generation: self.generation, renewal: self.renewal }
+    }
+
+    /// Samples the device takes of it before its edge, in `shape`; none without sound or an edge.
+    fn samples_to_edge(&self, shape: SoundShape) -> Option<u64> {
+        let source = samples_before(shape, self.from?, self.edge?);
+        Some(source.div_ceil(u64::from(self.times.max(1))))
+    }
+
     /// Whether the reader lacks bytes of another PC now.
     pub(crate) fn lacks(&self) -> bool {
         self.from.is_some() && (self.stalled || self.wait.as_ref().is_some_and(ReadWait::is_waiting))
@@ -194,6 +210,8 @@ pub(crate) struct Shared {
     pub(crate) thumbs: Mutex<Thumbs>,
     pub(crate) thumb_asked: Condvar,
     pub(crate) feed: Option<SoundFeed>,
+    /// The sound was renewed and no source has given sound since: once one does, the sound reader's fault is over.
+    pub(crate) sound_retried: AtomicBool,
     /// The playhead as the player last read its clock: a reader behind it skips ahead.
     pub(crate) playhead: AtomicI64,
     pub(crate) repaint: Option<Repaint>,
@@ -225,6 +243,7 @@ impl Shared {
             pushed: Condvar::new(),
             sound: Mutex::new(SoundOrder {
                 generation: 0,
+                renewal: 0,
                 from: None,
                 times: 1,
                 edge: None,
@@ -242,6 +261,7 @@ impl Shared {
             }),
             thumb_asked: Condvar::new(),
             feed,
+            sound_retried: AtomicBool::new(false),
             playhead: AtomicI64::new(0),
             repaint,
             away,
@@ -303,18 +323,47 @@ impl Shared {
         let mut s = self.sound();
         s.generation += 1;
         let generation = s.generation;
+        s.renewal = 0;
+        s.from = from;
+        s.times = times;
         if let Some(feed) = &self.feed {
-            feed.restart(generation, from.is_some(), gate);
+            feed.restart(generation, from.is_some(), gate, s.samples_to_edge(feed.shape()));
         }
         s.stalled = false;
         if let Some(wait) = &s.wait {
             wait.end();
         }
-        s.from = from;
-        s.times = times;
         drop(s);
         self.sound_order.notify_all();
         generation
+    }
+
+    /// Asks the sound reader to open its source anew for the order of `generation`, once it is done with a renewal it
+    /// reads; it waits for neither the reader nor the device.
+    pub(crate) fn renew_sound(&self, generation: u64) {
+        let Some(feed) = &self.feed else { return };
+        let mut s = self.sound();
+        if s.generation != generation || s.from.is_none() {
+            return;
+        }
+        s.renewal += 1;
+        if feed.renew(generation, s.renewal) {
+            // under the lock the reader takes a renewal in, so it ends no read of the new one
+            s.stalled = false;
+            s.wait.iter().for_each(ReadWait::end);
+        }
+        drop(s);
+        self.sound_order.notify_all();
+    }
+
+    /// The sound's source gave sound: the fault a renewal was to mend is over.
+    pub(crate) fn sound_works(&self) {
+        if self.sound_retried.swap(false, Ordering::AcqRel) {
+            let mut p = self.pictures();
+            if p.fault.as_ref().is_some_and(|f| f.reader == ReaderKind::Sound) {
+                p.fault = None;
+            }
+        }
     }
 
     /// Tells the sound reader the live extent's end, none for an extent that is not live; a reader waiting there
@@ -327,7 +376,7 @@ impl Shared {
         s.edge = edge;
         // under the order's lock, before the reader looks at the new end: a device waiting for the reader waits on
         if let Some(feed) = &self.feed {
-            feed.edge_moved();
+            feed.edge_moved(s.samples_to_edge(feed.shape()));
         }
         drop(s);
         self.sound_order.notify_all();

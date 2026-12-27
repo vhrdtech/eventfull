@@ -7,4 +7,5 @@ mod join;
 mod live;
 mod play;
 mod remote;
+mod renew;
 mod synth;
