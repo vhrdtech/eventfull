@@ -120,16 +120,49 @@ fn an_opening_fetches_a_small_part() {
     let store = w.remote();
     let given = w.home.given();
     let bytes: u64 = given.iter().map(|(_, r)| r.end - r.start).sum();
+    println!("an opening fetched {bytes} bytes, {} blocks: {given:?}", bytes.div_ceil(BLOCK_LEN.get()));
     assert!(bytes > 0, "an opening reads through the link");
     assert!(bytes <= OPENING_BLOCKS_MAX * BLOCK_LEN.get(), "an opening fetched {bytes} bytes: {given:?}");
 
     w.home.shut();
     let view = ReadView::new();
     let not_here = view.read(|| store.attachment(&blob));
-    assert!(matches!(not_here, Err(StoreError::NotHere(_))), "the attachment is not here yet");
+    let not_here = not_here.map(|bytes| bytes.len());
+    assert!(matches!(not_here, Err(StoreError::NotHere(_))), "the attachment is not here yet: {not_here:?}");
     w.home.open_gate();
     let got = w.bell.until(|| here(view.read(|| store.attachment(&blob))));
     assert!(got == attached, "the attachment's bytes");
+}
+
+/// A reader of an attachment in parts says that a part is not here, not that it is damaged, and the same reader gives it
+/// once it came.
+#[test]
+fn a_reader_in_parts_goes_on_once_its_bytes_came() {
+    let attached = noise(9, 8 << 20);
+    let (w, blob) = World::new(|folder| {
+        let store = writer_in(folder);
+        let blob = store.put_attachment(&attached).expect("attach");
+        store.close().expect("close the project");
+        blob
+    });
+    let store = w.remote();
+    let mut reader = store.blob_reader(&blob).expect("its first part is found");
+    w.home.shut();
+    let view = ReadView::new();
+    let mut got = Vec::new();
+    let away = loop {
+        match view.read(|| reader.next_part().map(|part| part.map(<[u8]>::to_vec))) {
+            Ok(Some(part)) => got.extend(part),
+            Ok(None) => panic!("an opening does not read 8 MiB"),
+            Err(e) => break e,
+        }
+    };
+    assert!(matches!(away, StoreError::NotHere(_)), "on its way, not damaged: {away}");
+    w.home.open_gate();
+    while let Some(part) = w.bell.until(|| here(view.read(|| reader.next_part().map(|part| part.map(<[u8]>::to_vec))))) {
+        got.extend(part);
+    }
+    assert!(got == attached, "every byte once");
 }
 
 /// Who reads the head of a file brings the block it lies in, and a copy gives every byte.
