@@ -40,7 +40,7 @@ pub use grown::FollowChain;
 pub use grown::{MapChunk, MapTape};
 #[cfg(feature = "fakes")]
 pub use moved::MovedFiles;
-pub use view::{ReadView, SourceView};
+pub use view::{Missed, ReadView, SourceView};
 
 /// The paths of a folder, each read as it is asked for.
 pub type Listing<'a> = Box<dyn Iterator<Item = io::Result<PathBuf>> + 'a>;
@@ -131,6 +131,9 @@ impl StoreFile for FileSource {
     }
 }
 
+/// What [StoreFiles::on_arrival] calls; false once it is not to be called any more.
+pub type OnArrival = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// Where the files of a store that is read lie; see the [module docs](self).
 pub trait StoreFiles: core::fmt::Debug + Send + Sync {
     /// The file at `path`, opened to read. [io::ErrorKind::NotFound] in an [FsError::Io] says that none is there.
@@ -160,6 +163,13 @@ pub trait StoreFiles: core::fmt::Debug + Send + Sync {
     /// once it differs. Always 0 for files that are never away.
     fn arrivals(&self) -> u64 {
         0
+    }
+
+    /// Call `told` after each change of [Self::arrivals], and after the PC that holds the files is no longer reached or is
+    /// again, for as long as it returns true. It is called on the thread that brought the news, with no lock held, and is
+    /// short. Files that are never away never call it, and let go of it at once.
+    fn on_arrival(&self, told: OnArrival) {
+        drop(told);
     }
 
     /// Why the PC that holds the files is not reached; None while it is, and for files of this PC.

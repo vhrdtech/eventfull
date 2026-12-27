@@ -61,6 +61,7 @@ use crate::clock_graph::RunClocks;
 use crate::describe::{Described, Passed, TrackOwner, track_def_id};
 use crate::error::{Refused, StoreError};
 use crate::file_hold::Hold;
+use crate::files::away::whole;
 use crate::files::{FileId, FollowChain, ReadView, StoreFiles};
 use crate::live::{ChunkList, ChunkLoc, OpenChunk, PieceHome, PieceLoc, RunSnapshot, TrackSnapshot};
 use crate::livelog::{LIVE_LOG_TRACK, LogReader};
@@ -210,7 +211,9 @@ impl StreamFollow {
     /// it; else from its first block. The file need not be there yet.
     fn new(files: &Arc<dyn StoreFiles>, path: PathBuf, run: RunId, poll: Duration) -> Result<Self, StoreError> {
         let options = FollowOptions { start: FollowStart::First, poll, tapes: PieceTapes::One };
-        let (from, seed) = stream_seed(files, &path).map_or_else(|| (None, Vec::new()), |(from, seed)| (Some(from), seed));
+        // an index that is away is waited for: the walk from the first block would ask for the whole file
+        let seed = whole(|| Ok(stream_seed(files, &path)))?;
+        let (from, seed) = seed.map_or_else(|| (None, Vec::new()), |(from, seed)| (Some(from), seed));
         let end = from.as_ref().map_or(0, ww_tape_fs::follow::FollowFrom::offset);
         Ok(Self {
             chain: files.follow(&path, options, from).map_err(follow_error)?,
@@ -464,13 +467,18 @@ impl RunFollow {
             }
         }
         let mut changed = false;
+        let mut failed = None;
         for (id, s) in &mut self.streams {
             let before = s.described.changes();
-            changed |= s.refresh((self.run, id.0), &mut self.tracks, verdicts, passed)?;
+            // one that failed took what it read until then, and reads on from there
+            match s.refresh((self.run, id.0), &mut self.tracks, verdicts, passed) {
+                Ok(took) => changed |= took,
+                Err(e) => _ = failed.get_or_insert(e),
+            }
             // the counts only grow while the file is followed: their sum changes with any of them
             self.stream_defs += s.described.changes() - before;
         }
-        Ok(changed)
+        failed.map_or(Ok(changed), Err)
     }
 
     /// One data record of track `number` at tick `at`, of a block of state records or not: as a reader takes it.
@@ -650,6 +658,14 @@ pub(crate) struct ProjectFollower {
     slots: Option<u32>,
     /// The place after the entries the newest head slot walked is the state of
     slots_at: Option<u64>,
+    /// What a refresh that failed found: the next one that doesn't says it
+    unsaid: Refreshed,
+    /// Why a run's stream files were not read on at the last refresh, their bytes being away
+    behind: Option<StoreError>,
+    /// The follow lacks blocks it can't come back to: the next refresh begins it anew, as after a compact
+    anew: bool,
+    /// Why, when they are away: the refresh that met it ends there
+    cut_off: Option<StoreError>,
 }
 
 /// The blocks before the walk's start, taken from the project file's index instead of walked.
@@ -659,6 +675,8 @@ struct Seed {
     files: PieceFiles,
     /// The file when its index was looked for
     id: PieceId,
+    /// The definitions and entries are taken, the runs' blocks not yet
+    shared_taken: bool,
     /// Where the walk starts in the file; None at its first block, nothing being taken from the index then
     at: Option<u64>,
     /// What the open reads of the file, each place once
@@ -743,6 +761,10 @@ impl ProjectFollower {
             slots: None,
             slots_at: None,
             settled: 0,
+            unsaid: Refreshed::default(),
+            behind: None,
+            anew: false,
+            cut_off: None,
         })
     }
 
@@ -750,26 +772,45 @@ impl ProjectFollower {
     /// (another file at its path, [Store::compact](crate::Store::compact)) is read again from its first block, the
     /// project's model emptied first ([Refreshed::replaced]). On a system without file identities a compact goes
     /// unseen: the follow reads on in the old file.
+    ///
+    /// After one that failed, the next says what both found. A run whose stream files are away fails nothing: the others
+    /// are read on, and [Self::take_behind] says why.
     pub(crate) fn refresh(&mut self) -> Result<Refreshed, StoreError> {
-        let mut out = Refreshed::default();
-        if self.identity.is_some() && identity(&**self.project.through(), &self.path)? != self.identity {
+        let mut out = std::mem::take(&mut self.unsaid);
+        match self.read_on(&mut out) {
+            Ok(()) => Ok(out),
+            Err(e) => {
+                self.unsaid = out;
+                Err(e)
+            }
+        }
+    }
+
+    /// Why the last refresh left a run's stream files unread, their bytes being away; told once.
+    pub(crate) fn take_behind(&mut self) -> Option<StoreError> {
+        self.behind.take()
+    }
+
+    /// [Self::refresh], what it found into `out`.
+    fn read_on(&mut self, out: &mut Refreshed) -> Result<(), StoreError> {
+        if self.anew || (self.identity.is_some() && identity(&**self.project.through(), &self.path)? != self.identity) {
             *self = Self::new(&self.path, Arc::clone(&self.project), Arc::clone(&self.verdicts), self.poll)?;
             self.project.reset_followed();
             out.replaced = true;
         }
         // a folder whose first pieces were trimmed: its runs and state are those of the slots
         if !self.seeded {
-            self.seeded = true;
             if matches!(self.home, PieceHome::Folder(_))
                 && let Some(model) = crate::project::model_held(self.project.through(), &self.path, self.project.project_id())?
             {
-                self.seed(model, &mut out);
+                self.seed(model, out);
             }
+            self.seeded = true;
         }
-        let seed = self.seed.take();
-        if let Some(taken) = &seed
+        let mut seed = self.seed.take();
+        if let Some(taken) = &mut seed
             && let Some(at) = taken.at
-            && let Err(e) = self.take_seed(taken, at, &mut out)
+            && let Err(e) = self.take_seed(taken, at, out)
         {
             // taken again at the next refresh
             self.seed = seed;
@@ -779,8 +820,11 @@ impl ProjectFollower {
             if let Some(refused) = self.refused {
                 return Err(StoreError::Refused(refused));
             }
+            if let Some(e) = self.cut_off.take() {
+                return Err(e);
+            }
             match self.chain.try_next() {
-                Ok(Some(f)) => self.take(&f, &mut out),
+                Ok(Some(f)) => self.take(&f, out),
                 Ok(None) => break,
                 Err(e) => self.failed(e)?,
             }
@@ -790,21 +834,35 @@ impl ProjectFollower {
         if let Some(refused) = self.refused {
             return Err(StoreError::Refused(refused));
         }
-        self.note_damage(&mut out)?;
+        self.note_damage(out)?;
         self.look |= out.damage;
-        self.look_for_lost(seed.as_ref(), &mut out)?;
-        self.let_trimmed_go(&mut out)?;
+        self.look_for_lost(seed.as_ref(), out)?;
+        if let Some(e) = self.cut_off.take() {
+            return Err(e);
+        }
+        self.let_trimmed_go(out)?;
+        self.behind = None;
         for run in self.runs.values_mut().filter(|r| !r.closed) {
             self.settled += run.settle(&self.common);
             if run.told != run.described.changes() {
                 run.told = run.described.changes();
                 out.runs.insert(run.run);
             }
-            if run.refresh_streams((self.project.through(), &self.files), self.poll, &self.verdicts, &mut self.passed)? {
-                out.runs.insert(run.run);
+            match run.refresh_streams((self.project.through(), &self.files), self.poll, &self.verdicts, &mut self.passed) {
+                Ok(changed) => {
+                    if changed {
+                        out.runs.insert(run.run);
+                    }
+                }
+                // it may have read some of them on
+                Err(e) if e.is_away() => {
+                    out.runs.insert(run.run);
+                    self.behind.get_or_insert(e);
+                }
+                Err(e) => return Err(e),
             }
         }
-        Ok(out)
+        Ok(())
     }
 
     /// Read the project file's entries once more as an open to write reads them, when the walk met a sign that some
@@ -931,21 +989,34 @@ impl ProjectFollower {
 
     /// Take the blocks before the walk's start from the index: those of definitions and entries in file order, then
     /// those of the runs not closed there.
-    fn take_seed(&mut self, seed: &Seed, at: u64, out: &mut Refreshed) -> Result<(), StoreError> {
-        let shared = seed.index.shared_before(at);
-        self.take_indexed((&seed.index, &seed.files), &shared, Part::Shared, out)?;
+    fn take_seed(&mut self, seed: &mut Seed, at: u64, out: &mut Refreshed) -> Result<(), StoreError> {
+        if !seed.shared_taken {
+            let shared = seed.index.shared_before(at);
+            ask_indexed((&seed.index, &seed.files), &shared)?;
+            let took = self.take_indexed((&seed.index, &seed.files), &shared, Part::Shared, out);
+            self.all_or_anew(took)?;
+            seed.shared_taken = true;
+        }
         let (open, closed): (Vec<_>, Vec<_>) = self.runs.iter().partition(|(_, r)| !r.closed);
         let open: BTreeSet<[u8; 32]> = open.into_iter().map(|(o, _)| o.0).collect();
         self.unread = closed.into_iter().map(|(o, _)| o.0).collect();
         let (owned, unread) = seed.index.owned_before(&*seed.files.open(0)?, &open, at)?;
+        ask_indexed((&seed.index, &seed.files), &owned)?;
         self.passed += unread;
-        self.take_indexed((&seed.index, &seed.files), &owned, Part::Data(&open), out)?;
+        let took = self.take_indexed((&seed.index, &seed.files), &owned, Part::Data(&open), out);
+        self.all_or_anew(took)?;
         // a run closed at the walk's start keeps no definitions: a reopen takes them from the index
         for f in self.runs.values_mut().filter(|f| f.closed) {
             f.forget_described(self.owner);
         }
         self.end = at;
         Ok(())
+    }
+
+    /// `took`, some blocks taken in order: where the rest are away, the follow begins anew, as none is taken twice.
+    fn all_or_anew(&mut self, took: Result<(), StoreError>) -> Result<(), StoreError> {
+        self.anew |= took.as_ref().is_err_and(StoreError::is_away);
+        took
     }
 
     /// Take the blocks of `entries` of the project file's index `index`, read through `files`, (piece, entry) in file
@@ -1033,7 +1104,12 @@ impl ProjectFollower {
             Ok::<_, StoreError>(true)
         });
         self.piece = piece;
-        if !matches!(taken, Ok(true)) {
+        if let Err(e) = taken.as_ref()
+            && let Some(away) = StoreError::of_away(e)
+        {
+            self.anew = true;
+            self.cut_off = Some(away);
+        } else if !matches!(taken, Ok(true)) {
             // a read that failed leaves the run as the walk found it, with the definitions every run takes
             self.passed += 1;
         }
@@ -1165,6 +1241,8 @@ impl ProjectFollower {
             match crate::project::model_before(self.project.through(), &self.path, self.project.project_id(), place) {
                 Ok(Some(model)) => self.seed(model, out),
                 Ok(None) => {}
+                // the look at the end of the refresh reads the state with this entry, and is made until it does
+                Err(e) if e.is_away() => return,
                 Err(e) => {
                     self.refused = Some(match e {
                         StoreError::Refused(r) => r,
@@ -1296,7 +1374,28 @@ fn seed_of(through: &Arc<dyn StoreFiles>, path: &Path) -> Result<Option<Seed>, S
     // an index the process held read no block now
     file.read_ahead(index.shared_blocks());
     let at = index.follow_from().map(ww_tape_fs::follow::FollowFrom::offset);
-    Ok(Some(Seed { index, files, id, at, _hold: hold }))
+    Ok(Some(Seed { index, files, id, shared_taken: false, at, _hold: hold }))
+}
+
+/// Ask for the blocks of `entries` of the index `index`, read through `files`, all of them before any is taken: Err when
+/// one is away. Nothing for a read that waits, which reads each as it takes it.
+fn ask_indexed((index, files): (&ProjectIndex, &PieceFiles), entries: &[(usize, IndexEntry)]) -> Result<(), StoreError> {
+    if ReadView::current().is_none() {
+        return Ok(());
+    }
+    let src = files.open(0)?;
+    let (mut buf, mut away) = (Vec::new(), None);
+    for (piece, e) in entries {
+        let Some(info) = index.infos().get(*piece).filter(|_| matches!(e.kind, BlockKind::Records | BlockKind::KeyedPuts)) else {
+            continue;
+        };
+        buf.resize(e.len as usize, 0);
+        if let Err(e) = ww_tape::ByteSource::read_at(&*src, info.start + e.offset, &mut buf) {
+            // any other failure is the reads' that take it
+            away = away.or_else(|| StoreError::of_away(&e));
+        }
+    }
+    away.map_or(Ok(()), Err)
 }
 
 /// Where a follower of the stream file at `path` starts, right after the newest checkpoint or close of its newest piece

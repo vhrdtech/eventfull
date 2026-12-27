@@ -10,6 +10,7 @@ use super::ChainReader;
 use super::directory::LeafNodes;
 use super::paged_dir::{GroupPages, PagedDir};
 use crate::error::StoreError;
+use crate::files::away::whole;
 use crate::sources::PieceSources;
 use crate::sync::Guarded;
 
@@ -37,14 +38,26 @@ impl<P: PieceSources> ChainReader<P> {
         let runs = dir.held_runs(open)?;
         let first = runs.first().map_or(0, |r| r.start);
         let prior = lock().remove(&track).filter(|k| same_below(&k.runs, &runs, first));
+        let from = prior.as_ref().map_or(0, |k| k.nodes.end()).max(first);
+        let end = runs.last().map_or(0, |r| r.end);
+        let read = if end > from {
+            // for bytes that are away, what is kept stays for the next call
+            match whole(|| Ok(self.leaf_nodes_of(track, from..end))) {
+                Ok(Some(read)) => Some(read),
+                Ok(None) => return Ok(Arc::default()),
+                Err(e) => {
+                    if let Some(prior) = prior {
+                        lock().entry(track).or_insert(prior);
+                    }
+                    return Err(e);
+                }
+            }
+        } else {
+            None
+        };
         let mut nodes = prior.map_or_else(LeafNodes::default, |k| Arc::try_unwrap(k.nodes).unwrap_or_else(|held| (*held).clone()));
         nodes.drop_before(first);
-        let from = nodes.end();
-        let end = runs.last().map_or(0, |r| r.end);
-        if end > from {
-            let Some(read) = self.leaf_nodes_of(track, from..end) else {
-                return Ok(Arc::default());
-            };
+        if let Some(read) = read {
             nodes.keep_within(read.into_iter().filter(|n| n.first_item >= from), runs.iter().cloned());
         }
         let nodes = Arc::new(nodes);

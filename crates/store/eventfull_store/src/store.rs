@@ -31,7 +31,8 @@ use crate::checkpoints::{Absent, Gone, LineageCheck, SourceProofs, SpanCheck, ch
 use crate::claims::{Claim, ReadBy, Reads};
 use crate::describe::Described;
 use crate::error::{Refused, StoreError};
-use crate::files::{FileSystem, StoreFiles};
+use crate::files::away::whole;
+use crate::files::{FileSystem, LinkError, ReadView, StoreFiles};
 use crate::follow::{ProjectFollower, Refreshed};
 use crate::input::RunLineage;
 use crate::live::{CHUNK_CACHE_BYTES_DEFAULT, ChunkCache, Count, ItemCounts, LiveRun, LiveTrack, RunSnapshot};
@@ -433,6 +434,9 @@ impl Store {
         // made before the first read: a change after it wakes the thread's first wait
         let wake = matches!(follow, Follow::Watched { .. }).then(|| follower.wake());
         let first = follower.refresh()?;
+        if let Some(e) = follower.take_behind() {
+            return Err(e);
+        }
         if given.is_some() {
             crate::project::check_base(project.base(), given)?;
         }
@@ -442,6 +446,7 @@ impl Store {
         }
         let inner = Arc::new(Inner::new(project, BTreeMap::new(), (Some(follower), verdicts), (options, registry)));
         inner.take_followed(first);
+        inner.hear_of_arrivals();
         let watcher = match wake {
             Some(wake) => {
                 let weak = Arc::downgrade(&inner);
@@ -458,11 +463,43 @@ impl Store {
 
     /// Read on in a store open to read: what the writing process added since the last look is taken, and the
     /// subscriptions raised when anything changed; whether anything did. A store opened to write reads nothing and
-    /// returns false. Waits while the follower's thread reads ([Follow::Watched]), never for its wait for the file.
+    /// returns false. Waits while the follower's thread reads ([Follow::Watched]), never for its wait for the file; inside
+    /// [ReadView::read] it doesn't wait and returns false then.
+    ///
+    /// # Errors
+    ///
+    /// A read failed; the next refresh reads the same bytes again. What was found of the other runs is taken still when
+    /// the bytes of one are away ([StoreError::is_away]).
     pub fn refresh(&self) -> Result<bool, StoreError> {
         let Some(follower) = &self.inner.follower else { return Ok(false) };
-        let found = follower.held("a follower that panicked leaves its runs in no state to trust").refresh()?;
-        Ok(self.inner.take_followed(found))
+        let mut follower = if ReadView::current().is_some() {
+            match follower.try_lock() {
+                Ok(f) => f,
+                // the follower's thread is at it, perhaps waiting for the other PC
+                Err(std::sync::TryLockError::WouldBlock) => return Ok(false),
+                Err(std::sync::TryLockError::Poisoned(_)) => follower.held("a follower that panicked leaves its runs in no state to trust"),
+            }
+        } else {
+            follower.held("a follower that panicked leaves its runs in no state to trust")
+        };
+        let found = follower.refresh()?;
+        let behind = follower.take_behind();
+        drop(follower);
+        let changed = self.inner.take_followed(found);
+        behind.map_or(Ok(changed), Err)
+    }
+
+    /// A number that changes whenever bytes came or the files changed at the other PC that holds them
+    /// ([StoreFiles::arrivals]): what gave [StoreError::NotHere] is read again once it differs. Always 0 for files of this
+    /// PC. The subscriptions are raised after each change ([Self::subscribe]), with no [Change] when nothing else came of it.
+    pub fn arrivals(&self) -> u64 {
+        self.inner.options.files.arrivals()
+    }
+
+    /// Why the PC that holds the files is not reached ([StoreFiles::link_error]); None while it is, and for files of this
+    /// PC. The subscriptions are raised when it changes.
+    pub fn link_error(&self) -> Option<LinkError> {
+        self.inner.options.files.link_error()
     }
 
     /// The newest failure of the follower's thread to read on since the last call ([Follow::Watched]); it goes on
@@ -576,6 +613,18 @@ fn gaps_of(run: &eventfull_core::RunState) -> (usize, usize) {
 }
 
 impl Inner {
+    /// Raise the subscriptions whenever bytes of another PC came, for as long as the store is here.
+    fn hear_of_arrivals(&self) {
+        let hub = Arc::downgrade(&self.hub);
+        self.options.files.on_arrival(Arc::new(move || {
+            let hub = hub.upgrade();
+            if let Some(hub) = &hub {
+                hub.raise();
+            }
+            hub.is_some()
+        }));
+    }
+
     /// Run `id` read from the project: its file, or the pieces of a memory project.
     pub(crate) fn open_run(&self, id: RunId) -> Result<RunReader, StoreError> {
         let before = self.gaps_said(id);
@@ -1258,8 +1307,11 @@ impl Store {
                 Ok(f) if f.reopened || f.described => r.stale.push(*track),
                 Ok(_) => {}
                 Err(e) => {
+                    // a chain whose bytes are away reads on from where it is
+                    if !e.is_away() {
+                        r.stale.push(*track);
+                    }
                     r.failed.get_or_insert(e);
-                    r.stale.push(*track);
                 }
             }
         }
@@ -1285,20 +1337,26 @@ impl Store {
 
     /// The run with id `id`, as the run records the store knows say.
     pub fn claim(&self, id: RunId) -> Result<Claim, StoreError> {
-        self.inner.learn_known(Some(id));
-        Ok(self.inner.lock_index().claim(id))
+        whole(|| {
+            self.inner.learn_known(Some(id));
+            Ok(self.inner.lock_index().claim(id))
+        })
     }
 
     /// The run whose record hashes to `record`, as the run records the store knows say.
     pub fn claim_record(&self, record: [u8; 16]) -> Result<Claim, StoreError> {
-        self.inner.learn_known(None);
-        Ok(self.inner.lock_index().claim_record(record))
+        whole(|| {
+            self.inner.learn_known(None);
+            Ok(self.inner.lock_index().claim_record(record))
+        })
     }
 
     /// The runs that read track `track` of run `run`, as their lineage says.
     pub fn read_by(&self, run: RunId, track: TrackId) -> Result<ReadBy, StoreError> {
-        self.inner.learn_known(Some(run));
-        Ok(self.inner.lock_index().read_by(run, track))
+        whole(|| {
+            self.inner.learn_known(Some(run));
+            Ok(self.inner.lock_index().read_by(run, track))
+        })
     }
 
     /// Check run `id`'s lineage against its sources in the project, as `checks` says ([check_lineage]).
@@ -1412,8 +1470,10 @@ impl Drop for Store {
 /// The follower's thread of a store open to read: waits on `wake` for the file to change, at most `poll`, then reads
 /// on and takes what it found, until the store stops it or is gone. It waits without the follower's lock, so a
 /// [Store::refresh] waits only for a read in progress; a change after `wake` was made ends a wait, so none written
-/// after a read that found nothing is missed.
+/// after a read that found nothing is missed. Bytes of another PC it does not wait for, but for a run that is reopened:
+/// it reads on at the wake they bring.
 fn watch_loop(inner: &Weak<Inner>, wake: &dyn ChainWake, poll: Duration) {
+    let view = ReadView::new();
     loop {
         #[cfg(test)]
         if let Some(inner) = inner.upgrade() {
@@ -1425,11 +1485,22 @@ fn watch_loop(inner: &Weak<Inner>, wake: &dyn ChainWake, poll: Duration) {
             return;
         }
         let Some(follower) = &inner.follower else { return };
-        let found = follower.held("a follower that panicked leaves its runs in no state to trust").refresh();
-        match found {
-            Ok(found) => _ = inner.take_followed(found),
-            // a read that failed is tried again at the next wake
-            Err(e) => *inner.follow_failed.held("no panic holds the follower's failure") = Some(e),
+        let failed = view.read(|| {
+            let mut follower = follower.held("a follower that panicked leaves its runs in no state to trust");
+            let found = follower.refresh();
+            let behind = follower.take_behind();
+            drop(follower);
+            match found {
+                Ok(found) => {
+                    inner.take_followed(found);
+                    behind
+                }
+                Err(e) => Some(e),
+            }
+        });
+        // a read that failed is tried again at the next wake; bytes on their way are no failure
+        if let Some(e) = failed.filter(|e| !matches!(e, StoreError::NotHere(_))) {
+            *inner.follow_failed.held("no panic holds the follower's failure") = Some(e);
         }
     }
 }
@@ -1786,11 +1857,14 @@ impl Inner {
             ids.into_iter().filter(|id| index.needs(*id)).collect()
         };
         for id in unknown {
-            if let Some(r) = self.record_of(id) {
-                self.learn_record(id, &r);
-            } else {
-                self.lock_index().learn_id(id);
-                continue;
+            match whole(|| Ok(self.record_of(id))) {
+                Ok(Some(r)) => self.learn_record(id, &r),
+                Ok(None) => {
+                    self.lock_index().learn_id(id);
+                    continue;
+                }
+                // its record is away: learned once it came
+                Err(_) => continue,
             }
             // what it read, from its lineage track; a run that doesn't read now is learned again later
             let Ok(index) = self.run_index(id) else { continue };
@@ -2088,7 +2162,8 @@ impl Drop for StoreWriter {
 /// What [Store::refresh_held] found.
 #[derive(Debug, Default)]
 pub struct HeldRefresh {
-    /// The first failure of a chain to read on, or of the open frames to take: the reader is in no state to read on.
+    /// The first failure of a chain to read on, or of the open frames to take: the reader is in no state to read on. After
+    /// one for bytes that are away ([StoreError::is_away]) it is as it was, and the next refresh reads on.
     pub failed: Option<StoreError>,
     /// The shared chain was read again whole or got new definitions: what was laid out from it is laid out again.
     pub shared_stale: bool,

@@ -19,7 +19,25 @@ use crate::sync::Guarded;
 /// Its clones are the same view. What it asked for is fetched before what a waiting read needs, and no longer once the
 /// last clone is dropped.
 #[derive(Clone, Default)]
-pub struct ReadView(Arc<Mutex<Vec<(u64, Arc<dyn SourceView>)>>>);
+pub struct ReadView(Arc<Viewed>);
+
+/// What the clones of a [ReadView] share.
+#[derive(Default)]
+struct Viewed {
+    /// By the number of the files
+    asked: Mutex<Vec<(u64, Arc<dyn SourceView>)>>,
+    /// The worst since the last [ReadView::take_missed]
+    missed: Mutex<Option<Missed>>,
+}
+
+/// What a read inside a [ReadView] lacked: the later one is the worse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Missed {
+    /// Bytes that are on their way ([NotHere](super::NotHere)).
+    NotHere,
+    /// Bytes the other PC does not give now ([LinkError](super::LinkError)).
+    Link,
+}
 
 /// What an implementation of [StoreFiles](super::StoreFiles) keeps of a [ReadView]: what the view asked its files for.
 pub trait SourceView: Any + Send + Sync {
@@ -65,7 +83,7 @@ impl ReadView {
     /// The view shows something else now, such as after a jump: what it asked for and did not get is not fetched, unless
     /// it asks again.
     pub fn renew(&self) {
-        let asked: Vec<_> = self.0.held("no panic holds a view's files").iter().map(|(_, v)| Arc::clone(v)).collect();
+        let asked: Vec<_> = self.0.asked.held("no panic holds a view's files").iter().map(|(_, v)| Arc::clone(v)).collect();
         for view in asked {
             view.renew();
         }
@@ -77,10 +95,27 @@ impl ReadView {
         READS_FOR.with_borrow(Clone::clone)
     }
 
+    /// The worst answer about bytes that are away a read inside this view, not one inside another view within it, got
+    /// since the last call; None when every byte was here.
+    ///
+    /// It tells what a result does not: a reader or a cache may go on without the bytes it lacks. What was drawn from such
+    /// reads is drawn again after [StoreFiles::arrivals](super::StoreFiles::arrivals) changed. Bytes read ahead of their
+    /// use are not told of.
+    pub fn take_missed(&self) -> Option<Missed> {
+        self.0.missed.held("no panic holds what a view missed").take()
+    }
+
+    /// Note that a read inside this view lacked bytes. [NotHere](super::NotHere) and [LinkError](super::LinkError) do so
+    /// when they are made the error of a read.
+    pub fn note_missed(&self, missed: Missed) {
+        let mut worst = self.0.missed.held("no panic holds what a view missed");
+        *worst = (*worst).max(Some(missed));
+    }
+
     /// What the files numbered `files` ([Volume::Other](super::Volume::Other)) keep of this view, made by `make` when
     /// they keep nothing yet.
     pub fn of_files(&self, files: u64, make: impl FnOnce() -> Arc<dyn SourceView>) -> Arc<dyn SourceView> {
-        let mut kept = self.0.held("no panic holds a view's files");
+        let mut kept = self.0.asked.held("no panic holds a view's files");
         if let Some((_, view)) = kept.iter().find(|(of, _)| *of == files) {
             return Arc::clone(view);
         }
@@ -99,6 +134,7 @@ impl core::fmt::Debug for ReadView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::files::{LinkError, NotHere};
 
     fn same(a: &ReadView, b: Option<&ReadView>) -> bool {
         b.is_some_and(|b| Arc::ptr_eq(&a.0, &b.0))
@@ -119,5 +155,28 @@ mod tests {
             });
         });
         assert!(ReadView::current().is_none());
+    }
+
+    /// The worst of what a view's own reads lacked, told once, by any of its clones.
+    #[test]
+    fn a_view_says_what_it_missed() {
+        let (outer, inner) = (ReadView::new(), ReadView::new());
+        let not_here = || drop(std::io::Error::from(NotHere { path: "a".into(), range: 0..1 }));
+        let link = || {
+            let cause = Arc::new(std::io::Error::other("down"));
+            drop(LinkError { path: "a".into(), range: None, cause }.into_io(std::io::ErrorKind::NotConnected));
+        };
+        outer.read(|| {
+            inner.read(|| {
+                link();
+                not_here();
+            });
+            not_here();
+        });
+        assert_eq!(inner.clone().take_missed(), Some(Missed::Link));
+        assert_eq!(inner.take_missed(), None, "told once");
+        assert_eq!(outer.take_missed(), Some(Missed::NotHere), "not what the view within it missed");
+        not_here();
+        assert_eq!(outer.take_missed(), None, "read for no view");
     }
 }

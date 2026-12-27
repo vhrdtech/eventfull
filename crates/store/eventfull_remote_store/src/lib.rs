@@ -29,13 +29,15 @@ use std::any::Any;
 use std::collections::BTreeSet;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 #[cfg(any(unix, windows))]
 use eventfull_store::MapTape;
-use eventfull_store::{FileId, FileKind, FileStat, FollowChain, LinkError, Listing, ReadView, SourceView, StoreFile, StoreFiles, Volume};
+use eventfull_store::{
+    FileId, FileKind, FileStat, FollowChain, LinkError, Listing, OnArrival, ReadView, SourceView, StoreFile, StoreFiles, Volume,
+};
 use ww_tape_fs::FsError;
 use ww_tape_fs::follow::{ChainFollower, FollowError, FollowFrom, FollowOptions};
 #[cfg(any(unix, windows))]
@@ -59,10 +61,34 @@ struct Shown {
     root: PathBuf,
     /// How long a read waits
     wait: Duration,
-    /// The news the folder told so far
-    arrivals: Arc<AtomicU64>,
+    news: Arc<Told>,
     /// What no other files of the process are numbered by ([Volume::Other])
     number: u64,
+}
+
+/// The news a folder told, and who is told of them.
+#[derive(Default)]
+struct Told {
+    count: AtomicU64,
+    listeners: Mutex<Vec<OnArrival>>,
+}
+
+impl Told {
+    fn listeners(&self) -> std::sync::MutexGuard<'_, Vec<OnArrival>> {
+        // a list of functions is whole whatever thread panicked
+        self.listeners.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Count a piece of news and tell it to every listener, those that want no more let go.
+    fn tell(&self) {
+        self.count.fetch_add(1, Ordering::Release);
+        // told with the lock let go: a listener may add another
+        let listeners = self.listeners().clone();
+        let done: Vec<OnArrival> = listeners.into_iter().filter(|told| !told()).collect();
+        if !done.is_empty() {
+            self.listeners().retain(|l| !done.iter().any(|d| Arc::ptr_eq(l, d)));
+        }
+    }
 }
 
 /// What a [ReadView] asked a folder for.
@@ -92,10 +118,10 @@ impl RemoteStoreFiles {
         root: &Path,
         wait: Duration,
     ) -> Result<Arc<Self>, RemoteError> {
-        let arrivals = Arc::new(AtomicU64::new(0));
-        let (counted, told) = (Arc::clone(&arrivals), options.on_news);
+        let news = Arc::new(Told::default());
+        let (stores, told) = (Arc::clone(&news), options.on_news);
         let on_news: OnNews = Arc::new(move |news| {
-            counted.fetch_add(1, Ordering::Release);
+            stores.tell();
             if let Some(told) = &told {
                 told(news);
             }
@@ -105,7 +131,7 @@ impl RemoteStoreFiles {
             folder: RemoteFolder::open(transport, cache, options)?,
             root: normal(root),
             wait,
-            arrivals,
+            news,
             number: NEXT_NUMBER.fetch_add(1, Ordering::Relaxed),
         }))))
     }
@@ -281,7 +307,11 @@ impl StoreFiles for RemoteStoreFiles {
     }
 
     fn arrivals(&self) -> u64 {
-        self.0.arrivals.load(Ordering::Acquire)
+        self.0.news.count.load(Ordering::Acquire)
+    }
+
+    fn on_arrival(&self, told: OnArrival) {
+        self.0.news.listeners().push(told);
     }
 
     fn link_error(&self) -> Option<LinkError> {
@@ -327,6 +357,18 @@ mod tests {
         assert_eq!(number_of("a", b"1"), number_of("a", b"1"));
         assert_ne!(number_of("a", b"1"), number_of("a", b"2"), "replaced");
         assert_ne!(number_of("ab", b"c"), number_of("a", b"bc"), "another name");
+    }
+
+    #[test]
+    fn a_listener_is_told_until_it_says_no() {
+        let news = Told::default();
+        let left = Arc::new(AtomicU64::new(2));
+        let counted = Arc::clone(&left);
+        news.listeners().push(Arc::new(move || counted.fetch_sub(1, Ordering::Relaxed) > 1));
+        for _ in 0..4 {
+            news.tell();
+        }
+        assert_eq!((left.load(Ordering::Relaxed), news.count.load(Ordering::Relaxed)), (0, 4));
     }
 
     #[test]
