@@ -147,6 +147,11 @@ impl Splits {
         }
     }
 
+    /// Has the graphs found again: a run was not described before its bytes came from another PC.
+    pub(super) fn again(&mut self) {
+        self.due = true;
+    }
+
     /// `tracks`, the catalogue's, with a lane for each number that draws as a graph; the same as last where nothing moved.
     pub(super) fn follow(&mut self, store: &Store, readers: &mut Readers<'_>, tracks: &Arc<Tracks>) -> Arc<Tracks> {
         let same = self.from.as_ref().is_some_and(|(from, _)| Arc::ptr_eq(from, tracks));

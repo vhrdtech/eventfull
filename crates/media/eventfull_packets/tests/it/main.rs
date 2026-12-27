@@ -9,4 +9,5 @@ mod frames;
 mod gap;
 mod host_map;
 mod recover;
+mod remote;
 mod round_trip;

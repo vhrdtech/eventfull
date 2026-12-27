@@ -54,6 +54,7 @@ use crate::apart::LaneTrack;
 use crate::clock_graph::ClockGraph;
 use crate::clock_names::ClockNames;
 use crate::error::{Refused, StoreError};
+use crate::files::away::whole;
 use crate::item_name::{ItemName, ProvisionalItem};
 use crate::kept_timeline::KeptTracks;
 use crate::merge::{Engine, Out, Owned, PartStream, ReadStats, owners};
@@ -875,7 +876,8 @@ impl Timeline {
         let t = if let Some(t) = kept.as_ref().and_then(|k| k.get(lane)) {
             t
         } else {
-            let t = Arc::new(self.build(lane, self.lane_layers(lane))?);
+            // a run whose bytes are away is no missing one, and a track made without it is not kept
+            let t = Arc::new(whole(|| self.build(lane, self.lane_layers(lane)))?);
             if let Some(k) = kept.filter(|_| self.is_settled(&t)) {
                 k.put(lane, &t);
             }
@@ -992,7 +994,7 @@ impl Timeline {
 
     /// Run `run` alone as a track of its own: every tick its, its backfill runs with it; what a join reads.
     pub(crate) fn run_track(&self, run: RunId, track: TrackId) -> Result<Arc<TimelineTrack>, StoreError> {
-        let r = self.run_at(run, track)?;
+        let r = whole(|| self.run_at(run, track))?;
         let mut runs = vec![r];
         let clock = track_clock(&runs, &[0]);
         check_clocks(&mut runs, clock);

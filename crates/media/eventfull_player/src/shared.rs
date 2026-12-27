@@ -5,9 +5,11 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use eventfull_picture::Picture;
+use eventfull_store::ReadWait;
 use eventfull_time::Tick;
 
-use crate::audio::SoundFeed;
+use crate::audio::{Gate, SoundFeed};
+use crate::away::Away;
 
 /// A picture of the video with its place: what the frame view shows.
 ///
@@ -120,10 +122,30 @@ pub(crate) struct Pictures {
     pub(crate) fault: Option<ReaderFault>,
     /// The number of the fast video given last: its reader serves the fast orders, an earlier one's reader ends.
     pub(crate) fast: u64,
+    /// Where the last frame queued of this generation starts: a reader whose bytes were away reads on after it.
+    pub(crate) pushed_at: Option<Tick>,
+    /// The order's reader lacked bytes of another PC and has queued no frame since.
+    pub(crate) stalled: bool,
+    /// What the picture reader's reads wait in; none over files of this PC.
+    pub(crate) wait: Option<ReadWait>,
+    /// What the fast video's reader's reads wait in.
+    pub(crate) fast_wait: Option<ReadWait>,
     pub(crate) stopped: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
+impl Pictures {
+    /// Whether the order's reader lacks bytes of another PC now.
+    pub(crate) fn lacks(&self) -> bool {
+        let wait = if self.order.is_fast() { &self.fast_wait } else { &self.wait };
+        !self.done && (self.stalled || wait.as_ref().is_some_and(ReadWait::is_waiting))
+    }
+
+    /// Ends the reads that wait, for an order nobody wants any more.
+    fn end_waits(&self) {
+        self.wait.iter().chain(&self.fast_wait).for_each(ReadWait::end);
+    }
+}
+
 pub(crate) struct SoundOrder {
     pub(crate) generation: u64,
     pub(crate) from: Option<Tick>,
@@ -132,7 +154,18 @@ pub(crate) struct SoundOrder {
     /// The live extent's end: the reader reads the source up to it and waits there for it to move on. None while the
     /// extent is not live: the reader reads on to the source's end.
     pub(crate) edge: Option<Tick>,
+    /// The reader lacked bytes of another PC and has given the feed nothing since.
+    pub(crate) stalled: bool,
+    /// What the reader's reads wait in; none over files of this PC.
+    pub(crate) wait: Option<ReadWait>,
     pub(crate) stopped: bool,
+}
+
+impl SoundOrder {
+    /// Whether the reader lacks bytes of another PC now.
+    pub(crate) fn lacks(&self) -> bool {
+        self.from.is_some() && (self.stalled || self.wait.as_ref().is_some_and(ReadWait::is_waiting))
+    }
 }
 
 pub(crate) struct Thumbs {
@@ -141,6 +174,8 @@ pub(crate) struct Thumbs {
     pub(crate) kept: HashMap<(u64, u32), Arc<Picture>>,
     /// Keys of `kept`, oldest first.
     pub(crate) order: VecDeque<(u64, u32)>,
+    /// What the reader's reads wait in; none over files of this PC.
+    pub(crate) wait: Option<ReadWait>,
     pub(crate) stopped: bool,
 }
 
@@ -162,10 +197,13 @@ pub(crate) struct Shared {
     /// The playhead as the player last read its clock: a reader behind it skips ahead.
     pub(crate) playhead: AtomicI64,
     pub(crate) repaint: Option<Repaint>,
+    /// The files of another PC the sources read; none for files of this PC.
+    pub(crate) away: Option<Away>,
 }
 
 impl Shared {
-    pub(crate) fn new(feed: Option<SoundFeed>, repaint: Option<Repaint>) -> Self {
+    pub(crate) fn new(feed: Option<SoundFeed>, repaint: Option<Repaint>, away: Option<Away>) -> Self {
+        let wait = || away.as_ref().map(Away::wait);
         Self {
             pictures: Mutex::new(Pictures {
                 generation: 0,
@@ -177,22 +215,36 @@ impl Shared {
                 on_screen: None,
                 fault: None,
                 fast: 0,
+                pushed_at: None,
+                stalled: false,
+                wait: wait(),
+                fast_wait: None,
                 stopped: false,
             }),
             picture_order: Condvar::new(),
             pushed: Condvar::new(),
-            sound: Mutex::new(SoundOrder { generation: 0, from: None, times: 1, edge: None, stopped: false }),
+            sound: Mutex::new(SoundOrder {
+                generation: 0,
+                from: None,
+                times: 1,
+                edge: None,
+                stalled: false,
+                wait: wait(),
+                stopped: false,
+            }),
             sound_order: Condvar::new(),
             thumbs: Mutex::new(Thumbs {
                 requests: VecDeque::new(),
                 kept: HashMap::new(),
                 order: VecDeque::new(),
+                wait: wait(),
                 stopped: false,
             }),
             thumb_asked: Condvar::new(),
             feed,
             playhead: AtomicI64::new(0),
             repaint,
+            away,
         }
     }
 
@@ -226,6 +278,10 @@ impl Shared {
         p.queue.clear();
         p.done = order == PictureOrder::Idle;
         p.awaits_index = None;
+        p.pushed_at = None;
+        p.stalled = false;
+        // under the lock the reader takes an order in, so it ends no read of the new one
+        p.end_waits();
         let generation = p.generation;
         drop(p);
         self.picture_order.notify_all();
@@ -233,13 +289,26 @@ impl Shared {
         generation
     }
 
-    /// Gives the sound reader a new order: sound from `from` at `times` real time, or none.
-    pub(crate) fn order_sound(&self, from: Option<Tick>, times: u8) -> u64 {
+    /// Wakes the readers that lack bytes: some came, or the link was lost or is back.
+    pub(crate) fn arrived(&self) {
+        self.picture_order.notify_all();
+        self.sound_order.notify_all();
+        self.thumb_asked.notify_all();
+        self.repaint();
+    }
+
+    /// Gives the sound reader a new order: sound from `from` at `times` real time, or none. With `gate` the feed gives
+    /// the device nothing of it before [SoundFeed::open_gate].
+    pub(crate) fn order_sound(&self, from: Option<Tick>, times: u8, gate: Gate) -> u64 {
         let mut s = self.sound();
         s.generation += 1;
         let generation = s.generation;
         if let Some(feed) = &self.feed {
-            feed.restart(generation, from.is_some());
+            feed.restart(generation, from.is_some(), gate);
+        }
+        s.stalled = false;
+        if let Some(wait) = &s.wait {
+            wait.end();
         }
         s.from = from;
         s.times = times;
@@ -270,15 +339,24 @@ impl Shared {
 
     /// Stops every reader: each returns from its wait and ends.
     pub(crate) fn stop(&self) {
-        self.pictures().stopped = true;
+        let mut p = self.pictures();
+        p.stopped = true;
+        p.end_waits();
+        drop(p);
         self.picture_order.notify_all();
         self.pushed.notify_all();
-        self.sound().stopped = true;
+        let mut s = self.sound();
+        s.stopped = true;
+        s.wait.iter().for_each(ReadWait::end);
+        drop(s);
         self.sound_order.notify_all();
         if let Some(feed) = &self.feed {
             feed.stop();
         }
-        self.thumbs().stopped = true;
+        let mut t = self.thumbs();
+        t.stopped = true;
+        t.wait.iter().for_each(ReadWait::end);
+        drop(t);
         self.thumb_asked.notify_all();
     }
 }

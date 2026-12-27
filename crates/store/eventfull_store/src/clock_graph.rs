@@ -43,6 +43,7 @@ use crate::chain::ClosedPiece;
 use crate::clock_names::{ClockNames, Said};
 use crate::describe::{Described, TrackOwner, track_def_id};
 use crate::error::StoreError;
+use crate::files::away::whole;
 use crate::read::{ChainReader, ReadMode};
 use crate::sources::{PieceFiles, ProjectPieces};
 use crate::store::Inner;
@@ -1048,7 +1049,8 @@ impl Inner {
             let Some((mut d, elsewhere)) = index.clocks_of(run.to_tape()) else {
                 continue;
             };
-            if self.take_stream_clocks(&mut d, run, path, &elsewhere).is_ok() {
+            // clocks told without a file that is away are not kept
+            if whole(|| self.take_stream_clocks(&mut d, run, path, &elsewhere)).is_ok() {
                 read.push((run, (session, Arc::new(RunClocks::of(&d)))));
             }
         }

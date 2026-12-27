@@ -20,7 +20,7 @@ use eventfull_core::RunId;
 
 use crate::error::{StoreError, fs_err};
 use crate::file_hold::{self, HeldBytes, Hold};
-use crate::files::{FileSystem, StoreFile, StoreFiles};
+use crate::files::{FileSystem, StoreFile, StoreFiles, away};
 use crate::head::{HeadError, HeadImage};
 use crate::read_times::ReadEnd;
 use crate::sink::{Found, MemTapes};
@@ -265,7 +265,7 @@ impl PieceSources for MemoryChain {
         if self.tapes.file().is_some() {
             self.follow_spill()?;
         } else {
-            let first_there = self.tapes.memory.keys().map_err(|e| StoreError::Read(Box::new(e)))?.first().copied();
+            let first_there = self.tapes.memory.keys().map_err(StoreError::read)?.first().copied();
             if let Some(first) = first_there.filter(|f| *f > self.first) {
                 let gone = (first - self.first) as usize;
                 self.held.drain(..gone.min(self.held.len()));
@@ -671,7 +671,7 @@ impl PieceFile {
                 continue;
             };
             buf.resize(len, 0);
-            if self.read_file(first.start, &mut buf).is_ok() {
+            if away::unsaid(|| self.read_file(first.start, &mut buf)).is_ok() {
                 self.held_bytes().keep_blocks(first.start, &buf, together);
             }
         }
@@ -715,7 +715,7 @@ impl PieceFile {
         };
         let skip = (at - window) as usize;
         let mut bytes = vec![0; len];
-        if len < skip + part.len() || self.read_file(window, &mut bytes).is_err() {
+        if len < skip + part.len() || away::unsaid(|| self.read_file(window, &mut bytes)).is_err() {
             return false;
         }
         if let Some(from) = bytes.get(skip..skip + part.len()) {

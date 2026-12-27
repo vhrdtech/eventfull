@@ -81,6 +81,8 @@ pub struct TapePackets {
     origin_ns: i128,
     /// Parameters to give before the next packet
     queued: VecDeque<ff::StreamParams>,
+    /// Changes were taken whose bytes were away: the next look reads every track
+    unread: bool,
     subscription: Subscription,
 }
 
@@ -127,6 +129,7 @@ impl TapePackets {
             streams,
             origin_ns: origin_ns.unwrap_or(0),
             queued: VecDeque::new(),
+            unread: false,
             subscription,
         })
     }
@@ -240,9 +243,9 @@ impl TapePackets {
 
     /// Read the store again as `changes` ask: the tracks where a change concerns them, a run or the project; the keys
     /// whole after a run's or the project's change, which may be a cut, else only those added since. Whether a track
-    /// grew.
+    /// grew. After an error the next look reads every track: the changes are not told twice.
     fn apply(&mut self, changes: &[Change]) -> Result<bool, PacketTrackError> {
-        let (mut touched, mut keys_grew, mut whole) = (false, false, false);
+        let (mut touched, mut keys_grew, mut whole) = (false, false, self.unread);
         for change in changes {
             match change {
                 Change::Track { track, .. } => {
@@ -259,6 +262,7 @@ impl TapePackets {
         if !touched && !whole {
             return Ok(false);
         }
+        self.unread = true;
         let mut grew = false;
         for lane in &mut self.lanes {
             grew |= lane.file.refresh(&self.store)?;
@@ -270,6 +274,7 @@ impl TapePackets {
                 _ => {}
             }
         }
+        self.unread = false;
         Ok(grew)
     }
 }
@@ -309,14 +314,19 @@ impl ff::PacketSource for TapePackets {
 
     fn seek(&mut self, at: Tick) -> Result<(), ff::SourceError> {
         self.refresh()?;
-        self.queued.clear();
+        for lane in &mut self.lanes {
+            lane.file.drop_ahead();
+        }
+        // every lane's place first: a seek called back or failed leaves the source where it was
+        let mut starts = Vec::with_capacity(self.lanes.len());
         for i in 0..self.lanes.len() {
             let start = self.start_for(i, at)?;
-            let params = self.params_at(i, start)?;
-            let lane = self.lanes.get_mut(i).expect("a lane of the source");
+            starts.push((start, self.params_at(i, start)?));
+        }
+        self.queued.clear();
+        for (lane, (start, params)) in self.lanes.iter_mut().zip(starts) {
             lane.next = start;
             if params != lane.given {
-                lane.given = params.clone();
                 self.queued.push_back(params);
             }
         }
@@ -325,6 +335,10 @@ impl ff::PacketSource for TapePackets {
 
     fn next(&mut self) -> Result<ff::Next, ff::SourceError> {
         if let Some(params) = self.queued.pop_front() {
+            // given now, not when queued: a seek drops what is queued
+            if let Some(lane) = self.lanes.iter_mut().find(|l| l.stream == params.index) {
+                lane.given = params.clone();
+            }
             return Ok(ff::Next::Params(params));
         }
         let i = match self.first_lane()? {
@@ -334,6 +348,7 @@ impl ff::PacketSource for TapePackets {
         };
         let lane = self.lanes.get_mut(i).expect("a lane of the source");
         let p = lane.file.item(lane.next)?.expect("the head lane holds its next packet");
+        lane.file.bring_ahead();
         let packet = p.packet()?;
         if let Some(setup) = packet.setup.as_ref().filter(|_| packet.setup_item == p.item) {
             let params = from_tape(&setup.params)?;
@@ -352,7 +367,11 @@ impl ff::PacketSource for TapePackets {
         }
         let mut changes = self.subscription.wait(max);
         if self.store.is_read_only() {
-            self.store.refresh()?;
+            if let Err(e) = self.store.refresh() {
+                // what was taken is not told twice
+                self.unread = true;
+                return Err(PacketTrackError::from(e).into());
+            }
             changes.extend(self.subscription.take());
         }
         self.apply(&changes)?;

@@ -120,6 +120,8 @@ struct FeedState {
     /// Whether a hole in the sound is smoothed: the extent is live and play neither wraps nor pauses at the edge.
     smooths: bool,
     smooth: Smooth,
+    /// The device gets silence: play waits for bytes ([Gate::Shut]).
+    shut: bool,
     stopped: bool,
 }
 
@@ -180,6 +182,15 @@ impl Smooth {
     }
 }
 
+/// Whether a feed gives the device the sound of a new generation at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Gate {
+    /// As soon as the reader adds it.
+    Open,
+    /// Once [SoundFeed::open_gate] says so: play waits for bytes of another PC, and the reader fills the feed meanwhile.
+    Shut,
+}
+
 /// The feed's state for the player's clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FeedPosition {
@@ -226,7 +237,7 @@ impl SoundFeed {
         let channels = usize::from(self.inner.shape.channels.get());
         let mut s = self.lock();
         let whole = out.len() / channels * channels;
-        let n = whole.min(s.values.len());
+        let n = if s.shut { 0 } else { whole.min(s.values.len()) };
         for (o, v) in out.iter_mut().zip(s.values.drain(..n)) {
             *o = v;
         }
@@ -257,7 +268,7 @@ impl SoundFeed {
     pub(crate) fn wait_for(&self, samples: usize, timeout: Duration) -> bool {
         let channels = usize::from(self.inner.shape.channels.get());
         let want = samples.saturating_mul(channels).min(self.inner.room_values);
-        let all = |s: &FeedState| !s.active || s.ended || s.at_edge || s.stopped || s.values.len() >= want;
+        let all = |s: &FeedState| !s.active || s.ended || s.at_edge || s.stopped || s.shut || s.values.len() >= want;
         let s = self.lock();
         let (s, _) = self
             .inner
@@ -267,8 +278,9 @@ impl SoundFeed {
         all(&s)
     }
 
-    /// Starts generation `generation`, dropping the waiting sound; `active` when it plays sound.
-    pub(crate) fn restart(&self, generation: u64, active: bool) {
+    /// Starts generation `generation`, dropping the waiting sound; `active` when it plays sound. Behind a shut `gate` the
+    /// sound heard last dies away into the wait.
+    pub(crate) fn restart(&self, generation: u64, active: bool, gate: Gate) {
         let mut s = self.lock();
         s.generation = generation;
         s.active = active;
@@ -277,7 +289,10 @@ impl SoundFeed {
         s.added = 0;
         s.ended = false;
         s.at_edge = false;
-        s.smooth.reset();
+        s.shut = gate == Gate::Shut;
+        if !s.shut {
+            s.smooth.reset();
+        }
         drop(s);
         self.inner.room.notify_all();
         self.inner.filled.notify_all();
@@ -306,6 +321,21 @@ impl SoundFeed {
             self.inner.filled.notify_all();
         }
         true
+    }
+
+    /// Gives the device the sound of generation `generation` from now.
+    pub(crate) fn open_gate(&self, generation: u64) {
+        let mut s = self.lock();
+        if s.generation == generation {
+            s.shut = false;
+        }
+    }
+
+    /// Whether the feed holds half of what it may of generation `generation`, or all there is; true for another
+    /// generation, which nobody waits for.
+    pub(crate) fn is_half_full(&self, generation: u64) -> bool {
+        let s = self.lock();
+        s.generation != generation || s.ended || s.at_edge || s.stopped || s.values.len() >= self.inner.room_values / 2
     }
 
     /// Marks the end of generation `generation`'s sound.

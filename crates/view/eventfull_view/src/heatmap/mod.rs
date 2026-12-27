@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use eventfull_core::{TrackId, TrackNoteOwned};
 use eventfull_field::unit_symbol;
-use eventfull_store::{ChainReader, GridBlocks, GridIndex, GridShape, PieceSources, StoreError};
+use eventfull_store::{ChainReader, GridBlocks, GridIndex, GridShape, Missed, PieceSources, StoreError};
 use eventfull_time::{Clock, Tick};
 use ww_tape::{AxisCoordsOwned, Element, ElementDesc, FixedAxisOwned};
 
@@ -34,6 +34,7 @@ pub use direction::AxisDirection;
 pub use layers::{HeatmapLayer, LayerClock, layout_layers_into};
 pub use range::{FLOOR_PERCENTILE_DEFAULT, HeatmapFloor, LEAST_SPAN_DEFAULT};
 
+use crate::away::{Lacking, missed};
 use crate::lane_map::{Place, Shown, Unplaced};
 use crate::series::{DisplayUnit, LaneDigits};
 use crate::{LaneMap, Orientation, TimeAxis};
@@ -213,6 +214,9 @@ pub struct HeatmapLane {
     /// Blocks of the window are left to read, past the layout's budget: a coarser picture stands in for them, and
     /// the next layout of the same view reads on (TL-231).
     pub pending: bool,
+    /// The bytes of blocks that meet the window are on another PC: what is read is drawn, and [Self::pending] is false
+    /// until they come.
+    pub away: Option<Lacking>,
     /// Names each layout, never the same twice in a process: a painter keeps the raster's picture while it stays.
     pub version: u64,
     /// The producer's note on why the track holds nothing over a span ([TrackNote](eventfull_core::TrackNote)), where
@@ -338,6 +342,7 @@ impl HeatmapLane {
         self.unread = 0;
         self.range_blocks = 0;
         self.pending = false;
+        self.away = None;
         self.note = None;
         self.version = LAYOUTS.fetch_add(1, Ordering::Relaxed) + 1;
     }
@@ -531,6 +536,10 @@ pub fn layout_into<P: PieceSources>(
     if !lane.pending && lane.kept.as_ref().is_some_and(standing) {
         return Ok(());
     }
+    // a layout that fails leaves none that stands
+    if let Some(k) = &mut lane.kept {
+        k.view = None;
+    }
     let fresh = !lane.kept.as_ref().is_some_and(|k| Arc::ptr_eq(&k.index, &index));
     lane.strips.renew((track, chain.described().id), &index, fresh);
     let (axis, unit) = axis_of(&index)?;
@@ -580,6 +589,7 @@ pub fn layout_into<P: PieceSources>(
     }
     // a map's segments may change under the same axis: a lane drawn through one is laid out again
     if input.map.is_none()
+        && lane.away.is_none()
         && let Some(k) = &mut lane.kept
     {
         k.view = Some((input.axis.clone(), input.across_px, input.pixels_per_point));
@@ -638,6 +648,11 @@ fn fill<P: PieceSources>(
         .map(|(level, shift)| key_of(GridBlocks::Nodes(level), shift))
         .filter(|p| *p != key);
     let items = window_items(index, &time);
+    // where the window's time steps lie along the lane
+    let held = match (index.tick_of(items.start), items.end.checked_sub(1).and_then(|i| index.tick_of(i))) {
+        (Some(a), Some(b)) if !items.is_empty() => (along(a), along(b.saturating_add(half))),
+        _ => (0.0, 0.0),
+    };
     let reading = Reading { index, extent, value_scale: shape.scale.to_f64(), half };
     let mut budget = input.budget.blocks;
     let wanted = key.columns(&items);
@@ -655,14 +670,17 @@ fn fill<P: PieceSources>(
     // the preview first while the window's blocks left are past the budget: a coarse picture of it in whole columns
     // within a few layouts, the window's own columns read on with what the budget has left
     let left = strips.left(&reading, &key, &wanted) + tail.as_ref().map_or(0, |(t, columns, _)| strips.left(&reading, t, columns));
+    let mut why = None;
     if let Some(p) = preview.as_ref().filter(|_| left > budget) {
-        lane.blocks += strips.read(chain, &reading, *p, &p.columns(&items), &mut budget)?;
+        lane.blocks += here(strips.read(chain, &reading, *p, &p.columns(&items), &mut budget), &mut why)?;
     }
-    lane.blocks += strips.read(chain, &reading, key, &wanted, &mut budget)?;
+    lane.blocks += here(strips.read(chain, &reading, key, &wanted, &mut budget), &mut why)?;
     if let Some((t, columns, _)) = &tail {
-        lane.blocks += strips.read(chain, &reading, *t, columns, &mut budget)?;
+        lane.blocks += here(strips.read(chain, &reading, *t, columns, &mut budget), &mut why)?;
     }
-    lane.pending = !whole(strips);
+    // blocks on another PC are read on when they come, not at the next layout
+    let partial = !whole(strips);
+    lane.pending = partial && why.is_none();
     let mut covered = vec![0; columns];
     // drawn a column after another, each column's rows side by side, then turned into the raster's rows
     let mut by_column = vec![f32::NAN; lane.levels.len()];
@@ -675,9 +693,16 @@ fn fill<P: PieceSources>(
     if let Some((t, _, shown)) = &tail {
         lane.unread += strips.draw((t, shown), &mut canvas, false);
     }
-    if let Some(p) = preview.filter(|_| lane.pending) {
+    if let Some(p) = preview.filter(|_| partial) {
         strips.draw((&p, &p.columns(&items)), &mut canvas, true);
     }
+    // the levels drawn before a zoom stand in for those not here
+    if why.is_some()
+        && let Some(p) = strips.drawn_last(&key)
+    {
+        strips.draw((&p, &p.columns(&items)), &mut canvas, true);
+    }
+    lane.away = why.map(|why| Lacking { why, stretches: blank(&by_column, (raster, lane.rows), &held) });
     let rows = lane.rows;
     for (r, line) in lane.levels.chunks_mut(columns.max(1)).enumerate() {
         for (x, at) in line.iter_mut().enumerate() {
@@ -687,6 +712,35 @@ fn fill<P: PieceSources>(
     strips.trim();
 
     Ok(())
+}
+
+/// The blocks a read read, none when their bytes are on another PC, which `why` then says.
+fn here(read: Result<usize, HeatmapError>, why: &mut Option<Missed>) -> Result<usize, HeatmapError> {
+    match read {
+        Err(HeatmapError::Store(e)) if e.is_away() => {
+            *why = (*why).max(missed(&e));
+            Ok(0)
+        }
+        read => read,
+    }
+}
+
+/// The stretches of a raster along time whose columns `by_column` hold no level, inside the grid's time steps, which
+/// lie over `held`.
+fn blank(by_column: &[f32], (raster, rows): (Columns, usize), held: &(f64, f64)) -> Vec<(f64, f64)> {
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    for (x, column) in by_column.chunks(rows.max(1)).enumerate() {
+        let from = raster.start_px + x as f64 * raster.column_px;
+        let to = from + raster.column_px;
+        if to <= held.0 || from >= held.1 || column.iter().any(|l| !l.is_nan()) {
+            continue;
+        }
+        match out.last_mut() {
+            Some(last) if from <= last.1 + raster.column_px / 2.0 => last.1 = to,
+            _ => out.push((from, to)),
+        }
+    }
+    out
 }
 
 /// The time steps of grid `index` whose ticks lie in `time`.

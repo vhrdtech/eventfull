@@ -197,6 +197,9 @@ impl BlobReader {
     ///
     /// An error names the piece and the part that don't read ([ww_tape::bytes_track::ValueError] in
     /// [StoreError::Read]). A trim of the pieces they lie in while they are read is an error too: read them again.
+    ///
+    /// Bytes of another PC that are away ([StoreError::is_away]) are no damage, and no reason to turn to another copy: the
+    /// next call asks for the same part again.
     pub fn next_part(&mut self) -> Result<Option<&[u8]>, StoreError> {
         if self.at >= self.part.len() && !self.fill()? {
             return Ok(None);
@@ -221,6 +224,9 @@ impl BlobReader {
                 Ok(None) => {}
                 Err(e) => {
                     (self.part, self.at) = (Vec::new(), 0);
+                    if e.is_away() {
+                        return Err(e);
+                    }
                     let e = failed.unwrap_or(e);
                     let Some(next) = self.others.pop_front() else {
                         return Err(e);
@@ -400,6 +406,10 @@ impl ValueReader {
                 Ok(to) => self.len = to,
                 Err(e) => {
                     out.clear();
+                    if e.is_away() {
+                        // asked for again at the next call
+                        self.parts.push_front(entry);
+                    }
                     return Err(e);
                 }
             }
@@ -449,11 +459,17 @@ impl ValueReader {
         }
     }
 
-    /// Why a part is not found: a piece that didn't list its parts, else `why`.
+    /// Why a part is not found: a piece that didn't list its parts, else `why`. Where that piece's bytes are away the pieces
+    /// are listed from the first again at the next call.
     fn absent(&mut self, why: Absence) -> StoreError {
         let value = ValueId(ItemNum::new(self.stored.value));
         let absent = || StoreError::Read(Box::new(ValueFault::Absent { value, why }));
-        self.unlisted.take().unwrap_or_else(absent)
+        let e = self.unlisted.take().unwrap_or_else(absent);
+        if e.is_away() {
+            (self.tape, self.piece, self.source) = (None, 0, self.pieces.first());
+            self.parts.clear();
+        }
+        e
     }
 
     /// List the value's parts in the next piece; false after the last. A piece that doesn't read is passed over: it is an
@@ -492,7 +508,8 @@ impl ValueReader {
         }
     }
 
-    /// Read the part at `entry` into `out`, its CRCs checked as the source's reader checks payloads.
+    /// Read the part at `entry` into `out`, its CRCs checked as the source's reader checks payloads. One whose bytes are away
+    /// is not damaged.
     fn read(&mut self, entry: &IndexEntry, out: &mut Vec<u8>) -> Result<(), StoreError> {
         let at = PartAt {
             reader: self.source.saturating_sub(1),
@@ -506,7 +523,9 @@ impl ValueReader {
         let Some(tape) = &self.tape else {
             return Err(damaged(PartDamage::Changed));
         };
-        let block = tape.read_block(self.listed, entry, &mut self.buf).map_err(|e| damaged(PartDamage::Read(e)))?;
+        let block = tape
+            .read_block(self.listed, entry, &mut self.buf)
+            .map_err(|e| StoreError::of_away(&e).unwrap_or_else(|| damaged(PartDamage::Read(e))))?;
         let chunk = block.chunk().ok_or_else(|| not_part(PartError::NotOneItem))?;
         let head = chunk.head();
         if head.track_id != self.track || head.first_item != entry.first_item {

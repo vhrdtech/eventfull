@@ -27,6 +27,7 @@ use crate::apart::{Apart, LaneTrack};
 use crate::clock_graph::{ClockGraph, graph_of};
 use crate::clock_names::ClockNames;
 use crate::describe::{Described, track_def_id};
+use crate::files::away::met;
 use crate::store::{Change, Store};
 
 mod fields;
@@ -214,6 +215,8 @@ pub struct Catalogue {
     apart: Apart,
     /// The first refresh was done
     built: bool,
+    /// [Store::arrivals] before a refresh that lacked bytes of another PC: once it differs, the next one reads again
+    away_at: Option<u64>,
 }
 
 impl Catalogue {
@@ -260,11 +263,21 @@ impl Catalogue {
     }
 
     /// Take `changes` from `store`; the first call reads whatever the store shows. True when the version moved.
-    /// Reads files only for runs not read before; a run whose definitions don't read is listed in [Self::failed].
+    /// Reads files only for runs not read before; a run whose definitions don't read is listed in [Self::failed]. One
+    /// whose bytes are away is read again once bytes came, whatever `changes` says.
     pub fn refresh(&mut self, store: &Store, changes: &[Change]) -> Result<bool, StoreError> {
-        if self.built && !self.structural(changes) {
+        let arrivals = store.arrivals();
+        let came = self.away_at.is_some_and(|at| at != arrivals);
+        if self.built && !came && !self.structural(changes) {
             return Ok(false);
         }
+        let (moved, away) = met(|| self.read(store, changes));
+        self.away_at = away.map(|_| arrivals);
+        moved
+    }
+
+    /// [Self::refresh], whatever `changes` are.
+    fn read(&mut self, store: &Store, changes: &[Change]) -> Result<bool, StoreError> {
         for c in changes {
             match *c {
                 // reopened, closed or gone: read again
@@ -471,4 +484,30 @@ fn telling_dimensions<'a>(all: &[&'a TrackFacts]) -> BTreeMap<&'a str, &'a str> 
         (name, if is_shared || is_key(name) { name } else { short })
     };
     telling.iter().map(|name| named(name)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Refused, StoreOptions};
+
+    /// What a refresh lacked bytes for is read again once bytes came, though no change names it, and not before.
+    #[test]
+    fn a_refresh_that_lacked_bytes_is_made_again_once_bytes_came() {
+        let folder = tempfile::tempdir().expect("scratch");
+        let store = Store::open(&folder.path().join("p.wwt"), StoreOptions::deterministic()).expect("create");
+        let mut c = Catalogue::new();
+        c.refresh(&store, &[]).expect("the first refresh");
+        assert_eq!(c.away_at, None, "files of this PC are never away");
+
+        let run = RunId { record: [1; 16], nonce: 0 };
+        c.failed.insert(run, StoreError::Refused(Refused::ReadOnly));
+        c.away_at = Some(store.arrivals());
+        c.refresh(&store, &[]).expect("nothing came");
+        assert_eq!(c.failed.len(), 1, "not read again before bytes came");
+        c.away_at = Some(store.arrivals() + 1);
+        c.refresh(&store, &[]).expect("bytes came");
+        assert!(c.failed.is_empty(), "read again");
+        assert_eq!(c.away_at, None);
+    }
 }

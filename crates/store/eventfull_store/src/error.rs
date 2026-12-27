@@ -26,6 +26,12 @@ pub enum StoreError {
     Journal(ww_tape::WriteError<ww_tape_fs::FsError>),
     /// Reading a tape piece failed.
     Read(Box<dyn std::error::Error + Send + Sync>),
+    /// Bytes of a file of another PC are not here yet, and the read did not wait ([ReadView::read](crate::ReadView::read)).
+    /// They were asked for: the same read succeeds once they came. No damage, and nothing is kept of it.
+    NotHere(crate::NotHere),
+    /// The other PC gave nothing: not reached, refused, or too late for a read that waited. No damage, and nothing is kept
+    /// of it: the next read asks again.
+    Link(crate::LinkError),
     /// The writer a store's bytes were given to ([Store::write_file_bytes](crate::Store::write_file_bytes)) failed.
     Output(std::io::Error),
     /// Piece `piece` of a run kept in memory was dropped by its bound
@@ -58,6 +64,32 @@ pub enum StoreError {
 }
 
 impl StoreError {
+    /// A read that failed with `e`: [Self::NotHere] or [Self::Link] when bytes of another PC are why, else [Self::Read].
+    pub(crate) fn read(e: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self::of_away(&e).unwrap_or_else(|| Self::Read(Box::new(e)))
+    }
+
+    /// [Self::NotHere] or [Self::Link] when bytes of another PC are why `e` came, however deep among its causes; None when they
+    /// are not.
+    pub fn of_away(e: &(dyn std::error::Error + 'static)) -> Option<Self> {
+        crate::NotHere::of(e)
+            .cloned()
+            .map(Self::NotHere)
+            .or_else(|| crate::LinkError::of(e).cloned().map(Self::Link))
+    }
+
+    /// A look at `path` that failed while doing `what`.
+    pub fn looking(what: &'static str, path: &std::path::Path, error: std::io::Error) -> Self {
+        io(what, path)(error)
+    }
+
+    /// Whether the read failed for bytes of another PC alone ([Self::NotHere], [Self::Link]): it says nothing of the file,
+    /// and the same read may succeed later.
+    #[must_use]
+    pub fn is_away(&self) -> bool {
+        matches!(self, Self::NotHere(_) | Self::Link(_))
+    }
+
     /// Whether an open to write refused the project's newest piece for what lies past its last good end: damage, or a
     /// hole a power failure left before good blocks ([Outlasts::Process](crate::Outlasts::Process)). Nothing was
     /// changed. What lies before still reads, and a program that must go on begins another project.
@@ -559,6 +591,8 @@ impl core::fmt::Display for StoreError {
             Self::Unplaced(e) => write!(f, "a chunk was not placed: {e:?}"),
             Self::Journal(e) => write!(f, "writing the journal: {e}"),
             Self::Read(e) => write!(f, "reading a tape piece: {e}"),
+            Self::NotHere(e) => write!(f, "{e}"),
+            Self::Link(e) => write!(f, "{e}"),
             Self::Output(e) => write!(f, "writing out the bytes of a project: {e}"),
             Self::Block(e) => write!(f, "reading a block: {e:?}"),
             Self::Describe(e) => write!(f, "describe set: {e}"),
@@ -613,6 +647,8 @@ impl std::error::Error for StoreError {
             Self::Mux(e) => Some(e),
             Self::Journal(e) => Some(e),
             Self::Read(e) => Some(e.as_ref()),
+            Self::NotHere(e) => Some(e),
+            Self::Link(e) => Some(e),
             Self::Clock(e) => Some(e),
             Self::Output(e) => Some(e),
             Self::State(r) => Some(r.as_ref()),
@@ -641,11 +677,11 @@ pub(crate) fn sink_err(error: crate::sink::SinkError) -> StoreError {
 
 /// A file read through ww_tape_fs that failed, its path and the system's error kept.
 pub(crate) fn fs_err(e: ww_tape_fs::FsError) -> StoreError {
-    StoreError::Read(Box::new(e))
+    StoreError::read(e)
 }
 
 /// A file system error on `path` while doing `what`.
 pub(crate) fn io(what: &'static str, path: &std::path::Path) -> impl FnOnce(std::io::Error) -> StoreError {
     let path = path.to_path_buf();
-    move |error| StoreError::Io { what, path, error }
+    move |error| StoreError::of_away(&error).unwrap_or(StoreError::Io { what, path, error })
 }

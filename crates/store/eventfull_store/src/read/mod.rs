@@ -37,6 +37,7 @@ use ww_tape_codecs::samples::SampleError as SampleColumnError;
 
 use crate::describe::{Described, Logged, Passed, TrackOwner, Wires};
 use crate::error::{CodecError, Refused, StoreError};
+use crate::files::away::whole;
 use crate::files::{FileSystem, StoreFiles};
 use crate::live::{ChunkCache, ChunkKey, Dropped, OpenChunk};
 use crate::livelog::{LIVE_LOG_TRACK, LogReader, LogStep, LoggedBlocks};
@@ -421,7 +422,11 @@ impl<E: core::fmt::Debug> core::fmt::Display for SourceFailure<E> {
     }
 }
 
-impl<E: core::fmt::Debug> std::error::Error for SourceFailure<E> {}
+impl<E: core::fmt::Debug + 'static> std::error::Error for SourceFailure<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        crate::files::away::as_error(&self.0)
+    }
+}
 
 /// An [std::io::Read] over a [ByteSource] from its start.
 struct SourceRead<'s, S: ?Sized> {
@@ -455,12 +460,12 @@ pub(crate) fn read_err<E: core::fmt::Debug + Send + Sync + 'static>(e: ww_tape::
         {
             StoreError::Refused(r)
         }
-        e => StoreError::Read(Box::new(e)),
+        e => StoreError::read(e),
     }
 }
 
 fn source_err<E: core::fmt::Debug + Send + Sync + 'static>(e: E) -> StoreError {
-    StoreError::Read(Box::new(SourceFailure(e)))
+    StoreError::read(SourceFailure(e))
 }
 
 /// What pass one found of a piece in [ReadMode::Prefix]: its index entries and the definitions in force at its end.
@@ -574,7 +579,20 @@ impl<P: PieceSources> ChainReader<P> {
     /// [Self::open_as], in [ReadMode::Prefix] the pieces of the sources from [PieceSources::first] on taken from `indexes`
     /// where one is given and `owner` is not the pieces': the project file's index read once for the readers of all its runs,
     /// each given only its own.
+    ///
+    /// Bytes that are away ([StoreError::is_away]) are the one failure of a source that fails it: a chain read without them
+    /// would pass for a damaged one.
     pub(crate) fn open_indexed(
+        sources: P,
+        mode: ReadMode,
+        owner: TrackOwner,
+        indexes: &[Option<Arc<project_index::ProjectIndex>>],
+    ) -> Result<Self, StoreError> {
+        whole(|| Self::open_with(sources, mode, owner, indexes))
+    }
+
+    /// [Self::open_indexed], a source that doesn't open [unread](Self::unread) whatever the reason.
+    fn open_with(
         sources: P,
         mode: ReadMode,
         owner: TrackOwner,
@@ -909,9 +927,9 @@ impl<P: PieceSources> ChainReader<P> {
                         last_chunk = None;
                         continue;
                     }
-                    Err(FileError::Io(e)) => return Err(StoreError::Read(Box::new(e))),
+                    Err(FileError::Io(e)) => return Err(StoreError::read(e)),
                     Err(FileError::Cut { .. }) => break,
-                    Err(e) => return Err(StoreError::Read(Box::new(e))),
+                    Err(e) => return Err(StoreError::read(e)),
                 };
                 last_chunk = None;
                 let block = Block::read(&bytes).or_else(|_| Block::salvage(&bytes)).map_err(StoreError::Block)?;
@@ -2591,6 +2609,7 @@ impl RunReader {
         }
         let files = crate::layout::files_dir(path);
         let (mut streams, mut missing, mut failed) = (BTreeMap::new(), Vec::new(), Vec::new());
+        let mut away = None;
         for c in manifest.keys() {
             let ChainRef::Stream(id) = *c else { continue };
             let file = crate::layout::stream_file(&files, run, id);
@@ -2602,8 +2621,13 @@ impl RunReader {
                 Ok(r) => {
                     streams.insert(id, r);
                 }
+                // the other files are opened first, which asks for what they lack too
+                Err(e) if e.is_away() => away = away.or(Some(e)),
                 Err(e) => failed.push((*c, e)),
             }
+        }
+        if let Some(e) = away {
+            return Err(e);
         }
         Ok(Self {
             events,

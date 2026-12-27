@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use web_time::Instant;
 
+use eventfull_store::Missed;
 use eventfull_time::FloatSecs;
 use shrink_wrap::prelude::*;
 
@@ -274,6 +275,8 @@ pub struct Transport {
     stretch: bool,
     /// The end it stops at; none until the next playhead move finds it, and while play goes on.
     pub(crate) until: Option<eventfull_time::Tick>,
+    /// What the host's player waits for (TL-379).
+    waiting: Option<Missed>,
 }
 
 impl PartialEq for Transport {
@@ -293,6 +296,7 @@ impl PartialEq for Transport {
             started,
             stretch,
             until,
+            waiting,
         } = *self;
         (
             source,
@@ -306,7 +310,7 @@ impl PartialEq for Transport {
             hosted,
             from,
             started,
-            (stretch, until),
+            (stretch, until, waiting),
         ) == (
             o.source,
             o.playing,
@@ -319,7 +323,7 @@ impl PartialEq for Transport {
             o.hosted,
             o.from,
             o.started,
-            (o.stretch, o.until),
+            (o.stretch, o.until, o.waiting),
         ) && course == o.course
     }
 }
@@ -342,6 +346,7 @@ impl Transport {
             started: None,
             stretch: false,
             until: None,
+            waiting: None,
         }
     }
 
@@ -378,6 +383,17 @@ impl Transport {
         self.from = None;
         self.stretch = false;
         self.until = None;
+    }
+
+    /// What the host's player waits for (TL-379): bytes of another PC on their way, or that PC itself. None while it has
+    /// what it needs, and on the view's own clock.
+    pub fn waiting(&self) -> Option<Missed> {
+        self.waiting.filter(|_| self.source == PlaySource::Host)
+    }
+
+    /// Says what the host's player waits for, none for nothing. A player that drives the view says it at each drive.
+    pub fn set_waiting(&mut self, waiting: Option<Missed>) {
+        self.waiting = waiting;
     }
 
     /// Whether play loops the selection's range (TL-212): set by

@@ -51,6 +51,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_histogram`](crates/store/eventfull_histogram) | store | The field histogram producer: the items of an events track counted per bin of a numeric field and per time window, written as a grid track of a run of its own |
 | [`eventfull_locations`](crates/store/eventfull_locations) | store | Storage locations of an app's projects over several drives: markers, online state, free space, discovery, a finder by project id, crash-safe moves |
 | [`eventfull_rate`](crates/store/eventfull_rate) | store | The rate producer: items of an events track counted per time window, written as a series track of a run of its own |
+| [`eventfull_remote_store`](crates/store/eventfull_remote_store) | store | A project on another PC opened to read: the files of a ww_tape_remote folder as the files of a store |
 | [`eventfull_selfperf`](crates/store/eventfull_selfperf) | store | eventfull's own frame times, store read times, memory and ingest rate recorded as ordinary tracks of a run |
 | [`eventfull_series_op`](crates/store/eventfull_series_op) | store | The series operator: a new series track made from series tracks, the samples copied in their own type; first one channel of several |
 | [`eventfull_spectrogram`](crates/store/eventfull_spectrogram) | store | The spectrogram producer: power spectra of a real or complex series as a grid track over frequency |

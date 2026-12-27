@@ -97,7 +97,12 @@ pub use error::{BlockWriteError, CodecError, ItemRule, KeyedRefused, Neighbour, 
 pub use events::EventsWriter;
 #[cfg(feature = "fakes")]
 pub use files::MovedFiles;
-pub use files::{FileId, FileKind, FileStat, FileSystem, Listing, StoreFile, StoreFiles, Volume};
+pub use files::{
+    FileId, FileKind, FileStat, FileSystem, FollowChain, Lacking, LinkError, Listing, Missed, NotHere, OnArrival, ReadView, ReadWait,
+    SourceView, StoreFile, StoreFiles, Volume,
+};
+#[cfg(any(unix, windows))]
+pub use files::{MapChunk, MapTape};
 pub use grid_tiles::GridTiles;
 pub use grid_writer::{GridValue, GridWriter};
 pub use input::{

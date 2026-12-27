@@ -1,7 +1,7 @@
 //! Measuring a project's files for a copy that grows as they grow ([Measure]).
 //!
 //! A copier that mirrors a project another process writes copies each file up to the end of the last block a
-//! [ChainFollower] handed out of it. No writer that resumes after a crash takes those bytes back, so the copy only
+//! [ChainFollower](ww_tape_fs::follow::ChainFollower) handed out of it. No writer that resumes after a crash takes those bytes back, so the copy only
 //! ever gains what the file will keep. A follower of the copy reads it as it reads the file: a copy that stalls is a
 //! writer that has not written on yet, a block copied in part is a block being written.
 //!
@@ -17,10 +17,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ww_tape::{Cut, PieceTapes};
-use ww_tape_fs::follow::{ChainFollower, FollowError, FollowOptions, FollowStart, POLL_DEFAULT};
+use ww_tape_fs::follow::{FollowError, FollowOptions, FollowStart, POLL_DEFAULT};
 
 use crate::error::{Refused, StoreError};
-use crate::files::{FileId, FileSystem, StoreFiles};
+use crate::files::{FileId, FileSystem, FollowChain, StoreFiles};
 use crate::follow::{follow_error, identity};
 use crate::layout::{files_dir, parse_stream_file};
 
@@ -117,7 +117,7 @@ struct Walk {
     through: Arc<dyn StoreFiles>,
     path: PathBuf,
     tapes: PieceTapes,
-    chain: Option<ChainFollower>,
+    chain: Option<Box<dyn FollowChain>>,
     /// The file's identity when it was last measured; none for a folder, or a file not there.
     identity: Option<FileId>,
     /// The end of the last block handed out, by piece sequence number (0 for a chain of one file).
@@ -176,7 +176,7 @@ impl Walk {
                     *at = (*at).max(end);
                 }
                 Ok(None) => break,
-                Err(FollowError::Io(e)) => return Err(StoreError::Read(Box::new(e))),
+                Err(FollowError::Io(e)) => return Err(StoreError::read(e)),
                 // a block whose definitions don't hold is handed out still; the next block's end covers it
                 Err(_) => {}
             }
