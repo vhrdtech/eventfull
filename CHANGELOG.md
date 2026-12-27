@@ -308,7 +308,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - A large project of closed runs opens from few blocks, after its next close that wrote (CORE-248).
 - **Breaking:** `ProjectOptions` has a field `gather`: a literal without `..` needs it (CORE-248).
-- An undo in a project file reaches entries from before its newest slots; a folder of pieces refuses them as before (CORE-248).
+- An undo in a project file reaches entries from before its newest slots; a folder of pieces still refuses (CORE-248).
 - Damaged entries and definitions before a project file's newest piece are told by their first read or the check (CORE-248).
 - `StoreFiles::follow` and `StoreFiles::map` give a `FollowChain` and a `MapTape`, so other files can implement them (CORE-247).
 - `ItemNumbers::unknown`: the gaps of a graph from items; a caller without gaps gives `&[]` (TRK-9).

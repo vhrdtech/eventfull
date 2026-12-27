@@ -54,12 +54,11 @@ impl SeriesAt {
     pub(crate) fn of(index: &Arc<RunIndex>, track: TrackId, def: &TrackDefOwned) -> Option<Self> {
         let chain = index.reader.chain_of(track);
         let shape = crate::series::series_shape(def)?;
-        let (extent, timeline) = match chain.series_ticks_before_heads(track).ok()? {
-            Some(extent) => (Some(extent), OnceLock::new()),
-            None => {
-                let (timeline, _) = chain.series_timeline(track).ok()?;
-                (series_extent(&timeline), OnceLock::from(timeline))
-            }
+        let (extent, timeline) = if let Some(extent) = chain.series_ticks_before_heads(track).ok()? {
+            (Some(extent), OnceLock::new())
+        } else {
+            let (timeline, _) = chain.series_timeline(track).ok()?;
+            (series_extent(&timeline), OnceLock::from(timeline))
         };
         Some(Self {
             number: def.number.get(),

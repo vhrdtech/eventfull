@@ -7,7 +7,7 @@
 //! ([super::history]). The tracks that only stream files define are defined in the project file first
 //! ([super::stream_tracks]): an opening then opens no stream file.
 //!
-//! The close of an open that wrote gathers when it is worth its bytes ([GatherOptions]), and [ProjectFile::gather_at]
+//! The close of an open that wrote gathers when that saves the next opening enough ([GatherOptions]), and [ProjectFile::gather_at]
 //! does it for a project that nothing writes. A kill at any step leaves a newest piece without an entry or one whose
 //! index doesn't stand: the next open then reads the file whole, as before the cut, and a later close gathers again.
 
@@ -220,15 +220,12 @@ fn in_blocks(units: Vec<Vec<Vec<u8>>>) -> Vec<Vec<Vec<u8>>> {
     let mut bytes = 0_usize;
     for unit in units {
         let more = unit.iter().map(|d| d.len().saturating_add(ITEM_HEAD_BYTES)).fold(0, usize::saturating_add);
-        match blocks.last_mut().filter(|_| bytes.saturating_add(more) <= BLOCK_BYTES) {
-            Some(block) => {
-                bytes = bytes.saturating_add(more);
-                block.extend(unit);
-            }
-            None => {
-                bytes = BLOCK_HEAD_BYTES.saturating_add(more);
-                blocks.push(unit);
-            }
+        if let Some(block) = blocks.last_mut().filter(|_| bytes.saturating_add(more) <= BLOCK_BYTES) {
+            bytes = bytes.saturating_add(more);
+            block.extend(unit);
+        } else {
+            bytes = BLOCK_HEAD_BYTES.saturating_add(more);
+            blocks.push(unit);
         }
     }
     blocks
@@ -252,7 +249,7 @@ fn definitions_block(items: &[Vec<u8>]) -> Result<Vec<u8>, StoreError> {
 }
 
 impl ProjectInner {
-    /// Gather what an opening needs in a new piece where it is worth it, under the model's lock. Nothing is written
+    /// Gather what an opening needs in a new piece where that saves enough, under the model's lock. Nothing is written
     /// otherwise.
     pub(super) fn gather(&self) -> Result<Gathered, StoreError> {
         let Home::File(path) = &self.home else {
@@ -278,6 +275,7 @@ impl ProjectInner {
         if w.model.state.runs.iter().any(open) {
             return Ok(otherwise(Gathered::RunOpen));
         }
+        // spirit-level: allow(lock-held-across) a definition put between the flush and the cut would be missing from the piece gathered
         mux.flush().map_err(StoreError::Mux)?;
         let Some(in_force) = InForce::read(path)? else {
             return Ok(otherwise(Gathered::NothingToDo));
@@ -316,7 +314,7 @@ impl ProjectInner {
 }
 
 impl Written {
-    /// Note that entry `call` was written: one that takes back an entry from before the newest piece is refused by a
+    /// Keep that entry `call` was written: one that takes back an entry from before the newest piece is refused by a
     /// reader that starts there, so the next opening needs the whole file until the project is gathered again.
     pub(super) fn note_reach(&mut self, call: &CallOwned) {
         let Tail::From { place, .. } = self.tail else { return };

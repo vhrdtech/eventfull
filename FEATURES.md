@@ -1506,7 +1506,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-248 open-from-a-few-blocks**
   - A project in one file opens from its newest piece where that carries the whole state with every run closed: the
     entries, live logs and definitions of the pieces before are not read. Of those, an opening reads the index alone.
-  - The close of an open that wrote makes such a piece when it is worth it (a gather): it cuts, which carries the state's
+  - The close of an open that wrote makes such a piece when that saves enough (a gather): it cuts, which carries the state's
     slots, and puts every definition in force beside them. `ProjectOptions::gather` says when: 32 MiB passed over since the
     last, and 4 times what it writes, so a file grows by a quarter at most. With a run open it does nothing.
   - `ProjectFile::gather_at` does it for a project nothing writes, `ProjectFile::gather` for an open one. Both say when

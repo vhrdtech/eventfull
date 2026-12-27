@@ -151,8 +151,7 @@ impl ProjectInner {
         let hashes: Vec<_> = attachments.iter().map(|b| b.hash).collect();
         let drop_blobs = (!hashes.is_empty()).then_some(CallOwned::DropBlobs(DropBlobsOwned { hashes }));
         let calls = call.into_iter().chain(drop_blobs);
-        mux.flush().map_err(StoreError::Mux)?;
-        mux.sync().map_err(StoreError::Mux)?;
+        mux.flush().and_then(|()| mux.sync()).map_err(StoreError::Mux)?;
         let unsure = self.state_whole("a compact", path, unsure)?;
         let bytes_before = file_len(path)?;
         let (entries, made) = self.compact_entries(&mut model, tracks, !opened, calls)?;
