@@ -26,8 +26,8 @@
 //!
 //! | Entry | Array |
 //! |---|---|
-//! | `NAME.npy` | the cells of the column `NAME`: `|b1`, `<i8`, `<u8`, `<f4`, `<f8`, or `<U` for texts |
-//! | `NAME_missing.npy` | `|b1`, true where the cell has no value; only for a column with such cells that holds no floats |
+//! | `NAME.npy` | the cells of the column `NAME`: `\|b1`, `<i8`, `<u8`, `<f4`, `<f8`, or `<U` for texts |
+//! | `NAME_missing.npy` | `\|b1`, true where the cell has no value; only for a column with such cells that holds no floats |
 //! | `facts.npy` | one text: the array, unit and type of each column, names, dates and facts, a line each |
 //!
 //! Times are whole nanoseconds, from the Unix epoch where the clock has a date and else from the start. Decimals and fractions
