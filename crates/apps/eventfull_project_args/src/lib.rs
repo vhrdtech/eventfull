@@ -260,6 +260,8 @@ command! {
 /// Say whether a project's state holds every call its entries make.
 ///
 /// Reads every block of the project file, and says where recorded data is damaged. Opening a project does not.
+/// It also lists items that a run logged and an older eventfull lost when it recovered the run. It finds them by the records
+/// of the run's log: where a trim or a compact removed these, it can't tell.
 /// Only reads: takes no lock and changes no byte, also while another program writes the project.
 #[derive(clap::Args, Debug, Clone)]
 pub struct CheckCommand {

@@ -1539,14 +1539,25 @@ checked against the code on 3 Dec 2026.
     `project/told_logs.rs`, `read/project_index/tail.rs`, `follow.rs`;
     `eventfull_core/src/carry.rs` (`take_history`).
   - Tested: `eventfull_store/tests/it/gather.rs`, `gather_logs.rs`.
-- 🐛 **CORE-249 long-log-in-a-closed-piece**
-  - A reader takes the chunks of a closed piece after all of its live log. A track that logged more than 131,072 items
-    (`LOG_ITEMS_MAX`) in one piece then counts as damaged, though its items are in chunks.
-  - Items are lost when such a piece was closed while its run was open, by a cut, and the writer then stopped: those logged
-    after the last chunk are not shown and not recovered, and nothing tells it. They stay in the file, readable.
-  - A writer killed with the piece still open loses none. Since v0.80.0, which took closed pieces' chunks by index pages.
-  - Known by the ignored test `a_long_log_whose_items_are_in_chunks_is_no_damage`. A closed run loses nothing by it.
-  - Where: `eventfull_store/src/livelog.rs` (`LogReader::record`), `read/refresh.rs` (`log_pages`).
+- ✅ **CORE-249 long-log-in-a-closed-piece**
+  - Since v0.80.0 (8 Dec 2026) a reader takes the chunks of a closed piece after all of its live log. Two faults came of it,
+    both where a cut closed the piece while its run was open and the writer then stopped. A piece not closed has neither.
+  - Late items: fixed. A chunk dropped the items of the lowest starts from the log, those logged after it too, so a backfill
+    run showed some items twice and others not at all, and a recovery kept it so. 21 late items were enough. Each logged item
+    now keeps the place of its block, and a chunk drops only items logged before it. An open reads no block more for it.
+  - A long log: fixed. A track that logged more than 131,072 items (`LOG_ITEMS_MAX`) in one piece counted as damaged, though
+    its items were in chunks; those logged after the last chunk were not shown and not recovered. A log past the bound is now
+    read again beside the chunks. Only more items than that in no chunk at all are damage, told with their track and count.
+  - A run opened again: fixed. One closed by its entries alone may hold items in its log that no chunk has. The writer now
+    takes them back and logs them again; before, new items took their numbers.
+  - A run that an older build recovered: items whose numbers nobody took are shown again. Where others have their numbers,
+    `ef check` lists the track, how many are lost, their starts, the numbers, and how many items show twice. It holds each
+    chunk against the log, so without the log's records it tells nothing. Nothing repairs or renumbers them.
+  - A compact is refused where it would remove such a run, unless `StoreOptions::lost_items` lets it. A trim removes them with
+    their pieces. A gather gives such a run no mark, so an opening still reads its log. To know, a gather reads the chunks of
+    runs recovered, aborted or opened again, once each; of other runs it reads none.
+  - Where: `eventfull_store/src/livelog.rs` (`LogReader`), `read/refresh.rs` (`log_pages`), `read/mod.rs` (`index_piece`), `check/logged.rs`.
+  - Tested: `eventfull_store/tests/it/late_items.rs`, `long_logs.rs`, `lost_items.rs`.
 - 🚧 **CORE-250 many-runs-without-freeze**
   - A run's reader takes the typed items of every run in its project file. Each is looked up by hash (`ItemPlaces`), no longer compared
     with all before it. A catalogue over 1,000 closed runs takes 0.8 s, before 6.2 s.

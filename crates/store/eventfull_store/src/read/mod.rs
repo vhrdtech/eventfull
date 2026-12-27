@@ -464,7 +464,7 @@ pub(crate) fn read_err<E: core::fmt::Debug + Send + Sync + 'static>(e: ww_tape::
     }
 }
 
-fn source_err<E: core::fmt::Debug + Send + Sync + 'static>(e: E) -> StoreError {
+pub(crate) fn source_err<E: core::fmt::Debug + Send + Sync + 'static>(e: E) -> StoreError {
     StoreError::read(SourceFailure(e))
 }
 
@@ -2231,6 +2231,8 @@ where
     taken.sort_unstable();
     taken.dedup();
     into.puts.0.unknown |= found.partial;
+    // a closed piece's chunks are in its index pages, taken after its records; else each comes in its place among them
+    into.log.piece(!found.pages.pages.is_empty());
     let mut buf = Vec::new();
     let mut last_read = None;
     // blocks of state records holding a definition no piece before named are checked, other blocks are not read
@@ -2267,11 +2269,67 @@ where
         }
         if last_read != Some(e.offset) {
             last_read = Some(e.offset);
+            into.log.block(e.offset);
             take_listed_records(src, (source, info.start), e, found.logged.get(&e.offset).map(|s| &**s), &mut buf, &mut into)?;
+            seal_logged(src, (info, found), into.described, into.log)?;
         }
     }
+    into.log.piece_end();
     take_paged_puts(src, (source, info), found, &bad_blocks, into)?;
     Ok(taken.into())
+}
+
+/// Let each track's log that holds more items than a reader keeps take the track's chunks written before the block the log
+/// is at, by the piece's index pages: they hold most of the items. One still past the limit is dropped as damaged.
+fn seal_logged<S: ByteSource + ?Sized>(
+    src: &S,
+    piece: (&PieceInfo, &PieceFound),
+    described: &Described,
+    log: &mut LogReader,
+) -> Result<(), StoreError>
+where
+    S::Error: core::fmt::Debug + Send + Sync + 'static,
+{
+    for (track, base) in log.over() {
+        seal_track(src, piece, (track, base), (described, log))?;
+        log.drop_over(track);
+    }
+    Ok(())
+}
+
+/// The log of track `track` takes the track's chunks written before the block it is at, from item `base` on. A page that
+/// doesn't read is told as damage once the piece's chunks are taken.
+fn seal_track<S: ByteSource + ?Sized>(
+    src: &S,
+    (info, found): (&PieceInfo, &PieceFound),
+    (track, base): (u32, u64),
+    (described, log): (&Described, &mut LogReader),
+) -> Result<(), StoreError>
+where
+    S::Error: core::fmt::Debug + Send + Sync + 'static,
+{
+    let Some(id) = described.tracks.get(&track).map(crate::describe::track_def_id) else {
+        return Ok(());
+    };
+    let at = log.place();
+    let mut pages: Vec<_> = (found.pages.pages.iter())
+        .filter(|p| p.track_id.get() == id.0 && p.key.kind == BlockKind::Events && p.row.end_item.get() > base)
+        .collect();
+    pages.sort_by_key(|p| p.row.first_item.get());
+    for page in pages {
+        let entries = match page.read_entries(src, info) {
+            Ok(entries) => entries,
+            Err(ww_tape::ReadError::Source(e)) => return Err(source_err(e)),
+            Err(_) => return Ok(()),
+        };
+        for e in entries.iter().filter(|e| e.kind == BlockKind::Events && e.number == track) {
+            if e.offset > at {
+                return Ok(());
+            }
+            log.chunk_at(e.number, (e.first_item.get(), e.count), e.offset);
+        }
+    }
+    Ok(())
 }
 
 /// Take the records of the block that index entry `e` lists, of the piece at `start` of source `source`: by the steps

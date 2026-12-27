@@ -79,7 +79,7 @@ impl Store {
         }
         let says = inner.names_and_says().1;
         // asked with the project's writer held: no run begins or reopens meanwhile
-        let done = project.compact(inner.options.unsure_state, |runs| {
+        let done = project.compact((inner.options.unsure_state, inner.options.lost_items), |runs| {
             if let Some(run) = inner.writing() {
                 return Err(StoreError::Runs(RunRefused::Writing { run }));
             }

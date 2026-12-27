@@ -207,8 +207,8 @@ impl<P: PieceSources> ChainReader<P> {
 
     /// Page the chunk tracks' lists of piece `i` of [Self::pieces] by the pages `found` names into `added`, as an
     /// open pages a closed piece's. With `log`, the live log takes the chunks of the events pages that may change it,
-    /// after the piece's records: it drops logged items by their ordinals, so it ends as it would taking each chunk in
-    /// file order. Those pages are read: a page of a project file holds other owners' chunks too.
+    /// after the piece's records: each drops items logged before its place, so the log ends as it would taking each
+    /// chunk in file order. Those pages are read: a page of a project file holds other owners' chunks too.
     fn page_found(&mut self, i: usize, found: &PieceFound, added: &mut Added, log: bool) -> Result<(), StoreError> {
         let at = *self.pieces.get(i).expect("i is a piece of this reader");
         let start = self
@@ -260,7 +260,7 @@ impl<P: PieceSources> ChainReader<P> {
             match self.read_page(&src, pp, k)? {
                 Ok(entries) => {
                     for e in entries.iter().filter(|e| e.kind == BlockKind::Events && pp.takes(e.number)) {
-                        self.log.chunk(e.number, e.first_item.get(), e.count);
+                        self.log.chunk_at(e.number, (e.first_item.get(), e.count), e.offset);
                     }
                 }
                 Err(d) => {

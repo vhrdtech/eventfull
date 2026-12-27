@@ -114,7 +114,7 @@ pub use live::{
     CHUNK_TIMES_BYTES_DEFAULT, ChunkCache, ChunkList, ChunkLoc, Count, Dropped, FolderPieces, ItemCounts, LiveRun, LiveTrack, MemoryHome,
     OpenChunk, PieceHome, PieceLoc, RunSnapshot, TrackSnapshot,
 };
-pub use livelog::{LiveClock, LiveLog, LogReader};
+pub use livelog::{LiveClock, LiveLog, LogReader, LostLog};
 pub use map_track::{MAP_TRACK_LABEL, MapTrackWriter, map_track_def};
 pub use measure::{FileEnd, MEASURE_OPEN_MAX_DEFAULT, Measure, Measured};
 pub use merge::{READ_ALLOC_BYTES_MAX_DEFAULT, ReadStats};

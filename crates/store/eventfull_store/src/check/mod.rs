@@ -26,6 +26,7 @@ use crate::project::Resolve;
 use crate::references::{MissingReferences, Registry, Resolver};
 use crate::store::{Follow, StoreOptions};
 
+mod logged;
 mod refuse;
 mod replay;
 mod scan;
@@ -33,7 +34,9 @@ mod shared;
 
 use replay::Undos;
 
-pub use refuse::{StateRefused, UnsureState};
+pub(crate) use logged::LoggedItems;
+pub use logged::{LostItems, LostWhy};
+pub use refuse::{LostItemsRule, StateRefused, UnsureState};
 
 /// How far a [check] is, in bytes of the project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +65,10 @@ pub struct Check {
     /// Places in the file with bytes that are no good block, where the entries around them show that none is missing:
     /// recorded data is damaged there
     pub damaged_data: u64,
+    /// Items that runs logged and no read shows, though their records are in the file: an eventfull before the fix of
+    /// CORE-249 recovered the run. Nothing repairs it, and the verdict is not about it. A file without the log's records,
+    /// after a trim say, tells nothing of them
+    pub lost_items: Vec<LostItems>,
     /// Bytes of attachments no entry names: of puts a crash or a cancel ended before their entry, or that are still under
     /// way, and of bytes put again. No damage: the next compact frees them
     pub unnamed_bytes: u64,
@@ -281,7 +288,8 @@ pub fn check(path: &Path, options: &StoreOptions) -> Result<Check, StoreError> {
 
 /// [check], telling how far it is.
 pub fn check_told(path: &Path, options: &StoreOptions, told: &mut dyn FnMut(Step)) -> Result<Check, StoreError> {
-    let scan = scan::scan(&*options.files, path, told)?;
+    let mut scan = scan::scan(&*options.files, path, told)?;
+    let lost_items = std::mem::take(&mut scan.logged).into_lost();
     told(Step::Replay);
     let options = StoreOptions { missing_references: MissingReferences::Listed, ..options.clone() };
     let registry = Registry::new(&options, Follow::OnRefresh);
@@ -290,14 +298,19 @@ pub fn check_told(path: &Path, options: &StoreOptions, told: &mut dyn FnMut(Step
         let read = crate::project::read_model(&options.files, path, Some(&*resolver), crate::project::ReadFor::State)?;
         Ok(read.map(|read| read.model))
     };
-    compare(&scan, Some(&*resolver), read, || registry.not_found().into_iter().collect())
+    let mut check = compare(&scan, Some(&*resolver), read, || registry.not_found().into_iter().collect())?;
+    check.lost_items = lost_items;
+    Ok(check)
 }
 
 /// [check] of the project at `path` that this process writes, against `state`, the one it holds, in place of the one
 /// an open would read. The project's writer is held and flushed, so the file holds what `state` was made of.
 pub(crate) fn check_open(path: &Path, state: ProjectModel, resolver: Option<&dyn Resolve>) -> Result<Check, StoreError> {
-    let scan = scan::scan(&FileSystem, path, &mut |_| {})?;
-    compare(&scan, resolver, || Ok(Some(state)), Vec::new)
+    let mut scan = scan::scan(&FileSystem, path, &mut |_| {})?;
+    let lost_items = std::mem::take(&mut scan.logged).into_lost();
+    let mut check = compare(&scan, resolver, || Ok(Some(state)), Vec::new)?;
+    check.lost_items = lost_items;
+    Ok(check)
 }
 
 /// Hold the state in the file and the one `read` gives against what the entries of `scan` make; `not_found` are the
@@ -360,6 +373,7 @@ fn compare(
         runs: scan.entries.iter().filter(|e| matches!(e.entry.call, CallOwned::Began(_))).count() as u64,
         runs_when_opened: opened.as_ref().map_or(0, |m| m.state.runs.len() as u64),
         damaged_data: (scan.damage.len() - damaged.len()) as u64,
+        lost_items: Vec::new(),
         unnamed_bytes: scan.parts.unnamed_bytes(replay.model.state.blobs.values()),
         clocks_redefined: scan.shared.redefined(),
         differs: Vec::new(),

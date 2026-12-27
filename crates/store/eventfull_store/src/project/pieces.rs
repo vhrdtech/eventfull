@@ -134,6 +134,9 @@ impl ProjectFile {
     /// ([ProjectModel::runs_of_paths]): the trim stops before it, and the answer names those runs ([Trimmed::held_by]).
     /// A run with all its tracks in stream files keeps no piece.
     ///
+    /// Items a run logged that no read shows ([Check::lost_items](crate::check::Check::lost_items)) go with the pieces that
+    /// hold them, as the items beside them do, and no check tells them after.
+    ///
     /// Refused, nothing removed, when the open left out slots of the state, which may name what the pieces hold
     /// ([Refused::SlotsLeftOut]), and when the project's state lacks calls the pieces still hold ([StoreError::State]): the
     /// pieces after the trim carry the state alone. Only the entries are read for it, not the data. What pieces
@@ -403,6 +406,7 @@ impl ProjectInner {
             lacks,
             differs: Vec::new(),
             undecided: Vec::new(),
+            lost_items: Vec::new(),
         })))
     }
 

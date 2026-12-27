@@ -300,7 +300,7 @@ impl ProjectInner {
         if !bounds.is_due(passed, held) {
             return Ok(Gathered::NothingToDo);
         }
-        let logs = ToldLogs::read(path, &open_files_over(&self.files), &w.model)?;
+        let logs = ToldLogs::read(path, &open_files_over(&self.files), &w.model, w.tail)?;
         if !bounds.is_due(passed, held.saturating_add(logs.bytes())) {
             return Ok(Gathered::NothingToDo);
         }

@@ -1950,6 +1950,9 @@ impl RunWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::describe::track_def_id;
+    use crate::livelog::{LiveClock, LiveLog};
+    use crate::{ReadMode, RunRefused};
     use eventfull_core::{EventsDef, ProducerOwned};
     use eventfull_time::{ClockKey, ClockOrigin, Rate};
     use exact_units::Magnitude;
@@ -2004,6 +2007,53 @@ mod tests {
             Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "host".into()).expect("a clock");
         w.add_clock(&clock).expect("clock");
         w
+    }
+
+    /// Logged items in no chunk, more than a reader keeps: no writer leaves as many open. An opening names them and their
+    /// track, and no writer gives their numbers to others.
+    #[test]
+    fn too_many_logged_items_in_no_chunk_are_told_and_keep_their_numbers() {
+        let dir = tempfile::tempdir().expect("scratch");
+        let path = dir.path().join("p.wwt");
+        let options = crate::ProjectOptions::deterministic();
+        let project = crate::ProjectFile::create(&path, options.clone()).expect("created");
+        let live_log = LiveLog { clock: LiveClock::Manual(Arc::default()), ..LiveLog::default() };
+        let logged = RunOptions { live_log: Some(live_log), ..RunOptions::deterministic() };
+        let mut w = begin(&project, &record(), logged, None);
+        w.add_events_track(&track()).expect("a track");
+        let items = i64::try_from(crate::livelog::LOG_ITEMS_MAX).expect("few") + 5;
+        let log = w.shared.log_at().expect("logged");
+        for start in 0..items {
+            log.lock().item(EventsDef::INSTANTS, 1, 1, (start, start, 0, &[]), &[]).expect("an item");
+        }
+        w.shared.core().write_log(&log).expect("written");
+        project.flush().expect("flushed");
+        let stopped = dir.path().join("stopped.wwt");
+        std::fs::copy(&path, &stopped).expect("copied");
+
+        let run = w.id();
+        let number = {
+            let r = crate::RunReader::open(&stopped, run, ReadMode::Prefix).expect("the run opens");
+            r.events.described().track_by_id(track_def_id(&track())).expect("the track").number.get()
+        };
+        let lost = crate::LostLog {
+            track: number,
+            items: items.unsigned_abs(),
+            first: 0,
+            last: items - 1,
+        };
+        let is_told = |why: &StoreError| matches!(why, StoreError::Runs(RunRefused::LoggedItemsLost { lost: l, .. }) if *l == lost);
+        let recovered = crate::ProjectFile::open(&stopped, options).expect("opened");
+        let holes = recovered.holes();
+        assert!(holes.iter().any(|h| h.run == run && is_told(&h.why)), "{holes:?}");
+        match RunWriter::reopen_in(&recovered, run, RunOptions::deterministic()) {
+            Err(why) => assert!(is_told(&why), "{why:?}"),
+            Ok(_) => panic!("opened again over them"),
+        }
+        assert!(
+            recovered.state().runs.get(&run).is_some_and(eventfull_core::RunState::is_closed),
+            "refused before its entry"
+        );
     }
 
     /// The definition of a stream file's track that the project's writer refuses is left out: an opening needs it for speed

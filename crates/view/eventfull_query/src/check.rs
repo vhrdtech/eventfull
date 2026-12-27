@@ -1,6 +1,6 @@
 //! A project's state against its calls, as `ef check` tells it.
 
-use eventfull_store::check::{CallAt, Check, ObjectKind, Verdict};
+use eventfull_store::check::{CallAt, Check, LostWhy, ObjectKind, Verdict};
 use serde::Serialize;
 
 use crate::error::QueryError;
@@ -28,6 +28,12 @@ pub struct CheckAnswer {
     /// Places with damaged recorded data, where no call is missing: found in every track of the project file,
     /// read before or not, not in the stream files beside it. The verdict is about the calls alone.
     pub damaged_data: u64,
+    /// Items that runs logged and no read shows, though their records are in the file: an eventfull of 0.80.0 or later,
+    /// before the fix, recovered the run without them. Nothing repairs it, and the verdict is not about it. A file that no
+    /// longer holds the log's records, after a trim say, tells nothing of them. The first of them.
+    pub lost_items: Vec<LostTrackItems>,
+    /// How many such losses there are, a track of a run each time.
+    pub lost_items_count: u64,
     /// Runs of an older build whose clock, or a map from it, was defined differently again by a run it shares the clock
     /// with: their times may be wrong. The first of them.
     pub clocks_redefined: Vec<String>,
@@ -47,6 +53,25 @@ pub struct CheckAnswer {
     pub undecided: Vec<String>,
     /// How many times the project was compacted.
     pub compacts: u64,
+}
+
+/// Logged items of one track of a run that no read shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LostTrackItems {
+    /// The run.
+    pub run: String,
+    /// The track's id, as 16 hex digits.
+    pub track: String,
+    /// How many items.
+    pub items: u64,
+    /// The earliest and the latest start among them, in ticks of the track's clock.
+    pub first: i64,
+    pub last: i64,
+    /// The first and the last of their numbers, which other items have now. None where the items are in no chunk and more
+    /// than a reader keeps.
+    pub numbers: Option<(u64, u64)>,
+    /// How many of the items under these numbers show twice.
+    pub twice: u64,
 }
 
 /// The objects of one kind.
@@ -113,6 +138,8 @@ impl From<&Check> for CheckAnswer {
             pieces: check.pieces as u64,
             calls_unlisted: check.unlisted,
             damaged_data: check.damaged_data,
+            lost_items: check.lost_items.iter().take(LISTED_MAX).map(LostTrackItems::of).collect(),
+            lost_items_count: check.lost_items.len() as u64,
             clocks_redefined: redefined.map(eventfull_store::layout::run_name).collect(),
             clocks_redefined_count: check.clocks_redefined.len() as u64,
             kinds: kinds.collect(),
@@ -122,6 +149,24 @@ impl From<&Check> for CheckAnswer {
             conflicts_count: check.conflicts.len() as u64,
             undecided: check.undecided.iter().take(LISTED_MAX).map(|u| text::line(&u.to_string())).collect(),
             compacts: check.compacts.len() as u64,
+        }
+    }
+}
+
+impl LostTrackItems {
+    fn of(l: &eventfull_store::check::LostItems) -> Self {
+        let (numbers, twice) = match &l.why {
+            LostWhy::NumbersReused { numbers, twice } => (Some((numbers.start, numbers.end.saturating_sub(1))), *twice),
+            _ => (None, 0),
+        };
+        Self {
+            run: eventfull_store::layout::run_name(&l.run),
+            track: format!("{:016x}", l.track.0),
+            items: l.items,
+            first: l.first.0,
+            last: l.last.0,
+            numbers,
+            twice,
         }
     }
 }

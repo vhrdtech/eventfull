@@ -131,6 +131,15 @@ fn notes(out: &mut Text, check: &Check, all: bool, paint: Paint) {
             count(check.damaged_data, "place")
         ));
     }
+    if !check.lost_items.is_empty() {
+        out.line(format_args!(
+            "  {} runs logged items that no read shows, on {}. Their records are still in the file; a trim, or a compact told \
+             to drop them, removes them for good:",
+            paint.warn("careful:"),
+            count(check.lost_items.len() as u64, "track")
+        ));
+        out.list(check.lost_items.iter().map(ToString::to_string), all, paint);
+    }
     if check.unnamed_bytes > 0 {
         out.line(format_args!(
             "  {} of attached files that were never put whole, or were put again; the next compact frees them",

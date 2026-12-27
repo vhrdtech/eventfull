@@ -1198,6 +1198,11 @@ impl LiveTrack {
         if !self.rules.logs || s.logged || s.open_since.is_none_or(|since| log.now.saturating_sub(since) < log.latency) {
             return Ok(());
         }
+        self.log_open(s, log)
+    }
+
+    /// Switch the track's log on: a mark, then every open item.
+    fn log_open(&self, s: &mut TrackState, log: &LogAt<'_>) -> Result<(), StoreError> {
         s.logged = true;
         let (number, clock) = (self.def.number.get(), self.def.clock.get());
         let first_ordinal = s.sealed.items() + s.sealing as u64;
@@ -1230,16 +1235,13 @@ impl LiveTrack {
         Ok(())
     }
 
-    /// Start the track's live log switched on (a new track is slow until a chunk of it fills within the latency).
+    /// Start the track's live log switched on (a new track is slow until a chunk of it fills within the latency), with the
+    /// open items a track taken again has.
     pub(crate) fn log_from_start(&self, log: &LogAt<'_>) -> Result<(), StoreError> {
         if !self.rules.logs {
             return Ok(());
         }
-        let mut s = self.lock();
-        s.logged = true;
-        let mark = LiveLogMark { track: self.def.number.get(), on: true, first_ordinal: 0 };
-        // spirit-level: allow(nested-locks) logged in the track's critical section, seen once; order: track, then log
-        log.lock().mark(mark, log.now)
+        self.log_open(&mut self.lock(), log)
     }
 
     /// Run `f` on the open chunk without changing it.

@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use crate::check::{Differs, Lacks, Undecided};
+use crate::check::{Differs, Lacks, LostItems, LostWhy, Undecided};
 
 /// Calls a refusal's text names; the rest are counted.
 const NAMED_MAX: usize = 5;
@@ -16,6 +16,17 @@ pub enum UnsureState {
     GoOn,
     /// It is refused ([StateRefused])
     Refuse,
+}
+
+/// What a [compact](crate::Store::compact) does when a run it would remove logged items that no read shows
+/// ([Check::lost_items](crate::check::Check::lost_items)): their records are the only copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LostItemsRule {
+    /// It is refused ([StateRefused])
+    #[default]
+    Refuse,
+    /// It removes them with the run
+    Drop,
 }
 
 /// Why a call that rewrites a project from its state is refused (CORE-210).
@@ -34,6 +45,8 @@ pub struct StateRefused {
     pub differs: Vec<Differs>,
     /// Why not all can be known
     pub undecided: Vec<Undecided>,
+    /// The logged items no read shows of the runs to remove, unless [LostItemsRule::Drop] lets them go
+    pub lost_items: Vec<LostItems>,
 }
 
 impl StateRefused {
@@ -48,6 +61,9 @@ impl core::fmt::Display for StateRefused {
         let Self { what, path, .. } = self;
         write!(f, "{what} of {} was refused, and nothing was changed: ", path.display())?;
         let calls = self.calls_lacking();
+        if calls == 0 && self.differs.is_empty() && !self.lost_items.is_empty() {
+            return lost(f, &self.lost_items);
+        }
         if calls == 0 && self.differs.is_empty() {
             f.write_str("it can't be told whether its state holds every call ever made")?;
             for (i, why) in self.undecided.iter().enumerate() {
@@ -82,6 +98,38 @@ impl core::fmt::Display for StateRefused {
 }
 
 impl std::error::Error for StateRefused {}
+
+/// The lost items of runs to remove, and how they are let go.
+fn lost(f: &mut core::fmt::Formatter<'_>, lost: &[LostItems]) -> core::fmt::Result {
+    f.write_str("deleted runs hold logged items that no read shows, and their only copy would go: ")?;
+    for (i, l) in lost.iter().take(NAMED_MAX).enumerate() {
+        write!(f, "{}{l}", if i == 0 { "" } else { "; " })?;
+    }
+    match lost.len().saturating_sub(NAMED_MAX) {
+        0 => {}
+        more => write!(f, "; and {more} more, which a check lists")?,
+    }
+    f.write_str(". StoreOptions::lost_items set to LostItemsRule::Drop lets them go with the run")
+}
+
+impl core::fmt::Display for LostItems {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let (run, track) = (crate::layout::run_name(&self.run), self.track.0);
+        write!(f, "run {run}, track {track:016x}: {} item{}", self.items, plural(self.items))?;
+        write!(f, ", ticks {} to {}", self.first.0, self.last.0)?;
+        match &self.why {
+            LostWhy::TooMany => f.write_str(", more than a reader keeps of a log"),
+            LostWhy::NumbersReused { numbers, twice } => {
+                let last = numbers.end.saturating_sub(1).max(numbers.start);
+                write!(f, ", other items have their numbers, {} to {last}", numbers.start)?;
+                match twice {
+                    0 => Ok(()),
+                    n => write!(f, ", {n} of them held twice"),
+                }
+            }
+        }
+    }
+}
 
 fn plural(n: u64) -> &'static str {
     if n == 1 { "" } else { "s" }

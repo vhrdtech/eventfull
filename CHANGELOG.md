@@ -17,6 +17,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ProjectFile::gather_at` and `ProjectFile::gather` put what an opening needs in one place of a project file (CORE-248).
 - `ProjectOptions::gather` says when a close does so: after 32 MiB, and 4 times what it writes (CORE-248).
 - `ProjectModel::starts_from_slots`, `is_before_slots`, `place_of` and `take_history` tell and fill in entries not held (CORE-248).
+- A check lists logged items an older build lost in a recovery: `Check::lost_items`, `ef check` (CORE-249).
+- `StoreOptions::lost_items`: a compact is refused where it would drop the only copy of lost items, unless told (CORE-249).
+- `LogReader::lost` and `RunRefused::LoggedItemsLost` tell logged items in no chunk, past what a reader keeps (CORE-249).
 - `StoreError::is_locked` tells that another writer has the project open (CORE-248).
 - `ProjectFile::close_told` and `Store::close_told` tell what the close's gather did, a failed one included (CORE-248).
 - `Player::renew_sound`: a host's changed sound takes over while it plays, without a gap, a click or a stop (TL-104).
@@ -435,6 +438,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A closed piece's live log of over 131,072 items reads and recovers whole; broken since 0.80.0 (CORE-249).
+- A run opened again keeps the items only its live log holds, instead of numbering others over them (CORE-249).
+- Late items logged before a cut outlast a stopped writer, each once; broken since 0.80.0 (CORE-249).
 - Runs of a project with 1,000 runs open in 0.8 s in all, before 6.2 s (CORE-250).
 - A scenario `Worker` refuses commands after `wait` returns None also when its thread panicked (SCN-1).
 - A bounded store in memory drops a state track's old values, live too; the value in force stays (CORE-98).
