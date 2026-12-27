@@ -1,17 +1,21 @@
 //! A lane outside the timeline (TL-377).
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use egui::vec2;
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Vec2, ViewportId, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
+use eventfull_samples::streams::{reading, write_readings};
 use eventfull_store::LaneTrack;
-use eventfull_time::Tick;
+use eventfull_time::{Tick, Ticks};
 use eventfull_timeline::lane::LaneReader;
-use eventfull_timeline::small::{LaneSource, LaneState, SmallLane};
+use eventfull_timeline::small::{Chosen, LaneSource, LaneState, Offer, Scale, SmallLane, SmallLaneAnswer, Span, SpanOffer};
+use eventfull_timeline::surface::{Surface, SurfaceProvider};
 use eventfull_timeline::theme::Theme;
+use exact_units::Millis;
 
 /// Draws no bodies: a test here reads what a lane answers.
 struct Nobody;
@@ -55,4 +59,307 @@ fn a_lane_without_values_waits_and_says_what_its_host_refuses() {
     assert_eq!(state(Some("current"), None), LaneState::Waiting);
     let refused = "256 values are followed already. Close a panel.";
     assert_eq!(state(None, Some(refused)), LaneState::Refused(refused.to_owned()));
+}
+
+/// Keeps where the last body was drawn, and draws none.
+#[derive(Default)]
+struct Seen(Option<Rect>);
+
+impl SurfaceProvider for Seen {
+    fn begin(&mut self) {}
+    fn surface(&mut self, _theme: &Theme, surface: &Surface<'_>) {
+        self.0 = Some(surface.rect);
+    }
+    fn finish(&mut self) -> Option<egui::Shape> {
+        None
+    }
+    fn moved(&mut self, _offset: Vec2) -> Option<egui::Shape> {
+        None
+    }
+}
+
+/// Ticks between two readings.
+const READING: i64 = 40;
+/// Ticks between two samples of [gapped].
+const PERIOD: Ticks = Ticks(10_000_000);
+/// Frames a lane may take to read what it shows.
+const FRAMES: usize = 8;
+
+/// One lane over a store, and what a host sets of it.
+struct Host {
+    sample: SampleStore,
+    reader: Option<LaneReader>,
+    source: LaneSource,
+    now: Tick,
+    span: Span,
+    scale: Scale,
+    limit: Option<f64>,
+    /// Why no moment can be shown; none when every one can.
+    why_not_shown: Option<&'static str>,
+    /// Above the lane, in points: enough of it puts the lane out of sight.
+    above_px: f32,
+    seen: Seen,
+    answer: Option<SmallLaneAnswer>,
+    /// What was chosen in any frame so far.
+    chosen: Vec<Chosen>,
+}
+
+impl Host {
+    fn of(sample: SampleStore, track: TrackId, field: Option<&str>, span: Span, now: Tick) -> Self {
+        Self {
+            sample,
+            reader: None,
+            source: LaneSource {
+                track: LaneTrack::of(track),
+                field: field.map(str::to_owned),
+            },
+            now,
+            span,
+            scale: Scale::default(),
+            limit: None,
+            why_not_shown: None,
+            above_px: 0.0,
+            seen: Seen::default(),
+            answer: None,
+            chosen: Vec::new(),
+        }
+    }
+
+    fn answer(&self) -> &SmallLaneAnswer {
+        self.answer.as_ref().expect("the lane was shown")
+    }
+}
+
+/// A lane of the field `field` of readings that measured `currents`, over exactly their ticks.
+fn readings(currents: &[f32], field: &str) -> Host {
+    let sample = SampleStore::short(1).expect("a store");
+    let items: Vec<_> = currents.iter().map(|c| reading(None, *c)).collect();
+    let (_, track) = write_readings(&sample.store, &items).expect("readings");
+    let end = Tick(READING * i64::try_from(currents.len()).expect("a few readings"));
+    Host::of(sample, track, Some(field), Span::Between(Tick(0), end), end)
+}
+
+/// A lane of a series from -1 to 1 with a gap from 1 s to 2 s, `n` samples after it.
+fn gapped(n: usize, span: Span, now: Tick) -> Host {
+    let sample = SampleStore::short(1).expect("a store");
+    let track = sample
+        .gapped_series("meter.level", PERIOD, &[(0, 100), (2_000_000_000, n)])
+        .expect("a series");
+    Host::of(sample, track, None, span, now)
+}
+
+fn harness(host: Host) -> Harness<'static, Host> {
+    let mut h = Harness::builder()
+        .with_size(vec2(420.0, 300.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(
+            |ui, s: &mut Host| {
+                let clock = eventfull_samples::ns_clock().expect("a clock");
+                let reader = s.reader.get_or_insert_with(|| LaneReader::new(Arc::clone(&s.sample.store), clock));
+                reader.follow(ui.ctx(), s.now);
+                ui.add_space(s.above_px);
+                let theme = Theme::for_egui(egui::Theme::Light);
+                let spans = [
+                    SpanOffer { length: Millis::new(1_000), why_not: None },
+                    SpanOffer {
+                        length: Millis::new(600_000),
+                        why_not: Some("Record it to see more."),
+                    },
+                ];
+                let why = s.why_not_shown;
+                let why_not = |_: Tick| why.map(str::to_owned);
+                let offer = Offer { spans: &spans, why_not_shown: Some(&why_not) };
+                let lane = SmallLane::new(&s.source, "Current")
+                    .size(vec2(400.0, 60.0))
+                    .span(s.span)
+                    .scale(s.scale)
+                    .limit(s.limit)
+                    .offer(offer);
+                let answer = lane.show(ui, reader, &mut s.seen, &theme);
+                s.chosen.extend(answer.chosen);
+                s.answer = Some(answer);
+            },
+            host,
+        );
+    h.run_steps(FRAMES);
+    h
+}
+
+/// The point of the lane's body at `part` of its length.
+fn at(h: &Harness<'_, Host>, part: f32) -> Pos2 {
+    let body = h.state().seen.0.expect("a body was drawn");
+    body.left_center() + vec2(body.width() * part, 0.0)
+}
+
+fn click(h: &mut Harness<'_, Host>, pos: Pos2, button: PointerButton) {
+    h.hover_at(pos);
+    h.step();
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE });
+        h.step();
+    }
+}
+
+fn repaint_after(h: &Harness<'_, Host>) -> Duration {
+    h.output().viewport_output[&ViewportId::ROOT].repaint_delay
+}
+
+#[test]
+fn a_lane_always_says_the_lowest_and_highest_value_it_shows() {
+    let h = harness(readings(&[0.12, 0.48, 0.3], "current"));
+    let answer = h.state().answer();
+    assert_eq!(answer.state, LaneState::Live);
+    let extremes = answer.extremes.as_ref().expect("values are shown");
+    assert!((extremes.lowest - 0.12).abs() < 1e-6 && (extremes.highest - 0.48).abs() < 1e-6, "{extremes:?}");
+    assert!(extremes.text.contains(" to "), "{}", extremes.text);
+    let newest = answer.newest.as_ref().and_then(|p| p.value).expect("a newest value");
+    assert!((newest - 0.3).abs() < 1e-6, "{newest}");
+    let said = h.get_by_label("Current").accesskit_node().value().expect("the lane says its values");
+    assert!(said.contains(&extremes.text), "{said}");
+}
+
+#[test]
+fn a_field_without_a_graph_is_told_from_one_that_is_missing() {
+    let missing = harness(readings(&[0.1], "voltage"));
+    assert_eq!(missing.state().answer().state, LaneState::NoField);
+    let structure = harness(readings(&[0.1], "axis"));
+    assert_eq!(structure.state().answer().state, LaneState::NotANumber);
+}
+
+#[test]
+fn the_pointer_reads_a_value_and_in_a_gap_why_there_is_none() {
+    let whole = Span::Between(Tick(0), Tick(3_000_000_000));
+    let mut h = harness(gapped(100, whole, Tick(3_000_000_000)));
+    h.hover_at(at(&h, 0.2));
+    h.run_steps(2);
+    let there = h.state().answer().pointer.clone().expect("the pointer is on the lane");
+    assert!(there.value.is_some(), "{there:?}");
+    h.hover_at(at(&h, 0.5));
+    h.run_steps(2);
+    let gap = h.state().answer().pointer.clone().expect("the pointer is on the lane");
+    assert_eq!(gap.value, None);
+    assert!(!gap.text.is_empty(), "it says why nothing is there");
+    h.remove_cursor();
+    h.run_steps(2);
+    assert_eq!(h.state().answer().pointer, None);
+}
+
+#[test]
+fn a_lane_after_its_last_value_is_quiet_and_keeps_it() {
+    let last = Span::Last(Millis::new(1_000));
+    let mut h = harness(gapped(100, last, Tick(2_500_000_000)));
+    assert_eq!(h.state().answer().state, LaneState::Live);
+    h.state_mut().now = Tick(60_000_000_000);
+    h.run_steps(FRAMES);
+    let answer = h.state().answer();
+    assert_eq!((&answer.state, answer.extremes.is_none()), (&LaneState::Quiet, true));
+    assert!(answer.newest.is_some(), "the last value it had");
+    assert_eq!(repaint_after(&h), Duration::MAX, "nothing in it moves");
+}
+
+#[test]
+fn a_click_and_enter_show_the_moment_on_the_timeline() {
+    let end = Tick(3_000_000_000);
+    let mut h = harness(gapped(100, Span::Between(Tick(0), end), end));
+    let middle = at(&h, 0.8);
+    click(&mut h, middle, PointerButton::Primary);
+    let [Chosen::Show(shown)] = h.state().chosen[..] else { panic!("{:?}", h.state().chosen) };
+    assert!((shown.0 - 2_400_000_000).abs() < 20_000_000, "{shown:?}");
+    h.state_mut().chosen.clear();
+    h.remove_cursor();
+    h.get_by_label("Current").focus();
+    h.step();
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    let newest = h.state().answer().newest.as_ref().map(|p| p.tick).expect("a newest value");
+    assert_eq!(h.state().chosen, [Chosen::Show(newest)]);
+}
+
+#[test]
+fn a_moment_that_cannot_be_shown_is_not_chosen() {
+    let end = Tick(3_000_000_000);
+    let mut host = gapped(100, Span::Between(Tick(0), end), end);
+    host.why_not_shown = Some("It was not recorded.");
+    let mut h = harness(host);
+    let middle = at(&h, 0.8);
+    click(&mut h, middle, PointerButton::Primary);
+    assert!(h.state().chosen.is_empty(), "{:?}", h.state().chosen);
+    h.run_steps(2);
+    assert!(h.query_by_label("It was not recorded.").is_some(), "the card says why");
+}
+
+#[test]
+fn the_menu_offers_every_choice_by_the_pointer_and_by_a_key() {
+    let end = Tick(3_000_000_000);
+    let mut h = harness(gapped(100, Span::Between(Tick(0), end), end));
+    let middle = at(&h, 0.8);
+    click(&mut h, middle, PointerButton::Secondary);
+    h.run_steps(2);
+    assert!(h.get_by_label("Last 10 min").accesskit_node().is_disabled(), "it stays visible, off");
+    h.get_by_label("Show on the timeline");
+    let fitted = h.get_by_label("Fitted to the values").rect().center();
+    click(&mut h, fitted, PointerButton::Primary);
+    assert_eq!(h.state().chosen, [Chosen::Scale(Scale::Fitted)]);
+    h.remove_cursor();
+    h.run_steps(2);
+    h.get_by_label("Current").focus();
+    h.step();
+    h.key_press_modifiers(Modifiers::SHIFT, Key::F10);
+    h.run_steps(2);
+    h.get_by_label("Show on the timeline");
+}
+
+#[test]
+fn the_two_values_keep_their_width_while_they_change() {
+    let mut h = harness(gapped(2_000, Span::Last(Millis::new(500)), Tick(3_000_000_000)));
+    let width = |h: &Harness<'_, Host>| h.state().seen.0.expect("a body was drawn").width();
+    let first = width(&h);
+    let mut texts = std::collections::BTreeSet::new();
+    for _ in 0..100 {
+        h.state_mut().now.0 += 50_000_000;
+        h.step();
+        assert_eq!(width(&h).to_bits(), first.to_bits(), "at {:?}", h.state().now);
+        texts.extend(h.state().answer().extremes.as_ref().map(|e| e.text.clone()));
+    }
+    assert!(texts.len() > 10, "the values changed: {texts:?}");
+}
+
+#[test]
+fn a_lane_asks_for_a_frame_only_while_it_moves() {
+    let last = Span::Last(Millis::new(1_000));
+    let now = Tick(2_500_000_001);
+    let mut h = harness(gapped(100, last, now));
+    let pixel = Duration::from_millis(5);
+    assert!(repaint_after(&h) <= pixel, "the next pixel is due: {:?}", repaint_after(&h));
+    h.state_mut().above_px = 1_000.0;
+    h.run_steps(FRAMES);
+    assert_eq!(repaint_after(&h), Duration::MAX, "out of sight");
+    let fixed = harness(gapped(100, Span::Between(Tick(0), Tick(1_000_000_000)), now));
+    assert_eq!(repaint_after(&fixed), Duration::MAX, "a fixed stretch");
+}
+
+#[test]
+fn a_warm_frame_allocates_its_texts_alone() {
+    let warm = |n: usize| {
+        let end = Tick(2_000_000_000 + PERIOD.0 * i64::try_from(n).expect("a few samples"));
+        let host = gapped(n, Span::Between(Tick(0), end), end);
+        let Host { sample, source, span, .. } = host;
+        let clock = eventfull_samples::ns_clock().expect("a clock");
+        let mut reader = LaneReader::new(Arc::clone(&sample.store), clock);
+        let mut h = Harness::builder().with_size(vec2(420.0, 80.0)).build_ui(move |ui| {
+            reader.follow(ui.ctx(), end);
+            let theme = Theme::for_egui(egui::Theme::Light);
+            crate::alloc::count_this_thread();
+            let answer = SmallLane::new(&source, "Current").span(span).show(ui, &mut reader, &mut Nobody, &theme);
+            crate::alloc::count_no_more();
+            assert!(answer.chosen.is_none());
+        });
+        h.run_steps(FRAMES);
+        let before = crate::alloc::counted();
+        h.step();
+        crate::alloc::counted() - before
+    };
+    let (few, many) = (warm(20), warm(4_000));
+    assert_eq!(few, many, "nothing is laid out again, however much the lane shows");
+    assert!(few <= 32, "the texts it draws and answers with: {few}");
 }
