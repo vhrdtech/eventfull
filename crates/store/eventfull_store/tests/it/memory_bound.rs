@@ -79,7 +79,6 @@ fn assert_bounded(kind: &str, add: impl FnOnce(&mut Written), write: impl Fn(&mu
     };
     let early = early.expect("measured early on");
     let counted = format!("{kind}: {i} values, {early} bytes held after {SHORT} times the bound, {last} after {LONG} times");
-    println!("{counted}");
     assert!(last <= BOUND + ALLOWANCE, "{counted}");
     assert!(last <= early + GROWTH, "{counted}");
 }
@@ -147,7 +146,7 @@ fn an_events_track_stays_within_the_bound() {
 fn an_events_track_with_late_spans_stays_within_the_bound() {
     let add = |w: &mut Written| {
         w.add_events_track(&common::track(1, 1, "ev", "a", EventsDef { ends: Ends::Spans, flags: false }))
-            .expect("track")
+            .expect("track");
     };
     assert_bounded("spans, some late", add, |w, i| {
         let at = if i % 4 == 3 { tick(i - 300) } else { tick(i) };
@@ -162,7 +161,9 @@ fn add_series(w: &mut Written) {
 
 /// 64 samples of a series, as a device sends them.
 fn samples(i: i64) -> [i32; 64] {
-    core::array::from_fn(|k| i32::from_le_bytes(reading(i * 64 + k as i64)[12..].try_into().expect("four bytes")))
+    core::array::from_fn(|k| {
+        i32::from_le_bytes(reading(i * 64 + i64::try_from(k).expect("below 64"))[12..].try_into().expect("four bytes"))
+    })
 }
 
 #[test]
@@ -335,15 +336,12 @@ fn the_keys_of_a_state_are_known_over_every_drop() {
     let mut live: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
     let mut put = |w: &mut Written, i: i64, key: &[u8], value: Option<&[u8]>| {
         let keys = w.events.get_mut(&3).expect("the track");
-        match value {
-            Some(v) => {
-                keys.put_key(tick(i), key, v).expect("put");
-                live.insert(key.to_vec(), v.to_vec());
-            }
-            None => {
-                keys.delete_key(tick(i), key).expect("deleted");
-                live.remove(key);
-            }
+        if let Some(v) = value {
+            keys.put_key(tick(i), key, v).expect("put");
+            live.insert(key.to_vec(), v.to_vec());
+        } else {
+            keys.delete_key(tick(i), key).expect("deleted");
+            live.remove(key);
         }
         live.clone()
     };
