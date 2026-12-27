@@ -29,7 +29,7 @@ use tempfile::TempDir;
 use ww_tape::{DescribeOwned, ItemNum, SeriesGrid, TrackNum};
 
 use crate::PROGRAM;
-use crate::life::process;
+use crate::life::{hold_still, process};
 use eventfull_pipeline_trial::{Number, TrialSettings, module};
 
 /// The result of an earlier start of the app.
@@ -394,9 +394,7 @@ impl Programs for Installed {
         let started = PipelineProgram::start(&self.list, &self.file, &self.starter).await;
         let program = started.map_err(|error| HostError::Program(Box::new(error)))?;
         if self.is_frozen {
-            let stop = format!("kill -STOP {}", process(&program));
-            let sent = Command::new("sh").args(["-c", &stop]).status().expect("a shell");
-            assert!(sent.success(), "{stop}: {sent}");
+            hold_still(&process(&program));
         }
         Ok(program)
     }

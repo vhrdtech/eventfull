@@ -31,12 +31,20 @@ const look = async name => {
   const brush = canvas.getContext('2d')
   const points = []
   // the block is at 140 in frame 30 and at 200 in frame 45; the film that still grows ends with frame 59
-  for (const [frame, x] of [[30, 140], [45, 200], [45, 140]]) {
-    const sought = event(video, 'seeked')
+  for (const [frame, places] of [[30, [140]], [45, [200, 140]]]) {
+    // in Chromium `seeked` may come before the frame can be drawn, on a PC with a lot to do; Firefox draws the frame then,
+    // and tells of no frame while the film stands still
+    const shown = navigator.userAgent.includes('Firefox') ? event(video, 'seeked') : new Promise(done => {
+      const look = (_, { mediaTime }) => {
+        if (Math.abs(mediaTime - frame / 30) < 0.5 / 30) done()
+        else video.requestVideoFrameCallback(look)
+      }
+      video.requestVideoFrameCallback(look)
+    })
     video.currentTime = (frame + 0.5) / 30
-    await sought
+    await shown
     brush.drawImage(video, 0, 0)
-    points.push(brush.getImageData(x, 80, 1, 1).data.slice(0, 3).join(','))
+    for (const x of places) points.push(brush.getImageData(x, 80, 1, 1).data.slice(0, 3).join(','))
   }
   const back = event(video, 'seeked')
   video.currentTime = 0

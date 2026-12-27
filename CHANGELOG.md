@@ -317,6 +317,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `TimelineTrack::series_merge_with` takes the readers of the runs read on, not their stretches (CORE-248).
 - Damaged entries and definitions before a project file's newest piece are told by their first read or the check (CORE-248).
 - Takes wire_weaver 0.26.0 and shrink_wrap 8081630, as ww_tape and vhrd_egui do; files stay as before (CORE-63).
+- **Breaking:** takes exact_units 0.3.1; a crate that names exact_units needs 0.3 too (CORE-63).
+- Takes wire_weaver 0.27.0 and ww_tape 0.35.0; files stay as before (CORE-63).
 - **Breaking:** `SeriesLook::unit` and `IconTrack::unit` are a `LaneUnit` with the kind; `NumberField::symbol` is a method (TL-377).
 - A lane parses its unit once, not in each layout: small lanes take far less time per frame (TL-377).
 - `StoreFiles::follow` and `StoreFiles::map` give a `FollowChain` and a `MapTape`, so other files can implement them (CORE-247).

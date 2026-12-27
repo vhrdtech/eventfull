@@ -310,7 +310,7 @@ impl Programs for Trials {
         let process = process(&program);
         if self.hang > 0 {
             self.hang -= 1;
-            send(&process, "STOP");
+            hold_still(&process);
         }
         lock(&self.started).push(process);
         Ok(program)
@@ -330,6 +330,31 @@ pub(crate) fn process(program: &PipelineProgram) -> String {
 fn send(process: &str, name: &str) {
     let sent = Command::new("sh").args(["-c", &format!("kill -{name} {process}")]).status().expect("a shell");
     assert!(sent.success(), "kill -{name} {process}: {sent}");
+}
+
+/// Holds the process `process` still: it does nothing more once this returns.
+///
+/// `kill` is done when the signal is on its way. Until one thread has taken it the others go on, on a PC with a lot to do
+/// for long enough to answer a call.
+pub(crate) fn hold_still(process: &str) {
+    send(process, "STOP");
+    while !is_still(process) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Whether each thread of `process` is stopped; without `/proc`, whether the process is.
+fn is_still(process: &str) -> bool {
+    let Ok(threads) = std::fs::read_dir(format!("/proc/{process}/task")) else {
+        let told = Command::new("ps").args(["-o", "state=", "-p", process]).output().expect("ps");
+        assert!(told.status.success(), "{process} is gone");
+        return told.stdout.trim_ascii_start().starts_with(b"T");
+    };
+    threads.filter_map(Result::ok).all(|thread| {
+        // a thread that ended since has no file any more; its name, before the last bracket, may hold anything
+        let stat = std::fs::read_to_string(thread.path().join("stat"));
+        stat.map_or(true, |stat| stat.rsplit_once(") ").is_some_and(|(_, state)| state.starts_with('T')))
+    })
 }
 
 /// Programs that never come up. It says when one is to start.
@@ -435,10 +460,14 @@ impl Bench {
         view
     }
 
+    /// The process of the program that was started last.
+    fn process(&self) -> String {
+        lock(&self.started).last().expect("a program was started").clone()
+    }
+
     /// Sends the signal `name` to the program that was started last.
     fn signal(&self, name: &str) {
-        let process = lock(&self.started).last().expect("a program was started").clone();
-        send(&process, name);
+        send(&self.process(), name);
     }
 
     /// Moves the clock until the job was started again.
@@ -626,7 +655,7 @@ fn a_silent_program_is_ended() {
         let mut bench = Bench::in_programs(Plan { gates: vec![5 * CHUNK], ..Plan::default() }, &tape);
         bench.worked(0, 5 * CHUNK).await;
         // it has nothing to do, so only a question shows that it does not answer
-        bench.signal("STOP");
+        hold_still(&bench.process());
         bench.pass_until_restarted().await;
         let fault = bench.handle.view().last_fault.expect("a fault");
         assert!(fault.contains("said nothing for 30 s"), "{fault}");

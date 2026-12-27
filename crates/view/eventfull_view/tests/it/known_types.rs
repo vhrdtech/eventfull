@@ -15,6 +15,14 @@ fn known() -> KnownTypes {
     KnownTypes::new("Bench", &SNAPSHOTS)
 }
 
+/// The version of exact_units this program was built with, the newest it knows.
+fn built_with() -> String {
+    let known = SNAPSHOTS.versions().filter(|krate| krate.crate_id == "exact_units").map(|krate| krate.version);
+    let numbers = known.map(|v| (v.major.0, v.minor.0, v.patch.0)).max();
+    let (major, minor, patch) = numbers.expect("built with exact_units");
+    format!("{major}.{minor}.{patch}")
+}
+
 /// A type of exact_units `version`, named with a bundle no file here holds.
 fn unit(path: &str, version: (u32, u32, u32)) -> TypeRefOwned {
     TypeRefOwned {
@@ -78,10 +86,13 @@ fn a_version_that_may_differ_is_said_and_not_shown() {
     let refused = |ty: &TypeRefOwned| SavedType::read(ty, &BTreeMap::new(), &known()).expect_err("refused");
     let later = refused(&unit("units::Decibel", (9, 1, 0)));
     let TypeError::Differs(d) = &later else { panic!("{later:?}") };
-    assert_eq!((d.file.to_string(), d.known.to_string()), ("9.1.0".into(), "0.2.0".into()));
+    assert_eq!((d.file.to_string(), d.known.to_string()), ("9.1.0".into(), built_with()));
     assert_eq!(
         later.to_string(),
-        "the file names exact_units 9.1.0 without a definition, and Bench knows 0.2.0, which may differ"
+        format!(
+            "the file names exact_units 9.1.0 without a definition, and Bench knows {}, which may differ",
+            built_with()
+        )
     );
 
     let (mut ty, wire) = with_wire();
