@@ -54,7 +54,7 @@ pub(super) enum ReadsFor {
     Wait(ReadWait),
 }
 
-// spirit-level: allow(static-interior-mutability) for whom the thread reads; set by [ReadsFor::run] and [ReadView::waiting] alone, for as long as they run
+// For whom the thread reads; set by [ReadsFor::run] and [ReadView::waiting] alone, for as long as they run
 thread_local! {
     static READS_FOR: RefCell<Option<ReadsFor>> = const { RefCell::new(None) };
 }
