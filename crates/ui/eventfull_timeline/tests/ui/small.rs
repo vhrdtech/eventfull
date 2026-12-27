@@ -348,6 +348,25 @@ fn the_menu_offers_every_choice_by_the_pointer_and_by_a_key() {
     h.get_by_label("Show on the timeline");
 }
 
+#[test]
+fn a_steady_value_is_said_once_with_its_unit() {
+    let mut host = readings(&[0.069, 0.069, 0.069], "current");
+    host.has_unit = true;
+    let h = harness(host);
+    let extremes = h.state().answer().extremes.clone().expect("values are shown");
+    assert_eq!(extremes.text, "69.0 mA");
+    let mut host = readings(&[0.069, 0.069_004, 0.069], "current");
+    host.has_unit = true;
+    let nearly = harness(host);
+    let extremes = nearly.state().answer().extremes.clone().expect("values are shown");
+    assert!(extremes.lowest < extremes.highest, "{extremes:?}");
+    assert_eq!(extremes.text, "69.0 mA", "they read the same");
+    let width = |h: &Harness<'_, Host>| h.state().seen.rect.expect("a body was drawn").width();
+    let mut host = readings(&[0.069, 0.072, 0.069], "current");
+    host.has_unit = true;
+    assert_eq!(width(&h).to_bits(), width(&harness(host)).to_bits(), "nothing moves when the two part");
+}
+
 /// The texts of the two values in 100 frames of a lane of the last `span`, the width of its body the same in each.
 fn texts_at_one_width(span: Millis<u32>, has_unit: bool) -> BTreeSet<String> {
     let mut host = gapped(2_000, Span::Last(span), Tick(3_000_000_000));

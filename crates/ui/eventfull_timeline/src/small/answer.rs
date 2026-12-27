@@ -40,7 +40,8 @@ pub struct Extremes {
     pub lowest: f64,
     /// The highest, in the lane's unit.
     pub highest: f64,
-    /// Both with their unit as the lane writes them, `0.12 to 0.48 A`, or by their [names](super::SmallLane::words).
+    /// Both with their unit as the lane writes them, `0.12 to 0.48 A`, or by their [names](super::SmallLane::words); once where
+    /// both read the same, `69.0 mA`.
     pub text: String,
 }
 
