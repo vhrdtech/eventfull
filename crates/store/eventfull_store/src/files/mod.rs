@@ -34,6 +34,7 @@ pub(crate) mod away;
 mod grown;
 #[cfg(feature = "fakes")]
 mod moved;
+mod noted;
 mod view;
 mod wait;
 
@@ -43,6 +44,7 @@ pub use grown::FollowChain;
 pub use grown::{MapChunk, MapTape};
 #[cfg(feature = "fakes")]
 pub use moved::MovedFiles;
+pub use noted::{BytesRead, NotedFiles};
 pub use view::{Missed, ReadView, SourceView};
 pub use wait::{Lacking, ReadWait};
 

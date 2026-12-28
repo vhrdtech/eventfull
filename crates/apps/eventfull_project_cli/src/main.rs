@@ -9,6 +9,8 @@ use vc_ui::Exit;
 mod ask;
 mod check;
 mod mcp;
+mod progress;
+mod reads;
 mod registry;
 mod render;
 mod report;
@@ -19,6 +21,7 @@ const EXAMPLES: &str = "Examples:
   ef made-from capture.wwt                   every stale result, and why
   ef items capture.wwt rx.level --from 1.5s  its samples from 1.5 s on
   ef summary capture.wwt --json              the same answer for a program
+  ef reads capture.wwt                       what an opening of it reads, and why
   ef mcp ~/captures                          the same questions for an agent
 
 Tracks go by name or by the first digits of their id, runs by the first digits of theirs.

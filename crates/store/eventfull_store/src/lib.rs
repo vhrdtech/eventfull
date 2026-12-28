@@ -102,8 +102,8 @@ pub use events::EventsWriter;
 #[cfg(feature = "fakes")]
 pub use files::MovedFiles;
 pub use files::{
-    FileId, FileKind, FileStat, FileSystem, FollowChain, Lacking, LinkError, Listing, Missed, NotHere, OnArrival, ReadView, ReadWait,
-    SourceView, StoreFile, StoreFiles, Volume,
+    BytesRead, FileId, FileKind, FileStat, FileSystem, FollowChain, Lacking, LinkError, Listing, Missed, NotHere, NotedFiles, OnArrival,
+    ReadView, ReadWait, SourceView, StoreFile, StoreFiles, Volume,
 };
 #[cfg(any(unix, windows))]
 pub use files::{MapChunk, MapTape};

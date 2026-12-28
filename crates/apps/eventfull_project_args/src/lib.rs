@@ -3,6 +3,7 @@
 //! A command that asks a question of one project or tape is an [Asks]: it names the file and builds the question. The
 //! binary registers the commands and prints the answers.
 
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use clap_complete::ArgValueCompleter;
@@ -269,6 +270,29 @@ pub struct CheckCommand {
     #[arg(required = true, value_name = "PROJECT", value_hint = clap::ValueHint::AnyPath)]
     pub projects: Vec<PathBuf>,
     /// List every call and object, not the first 20 of each list
+    #[arg(long)]
+    pub all: bool,
+    #[command(flatten)]
+    pub write: WriteArgs,
+}
+
+/// What an opening of a project reads: blocks and bytes by step, and what they hold.
+///
+/// The steps are those of a program that opens it: the project, the list of all its tracks, then one run with its tracks.
+/// Each counts what no step before has read. Few blocks matter on a hard disk and over a network.
+/// Only reads: takes no lock and changes no byte, also while another program writes the project.
+#[derive(clap::Args, Debug, Clone)]
+pub struct ReadsCommand {
+    /// The project file
+    #[arg(value_name = "PROJECT", value_hint = clap::ValueHint::FilePath)]
+    pub project: PathBuf,
+    /// The run to open last, by the first digits of its id [default: the one begun last]
+    #[arg(long, value_name = "RUN", add = ArgValueCompleter::new(complete::run))]
+    pub run: Option<String>,
+    /// The size of a block in KiB: what the disk or the link gives at once
+    #[arg(long, value_name = "KIB", default_value_t = NonZeroU32::new(256).expect("256 is not zero"))]
+    pub block: NonZeroU32,
+    /// List everything read, not the first 20 rows of each step
     #[arg(long)]
     pub all: bool,
     #[command(flatten)]

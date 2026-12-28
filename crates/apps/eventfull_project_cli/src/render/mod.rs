@@ -2,7 +2,7 @@
 
 mod figures;
 mod results;
-mod table;
+pub(crate) mod table;
 mod tracks;
 
 use std::fmt::{Display, Write as _};
@@ -156,11 +156,11 @@ fn run(paint: Paint, run: &RunName) -> String {
     paint.id(&run.short)
 }
 
-fn count(n: u64, what: &str) -> String {
+pub(crate) fn count(n: u64, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
 /// `n` bytes as a person reads them.
-fn size(n: u64) -> String {
+pub(crate) fn size(n: u64) -> String {
     if n < 1000 { format!("{n} B") } else { crate::report::bytes(n) }
 }

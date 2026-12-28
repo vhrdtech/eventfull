@@ -1683,6 +1683,15 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/project/together.rs`, `project/gather.rs`, `read/mod.rs` (`one_per_first_item`,
     `other_block`), `read/check.rs` (`Copy::Other`).
   - Tested: `eventfull_store/tests/it/together.rs`, `src/read/paged_dir.rs`; `eventfull_packets/tests/it/together.rs`.
+- ✅ **CORE-253 reads-of-an-opening**
+  - `ef reads PROJECT [--run RUN] [--block KIB]` opens the project, lists its tracks, opens one run, the one begun last without
+    `--run`. It tells the blocks and bytes each step reads first: in the project file, in how many files beside it.
+  - Then what they hold, by step, file and piece: whose bytes (a track, definitions, state, entries and logs, the index) and what they
+    are (chunk, summary, records). A block with several kinds counts in the row of each. `--all` lists every row, `--json` for a program.
+  - `NotedFiles` is the file system as the files of a store, which notes the bytes read. A mapped tape is not noted.
+  - What a program reads to draw lanes is not counted. A project in a folder of pieces is refused.
+  - Where: `eventfull_store/src/files/noted.rs`, `eventfull_query/src/reads.rs`, `eventfull_project_cli/src/reads.rs`.
+  - Tested: `eventfull_project_cli/tests/it/asks.rs`.
 - 🚧 **CORE-254 opening-without-stream-files**
   - The record of a run, its notes, its tracks and their clocks are read in the project file. The catalogue of all tracks opened every
     stream file for them: on a made project of 12 runs 25 files, 29 blocks of 256 KiB; now the 4 of an aborted run and of an older build's.

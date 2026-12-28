@@ -178,3 +178,42 @@ fn an_agent_is_answered_on_stdin_and_stdout() {
     drop(stdin);
     assert!(server.wait().expect("the server ends").success());
 }
+
+#[test]
+fn an_opening_tells_what_it_reads_by_step() {
+    let (sample, path) = sample(Shown::Done);
+    let out = shown(&path, "reads", &["--block", "4"]);
+    for part in ["blocks of 4 KiB", "\nopen ", "\ncatalogue ", "\nrun ", "index", "definitions"] {
+        assert!(out.contains(part), "{part} in {out}");
+    }
+    let json = shown(&path, "reads", &["--json"]);
+    let read: Value = serde_json::from_str(&json).unwrap_or_else(|e| panic!("{e}: {json}"));
+    let steps = read["steps"].as_array().expect("steps");
+    let rows = read["rows"].as_array().expect("rows");
+    assert_eq!(
+        steps.iter().map(|s| s["step"].as_str().expect("a name")).collect::<Vec<_>>(),
+        ["open", "catalogue", "run"]
+    );
+    let newest = eventfull_store::layout::run_name(&sample.run);
+    assert_eq!(read["run"]["id"], newest, "the run begun last");
+    for step in steps {
+        let of_step = |name: &str| {
+            rows.iter()
+                .filter(|r| r["step"] == step["step"])
+                .map(|r| r[name].as_u64().expect("a number"))
+                .sum::<u64>()
+        };
+        assert_eq!(
+            of_step("bytes"),
+            step["bytes"].as_u64().expect("a number"),
+            "every byte read is of some block: {json}"
+        );
+        assert!(of_step("blocks") >= step["blocks"].as_u64().expect("a number"), "{json}");
+    }
+    let blocks: u64 = steps.iter().map(|s| s["project_blocks"].as_u64().expect("a number")).sum();
+    let len = std::fs::metadata(&path).expect("the project is there").len();
+    assert!((1..=len.div_ceil(256 << 10)).contains(&blocks), "{blocks} of a file of {len} B");
+    let (code, _, err) = run(&path, "reads", &["--run", "ffffffff"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("no run \"ffffffff\""), "{err}");
+}

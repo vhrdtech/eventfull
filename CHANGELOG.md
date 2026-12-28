@@ -31,6 +31,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `ProjectOptions::marks` turns a store's marks off: a full literal must name the new field (CORE-32).
 - A store over another PC marks what it asks for, how long it waits, and that bytes came (CORE-32).
 - The gallery's trace panel shows the store's work, but never that of the trace's own store (TL-382).
+- `ef reads`: the blocks an opening reads, by step, file, track and kind; `NotedFiles` notes a store's reads (CORE-253).
 - `Store::stream_chunks`: a stream track's sealed chunks, the run's other stream files left unopened (CORE-254).
 - `Store::stated_end`: whether a stream track of a closed run holds items, and where it ends, its file unread (CORE-254).
 - `SeriesTrack::read_range_on` and `is_range_whole`: a value range read in bounded steps; `RANGE_RAW_BYTES_MAX` is a step's most (TL-383).

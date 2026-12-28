@@ -1,8 +1,7 @@
 //! `check`: whether a project's state holds every call.
 
-use std::io::{IsTerminal as _, Write as _};
+use std::io::Write as _;
 use std::path::Path;
-use std::time::{Duration, Instant};
 
 use clap::ArgMatches;
 use eventfull_core::{Actor, ActorId};
@@ -13,6 +12,7 @@ use eventfull_store::{ProjectOptions, StoreOptions};
 use serde_json::json;
 use vc_ui::Paint;
 
+use crate::progress::Progress;
 use crate::registry::{Failed, Registered, parsed};
 use crate::report;
 
@@ -38,9 +38,6 @@ inventory::submit! {
         run,
     }
 }
-
-/// Told on stderr this often on a terminal.
-const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 
 /// How a project came out, the worst last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -76,9 +73,9 @@ fn checked(path: &Path, args: &CheckCommand) -> Result<Outcome, Failed> {
     // names itself as the machine, no person: nothing is written
     let actor = Actor { id: ActorId(0), session: 0 };
     let options = StoreOptions::new(ProjectOptions::new(actor, env!("CARGO_BIN_NAME")));
-    let mut progress = Progress::new(path);
-    let found = check_told(path, &options, &mut |step| progress.tell(step));
-    progress.done();
+    let mut checking = Checking { path, progress: Progress::new(), reading: false };
+    let found = check_told(path, &options, &mut |step| checking.tell(step));
+    checking.progress.done();
     let mut out = std::io::stdout().lock();
     let project = path.display().to_string();
     match found {
@@ -107,55 +104,28 @@ fn checked(path: &Path, args: &CheckCommand) -> Result<Outcome, Failed> {
     }
 }
 
-/// How far a check is, on stderr: a line kept up to date on a terminal, else a line a step.
-struct Progress<'a> {
+/// How far a check is.
+struct Checking<'a> {
     path: &'a Path,
-    live: bool,
-    told: Option<Instant>,
+    progress: Progress,
     reading: bool,
 }
 
-impl<'a> Progress<'a> {
-    fn new(path: &'a Path) -> Self {
-        Self {
-            path,
-            live: std::io::stderr().is_terminal(),
-            told: None,
-            reading: false,
-        }
-    }
-
+impl Checking<'_> {
     fn tell(&mut self, step: Step) {
-        let text = match step {
-            Step::Read { read, of } if self.live => {
-                if self.told.is_some_and(|t| t.elapsed() < PROGRESS_EVERY) {
-                    return;
-                }
+        match step {
+            Step::Read { read, of } if self.progress.is_live() => {
                 let percent = read.saturating_mul(100) / of.max(1);
-                format!("reading {}: {percent} % of {}", self.path.display(), report::bytes(of))
+                let path = self.path.display();
+                self.progress.often(|| format!("reading {path}: {percent} % of {}", report::bytes(of)));
             }
             Step::Read { of, .. } => {
-                if std::mem::replace(&mut self.reading, true) {
-                    return;
+                if !std::mem::replace(&mut self.reading, true) {
+                    self.progress.now(&format!("reading {}, {}", self.path.display(), report::bytes(of)));
                 }
-                format!("reading {}, {}", self.path.display(), report::bytes(of))
             }
-            Step::Replay => format!("comparing {}", self.path.display()),
-            _ => return,
-        };
-        self.told = Some(Instant::now());
-        // progress that can't be shown stops nothing
-        let mut err = std::io::stderr().lock();
-        let _shown = if self.live {
-            write!(err, "\r\x1b[K{text}").and_then(|()| err.flush())
-        } else {
-            writeln!(err, "{text}")
-        };
-    }
-
-    fn done(&self) {
-        if self.live {
-            let _shown = write!(std::io::stderr().lock(), "\r\x1b[K");
+            Step::Replay => self.progress.now(&format!("comparing {}", self.path.display())),
+            _ => {}
         }
     }
 }
