@@ -254,9 +254,6 @@ impl<P: PieceSources> ChainReader<P> {
             return Ok(None);
         };
         let period = self.series_def(track)?.2;
-        let Some(timeline) = crate::run_ends::stated_timeline(end, period) else {
-            return Ok(None);
-        };
         let mut read = SeriesRead::new(period);
         let mut chunks = Vec::new();
         for (n, p) in list.pieces().iter().enumerate() {
@@ -264,21 +261,30 @@ impl<P: PieceSources> ChainReader<P> {
             chunks.extend(self.piece_chunks(track.0, list, n)?);
         }
         chunks.sort_unstable_by_key(|c| c.first_item);
-        let stretches = timeline.stretches();
+        // before the timeline is made, which takes longer the more samples the entry states
         let mut at = end.first_item;
         for c in &chunks {
-            let Some(s) = stretches.get(stretches.partition_point(|s| s.end_item.get() <= c.first_item)) else {
-                return Ok(None);
-            };
-            let on_grid = u32::try_from(c.count)
-                .is_ok_and(|n| s.grid.chunk_ticks(period, ItemNum::new(c.first_item), n) == Ok((c.first_tick, c.last_tick)));
-            if c.first_item != at || c.end_item() > s.end_item.get() || !on_grid {
+            if c.first_item != at {
                 return Ok(None);
             }
             at = c.end_item();
         }
         if chunks.is_empty() || at != end.end_item {
             return Ok(None);
+        }
+        let Some(timeline) = crate::run_ends::stated_timeline(end, period) else {
+            return Ok(None);
+        };
+        let stretches = timeline.stretches();
+        for c in &chunks {
+            let Some(s) = stretches.get(stretches.partition_point(|s| s.end_item.get() <= c.first_item)) else {
+                return Ok(None);
+            };
+            let on_grid = u32::try_from(c.count)
+                .is_ok_and(|n| s.grid.chunk_ticks(period, ItemNum::new(c.first_item), n) == Ok((c.first_tick, c.last_tick)));
+            if c.end_item() > s.end_item.get() || !on_grid {
+                return Ok(None);
+            }
         }
         self.work.series_taken(1);
         read.timeline = timeline;

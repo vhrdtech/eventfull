@@ -74,6 +74,8 @@ pub(crate) fn series_end(track: TrackId, timeline: &SeriesTimeline) -> Option<Tr
 /// read from a file, so nothing of it is trusted: its stretches are at most [TRACK_END_STRETCHES_MAX], each holds a
 /// sample, they follow each other from `first_item` to `end_item` with no sample twice or left out, every sample has a
 /// tick, and the last sample's is the one stated.
+///
+/// It takes a step for every `u32::MAX` samples stated: a caller first holds the entry's items against the track's index.
 pub(crate) fn stated_timeline(end: &TrackEndOwned, period: Ratio64) -> Option<SeriesTimeline> {
     let (first, last) = (end.stretches.first()?, end.stretches.last()?);
     if end.stretches.len() > TRACK_END_STRETCHES_MAX || first.first_item != end.first_item || last.end_item != end.end_item {
