@@ -1666,7 +1666,8 @@ checked against the code on 3 Dec 2026.
     took the place of another. A made stream file of 8 MB opens with 3 blocks, before 5.
   - Damage in another copy is no longer told by an open. A verify of the run's chains (`ChainReader::verify_pieces`) finds it, and
     `ef check` in the project file, whose every block it reads; it reads no stream file. Where the last copy does not read, the open says so and takes the one before.
-  - Open: a run whose close stated nothing for a stream track, as an aborted one, is read in its stream files.
+  - A gather states the end and file lengths of a stream track where no close did, as of an aborted run: from its stream file, which must
+    be closed and whole. One at a close looks at 16 runs and about 64 stream files, one asked for at all; it writes nothing where it gains nothing. On the made project the catalogue then opens no stream file.
   - Where: `eventfull_store/src/read/mod.rs` (`OpenStreams`), `read/known.rs`, `parts.rs` (`Need`), `opener.rs`, `store.rs` (`stated_end`).
   - Tested: `eventfull_store/tests/it/opening_blocks.rs`.
 - 🚧 **CORE-236 dataset-paths**

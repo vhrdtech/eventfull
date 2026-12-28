@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eventfull_core::{ClockSpan, RunId, TrackId};
-use eventfull_store::{Aborted, Catalogue, CloseAs, Follow, Missing, RunOptions, Store, StoreOptions, TrackState, default_codec};
+use eventfull_store::{
+    Aborted, Catalogue, CloseAs, Follow, Gathered, Missing, ProjectFile, RunOptions, Store, StoreOptions, TrackState, default_codec,
+};
 use eventfull_time::{ClockKey, ClockMap, MapSegment, Tick, TickSpan};
 use exact_units::Ratio64;
 use ww_tape::{Element, ElementDesc, Magnitude, SampleShape, TrackDefOwned};
@@ -155,6 +157,18 @@ fn a_catalogue_reads_no_stream_file_the_project_file_tells() {
     assert!(blocks <= 2 * UNTOLD, "{blocks} blocks of {read} short files");
     let whole = Store::open_read(&path, StoreOptions::deterministic(), Follow::OnRefresh).expect("a store");
     assert_eq!(said, catalogue(&whole, true), "the same as with every file read");
+}
+
+/// Once a gather stated the ends no close did, of the aborted run and the older build's, a catalogue reads no stream file.
+#[test]
+fn a_catalogue_after_a_gather_reads_no_stream_file() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (path, _) = shaped(root.path());
+    let before = catalogue(&counted(&path).0, false);
+    assert_eq!(ProjectFile::gather_at(&path, always()).expect("gathered"), Gathered::Done);
+    let (store, files) = counted(&path);
+    assert_eq!(catalogue(&store, false), before, "the same tracks");
+    assert_eq!(streams_read(&files, &path), (0, 0));
 }
 
 /// A run of an older build, whose stream track the project file does not define, is read in its stream file.

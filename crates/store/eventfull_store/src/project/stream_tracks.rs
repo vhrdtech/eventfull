@@ -80,10 +80,14 @@ pub(super) fn told(path: &Path, tracks: &OnlyInStreams, options: &ProjectOptions
 
 /// The definitions of the stream file at `file`, a run's of `owner`.
 pub(crate) fn described(file: std::path::PathBuf, open: &Arc<OpenFiles>, owner: OwnerId) -> Result<Arc<Described>, StoreError> {
+    Ok(stream(file, open, owner)?.described_shared())
+}
+
+/// The stream file at `file`, a run's of `owner`, opened to read.
+pub(super) fn stream(file: std::path::PathBuf, open: &Arc<OpenFiles>, owner: OwnerId) -> Result<ChainReader<ProjectPieces>, StoreError> {
     let pieces = PieceFiles::new(vec![file], Arc::clone(open));
     // of one owner: read as it is, no index of it filed for other readers
-    let stream = ChainReader::open_indexed(ProjectPieces::File(pieces), ReadMode::Prefix, TrackOwner::Of(owner), &[None])?;
-    Ok(stream.described_shared())
+    ChainReader::open_indexed(ProjectPieces::File(pieces), ReadMode::Prefix, TrackOwner::Of(owner), &[None])
 }
 
 impl ProjectInner {

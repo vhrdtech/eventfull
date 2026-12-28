@@ -527,3 +527,79 @@ fn a_gather_writes_nothing_for_a_run_whose_ends_can_not_be_stated() {
     assert_eq!(std::fs::metadata(&path).expect("the file").len(), len, "the file is as it was");
     assert_eq!(stated(&path, many), []);
 }
+
+/// A run of a series and an events track in stream files of their own; it states their ends where it `says` them.
+fn run_in_streams(project: &ProjectFile, seed: u64, says: bool, how: CloseAs<'_>) -> RunId {
+    let mut w = begun(project, seed, SeriesChain::Own);
+    w.push_samples(10, &wave_i32(SAMPLES, 1)).expect("samples");
+    let def = common::track(20, 1, "own", "a", ww_tape::EventsDef::INSTANTS);
+    let own = EventsOptions { chain: EventsChain::Own, ..EventsOptions::default() };
+    let mut events = w.add_events_track_with(&def, own).expect("a track");
+    for i in 0..100i64 {
+        events.push(Tick(i * 10), Tick(i * 10), 0, &i.to_le_bytes()).expect("an item");
+    }
+    drop(events);
+    if !says {
+        w.state_ends(Vec::new()).expect("no ends stated");
+    }
+    let run = w.id();
+    w.close(how).expect("closed");
+    run
+}
+
+/// A gather asked for states the ends of the tracks in stream files as a close does, of runs that lack them, an aborted one
+/// too. Asked again it writes nothing.
+#[test]
+fn a_gather_states_the_ends_of_tracks_in_stream_files() {
+    let root = tempfile::tempdir().expect("scratch");
+    let project = common::project_with(root.path(), never());
+    let by_close = run_in_streams(&project, 1, true, CloseAs::Closed);
+    let lacking = [
+        run_in_streams(&project, 2, false, CloseAs::Closed),
+        run_in_streams(&project, 3, false, CloseAs::Aborted { why: "stopped" }),
+    ];
+    project.close().expect("closed");
+    let path = common::project_path(root.path());
+    assert!(lacking.iter().all(|run| stated(&path, *run).is_empty()), "none stated");
+
+    assert_eq!(ProjectFile::gather_at(&path, asked_only()).expect("gathered"), Gathered::Done);
+    let want = stated(&path, by_close);
+    assert_eq!(want.len(), 2);
+    for run in lacking {
+        // each file's length is its own; all else is as the close of an equal run states it
+        let of_file = |end: &TrackEndOwned| {
+            let len = std::fs::metadata(common::stream_path(root.path(), run, end.track)).expect("the file").len();
+            TrackEndOwned {
+                files: vec![eventfull_core::FileEnd { bytes: len }],
+                ..end.clone()
+            }
+        };
+        assert_eq!(stated(&path, run), want.iter().map(of_file).collect::<Vec<_>>());
+    }
+    let len = std::fs::metadata(&path).expect("the file").len();
+    assert_eq!(ProjectFile::gather_at(&path, asked_only()).expect("asked again"), Gathered::NothingToDo);
+    assert_eq!(std::fs::metadata(&path).expect("the file").len(), len, "nothing is written");
+}
+
+/// A gather states nothing of a stream file that is gone or cut short, and states the run's other one.
+#[test]
+fn a_gather_states_no_end_of_a_stream_file_gone_or_cut() {
+    let root = tempfile::tempdir().expect("scratch");
+    let project = common::project_with(root.path(), never());
+    let (gone, cut) = (
+        run_in_streams(&project, 1, false, CloseAs::Closed),
+        run_in_streams(&project, 2, false, CloseAs::Closed),
+    );
+    project.close().expect("closed");
+    let path = common::project_path(root.path());
+    let file = |run| common::stream_path(root.path(), run, id(&voltage()));
+    std::fs::remove_file(file(gone)).expect("removed");
+    let bytes = std::fs::read(file(cut)).expect("read");
+    std::fs::write(file(cut), bytes.get(..bytes.len() / 2).expect("half")).expect("cut");
+    assert_eq!(ProjectFile::gather_at(&path, asked_only()).expect("gathered"), Gathered::Done);
+    for run in [gone, cut] {
+        let tracks: Vec<_> = stated(&path, run).iter().map(|e| e.track).collect();
+        assert_eq!(tracks.len(), 1, "its other file is whole");
+        assert!(!tracks.contains(&id(&voltage())), "{tracks:?}");
+    }
+}
