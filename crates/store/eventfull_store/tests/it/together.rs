@@ -19,8 +19,6 @@ use crate::common::{self, W};
 use crate::gather::{Counted, never, unread};
 use crate::series::{id, voltage};
 
-/// Bytes of the blocks a window on another PC keeps of a file.
-const BLOCK_BYTES: u64 = 256 << 10;
 /// Chunks of keys a run seals.
 const SEALS: i64 = 24;
 /// [GatherOptions::scatter_min] by default: a track read whole from fewer blocks than this stays as it lies.
@@ -135,7 +133,6 @@ fn a_gather_writes_a_scattered_track_together() {
     let len = std::fs::metadata(&path).expect("a file").len();
     assert_eq!(ProjectFile::gather_at(&path, asked()).expect("asked"), Gathered::NothingToDo);
     assert_eq!(std::fs::metadata(&path).expect("a file").len(), len);
-    assert_eq!(BLOCK_BYTES, eventfull_store::FETCH_BLOCK_BYTES);
 }
 
 /// [items] of a file that may end anywhere.
@@ -368,4 +365,46 @@ fn a_close_writes_together_within_its_bound_and_goes_on_at_the_next() {
             assert_eq!(blocks <= 3, together[n], "run {n} after the close of seed {seed}: {blocks} blocks");
         }
     }
+}
+
+/// A reader that follows the file while a gather writes a scattered track again shows each item once at every step,
+/// in a run opened then and in one it held from before.
+#[test]
+fn a_reader_follows_a_gather_of_scattered_tracks() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (path, run) = scattered(root.path());
+    let before = std::fs::read(&path).expect("the file");
+    assert_eq!(ProjectFile::gather_at(&path, asked()).expect("gathered"), Gathered::Done);
+    let after = std::fs::read(&path).expect("the file");
+    assert!(after.starts_with(&before), "a gather writes after what is there");
+
+    let growing = root.path().join("growing.wwt");
+    std::fs::write(&growing, &before).expect("written");
+    let store = Store::open_read(&growing, StoreOptions::deterministic(), Follow::OnRefresh).expect("a store");
+    let mut held = store.read_run(run).expect("the run opens");
+    let want = held.events.items(id(&keys()), None).expect("items").items;
+    assert_eq!(i64::try_from(want.len()), Ok(SEALS * 3));
+    for len in (before.len()..after.len()).step_by(211).chain([after.len()]) {
+        std::fs::write(&growing, &after[..len]).expect("written");
+        store.refresh().expect("refreshed");
+        let opened = store.read_run(run).expect("the run opens");
+        assert!(
+            opened.events.items(id(&keys()), None).expect("items").items == want,
+            "{len} of {} bytes",
+            after.len()
+        );
+        assert_eq!(opened.events.damage(), vec![], "{len} of {} bytes", after.len());
+        let refreshed = store.refresh_held(&mut held);
+        assert!(refreshed.failed.is_none(), "{len} of {} bytes: {:?}", after.len(), refreshed.failed);
+        assert!(
+            held.events.items(id(&keys()), None).expect("items").items == want,
+            "{len} of {} bytes, held",
+            after.len()
+        );
+        assert_eq!(held.events.damage(), vec![], "{len} of {} bytes, held", after.len());
+        assert!(store.follow_damage().is_empty(), "{:?}", store.follow_damage());
+    }
+    // the run held since before the gather reads the chunks written again
+    let listed: Vec<ChunkRef> = held.events.chunks(id(&keys())).expect("chunks").iter().copied().collect();
+    assert!(listed.iter().all(|c| c.offset >= before.len() as u64), "{listed:?}");
 }

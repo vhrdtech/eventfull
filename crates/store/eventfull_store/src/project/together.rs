@@ -25,7 +25,7 @@ use crate::sink::RunTapes;
 use crate::sources::PieceFile;
 
 /// Bytes a window on another PC fetches at once (CORE-247): what a track's spread is counted in.
-pub const FETCH_BLOCK_BYTES: u64 = 256 << 10;
+pub(super) const FETCH_BLOCK_BYTES: u64 = 256 << 10;
 
 /// An events track of a closed run, by its number: whose it is.
 pub(super) type Tracks = BTreeMap<u32, RunId>;
