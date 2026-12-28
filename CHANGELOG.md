@@ -485,6 +485,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A store in memory that drops its oldest pieces takes little more memory than it holds, not twice that (CORE-256).
 - `Player::wait_ready` no longer answers too early after an index grew, nor stands before a full queue (TL-104).
 - Run records and the catalogue open no stream file that the project file defines and states the length of (CORE-254).
 - An open reads one of equal copies of a definition; damage in another shows in `ChainReader::verify_pieces` (CORE-254).

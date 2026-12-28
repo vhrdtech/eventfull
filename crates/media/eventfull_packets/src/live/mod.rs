@@ -28,9 +28,6 @@ use join::{Joined, Joint};
 pub const LIVE_KEPT: Ticks = Ticks(600_000_000_000);
 
 /// Default of [LiveOptions::bytes_max]: 512 MiB, 10 minutes of 1080p50 at 7 Mbit/s.
-///
-/// Under glibc the process takes nearly twice that after some minutes, unless its large blocks are mapped each on its own
-/// (`M_MMAP_THRESHOLD` at 1 MiB).
 pub const LIVE_BYTES_MAX: Bytes<u64> = Bytes::new(512 << 20);
 
 /// Default of [LiveOptions::hole_max]: 2 seconds.
