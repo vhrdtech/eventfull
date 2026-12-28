@@ -45,6 +45,20 @@ pub enum Body<'a> {
     Heatmap(&'a HeatmapLane),
 }
 
+impl Body<'_> {
+    /// What it is, in a word: a mark's field.
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Events(_) => "events",
+            Self::Series(_) => "series",
+            Self::Packets(_) => "packets",
+            Self::Icons(_) => "icons",
+            Self::Pictures(_) => "pictures",
+            Self::Heatmap(_) => "heatmap",
+        }
+    }
+}
+
 /// How a lane body draws as one of an overlay lane's layers (TRK-18); the default is a lane alone.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Layer {
@@ -185,6 +199,7 @@ pub(crate) fn paint_texts_in(
     surface: &Surface<'_>,
     (ends, beside): (Option<&TapeEnds>, &mut Beside<'_>),
 ) -> Vec<Cut> {
+    let _marked = logweaver_marks::span!(Level::Debug, "timeline.lane.texts", body: str plain = surface.body.name());
     let (rect, o) = (surface.rect, surface.orientation);
     match surface.body {
         Body::Events(_) if surface.layer.bands => Vec::new(),

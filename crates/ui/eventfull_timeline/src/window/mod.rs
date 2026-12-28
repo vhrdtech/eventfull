@@ -312,7 +312,9 @@ pub fn show(
     let r = |x: Area| rect(origin, x);
     let painter = ui.painter().clone();
     painter.rect_filled(r(Area::new(0.0, 0.0, a.readout.x1, a.readout.y1)), 0.0, theme.colors.bg);
+    let marked = logweaver_marks::span!(Level::Debug, "timeline.ruler.layout");
     let mut ruler_layout = lay_out_ruler(&painter, theme, view, input);
+    drop(marked);
     // a sweep paints along time as a plain window, then moves it into its parts (TL-197)
     let swept = a
         .sweep
@@ -330,7 +332,10 @@ pub fn show(
     // the window's own responses before the lanes paint: a view lane's widgets, made after, take the pointer over them
     let over = Over::new(ui, origin, a);
     let copied = along_time(&mut || {
+        let marked = logweaver_marks::span!(Level::Debug, "timeline.paint.lanes");
         chrome::lanes(ui, (&painter, origin, theme), (input, view), content);
+        drop(marked);
+        let _marked = logweaver_marks::span!(Level::Debug, "timeline.paint.marks");
         chrome::markers(&painter, origin, theme, input, view);
         chrome::marks(&painter, origin, theme, (input, view.selection()), &ruler_layout);
         chrome::skim(&painter, origin, theme, input, view);
@@ -343,8 +348,11 @@ pub fn show(
         let second = clock_under(&*content, input, a.hit(at.x - origin.x, at.y - origin.y));
         point_ruler(&painter, theme, (view, input), (along, second), &mut ruler_layout);
     }
+    let marked = logweaver_marks::span!(Level::Debug, "timeline.paint.heads");
     let toggled = chrome::heads(ui, (&painter, origin, theme), a, content);
+    drop(marked);
     along_time(&mut || {
+        let _marked = logweaver_marks::span!(Level::Debug, "timeline.paint.ruler");
         ruler::paint(&painter, r(a.ruler), theme, &ruler_layout);
         if let Some(along) = ghost {
             ruler::paint_ghost(&painter, r(a.ruler), theme, &ruler_layout, along);
@@ -358,9 +366,11 @@ pub fn show(
         strip::corner(ui, (&painter, origin, theme), &cells, (input, &ruler_layout), view)?
     };
     let stepped = strip::switch(ui, &painter, (origin, theme), a);
+    let marked = logweaver_marks::span!(Level::Debug, "timeline.paint.overview");
     chrome::overview(&painter, origin, theme, input, view, content);
     overview::pointer(ui, (origin, theme), view, input)?;
     chrome::overview_head(&painter, (origin, theme), a);
+    drop(marked);
     let hover = hover_pos(ui).and_then(|p| a.hit(p.x - origin.x, p.y - origin.y));
     let picks = ruler::picks(&painter, r(a.ruler), theme, &ruler_layout);
     let picks = match &swept {

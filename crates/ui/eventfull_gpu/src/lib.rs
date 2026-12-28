@@ -186,6 +186,7 @@ impl SurfaceProvider for GpuLanes {
     }
 
     fn surface(&mut self, theme: &Theme, surface: &Surface<'_>) {
+        let _marked = logweaver_marks::span!(Level::Debug, "gpu.lane.fill", body: str plain = surface.body.name());
         if let Body::Pictures(lane) = surface.body {
             if !self.pictured {
                 self.pictures.begin();
@@ -232,6 +233,7 @@ impl BeamProvider for GpuLanes {
     }
 
     fn beam(&mut self, frame: &BeamFrame<'_>) -> Option<Shape> {
+        let _marked = logweaver_marks::span!(Level::Debug, "gpu.beam.fill");
         self.beams.start_pass(self.ctx.cumulative_pass_nr());
         self.beams.shape(frame, self.ctx.pixels_per_point())
     }

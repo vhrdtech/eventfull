@@ -38,7 +38,11 @@ ve_chart_ui = { workspace = true }
 # The status lights of the lane heads (head/light.rs)
 ve_dash = { workspace = true }
 
+# Marks of the frames, layouts and painters (marks)
+logweaver_marks = { workspace = true }
+
 [dev-dependencies]
+logweaver_marks = { workspace = true, features = ["fakes"] }
 # the block cache of another PC's files (tests/ui/remote.rs)
 tempfile = { workspace = true }
 # the test binary's allocator, counting allocations per thread

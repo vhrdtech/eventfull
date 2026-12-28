@@ -39,3 +39,18 @@ fn a_warm_frame_of_series_lanes_allocates_nothing() {
         assert_eq!(allocations, 0, "{o:?}");
     }
 }
+
+/// Marks of the bodies filled allocate nothing in a warm frame either (TL-381).
+#[test]
+fn a_warm_frame_of_event_lanes_allocates_nothing_with_marks_on() {
+    use logweaver_marks::{Drain, Filter, Level, set_filter};
+
+    set_filter(Filter::up_to(Level::Trace));
+    let (theme, o) = (Theme::LIGHT, Orientation::Horizontal);
+    let (bodies, allocations) = warm(crate::events::extent(&theme, o, 5), move |ui| crate::events::zooms(ui, &theme, o));
+    assert_eq!((bodies, allocations), (5, 0));
+    let mut sink = logweaver_marks::fakes::Collect::default();
+    Drain::new().drain(&mut sink);
+    let filled = |m: &&logweaver_marks::fakes::Kept| logweaver_marks::callsite(m.callsite).is_some_and(|c| c.name() == "gpu.lane.fill");
+    assert!(sink.marks.iter().filter(filled).count() >= 5, "a span for each body");
+}

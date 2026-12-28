@@ -149,6 +149,8 @@ impl<'a> SmallLane<'a> {
     /// The theme's fonts must be bound: [install_fonts](crate::theme::install_fonts) answered true this frame.
     /// It asks for the next frame when its window will have moved by a pixel, and for none while nothing in it moves.
     pub fn show(self, ui: &mut Ui, reader: &mut LaneReader, provider: &mut dyn SurfaceProvider, theme: &Theme) -> SmallLaneAnswer {
+        crate::marks::input(ui.ctx());
+        let _marked = logweaver_marks::span!("timeline.small.frame");
         let (_, response) = ui.allocate_exact_size(self.size, Sense::click());
         let slot = memory::slot(ui, response.id);
         let kept = slot.lock().take().filter(|m| m.is_of(self.source, reader));

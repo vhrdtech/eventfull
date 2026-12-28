@@ -1139,6 +1139,8 @@ impl Timeline {
         head_extras: Option<&mut dyn HeadExtras>,
     ) -> Result<TimelineResponse, WindowError> {
         // nothing the frame reads waits for another PC: lanes, cards, texts, the overview, marks (TL-378)
+        crate::marks::input(ui.ctx());
+        let _marked = logweaver_marks::span!("timeline.frame", timeline: u64 = self.id.number());
         let reads = self.list_layout.reads();
         reads.read(|| self.show_in((ui, rect), theme, (view, layout, frame), (provider, head_extras)))
     }
@@ -1364,7 +1366,9 @@ impl Timeline {
             },
         };
         let (before, seen) = (view.cursor(), view.window());
+        let marked = logweaver_marks::span!(Level::Debug, "timeline.paint.window");
         let mut w = window::show(ui, rect.min, theme, view, &input, &mut content, &mut self.scroll)?;
+        drop(marked);
         self.hover_line = w.hover_line;
         self.pin.picking &= w.time_picked.is_none();
         // egui counts a widget hovered only above the topmost one that takes clicks or drags: the window's lanes
@@ -1567,6 +1571,7 @@ impl Timeline {
         let over_zero = w.hover.as_ref().and_then(|h| self.zero_hit(ui.painter(), theme, (&a, &axis), h));
         let over = (over_view.as_ref(), over_zero.as_ref(), over_blank.as_ref());
         let lane = w.hover.as_ref().and_then(|h| lane_under(rect.min, &a, h));
+        let marked = logweaver_marks::span!(Level::Debug, "timeline.paint.cards");
         let on_card = self.hover_card((&area, lane, a.scroll.offset), theme, view, (FloatSecs::of(axis.s_per_px()), over, values));
         let drawn = thing::Drawn {
             origin: rect.min,
@@ -1579,6 +1584,7 @@ impl Timeline {
         };
         self.thing_card(ui, theme, drawn);
         self.pinned_frame(ui, (theme, rect.min), (&a, &axis), view);
+        drop(marked);
         self.mark_active(ui, rect, theme);
         self.drawn_lanes = Some(window_path::DrawnLanes { origin: rect.min, a, axis, window: seen });
         Ok(TimelineResponse {
@@ -2633,6 +2639,7 @@ impl LaneContent for Content<'_, '_> {
             return;
         }
         let SlotKind::Track(host) = slot.kind else { return };
+        let _marked = logweaver_marks::span!(Level::Debug, "timeline.lane.paint", track: u64 = host.track.0);
         if self.expected.waiting(&self.list.tracks, host).is_some() {
             expected_body(painter, self.theme, rect, o);
             return;
