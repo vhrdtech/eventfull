@@ -457,6 +457,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- The lanes stay at their start while runs open, whichever run opens first (TL-383).
 - `buckets`, `compare` with `align` and times such as `+1s` work on a track that is being recorded (QRY-2).
 - A query `Source` lists the tracks that came after its first question; before, it refused them as unknown (QRY-1).
 - A closed piece's live log of over 131,072 items reads and recovers whole; broken since 0.80.0 (CORE-249).

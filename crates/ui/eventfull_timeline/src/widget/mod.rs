@@ -1245,7 +1245,10 @@ impl Timeline {
         }
         self.layers = overlays;
         self.scroll = a.scroll.offset;
-        self.anchor = anchor_at(&a, a.scroll.offset);
+        // while runs open, lanes come in above the first one in view: the list stays at its start, and what it shows does
+        // not hang on which run opened first (TL-383)
+        let grows_at_start = a.scroll.offset <= 0.0 && self.missed().is_some();
+        self.anchor = anchor_at(&a, a.scroll.offset).filter(|_| !grows_at_start);
         self.organize.ease(ui.ctx(), &mut a, (dt, theme.motion.reorder));
         let Some(vp) = Viewport::new(f64::from(a.along_len())) else {
             return Err(WindowError::NotPositive);

@@ -399,6 +399,51 @@ fn a_small_project_is_whole_in_its_first_frame() {
     assert_eq!(lacks(&h, track), None);
 }
 
+/// Lanes of runs that open late come in above those drawn already: the lanes stay at their start, whichever runs open
+/// first (TL-383). Held at the lane that came first, the list stood scrolled elsewhere from one opening to the next.
+#[test]
+fn the_lanes_stay_at_their_start_as_runs_open() {
+    let mut below = Vec::new();
+    let b = both_of(|near| {
+        let top = near.noise_series("mic.00", 1000, 0).expect("a series");
+        below.extend((1..30).map(|k| near.noise_series(&format!("mic.{k:02}"), 1000, k).expect("a series")));
+        top
+    });
+    let store = b.far_store();
+    let snap = store.project().state();
+    b.home.shut();
+    b.home.let_files_through(&b.near.project_path().file_name().expect("a name").to_string_lossy());
+    for (run, _) in snap.runs.iter().filter(|(_, r)| !r.tracks.contains(&b.track)) {
+        b.home.let_files_through(&eventfull_store::layout::run_name(run));
+    }
+    let mut sample = SampleStore::short(2).expect("a sample store");
+    sample.store = Arc::clone(&store);
+    let mut h = harness_of(state_of(sample));
+    show(&mut h, (0.0, 0.1));
+    fn timeline<'a>(h: &'a Harness<'_, State>) -> &'a eventfull_timeline::widget::Timeline {
+        h.state().timeline.as_ref().expect("a timeline")
+    }
+    let has_lane = |h: &Harness<'_, State>, track: TrackId| timeline(h).tracks().get(LaneTrack::from(track)).is_some();
+    until_told(&store, || {
+        rest(&mut h);
+        below.iter().all(|t| has_lane(&h, *t)).then_some(())
+    });
+    assert!(!has_lane(&h, b.track), "its run is not open");
+    assert!(
+        below.iter().any(|t| timeline(&h).lane_rect(*t).is_none()),
+        "more lanes than fit, so the list may scroll"
+    );
+
+    b.home.open_gate();
+    b.complete(&mut h);
+    assert!(has_lane(&h, b.track), "its run is open");
+    let scroll = timeline(&h).lane_scroll();
+    assert!(scroll <= 0.0, "the lanes stand {scroll} points past their start");
+    let place = |track: TrackId| timeline(&h).lane_rect(track).map(|r| r.top());
+    let first = place(b.track).expect("the lane that came last is in view");
+    assert!(below.iter().filter_map(|t| place(*t)).all(|top| top > first), "it is the first lane");
+}
+
 /// A run on its way holds up its own stretch of a lane alone (CORE-250): the lane draws the run that is open and says
 /// that the other two load.
 #[test]
