@@ -1723,7 +1723,8 @@ checked against the code on 3 Dec 2026.
   - A closed run lists its tracks in the order they were added, whatever file holds each: the same open for its definitions, opened
     further or whole, reopened, and after a gather. Since CORE-254 those in stream files came last, or first once the run was open whole.
   - A track in a stream file is defined in the project file as it is added, no longer at the close (CORE-248), so its number there lies
-    between those of the tracks before and after it. No saved type changed.
+    between those of the tracks before and after it, also where its clock is linked to the others only later. One the project's
+    writer refused then is tried again at the close and listed after the others. No saved type changed.
   - A file of an older build does not say it: its stream tracks come after the others, in the order of the numbers in their files. A
     gather and a reopen write that order down. So do memory-only tracks, which no file has.
   - A reopened run gives its tracks those numbers, so the number after the highest is free. The stream file keeps its own.
@@ -1733,8 +1734,8 @@ checked against the code on 3 Dec 2026.
 - 🐛 **CORE-258 state-not-carried-said-whole**
   - `ChainReader::state_at` over one piece read alone gives no item and `whole: true` where the cut before it had no room to carry
     the track's state. The piece's head says so (`TrackStart::not_carried`), which the store does not read.
-  - Trigger: `state_entries_max` of 48 entries or fewer in `chains::a_piece_full_of_puts_is_cut_by_the_run_before_it_writes`; the
-    default is 4 Mi. A read of the whole project gives the right state.
+  - Trigger: a `state_entries_max` of 48 entries in the ignored test `chains::a_piece_without_room_for_the_state_in_force_reads_alone`;
+    the default is 4 Mi. A read of the whole project gives the right state.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

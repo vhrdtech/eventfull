@@ -1505,8 +1505,7 @@ impl Shared {
             failed.of(core.write_log(&log));
         }
         failed.of(core.write_checkpoints(true));
-        // those not defined when they were added, on a clock whose link came later: a definition that can't be made fails no
-        // close
+        // those the project's writer refused as they were added, tried again: a definition that can't be made fails no close
         if let Ok(defs) = core.describe.tracks_of(streams.keys()) {
             failed.of(core.project.define_streams(&defs));
         }

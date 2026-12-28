@@ -8,7 +8,7 @@ use eventfull_store::{
     CloseAs, Described, EventsChain, EventsOptions, Follow, Gathered, ProjectFile, RunOptions, RunReader, RunWriter, SeriesChain, Store,
     StoreOptions, default_codec,
 };
-use eventfull_time::Tick;
+use eventfull_time::{ClockKey, ClockMap, Tick};
 use ww_tape::{Element, ElementDesc, Magnitude, TrackDefOwned};
 
 use crate::common::{self, W};
@@ -282,4 +282,24 @@ fn a_run_whose_stream_files_number_tracks_as_the_project_file_does_reopens() {
     let count = |def: &TrackDefOwned| reader.chain_of(id(def)).chunks(id(def)).expect("chunks").iter().map(|c| c.count).sum::<u64>();
     assert_eq!(count(&can), 2);
     assert!(streams.iter().all(|def| count(def) == u64::from(SAMPLES.unsigned_abs())));
+}
+
+/// A stream track on a clock that is linked to the others only after the track was added keeps its place too.
+#[test]
+fn a_track_on_a_clock_linked_later_is_listed_where_it_was_added() {
+    const LATE: ClockKey = ClockKey(0x1a7e);
+    let root = tempfile::tempdir().expect("scratch");
+    let project = common::project_with(root.path(), never());
+    let mut w = W::begin_in(&project, &common::run_record(2), RunOptions::deterministic()).expect("begun");
+    common::add_clocks(&mut w);
+    let clock = w.add_clock(&common::clock(LATE, "late")).expect("a clock");
+    let late = TrackDefOwned { clock: ww_tape::ClockNum::new(clock), ..stream(2, "S late") };
+    for def in [shared(1, "can"), late, shared(3, "aux"), stream(4, "S adc")] {
+        add(&mut w, &def);
+    }
+    w.add_map(&ClockMap::offset(LATE, common::HOST, Tick(0), Tick(0))).expect("its link");
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("closed");
+    project.close().expect("closed");
+    assert_lists(&common::project_path(root.path()), run, &["can", "S late", "aux", "S adc"]);
 }
