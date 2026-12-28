@@ -69,6 +69,7 @@ impl Store {
     /// the project file as it was; one after it leaves it compacted, and the project closed in this store when its
     /// writer could not open the new file again (another process took its lock first).
     pub fn compact(&self) -> Result<Compacted, StoreError> {
+        let _hushed = self.inner.marks().hush();
         if self.is_read_only() {
             return Err(StoreError::Refused(Refused::ReadOnly));
         }

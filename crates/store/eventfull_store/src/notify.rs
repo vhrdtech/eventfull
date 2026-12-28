@@ -9,15 +9,16 @@
 //! ([Signal::set_task]), so the store needs no runtime.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, fence};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, Weak};
+use std::sync::{Arc, Condvar, OnceLock, Weak};
 use std::time::Duration;
 
 use eventfull_core::RunId;
 
 use crate::error::StoreError;
 use crate::live::{Count, ItemCounts};
+use crate::marks::Marks;
 use crate::store::ItemsWait;
-use crate::sync::{Guarded, Shared};
+use crate::sync::{Mutex, RwLock};
 
 /// A function a subscriber runs when its flag is raised, on the raising thread: it must be short and must not block (an
 /// egui repaint request).
@@ -26,7 +27,6 @@ use crate::sync::{Guarded, Shared};
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
 /// Subscribers of a store.
-#[derive(Default)]
 pub struct Hub {
     subscribers: RwLock<Vec<Weak<Signal>>>,
     /// Subscribers whose flag is clear: a raise with none has nothing to do
@@ -43,6 +43,16 @@ impl core::fmt::Debug for Hub {
 }
 
 impl Hub {
+    /// The hub of a store with `marks`: no subscriber yet.
+    pub(crate) fn new(marks: Marks) -> Self {
+        Self {
+            subscribers: RwLock::new(marks.lock("subscribers"), Vec::new()),
+            clear: Arc::default(),
+            #[cfg(test)]
+            visits: AtomicUsize::new(0),
+        }
+    }
+
     fn read(&self) -> std::sync::RwLockReadGuard<'_, Vec<Weak<Signal>>> {
         self.subscribers.reading("no panic holds the subscriber list")
     }
@@ -69,13 +79,14 @@ impl Hub {
     ///
     /// When another thread panicked while holding the subscriber list (a poisoned lock).
     pub fn subscribe(&self) -> Arc<Signal> {
+        let marks = self.subscribers.marks();
         let s = Arc::new(Signal {
             raised: AtomicBool::new(true),
             clear: Arc::clone(&self.clear),
-            lock: Mutex::default(),
+            lock: Mutex::new(marks.lock("signal"), ()),
             cv: Condvar::default(),
-            wakers: Mutex::default(),
-            task: Mutex::default(),
+            wakers: Mutex::new(marks.lock("signal.wakers"), Default::default()),
+            task: Mutex::new(marks.lock("signal.task"), Default::default()),
         });
         let mut subs = self.subscribers.writing("no panic holds the subscriber list");
         subs.retain(|w| w.strong_count() > 0);
@@ -194,13 +205,20 @@ impl Drop for Signal {
 
 /// One subscription's item wait as its poll sees it: the task to wake, and the answer when something other than the
 /// count ended the wait (a close, a dropped writer, the store going).
-#[derive(Default)]
 pub(crate) struct WaitSlot {
     task: Mutex<Option<std::task::Waker>>,
     end: Mutex<Option<ItemsWait>>,
 }
 
 impl WaitSlot {
+    /// The slot of a subscription to a store with `marks`: no task, no answer.
+    pub(crate) fn new(marks: Marks) -> Self {
+        Self {
+            task: Mutex::new(marks.lock("wait.task"), None),
+            end: Mutex::new(marks.lock("wait.end"), None),
+        }
+    }
+
     /// Wake `task` from now on, in place of the task before unless that one wakes the same task.
     pub(crate) fn set_task(&self, task: &std::task::Waker) {
         let mut slot = self.task.held("no panic holds a wait's task");
@@ -279,16 +297,15 @@ impl core::fmt::Debug for TrackWaits {
     }
 }
 
-impl Default for TrackWaits {
-    fn default() -> Self {
+impl TrackWaits {
+    /// The waits on a track of a store with `marks`: none yet.
+    pub(crate) fn new(marks: Marks) -> Self {
         Self {
             lowest: [const { AtomicU64::new(u64::MAX) }; 3],
-            list: Mutex::default(),
+            list: Mutex::new(marks.lock("track.waits"), Default::default()),
         }
     }
-}
 
-impl TrackWaits {
     fn lock(&self) -> std::sync::MutexGuard<'_, (Vec<ItemWait>, Option<WaitsEnded>)> {
         self.list.held("no panic holds a track's waits")
     }
@@ -414,10 +431,14 @@ pub(crate) struct FollowedWait {
 }
 
 /// The waits on runs another process writes, looked at after each refresh of them: never on a push.
-#[derive(Default)]
 pub(crate) struct FollowedWaits(Mutex<Vec<FollowedWait>>);
 
 impl FollowedWaits {
+    /// Those of a store with `marks`: none yet.
+    pub(crate) fn new(marks: Marks) -> Self {
+        Self(Mutex::new(marks.lock("followed_waits"), Vec::new()))
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<FollowedWait>> {
         self.0.held("no panic holds the followed waits")
     }
@@ -502,7 +523,7 @@ mod tests {
 
     #[test]
     fn many_raises_wake_once_and_a_late_waiter_sees_them() {
-        let hub = Arc::new(Hub::default());
+        let hub = Arc::new(Hub::new(Marks::On));
         let s = hub.subscribe();
         assert!(s.take(), "a new subscriber starts raised");
         let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -521,7 +542,7 @@ mod tests {
 
     #[test]
     fn a_raise_from_another_thread_ends_a_wait() {
-        let hub = Arc::new(Hub::default());
+        let hub = Arc::new(Hub::new(Marks::On));
         let s = hub.subscribe();
         s.take();
         let raised = Arc::new(AtomicUsize::new(0));
@@ -542,11 +563,11 @@ mod tests {
 
     #[test]
     fn a_waker_may_subscribe_and_add_wakers() {
-        let hub = Arc::new(Hub::default());
+        let hub = Arc::new(Hub::new(Marks::On));
         let s = hub.subscribe();
         s.take();
         let (h, me) = (Arc::clone(&hub), Arc::downgrade(&s));
-        let made = Arc::new(Mutex::new(Vec::new()));
+        let made = Arc::new(Mutex::new(Marks::On.lock("made"), Vec::new()));
         let m = Arc::clone(&made);
         s.on_raise(Arc::new(move || {
             m.held("not poisoned").push(h.subscribe());
@@ -570,7 +591,7 @@ mod tests {
 
     #[test]
     fn a_stored_task_is_woken_once_at_the_next_raise_and_let_go() {
-        let hub = Arc::new(Hub::default());
+        let hub = Arc::new(Hub::new(Marks::On));
         let s = hub.subscribe();
         s.take();
         let count = Arc::new(Count(std::sync::atomic::AtomicUsize::new(0)));
@@ -588,7 +609,7 @@ mod tests {
 
     #[test]
     fn a_task_stored_while_raised_sees_the_flag() {
-        let hub = Arc::new(Hub::default());
+        let hub = Arc::new(Hub::new(Marks::On));
         let s = hub.subscribe();
         let count = Arc::new(Count(std::sync::atomic::AtomicUsize::new(0)));
         s.set_task(&std::task::Waker::from(Arc::clone(&count)));
@@ -597,7 +618,7 @@ mod tests {
 
     #[test]
     fn a_dropped_subscriber_is_not_raised() {
-        let hub = Arc::new(Hub::default());
+        let hub = Arc::new(Hub::new(Marks::On));
         drop(hub.subscribe());
         hub.raise();
         let s = hub.subscribe();
@@ -607,7 +628,7 @@ mod tests {
 
     #[test]
     fn a_raise_with_every_flag_raised_visits_no_subscriber() {
-        let hub = Arc::new(Hub::default());
+        let hub = Arc::new(Hub::new(Marks::On));
         let probe = hub.subscribe();
         let _others: Vec<_> = (0..255).map(|_| hub.subscribe()).collect();
         for _ in 0..1000 {
@@ -624,7 +645,7 @@ mod tests {
 
     #[test]
     fn a_dropped_subscriber_whose_flag_was_clear_leaves_no_count() {
-        let hub = Arc::new(Hub::default());
+        let hub = Arc::new(Hub::new(Marks::On));
         let live = hub.subscribe();
         let s = hub.subscribe();
         s.take();
@@ -655,7 +676,7 @@ mod tests {
     /// again; the next raise must still reach A's clear flag, whatever B's take has counted so far.
     #[test]
     fn a_take_held_after_its_swap_loses_no_other_subscribers_raise() {
-        let hub = Arc::new(Hub::default());
+        let hub = Arc::new(Hub::new(Marks::On));
         let a = hub.subscribe();
         let b = hub.subscribe();
         let (in_take, at_take) = std::sync::mpsc::channel::<()>();
@@ -697,7 +718,7 @@ mod tests {
     /// unseen change. Returns the pushes and the subscribers found so.
     fn looks_beside_raises(subscribers: usize, pushers: usize, rounds: u64, per_round: u64) -> (u64, u64) {
         use std::sync::atomic::AtomicU64;
-        let hub = Arc::new(Hub::default());
+        let hub = Arc::new(Hub::new(Marks::On));
         let pushed = Arc::new(AtomicU64::new(0));
         // 2r: round r pushes; 2r+1: round r is checked
         let state = Arc::new(AtomicU64::new(u64::MAX));

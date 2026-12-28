@@ -14,9 +14,10 @@
 //! of its piece are. The entries of pieces a scan read, a piece being written and those a salvage walks are held as
 //! an open took them.
 
+use super::shared_pages::read_entries;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use eventfull_core::TrackId;
 use ww_tape::index::IndexEntry;
@@ -27,7 +28,7 @@ use super::known::{KnownDefinitions, PieceDefinitions};
 use super::{ChainReader, ChunkRef, Damage, Held, chunk_ref, series_summaries::keep_fullest, source_err};
 use crate::error::StoreError;
 use crate::sources::PieceSources;
-use crate::sync::Guarded;
+use crate::sync::Mutex;
 
 /// Bytes of index entries a reader keeps of the pages it read for ranges, by default
 /// ([ChainReader::set_index_pages_bytes_max]): 32 Ki entries.
@@ -737,7 +738,10 @@ impl<P: PieceSources> ChainReader<P> {
     fn read_index_page(&self, src: &P::Source, pp: &PagedPiece, page: &IndexPage) -> Result<Result<Arc<[IndexEntry]>, Damage>, StoreError> {
         let info = self.piece_info(pp.piece).expect("a paged piece is a piece of this reader");
         let shared = self.shared_pages.get(&pp.source);
-        match shared.map_or_else(|| page.read_entries(src, info).map(Arc::from), |s| s.read(src, info, page)) {
+        match shared.map_or_else(
+            || read_entries(src, info, page, self.marks()).map(Arc::from),
+            |s| s.read(src, info, page, self.marks()),
+        ) {
             Ok(e) => Ok(Ok(e)),
             // the source failing is no fact of the page: the read fails, and the next one reads it again
             Err(ReadError::Source(e)) => Err(source_err(e)),

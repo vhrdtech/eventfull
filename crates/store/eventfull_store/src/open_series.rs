@@ -7,14 +7,14 @@
 //! [OpenSeries::after] leaves out those the chain holds.
 
 use std::ops::Range;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use ww_tape::{BlockKind, ChunkHead, EndMode, Ratio64, Sample, SampleError, SampleShape, SeriesGrid};
 
 use ww_tape_codecs::samples::SampleError as SampleColumnError;
 
 use crate::error::{CodecError, StoreError};
-use crate::sync::Guarded;
+use crate::sync::Mutex;
 
 /// Scalars of a block of open frames frozen for sharing: a reader copies at most this many.
 pub(crate) const BLOCK_SCALARS: usize = 4096;

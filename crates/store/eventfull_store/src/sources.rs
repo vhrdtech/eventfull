@@ -9,9 +9,10 @@
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 
+use logweaver_marks::event;
 use ww_tape::ByteSource;
 use ww_tape::sink::{MemError, MemPiece};
 use ww_tape_fs::FsError;
@@ -22,10 +23,11 @@ use crate::error::{StoreError, fs_err};
 use crate::file_hold::{self, HeldBytes, Hold};
 use crate::files::{FileSystem, StoreFile, StoreFiles, away};
 use crate::head::{HeadError, HeadImage};
+use crate::marks::Marks;
 use crate::read_times::ReadEnd;
 use crate::sink::{Found, MemTapes};
 use crate::spill_file::SpilledPiece;
-use crate::sync::Guarded;
+use crate::sync::Mutex;
 use crate::verdicts::PieceId;
 
 /// Default of [OpenFiles::max_open]: files a run's readers keep open at once.
@@ -672,7 +674,10 @@ impl PieceFile {
         }
         let Ok(size) = self.source.size() else { return };
         let missing = self.held_bytes().missing(blocks, size);
-        let _asked = self.source.bring_soon(&missing);
+        let _asked = {
+            let _hushed = self.held.marks().hush();
+            self.source.bring_soon(&missing)
+        };
         let mut buf = Vec::new();
         for together in file_hold::reads_of(&missing) {
             let (Some(first), Some(last)) = (together.first(), together.last()) else {
@@ -744,10 +749,7 @@ impl PieceFile {
             let error = crate::NotHere { path: path.clone(), range }.into();
             return Err(FsError::Io { what: "reading", path, error });
         }
-        let t = crate::read_times::Timer::start();
-        let read = self.source.read_at(offset, buf);
-        self.read_to.read(t, offset, buf.len());
-        read
+        self.read_to.read(offset, buf.len(), || self.source.read_at(offset, buf))
     }
 }
 
@@ -784,15 +786,28 @@ impl OpenFiles {
         Self::over(FileSystem::shared(), max_open)
     }
 
-    /// A set that keeps at most `max_open` files open, each opened through `files`.
-    pub fn over(files: Arc<dyn StoreFiles>, max_open: NonZeroUsize) -> Arc<Self> {
+    /// [Self::over] for a store with `marks`.
+    pub(crate) fn marking(files: Arc<dyn StoreFiles>, max_open: NonZeroUsize, marks: Marks) -> Arc<Self> {
         Arc::new(Self {
             through: files,
             max_open: max_open.get(),
-            open: Mutex::new(VecDeque::new()),
+            open: Mutex::new(marks.lock("open_files"), VecDeque::new()),
             live: Arc::new(AtomicUsize::new(0)),
             peak: AtomicUsize::new(0),
         })
+    }
+
+    /// Whether what is read through the set is marked.
+    pub(crate) fn marks(&self) -> Marks {
+        self.open.marks()
+    }
+
+    /// A set that keeps at most `max_open` files open, each opened through `files`.
+    ///
+    /// Reads through it are marks ([Marks]), as those of a store by default. A reader opened without a store has no
+    /// option to turn them off: hold [logweaver_marks::suppress] round its reads.
+    pub fn over(files: Arc<dyn StoreFiles>, max_open: NonZeroUsize) -> Arc<Self> {
+        Self::marking(files, max_open, Marks::On)
     }
 
     /// What opens the files, and what a read asks for anything else of them.
@@ -828,12 +843,15 @@ impl OpenFiles {
                 let entry = open.remove(at).expect("the position was just found");
                 let file = Arc::clone(&entry.1);
                 open.push_back(entry);
+                drop(open);
+                self.marks().note(|| event!(Level::Trace, "store.files.hit"));
                 return Ok(file);
             }
             // closed before the new one opens, so the bound holds at the peak too
             if open.len() >= self.max_open { open.pop_front() } else { None }
         };
         drop(evicted);
+        self.marks().note(|| event!(Level::Debug, "store.files.miss"));
         let source = self.through.open(path)?;
         self.live.fetch_add(1, Ordering::Relaxed);
         let file = Arc::new(PieceFile {
@@ -841,8 +859,8 @@ impl OpenFiles {
             source,
             is_here: self.through.is_file_system(),
             live: Arc::clone(&self.live),
-            held: Mutex::default(),
-            read_to: ReadEnd::default(),
+            held: Mutex::new(self.marks().lock("file_bytes"), Default::default()),
+            read_to: ReadEnd::new(path, self.marks()),
         });
         self.peak.fetch_max(self.live.load(Ordering::Relaxed), Ordering::Relaxed);
         let evicted = {
@@ -981,7 +999,7 @@ mod tests {
     #[derive(Debug)]
     struct Asked {
         len: u64,
-        asked: Arc<Mutex<Vec<Ask>>>,
+        asked: Arc<std::sync::Mutex<Vec<Ask>>>,
     }
 
     impl Asked {
@@ -1023,8 +1041,8 @@ mod tests {
             source: Box::new(Asked { len: 100 << 20, asked: Arc::clone(&asked) }),
             is_here: false,
             live: Arc::new(AtomicUsize::new(1)),
-            held: Mutex::default(),
-            read_to: ReadEnd::default(),
+            held: Mutex::new(Marks::On.lock("file_bytes"), Default::default()),
+            read_to: ReadEnd::new(Path::new("asked"), Marks::On),
         });
         let far = |n: u64| (n * (10 << 20))..(n * (10 << 20) + 100);
         let _hold = file.hold();

@@ -44,6 +44,7 @@ pub mod lineage;
 pub mod live;
 pub mod livelog;
 pub mod map_track;
+mod marks;
 pub mod measure;
 pub(crate) mod merge;
 pub mod notify;
@@ -118,6 +119,7 @@ pub use live::{
 };
 pub use livelog::{LiveClock, LiveLog, LogReader, LostLog};
 pub use map_track::{MAP_TRACK_LABEL, MapTrackWriter, map_track_def};
+pub use marks::Marks;
 pub use measure::{FileEnd, MEASURE_OPEN_MAX_DEFAULT, Measure, Measured};
 pub use merge::{READ_ALLOC_BYTES_MAX_DEFAULT, ReadStats};
 pub use open_series::OpenSeries;

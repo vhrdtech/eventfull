@@ -44,7 +44,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 use eventfull_core::{ClockSpan, Eviction, FactRef, ItemRef, Layer, ProjectId, RunId, RunRecordOwned, TrackId};
 use eventfull_time::{ClockKey, ClockMap, Tick, TickSpan};
@@ -62,7 +62,7 @@ use crate::parts::{Need, RunIndex, Source, Stamp};
 use crate::read::{Damage, EventItem, OpenStreams, RunReader};
 use crate::store::Inner;
 use crate::store::{backfill_of, run_of};
-use crate::sync::Guarded;
+use crate::sync::Mutex;
 use crate::timeline_series::SeriesAt;
 use crate::write::backfill_run;
 
@@ -752,11 +752,12 @@ impl core::fmt::Debug for Timeline {
 
 impl Timeline {
     pub(crate) fn new(inner: Arc<Inner>, layers: Arc<BTreeMap<LaneTrack, Vec<Layer>>>) -> Self {
+        let marks = inner.marks();
         Self {
             inner,
             layers,
-            built: Mutex::default(),
-            opened: Mutex::default(),
+            built: Mutex::new(marks.lock("timeline.built"), Default::default()),
+            opened: Mutex::new(marks.lock("timeline.opened"), Default::default()),
             graph: Some(OnceLock::new()),
             names: OnceLock::new(),
             kept: Weak::new(),

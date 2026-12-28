@@ -790,6 +790,7 @@ dependencies = [
  "eventfull_time",
  "exact_units",
  "js-sys",
+ "logweaver_marks",
  "sha2",
  "shrink_wrap",
  "web-time",
@@ -1117,6 +1118,40 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
+name = "logweaver_core"
+version = "0.12.2"
+source = "git+https://github.com/romixlab/logweaver#72d281f34a236a8eaed9f94b5644e203328969d3"
+dependencies = [
+ "exact_units",
+ "shrink_wrap",
+ "ww_api",
+ "ww_trace_context",
+ "ww_version",
+]
+
+[[package]]
+name = "logweaver_macros"
+version = "0.12.2"
+source = "git+https://github.com/romixlab/logweaver#72d281f34a236a8eaed9f94b5644e203328969d3"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "logweaver_marks"
+version = "0.12.2"
+source = "git+https://github.com/romixlab/logweaver#72d281f34a236a8eaed9f94b5644e203328969d3"
+dependencies = [
+ "exact_units",
+ "logweaver_core",
+ "logweaver_macros",
+ "pin-project-lite",
+ "web-time",
+]
+
+[[package]]
 name = "lz4_flex"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1202,9 +1237,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.18"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "portable-atomic"

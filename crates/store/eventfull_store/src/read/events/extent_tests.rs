@@ -3,11 +3,10 @@
 
 use std::collections::BTreeSet;
 use std::ops::Range;
-use std::sync::Mutex;
 
 use super::tests::{fetched_with, open_run, run_with};
 use super::*;
-use crate::sync::Guarded;
+use crate::sync::Mutex;
 
 /// Items of the track, in chunks of [CHUNK].
 const ITEMS: u64 = 3000;
@@ -43,7 +42,7 @@ fn ranges() -> Vec<Range<u64>> {
 fn an_extent_fetches_only_the_chunks_its_range_cuts() {
     let root = tempfile::tempdir().expect("scratch");
     let r = run_with(root.path(), CHUNK, ITEMS.cast_signed());
-    let fetched = Mutex::new(BTreeSet::new());
+    let fetched = Mutex::new(crate::marks::Marks::On.lock("test"), BTreeSet::new());
     let took = || std::mem::take(&mut *fetched.held("no panic holds it"));
     let reads = |checks| {
         fetched_with(&r, false, |i, copy, own| {
@@ -78,7 +77,7 @@ fn a_salvaging_read_takes_no_chunk_from_its_entry() {
     let root = tempfile::tempdir().expect("scratch");
     drop(run_with(root.path(), CHUNK, 30));
     let r = open_run(root.path(), crate::ReadMode::Salvage);
-    let fetched = Mutex::new(BTreeSet::new());
+    let fetched = Mutex::new(crate::marks::Marks::On.lock("test"), BTreeSet::new());
     let reads = fetched_with(&r, false, |i, copy, own| {
         fetched.held("no panic holds it").insert(i);
         own(i, copy)

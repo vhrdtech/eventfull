@@ -31,7 +31,6 @@ use super::held::Held;
 use super::{ChainReader, ChunkBlock, ChunkRef, Damage, ReadMode};
 use crate::error::{CodecError, Refused, StoreError};
 use crate::sources::PieceSources;
-use crate::sync::Guarded;
 use crate::verdicts::{TrackVerdicts, Verdict, VerdictCell};
 
 /// One stored summary node: the samples it covers and their statistics per channel.
@@ -751,9 +750,9 @@ impl<P: PieceSources> ChainReader<P> {
     /// Summary block `r` of a series at `level` from its bytes `buf`, checked and decoded; Err with where when it is
     /// bad.
     fn decode_series_bytes(&self, r: &ChunkRef, buf: &[u8], level: u8, shift: Option<u8>) -> Result<Arc<SeriesBlock>, Damage> {
-        let t = crate::read_times::Timer::start();
+        let t = crate::read_times::Timer::parse(self.marks());
         let decoded = self.decode_series_untimed(r, buf, level, shift);
-        t.parse();
+        t.parsed(r.count);
         decoded
     }
 
@@ -918,9 +917,9 @@ impl<P: PieceSources> ChainReader<P> {
             // a summary is only as good as all its bytes: a salvaged one is not used
             ChunkBlock::Read(_) | ChunkBlock::Skip => return Ok(Err(bad)),
         };
-        let t = crate::read_times::Timer::start();
+        let t = crate::read_times::Timer::parse(self.marks());
         let taken = take_block_nodes(&block, (level, shift), gaps, node, out).ok_or(bad);
-        t.parse();
+        t.parsed(r.count);
         Ok(taken)
     }
 }

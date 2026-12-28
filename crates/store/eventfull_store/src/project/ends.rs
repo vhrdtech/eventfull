@@ -90,7 +90,7 @@ fn stream_of(chain: ChainRef) -> Option<TrackId> {
 impl ProjectInner {
     /// Whether a run of `runs` has an end to state in the project file at `path`.
     pub(super) fn has_ends_to_state(&self, path: &Path, runs: &[RunId]) -> Result<bool, StoreError> {
-        let open = crate::sources::open_files_over(&self.files);
+        let open = self.open_files();
         for run in runs {
             if ends_of(path, *run, &open)?.is_some() {
                 return Ok(true);
@@ -102,7 +102,7 @@ impl ProjectInner {
     /// State where the tracks of each run of `runs` end in the project file at `path`, which holds all written: one
     /// describe item a run, put through `mux`. A run whose tracks give no entry gets none. How many were put.
     pub(super) fn state_ends(&self, mux: &Mux<RunTapes>, path: &Path, runs: impl Iterator<Item = RunId>) -> Result<usize, StoreError> {
-        let open = crate::sources::open_files_over(&self.files);
+        let open = self.open_files();
         let mut put = 0;
         for run in runs {
             let Some(record) = ends_of(path, run, &open)? else { continue };

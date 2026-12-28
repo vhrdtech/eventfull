@@ -715,6 +715,7 @@ impl ProjectFollower {
     /// block is applied before [Self::refresh].
     pub(crate) fn new(path: &Path, project: Arc<ProjectInner>, verdicts: Arc<VerdictTable>, poll: Duration) -> Result<Self, StoreError> {
         // taken before the walk opens the file: a file renamed over it between is read again at the next refresh
+        let _hushed = project.marks().hush();
         let through = Arc::clone(project.through());
         let identity = identity(&*through, path)?;
         let folder = through.is_dir(path);
@@ -726,7 +727,7 @@ impl ProjectFollower {
         let chain = through.follow(path, options, from).map_err(follow_error)?;
         let owner = project.id_owner();
         let home = if folder {
-            PieceHome::Folder(crate::live::FolderPieces::new(through, path.to_path_buf()))
+            PieceHome::Folder(crate::live::FolderPieces::new(through, path.to_path_buf(), project.marks()))
         } else {
             PieceHome::File(path.to_path_buf())
         };
@@ -779,6 +780,7 @@ impl ProjectFollower {
     /// After one that failed, the next says what both found. A run whose stream files are away fails nothing: the others
     /// are read on, and [Self::take_behind] says why.
     pub(crate) fn refresh(&mut self) -> Result<Refreshed, StoreError> {
+        let _hushed = self.project.marks().hush();
         let mut out = std::mem::take(&mut self.unsaid);
         match self.read_on(&mut out) {
             Ok(()) => Ok(out),
@@ -1099,7 +1101,7 @@ impl ProjectFollower {
             };
             let mut indexed = Vec::with_capacity(files.len());
             for (path, before) in files {
-                let files = PieceFiles::pinned(path, open_files_over(self.project.through()))?;
+                let files = PieceFiles::pinned(path, self.project.open_files())?;
                 let Some(id) = files.pinned_id(true) else { return Ok(false) };
                 let index = project_index::kept(&id, || ProjectIndex::read_file(&files.open(0)?))?;
                 indexed.push((files, index, before));

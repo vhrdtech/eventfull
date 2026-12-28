@@ -32,7 +32,7 @@
 
 use std::collections::VecDeque;
 use std::ops::{Deref, Range};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use eventfull_core::TrackId;
 use ww_tape::{BlockKind, KeptFacts};
@@ -41,7 +41,7 @@ use super::directory::{Entry, Failed, Tally};
 use super::{ChainReader, ChunkRef, Damage, Held};
 use crate::error::StoreError;
 use crate::sources::PieceSources;
-use crate::sync::Guarded;
+use crate::sync::Mutex;
 use crate::verdicts::{Answer, Cell, CellCounts, TrackVerdicts, Verdict, VerdictCell};
 
 /// Chunks held whole that one page of a series directory stands for.
@@ -290,6 +290,7 @@ impl PagedDir {
         pruned: bool,
         dropped: u64,
     ) -> Self {
+        let marks = verdicts.marks();
         let mut d = Self {
             verdicts,
             pages,
@@ -306,7 +307,7 @@ impl PagedDir {
             held_stamp: 0,
             bad_pages: 0,
             failed: None,
-            opened: Mutex::default(),
+            opened: Mutex::new(marks.lock("run.pages_opened"), Default::default()),
             kept: None,
         };
         let mut end = 0;

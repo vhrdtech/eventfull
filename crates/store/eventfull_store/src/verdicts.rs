@@ -62,14 +62,15 @@
 //! moves it, so a bad one marks both bad, and the good one is read around too.
 
 use crate::files::{FileId, FileStat, FileSystem, StoreFiles};
+use crate::marks::Marks;
 use crate::read::group_sums::{ChunkSums, GroupSums};
-use crate::sync::{Guarded, Shared};
+use crate::sync::{Mutex, RwLock};
 use std::collections::{BTreeMap, VecDeque};
 use std::num::NonZeroU32;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::sync::{Arc, Weak};
 
 use eventfull_core::{ChunkVerdictKind, ChunkVerdictRecord, RunId, TrackId};
 use ww_tape::TileCoords;
@@ -345,7 +346,7 @@ struct Root {
 /// project: once the path names another file or none, the next open of a project drops it. One of files that are not the
 /// file system's stays while something holds those files.
 // spirit-level: allow(static-interior-mutability) verdicts are shared by every store and reader of a project in the process
-static ROOTS: Mutex<BTreeMap<RootKey, Root>> = Mutex::new(BTreeMap::new());
+static ROOTS: Mutex<BTreeMap<RootKey, Root>> = Mutex::new(Marks::Off.lock("verdicts.files"), BTreeMap::new());
 
 /// The verdicts of a project file, see the [module docs](self).
 #[derive(Debug)]
@@ -363,11 +364,17 @@ static TABLES: AtomicU64 = AtomicU64::new(1);
 
 impl Default for VerdictTable {
     fn default() -> Self {
+        Self::with_marks(Marks::On)
+    }
+}
+
+impl VerdictTable {
+    fn with_marks(marks: Marks) -> Self {
         Self {
             id: TABLES.fetch_add(1, Ordering::Relaxed),
-            tracks: Mutex::default(),
-            chains: Mutex::default(),
-            sums: Arc::default(),
+            tracks: Mutex::new(marks.lock("verdicts.tracks"), Default::default()),
+            chains: Mutex::new(marks.lock("verdicts.chains"), Default::default()),
+            sums: Arc::new(GroupSums::new(marks)),
         }
     }
 }
@@ -376,6 +383,16 @@ impl VerdictTable {
     /// The table's number in the process, never 0.
     pub(crate) fn id(&self) -> u64 {
         self.id
+    }
+
+    /// [Self::new] for a store with `marks`.
+    pub(crate) fn marking(marks: Marks) -> Arc<Self> {
+        Arc::new(Self::with_marks(marks))
+    }
+
+    /// Whether the store the table is of marks its operations.
+    pub(crate) fn marks(&self) -> Marks {
+        self.tracks.marks()
     }
 
     /// A table of its own, for readers outside any project: pieces given as bytes, salvaging readers.
@@ -387,15 +404,16 @@ impl VerdictTable {
     /// first ask. A file that can't be looked at (gone, no access) gets a table of its own: its readers can read
     /// nothing there to share.
     pub fn of_project(root: &Path) -> Arc<Self> {
-        Self::of_project_in(&FileSystem::shared(), root)
+        Self::of_project_in(&FileSystem::shared(), root, Marks::On)
     }
 
-    /// [Self::of_project] of project file `root` of `files`.
-    pub(crate) fn of_project_in(files: &Arc<dyn StoreFiles>, root: &Path) -> Arc<Self> {
+    /// [Self::of_project] of project file `root` of `files`, for a store with `marks`: a table that is there keeps those
+    /// it was made with.
+    pub(crate) fn of_project_in(files: &Arc<dyn StoreFiles>, root: &Path, marks: Marks) -> Arc<Self> {
         let Ok(key) = RootKey::of(&**files, root) else {
-            return Self::new();
+            return Self::marking(marks);
         };
-        let lock = || ROOTS.held("no panic holds the roots' tables");
+        let lock = || ROOTS.held_for(marks, "no panic holds the roots' tables");
         let known: Vec<_> = lock().iter().map(|(k, r)| (k.clone(), r.path.clone(), r.files.clone())).collect();
         // looked at without the lock: a root whose path names another folder now, or none, is gone
         let is_gone = |k: &RootKey, path: &Path, of: Option<Weak<dyn StoreFiles>>| match of {
@@ -413,7 +431,7 @@ impl VerdictTable {
         let root = roots.entry(key).or_insert_with(|| Root {
             path: root.to_path_buf(),
             files: (!files.is_file_system()).then(|| Arc::downgrade(files)),
-            table: Self::new(),
+            table: Self::marking(marks),
         });
         Arc::clone(&root.table)
     }
@@ -491,7 +509,7 @@ impl VerdictTable {
             Arc::new(TrackVerdicts {
                 key,
                 sums: Arc::clone(&self.sums),
-                arena: RwLock::default(),
+                arena: RwLock::new(self.marks().lock("verdicts.track"), Default::default()),
                 bad: AtomicU32::new(0),
                 changes: AtomicU64::new(0),
             })
@@ -842,6 +860,11 @@ impl Arena {
 }
 
 impl TrackVerdicts {
+    /// Whether the store the track is of marks its operations.
+    pub(crate) fn marks(&self) -> Marks {
+        self.arena.marks()
+    }
+
     /// The sums kept of the blocks of 128 items of the chunk with cell `cell`, made for first item `first_item`.
     pub(crate) fn group_sums(&self, cell: u32, first_item: u64) -> Option<Arc<ChunkSums>> {
         self.sums.get(self.key, cell, first_item)
@@ -1068,6 +1091,8 @@ impl Summing {
 
 /// Where a read finds and moves a chunk's verdict.
 pub(crate) trait VerdictCell {
+    /// Whether the store the chunk is of marks its operations.
+    fn marks(&self) -> Marks;
     fn get(&self) -> Verdict;
     /// Move the verdict forward to `v`; one past it stays.
     fn advance(&self, v: Verdict);
@@ -1095,6 +1120,10 @@ impl Cell {
 }
 
 impl VerdictCell for Cell {
+    fn marks(&self) -> Marks {
+        self.track.marks()
+    }
+
     fn get(&self) -> Verdict {
         self.cells.get(self.c as usize % CELLS)
     }

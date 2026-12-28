@@ -10,7 +10,6 @@ use crate::CloseAs;
 use crate::project::unit_projects::Alone;
 use crate::read::ChunkRef;
 use crate::read::directory::{Directory, Verdict};
-use crate::sync::Guarded;
 use crate::{ChainReader, PieceBytes, PieceFiles, ReadMode, RunOptions, TrackOwner};
 
 /// The project file under `root`.
@@ -330,7 +329,7 @@ fn without_leaf_nodes_only_damage_in_the_range_fails_an_overview() {
 fn zoomed_in_an_overview_reads_only_the_ranges_chunks() {
     let root = tempfile::tempdir().expect("scratch");
     let r = run_with(root.path(), 300, 6000);
-    let fetched = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let fetched = crate::sync::Mutex::new(crate::marks::Marks::On.lock("test"), std::collections::BTreeSet::new());
     let reads = fetched_by(&r, |i, copy, own| {
         fetched.held("no panic holds it").insert(i);
         own(i, copy)
@@ -835,7 +834,7 @@ fn count_and_node_read_only_the_end_chunks() {
     for chunk in [256u32, 3000] {
         let root = tempfile::tempdir().expect("scratch");
         let r = run_with(root.path(), chunk, ITEMS.cast_signed());
-        let fetched = std::sync::Mutex::new(std::collections::BTreeSet::new());
+        let fetched = crate::sync::Mutex::new(crate::marks::Marks::On.lock("test"), std::collections::BTreeSet::new());
         let took = || std::mem::take(&mut *fetched.held("no panic holds it"));
         let reads = |checks| {
             fetched_by(&r, |i, copy, own| {

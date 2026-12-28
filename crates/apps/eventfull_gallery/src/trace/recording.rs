@@ -1,14 +1,14 @@
 //! The trace as logweaver's writer records it: the process's marks, drained on a thread of their own into a run of a
 //! store in memory.
 //!
-//! The drain's thread leaves no marks, and neither does the panel over the store: the trace never traces itself.
+//! The drain's thread leaves no marks, and neither do the panel over the store and the store itself: the trace never traces itself.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use egui::Context;
-use eventfull_store::{CloseAs, MemoryBound, RunOptions, Store, StoreOptions};
+use eventfull_store::{CloseAs, Marks, MemoryBound, ProjectOptions, RunOptions, Store, StoreOptions};
 use eventfull_time::Tick;
 use eventfull_timeline::trace_panel::{Trace, TracePanel};
 use eventfull_view::decode::Decoders;
@@ -113,7 +113,9 @@ impl Recording {
     /// The calling thread is the one that draws the gallery's frames.
     pub(super) fn start(settings: &Settings, ctx: &Context) -> Result<(Self, TracePanel), String> {
         let bound = settings.trace_bound()?;
-        let store = Arc::new(Store::memory(StoreOptions::new(own_project()), bound).map_err(|e| causes(&e))?);
+        // the trace's own writes and reads are no part of what it shows
+        let project = ProjectOptions { marks: Marks::Off, ..own_project() };
+        let store = Arc::new(Store::memory(StoreOptions::new(project), bound).map_err(|e| causes(&e))?);
         let started = host_tick();
         let writing = logweaver::Settings { seal_every: SEAL_EVERY, ..logweaver::Settings::default() };
         let options = RunOptions { lineage: None, ..RunOptions::live() };

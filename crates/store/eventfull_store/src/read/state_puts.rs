@@ -20,6 +20,7 @@
 //! puts a refresh adds after the last in chain order, in shared segments ([PutList], [Placed]): a refresh costs the
 //! puts it added and the items whose place they changed. Any other change of the puts makes them again.
 
+use super::shared_pages::read_entries;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::{Arc, MutexGuard};
@@ -36,7 +37,6 @@ use super::state_ordinals::{ClusterItems, StateClusters};
 use super::{ChainReader, Damage, EventItem, StateAt, StateValue, source_err, state_number};
 use crate::error::StoreError;
 use crate::sources::PieceSources;
-use crate::sync::Guarded;
 
 /// Bytes of the blocks of puts a reader keeps decoded, the least recently used let go past it.
 pub(crate) const STATE_BLOCKS_BYTES_MAX: usize = 4 << 20;
@@ -914,7 +914,7 @@ impl<P: PieceSources> ChainReader<P> {
         }
         let page = pp.pages.get(k).expect("k names a page of the piece");
         let info = self.piece_info(pp.piece).expect("a paged piece is a piece of this reader");
-        let entries = match page.read_entries(src, info) {
+        let entries = match read_entries(src, info, page, self.marks()) {
             Ok(entries) => Arc::new(entries),
             // the source failing is no fact of the page: the next read reads it again
             Err(ReadError::Source(e)) => return Err(source_err(e)),

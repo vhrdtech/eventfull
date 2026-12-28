@@ -83,6 +83,7 @@ impl EventReads<'_> {
             if !held && let Some(t) = self.prefix_times(c)? {
                 let t = Arc::new(t);
                 if let Some((cache, key)) = kept {
+                    cache.missed();
                     cache.keep_times((self.track, key), Arc::clone(&t));
                 }
                 return Ok(Timed::Apart(t));
@@ -120,7 +121,8 @@ impl EventReads<'_> {
         fetch(n, &mut buf)?;
         self.parses.fetch_add(1, Ordering::Relaxed);
         self.bytes_read.fetch_add(n as u64, Ordering::Relaxed);
-        let times = ChunkTimes::from_prefix(&buf).filter(|t| head_matches(&t.head(), self.track, e) && t.times().len() as u64 == e.count);
+        let times = ChunkTimes::from_prefix(&buf, c.marks())
+            .filter(|t| head_matches(&t.head(), self.track, e) && t.times().len() as u64 == e.count);
         if let Some(t) = &times {
             c.advance(Verdict::TimesIntact);
             // the first read of a chunk keeps its sums of 128 items apart, as a body's first parse does

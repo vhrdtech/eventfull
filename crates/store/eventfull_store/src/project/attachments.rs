@@ -12,7 +12,7 @@
 //! ([super::blob_parts]).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use eventfull_core::{
     Actor, BLOB_LANES_MAX, BlobRef, CallOwned, ContentHash, DropBlobsOwned, EntryRef, EntryTrack, ItemEditOwned, StoredBlob,
@@ -29,10 +29,11 @@ use crate::attachments::AttachmentLimits;
 use crate::describe::store_key;
 use crate::error::{Refused, StoreError};
 use crate::live::FolderPieces;
+use crate::marks::Marks;
 use crate::read::read_err;
 use crate::sink::{RunTapes, SinkError};
-use crate::sources::{FolderChain, PieceSources, ProjectPieces, default_open_files, open_files_over};
-use crate::sync::Guarded;
+use crate::sources::{FolderChain, PieceSources, ProjectPieces};
+use crate::sync::Mutex;
 
 /// Name of the project's attachments tracks.
 pub const ATTACHMENTS_TRACK: &str = "attachments";
@@ -197,7 +198,7 @@ impl NamedParts {
 
 /// The puts in parts under way. Each has a number of its own: a compact gives the part numbers of a put it let go of to
 /// the next one, while the first still waits to be ended.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct OpenPuts(Mutex<UnderWay>);
 
 #[derive(Debug, Default)]
@@ -217,6 +218,11 @@ struct PutAt {
 }
 
 impl OpenPuts {
+    /// Those of a project with `marks`: none yet.
+    pub(super) fn new(marks: Marks) -> Self {
+        Self(Mutex::new(marks.lock("project.puts"), UnderWay::default()))
+    }
+
     fn held(&self) -> std::sync::MutexGuard<'_, UnderWay> {
         self.0.held("no panic holds the puts under way")
     }
@@ -635,8 +641,8 @@ impl ProjectInner {
     /// The project's pieces as they are now.
     pub(super) fn pieces(&self) -> Result<ProjectPieces, StoreError> {
         match &self.home {
-            Home::File(path) => pieces_through(path, open_files_over(&self.files)),
-            Home::Pieces(folder) => pieces_through(folder.dir(), open_files_over(&self.files)),
+            Home::File(path) => pieces_through(path, self.open_files()),
+            Home::Pieces(folder) => pieces_through(folder.dir(), self.open_files()),
             Home::Memory { ring, .. } => {
                 let tapes = ring.held("no panic holds the memory project's pieces").tapes.clone();
                 super::bytes::entry_chain(&tapes).map(ProjectPieces::Memory)
@@ -670,7 +676,7 @@ impl ProjectInner {
         mux.flush().map_err(StoreError::Mux)?;
         let mut w = self.lock();
         let parts_in = |seqs| {
-            let chain = FolderChain::within(folder.dir().to_path_buf(), default_open_files(), None, seqs)?;
+            let chain = FolderChain::within(folder.dir().to_path_buf(), self.open_files(), None, seqs)?;
             Parts::of(&ProjectPieces::Folder(chain))
         };
         if let Some(last) = seq.checked_sub(1).filter(|_| !self.puts.is_empty()) {

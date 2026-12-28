@@ -3,6 +3,7 @@
 //! [Inner::names_and_says] alone decides when names are made again. A view asks on the thread that draws, each frame: a
 //! run being written that defines a clock more changes the names of that clock alone ([ClockNames::with_clocks]).
 
+use logweaver_marks::span;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
@@ -206,6 +207,8 @@ impl Inner {
     /// Make the names as of now, on the thread that opens the project, reads on in it or changes a run: a view asks for them
     /// as it is drawn, and then finds them made. Called with no lock of any store held.
     pub(crate) fn make_clock_names(&self) {
+        let _hushed = self.marks().hush();
+        let _marked = self.marks().span(|| span!("store.clocks.name"));
         self.names_and_says();
     }
 

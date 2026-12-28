@@ -22,8 +22,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::ops::Range;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
 
 use eventfull_core::{ChainRef, RunId, TrackId};
 use eventfull_time::{Tick, TickSpan};
@@ -42,9 +42,10 @@ use crate::files::away::whole;
 use crate::files::{FileSystem, StoreFiles};
 use crate::live::{ChunkCache, ChunkKey, Dropped, OpenChunk};
 use crate::livelog::{LIVE_LOG_TRACK, LogReader, LogStep, LoggedBlocks};
+use crate::marks::Marks;
 use crate::open_series::OpenSeries;
 use crate::relations::StoredValues;
-use crate::sync::Guarded;
+use crate::sync::Mutex;
 use crate::verdicts::VerdictTable;
 use known::KnownDefinitions;
 
@@ -612,6 +613,8 @@ impl<P: PieceSources> ChainReader<P> {
     ) -> Result<Self, StoreError> {
         let first = sources.first();
         let place = sources.place();
+        // the table a store gives brings the store's own ([Self::with_verdicts])
+        let marks = Marks::On;
         let mut r = Self {
             sources,
             mode,
@@ -623,12 +626,12 @@ impl<P: PieceSources> ChainReader<P> {
             chunks: BTreeMap::new(),
             summaries: BTreeMap::new(),
             paged: BTreeMap::new(),
-            page_cache: Mutex::default(),
+            page_cache: Mutex::new(marks.lock("run.page_cache"), Default::default()),
             shared_pages: BTreeMap::new(),
-            range_scratch: Mutex::default(),
-            late_damage: Mutex::default(),
+            range_scratch: Mutex::new(marks.lock("run.range_scratch"), Default::default()),
+            late_damage: Mutex::new(marks.lock("run.late_damage"), Default::default()),
             twice: BTreeMap::new(),
-            bad_pages: Mutex::default(),
+            bad_pages: Mutex::new(marks.lock("run.bad_pages"), Default::default()),
             records: BTreeMap::new(),
             puts: state_puts::StatePuts::default(),
             entry_order: Vec::new(),
@@ -640,23 +643,23 @@ impl<P: PieceSources> ChainReader<P> {
             attributed: BTreeSet::new(),
             named_end: BTreeMap::new(),
             unread: Vec::new(),
-            timelines: Mutex::default(),
+            timelines: Mutex::new(marks.lock("run.timelines"), Default::default()),
             unstated: AtomicBool::new(false),
-            directories: Mutex::default(),
-            state_reads: Mutex::default(),
+            directories: Mutex::new(marks.lock("run.directories"), Default::default()),
+            state_reads: Mutex::new(marks.lock("run.state_reads"), Default::default()),
             state_gaps: BTreeMap::new(),
-            paged_dirs: Mutex::default(),
-            event_nodes: Mutex::default(),
-            grids: Mutex::default(),
-            series_blocks: Mutex::default(),
-            tails: Mutex::default(),
-            summary_bytes: Mutex::default(),
+            paged_dirs: Mutex::new(marks.lock("run.paged_dirs"), Default::default()),
+            event_nodes: Mutex::new(marks.lock("run.event_nodes"), Default::default()),
+            grids: Mutex::new(marks.lock("run.grids"), Default::default()),
+            series_blocks: Mutex::new(marks.lock("run.series_blocks"), Default::default()),
+            tails: Mutex::new(marks.lock("run.tails"), Default::default()),
+            summary_bytes: Mutex::new(marks.lock("run.summary_bytes"), Default::default()),
             work: work::WorkCounts::default(),
             verdicts: VerdictTable::new(),
             run: RunId { record: [0; 16], nonce: 0 },
             generation: 0,
             cache: None,
-            relation_bounds: Mutex::default(),
+            relation_bounds: Mutex::new(marks.lock("run.relation_bounds"), Default::default()),
             walk: None,
             open: BTreeMap::new(),
             unreported: BTreeSet::new(),
@@ -1024,13 +1027,18 @@ impl<P: PieceSources> ChainReader<P> {
         self
     }
 
+    /// Whether the store the reader is of marks its operations.
+    pub(crate) fn marks(&self) -> Marks {
+        self.verdicts.marks()
+    }
+
     /// The chain read as a pruned track's head: each chunk's verdict is [Pruned](crate::verdicts::Verdict::Pruned)
     /// from its directory's making on, so no read asks for a payload.
     pub(crate) fn into_pruned(mut self) -> Self {
         self.pruned = true;
-        self.directories = Mutex::default();
-        self.paged_dirs = Mutex::default();
-        self.event_nodes = Mutex::default();
+        self.directories = Mutex::new(self.marks().lock("run.directories"), Default::default());
+        self.paged_dirs = Mutex::new(self.marks().lock("run.paged_dirs"), Default::default());
+        self.event_nodes = Mutex::new(self.marks().lock("run.event_nodes"), Default::default());
         self
     }
 
@@ -1047,9 +1055,9 @@ impl<P: PieceSources> ChainReader<P> {
         self.verdicts = table;
         self.run = run;
         self.generation = generation;
-        self.directories = Mutex::default();
-        self.paged_dirs = Mutex::default();
-        self.event_nodes = Mutex::default();
+        self.directories = Mutex::new(self.marks().lock("run.directories"), Default::default());
+        self.paged_dirs = Mutex::new(self.marks().lock("run.paged_dirs"), Default::default());
+        self.event_nodes = Mutex::new(self.marks().lock("run.event_nodes"), Default::default());
         self
     }
 
@@ -1764,8 +1772,8 @@ impl<P: PieceSources> ChainReader<P> {
             return Ok(Fetched::Bad);
         };
         let parsed = match self.chunk_block(&other)? {
-            Fetched::Bytes(bytes) => ParsedChunk::parse(bytes, false),
-            Fetched::InPiece(piece, at) => ParsedChunk::parse_in(piece, at, false),
+            Fetched::Bytes(bytes) => ParsedChunk::parse(bytes, (false, self.marks())),
+            Fetched::InPiece(piece, at) => ParsedChunk::parse_in(piece, at, (false, self.marks())),
             Fetched::Parsed(_) | Fetched::Bad => None,
         };
         let read = parsed.filter(|p| p.is_intact() && check::matches(p, track, &self.entry(&other), None));
@@ -1993,9 +2001,9 @@ fn read_samples<T: Sample>(
     span: (u64, u64),
     out: &mut Vec<T>,
 ) -> Result<Option<bool>, StoreError> {
-    let t = crate::read_times::Timer::start();
+    let t = crate::read_times::Timer::parse(chunk.marks());
     let read = read_samples_untimed(chunk, mode, shape, span, out);
-    t.parse();
+    t.parsed(span.1);
     read
 }
 
@@ -2419,7 +2427,7 @@ where
         .collect();
     pages.sort_by_key(|p| p.row.first_item.get());
     for page in pages {
-        let entries = match page.read_entries(src, info) {
+        let entries = match shared_pages::read_entries(src, info, page, Marks::On) {
             Ok(entries) => entries,
             Err(ww_tape::ReadError::Source(e)) => return Err(source_err(e)),
             Err(_) => return Ok(()),
@@ -2490,7 +2498,7 @@ where
     }
     let mut damaged: BTreeSet<u64> = bad.iter().copied().collect();
     for page in found.pages.puts.iter().filter(|p| described.reads(p.key.state_track)) {
-        let entries = match page.read_entries(src, info) {
+        let entries = match shared_pages::read_entries(src, info, page, Marks::On) {
             Ok(entries) => entries,
             Err(ww_tape::ReadError::Source(e)) => return Err(source_err(e)),
             Err(_) => {
@@ -2755,6 +2763,11 @@ fn tells_whole(d: &Described, told: &Described, track: TrackId) -> bool {
 }
 
 impl RunReader {
+    /// Whether the store the reader is of marks its operations.
+    pub(crate) fn marks(&self) -> Marks {
+        self.events.marks()
+    }
+
     /// Read run `run` of the project file at `path`, at most [OPEN_FILES_MAX](crate::OPEN_FILES_MAX) files open at
     /// once. A [ReadMode::Prefix] reader keeps its chunks' verdicts in the project's table, which its stores share; a
     /// [ReadMode::Salvage] reader, which takes its entries from the blocks, in a table of its own.
@@ -2765,7 +2778,7 @@ impl RunReader {
     /// [Self::open] of the project file at `path` of `files`.
     pub(crate) fn open_in(files: &Arc<dyn StoreFiles>, path: &std::path::Path, run: RunId, mode: ReadMode) -> Result<Self, StoreError> {
         let verdicts = match mode {
-            ReadMode::Prefix => VerdictTable::of_project_in(files, path),
+            ReadMode::Prefix => VerdictTable::of_project_in(files, path, Marks::On),
             ReadMode::Salvage => VerdictTable::new(),
         };
         let open = crate::sources::open_files_over(files);
@@ -2982,9 +2995,13 @@ impl RunReader {
             let name = std::ffi::OsString::from(format!("memory {:016x}", track.0));
             let generation = self.events.verdicts.generation(run, &name, Vec::new());
             let place = crate::sources::ChainPlace { run, chain: track.0, files: self.events.verdicts.id() };
-            let tapes = crate::sink::MemTapes::new(tapes);
-            let opened = crate::sources::MemoryChain::new(tapes, place, crate::sources::default_open_files())
-                .and_then(|m| ChainReader::open_as(ProjectPieces::Memory(m), ReadMode::Prefix, TrackOwner::Of(run.to_tape())));
+            let tapes = crate::sink::MemTapes::new(tapes, self.marks());
+            let opened = crate::sources::MemoryChain::new(
+                tapes,
+                place,
+                OpenFiles::marking(crate::files::FileSystem::shared(), crate::sources::OPEN_FILES_MAX, self.marks()),
+            )
+            .and_then(|m| ChainReader::open_as(ProjectPieces::Memory(m), ReadMode::Prefix, TrackOwner::Of(run.to_tape())));
             match opened {
                 Ok(r) => {
                     let r = r

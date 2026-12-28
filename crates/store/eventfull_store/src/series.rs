@@ -10,7 +10,7 @@
 //! ([FlagRuns](ww_tape::FlagRuns)), and into the summaries. A chunk without a flagged frame has no such column.
 
 use std::any::Any;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use ww_tape::chunk::{ColumnKind, ColumnSpec};
 use ww_tape::flag_runs::FlagRunsBuilder;
@@ -20,12 +20,13 @@ use ww_tape_summary::{BuildError, Scalar, SeriesStart, SeriesSummaries, SeriesSu
 
 use ww_tape_mux::Leaves;
 
+use crate::marks::Marks;
 use crate::project::run::TrackOut;
 use crate::sink::Out;
 
 use crate::error::{CodecError, StoreError};
 use crate::open_series::{AnyFrames, FlagEnds, Frames};
-use crate::sync::Guarded;
+use crate::sync::Mutex;
 
 /// A summary builder of one stretch of a series.
 trait Summarizer<T>: Send {
@@ -385,11 +386,11 @@ impl<T: Sample + Send + Sync + 'static> AnySummaries for SeriesSums<T> {
 pub(crate) fn series_buf(
     shape: SampleShape,
     spec: Option<SeriesSummarySpec>,
-    block_bytes: u32,
+    (block_bytes, marks): (u32, Marks),
 ) -> Option<(Box<dyn AnyOpen>, Box<dyn AnySummaries>)> {
     fn of<T: Sample + Send + Sync + 'static>(
         shape: SampleShape,
-        (spec, block_bytes): (Option<SeriesSummarySpec>, u32),
+        (spec, block_bytes, marks): (Option<SeriesSummarySpec>, u32, Marks),
         (make, leaves): (MakeSummaries<T>, MakeLeaves<T>),
     ) -> Option<(Box<dyn AnyOpen>, Box<dyn AnySummaries>)> {
         let lanes = usize::try_from(shape.lanes()?).ok().filter(|l| *l > 0)?;
@@ -397,7 +398,7 @@ pub(crate) fn series_buf(
             Box::new(SeriesOpen::<T> {
                 shape,
                 lanes,
-                open: Arc::new(Mutex::new(Frames::new(shape, lanes))),
+                open: Arc::new(Mutex::new(marks.lock("series.open"), Frames::new(shape, lanes))),
                 sealing: Vec::new(),
                 sealing_flags: FlagEnds::default(),
                 column: Vec::new(),
@@ -408,17 +409,17 @@ pub(crate) fn series_buf(
         ))
     }
     match shape.element.scalar() {
-        SampleScalar::I8 => of::<i8>(shape, (spec, block_bytes), (summaries_of::<i8>, leaves_of::<i8>)),
-        SampleScalar::I16 => of::<i16>(shape, (spec, block_bytes), (summaries_of::<i16>, leaves_of::<i16>)),
-        SampleScalar::I32 => of::<i32>(shape, (spec, block_bytes), (summaries_of::<i32>, leaves_of::<i32>)),
-        SampleScalar::I64 => of::<i64>(shape, (spec, block_bytes), (summaries_of::<i64>, leaves_of::<i64>)),
-        SampleScalar::U8 => of::<u8>(shape, (spec, block_bytes), (summaries_of::<u8>, leaves_of::<u8>)),
-        SampleScalar::U16 => of::<u16>(shape, (spec, block_bytes), (summaries_of::<u16>, leaves_of::<u16>)),
-        SampleScalar::U32 => of::<u32>(shape, (spec, block_bytes), (summaries_of::<u32>, leaves_of::<u32>)),
-        SampleScalar::U64 => of::<u64>(shape, (spec, block_bytes), (summaries_of::<u64>, leaves_of::<u64>)),
-        SampleScalar::F32 => of::<f32>(shape, (spec, block_bytes), (summaries_of::<f32>, leaves_of::<f32>)),
-        SampleScalar::F64 => of::<f64>(shape, (spec, block_bytes), (summaries_of::<f64>, leaves_of::<f64>)),
-        SampleScalar::Bool => of::<bool>(shape, (spec, block_bytes), (summaries_of::<bool>, leaves_of::<bool>)),
+        SampleScalar::I8 => of::<i8>(shape, (spec, block_bytes, marks), (summaries_of::<i8>, leaves_of::<i8>)),
+        SampleScalar::I16 => of::<i16>(shape, (spec, block_bytes, marks), (summaries_of::<i16>, leaves_of::<i16>)),
+        SampleScalar::I32 => of::<i32>(shape, (spec, block_bytes, marks), (summaries_of::<i32>, leaves_of::<i32>)),
+        SampleScalar::I64 => of::<i64>(shape, (spec, block_bytes, marks), (summaries_of::<i64>, leaves_of::<i64>)),
+        SampleScalar::U8 => of::<u8>(shape, (spec, block_bytes, marks), (summaries_of::<u8>, leaves_of::<u8>)),
+        SampleScalar::U16 => of::<u16>(shape, (spec, block_bytes, marks), (summaries_of::<u16>, leaves_of::<u16>)),
+        SampleScalar::U32 => of::<u32>(shape, (spec, block_bytes, marks), (summaries_of::<u32>, leaves_of::<u32>)),
+        SampleScalar::U64 => of::<u64>(shape, (spec, block_bytes, marks), (summaries_of::<u64>, leaves_of::<u64>)),
+        SampleScalar::F32 => of::<f32>(shape, (spec, block_bytes, marks), (summaries_of::<f32>, leaves_of::<f32>)),
+        SampleScalar::F64 => of::<f64>(shape, (spec, block_bytes, marks), (summaries_of::<f64>, leaves_of::<f64>)),
+        SampleScalar::Bool => of::<bool>(shape, (spec, block_bytes, marks), (summaries_of::<bool>, leaves_of::<bool>)),
     }
 }
 
@@ -487,7 +488,7 @@ mod tests {
             let mut open = SeriesOpen::<T> {
                 shape,
                 lanes,
-                open: Arc::new(Mutex::new(Frames::new(shape, lanes))),
+                open: Arc::new(Mutex::new(Marks::On.lock("series.open"), Frames::new(shape, lanes))),
                 sealing: Vec::new(),
                 sealing_flags: FlagEnds::default(),
                 column: vec![fill; 1 << 20],

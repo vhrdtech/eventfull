@@ -111,8 +111,8 @@ pub(crate) fn read_checked(
     let mut salvaged = None;
     for copy in [Copy::Any, Copy::Fresh] {
         let p = match fetch(copy)? {
-            Fetched::Bytes(bytes) => ParsedChunk::parse(bytes, salvage).map(Arc::new),
-            Fetched::InPiece(piece, at) => ParsedChunk::parse_in(piece, at, salvage).map(Arc::new),
+            Fetched::Bytes(bytes) => ParsedChunk::parse(bytes, (salvage, verdict.marks())).map(Arc::new),
+            Fetched::InPiece(piece, at) => ParsedChunk::parse_in(piece, at, (salvage, verdict.marks())).map(Arc::new),
             Fetched::Parsed(p) => Some(p),
             Fetched::Bad => None,
         };
@@ -181,7 +181,7 @@ mod tests {
         let id = BlockId::new(SessionTag::writable(1), 0);
         let len = ww_tape::chunk::write_chunk(&mut buf, id, &head, &[(spec, &column[..])], 0).expect("a chunk");
         buf.truncate(len);
-        ParsedChunk::parse(Arc::from(buf), false).expect("it parses")
+        ParsedChunk::parse(Arc::from(buf), (false, crate::marks::Marks::On)).expect("it parses")
     }
 
     /// A series chunk is the entry's only with a samples column: a block whose head says all the entry says but whose
