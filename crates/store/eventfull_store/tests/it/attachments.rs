@@ -384,7 +384,7 @@ fn copies(path: &Path, needle: &[u8]) -> usize {
 fn a_compact_after_a_gather_keeps_what_an_undo_needs() {
     let dir = tempfile::tempdir().expect("scratch");
     let path = project_path(dir.path());
-    let gather = eventfull_store::GatherOptions { bytes_min: Bytes::new(0), times_min: 0 };
+    let gather = eventfull_store::GatherOptions { bytes_min: Bytes::new(0), times_min: 0, ..Default::default() };
     let project = ProjectOptions { gather, ..ProjectOptions::deterministic() };
     let options = StoreOptions { project, ..StoreOptions::deterministic() };
     let store = Store::open(&path, options.clone()).expect("open");

@@ -305,6 +305,9 @@ pub struct ChainReader<P: PieceSources> {
     range_scratch: Mutex<chunk_list::RangeScratch>,
     /// Pages whose entries didn't read when a read needed them
     late_damage: Mutex<Vec<Damage>>,
+    /// The first place of each chunk held whole that the file holds twice, by track id and first item: the second is
+    /// read ([one_per_first_item]), this one where that fails
+    twice: BTreeMap<(u64, u64), ChunkRef>,
     /// The pages of tracks' chunks among them, by (track id, piece number, page)
     bad_pages: Mutex<BTreeSet<chunk_list::PageKey>>,
     /// Records of every track by number, as (tick, item), in the order found: record blocks of data; the puts of
@@ -624,6 +627,7 @@ impl<P: PieceSources> ChainReader<P> {
             shared_pages: BTreeMap::new(),
             range_scratch: Mutex::default(),
             late_damage: Mutex::default(),
+            twice: BTreeMap::new(),
             bad_pages: Mutex::default(),
             records: BTreeMap::new(),
             puts: state_puts::StatePuts::default(),
@@ -751,11 +755,14 @@ impl<P: PieceSources> ChainReader<P> {
             return Err(StoreError::Refused(refused));
         }
         Arc::make_mut(&mut r.described).pack();
-        for list in r.chunks.values_mut() {
+        let twice = &mut r.twice;
+        for (track, list) in &mut r.chunks {
             let mut v = std::mem::take(list).into_vec();
             v.sort_by_key(|c| c.first_item);
             // the same chunk found twice: the one written again last is read (a gather's), else the first one stays
-            one_per_first_item(&mut v);
+            one_per_first_item(&mut v, |first| {
+                twice.entry((*track, first.first_item)).or_insert(first);
+            });
             *list = Held::from(v);
         }
         for list in r.summaries.values_mut() {
@@ -1236,7 +1243,10 @@ impl<P: PieceSources> ChainReader<P> {
             None => (last.map_or_else(|| dropped.map_or(0, |(end, _)| end), |c| c.end_item()), OpenChunk::default()),
         };
         // the bytes read are the backing's own: a fresh copy is another read of them
-        let fetch: events::Fetch<'_, ChunkRef> = Box::new(move |c, _copy, _keep| self.chunk_block(&c));
+        let fetch: events::Fetch<'_, ChunkRef> = Box::new(move |c, copy, _keep| match copy {
+            Copy::Other | Copy::OtherToo => self.other_block(track, &c, copy),
+            Copy::Any | Copy::Fresh | Copy::Backing => self.chunk_block(&c),
+        });
         let prefix: events::FetchPrefix<'_, ChunkRef> = Box::new(move |c, n, buf| self.chunk_prefix(&c, n, buf));
         let mut access = Access::new(fetch).with_prefix(prefix);
         // the chunks parsed are kept in the reader's cache, shared with its other reads of the run
@@ -1745,6 +1755,50 @@ impl<P: PieceSources> ChainReader<P> {
         Ok(Fetched::Bytes(Arc::from(buf)))
     }
 
+    /// Chunk `c` of track `track` as the file holds it a second time ([Self::other_place]), read and held to its entry
+    /// there: [Fetched::Bad] where it is held once or the second one doesn't read. The damage of the one that failed
+    /// is noted among the reader's: `c`'s when the second reads in its place ([Copy::Other]), the second's when a verify
+    /// reads both ([Copy::OtherToo]).
+    fn other_block(&self, track: TrackId, c: &ChunkRef, copy: Copy) -> Result<Fetched, StoreError> {
+        let Some(other) = self.other_place(track, c)? else {
+            return Ok(Fetched::Bad);
+        };
+        let parsed = match self.chunk_block(&other)? {
+            Fetched::Bytes(bytes) => ParsedChunk::parse(bytes, false),
+            Fetched::InPiece(piece, at) => ParsedChunk::parse_in(piece, at, false),
+            Fetched::Parsed(_) | Fetched::Bad => None,
+        };
+        let read = parsed.filter(|p| p.is_intact() && check::matches(p, track, &self.entry(&other), None));
+        match (read, copy) {
+            (Some(p), Copy::Other) => {
+                self.page_failed(self.chunk_damage(c));
+                Ok(Fetched::Parsed(Arc::new(p)))
+            }
+            (Some(p), _) => Ok(Fetched::Parsed(Arc::new(p))),
+            (None, Copy::OtherToo) => {
+                self.page_failed(self.chunk_damage(&other));
+                Ok(Fetched::Bad)
+            }
+            (None, _) => Ok(Fetched::Bad),
+        }
+    }
+
+    /// Where the file holds chunk `c` of track `track` a second time: an entry of the track's that says all `c`'s
+    /// says, at another place (CORE-252). Looked for among the chunks an open found twice and in the pages whose rows
+    /// hold its first item; None for a chunk held once.
+    pub(crate) fn other_place(&self, track: TrackId, c: &ChunkRef) -> Result<Option<ChunkRef>, StoreError> {
+        let other = |o: &ChunkRef| o.is_again(c) && (o.piece, o.offset) != (c.piece, c.offset);
+        if let Some(o) = self.twice.get(&(track.0, c.first_item)).filter(|o| other(o)) {
+            return Ok(Some(*o));
+        }
+        let held = self.held_chunks(track);
+        let at = held.partition_point(|o| o.first_item < c.first_item);
+        if let Some(o) = held.get(at).filter(|o| other(o)) {
+            return Ok(Some(*o));
+        }
+        self.paged_other(track, c.first_item, &other)
+    }
+
     /// The block of chunk `c` read into `buf`: checked, or salvaged in [ReadMode::Salvage].
     fn read_block<'b>(&self, c: &ChunkRef, buf: &'b mut Vec<u8>) -> Result<ChunkBlock<'b>, StoreError> {
         self.chunk_bytes(c, buf)?;
@@ -1848,6 +1902,7 @@ impl<P: PieceSources> ChainReader<P> {
                     }
                 }
                 (Copy::Fresh, Some((cache, key))) => cache.forget(key),
+                (Copy::Other | Copy::OtherToo, _) => return self.other_block(track, c, copy),
                 _ => {}
             }
             self.chunk_block(c)
@@ -1892,6 +1947,10 @@ impl<P: PieceSources> ChainReader<P> {
                 }
                 Err(_) => cache.forget(&key),
             }
+        }
+        if keep == Keep::No && read.is_ok() {
+            // a verify reads a chunk the file holds twice at both places: the second one's damage is the reader's
+            let _second = self.other_block(track, c, Copy::OtherToo)?;
         }
         Ok(match read {
             Ok(good) => ChunkParsed::Read(good.chunk),
@@ -2005,19 +2064,20 @@ pub(crate) fn overlaps(start: i64, end: i64, range: Option<TickSpan>) -> bool {
 /// Keep one chunk per first item of `chunks`, which are in order of first item and of one first item in chain order:
 /// the first, or the last that is the first one written again ([ChunkRef::is_again]), which is read in its place. A
 /// chunk of the same first item that differs from the first is passed over, as damage leaves one.
-pub(crate) fn one_per_first_item(chunks: &mut Vec<ChunkRef>) {
+/// `first` is given each first one a later one is read for.
+pub(crate) fn one_per_first_item(chunks: &mut Vec<ChunkRef>, mut first: impl FnMut(ChunkRef)) {
     chunks.dedup_by(|later, kept| {
         if later.first_item != kept.first_item {
             return false;
         }
         if later.is_again(kept) {
-            *kept = *later;
+            first(core::mem::replace(kept, *later));
         }
         true
     });
 }
 
-fn chunk_ref(piece: usize, start: u64, e: &IndexEntry) -> ChunkRef {
+pub(crate) fn chunk_ref(piece: usize, start: u64, e: &IndexEntry) -> ChunkRef {
     ChunkRef {
         piece,
         offset: start + e.offset,

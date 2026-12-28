@@ -438,7 +438,11 @@ fn a_close_reads_nothing_whatever_runs_the_file_holds() {
 
 /// A gather that is due for nothing: only one asked for runs, and only where a run lacks its ends.
 fn asked_only() -> ProjectOptions {
-    let gather = GatherOptions { bytes_min: exact_units::Bytes::new(0), times_min: u32::MAX };
+    let gather = GatherOptions {
+        bytes_min: exact_units::Bytes::new(0),
+        times_min: u32::MAX,
+        ..Default::default()
+    };
     ProjectOptions { gather, ..ProjectOptions::deterministic() }
 }
 

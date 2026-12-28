@@ -52,6 +52,7 @@ pub use memory::{
     MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_CHUNK_BYTES_MAX, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld, MemoryKept, WhenFull,
 };
 pub use pieces::{PieceListed, TrimLeft, Trimmed};
+pub use together::FETCH_BLOCK_BYTES;
 
 /// Path of an entry in `eventfull_core`'s bundle: the item of the project track and of every facts track.
 pub const ENTRY_PATH: &str = "Entry";
@@ -284,6 +285,8 @@ struct Written {
     only_in_streams: stream_tracks::OnlyInStreams,
     /// The closed runs a gather of this open looked at for where their tracks end: not read for it again
     ends_looked: BTreeSet<eventfull_core::RunId>,
+    /// The closed runs whose events tracks a gather looked at for scattered ones since the open ([together])
+    together_looked: BTreeSet<eventfull_core::RunId>,
     /// What is known of the entries before the slots the model started from
     history: history::History,
 }
@@ -1097,6 +1100,7 @@ impl ProjectInner {
                 tail: gather::Tail::default(),
                 only_in_streams: stream_tracks::OnlyInStreams::new(),
                 ends_looked: BTreeSet::new(),
+                together_looked: BTreeSet::new(),
                 history: history::History::default(),
             }),
             reading_history: Mutex::default(),
@@ -1270,6 +1274,7 @@ impl ProjectInner {
                 tail: gather::Tail::default(),
                 only_in_streams: stream_tracks::OnlyInStreams::new(),
                 ends_looked: BTreeSet::new(),
+                together_looked: BTreeSet::new(),
                 history: history::History::default(),
             }),
             reading_history: Mutex::default(),
@@ -2754,6 +2759,7 @@ mod gather;
 mod held;
 mod history;
 pub mod hook;
+mod together;
 pub use compact::COMPACT_ADJUSTED;
 pub(crate) mod memory;
 pub(crate) mod memory_tracks;

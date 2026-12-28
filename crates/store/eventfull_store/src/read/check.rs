@@ -3,7 +3,8 @@
 //! ([verdicts](crate::verdicts)), and the verdict decides what the read answers ([Verdict::answer]).
 //!
 //! A chunk whose verdict answers damage gives it without a fetch. A copy that fails (a cached one, or bytes just read)
-//! is let go and the backing fetched once more; only when that copy fails too is the chunk found bad: failed by a read
+//! is let go and the backing fetched once more; then the chunk's second place is tried, where the file holds it twice
+//! ([Copy::Other]). Only when all fail is the chunk found bad: failed by a read
 //! that doesn't salvage, damaged by a salvaging read that finds nothing to take. A salvaging read of a chunk found bad
 //! before takes the salvage of the first copy it fetches: the backing was read again when the chunk was found bad. A
 //! fetch that could not be made is the caller's error and records nothing.
@@ -28,6 +29,13 @@ pub(crate) enum Copy {
     Fresh,
     /// The backing's own bytes, read now, every kept copy left as it is: what a verify reads.
     Backing,
+    /// The chunk as the file holds it a second time (a gather wrote it again, CORE-252), in place of the one that
+    /// failed: checked against its entry there by what fetches it, which notes the damage of the failed one when this
+    /// one reads. [Fetched::Bad] for a chunk held once.
+    Other,
+    /// [Self::Other] of a chunk that read, as a verify reads both: the damage of the second one noted when it doesn't
+    /// read. What it gives is not used.
+    OtherToo,
 }
 
 /// Whether a fetch keeps the copy it reads from the backing, for the reads after it.
@@ -117,6 +125,14 @@ pub(crate) fn read_checked(
         if salvaged.is_some() && before.is_bad() {
             break;
         }
+    }
+    // written twice: the chunk is bad only when both fail, and one found bad before had both tried
+    if !before.is_bad()
+        && let Fetched::Parsed(p) = fetch(Copy::Other)?
+        && p.is_intact()
+        && matches(&p, track, e, grid)
+    {
+        return Ok(found(verdict, Verdict::Intact, salvage, e, Good { chunk: p }));
     }
     Ok(if let Some(p) = salvaged {
         found(verdict, Verdict::Salvaged, salvage, e, Good { chunk: p })

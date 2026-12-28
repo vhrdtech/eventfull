@@ -2449,6 +2449,8 @@ impl ChunkCache {
                 self.changes.fetch_add(1, Ordering::Release);
             }
             Copy::Backing => {}
+            // a run being written holds each chunk once
+            Copy::Other | Copy::OtherToo => return Ok(Fetched::Bad),
         }
         let Some(bytes) = self.fetch(c)? else { return Ok(Fetched::Bad) };
         self.checks.fetch_add(1, Ordering::Relaxed);

@@ -160,7 +160,11 @@ fn an_index_is_counted_again_with_the_whole_in_it() {
     let dir = tempfile::tempdir().expect("scratch");
     let path = dir.path().join("p.wwt");
     logged_project(&path, true);
-    let gather = crate::GatherOptions { bytes_min: exact_units::Bytes::new(0), times_min: 0 };
+    let gather = crate::GatherOptions {
+        bytes_min: exact_units::Bytes::new(0),
+        times_min: 0,
+        ..Default::default()
+    };
     let options = crate::ProjectOptions { gather, ..crate::ProjectOptions::deterministic() };
     assert_eq!(crate::ProjectFile::gather_at(&path, options).expect("gathered"), crate::Gathered::Done);
     let files = PieceFiles::pinned(path, crate::sources::default_open_files()).expect("pinned");

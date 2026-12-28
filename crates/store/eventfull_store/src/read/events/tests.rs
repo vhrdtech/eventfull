@@ -457,6 +457,7 @@ fn a_transient_failure_is_never_damage() {
     let reads = fetched_by(&r, move |i, copy, own| match copy {
         Copy::Any => Ok(Fetched::Parsed(Arc::clone(&wrong))),
         Copy::Fresh | Copy::Backing => own(i, copy),
+        Copy::Other | Copy::OtherToo => Ok(Fetched::Bad),
     });
     assert_eq!(reads.start(5).expect("start"), Some(50));
     assert_eq!(reads.dir.verdict(0), Verdict::Intact);

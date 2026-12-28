@@ -754,9 +754,20 @@ impl<'a> EventReads<'a> {
     /// damage is the verdict.
     fn check_only(&self, i: usize, backing: bool) -> Result<(), StoreError> {
         let c = self.located(i)?;
-        let fetch = |copy| self.fetched(c.fetch(if backing { Copy::Backing } else { copy }, Keep::No));
+        let fetch = |copy| {
+            let copy = if backing && matches!(copy, Copy::Any | Copy::Fresh) {
+                Copy::Backing
+            } else {
+                copy
+            };
+            self.fetched(c.fetch(copy, Keep::No))
+        };
         // the damage found is the verdict's
-        let _found = read_checked(self.track, (&c.entry, None), self.salvage, &c, &fetch)?;
+        let found = read_checked(self.track, (&c.entry, None), self.salvage, &c, &fetch)?;
+        if backing && found.is_ok() {
+            // a chunk the file holds twice: the second place read too, its damage the reader's
+            let _second = c.fetch(Copy::OtherToo, Keep::No)?;
+        }
         Ok(())
     }
 

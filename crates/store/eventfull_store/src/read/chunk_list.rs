@@ -697,7 +697,7 @@ fn page_order(list: &ChunkList, key: impl Fn(&PageRow) -> u64) -> Vec<(u64, usiz
 /// item kept.
 fn listed(mut chunks: Vec<ChunkRef>) -> Vec<ChunkRef> {
     chunks.sort_by_key(|c| (c.first_item, c.piece, c.offset));
-    super::one_per_first_item(&mut chunks);
+    super::one_per_first_item(&mut chunks, drop);
     chunks
 }
 
@@ -1061,9 +1061,31 @@ impl<P: PieceSources> ChainReader<P> {
         chunks.retain(|c| firsts.binary_search(&c.first_item).is_ok());
         // unstable: chunks of one key are one chunk, listed twice
         chunks.sort_unstable_by_key(|c| (c.first_item, c.piece, c.offset));
-        super::one_per_first_item(&mut chunks);
+        super::one_per_first_item(chunks, drop);
         chunks.retain(|c| rows.chunk(c));
         Ok(())
+    }
+
+    /// The chunk of track `track` that `other` takes among those of first item `first` in the track's pages, the
+    /// pages whose rows hold that item read through the page cache: where the file holds a chunk a second time.
+    pub(super) fn paged_other(
+        &self,
+        track: TrackId,
+        first: u64,
+        other: &dyn Fn(&ChunkRef) -> bool,
+    ) -> Result<Option<ChunkRef>, StoreError> {
+        let Some(list) = self.paged.get(&track.0) else { return Ok(None) };
+        let rows = Rows::Items { start: first, end: first.saturating_add(1) };
+        let Some(query) = rows.query() else { return Ok(None) };
+        let mut found = Vec::new();
+        self.paged_refs_to(
+            track.0,
+            list,
+            (rows.kind(), query),
+            (|_, row: &PageRow| rows.page(row), |c: &ChunkRef| c.first_item == first && other(c)),
+            &mut found,
+        )?;
+        Ok(found.into_iter().find(|c| other(c)))
     }
 
     /// The chunks `keep` takes of `list` held for track `track` and in the pages `holds` takes, by (paged piece, page)
