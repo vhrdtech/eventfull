@@ -899,14 +899,18 @@ impl DescribeState {
     /// finds nothing changed. None before the run has its record.
     pub(crate) fn ends_record(&self, ends: Vec<eventfull_core::TrackEndOwned>) -> Result<Option<Vec<u8>>, StoreError> {
         let Some(record) = self.record.clone() else { return Ok(None) };
-        let d = RunDescribeOwned {
-            id: self.run,
-            record,
-            notes: Vec::new(),
-            manifest: Vec::new(),
-            ends,
-        };
-        describe_record(&d, self.owns_clocks).map(Some)
+        Self::ends_item(self.run, record, self.owns_clocks, ends).map(Some)
+    }
+
+    /// [Self::ends_record] of run `run` with record `record`, which owns its clocks or not.
+    pub(crate) fn ends_item(
+        run: RunId,
+        record: RunRecordOwned,
+        owns_clocks: bool,
+        ends: Vec<eventfull_core::TrackEndOwned>,
+    ) -> Result<Vec<u8>, StoreError> {
+        let d = RunDescribeOwned { id: run, record, notes: Vec::new(), manifest: Vec::new(), ends };
+        describe_record(&d, owns_clocks)
     }
 
     /// The describe records of the run with `notes` and a manifest naming `chains`: one, or several where the tracks
@@ -1103,6 +1107,15 @@ pub(crate) fn stream_chains(record: &[u8]) -> Option<(RunId, Vec<TrackId>)> {
         ChainRef::Shared | ChainRef::Unknown(_) => None,
     });
     Some((run.id, streams.collect()))
+}
+
+/// The run whose describe item `record` states an end ([RunDescribeOwned::ends]); None for any other definition.
+pub(crate) fn ends_stated(record: &[u8]) -> Option<RunId> {
+    let Ok(DescribeOwned::Item(item)) = DescribeOwned::from_ww_bytes_owned(record) else {
+        return None;
+    };
+    let run = is_eventfull(&item, RUN_DESCRIBE_PATH).then(|| RunDescribeOwned::from_ww_bytes_owned(&item.value).ok())??;
+    (!run.ends.is_empty()).then_some(run.id)
 }
 
 /// A track a definition defines, as [tracks_defined] finds it.
