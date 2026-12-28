@@ -89,7 +89,8 @@ pub(crate) fn paged_entries<S: ByteSource + ?Sized>(
 }
 
 /// [paged_entries] of a piece before the newest, whose definitions `known` mostly holds: a few it lacks are looked up one
-/// by one, nothing is read ahead.
+/// by one, nothing is read ahead. Its blocks of records with a track, entries and live logs, are left out, the index pages that
+/// list them unread.
 pub(crate) fn older_entries<S: ByteSource + ?Sized>(
     t: &TapeReader<&S>,
     piece: usize,
@@ -108,9 +109,11 @@ fn entries_by_pages<S: ByteSource + ?Sized>(
     let pages = t.piece_pages(piece).map_err(Found::Read)?;
     let listed = |p: &IndexPage| matches!(p.key.kind, BlockKind::Events | BlockKind::Series | BlockKind::Summary);
     let puts = |p: &IndexPage| p.track_id == ww_tape::index::STATE_TRACK_ID && p.key.state_track != 0;
+    // a page lists blocks of one kind and track
+    let left_out = |p: &IndexPage| ahead.is_none() && p.key.kind == BlockKind::Records && p.track_id != ww_tape::index::STATE_TRACK_ID;
     let mut entries = Vec::new();
     let mut found = PagesFound::default();
-    for page in pages.iter().filter(|p| !listed(p)) {
+    for page in pages.iter().filter(|p| !listed(p) && !left_out(p)) {
         if puts(page) {
             found.puts.push(*page);
         } else {

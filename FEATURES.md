@@ -1697,6 +1697,8 @@ checked against the code on 3 Dec 2026.
   - A run that fails to open further keeps what its definitions say; its lane is told once that the run does not read.
   - `Store::stream_chunks` lists a stream track's chunks with its own file opened alone, through the run the timelines share, however
     many tracks are asked for. A packet track is listed so. A timeline's first read of a track opens every stream file of its run.
+  - Of a piece before the newest an opening leaves the index pages of entries and live logs unread, as it does the blocks they list.
+    Damage in such a page shows once the whole index is read. A made log of 60 000 blocks: an opening reads at most 4 blocks, before 30.
   - A long file says each definition again and again. By the index an open reads the last of equal copies alone, and every definition that
     took the place of another. A made stream file of 8 MB opens with 3 blocks, before 5.
   - Damage in another copy is no longer told by an open. A verify of the run's chains (`ChainReader::verify_pieces`) finds it, and
