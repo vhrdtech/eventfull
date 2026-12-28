@@ -27,8 +27,8 @@ use eventfull_time::{ClockKey, Tick};
 
 use crate::error::{Refused, StoreError};
 use crate::files::{Missed, ReadWait};
-use crate::parts::{RunIndex, Stamp};
-use crate::read::RunReader;
+use crate::parts::{Need, RunIndex, Stamp};
+use crate::read::{OpenStreams, RunReader};
 use crate::store::{Inner, Store};
 use crate::sync::Guarded;
 
@@ -101,7 +101,7 @@ struct Asked {
     /// Readers opened for this asker alone, until it takes them, or why they would not open
     own: BTreeMap<RunId, (Stamp, Result<Box<RunReader>, Failed>)>,
     /// What the threads were asked for and did not answer
-    waits: BTreeSet<Key>,
+    waits: BTreeMap<Key, Need>,
     /// The runs of [Self::waits] whose stretches are in view
     front: BTreeSet<RunId>,
     /// Answers since the threads began, and those of them told of
@@ -292,7 +292,7 @@ impl RunOpener {
     pub fn put_first(&self, runs: BTreeSet<RunId>) {
         let front: BTreeSet<RunId> = {
             let mut s = self.0.lock();
-            let front: BTreeSet<RunId> = runs.into_iter().filter(|run| s.waits.contains(&(*run, None))).collect();
+            let front: BTreeSet<RunId> = runs.into_iter().filter(|run| s.waits.contains_key(&(*run, None))).collect();
             if s.front == front {
                 return;
             }
@@ -303,16 +303,16 @@ impl RunOpener {
     }
 
     /// Runs `runs` are about to be asked for, the most wanted first. Too many to open on this thread are asked of the
-    /// store's threads, all of them in that order.
-    pub(crate) fn plan(&self, store: &Inner, runs: &[RunId]) {
-        let missing: Vec<RunId> = runs.iter().copied().filter(|run| self.find(store, *run).is_none()).collect();
+    /// store's threads, all of them in that order, each as far as `need` asks.
+    pub(crate) fn plan(&self, store: &Inner, need: Need, runs: &[RunId]) {
+        let missing: Vec<RunId> = runs.iter().copied().filter(|run| self.find(store, *run, need).is_none()).collect();
         let work = work_of(store.runs_known()).saturating_mul(missing.len() as u64);
         // half is left for what is asked for one at a time
         if store.options.files.is_file_system() && work <= self.0.lock().work / 2 {
             return;
         }
         for run in missing {
-            if self.ask(store, (run, None)) == Taken::No {
+            if self.ask(store, (run, None), need) == Taken::No {
                 return;
             }
         }
@@ -320,7 +320,7 @@ impl RunOpener {
 
     /// Run `id` as it is kept here or in the store at the state of its files now, or why it would not open; None where it
     /// is to be opened.
-    fn find(&self, store: &Inner, id: RunId) -> Option<Result<Arc<RunIndex>, StoreError>> {
+    fn find(&self, store: &Inner, id: RunId, need: Need) -> Option<Result<Arc<RunIndex>, StoreError>> {
         let stamp = store.run_stamp(id);
         let is_written = stamp.is_changing();
         {
@@ -330,6 +330,7 @@ impl RunOpener {
                 k.round = Some(round);
                 match &k.index {
                     Ok(_) if is_written && k.is_old => {}
+                    Ok(index) if !index.serves(need) => {}
                     Ok(index) => return Some(Ok(Arc::clone(index))),
                     Err(e) if e.is_worth_again(store) => {}
                     Err(e) => return Some(Err(said_again(&e.why))),
@@ -339,27 +340,28 @@ impl RunOpener {
         if is_written {
             return None;
         }
-        let index = store.kept_index(id, stamp).or_else(|| self.0.pool.known(id, stamp))?;
+        let index = store.kept_index(id, stamp).filter(|index| index.serves(need));
+        let index = index.or_else(|| self.0.pool.known(id, stamp).filter(|index| index.serves(need)))?;
         self.0.keep(id, stamp, Ok(Arc::clone(&index)), true);
         Some(Ok(index))
     }
 
     /// Run `id` opened, [StoreError::Opening] while the store's threads open it.
-    pub(crate) fn index(&self, store: &Inner, id: RunId) -> Result<Arc<RunIndex>, StoreError> {
+    pub(crate) fn index(&self, store: &Inner, id: RunId, need: Need) -> Result<Arc<RunIndex>, StoreError> {
         let mut opens_here = false;
         let mut taken = Taken::Open;
         // a thread may open the run between the look and the ask: then it is there at the next look
         while taken == Taken::Open {
-            if let Some(found) = self.find(store, id) {
+            if let Some(found) = self.find(store, id, need) {
                 return found;
             }
             opens_here = self.takes(store);
-            taken = if opens_here { Taken::No } else { self.ask(store, (id, None)) };
+            taken = if opens_here { Taken::No } else { self.ask(store, (id, None), need) };
         }
         if opens_here || taken == Taken::No {
             self.refuse_closed(store)?;
             let stamp = store.run_stamp(id);
-            return match store.open_index(id) {
+            return match store.open_index(id, need) {
                 Ok(index) => {
                     if !stamp.is_changing() {
                         self.0.pool.note(id, stamp, &index);
@@ -401,9 +403,9 @@ impl RunOpener {
                 }
             }
         }
-        if self.takes(store) || self.ask(store, (id, Some(self.0.address()))) == Taken::No {
+        if self.takes(store) || self.ask(store, (id, Some(self.0.address())), Need::All) == Taken::No {
             self.refuse_closed(store)?;
-            return store.open_run_with_series(id);
+            return store.open_run_with_series(id, OpenStreams::All);
         }
         Err(crate::files::away::opening(id))
     }
@@ -432,17 +434,21 @@ impl RunOpener {
     }
 
     /// Asks the store's threads for `key`; [Taken::No] where there are none, and the caller opens it itself.
-    fn ask(&self, store: &Inner, key: Key) -> Taken {
-        let is_new = {
+    fn ask(&self, store: &Inner, key: Key, need: Need) -> Taken {
+        let is_further = {
             let mut s = self.0.lock();
             // the runs before it did not fit: neither do those after it
             s.work = 0;
-            s.waits.insert(key)
+            let further = s.waits.get(&key).is_none_or(|was| *was == Need::Said && need != Need::Said);
+            if further {
+                s.waits.insert(key, need);
+            }
+            further
         };
-        if !is_new {
+        if !is_further {
             return Taken::Asked;
         }
-        let taken = self.0.pool.ask(store, key, &self.0);
+        let taken = self.0.pool.ask(store, (key, need), &self.0);
         if taken != Taken::Asked {
             self.0.lock().waits.remove(&key);
         }
@@ -471,6 +477,11 @@ impl Asker {
         let was = {
             let mut s = self.lock();
             let round = is_seen.then_some(s.round);
+            // opened further by this thread meanwhile
+            let is_further = |k: &Kept| k.stamp == stamp && !k.is_old && k.index.as_ref().is_ok_and(|i| i.serves(Need::All));
+            if !index.as_ref().is_ok_and(|i| i.serves(Need::All)) && s.kept.get(&id).is_some_and(is_further) {
+                return;
+            }
             s.kept.insert(id, Kept { stamp, index, is_old: false, round })
         };
         // it may be the last holder of the run's files: let go without the lock
@@ -505,7 +516,7 @@ impl Asker {
 impl Drop for Asker {
     fn drop(&mut self) {
         let waits = core::mem::take(&mut self.lock().waits);
-        self.pool.forget(&waits.into_iter().collect::<Vec<_>>());
+        self.pool.forget(&waits.into_keys().collect::<Vec<_>>());
     }
 }
 
@@ -555,6 +566,8 @@ struct Queue {
 
 struct Ask {
     askers: Vec<Weak<Asker>>,
+    /// How far the run is to be opened: as far as the one of them that needs most
+    need: Need,
     /// Those in view first, then in the order asked
     rank: (bool, u64),
 }
@@ -603,7 +616,8 @@ impl Pool {
     }
 
     /// Have `key` opened for `asker`.
-    fn ask(self: &Arc<Self>, store: &Inner, key: Key, asker: &Arc<Asker>) -> Taken {
+    /// A run that is being opened less far than `need` asks is not opened twice at once: its asker asks again.
+    fn ask(self: &Arc<Self>, store: &Inner, (key, need): (Key, Need), asker: &Arc<Asker>) -> Taken {
         let stamp = store.run_stamp(key.0);
         let threads_max = if store.options.files.is_file_system() {
             THREADS_HERE_MAX
@@ -614,7 +628,7 @@ impl Pool {
         if q.is_stopped {
             return Taken::No;
         }
-        let is_known = |(index, was): &(Weak<RunIndex>, Stamp)| *was == stamp && index.strong_count() > 0;
+        let is_known = |(index, was): &(Weak<RunIndex>, Stamp)| *was == stamp && index.upgrade().is_some_and(|index| index.serves(need));
         if key.1.is_none() && !stamp.is_changing() && q.known.get(&key.0).is_some_and(is_known) {
             return Taken::Open;
         }
@@ -625,7 +639,11 @@ impl Pool {
         }
         q.asked += 1;
         let rank = (true, q.asked);
-        q.asks.entry(key).or_insert_with(|| Ask { askers: Vec::new(), rank }).askers.push(asker);
+        let ask = q.asks.entry(key).or_insert_with(|| Ask { askers: Vec::new(), need, rank });
+        ask.askers.push(asker);
+        if need != Need::Said {
+            ask.need = need;
+        }
         if q.working >= threads_max || q.working >= q.asks.len() + q.opening.len() {
             return Taken::Asked;
         }
@@ -682,7 +700,7 @@ impl Pool {
     }
 
     /// The next run to open; None when the thread is to end.
-    fn next(&self) -> Option<(Key, ReadWait)> {
+    fn next(&self) -> Option<(Key, Need, ReadWait)> {
         let mut q = self.lock();
         let first = q.asks.iter().min_by_key(|(_, ask)| ask.rank).map(|(key, _)| *key);
         let Some((key, ask)) = first.filter(|_| !q.is_stopped).and_then(|key| q.asks.remove_entry(&key)) else {
@@ -691,7 +709,7 @@ impl Pool {
         };
         let wait = ReadWait::stopping();
         q.opening.push(Opening { key, askers: ask.askers, wait: wait.clone() });
-        Some((key, wait))
+        Some((key, ask.need, wait))
     }
 
     /// Those who asked for `key`, which is not being opened any more.
@@ -759,13 +777,13 @@ impl core::fmt::Display for Panicked {
 impl std::error::Error for Panicked {}
 
 /// What `key` asks for, read from the files of `store`; a panic on the way is why it did not open.
-fn open(store: &Inner, key: Key) -> Result<Answer, StoreError> {
+fn open(store: &Inner, key: Key, need: Need) -> Result<Answer, StoreError> {
     let opens = || match key.1 {
-        None => store.open_index(key.0).map(|index| {
+        None => store.open_index(key.0, need).map(|index| {
             index.read_ahead(&store.tracks_of(key.0).unwrap_or_default());
             Answer::Shared(index)
         }),
-        Some(_) => store.open_run_with_series(key.0).map(|reader| Answer::Own(Box::new(reader))),
+        Some(_) => store.open_run_with_series(key.0, OpenStreams::All).map(|reader| Answer::Own(Box::new(reader))),
     };
     // nothing half made is seen after: what was being opened is dropped, and a lock it held stays poisoned
     let opened = std::panic::catch_unwind(AssertUnwindSafe(opens));
@@ -775,14 +793,14 @@ fn open(store: &Inner, key: Key) -> Result<Answer, StoreError> {
 /// A thread that opens runs until nothing is asked for. It holds the store only while it opens one.
 fn work(pool: &Pool, store: &Weak<Inner>) {
     let mut at_work = AtWork { pool, is_out: false };
-    while let Some((key, wait)) = pool.next() {
+    while let Some((key, need, wait)) = pool.next() {
         let Some(store) = store.upgrade() else {
             pool.end(key, &wait);
             return;
         };
         let stamp = store.run_stamp(key.0);
         pool.count(key.0);
-        let answer = wait.read(|| open(&store, key));
+        let answer = wait.read(|| open(&store, key, need));
         if let Ok(Answer::Shared(index)) = &answer
             && !stamp.is_changing()
         {
@@ -869,10 +887,10 @@ mod tests {
     fn runs_in_view_are_opened_first() {
         let pool = Pool::default();
         for n in 0..6 {
-            let ask = Ask { askers: Vec::new(), rank: (true, u64::from(n)) };
+            let ask = Ask { askers: Vec::new(), need: Need::All, rank: (true, u64::from(n)) };
             pool.lock().asks.insert((run(n), None), ask);
         }
-        let next = || pool.next().map(|((run, _), _)| run);
+        let next = || pool.next().map(|((run, _), ..)| run);
         assert_eq!(next(), Some(run(0)));
         pool.put_first(&BTreeSet::from([run(4), run(5)]));
         assert_eq!(next(), Some(run(4)));
@@ -901,7 +919,7 @@ mod tests {
         };
         let mut writer = store.begin_run(&record, crate::RunOptions::deterministic()).expect("begin");
         let id = writer.id();
-        let early = store.inner.open_index(id).expect("it opens while written");
+        let early = store.inner.open_index(id, Need::All).expect("it opens while written");
         writer.close(crate::CloseAs::Closed).expect("close");
 
         let closed = store.inner.run_stamp(id);

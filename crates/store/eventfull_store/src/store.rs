@@ -38,9 +38,9 @@ use crate::input::RunLineage;
 use crate::live::{CHUNK_CACHE_BYTES_DEFAULT, ChunkCache, Count, ItemCounts, LiveRun, LiveTrack, RunSnapshot};
 use crate::notify::{Attached, FollowedWait, FollowedWaits, Hub, ItemWait, Registry, Signal, WaitSlot, WaitsEnded};
 use crate::open_series::OpenSeries;
-use crate::parts::Readers;
+use crate::parts::{Need, Readers};
 use crate::project::{ProjectFile, ProjectOptions};
-use crate::read::{ChunkChecks, ReadMode, RunReader};
+use crate::read::{ChunkChecks, OpenStreams, ReadMode, RunReader};
 use crate::sources::{OPEN_FILES_MAX, OpenFiles};
 use crate::sync::Guarded;
 use crate::timeline::Timeline;
@@ -638,13 +638,13 @@ impl Inner {
         }));
     }
 
-    /// Run `id` read from the project: its file, or the pieces of a memory project.
-    pub(crate) fn open_run(&self, id: RunId) -> Result<RunReader, StoreError> {
+    /// Run `id` read from the project: its file, or the pieces of a memory project; its stream files as `which` says.
+    pub(crate) fn open_run(&self, id: RunId, which: OpenStreams) -> Result<RunReader, StoreError> {
         let before = self.gaps_said(id);
         if crate::RunOpener::of(self).is_some() {
             self.opens.count(id);
         }
-        let mut r = self.open_run_as_found(id)?;
+        let mut r = self.open_run_as_found(id, which)?;
         r.set_index_pages_bytes_max(self.options.index_pages_bytes_max);
         self.give_gaps(id, &mut r, before)?;
         Ok(r)
@@ -690,15 +690,15 @@ impl Inner {
     }
 
     /// Run `id` read from the project, its readers as they open.
-    fn open_run_as_found(&self, id: RunId) -> Result<RunReader, StoreError> {
+    fn open_run_as_found(&self, id: RunId, which: OpenStreams) -> Result<RunReader, StoreError> {
         if let Some(store) = self.unsaved_store(id) {
-            return store.inner.open_run_as_found(id);
+            return store.inner.open_run_as_found(id, which);
         }
         if let Some(p) = self.project.data_in(id)
             && p != self.project.id()
         {
             // a run of another project: its record, chains and stream files are that project's
-            return self.referenced_store(p)?.inner.open_run_as_found(id);
+            return self.referenced_store(p)?.inner.open_run_as_found(id, which);
         }
         if !self.copies(id) {
             let project = self.project.id();
@@ -713,7 +713,8 @@ impl Inner {
                 self.files.forget(&crate::layout::stream_file(&files, id, *track));
             }
             let memory = project.memory_tracks().chains_of(id);
-            return RunReader::open_project(path, id, ReadMode::Prefix, (&self.files, &self.cache), &self.verdicts, project.grows())
+            let how = (project.grows(), which);
+            return RunReader::open_project_streams(path, id, ReadMode::Prefix, (&self.files, &self.cache), &self.verdicts, how)
                 .map(|r| r.with_heads(&heads).with_memory(memory, &self.cache));
         }
         let tapes = project.ring().expect("a project without a file is kept in memory").tapes.clone();
@@ -1273,6 +1274,22 @@ impl Store {
         Ok(self.described(run)?.own_tracks().collect())
     }
 
+    /// Where track `track` of closed run `run`, one with a stream file of its own, ends, as the project file states it: its
+    /// first item, one past its last and their ticks. The stream file is not read. A track stated holds an item.
+    ///
+    /// None where nothing is stated, the run is being written, or the stream file is gone or not as long as stated: the
+    /// track is to be read then. A different file of the same length is not told from the closed one here. The first read of
+    /// the track finds that it holds another track, and gives none of its items.
+    pub fn stated_end(&self, run: RunId, track: TrackId) -> Result<Option<eventfull_core::TrackEndOwned>, StoreError> {
+        if self.inner.is_changing(run) {
+            return Ok(None);
+        }
+        let index = self.inner.run_index_for(run, Need::Said)?;
+        let reader = &index.reader;
+        let end = reader.events.described().stated_end(track, eventfull_core::ChainRef::Stream(track));
+        Ok(end.filter(|end| reader.as_stated.contains(&track) && end.first_item < end.end_item).cloned())
+    }
+
     /// The digest of track `track` of run `run` ([RunReader::track_digest]): what proves two runs, of this project or
     /// of two, hold the same data. Refused as [Self::read_run] refuses.
     pub fn track_digest(&self, run: RunId, track: TrackId) -> Result<TrackHash, StoreError> {
@@ -1288,7 +1305,7 @@ impl Store {
         let opener = crate::RunOpener::of(&self.inner);
         let reader = match &opener {
             Some(opener) => opener.own(&self.inner, id)?,
-            None => self.inner.open_run_with_series(id)?,
+            None => self.inner.open_run_with_series(id, OpenStreams::All)?,
         };
         let mut held = HeldRun { reader, run: id, _hold: self.inner.hold(id) };
         // opened by another thread a while ago: read on to what the run holds now
@@ -1702,7 +1719,7 @@ impl Inner {
     pub(crate) fn straightened_into(&self, of: RunId) -> Option<RunId> {
         let mut of = of;
         for _ in 0..crate::timeline::NESTED_BACKFILL_DEPTH_MAX {
-            match self.run_index(of).ok().and_then(|i| backfill_of(&i.reader)) {
+            match self.run_index_for(of, Need::Said).ok().and_then(|i| backfill_of(&i.reader)) {
                 Some(parent) => of = parent,
                 None => break,
             }
@@ -1713,7 +1730,7 @@ impl Inner {
             .runs
             .iter()
             .filter(|(id, r)| r.closes > 0 && !r.hidden && !r.removed && **id != of)
-            .find_map(|(id, _)| self.run_index(*id).ok()?.described().ok()?.notes.contains(&note).then_some(*id))
+            .find_map(|(id, _)| self.run_index_for(*id, Need::Said).ok()?.described().ok()?.notes.contains(&note).then_some(*id))
     }
 
     /// The backfill run of run `id`, None when it has none: the one this process wrote or read before, else found by the
@@ -1786,7 +1803,7 @@ impl Inner {
         if let Some(d) = self.described_held(id) {
             return d;
         }
-        self.run_index(id)?.described()
+        self.run_index_for(id, Need::Said)?.described()
     }
 
     /// Whether run `id` is being written, here or by the process this one follows, and shows itself: its writer does not
@@ -1910,7 +1927,7 @@ impl Inner {
                 Err(_) => continue,
             }
             // what it read, from its lineage track; a run that doesn't read now is learned again later
-            let Ok(index) = self.run_index(id) else { continue };
+            let Ok(index) = self.run_index_for(id, Need::Said) else { continue };
             let events = &index.reader.events;
             let reads = if events.end() == ChainEnd::Unclosed || self.writes(id) {
                 Reads::Open
@@ -2534,7 +2551,7 @@ impl Inner {
         if let Some(live) = self.live_snapshot(run) {
             return live.tracks.get(&track).and_then(|t| t.clock);
         }
-        let d = self.run_index(run).ok()?.described().ok()?;
+        let d = self.run_index_for(run, Need::Said).ok()?.described().ok()?;
         let def = d.track_by_id(track)?;
         d.clocks.get(&def.clock.get()).map(Clock::key)
     }

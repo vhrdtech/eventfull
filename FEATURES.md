@@ -1669,6 +1669,24 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/project/together.rs`, `project/gather.rs`, `read/mod.rs` (`one_per_first_item`,
     `other_block`), `read/check.rs` (`Copy::Other`).
   - Tested: `eventfull_store/tests/it/together.rs`, `src/read/paged_dir.rs`; `eventfull_packets/tests/it/together.rs`.
+- 🚧 **CORE-254 opening-without-stream-files**
+  - The record of a run, its notes, its tracks and their clocks are read in the project file. The catalogue of all tracks opened every
+    stream file for them: on a made project of 12 runs 25 files, 29 blocks of 256 KiB; now the 4 of an aborted run and of an older build's.
+  - A stream file is left unopened when the project file defines its track with its clock and the bundle of its type (CORE-248), and the
+    listing shows the file as long as the run's close states (CORE-251). Any other is read as before, each file for itself.
+  - `Store::stated_end` gives the first and last item of a stream track of a closed run and their ticks, its file unread. None where
+    nothing is stated, the run is being written, or the file is gone or of another length.
+  - Another file of exactly the length stated is not told by the listing. The first read of the track finds it: the track shows as one
+    that does not read, and gives none of its items.
+  - Reading a track opens every stream file of its run.
+  - A long file says each definition again and again. By the index an open reads the last of equal copies alone, and every definition that
+    took the place of another. A made stream file of 8 MB opens with 3 blocks, before 5.
+  - Damage in another copy is no longer told by an open. A verify of the run's chains (`ChainReader::verify_pieces`) finds it, and
+    `ef check` in the project file, whose every block it reads; it reads no stream file. Where the last copy does not read, the open says so and takes the one before.
+  - A gather states the end and file lengths of a stream track where no close did, as of an aborted run: from its stream file, which must
+    be closed and whole. One at a close looks at 16 runs and about 64 stream files, one asked for at all; it writes nothing where it gains nothing. On the made project the catalogue then opens no stream file.
+  - Where: `eventfull_store/src/read/mod.rs` (`OpenStreams`), `read/known.rs`, `parts.rs` (`Need`), `opener.rs`, `store.rs` (`stated_end`).
+  - Tested: `eventfull_store/tests/it/opening_blocks.rs`.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

@@ -1,7 +1,7 @@
 //! What an opening needs, gathered in a project file's newest piece (CORE-248): how few places of the file an opening then
 //! reads, and that nothing of the project is lost by it, whatever is asked after and wherever a gather is killed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -59,13 +59,17 @@ fn worth_it() -> ProjectOptions {
 pub struct Counted {
     files: FileSystem,
     reads: Arc<Mutex<Vec<(u64, u64)>>>,
+    /// Each file read and the blocks read of it
+    by_file: Arc<Mutex<BTreeSet<(PathBuf, u64)>>>,
     opened: Mutex<BTreeSet<PathBuf>>,
 }
 
 #[derive(Debug)]
 struct CountedFile {
     file: Box<dyn StoreFile>,
+    path: PathBuf,
     reads: Arc<Mutex<Vec<(u64, u64)>>>,
+    by_file: Arc<Mutex<BTreeSet<(PathBuf, u64)>>>,
 }
 
 impl Counted {
@@ -74,6 +78,15 @@ impl Counted {
         let reads = self.reads.lock().expect("no test thread panicked");
         let blocks = |(at, len): &(u64, u64)| *at / BLOCK_BYTES..=(at + len.saturating_sub(1)) / BLOCK_BYTES;
         reads.iter().flat_map(blocks).collect()
+    }
+
+    /// The files the reads so far touched, each with its blocks read.
+    pub fn blocks_by_file(&self) -> BTreeMap<PathBuf, usize> {
+        let mut files = BTreeMap::new();
+        for (path, _) in self.by_file.lock().expect("no test thread panicked").iter() {
+            *files.entry(path.clone()).or_default() += 1;
+        }
+        files
     }
 
     /// Whether a read so far took the byte at `at`.
@@ -97,6 +110,10 @@ impl ByteSource for CountedFile {
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), FsError> {
         self.reads.lock().expect("no test thread panicked").push((offset, buf.len() as u64));
+        let blocks = offset / BLOCK_BYTES..=(offset + (buf.len() as u64).saturating_sub(1)) / BLOCK_BYTES;
+        let mut by_file = self.by_file.lock().expect("no test thread panicked");
+        by_file.extend(blocks.map(|b| (self.path.clone(), b)));
+        drop(by_file);
         self.file.read_at(offset, buf)
     }
 }
@@ -110,8 +127,9 @@ impl StoreFile for CountedFile {
 impl StoreFiles for Counted {
     fn open(&self, path: &Path) -> Result<Box<dyn StoreFile>, FsError> {
         self.opened.lock().expect("no test thread panicked").insert(path.to_path_buf());
-        let (file, reads) = (self.files.open(path)?, Arc::clone(&self.reads));
-        Ok(Box::new(CountedFile { file, reads }))
+        let (reads, by_file) = (Arc::clone(&self.reads), Arc::clone(&self.by_file));
+        let (file, path) = (self.files.open(path)?, path.to_path_buf());
+        Ok(Box::new(CountedFile { file, path, reads, by_file }))
     }
 
     fn stat(&self, path: &Path) -> std::io::Result<FileStat> {
@@ -206,7 +224,7 @@ fn run_with_stream(project: &ProjectFile, seed: u64) -> W<eventfull_store::RunWr
 
 /// A copy in `to` of a project written in `from`, of a run whose stream track the project file does not define: a killed
 /// writer's, recovered.
-fn recovered_without_stream_tracks(from: &Path, to: &Path) -> PathBuf {
+pub fn recovered_without_stream_tracks(from: &Path, to: &Path) -> PathBuf {
     let project = common::project_with(from, never());
     let mut w = run_with_stream(&project, 1);
     w.seal_all().expect("sealed");

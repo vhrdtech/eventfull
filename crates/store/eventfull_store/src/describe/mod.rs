@@ -1097,10 +1097,7 @@ impl Passed {
 /// The tracks a run's describe item says lie in stream files of their own, with the run; None for a definition
 /// `record` that is no such item.
 pub(crate) fn stream_chains(record: &[u8]) -> Option<(RunId, Vec<TrackId>)> {
-    let Ok(DescribeOwned::Item(item)) = DescribeOwned::from_ww_bytes_owned(record) else {
-        return None;
-    };
-    let run = is_eventfull(&item, RUN_DESCRIBE_PATH).then(|| RunDescribeOwned::from_ww_bytes_owned(&item.value).ok())??;
+    let run = run_describe(record)?;
     let streams = run.manifest.iter().filter_map(|e| match e.chain {
         ChainRef::Stream(track) => Some(track),
         // a kind of chain this build doesn't know is refused by the read of its track, as in a file
@@ -1109,13 +1106,12 @@ pub(crate) fn stream_chains(record: &[u8]) -> Option<(RunId, Vec<TrackId>)> {
     Some((run.id, streams.collect()))
 }
 
-/// The run whose describe item `record` states an end ([RunDescribeOwned::ends]); None for any other definition.
-pub(crate) fn ends_stated(record: &[u8]) -> Option<RunId> {
+/// The run's describe item that `record` is; None for any other definition.
+pub(crate) fn run_describe(record: &[u8]) -> Option<RunDescribeOwned> {
     let Ok(DescribeOwned::Item(item)) = DescribeOwned::from_ww_bytes_owned(record) else {
         return None;
     };
-    let run = is_eventfull(&item, RUN_DESCRIBE_PATH).then(|| RunDescribeOwned::from_ww_bytes_owned(&item.value).ok())??;
-    (!run.ends.is_empty()).then_some(run.id)
+    is_eventfull(&item, RUN_DESCRIBE_PATH).then(|| RunDescribeOwned::from_ww_bytes_owned(&item.value).ok())?
 }
 
 /// A track a definition defines, as [tracks_defined] finds it.
