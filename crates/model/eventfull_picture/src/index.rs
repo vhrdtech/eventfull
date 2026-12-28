@@ -114,18 +114,19 @@ pub trait FrameIndex: Send + Sync {
         Poll::Ready(self.ordinal_at(t))
     }
 
-    /// Keys indexed ([KeyRef]): by default every frame is one, as in an index without groups.
-    fn keys_len(&self) -> u64 {
-        self.len()
+    /// Keys indexed ([KeyRef]): by default every frame is one, as in an index without groups. Pending while the index reads
+    /// keys, none where it failed to.
+    fn poll_keys_len(&self) -> Poll<Option<u64>> {
+        Poll::Ready(Some(self.len()))
     }
 
-    /// Key `index`; none past the keys. Pending only for key 0 while the index reads frame 0.
+    /// Key `index`; none past the keys. Pending while the index reads a key before it, or frame 0 for key 0: an index of a
+    /// long recording numbers its keys from the first on, and gives its frames meanwhile.
     fn poll_key(&self, index: u64) -> Poll<Option<KeyRef>> {
         self.poll_frame(index).map(|f| f.map(|f| KeyRef { index, ordinal: index, start: f.span.start() }))
     }
 
-    /// The last key starting at or before `t`; none before the first frame. Pending only before the second key while the
-    /// index reads frame 0.
+    /// The last key starting at or before `t`; none before the first frame. Pending while the index reads a key up to `t`.
     fn poll_key_at(&self, t: Tick) -> Poll<Option<KeyRef>> {
         match self.poll_ordinal_at(t) {
             Poll::Ready(Some(o)) => self.poll_key(o),
@@ -148,8 +149,8 @@ impl FrameIndex for FixedRate {
         Self::ordinal_at(self, t)
     }
 
-    fn keys_len(&self) -> u64 {
-        self.len.div_ceil(self.key_every())
+    fn poll_keys_len(&self) -> Poll<Option<u64>> {
+        Poll::Ready(Some(self.len.div_ceil(self.key_every())))
     }
 
     fn poll_key(&self, index: u64) -> Poll<Option<KeyRef>> {
@@ -281,8 +282,8 @@ impl FrameIndex for FrameList {
         (n as u64).checked_sub(1)
     }
 
-    fn keys_len(&self) -> u64 {
-        self.keys.len() as u64
+    fn poll_keys_len(&self) -> Poll<Option<u64>> {
+        Poll::Ready(Some(self.keys.len() as u64))
     }
 
     fn poll_key(&self, index: u64) -> Poll<Option<KeyRef>> {

@@ -286,6 +286,8 @@ struct Gated {
     video: Video,
     released: Mutex<bool>,
     asked: Mutex<BTreeSet<u64>>,
+    /// Whether its keys are numbered: one that reads them still answers pending for each.
+    numbered: bool,
 }
 
 impl Gated {
@@ -297,6 +299,7 @@ impl Gated {
             video,
             released: Mutex::new(false),
             asked: Mutex::new(BTreeSet::new()),
+            numbered: true,
         }
     }
 
@@ -344,13 +347,22 @@ impl FrameIndex for Gated {
             o => Poll::Ready(o),
         }
     }
-    fn keys_len(&self) -> u64 {
-        self.video.index.keys_len()
+    fn poll_keys_len(&self) -> Poll<Option<u64>> {
+        if !self.numbered {
+            return Poll::Pending;
+        }
+        self.video.index.poll_keys_len()
     }
     fn poll_key(&self, index: u64) -> Poll<Option<KeyRef>> {
+        if !self.numbered {
+            return Poll::Pending;
+        }
         self.video.index.poll_key(index)
     }
     fn poll_key_at(&self, t: Tick) -> Poll<Option<KeyRef>> {
+        if !self.numbered {
+            return Poll::Pending;
+        }
         self.video.index.poll_key_at(t)
     }
 }
@@ -394,6 +406,36 @@ fn a_layout_never_waits_for_a_read_and_lays_out_what_is_read() {
     whole.index.keyframe_every = 50;
     let plain = lane(&whole, (100.0, 10.0), 1_000.0, Orientation::Horizontal, None);
     assert_eq!((read.step, cells(&read)), (plain.step, cells(&plain)), "once read, as from an index in memory");
+}
+
+#[test]
+fn while_the_keys_are_read_a_lane_zoomed_in_is_tiled_by_frames_and_one_zoomed_out_waits() {
+    // 25 fps, a key every 50 frames, tiles of 80 points on 1000: 2 s are 4 frames a tile
+    let near = (100.0, 2.0);
+    let mut gated = Gated::new(50, 25 * 4_000);
+    let plain = {
+        gated.release();
+        lane(&gated, near, 1_000.0, Orientation::Horizontal, None)
+    };
+    gated.numbered = false;
+    let l = lane(&gated, near, 1_000.0, Orientation::Horizontal, None);
+    assert!(!l.tiles.is_empty(), "tiles while the keys are read");
+    assert_eq!((l.by_keys, l.step, l.reading, cells(&l)), (false, plain.step, 0, cells(&plain)));
+
+    // 600 s are 32 keys a tile: tiles by frames would ask for a group each, so none is asked but those at the ends
+    let mut gated = Gated::new(50, 25 * 4_000);
+    gated.numbered = false;
+    for released in [false, true] {
+        if released {
+            gated.release();
+        }
+        let far = lane(&gated, (1_000.0, 600.0), 800.0, Orientation::Horizontal, None);
+        assert!(far.tiles.is_empty() && far.reading > 0, "it waits: {far:?}");
+        assert!(gated.asked().len() <= 2, "the groups at the window's ends");
+    }
+    gated.numbered = true;
+    let far = lane(&gated, (1_000.0, 600.0), 800.0, Orientation::Horizontal, None);
+    assert_eq!((far.by_keys, far.step, far.reading), (true, 32, 0), "once numbered, by keys");
 }
 
 /// Tiles of `l` that `panned` keeps, each checked to have moved back by `points`.
@@ -487,8 +529,8 @@ impl FrameIndex for GrewMidLayout {
     fn ordinal_at(&self, t: Tick) -> Option<u64> {
         self.video.index.ordinal_at(t)
     }
-    fn keys_len(&self) -> u64 {
-        self.video.index.keys_len()
+    fn poll_keys_len(&self) -> Poll<Option<u64>> {
+        self.video.index.poll_keys_len()
     }
     fn poll_key(&self, index: u64) -> Poll<Option<KeyRef>> {
         self.video.index.poll_key(index)

@@ -7,6 +7,7 @@ use eventfull_time::{Tick, TickSpan};
 use shrink_wrap::prelude::*;
 
 use crate::error::PacketTrackError;
+use crate::key_tape::{KeySource, Side};
 use crate::read::TrackFile;
 
 /// A key of the index: where its keyframe shows, and which packet it is.
@@ -117,26 +118,9 @@ impl Keys {
         keys: TrackId,
         range: Option<TickSpan>,
     ) -> Result<(Vec<EventItem>, Option<Vec<EventItem>>), PacketTrackError> {
-        let snap = store.snapshot()?;
-        if let Some(r) = snap.runs.get(&run) {
-            let read = |r: &eventfull_store::RunSnapshot| -> Result<Vec<EventItem>, PacketTrackError> {
-                match r.tracks.get(&keys) {
-                    Some(t) => Ok(t.items(range, store.cache())?.items),
-                    None => Ok(Vec::new()),
-                }
-            };
-            let late = r.backfill.as_deref().map(read).transpose()?;
-            return Ok((read(r)?, late));
-        }
-        let held = store.read_relations(run)?;
-        let read = |r: &eventfull_store::RunReader| -> Result<Vec<EventItem>, PacketTrackError> {
-            if !r.events.tracks().any(|(id, _)| id == keys) {
-                return Ok(Vec::new());
-            }
-            Ok(r.chain_of(keys).items(keys, range)?.items)
-        };
-        let late = held.backfill().map(read).transpose()?;
-        Ok((read(held.run())?, late))
+        let source = KeySource::open(store, run, keys)?;
+        let late = source.has_late().then(|| source.items(store, (Side::Late, keys), range)).transpose()?;
+        Ok((source.items(store, (Side::Run, keys), range)?.items, late.map(|l| l.items)))
     }
 
     /// Every key, in order.

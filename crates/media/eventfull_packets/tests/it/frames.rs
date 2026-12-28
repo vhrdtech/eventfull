@@ -254,9 +254,18 @@ fn polled(index: &TapeFrames, scan: &FrameList, told: &std::sync::mpsc::Receiver
     }
 }
 
-/// The keys of `index`, each checked against `scan`: in memory, frame 0 and the anchors.
-fn keys_in_memory(index: &TapeFrames, scan: &FrameList) -> Vec<KeyRef> {
-    let keys: Vec<KeyRef> = (0..index.keys_len())
+/// The keys of `index`, each checked against `scan`, once the reader thread numbered them: frame 0 and the anchors.
+fn keys_numbered(index: &TapeFrames, scan: &FrameList, told: &std::sync::mpsc::Receiver<()>) -> Vec<KeyRef> {
+    let len = loop {
+        match index.poll_keys_len() {
+            Poll::Ready(len) => break len.expect("the keys read"),
+            Poll::Pending => told.recv_timeout(common::WAIT_MAX).expect("the reader numbers the keys"),
+        }
+    };
+    while index.poll_key(0).is_pending() {
+        told.recv_timeout(common::WAIT_MAX).expect("the reader reads frame 0");
+    }
+    let keys: Vec<KeyRef> = (0..len)
         .map(|i| match index.poll_key(i) {
             Poll::Ready(Some(k)) => k,
             other => panic!("key {i}: {other:?}"),
@@ -276,7 +285,7 @@ fn keys_in_memory(index: &TapeFrames, scan: &FrameList) -> Vec<KeyRef> {
             );
         }
     }
-    assert_eq!(index.poll_key(index.keys_len()), Poll::Ready(None), "past the keys");
+    assert_eq!(index.poll_key(len), Poll::Ready(None), "past the keys");
     assert_eq!(index.poll_key_at(Tick(i64::MIN)), Poll::Ready(None), "before frame 0");
     keys
 }
@@ -288,14 +297,14 @@ fn the_poll_calls_read_nothing_and_the_reader_reads_what_they_miss() {
     let (store, run) = written(dir.path(), &s, 16);
     let scan = scanned(&store, run, true);
     let index = on_demand(&store, run);
-    let keys = keys_in_memory(&index, &scan);
     // a frame of a group not kept waits for the reader
-    let middle = keys.get(keys.len() / 2).expect("a key").ordinal + 3;
+    let middle = scan.len() / 2;
     assert_eq!(index.poll_frame(middle), Poll::Pending);
     assert!(index.groups_asked() > 0, "the group is asked");
     let (ready, told) = sync_channel(1024);
     index.start_reader(Some(Arc::new(move || _ = ready.try_send(())))).expect("the reader starts");
     polled(&index, &scan, &told);
+    let keys = keys_numbered(&index, &scan, &told);
     for o in 0..scan.len() {
         let start = scan.frame(o).expect("a frame").span.start();
         assert_eq!(index.poll_ordinal_at(start), Poll::Ready(Some(o)), "the frame at {}", start.0);

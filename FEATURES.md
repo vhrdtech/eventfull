@@ -2616,17 +2616,23 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_packets/tests/it/`; `eventfull_view/tests/it/media.rs`.
 - ✅ **TL-125 packet-frame-index**
   - `TapeFrames` reads a packet track's `FrameIndex` on demand from its keys, which carry ordinals (`Key::ordinal`).
-  - Where: `eventfull_packets/src/frames/`, `src/place.rs`.
-  - Tested: `eventfull_packets/tests/it/frames.rs`, `place.rs` unit tests; bench `packet-index`.
+  - The keys are read chunk by chunk: the opening reads the last ones, a frame those about it, the reader thread the rest.
+    The numbers of keys (`poll_keys_len`, `poll_key`, `poll_key_at`) are pending until every key before them is read.
+  - Cost over a network, 2 h of keys in 186 blocks of 256 KiB: a frame reads 2 blocks at most, not 181.
+  - Exact ranges in ww_tape_remote, computed for 2,859 chunks of keys, 631 kB, in a 977 MB file: 0.6 MB in place of
+    680 MB. With 8 requests in flight they take 358 round trips: 1.8 s at 5 ms, 7.2 s at 20 ms, against 24.7 s measured.
+    A picture needs a few blocks, about 10 ms each, so only the numbers of keys of a run not gathered would gain.
+  - Where: `eventfull_packets/src/frames/`, `src/key_tape.rs`, `src/place.rs`.
+  - Tested: `eventfull_packets/tests/it/partial.rs`, `frames.rs`, `remote.rs`, `place.rs` unit tests; bench `packet-index`.
 - ✅ **TL-126 synth-closed-gop**
   - The synthetic recording closes every GOP by default (`synth::WriteOptions::closed_gop`), so keyframes are IDRs.
   - Where: `eventfull_ffmpeg/src/video/probe.rs`, `src/synth.rs`.
   - Tested: `eventfull_ffmpeg/tests/it/packets.rs` `closed_gop_keeps_an_idr_at_every_keyframe_of_an_mp4_file`;
     `eventfull_packets/tests/it/round_trip.rs`.
 - ✅ **TL-127 tape-seek-cost**
-  - `TapePackets` keeps each lane's `Keys` and rereads the store only on a change; `Keys::read_on` reads added keys.
-  - Where: `eventfull_packets/src/source.rs`, `src/keys.rs`.
-  - Tested: `eventfull_packets/tests/it/follow.rs`; bench `packet-seek`.
+  - `TapePackets` reads the chunks of keys about a seek's tick, keeps them, and looks at the store again only on a change.
+  - Where: `eventfull_packets/src/source.rs`, `src/key_tape.rs`.
+  - Tested: `eventfull_packets/tests/it/follow.rs`, `remote.rs`; bench `packet-seek`.
 - ✅ **TL-128 series-look**
   - A host's `SeriesLook` (`Decoders::set_series_looks`) names a series track's channels, unit, sharing and value scale.
   - Where: `eventfull_view/src/series/mod.rs`, `src/decode/mod.rs`.
@@ -2638,6 +2644,7 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_player/tests/it/fast.rs`.
 - 🚧 **TL-130 picture-lane-keys**
   - `PictureLane` never reads on the UI thread: `FrameIndex`'s `poll_` calls answer from memory; it tiles by keys.
+    While the index still numbers its keys, it tiles by frames zoomed in, and waits zoomed out.
   - Where: `eventfull_picture/src/index.rs`, `eventfull_packets/src/frames/`, `eventfull_view/src/frames/`.
   - Tested: `eventfull_view/tests/it/frames.rs`; `eventfull_packets/tests/it/frames.rs`; bench `picture-lane`.
   - Open: a window on a long broadcast being written, played without stalls and under 1 GB.

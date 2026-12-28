@@ -13,7 +13,8 @@ use eventfull_time::{Tick, TickSpan, Ticks};
 use ww_tape_fs::mapped::MappedBytes;
 
 use crate::error::PacketTrackError;
-use crate::keys::Keys;
+use crate::key_tape::SeekKeys;
+use crate::keys::KeyAt;
 use crate::params::{from_tape, side_data};
 use crate::read::{PacketItem, TrackFile};
 
@@ -28,8 +29,8 @@ pub struct TrackIds {
 struct Lane {
     file: TrackFile,
     keys: Option<TrackId>,
-    /// Its keys as last read; None until a seek first needs them, or after a project call, which may have cut some
-    index: Option<Keys>,
+    /// Its keys, those read that a seek needed; None until one first does, or after a project call, which may have cut some
+    index: Option<SeekKeys>,
     /// Its stream's index, as its packets name it
     stream: usize,
     kind: StreamKind,
@@ -155,7 +156,7 @@ impl TapePackets {
         if lane.kind != StreamKind::Video {
             return Ok(after);
         }
-        let keyed = self.keys(i)?.and_then(|k| k.idr_after(Tick(floor.0.saturating_sub(1)))).map(|k| k.key.item);
+        let keyed = self.keyed(i, |keys, store| keys.idr_after(store, Tick(floor.0.saturating_sub(1))))?;
         Ok(keyed.filter(|k| *k >= after).unwrap_or(after))
     }
 
@@ -167,7 +168,7 @@ impl TapePackets {
         if lane.kind != StreamKind::Video {
             return Ok(lane.file.at_or_before(at.0)?.unwrap_or(first));
         }
-        let keyed = self.keys(i)?.and_then(|k| k.idr_at_or_before(at)).map(|k| k.key.item);
+        let keyed = self.keyed(i, |keys, store| keys.idr_at_or_before(store, at))?;
         let lane = self.lanes.get_mut(i).expect("a lane of the source");
         // past the keys, which follow the packets by a chunk: the group of the packets decoded up to `at`
         let mut item = lane.file.at_or_before(at.0)?;
@@ -219,15 +220,25 @@ impl TapePackets {
         })
     }
 
-    /// Lane `i`'s keys, read where a change since the last read asks for it; None for a lane without a keys track.
-    fn keys(&mut self, i: usize) -> Result<Option<&Keys>, PacketTrackError> {
+    /// The item of the key `find` gives of lane `i`'s keys, listed where a change since the last look asks for it; None
+    /// for a lane without a keys track. Keys that do not read are listed anew by the next seek.
+    fn keyed(
+        &mut self,
+        i: usize,
+        find: impl FnOnce(&mut SeekKeys, &Store) -> Result<Option<KeyAt>, PacketTrackError>,
+    ) -> Result<Option<u64>, PacketTrackError> {
         let (store, run) = (&self.store, self.run);
         let lane = self.lanes.get_mut(i).expect("a lane of the source");
         let Some(track) = lane.keys else { return Ok(None) };
-        if lane.index.is_none() {
-            lane.index = Some(Keys::read(store, run, track)?);
+        let mut index = match lane.index.take() {
+            Some(index) => index,
+            None => SeekKeys::open(store, run, track)?,
+        };
+        let found = find(&mut index, store);
+        if found.as_ref().err().is_none_or(PacketTrackError::is_away) {
+            lane.index = Some(index);
         }
-        Ok(lane.index.as_ref())
+        Ok(found?.map(|k| k.key.item))
     }
 
     /// Look at the store again where it changed for these tracks since the last look: the tracks' sealed chunks and
@@ -242,7 +253,7 @@ impl TapePackets {
     }
 
     /// Read the store again as `changes` ask: the tracks where a change concerns them, a run or the project; the keys
-    /// whole after a run's or the project's change, which may be a cut, else only those added since. Whether a track
+    /// anew after a run's or the project's change, which may be a cut, else only those added since are listed. Whether a track
     /// grew. After an error the next look reads every track: the changes are not told twice.
     fn apply(&mut self, changes: &[Change]) -> Result<bool, PacketTrackError> {
         let (mut touched, mut keys_grew, mut whole) = (false, false, self.unread);
@@ -270,7 +281,7 @@ impl TapePackets {
             lane.gaps = self.store.gaps(run, track);
             match (&mut lane.index, lane.keys) {
                 (Some(_), Some(_)) if whole => lane.index = None,
-                (Some(index), Some(keys)) if keys_grew => _ = index.read_on(&self.store, run, keys)?,
+                (Some(index), Some(_)) if keys_grew => index.read_on(&self.store)?,
                 _ => {}
             }
         }

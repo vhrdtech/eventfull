@@ -439,6 +439,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `BeamProvider::kept` is required, `BeamFrame` has `line_px`, `XyReadOn` has `left`, `XyCost` more fields (TL-374).
 - Breaking: `BeamInput` takes the path itself, `Beam::segments` holds one update's, `TraceChange` is gone (TL-374).
 - `Timeline::set_thread_part`: a host draws what it knows of a thread in the thread's card (MRK-5).
+- Breaking: `FrameIndex::keys_len` is now `poll_keys_len`: pending while keys are read, none where that failed (TL-125).
+- Breaking: Zyablik's `PlacedFrames` and the test index of `zyablik_review_ui_benchmarks` must implement `poll_keys_len` (TL-125).
+- `FrameIndex::poll_key` and `poll_key_at` may be pending for any key, not only the first (TL-125).
+- `TapeFrames` gives a frame after a few chunks of keys, not all: 2 network blocks, not 181 (TL-125).
+- A `TapePackets` seek reads only the chunks of keys about its tick (TL-127).
+- Undecodable or disagreeing keys no longer refuse `TapeFrames::open` unless it reads them: `TapeFrames::fault` tells them (TL-125).
+- A picture lane tiles by frames zoomed in, and waits zoomed out, while keys are read (TL-130).
 
 ### Changed
 

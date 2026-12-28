@@ -19,6 +19,7 @@
 mod defs;
 mod error;
 mod frames;
+mod key_tape;
 mod keys;
 mod params;
 mod place;
