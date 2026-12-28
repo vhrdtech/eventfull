@@ -8,6 +8,7 @@ mod follow;
 mod frames;
 mod gap;
 mod host_map;
+mod partial;
 mod recover;
 mod remote;
 mod round_trip;

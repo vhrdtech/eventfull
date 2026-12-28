@@ -8,7 +8,9 @@
 //! frame's start to its last frame's end; the picture is drawn from the cell's start, cut where the cell ends.
 //!
 //! The layout asks the index only what it answers from memory (its `poll_` calls and its keys). A frame it does not
-//! hold is read by the host off the thread, which repaints when it has; the tiles waiting for it are counted.
+//! hold is read by the host off the thread, which repaints when it has; the tiles waiting for it are counted. An index of a
+//! long recording numbers its keys while it is read: until those about the window are, a lane zoomed in is tiled by
+//! frames, and one zoomed out has no tiles.
 //!
 //! Frames on another clock than the axis' (a video's media clock beside a host's sensors) are placed through a map from
 //! their clock to the axis' ([LaneMap], a route of the store's clock graph), piece by piece as a series lane is: each
@@ -27,6 +29,9 @@ use crate::{LaneMap, Orientation, TimeAxis};
 pub const TILE_ALONG_MIN: f64 = 8.0;
 /// The most tiles a lane lays out, whatever the window holds.
 pub const TILES_MAX: usize = 1024;
+/// The most frames a tile stands for while the index has not numbered the keys about the window: past it the tiles would
+/// ask for hundreds of groups that tiles by keys never need.
+const STEP_UNNUMBERED_MAX: u64 = 8;
 
 /// One tile of a picture lane.
 #[derive(Debug, Clone)]
@@ -253,15 +258,12 @@ impl PictureLane {
     fn lay_stretch(&mut self, tiling: &Tiling<'_>) {
         let index = tiling.index;
         let Stretch { t0, t1, .. } = tiling.stretch;
-        // the keys about the stretch's ends; pending only while frame 0 is read, before the second key
-        let k0 = match index.poll_key_at(t0) {
-            Poll::Ready(Some(k)) => k.index,
-            Poll::Ready(None) | Poll::Pending => 0,
-        };
-        let k1 = match index.poll_key_at(t1) {
-            Poll::Ready(Some(k)) => k.index,
-            Poll::Ready(None) => return,
-            Poll::Pending => 0,
+        // the keys about the stretch's ends. Once the key at its end is numbered, the one at its start is pending only
+        // while frame 0 is read: it is key 0
+        let (k0, k1) = match (index.poll_key_at(t0), index.poll_key_at(t1)) {
+            (Poll::Ready(Some(k0)), Poll::Ready(Some(k1))) => (k0.index, k1.index),
+            (Poll::Ready(None) | Poll::Pending, Poll::Ready(Some(k1))) => (0, k1.index),
+            (_, Poll::Ready(None) | Poll::Pending) => return self.lay_frames(tiling, None),
         };
         // a key index that grows backwards along time is the host's fault: the window then has one key
         let k1 = k1.max(k0);
@@ -272,7 +274,7 @@ impl PictureLane {
             self.step = tiling.step(k1 - k0 + 1, covered, self.tile_along);
             self.lay_keys(tiling, k0, k1);
         } else {
-            self.lay_frames(tiling, k0, k1);
+            self.lay_frames(tiling, Some((k0, k1)));
         }
     }
 
@@ -310,30 +312,21 @@ impl PictureLane {
         }
     }
 
-    /// Tiles at every `step`-th frame of the window, the frames the index holds; keys `k0` to `k1` bound it while the
-    /// frames at its ends are read.
-    fn lay_frames(&mut self, tiling: &Tiling<'_>, k0: u64, k1: u64) {
+    /// Tiles at every `step`-th frame of the window, the frames the index holds; the keys `about` its ends bound it while
+    /// the frames there are read. Without them, nothing is laid out until those frames are, nor past
+    /// [STEP_UNNUMBERED_MAX].
+    fn lay_frames(&mut self, tiling: &Tiling<'_>, about: Option<(u64, u64)>) {
         let index = tiling.index;
         let len = index.len();
         let Stretch { t0, t1, .. } = tiling.stretch;
-        let o1 = match index.poll_ordinal_at(t1) {
-            Poll::Ready(Some(o)) => Some(o),
+        let Ends { lo, hi, exact } = match frame_ends(tiling, about) {
+            Poll::Ready(Some(ends)) => ends,
             Poll::Ready(None) => return,
-            Poll::Pending => None,
+            Poll::Pending => {
+                self.reading += 1;
+                return;
+            }
         };
-        let o0 = match index.poll_ordinal_at(t0) {
-            Poll::Ready(o) => Some(o.unwrap_or(0)),
-            Poll::Pending => None,
-        };
-        let exact = o0.is_some() && o1.is_some();
-        let key_ordinal = |i: u64| match index.poll_key(i) {
-            Poll::Ready(k) => k.map(|k| k.ordinal),
-            Poll::Pending => None,
-        };
-        let hi = o1
-            .or_else(|| k1.checked_add(1).and_then(key_ordinal).and_then(|o| o.checked_sub(1)))
-            .unwrap_or(len.saturating_sub(1));
-        let lo = o0.or_else(|| key_ordinal(k0)).unwrap_or(0).min(hi);
         let start = |o: u64| match index.poll_frame(o) {
             Poll::Ready(Some(f)) => Some(f.span.start()),
             _ => None,
@@ -343,6 +336,10 @@ impl PictureLane {
             _ => None,
         };
         self.step = tiling.step(hi - lo + 1, (start(lo), end), self.tile_along);
+        if about.is_none() && self.step > STEP_UNNUMBERED_MAX {
+            self.reading += 1;
+            return;
+        }
         let mut k = lo - lo % self.step;
         while k <= hi && self.tiles.len() < TILES_MAX {
             // an index that grew since `len` was asked: its frames past `len` wait for the next layout
@@ -368,6 +365,42 @@ impl PictureLane {
             };
         }
     }
+}
+
+/// The frames at a stretch's ends.
+struct Ends {
+    lo: u64,
+    hi: u64,
+    /// Whether both are the frames shown there, not bounds from the keys, which reach past them.
+    exact: bool,
+}
+
+/// The frames at the ends of `tiling`'s stretch, from the keys `about` them while they are read; none before the first
+/// frame, pending without keys.
+fn frame_ends(tiling: &Tiling<'_>, about: Option<(u64, u64)>) -> Poll<Option<Ends>> {
+    let index = tiling.index;
+    let o1 = match index.poll_ordinal_at(tiling.stretch.t1) {
+        Poll::Ready(Some(o)) => Some(o),
+        Poll::Ready(None) => return Poll::Ready(None),
+        Poll::Pending => None,
+    };
+    let o0 = match index.poll_ordinal_at(tiling.stretch.t0) {
+        Poll::Ready(o) => Some(o.unwrap_or(0)),
+        Poll::Pending => None,
+    };
+    if let (Some(lo), Some(hi)) = (o0, o1) {
+        return Poll::Ready(Some(Ends { lo: lo.min(hi), hi, exact: true }));
+    }
+    let Some((k0, k1)) = about else { return Poll::Pending };
+    let key_ordinal = |i: u64| match index.poll_key(i) {
+        Poll::Ready(k) => k.map(|k| k.ordinal),
+        Poll::Pending => None,
+    };
+    let hi = o1
+        .or_else(|| k1.checked_add(1).and_then(key_ordinal).and_then(|o| o.checked_sub(1)))
+        .unwrap_or(index.len().saturating_sub(1));
+    let lo = o0.or_else(|| key_ordinal(k0)).unwrap_or(0).min(hi);
+    Poll::Ready(Some(Ends { lo, hi, exact: false }))
 }
 
 /// Where keys `k0` to `k1` cover the frames' clock: from key `k0`'s start to the next key's, or the last frame's end

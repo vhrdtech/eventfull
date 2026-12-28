@@ -62,8 +62,8 @@ impl FrameIndex for ScannedIndex {
         self.list().ordinal_at(t)
     }
 
-    fn keys_len(&self) -> u64 {
-        self.list().keys_len()
+    fn poll_keys_len(&self) -> Poll<Option<u64>> {
+        self.list().poll_keys_len()
     }
 
     fn poll_key(&self, index: u64) -> Poll<Option<KeyRef>> {

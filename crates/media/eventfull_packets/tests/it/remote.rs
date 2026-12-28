@@ -8,7 +8,7 @@ use std::task::Poll;
 
 use eventfull_core::RunId;
 use eventfull_ffmpeg::{Next, PacketSource};
-use eventfull_packets::synth::Stream;
+use eventfull_packets::synth::{self, Stream};
 use eventfull_packets::{KEYS, PACKETS, PacketTrackDefs, PacketTrackError, PacketWriter, TapeFrames, TapePackets, TrackFile};
 use eventfull_picture::FrameIndex;
 use eventfull_remote_store::{Bell, FakeHome, LONG};
@@ -226,4 +226,147 @@ fn packet(source: &mut TapePackets) -> Option<(Option<i64>, Vec<u8>)> {
             Next::End => return None,
         }
     }
+}
+
+/// Two hours of video, two frames a second, a key every 5 s.
+fn hours() -> Stream {
+    Stream::at_fps(2 * 3_600 * 2, 2, 10)
+}
+
+/// Bytes another track writes to the project file between two seals of the keys: they lie far apart in it.
+const BETWEEN_KEYS_BYTES: usize = 32 << 10;
+
+/// Bytes of a block of the cache, as ww_tape_remote cuts a file.
+const BLOCK_BYTES: u64 = 256 << 10;
+
+/// Blocks of the project file a frame may cost, the opening of the index included: a few chunks of the keys, not all.
+const FRAME_BLOCKS_MAX: usize = 16;
+
+/// [hours] in the project under `folder`, its keys sealed every 5 s and never gathered.
+fn scattered_keys(folder: &Path) -> (Arc<Store>, RunId, PacketTrackDefs) {
+    std::fs::create_dir_all(folder).expect("the project's folder");
+    let mut options = StoreOptions::deterministic();
+    options.project.gather.bytes_min = exact_units::Bytes::new(u64::MAX);
+    let store = Arc::new(Store::open(&folder.join("project.wwp"), options).expect("open the store"));
+    let (video, other) = common::defs();
+    let mut w = common::begin(&store, common::options(4_096, 1_000_000));
+    let packets = w.add_events_track_with(&video.packets, PACKETS).expect("the packet track");
+    let keys = w.add_events_track_with(video.keys.as_ref().expect("a keys track"), KEYS).expect("the keys track");
+    let mut between = w.add_events_track_with(&other.packets, KEYS).expect("a track beside the keys");
+    let mut writer = PacketWriter::new(w.id(), packets, Some(keys));
+    let params = hours().params();
+    // bytes that don't compress: a fixed sequence of a 64-bit generator
+    let mut state = 1_u64;
+    let filler: Vec<u8> = core::iter::repeat_with(|| {
+        state = state.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
+        state.to_be_bytes()
+    })
+    .flat_map(|b| b.into_iter().take(4))
+    .take(BETWEEN_KEYS_BYTES)
+    .collect();
+    for (i, p) in hours().packets().iter().enumerate() {
+        writer.push(&synth::packet_in(&params, p, &[0; 16])).expect("push");
+        if i % 10 == 9 {
+            writer.seal().expect("seal");
+            let at = eventfull_time::Tick(i64::try_from(i).expect("small"));
+            between.push(at, at, 0, &filler).expect("between");
+            between.seal().expect("seal between");
+        }
+    }
+    writer.finish().expect("finish");
+    drop((writer, between));
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("close");
+    drop(w);
+    store.close().expect("close the project");
+    (store, run, video)
+}
+
+/// The blocks of the project file `home` gave.
+fn project_blocks(home: &FakeHome) -> usize {
+    home.given().iter().filter(|(name, _)| name == "project.wwp").count()
+}
+
+/// The first frame and one in the middle cost a few blocks of the project file, however far apart its keys lie.
+#[test]
+fn a_frame_needs_few_of_the_scattered_keys() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let folder = scratch.path().join("home");
+    let (written, run, video) = scattered_keys(&folder);
+    let mut file = TrackFile::open(&written, run, video.packets_id()).expect("the track");
+    let scan = synth::scan(&mut file, true).expect("the scan");
+    let home = FakeHome::of(&folder).expect("the folder reads");
+    let file_len = std::fs::metadata(folder.join("project.wwp")).expect("the project file").len();
+    let file_blocks = file_len.div_ceil(BLOCK_BYTES);
+    assert!(file_blocks > 10 * FRAME_BLOCKS_MAX as u64, "the keys lie over many blocks: {file_blocks}");
+    let mut costs = Vec::new();
+    for (i, ordinal) in [0, scan.len() / 2, scan.len() * 9 / 10].into_iter().enumerate() {
+        let (store, _) = over(&home, &scratch.path().join(format!("cache{i}")));
+        let before = project_blocks(&home);
+        let frames = TapeFrames::open(store, run, common::ids(&video)).expect("the frames");
+        assert_eq!(frames.len(), scan.len(), "frames");
+        assert_eq!(frames.frame(ordinal), scan.frame(ordinal), "frame {ordinal}");
+        costs.push(project_blocks(&home) - before);
+        let at = scan.frame(ordinal).expect("a frame").span.start();
+        assert_eq!(frames.ordinal_at(at), Some(ordinal), "the frame at {}", at.0);
+        assert!(frames.fault().is_none(), "{:?}", frames.fault());
+    }
+    assert!(costs.iter().all(|c| *c <= FRAME_BLOCKS_MAX), "blocks of the project file for each frame: {costs:?}");
+}
+
+/// A seek reads the keys about its tick alone too, and starts where one that has every key does.
+#[test]
+fn a_seek_needs_few_of_the_scattered_keys() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let folder = scratch.path().join("home");
+    let (written, run, video) = scattered_keys(&folder);
+    let home = FakeHome::of(&folder).expect("the folder reads");
+    let (store, _) = over(&home, &scratch.path().join("cache"));
+    let before = project_blocks(&home);
+    let mut player = TapePackets::open(store, run, &[common::ids(&video)]).expect("the source");
+    let mut local = TapePackets::open(written, run, &[common::ids(&video)]).expect("the local source");
+    let at = eventfull_time::Tick(3_600_000_000_000);
+    player.seek(at).expect("the seek");
+    local.seek(at).expect("the local seek");
+    let blocks = project_blocks(&home) - before;
+    assert!(blocks <= FRAME_BLOCKS_MAX, "blocks of the project file for a seek: {blocks}");
+    let first = packet(&mut player);
+    assert!(first == packet(&mut local), "the packet a seek starts at");
+    // a key every 5 s, and the hour is one
+    assert_eq!(first.and_then(|(dts, _)| dts), Some(3_600 * 90_000), "the IDR picture at the tick");
+}
+
+/// The reader thread waits for keys nobody asked for: a frame whose bytes are here is read all the same.
+#[test]
+fn the_keys_left_do_not_hold_up_a_frame() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let folder = scratch.path().join("home");
+    let (written, run, video) = scattered_keys(&folder);
+    let local = TapeFrames::open(written, run, common::ids(&video)).expect("the local frames");
+    let home = FakeHome::of(&folder).expect("the folder reads");
+    let (store, _) = over(&home, &scratch.path().join("cache"));
+    let middle = local.len() / 2;
+    // the blocks the frame needs, into the cache
+    let first = TapeFrames::open(Arc::clone(&store), run, common::ids(&video)).expect("the frames");
+    assert_eq!(first.frame(middle), local.frame(middle));
+
+    home.shut();
+    let frames = TapeFrames::open(store, run, common::ids(&video)).expect("the frames again");
+    let (ready, told) = sync_channel(64);
+    frames.start_reader(Some(Arc::new(move || _ = ready.try_send(())))).expect("the reader starts");
+    // it waits for the keys left: one request, never more, so the rest of the link is a picture's
+    let asked = home.wait_asked(1);
+    assert_eq!(asked.len(), 1, "one block of the keys at a time: {asked:?}");
+    assert_eq!(frames.poll_keys_len(), Poll::Pending, "the keys are not counted");
+    while frames.poll_frame(middle).is_pending() {
+        told.recv_timeout(common::WAIT_MAX).expect("the frame is read");
+    }
+    assert_eq!(frames.poll_frame(middle), Poll::Ready(local.frame(middle)));
+    assert_eq!(frames.poll_keys_len(), Poll::Pending, "still not");
+    home.open_gate();
+    while frames.poll_keys_len().is_pending() {
+        told.recv_timeout(common::WAIT_MAX).expect("the keys are read");
+    }
+    assert_eq!(frames.poll_keys_len(), Poll::Ready(Some(2 * 3_600 / 5)), "a key every 5 s of two hours");
+    assert!(frames.fault().is_none(), "{:?}", frames.fault());
 }

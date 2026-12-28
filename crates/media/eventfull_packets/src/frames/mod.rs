@@ -7,11 +7,16 @@
 //! after the second's tick is placed. The frames before the first anchor are read from the track's first packet, and
 //! those after the last anchor are read once and kept, growing while the run is written.
 //!
-//! The anchors and the frames after the last are in memory: the keys, the index's length and the frames of its tail
-//! answer at once. A group is read where a call needs it: in the call for the blocking [FrameIndex] calls, on the
-//! reader thread ([`reader`]) for the `poll_` calls, which answer pending meanwhile.
+//! An opening reads the last anchor and the frames after it: the index's length and its tail answer at once. The keys
+//! before are read part by part ([`key_map`]): a frame needs the two anchors about it, which the ticks of the keys'
+//! chunks lead to in a few reads. A key's number needs every key before it, so the keys are numbered from the front on
+//! while the reader thread reads the parts left, one at a time and only when no call waits for another read.
+//!
+//! What a call needs is read in the call for the blocking [FrameIndex] calls, on the reader thread ([`reader`]) for
+//! the `poll_` calls, which answer pending meanwhile.
 
 mod kept;
+mod key_map;
 mod reader;
 
 use std::collections::BTreeSet;
@@ -27,17 +32,22 @@ use eventfull_store::{ReadView, ReadWait, Store};
 use eventfull_time::{Tick, TickSpan, Ticks};
 
 use crate::error::PacketTrackError;
-use crate::keys::Keys;
+use crate::key_tape::{KeyPart, KeyTape, PartKeys, Side};
+use crate::keys::KeyAt;
 use crate::place::{Placed, Placement};
 use crate::read::TrackFile;
 use crate::replay::Replay;
 use crate::source::TrackIds;
 use kept::Kept;
-use reader::Reader;
+use key_map::{KeyMap, Rest};
 pub use reader::Ready;
+use reader::{Query, Reader};
 
 /// How long a thread leaves a read alone whose bytes were away, before it makes it again.
 const AWAY_PAUSE: Duration = Duration::from_secs(1);
+
+/// A host is told of keys numbered since a `poll_` call missed one this many times at most while they are read.
+const TOLD_PARTS: usize = 16;
 
 /// A key whose frame's place is known, its ordinal the index's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,77 +158,128 @@ struct Inner {
     /// The track's first item, and the items sealed, at the last look
     first_item: u64,
     items: u64,
-    anchors: Vec<Anchor>,
+    keys: KeyMap,
+    /// Keys seen whose frames the tail has not placed: each an anchor once it has
+    waiting: Vec<KeyAt>,
     /// Key ordinals less the index's: the frames a track whose first packets were dropped no longer holds
     base: Option<u64>,
-    /// Groups read: group `g` is the frames before anchor `g` and from the one before it
+    /// Groups read, each by the ordinal of the anchor after it: the frames before it and from the anchor before
     kept: Kept,
-    /// Frame 0's start once group 0 was read: key 0 where frame 0 is no anchor's
+    /// Frame 0's start once a read found it
     first_start: Option<i64>,
     tail: Tail,
     fault: Option<Arc<PacketTrackError>>,
     /// Why the last read got no bytes of another PC; None once a read got its bytes
     away: Option<Arc<PacketTrackError>>,
     /// Groups the reader thread failed to read: the `poll_` calls answer none for them and ask no more
-    failed: BTreeSet<usize>,
+    failed: BTreeSet<u64>,
+    /// The parts of the keys read since [Ready] was last called for a key's number a `poll_` call missed; None when
+    /// none did
+    numbers_missed: Option<usize>,
 }
 
 /// Where a group lies as the index knew it when a call missed it: what a read of it needs.
 #[derive(Debug, Clone, Copy)]
 struct GroupAt {
-    g: usize,
     lower: Option<Anchor>,
     upper: Anchor,
-    /// The ordinal of its first frame
-    first: u64,
     /// Items sealed when it was missed: a reader's file sees them all
     items: u64,
 }
 
-/// A look at the index in memory: its answer, or the group it needs read.
-type Look<T> = Result<Option<T>, usize>;
+/// What a look at the index in memory lacks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Need {
+    /// This part of the keys.
+    Part(usize),
+    /// The group before the anchor of this ordinal.
+    Group(u64),
+    /// Keys not numbered yet: the reader thread reads on to them.
+    Keys,
+}
+
+/// A look at the index in memory: its answer, or what it needs read.
+type Look<T> = Result<Option<T>, Need>;
+
+/// A read a look needs, as it is made with no lock held.
+#[derive(Debug, Clone, Copy)]
+enum ToRead {
+    Part(usize, KeyPart),
+    Group(GroupAt),
+}
+
+/// The late keys, or a part of the run's, as the reader thread reads them to number the keys.
+#[derive(Debug, Clone, Copy)]
+enum RestRead {
+    Late,
+    Part(usize, KeyPart),
+}
 
 impl Inner {
+    fn new(file: &TrackFile, keys: KeyMap) -> Self {
+        Self {
+            place: file.place(),
+            first_item: file.first_item(),
+            items: file.items(),
+            keys,
+            waiting: Vec::new(),
+            base: (file.first_item() == 0).then_some(0),
+            kept: Kept::default(),
+            first_start: None,
+            tail: Tail::new(None),
+            fault: None,
+            away: None,
+            failed: BTreeSet::new(),
+            numbers_missed: None,
+        }
+    }
+
     fn len(&self) -> u64 {
         self.tail.first + self.tail.frames.len() as u64
     }
 
-    /// The first ordinal of group `g`.
-    fn group_first(&self, g: usize) -> u64 {
-        g.checked_sub(1).and_then(|i| self.anchors.get(i)).map_or(0, |a| a.ordinal)
-    }
-
-    /// Group `g` from memory.
-    fn group(&mut self, g: usize) -> Result<Arc<[Frame]>, usize> {
-        if let Some(frames) = self.kept.get(g) {
+    /// The frames before `upper` and from `lower`, from memory.
+    fn group(&mut self, lower: Option<Anchor>, upper: Anchor) -> Result<Arc<[Frame]>, Need> {
+        if let Some(frames) = self.kept.get(upper.ordinal) {
             return Ok(frames);
         }
-        // group 0 is empty where frame 0 is the first anchor's
-        if self.anchors.get(g).is_some_and(|a| a.ordinal == self.group_first(g)) {
+        // nothing is before frame 0
+        if lower.is_none() && upper.ordinal == 0 {
             return Ok(Arc::from([]));
         }
-        Err(g)
+        Err(Need::Group(upper.ordinal))
     }
 
-    /// What a read of group `g` needs; none past the anchors.
-    fn group_at(&self, g: usize) -> Option<GroupAt> {
-        let upper = *self.anchors.get(g)?;
-        let lower = g.checked_sub(1).and_then(|i| self.anchors.get(i)).copied();
-        Some(GroupAt { g, lower, upper, first: self.group_first(g), items: self.items })
+    /// What a read of `need` takes; None where it was read already or failed for good, `again` also where it failed on
+    /// the reader thread.
+    fn to_read(&self, need: Need, again: bool) -> Option<ToRead> {
+        match need {
+            Need::Part(i) => self.keys.unread(i).map(|part| ToRead::Part(i, part)),
+            Need::Group(g) if self.kept.contains(g) || (!again && self.failed.contains(&g)) => None,
+            Need::Group(g) => {
+                let (lower, upper) = self.keys.group(g)?;
+                Some(ToRead::Group(GroupAt { lower, upper, items: self.items }))
+            }
+            Need::Keys => None,
+        }
     }
 
-    /// What the reader thread reads for group `g`; none where it is kept or failed already.
-    fn to_read(&self, g: usize) -> Option<GroupAt> {
-        (!self.kept.contains(g) && !self.failed.contains(&g)).then(|| self.group_at(g)).flatten()
+    /// Whether no read will give `need` any more.
+    fn has_failed(&self, need: Need) -> bool {
+        match need {
+            Need::Part(_) => false,
+            Need::Group(g) => self.failed.contains(&g),
+            Need::Keys => self.keys.numbers_failed(),
+        }
     }
 
     /// Keep the group read at `at`.
     fn keep(&mut self, at: GroupAt, frames: Arc<[Frame]>) {
-        if at.g == 0 {
+        if at.lower.is_none() {
             self.first_start = frames.first().map(|f| f.start);
         }
         self.away = None;
-        self.kept.put(at.g, frames);
+        self.kept.put(at.upper.ordinal, frames);
     }
 
     /// Keep why a read failed: for good, or until a read gets its bytes where they were away.
@@ -242,11 +303,104 @@ impl Inner {
             Ok(frames) => self.keep(at, frames),
             Err(e) => {
                 if !e.is_away() {
-                    self.failed.insert(at.g);
+                    self.failed.insert(at.upper.ordinal);
                 }
                 self.fail(e);
             }
         }
+    }
+
+    /// The anchors among `keys`, in order of their ordinals: the keys of packets the track holds, whose ordinals are
+    /// known. None where an ordinal is of a frame before the track's first.
+    fn anchors_of(&self, keys: &[KeyAt]) -> Option<Vec<Anchor>> {
+        let (run, _) = self.place;
+        let base = self.base.unwrap_or(0);
+        let mut anchors = Vec::with_capacity(keys.len());
+        for k in keys {
+            if k.key.run != run || !(self.first_item..self.items).contains(&k.key.item) {
+                continue;
+            }
+            let Some(ordinal) = k.key.ordinal else { continue };
+            anchors.push(Anchor {
+                item: k.key.item,
+                at: k.at.0,
+                ordinal: ordinal.checked_sub(base)?,
+            });
+        }
+        anchors.sort_unstable_by_key(|a| a.ordinal);
+        Some(anchors)
+    }
+
+    /// Take the read of part `i` of the keys: an error is kept as the fault and given.
+    fn took_part(&mut self, i: usize, read: Result<PartKeys, PacketTrackError>) -> Result<(), Arc<PacketTrackError>> {
+        let taken = match read {
+            Ok(read) => {
+                self.away = None;
+                let anchors = self.anchors_of(&read.keys);
+                match anchors.filter(|a| self.keys.put(i, a, read.damaged)) {
+                    Some(_) => Ok(()),
+                    None => Err(self.disagree()),
+                }
+            }
+            Err(e) => Err(e),
+        };
+        taken.map_err(|e| {
+            if !e.is_away() {
+                self.keys.fail(i);
+            }
+            let e = Arc::new(e);
+            let kept = if e.is_away() { &mut self.away } else { &mut self.fault };
+            *kept = Some(Arc::clone(&e));
+            e
+        })
+    }
+
+    /// Take the read of the late keys; an error is kept as the fault.
+    fn took_late(&mut self, read: Result<Vec<KeyAt>, PacketTrackError>) {
+        let taken = match read {
+            Ok(keys) => {
+                self.away = None;
+                match self.anchors_of(&keys).filter(|a| self.keys.put_late(a.clone())) {
+                    Some(_) => Ok(()),
+                    None => Err(self.disagree()),
+                }
+            }
+            Err(e) => Err(e),
+        };
+        if let Err(e) = taken {
+            if !e.is_away() {
+                self.keys.fail_late();
+            }
+            self.fail(e);
+        }
+    }
+
+    /// Check the late keys against the run's, once the last of them is numbered.
+    fn check_late(&mut self) {
+        if !self.keys.late_agree() {
+            self.keys.fail_late();
+            self.fail(self.disagree());
+        }
+    }
+
+    /// What to read next to number the keys.
+    fn rest(&self) -> Option<RestRead> {
+        match self.keys.rest()? {
+            Rest::Late => Some(RestRead::Late),
+            Rest::Part(i) => self.keys.unread(i).map(|part| RestRead::Part(i, part)),
+        }
+    }
+
+    /// Whether to call [Ready] after a read that numbers keys, where a `poll_` call missed a number: once all are, and
+    /// at each [TOLD_PARTS]th of them, so that a host does not repaint for every chunk.
+    fn tells_numbers(&mut self) -> bool {
+        let Some(read) = self.numbers_missed.as_mut() else { return false };
+        *read += 1;
+        let tells = self.keys.rest().is_none() || *read * TOLD_PARTS >= self.keys.parts_len();
+        if tells {
+            self.numbers_missed = None;
+        }
+        tells
     }
 
     fn disagree(&self) -> PacketTrackError {
@@ -254,9 +408,15 @@ impl Inner {
         disagree(run, track)
     }
 
-    fn frame(&mut self, ordinal: u64) -> Look<FrameRef> {
-        let g = self.anchors.partition_point(|a| a.ordinal <= ordinal);
-        let (f, next) = if g == self.anchors.len() {
+    fn frame(&mut self, ordinal: u64, step: u32) -> Look<FrameRef> {
+        let (lower, upper) = self.keys.about_ordinal(ordinal, step)?;
+        let (f, next) = if let Some(upper) = upper {
+            let frames = self.group(lower, upper)?;
+            let first = lower.map_or(0, |a| a.ordinal);
+            let i = usize::try_from(ordinal - first).expect("a group's frames are in memory");
+            let f = *frames.get(i).expect("the group holds the frames before its anchor");
+            (f, Some(frames.get(i + 1).map_or(upper.at, |n| n.start)))
+        } else {
             let Some(i) = ordinal.checked_sub(self.tail.first).and_then(|i| usize::try_from(i).ok()) else {
                 return Ok(None);
             };
@@ -264,91 +424,89 @@ impl Inner {
                 return Ok(None);
             };
             (f, self.tail.frames.get(i + 1).map(|n| n.start))
-        } else {
-            let frames = self.group(g)?;
-            let i = usize::try_from(ordinal - self.group_first(g)).expect("a group's frames are in memory");
-            let f = *frames.get(i).expect("the group holds the frames before its anchor");
-            let next = frames.get(i + 1).map_or_else(|| self.anchors.get(g).map(|a| a.at), |n| Some(n.start));
-            (f, next)
         };
         let end = next.unwrap_or_else(|| f.start.saturating_add(f.duration.0));
         Ok(TickSpan::new(Tick(f.start), Tick(end)).map(|span| FrameRef { ordinal, span, keyframe: f.keyframe }))
     }
 
     fn ordinal_at(&mut self, t: i64) -> Look<u64> {
-        let g = self.anchors.partition_point(|a| a.at <= t);
-        let (first, n) = if g == self.anchors.len() {
-            (self.tail.first, self.tail.frames.partition_point(|f| f.start <= t))
-        } else {
-            (self.group_first(g), self.group(g)?.partition_point(|f| f.start <= t))
+        let (lower, upper) = self.keys.about_tick(t)?;
+        let (first, n) = match upper {
+            Some(upper) => {
+                let n = self.group(lower, upper)?.partition_point(|f| f.start <= t);
+                (lower.map_or(0, |a| a.ordinal), n)
+            }
+            None => (self.tail.first, self.tail.frames.partition_point(|f| f.start <= t)),
         };
         Ok((n as u64).checked_sub(1).map(|i| first + i))
     }
 
-    /// Frame 0's start: the first anchor's, the tail's first frame's, or group 0's once read.
-    fn first_start(&self) -> Look<i64> {
-        match self.anchors.first() {
-            None => Ok(self.tail.frames.first().map(|f| f.start)),
-            Some(a) if a.ordinal == 0 => Ok(Some(a.at)),
-            Some(_) => self.first_start.map(Some).ok_or(0),
+    /// Frame 0's start: the first anchor's, the tail's first frame's, or that of the group before the first anchor.
+    fn first_start(&mut self, step: u32) -> Look<i64> {
+        if self.first_start.is_none() {
+            self.first_start = match self.keys.about_ordinal(0, step)? {
+                (Some(first), _) => Some(first.at),
+                (None, Some(upper)) => self.group(None, upper)?.first().map(|f| f.start),
+                (None, None) => self.tail.frames.first().map(|f| f.start),
+            };
+        }
+        Ok(self.first_start)
+    }
+
+    /// Key 0: frame 0.
+    fn first_key(&mut self, step: u32) -> Look<KeyRef> {
+        Ok(self.first_start(step)?.map(|start| KeyRef { index: 0, ordinal: 0, start: Tick(start) }))
+    }
+
+    fn keys_len(&self) -> Look<u64> {
+        if self.len() == 0 {
+            return Ok(Some(0));
+        }
+        Ok(Some(self.keys.keys_after_first()? + 1))
+    }
+
+    fn key(&mut self, index: u64, step: u32) -> Look<KeyRef> {
+        if index == 0 {
+            return self.first_key(step);
+        }
+        Ok(self.keys.key(index)?.map(|a| KeyRef { index, ordinal: a.ordinal, start: Tick(a.at) }))
+    }
+
+    fn key_at(&mut self, t: i64, step: u32) -> Look<KeyRef> {
+        match self.keys.key_at(t)? {
+            (index, Some(a)) => Ok(Some(KeyRef { index, ordinal: a.ordinal, start: Tick(a.at) })),
+            (_, None) => Ok(self.first_key(step)?.filter(|k| k.start.0 <= t)),
         }
     }
 
-    /// Keys before the first anchor's: frame 0 where it is no anchor's.
-    fn keys_before_anchors(&self) -> u64 {
-        u64::from(self.anchors.first().is_none_or(|a| a.ordinal > 0))
-    }
-
-    fn keys_len(&self) -> u64 {
-        if self.anchors.is_empty() {
-            return u64::from(self.len() > 0);
-        }
-        self.anchors.len() as u64 + self.keys_before_anchors()
-    }
-
-    fn key(&self, index: u64) -> Look<KeyRef> {
-        let before = self.keys_before_anchors();
-        let Some(i) = index.checked_sub(before) else {
-            return Ok(self.first_start()?.map(|start| KeyRef { index, ordinal: 0, start: Tick(start) }));
-        };
-        let a = usize::try_from(i).ok().and_then(|i| self.anchors.get(i));
-        Ok(a.map(|a| KeyRef { index, ordinal: a.ordinal, start: Tick(a.at) }))
-    }
-
-    fn key_at(&self, t: i64) -> Look<KeyRef> {
-        let n = self.anchors.partition_point(|a| a.at <= t);
-        if let Some(i) = n.checked_sub(1) {
-            return self.key(i as u64 + self.keys_before_anchors());
-        }
-        match self.first_start()? {
-            Some(start) if start <= t => self.key(0),
-            _ => Ok(None),
+    /// What `query` needs read next, `step` parts of the keys read for it so far; None once it is answered.
+    fn missing(&mut self, query: Query, step: u32) -> Option<Need> {
+        match query {
+            Query::Frame(ordinal) => self.frame(ordinal, step).err(),
+            Query::At(t) => self.ordinal_at(t).err(),
+            Query::First => self.first_start(step).err(),
         }
     }
 
-    /// Take the anchors among `keys` past the last one held whose frames the tail has placed.
-    fn take_anchors(&mut self, keys: &Keys) -> Result<(), PacketTrackError> {
+    /// Take the anchors among the keys waiting, those past the last one held whose frames the tail has placed.
+    fn take_anchors(&mut self) -> Result<(), PacketTrackError> {
         let (run, _) = self.place;
         let (first_item, sealed) = (self.first_item, self.items);
-        let mut found: Vec<(u64, i64, u64)> = keys
-            .all()
-            .iter()
-            .filter(|k| k.key.run == run && (first_item..sealed).contains(&k.key.item))
-            .filter_map(|k| Some((k.key.item, k.at.0, k.key.ordinal?)))
-            .collect();
-        found.sort_unstable_by_key(|(_, _, ordinal)| *ordinal);
-        let mut before = self.anchors.last().copied();
-        let held = before.map(|b| b.item);
-        for (item, at, key_ordinal) in found {
-            if held.is_some_and(|h| item <= h) {
-                continue;
+        let held = self.keys.last().map(|b| b.item);
+        self.waiting
+            .retain(|k| k.key.run == run && k.key.item >= first_item && held.is_none_or(|h| k.key.item > h) && k.key.ordinal.is_some());
+        self.waiting.sort_unstable_by_key(|k| k.key.ordinal);
+        let mut before = self.keys.last();
+        let mut taken = 0;
+        for k in &self.waiting {
+            let (item, at) = (k.key.item, k.at.0);
+            let Some(key_ordinal) = k.key.ordinal else { break };
+            // a key whose frame the tail has not placed yet is taken at a later look
+            if item >= sealed || self.tail.frames.last().is_none_or(|f| f.start < at) {
+                break;
             }
             if before.is_some_and(|b| item <= b.item || at <= b.at) {
                 return Err(self.disagree());
-            }
-            // a key whose frame the tail has not placed yet is taken at a later look
-            if self.tail.frames.last().is_none_or(|f| f.start < at) {
-                break;
             }
             let Some(tail_ordinal) = self.tail.ordinal_of(at) else {
                 return Err(self.disagree());
@@ -358,10 +516,12 @@ impl Inner {
                 return Err(self.disagree());
             }
             let anchor = Anchor { item, at, ordinal: tail_ordinal };
-            self.anchors.push(anchor);
+            self.keys.push(anchor);
             self.tail.start_at(anchor);
             before = Some(anchor);
+            taken += 1;
         }
+        self.waiting.drain(..taken);
         Ok(())
     }
 }
@@ -398,7 +558,7 @@ fn read_between(file: &mut TrackFile, lower: Option<Anchor>, upper: Anchor) -> R
     Ok(frames)
 }
 
-/// Group `at.g` read with `file`, opened on the first read and looked at again where it has not seen the group's
+/// The group at `at` read with `file`, opened on the first read and looked at again where it has not seen the group's
 /// packets sealed.
 fn read_group(
     store: &Store,
@@ -414,10 +574,42 @@ fn read_group(
         file.refresh(store)?;
     }
     let frames = read_between(file, at.lower, at.upper)?;
-    if frames.len() as u64 != at.upper.ordinal - at.first {
+    if frames.len() as u64 != at.upper.ordinal - at.lower.map_or(0, |a| a.ordinal) {
         return Err(disagree(run, track));
     }
     Ok(frames.into())
+}
+
+/// Part `part` of the run's keys read through `keys`, listed again once where it does not read: the project's file may
+/// have been written anew since.
+fn read_part(store: &Store, keys: &Mutex<Option<Arc<KeyTape>>>, part: KeyPart) -> Result<PartKeys, PacketTrackError> {
+    with_keys(store, keys, |tape| tape.read(store, Side::Run, part))
+}
+
+/// The late keys, as [read_part] reads.
+fn read_late(store: &Store, keys: &Mutex<Option<Arc<KeyTape>>>) -> Result<Vec<KeyAt>, PacketTrackError> {
+    with_keys(store, keys, |tape| tape.read_late(store))
+}
+
+fn with_keys<T>(
+    store: &Store,
+    keys: &Mutex<Option<Arc<KeyTape>>>,
+    read: impl Fn(&KeyTape) -> Result<T, PacketTrackError>,
+) -> Result<T, PacketTrackError> {
+    let locked = || keys.lock().expect("no panic holds the keys' tape");
+    let tape = locked().clone().expect("a part is of a keys track");
+    let first = read(&tape);
+    if first.as_ref().err().is_none_or(PacketTrackError::is_away) {
+        return first;
+    }
+    let again = tape.again(store)?;
+    let second = read(&again)?;
+    // one a refresh put in its place meanwhile stays
+    let mut now = locked();
+    if now.as_ref().is_some_and(|now| Arc::ptr_eq(now, &tape)) {
+        *now = Some(Arc::new(again));
+    }
+    Ok(second)
 }
 
 /// Group reads, by the calls that waited for them and by the reader thread.
@@ -439,8 +631,14 @@ pub struct GroupReads {
 /// A video packet track's frame index, read on demand from its keys and its packets: a [FrameIndex] for a player and
 /// a picture lane.
 ///
-/// Opening reads the keys and the frames after the last anchor. A frame before it is in a group, the frames between
-/// the two anchors about it, read when a call needs it and kept, the least recently used dropped past 1280 groups.
+/// Opening reads the last anchor of the keys and the frames after it, so [FrameIndex::len] is known. A frame before it is
+/// in a group, the frames between the two anchors about it: a call that needs it reads the few chunks of the keys that lead
+/// to those two, then the group, which is kept, the least recently used dropped past 1280 groups.
+///
+/// A key's number ([FrameIndex::poll_key], [FrameIndex::poll_key_at]) is known once every key before it is read, and
+/// [FrameIndex::poll_keys_len] once all are: the reader thread reads them from the front on, one chunk at a time, when no
+/// call waits for another read. They answer pending until then. Key 0 is frame 0, and needs no other key.
+///
 /// While the run is written, [Self::refresh] (or [Self::follow]) reads on: the index grows by the frames whose place
 /// is final, as a placement of every packet would give them.
 ///
@@ -459,8 +657,8 @@ pub struct TapeFrames {
     inner: Arc<Mutex<Inner>>,
     /// Locked before [Self::inner], never after it
     tail: Mutex<TailRead>,
-    /// The keys as last read: a refresh reads only those sealed since
-    keys: Mutex<Option<Keys>>,
+    /// The keys track as last listed; None for a track without one
+    keys: Arc<Mutex<Option<Arc<KeyTape>>>>,
     /// The file the blocking calls read groups with, opened at their first read
     reading: Mutex<Option<TrackFile>>,
     reader: Arc<Reader>,
@@ -482,35 +680,22 @@ impl TapeFrames {
     /// The frame index of the video packet track `ids` of run `run` in `store`.
     pub fn open(store: Arc<Store>, run: RunId, ids: TrackIds) -> Result<Self, PacketTrackError> {
         let mut file = TrackFile::open(&store, run, ids.packets)?;
-        let base = (file.first_item() == 0).then_some(0);
-        let mut inner = Inner {
-            place: file.place(),
-            first_item: file.first_item(),
-            items: file.items(),
-            anchors: Vec::new(),
-            base,
-            kept: Kept::default(),
-            first_start: None,
-            tail: Tail::new(None),
-            fault: None,
-            away: None,
-            failed: BTreeSet::new(),
-        };
-        let keys = ids.keys.map(|k| Keys::read(&store, run, k)).transpose()?;
-        let last = match &keys {
-            Some(keys) => open_at_last_anchor(&mut inner, &mut file, keys)?,
+        let tape = ids.keys.map(|k| KeyTape::open(&store, run, k)).transpose()?;
+        let keys = tape
+            .as_ref()
+            .map_or_else(|| KeyMap::new(&[], false), |tape| KeyMap::new(tape.parts(Side::Run), tape.has_late()));
+        let mut inner = Inner::new(&file, keys);
+        let last = match &tape {
+            Some(tape) => open_at_last_anchor(&mut inner, &mut file, &|part| tape.read(&store, Side::Run, part))?,
             None => None,
         };
         let (mut tail, mut placed) = (TailRead::new(file, last), Vec::new());
         tail.read_on(&mut placed)?;
         inner.grow(&tail, placed);
-        if let Some(last) = inner.anchors.last()
+        if let Some(last) = last
             && inner.tail.frames.first().map(|f| f.start) != Some(last.at)
         {
             return Err(inner.disagree());
-        }
-        if let Some(keys) = &keys {
-            inner.take_anchors(keys)?;
         }
         Ok(Self {
             store,
@@ -518,7 +703,7 @@ impl TapeFrames {
             ids,
             inner: Arc::new(Mutex::new(inner)),
             tail: Mutex::new(tail),
-            keys: Mutex::new(keys),
+            keys: Arc::new(Mutex::new(tape.map(Arc::new))),
             reading: Mutex::new(None),
             reader: Arc::new(Reader::default()),
             thread: Mutex::new(None),
@@ -530,38 +715,20 @@ impl TapeFrames {
         self.inner.lock().expect("the frame index's lock is not poisoned")
     }
 
-    fn kept(&self) -> MutexGuard<'_, Option<Keys>> {
-        self.keys.lock().expect("the keys' lock is not poisoned")
+    fn tape(&self) -> MutexGuard<'_, Option<Arc<KeyTape>>> {
+        self.keys.lock().expect("no panic holds the keys' tape")
     }
 
     /// Look at the store again and read the packets and keys sealed since; whether the index grew. Inside a
     /// [ReadView::read] while another thread is at it, nothing is read and the answer is false.
+    ///
+    /// # Panics
+    ///
+    /// Another thread panicked while it read the track.
     pub fn refresh(&self) -> Result<bool, PacketTrackError> {
         if self.store.is_read_only() {
             self.store.refresh()?;
         }
-        // taken out while they are read: a refresh beside this one reads them whole
-        let mut keys = self.kept().take();
-        match (&mut keys, self.ids.keys) {
-            (Some(read), Some(track)) => {
-                if let Err(e) = read.read_on(&self.store, self.run, track) {
-                    if e.is_away() {
-                        // none of them was taken: the next refresh reads on from those held
-                        *self.kept() = keys;
-                    }
-                    return Err(e);
-                }
-            }
-            (None, Some(track)) => keys = Some(Keys::read(&self.store, self.run, track)?),
-            (_, None) => {}
-        }
-        let grew = self.place_on(keys.as_ref());
-        *self.kept() = keys;
-        grew
-    }
-
-    /// The packets sealed since placed, and the anchors among `keys` taken; whether the index grew.
-    fn place_on(&self, keys: Option<&Keys>) -> Result<bool, PacketTrackError> {
         let mut read = if ReadView::current().is_some() {
             match self.tail.try_lock() {
                 Ok(read) => read,
@@ -572,6 +739,8 @@ impl TapeFrames {
         } else {
             self.tail.lock().expect("no panic holds the tail's reading")
         };
+        // the keys first: the packets they name are sealed by the time the packets are looked at
+        let late = self.keys_on()?;
         let read = &mut *read;
         let mut placed = Vec::new();
         let whole = match read.file.refresh(&self.store) {
@@ -581,12 +750,46 @@ impl TapeFrames {
         let mut inner = self.inner();
         let before = inner.len();
         inner.grow(read, placed);
+        if let Some(late) = late {
+            inner.took_late(Ok(late));
+        }
         whole?;
         inner.away = None;
-        if let Some(keys) = keys {
-            inner.take_anchors(keys)?;
+        inner.take_anchors()?;
+        inner.check_late();
+        let (grew, left) = (inner.len() > before, inner.rest().is_some());
+        drop(inner);
+        if left {
+            self.reader.ask_rest();
         }
-        Ok(inner.len() > before)
+        Ok(grew)
+    }
+
+    /// Read the keys added since the last look, which wait for their frames; the late keys whole where some were added
+    /// and those before were read. An error leaves them for the next refresh.
+    fn keys_on(&self) -> Result<Option<Vec<KeyAt>>, PacketTrackError> {
+        let Some(tape) = self.tape().clone() else { return Ok(None) };
+        let Some(now) = tape.after(&self.store)? else { return Ok(None) };
+        let seen = tape.seen(Side::Run);
+        let mut new = Vec::new();
+        for part in now.parts(Side::Run).iter().filter(|p| p.end_item > seen) {
+            let part = KeyPart { first_item: part.first_item.max(seen), ..*part };
+            let read = now.read(&self.store, Side::Run, part)?;
+            new.push((part, read));
+        }
+        let more_late = now.has_late() && now.seen(Side::Late) != tape.seen(Side::Late);
+        let late = if more_late && self.inner().keys.has_late() {
+            Some(now.read_late(&self.store)?)
+        } else {
+            None
+        };
+        *self.tape() = Some(Arc::new(now));
+        let mut inner = self.inner();
+        for (part, read) in new {
+            inner.keys.grew(part, read.damaged);
+            inner.waiting.extend(read.keys);
+        }
+        Ok(late)
     }
 
     /// Whether the index holds every frame: the run is closed and its packets read.
@@ -609,14 +812,14 @@ impl TapeFrames {
         }
     }
 
-    /// Groups the `poll_` calls asked for that the reader thread has not begun to read.
+    /// Reads the `poll_` calls asked for that the reader thread has not begun.
     pub fn groups_asked(&self) -> usize {
         self.reader.asked()
     }
 
-    /// Reads the groups the `poll_` calls miss on a thread of its own, the newest ask first, calling `ready` after
-    /// each read that got its bytes; dropping the index stops and joins it. A call after the first replaces `ready` only. Until it is
-    /// started, the asks wait.
+    /// Reads what the `poll_` calls miss on a thread of its own, the newest ask first, calling `ready` after each ask it
+    /// read for; dropping the index stops and joins it. Between asks it reads the keys left, calling `ready` when keys a
+    /// `poll_` call missed are numbered. A call after the first replaces `ready` only. Until it is started, the asks wait.
     ///
     /// # Errors
     ///
@@ -633,10 +836,13 @@ impl TapeFrames {
                 store: Arc::clone(&self.store),
                 place: (self.run, self.ids.packets),
                 inner: Arc::clone(&self.inner),
+                keys: Arc::clone(&self.keys),
                 reader: Arc::clone(&self.reader),
                 counts: Arc::clone(&self.counts),
             })?);
         }
+        drop(thread);
+        self.reader.ask_rest();
         Ok(())
     }
 
@@ -687,44 +893,61 @@ impl TapeFrames {
         Ok(Following { shared, thread: Some(thread) })
     }
 
-    /// `look` answered, the group it needs read in the call where it is not kept; a failed read kept as the fault.
-    fn blocking<T>(&self, look: impl Fn(&mut Inner) -> Look<T>) -> Option<T> {
-        let at = {
-            let mut inner = self.inner();
-            match look(&mut inner) {
-                Ok(v) => return v,
-                Err(g) => inner.group_at(g).expect("a look misses a group before an anchor"),
-            }
-        };
-        let read = read_group(
-            &self.store,
-            (self.run, self.ids.packets),
-            &mut self.reading.lock().expect("no panic holds the reading file"),
-            at,
-        );
-        self.counts.blocking.fetch_add(1, Ordering::Relaxed);
-        let mut inner = self.inner();
-        match read {
-            Ok(frames) => {
-                inner.keep(at, frames);
-                look(&mut inner).expect("a look needs one group, kept now")
-            }
-            Err(e) => {
-                inner.fail(e);
-                None
+    /// `look` answered, what it needs read in the call where it is not in memory; a failed read kept as the fault.
+    /// `look` is given how many reads were made for it.
+    fn blocking<T>(&self, look: impl Fn(&mut Inner, u32) -> Look<T>) -> Option<T> {
+        let mut step = 0;
+        loop {
+            let to_read = {
+                let mut inner = self.inner();
+                match look(&mut inner, step) {
+                    Ok(v) => return v,
+                    Err(need) => inner.to_read(need, true)?,
+                }
+            };
+            step += 1;
+            let read = match to_read {
+                ToRead::Part(i, part) => {
+                    let read = read_part(&self.store, &self.keys, part);
+                    self.inner().took_part(i, read).is_ok()
+                }
+                ToRead::Group(at) => {
+                    let mut file = self.reading.lock().expect("no panic holds the reading file");
+                    let read = read_group(&self.store, (self.run, self.ids.packets), &mut file, at);
+                    drop(file);
+                    self.counts.blocking.fetch_add(1, Ordering::Relaxed);
+                    let mut inner = self.inner();
+                    match read {
+                        Ok(frames) => {
+                            inner.keep(at, frames);
+                            true
+                        }
+                        Err(e) => {
+                            inner.fail(e);
+                            false
+                        }
+                    }
+                }
+            };
+            if !read {
+                return None;
             }
         }
     }
 
-    /// `look` answered from memory; a group it needs is asked of the reader thread, none where its read failed.
-    fn poll<T>(&self, look: impl FnOnce(&mut Inner) -> Look<T>) -> Poll<Option<T>> {
+    /// `look` answered from memory; what it needs is asked of the reader thread as `query`, none where its read failed.
+    fn poll<T>(&self, query: Query, look: impl FnOnce(&mut Inner) -> Look<T>) -> Poll<Option<T>> {
         let mut inner = self.inner();
         match look(&mut inner) {
             Ok(v) => Poll::Ready(v),
-            Err(g) if inner.failed.contains(&g) => Poll::Ready(None),
-            Err(g) => {
+            Err(need) if inner.has_failed(need) => Poll::Ready(None),
+            Err(Need::Keys) => {
+                inner.numbers_missed.get_or_insert(0);
+                Poll::Pending
+            }
+            Err(need) => {
                 drop(inner);
-                self.reader.ask(g);
+                self.reader.ask(need, query);
                 Poll::Pending
             }
         }
@@ -742,41 +965,71 @@ impl Drop for TapeFrames {
     }
 }
 
-/// Anchors up to the last key whose ordinal the tail can start at, the tail started there, and the base known. The last
+/// The parts of the keys read from the end back to the last anchor, the tail started there, and the base known; that
 /// anchor, None without one.
-fn open_at_last_anchor(inner: &mut Inner, file: &mut TrackFile, keys: &Keys) -> Result<Option<Anchor>, PacketTrackError> {
-    let (run, _) = inner.place;
-    let (first_item, sealed) = (inner.first_item, inner.items);
-    let mut found: Vec<Anchor> = keys
-        .all()
-        .iter()
-        .filter(|k| k.key.run == run && (first_item..sealed).contains(&k.key.item))
-        .filter_map(|k| Some(Anchor { item: k.key.item, at: k.at.0, ordinal: k.key.ordinal? }))
-        .collect();
-    found.sort_unstable_by_key(|a| a.ordinal);
-    if found.iter().zip(found.iter().skip(1)).any(|(a, b)| b.item <= a.item || b.at <= a.at) {
-        return Err(inner.disagree());
-    }
-    let Some(&first) = found.first() else { return Ok(None) };
-    // where the track's first packets were dropped, the frames before the first anchor count from its first packet:
-    // group 0, read to count it and kept
-    let base = if let Some(b) = inner.base {
-        b
-    } else {
+fn open_at_last_anchor(
+    inner: &mut Inner,
+    file: &mut TrackFile,
+    read: &dyn Fn(KeyPart) -> Result<PartKeys, PacketTrackError>,
+) -> Result<Option<Anchor>, PacketTrackError> {
+    let read_part = |inner: &mut Inner, i: usize| -> Result<(), PacketTrackError> {
+        let Some(part) = inner.keys.unread(i) else { return Ok(()) };
+        let read = read(part)?;
+        // sealed since the packets were looked at
+        let items = inner.items;
+        inner.waiting.extend(read.keys.iter().filter(|k| k.key.item >= items));
+        let anchors = inner.anchors_of(&read.keys);
+        match anchors.filter(|a| inner.keys.put(i, a, read.damaged)) {
+            Some(_) => Ok(()),
+            None => Err(inner.disagree()),
+        }
+    };
+    let parts = inner.keys.parts_len();
+    if inner.base.is_none() {
+        // the track's first packets were dropped: the frames before the first anchor count from its first packet. That
+        // group is read to count them, and kept
+        let Some(first) = first_anchor(inner, read)? else { return Ok(None) };
         let group = read_between(file, None, first)?;
         let base = first.ordinal.checked_sub(group.len() as u64).ok_or_else(|| inner.disagree())?;
-        inner.first_start = group.first().map(|f| f.start);
-        inner.kept.put(0, group.into());
-        base
-    };
-    inner.base = Some(base);
-    for a in &mut found {
-        a.ordinal = a.ordinal.checked_sub(base).ok_or_else(|| inner.disagree())?;
+        inner.base = Some(base);
+        let upper = Anchor { ordinal: first.ordinal - base, ..first };
+        inner.keep(GroupAt { lower: None, upper, items: inner.items }, group.into());
     }
-    let last = *found.last().expect("one at least");
-    inner.tail = Tail::new(Some(last));
-    inner.anchors = found;
-    Ok(Some(last))
+    for i in (0..parts).rev() {
+        read_part(inner, i)?;
+        if let Some(last) = inner.keys.last() {
+            inner.tail = Tail::new(Some(last));
+            return Ok(Some(last));
+        }
+    }
+    Ok(None)
+}
+
+/// The first anchor of a track whose first packets were dropped, its ordinal as its key has it: the parts whose keys all
+/// name dropped packets are passed by halving.
+fn first_anchor(inner: &Inner, read: &dyn Fn(KeyPart) -> Result<PartKeys, PacketTrackError>) -> Result<Option<Anchor>, PacketTrackError> {
+    let keys_of = |i: usize| match inner.keys.unread(i) {
+        Some(part) => Ok(read(part)?.keys),
+        None => Ok::<_, PacketTrackError>(Vec::new()),
+    };
+    let (mut from, mut to) = (0, inner.keys.parts_len());
+    while from < to {
+        let middle = from.midpoint(to);
+        let keys = keys_of(middle)?;
+        if !keys.is_empty() && keys.iter().all(|k| k.key.item < inner.first_item) {
+            from = middle + 1;
+        } else {
+            to = middle;
+        }
+    }
+    for i in from..inner.keys.parts_len() {
+        // no base is known yet: the ordinals are the keys'
+        let anchors = inner.anchors_of(&keys_of(i)?).unwrap_or_default();
+        if let Some(first) = anchors.first() {
+            return Ok(Some(*first));
+        }
+    }
+    Ok(None)
 }
 
 impl FrameIndex for TapeFrames {
@@ -785,31 +1038,31 @@ impl FrameIndex for TapeFrames {
     }
 
     fn frame(&self, ordinal: u64) -> Option<FrameRef> {
-        self.blocking(|i| i.frame(ordinal))
+        self.blocking(|i, step| i.frame(ordinal, step))
     }
 
     fn ordinal_at(&self, t: Tick) -> Option<u64> {
-        self.blocking(|i| i.ordinal_at(t.0))
+        self.blocking(|i, _| i.ordinal_at(t.0))
     }
 
     fn poll_frame(&self, ordinal: u64) -> Poll<Option<FrameRef>> {
-        self.poll(|i| i.frame(ordinal))
+        self.poll(Query::Frame(ordinal), |i| i.frame(ordinal, 0))
     }
 
     fn poll_ordinal_at(&self, t: Tick) -> Poll<Option<u64>> {
-        self.poll(|i| i.ordinal_at(t.0))
+        self.poll(Query::At(t.0), |i| i.ordinal_at(t.0))
     }
 
-    fn keys_len(&self) -> u64 {
-        self.inner().keys_len()
+    fn poll_keys_len(&self) -> Poll<Option<u64>> {
+        self.poll(Query::First, |i| i.keys_len())
     }
 
     fn poll_key(&self, index: u64) -> Poll<Option<KeyRef>> {
-        self.poll(|i| i.key(index))
+        self.poll(Query::First, |i| i.key(index, 0))
     }
 
     fn poll_key_at(&self, t: Tick) -> Poll<Option<KeyRef>> {
-        self.poll(|i| i.key_at(t.0))
+        self.poll(Query::First, |i| i.key_at(t.0, 0))
     }
 }
 
