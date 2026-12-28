@@ -115,7 +115,9 @@ pub(crate) fn answer(view: &View<'_>, args: &BucketsArgs) -> Result<BucketsAnswe
     let times = Times::new(view, &chosen, args.clock.as_deref())?;
     let asked = times.range(view, &chosen, (args.from.as_deref(), args.to.as_deref()))?;
     let count = up_to("buckets", args.buckets, BUCKETS)?;
-    let range = closed(view, &chosen, asked)?.ok_or_else(|| QueryError::Nothing("the track has no data in this range".to_owned()))?;
+    // of a run named, items may be there that are not in the file yet
+    let nothing = || QueryError::Nothing(not_sealed(view, &chosen).unwrap_or_else(|| "the track has no data in this range".to_owned()));
+    let range = closed(view, &chosen, asked)?.ok_or_else(nothing)?;
     let edges = Edges::new(range, count);
     let mut buckets = vec![(0_u64, Moments::default()); usize::try_from(edges.count).unwrap_or(1)];
     let (field, unit, cut);

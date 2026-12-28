@@ -319,6 +319,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull-audio-check shared` prints an endpoint's levels without taking it from other programs (AUD-17).
 - `in_use` names the programs that record through the sound server, not the server (AUD-16).
 - `search` takes `gap`, the least time between two rows: a click that rings around the level is one row (QRY-2).
+- `TimelineTrack::extent` gives the span of the items or samples a track shows, also while a run is recorded (QRY-2).
 
 ### Changed
 
@@ -449,6 +450,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- `buckets`, `compare` with `align` and times such as `+1s` work on a track that is being recorded (QRY-2).
+- A query `Source` lists the tracks that came after its first question; before, it refused them as unknown (QRY-1).
 - A closed piece's live log of over 131,072 items reads and recovers whole; broken since 0.80.0 (CORE-249).
 - A run opened again keeps the items only its live log holds, instead of numbering others over them (CORE-249).
 - Late items logged before a cut outlast a stopped writer, each once; broken since 0.80.0 (CORE-249).

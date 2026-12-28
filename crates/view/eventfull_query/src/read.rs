@@ -410,14 +410,11 @@ pub(crate) fn closed(view: &View<'_>, chosen: &Chosen, ticks: TickSpan) -> Resul
     Ok(TickSpan::new(start, end).filter(|s| !s.is_instant()))
 }
 
-/// The first tick of the items of `chosen`, and one past the last tick one starts at.
+/// The first tick of the items of `chosen`, and where the last of them ends, past the last tick one starts at.
 fn items_extent(view: &View<'_>, chosen: &Chosen) -> Result<Option<(i64, i64)>, QueryError> {
     let held = match (view, chosen.asked) {
         (View::Project(p), None) => {
-            let reaches = p.timeline.track(chosen.id)?.layers.iter().filter_map(|l| l.reach).collect::<Vec<_>>();
-            let first = reaches.iter().map(|r| r.start().0).filter(|t| *t != i64::MIN).min();
-            let end = reaches.iter().map(|r| r.end().0).filter(|t| *t != i64::MAX).max();
-            return Ok(first.zip(end));
+            return Ok(p.timeline.track(chosen.id)?.extent().map(|s| (s.start().0, s.end().0)));
         }
         (View::Project(p), Some(run)) => p.holds(run, chosen.id),
         (View::Tape(t), _) => holds(&t.chain, chosen.id, &chosen.def),
