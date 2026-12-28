@@ -1126,6 +1126,8 @@ pub(crate) struct Defined {
     pub entry: bool,
     /// Whether it is a series
     pub series: bool,
+    /// Whether it is a clock map track ([eventfull_core::map_track_pair]), which an opening reads whole
+    pub map: bool,
     /// What the live log's records of it are; None for a track that has none
     pub logged: Option<Logged>,
 }
@@ -1152,6 +1154,7 @@ pub(crate) fn tracks_defined_by(d: &DescribeOwned) -> Vec<Defined> {
         owner: t.owner,
         entry: is_entry_key(&t.key),
         series: matches!(t.kind, ww_tape::TrackKindOwned::Series(_)),
+        map: eventfull_core::map_track_pair(t.key.get(), t.dimensions.iter().map(|d| (d.name.as_str(), d.value.as_str()))).is_some(),
         logged: if t.key == store_key(crate::livelog::LIVE_LOG_NAME) {
             Some(Logged::Marks)
         } else {

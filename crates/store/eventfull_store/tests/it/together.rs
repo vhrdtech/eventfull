@@ -9,14 +9,14 @@ use eventfull_core::{EventsDef, RunId, TrackId};
 use eventfull_store::check::{Verdict, check};
 use eventfull_store::{
     ChunkRef, CloseAs, EventItem, Follow, GatherOptions, Gathered, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunReader, Store,
-    StoreOptions, default_codec,
+    StoreOptions, default_codec, map_track_def,
 };
-use eventfull_time::Tick;
+use eventfull_time::{MapSegment, Ratio64, Tick};
 use exact_units::Bytes;
 use ww_tape::{Element, ElementDesc, TrackDefOwned};
 
 use crate::common::{self, W};
-use crate::gather::{Counted, never, unread};
+use crate::gather::{BLOCK_BYTES, Counted, always, never, unread};
 use crate::series::{id, voltage};
 
 /// Chunks of keys a run seals.
@@ -440,4 +440,61 @@ fn a_gather_asked_for_leaves_a_file_whose_scattered_track_does_not_read() {
         len,
         "nothing written by an open that wrote nothing"
     );
+}
+
+/// Runs of [mapped].
+const MAPPED: u64 = 8;
+
+/// A project of [MAPPED] runs never gathered, each with a clock map track of one item and more samples than a block after
+/// it; the runs and the map track.
+fn mapped(root: &Path) -> (PathBuf, Vec<RunId>, TrackId) {
+    let project = common::project_with(root, never());
+    let dev = common::clock(common::DEV, "dev");
+    let run = |seed: u64| {
+        let mut w = W::begin_in(&project, &common::run_record(seed), RunOptions::deterministic()).expect("begun");
+        w.chain = eventfull_store::SeriesChain::Shared;
+        common::add_clocks(&mut w);
+        let mut map = w.add_map_track(&dev, common::HOST, false).expect("a map track");
+        map.push(&MapSegment::new(Tick(0), None, Tick(0), Ratio64::ONE, 0).expect("not empty"))
+            .expect("pushed");
+        drop(map);
+        w.add_series_track(&voltage(), Tick(0), default_codec(ElementDesc::of(Element::I32)))
+            .expect("a track");
+        let salt = i32::try_from(seed).expect("a small seed");
+        let noise = (0..4 * VALUES).map(|v| v.wrapping_mul(0x9E37_79B1_u32.cast_signed()) ^ salt);
+        w.push_samples(10, &noise.collect::<Vec<_>>()).expect("samples");
+        let run = w.id();
+        w.close(CloseAs::Closed).expect("closed");
+        run
+    };
+    let runs: Vec<_> = (1..=MAPPED).map(run).collect();
+    project.close().expect("closed");
+    let track = id(&map_track_def(1, 1, common::DEV, common::HOST));
+    (common::project_path(root), runs, track)
+}
+
+/// The clock map tracks of all runs, each a chunk in a block of its own, lie together after a gather that is due
+/// (CORE-254); none runs for them alone.
+#[test]
+fn a_gather_writes_the_clock_map_tracks_together() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (path, runs, track) = mapped(root.path());
+    let blocks = |path: &Path| {
+        let of = |run: &RunId| chunks(path, *run, track).first().expect("a chunk").offset / BLOCK_BYTES;
+        runs.iter().map(of).collect::<BTreeSet<_>>().len() as u64
+    };
+    assert_eq!(blocks(&path), MAPPED);
+    let len = std::fs::metadata(&path).expect("the file").len();
+    assert_eq!(ProjectFile::gather_at(&path, asked()).expect("asked"), Gathered::NothingToDo);
+    assert_eq!(std::fs::metadata(&path).expect("the file").len(), len, "nothing is written for them alone");
+    let read = |path: &Path, run: RunId| {
+        let r = RunReader::open(path, run, ReadMode::Prefix).expect("the run opens");
+        r.events.items(track, None).expect("items").items
+    };
+    let before: Vec<_> = runs.iter().map(|run| read(&path, *run)).collect();
+    let gathered = unread(&path, "gathered.wwt");
+    assert_eq!(ProjectFile::gather_at(&gathered, always()).expect("gathered"), Gathered::Done);
+    assert!(blocks(&gathered) <= 2, "{} blocks of {MAPPED} map tracks", blocks(&gathered));
+    let after: Vec<_> = runs.iter().map(|run| read(&gathered, *run)).collect();
+    assert_eq!(after, before);
 }
