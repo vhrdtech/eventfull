@@ -46,14 +46,31 @@ pub(crate) enum Found<E> {
 pub(crate) type FoundEntries = (Vec<IndexEntry>, PagesFound, PieceDefinitions);
 
 /// The pages of a closed piece's events and series tracks, their entries unread, and each such track's stretches by
-/// id: None where the piece states none ([TapeReader::series_stretches]) or they don't read, no entry where tracks of
-/// several numbers share the id; and the pages of its
-/// state tracks' puts, unread ([TapeReader::state_pages]).
+/// id ([Stretches]), no entry where the id's chunks in the piece go by several track numbers or by one that is not
+/// known unread; and the pages of its state tracks' puts, unread ([TapeReader::state_pages]).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PagesFound {
     pub pages: Vec<IndexPage>,
-    pub stretches: BTreeMap<u64, Option<Arc<[StretchRow]>>>,
+    pub stretches: BTreeMap<u64, Stretches>,
     pub puts: Vec<IndexPage>,
+}
+
+/// A series track's stretches in a closed piece whose chunks of the track's id all go by one track number.
+#[derive(Debug, Clone)]
+pub(crate) struct Stretches {
+    /// The track number of every series chunk of the id in the piece: the stretches are those of the run it is of.
+    pub number: u32,
+    /// None where the piece states none ([TapeReader::series_stretches]) or they don't read.
+    pub rows: Option<Arc<[StretchRow]>>,
+}
+
+/// The track number every series chunk of level 0 that `pages`, a piece's pages of one track id, list goes by, where
+/// their rows state it ([PageRow::number]): None when a row states none, the rows state several, or no such page is
+/// among them.
+fn one_number<'a>(pages: impl Iterator<Item = &'a IndexPage>) -> Option<u32> {
+    let mut numbers = pages.filter(|p| p.key == ww_tape::index::ListKey::SERIES).map(|p| p.row.number);
+    let first = numbers.next()??;
+    numbers.all(|n| n == Some(first)).then_some(first)
 }
 
 /// The entries of closed piece `piece` of `t` except the chunk and summary lists of its events and series tracks,
@@ -128,18 +145,23 @@ fn entries_by_pages<S: ByteSource + ?Sized>(
     if !ww_tape::index::in_file_order(&entries) {
         return Err(Found::Read(ReadError::Index(ww_tape::IndexError::BadEntries)));
     }
-    // the index states stretches by id alone: runs of one identity in the piece have theirs joined, so each run's
-    // timeline is left to its own entries and heads
-    let series = |id: &ww_tape::TrackId| kinds.get(&id.get()).is_some_and(|(series, numbers)| *series && numbers.len() == 1);
-    let ids: BTreeSet<ww_tape::TrackId> = found.pages.iter().map(|p| p.track_id).filter(series).collect();
-    for id in ids {
+    // the index states stretches by id alone: runs of one identity with chunks in the piece have theirs joined, so each
+    // run's timeline is left to its own entries and heads. They are one run's where the definitions give the id one
+    // number, or the rows of the id's pages state one number for every chunk
+    let number = |id: ww_tape::TrackId| match kinds.get(&id.get()) {
+        Some((true, numbers)) if numbers.len() == 1 => numbers.first().copied(),
+        Some((true, _)) => one_number(found.pages.iter().filter(|p| p.track_id == id)),
+        _ => None,
+    };
+    let ids: BTreeSet<ww_tape::TrackId> = found.pages.iter().map(|p| p.track_id).collect();
+    for (id, number) in ids.into_iter().filter_map(|id| Some((id, number(id)?))) {
         let rows = match t.series_stretches(piece, id) {
             Ok(rows) => rows.map(Arc::from),
             Err(ReadError::Source(e)) => return Err(Found::Read(ReadError::Source(e))),
             // stretches that don't read leave the piece's timeline to its entries and heads
             Err(_) => None,
         };
-        found.stretches.insert(id.get(), rows);
+        found.stretches.insert(id.get(), Stretches { number, rows });
     }
     Ok((entries, found, definitions))
 }
@@ -161,7 +183,7 @@ pub(crate) struct PagedPiece {
     /// The pages of its chunks' lists: events and series chunks of every level
     pub pages: Vec<IndexPage>,
     /// The track's stretches as the piece states them, in sample order: None where it states none, they don't read, or
-    /// several runs' tracks of the id share the piece
+    /// the id's chunks in the piece are not all of a number the reader takes ([Stretches])
     pub stretches: Option<Arc<[StretchRow]>>,
     /// The pages of its summary blocks' lists by level, the blocks they list read on first ask
     pub summaries: BTreeMap<u8, LevelPages>,

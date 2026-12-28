@@ -45,7 +45,14 @@ pub(crate) fn axis(c: &Clock, start_s: f64, span_s: f64, len: f64) -> TimeAxis {
 }
 
 /// The lane of `run` over `axis`.
-fn layout_lane(run: &EventsRun, axis: &TimeAxis, o: Orientation, across: f64, glyph: GroupGlyph, flags: &FlagTable) -> EventLane {
+pub(crate) fn layout_lane(
+    run: &EventsRun,
+    axis: &TimeAxis,
+    o: Orientation,
+    across: f64,
+    glyph: GroupGlyph,
+    flags: &FlagTable,
+) -> EventLane {
     let reads = run.reads().expect("reads");
     // CAN frames by their payload; items without one by their ordinal
     let look = |ordinal: u64, _flags: u32, out: &mut Texts| {

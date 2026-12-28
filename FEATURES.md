@@ -1580,6 +1580,25 @@ checked against the code on 3 Dec 2026.
     Decoding them once in the index, as bundles are, would share them, but `Described::items` would then become a method.
   - Where: `eventfull_store/src/opener.rs`, `describe/mod.rs`; `eventfull_timeline/src/lane/reads.rs`, `widget/list/{mod,away}.rs`.
   - Tested: `eventfull_remote_store/tests/it/opener.rs`, kittests `eventfull_timeline/tests/ui/remote.rs`.
+- ✅ **CORE-251 first-lanes-from-few-blocks**
+  - An event lane cuts its cells by where ranges of items start and end. `EventReads::node_extent` gives that: a chunk whose
+    items are all in the range is taken from its index entry, which states its first start, last start and latest end. Only
+    a chunk the range cuts is read. Flags, counts and items are read as before, for the window alone.
+  - Before, a track of many small chunks without leaf nodes over them was read whole for its cells, each chunk a place of
+    its own in the file. The lane laid out is the same: cells use no flag and no item.
+  - A salvaging read takes no chunk from its entry. A chunk whose head says other than its entry is found by the first read
+    of it, as one under a leaf node is.
+  - A closed piece states a series track's stretches by id alone. A run's timeline now takes them where the rows of the
+    id's pages state one track number, which the run takes, also where other runs of the project share the id. Where two
+    runs' chunks of the id share a piece its stretches stay refused, and the timeline reads one chunk head a piece.
+  - A 1.08 GB project of 1,001 closed runs, 10 minutes of it in 22 lanes: opening and first lanes touch 956 blocks of
+    256 KiB, 250 MB, with 651 reads that wait. Before it was 1,898 blocks, 497 MB, 1,590 reads.
+  - Open: its pieces hold chunks of up to 51 runs of one id, so the stretches gain nothing there: 197 blocks are chunk heads.
+    Each opened run opens its stream files whole: 174 blocks. The video lane reads its chunks whole: 259 blocks.
+  - Where: `eventfull_store/src/read/events/mod.rs` (`node_extent`), `read/chunk_list.rs` (`one_number`);
+    `eventfull_view/src/events/cells.rs`.
+  - Tested: `eventfull_store/tests/it/extent.rs`, `shared_stretches.rs`, `src/read/events/extent_tests.rs`;
+    `eventfull_view/tests/it/event_chunks.rs`.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

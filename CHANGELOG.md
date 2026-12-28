@@ -22,6 +22,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `StoreOptions::lost_items`: a compact is refused where it would drop the only copy of lost items, unless told (CORE-249).
 - `LogReader::lost` and `RunRefused::LoggedItemsLost` tell logged items in no chunk, past what a reader keeps (CORE-249).
 - `StoreError::is_locked` tells that another writer has the project open (CORE-248).
+- `EventReads::node_extent` and `LayerReads::extent`: where items start and end, whole chunks from their index entries (CORE-251).
 - `ProjectFile::close_told` and `Store::close_told` tell what the close's gather did, a failed one included (CORE-248).
 - `Player::renew_sound`: a host's changed sound takes over while it plays, without a gap, a click or a stop (TL-104).
 - `Player::renewal` and `wait_renewed`: whether the new sound is awaited or late, and a wait for it (TL-104).
@@ -324,6 +325,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `StoreError::Opening`, `Missed::Opening` and `Missing::Away` are new: a `match` over all variants needs them (CORE-250).
 - `StoreError::is_away` is true for a run still being opened too: it is no damage (CORE-250).
 - A large project of closed runs opens from few blocks, after its next close that wrote (CORE-248).
+- An event lane over many small chunks reads only the chunks its window shows, no longer the whole track (CORE-251).
+- A series timeline takes a piece's stated stretches where other runs share the track's id but not the piece (CORE-251).
 - **Breaking:** `ProjectOptions` has a field `gather`: a literal without `..` needs it (CORE-248).
 - An undo in a project file reaches entries from before its newest slots; a folder of pieces still refuses (CORE-248).
 - A series chunk whose head does not read stays in its layer's reach in a run still written too (CORE-248).

@@ -1268,7 +1268,7 @@ impl<'a> EventReads<'a> {
         let mut end: Option<i64> = None;
         let mut fold = |e: i64| end = Some(end.map_or(e, |a| a.max(e)));
         let mut failed = None;
-        self.pieces(ordinals, Some(cut), |piece| {
+        self.pieces(ordinals, (Some(cut), false), |piece| {
             match piece {
                 Piece::Node(summary) | Piece::Items(summary) => fold(summary.latest_end.max(summary.last_tick)),
                 Piece::Unknown(span) if bound => {
@@ -1470,10 +1470,26 @@ impl<'a> EventReads<'a> {
     /// between, and the summary is exact. Chunks smaller than a leaf block make that more chunks: up to 8 an end at
     /// 256 items a chunk.
     pub fn node(&self, ordinals: Range<u64>) -> Result<Option<EventSummary>, StoreError> {
+        self.summed(ordinals, false)
+    }
+
+    /// Where items `ordinals` start and end: [Self::node] with flags that may lack some items'. A chunk whose items are all
+    /// in `ordinals` is taken from its index entry, which states its first start, last start and latest end, where
+    /// neither a block nor a leaf node of the item tree covers it: only a chunk that `ordinals` cut is read. What a
+    /// lane cuts its cells by, so a track of many small chunks is not read whole for them.
+    ///
+    /// An entry is its chunk's head as the writer indexed it. A chunk whose head says otherwise is found by the first
+    /// read of it, as one taken from a leaf node is.
+    pub fn node_extent(&self, ordinals: Range<u64>) -> Result<Option<EventSummary>, StoreError> {
+        self.summed(ordinals, true)
+    }
+
+    /// [Self::node]; with `by_entry` as [Self::node_extent].
+    fn summed(&self, ordinals: Range<u64>, by_entry: bool) -> Result<Option<EventSummary>, StoreError> {
         let chunks = self.chunks_in(&ordinals)?;
         self.judge(chunks.clone())?;
         let mut acc: Option<EventNode> = None;
-        self.pieces(ordinals, None, |piece| {
+        self.pieces(ordinals, (None, by_entry), |piece| {
             let n = match piece {
                 Piece::Node(summary) | Piece::Items(summary) => summary,
                 Piece::Unknown(_) => unreachable!("a summary without a cut takes every stretch"),
@@ -1498,7 +1514,7 @@ impl<'a> EventReads<'a> {
     pub(super) fn narrower(&self, ordinals: Range<u64>, window: u64, may: &MayRead<'_>) -> Result<Option<bool>, StoreError> {
         let mut acc: Option<EventNode> = None;
         let mut wide = false;
-        self.pieces(ordinals, Some(may), |piece| {
+        self.pieces(ordinals, (Some(may), false), |piece| {
             let n = match piece {
                 Piece::Node(summary) | Piece::Items(summary) => summary,
                 Piece::Unknown(_) => {
@@ -1525,7 +1541,7 @@ impl<'a> EventReads<'a> {
     pub(super) fn taken(&self, ordinals: Range<u64>) -> Result<Option<EventSummary>, StoreError> {
         let mut acc: Option<EventNode> = None;
         let mut whole = true;
-        self.pieces(ordinals.clone(), Some(&|_| Ok(false)), |piece| {
+        self.pieces(ordinals.clone(), (Some(&|_| Ok(false)), false), |piece| {
             let n = match piece {
                 Piece::Node(summary) | Piece::Items(summary) => summary,
                 Piece::Unknown(_) => {
@@ -1547,11 +1563,12 @@ impl<'a> EventReads<'a> {
     /// directory's [Pyramid](super::pyramid::Pyramid) at each place, else the leaf node there, else the items up to
     /// the next node, merged from the chunk's group headers or item by item. Blocks and nodes over a chunk a read
     /// found bad are passed over, their items read, unless `cut`: then a stretch of items in a chunk `cut` may not read
-    /// is [Piece::Unknown]. Stops when `f` breaks.
+    /// is [Piece::Unknown]. With `by_entry` a whole chunk among the items is taken from its index entry, without flags.
+    /// Stops when `f` breaks.
     fn pieces(
         &self,
         ordinals: Range<u64>,
-        cut: Option<&MayRead<'_>>,
+        (cut, by_entry): (Option<&MayRead<'_>>, bool),
         mut f: impl FnMut(Piece) -> ControlFlow<()>,
     ) -> Result<(), StoreError> {
         let end = ordinals.end;
@@ -1566,7 +1583,7 @@ impl<'a> EventReads<'a> {
                 }
             }
             let mut acc: Option<EventNode> = None;
-            self.node_items(from..to, &mut |n| match acc.as_mut() {
+            self.node_items(from..to, by_entry, &mut |n| match acc.as_mut() {
                 Some(a) => a.merge(&n),
                 None => acc = Some(n),
             })?;
@@ -1823,8 +1840,9 @@ impl<'a> EventReads<'a> {
         }
     }
 
-    /// Merge items `ordinals`, held or open, into a node with `merge`, in order: whole groups from their headers.
-    fn node_items(&self, ordinals: Range<u64>, merge: &mut impl FnMut(EventNode)) -> Result<(), StoreError> {
+    /// Merge items `ordinals`, held or open, into a node with `merge`, in order: whole groups from their headers. With
+    /// `by_entry` a chunk they hold whole is merged from its index entry, unread, without flags.
+    fn node_items(&self, ordinals: Range<u64>, by_entry: bool, merge: &mut impl FnMut(EventNode)) -> Result<(), StoreError> {
         if ordinals.is_empty() {
             return Ok(());
         }
@@ -1855,6 +1873,16 @@ impl<'a> EventReads<'a> {
                         latest_end: sum.latest_end,
                     });
                 }
+                continue;
+            }
+            // a salvaged chunk may hold fewer items than its entry says
+            if by_entry && !self.salvage && from == 0 && to as u64 == e.count && e.count > 0 {
+                merge(EventNode {
+                    first_tick: e.first_tick,
+                    last_tick: e.last_tick,
+                    flags: 0,
+                    latest_end: e.latest_end.max(e.last_tick),
+                });
                 continue;
             }
             // the head's count equals the entry's: `to` is within the chunk
@@ -2227,3 +2255,6 @@ mod paged_tests;
 
 #[cfg(test)]
 mod facts_tests;
+
+#[cfg(test)]
+mod extent_tests;

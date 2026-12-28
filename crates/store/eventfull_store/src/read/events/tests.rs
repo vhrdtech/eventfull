@@ -406,9 +406,20 @@ fn fetched_by<'r>(
     r: &'r ChainReader<PieceFiles>,
     fetch: impl Fn(usize, Copy, &dyn Fn(usize, Copy) -> Result<Fetched, StoreError>) -> Result<Fetched, StoreError> + Send + Sync + 'r,
 ) -> EventReads<'r> {
-    let Parts { track, entries, nodes, fetch: own, open, salvage } = Parts::of_def(r);
+    fetched_with(r, true, fetch)
+}
+
+/// [fetched_by], the directory without the track's leaf nodes unless `nodes`.
+pub(super) fn fetched_with<'r>(
+    r: &'r ChainReader<PieceFiles>,
+    nodes: bool,
+    fetch: impl Fn(usize, Copy, &dyn Fn(usize, Copy) -> Result<Fetched, StoreError>) -> Result<Fetched, StoreError> + Send + Sync + 'r,
+) -> EventReads<'r> {
+    let Parts { track, entries, nodes: leaves, fetch: own, open, salvage } = Parts::of_def(r);
     let fetch: Fetch<'_, usize> = Box::new(move |i, copy, keep| fetch(i, copy, &|i, c| own(i, c, keep)));
-    whole(track, Directory::build(own_verdicts(track), entries).with_nodes(|| nodes), fetch, open, salvage).expect("reads")
+    let dir = Directory::build(own_verdicts(track), entries);
+    let dir = if nodes { dir.with_nodes(|| leaves) } else { dir };
+    whole(track, dir, fetch, open, salvage).expect("reads")
 }
 
 /// Chunk `i`'s bytes with one bit of its payload flipped.
