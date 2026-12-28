@@ -134,7 +134,7 @@ fn print_run() -> Result<u64, SampleError> {
     fs::create_dir(&series)?;
     crate::write_events(&events, &clock, "print", items)?;
     let values: Vec<f32> = (0..PRINT_ITEMS).map(f32::from).collect();
-    crate::series::write_series(&series, &clock, "print", (1, 1000, crate::series::BASE_SHIFT), |push| {
+    crate::series::write_series(&series, &clock, "print", (1, 1000, Some(crate::series::BASE_SHIFT)), |push| {
         push(Some((Some(0.0), (1, 1))), &values)
     })?;
     Ok(tree_digest(dir.path())?)

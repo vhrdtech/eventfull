@@ -6,6 +6,7 @@
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::channel;
+use std::time::Duration;
 
 use egui::{pos2, vec2};
 use egui_kittest::Harness;
@@ -20,7 +21,7 @@ use eventfull_time::{FloatSecs, Tick};
 use eventfull_timeline::lane::LaneReader;
 use eventfull_timeline::small::{LaneSource, LaneState, SmallLane, SmallLaneAnswer, Span};
 use eventfull_timeline::surface::Body;
-use eventfull_timeline::theme::Theme;
+use eventfull_timeline::theme::{Motion, Theme};
 use eventfull_view::Window;
 use eventfull_view::series::SeriesLane;
 
@@ -246,15 +247,19 @@ struct Panel {
 
 /// A small lane of `track` in `store`, drawn over [HERE].
 fn small(store: Arc<Store>, track: TrackId) -> Harness<'static, Panel> {
+    small_over((store, track), (Tick(40_000_000_000), Tick(40_050_000_000)))
+}
+
+/// A small lane of a track in a store, drawn over the ticks from `from` to `to`.
+fn small_over((store, track): (Arc<Store>, TrackId), (from, to): (Tick, Tick)) -> Harness<'static, Panel> {
     let source = LaneSource { track: LaneTrack::of(track), field: None };
     let panel = Panel { store, reader: None, source, answer: None };
-    let draw = |ui: &mut egui::Ui, s: &mut Panel| {
+    let draw = move |ui: &mut egui::Ui, s: &mut Panel| {
         if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
             return;
         }
         let clock = eventfull_samples::ns_clock().expect("a clock");
         let reader = s.reader.get_or_insert_with(|| LaneReader::new(Arc::clone(&s.store), clock));
-        let (from, to) = (Tick(40_000_000_000), Tick(40_050_000_000));
         reader.follow(ui.ctx(), to);
         let lane = SmallLane::new(&s.source, "Level").size(vec2(400.0, 60.0)).span(Span::Between(from, to));
         s.answer = Some(lane.show(ui, reader, &mut Nobody, &Theme::for_egui(egui::Theme::Light)));
@@ -397,6 +402,216 @@ fn a_small_project_is_whole_in_its_first_frame() {
     }
     assert_eq!(timeline_missed(&h), None);
     assert_eq!(lacks(&h, track), None);
+}
+
+/// Lanes of runs that open late come in above those drawn already: the lanes stay at their start, whichever runs open
+/// first (TL-383). Held at the lane that came first, the list stood scrolled elsewhere from one opening to the next.
+#[test]
+fn the_lanes_stay_at_their_start_as_runs_open() {
+    lanes_stay_at_their_start(0, None);
+}
+
+/// As above, where some runs are open before the first frame: it draws their lanes before any list said what is missing.
+/// Lanes that do not slide in have their size in the next frame, and pushed the list on for good.
+#[test]
+fn the_lanes_stay_at_their_start_after_a_first_frame_with_lanes() {
+    let lanes = Duration::ZERO;
+    lanes_stay_at_their_start(5, Some(Motion { lanes, ..Motion::DEFAULT }));
+}
+
+/// Opens the runs of the last `early` lanes before the first frame, the others as they come, that of the first lane last;
+/// lanes move as `motion` says, else as the theme does.
+fn lanes_stay_at_their_start(early: usize, motion: Option<Motion>) {
+    let mut below = Vec::new();
+    let b = both_of(|near| {
+        let top = near.noise_series("mic.00", 1000, 0).expect("a series");
+        below.extend((1..45).map(|k| near.noise_series(&format!("mic.{k:02}"), 1000, k).expect("a series")));
+        top
+    });
+    let store = b.far_store();
+    let snap = store.project().state();
+    let is_early = |tracks: &std::collections::BTreeSet<TrackId>| below.iter().rev().take(early).any(|t| tracks.contains(t));
+    let first = snap.runs.iter().filter(|(_, r)| is_early(&r.tracks));
+    let _open: Vec<_> = first.map(|(run, _)| store.opened_run(*run).expect("the run opens")).collect();
+    b.home.shut();
+    b.home.let_files_through(&b.near.project_path().file_name().expect("a name").to_string_lossy());
+    for (run, _) in snap.runs.iter().filter(|(_, r)| !r.tracks.contains(&b.track)) {
+        b.home.let_files_through(&eventfull_store::layout::run_name(run));
+    }
+    let mut sample = SampleStore::short(2).expect("a sample store");
+    sample.store = Arc::clone(&store);
+    let mut drawn = state_of(sample);
+    drawn.motion = motion;
+    let mut h = harness_of(drawn);
+    show(&mut h, (0.0, 0.1));
+    fn timeline<'a>(h: &'a Harness<'_, State>) -> &'a eventfull_timeline::widget::Timeline {
+        h.state().timeline.as_ref().expect("a timeline")
+    }
+    let has_lane = |h: &Harness<'_, State>, track: TrackId| timeline(h).tracks().get(LaneTrack::from(track)).is_some();
+    // the store does not tell of every run that opens while one is on its way: of enough for the list to scroll
+    until_told(&store, || {
+        rest(&mut h);
+        let is_past_the_view = |t: &TrackId| has_lane(&h, *t) && timeline(&h).lane_rect(*t).is_none();
+        below.iter().any(is_past_the_view).then_some(())
+    });
+    assert!(!has_lane(&h, b.track), "its run is not open");
+
+    b.home.open_gate();
+    b.complete(&mut h);
+    assert!(has_lane(&h, b.track), "its run is open");
+    let scroll = timeline(&h).lane_scroll();
+    assert!(scroll <= 0.0, "the lanes stand {scroll} points past their start");
+    let place = |track: TrackId| timeline(&h).lane_rect(track).map(|r| r.top());
+    let first = place(b.track).expect("the lane that came last is in view");
+    assert!(below.iter().filter_map(|t| place(*t)).all(|top| top > first), "it is the first lane");
+}
+
+/// The list set to its start stays there as a group of lanes slides in on top (TL-383). The group comes in from its end:
+/// its first lane has no size for some frames, and the list was held at the next one, which pushed it on.
+#[test]
+fn the_list_at_its_start_takes_a_group_that_slides_in() {
+    let store = SampleStore::short(4).expect("a sample store");
+    for k in 0..30 {
+        store.noise_series(&format!("mic.{k:02}"), 1000, k).expect("a series");
+    }
+    let mut h = harness_of(state_of(store));
+    rest(&mut h);
+    let group = ["aa.0", "aa.1"].map(|label| h.state().sample.chunk_events(label, 1, 10).expect("events"));
+    h.state_mut().timeline.as_mut().expect("a timeline").set_lane_scroll(0.0);
+    rest(&mut h);
+    let t = h.state().timeline.as_ref().expect("a timeline");
+    assert!(t.lane_scroll() <= 0.0, "the lanes stand {} points past their start", t.lane_scroll());
+    assert!(group.iter().all(|track| t.lane_rect(*track).is_some()), "the group is in view");
+}
+
+/// Shuts the gate of `b`, but for the project file, the other runs and of long run `run` its first 2 MiB and its index.
+fn shut_past_the_start(b: &Both, run: RunId) {
+    let project = b.near.project_path();
+    let name = eventfull_store::layout::run_name(&run);
+    let files = std::fs::read_dir(project.with_extension("files")).expect("its files");
+    let file = files.map(|f| f.expect("a file")).find(|f| f.file_name().to_string_lossy().contains(&name));
+    let len = file.expect("a stream file").metadata().expect("its size").len();
+    assert!(len > 8 << 20, "{len} bytes: far more than a call reads");
+    b.home.shut();
+    for other in runs_of(&b.near.store).iter().filter(|r| **r != run) {
+        b.home.let_files_through(&eventfull_store::layout::run_name(other));
+    }
+    b.home.let_files_through(&project.file_name().expect("a name").to_string_lossy());
+    b.home.let_bytes_through(&name, 0..2 << 20);
+    b.home.let_bytes_through(&name, len - (1 << 20)..len);
+}
+
+/// `len` samples from -1 to 1 of noise, which no codec makes small.
+fn noise(len: usize) -> Vec<f32> {
+    let mut rng = eventfull_datagen::Rng::new(5);
+    (0..len).map(|_| (rng.unit() * 2.0 - 1.0) as f32).collect()
+}
+
+/// A long series without summaries over the link, the samples in view here and the others not (TL-383): the lane is drawn
+/// on the range of what was read, waits without asking for frames, and is not final. The range only widens as bytes come.
+#[test]
+fn a_lane_is_drawn_while_its_range_is_on_another_pc() {
+    const SAMPLES: usize = 4 << 20;
+    let b = both_of(|near| {
+        let mut values = noise(SAMPLES);
+        values[SAMPLES / 7] = 50.0;
+        near.bare_series("bare.level", &values).expect("a series")
+    });
+    let run = *b
+        .near
+        .store
+        .project()
+        .state()
+        .runs
+        .iter()
+        .find(|(_, r)| r.tracks.contains(&b.track))
+        .expect("its run")
+        .0;
+    let store = b.far_store();
+    // what opening the run reads is here before the gate shuts
+    drop(store.opened_run(run).expect("the run opens"));
+    shut_past_the_start(&b, run);
+    let mut sample = SampleStore::short(2).expect("a sample store");
+    sample.store = Arc::clone(&store);
+    let mut h = harness_of(state_of(sample));
+    show(&mut h, (0.0, 0.1));
+    let drawn = |h: &Harness<'_, State>| match h.state().timeline.as_ref()?.body(b.track) {
+        Some(Body::Series(lane)) => Some(lane.clone()),
+        _ => None,
+    };
+    let part = until_told(&store, || {
+        rest(&mut h);
+        drawn(&h)
+    });
+    assert!(!part.envelopes.is_empty() || !part.traces.is_empty(), "the samples in view are drawn");
+    assert!(part.range_unread, "the range is of a part");
+    assert_eq!(part.range_waits, Some(Missed::NotHere));
+    assert_eq!(lacks(&h, b.track), None, "nothing in view is missing");
+    let t = h.state().timeline.as_ref().expect("a timeline");
+    assert!(!t.settled(), "a range of a part is not final");
+    assert_eq!(t.missed(), Some(Missed::NotHere));
+    h.step();
+    assert!(!h.ctx.has_requested_repaint(), "waiting asks for no frame");
+
+    b.home.open_gate();
+    let mut top = f64::NEG_INFINITY;
+    let whole = until_told(&store, || {
+        // as rest does, looking at each frame
+        for _ in 0..200 + lane_frames() {
+            h.step();
+            if let Some(hi) = drawn(&h).and_then(|lane| lane.axis).map(|a| a.range.hi.value()) {
+                assert!(hi >= top - 1e-9, "the range went from {top} back to {hi}");
+                top = hi;
+            }
+            if !h.ctx.has_requested_repaint() {
+                break;
+            }
+        }
+        drawn(&h).filter(|lane| !lane.range_unread && timeline_missed(&h).is_none())
+    });
+    assert!(whole.axis.expect("an axis").range.hi.value() >= 50.0, "every sample is in the range");
+    rest(&mut h);
+    assert!(
+        h.state().timeline.as_ref().is_some_and(eventfull_timeline::widget::Timeline::settled),
+        "and it is final"
+    );
+}
+
+/// A run of a small lane that comes while the range of another run waits for bytes (TL-383): the lane shows it at once,
+/// not when the range is whole.
+#[test]
+fn a_run_that_comes_joins_a_small_lane_whose_range_waits() {
+    const SHORT: usize = 1000;
+    let b = both_of(|near| near.bare_runs("bare.level", &[&[9.0; SHORT], &noise(4 << 20)]).expect("a series"));
+    let snap = b.near.store.project().state();
+    let of_track: Vec<RunId> = snap.runs.iter().filter(|(_, r)| r.tracks.contains(&b.track)).map(|(run, _)| *run).collect();
+    let size = |run: &RunId| {
+        let name = eventfull_store::layout::run_name(run);
+        let files = std::fs::read_dir(b.near.project_path().with_extension("files")).expect("the files");
+        let of_run = files.map(|f| f.expect("a file")).filter(|f| f.file_name().to_string_lossy().contains(&name));
+        of_run.map(|f| f.metadata().expect("its size").len()).sum::<u64>()
+    };
+    let long = *of_track.iter().max_by_key(|r| size(r)).expect("the long run");
+    let short = *of_track.iter().find(|r| **r != long).expect("the short run");
+
+    let store = b.far_store();
+    drop(store.opened_run(long).expect("the run opens"));
+    shut_past_the_start(&b, long);
+    b.home.hold_files(&eventfull_store::layout::run_name(&short));
+    // the last half of the short run and as much of the long one
+    let mut h = small_over((Arc::clone(&store), b.track), (Tick(50_000_000), Tick(150_000_000)));
+    let long_name = eventfull_store::layout::run_name(&long);
+    until_told(&store, || {
+        assert_eq!(answer(&mut h).state, LaneState::Waiting, "a run in view is not open");
+        let is_range = |(name, bytes): &(String, std::ops::Range<u64>)| name.contains(&long_name) && bytes.start >= 2 << 20;
+        b.home.wait_asked(1).iter().any(is_range).then_some(())
+    });
+
+    b.home.let_files_through(&eventfull_store::layout::run_name(&short));
+    let shown = until_told(&store, || answer(&mut h).extremes.clone());
+    assert!(shown.highest >= 9.0, "the lane shows values, and the run that came is among them: {shown:?}");
+    let waiting = b.home.wait_asked(1);
+    assert!(waiting.iter().all(|(name, _)| name.contains(&long_name)), "the range still waits: {waiting:?}");
 }
 
 /// A run on its way holds up its own stretch of a lane alone (CORE-250): the lane draws the run that is open and says

@@ -14,6 +14,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `SeriesTrack::read_range_on` and `is_range_whole`: a value range read in bounded steps; `RANGE_RAW_BYTES_MAX` is a step's most (TL-383).
+- `SeriesLane::range_unread` and `IconLane::range_unread`: the lane's range is of a part of its samples (TL-383).
+- `SeriesLane::range_waits` and `IconLane::range_waits`: the rest of the range is still on another PC (TL-383).
 - `TracePanel` shows an app's own trace live as a second timeline beside its data (TL-382).
 - The gallery's Trace switch records its own work and opens that panel, with the feature `trace` (TL-382).
 - `TimelineOptions::untraced` keeps a timeline's own work out of a trace: a new public field (TL-382).
@@ -331,6 +334,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Breaking: hosts of `SeriesTrack` call `read_range_on` after a layout until `is_range_whole`; an open may read a part (TL-383).
 - **Breaking:** `rust-version` is 1.100, which `logweaver_marks` needs (TL-380).
 - **Breaking:** `StoreError::Opening`, `Missed::Opening` and `Missing::Away` are new: a `match` over all variants needs them (CORE-250).
 - `StoreError::is_away` is true for a run still being opened too: it is no damage (CORE-250).
@@ -466,6 +470,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A series lane's value range never reads a whole track in one frame; it widens while reading (TL-383).
+- A lane is drawn while the rest of its value range is on another PC (TL-383).
+- Value ranges over samples with NaN come from summaries, not from every sample (TL-383).
+- The lanes stay at their start while runs open, whichever run opens first (TL-383).
+- They also stay there from the first frame on, and while a group slides in on top (TL-383).
 - `buckets`, `compare` with `align` and times such as `+1s` work on a track that is being recorded (QRY-2).
 - A query `Source` lists the tracks that came after its first question; before, it refused them as unknown (QRY-1).
 - A closed piece's live log of over 131,072 items reads and recovers whole; broken since 0.80.0 (CORE-249).

@@ -207,3 +207,36 @@ fn a_range_that_follows_the_window_moves_there_over_some_frames() {
     settle(&mut h, 8);
     assert_eq!(across(h.state(), load, 0.2), at, "at once");
 }
+
+/// A series without summaries, far longer than a layout reads for its range (TL-383): the lane is drawn at once, says
+/// that its range is of a part, and the timeline is not at rest before the axis holds every sample.
+#[test]
+fn a_timeline_rests_once_the_range_is_whole() {
+    let sample = SampleStore::short(1).expect("a sample store");
+    let mut values: Vec<f32> = (0..4 << 20).map(|i| if i % 2000 < 1000 { 1.0 } else { -1.0 }).collect();
+    values[3_000_000] = 50.0;
+    let track = sample.bare_series("bare.level", &values).expect("a series");
+    let mut h = harness_of(state_of(sample));
+    let (mut parts, mut frames) = (0, 0);
+    loop {
+        h.step();
+        frames += 1;
+        assert!(frames < 600, "the timeline never rests");
+        let Some(t) = h.state().timeline.as_ref() else { continue };
+        let Some(Body::Series(lane)) = t.body(track) else { continue };
+        if lane.range_unread {
+            parts += 1;
+            assert!(!t.settled(), "a range of a part of the samples is not final");
+        }
+        if t.settled() {
+            break;
+        }
+    }
+    assert!(parts > 1, "the range came over several frames, not {parts}");
+    let t = h.state().timeline.as_ref().expect("a timeline");
+    let Some(Body::Series(lane)) = t.body(track) else {
+        panic!("a series lane")
+    };
+    let axis = lane.axis.expect("an axis");
+    assert!(axis.range.hi.value() >= 50.0, "{:?}", axis.range);
+}

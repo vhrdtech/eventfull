@@ -101,6 +101,10 @@ pub struct IconLane {
     pub track: IconTrack,
     /// What draws the icons: the host's or a default, set by whoever lays the lane out; none draws none.
     pub renderer: Option<Arc<dyn IconRenderer>>,
+    /// A series the icons read has a value range of the samples read so far alone ([SeriesTrack::is_range_whole]).
+    pub range_unread: bool,
+    /// Why no sample of [Self::range_unread] is read before bytes of another PC come: set by whoever reads the range on.
+    pub range_waits: Option<eventfull_store::Missed>,
     values: Vec<f64>,
     payloads: Vec<u8>,
     texts: Texts,
@@ -228,6 +232,7 @@ impl IconLane {
         self.payloads.clear();
         self.texts.clear();
         self.input_reads.clear();
+        (self.range_unread, self.range_waits) = (false, None);
         self.track.clone_from(input.track);
         self.side_px = (input.across_px - 2.0 * ICON_GAP_PX).clamp(ICON_MIN_PX, ICON_MAX_PX);
     }
@@ -294,6 +299,7 @@ impl IconLane {
     ) -> Result<(), SeriesLaneError> {
         let placed = self.place(input);
         series_facts(&mut self.track, track);
+        self.range_unread |= !track.is_range_whole();
         if !placed {
             return Ok(());
         }
@@ -323,6 +329,7 @@ impl IconLane {
         let n = self.track.inputs.len();
         let Some(it) = self.track.inputs.get_mut(k) else { return Ok(()) };
         series_facts(it, track);
+        self.range_unread |= !track.is_range_whole();
         for i in 0..self.icons.len() {
             let Some(t) = self.read_at(i, cursor) else { continue };
             let read = self.read_series(chains, track, t, end)?;

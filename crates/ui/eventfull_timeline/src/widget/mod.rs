@@ -808,10 +808,11 @@ impl Timeline {
     }
 
     /// Whether the last frame kept its list: it asked what the frame before laid out, the store had not changed, every
-    /// lane's bins were built, no lane slides in, slides out or changes place, no info or inspector window
+    /// lane's bins were built and value range read, no lane slides in, slides out or changes place, no info or inspector window
     /// waits for a read, and no host is asked how items are shown ([Decoders::show_track]). The next frame lays nothing out unless the store, the view or the layout moves.
     pub fn settled(&self) -> bool {
         self.still
+            && !self.shown.range_waits
             && !self.lane_motion.moving()
             && !self.hidden.moving(self.lane_motion.length())
             && !self.organize.moving()
@@ -1245,7 +1246,13 @@ impl Timeline {
         }
         self.layers = overlays;
         self.scroll = a.scroll.offset;
-        self.anchor = anchor_at(&a, a.scroll.offset);
+        // while runs open, lanes come in above the first one in view: the list stays at its start, and what it shows does
+        // not hang on which run opened first (TL-383). The list of the frame before may not know of them. Lanes that came
+        // so slide in, the first without a size at first: until they stand, the start is held and no lane
+        let runs_open = self.missed().max(self.list_layout.runs_wait()).is_some();
+        let slides_in = self.anchor.is_none() && self.lane_motion.moving();
+        let holds_start = a.scroll.offset <= 0.0 && (runs_open || slides_in);
+        self.anchor = anchor_at(&a, a.scroll.offset).filter(|_| !holds_start);
         self.organize.ease(ui.ctx(), &mut a, (dt, theme.motion.reorder));
         let Some(vp) = Viewport::new(f64::from(a.along_len())) else {
             return Err(WindowError::NotPositive);

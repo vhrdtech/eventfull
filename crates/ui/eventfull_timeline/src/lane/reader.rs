@@ -15,7 +15,7 @@ use std::time::Duration;
 use egui::Context;
 use eventfull_core::RunId;
 use eventfull_store::{
-    Came, Catalogue, Change, HeldRun, LaneTrack, Missed, SplitTrack, Store, StoreError, Subscription, TrackFacts, TrackShape, Tracks,
+    Came, Catalogue, Change, LaneTrack, Missed, SplitTrack, Store, StoreError, Subscription, TrackFacts, TrackShape, Tracks,
 };
 use eventfull_time::{AxisAnchor, Clock, FloatSecs, Rounding, Tick};
 use eventfull_view::away::Lacking;
@@ -30,6 +30,7 @@ use super::reads::{Edge, LaneError, Readers, Runs};
 use super::routes::Routes;
 use crate::small::LaneSource;
 use crate::wake::Waker;
+use crate::widget::clips::Shows;
 use crate::widget::list::FrameReads;
 use crate::widget::list::away::{RemoteLane, Waits};
 use crate::widget::splits::graphs_of;
@@ -315,8 +316,24 @@ pub(crate) fn is_pending(body: &LaneBody, bins: Option<&LayerBins>) -> bool {
         LaneBody::Events(l) => l.bins_pending || l.rows_pending,
         LaneBody::Packets(l) => l.events().bins_pending,
         LaneBody::Heatmap(l) => l.pending,
-        LaneBody::Series(_) => bins.is_some_and(|b| b.number.pending()),
-        LaneBody::Empty | LaneBody::Icons(_) | LaneBody::Pictures(_) | LaneBody::Clips(_) | LaneBody::Failed(_) => false,
+        LaneBody::Series(l) => (l.range_unread && l.range_waits.is_none()) || bins.is_some_and(|b| b.number.pending()),
+        LaneBody::Icons(l) => l.range_unread && l.range_waits.is_none(),
+        LaneBody::Clips(l) => l
+            .clips
+            .iter()
+            .any(|(_, shows)| matches!(shows, Shows::Wave(w) if w.range_unread && w.range_waits.is_none())),
+        LaneBody::Empty | LaneBody::Pictures(_) | LaneBody::Failed(_) => false,
+    }
+}
+
+/// Whether `body` stands on the value range of a part of its samples, and the next of them are on another PC: no frame
+/// reads them before they come.
+pub(crate) fn is_range_waiting(body: &LaneBody) -> bool {
+    match body {
+        LaneBody::Series(l) => l.range_waits.is_some(),
+        LaneBody::Icons(l) => l.range_waits.is_some(),
+        LaneBody::Clips(l) => l.clips.iter().any(|(_, shows)| matches!(shows, Shows::Wave(w) if w.range_waits.is_some())),
+        _ => false,
     }
 }
 
@@ -930,21 +947,22 @@ impl LaneReader {
     }
 
     /// Opens the runs of the tracks asked for and lets the others go; one that is open stays so. What was read through
-    /// them is read again at the next layout.
+    /// them is read again at the next layout, but for the value ranges being read, which go on.
     fn open_asked(&mut self) {
         let mut was = core::mem::replace(&mut self.epoch, nothing_open());
-        let mut followed: BTreeMap<RunId, HeldRun> = was.with_dependent_mut(|_, readers| readers.take_followed());
+        let (mut followed, mut ranges) = was.with_dependent_mut(|_, readers| (readers.take_followed(), readers.take_part_ranges()));
         let of: BTreeSet<LaneTrack> = self.asked.values().map(|a| a.of).collect();
         let tracks = &self.tracks;
         let facts = || of.iter().filter_map(|t| tracks.stored(*t));
         followed.retain(|run, _| facts().any(|f| f.run == *run));
+        ranges.retain(|lane, _| of.contains(lane));
         let peeked: BTreeSet<RunId> = self.asked.keys().filter_map(|t| t.run).collect();
         let runs = Runs::open_some(&self.store, tracks, (facts(), &peeked), was.into_owner());
         #[cfg(test)]
         {
             self.opened += runs.opened;
         }
-        self.epoch = Epoch::new(runs, |runs| Readers::with_followed(runs, followed));
+        self.epoch = Epoch::new(runs, |runs| Readers::with_followed(runs, followed).with_part_ranges(ranges));
     }
 
     /// Lists the numbers in the items of events track `of` as lanes, once; why not, where they are not known.

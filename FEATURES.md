@@ -1575,6 +1575,7 @@ checked against the code on 3 Dec 2026.
   - A panic while a run is opened is kept as the reason the run does not open: its stretches say that the run does not read.
   - A closed run of 43 tracks keeps 265 KB, before 300 KB: the maps of its definitions and of the catalogue's facts are built full.
   - The index of a file of this PC no longer keeps where a follow starts, with every definition in force there: a follow that finds the index already kept reads it again. That of a file of another PC keeps it, so a follow fetches no block more.
+  - Open: while one run stays on its way, up to a third of the open runs is not told of, so their lanes wait for it (`Asker::take`).
   - Open: a track known only from runs that do not open has no lane, so nothing says why (`Catalogue::failed` lists the runs).
   - Open: each run's reader still clones and hashes the typed items of the whole file, about 0.7 us an item and run, on the thread.
     Decoding them once in the index, as bundles are, would share them, but `Described::items` would then become a method.
@@ -4165,12 +4166,23 @@ checked against the code on 3 Dec 2026.
     lower one too. It settles on the range of the whole grid once the run is closed, and starts there in a new lane.
   - Where: `eventfull_view/src/heatmap/range.rs` (`RangeFold::shown`).
   - Tested: `eventfull_view/tests/it/heatmap_levels.rs` `a_growing_grids_colours_do_not_jump`.
-- 🐛 **TL-383 range-reads-whole-track**
-  - A series lane's value range sometimes reads every sample of its track on the thread that draws: seen in 6 of 44 first
-    frames on a loaded PC, never on an idle one. One such frame read 2,240 blocks (196 MB) of a 1 GiB project and took 2.5 s.
-  - The read is `stretch_extent`'s raw pieces under `SeriesTrack::take`: taken where the track's summary levels come back
-    empty, though the same track has them in the other runs.
-  - Where: `eventfull_view/src/series/range.rs` (`take`), `eventfull_store/src/read/series_summaries.rs` (`series_levels`).
+- ✅ **TL-383 range-reads-whole-track**
+  - A first frame read every sample of one track for its value range: 2,240 blocks (196 MB) in 2.5 s, in 6 of 44 runs on a
+    loaded PC.
+  - Why only sometimes: runs open beside the thread that draws (CORE-250), and the list kept the lane that came first where it
+    was. Lanes that came above it left the list scrolled down, at other lanes from one opening to the next.
+  - The list now stays at its start while runs open, unless it was scrolled. Where: `Timeline::show_in`, `widget/mod.rs`.
+  - It holds no lane from the first frame on, before any list said what is missing, until the lanes that came have slid in.
+  - Why so much was read: a track without summaries, or with NaN in its samples, had its range read sample by sample. Which of
+    the two the real track is was not checked; no summary levels were lost in a race.
+  - The range takes a node over NaN by its minimum and maximum. Only infinities and samples without summaries are read raw.
+  - A call reads at most `RANGE_RAW_BYTES_MAX` (2 MiB) of raw samples in whole chunks, one chunk at least. The rest waits.
+  - `SeriesTrack::read_range_on` reads on, once a layout, and the range widens. Until `SeriesTrack::is_range_whole`,
+    `SeriesLane::range_unread` and `IconLane::range_unread` say so, and `Timeline::settled` is false.
+  - Samples on another PC (TL-378): the lane is drawn on the range of what was read, and no frame is asked for until bytes
+    come. `SeriesLane::range_waits` and `IconLane::range_waits` say why, and `Timeline::settled` is false.
+  - The range goes on where it was when bytes come. A failed read keeps what its call read before.
+  - An info window reads the whole range on its own thread. Where: `eventfull_view/src/series/range.rs`.
 - 🚧 **TL-378 lanes-over-another-pc**
   - No read of a frame waits for another PC: lanes, cards, the overview, the ruler, search marks and jumps read inside a `ReadView`.
   - A lane whose bytes are away draws what it has, moved with the view. A quiet band says `loading` over each stretch it lacks.

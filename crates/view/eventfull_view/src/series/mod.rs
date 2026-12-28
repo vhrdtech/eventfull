@@ -47,6 +47,7 @@ mod units;
 mod wrap;
 mod zero;
 
+use std::collections::VecDeque;
 use std::num::NonZeroU64;
 use std::ops::Range;
 
@@ -73,7 +74,7 @@ pub(crate) use cursor::held_values;
 pub use cursor::{CursorReadout, CursorSample, CursorValue, HeldSample, covered_to};
 pub use lane_digits::{LaneDigits, decade_text, worth_text};
 pub use of_items::{Between, ItemNumbers, NumberBlocks, layout_items_into};
-pub use range::{AutoRange, RangeRule, ValueBounds, Widening};
+pub use range::{AutoRange, RANGE_RAW_BYTES_MAX, RangeRule, ValueBounds, Widening};
 pub use scale::{
     Digits, DigitsFrom, Extents, FIGURE_SPACE, LOG_DECADES_MAX, NumberWidth, Padding, ROUND_SLACK, ROUND_TENTHS, Round, ValueAxis,
     ValueMap, ValueRange, ValueScale, round_up,
@@ -274,6 +275,8 @@ pub struct SeriesTrack {
     rule: RangeRule,
     /// Per source, samples before this one are in [Self::extents].
     seen: Vec<u64>,
+    /// Samples before [Self::seen] that are not in [Self::extents] yet.
+    unread: VecDeque<range::Unread>,
     widened: Vec<Widening>,
 }
 
@@ -349,6 +352,7 @@ impl SeriesTrack {
             axes,
             rule,
             seen: vec![0; sources],
+            unread: VecDeque::new(),
             widened: Vec::new(),
         })
     }
@@ -504,59 +508,6 @@ impl SeriesTrack {
     fn levels_of(&self, source: usize) -> &[(u8, u64)] {
         self.levels.get(source).map_or(&[], Vec::as_slice)
     }
-}
-
-/// The lowest minimum and highest maximum over every channel of samples `part` of stretch `s`, in the unit, finite
-/// samples only: from its nodes at summary level `levels[top]`, the level below at its ends, and its samples under
-/// level 0.
-///
-/// Widens `per_value` to the extent of each value of a sample, `stride` values a sample.
-fn stretch_extent<P: PieceSources>(
-    chain: &ChainReader<P>,
-    (track, element): (TrackId, Element),
-    s: &ww_tape::SeriesStretch,
-    part: Range<u64>,
-    (levels, top): (&[(u8, u64)], usize),
-    (per_value, stride): (&mut Vec<(f64, f64)>, usize),
-) -> Result<(f64, f64), StoreError> {
-    let parts = parts_of(element);
-    let mut pieces = read::Pieces::default();
-    pieces.reset(parts, f64::INFINITY);
-    read::pieces(
-        chain,
-        track,
-        (levels, top),
-        part,
-        &(s.first_item.get()..s.end_item.get()),
-        (&mut pieces, &mut SummaryRead::default()),
-    )?;
-    pieces.sort();
-    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    per_value.resize(stride.max(per_value.len()), (f64::INFINITY, f64::NEG_INFINITY));
-    let mut take = |i: usize, a: f64, b: f64| {
-        if a <= b {
-            lo = lo.min(a);
-            hi = hi.max(b);
-            if let Some(e) = per_value.get_mut(i) {
-                *e = (e.0.min(a), e.1.max(b));
-            }
-        }
-    };
-    let mut raw = NumberBufs::default();
-    let k = s.grid.scale.to_f64();
-    for p in pieces.in_order() {
-        match p {
-            read::Piece::Column(_, stats) | read::Piece::Node(_, stats) => {
-                stats.iter().enumerate().for_each(|(i, (a, b, _))| take(i, *a, *b));
-            }
-            read::Piece::Raw(r) => chain.visit_numbers(track, r, &mut raw, &mut |_, values| {
-                for (i, v) in values.iter().enumerate().filter(|(_, v)| v.is_finite()) {
-                    take(i % stride.max(1), v * k, v * k);
-                }
-            })?,
-        }
-    }
-    Ok((lo, hi))
 }
 
 /// Writes the name of value `i` of `channels` values, `parts` per channel, into `texts`: see [value_name].
@@ -956,6 +907,12 @@ pub struct SeriesLane {
     pub answered: Option<Answered>,
     /// Where along the axis the lane stopped at a bound: nothing past it is drawn.
     pub truncated_at: Option<f64>,
+    /// The track's value range is the one of the samples read so far, not of all it holds: it may widen with no new
+    /// sample ([SeriesTrack::is_range_whole]).
+    pub range_unread: bool,
+    /// Why no sample of [Self::range_unread] is read before bytes of another PC come. A layout leaves it None; whoever
+    /// reads the range on sets it.
+    pub range_waits: Option<eventfull_store::Missed>,
     /// The layout's own buffers, kept for the next frame.
     scratch: Scratch,
 }
@@ -1189,6 +1146,8 @@ impl SeriesLane {
             column_samples,
             answered,
             truncated_at,
+            range_unread,
+            range_waits,
             scratch: _,
         } = self;
         lanes.clear();
@@ -1211,6 +1170,7 @@ impl SeriesLane {
         (*dropped, *dots, *digital, *axis, *samples_per_px, *level) = (None, false, false, None, 0.0, None);
         (*cursor, *hover, *pointed, *pan_anchor, *mean) = (None, None, None, 0.0, MeanLine::default());
         (*nodes_read, *samples_read, *column_samples, *answered, *truncated_at) = (0, 0, 0, None, None);
+        (*range_unread, *range_waits) = (false, None);
     }
 }
 
@@ -1434,6 +1394,7 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     out: &mut SeriesLane,
 ) -> Result<(), SeriesLaneError> {
     out.clear();
+    out.range_unread = !track.is_range_whole();
     let axis = input.axis;
     out.pan_anchor = axis.pan_anchor();
     let digital = track.element == Element::Bool;
