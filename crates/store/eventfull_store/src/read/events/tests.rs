@@ -425,8 +425,11 @@ pub(super) fn fetched_with<'r>(
 /// Chunk `i`'s bytes with one bit of its payload flipped.
 #[expect(clippy::unnecessary_wraps, reason = "stands in for a fetch, which returns a Result")]
 fn hurt(f: Result<Fetched, StoreError>) -> Result<Fetched, StoreError> {
-    let Ok(Fetched::Bytes(b)) = f else {
-        panic!("a chain read gives bytes")
+    let b = match f {
+        Ok(Fetched::Bytes(b)) => b,
+        // a chunk the file holds once has no second place
+        Ok(Fetched::Bad) => return Ok(Fetched::Bad),
+        _ => panic!("a chain read gives bytes"),
     };
     let mut b = b.to_vec();
     let at = b.len() - 8;
@@ -485,7 +488,8 @@ fn a_damaged_chunk_stays_damaged() {
     let healed = std::sync::atomic::AtomicBool::new(false);
     let fetches = AtomicUsize::new(0);
     let reads = fetched_by(&r, |i, copy, own| {
-        fetches.fetch_add(1, Ordering::Relaxed);
+        // a chunk the file holds once is not read for its second place
+        fetches.fetch_add(usize::from(!matches!(copy, Copy::Other | Copy::OtherToo)), Ordering::Relaxed);
         if i == 0 && !healed.load(Ordering::Relaxed) {
             hurt(own(i, copy))
         } else {

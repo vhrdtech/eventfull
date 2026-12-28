@@ -1447,6 +1447,38 @@ mod tests {
         assert_eq!(f.gaps, 1);
     }
 
+    /// A chunk written again (CORE-252) is listed in place of its first: the later of two entries that say the same.
+    /// One that differs in anything is passed over, the first kept.
+    #[test]
+    fn a_chunk_written_again_is_listed_in_place_of_its_first() {
+        let differing = |change: fn(&mut ChunkRef)| {
+            let mut c = chunk(2, 20, 4);
+            change(&mut c);
+            c
+        };
+        for change in [
+            (|c| c.count += 1) as fn(&mut ChunkRef),
+            |c| c.first_tick -= 1,
+            |c| c.last_tick += 1,
+            |c| c.latest_end += 1,
+            |c| c.len += 1,
+            |c| c.range = Some((0, 1)),
+            |c| c.relation_break = !c.relation_break,
+        ] {
+            let chunks = vec![
+                chunk(0, 0, 10),
+                chunk(0, 10, 4),
+                chunk(0, 20, 4),
+                chunk(2, 0, 10),
+                chunk(1, 0, 10),
+                differing(change),
+            ];
+            let o = open_group(chunks, entry);
+            let kept: Vec<(usize, u64, u64)> = o.refs.iter().map(|c| (c.piece, c.first_item, c.count)).collect();
+            assert_eq!(kept, vec![(2, 0, 10), (0, 10, 4), (0, 20, 4)]);
+        }
+    }
+
     /// The index entry of chunk `c`, of track number 1.
     fn index_entry(c: &ChunkRef) -> ww_tape::index::IndexEntry {
         ww_tape::index::IndexEntry {

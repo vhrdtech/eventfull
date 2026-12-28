@@ -188,13 +188,13 @@ impl InForce {
         self.blocks.iter().flatten().map(|d| d.len() as u64).sum()
     }
 
-    /// Put what the chunks of the tracks numbered `tracks` need in the piece `mux` writes: their definitions, and
-    /// every clock, map, bundle and schema, which they may name. Other tracks and typed items are left out.
+    /// Put what the chunks of the tracks numbered `tracks` need in the piece `mux` writes: their definitions, after
+    /// every clock and map, which they may name. The types they name stay where they are, as large as they may be.
     fn put_for(&self, mux: &TapeMux<RunTapes>, tracks: &BTreeSet<u32>) -> Result<(), StoreError> {
         let needed = |slot: &Slot| match slot {
             Slot::Track { number } => tracks.contains(&number.get()),
-            Slot::Own { kind: DefinitionKind::Item, .. } => false,
-            _ => true,
+            Slot::Clock { .. } | Slot::Map { .. } => true,
+            _ => false,
         };
         let held = self.held.iter().filter(|(slot, _)| needed(slot)).map(|(slot, d)| (*slot, d.clone())).collect();
         let relay = mux.relay(RelayMode::Relay);
