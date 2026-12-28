@@ -31,6 +31,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `ProjectOptions::marks` turns a store's marks off: a full literal must name the new field (CORE-32).
 - A store over another PC marks what it asks for, how long it waits, and that bytes came (CORE-32).
 - The gallery's trace panel shows the store's work, but never that of the trace's own store (TL-382).
+- `Store::stream_chunks`: a stream track's sealed chunks, the run's other stream files left unopened (CORE-254).
 - `Store::stated_end`: whether a stream track of a closed run holds items, and where it ends, its file unread (CORE-254).
 - `SeriesTrack::read_range_on` and `is_range_whole`: a value range read in bounded steps; `RANGE_RAW_BYTES_MAX` is a step's most (TL-383).
 - `SeriesLane::range_unread` and `IconLane::range_unread`: the lane's range is of a part of its samples (TL-383).
@@ -498,6 +499,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Player::wait_ready` no longer answers too early after an index grew, nor stands before a full queue (TL-104).
 - Run records and the catalogue open no stream file that the project file defines and states the length of (CORE-254).
 - An open reads one of equal copies of a definition; damage in another shows in `ChainReader::verify_pieces` (CORE-254).
+- A packet track of a closed run opens its own stream file alone, shared by all its readers (CORE-254).
 - A series lane's value range never reads a whole track in one frame; it widens while reading (TL-383).
 - A lane is drawn while the rest of its value range is on another PC (TL-383).
 - Value ranges over samples with NaN come from summaries, not from every sample (TL-383).

@@ -176,7 +176,8 @@ pub use sources::{
 };
 pub use spill_file::SpilledPiece;
 pub use store::{
-    Aborted, Change, Follow, HeldRefresh, HeldRelations, HeldRun, Store, StoreOptions, StoreSnapshot, StoreWriter, Subscription,
+    Aborted, Change, Follow, HeldRefresh, HeldRelations, HeldRun, Store, StoreOptions, StoreSnapshot, StoreWriter, StreamChunks,
+    Subscription,
 };
 pub use straighten::Straightened;
 pub use threads::{

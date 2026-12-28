@@ -1528,18 +1528,20 @@ impl Inner {
 
     /// [Self::run_index], opened on this thread where it is not kept. Files are read outside the lock of the kept set.
     ///
-    /// A track's items open every file of the run, unless a run kept open for its definitions has the track at hand. One open
-    /// for its definitions is opened further: the files it left unopened are opened, and no other is read again.
+    /// A track's items open every file of the run, unless a run kept open for its definitions has the track at hand. Those of
+    /// a track alone ([Need::Alone]) open its own. A run open in part is opened further: of the files it left unopened those needed
+    /// are opened, and no other is read again.
     pub(crate) fn open_index(&self, id: RunId, need: Need) -> Result<Arc<RunIndex>, StoreError> {
         let stamp = self.run_stamp(id);
         let part = self.opened_part(id, stamp);
         if let Some(index) = part.as_ref().filter(|index| index.serves(need)) {
             return Ok(Arc::clone(index));
         }
-        let which = if need == Need::Said && !stamp.is_changing() {
-            OpenStreams::Untold
-        } else {
-            OpenStreams::All
+        let which = match need {
+            _ if stamp.is_changing() => OpenStreams::All,
+            Need::Said => OpenStreams::Untold,
+            Need::Alone(track) => OpenStreams::With(track),
+            Need::Track(_) | Need::All => OpenStreams::All,
         };
         let further = part.map(|part| self.open_further(id, &part.reader, which)).transpose()?.flatten();
         // its files changed meanwhile: what the part read of them is old

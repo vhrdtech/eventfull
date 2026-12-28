@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use eventfull_core::{Packet, RunId, TrackId};
-use eventfull_store::{ChunkCache, ChunkLoc, ItemBytes, MapChunk, MapTape, SealedChunk, Store, StoreError, StoreFiles, layout};
+use eventfull_store::{
+    ChunkCache, ChunkLoc, ItemBytes, MapChunk, MapTape, SealedChunk, Store, StoreError, StoreFiles, StreamChunks, layout,
+};
 use shrink_wrap::prelude::*;
 use ww_tape_fs::mapped::{MapError, MappedBytes};
 
@@ -248,17 +250,14 @@ impl TrackFile {
         if !snap.closed.contains(&run) {
             return Err(PacketTrackError::Track { run, track, not: "of a run the store holds" });
         }
-        let held = store.read_run(run)?;
-        let Some(chain) = held.streams.get(&track) else {
-            if held.events.described().track_by_id(track).is_some() {
-                return Err(PacketTrackError::Track { run, track, not: "in a stream file of its own" });
-            }
+        let chunks = match store.stream_chunks(run, track)? {
+            StreamChunks::Listed(chunks) => chunks,
+            StreamChunks::InProject => return Err(PacketTrackError::Track { run, track, not: "in a stream file of its own" }),
             // a stream file cut before the track's definition holds no packet of it
-            return Ok((Vec::new(), false));
+            StreamChunks::NoFile => Vec::new(),
         };
-        let chunks = chain
-            .chunks(track)?
-            .iter()
+        let chunks = chunks
+            .into_iter()
             .map(|c| ChunkAt {
                 offset: c.offset,
                 first_item: c.first_item,

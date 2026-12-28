@@ -2729,6 +2729,8 @@ pub(crate) enum OpenStreams {
     /// Those whose track the project file does not tell whole: defined there with its clock and its type, in a file as long
     /// as the run's close states. The others are left unopened.
     Untold,
+    /// Those of [Self::Untold] and this track's.
+    With(TrackId),
 }
 
 /// Where a run's stream files are opened from, and what their readers keep.
@@ -2884,7 +2886,7 @@ impl RunReader {
             manifest.entry(*c).or_default().extend(tracks.iter().copied());
         }
         let beside = match (which, told_by) {
-            (OpenStreams::Untold, Some(index)) if events.described().run.is_some() => index.beside(run),
+            (OpenStreams::Untold | OpenStreams::With(_), Some(index)) if events.described().run.is_some() => index.beside(run),
             _ => None,
         };
         let chains: Vec<ChainRef> = manifest.keys().copied().collect();
@@ -2932,7 +2934,12 @@ impl RunReader {
             let stated = d.stated_end(id, c).and_then(|end| end.files.last()).map(|f| f.bytes);
             if stated.is_some() && stated == len {
                 self.as_stated.insert(id);
-                if which == OpenStreams::Untold && self.beside.as_ref().is_some_and(|told| tells_whole(d, told, id)) {
+                let is_left = match which {
+                    OpenStreams::All => false,
+                    OpenStreams::Untold => true,
+                    OpenStreams::With(track) => track != id,
+                };
+                if is_left && self.beside.as_ref().is_some_and(|told| tells_whole(d, told, id)) {
                     self.unopened.insert(id);
                     continue;
                 }

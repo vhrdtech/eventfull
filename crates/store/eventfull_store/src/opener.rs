@@ -471,9 +471,11 @@ impl RunOpener {
             let mut s = self.0.lock();
             // the runs before it did not fit: neither do those after it
             s.work = 0;
-            let further = s.waits.get(&key).is_none_or(|was| *was == Need::Said && need != Need::Said);
+            let was = s.waits.get(&key).copied();
+            let both = was.map_or(need, |was| was.and(need));
+            let further = was != Some(both);
             if further {
-                s.waits.insert(key, need);
+                s.waits.insert(key, both);
             }
             further
         };
@@ -682,9 +684,7 @@ impl Pool {
         let rank = (true, q.asked);
         let ask = q.asks.entry(key).or_insert_with(|| Ask { askers: Vec::new(), need, rank });
         ask.askers.push(asker);
-        if need != Need::Said {
-            ask.need = need;
-        }
+        ask.need = ask.need.and(need);
         if q.working >= threads_max || q.working >= q.asks.len() + q.opening.len() {
             return Taken::Asked;
         }

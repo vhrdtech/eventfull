@@ -99,6 +99,12 @@ fn assert_lists(path: &Path, run: RunId, want: &[&str]) {
     assert_eq!(labels(&said), want, "open for its definitions");
     store.opened_run(run).expect("opened");
     assert_eq!(store.described(run).expect("described").tracks, said.tracks, "opened further by its stream files");
+    let alone = read(path);
+    for def in said.tracks.values() {
+        alone.stream_chunks(run, id(def)).expect("its chunks");
+        let listed = alone.described(run).expect("described");
+        assert_eq!(listed.tracks, said.tracks, "opened for {} alone", def.label);
+    }
     let whole = read(path);
     whole.opened_run(run).expect("opened");
     assert_eq!(whole.described(run).expect("described").tracks, said.tracks, "opened whole");

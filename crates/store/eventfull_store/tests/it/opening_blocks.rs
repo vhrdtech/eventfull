@@ -9,7 +9,7 @@ use eventfull_core::{ClockSpan, RunId, TrackId};
 use eventfull_store::files::MovedFiles;
 use eventfull_store::{
     Aborted, Catalogue, CloseAs, Follow, Gathered, Missing, ProjectFile, RunOpener, RunOptions, Store, StoreError, StoreOptions,
-    TrackState, default_codec,
+    StreamChunks, TrackState, default_codec,
 };
 use eventfull_time::{ClockKey, ClockMap, MapSegment, Tick, TickSpan};
 use exact_units::Ratio64;
@@ -159,6 +159,32 @@ fn a_catalogue_reads_no_stream_file_the_project_file_tells() {
     assert!(blocks <= 2 * UNTOLD, "{blocks} blocks of {read} short files");
     let whole = Store::open_read(&path, StoreOptions::deterministic(), Follow::OnRefresh).expect("a store");
     assert_eq!(said, catalogue(&whole, true), "the same as with every file read");
+}
+
+/// The chunks of one stream track read that track's stream file, the same track asked again none, and the run's next track
+/// its own.
+#[test]
+fn the_chunks_of_a_stream_track_open_its_file_alone() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (path, runs) = shaped(root.path());
+    let last = *runs.last().expect("runs");
+    let (store, files) = counted(&path);
+    let chunks = |track: &TrackDefOwned| match store.stream_chunks(last, id(track)).expect("the run opens") {
+        StreamChunks::Listed(chunks) => chunks,
+        other => panic!("a track in a stream file: {other:?}"),
+    };
+    let first = chunks(&voltage());
+    assert_eq!(first.iter().map(|c| c.count).sum::<u64>(), u64::from(SHORT.unsigned_abs()));
+    let read = streams_read(&files, &path);
+    assert_eq!(read.0, 1, "of the run's 3 stream files");
+    assert_eq!(chunks(&voltage()), first);
+    assert_eq!(streams_read(&files, &path), read, "the run opened is kept");
+    assert_ne!(chunks(&on_dev(12, "adc.x")), [] as [eventfull_store::ChunkRef; 0]);
+    assert_eq!(streams_read(&files, &path).0, 2);
+    // as with every file of the run open
+    let held = store.read_run(last).expect("the run opens");
+    let whole = held.chain_of(id(&voltage())).chunks(id(&voltage())).expect("chunks");
+    assert_eq!(whole.iter().copied().collect::<Vec<_>>(), first);
 }
 
 /// Once a gather stated the ends no close did, of the aborted run and the older build's, a catalogue reads no stream file.
