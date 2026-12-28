@@ -44,6 +44,8 @@ use crate::clock_names::{ClockNames, Said};
 use crate::describe::{Described, track_def_id};
 use crate::error::StoreError;
 use crate::files::away::whole;
+use crate::parts::Need;
+use crate::read::OpenStreams;
 use crate::store::Inner;
 use crate::timeline::{Hole, Timeline};
 
@@ -987,8 +989,8 @@ impl Inner {
         // not through the readers kept for timelines: this may be every run of the project, each asked once. What draws
         // keeps them open itself
         let mut d = match crate::RunOpener::of(self) {
-            Some(_) => self.run_index(run)?.described()?,
-            None => crate::parts::described_of(&self.open_run(run)?)?,
+            Some(_) => self.run_index_for(run, Need::Said)?.described()?,
+            None => crate::parts::described_of(&self.open_run(run, OpenStreams::Untold)?)?,
         };
         let project = self.project.inner();
         // a stream file that is lost or damaged leaves its track's clock to what the project file says of it

@@ -1,0 +1,407 @@
+//! What an opening reads of a project whose runs keep their fast tracks in stream files (CORE-254): what the project file
+//! says of such a track is not read in its stream file, and a file that is not the one closed shows as it is.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use eventfull_core::{ClockSpan, RunId, TrackId};
+use eventfull_store::{
+    Aborted, Catalogue, CloseAs, Follow, Gathered, Missing, ProjectFile, RunOptions, Store, StoreOptions, TrackState, default_codec,
+};
+use eventfull_time::{ClockKey, ClockMap, MapSegment, Tick, TickSpan};
+use exact_units::Ratio64;
+use ww_tape::{Element, ElementDesc, Magnitude, SampleShape, TrackDefOwned};
+
+use crate::common::{self, DEV, HOST, Layer, W};
+use crate::gather::{Counted, always, never, recovered_without_stream_tracks};
+use crate::series::{id, series_track, voltage};
+
+/// Samples of a short stream file and of the long one, 8 MB.
+const SHORT: i32 = 5_000;
+const LONG: i32 = 2_000_000;
+
+/// The runs of [shaped] and its stream files.
+const RUNS: u64 = 12;
+const STREAMS: usize = 25;
+/// Of them, those of the run that was aborted and of the one that states no ends.
+const UNTOLD: usize = 4;
+
+fn on_dev(number: u32, label: &str) -> TrackDefOwned {
+    let shape = SampleShape::scalar(ElementDesc::of(Element::I32));
+    let period = Ratio64::new(1000, 1).expect("positive");
+    series_track(number, 2, label, shape, period, Magnitude::ONE)
+}
+
+/// `count` values no codec makes small.
+fn noise(seed: u64, count: i32) -> Vec<i32> {
+    let seed = i32::try_from(seed).expect("a small seed");
+    (0..count).map(|v| v.wrapping_mul(0x9E37_79B1_u32.cast_signed()) ^ seed).collect()
+}
+
+/// A project of 12 runs in `root`, two stream files each and a third in the last, one of them long. Run 2 was aborted, and
+/// run 3 states no ends, as one an older build wrote.
+fn shaped(root: &Path) -> (PathBuf, Vec<RunId>) {
+    let project = common::project_with(root, never());
+    let run = |seed: u64| {
+        let mut w = W::begin_in(&project, &common::run_record(seed), RunOptions::deterministic()).expect("begun");
+        w.chain = eventfull_store::SeriesChain::Own;
+        common::add_clocks(&mut w);
+        let mut tracks = vec![voltage(), on_dev(11, "adc.w")];
+        if seed == RUNS {
+            tracks.push(on_dev(12, "adc.x"));
+        }
+        for def in &tracks {
+            w.add_series_track(def, start(seed), default_codec(ElementDesc::of(Element::I32))).expect("a track");
+            let count = if seed == 1 && def.number.get() == 10 { LONG } else { SHORT };
+            w.push_samples(def.number.get(), &noise(seed, count)).expect("samples");
+        }
+        let id = w.id();
+        if seed == 3 {
+            w.state_ends(Vec::new()).expect("no ends stated");
+        }
+        let how = if seed == 2 {
+            CloseAs::Aborted { why: "stopped" }
+        } else {
+            CloseAs::Closed
+        };
+        w.close(how).expect("closed");
+        id
+    };
+    let runs: Vec<_> = (1..=RUNS).map(run).collect();
+    project.close().expect("closed");
+    let path = common::project_path(root);
+    let store = Store::open(&path, StoreOptions { project: never(), ..StoreOptions::deterministic() }).expect("a store");
+    show(&store, id(&voltage()), HOST, &runs);
+    show(&store, id(&on_dev(11, "adc.w")), DEV, &runs);
+    show(&store, id(&on_dev(12, "adc.x")), DEV, &runs[runs.len() - 1..]);
+    store.close().expect("closed");
+    (path, runs)
+}
+
+/// Where run `seed` begins, 100 s after the one before.
+const fn start(seed: u64) -> Tick {
+    Tick(seed.cast_signed() * 100_000_000_000)
+}
+
+/// Shows `track` of each of `runs` over the 100 s from its begin.
+fn show(store: &Store, track: TrackId, clock: ClockKey, runs: &[RunId]) {
+    let first = RUNS + 1 - runs.len() as u64;
+    let layers = runs.iter().zip(first..).map(|(run, seed)| {
+        let span = TickSpan::new(start(seed), start(seed + 1)).expect("in order");
+        Layer { run: *run, range: Some(ClockSpan { clock, span }) }
+    });
+    common::set_layers(store, track, &layers.collect::<Vec<_>>(), Aborted::Allow);
+}
+
+/// The state of the layer of `run` in `track`.
+fn state_of(store: &Store, run: RunId, track: TrackId) -> TrackState {
+    let timeline = store.timeline().expect("a timeline").track(track).expect("the track");
+    timeline.layers.iter().find(|l| l.run == run).expect("the run's layer").state
+}
+
+/// The project at `path` opened to read, its reads counted.
+fn counted(path: &Path) -> (Store, Arc<Counted>) {
+    let files = Arc::new(Counted::default());
+    let options = StoreOptions { files: files.clone(), ..StoreOptions::deterministic() };
+    let store = Store::open_read(path, options, Follow::OnRefresh).expect("a store");
+    assert!(store.follow_damage().is_empty(), "{:?}", store.follow_damage());
+    (store, files)
+}
+
+/// The stream files read so far, and the blocks read of them.
+fn streams_read(files: &Counted, project: &Path) -> (usize, usize) {
+    let by_file = files.blocks_by_file();
+    let streams = || by_file.iter().filter(|(path, _)| path.as_path() != project);
+    (streams().count(), streams().map(|(_, blocks)| blocks).sum())
+}
+
+/// All that a catalogue of `store` says, `whole` with every file of every run opened before.
+fn catalogue(store: &Store, whole: bool) -> String {
+    let runs = store.snapshot().expect("a snapshot").closed.clone();
+    let opened: Vec<_> = runs.iter().filter(|_| whole).filter_map(|run| store.opened_run(*run).ok()).collect();
+    assert!(!whole || !opened.is_empty(), "a run opens");
+    let mut catalogue = Catalogue::new();
+    catalogue.refresh(store, &[]).expect("a catalogue");
+    let tracks = catalogue.tracks();
+    let facts: Vec<_> = tracks.facts().collect();
+    let clocks = runs.iter().filter_map(|run| store.described(*run).ok()).map(|d| {
+        let of = |t: &TrackDefOwned| d.clocks.get(&t.clock.get()).map(eventfull_time::Clock::key);
+        let mut tracks: Vec<_> = d.tracks.values().map(|t| (id(t), t.label.clone(), of(t))).collect();
+        tracks.sort_by_key(|(id, ..)| *id);
+        tracks
+    });
+    format!("{facts:?}\n{:?}\n{:?}", catalogue.failed().keys(), clocks.collect::<Vec<_>>())
+}
+
+/// The records of all runs and the catalogue of all tracks read no stream file that the project file tells of: before,
+/// each of the 25 was read, 40 blocks of them.
+#[test]
+fn a_catalogue_reads_no_stream_file_the_project_file_tells() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (path, runs) = shaped(root.path());
+    let (store, files) = counted(&path);
+    for run in &runs {
+        store.run_record(*run).expect("a record");
+    }
+    let (read, blocks) = streams_read(&files, &path);
+    assert_eq!(
+        read,
+        UNTOLD,
+        "the records of {} runs read {read} of {STREAMS} stream files, {blocks} blocks",
+        runs.len()
+    );
+    let said = catalogue(&store, false);
+    let (read, blocks) = streams_read(&files, &path);
+    assert_eq!(read, UNTOLD, "a catalogue read {read} of {STREAMS} stream files, {blocks} blocks");
+    assert!(blocks <= 2 * UNTOLD, "{blocks} blocks of {read} short files");
+    let whole = Store::open_read(&path, StoreOptions::deterministic(), Follow::OnRefresh).expect("a store");
+    assert_eq!(said, catalogue(&whole, true), "the same as with every file read");
+}
+
+/// Once a gather stated the ends no close did, of the aborted run and the older build's, a catalogue reads no stream file.
+#[test]
+fn a_catalogue_after_a_gather_reads_no_stream_file() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (path, _) = shaped(root.path());
+    let before = catalogue(&counted(&path).0, false);
+    assert_eq!(ProjectFile::gather_at(&path, always()).expect("gathered"), Gathered::Done);
+    let (store, files) = counted(&path);
+    assert_eq!(catalogue(&store, false), before, "the same tracks");
+    assert_eq!(streams_read(&files, &path), (0, 0));
+}
+
+/// A run of an older build, whose stream track the project file does not define, is read in its stream file.
+#[test]
+fn a_catalogue_reads_a_stream_file_the_project_file_does_not_define() {
+    let (from, to) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
+    let path = recovered_without_stream_tracks(from.path(), to.path());
+    let (store, files) = counted(&path);
+    let said = catalogue(&store, false);
+    assert_eq!(streams_read(&files, &path).0, 1);
+    let whole = Store::open_read(&path, StoreOptions::deterministic(), Follow::OnRefresh).expect("a store");
+    assert_eq!(said, catalogue(&whole, true));
+    assert!(said.contains("adc.v"), "{said}");
+}
+
+/// A track asked for opens its run's files, though the run was open for its definitions alone.
+#[test]
+fn a_track_read_after_the_catalogue_gives_its_samples() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (path, runs) = shaped(root.path());
+    let (store, _) = counted(&path);
+    catalogue(&store, false);
+    for (run, seed) in runs.iter().zip(1..) {
+        assert_eq!(state_of(&store, *run, id(&voltage())), TrackState::Present, "run {seed}");
+        let held = store.opened_run(*run).expect("open");
+        assert_eq!(held.streams.len(), if seed == RUNS { 3 } else { 2 }, "run {seed}");
+    }
+}
+
+/// How a lane shows `track` of `run`, by a store that made its catalogue before.
+fn shown(path: &Path, run: RunId, track: TrackId) -> (String, TrackState) {
+    let store = Store::open_read(path, StoreOptions::deterministic(), Follow::OnRefresh).expect("a store");
+    let said = catalogue(&store, false);
+    let whole = Store::open_read(path, StoreOptions::deterministic(), Follow::OnRefresh).expect("a store");
+    assert_eq!(said, catalogue(&whole, true), "as with every file read");
+    assert_eq!(state_of(&store, run, track), state_of(&whole, run, track), "as with every file read");
+    (said, state_of(&store, run, track))
+}
+
+/// A stream file that is gone, or not as long as it was closed, is told by the listing and shows as it does with every file
+/// read.
+#[test]
+fn a_stream_file_gone_or_cut_short_shows_as_it_is() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (path, runs) = shaped(root.path());
+    let track = id(&voltage());
+    let (gone, cut) = (runs[4], runs[5]);
+    std::fs::remove_file(common::stream_path(root.path(), gone, track)).expect("removed");
+    let short = common::stream_path(root.path(), cut, track);
+    let bytes = std::fs::read(&short).expect("read");
+    std::fs::write(&short, &bytes[..bytes.len() / 2]).expect("cut");
+    assert_eq!(shown(&path, gone, track).1, TrackState::Missing(Missing::Gone));
+    shown(&path, cut, track);
+    let store = Store::open_read(&path, StoreOptions::deterministic(), Follow::OnRefresh).expect("a store");
+    for run in [gone, cut] {
+        assert_eq!(store.stated_end(run, track).expect("asked"), None, "it is to be read");
+    }
+}
+
+/// Another file as long as the one closed is found out by the first read of the track, which gives none of its items.
+#[test]
+fn another_file_of_the_same_length_gives_no_item() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (path, runs) = shaped(root.path());
+    let track = id(&voltage());
+    let place = |run| common::stream_path(root.path(), run, track);
+    let (closed, other) = (
+        std::fs::metadata(place(runs[4])).expect("there").len(),
+        std::fs::read(place(runs[5])).expect("read"),
+    );
+    assert_eq!(closed, other.len() as u64, "as long as each other");
+    std::fs::write(place(runs[4]), other).expect("another file in its place");
+    let store = Store::open_read(&path, StoreOptions::deterministic(), Follow::OnRefresh).expect("a store");
+    assert!(
+        store.stated_end(runs[4], track).expect("asked").is_some(),
+        "the listing takes it for the one closed"
+    );
+    catalogue(&store, false);
+    assert_eq!(state_of(&store, runs[4], track), TrackState::Missing(Missing::Unreadable));
+    let held = store.opened_run(runs[4]).expect("open");
+    assert!(!held.streams.contains_key(&track), "none of its items are this track's");
+    let (_, why) = held.failed.first().expect("said");
+    assert!(why.to_string().contains("another file"), "{why}");
+}
+
+/// Where a stream track of a closed run ends is said by the project file, its stream file unread; not of a run that states
+/// none, one aborted or one being written.
+#[test]
+fn a_stream_tracks_end_is_said_without_its_file() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (path, runs) = shaped(root.path());
+    let track = id(&voltage());
+    let (store, files) = counted(&path);
+    let end = store.stated_end(runs[0], track).expect("asked").expect("stated");
+    assert_eq!((end.first_item, end.end_item), (0, u64::try_from(LONG).expect("positive")));
+    assert_eq!(streams_read(&files, &path), (0, 0));
+    let whole = store.opened_run(runs[0]).expect("open").sealed_ends().expect("ends");
+    assert_eq!(end.last_tick, whole[&track].last_tick);
+    assert_eq!(store.stated_end(runs[1], track).expect("asked"), None, "aborted");
+    assert_eq!(store.stated_end(runs[2], track).expect("asked"), None, "none stated");
+    assert_eq!(store.stated_end(runs[3], TrackId(1)).expect("asked"), None, "no such track");
+    store.close().expect("closed");
+
+    let store = Store::open(&path, StoreOptions { project: always(), ..StoreOptions::deterministic() }).expect("a store");
+    let mut w = store.reopen(runs[0], RunOptions::deterministic()).expect("reopened");
+    assert_eq!(store.stated_end(runs[0], track).expect("asked"), None, "being written");
+    w.close(CloseAs::Closed).expect("closed");
+    store.close().expect("closed");
+}
+
+/// A closed run of `count` samples in a stream file in `root`, on a clock whose map to the host's grew once the half of them
+/// was in: the run and its file.
+fn grown_map(root: &Path, count: i32) -> (RunId, PathBuf) {
+    let project = common::project_with(root, never());
+    let mut w = W::begin_in(&project, &common::run_record(1), RunOptions::deterministic()).expect("begun");
+    w.chain = eventfull_store::SeriesChain::Own;
+    common::add_clocks(&mut w);
+    let track = on_dev(11, "adc.w");
+    w.add_series_track(&track, Tick(0), default_codec(ElementDesc::of(Element::I32))).expect("a track");
+    let samples = noise(1, count);
+    let (before, after) = samples.split_at(samples.len() / 2);
+    w.push_samples(11, before).expect("samples");
+    let segment =
+        |from, until: Option<i64>, to| MapSegment::new(Tick(from), until.map(Tick), Tick(to), Ratio64::ONE, 3).expect("a segment");
+    let map = ClockMap::new(DEV, HOST, vec![segment(0, Some(1_000_000), 500), segment(1_000_000, None, 1_000_600)]).expect("a map");
+    w.add_map(&map).expect("the map grown");
+    w.push_samples(11, after).expect("samples");
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("closed");
+    project.close().expect("closed");
+    (run, common::stream_path(root, run, id(&track)))
+}
+
+/// The blocks of `file` that hold definitions, as (offset in the file, length): those that hold only copies of definitions said
+/// again after them, those with the last copy of a definition replaced later, and those with one in force at the end.
+struct Definitions {
+    again: BTreeSet<(u64, u32)>,
+    replaced: BTreeSet<(u64, u32)>,
+    in_force: BTreeSet<(u64, u32)>,
+}
+
+fn definitions(file: &Path) -> Definitions {
+    let bytes = std::fs::read(file).expect("the file");
+    let t = ww_tape::TapeReader::open(bytes.as_slice()).expect("a tape");
+    assert_eq!(t.pieces().len(), 1, "one piece");
+    let start = t.pieces()[0].start;
+    let entries = t.entries(0).expect("entries");
+    let said = entries
+        .iter()
+        .filter_map(|e| e.state().filter(|s| s.slot.is_definition()).map(|s| (s.slot, s.hash, (start + e.offset, e.len))));
+    let mut last = BTreeMap::new();
+    let (mut all, mut replaced) = (BTreeSet::new(), BTreeSet::new());
+    for (slot, hash, at) in said {
+        all.insert(at);
+        if let Some((was, before)) = last.insert(slot, (hash, at))
+            && was != hash
+        {
+            replaced.insert(before);
+        }
+    }
+    let in_force: BTreeSet<_> = last.into_values().map(|(_, at)| at).collect();
+    let again = all.into_iter().filter(|at| !replaced.contains(at) && !in_force.contains(at)).collect();
+    Definitions { again, replaced, in_force }
+}
+
+/// Flips a byte in each of `blocks` of `file`.
+fn damage(file: &Path, blocks: &BTreeSet<(u64, u32)>) {
+    let mut bytes = std::fs::read(file).expect("the file");
+    for (at, len) in blocks {
+        bytes[usize::try_from(*at + u64::from(*len) / 2).expect("in memory")] ^= 0x04;
+    }
+    std::fs::write(file, bytes).expect("written");
+}
+
+/// Asserts that the stream file of `run` in `root` opens with damage at `blocks` alone and gives its samples and its grown map.
+fn assert_opens(root: &Path, run: RunId, count: i32, blocks: &BTreeSet<(u64, u32)>) {
+    let r = common::run_reader(root, run);
+    let track = id(&on_dev(11, "adc.w"));
+    let chain = &r.streams[&track];
+    let damaged: BTreeSet<_> = chain.damage().iter().map(|d| (d.offset, u32::try_from(d.len).expect("a block"))).collect();
+    assert_eq!(damaged, *blocks);
+    let read: u64 = chain.chunks(track).expect("chunks").iter().map(|c| c.count).sum();
+    assert_eq!(read, u64::try_from(count).expect("positive"));
+    let maps: Vec<_> = chain.described().maps.values().map(|m| m.segments().len()).collect();
+    assert_eq!(maps, [2], "the map grown");
+}
+
+/// Damage in a copy of a definition that the file says again later is not looked for by an open; a verify finds it. The
+/// last copy is read: where it does not read, an open says so and takes the one before.
+#[test]
+fn an_open_reads_the_last_copy_of_a_definition() {
+    let root = tempfile::tempdir().expect("scratch");
+    let count = 200_000;
+    let (run, file) = grown_map(root.path(), count);
+    let whole = std::fs::read(&file).expect("the file");
+    let blocks = definitions(&file);
+    assert!(!blocks.again.is_empty(), "the file says a definition again");
+    assert_opens(root.path(), run, count, &BTreeSet::new());
+
+    damage(&file, &blocks.again);
+    assert_opens(root.path(), run, count, &BTreeSet::new());
+    let r = common::run_reader(root.path(), run);
+    let chain = &r.streams[&id(&on_dev(11, "adc.w"))];
+    assert!(chain.verify_pieces().expect("verified").is_some(), "a verify finds it");
+
+    std::fs::write(&file, &whole).expect("whole again");
+    damage(&file, &blocks.in_force);
+    assert_opens(root.path(), run, count, &blocks.in_force);
+}
+
+/// A definition that took the place of another is no copy of it: both are read, and damage in either is said by the open.
+#[test]
+fn an_open_reads_each_definition_that_replaced_another() {
+    let root = tempfile::tempdir().expect("scratch");
+    let count = 200_000;
+    let (run, file) = grown_map(root.path(), count);
+    let blocks = definitions(&file);
+    assert!(!blocks.replaced.is_empty(), "the map before it grew");
+    damage(&file, &blocks.replaced);
+    assert_opens(root.path(), run, count, &blocks.replaced);
+}
+
+/// An open of a stream file of 8 MB, with 5 blocks of copies of its definitions among its samples, reads 3 blocks of 256 KiB:
+/// reading each copy it read 5.
+#[test]
+fn an_open_of_a_long_stream_file_reads_no_copies() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (run, file) = grown_map(root.path(), LONG);
+    let path = common::project_path(root.path());
+    let (store, files) = counted(&path);
+    store.opened_run(run).expect("open");
+    assert!(definitions(&file).again.len() >= 5, "the file says its definitions again");
+    let (read, blocks) = streams_read(&files, &path);
+    assert_eq!(read, 1);
+    assert!(blocks <= 3, "{blocks} blocks");
+}

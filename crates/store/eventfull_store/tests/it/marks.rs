@@ -3,9 +3,10 @@
 use std::path::Path;
 use std::time::Duration;
 
-use eventfull_core::{RunId, TrackId};
+use eventfull_core::{EventsDef, RunId, TrackId};
 use eventfull_store::{
-    Aborted, ChunkCache, CloseAs, Follow, GatherOptions, Marks, ProjectFile, ProjectOptions, ReadMode, RunOptions, Store, StoreOptions,
+    Aborted, ChunkCache, CloseAs, EventsChain, EventsOptions, Follow, GatherOptions, Marks, ProjectFile, ProjectOptions, ReadMode,
+    RunOptions, Store, StoreOptions,
 };
 use eventfull_time::Tick;
 use logweaver_marks::fakes::{Collect, Kept, Owned};
@@ -80,6 +81,22 @@ fn write(path: &Path, options: StoreOptions, n: usize) -> RunId {
     run
 }
 
+/// A run of one track in a stream file of its own, closed and put.
+fn write_stream(store: &Store) -> (RunId, TrackId) {
+    let mut w = store.begin_run(&common::run_record(9), RunOptions::live()).expect("begin");
+    w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
+    let def = common::track(1, 1, "own", "a", EventsDef::INSTANTS);
+    let own = EventsOptions { window: None, chain: EventsChain::Own };
+    let mut track = w.add_events_track_with(&def, own).expect("track");
+    (0..100).for_each(|i| track.push(Tick(i), Tick(i), 0, b"in a file of its own").expect("push"));
+    drop(track);
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("close the run");
+    let id = eventfull_store::describe::track_def_id(&def);
+    store.put(run, &[id], None, Aborted::Refuse).expect("put");
+    (run, id)
+}
+
 fn read(store: &Store, run: RunId) -> usize {
     store
         .read_run(run)
@@ -107,7 +124,16 @@ fn writing_and_opening_leave_their_marks() {
     let (store, opened) = left_by(&mut drain, || open(&path));
     assert_eq!(named(&opened, "store.project.open").len(), 1, "one opening of the project");
     let (_, opened) = left_by(&mut drain, || store.read_run(run).expect("the run"));
-    assert_eq!(named(&opened, "store.run.open").len(), 1, "one opening of the run");
+    let runs = named(&opened, "store.run.open");
+    assert_eq!(runs.len(), 1, "one opening of the run");
+    assert_eq!(sum(&runs, "streams"), 0, "it has no stream file");
+    let (in_stream, _) = {
+        let store = Store::open(&path, options(Marks::On)).expect("open to write");
+        write_stream(&store)
+    };
+    store.refresh().expect("refresh");
+    let (_, opened) = left_by(&mut drain, || store.read_run(in_stream).expect("the run"));
+    assert_eq!(sum(&named(&opened, "store.run.open"), "streams"), 1, "its one stream file is opened");
 }
 
 #[test]
@@ -158,6 +184,7 @@ fn session(path: &Path, marks: Marks) {
     let store = Store::open(path, options(marks)).expect("open and recover");
     store.delete_run(left_open).expect("hide the recovered run");
     store.compact().expect("compact");
+    let (in_stream, own) = write_stream(&store);
     store.close().expect("close");
     ProjectFile::gather_at(path, options(marks).project).expect("gather");
     let store = Store::open(path, options(marks)).expect("open the gathered project");
@@ -166,6 +193,8 @@ fn session(path: &Path, marks: Marks) {
     let followed = Store::open_read(path, options(marks), Follow::Watched { poll: Duration::from_millis(1) }).expect("follow");
     assert_eq!(read(&followed, run), 3_000);
     assert_eq!(read(&followed, run), 3_000);
+    let streamed = followed.read_run(in_stream).expect("the run with a stream file");
+    assert_eq!(streamed.chain_of(own).items(own, None).expect("its items").items.len(), 100);
     let opener = followed.run_opener();
     let mut told = followed.subscribe();
     while opener.read(|| followed.opened_run(run).is_err()) {

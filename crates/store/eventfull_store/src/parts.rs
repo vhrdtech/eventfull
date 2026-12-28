@@ -30,6 +30,17 @@ use crate::verdicts::{Answer, Cell, VerdictCell};
 /// Most runs whose opened files a store keeps for its timelines; the least recently used goes first.
 pub const RUN_READERS_MAX: usize = 256;
 
+/// What a run is asked for: how much of it is to be open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Need {
+    /// What its definitions say: a stream track is told by the project file where that tells it whole.
+    Said,
+    /// The items of one track.
+    Track(TrackId),
+    /// Every file of it.
+    All,
+}
+
 /// A run's files opened, with each track's chunks in order of first tick.
 pub(crate) struct RunIndex {
     pub reader: RunReader,
@@ -72,13 +83,24 @@ impl RunIndex {
         Ok(Arc::clone(self.ends.get_or_init(|| ends)))
     }
 
+    /// Whether the run is opened as far as `need` asks: a stream file left unopened may be the one.
+    pub(crate) fn serves(&self, need: Need) -> bool {
+        match need {
+            Need::Said => true,
+            Need::Track(track) => !self.reader.unopened.contains(&track),
+            Need::All => self.reader.unopened.is_empty(),
+        }
+    }
+
     /// Reads what a timeline of `tracks` asks of the run before it reads an item, so that it is here when asked. What does
     /// not read is left to the read that needs it.
     pub(crate) fn read_ahead(&self, tracks: &BTreeSet<TrackId>) {
         unsaid(|| {
             _ = self.described();
-            _ = self.ends();
-            for track in tracks {
+            if self.serves(Need::All) {
+                _ = self.ends();
+            }
+            for track in tracks.iter().filter(|t| self.serves(Need::Track(**t))) {
                 let chain = self.reader.chain_of(*track);
                 match chain.described().track_by_id(*track).map(|def| &def.kind) {
                     Some(ww_tape::TrackKindOwned::Series(_)) => _ = chain.series_timeline(*track),
@@ -116,6 +138,11 @@ pub(crate) fn described_of(run: &RunReader) -> Result<Arc<Described>, StoreError
     for (track, chain) in &run.streams {
         if d.track_by_id(*track).is_none() && chain.described().track_by_id(*track).is_some() {
             take_stream_def(Arc::make_mut(&mut d), *track, chain.described())?;
+        }
+    }
+    if let Some(beside) = &run.beside {
+        for track in run.unopened.iter().filter(|t| !run.streams.contains_key(t)) {
+            take_stream_def(Arc::make_mut(&mut d), *track, beside)?;
         }
     }
     Ok(d)
@@ -312,6 +339,11 @@ impl Readers {
 
     /// Keep `index` of run `id`, with the stamp of its files taken before it was opened.
     pub(crate) fn put(&mut self, id: RunId, index: Arc<RunIndex>, stamp: Stamp) {
+        // opened by another thread meanwhile, and further
+        let is_whole = |(kept, _, was): &(Arc<RunIndex>, u64, Stamp)| *was == stamp && kept.serves(Need::All);
+        if !index.serves(Need::All) && self.runs.get(&id).is_some_and(is_whole) {
+            return;
+        }
         self.remove(id);
         while self.runs.len() >= RUN_READERS_MAX
             && let Some((_, old)) = self.order.pop_first()

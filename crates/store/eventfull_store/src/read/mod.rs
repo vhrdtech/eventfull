@@ -2713,6 +2713,53 @@ pub struct RunReader {
     /// Memory-only tracks ([SeriesChain::Memory](crate::SeriesChain::Memory)): their chain in [Self::streams] is the
     /// one the project holds in memory, which no file has.
     pub memory: BTreeSet<TrackId>,
+    /// Stream files as long as the run's close states them ([Described::stated_end]).
+    pub(crate) as_stated: BTreeSet<TrackId>,
+    /// Stream files there and not opened: the project file defines their tracks ([OpenStreams::Untold]).
+    pub(crate) unopened: BTreeSet<TrackId>,
+    /// What the project file says of the tracks of [Self::unopened].
+    pub(crate) beside: Option<Box<Described>>,
+}
+
+/// Which stream files of a run an open reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OpenStreams {
+    /// Every one.
+    All,
+    /// Those whose track the project file does not tell whole: defined there with its clock and its type, in a file as long
+    /// as the run's close states. The others are left unopened.
+    Untold,
+}
+
+/// A stream file as long as the project file states, which holds no such track: another file lies in its place.
+#[derive(Debug)]
+struct OtherFile {
+    path: std::path::PathBuf,
+}
+
+impl core::fmt::Display for OtherFile {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "{} is another file than the one the project file names: it does not hold the track",
+            self.path.display()
+        )
+    }
+}
+
+impl std::error::Error for OtherFile {}
+
+/// Whether `told`, the definitions the project file holds of a run's stream tracks, tells all that `d`, the run's own, needs
+/// of `track`: its definition, its clock and the bundle of its type.
+fn tells_whole(d: &Described, told: &Described, track: TrackId) -> bool {
+    let Some(def) = told.track_by_id(track) else { return false };
+    let has = |hash: &Vec<u8>| hash.is_empty() || d.bundles.contains_key(hash);
+    let has_types = match &def.items {
+        ww_tape::ItemsOwned::WireWeaver { bundle, item, .. } => has(bundle) && item.as_ref().is_none_or(|ty| has(&ty.bundle)),
+        ww_tape::ItemsOwned::ShrinkWrap(ty) => has(&ty.bundle),
+        _ => true,
+    };
+    has_types && told.clocks.contains_key(&def.clock.get()) && d.track_by_id(track).is_none()
 }
 
 impl RunReader {
@@ -2758,6 +2805,19 @@ impl RunReader {
         verdicts: &Arc<VerdictTable>,
         growing: bool,
     ) -> Result<Self, StoreError> {
+        Self::open_project_streams(path, run, mode, (open, cache), verdicts, (growing, OpenStreams::All))
+    }
+
+    /// [Self::open_project], its stream files opened as `which` says.
+    pub(crate) fn open_project_streams(
+        path: &std::path::Path,
+        run: RunId,
+        mode: ReadMode,
+        (open, cache): (&Arc<OpenFiles>, &Arc<ChunkCache>),
+        verdicts: &Arc<VerdictTable>,
+        (growing, which): (bool, OpenStreams),
+    ) -> Result<Self, StoreError> {
+        let told_by = std::cell::RefCell::new(None);
         let chain = |file: &std::path::Path, number: u64| {
             let looked = open.look(file, growing);
             // the project file pinned, its verdicts of the file held: a compact renames a new one over it
@@ -2771,6 +2831,7 @@ impl RunReader {
                     }
                     _ => None,
                 };
+                told_by.replace(index.clone());
                 (files, id, index)
             } else {
                 (PieceFiles::new(vec![file.to_path_buf()], Arc::clone(open)), looked, None)
@@ -2805,14 +2866,36 @@ impl RunReader {
         let files = crate::layout::files_dir(path);
         let (mut streams, mut missing, mut failed) = (BTreeMap::new(), Vec::new(), Vec::new());
         let mut away = None;
+        let beside = match (which, told_by.take()) {
+            (OpenStreams::Untold, Some(index)) if events.described().run.is_some() => index.beside(run),
+            _ => None,
+        };
+        let (mut as_stated, mut unopened) = (BTreeSet::new(), BTreeSet::new());
         for c in manifest.keys() {
             let ChainRef::Stream(id) = *c else { continue };
             let file = crate::layout::stream_file(&files, run, id);
-            if !open.through().try_exists(&file).unwrap_or(true) {
-                missing.push(*c);
-                continue;
+            let len = match open.through().stat(&file) {
+                Ok(s) => (s.kind == crate::files::FileKind::File).then_some(s.len),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    missing.push(*c);
+                    continue;
+                }
+                Err(_) => None,
+            };
+            let d = events.described();
+            let stated = d.stated_end(id, *c).and_then(|end| end.files.last()).map(|f| f.bytes);
+            if stated.is_some() && stated == len {
+                as_stated.insert(id);
+                if beside.as_ref().is_some_and(|told| tells_whole(d, told, id)) {
+                    unopened.insert(id);
+                    continue;
+                }
             }
             match chain(&file, id.0) {
+                // the listing takes a file of the same length for the one that was closed: its definitions tell
+                Ok(r) if as_stated.contains(&id) && r.damage().is_empty() && r.described().track_by_id(id).is_none() => {
+                    failed.push((*c, StoreError::Read(Box::new(OtherFile { path: file }))));
+                }
                 Ok(r) => {
                     streams.insert(id, r);
                 }
@@ -2832,6 +2915,9 @@ impl RunReader {
             failed,
             pruned: BTreeSet::new(),
             memory: BTreeSet::new(),
+            as_stated,
+            beside: beside.filter(|_| !unopened.is_empty()).map(Box::new),
+            unopened,
         })
     }
 
@@ -2864,6 +2950,9 @@ impl RunReader {
             failed: Vec::new(),
             pruned: BTreeSet::new(),
             memory: BTreeSet::new(),
+            as_stated: BTreeSet::new(),
+            unopened: BTreeSet::new(),
+            beside: None,
         })
     }
 
@@ -2877,6 +2966,8 @@ impl RunReader {
             self.missing.retain(|c| *c != chain);
             self.failed.retain(|(c, _)| *c != chain);
             self.streams.remove(&track);
+            self.unopened.remove(&track);
+            self.as_stated.remove(&track);
             let name = std::ffi::OsString::from(format!("head {:016x}", track.0));
             let generation = self.events.verdicts.generation(run, &name, Vec::new());
             let opened = crate::head::read(&self.events.sources, run, track, head).and_then(|image| {
@@ -2917,6 +3008,7 @@ impl RunReader {
                         .with_verdicts(Arc::clone(&self.events.verdicts), run, generation)
                         .with_cache(cache, (run, track.0));
                     self.streams.insert(track, r);
+                    self.unopened.remove(&track);
                     self.manifest.entry(chain).or_default().insert(track);
                     self.memory.insert(track);
                 }

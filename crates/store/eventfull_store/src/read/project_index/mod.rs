@@ -492,12 +492,18 @@ impl ProjectIndex {
     /// the project file defines them beside ([stream_tracks](crate::project::stream_tracks)). None when a definition does
     /// not decode.
     pub(crate) fn take_beside(&self, d: &mut Described, run: RunId) -> Option<()> {
-        let beside = crate::project::stream_tracks::owner_of(run);
-        let told = self.says_of(beside, |p| matches!(p, None | Some(Passed::Clock { .. } | Passed::Track { .. })))?;
+        let told = self.beside(run)?;
         for track in streams_of(d) {
             crate::parts::take_stream_def(d, track, &told).ok()?;
         }
         Some(())
+    }
+
+    /// What the project file says of the tracks of run `run` that have stream files of their own
+    /// ([stream_tracks](crate::project::stream_tracks)), with their clocks. None when a definition does not decode.
+    pub(crate) fn beside(&self, run: RunId) -> Option<Described> {
+        let owner = crate::project::stream_tracks::owner_of(run);
+        self.says_of(owner, |p| matches!(p, None | Some(Passed::Clock { .. } | Passed::Track { .. })))
     }
 
     /// The definitions a reader of `owner`'s tracks takes, those among them that `of` takes and that may say something of

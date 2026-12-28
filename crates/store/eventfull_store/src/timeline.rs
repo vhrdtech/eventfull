@@ -58,8 +58,8 @@ use crate::files::away::{apart, whole};
 use crate::item_name::{ItemName, ProvisionalItem};
 use crate::kept_timeline::KeptTracks;
 use crate::merge::{Engine, Out, Owned, PartStream, ReadStats, owners};
-use crate::parts::{RunIndex, Source, Stamp};
-use crate::read::{Damage, EventItem, RunReader};
+use crate::parts::{Need, RunIndex, Source, Stamp};
+use crate::read::{Damage, EventItem, OpenStreams, RunReader};
 use crate::store::Inner;
 use crate::store::{backfill_of, run_of};
 use crate::sync::Mutex;
@@ -1150,7 +1150,7 @@ impl Timeline {
                 Self::add_source(&mut at, run, track, &index);
             }
         } else {
-            let index = match self.run_index(run) {
+            let index = match self.run_index_for(run, Need::Track(track)) {
                 Ok(i) => i,
                 // a run of another format is no hole: its data is there, this build doesn't read it
                 Err(StoreError::Runs(e)) if e.is_other_format() => return Err(StoreError::Runs(e)),
@@ -1226,7 +1226,7 @@ impl Timeline {
                 at.state = TrackState::Partial { backfill: id, why: Missing::Gone };
                 return Ok(());
             }
-            let index = match self.run_index(id) {
+            let index = match self.run_index_for(id, Need::Track(track)) {
                 Ok(index) => index,
                 Err(StoreError::Runs(e)) if e.is_other_format() => return Err(StoreError::Runs(e)),
                 Err(_) => {
@@ -1341,12 +1341,22 @@ impl Timeline {
 
     /// Run `id`'s files opened, as this timeline first opened them ([Inner::run_index]).
     fn run_index(&self, id: RunId) -> Result<Arc<RunIndex>, StoreError> {
-        if let Some(i) = self.opened.held("no panic holds the opened runs").get(&id) {
+        self.run_index_for(id, Need::All)
+    }
+
+    /// [Self::run_index], opened at least as far as `need` asks.
+    fn run_index_for(&self, id: RunId, need: Need) -> Result<Arc<RunIndex>, StoreError> {
+        if let Some(i) = self.opened.held("no panic holds the opened runs").get(&id).filter(|i| i.serves(need)) {
             return Ok(Arc::clone(i));
         }
-        let index = self.inner.run_index(id)?;
+        let index = self.inner.run_index_for(id, need)?;
         let mut opened = self.opened.held("no panic holds the opened runs");
-        Ok(Arc::clone(opened.entry(id).or_insert(index)))
+        let kept = opened.entry(id).or_insert_with(|| Arc::clone(&index));
+        // one opened less far gives way
+        if !kept.serves(need) {
+            *kept = index;
+        }
+        Ok(Arc::clone(kept))
     }
 }
 
@@ -1495,7 +1505,7 @@ impl Inner {
         if let Some(r) = self.lock_records().get(&id).cloned() {
             return Some(r);
         }
-        let index = self.run_index(id).ok()?;
+        let index = self.run_index_for(id, Need::Said).ok()?;
         let r = run_of(&index.reader).cloned()?;
         self.learn_record(id, &r);
         Some(r)
@@ -1505,21 +1515,33 @@ impl Inner {
     /// files changed: any run may be written on after its close. Inside [RunOpener::read](crate::RunOpener::read) the
     /// store's threads open it.
     pub(crate) fn run_index(&self, id: RunId) -> Result<Arc<RunIndex>, StoreError> {
+        self.run_index_for(id, Need::All)
+    }
+
+    /// [Self::run_index], opened at least as far as `need` asks.
+    pub(crate) fn run_index_for(&self, id: RunId, need: Need) -> Result<Arc<RunIndex>, StoreError> {
         match crate::RunOpener::of(self) {
-            Some(opener) => opener.index(self, id),
-            None => self.open_index(id),
+            Some(opener) => opener.index(self, id, need),
+            None => self.open_index(id, need),
         }
     }
 
     /// [Self::run_index], opened on this thread where it is not kept. Files are read outside the lock of the kept set.
-    pub(crate) fn open_index(&self, id: RunId) -> Result<Arc<RunIndex>, StoreError> {
+    ///
+    /// A track's items open every file of the run, unless a run kept open for its definitions has the track at hand.
+    pub(crate) fn open_index(&self, id: RunId, need: Need) -> Result<Arc<RunIndex>, StoreError> {
         let stamp = self.run_stamp(id);
         if !stamp.is_changing()
-            && let Some(index) = self.kept_index(id, stamp)
+            && let Some(index) = self.kept_index(id, stamp).filter(|index| index.serves(need))
         {
             return Ok(index);
         }
-        let index = Arc::new(RunIndex::new(self.open_run_with_series(id)?, self.hold(id)));
+        let which = if need == Need::Said && !stamp.is_changing() {
+            OpenStreams::Untold
+        } else {
+            OpenStreams::All
+        };
+        let index = Arc::new(RunIndex::new(self.open_run_with_series(id, which)?, self.hold(id)));
         if !stamp.is_changing() {
             self.lock_readers().put(id, Arc::clone(&index), stamp);
         }
@@ -1547,10 +1569,10 @@ impl Inner {
     }
 
     /// Run `id` read from its files, one written here with its series' open frames.
-    pub(crate) fn open_run_with_series(&self, id: RunId) -> Result<RunReader, StoreError> {
+    pub(crate) fn open_run_with_series(&self, id: RunId, which: OpenStreams) -> Result<RunReader, StoreError> {
         // taken before its chain, so a seal between leaves no frame out
         let open = self.live_of(id).map(|l| l.series_snapshot());
-        let mut reader = self.open_run(id)?;
+        let mut reader = self.open_run(id, which)?;
         if let Some(open) = open {
             reader.set_open_series(open)?;
         }

@@ -1,7 +1,8 @@
 //! The definitions a reader has read of a chain, by hash (TL-98). A closed piece's index names each definition slot's
 //! newest record by its hash: a piece whose index names only definitions an earlier piece gave reads none of their
-//! blocks again. An open checks only the blocks of state records holding a definition no earlier piece named; a
-//! damaged copy of one named before shows when a read reaches the block, or in [ChainReader::verify_pieces].
+//! blocks again. An open checks only the blocks of state records holding a definition no earlier piece named, and of the
+//! copies a slot has of it one after the other the last alone, by their hashes. Damage in another copy shows when a read
+//! reaches the block, or in [ChainReader::verify_pieces].
 //!
 //! [ChainReader::verify_pieces]: super::ChainReader::verify_pieces
 
@@ -36,8 +37,8 @@ pub(crate) struct PieceDefinitions {
     pub lost: Vec<u64>,
     /// Whether the index leaves part of the piece uncovered, or the lookup ran out of its read budget
     pub partial: bool,
-    /// The blocks of state records holding a definition no earlier piece named, or a record the index doesn't name,
-    /// offsets in the piece, ascending: those whose damage an open checks
+    /// The blocks of state records holding a definition no earlier piece named, of copies one after the other the last, or
+    /// a record the index doesn't name, offsets in the piece, ascending: those whose damage an open checks
     pub check: Vec<u64>,
 }
 
@@ -81,20 +82,25 @@ impl KnownDefinitions {
         piece: usize,
         entries: &[IndexEntry],
     ) -> Result<PieceDefinitions, ReadError<S::Error>> {
-        let mut newest: BTreeMap<Slot, ItemHash> = BTreeMap::new();
+        let mut said: BTreeMap<Slot, (ItemHash, u64)> = BTreeMap::new();
         let mut check = Vec::new();
         for e in entries.iter().filter(|e| e.kind == BlockKind::Records && e.track_id == STATE_TRACK_ID) {
             match e.state() {
                 Some(s) if !s.slot.is_definition() => {}
                 Some(s) => {
-                    newest.insert(s.slot, s.hash);
-                    if !self.0.contains_key(&s.hash) {
-                        check.push(e.offset);
+                    // the same definition said again: its last copy is the one a lookup reads
+                    if let Some((was, at)) = said.insert(s.slot, (s.hash, e.offset))
+                        && was != s.hash
+                        && !self.0.contains_key(&was)
+                    {
+                        check.push(at);
                     }
                 }
                 None => check.push(e.offset),
             }
         }
+        let newest: BTreeMap<Slot, ItemHash> = said.iter().map(|(slot, (hash, _))| (*slot, *hash)).collect();
+        check.extend(said.into_values().filter(|(hash, _)| !self.0.contains_key(hash)).map(|(_, at)| at));
         check.sort_unstable();
         check.dedup();
         if let Some(items) = newest.values().map(|h| Some((*h, self.0.get(h)?.clone()))).collect::<Option<Vec<_>>>() {

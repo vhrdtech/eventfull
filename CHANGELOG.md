@@ -15,9 +15,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - The store marks openings, reads, parses, seals, cache hits and misses, long lock waits and live-log writes for tracing (CORE-32).
-- `ProjectOptions::marks` turns a store's marks off: a new public field, so a full literal must name it (CORE-32).
+- **Breaking:** `ProjectOptions::marks` turns a store's marks off: a full literal must name the new field (CORE-32).
 - A store over another PC marks what it asks for, how long it waits, and that bytes came (CORE-32).
 - The gallery's trace panel shows the store's work, but never that of the trace's own store (TL-382).
+- `Store::stated_end`: whether a stream track of a closed run holds items, and where it ends, its file unread (CORE-254).
 - `SeriesTrack::read_range_on` and `is_range_whole`: a value range read in bounded steps; `RANGE_RAW_BYTES_MAX` is a step's most (TL-383).
 - `SeriesLane::range_unread` and `IconLane::range_unread`: the lane's range is of a part of its samples (TL-383).
 - `SeriesLane::range_waits` and `IconLane::range_waits`: the rest of the range is still on another PC (TL-383).
@@ -38,6 +39,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `EventReads::node_extent` and `LayerReads::extent`: where items start and end, whole chunks from their index entries (CORE-251).
 - Core wire `w4.21`: `RunDescribe::ends`, where a closed run's tracks end; a series timeline is taken from it (CORE-251).
 - A gather states the series ends of runs an older build closed; one asked for runs for them alone (CORE-251).
+- A gather states the ends of tracks in stream files where no close did; an opening leaves them unopened (CORE-254).
 - `ProjectFile::close_told` and `Store::close_told` tell what the close's gather did, a failed one included (CORE-248).
 - `Player::renew_sound`: a host's changed sound takes over while it plays, without a gap, a click or a stop (TL-104).
 - `Player::renewal` and `wait_renewed`: whether the new sound is awaited or late, and a wait for it (TL-104).
@@ -474,6 +476,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- Run records and the catalogue open no stream file that the project file defines and states the length of (CORE-254).
+- An open reads one of equal copies of a definition; damage in another shows in `ChainReader::verify_pieces` (CORE-254).
 - A series lane's value range never reads a whole track in one frame; it widens while reading (TL-383).
 - A lane is drawn while the rest of its value range is on another PC (TL-383).
 - Value ranges over samples with NaN come from summaries, not from every sample (TL-383).
