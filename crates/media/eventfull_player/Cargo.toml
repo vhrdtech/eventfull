@@ -15,6 +15,8 @@ publish = false
 fakes = []
 
 [dependencies]
+# spans and gauges of decode, thumbnails and seeks
+logweaver_marks = { workspace = true }
 eventfull_picture = { workspace = true }
 eventfull_sound = { workspace = true }
 # files of another PC: what a read waits in, and why its bytes are away
@@ -27,6 +29,8 @@ exact_units = { workspace = true }
 libm = { workspace = true }
 
 [dev-dependencies]
+# a sink that keeps the marks, for tests/it/marks.rs
+logweaver_marks = { workspace = true, features = ["fakes"] }
 eventfull_ffmpeg = { workspace = true, features = ["synth"] }
 eventfull_player = { workspace = true, features = ["fakes"] }
 # files of another PC, held back (tests/it/remote.rs)

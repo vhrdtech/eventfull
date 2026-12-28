@@ -2452,6 +2452,16 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_ffmpeg/src/index.rs`, `eventfull_picture/src/index.rs`.
   - Tested: `eventfull_ffmpeg/tests/it/index.rs`; `eventfull_player/tests/it/synth.rs`; bench `frame-index`.
   - Open: the index as a store track; the Media page scanning its files (TL-107).
+- ✅ **TL-380 media-marks**
+  - `eventfull_player` and `eventfull_ffmpeg` mark their work with `logweaver_marks`; off until a filter selects them.
+  - Spans: `player.decode.picture` (per source call; `frames` 0 at the end), `player.decode.sound` (`samples`),
+    `player.decode.thumb` (`frames`), `player.seek` (async, from the seek to its first frame; dropped when replaced),
+    `ffmpeg.seek`, `ffmpeg.index.scan` (`frames` added a step).
+  - Gauges: `player.queue.pictures`, `player.queue.sound` (samples), `player.queue.thumbs`.
+  - Decode spans are at level `debug`, the rest at `info`. A trace panel over them is not built yet.
+  - Where: `eventfull_player/src/` (`readers.rs`, `shared.rs`, `player.rs`), `eventfull_ffmpeg/src/` (`source.rs`,
+    `index.rs`).
+  - Tested: `eventfull_player` `tests/it/marks.rs`.
 - ✅ **TL-110 vaapi-decode-probe**
   - `devices()` offers a GPU decoder only if it decodes from a later keyframe; an early failure falls back (`Fallback`).
   - Where: `eventfull_ffmpeg/src/video/probe.rs`, `src/video/mod.rs`, `src/pump/mod.rs`.

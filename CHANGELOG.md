@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- Player and FFmpeg mark decode, thumbnails, seeks and index scans, with queue gauges, for tracing (TL-380).
 - `ProjectFile::gather_at` and `ProjectFile::gather` put what an opening needs in one place of a project file (CORE-248).
 - `ProjectOptions::gather` says when a close does so: after 32 MiB, and 4 times what it writes (CORE-248).
 - `ProjectModel::starts_from_slots`, `is_before_slots`, `place_of` and `take_history` tell and fill in entries not held (CORE-248).

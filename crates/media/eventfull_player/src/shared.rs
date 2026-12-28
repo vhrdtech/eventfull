@@ -8,6 +8,7 @@ use eventfull_picture::Picture;
 use eventfull_sound::SoundShape;
 use eventfull_store::ReadWait;
 use eventfull_time::Tick;
+use logweaver_marks::{AsyncSpan, Pulled};
 
 use crate::audio::{Gate, SoundFeed};
 use crate::away::Away;
@@ -129,6 +130,11 @@ pub(crate) struct Pictures {
     pub(crate) pushed_at: Option<Tick>,
     /// The order's reader lacked bytes of another PC and has queued no frame since.
     pub(crate) stalled: bool,
+    /// The seek the order under way serves: it ends at its first frame queued. One replaced by a newer order is
+    /// recorded as dropped.
+    pub(crate) seek: Option<AsyncSpan>,
+    /// The seek the next order serves.
+    pub(crate) next_seek: Option<AsyncSpan>,
     /// What the picture reader's reads wait in; none over files of this PC.
     pub(crate) wait: Option<ReadWait>,
     /// What the fast video's reader's reads wait in.
@@ -141,6 +147,13 @@ impl Pictures {
     pub(crate) fn lacks(&self) -> bool {
         let wait = if self.order.is_fast() { &self.fast_wait } else { &self.wait };
         !self.done && (self.stalled || wait.as_ref().is_some_and(ReadWait::is_waiting))
+    }
+
+    /// Ends the seek under way: its frame is queued, or there is none to queue.
+    pub(crate) fn end_seek(&mut self) {
+        if let Some(seek) = self.seek.take() {
+            seek.end();
+        }
     }
 
     /// Ends the reads that wait, for an order nobody wants any more.
@@ -235,6 +248,8 @@ impl Shared {
                 fast: 0,
                 pushed_at: None,
                 stalled: false,
+                seek: None,
+                next_seek: None,
                 wait: wait(),
                 fast_wait: None,
                 stopped: false,
@@ -266,6 +281,16 @@ impl Shared {
             repaint,
             away,
         }
+    }
+
+    /// The lengths of the readers' queues, read at each drain of the marks, until the handles drop.
+    pub(crate) fn gauges(shared: &Arc<Self>) -> [Pulled; 3] {
+        let (pictures, sound, thumbs) = (Arc::clone(shared), Arc::clone(shared), Arc::clone(shared));
+        [
+            logweaver_marks::pull("player.queue.pictures", move || pictures.pictures().queue.len() as i64),
+            logweaver_marks::pull("player.queue.sound", move || sound.feed.as_ref().map_or(0, |f| f.available() as i64)),
+            logweaver_marks::pull("player.queue.thumbs", move || thumbs.thumbs().requests.len() as i64),
+        ]
     }
 
     pub(crate) fn pictures(&self) -> MutexGuard<'_, Pictures> {
@@ -300,6 +325,7 @@ impl Shared {
         p.awaits_index = None;
         p.pushed_at = None;
         p.stalled = false;
+        p.seek = p.next_seek.take();
         // under the lock the reader takes an order in, so it ends no read of the new one
         p.end_waits();
         let generation = p.generation;

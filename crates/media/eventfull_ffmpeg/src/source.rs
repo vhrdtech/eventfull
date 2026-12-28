@@ -242,6 +242,7 @@ impl Input {
     /// to the file's first byte in a container whose timestamps may jump (MPEG-TS, MPEG-PS): it has no index, and a
     /// seek to its start by time lands after its first IDR picture.
     pub(crate) fn seek(&mut self, t: i64) -> Result<(), FfmpegError> {
+        let _seek = logweaver_marks::span!("ffmpeg.seek", tick: i64 = t);
         let input = match &mut self.demux {
             Demux::Container(input) => input,
             Demux::Packets(p) => return p.source.seek(Tick(t)).map_err(|e| PacketsError::Source(e).into()),

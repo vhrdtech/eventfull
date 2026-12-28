@@ -170,7 +170,9 @@ impl FrameScan {
     /// A failed read drops the file; the next step opens it again.
     pub fn read_on(&mut self, packets_max: usize) -> Result<ScanStep, FfmpegError> {
         let before = self.index.len();
+        let span = logweaver_marks::span!("ffmpeg.index.scan", frames: u64 = _);
         let step = self.read_packets(packets_max);
+        logweaver_marks::end_span!(span, frames = self.index.len() - before);
         if step.is_err() {
             self.input = None;
         }
