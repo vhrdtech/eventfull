@@ -367,8 +367,10 @@ impl ProjectInner {
         lacking.retain(|run| !w.ends_looked.contains(run));
         // the runs whose events tracks may lie scattered, the newest first: looked at once an open (CORE-252)
         let runs_max = if asked { usize::MAX } else { super::ends::CLOSE_ENDS_RUNS_MAX };
-        let scattered_of = closed.iter().rev().filter(|run| !w.together_looked.contains(run));
-        let scattered_of: Vec<RunId> = scattered_of.copied().take(runs_max).collect();
+        let newest = |run: &&RunId| std::cmp::Reverse(w.model.state.runs.get(*run).map(|r| r.opened));
+        let mut scattered_of: Vec<&RunId> = closed.iter().filter(|run| !w.together_looked.contains(run)).collect();
+        scattered_of.sort_by_key(newest);
+        let scattered_of: Vec<RunId> = scattered_of.into_iter().copied().take(runs_max).collect();
         let limits = (
             if asked { u64::MAX } else { bounds.close_bytes_max.get() },
             in_force.file_bytes / u64::from(bounds.together_part.max(1)),

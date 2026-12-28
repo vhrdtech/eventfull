@@ -120,6 +120,8 @@ fn a_gather_writes_a_scattered_track_together() {
 
     assert_eq!(ProjectFile::gather_at(&path, asked()).expect("gathered"), Gathered::Done);
     assert_eq!(items(&path, run), want, "each item once, under its number");
+    let r = RunReader::open(&path, run, ReadMode::Prefix).expect("the run opens");
+    assert_eq!(r.events.sealed_end(id(&keys())).expect("an end").items, want.len() as u64, "counted once");
     let listed = chunks(&path, run, id(&keys()));
     assert_eq!(i64::try_from(listed.len()), Ok(SEALS));
     assert!(listed.iter().all(|c| c.offset >= first_len), "the chunks written again are read: {listed:?}");
@@ -127,6 +129,7 @@ fn a_gather_writes_a_scattered_track_together() {
     assert!(after.len() <= 3, "the chunks and their index pages: {after:?}");
     let checked = check(&path, &StoreOptions::deterministic()).expect("checked");
     assert_eq!(checked.verdict(), Verdict::Whole, "{checked:?}");
+    assert_eq!((checked.damaged_data, checked.lost_items.len(), checked.unlisted), (0, 0, 0), "{checked:?}");
 
     // what lies together is not written again
     let len = std::fs::metadata(&path).expect("a file").len();
@@ -333,4 +336,36 @@ fn a_compact_removes_both_places_of_a_removed_runs_chunks() {
     assert_eq!((found(0), found(1)), (0, 2), "nothing of the removed run, the other as it was");
     assert_eq!(items(&path, stays), want);
     assert!(blocks_of_keys(&path, stays).len() <= 4, "still together");
+}
+
+/// A close reads and writes for scattered tracks within its bound: the newest run first, the others at later closes.
+#[test]
+fn a_close_writes_together_within_its_bound_and_goes_on_at_the_next() {
+    let root = tempfile::tempdir().expect("scratch");
+    let project = common::project_with(root.path(), never());
+    let runs = [scattered_run(&project, 1), scattered_run(&project, 2)];
+    project.close().expect("closed");
+    let path = common::project_path(root.path());
+    let want = runs.map(|run| items(&path, run));
+    let bounded = ProjectOptions {
+        gather: GatherOptions {
+            bytes_min: Bytes::new(0),
+            times_min: 0,
+            close_bytes_max: Bytes::new(1),
+            ..Default::default()
+        },
+        ..ProjectOptions::deterministic()
+    };
+    // which runs' keys lie together after each close that wrote
+    for (seed, together) in [(3, [false, true]), (4, [true, true])] {
+        let project = ProjectFile::open(&path, bounded.clone()).expect("opened");
+        crate::gather::long_run(&project, seed, 100);
+        let closed = project.close_told().expect("closed");
+        assert!(matches!(closed.gathered, Some(Ok(Gathered::Done))), "{closed:?}");
+        for n in 0..2 {
+            assert_eq!(items(&path, runs[n]), want[n], "run {n} after the close of seed {seed}");
+            let blocks = blocks_of_keys(&path, runs[n]).len();
+            assert_eq!(blocks <= 3, together[n], "run {n} after the close of seed {seed}: {blocks} blocks");
+        }
+    }
 }

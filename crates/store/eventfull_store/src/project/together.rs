@@ -85,8 +85,9 @@ struct Listed {
 /// run's tracks looked at whole: the pieces' page tables are read, then the pages of each run's tracks. The piece of
 /// seq `written` is passed over: the one being written, which has no pages yet.
 ///
-/// It stops before the run that would take the index pages read and the chunks to write past `bytes_max`, and
-/// takes no more chunks than `all_max` bytes: the tracks that gain most for their bytes first.
+/// Past `bytes_max` of index pages read and chunks to write, it reads no more pages that tracks share and stops before
+/// the next run, once a run had a scattered track. It takes no more chunks than `all_max` bytes: the
+/// tracks that gain most for their bytes first.
 pub(super) fn find(
     file: &Arc<PieceFile>,
     (tracks, runs): (&Tracks, &[RunId]),
@@ -103,7 +104,8 @@ pub(super) fn find(
     let t = TapeReader::open(&**file).map_err(read_err)?;
     let seq = |info: &ww_tape::PieceInfo| info.head_read().and_then(|h| h.head.as_ref()).map(|(h, _)| h.ident.seq);
     let mut listed: BTreeMap<u32, Listed> = BTreeMap::new();
-    for (piece, info) in t.pieces().iter().enumerate() {
+    // the newest pieces first: theirs are the runs looked at first
+    for (piece, info) in t.pieces().iter().enumerate().rev() {
         if written.is_some() && seq(info) == written {
             continue;
         }
@@ -118,6 +120,8 @@ pub(super) fn find(
             match page.row.number {
                 Some(n) if tracks.contains_key(&n) => listed.entry(n).or_default().pages.push((piece, page)),
                 Some(_) => {}
+                // past the bound, tracks in pages they share with others wait for the next gather
+                None if found.read > bytes_max => {}
                 None => {
                     found.read = found.read.saturating_add(page_bytes(&page));
                     let Some(entries) = entries_of(&t, piece, &page)? else { continue };
@@ -128,9 +132,10 @@ pub(super) fn find(
             }
         }
     }
-    let mut chunks_bytes = 0_u64;
+    let (mut chunks_bytes, mut any) = (0_u64, false);
     for run in runs {
-        if found.read.saturating_add(chunks_bytes) > bytes_max {
+        // the first run with a scattered track is taken whatever it costs, so that each gather gets on
+        if any && found.read.saturating_add(chunks_bytes) > bytes_max {
             break;
         }
         for (number, _) in tracks.iter().filter(|(_, of)| *of == run) {
@@ -144,6 +149,7 @@ pub(super) fn find(
                 }
             }
             if let Some(track) = Track::of(*number, chunks, options) {
+                any = true;
                 chunks_bytes = chunks_bytes.saturating_add(track.bytes);
                 found.tracks.push(track);
             }
