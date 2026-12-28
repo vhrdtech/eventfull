@@ -5,10 +5,11 @@
 use std::path::Path;
 
 use eventfull_core::RunId;
-use eventfull_store::{Damage, Follow, ProjectFile, Store, StoreOptions};
-use ww_tape::{ItemNum, SeriesGrid};
+use eventfull_store::{CloseAs, Damage, Follow, ProjectFile, RunOptions, SeriesChain, Store, StoreOptions, default_codec};
+use eventfull_time::Tick;
+use ww_tape::{Element, ElementDesc, ItemNum, SeriesGrid};
 
-use crate::common;
+use crate::common::{self, W};
 use crate::gather::{long_run, never};
 use crate::series::{id, voltage};
 
@@ -88,4 +89,50 @@ fn a_piece_of_two_runs_chunks_gives_its_stretches_to_neither() {
         assert_eq!(b.damage, [], "run {seed}");
         assert_eq!(b.taken, 1 + b.chunks, "run {seed}: the piece and each of its chunks taken");
     }
+}
+
+/// Pieces the long run of [over_pieces] is written over.
+const PARTS: i32 = 3;
+/// Samples of the long run in each of them: several chunks.
+const LONG: i32 = 2 * VALUES;
+
+/// A run of [PARTS] times [LONG] samples of the track, [LONG] at a time, the file cut between them when `cut`.
+fn run_in_parts(project: &ProjectFile, seed: u64, cut: bool) -> RunId {
+    let mut w = W::begin_in(project, &common::run_record(seed), RunOptions::deterministic()).expect("begun");
+    w.chain = SeriesChain::Shared;
+    common::add_clocks(&mut w);
+    w.add_series_track(&voltage(), Tick(0), default_codec(ElementDesc::of(Element::I32)))
+        .expect("a track");
+    let noise: Vec<i32> = (0..PARTS * LONG).map(|v| v.wrapping_mul(0x9E37_79B1_u32.cast_signed())).collect();
+    for (i, part) in noise.chunks(LONG.unsigned_abs() as usize).enumerate() {
+        if cut && i > 0 {
+            project.cut().expect("cut");
+        }
+        w.push_samples(10, part).expect("samples");
+    }
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("closed");
+    run
+}
+
+/// A project of a short run and, after a cut, a long run of the same track id; the long run over [PARTS] pieces when `cut`.
+fn over_pieces(root: &Path, cut: bool) -> Built {
+    let project: ProjectFile = common::project_with(root, never());
+    long_run(&project, 1, VALUES);
+    project.cut().expect("cut");
+    let run = run_in_parts(&project, 2, cut);
+    project.close().expect("closed");
+    built(&common::project_path(root), run)
+}
+
+/// A long run over several pieces, its track id shared with an older run in a piece before: its timeline takes each
+/// of its pieces' stretches and no chunk, and is the one it has in one piece.
+#[test]
+fn a_long_run_over_pieces_takes_each_pieces_stretches() {
+    let (cut, whole) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
+    let (b, want) = (over_pieces(cut.path(), true), over_pieces(whole.path(), false));
+    assert_eq!(b.damage, []);
+    assert_eq!(b.stretches, want.stretches, "the timeline of the run in one piece");
+    assert!(b.chunks > PARTS.unsigned_abs().into(), "{} chunks", b.chunks);
+    assert_eq!(b.taken, PARTS.unsigned_abs().into(), "its pieces taken, no chunk of {}", b.chunks);
 }
