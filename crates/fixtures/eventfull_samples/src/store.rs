@@ -10,7 +10,7 @@ use std::sync::Arc;
 use eventfull_core::{ColourFamily, ColourHint, RunId, TrackHints, TrackId};
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{
-    Aborted, BytePlace, CloseAs, EventsWriter, LAYOUT_SPANS_MAX, SeriesChain, SpanKind, SpanOwner, Store, StoreOptions, StoreWriter,
+    Aborted, BytePlace, CloseAs, EventsWriter, LAYOUT_SPANS_MAX, Marks, SeriesChain, SpanKind, SpanOwner, Store, StoreOptions, StoreWriter,
 };
 use eventfull_time::{Clock, ClockOrigin, FloatSecs, MapSegment, Rate, Tick, TickSpan, Ticks};
 use exact_units::{Magnitude, Ratio64};
@@ -373,9 +373,20 @@ pub(crate) struct Extras {
     pub(crate) bursts: bool,
     /// A state, spans and a series with a gap (`crate::kinds`).
     pub(crate) kinds: bool,
+    /// The store marks none of its work.
+    pub(crate) unmarked: bool,
 }
 
 impl Extras {
+    /// The options of the store.
+    fn store_options(&self) -> StoreOptions {
+        let mut options = StoreOptions::deterministic();
+        if self.unmarked {
+            options.project.marks = Marks::Off;
+        }
+        options
+    }
+
     /// The options of the run, with the definitions of a spectrogram's units where it has one.
     fn run_options(&self) -> eventfull_store::RunOptions {
         let mut options = eventfull_store::RunOptions::deterministic();
@@ -469,6 +480,15 @@ impl SampleStore {
     /// The scratch folder or the store refused.
     pub fn new(seed: u64) -> Result<Self, SampleError> {
         Self::build(seed, Extras::default(), None)
+    }
+
+    /// [Self::new] in a store that marks none of its work ([Marks::Off]).
+    ///
+    /// # Errors
+    ///
+    /// As [Self::new].
+    pub fn unmarked(seed: u64) -> Result<Self, SampleError> {
+        Self::build(seed, Extras { unmarked: true, ..Extras::default() }, None)
     }
 
     /// [Self::new] with the frames and errors stopped at [PHASE_END], where the phase does: a run that ends within a
@@ -685,7 +705,7 @@ impl SampleStore {
             Some(root) => tempfile::tempdir_in(root)?,
             None => tempfile::tempdir()?,
         };
-        let store = Store::open(&dir.path().join(crate::cache::PROJECT_FILE), StoreOptions::deterministic())?;
+        let store = Store::open(&dir.path().join(crate::cache::PROJECT_FILE), extras.store_options())?;
         let clock = ns_clock()?;
         let mut w = store.begin_run(&record(), extras.run_options())?;
         let number = w.add_clock(&clock)?;

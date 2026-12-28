@@ -8,7 +8,7 @@ use egui_kittest::Harness;
 use eventfull_core::{ProducerOwned, RunRecordOwned, TrackId};
 use eventfull_samples::frames::frames_def;
 use eventfull_samples::store::SampleStore;
-use eventfull_store::{EventsWriter, MemoryBound, RunOptions, Store, StoreOptions, StoreWriter};
+use eventfull_store::{EventsWriter, Marks, MemoryBound, ProjectOptions, RunOptions, Store, StoreOptions, StoreWriter};
 use eventfull_time::{ClockKey, Tick};
 use eventfull_timeline::theme::{Mode, Theme};
 use eventfull_timeline::trace_panel::{FOLLOWED, Trace, TraceError, TracePanel};
@@ -82,9 +82,11 @@ impl Written {
         })
     }
 
-    /// A run of the lanes `defs` gives on its clock, an item on each.
+    /// A run of the lanes `defs` gives on its clock, an item on each. Its store marks none of its work, as one that holds a
+    /// trace.
     fn with(defs: impl FnOnce(u32) -> Vec<TrackDefOwned>) -> Self {
-        let store = Arc::new(Store::memory(StoreOptions::deterministic(), MemoryBound::default()).expect("a store"));
+        let project = ProjectOptions { marks: Marks::Off, ..ProjectOptions::deterministic() };
+        let store = Arc::new(Store::memory(StoreOptions::new(project), MemoryBound::default()).expect("a store"));
         let record = record();
         let mut writer = store.begin_run(&record, RunOptions::deterministic()).expect("a run");
         let clock = writer.add_clock(&eventfull_samples::ns_clock().expect("a clock")).expect("its clock");
@@ -291,9 +293,11 @@ fn marked() -> Vec<&'static str> {
     names.map(logweaver_marks::Callsite::name).collect()
 }
 
-/// The marks of the first frames of a timeline over the sample store, its bins built on the pool, `untraced` or not.
+/// The marks of the first frames of a timeline over the sample store, its bins built on the pool, `untraced` or not. The
+/// store under an untraced one marks none of its work.
 fn marks_of(untraced: bool) -> Vec<&'static str> {
-    let s = crate::widget::state_of(SampleStore::new(7).expect("sample store"));
+    let sample = if untraced { SampleStore::unmarked(7) } else { SampleStore::new(7) };
+    let s = crate::widget::state_of(sample.expect("sample store"));
     let options = TimelineOptions { untraced, ..TimelineOptions::default() };
     let mut h = crate::cpu_harness().with_size([1000.0, 600.0]).build_ui_state(
         move |ui, (s, timeline): &mut (crate::widget::State, Option<Timeline>)| {
