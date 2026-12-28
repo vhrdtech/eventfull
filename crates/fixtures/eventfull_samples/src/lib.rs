@@ -341,7 +341,18 @@ pub(crate) fn write_events(
     label: &str,
     items: impl IntoIterator<Item = Item>,
 ) -> Result<(), SampleError> {
-    let mut w = run_file(dir, RunOptions::deterministic())?;
+    write_events_with(dir, clock, label, RunOptions::deterministic(), items)
+}
+
+/// Writes the events run of `items` into `dir`, written as `options` say.
+fn write_events_with(
+    dir: &std::path::Path,
+    clock: &Clock,
+    label: &str,
+    options: RunOptions,
+    items: impl IntoIterator<Item = Item>,
+) -> Result<(), SampleError> {
+    let mut w = run_file(dir, options)?;
     let number = w.add_clock(clock)?;
     let mut h = w.add_events_track(&def(label, number))?;
     for it in items {
@@ -350,6 +361,29 @@ pub(crate) fn write_events(
     drop(h);
     w.close(CloseAs::Closed)?;
     Ok(())
+}
+
+/// A finished run of one events track `label` on `clock` holding `items`, a chunk sealed after every `chunk_items`.
+///
+/// A track of many small chunks, as a slow track of a long recording is; the items in start order. In a scratch
+/// folder deleted with the run.
+///
+/// # Errors
+///
+/// The store refused, or the scratch folder was not made.
+pub fn events_run_in_chunks(
+    clock: Clock,
+    label: &str,
+    chunk_items: u32,
+    items: impl IntoIterator<Item = Item>,
+) -> Result<EventsRun, SampleError> {
+    let dir = tempfile::tempdir()?;
+    let mut options = RunOptions::deterministic();
+    options.chunk_items = chunk_items;
+    options.window = 0;
+    write_events_with(dir.path(), &clock, label, options, items)?;
+    let path = dir.path().to_path_buf();
+    open_events(&path, clock, Some(dir))
 }
 
 /// A run of one events track read while it is written: what a lane shows of a capture still going on.

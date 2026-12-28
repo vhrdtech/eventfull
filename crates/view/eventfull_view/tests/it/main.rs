@@ -16,6 +16,7 @@ mod decode;
 mod dropped;
 mod edit;
 mod event_allocs;
+mod event_chunks;
 mod event_icons;
 mod event_layers;
 mod events;

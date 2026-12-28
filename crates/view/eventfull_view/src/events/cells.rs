@@ -29,7 +29,7 @@ pub(super) struct Cell {
     pub last_start: i64,
 }
 
-/// A block of the item tree still to look at, with the summary of its items where its parent read it.
+/// A block of the item tree still to look at, with the extent of its items where its parent read it: no flags.
 pub(super) type Block = (Range<u64>, Option<EventSummary>);
 
 /// The summaries of a block's two halves, earlier first; none for a half holding no item.
@@ -68,7 +68,7 @@ pub(super) fn cells(
         let Some(h) = held(&b).filter(|h| meets(h)) else { continue };
         let s = match known {
             Some(s) => s,
-            None => match reads.node(h.clone())? {
+            None => match reads.extent(h.clone())? {
                 Some(s) => s,
                 None => continue,
             },
@@ -126,7 +126,7 @@ fn apart(
     (earlier, later): (Option<Range<u64>>, Option<Range<u64>>),
     grid: Grid,
 ) -> Result<Option<Halves>, StoreError> {
-    let node = |h: Option<Range<u64>>| h.map_or(Ok(None), |h| reads.node(h));
+    let node = |h: Option<Range<u64>>| h.map_or(Ok(None), |h| reads.extent(h));
     let (e, l) = match (node(earlier), node(later)) {
         (Ok(e), Ok(l)) => (e, l),
         (Err(StoreError::Damaged(_)), _) | (_, Err(StoreError::Damaged(_))) => return Ok(None),

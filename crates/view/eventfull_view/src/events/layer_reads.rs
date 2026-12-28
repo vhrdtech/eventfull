@@ -107,6 +107,20 @@ impl<'a, 'r> LayerReads<'a, 'r> {
         })
     }
 
+    /// Where the items at the run's `ordinals` start and end on the track's clock, their flags not read
+    /// ([EventReads::node_extent]); None where it has none or it maps nowhere.
+    ///
+    /// # Errors
+    ///
+    /// The store failed a read.
+    pub fn extent(self, ordinals: Range<u64>) -> Result<Option<EventSummary>, StoreError> {
+        let s = self.reads.node_extent(ordinals)?;
+        Ok(match self.place {
+            Some(p) => s.and_then(|s| p.summary(s)),
+            None => s,
+        })
+    }
+
     /// The chunks whose starts reach `range` of the track's clock, at the resolution of `columns` columns of the
     /// run's ticks it maps back to ([EventReads::explain]); none where it maps back to none.
     pub fn explain(self, range: TickSpan, columns: usize) -> ChunksExplain {
