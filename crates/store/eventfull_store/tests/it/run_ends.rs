@@ -6,14 +6,15 @@ use std::path::{Path, PathBuf};
 use eventfull_core::{ChainRef, RunId, TRACK_END_STRETCHES_MAX, TrackEndOwned};
 use eventfull_store::check::check;
 use eventfull_store::{
-    CloseAs, EventsChain, EventsOptions, ProjectFile, ReadMode, RunOptions, RunReader, SeriesChain, Store, StoreOptions,
+    CloseAs, EventsChain, EventsOptions, GatherOptions, Gathered, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunReader,
+    SeriesChain, Store, StoreOptions,
 };
 use eventfull_time::Tick;
 use exact_units::Magnitude;
 use ww_tape::{Element, ElementDesc, ItemNum, SeriesGrid};
 
 use crate::common::{self, W};
-use crate::gather::{long_run, never};
+use crate::gather::{always, long_run, long_run_unstated, never};
 use crate::series::{V_GAP, id, voltage, wave_i32};
 use crate::shared_stretches::built;
 
@@ -433,4 +434,92 @@ fn a_close_reads_nothing_whatever_runs_the_file_holds() {
     assert_eq!(ends.len(), 1);
     assert!(by_reader.read_bytes > 0, "a reader of the file is counted");
     project.close().expect("closed");
+}
+
+/// A gather that is due for nothing: only one asked for runs, and only where a run lacks its ends.
+fn asked_only() -> ProjectOptions {
+    let gather = GatherOptions { bytes_min: exact_units::Bytes::new(0), times_min: u32::MAX };
+    ProjectOptions { gather, ..ProjectOptions::deterministic() }
+}
+
+/// The runs of `runs` that state an end in the project at `path`, each end the stretches its chunks give.
+fn stating(path: &Path, runs: &[RunId]) -> usize {
+    let with = runs.iter().filter(|run| match &stated(path, **run)[..] {
+        [] => false,
+        [end] => {
+            let got: Vec<_> = end.stretches.iter().map(|s| (s.first_item, s.end_item, s.grid_tick)).collect();
+            let want: Vec<_> = by_chunks(path, **run).iter().map(|s| (s.0.get(), s.1.get(), s.2.grid_tick)).collect();
+            assert_eq!(got, want, "{run:?}");
+            true
+        }
+        more => panic!("one end of the run's one track: {more:?}"),
+    });
+    with.count()
+}
+
+/// The runs an older build closed state no end. A gather that runs anyway states them, a bounded number at a close;
+/// a gather that is asked for states all, also where it is due for nothing else, and a reader then takes them.
+#[test]
+fn a_gather_states_the_ends_of_runs_that_lack_them() {
+    const VALUES: i32 = 3000;
+    const RUNS: u64 = 40;
+    let root = tempfile::tempdir().expect("scratch");
+    let project = common::project_with(root.path(), never());
+    let runs: Vec<RunId> = (0..RUNS).map(|k| long_run_unstated(&project, k, VALUES)).collect();
+    project.close().expect("closed");
+    let path = common::project_path(root.path());
+    assert_eq!(stating(&path, &runs), 0, "as an older build left them");
+
+    // a close that writes nothing gathers nothing, and one whose gather is not due reads no run for it
+    let project = common::project_with(root.path(), asked_only());
+    let other = long_run(&project, RUNS, VALUES);
+    project.close().expect("closed");
+    assert_eq!(stating(&path, &runs), 0, "a gather is not made for the ends' sake at a close");
+    assert_eq!(stating(&path, &[other]), 1);
+
+    let project = common::project_with(root.path(), always());
+    long_run(&project, RUNS + 1, VALUES);
+    project.close().expect("closed");
+    assert_eq!(stating(&path, &runs), 16, "a close states the ends of a bounded number of runs");
+
+    assert_eq!(ProjectFile::gather_at(&path, asked_only()).expect("gathered"), Gathered::Done);
+    assert_eq!(stating(&path, &runs), runs.len(), "a gather asked for states the rest");
+    let len = std::fs::metadata(&path).expect("the file").len();
+    assert_eq!(ProjectFile::gather_at(&path, asked_only()).expect("asked again"), Gathered::NothingToDo);
+    assert_eq!(
+        std::fs::metadata(&path).expect("the file").len(),
+        len,
+        "nothing is written for runs that state their ends"
+    );
+    for run in &runs {
+        assert_eq!(built(&path, *run).taken, 1, "taken as stated");
+        let reader = RunReader::open(&path, *run, ReadMode::Prefix).expect("the run opens");
+        let read = reader.events.samples::<i32>(id(&voltage()), None).expect("samples");
+        let values: usize = read.runs.iter().map(|r| r.values.len()).sum();
+        assert_eq!((read.stopped, values), (None, VALUES.unsigned_abs() as usize));
+    }
+    assert_eq!(check(&path, &StoreOptions::deterministic()).expect("checked").damaged_data, 0);
+}
+
+/// A run whose ends cannot be stated is looked at once in an open project, and a gather asked for it alone writes
+/// nothing.
+#[test]
+fn a_gather_writes_nothing_for_a_run_whose_ends_can_not_be_stated() {
+    let root = tempfile::tempdir().expect("scratch");
+    let project = common::project_with(root.path(), asked_only());
+    let mut w = begun(&project, 2, SeriesChain::Shared);
+    for n in 0..=TRACK_END_STRETCHES_MAX {
+        w.series_gap(10, Tick(i64::try_from(n).expect("a few") * V_GAP)).expect("a gap");
+        w.push_samples(10, &wave_i32(10, 1)).expect("samples");
+    }
+    let many = w.id();
+    w.close(CloseAs::Closed).expect("closed");
+    assert_eq!(project.gather().expect("asked"), Gathered::NothingToDo);
+    assert_eq!(project.gather().expect("asked again"), Gathered::NothingToDo);
+    project.close().expect("closed");
+    let path = common::project_path(root.path());
+    let len = std::fs::metadata(&path).expect("the file").len();
+    assert_eq!(ProjectFile::gather_at(&path, asked_only()).expect("asked"), Gathered::NothingToDo);
+    assert_eq!(std::fs::metadata(&path).expect("the file").len(), len, "the file is as it was");
+    assert_eq!(stated(&path, many), []);
 }

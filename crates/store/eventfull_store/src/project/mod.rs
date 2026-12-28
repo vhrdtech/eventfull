@@ -282,6 +282,8 @@ struct Written {
     tail: gather::Tail,
     /// Tracks of runs closed before this open that only their stream files define
     only_in_streams: stream_tracks::OnlyInStreams,
+    /// The closed runs a gather of this open looked at for where their tracks end: not read for it again
+    ends_looked: BTreeSet<eventfull_core::RunId>,
     /// What is known of the entries before the slots the model started from
     history: history::History,
 }
@@ -1094,6 +1096,7 @@ impl ProjectInner {
                 fresh: BTreeSet::new(),
                 tail: gather::Tail::default(),
                 only_in_streams: stream_tracks::OnlyInStreams::new(),
+                ends_looked: BTreeSet::new(),
                 history: history::History::default(),
             }),
             reading_history: Mutex::default(),
@@ -1266,6 +1269,7 @@ impl ProjectInner {
                 fresh: BTreeSet::new(),
                 tail: gather::Tail::default(),
                 only_in_streams: stream_tracks::OnlyInStreams::new(),
+                ends_looked: BTreeSet::new(),
                 history: history::History::default(),
             }),
             reading_history: Mutex::default(),
@@ -2745,6 +2749,7 @@ pub(crate) mod attachments;
 pub(crate) mod blob_parts;
 mod bytes;
 pub(crate) mod compact;
+mod ends;
 mod gather;
 mod held;
 mod history;

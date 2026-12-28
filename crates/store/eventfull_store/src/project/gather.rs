@@ -260,8 +260,9 @@ fn definitions_block(items: &[Vec<u8>]) -> Result<Vec<u8>, StoreError> {
 
 impl ProjectInner {
     /// Gather what an opening needs in a new piece where that saves enough, under the model's lock. Nothing is written
-    /// otherwise. `began` is set once all written before is safe and the gather starts to write.
-    fn gather(&self, began: &mut bool) -> Result<Gathered, StoreError> {
+    /// otherwise. `began` is set once all written before is safe and the gather starts to write. One that is `asked`
+    /// for also runs where all it gains is the ends of runs that state none ([super::ends]), and states them all.
+    fn gather(&self, began: &mut bool, asked: bool) -> Result<Gathered, StoreError> {
         let Home::File(path) = &self.home else {
             return Ok(Gathered::NothingToDo);
         };
@@ -292,16 +293,21 @@ impl ProjectInner {
         let newest = mux.watch().get().piece;
         let stands = matches!(w.tail, Tail::From { piece, .. } if piece == newest);
         // the cut's own entry is all that came since
-        if matches!(w.tail, Tail::From { place, .. } if stands && w.model.next_place() <= place.saturating_add(1)) {
-            return Ok(Gathered::NothingToDo);
-        }
+        let nothing_since = matches!(w.tail, Tail::From { place, .. } if stands && w.model.next_place() <= place.saturating_add(1));
         let passed = if stands { in_force.piece_bytes } else { in_force.file_bytes };
         let held = in_force.bytes().saturating_add(slots);
-        if !bounds.is_due(passed, held) {
+        let mut due = !nothing_since && bounds.is_due(passed, held);
+        if !due && !asked {
             return Ok(Gathered::NothingToDo);
         }
         let logs = ToldLogs::read(path, &open_files_over(&self.files), &w.model, w.tail)?;
-        if !bounds.is_due(passed, held.saturating_add(logs.bytes())) {
+        due = due && bounds.is_due(passed, held.saturating_add(logs.bytes()));
+        // the runs an older build closed, which state no end of their tracks: read once each
+        let closed = w.model.state.runs.iter().filter(|(run, r)| r.is_closed() && !w.model.is_foreign(**run));
+        let closed = closed.map(|(run, _)| *run).collect();
+        let mut lacking = super::ends::lacking(in_force.blocks.iter().flatten(), &closed);
+        lacking.retain(|run| !w.ends_looked.contains(run));
+        if !due && (!asked || lacking.is_empty()) {
             return Ok(Gathered::NothingToDo);
         }
         // a file is opened for each track: only once a gather is due
@@ -312,7 +318,21 @@ impl ProjectInner {
         if self.options.outlasts == Outlasts::PowerFailure {
             mux.sync().map_err(StoreError::Mux)?;
         }
+        let runs_max = if asked { usize::MAX } else { super::ends::CLOSE_ENDS_RUNS_MAX };
+        let looked: Vec<_> = lacking.into_iter().take(runs_max).collect();
+        if !due && !self.has_ends_to_state(path, &looked)? {
+            w.ends_looked.extend(looked);
+            return Ok(Gathered::NothingToDo);
+        }
         *began = true;
+        if has_room(&self.options, in_force.count().saturating_add(told.len()).saturating_add(looked.len())) {
+            let stated = self.state_ends(&mux, path, looked.iter().copied())?;
+            w.ends_looked.extend(looked);
+            if stated > 0 {
+                mux.flush().map_err(StoreError::Mux)?;
+                in_force = InForce::read(path)?.unwrap_or(in_force);
+            }
+        }
         if !told.is_empty() {
             self.state_wire(&mux, &mut w, eventfull_core::WIRE_OF_OWNED_CLOCKS)?;
             for run in Self::define_stream_tracks(&mux, &told)? {
@@ -336,7 +356,7 @@ impl ProjectInner {
     pub(super) fn gather_and_end(&self) -> Result<Option<Result<Gathered, StoreError>>, StoreError> {
         let mut began = false;
         let asked = self.mux().is_ok() && self.lock().wrote;
-        let gathered = asked.then(|| self.gather(&mut began));
+        let gathered = asked.then(|| self.gather(&mut began, false));
         let ended = self.end_mux();
         match (gathered, ended) {
             (gathered, Ok(())) => Ok(gathered),
@@ -372,7 +392,7 @@ impl ProjectFile {
     ///
     /// One that fails while it writes ends what this open can write; all written before is in the file.
     pub fn gather(&self) -> Result<Gathered, StoreError> {
-        self.inner.gather(&mut false)
+        self.inner.gather(&mut false, true)
     }
 
     /// [Self::gather] of the project at `path`, which nothing in this process has open: for an app to call after its work,
@@ -400,7 +420,13 @@ impl ProjectFile {
             return Ok(Gathered::RunOpen);
         }
         if read.gain.is_some_and(|gain| !options.gather.is_due(gain.passed, gain.held)) {
-            return Ok(Gathered::NothingToDo);
+            // only for the runs that state no end of their tracks (CORE-251)
+            let closed = read.model.state.runs.iter().filter(|(run, r)| r.is_closed() && !read.model.is_foreign(**run));
+            let closed = closed.map(|(run, _)| *run).collect();
+            let lacking = InForce::read(path)?.is_some_and(|f| !super::ends::lacking(f.blocks.iter().flatten(), &closed).is_empty());
+            if !lacking {
+                return Ok(Gathered::NothingToDo);
+            }
         }
         let project = match Self::open_resolved(path, options, None, resolver) {
             Ok(project) => project,
