@@ -531,7 +531,8 @@ checked against the code on 3 Dec 2026.
   - Measured with the bench `live-stream`, 6 h of 1080p50: 943 MiB; 553 with `MALLOC_MMAP_THRESHOLD_=1048576`, which maps each
     block on its own. An app does the same with `mallopt(M_MMAP_THRESHOLD)` at its start. Past that it grows 1 MiB an hour (CORE-99).
   - Pieces cut at 1.5 MiB, to fill their blocks, made it worse: 1167 MiB after 6 h, 1194 after 24 h.
-  - Open: ww_tape giving a dropped piece's blocks to the next piece.
+  - Fixed in ww_tape by mapping the blocks outside the heap (its WRITE-5): 549 MiB after 6 h, with no setting.
+  - Open: taking that ww_tape in here, then the note on `LIVE_BYTES_MAX` goes.
   - Where: `eventfull_store/src/project/memory.rs`; ww_tape `src/sink/segments.rs`.
 - 📋 **CORE-100 memory-run-cut-cost**
   - A refresh of a memory run will cost tens of microseconds at a cut or drop, not hundreds.
