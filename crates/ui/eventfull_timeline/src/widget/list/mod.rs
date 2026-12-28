@@ -567,6 +567,11 @@ impl ListLayout {
         self.splits.ask(layout, decoders, alone);
     }
 
+    /// Why the last look at the store left runs unopened: their tracks may come in as lanes. None once every run is open.
+    pub(crate) fn runs_wait(&self) -> Option<Missed> {
+        runs_wait((&self.catalogue, self.runs_missed.0), &self.epoch)
+    }
+
     /// Takes in what the store changed since the last look: new items and samples of the runs being written, the
     /// catalogue's tracks, and the runs opened anew when their files or the puts moved. `list` takes the tracks.
     pub(crate) fn follow(&mut self, store: &Store, list: &mut DrawList) {
@@ -718,11 +723,7 @@ impl ListLayout {
             remotes,
             ..
         } = self;
-        let waits = self
-            .catalogue
-            .missed()
-            .max(self.runs_missed.0)
-            .max(epoch.with_dependent(|_, readers| readers.waits()));
+        let waits = runs_wait((&self.catalogue, self.runs_missed.0), epoch);
         let is_away = !store.is_file_system() || waits.is_some();
         if !is_away {
             *remotes = Remotes::default();
@@ -1044,6 +1045,12 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         list.away.retain(|t, _| kept.lanes.contains_key(t));
         kept.take_missed(reads)
     });
+}
+
+/// The worst that the tracks of `catalogue`, the opening of their runs, which `missed`, and the lanes of `epoch` wait for.
+fn runs_wait((catalogue, missed): (&Catalogue, Option<Missed>), epoch: &Epoch) -> Option<Missed> {
+    let lanes = epoch.with_dependent(|_, readers| readers.waits());
+    catalogue.missed().max(missed).max(lanes)
 }
 
 /// Lays the icon row of `lane` out into `row` along `on`, which counts `clock`, through what is kept of it over files of

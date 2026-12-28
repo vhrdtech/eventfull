@@ -6,6 +6,7 @@
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::channel;
+use std::time::Duration;
 
 use egui::{pos2, vec2};
 use egui_kittest::Harness;
@@ -20,7 +21,7 @@ use eventfull_time::{FloatSecs, Tick};
 use eventfull_timeline::lane::LaneReader;
 use eventfull_timeline::small::{LaneSource, LaneState, SmallLane, SmallLaneAnswer, Span};
 use eventfull_timeline::surface::Body;
-use eventfull_timeline::theme::Theme;
+use eventfull_timeline::theme::{Motion, Theme};
 use eventfull_view::Window;
 use eventfull_view::series::SeriesLane;
 
@@ -403,14 +404,31 @@ fn a_small_project_is_whole_in_its_first_frame() {
 /// first (TL-383). Held at the lane that came first, the list stood scrolled elsewhere from one opening to the next.
 #[test]
 fn the_lanes_stay_at_their_start_as_runs_open() {
+    lanes_stay_at_their_start(0, None);
+}
+
+/// As above, where some runs are open before the first frame: it draws their lanes before any list said what is missing.
+/// Lanes that do not slide in have their size in the next frame, and pushed the list on for good.
+#[test]
+fn the_lanes_stay_at_their_start_after_a_first_frame_with_lanes() {
+    let lanes = Duration::ZERO;
+    lanes_stay_at_their_start(5, Some(Motion { lanes, ..Motion::DEFAULT }));
+}
+
+/// Opens the runs of the last `early` lanes before the first frame, the others as they come, that of the first lane last;
+/// lanes move as `motion` says, else as the theme does.
+fn lanes_stay_at_their_start(early: usize, motion: Option<Motion>) {
     let mut below = Vec::new();
     let b = both_of(|near| {
         let top = near.noise_series("mic.00", 1000, 0).expect("a series");
-        below.extend((1..30).map(|k| near.noise_series(&format!("mic.{k:02}"), 1000, k).expect("a series")));
+        below.extend((1..45).map(|k| near.noise_series(&format!("mic.{k:02}"), 1000, k).expect("a series")));
         top
     });
     let store = b.far_store();
     let snap = store.project().state();
+    let is_early = |tracks: &std::collections::BTreeSet<TrackId>| below.iter().rev().take(early).any(|t| tracks.contains(t));
+    let first = snap.runs.iter().filter(|(_, r)| is_early(&r.tracks));
+    let _open: Vec<_> = first.map(|(run, _)| store.opened_run(*run).expect("the run opens")).collect();
     b.home.shut();
     b.home.let_files_through(&b.near.project_path().file_name().expect("a name").to_string_lossy());
     for (run, _) in snap.runs.iter().filter(|(_, r)| !r.tracks.contains(&b.track)) {
@@ -418,21 +436,21 @@ fn the_lanes_stay_at_their_start_as_runs_open() {
     }
     let mut sample = SampleStore::short(2).expect("a sample store");
     sample.store = Arc::clone(&store);
-    let mut h = harness_of(state_of(sample));
+    let mut drawn = state_of(sample);
+    drawn.motion = motion;
+    let mut h = harness_of(drawn);
     show(&mut h, (0.0, 0.1));
     fn timeline<'a>(h: &'a Harness<'_, State>) -> &'a eventfull_timeline::widget::Timeline {
         h.state().timeline.as_ref().expect("a timeline")
     }
     let has_lane = |h: &Harness<'_, State>, track: TrackId| timeline(h).tracks().get(LaneTrack::from(track)).is_some();
+    // the store does not tell of every run that opens while one is on its way: of enough for the list to scroll
     until_told(&store, || {
         rest(&mut h);
-        below.iter().all(|t| has_lane(&h, *t)).then_some(())
+        let is_past_the_view = |t: &TrackId| has_lane(&h, *t) && timeline(&h).lane_rect(*t).is_none();
+        below.iter().any(is_past_the_view).then_some(())
     });
     assert!(!has_lane(&h, b.track), "its run is not open");
-    assert!(
-        below.iter().any(|t| timeline(&h).lane_rect(*t).is_none()),
-        "more lanes than fit, so the list may scroll"
-    );
 
     b.home.open_gate();
     b.complete(&mut h);
