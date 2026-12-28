@@ -142,6 +142,11 @@ pub(crate) struct Pictures {
     pub(crate) stopped: bool,
 }
 
+/// A queue's length as a gauge records it.
+fn gauge(len: usize) -> i64 {
+    i64::try_from(len).unwrap_or(i64::MAX)
+}
+
 impl Pictures {
     /// Whether the order's reader lacks bytes of another PC now.
     pub(crate) fn lacks(&self) -> bool {
@@ -287,9 +292,9 @@ impl Shared {
     pub(crate) fn gauges(shared: &Arc<Self>) -> [Pulled; 3] {
         let (pictures, sound, thumbs) = (Arc::clone(shared), Arc::clone(shared), Arc::clone(shared));
         [
-            logweaver_marks::pull("player.queue.pictures", move || pictures.pictures().queue.len() as i64),
-            logweaver_marks::pull("player.queue.sound", move || sound.feed.as_ref().map_or(0, |f| f.available() as i64)),
-            logweaver_marks::pull("player.queue.thumbs", move || thumbs.thumbs().requests.len() as i64),
+            logweaver_marks::pull("player.queue.pictures", move || gauge(pictures.pictures().queue.len())),
+            logweaver_marks::pull("player.queue.sound", move || gauge(sound.feed.as_ref().map_or(0, |f| f.available()))),
+            logweaver_marks::pull("player.queue.thumbs", move || gauge(thumbs.thumbs().requests.len())),
         ]
     }
 
