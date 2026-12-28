@@ -408,3 +408,36 @@ fn a_reader_follows_a_gather_of_scattered_tracks() {
     let listed: Vec<ChunkRef> = held.events.chunks(id(&keys())).expect("chunks").iter().copied().collect();
     assert!(listed.iter().all(|c| c.offset >= before.len() as u64), "{listed:?}");
 }
+
+/// A scattered track with a chunk that doesn't read stays as it lies, and a gather asked for that gains nothing else
+/// writes nothing for it, however often it is asked.
+#[test]
+fn a_gather_asked_for_leaves_a_file_whose_scattered_track_does_not_read() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (path, run) = scattered(root.path());
+    // once for what an opening gains, with no track taken
+    let ends_only = ProjectOptions {
+        gather: GatherOptions {
+            bytes_min: Bytes::new(0),
+            times_min: u32::MAX,
+            scatter_min: 0,
+            ..Default::default()
+        },
+        ..ProjectOptions::deterministic()
+    };
+    let _: Gathered = ProjectFile::gather_at(&path, ends_only).expect("gathered");
+    spoil(&path, &chunks(&path, run, id(&keys()))[5]);
+    let len = std::fs::metadata(&path).expect("a file").len();
+    for _ in 0..2 {
+        assert_eq!(ProjectFile::gather_at(&path, asked()).expect("asked"), Gathered::NothingToDo);
+        assert_eq!(std::fs::metadata(&path).expect("a file").len(), len, "nothing written");
+    }
+    let project = ProjectFile::open(&path, asked()).expect("opened");
+    assert_eq!(project.gather().expect("asked"), Gathered::NothingToDo);
+    project.close().expect("closed");
+    assert_eq!(
+        std::fs::metadata(&path).expect("a file").len(),
+        len,
+        "nothing written by an open that wrote nothing"
+    );
+}

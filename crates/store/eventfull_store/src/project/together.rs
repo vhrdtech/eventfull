@@ -85,6 +85,8 @@ struct Listed {
 /// run's tracks looked at whole: the pieces' page tables are read, then the pages of each run's tracks. The piece of
 /// seq `written` is passed over: the one being written, which has no pages yet.
 ///
+/// A track with a chunk that is not the block its entry names is left out, each chunk read for it.
+///
 /// Past `bytes_max` of index pages read and chunks to write, it reads no more pages that tracks share and stops before
 /// the next run, once a run had a scattered track. It takes no more chunks than `all_max` bytes: the
 /// tracks that gain most for their bytes first.
@@ -165,7 +167,16 @@ pub(super) fn find(
         all = all.saturating_add(t.bytes);
         all <= all_max
     });
-    Ok(found)
+    // a track with a chunk that doesn't read stays as it lies: a gather that runs for it alone would write nothing
+    let mut unread = None;
+    found.tracks.retain(|t| match read_blocks(file, &t.chunks) {
+        Ok(blocks) => blocks.is_some(),
+        Err(e) => {
+            unread.get_or_insert(e);
+            false
+        }
+    });
+    unread.map_or(Ok(found), Err)
 }
 
 /// Bytes of the entries of `page`.
