@@ -38,6 +38,7 @@ use eventfull_core::{ChainRef, RunId, TrackId};
 use shrink_wrap::prelude::*;
 use ww_tape::index::{IndexEntry, STATE_TRACK_ID};
 use ww_tape::{Block, BlockKind, ByteSource, DescribeOwned, ItemHash, OwnerId, PieceInfo, ReadError, RecordTrack, Slot, TapeReader};
+use ww_tape_fs::FsError;
 use ww_tape_fs::follow::FollowFrom;
 
 use super::shared_pages::SharedPages;
@@ -76,8 +77,7 @@ pub(crate) struct ProjectIndex {
     pieces: Vec<Option<Filed>>,
     /// Whether a reader takes every piece, in the order they lie in the file
     in_order: bool,
-    /// Where a follower of the file starts: right after its last piece's newest checkpoint, or its last close
-    from: Option<FollowFrom>,
+    from: WalkStart,
     /// The pages of chunks and summaries its readers read
     pages: Arc<SharedPages>,
     /// The record blocks of the pieces before the newest are left out ([tail])
@@ -88,6 +88,35 @@ pub(crate) struct ProjectIndex {
     untold: BTreeSet<[u8; 32]>,
     /// The index with them, once asked for
     whole: std::sync::OnceLock<Arc<Self>>,
+}
+
+/// Where a follower of a file starts: right after its last piece's newest checkpoint, or its last close. It holds every
+/// definition in force there, those of closed runs too, about 1.2 KB a track.
+#[derive(Debug, Default)]
+pub(crate) enum WalkStart {
+    /// Not kept, of a file of this PC: a follow reads it again
+    #[default]
+    LetGo,
+    /// As read with the index. Kept of a file of another PC, where a second look may ask for more blocks
+    Read(Option<Box<FollowFrom>>),
+}
+
+/// The first `len` bytes of a file: what an index of it covers, whatever was written since.
+struct Covered<'a> {
+    file: &'a PieceFile,
+    len: u64,
+}
+
+impl ByteSource for Covered<'_> {
+    type Error = FsError;
+
+    fn size(&self) -> Result<u64, FsError> {
+        Ok(self.len)
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), FsError> {
+        self.file.read_at(offset, buf)
+    }
 }
 
 /// Whether a reader of the pieces `infos` refuses none of them and takes them in this order.
@@ -209,22 +238,39 @@ impl ProjectIndex {
     /// Read the index of the project file or piece file `file`: from its newest piece where that stands for the pieces
     /// before ([tail]), else whole.
     pub(crate) fn read_file(file: &Arc<PieceFile>) -> Result<Self, StoreError> {
+        Ok(Self::read_to_follow(file)?.0)
+    }
+
+    /// [Self::read_file] for a follow that starts now, with where it starts: the index of a file of this PC doesn't keep it.
+    pub(crate) fn read_to_follow(file: &Arc<PieceFile>) -> Result<(Self, WalkStart), StoreError> {
         let _hold = file.hold();
-        match Self::read_tail(file)? {
-            Some(index) => Ok(index),
-            None => Self::read_whole(file),
+        let mut index = match Self::read_tail(file)? {
+            Some(index) => index,
+            None => Self::read_whole(file)?,
+        };
+        let start = index.let_go_start(file);
+        Ok((index, start))
+    }
+
+    /// Take where a follow starts out of the index of `file`, a file of this PC; that of another PC's stays.
+    fn let_go_start(&mut self, file: &PieceFile) -> WalkStart {
+        if file.is_here() {
+            std::mem::take(&mut self.from)
+        } else {
+            WalkStart::LetGo
         }
     }
 
     /// Read the index of every block of `file`, in file order, each once.
     fn read_whole(file: &Arc<PieceFile>) -> Result<Self, StoreError> {
         let _hold = file.hold();
-        Self::read_with(&**file, &|info, entries| file.read_ahead(opened_blocks(info, entries)))
+        let ahead = |info: &PieceInfo, entries: &[IndexEntry]| file.read_ahead(opened_blocks(info, entries));
+        Self::read_with(&**file, &ahead)
     }
 
     /// Read the index of the project file `src`, its source 0, `ahead` told of each piece's entries before their blocks
     /// are read.
-    pub(crate) fn read_with<S: ByteSource + ?Sized>(src: &S, ahead: Ahead<'_>) -> Result<Self, StoreError>
+    fn read_with<S: ByteSource + ?Sized>(src: &S, ahead: Ahead<'_>) -> Result<Self, StoreError>
     where
         S::Error: core::fmt::Debug + Send + Sync + 'static,
     {
@@ -248,7 +294,7 @@ impl ProjectIndex {
                 f.file_shared(piece_owner(info), &numbers);
             }
         }
-        let from = start_of(&t).map_err(read_err)?;
+        let from = WalkStart::Read(start_of(&t).map_err(read_err)?.map(Box::new));
         let in_order = in_order(&infos);
         Ok(Self {
             infos,
@@ -318,16 +364,32 @@ impl ProjectIndex {
     /// Where a follower of the file starts when the index holds all that lies before it: no piece whose index
     /// doesn't read, and before the start no block whose owner can't be told, nothing a scan passed over, dropped or
     /// took in place of another. What lies after (a torn end, a block being written) is the follower's to read. None
-    /// when the follower reads the file from its first block.
-    pub(crate) fn follow_from(&self) -> Option<&FollowFrom> {
-        let from = self.from.as_ref()?;
+    /// when the follower reads the file from its first block. `file` is the file the index is of, `read` the start that came with the index where it was
+    /// [read for this follow](Self::read_to_follow).
+    pub(crate) fn follow_from(&self, file: &PieceFile, read: WalkStart) -> Result<Option<FollowFrom>, StoreError> {
+        if !self.damage.is_empty() {
+            return Ok(None);
+        }
+        let from = match (read, &self.from) {
+            (WalkStart::Read(from), _) => from.map(|from| *from),
+            (WalkStart::LetGo, WalkStart::Read(from)) => from.as_deref().cloned(),
+            (WalkStart::LetGo, WalkStart::LetGo) => {
+                let covered = Covered { file, len: self.len };
+                start_of(&TapeReader::open(&covered).map_err(read_err)?).map_err(read_err)?
+            }
+        };
+        Ok(from.filter(|from| self.covers(from)))
+    }
+
+    /// Whether the index holds all that lies before `from`.
+    fn covers(&self, from: &FollowFrom) -> bool {
         let at = from.offset();
         let before = |start: u64, offset: u64| start.saturating_add(offset) < at;
         let pieces = self.infos.iter().zip(&self.pieces).all(|(i, p)| {
             p.as_ref()
                 .is_some_and(|f| !f.every.iter().any(|n| f.found.entries.get(*n as usize).is_none_or(|e| before(i.start, e.offset))))
         });
-        (self.damage.is_empty() && pieces && scanned_clean(self.infos.iter().map(|p| &p.info), at)).then_some(from)
+        pieces && scanned_clean(self.infos.iter().map(|p| &p.info), at)
     }
 
     /// The blocks of definitions and entries that start before byte `at` of the file, in file order: each once, as
@@ -1141,7 +1203,7 @@ mod tests {
             len: read.len,
             damage: Vec::new(),
             pieces: filed.into_iter().map(Some).collect(),
-            from: None,
+            from: WalkStart::LetGo,
             pages: Arc::default(),
             is_tail: false,
             start: None,
@@ -1173,6 +1235,32 @@ mod tests {
         w.close(crate::CloseAs::Closed).expect("closed");
         project.close().expect("closed");
         run
+    }
+
+    /// The index of a file of this PC keeps no start of a walk. Read once a follow asks, from a file written on since, it is
+    /// the start that an index read with it kept.
+    #[test]
+    fn the_start_of_a_walk_is_read_when_a_follow_asks() {
+        let dir = tempfile::tempdir().expect("scratch");
+        let path = dir.path().join("p.wwt");
+        clocked(&path);
+        let kept = ProjectIndex::read(&std::fs::read(&path).expect("the file")[..]).expect("the index");
+        let WalkStart::Read(Some(want)) = &kept.from else {
+            panic!("no start is kept: {:?}", kept.from)
+        };
+
+        let files = PieceFiles::pinned(path.clone(), crate::sources::default_open_files()).expect("pinned");
+        let index = ProjectIndex::read_file(&files.open(0).expect("open")).expect("the index");
+        assert!(matches!(index.from, WalkStart::LetGo), "kept: {:?}", index.from);
+
+        let project = crate::ProjectFile::open(&path, crate::ProjectOptions::deterministic()).expect("opened to write");
+        project.cut().expect("cut");
+        project.close().expect("closed");
+        let grown = PieceFiles::pinned(path.clone(), OpenFiles::new(std::num::NonZeroUsize::MIN)).expect("pinned");
+        let grown = grown.open(0).expect("open");
+        assert!(grown.size().expect("the size") > index.len, "written on");
+        let got = index.follow_from(&grown, WalkStart::LetGo).expect("reads").expect("a start");
+        assert_eq!(got.offset(), want.offset());
     }
 
     /// A reader takes the pieces in the order of their chain, the index holds them as they lie: where the two differ, the
