@@ -47,6 +47,7 @@ use crate::project::run::{Sends, TrackOut};
 use crate::read::LeafNode;
 use crate::read::chunk::group_sums_of;
 use crate::relations::StoredValues;
+use crate::run_ends::NotedEvents;
 use crate::write::{CHUNK_ITEMS_MAX, EventsChain, Parked, Shared};
 
 /// Where an events track's chunks go.
@@ -191,6 +192,9 @@ pub(crate) struct EventTrack {
     pub backfill: Option<Box<EventsWriter>>,
     /// Where its chunks go: the project file, or a stream file of its own
     pub out: EventsOut,
+    /// Where its sealed items end, for the run's close to say; None for a track whose earlier items another session
+    /// sealed
+    pub noted: Option<NotedEvents>,
 }
 
 /// Items of a batch encoded as one chunk block, written under the shared lock.
@@ -436,6 +440,16 @@ impl EventTrack {
         }
     }
 
+    /// Where its sealed items end, as an entry of the shared chain, for the run's close to put: of a track in a stream
+    /// file of its own, whose end a reader else opens the file for. None for a track in the project file, a state
+    /// track, a backfill run's, one without a sealed item and one not noted from its first item.
+    pub(crate) fn noted_end(&self) -> Option<eventfull_core::TrackEndOwned> {
+        if self.state || self.unordered || matches!(self.out, EventsOut::Shared(_)) {
+            return None;
+        }
+        self.noted?.end(eventfull_core::TrackId(self.id), self.next_item)
+    }
+
     /// Seal the whole open chunk, and the backfill handle's.
     pub fn seal_all(&mut self, shared: &Shared) -> Result<(), StoreError> {
         if self.state {
@@ -464,6 +478,11 @@ impl EventTrack {
                 return Err(e);
             }
         };
+        if let Some(noted) = &mut self.noted {
+            for (loc, ..) in &chunks {
+                noted.sealed(loc.last_tick, loc.latest_end);
+            }
+        }
         self.live.sealed(n, chunks, shared.log_at().map(|l| l.now));
         // a flush seals open items that were not final yet
         self.final_last = batch.starts.last().copied().max(self.final_last);
@@ -731,6 +750,7 @@ impl EventsKind {
             live,
             backfill: None,
             out,
+            noted: Some(NotedEvents::default()),
         };
         if let Some(log) = shared.log_at()
             // a state track's items are puts, in no chunk and no log; a stream file's track is never logged

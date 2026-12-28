@@ -592,6 +592,7 @@ fn describe(manifest: Vec<ChainEntryOwned>) -> RunDescribeOwned {
         record: run_record(),
         notes: vec![StoreNote::Backfill { of: run(2) }],
         manifest,
+        ends: Vec::new(),
     }
 }
 

@@ -11,6 +11,9 @@ use ww_tape::TypedItemOwned;
 #[cfg(feature = "std")]
 use crate::ids::TrackIdentityOwned;
 
+use crate::ends::TrackEnd;
+#[cfg(feature = "std")]
+use crate::ends::TrackEndOwned;
 use crate::ids::{ContentHash, ItemRef, RunId, TrackId, TrackIdentity};
 use eventfull_time::{ClockSpan, TickSpan};
 use ww_tape::TypedItem;
@@ -275,6 +278,11 @@ pub struct RunDescribe<'i> {
     pub notes: RefVec<'i, StoreNote>,
     /// The run's chains and their tracks, by id only: each track's definition is in the chain that holds it.
     pub manifest: RefVec<'i, ChainEntry<'i>>,
+    /// Where the closed run's series tracks and its tracks in stream files end, a hint ([TrackEnd]): at most one for a
+    /// track and chain over all of the run's describe items, else a reader ignores those of that track and chain.
+    #[default = Default::default()]
+    #[since = "w4.21"]
+    pub ends: RefVec<'i, TrackEnd<'i>>,
 }
 
 /// One chain of a run and the tracks it holds.

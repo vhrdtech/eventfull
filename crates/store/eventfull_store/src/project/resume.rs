@@ -400,6 +400,8 @@ fn events_track(shared: &Shared, def: &TrackDefOwned, live: Arc<crate::live::Liv
         unordered: shared.unordered,
         state: def.repeat.state().is_some(),
         out,
+        // the items before `next_item` are in the files alone
+        noted: (next_item == 0).then(crate::run_ends::NotedEvents::default),
     }
 }
 

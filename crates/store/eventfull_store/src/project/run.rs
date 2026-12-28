@@ -471,6 +471,18 @@ impl ProjectRun {
         Ok(())
     }
 
+    /// Put `record`, one more describe item of the run that says where its tracks end
+    /// ([DescribeState::ends_record](crate::describe::DescribeState::ends_record)), as the run is about to end with
+    /// every item sealed. For an opening's sake alone: a caller lets an error go.
+    pub(crate) fn put_ends(&mut self, record: Vec<u8>) -> Result<(), StoreError> {
+        let hash = match Describe::from_ww_bytes(&record).map_err(StoreError::Encode)? {
+            Describe::Item(item) => self.project.held_items().put(&*self.project.mux()?, &item, self.owner)?,
+            _ => return Ok(()),
+        };
+        self.items.push((record, hash));
+        Ok(())
+    }
+
     /// End the run's session in the project: its `facts` (an abort or a recovery, then the close) on its facts track,
     /// every unit sent before them placed.
     pub(crate) fn end(&mut self, facts: Vec<CallOwned>) -> Result<(), StoreError> {

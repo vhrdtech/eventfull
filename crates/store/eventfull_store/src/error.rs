@@ -131,6 +131,11 @@ impl FirstError {
         step.map_err(|e| self.0.get_or_insert(e)).ok()
     }
 
+    /// Whether no step failed so far.
+    pub(crate) fn is_none(&self) -> bool {
+        self.0.is_none()
+    }
+
     /// The failure kept.
     pub(crate) fn take(self) -> Option<StoreError> {
         self.0

@@ -22,6 +22,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::ops::Range;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use eventfull_core::{ChainRef, RunId, TrackId};
@@ -328,6 +329,8 @@ pub struct ChainReader<P: PieceSources> {
     /// Each series track's timeline, built from its chunk heads as far as reads needed, each head once per reader: a
     /// refresh extends it, open frames lie over it until the next ones replace them
     timelines: Mutex<BTreeMap<TrackId, Arc<SeriesRead>>>,
+    /// A chunk's head spoke against a stated end ([Self::unstate]): the reader takes no stated end from then on
+    unstated: AtomicBool,
     /// Each events track's whole chunk directory ([Self::directory_kept]), made once per reader, kept also when a
     /// chunk failed it
     directories: Mutex<BTreeMap<TrackId, Arc<Directory>>>,
@@ -628,6 +631,7 @@ impl<P: PieceSources> ChainReader<P> {
             named_end: BTreeMap::new(),
             unread: Vec::new(),
             timelines: Mutex::default(),
+            unstated: AtomicBool::new(false),
             directories: Mutex::default(),
             state_reads: Mutex::default(),
             state_gaps: BTreeMap::new(),
@@ -1530,10 +1534,10 @@ impl<P: PieceSources> ChainReader<P> {
         self.series_read_to(track, u64::MAX)
     }
 
-    /// The grid the kept timeline of series track `track` took chunk `c` on; None for a chunk it holds no grid of:
-    /// an events chunk, one not reached yet or refused. Over a chunk taken by its index entry alone, the one check
-    /// finds a head that says otherwise.
-    fn taken_grid(&self, track: TrackId, c: &ChunkRef) -> Option<SeriesGrid> {
+    /// The grid the kept timeline of series track `track` took chunk `c` on, and whether that timeline is a stated one
+    /// ([SeriesRead::stated]); None for a chunk it holds no grid of: an events chunk, one not reached yet or refused.
+    /// Over a chunk taken by its index entry alone, the one check finds a head that says otherwise.
+    fn taken_grid(&self, track: TrackId, c: &ChunkRef) -> Option<(SeriesGrid, bool)> {
         let held = self.timelines.held("no panic holds the timelines");
         let read = held.get(&track)?;
         let d = self.chunk_damage(c);
@@ -1542,7 +1546,7 @@ impl<P: PieceSources> ChainReader<P> {
         }
         let stretches = read.timeline.stretches();
         let s = stretches.get(stretches.partition_point(|s| s.end_item.get() <= c.first_item))?;
-        (s.first_item.get() <= c.first_item && c.end_item() <= s.end_item.get()).then_some(s.grid)
+        (s.first_item.get() <= c.first_item && c.end_item() <= s.end_item.get()).then_some((s.grid, read.stated))
     }
 
     /// Where chunk `c` lies, as damage names it.
@@ -1843,21 +1847,37 @@ impl<P: PieceSources> ChainReader<P> {
             self.chunk_block(c)
         };
         let entry = self.entry(c);
-        let grid = self.taken_grid(track, c);
-        let check = |cell: &dyn crate::verdicts::VerdictCell| check::read_checked(track, (&entry, grid), salvage, cell, &fetch);
-        // a chunk the directory passed over (a copy) shares the verdict of the chunk it copies
-        let read = match d {
-            None => check(&self.series_cell(track, c)),
-            Some(d) => {
-                let i = d.ending_after(c.first_item);
-                if d.entry(i).is_some_and(|e| e.first_item == c.first_item) {
-                    check(&d.cell(i))
-                } else {
-                    check(&d.verdicts().cell(c.first_item))
+        let taken = self.taken_grid(track, c);
+        let checked = |grid: Option<SeriesGrid>| {
+            let check = |cell: &dyn crate::verdicts::VerdictCell| check::read_checked(track, (&entry, grid), salvage, cell, &fetch);
+            // a chunk the directory passed over (a copy) shares the verdict of the chunk it copies
+            match d {
+                None => check(&self.series_cell(track, c)),
+                Some(d) => {
+                    let i = d.ending_after(c.first_item);
+                    if d.entry(i).is_some_and(|e| e.first_item == c.first_item) {
+                        check(&d.cell(i))
+                    } else {
+                        check(&d.verdicts().cell(c.first_item))
+                    }
                 }
             }
         };
-        let read = read?;
+        // a stated grid is a hint, no ground to fail a chunk on: the chunk is checked without it, then its head held
+        // to it
+        let mut read = checked(taken.filter(|(_, stated)| !stated).map(|(grid, _)| grid))?;
+        let head_grid = read.as_ref().ok().and_then(|good| good.chunk.head()).and_then(|h| h.grid);
+        if let Some((stated, true)) = taken
+            && read.is_ok()
+            && head_grid != Some(stated)
+        {
+            // the hint is let go: the chunk is judged on the timeline its track's chunks give, as without one
+            self.unstate(track)?;
+            let grid = self.taken_grid(track, c).map(|(grid, _)| grid);
+            if grid.is_some_and(|g| head_grid != Some(g)) {
+                read = checked(grid)?;
+            }
+        }
         // a kept copy that read again is kept already, its use counted by the fetch
         if let Some((cache, key)) = cached.filter(|_| !(hit.get() && read.is_ok())) {
             match &read {

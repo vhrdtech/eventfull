@@ -894,6 +894,21 @@ impl DescribeState {
         Ok(out)
     }
 
+    /// One more describe item of the run, as a definition, saying only where its tracks end (`ends`): the run's id and
+    /// record unchanged and stating the wire its describe items state, no note and no chain, so a reader that takes it
+    /// finds nothing changed. None before the run has its record.
+    pub(crate) fn ends_record(&self, ends: Vec<eventfull_core::TrackEndOwned>) -> Result<Option<Vec<u8>>, StoreError> {
+        let Some(record) = self.record.clone() else { return Ok(None) };
+        let d = RunDescribeOwned {
+            id: self.run,
+            record,
+            notes: Vec::new(),
+            manifest: Vec::new(),
+            ends,
+        };
+        describe_record(&d, self.owns_clocks).map(Some)
+    }
+
     /// The describe records of the run with `notes` and a manifest naming `chains`: one, or several where the tracks
     /// are many, each with the run's id and record, the notes in the first.
     fn describe_records(
@@ -905,19 +920,14 @@ impl DescribeState {
         let Some(record) = &self.record else { return Ok(out) };
         let mut notes = notes.to_vec();
         let mut emit = |manifest: Vec<ChainEntryOwned>| -> Result<(), StoreError> {
-            let value = RunDescribeOwned {
+            let d = RunDescribeOwned {
                 id: self.run,
                 record: record.clone(),
                 notes: std::mem::take(&mut notes),
                 manifest,
-            }
-            .to_ww_bytes_owned()
-            .map_err(StoreError::Encode)?;
-            let mut item = eventfull_item(RUN_DESCRIBE_PATH, value);
-            if self.owns_clocks {
-                item.ty.wire = Some(eventfull_core::WIRE_OF_OWNED_CLOCKS);
-            }
-            out.push(DescribeOwned::Item(item).to_ww_bytes_owned().map_err(StoreError::Encode)?);
+                ends: Vec::new(),
+            };
+            out.push(describe_record(&d, self.owns_clocks)?);
             Ok(())
         };
         let mut entries: Vec<ChainEntryOwned> = Vec::new();
@@ -964,6 +974,31 @@ fn own_items(record: &RunRecordOwned) -> impl Iterator<Item = &TypedItemOwned> {
 /// The encoded typed item of `declared`, which a chain puts at its close ([Chain::declare](crate::chain::Chain::declare)).
 pub(crate) fn declared_record(declared: &eventfull_core::DeclaredOwned) -> Result<Vec<u8>, StoreError> {
     item_record(DECLARED_PATH, declared.to_ww_bytes_owned().map_err(StoreError::Encode)?)
+}
+
+/// Where a run's describe items say its tracks end, by track and chain; None where two of them say differently.
+type StatedEnds = BTreeMap<(TrackId, ChainRef), Option<eventfull_core::TrackEndOwned>>;
+
+/// The definition that puts describe item `d` of a run, one whose clocks are its own when `owns_clocks`.
+fn describe_record(d: &RunDescribeOwned, owns_clocks: bool) -> Result<Vec<u8>, StoreError> {
+    let mut item = eventfull_item(RUN_DESCRIBE_PATH, d.to_ww_bytes_owned().map_err(StoreError::Encode)?);
+    if owns_clocks {
+        item.ty.wire = Some(eventfull_core::WIRE_OF_OWNED_CLOCKS);
+    }
+    DescribeOwned::Item(item).to_ww_bytes_owned().map_err(StoreError::Encode)
+}
+
+impl Described {
+    /// Where the run's describe items say `track` ends in `chain`, a hint for a reader to hold against the track's
+    /// index; None where they say nothing, or two things.
+    pub fn stated_end(&self, track: TrackId, chain: ChainRef) -> Option<&eventfull_core::TrackEndOwned> {
+        self.ends.as_ref()?.get(&(track, chain))?.as_ref()
+    }
+
+    /// Every [Self::stated_end], by track and chain.
+    pub fn stated_ends(&self) -> impl Iterator<Item = &eventfull_core::TrackEndOwned> {
+        self.ends.iter().flat_map(|ends| ends.values().flatten())
+    }
 }
 
 /// The definitions of a [Declared](eventfull_core::Declared) typed item; None for another item.
@@ -1229,6 +1264,9 @@ pub struct Described {
     shared: SharedClocks,
     /// Whether the run's describe says that the run owns its clocks: none of [Self::shared] is its own then
     owns_clocks: bool,
+    /// Where the run's describe items say its tracks end, by track and chain; None for a track and chain that two of
+    /// them say differently: ignored
+    ends: Option<Box<StatedEnds>>,
     /// Tracks by number.
     pub tracks: BTreeMap<u32, TrackDefOwned>,
     /// The run's id, as its describe holds it.
@@ -1845,6 +1883,17 @@ impl Described {
                 changed |= held.insert(t);
             }
         }
+        // a hint, held against the index by the read that uses it: no change to tell
+        for e in d.ends {
+            match self.ends.get_or_insert_default().entry((e.track, e.chain)) {
+                std::collections::btree_map::Entry::Vacant(v) => _ = v.insert(Some(e)),
+                std::collections::btree_map::Entry::Occupied(mut o) => {
+                    if o.get().as_ref() != Some(&e) {
+                        o.insert(None);
+                    }
+                }
+            }
+        }
         changed
     }
 
@@ -1960,6 +2009,48 @@ mod tests {
         assert!(take(&mut d, &settings(1, 0)), "no longer in the list");
         assert!(!take(&mut d, &settings(2, 249)), "still in it");
         assert_eq!(d.items.last(), Some(&settings(1, 0)));
+    }
+
+    /// The describe item that says where a run's tracks end changes nothing of what a reader holds of the run: no
+    /// reader is told of a change, and the ends are there to ask for.
+    #[test]
+    fn the_describe_item_of_a_runs_ends_tells_no_change() {
+        use eventfull_core::{ChainRef, TrackEndOwned};
+        let record = eventfull_core::RunRecordOwned {
+            producer: eventfull_core::ProducerOwned {
+                id: "maker".into(),
+                version: ww_version::FullVersionOwned::new("maker".into(), ww_version::VersionOwned::new(0, 1, 0)),
+                git_sha: String::new(),
+            },
+            settings: None,
+            inputs: Vec::new(),
+            covers: None,
+            application: None,
+            aliases: Vec::new(),
+            covers_parts: Vec::new(),
+        };
+        let state = DescribeState::new(&record, A, None, Some(eventfull_core::StoreNote::ByModule)).expect("a state");
+        let mut d = Described::of(TrackOwner::Of(A.to_tape()));
+        for record in state.take(Scope::Shared, Seen::default()).expect("taken").items {
+            d.take(&record).expect("taken");
+        }
+        let held = |d: &Described| (d.changes(), d.id, d.run.clone(), d.notes.clone(), d.manifest.clone());
+        let before = held(&d);
+        assert_eq!((before.1, before.3.len()), (Some(A), 1), "the run's describe item was taken");
+        let end = TrackEndOwned {
+            track: TrackId(7),
+            chain: ChainRef::Shared,
+            first_item: 0,
+            end_item: 10,
+            last_tick: Some(9),
+            latest_end: Some(9),
+            stretches: Vec::new(),
+            files: Vec::new(),
+        };
+        let record = state.ends_record(vec![end.clone()]).expect("made").expect("a run with a record");
+        d.take(&record).expect("taken");
+        assert_eq!(held(&d), before);
+        assert_eq!(d.stated_end(TrackId(7), ChainRef::Shared), Some(&end));
     }
 
     /// The typed items of other crates that `state` puts.

@@ -1595,9 +1595,26 @@ checked against the code on 3 Dec 2026.
     256 KiB, 250 MB, with 651 reads that wait. Before it was 1,898 blocks, 497 MB, 1,590 reads.
   - Open: its pieces hold chunks of up to 51 runs of one id, so the stretches gain nothing there: 197 blocks are chunk heads.
     Each opened run opens its stream files whole: 174 blocks. The video lane reads its chunks whole: 259 blocks.
-  - Where: `eventfull_store/src/read/events/mod.rs` (`node_extent`), `read/chunk_list.rs` (`one_number`);
-    `eventfull_view/src/events/cells.rs`.
-  - Tested: `eventfull_store/tests/it/extent.rs`, `shared_stretches.rs`, `src/read/events/extent_tests.rs`;
+  - A run closed whole states where its tracks end, in one more describe item of the run (`RunDescribe::ends`, core wire
+    `w4.21`): each series track's stretches, and the items, ticks and file lengths of its tracks in stream files. Each
+    track's writer notes them as it seals, so the close reads nothing. No entry for a track of more than 64 stretches,
+    one written on after a reopen, a run aborted or recovered, and past 64 KiB a run.
+  - A reader takes a series timeline in the project file from that entry and reads no chunk head. The entry is a hint,
+    read as untrusted: its stretches must follow each other from the first item to the last, and every index entry of the
+    track must lie in one stretch with the first and last tick its grid gives. Else the track is read by its chunks, as
+    a track trimmed or written on since is. A salvaging read never takes it.
+  - No index entry tells a stretch's scale. Each chunk's head is held to it at the chunk's first read; where they differ
+    the entry is let go and no chunk fails for it. Until then a read that opens no chunk shows the stated scale.
+  - The item states the wire older builds read. Tested against 57acb1090 (`w4.20`): it reads files with the item,
+    writes a run, deletes one, compacts, cuts and trims; the new build then shows every run as that build did. The
+    fixture `w4_21_ends` is such a file. That build keeps 326 bytes more a run, at 1,000 runs opened.
+  - Open: a run closed before this states nothing and gains nothing. The entries of tracks in stream files are written
+    and not read yet: each opened run still opens its stream files.
+  - Open: a typed item of a path a build does not know is kept by every open run of the file, so a new item type costs
+    older builds its size times the runs. The ends went into the run's describe item for that.
+  - Where: `eventfull_store/src/read/events/mod.rs` (`node_extent`), `read/chunk_list.rs` (`one_number`),
+    `run_ends.rs`, `read/series_timeline.rs` (`stated_read`); `eventfull_core/src/ends.rs`; `eventfull_view/src/events/cells.rs`.
+  - Tested: `eventfull_store/tests/it/extent.rs`, `shared_stretches.rs`, `run_ends.rs`, `src/read/events/extent_tests.rs`;
     `eventfull_view/tests/it/event_chunks.rs`.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and

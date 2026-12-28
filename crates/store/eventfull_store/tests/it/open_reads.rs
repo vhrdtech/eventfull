@@ -46,7 +46,7 @@ pub(crate) fn add_run(project: &ProjectFile, seed: u64) -> RunId {
 }
 
 /// What `work` read of piece files, reads and bytes. nextest gives each test a process, so they are the test's.
-fn read_by<T>(work: impl FnOnce() -> T) -> (T, ReadTimes) {
+pub(crate) fn read_by<T>(work: impl FnOnce() -> T) -> (T, ReadTimes) {
     let counting = count_read_times(LiveClock::System).expect("no other clock counts");
     let before = ReadTimes::now();
     let made = work();

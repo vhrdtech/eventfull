@@ -160,8 +160,25 @@ pub fn long_run(project: &ProjectFile, seed: u64, values: i32) -> RunId {
     long_run_from(project, seed, values, Tick(0))
 }
 
+/// [long_run] that states no end of its track, as a run an older build wrote (CORE-251).
+pub fn long_run_unstated(project: &ProjectFile, seed: u64, values: i32) -> RunId {
+    let w = long_run_begun(project, seed, values, Tick(0));
+    w.state_ends(Vec::new()).expect("no ends stated");
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("closed");
+    run
+}
+
 /// [long_run], its first sample at `from`.
 fn long_run_from(project: &ProjectFile, seed: u64, values: i32, from: Tick) -> RunId {
+    let w = long_run_begun(project, seed, values, from);
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("closed");
+    run
+}
+
+/// [long_run_from] with every sample pushed, not closed yet.
+fn long_run_begun(project: &ProjectFile, seed: u64, values: i32, from: Tick) -> W<eventfull_store::RunWriter> {
     let mut w = W::begin_in(project, &common::run_record(seed), RunOptions::deterministic()).expect("begun");
     w.chain = eventfull_store::SeriesChain::Shared;
     common::add_clocks(&mut w);
@@ -169,9 +186,7 @@ fn long_run_from(project: &ProjectFile, seed: u64, values: i32, from: Tick) -> R
     // values no codec makes small
     let noise = (0..values).map(|v| v.wrapping_mul(0x9E37_79B1_u32.cast_signed()) ^ i32::try_from(seed).expect("a small seed"));
     w.push_samples(10, &noise.collect::<Vec<_>>()).expect("samples");
-    let run = w.id();
-    w.close(CloseAs::Closed).expect("closed");
-    run
+    w
 }
 
 /// A run with a series in a stream file of its own, on a clock that nothing else of the run counts, still written.
@@ -298,8 +313,8 @@ fn an_opening_opens_no_stream_file() {
     assert_stream_reads(root.path(), runs[0]);
 }
 
-/// Which layer shows where is known from the runs' indexes: asking for a series track reads no chunk of its runs. Its merge
-/// reads the head of each run's first chunk.
+/// Which layer shows where is known from the runs' indexes: asking for a series track reads no chunk of its runs. Nor
+/// does its merge, which takes each run's stretches as the run's close stated them (CORE-251).
 #[test]
 fn a_series_track_is_asked_without_a_chunk_of_its_runs() {
     const RUNS: i64 = 6;
@@ -341,7 +356,12 @@ fn a_series_track_is_asked_without_a_chunk_of_its_runs() {
     assert_eq!(first, (0..RUNS).map(|k| Some(k * apart)).collect::<Vec<_>>());
     assert!(merge.stretches.iter().all(|s| s.samples() == (0..u64::from(VALUES.cast_unsigned()))), "{merge:?}");
     assert!(merge.holes.is_empty(), "{:?}", merge.holes);
-    assert!(files.blocks().len() > opened.len(), "the runs' chunks lie in blocks of their own");
+    assert_eq!(files.blocks().len(), opened.len(), "the merge reads no chunk head");
+    for run in &runs {
+        let chunks = series_chunks(&path, *run);
+        assert!(!chunks.is_empty(), "the run has chunks");
+        assert!(chunks.iter().all(|(_, at)| !files.has_read(*at as u64)), "no chunk of {run:?} was read");
+    }
 }
 
 /// To a reader of the run the project file still holds no stream track: an older build takes such a run up again as
@@ -915,8 +935,14 @@ fn a_series_chunk_that_does_not_read_hides_the_layer_below() {
         let bad = path.with_file_name("bad.wwt");
         let r = eventfull_store::RunReader::open(&bad, above, eventfull_store::ReadMode::Prefix).expect("the run opens");
         let (_, damage) = r.events.series_timeline(id(&voltage())).expect("reads");
-        // the head of a chunk that goes on is read with its samples
-        assert_eq!(damage.len(), usize::from(chunk.grid_start), "chunk {n} is named: {damage:?}");
+        // the timeline is the one the run's close stated: the head of each chunk is read with its samples
+        assert_eq!(damage, [], "chunk {n}");
+        let read = r.events.samples::<i32>(id(&voltage()), None).expect("samples");
+        assert_eq!(
+            read.stopped.map(|d| d.ordinals.map(|o| o.first)),
+            Some(Some(chunk.first_item)),
+            "chunk {n} is named"
+        );
     }
 
     let store = Store::open(&path, StoreOptions { project: never(), ..StoreOptions::deterministic() }).expect("opened");
