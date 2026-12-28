@@ -3,7 +3,7 @@
 //! The runs are deterministic: the same generator with the same parameters writes the same bytes (the same run id).
 //! So each is written once, into a folder under the system's temporary folder named by a [Key]: a hash of the
 //! generator's name, its parameters or its data, [GENERATION] and the crate's version, in a generation folder named
-//! also by the [writer_print]: the bytes of a small run as the store this build links writes it. A change of the
+//! also by the [writer_print]: the bytes of small runs as the store this build links writes them. A change of the
 //! store's format or layout, from eventfull or from ww_tape, so lands in a new folder by itself. A process that finds
 //! the folder opens it; one that does not writes the run into a temporary sibling
 //! and renames it into place, which is atomic: a folder under its final name is always whole, ending with its
@@ -104,11 +104,13 @@ pub fn generation_dir() -> Result<PathBuf, SampleError> {
     Ok(std::env::temp_dir().join(CACHE_DIR).join(name))
 }
 
-/// Items of the run [writer_print] writes: enough for a chunk, a summary and the run's close.
-const PRINT_ITEMS: i64 = 16;
+/// Items of each run [writer_print] writes: enough for a chunk, a summary and the run's close.
+const PRINT_ITEMS: u8 = 16;
 
-/// A [tree_digest] of a small fixed run as the store this build links writes it, taken once per
-/// process: what changes when the store's format or layout does, whichever ww_tape wrote it.
+/// A [tree_digest] of two small fixed runs as the store this build links writes them, taken once per process.
+///
+/// One is of events in the project file, one of samples in a stream file of their own. The digest changes when the
+/// store's format or layout does, whichever ww_tape wrote it.
 pub fn writer_print() -> Result<u64, SampleError> {
     static PRINT: OnceLock<Result<u64, String>> = OnceLock::new();
     PRINT
@@ -117,16 +119,24 @@ pub fn writer_print() -> Result<u64, SampleError> {
         .map_err(|e| SampleError::Io(io::Error::other(format!("writing the store's print run: {e}"))))
 }
 
-/// Writes [writer_print]'s run into a scratch folder and digests it.
+/// Writes [writer_print]'s runs into a scratch folder and digests it.
 fn print_run() -> Result<u64, SampleError> {
     let dir = tempfile::tempdir()?;
-    let items = (0..PRINT_ITEMS).map(|i| crate::Item {
+    let items = (0..i64::from(PRINT_ITEMS)).map(|i| crate::Item {
         start: Tick(i),
         end: Tick(i + 1),
         flags: 0,
         payload: i.to_le_bytes().to_vec(),
     });
-    crate::write_events(dir.path(), &crate::ns_clock()?, "print", items)?;
+    let clock = crate::ns_clock()?;
+    let [events, series] = ["events", "series"].map(|name| dir.path().join(name));
+    fs::create_dir(&events)?;
+    fs::create_dir(&series)?;
+    crate::write_events(&events, &clock, "print", items)?;
+    let values: Vec<f32> = (0..PRINT_ITEMS).map(f32::from).collect();
+    crate::series::write_series(&series, &clock, "print", (1, 1000, crate::series::BASE_SHIFT), |push| {
+        push(Some((Some(0.0), (1, 1))), &values)
+    })?;
     Ok(tree_digest(dir.path())?)
 }
 

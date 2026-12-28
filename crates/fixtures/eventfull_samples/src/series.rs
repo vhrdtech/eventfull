@@ -20,7 +20,7 @@ use crate::cache::Key;
 use crate::{SampleError, ns_clock, record};
 
 /// A level-0 summary node holds 2^this samples; each level up 16 times more.
-const BASE_SHIFT: u8 = 6;
+pub(crate) const BASE_SHIFT: u8 = 6;
 /// Samples pushed at a time when streaming a long run.
 const BLOCK_SAMPLES: usize = 1 << 16;
 
@@ -127,7 +127,7 @@ fn tick_of(clock: &Clock, s: f64) -> Tick {
 /// Writes a finished run of the series track `label` on `clock` into folder `dir`, `channels` per sample at `rate_hz`,
 /// its finest summary nodes 2^`base_shift` samples, from the blocks `fill` gives in order: a block starting a new stretch gives its scale and, after a restart, its start in
 /// seconds; without a start it is a rescale on the same time grid.
-fn write_series<T: Sample + Send + Sync + 'static>(
+pub(crate) fn write_series<T: Sample + Send + Sync + 'static>(
     dir: &Path,
     clock: &Clock,
     label: &str,
