@@ -279,16 +279,17 @@ fn the_state_in_force_has_the_newest_start_not_the_last_write() {
     assert_eq!(at(10), None);
 }
 
-#[test]
-fn a_piece_full_of_puts_is_cut_by_the_run_before_it_writes() {
+/// Write a run into pieces of at most `entries_max` state entries: each chunk is where the run says, and each piece reads
+/// alone.
+#[track_caller]
+fn assert_pieces_read_alone(entries_max: u64) {
     let root = tempfile::tempdir().expect("scratch");
     let mut o = eventfull_store::RunOptions::deterministic();
     o.chunk_items = 1;
     o.window = 0;
     o.embed_bundles = false;
-    // a small piece: states, definitions and the run's typed items fill it within a few rounds; at 48 and less the entries
-    // each cut carries leave no room for the state in force beside them (CORE-258)
-    o.index.state_entries_max = exact_units::Count::new(56);
+    // a small piece: states, definitions and the run's typed items fill it within a few rounds
+    o.index.state_entries_max = exact_units::Count::new(entries_max);
     let mut w = common::start(root.path(), 16, o);
     let rx = common::track(1, 1, "rx", "a", eventfull_core::EventsDef::INSTANTS);
     let state = ww_tape::TrackDefOwned {
@@ -348,6 +349,17 @@ fn a_piece_full_of_puts_is_cut_by_the_run_before_it_writes() {
             "piece {i}: the state"
         );
     }
+}
+
+#[test]
+fn a_piece_full_of_puts_is_cut_by_the_run_before_it_writes() {
+    assert_pieces_read_alone(56);
+}
+
+#[test]
+#[ignore = "CORE-258: a piece whose cut had no room to carry the state in force says that it has none, and that nothing is lost"]
+fn a_piece_without_room_for_the_state_in_force_reads_alone() {
+    assert_pieces_read_alone(48);
 }
 
 #[test]

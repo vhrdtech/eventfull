@@ -35,10 +35,23 @@ pub const RUN_READERS_MAX: usize = 256;
 pub(crate) enum Need {
     /// What its definitions say: a stream track is told by the project file where that tells it whole.
     Said,
-    /// The items of one track.
+    /// The items of one track, of a timeline that goes on to others: every file of the run is opened.
     Track(TrackId),
+    /// The items of one track alone: its stream file is opened, and of the others those the project file tells too little of.
+    Alone(TrackId),
     /// Every file of it.
     All,
+}
+
+impl Need {
+    /// How far a run is to be opened for both.
+    pub(crate) fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Said, need) | (need, Self::Said) => need,
+            (a, b) if a == b => a,
+            _ => Self::All,
+        }
+    }
 }
 
 /// A run's files opened, with each track's chunks in order of first tick.
@@ -87,7 +100,7 @@ impl RunIndex {
     pub(crate) fn serves(&self, need: Need) -> bool {
         match need {
             Need::Said => true,
-            Need::Track(track) => !self.reader.unopened.contains(&track),
+            Need::Track(track) | Need::Alone(track) => !self.reader.unopened.contains(&track),
             Need::All => self.reader.unopened.is_empty(),
         }
     }

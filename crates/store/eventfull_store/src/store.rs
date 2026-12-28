@@ -311,6 +311,17 @@ impl core::fmt::Debug for Store {
     }
 }
 
+/// What [Store::stream_chunks] finds of a track.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamChunks {
+    /// Its chunks in its stream file.
+    Listed(Vec<crate::ChunkRef>),
+    /// It is in the project file, with no stream file of its own.
+    InProject,
+    /// The run has no stream file of it that reads, as one that was cut before the track's definition.
+    NoFile,
+}
+
 impl Store {
     /// Open the project file at `path` to write, made when missing: its entries read, every run it holds known.
     /// Refused while another writer holds the file, and over files that are not the file system's
@@ -1370,6 +1381,22 @@ impl Store {
         let reader = &index.reader;
         let end = reader.events.described().stated_end(track, eventfull_core::ChainRef::Stream(track));
         Ok(end.filter(|end| reader.as_stated.contains(&track) && end.first_item < end.end_item).cloned())
+    }
+
+    /// The sealed chunks of track `track` of closed run `run` in the track's stream file, by first item. The run opened is
+    /// shared with the timelines and kept as they keep it, and of its stream files this one alone is opened where the
+    /// project file tells enough of the others. Refused as [Self::read_run] refuses.
+    pub fn stream_chunks(&self, run: RunId, track: TrackId) -> Result<StreamChunks, StoreError> {
+        if !self.inner.lock_runs().contains_key(&run) {
+            return Err(StoreError::Runs(crate::RunRefused::NotFound { run }));
+        }
+        let index = self.inner.run_index_for(run, Need::Alone(track))?;
+        let reader = &index.reader;
+        if let Some(chain) = reader.streams.get(&track) {
+            return Ok(StreamChunks::Listed(chain.chunks(track)?.iter().copied().collect()));
+        }
+        let is_shared = reader.events.described().track_by_id(track).is_some();
+        Ok(if is_shared { StreamChunks::InProject } else { StreamChunks::NoFile })
     }
 
     /// The digest of track `track` of run `run` ([RunReader::track_digest]): what proves two runs, of this project or

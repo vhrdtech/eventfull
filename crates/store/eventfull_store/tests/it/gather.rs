@@ -23,7 +23,7 @@ use crate::open_reads::add_run;
 use crate::series::{id, voltage};
 
 /// Bytes of the blocks a window on another PC keeps of a file.
-const BLOCK_BYTES: u64 = 256 << 10;
+pub const BLOCK_BYTES: u64 = 256 << 10;
 const DATA: &str = "data/gain";
 
 /// Options whose close gathers whatever it gains.

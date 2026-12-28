@@ -243,12 +243,13 @@ fn verdicts_are_shared_by_the_opens_of_one_file_and_by_no_other_files() {
     assert!(!Arc::ptr_eq(a.verdicts(), here.verdicts()), "the inode is the same, the volume is not");
 }
 
-/// The sources that name the file system themselves, from the crate's `src`: the seam and those that write.
-const NAME_THE_FILE_SYSTEM: [&str; 17] = [
+/// The sources that name the file system themselves, from the crate's `src`: the seam, its files with their reads noted, and those that write.
+const NAME_THE_FILE_SYSTEM: [&str; 18] = [
     "attach.rs",
     "chain.rs",
     "contain.rs",
     "files/mod.rs",
+    "files/noted.rs",
     "head.rs",
     "held_open.rs",
     "join.rs",

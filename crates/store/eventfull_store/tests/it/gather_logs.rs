@@ -139,6 +139,28 @@ fn items_a_closed_run_has_in_its_log_alone_outlast_a_gather() {
     assert_whole(&unread(&path, "compacted.wwt"), run, &want, "a compact");
 }
 
+/// An opening from the newest piece leaves the index pages of an older piece's log unread, as it does the log (CORE-254).
+#[test]
+fn the_index_of_an_older_log_is_left_unread() {
+    /// Each a block of the log and an entry of the index, whose pages take over 1 MB
+    const LOGGED: i64 = 60_000;
+    let root = tempfile::tempdir().expect("scratch");
+    let project = common::project_with(root.path(), never());
+    let clock = Arc::new(AtomicU64::new(0));
+    let mut w = begin_logged(&project, 1, &clock, 4096);
+    push(&mut w, &clock, 0..LOGGED);
+    w.close(CloseAs::Closed).expect("closed");
+    project.close().expect("closed");
+    let path = common::project_path(root.path());
+    assert_eq!(ProjectFile::gather_at(&path, always()).expect("gathered"), Gathered::Done);
+    let files = Arc::new(Counted::default());
+    let options = StoreOptions { files: files.clone(), ..StoreOptions::deterministic() };
+    let store = Store::open_read(&unread(&path, "gathered.wwt"), options, Follow::OnRefresh).expect("a store");
+    assert!(store.follow_damage().is_empty(), "{:?}", store.follow_damage());
+    let blocks = files.blocks();
+    assert!(blocks.len() <= 4, "{} blocks of 256 KiB: {blocks:?}", blocks.len());
+}
+
 /// A cut by hand proves nothing of the runs' logs, nor does a file gathered before the proof was written.
 #[test]
 fn items_a_closed_run_has_in_its_log_alone_outlast_a_cut() {

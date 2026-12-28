@@ -1683,6 +1683,15 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/project/together.rs`, `project/gather.rs`, `read/mod.rs` (`one_per_first_item`,
     `other_block`), `read/check.rs` (`Copy::Other`).
   - Tested: `eventfull_store/tests/it/together.rs`, `src/read/paged_dir.rs`; `eventfull_packets/tests/it/together.rs`.
+- ✅ **CORE-253 reads-of-an-opening**
+  - `ef reads PROJECT [--run RUN] [--block KIB]` opens the project, lists its tracks, opens one run, the one begun last without
+    `--run`. It tells the blocks and bytes each step reads first: in the project file, in how many files beside it.
+  - Then what they hold, by step, file and piece: whose bytes (a track, definitions, state, entries and logs, the index) and what they
+    are (chunk, summary, records). A block with several kinds counts in the row of each. `--all` lists every row, `--json` for a program.
+  - `NotedFiles` is the file system as the files of a store, which notes the bytes read. A mapped tape is not noted.
+  - What a program reads to draw lanes is not counted. A project in a folder of pieces is refused.
+  - Where: `eventfull_store/src/files/noted.rs`, `eventfull_query/src/reads.rs`, `eventfull_project_cli/src/reads.rs`.
+  - Tested: `eventfull_project_cli/tests/it/asks.rs`.
 - 🚧 **CORE-254 opening-without-stream-files**
   - The record of a run, its notes, its tracks and their clocks are read in the project file. The catalogue of all tracks opened every
     stream file for them: on a made project of 12 runs 25 files, 29 blocks of 256 KiB; now the 4 of an aborted run and of an older build's.
@@ -1695,6 +1704,12 @@ checked against the code on 3 Dec 2026.
   - Reading a track opens every stream file of its run. A run open for its definitions is opened further by the files left alone, nothing
     else read again, and counts as one opening (CORE-250). Until then its lane says that it is being opened, never that it has no data.
   - A run that fails to open further keeps what its definitions say; its lane is told once that the run does not read.
+  - `Store::stream_chunks` lists a stream track's chunks with its own file opened alone, through the run the timelines share, however
+    many tracks are asked for. A packet track is listed so. A timeline's first read of a track opens every stream file of its run.
+  - Of a piece before the newest an opening leaves the index pages of entries and live logs unread, as it does the blocks they list.
+    Damage in such a page shows once the whole index is read. A made log of 60 000 blocks: an opening reads at most 4 blocks, before 30.
+  - A gather that is due writes the clock map tracks of all runs it looks at together, where an opening saves 4 blocks or more by it.
+    None runs for them alone. Both places of a chunk are read when one fails (CORE-252).
   - A long file says each definition again and again. By the index an open reads the last of equal copies alone, and every definition that
     took the place of another. A made stream file of 8 MB opens with 3 blocks, before 5.
   - Damage in another copy is no longer told by an open. A verify of the run's chains (`ChainReader::verify_pieces`) finds it, and
@@ -1708,7 +1723,8 @@ checked against the code on 3 Dec 2026.
   - A closed run lists its tracks in the order they were added, whatever file holds each: the same open for its definitions, opened
     further or whole, reopened, and after a gather. Since CORE-254 those in stream files came last, or first once the run was open whole.
   - A track in a stream file is defined in the project file as it is added, no longer at the close (CORE-248), so its number there lies
-    between those of the tracks before and after it. No saved type changed.
+    between those of the tracks before and after it, also where its clock is linked to the others only later. One the project's
+    writer refused then is tried again at the close and listed after the others. No saved type changed.
   - A file of an older build does not say it: its stream tracks come after the others, in the order of the numbers in their files. A
     gather and a reopen write that order down. So do memory-only tracks, which no file has.
   - A reopened run gives its tracks those numbers, so the number after the highest is free. The stream file keeps its own.
@@ -1718,8 +1734,8 @@ checked against the code on 3 Dec 2026.
 - 🐛 **CORE-258 state-not-carried-said-whole**
   - `ChainReader::state_at` over one piece read alone gives no item and `whole: true` where the cut before it had no room to carry
     the track's state. The piece's head says so (`TrackStart::not_carried`), which the store does not read.
-  - Trigger: `state_entries_max` of 48 entries or fewer in `chains::a_piece_full_of_puts_is_cut_by_the_run_before_it_writes`; the
-    default is 4 Mi. A read of the whole project gives the right state.
+  - Trigger: a `state_entries_max` of 48 entries in the ignored test `chains::a_piece_without_room_for_the_state_in_force_reads_alone`;
+    the default is 4 Mi. A read of the whole project gives the right state.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

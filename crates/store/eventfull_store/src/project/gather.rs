@@ -298,7 +298,7 @@ fn events_tracks<'a>(records: impl Iterator<Item = &'a Vec<u8>>, runs: &[RunId])
     let defined = records.flat_map(|record| crate::describe::tracks_defined(record));
     let of_runs = defined.filter(|d| !d.series && !d.entry);
     of_runs
-        .filter_map(|d| Some((d.number, RunId::from_tape(&ww_tape::OwnerId(d.owner)).filter(|run| runs.contains(run))?)))
+        .filter_map(|d| Some((d.number, (RunId::from_tape(&ww_tape::OwnerId(d.owner)).filter(|run| runs.contains(run))?, d.map))))
         .collect()
 }
 
@@ -432,7 +432,7 @@ impl ProjectInner {
             mux.flush().map_err(StoreError::Mux)?;
             let file = self.open_files().get(path)?;
             let found = together::find(&file, (&tracks, &scattered_of), &bounds, limits, Some(mux.watch().get().piece))?;
-            if !found.is_empty() {
+            if !found.numbers().is_empty() {
                 in_force.put_for(mux, &found.numbers())?;
             }
             written = found.put(&file, mux)?;

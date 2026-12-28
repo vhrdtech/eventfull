@@ -33,6 +33,7 @@ It only reads: no lock is taken and no byte changed, also while another program 
 | `search` | the items, or stretches of samples, past a level, equal to a value or with a text |
 | `compare` | two tracks, runs or ranges: what is equal, what one lacks, how far they are apart |
 | `check` | whether the state holds every call the entries make |
+| `reads` | what an opening of the project reads: blocks and bytes by step, and what they hold |
 | `mcp` | the same questions for an agent, on stdin and stdout |
 
 - A track is named by its name or the first digits of its id, a run by the first digits of its id.

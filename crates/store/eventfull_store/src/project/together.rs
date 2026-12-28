@@ -6,6 +6,9 @@
 //! run again, one after another, in a piece of their own before the piece it gathers in. Each is the block as it
 //! was, under the writer's next block number: its index entry says all the first one says, at another place.
 //!
+//! The clock map tracks of all the runs count as one: an opening reads each, a chunk or two in a block of its own. A gather
+//! that is due writes them together where that saves [MAPS_GAIN_MIN] blocks; none runs for them alone (CORE-254).
+//!
 //! Nothing else is saved. A reader takes the later of two such entries of one first item
 //! ([one_per_first_item](crate::read::one_per_first_item)) and the first one where the later doesn't read; a build that
 //! knows nothing of this takes the first, as it does of any chunk met twice. So a track half written again after a
@@ -27,13 +30,18 @@ use crate::sources::PieceFile;
 /// Bytes a window on another PC fetches at once (CORE-247): what a track's spread is counted in.
 pub(super) const FETCH_BLOCK_BYTES: u64 = 256 << 10;
 
-/// An events track of a closed run, by its number: whose it is.
-pub(super) type Tracks = BTreeMap<u32, RunId>;
+/// Fewest blocks an opening must save by the clock map tracks lying together: their piece costs it one or two.
+const MAPS_GAIN_MIN: u64 = 4;
+
+/// An events track of a closed run, by its number: whose it is, and whether it is a clock map track.
+pub(super) type Tracks = BTreeMap<u32, (RunId, bool)>;
 
 /// The scattered tracks a gather writes together, as [find] found them.
 #[derive(Debug, Default)]
 pub(super) struct Scattered {
     tracks: Vec<Track>,
+    /// The clock map tracks, none scattered by itself, where they are worth writing with the others
+    maps: Vec<Track>,
     /// The runs whose tracks were all looked at
     pub(super) looked: Vec<RunId>,
     /// Bytes of index pages read
@@ -64,13 +72,28 @@ fn spread(chunks: &[ChunkRef]) -> (u64, u64) {
 
 impl Track {
     /// `chunks` of track `number`, found in any order, when they lie scattered by `options`.
-    fn of(number: u32, mut chunks: Vec<ChunkRef>, options: &GatherOptions) -> Option<Self> {
-        chunks.sort_by_key(|c| (c.first_item, c.piece, c.offset));
-        one_per_first_item(&mut chunks, drop);
-        let (blocks, bytes) = spread(&chunks);
+    fn of(number: u32, chunks: &[ChunkRef], options: &GatherOptions) -> Option<Self> {
+        let (blocks, bytes) = spread(chunks);
         let together = bytes.div_ceil(FETCH_BLOCK_BYTES);
         let scattered = options.scatter_min >= 2 && blocks >= together.saturating_mul(u64::from(options.scatter_min));
-        (scattered && bytes <= options.together_track_max.get()).then(|| Self { number, chunks, bytes, gain: blocks - together })
+        (scattered && bytes <= options.together_track_max.get()).then(|| Self {
+            number,
+            chunks: chunks.to_vec(),
+            bytes,
+            gain: blocks - together,
+        })
+    }
+
+    /// The clock map tracks `maps`, by number, where an opening saves [MAPS_GAIN_MIN] blocks once they lie together, else none.
+    fn of_maps(maps: Vec<(u32, Vec<ChunkRef>)>, options: &GatherOptions) -> Vec<Self> {
+        let all: Vec<ChunkRef> = maps.iter().flat_map(|(_, chunks)| chunks.iter().copied()).collect();
+        let (blocks, bytes) = spread(&all);
+        let gain = blocks.saturating_sub(bytes.div_ceil(FETCH_BLOCK_BYTES));
+        if gain < MAPS_GAIN_MIN || bytes > options.together_track_max.get() {
+            return Vec::new();
+        }
+        let track = |(number, chunks): (u32, Vec<ChunkRef>)| Self { number, bytes: spread(&chunks).1, chunks, gain: 0 };
+        maps.into_iter().map(track).collect()
     }
 }
 
@@ -135,12 +158,13 @@ pub(super) fn find(
         }
     }
     let (mut chunks_bytes, mut any) = (0_u64, false);
+    let mut maps = Vec::new();
     for run in runs {
         // the first run with a scattered track is taken whatever it costs, so that each gather gets on
         if any && found.read.saturating_add(chunks_bytes) > bytes_max {
             break;
         }
-        for (number, _) in tracks.iter().filter(|(_, of)| *of == run) {
+        for (number, (_, is_map)) in tracks.iter().filter(|(_, (of, _))| of == run) {
             let Some(l) = listed.remove(number) else { continue };
             let mut chunks = l.mixed;
             for (piece, page) in &l.pages {
@@ -150,10 +174,14 @@ pub(super) fn find(
                     chunks.extend(entries.iter().filter(|e| e.number == *number).map(|e| chunk_ref(*piece, start, e)));
                 }
             }
-            if let Some(track) = Track::of(*number, chunks, options) {
+            chunks.sort_by_key(|c| (c.first_item, c.piece, c.offset));
+            one_per_first_item(&mut chunks, drop);
+            if let Some(track) = Track::of(*number, &chunks, options) {
                 any = true;
                 chunks_bytes = chunks_bytes.saturating_add(track.bytes);
                 found.tracks.push(track);
+            } else if *is_map {
+                maps.push((*number, chunks));
             }
         }
         found.looked.push(*run);
@@ -169,13 +197,16 @@ pub(super) fn find(
     });
     // a track with a chunk that doesn't read stays as it lies: a gather that runs for it alone would write nothing
     let mut unread = None;
-    found.tracks.retain(|t| match read_blocks(file, &t.chunks) {
+    let mut reads = |t: &Track| match read_blocks(file, &t.chunks) {
         Ok(blocks) => blocks.is_some(),
         Err(e) => {
             unread.get_or_insert(e);
             false
         }
-    });
+    };
+    found.tracks.retain(&mut reads);
+    found.maps = Track::of_maps(maps, options);
+    found.maps.retain(&mut reads);
     unread.map_or(Ok(found), Err)
 }
 
@@ -196,10 +227,10 @@ fn entries_of(t: &TapeReader<&PieceFile>, piece: usize, page: &IndexPage) -> Res
 impl Scattered {
     /// The numbers of the tracks to be written.
     pub(super) fn numbers(&self) -> BTreeSet<u32> {
-        self.tracks.iter().map(|t| t.number).collect()
+        self.tracks.iter().chain(&self.maps).map(|t| t.number).collect()
     }
 
-    /// Whether no track is to be written.
+    /// Whether no track is scattered by itself, so that no gather runs for them.
     pub(super) fn is_empty(&self) -> bool {
         self.tracks.is_empty()
     }
@@ -212,7 +243,7 @@ impl Scattered {
         let session = SessionTag::from_u32(0);
         let mut seq = 0_u64;
         let _hold = file.hold();
-        for track in &self.tracks {
+        for track in self.tracks.iter().chain(&self.maps) {
             let Some(blocks) = read_blocks(file, &track.chunks)? else {
                 continue;
             };
