@@ -326,7 +326,8 @@ checked against the code on 3 Dec 2026.
   - Keeps the last N bytes of a memory project (`MemoryBound`); dropped stretches recorded (`Dropped`) and drawn.
   - Where: `eventfull_store/src/project/memory.rs`, `live.rs`; pruning CORE-133, compaction CORE-134.
   - Tested: `tests/it/memory.rs`, `gaps.rs`, `prune.rs`, `compact.rs`; eventfull_view `tests/it/dropped.rs`.
-  - Open: a bound by time; retention in a project file; the trigger window (CORE-43); capture ranges (TL-26).
+  - A run in memory keeps its last minutes by a call after each write (CORE-255).
+  - Open: a bound by time in a project of several runs; retention in a project file; the trigger window (CORE-43); capture ranges (TL-26).
 - 🚧 **CORE-57 severity-model**
   - A track's `FlagTable` (eventfull_view `events/mod.rs`) names flag bits with a `Severity` (`Normal`, `Warning`,
     `Error`).
@@ -1619,6 +1620,14 @@ checked against the code on 3 Dec 2026.
     `run_ends.rs`, `read/series_timeline.rs` (`stated_read`); `eventfull_core/src/ends.rs`; `eventfull_view/src/events/cells.rs`.
   - Tested: `eventfull_store/tests/it/extent.rs`, `shared_stretches.rs`, `run_ends.rs`, `src/read/events/extent_tests.rs`;
     `eventfull_view/tests/it/event_chunks.rs`.
+- ✅ **CORE-255 drop-before-a-tick**
+  - `Store::drop_before` drops what the oldest pieces of a memory store hold of a run before a tick, whatever room the
+    bound leaves: a run that keeps the last minutes of a stream. Whole pieces go; one with an item of another run stops it.
+  - `SealedChunk` reads one sealed chunk of an events track whole and lends its items' bytes (`ItemBytes`): held apart from
+    the piece, they outlive its drop. A chunk dropped before is `StoreError::NoLongerHeld`.
+  - Where: `eventfull_store/src/spill.rs`, `project/memory.rs` (`Ring::drop_front`), `sealed_chunk.rs`.
+  - Tested: `eventfull_store/tests/it/memory_bound.rs` (`what_is_before_a_tick_goes_on_request`,
+    `a_chunk_taken_outlives_its_piece`).
 - ✅ **CORE-252 small-tracks-together**
   - A track written live leaves a small chunk at every seal, each at another place of the project file. A whole read of
     it over a block cache then fetches a block for nearly each chunk: 2,859 blocks of 256 KiB for 631 kB of one track.
