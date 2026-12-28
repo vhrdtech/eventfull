@@ -4127,7 +4127,7 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/heatmap/range.rs` (`RangeFold::shown`).
   - Tested: `eventfull_view/tests/it/heatmap_levels.rs` `a_growing_grids_colours_do_not_jump`.
 - 🐛 **TL-383 range-reads-whole-track**
-  - A series lane's value range sometimes reads every sample of its track on the thread that draws: seen in 3 of 30 first
+  - A series lane's value range sometimes reads every sample of its track on the thread that draws: seen in 6 of 44 first
     frames on a loaded PC, never on an idle one. One such frame read 2,240 blocks (196 MB) of a 1 GiB project and took 2.5 s.
   - The read is `stretch_extent`'s raw pieces under `SeriesTrack::take`: taken where the track's summary levels come back
     empty, though the same track has them in the other runs.
