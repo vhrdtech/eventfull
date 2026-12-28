@@ -3,6 +3,7 @@
 mod cut;
 mod events;
 mod live;
+mod lock;
 mod marks;
 mod media;
 mod overlay;
@@ -14,6 +15,7 @@ mod ruler;
 mod scale;
 mod series;
 mod snapshots;
+mod trace;
 mod view_model;
 mod viewer;
 mod window;
