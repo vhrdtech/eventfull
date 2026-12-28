@@ -1276,7 +1276,13 @@ pub struct Described {
     /// Where the run's describe items say its tracks end, by track and chain; None for a track and chain that two of
     /// them say differently: ignored
     ends: Option<Box<StatedEnds>>,
-    /// Tracks by number.
+    /// Tracks by number. A closed run lists them in the order they were added in, whatever file holds each: the same
+    /// numbers however far the run is open, and those its writer has once the run is reopened, so that the number after
+    /// the highest is free there. While this process writes the run, they are the producer's numbers.
+    ///
+    /// Where the file does not say when a track with a stream file of its own was added (written by an older build), it
+    /// comes after those the file says it of, in the order of the numbers the stream files give. A gather, a close or a
+    /// reopen that writes the order down keeps it; the numbers themselves may change then.
     pub tracks: BTreeMap<u32, TrackDefOwned>,
     /// The run's id, as its describe holds it.
     pub id: Option<RunId>,

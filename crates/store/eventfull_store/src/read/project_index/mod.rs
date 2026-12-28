@@ -494,7 +494,8 @@ impl ProjectIndex {
     pub(crate) fn take_beside(&self, d: &mut Described, run: RunId) -> Option<()> {
         let told = self.beside(run)?;
         for track in streams_of(d) {
-            crate::parts::take_stream_def(d, track, &told).ok()?;
+            let number = told.track_by_id(track).map(|def| def.number.get());
+            crate::parts::take_stream_def(d, track, (&told, number)).ok()?;
         }
         Some(())
     }
@@ -525,9 +526,21 @@ impl ProjectIndex {
         Some(d)
     }
 
-    /// The tracks of `owner` that the file's definitions leave a reader of them, a number that changes hands or is defined
-    /// again taken as [Described::take] and [Described::pass] take it.
+    /// The number the project file gives each track of run `run` that has a stream file of its own and is defined beside
+    /// ([stream_tracks](crate::project::stream_tracks)).
+    pub(crate) fn stream_numbers(&self, run: RunId) -> crate::parts::StreamNumbers {
+        let held = self.numbers_of(crate::project::stream_tracks::owner_of(run));
+        held.into_iter().map(|(number, track)| (track, number)).collect()
+    }
+
+    /// The tracks of `owner` that the file's definitions leave a reader of them.
     fn tracks_of(&self, owner: OwnerId) -> BTreeSet<TrackId> {
+        self.numbers_of(owner).into_values().collect()
+    }
+
+    /// The tracks of `owner` that the file's definitions leave a reader of them, by number: one that changes hands or is
+    /// defined again taken as [Described::take] and [Described::pass] take it.
+    fn numbers_of(&self, owner: OwnerId) -> BTreeMap<u32, TrackId> {
         let mut held = BTreeMap::new();
         for (info, f) in self.infos.iter().zip(&self.pieces).filter_map(|(i, f)| Some((i, f.as_ref()?))) {
             let own = f.definitions.of.get(&owner.0).map_or(&[][..], Vec::as_slice);
@@ -542,7 +555,7 @@ impl ProjectIndex {
                 }
             }
         }
-        held.into_values().collect()
+        held
     }
 
     /// What finding the pieces passed over.

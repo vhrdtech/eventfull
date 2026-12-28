@@ -1704,6 +1704,22 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/read/mod.rs` (`OpenStreams`), `read/further.rs`, `read/known.rs`, `parts.rs` (`Need`), `opener.rs`,
     `store.rs` (`stated_end`, `open_further`).
   - Tested: `eventfull_store/tests/it/opening_blocks.rs`; over a link in `eventfull_timeline/tests/ui/remote.rs`.
+- ✅ **CORE-257 tracks-in-the-order-added**
+  - A closed run lists its tracks in the order they were added, whatever file holds each: the same open for its definitions, opened
+    further or whole, reopened, and after a gather. Since CORE-254 those in stream files came last, or first once the run was open whole.
+  - A track in a stream file is defined in the project file as it is added, no longer at the close (CORE-248), so its number there lies
+    between those of the tracks before and after it. No saved type changed.
+  - A file of an older build does not say it: its stream tracks come after the others, in the order of the numbers in their files. A
+    gather and a reopen write that order down. So do memory-only tracks, which no file has.
+  - A reopened run gives its tracks those numbers, so the number after the highest is free. The stream file keeps its own.
+    A stream track and one in the project file with the same number refused the reopen before.
+  - Where: `eventfull_store/src/parts.rs` (`take_stream_defs`), `project/run.rs` (`define_streams`), `project/resume.rs`, `chain.rs`.
+  - Tested: `eventfull_store/tests/it/track_order.rs`.
+- 🐛 **CORE-258 state-not-carried-said-whole**
+  - `ChainReader::state_at` over one piece read alone gives no item and `whole: true` where the cut before it had no room to carry
+    the track's state. The piece's head says so (`TrackStart::not_carried`), which the store does not read.
+  - Trigger: `state_entries_max` of 48 entries or fewer in `chains::a_piece_full_of_puts_is_cut_by_the_run_before_it_writes`; the
+    default is 4 Mi. A read of the whole project gives the right state.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

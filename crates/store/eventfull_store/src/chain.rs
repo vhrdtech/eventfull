@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use eventfull_core::RunId;
 use shrink_wrap::prelude::*;
 use ww_tape::{
-    ChainOptions, ClockRef, CloseReason, Closed, Definitions, Describe, DescribeError, HEAD_ENTRIES, Layout, PieceChain, TrackNum,
-    WriterOptions,
+    ChainOptions, ClockRef, CloseReason, Closed, Definitions, Describe, DescribeError, DescribeOwned, HEAD_ENTRIES, Layout, PieceChain,
+    TrackNum, WriterOptions,
 };
 
 use crate::describe::{DescribeState, Scope, Seen};
@@ -28,6 +28,9 @@ const PUTS_MARGIN: usize = 4;
 /// One chain of tape pieces: the piece being written and those before it, and the definitions they need.
 pub(crate) struct Chain {
     pub(crate) scope: Scope,
+    /// The number the chain's files give its one track: the run's own of a chain begun, the files' own of one taken again,
+    /// whose run may number the track otherwise
+    track: TrackNum,
     /// None once the chain ended
     pieces: Option<PieceChain<RunTapes>>,
     /// The definitions of the run this chain's files need, given with every write
@@ -99,9 +102,10 @@ fn map_clocks(def: &[u8]) -> Option<(u32, u32)> {
 }
 
 impl Chain {
-    fn with(scope: Scope, pieces: Option<PieceChain<RunTapes>>, options: &RunOptions) -> Self {
+    fn with((scope, track): (Scope, TrackNum), pieces: Option<PieceChain<RunTapes>>, options: &RunOptions) -> Self {
         Self {
             scope,
+            track,
             pieces,
             defs: Definitions::new(),
             waiting: Vec::new(),
@@ -118,7 +122,7 @@ impl Chain {
     /// ids and session tag.
     pub(crate) fn create_stream(
         (path, marks): (&Path, Marks),
-        (scope, producer): (Scope, &str),
+        (scope, track, producer): (Scope, TrackNum, &str),
         id: RunId,
         number: u64,
         options: &RunOptions,
@@ -128,14 +132,14 @@ impl Chain {
         }
         let tapes = RunTapes::file(path, marks);
         let pieces = PieceChain::create_on(tapes, id.to_tape(), number, &[], chain_options(scope, options, producer))?;
-        Ok(Self::with(scope, Some(pieces), options))
+        Ok(Self::with((scope, track), Some(pieces), options))
     }
 
     /// Start the memory chain of series track `number` of run `id` in `tapes`, a memory tape per piece, its pieces
     /// named for `producer` and cut at `piece_bytes` at most: the track id is the chain's number, as a stream file's.
     pub(crate) fn create_memory(
         (tapes, marks): (ww_tape::sink::MemPieces, Marks),
-        (scope, producer): (Scope, &str),
+        (scope, track, producer): (Scope, TrackNum, &str),
         (id, number): (RunId, u64),
         options: &RunOptions,
         piece_bytes: u64,
@@ -147,21 +151,26 @@ impl Chain {
         let bytes = chain.cut.bytes.get();
         chain.cut.bytes = exact_units::Bytes::new(if bytes == 0 { piece_bytes } else { bytes.min(piece_bytes) });
         let pieces = PieceChain::create_on(RunTapes::Memory(crate::sink::MemTapes::new(tapes, marks)), id.to_tape(), number, &[], chain)?;
-        Ok(Self::with(scope, Some(pieces), options))
+        Ok(Self::with((scope, track), Some(pieces), options))
     }
 
     /// Take the stream file at `path` of series track `number` of run `id` again, its writer stopped without closing
     /// it: its last piece resumed after its last whole block ([PieceChain::resume_on]).
     pub(crate) fn resume_stream(
         (path, marks): (&Path, Marks),
-        (scope, producer): (Scope, &str),
+        (scope, track, producer): (Scope, TrackNum, &str),
         id: RunId,
         number: u64,
         options: &RunOptions,
     ) -> Result<Self, StoreError> {
         let tapes = RunTapes::file(path, marks);
         let (pieces, _) = PieceChain::resume_on(tapes, id.to_tape(), number, chain_options(scope, options, producer))?;
-        Ok(Self::with(scope, Some(pieces), options))
+        Ok(Self::with((scope, track), Some(pieces), options))
+    }
+
+    /// The number the chain's files give its track: its chunks and summaries are written under it.
+    pub(crate) fn track(&self) -> TrackNum {
+        self.track
     }
 
     /// The piece being written, with the definitions the chain holds.
@@ -225,7 +234,8 @@ impl Chain {
     /// piece without the run's typed items, all of them.
     pub(crate) fn sync(&mut self, describe: &DescribeState) -> Result<(), StoreError> {
         if self.seen != describe.seen() {
-            let taken = describe.take(self.scope, self.seen)?;
+            let mut taken = describe.take(self.scope, self.seen)?;
+            self.number_track(&mut taken.defs)?;
             self.hold(taken.defs)?;
             self.items.extend(taken.items);
             self.seen = describe.seen();
@@ -246,6 +256,22 @@ impl Chain {
             w.put_item(&self.defs, &item)?;
         }
         self.items_in = Some(seq);
+        Ok(())
+    }
+
+    /// Give the chain's one track, where `defs` define it, its number in the chain's files.
+    fn number_track(&self, defs: &mut [Vec<u8>]) -> Result<(), StoreError> {
+        if let Scope::Stream(n) | Scope::Memory(n) = self.scope
+            && n == self.track.get()
+        {
+            return Ok(());
+        }
+        for bytes in defs {
+            if let DescribeOwned::Track(mut def) = DescribeOwned::from_ww_bytes_owned(bytes).map_err(StoreError::Encode)? {
+                def.number = self.track;
+                *bytes = DescribeOwned::Track(def).to_ww_bytes_owned().map_err(StoreError::Encode)?;
+            }
+        }
         Ok(())
     }
 

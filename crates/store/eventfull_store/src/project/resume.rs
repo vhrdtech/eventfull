@@ -180,8 +180,8 @@ pub(crate) fn reopen(
                 let own_stream = stream.is_some();
                 let (next_item, final_last) = (sealed.items(), sealed.last_tick());
                 let live = shared.live.add_track_sealed(def.clone(), kind, track, clock_key(&shared, def), rules, sealed);
-                let out = if let Some((_, path)) = stream {
-                    let scope = (Scope::Stream(number), shared.producer());
+                let out = if let Some((read, path)) = stream {
+                    let scope = (Scope::Stream(number), number_in(read, track)?, shared.producer());
                     let mut chain = Chain::resume_stream((&path, shared.marks()), scope, id, track.0, &shared.options)?;
                     chain.sync(&shared.core().describe)?;
                     let fields = match events_sends(&shared, def) {
@@ -225,9 +225,9 @@ pub(crate) fn reopen(
                     Some(chain) => series_last(chain, track)?,
                     None => series_last(&reader.events, track)?,
                 };
-                let place = if let (Some(_), Some(files)) = (stream, &files) {
+                let place = if let (Some(read), Some(files)) = (stream, &files) {
                     let path = crate::layout::stream_file(files, id, track);
-                    let scope = (Scope::Stream(number), shared.producer());
+                    let scope = (Scope::Stream(number), number_in(read, track)?, shared.producer());
                     let mut chain = Chain::resume_stream((&path, shared.marks()), scope, id, track.0, &shared.options)?;
                     chain.sync(&shared.core().describe)?;
                     Retaken::Own(Box::new(chain))
@@ -278,14 +278,13 @@ fn take(
     let Some(record) = d.run.clone() else {
         return Ok(None);
     };
-    // each track's clock number is its own chain's: a stream file numbers the clocks it holds from 1
+    // under the numbers a reader of the closed run lists them, in that order: those of the project file
+    let whole = crate::parts::described_of(&reader)?;
     let mut producer = Vec::new();
-    for chain in std::iter::once(d).chain(reader.streams.values().map(|c| c.described())) {
-        for t in producer_tracks(chain) {
-            let n = t.clock.get();
-            let clock = chain.clocks.get(&n).ok_or(StoreError::Refused(Refused::UnknownClockNumber { number: n }))?;
-            producer.push((t, clock.clone()));
-        }
+    for t in producer_tracks(&whole) {
+        let n = t.clock.get();
+        let clock = whole.clocks.get(&n).ok_or(StoreError::Refused(Refused::UnknownClockNumber { number: n }))?;
+        producer.push((t, clock.clone()));
     }
     let bundles = (how == Retake::Reopen && options.embed_bundles).then_some(options.bundles.as_slice());
     let mut resumed = DescribeState::resumed(&record, id, d, &producer, bundles)?;
@@ -315,6 +314,12 @@ fn take(
     }
     if let Some((clock, track)) = &log {
         p.add_live_log((clock, track))?;
+    }
+    p.with_streams_defined(reader.numbers.keys().copied());
+    if how == Retake::Reopen {
+        // before any track of the new session: a run of an older build lists those it had first
+        let of_streams: BTreeSet<TrackId> = reader.streams.keys().copied().collect();
+        p.define_streams(&resumed.describe.tracks_of(of_streams.iter())?)?;
     }
     let unordered = d.notes.iter().any(|n| matches!(n, StoreNote::Backfill { .. }));
     let ids = resumed.tracks.iter().map(|t| (track_def_id(t).0, t.number.get())).collect();
@@ -459,6 +464,12 @@ fn series_last<P: crate::PieceSources>(
     }
 }
 
+/// The number track `track` has in its stream file, read as `chain`; its run may number it otherwise.
+fn number_in<P: crate::PieceSources>(chain: &crate::ChainReader<P>, track: TrackId) -> Result<ww_tape::TrackNum, StoreError> {
+    let def = chain.described().track_by_id(track);
+    Ok(def.ok_or(StoreError::Refused(Refused::UnknownTrackId { id: track }))?.number)
+}
+
 /// Close each stream file of the run `reader` reads that its writer left open: its sealed chunks stay, its open
 /// samples or items are lost.
 fn close_streams(project: &ProjectInner, reader: &RunReader, shared: &Shared) -> Vec<StoreError> {
@@ -470,12 +481,12 @@ fn close_streams(project: &ProjectInner, reader: &RunReader, shared: &Shared) ->
         if matches!(chain.end(), ChainEnd::Closed { .. }) {
             continue;
         }
-        let Some(def) = chain.described().track_by_id(*track) else {
+        let Ok(number) = number_in(chain, *track) else {
             continue;
         };
         let path = crate::layout::stream_file(&files, shared.id, *track);
-        let scope = Scope::Stream(def.number.get());
-        let closed = Chain::resume_stream((&path, shared.marks()), (scope, shared.producer()), shared.id, track.0, &shared.options)
+        let scope = Scope::Stream(number.get());
+        let closed = Chain::resume_stream((&path, shared.marks()), (scope, number, shared.producer()), shared.id, track.0, &shared.options)
             .and_then(|resumed| resumed.close(CloseReason::Closed).map(drop));
         if let Err(why) = closed {
             holes.push(why);

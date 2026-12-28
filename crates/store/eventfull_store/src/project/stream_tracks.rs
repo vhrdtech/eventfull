@@ -1,7 +1,8 @@
 //! The tracks of closed runs that have stream files of their own, defined in the project file too (CORE-248).
 //!
 //! What a run says of clocks takes the clock of each of its tracks. Without these definitions an opening reads every
-//! stream file for the clock of its one track. The close of a run writes them ([Shared::end_whole]); for closed runs
+//! stream file for the clock of its one track. A run's writer writes them as each track is added, so that their numbers
+//! tell when that was ([ProjectRun::add_stream](super::run::ProjectRun::add_stream)); for closed runs
 //! that an older build wrote, a gather does ([super::gather]). They have an owner of their own ([owner_of]): the run's
 //! readers and writers pass them over, and the stream file stays where the track is read.
 
@@ -45,6 +46,14 @@ pub(crate) fn owner_of(run: RunId) -> OwnerId {
     owner
 }
 
+/// The owner of the run whose stream tracks `owner` owns ([owner_of]); None for any other owner.
+pub(crate) fn run_of(owner: OwnerId) -> Option<OwnerId> {
+    let mut run = owner;
+    let (_, end) = run.0.split_at_mut(24);
+    (*end == BESIDE).then(|| end.fill(0))?;
+    RunId::from_tape(&run).map(|_| run)
+}
+
 /// The tracks of the closed runs of `read`, the project file whose index is `index`, that only their stream files
 /// define.
 pub(super) fn only_in_streams(index: &ProjectIndex, read: &ModelRead) -> OnlyInStreams {
@@ -68,14 +77,18 @@ pub(super) fn told(path: &Path, tracks: &OnlyInStreams, options: &ProjectOptions
     let files = FileSystem::shared();
     let open = crate::sources::open_files_over(&files);
     let each = tracks.iter().flat_map(|(run, tracks)| tracks.iter().map(|t| (*run, *t)));
-    each.filter_map(|(run, track)| {
-        let file = crate::layout::stream_file(&dir, run, track);
-        files.is_file(&file).then_some(())?;
-        let said = described(file, &open, run.to_tape()).ok()?;
-        said.track_by_id(track)?;
-        Some(Told { run, track, said })
-    })
-    .collect()
+    let mut told: Vec<Told> = each
+        .filter_map(|(run, track)| {
+            let file = crate::layout::stream_file(&dir, run, track);
+            files.is_file(&file).then_some(())?;
+            let said = described(file, &open, run.to_tape()).ok()?;
+            said.track_by_id(track)?;
+            Some(Told { run, track, said })
+        })
+        .collect();
+    // a run's are numbered in the order a reader lists them in before ([take_stream_defs](crate::parts::take_stream_defs))
+    told.sort_by_key(|t| (t.run, t.said.track_by_id(t.track).map(|def| def.number), t.track));
+    told
 }
 
 /// The definitions of the stream file at `file`, a run's of `owner`.

@@ -318,7 +318,7 @@ fn says_opened(inner: &Inner, run: RunId, elsewhere: Option<ProjectId>) -> Resul
         )?;
         let streams: Vec<TrackId> = beside.tracks.values().map(crate::describe::track_def_id).collect();
         for track in streams {
-            crate::parts::take_stream_def(Arc::make_mut(&mut d), track, &beside)?;
+            crate::parts::take_stream_def(Arc::make_mut(&mut d), track, (&beside, None))?;
         }
     }
     Ok(Some(RunClocks::of(&d)))

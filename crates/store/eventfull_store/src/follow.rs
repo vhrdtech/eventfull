@@ -356,7 +356,9 @@ struct RunFollow {
     empty: Arc<OpenChunk>,
     /// Its tracks' stream files followed, by track: while the run is not closed
     streams: BTreeMap<TrackId, StreamFollow>,
-    /// Changes of its stream files' definitions, and of which files are followed
+    /// The project file's numbers of its tracks in stream files
+    numbers: crate::parts::StreamNumbers,
+    /// Changes of its stream files' definitions and numbers, and of which files are followed
     stream_defs: u64,
     /// A [Closed](CallOwned::Closed) entry of it was read, and no [Reopened](CallOwned::Reopened) after
     closed: bool,
@@ -380,6 +382,7 @@ impl RunFollow {
             lost_states: LostStates::default(),
             empty: Arc::default(),
             streams: BTreeMap::new(),
+            numbers: BTreeMap::new(),
             stream_defs: 0,
             closed: false,
             shown: false,
@@ -531,9 +534,8 @@ impl RunFollow {
             return Arc::clone(shared);
         }
         let mut d = self.described.clone();
-        for (id, s) in &self.streams {
-            _ = crate::parts::take_stream_def(&mut d, *id, &s.described);
-        }
+        let streams = self.streams.iter().map(|(id, s)| (*id, &s.described)).collect();
+        _ = crate::parts::take_stream_defs(&mut d, streams, &self.numbers);
         let shared = Arc::new(d);
         self.shared = Some((now, Arc::clone(&shared)));
         shared
@@ -1110,7 +1112,9 @@ impl ProjectFollower {
                 let mut d = RunFollow::described_new(f.run, self.owner);
                 for (_, index, _) in &indexed {
                     index.describe(&mut d);
+                    f.numbers.extend(index.stream_numbers(f.run));
                 }
+                f.stream_defs += 1;
                 f.replace_described(d, self.common.len());
                 out.runs.insert(f.run);
             }
@@ -1200,6 +1204,14 @@ impl ProjectFollower {
             self.owners.insert(t.number.get(), owner);
             if track_def_id(t) == crate::project::state_id() {
                 self.slots = Some(t.number.get());
+            }
+            if let Some(run) = crate::project::stream_tracks::run_of(owner) {
+                // not the run's own: it says the number of a track its stream file defines
+                if let Some(f) = self.runs.get_mut(&run) {
+                    f.numbers.insert(track_def_id(t), t.number.get());
+                    f.stream_defs += 1;
+                }
+                return;
             }
             self.own_definition(owner, d, walked, out);
             return;

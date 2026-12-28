@@ -1082,7 +1082,7 @@ impl Inner {
                 continue;
             }
             if let Ok(stream) = crate::project::stream_tracks::described(file, &self.files, run.to_tape()) {
-                crate::parts::take_stream_def(d, *track, &stream)?;
+                crate::parts::take_stream_def(d, *track, (&stream, None))?;
             }
         }
         Ok(())

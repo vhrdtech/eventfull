@@ -2717,6 +2717,8 @@ pub struct RunReader {
     pub(crate) unopened: BTreeSet<TrackId>,
     /// What the project file says of the tracks of [Self::unopened].
     pub(crate) beside: Option<Box<Described>>,
+    /// The project file's numbers of the run's stream tracks, those that have one.
+    pub(crate) numbers: crate::parts::StreamNumbers,
 }
 
 /// Which stream files of a run an open reads.
@@ -2840,6 +2842,7 @@ impl RunReader {
         (growing, which): (bool, OpenStreams),
     ) -> Result<Self, StoreError> {
         let mut told_by = None;
+        let mut numbers = crate::parts::StreamNumbers::new();
         let events = if open.through().is_dir(path) {
             // a folder of piece files, the first ones perhaps trimmed: a reader of the run reads it as cut there
             let place = ChainPlace { run, chain: crate::write::EVENTS_CHAIN, files: verdicts.id() };
@@ -2852,6 +2855,9 @@ impl RunReader {
                 ReadMode::Prefix => project_index::indexes_of(&pieces, growing),
                 ReadMode::Salvage => Vec::new(),
             };
+            for index in indexes.iter().flatten() {
+                numbers.extend(index.stream_numbers(run));
+            }
             ChainReader::open_indexed(pieces, mode, TrackOwner::Of(run.to_tape()), &indexes)?
                 .with_verdicts(Arc::clone(verdicts), run, generation)
                 .with_cache(cache, (run, crate::write::EVENTS_CHAIN))
@@ -2866,6 +2872,7 @@ impl RunReader {
                 (Some(id), ReadMode::Prefix) => Some(project_index::kept(id, || project_index::ProjectIndex::read_file(&files.open(0)?))?),
                 _ => None,
             };
+            numbers.extend(told_by.iter().flat_map(|index| index.stream_numbers(run)));
             let name = path.file_name().unwrap_or_default();
             let generation = verdicts.generation(run, name, id.into_iter().collect());
             ChainReader::open_indexed(ProjectPieces::File(files), mode, TrackOwner::Of(run.to_tape()), &[told_by.clone()])?
@@ -2892,6 +2899,7 @@ impl RunReader {
             as_stated: BTreeSet::new(),
             unopened: BTreeSet::new(),
             beside: beside.map(Box::new),
+            numbers,
         };
         let files = StreamFiles { path, mode, open, cache, verdicts, growing };
         reader.open_streams(&files, which, chains.into_iter())?;
@@ -2985,6 +2993,7 @@ impl RunReader {
             as_stated: BTreeSet::new(),
             unopened: BTreeSet::new(),
             beside: None,
+            numbers: crate::parts::StreamNumbers::new(),
         })
     }
 

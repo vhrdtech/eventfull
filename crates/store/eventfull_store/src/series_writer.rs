@@ -198,7 +198,7 @@ impl SeriesTrack {
         shared.live.add_series(eventfull_core::TrackId(t.id), t.open.frames());
         match place {
             Retaken::Own(chain) => {
-                summaries.begin(t.start_at(next_index))?;
+                summaries.begin(SeriesStart { track_number: chain.track(), ..t.start_at(next_index) })?;
                 t.own = Some(Own { chain: *chain, summaries, memory: false });
             }
             Retaken::Out(out) => t.out = Some(*out),
@@ -206,11 +206,17 @@ impl SeriesTrack {
         Ok(Box::new(t))
     }
 
+    /// The number its chunks and summaries name: its stream file may number it otherwise than the run.
+    fn number_written(&self) -> ww_tape::TrackNum {
+        let own = self.own.as_ref().map(|own| own.chain.track());
+        own.unwrap_or(ww_tape::TrackNum::new(self.number))
+    }
+
     /// Where the series' summaries start again at sample `index`, on the current grid.
     fn start_at(&self, index: u64) -> SeriesStart {
         SeriesStart {
             track_id: ww_tape::TrackId::new(self.id),
-            track_number: ww_tape::TrackNum::new(self.number),
+            track_number: self.number_written(),
             shape: self.shape,
             first_item: ww_tape::ItemNum::new(index),
             grid: self.grid,
@@ -224,9 +230,8 @@ impl SeriesTrack {
     /// new), then what the run added since the chain last took it. Every cut of an own chain is made here.
     fn before_own_chunk(&mut self, shared: &Shared) -> Result<(), StoreError> {
         let next = self.start_at(self.next_index);
-        let number = self.number;
         let own = self.own.as_mut().expect("called for a series with its own chain");
-        if own.chain.cut_due(Some(number), shared.describe_len.load(Ordering::Acquire)) {
+        if own.chain.cut_due(Some(own.chain.track().get()), shared.describe_len.load(Ordering::Acquire)) {
             own.summaries.restart(&mut own.chain.out()?, None)?;
             own.chain.cut()?;
             shared.sync_stream(&mut own.chain)?;
@@ -294,7 +299,7 @@ impl SeriesTrack {
             .map_err(series_err)?;
         let at = SealAt {
             track_id: self.id,
-            track_number: self.number,
+            track_number: self.number_written().get(),
             first_item: self.next_index,
             first_tick,
             last_tick,

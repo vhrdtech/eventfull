@@ -1218,7 +1218,8 @@ impl Store {
     }
 
     /// Reopen run `id` of the project to write on after its close, as [RunWriter::reopen_in] does with `options`, the
-    /// new session's: the run is written in this store again, and its backfill run when a late item comes.
+    /// new session's: the run is written in this store again, and its backfill run when a late item comes. Its tracks have
+    /// the numbers [Self::described] lists them under ([RunWriter::track_number]), not those they were added under.
     ///
     /// # Errors
     ///

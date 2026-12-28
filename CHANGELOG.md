@@ -354,6 +354,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - Breaking: `PacketItem::bytes` is a `HeldBytes`, over a mapped file or memory; it derefs to the bytes as before (TL-384).
+- A closed run lists its tracks in the order they were added; those in stream files came last (CORE-257).
+- Breaking: a reopened run numbers tracks in stream files as `Store::described` lists them, not as they were added (CORE-257).
 - A run open for its definitions is opened further by its missing stream files alone, as one opening (CORE-254).
 - Breaking: hosts of `SeriesTrack` call `read_range_on` after a layout until `is_range_whole`; an open may read a part (TL-383).
 - **Breaking:** `rust-version` is 1.100, which `logweaver_marks` needs (TL-380).
@@ -491,6 +493,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- `Store::reopen` takes a run whose stream file numbers its track as the project file numbers another (CORE-257).
 - A store in memory that drops its oldest pieces takes little more memory than it holds, not twice that (CORE-256).
 - `Player::wait_ready` no longer answers too early after an index grew, nor stands before a full queue (TL-104).
 - Run records and the catalogue open no stream file that the project file defines and states the length of (CORE-254).

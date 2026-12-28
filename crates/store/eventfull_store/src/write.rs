@@ -1113,7 +1113,13 @@ impl Shared {
             self.core().own_chains -= 1;
             return Err(e);
         }
-        let made = Chain::create_stream((&path, self.marks()), (Scope::Stream(number), self.producer()), self.id, id.0, &self.options);
+        let made = Chain::create_stream(
+            (&path, self.marks()),
+            (Scope::Stream(number), def.number, self.producer()),
+            self.id,
+            id.0,
+            &self.options,
+        );
         let added = made.and_then(|chain| {
             let mut core = self.core();
             self.add_track(&mut core, def, Scope::Stream(number), note).map(|_| (chain, core))
@@ -1131,7 +1137,8 @@ impl Shared {
             .sync(&core.describe)
             .and_then(|()| chain.put_definitions(&[ww_tape::TrackNum::new(number)]))
             .and_then(|()| core.flush_describe())
-            .and_then(|()| core.project.add_stream(id.0));
+            .and_then(|()| core.describe.tracks_of(std::iter::once(&id)))
+            .and_then(|defs| core.project.add_stream(id.0, &defs));
         drop(core);
         if let Err(e) = synced {
             self.park(number, Parked::Dead);
@@ -1155,7 +1162,13 @@ impl Shared {
             (tracks.add((self.id, TrackId(id)))?, piece_bytes)
         };
         let scope = Scope::Memory(number);
-        let made = Chain::create_memory((tapes, self.marks()), (scope, self.producer()), (self.id, id), &self.options, piece_bytes);
+        let made = Chain::create_memory(
+            (tapes, self.marks()),
+            (scope, def.number, self.producer()),
+            (self.id, id),
+            &self.options,
+            piece_bytes,
+        );
         let added = made.and_then(|chain| {
             let mut core = self.core();
             self.add_track(&mut core, def, scope, note).map(|_| (chain, core))
@@ -1492,7 +1505,8 @@ impl Shared {
             failed.of(core.write_log(&log));
         }
         failed.of(core.write_checkpoints(true));
-        // for an opening's sake alone: a definition that can't be made fails no close
+        // those not defined when they were added, on a clock whose link came later: a definition that can't be made fails no
+        // close
         if let Ok(defs) = core.describe.tracks_of(streams.keys()) {
             failed.of(core.project.define_streams(&defs));
         }
@@ -1899,6 +1913,13 @@ impl RunWriter {
     #[cfg(feature = "fakes")]
     pub fn state_ends(&self, ends: Vec<eventfull_core::TrackEndOwned>) -> Result<(), StoreError> {
         self.shared.state_ends(ends)
+    }
+
+    /// For tests of a reader: say nothing in the project file of the tracks added from here on that get stream files of
+    /// their own, as an older build did.
+    #[cfg(feature = "fakes")]
+    pub fn leave_streams_undefined(&self) {
+        self.shared.core().project.leave_streams_undefined();
     }
 
     /// Say why track `track` holds nothing over `span` of its clock, in `text` of at most
