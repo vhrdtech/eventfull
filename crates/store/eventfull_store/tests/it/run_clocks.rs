@@ -545,6 +545,7 @@ fn only_a_run_of_an_older_build_reads_a_shared_clock() {
             record: common::run_record(1),
             notes: Vec::new(),
             manifest: Vec::new(),
+            ends: Vec::new(),
         };
         let item = TypedItemOwned {
             ty: ww_tape::TypeRefOwned {

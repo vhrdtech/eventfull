@@ -27,6 +27,7 @@ use crate::chain::{Chain, ClosedPiece};
 use crate::describe::{DescribeState, Scope};
 use crate::error::{CodecError, ItemRule, Refused, StoreError};
 use crate::project::run::{Sends, TrackOut};
+use crate::run_ends::NotedSeries;
 use crate::series::{AnyOpen, AnySummaries, FLAG_RUNS_MAX, SealAt, SeriesOpen, default_codec, series_buf};
 use crate::write::{Parked, SeriesChain, Shared};
 
@@ -140,6 +141,8 @@ pub(crate) struct SeriesTrack {
     /// Reopened, and not yet told when its next sample is: samples are refused until [SeriesWriter::gap],
     /// [SeriesWriter::restart] or [SeriesWriter::continue_grid]
     needs_time: bool,
+    /// Its sealed stretches, for the run's close to say where it ends
+    noted: NotedSeries,
 }
 
 impl SeriesTrack {
@@ -183,6 +186,12 @@ impl SeriesTrack {
             own: None,
             out: None,
             needs_time: true,
+            // the stretches before its last are in the files alone
+            noted: if next_index == 0 {
+                NotedSeries::new(series.period)
+            } else {
+                NotedSeries::unknown()
+            },
         };
         t.open.restart(next_index, grid);
         shared.live.add_series(eventfull_core::TrackId(t.id), t.open.frames());
@@ -301,6 +310,7 @@ impl SeriesTrack {
                 shared.memory_wrote(self.id, (first_tick, last_tick))?;
             }
         }
+        self.noted.sealed(self.next_index, count, self.grid);
         self.next_index += frames;
         // written first: a reader that took the frames open finds them in the chain, one that comes later too
         self.open.restart(self.next_index, self.grid);
@@ -361,6 +371,15 @@ impl SeriesTrack {
             own.summaries.set_grid(&mut own.chain.out()?, g, start)?;
         }
         Ok(())
+    }
+
+    /// Where its sealed samples end, as an entry of the shared chain, for the run's close to put; None without a
+    /// sample, in a memory chain and where its stretches were not noted ([NotedSeries]).
+    pub fn noted_end(&self) -> Option<eventfull_core::TrackEndOwned> {
+        if self.is_memory() {
+            return None;
+        }
+        self.noted.end(eventfull_core::TrackId(self.id))
     }
 
     /// Whether the series is in a memory chain of its own ([SeriesChain::Memory]).
@@ -479,6 +498,7 @@ impl SeriesWriter {
             own: None,
             out: None,
             needs_time: false,
+            noted: NotedSeries::new(series.period),
         };
         t.open.restart(0, grid);
         summaries.begin(t.start_at(0))?;

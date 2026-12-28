@@ -662,6 +662,8 @@ pub(crate) struct Shared {
     log: Mutex<LogWriter>,
     /// [DescribeState::len], read by stream files without the run's lock
     pub describe_len: AtomicUsize,
+    /// A test said where the run's tracks end ([RunWriter::state_ends]): its close says nothing of its own
+    ends_said: AtomicBool,
     /// Changes of its maps ([Seen::replaced]), read as [Self::describe_len] is
     maps_replaced: AtomicU64,
     /// Where late items go, made with the first one
@@ -691,6 +693,7 @@ impl Shared {
             run,
             unordered,
             describe_len: AtomicUsize::new(core.describe.len()),
+            ends_said: AtomicBool::new(false),
             maps_replaced: AtomicU64::new(core.describe.seen().replaced),
             core: Mutex::new(core),
             log: Mutex::default(),
@@ -1258,6 +1261,18 @@ impl Shared {
         core.describe.add_hints(track, hints)
     }
 
+    /// [RunWriter::state_ends].
+    #[cfg(feature = "fakes")]
+    fn state_ends(&self, ends: Vec<eventfull_core::TrackEndOwned>) -> Result<(), StoreError> {
+        self.check_open()?;
+        let mut core = self.core();
+        if let Some(record) = core.describe.ends_record(ends)? {
+            core.project.put_ends(record)?;
+        }
+        self.ends_said.store(true, Ordering::Release);
+        Ok(())
+    }
+
     /// The producer's hints for track `track`, when it gave any.
     pub fn hints(&self, track: TrackId) -> Option<TrackHints> {
         self.core().describe.hints(track)
@@ -1427,22 +1442,34 @@ impl Shared {
             }
         }
         let mut streams = BTreeMap::new();
+        let mut ends = Vec::new();
         {
             let core = self.core();
             for t in own {
-                let (id, finished, memory) = match t {
-                    Parked::Events(t) => (TrackId(t.id), failed.of(t.finish_own(&core.describe, close)), false),
+                let (id, finished, memory, end) = match t {
+                    Parked::Events(t) => {
+                        let end = t.noted_end();
+                        (TrackId(t.id), failed.of(t.finish_own(&core.describe, close)), false, end)
+                    }
                     Parked::Series(t) => {
-                        let memory = t.is_memory();
-                        (TrackId(t.id), failed.of(t.finish_own(&core.describe, close)), memory)
+                        let (memory, end) = (t.is_memory(), t.noted_end());
+                        (TrackId(t.id), failed.of(t.finish_own(&core.describe, close)), memory, end)
                     }
                     Parked::Grid(_) | Parked::Dead => continue,
                 };
                 // a memory chain is no stream file: its pieces stay with the project's memory-only tracks
                 if memory {
                     failed.of(core.project.project().memory_tracks().closed((self.id, id)));
-                } else if let Some(finished) = finished.flatten() {
-                    streams.insert(id, finished);
+                    continue;
+                }
+                match (finished, end) {
+                    // a track of the project file
+                    (Some(None), Some(end)) => ends.push(end),
+                    (Some(Some(pieces)), end) => {
+                        ends.extend(end.map(|e| crate::run_ends::in_stream(e, &pieces)));
+                        streams.insert(id, pieces);
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1454,6 +1481,15 @@ impl Shared {
         // for an opening's sake alone: a definition that can't be made fails no close
         if let Ok(defs) = core.describe.tracks_of(streams.keys()) {
             failed.of(core.project.define_streams(&defs));
+        }
+        // for an opening's sake alone too, and of a run closed whole: ends that can't be put fail no close
+        if how == Ending::Closed && failed.is_none() && !self.ends_said.load(Ordering::Acquire) {
+            let ends = crate::run_ends::within_bytes(ends);
+            if !ends.is_empty()
+                && let Ok(Some(record)) = core.describe.ends_record(ends)
+            {
+                _ = core.project.put_ends(record);
+            }
         }
         let facts = how.facts_of(self.id, &self.options).into_iter().map(|e| e.call).collect();
         if let Err(e) = core.project.end(facts) {
@@ -1842,6 +1878,13 @@ impl RunWriter {
     /// before.
     pub fn hint(&self, track: TrackId, hints: TrackHints) -> Result<(), StoreError> {
         self.shared.hint(track, hints)
+    }
+
+    /// For tests of a reader: put a describe item saying the run's tracks end as `ends` say, whatever they hold. The
+    /// run's close then says nothing of its own.
+    #[cfg(feature = "fakes")]
+    pub fn state_ends(&self, ends: Vec<eventfull_core::TrackEndOwned>) -> Result<(), StoreError> {
+        self.shared.state_ends(ends)
     }
 
     /// Say why track `track` holds nothing over `span` of its clock, in `text` of at most

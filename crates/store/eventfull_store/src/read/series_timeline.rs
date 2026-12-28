@@ -7,11 +7,17 @@
 //! the piece being written and those a salvage walks. Such a chunk goes on from the grid of the one before it by its
 //! index entry ([GridFollow]), a head read only where the entry doesn't say the grid.
 //!
+//! A closed run's describe item may state a track's whole timeline ([Described::stated_end], CORE-251): a first read
+//! takes it where every index entry of the track agrees with it, and reads no chunk head then.
+//!
 //! Stretches taken whole are no check of the chunks they hold: the one check holds each chunk's parsed head to the grid
 //! the timeline took it on ([ChainReader::taken_grid]), and fails the chunk where they differ.
+//!
+//! [Described::stated_end]: crate::describe::Described::stated_end
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use eventfull_core::TrackId;
 use eventfull_time::{Tick, TickSpan};
@@ -42,6 +48,8 @@ pub(super) struct SeriesRead {
     sealed: Option<SeriesTimeline>,
     /// The grid followed through the entries of the last chunk's piece, and that piece
     follow: Option<(usize, GridFollow)>,
+    /// Taken as the run's describe item states it ([ChainReader::stated_read]), no chunk head read
+    pub stated: bool,
 }
 
 impl SeriesRead {
@@ -56,6 +64,7 @@ impl SeriesRead {
             open: false,
             sealed: None,
             follow: None,
+            stated: false,
         }
     }
 
@@ -186,9 +195,16 @@ impl<P: PieceSources> ChainReader<P> {
             return Ok(Arc::clone(read));
         }
         // built on without the lock: two threads may build at once, the one built furthest kept
-        let mut read = match had {
-            Some(r) => (*r).clone(),
-            None => SeriesRead::new(self.series_def(track)?.2),
+        let mut read = if let Some(r) = had {
+            (*r).clone()
+        } else {
+            let sealed = held.is_none_or(|h| h.last().is_none()) && !self.open.contains_key(&track);
+            let stated = list.filter(|_| sealed).map_or(Ok(None), |l| self.stated_read(track, l))?;
+            if let Some(read) = stated {
+                let read = Arc::new(read);
+                return Ok(Arc::clone(lock().entry(track).or_insert(read)));
+            }
+            SeriesRead::new(self.series_def(track)?.2)
         };
         let mut buf = Vec::new();
         let mut pieces = pieces.into_iter().peekable();
@@ -222,6 +238,65 @@ impl<P: PieceSources> ChainReader<P> {
             *kept = Arc::clone(&read);
         }
         Ok(Arc::clone(kept))
+    }
+
+    /// The whole timeline of series track `track`, whose chunks are all in the closed pieces of `list`, as the run's
+    /// describe item states it in the shared chain: no chunk head read. None where it states none, for a salvaging
+    /// read, and where the track's index entries don't agree: they are its samples from the first stated to the last
+    /// with none twice or left out, each chunk within one stretch and on its grid by its first and last tick. So an
+    /// entry older than the track (trimmed, written on) is not taken.
+    /// What no entry tells, a stretch's scale, the one check holds each chunk's head to ([Self::taken_grid]).
+    fn stated_read(&self, track: TrackId, list: &super::chunk_list::ChunkList) -> Result<Option<SeriesRead>, StoreError> {
+        if self.mode == super::ReadMode::Salvage || self.unstated.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let Some(end) = self.described().stated_end(track, eventfull_core::ChainRef::Shared) else {
+            return Ok(None);
+        };
+        let period = self.series_def(track)?.2;
+        let Some(timeline) = crate::run_ends::stated_timeline(end, period) else {
+            return Ok(None);
+        };
+        let mut read = SeriesRead::new(period);
+        let mut chunks = Vec::new();
+        for (n, p) in list.pieces().iter().enumerate() {
+            read.pieces.insert(p.piece);
+            chunks.extend(self.piece_chunks(track.0, list, n)?);
+        }
+        chunks.sort_unstable_by_key(|c| c.first_item);
+        let stretches = timeline.stretches();
+        let mut at = end.first_item;
+        for c in &chunks {
+            let Some(s) = stretches.get(stretches.partition_point(|s| s.end_item.get() <= c.first_item)) else {
+                return Ok(None);
+            };
+            let on_grid = u32::try_from(c.count)
+                .is_ok_and(|n| s.grid.chunk_ticks(period, ItemNum::new(c.first_item), n) == Ok((c.first_tick, c.last_tick)));
+            if c.first_item != at || c.end_item() > s.end_item.get() || !on_grid {
+                return Ok(None);
+            }
+            at = c.end_item();
+        }
+        if chunks.is_empty() || at != end.end_item {
+            return Ok(None);
+        }
+        self.work.series_taken(1);
+        read.timeline = timeline;
+        read.stated = true;
+        Ok(Some(read))
+    }
+
+    /// Let go of the timeline of series track `track` taken as stated, a chunk's head having said another grid than
+    /// it: built from the chunks instead, as without a stated end. The reader takes no stated end from then on.
+    pub(super) fn unstate(&self, track: TrackId) -> Result<(), StoreError> {
+        self.unstated.store(true, Ordering::Release);
+        {
+            let mut held = self.timelines.held("no panic holds the timelines");
+            if held.get(&track).is_some_and(|r| r.stated) {
+                held.remove(&track);
+            }
+        }
+        self.series_read_to(track, u64::MAX).map(drop)
     }
 
     /// Take paged piece `n` of `list`, of series track `track`, into `read` whole: by its stretches, else chunk by

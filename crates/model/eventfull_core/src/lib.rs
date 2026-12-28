@@ -9,6 +9,7 @@ mod burst;
 mod carry;
 #[cfg(feature = "std")]
 mod clocks;
+mod ends;
 mod entry;
 mod head;
 mod hints;
@@ -36,6 +37,7 @@ mod wire;
 
 pub use blobs::{ATTACHMENTS_MAX, BLOB_LANES_MAX, BLOBS_MAX, DropBlobs, LARGE_BLOB_BYTES, StoredBlob};
 pub use burst::{BURST_PATH, Burst};
+pub use ends::{EndStretch, FileEnd, RUN_ENDS_BYTES_MAX, TRACK_END_STRETCHES_MAX, TrackEnd};
 pub use entry::{
     Abort, Absorb, Actor, Attach, Call, Combine, Compact, Create, Cut, DeleteItem, Dereference, Detach, DropMapSegment, EditItems,
     EndMirror, Entry, EntryRef, EntryTrack, Evicted, EvictedTrack, Eviction, FactRef, FileId, Frontier, Gap, GapFrom, HeadRef, ItemEdit,
@@ -91,6 +93,8 @@ pub use blobs::DropBlobsOwned;
 pub use carry::{PLACE_MAX, PLACE_STEP_MAX};
 #[cfg(feature = "std")]
 pub use clocks::{KEPT_CLOCKS_MAX, KeptClocks};
+#[cfg(feature = "std")]
+pub use ends::TrackEndOwned;
 #[cfg(feature = "std")]
 pub use entry::{
     AbortOwned, AbsorbOwned, AttachOwned, CallOwned, CombineOwned, CompactOwned, CreateOwned, CutOwned, EditItemsOwned, EndMirrorOwned,

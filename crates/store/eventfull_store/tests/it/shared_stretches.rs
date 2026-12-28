@@ -1,6 +1,7 @@
 //! A series track's stretches in pieces of a project whose runs share the track's id (CORE-251): a piece states them by
 //! id alone, so a run's timeline takes them where every chunk of the id in the piece is its own, which the rows of the
-//! piece's pages say, and builds from its entries and heads where two runs' chunks share the piece.
+//! piece's pages say, and builds from its entries and heads where two runs' chunks share the piece. The runs here state
+//! no end of their track, as the runs of an older build: a stated end is taken before any of this.
 
 use std::path::Path;
 
@@ -10,22 +11,22 @@ use eventfull_time::Tick;
 use ww_tape::{Element, ElementDesc, ItemNum, SeriesGrid};
 
 use crate::common::{self, W};
-use crate::gather::{long_run, never};
+use crate::gather::{long_run_unstated as long_run, never};
 use crate::series::{id, voltage};
 
 /// Samples of each run: several chunks.
 const VALUES: i32 = 300_000;
 
 /// What a reader of `run` in the project at `path` builds its series' timeline from.
-struct Built {
-    stretches: Vec<(ItemNum, ItemNum, SeriesGrid)>,
-    damage: Vec<Damage>,
+pub(crate) struct Built {
+    pub stretches: Vec<(ItemNum, ItemNum, SeriesGrid)>,
+    pub damage: Vec<Damage>,
     /// Pieces and chunks taken into the timeline.
-    taken: u64,
-    chunks: u64,
+    pub taken: u64,
+    pub chunks: u64,
 }
 
-fn built(path: &Path, run: RunId) -> Built {
+pub(crate) fn built(path: &Path, run: RunId) -> Built {
     let store = Store::open_read(path, StoreOptions::deterministic(), Follow::OnRefresh).expect("a store");
     let held = store.read_run(run).expect("the run opens");
     let track = id(&voltage());
@@ -110,6 +111,7 @@ fn run_in_parts(project: &ProjectFile, seed: u64, cut: bool) -> RunId {
         }
         w.push_samples(10, part).expect("samples");
     }
+    w.state_ends(Vec::new()).expect("no ends stated");
     let run = w.id();
     w.close(CloseAs::Closed).expect("closed");
     run
