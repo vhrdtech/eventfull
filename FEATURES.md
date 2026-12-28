@@ -1573,6 +1573,7 @@ checked against the code on 3 Dec 2026.
   - One thread for files of this PC, up to 8 for another PC, where each waits most of the time. They end when nothing is asked for, and a
     close or a drop of the store calls them back at their next block.
   - A panic while a run is opened is kept as the reason the run does not open: its stretches say that the run does not read.
+  - A closed run of 43 tracks keeps 265 KB, before 300 KB: the maps of its definitions and of the catalogue's facts are built full.
   - Open: a track known only from runs that do not open has no lane, so nothing says why (`Catalogue::failed` lists the runs).
   - Open: each run's reader still clones and hashes the typed items of the whole file, about 0.7 us an item and run, on the thread.
     Decoding them once in the index, as bundles are, would share them, but `Described::items` would then become a method.
