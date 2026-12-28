@@ -307,7 +307,7 @@ fn says_opened(inner: &Inner, run: RunId, elsewhere: Option<ProjectId>) -> Resul
     if inner.with_run_state(run, |r| r.removed) != Some(false) {
         return Ok(None);
     }
-    let mut d = crate::parts::described_of(&inner.open_run(run)?)?;
+    let mut d = crate::parts::described_of(&inner.open_run(run, crate::read::OpenStreams::All)?)?;
     // what the project file defines beside of the run's stream files, read by no index kept
     if let Some(path) = inner.project.inner().path().filter(|p| p.is_file()) {
         let files: Arc<dyn crate::files::StoreFiles> = crate::files::FileSystem::shared();

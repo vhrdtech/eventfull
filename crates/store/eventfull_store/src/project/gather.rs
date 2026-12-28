@@ -363,8 +363,10 @@ impl ProjectInner {
         let closed = w.model.state.runs.iter().filter(|(run, r)| r.is_closed() && !w.model.is_foreign(**run));
         let closed = closed.map(|(run, _)| *run).collect();
         let closed: BTreeSet<RunId> = closed;
-        let mut lacking = super::ends::lacking(in_force.blocks.iter().flatten(), &closed);
-        lacking.retain(|run| !w.ends_looked.contains(run));
+        // a gather that is due defines the tracks only their stream files define, so their ends count too
+        let undefined = (!due).then_some(&w.only_in_streams);
+        let mut lacking = super::ends::lacking(in_force.blocks.iter().flatten(), &closed, undefined);
+        lacking.retain(|run, _| !w.ends_looked.contains(run));
         // the runs whose events tracks may lie scattered, the newest first: looked at once an open (CORE-252)
         let runs_max = if asked { usize::MAX } else { super::ends::CLOSE_ENDS_RUNS_MAX };
         let newest = |run: &&RunId| std::cmp::Reverse(w.model.state.runs.get(*run).map(|r| r.opened));
@@ -396,7 +398,7 @@ impl ProjectInner {
         if self.options.outlasts == Outlasts::PowerFailure {
             mux.sync().map_err(StoreError::Mux)?;
         }
-        let looked: Vec<_> = lacking.into_iter().take(runs_max).collect();
+        let looked = super::ends::looked_at(&lacking, asked);
         if !due && !scattered && !self.has_ends_to_state(path, &looked)? {
             w.ends_looked.extend(looked);
             return Ok(Gathered::NothingToDo);
@@ -526,7 +528,7 @@ impl ProjectFile {
             let Some(in_force) = InForce::read(path)? else {
                 return Ok(Gathered::NothingToDo);
             };
-            let lacking = !super::ends::lacking(in_force.blocks.iter().flatten(), &closed).is_empty();
+            let lacking = !super::ends::lacking(in_force.blocks.iter().flatten(), &closed, None).is_empty();
             if !lacking && !in_force.has_scattered(path, &closed, &options.gather)? {
                 return Ok(Gathered::NothingToDo);
             }

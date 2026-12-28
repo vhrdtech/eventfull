@@ -61,6 +61,7 @@ mod module_maps;
 mod module_mark;
 mod named_runs;
 mod open_reads;
+mod opening_blocks;
 mod overlay;
 mod owners;
 mod paths;
