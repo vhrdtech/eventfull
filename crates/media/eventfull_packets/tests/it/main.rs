@@ -12,3 +12,4 @@ mod partial;
 mod recover;
 mod remote;
 mod round_trip;
+mod together;
