@@ -61,6 +61,7 @@ pub struct Counted {
     reads: Arc<Mutex<Vec<(u64, u64)>>>,
     /// Each file read and the blocks read of it
     by_file: Arc<Mutex<BTreeSet<(PathBuf, u64)>>>,
+    counts: Arc<Mutex<BTreeMap<PathBuf, usize>>>,
     opened: Mutex<BTreeSet<PathBuf>>,
 }
 
@@ -70,6 +71,7 @@ struct CountedFile {
     path: PathBuf,
     reads: Arc<Mutex<Vec<(u64, u64)>>>,
     by_file: Arc<Mutex<BTreeSet<(PathBuf, u64)>>>,
+    counts: Arc<Mutex<BTreeMap<PathBuf, usize>>>,
 }
 
 impl Counted {
@@ -87,6 +89,11 @@ impl Counted {
             *files.entry(path.clone()).or_default() += 1;
         }
         files
+    }
+
+    /// The files the reads so far touched, each with the count of its reads.
+    pub fn reads_by_file(&self) -> BTreeMap<PathBuf, usize> {
+        self.counts.lock().expect("no test thread panicked").clone()
     }
 
     /// Whether a read so far took the byte at `at`.
@@ -111,6 +118,7 @@ impl ByteSource for CountedFile {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), FsError> {
         self.reads.lock().expect("no test thread panicked").push((offset, buf.len() as u64));
         let blocks = offset / BLOCK_BYTES..=(offset + (buf.len() as u64).saturating_sub(1)) / BLOCK_BYTES;
+        *self.counts.lock().expect("no test thread panicked").entry(self.path.clone()).or_default() += 1;
         let mut by_file = self.by_file.lock().expect("no test thread panicked");
         by_file.extend(blocks.map(|b| (self.path.clone(), b)));
         drop(by_file);
@@ -129,7 +137,8 @@ impl StoreFiles for Counted {
         self.opened.lock().expect("no test thread panicked").insert(path.to_path_buf());
         let (reads, by_file) = (Arc::clone(&self.reads), Arc::clone(&self.by_file));
         let (file, path) = (self.files.open(path)?, path.to_path_buf());
-        Ok(Box::new(CountedFile { file, path, reads, by_file }))
+        let counts = Arc::clone(&self.counts);
+        Ok(Box::new(CountedFile { file, path, reads, by_file, counts }))
     }
 
     fn stat(&self, path: &Path) -> std::io::Result<FileStat> {

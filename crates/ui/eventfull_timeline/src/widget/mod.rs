@@ -166,7 +166,7 @@ pub struct TimelineOptions {
     /// What a test or a benchmark counts of the layout alone, its allocations for one.
     pub around_layout: Option<AroundLayout>,
     /// The timeline's own work leaves no marks (TL-382): for one that shows the trace those marks go into, which would
-    /// else show itself. Off by default.
+    /// else show itself. Off by default. The store's own marks are turned off by `ProjectOptions::marks`.
     pub untraced: bool,
 }
 

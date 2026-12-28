@@ -42,7 +42,7 @@ use crate::notify::{Attached, FollowedWait, FollowedWaits, Hub, ItemWait, Regist
 use crate::open_series::OpenSeries;
 use crate::parts::{Need, Readers};
 use crate::project::{ProjectFile, ProjectOptions};
-use crate::read::{ChunkChecks, OpenStreams, ReadMode, RunReader};
+use crate::read::{ChunkChecks, OpenStreams, ReadMode, RunReader, StreamFiles};
 use crate::sources::{OPEN_FILES_MAX, OpenFiles};
 use crate::sync::Mutex;
 use crate::timeline::Timeline;
@@ -689,6 +689,53 @@ impl Inner {
         Ok(r)
     }
 
+    /// Run `id` as `part` read it, with the stream files it left unopened opened as `which` says, nothing else read again. It
+    /// is the same opening, taken on ([Store::openings_of]). None where the run is to be opened anew: a file of `part` did
+    /// not read.
+    pub(crate) fn open_further(&self, id: RunId, part: &RunReader, which: OpenStreams) -> Result<Option<RunReader>, StoreError> {
+        let _hushed = self.marks().hush();
+        let mut marked = self.marks().span(|| span!("store.run.further", run: u64 = number_of(id), streams: u64 = _));
+        let before = self.gaps_said(id);
+        let Some(mut r) = self.further_as_found(id, part, which)? else {
+            return Ok(None);
+        };
+        marked.set("streams", r.streams.len() - part.streams.len());
+        r.set_index_pages_bytes_max(self.options.index_pages_bytes_max);
+        self.give_gaps(id, &mut r, before)?;
+        Ok(Some(r))
+    }
+
+    /// [Self::open_further], its readers as they open.
+    fn further_as_found(&self, id: RunId, part: &RunReader, which: OpenStreams) -> Result<Option<RunReader>, StoreError> {
+        if let Some(store) = self.holder_of(id)? {
+            return store.inner.further_as_found(id, part, which);
+        }
+        let project = self.project.inner();
+        let Some(path) = project.path() else { return Ok(None) };
+        let files = StreamFiles {
+            path,
+            mode: ReadMode::Prefix,
+            open: &self.files,
+            cache: &self.cache,
+            verdicts: &self.verdicts,
+            growing: project.grows(),
+        };
+        part.further(&files, which)
+    }
+
+    /// The store that holds run `id` for this one: of an unsaved run, or of another project. None for a run of this
+    /// project.
+    fn holder_of(&self, id: RunId) -> Result<Option<Arc<Store>>, StoreError> {
+        if let Some(store) = self.unsaved_store(id) {
+            return Ok(Some(store));
+        }
+        // a run of another project: its record, chains and stream files are that project's
+        match self.project.data_in(id) {
+            Some(p) if p != self.project.id() => self.referenced_store(p).map(Some),
+            _ => Ok(None),
+        }
+    }
+
     /// The runs the store knows.
     pub(crate) fn runs_known(&self) -> usize {
         self.lock_runs().len()
@@ -730,14 +777,8 @@ impl Inner {
 
     /// Run `id` read from the project, its readers as they open.
     fn open_run_as_found(&self, id: RunId, which: OpenStreams) -> Result<RunReader, StoreError> {
-        if let Some(store) = self.unsaved_store(id) {
+        if let Some(store) = self.holder_of(id)? {
             return store.inner.open_run_as_found(id, which);
-        }
-        if let Some(p) = self.project.data_in(id)
-            && p != self.project.id()
-        {
-            // a run of another project: its record, chains and stream files are that project's
-            return self.referenced_store(p)?.inner.open_run_as_found(id, which);
         }
         if !self.copies(id) {
             let project = self.project.id();

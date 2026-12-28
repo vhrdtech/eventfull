@@ -228,7 +228,7 @@ impl PagedPiece {
 }
 
 /// A series track's chunks in the closed pieces read by their page rows, in chain order, and the whole list once read.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct ChunkList {
     pieces: Vec<PagedPiece>,
     full: OnceLock<Full>,
@@ -329,7 +329,7 @@ fn tick_key(t: i64) -> u64 {
 
 /// A list's pages by the bounds one kind of [Rows] takes of their rows: an interval index, so a read finds the pages
 /// that may hold its chunks without passing every row.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 struct PageIndex {
     /// (low bound, high bound, paged piece, page), by low bound
     by_low: Vec<(u64, u64, usize, usize)>,
@@ -515,7 +515,7 @@ fn retake(list: &mut Held<ChunkRef>, from: u64, held: Option<&Held<ChunkRef>>, p
 }
 
 /// A series track's whole list: its chunks by first item, as an open lists them.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Full {
     pub chunks: Held<ChunkRef>,
 }

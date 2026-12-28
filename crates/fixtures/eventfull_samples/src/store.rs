@@ -10,7 +10,7 @@ use std::sync::Arc;
 use eventfull_core::{ColourFamily, ColourHint, RunId, TrackHints, TrackId};
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{
-    Aborted, BytePlace, CloseAs, EventsWriter, LAYOUT_SPANS_MAX, SeriesChain, SpanKind, SpanOwner, Store, StoreOptions, StoreWriter,
+    Aborted, BytePlace, CloseAs, EventsWriter, LAYOUT_SPANS_MAX, Marks, SeriesChain, SpanKind, SpanOwner, Store, StoreOptions, StoreWriter,
 };
 use eventfull_time::{Clock, ClockOrigin, FloatSecs, MapSegment, Rate, Tick, TickSpan, Ticks};
 use exact_units::{Magnitude, Ratio64};
@@ -373,9 +373,20 @@ pub(crate) struct Extras {
     pub(crate) bursts: bool,
     /// A state, spans and a series with a gap (`crate::kinds`).
     pub(crate) kinds: bool,
+    /// The store marks none of its work.
+    pub(crate) unmarked: bool,
 }
 
 impl Extras {
+    /// The options of the store.
+    fn store_options(&self) -> StoreOptions {
+        let mut options = StoreOptions::deterministic();
+        if self.unmarked {
+            options.project.marks = Marks::Off;
+        }
+        options
+    }
+
     /// The options of the run, with the definitions of a spectrogram's units where it has one.
     fn run_options(&self) -> eventfull_store::RunOptions {
         let mut options = eventfull_store::RunOptions::deterministic();
@@ -469,6 +480,15 @@ impl SampleStore {
     /// The scratch folder or the store refused.
     pub fn new(seed: u64) -> Result<Self, SampleError> {
         Self::build(seed, Extras::default(), None)
+    }
+
+    /// [Self::new] in a store that marks none of its work ([Marks::Off]).
+    ///
+    /// # Errors
+    ///
+    /// As [Self::new].
+    pub fn unmarked(seed: u64) -> Result<Self, SampleError> {
+        Self::build(seed, Extras { unmarked: true, ..Extras::default() }, None)
     }
 
     /// [Self::new] with the frames and errors stopped at [PHASE_END], where the phase does: a run that ends within a
@@ -685,7 +705,7 @@ impl SampleStore {
             Some(root) => tempfile::tempdir_in(root)?,
             None => tempfile::tempdir()?,
         };
-        let store = Store::open(&dir.path().join(crate::cache::PROJECT_FILE), StoreOptions::deterministic())?;
+        let store = Store::open(&dir.path().join(crate::cache::PROJECT_FILE), extras.store_options())?;
         let clock = ns_clock()?;
         let mut w = store.begin_run(&record(), extras.run_options())?;
         let number = w.add_clock(&clock)?;
@@ -1091,6 +1111,21 @@ impl SampleStore {
     ///
     /// No sample, or the store refused.
     pub fn noise_series(&self, label: &str, n: usize, seed: u64) -> Result<TrackId, SampleError> {
+        self.noise_series_closed(label, (n, seed), CloseAs::Closed)
+    }
+
+    /// As [Self::noise_series], its run aborted at its end. Such a run states nowhere how long its stream file is, so an
+    /// opening reads the file to say what the run holds.
+    ///
+    /// # Errors
+    ///
+    /// No sample, or the store refused.
+    pub fn aborted_noise_series(&self, label: &str, n: usize, seed: u64) -> Result<TrackId, SampleError> {
+        self.noise_series_closed(label, (n, seed), CloseAs::Aborted { why: "a sample" })
+    }
+
+    /// [Self::noise_series], its run closed as `how`.
+    fn noise_series_closed(&self, label: &str, (n, seed): (usize, u64), how: CloseAs<'_>) -> Result<TrackId, SampleError> {
         let period = Ticks(100_000);
         let (mut w, number) = self.chunk_run(label, 0)?;
         let ratio = Ratio64::new(period.0.unsigned_abs(), 1).ok_or(SampleError::Empty)?;
@@ -1101,7 +1136,7 @@ impl SampleStore {
         s.push_samples(&samples)?;
         drop(s);
         let end = i64::try_from(n).ok().and_then(|n| n.checked_mul(period.0)).ok_or(SampleError::Empty)?;
-        self.put_over(w, &d, (0, end))
+        self.put_closed(w, &d, (0, end), how)
     }
 
     /// Writes f32 series track `label` of `values` as one closed run on a 100 us grid from tick 0, without summaries, as
@@ -1467,13 +1502,24 @@ impl SampleStore {
     }
 
     /// Closes run `w` of track `d` and puts it over the ticks from `start` to `end`, `end` excluded.
-    fn put_over(&self, mut w: StoreWriter, d: &ww_tape::TrackDefOwned, (start, end): (i64, i64)) -> Result<TrackId, SampleError> {
+    fn put_over(&self, w: StoreWriter, d: &ww_tape::TrackDefOwned, ticks: (i64, i64)) -> Result<TrackId, SampleError> {
+        self.put_closed(w, d, ticks, CloseAs::Closed)
+    }
+
+    /// [Self::put_over], the run closed as `how`.
+    fn put_closed(
+        &self,
+        mut w: StoreWriter,
+        d: &ww_tape::TrackDefOwned,
+        (start, end): (i64, i64),
+        how: CloseAs<'_>,
+    ) -> Result<TrackId, SampleError> {
         let run = w.id();
-        w.close(CloseAs::Closed)?;
+        w.close(how)?;
         let span = eventfull_time::TickSpan::new(Tick(start), Tick(end)).ok_or(SampleError::Empty)?;
         let id = track_def_id(d);
         self.store
-            .put(run, &[id], Some(eventfull_core::ClockSpan { clock: crate::HOST, span }), Aborted::Refuse)?;
+            .put(run, &[id], Some(eventfull_core::ClockSpan { clock: crate::HOST, span }), Aborted::Allow)?;
         Ok(id)
     }
 }

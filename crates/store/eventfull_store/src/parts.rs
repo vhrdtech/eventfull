@@ -92,15 +92,18 @@ impl RunIndex {
         }
     }
 
-    /// Reads what a timeline of `tracks` asks of the run before it reads an item, so that it is here when asked. What does
-    /// not read is left to the read that needs it.
-    pub(crate) fn read_ahead(&self, tracks: &BTreeSet<TrackId>) {
+    /// Reads what a timeline of the run's tracks asks of it before it reads an item, so that it is here when asked. A track in a
+    /// stream file left unopened is passed over: nobody asked for its items yet. What does not read is left to the read
+    /// that needs it.
+    pub(crate) fn read_ahead(&self) {
         unsaid(|| {
-            _ = self.described();
+            let Ok(described) = self.described() else { return };
+            let own: BTreeSet<TrackId> = described.own_tracks().collect();
+            let tracks: BTreeSet<TrackId> = described.tracks.values().map(crate::describe::track_def_id).collect();
             if self.serves(Need::All) {
                 _ = self.ends();
             }
-            for track in tracks.iter().filter(|t| self.serves(Need::Track(**t))) {
+            for track in tracks.difference(&own).filter(|t| self.serves(Need::Track(**t))) {
                 let chain = self.reader.chain_of(*track);
                 match chain.described().track_by_id(*track).map(|def| &def.kind) {
                     Some(ww_tape::TrackKindOwned::Series(_)) => _ = chain.series_timeline(*track),

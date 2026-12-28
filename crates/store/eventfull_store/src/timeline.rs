@@ -1528,24 +1528,38 @@ impl Inner {
 
     /// [Self::run_index], opened on this thread where it is not kept. Files are read outside the lock of the kept set.
     ///
-    /// A track's items open every file of the run, unless a run kept open for its definitions has the track at hand.
+    /// A track's items open every file of the run, unless a run kept open for its definitions has the track at hand. One open
+    /// for its definitions is opened further: the files it left unopened are opened, and no other is read again.
     pub(crate) fn open_index(&self, id: RunId, need: Need) -> Result<Arc<RunIndex>, StoreError> {
         let stamp = self.run_stamp(id);
-        if !stamp.is_changing()
-            && let Some(index) = self.kept_index(id, stamp).filter(|index| index.serves(need))
-        {
-            return Ok(index);
+        let part = self.opened_part(id, stamp);
+        if let Some(index) = part.as_ref().filter(|index| index.serves(need)) {
+            return Ok(Arc::clone(index));
         }
         let which = if need == Need::Said && !stamp.is_changing() {
             OpenStreams::Untold
         } else {
             OpenStreams::All
         };
-        let index = Arc::new(RunIndex::new(self.open_run_with_series(id, which)?, self.hold(id)));
+        let further = part.map(|part| self.open_further(id, &part.reader, which)).transpose()?.flatten();
+        // its files changed meanwhile: what the part read of them is old
+        let reader = match further.filter(|_| self.run_stamp(id) == stamp) {
+            Some(reader) => reader,
+            None => self.open_run_with_series(id, which)?,
+        };
+        let index = Arc::new(RunIndex::new(reader, self.hold(id)));
         if !stamp.is_changing() {
             self.lock_readers().put(id, Arc::clone(&index), stamp);
         }
         Ok(index)
+    }
+
+    /// Run `id` as somebody has it open with its files at `stamp`, however far; none for one being written.
+    pub(crate) fn opened_part(&self, id: RunId, stamp: Stamp) -> Option<Arc<RunIndex>> {
+        if stamp.is_changing() {
+            return None;
+        }
+        self.kept_index(id, stamp).or_else(|| self.opens.known(id, stamp))
     }
 
     /// Run `id` as the store keeps it opened, when its files had `stamp`.

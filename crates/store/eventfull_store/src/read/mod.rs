@@ -59,6 +59,7 @@ mod event_nodes;
 mod event_tree;
 mod events;
 mod explain;
+mod further;
 mod grid;
 pub(crate) mod group_sums;
 pub mod held;
@@ -2728,6 +2729,30 @@ pub(crate) enum OpenStreams {
     Untold,
 }
 
+/// Where a run's stream files are opened from, and what their readers keep.
+pub(crate) struct StreamFiles<'a> {
+    /// The project file, or the folder of its piece files.
+    pub path: &'a std::path::Path,
+    pub mode: ReadMode,
+    pub open: &'a Arc<OpenFiles>,
+    pub cache: &'a Arc<ChunkCache>,
+    pub verdicts: &'a Arc<VerdictTable>,
+    /// Whether this process writes the project file.
+    pub growing: bool,
+}
+
+impl StreamFiles<'_> {
+    /// The chain in the stream file `file` of track `track` of run `run`.
+    fn chain(&self, run: RunId, track: TrackId, file: &std::path::Path) -> Result<ChainReader<ProjectPieces>, StoreError> {
+        let looked = self.open.look(file, self.growing);
+        let files = PieceFiles::new(vec![file.to_path_buf()], Arc::clone(self.open));
+        let name = file.file_name().unwrap_or_default();
+        let generation = self.verdicts.generation(run, name, looked.into_iter().collect());
+        ChainReader::open_indexed(ProjectPieces::File(files), self.mode, TrackOwner::Of(run.to_tape()), &[None])
+            .map(|r| r.with_verdicts(Arc::clone(self.verdicts), run, generation).with_cache(self.cache, (run, track.0)))
+    }
+}
+
 /// A stream file as long as the project file states, which holds no such track: another file lies in its place.
 #[derive(Debug)]
 struct OtherFile {
@@ -2814,30 +2839,7 @@ impl RunReader {
         verdicts: &Arc<VerdictTable>,
         (growing, which): (bool, OpenStreams),
     ) -> Result<Self, StoreError> {
-        let told_by = std::cell::RefCell::new(None);
-        let chain = |file: &std::path::Path, number: u64| {
-            let looked = open.look(file, growing);
-            // the project file pinned, its verdicts of the file held: a compact renames a new one over it
-            let (files, id, index) = if file == path {
-                let files = PieceFiles::pinned(file.to_path_buf(), Arc::clone(open))?;
-                let id = files.pinned_id(growing);
-                // the project file's index, read once for the readers of all its runs
-                let index = match (&id, mode) {
-                    (Some(id), ReadMode::Prefix) => {
-                        Some(project_index::kept(id, || project_index::ProjectIndex::read_file(&files.open(0)?))?)
-                    }
-                    _ => None,
-                };
-                told_by.replace(index.clone());
-                (files, id, index)
-            } else {
-                (PieceFiles::new(vec![file.to_path_buf()], Arc::clone(open)), looked, None)
-            };
-            let name = file.file_name().unwrap_or_default();
-            let generation = verdicts.generation(run, name, id.into_iter().collect());
-            ChainReader::open_indexed(ProjectPieces::File(files), mode, TrackOwner::Of(run.to_tape()), &[index])
-                .map(|r| r.with_verdicts(Arc::clone(verdicts), run, generation).with_cache(cache, (run, number)))
-        };
+        let mut told_by = None;
         let events = if open.through().is_dir(path) {
             // a folder of piece files, the first ones perhaps trimmed: a reader of the run reads it as cut there
             let place = ChainPlace { run, chain: crate::write::EVENTS_CHAIN, files: verdicts.id() };
@@ -2854,68 +2856,101 @@ impl RunReader {
                 .with_verdicts(Arc::clone(verdicts), run, generation)
                 .with_cache(cache, (run, crate::write::EVENTS_CHAIN))
         } else {
-            chain(path, crate::write::EVENTS_CHAIN)?
+            // another file put in its place meanwhile is opened anew
+            open.look(path, growing);
+            // the project file pinned, its verdicts of the file held: a compact renames a new one over it
+            let files = PieceFiles::pinned(path.to_path_buf(), Arc::clone(open))?;
+            let id = files.pinned_id(growing);
+            // the project file's index, read once for the readers of all its runs
+            told_by = match (&id, mode) {
+                (Some(id), ReadMode::Prefix) => Some(project_index::kept(id, || project_index::ProjectIndex::read_file(&files.open(0)?))?),
+                _ => None,
+            };
+            let name = path.file_name().unwrap_or_default();
+            let generation = verdicts.generation(run, name, id.into_iter().collect());
+            ChainReader::open_indexed(ProjectPieces::File(files), mode, TrackOwner::Of(run.to_tape()), &[told_by.clone()])?
+                .with_verdicts(Arc::clone(verdicts), run, generation)
+                .with_cache(cache, (run, crate::write::EVENTS_CHAIN))
         };
         let mut manifest: BTreeMap<ChainRef, BTreeSet<TrackId>> = BTreeMap::new();
         for (c, tracks) in &events.described().manifest {
             manifest.entry(*c).or_default().extend(tracks.iter().copied());
         }
-        let files = crate::layout::files_dir(path);
-        let (mut streams, mut missing, mut failed) = (BTreeMap::new(), Vec::new(), Vec::new());
-        let mut away = None;
-        let beside = match (which, told_by.take()) {
+        let beside = match (which, told_by) {
             (OpenStreams::Untold, Some(index)) if events.described().run.is_some() => index.beside(run),
             _ => None,
         };
-        let (mut as_stated, mut unopened) = (BTreeSet::new(), BTreeSet::new());
-        for c in manifest.keys() {
-            let ChainRef::Stream(id) = *c else { continue };
-            let file = crate::layout::stream_file(&files, run, id);
-            let len = match open.through().stat(&file) {
+        let chains: Vec<ChainRef> = manifest.keys().copied().collect();
+        let mut reader = Self {
+            events,
+            streams: BTreeMap::new(),
+            manifest,
+            missing: Vec::new(),
+            failed: Vec::new(),
+            pruned: BTreeSet::new(),
+            memory: BTreeSet::new(),
+            as_stated: BTreeSet::new(),
+            unopened: BTreeSet::new(),
+            beside: beside.map(Box::new),
+        };
+        let files = StreamFiles { path, mode, open, cache, verdicts, growing };
+        reader.open_streams(&files, which, chains.into_iter())?;
+        Ok(reader)
+    }
+
+    /// Opens the stream files of `chains`, of the run's manifest, as `which` says.
+    fn open_streams(
+        &mut self,
+        files: &StreamFiles<'_>,
+        which: OpenStreams,
+        chains: impl Iterator<Item = ChainRef>,
+    ) -> Result<(), StoreError> {
+        let run = self.events.run;
+        let folder = crate::layout::files_dir(files.path);
+        let mut away = None;
+        for c in chains {
+            let ChainRef::Stream(id) = c else { continue };
+            let file = crate::layout::stream_file(&folder, run, id);
+            let len = match files.open.through().stat(&file) {
                 Ok(s) => (s.kind == crate::files::FileKind::File).then_some(s.len),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    missing.push(*c);
+                    self.as_stated.remove(&id);
+                    self.missing.push(c);
                     continue;
                 }
                 Err(_) => None,
             };
-            let d = events.described();
-            let stated = d.stated_end(id, *c).and_then(|end| end.files.last()).map(|f| f.bytes);
+            let d = self.events.described();
+            let stated = d.stated_end(id, c).and_then(|end| end.files.last()).map(|f| f.bytes);
             if stated.is_some() && stated == len {
-                as_stated.insert(id);
-                if beside.as_ref().is_some_and(|told| tells_whole(d, told, id)) {
-                    unopened.insert(id);
+                self.as_stated.insert(id);
+                if which == OpenStreams::Untold && self.beside.as_ref().is_some_and(|told| tells_whole(d, told, id)) {
+                    self.unopened.insert(id);
                     continue;
                 }
+            } else {
+                self.as_stated.remove(&id);
             }
-            match chain(&file, id.0) {
+            match files.chain(run, id, &file) {
                 // the listing takes a file of the same length for the one that was closed: its definitions tell
-                Ok(r) if as_stated.contains(&id) && r.damage().is_empty() && r.described().track_by_id(id).is_none() => {
-                    failed.push((*c, StoreError::Read(Box::new(OtherFile { path: file }))));
+                Ok(r) if self.as_stated.contains(&id) && r.damage().is_empty() && r.described().track_by_id(id).is_none() => {
+                    self.failed.push((c, StoreError::Read(Box::new(OtherFile { path: file }))));
                 }
                 Ok(r) => {
-                    streams.insert(id, r);
+                    self.streams.insert(id, r);
                 }
                 // the other files are opened first, which asks for what they lack too
                 Err(e) if e.is_away() => away = away.or(Some(e)),
-                Err(e) => failed.push((*c, e)),
+                Err(e) => self.failed.push((c, e)),
             }
         }
         if let Some(e) = away {
             return Err(e);
         }
-        Ok(Self {
-            events,
-            streams,
-            manifest,
-            missing,
-            failed,
-            pruned: BTreeSet::new(),
-            memory: BTreeSet::new(),
-            as_stated,
-            beside: beside.filter(|_| !unopened.is_empty()).map(Box::new),
-            unopened,
-        })
+        if self.unopened.is_empty() {
+            self.beside = None;
+        }
+        Ok(())
     }
 
     /// Read run `run` of a memory project whose pieces are `tapes`: every track of it is in the project's pieces, a
