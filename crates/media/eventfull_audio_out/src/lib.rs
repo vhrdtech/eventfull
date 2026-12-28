@@ -10,11 +10,13 @@
 //!   smoothed against a period's jitter and never going back.
 //! - A device that disappears, changes or stops asking for samples reports an [eventfull_player::AudioFault]; the
 //!   player then runs on the wall clock and shows the message. Starting waits at most [START_WAIT_MAX].
+//! - [opener] opens a lost device again for the player, whatever rate and channels the next one has.
 
 mod device;
 mod position;
 
 pub use device::{
-    CpalOut, DeviceChoice, OpenError, OutputPeriod, OutputSettings, PERIOD_FRAMES_DEFAULT, PeriodRange, START_WAIT_MAX, output_devices,
+    CpalOut, DeviceChoice, OpenError, OutputPeriod, OutputSettings, PERIOD_FRAMES_DEFAULT, PeriodRange, START_WAIT_MAX, opener,
+    output_devices,
 };
 pub use position::STALL_MAX;

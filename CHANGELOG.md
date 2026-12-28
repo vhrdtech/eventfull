@@ -14,6 +14,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Player::reopen_with` opens a lost or missing sound device again; its sound joins the picture at the playhead (TL-385).
+- `eventfull_audio_out::opener` gives the player the PC's sound device each time one is needed (TL-385).
+- `PlayerSettings` gains `device_retry` and `device_stall`: a literal of it needs `..Default::default()` (TL-385).
+- `OpenError::Ended`: the sound device's thread ended without an answer; an exhaustive match must name it (TL-385).
+- The gallery's Media page gets its sound back when an output is removed and returns (TL-385).
 - `Store::drop_before` drops a run's oldest pieces before a tick from a store in memory (CORE-255).
 - `SealedChunk` lends the bytes of a chunk's items, which outlive the drop of its piece (CORE-255).
 - `LiveTape` keeps the last minutes of a live stream in memory, over jumps and wraps of its clock (TL-384).

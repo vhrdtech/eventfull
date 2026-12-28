@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use egui::{RichText, Sense, Ui, UiBuilder, vec2};
-use eventfull_audio_out::{CpalOut, OutputSettings};
+use eventfull_audio_out::{CpalOut, DeviceChoice, OutputSettings, opener};
 use eventfull_ffmpeg::{DecodeThreads, SoundReader, VideoOptions, VideoReader, probe};
 use eventfull_gpu::pictures::paint_picture_lane;
 use eventfull_picture::HwDecode;
@@ -252,6 +252,8 @@ impl Session {
             notes.push("no sound in the file".to_owned());
             None
         };
+        // a device given is a test's: only the PC's own is opened again
+        let reopens = out.is_none();
         let out: Option<Arc<dyn AudioOut>> = match (out, sound.is_some()) {
             (given @ Some(_), _) => given,
             (None, true) => match CpalOut::open_default(OutputSettings::default()) {
@@ -265,7 +267,7 @@ impl Session {
         };
         let clock = eventfull_samples::ns_clock().map_err(|e| e.to_string())?;
         let repaint_ctx = ctx.clone();
-        let player = Player::new(PlayerInput {
+        let mut player = Player::new(PlayerInput {
             video: Some(VideoInput { video, thumbs: Some(thumbs), index: None, fast: None }),
             sound,
             out,
@@ -276,6 +278,10 @@ impl Session {
             repaint: Some(Arc::new(move || repaint_ctx.request_repaint())),
         })
         .map_err(|e| e.to_string())?;
+        if reopens {
+            let device = opener(DeviceChoice::Default, OutputSettings::default());
+            player.reopen_with(device).map_err(|e| e.to_string())?;
+        }
         let extent = player.extent();
         let span_s = (extent.end().0 - extent.start().0) as f64 / 1e9;
         let window = Window::new(

@@ -235,6 +235,8 @@ struct PacedState {
     feed: Option<SoundFeed>,
     /// The time of the next callback, while started.
     next: Option<FloatSecs>,
+    /// It calls back no more, and does not say so.
+    frozen: bool,
     /// Buffers called back and maybe not heard yet, oldest first.
     segments: VecDeque<PacedSegment>,
     /// The feed's generation taken last and its samples of sound taken.
@@ -312,7 +314,7 @@ impl PacedAudioOut {
             let (feed, at) = {
                 let s = self.lock();
                 match (&s.feed, s.next) {
-                    (Some(feed), Some(at)) if at.get() <= now.get() => (feed.clone(), at),
+                    (Some(feed), Some(at)) if !s.frozen && at.get() <= now.get() => (feed.clone(), at),
                     _ => return sound,
                 }
             };
@@ -353,6 +355,24 @@ impl PacedAudioOut {
             s.dropped += drop;
         }
         taken.samples
+    }
+
+    /// Stops calling back without a fault, as an output just removed does, or with false goes on from now.
+    pub fn freeze(&self, frozen: bool) {
+        let now = self.clock.now();
+        let mut s = self.lock();
+        s.frozen = frozen;
+        if !frozen && s.feed.is_some() {
+            s.next = Some(now);
+        }
+    }
+
+    /// Fails as a lost device would: it calls back no more.
+    pub fn fail(&self, message: &str) {
+        let mut s = self.lock();
+        s.fault = Some(AudioFault { message: message.to_owned() });
+        s.feed = None;
+        s.next = None;
     }
 
     /// Everything it played, silence included, channels interleaved: at most [FAKE_KEPT_VALUES_MAX] values.

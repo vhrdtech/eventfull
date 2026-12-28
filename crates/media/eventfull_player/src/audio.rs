@@ -27,7 +27,8 @@ impl std::error::Error for AudioFault {}
 /// A sound device: it takes samples from a [SoundFeed] as it plays them and says how many of them were heard.
 ///
 /// The player's clock while sound plays is [AudioOut::heard]: the sample heard by now. A device that fails reports it
-/// by [AudioOut::fault]; the player then runs on the wall clock.
+/// by [AudioOut::fault]; the player then runs on the wall clock, and opens another where the host says how
+/// ([Player::reopen_with](crate::Player::reopen_with)).
 pub trait AudioOut: Send + Sync {
     /// The device's rate and channels: the sound is resampled to them once, by the reader.
     fn shape(&self) -> SoundShape;
@@ -501,6 +502,25 @@ impl SoundFeed {
         true
     }
 
+    /// Drops up to `samples` samples of generation `generation` behind its shut gate, before the device took any: how many. The
+    /// next one is then the generation's first.
+    pub(crate) fn pass(&self, generation: u64, samples: u64) -> u64 {
+        let channels = self.channels();
+        let mut s = self.lock();
+        if s.generation != generation || !s.shut {
+            return 0;
+        }
+        let held = s.values.len() / channels;
+        let n = usize::try_from(samples).unwrap_or(usize::MAX).min(held);
+        s.values.drain(..n * channels);
+        s.edge = s.edge.map(|e| e.saturating_sub(n as u64));
+        drop(s);
+        if n > 0 {
+            self.inner.room.notify_all();
+        }
+        n as u64
+    }
+
     /// Gives the device the sound of generation `generation` from now.
     pub(crate) fn open_gate(&self, generation: u64) {
         let mut s = self.lock();
@@ -512,9 +532,22 @@ impl SoundFeed {
     /// Whether the feed holds half of what it may of generation `generation`, or all there is, and no renewal is under way;
     /// true for another generation, which nobody waits for.
     pub(crate) fn is_half_full(&self, generation: u64) -> bool {
-        let s = self.lock();
+        self.has_half(&self.lock(), generation)
+    }
+
+    fn has_half(&self, s: &FeedState, generation: u64) -> bool {
         let is_filled = s.ended || s.at_edge || s.values.len() >= self.inner.room_values / 2;
         s.generation != generation || s.stopped || (is_filled && !s.renewals.under_way())
+    }
+
+    /// Waits until [Self::is_half_full] says so of generation `generation`, or until `timeout`: whether it does.
+    pub(crate) fn wait_half_full(&self, generation: u64, timeout: Duration) -> bool {
+        let (s, _) = self
+            .inner
+            .filled
+            .wait_timeout_while(self.lock(), timeout, |s| !self.has_half(s, generation))
+            .expect("the sound feed's lock is not poisoned");
+        self.has_half(&s, generation)
     }
 
     /// Marks the end of the sound of `reading`: a renewal takes over with what it has.
