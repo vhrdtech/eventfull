@@ -151,6 +151,7 @@ impl From<WindowError> for TraceError {
 /// The app's own trace, live, on a timeline of its own: keep it between frames.
 pub struct TracePanel {
     trace: Trace,
+    store: Arc<Store>,
     timeline: Timeline,
     view: ViewState,
     layout: LayoutOwned,
@@ -185,7 +186,8 @@ impl TracePanel {
         let mut view = ViewState::new(clock, newest(trace.clock, trace.started, FOLLOWED)?)?;
         view.set_wall_zero(trace.wall_zero);
         view.set_offset_reference(OffsetReference::Pinned(trace.started));
-        let mut timeline = Timeline::with_options(store, ctx, &view, TimelineOptions { untraced: true, ..TimelineOptions::default() });
+        let mut timeline =
+            Timeline::with_options(Arc::clone(&store), ctx, &view, TimelineOptions { untraced: true, ..TimelineOptions::default() });
         timeline.set_decoders(decoders);
         // a trace has nothing to play
         timeline.set_transport_keys(false);
@@ -201,6 +203,7 @@ impl TracePanel {
             .collect();
         Ok(Self {
             trace,
+            store,
             timeline,
             view,
             layout,
@@ -213,6 +216,11 @@ impl TracePanel {
     /// The trace shown.
     pub fn trace(&self) -> &Trace {
         &self.trace
+    }
+
+    /// The store that holds the trace's run.
+    pub fn store(&self) -> &Arc<Store> {
+        &self.store
     }
 
     /// Whether the newest time stays in view. A pan ends it.
@@ -259,6 +267,7 @@ impl TracePanel {
             self.view.set_window(newest(self.trace.clock, now, self.view.window().span())?)?;
         }
         let before = self.view.window();
+        let at_the_top = self.timeline.lane_scroll() <= 0.0;
         let frame = Frame {
             title: "trace",
             clock_name: "host",
@@ -273,6 +282,10 @@ impl TracePanel {
             self.follow = false;
         }
         if self.place() {
+            // the timeline keeps the first lane in view where it was: a frame's lanes that come after others would stand above
+            if at_the_top {
+                self.timeline.scroll_to_start();
+            }
             // the lanes that came stand outside their groups in this pass: draw it again, with them inside
             ui.ctx().request_discard("the trace has new lanes");
         }

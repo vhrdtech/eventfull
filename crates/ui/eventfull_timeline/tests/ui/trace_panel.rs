@@ -68,21 +68,27 @@ struct Written {
 impl Written {
     /// A run with a lane for each of a few threads and depths, a system reading, and a track of the writer's own.
     fn new() -> Self {
+        Self::with(|clock| {
+            vec![
+                lane(1, clock, "main", "10"),
+                lane(2, clock, "main", "2"),
+                lane(3, clock, "shared", "0"),
+                lane(4, clock, "eventfull-open", "0"),
+                lane(5, clock, "main", "0"),
+                lane(6, clock, "input pads", "0"),
+                def(7, clock, "cpu.user", &[("group", "cpu")]),
+                def(8, clock, "logweaver.callsites", &[]),
+            ]
+        })
+    }
+
+    /// A run of the lanes `defs` gives on its clock, an item on each.
+    fn with(defs: impl FnOnce(u32) -> Vec<TrackDefOwned>) -> Self {
         let store = Arc::new(Store::memory(StoreOptions::deterministic(), MemoryBound::default()).expect("a store"));
         let record = record();
         let mut writer = store.begin_run(&record, RunOptions::deterministic()).expect("a run");
         let clock = writer.add_clock(&eventfull_samples::ns_clock().expect("a clock")).expect("its clock");
-        let defs = [
-            lane(1, clock, "main", "10"),
-            lane(2, clock, "main", "2"),
-            lane(3, clock, "shared", "0"),
-            lane(4, clock, "eventfull-open", "0"),
-            lane(5, clock, "main", "0"),
-            lane(6, clock, "input pads", "0"),
-            def(7, clock, "cpu.user", &[("group", "cpu")]),
-            def(8, clock, "logweaver.callsites", &[]),
-        ];
-        let lanes = writer.add_events_tracks(&defs).expect("the lanes");
+        let lanes = writer.add_events_tracks(&defs(clock)).expect("the lanes");
         let mut written = Self { store, writer, clock, lanes };
         written.push(STARTED);
         written
@@ -149,11 +155,11 @@ impl State {
 }
 
 fn harness() -> Harness<'static, State> {
-    let state = State {
-        written: Written::new(),
-        panel: None,
-        now: Tick(STARTED.0 + NS_PER_S),
-    };
+    harness_over(Written::new())
+}
+
+fn harness_over(written: Written) -> Harness<'static, State> {
+    let state = State { written, panel: None, now: Tick(STARTED.0 + NS_PER_S) };
     crate::cpu_harness().with_size([1000.0, 600.0]).build_ui_state(
         |ui, s: &mut State| {
             let State { written, panel, now } = s;
@@ -211,6 +217,37 @@ fn a_lane_that_comes_later_joins_its_group_in_order() {
     let s = h.state();
     assert_eq!(s.members("Frames"), ["main 0", "main 1", "main 2", "main 10"]);
     assert_eq!(s.members("Workers"), ["player 0", "shared 0"]);
+}
+
+#[test]
+fn the_first_lane_stays_at_the_top_when_lanes_come_above_the_others() {
+    // the system's readings come first and fill the panel
+    let mut h = harness_over(Written::with(|clock| {
+        (1..=20).map(|n| def(n, clock, &format!("cpu.{n:02}"), &[("group", "cpu")])).collect()
+    }));
+    settle(&mut h);
+    let come = |h: &mut Harness<'_, State>, number: u32, depth: &str| {
+        let written = &mut h.state_mut().written;
+        let came = written
+            .writer
+            .add_events_tracks(&[lane(number, written.clock, "main", depth)])
+            .expect("one more lane");
+        written.lanes.extend(came);
+        written.push(Tick(STARTED.0 + i64::from(number) * NS_PER_S / 100));
+        settle(h);
+    };
+    come(&mut h, 30, "1");
+    assert_eq!(h.state().members("Frames"), ["main 1"]);
+    let scroll = h.state().shown().timeline().lane_scroll();
+    assert!(scroll <= 0.0, "the frames' lane is in view, not {scroll} points above");
+
+    // where a person scrolled, what they look at stays
+    wheel(&mut h, vec2(0.0, -200.0), Modifiers::NONE);
+    let scrolled = h.state().shown().timeline().lane_scroll();
+    assert!(scrolled > 0.0, "the wheel scrolls the lanes");
+    come(&mut h, 31, "0");
+    let scroll = h.state().shown().timeline().lane_scroll();
+    assert!(scroll > scrolled, "a lane above adds its size to the scroll: {scrolled} to {scroll}");
 }
 
 #[test]
