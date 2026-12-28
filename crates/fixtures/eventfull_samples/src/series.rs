@@ -58,6 +58,19 @@ impl SeriesRun {
         self.channels
     }
 
+    /// The chain holding the track opened again, its reads of the files counted ([CountedFiles::bytes_read]).
+    pub fn counted_chain(&self) -> Result<ChainReader<CountedFiles>, SampleError> {
+        let ProjectPieces::File(files) = self.chain().sources() else {
+            return Err(SampleError::Empty);
+        };
+        let counted = CountedFiles { files: files.clone(), bytes: std::sync::Arc::default() };
+        Ok(ChainReader::open_as(
+            counted,
+            ReadMode::Prefix,
+            eventfull_store::TrackOwner::Of(self.run.to_tape()),
+        )?)
+    }
+
     /// The run opened again by a reader of its own: one that has read nothing yet.
     pub fn reopen(&self) -> Result<RunReader, SampleError> {
         Ok(RunReader::open(&self.project, self.run, ReadMode::Prefix)?)
@@ -71,15 +84,15 @@ pub(crate) fn def(
     period: Ratio64,
     scale: Magnitude,
 ) -> Result<TrackDefOwned, SampleError> {
-    def_nodes(label, clock, (channels, element), (period, BASE_SHIFT), scale)
+    def_nodes(label, clock, (channels, element), (period, Some(BASE_SHIFT)), scale)
 }
 
-/// [def] with summary nodes of 2^`base_shift` samples at the finest level.
-fn def_nodes(
+/// [def] with summary nodes of 2^`base_shift` samples at the finest level, or without summaries.
+pub(crate) fn def_nodes(
     label: &str,
     clock: u32,
     (channels, element): (usize, Element),
-    (period, base_shift): (Ratio64, u8),
+    (period, base_shift): (Ratio64, Option<u8>),
     scale: Magnitude,
 ) -> Result<TrackDefOwned, SampleError> {
     #[expect(
@@ -100,7 +113,7 @@ fn def_nodes(
             period,
             scale,
             // bits keep bit summaries: no statistics of their own
-            summaries: Some(SeriesSummarySpec {
+            summaries: base_shift.map(|base_shift| SeriesSummarySpec {
                 base_shift,
                 stats: SeriesStats::all(ElementDesc::of(element)),
                 clip: None,
@@ -125,13 +138,13 @@ fn tick_of(clock: &Clock, s: f64) -> Tick {
 }
 
 /// Writes a finished run of the series track `label` on `clock` into folder `dir`, `channels` per sample at `rate_hz`,
-/// its finest summary nodes 2^`base_shift` samples, from the blocks `fill` gives in order: a block starting a new stretch gives its scale and, after a restart, its start in
+/// its finest summary nodes 2^`base_shift` samples (none: no summaries), from the blocks `fill` gives in order: a block starting a new stretch gives its scale and, after a restart, its start in
 /// seconds; without a start it is a rescale on the same time grid.
 pub(crate) fn write_series<T: Sample + Send + Sync + 'static>(
     dir: &Path,
     clock: &Clock,
     label: &str,
-    (channels, rate_hz, base_shift): (usize, u32, u8),
+    (channels, rate_hz, base_shift): (usize, u32, Option<u8>),
     mut fill: impl FnMut(&mut dyn FnMut(Option<(Option<f64>, (u32, u32))>, &[T]) -> Result<(), SampleError>) -> Result<(), SampleError>,
 ) -> Result<(), SampleError> {
     // ticks per sample, exact: 48 kHz is 62 500/3 ns
@@ -184,7 +197,7 @@ fn series_cached<T: Sample + Send + Sync + 'static>(
     key: &Key,
     clock: Clock,
     label: &str,
-    (channels, rate_hz, base_shift): (usize, u32, u8),
+    (channels, rate_hz, base_shift): (usize, u32, Option<u8>),
     fill: impl FnMut(&mut dyn FnMut(Option<(Option<f64>, (u32, u32))>, &[T]) -> Result<(), SampleError>) -> Result<(), SampleError>,
 ) -> Result<SeriesRun, SampleError> {
     let dir = crate::cache::folder(key, |dir| write_series(dir, &clock, label, (channels, rate_hz, base_shift), fill))?;
@@ -209,7 +222,7 @@ pub fn stretches_run(clock: Clock, label: &str, channels: usize, rate_hz: u32, s
             key = key.bytes(&c.to_le_bytes());
         }
     }
-    series_cached(&key, clock, label, (channels, rate_hz, BASE_SHIFT), |push| {
+    series_cached(&key, clock, label, (channels, rate_hz, Some(BASE_SHIFT)), |push| {
         for s in stretches {
             push(Some((s.start.map(FloatSecs::get), s.per_count)), &s.counts)?;
         }
@@ -224,7 +237,18 @@ pub fn floats_run(clock: Clock, label: &str, channels: usize, rate_hz: u32, valu
     for v in values {
         key = key.bytes(&v.to_bits().to_le_bytes());
     }
-    series_cached(&key, clock, label, (channels, rate_hz, BASE_SHIFT), |push| push(Some((Some(0.0), (1, 1))), values))
+    series_cached(&key, clock, label, (channels, rate_hz, Some(BASE_SHIFT)), |push| {
+        push(Some((Some(0.0), (1, 1))), values)
+    })
+}
+
+/// [floats_run] without summaries, as another writer may leave them out: what is asked of all its samples reads each.
+pub fn bare_floats_run(clock: Clock, label: &str, channels: usize, rate_hz: u32, values: &[f32]) -> Result<SeriesRun, SampleError> {
+    let mut key = series_key("bare-floats", &clock, label, (channels, rate_hz)).u64(values.len() as u64);
+    for v in values {
+        key = key.bytes(&v.to_bits().to_le_bytes());
+    }
+    series_cached(&key, clock, label, (channels, rate_hz, None), |push| push(Some((Some(0.0), (1, 1))), values))
 }
 
 /// A finished run of one stretch of bits from 0 s on `clock`, `channels` per sample at `rate_hz`, each sample's
@@ -234,7 +258,9 @@ pub fn bits_run(clock: Clock, label: &str, channels: usize, rate_hz: u32, values
     for chunk in values.chunks(8) {
         key = key.bytes(&[chunk.iter().enumerate().fold(0u8, |b, (i, v)| b | (u8::from(*v) << i))]);
     }
-    series_cached(&key, clock, label, (channels, rate_hz, BASE_SHIFT), |push| push(Some((Some(0.0), (1, 1))), values))
+    series_cached(&key, clock, label, (channels, rate_hz, Some(BASE_SHIFT)), |push| {
+        push(Some((Some(0.0), (1, 1))), values)
+    })
 }
 
 /// Samples a second of [flags_run].
@@ -332,7 +358,7 @@ pub fn growing_runs() -> Result<[SeriesRun; 2], SampleError> {
 pub fn frame4_phase_run(seed: u64) -> Result<SeriesRun, SampleError> {
     let clock = ns_clock()?;
     let key = series_key("frame4_phase", &clock, "phase.current", (PHASE_CHANNELS, PHASE_RATE_HZ)).u64(seed);
-    series_cached(&key, clock, "phase.current", (PHASE_CHANNELS, PHASE_RATE_HZ, BASE_SHIFT), |push| {
+    series_cached(&key, clock, "phase.current", (PHASE_CHANNELS, PHASE_RATE_HZ, Some(BASE_SHIFT)), |push| {
         for s in frame4_phase(seed) {
             push(Some((s.start.map(FloatSecs::get), s.per_count)), &s.counts)?;
         }
@@ -344,7 +370,7 @@ pub fn frame4_phase_run(seed: u64) -> Result<SeriesRun, SampleError> {
 pub fn frame4_mic_run() -> Result<SeriesRun, SampleError> {
     let clock = ns_clock()?;
     let key = series_key("frame4_mic", &clock, "mic.level", (1, MIC_RATE_HZ));
-    series_cached(&key, clock, "mic.level", (1, MIC_RATE_HZ, BASE_SHIFT), |push| {
+    series_cached(&key, clock, "mic.level", (1, MIC_RATE_HZ, Some(BASE_SHIFT)), |push| {
         for s in frame4_mic() {
             push(Some((s.start.map(FloatSecs::get), s.per_count)), &s.counts)?;
         }
@@ -364,7 +390,7 @@ pub const COARSE_SPAN: Secs<u32> = Secs::new(826);
 /// A node holds more samples than a lane reads raw a point, so a band of zoom has no level fine enough.
 pub fn coarse_nodes_run() -> Result<SeriesRun, SampleError> {
     let clock = ns_clock()?;
-    let shape = (1, COARSE_RATE_HZ, COARSE_BASE_SHIFT);
+    let shape = (1, COARSE_RATE_HZ, Some(COARSE_BASE_SHIFT));
     let key = series_key("coarse_nodes", &clock, "sound.level", (1, COARSE_RATE_HZ))
         .u64(u64::from(COARSE_BASE_SHIFT))
         .u64(u64::from(COARSE_SPAN.get()));
@@ -400,7 +426,7 @@ pub fn long_phase_run(scratch: &Path, seed: u64, span: FloatSecs) -> Result<Seri
     let total = (span.get() * f64::from(PHASE_RATE_HZ)) as u64;
     let dir = tempfile::tempdir_in(scratch)?;
     let clock = ns_clock()?;
-    write_series(dir.path(), &clock, "phase.current", (PHASE_CHANNELS, PHASE_RATE_HZ, BASE_SHIFT), |push| {
+    write_series(dir.path(), &clock, "phase.current", (PHASE_CHANNELS, PHASE_RATE_HZ, Some(BASE_SHIFT)), |push| {
         let mut block = Vec::with_capacity(BLOCK_SAMPLES * PHASE_CHANNELS);
         let mut at = 0;
         while at < total {
@@ -442,22 +468,32 @@ pub struct LiveSeries {
 impl LiveSeries {
     /// The run, nothing written yet; its pieces cut every `cut_chunks` chunks, 0 for the default size.
     pub fn new(cut_chunks: u64) -> Result<Self, SampleError> {
+        Self::in_folder(cut_chunks, Some(BASE_SHIFT))
+    }
+
+    /// The run, nothing written yet, its series without summaries, as another writer may leave them out.
+    pub fn bare() -> Result<Self, SampleError> {
+        Self::in_folder(0, None)
+    }
+
+    fn in_folder(cut_chunks: u64, base_shift: Option<u8>) -> Result<Self, SampleError> {
         let dir = tempfile::tempdir()?;
         let mut o = RunOptions::deterministic();
         o.sync = ww_tape::SyncPolicy::None;
         o.cut.chunks = exact_units::Count::new(cut_chunks);
         let run = crate::run_file(dir.path(), o)?;
-        Self::with_run(run, Some(dir))
+        Self::with_run(run, Some(dir), base_shift)
     }
 
     /// The run kept in memory within `bound`, its oldest pieces dropped past it; nothing written yet.
     pub fn in_memory(bound: eventfull_store::MemoryBound) -> Result<Self, SampleError> {
         let run = RunFile::memory(ProjectOptions::deterministic(), bound, &record(), RunOptions::deterministic())?;
-        Self::with_run(run, None)
+        Self::with_run(run, None, Some(BASE_SHIFT))
     }
 
-    /// The tracks added to `run`, which lives in `dir`.
-    fn with_run(mut run: RunFile, dir: Option<tempfile::TempDir>) -> Result<Self, SampleError> {
+    /// The tracks added to `run`, which lives in `dir`; the series' finest summary nodes 2^`base_shift` samples, none: no
+    /// summaries.
+    fn with_run(mut run: RunFile, dir: Option<tempfile::TempDir>, base_shift: Option<u8>) -> Result<Self, SampleError> {
         let clock = ns_clock()?;
         let number = run.add_clock(&clock)?;
         let period = Ratio64::new(1_000_000_000 / u64::from(LIVE_RATE_HZ), 1).ok_or(SampleError::Empty)?;
@@ -466,7 +502,7 @@ impl LiveSeries {
             let label = format!("live.s{n}");
             let d = TrackDefOwned {
                 number: ww_tape::TrackNum::new(n + 2),
-                ..def(&label, number, (1, Element::I16), period, Magnitude::ONE)?
+                ..def_nodes(&label, number, (1, Element::I16), (period, base_shift), Magnitude::ONE)?
             };
             let h = run.add_series_track(&d, Tick(0), None, SeriesChain::Shared)?;
             series.push((eventfull_store::describe::track_def_id(&d), h));
@@ -482,6 +518,15 @@ impl LiveSeries {
             written: Secs::new(0),
             _dir: dir,
         })
+    }
+
+    /// Writes `counts` to the first series track alone and seals them.
+    pub fn push(&mut self, counts: &[i16]) -> Result<(), SampleError> {
+        let (_, h) = self.series.first_mut().ok_or(SampleError::Empty)?;
+        h.push_samples(counts)?;
+        h.seal()?;
+        self.run.seal_all()?;
+        Ok(())
     }
 
     /// Writes the next second of every track and seals them.

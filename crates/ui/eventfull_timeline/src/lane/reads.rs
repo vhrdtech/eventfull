@@ -1376,6 +1376,37 @@ impl<'r> Readers<'r> {
         Ok(self.series_of(store, facts)?.track.extents())
     }
 
+    /// [Self::series_extents] of every sample: reads on until its range is whole, so never on the thread that draws.
+    pub(crate) fn whole_series_extents(&mut self, store: &Store, facts: &TrackFacts) -> Result<&Extents, LaneError> {
+        while !self.series_of(store, facts)?.track.is_range_whole() {
+            self.read_range_on(facts)?;
+        }
+        self.series_extents(store, facts)
+    }
+
+    /// Reads on through the samples the range of `facts`' open series track does not know, a bounded number a call
+    /// ([SeriesTrack::read_range_on]). Called after a layout, which said that its range was not whole: the next frame, the
+    /// ranges lanes share with it, sees what this read found.
+    fn read_range_on(&mut self, facts: &TrackFacts) -> Result<(), LaneError> {
+        let s = self.series.get_mut(&facts.lane()).ok_or(LaneError::NotReadable)?;
+        if s.track.is_range_whole() {
+            return Ok(());
+        }
+        if s.merge.sources.is_empty() {
+            let chain = chain_in((&self.followed, self.runs), facts.run, facts.id).ok_or(LaneError::NotReadable)?;
+            s.track.read_range_on(chain)?;
+        } else {
+            let chains = LayerChains {
+                layers: &s.layers,
+                merge: &s.merge,
+                track: facts.id,
+                followed: &self.followed,
+            };
+            s.track.read_range_on(&chains)?;
+        }
+        Ok(())
+    }
+
     /// Every hole of `facts`' track its reads know of, in order of start; none for a grid of several layers.
     pub(crate) fn holes_of(&mut self, store: &Store, facts: &TrackFacts) -> Result<Vec<Hole>, LaneError> {
         match facts.kind {
@@ -1579,7 +1610,7 @@ impl<'r> Readers<'r> {
             eventfull_view::series::layout_into(&chains, &s.track, input, lane)?;
         }
         lane.mark_holes(&s.merge.holes, input);
-        Ok(())
+        self.read_range_on(facts)
     }
 
     /// Lays out `facts`' series track into the icon lane `lane` (TL-162).
@@ -1604,7 +1635,7 @@ impl<'r> Readers<'r> {
             };
             lane.layout_series(&chains, &s.track, input)?;
         }
-        Ok(())
+        self.read_range_on(facts)
     }
 
     /// Reads `facts`' series track as input `k` of the icon lane `lane` at each icon's tick, the cursor's at `cursor`,
@@ -1630,15 +1661,12 @@ impl<'r> Readers<'r> {
             };
             lane.read_input_series(k, (&chains, &s.track), at)?;
         }
-        Ok(())
+        self.read_range_on(facts)
     }
 
     /// The chain of track `track` in run `run`: followed while written, else as the epoch opened it.
     fn run_chain(&self, run: RunId, track: TrackId) -> Option<&ChainReader<ProjectPieces>> {
-        match self.followed.get(&run) {
-            Some(held) => Some(held.chain_of(track)),
-            None => Some(self.runs.open.get(&run)?.chain_of(track)),
-        }
+        chain_in((&self.followed, self.runs), run, track)
     }
 
     /// The chain of `facts`' series track in its run alone: followed while written, else as the epoch opened it.
@@ -1702,6 +1730,18 @@ impl<'r> Readers<'r> {
             blocks: Vec::new(),
             blocks_fresh: false,
         })
+    }
+}
+
+/// The chain of track `track` in run `run`: of `followed` while written, else as `runs` opened it.
+fn chain_in<'a>(
+    (followed, runs): (&'a BTreeMap<RunId, HeldRun>, &'a Runs),
+    run: RunId,
+    track: TrackId,
+) -> Option<&'a ChainReader<ProjectPieces>> {
+    match followed.get(&run) {
+        Some(held) => Some(held.chain_of(track)),
+        None => Some(runs.open.get(&run)?.chain_of(track)),
     }
 }
 

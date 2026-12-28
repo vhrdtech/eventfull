@@ -593,6 +593,8 @@ pub(super) struct Pieces {
     parts: usize,
     /// The widest span of values a node or column is taken whole with; a wider one is read from below.
     span_max: f64,
+    /// Only minima and maxima are wanted ([Self::for_extent]): a node over NaN gives those of its other samples.
+    is_extent: bool,
     /// The store's columns: their samples and their statistics in [Self::stats].
     columns: Vec<(Range<u64>, Range<usize>)>,
     /// Nodes: where they lie, and their statistics in [Self::stats].
@@ -612,12 +614,35 @@ impl Pieces {
     pub fn reset(&mut self, parts: usize, span_max: f64) {
         self.parts = parts;
         self.span_max = span_max;
+        self.is_extent = false;
         self.columns.clear();
         self.nodes.clear();
         self.stats.clear();
         self.raw.clear();
         self.order.clear();
         self.work.clear();
+    }
+
+    /// [Self::reset] for a read of the lowest and highest values alone: a node over NaN is taken whole, as its minimum and
+    /// maximum leave NaN out; one over an infinity is read from below.
+    pub fn for_extent(&mut self, parts: usize) {
+        self.reset(parts, f64::INFINITY);
+        self.is_extent = true;
+    }
+
+    /// The samples to read raw, in sample order, those that abut as one range: what [Self::in_order] gave of them is no
+    /// longer known.
+    pub fn joined_raw(&mut self) -> &[Range<u64>] {
+        self.order.clear();
+        self.raw.sort_unstable_by_key(|r| r.start);
+        self.raw.dedup_by(|next, r| {
+            let abuts = next.start <= r.end;
+            if abuts {
+                r.end = r.end.max(next.end);
+            }
+            abuts
+        });
+        &self.raw
     }
 
     /// Adds samples `r` to read raw.
@@ -649,6 +674,11 @@ impl Pieces {
 /// maximum: the store leaves NaN out of a node's minimum and maximum but not its sum, and keeps infinities.
 fn finite(n: &NodeView<'_>, parts: usize, span_max: f64) -> bool {
     node_values(n, parts).all(|(a, b, sum)| a.is_finite() && b.is_finite() && sum.is_finite() && b - a <= span_max)
+}
+
+/// Whether every minimum and maximum of `n`'s first `parts` parts is a finite number, or NaN where all its samples are.
+fn bounded(n: &NodeView<'_>, parts: usize) -> bool {
+    node_values(n, parts).all(|(a, b, _)| (a.is_finite() && b.is_finite()) || (a.is_nan() && b.is_nan()))
 }
 
 /// The minimum, maximum and sum of each value of node `n`, in the unit: each channel's first `parts` parts in turn
@@ -752,12 +782,17 @@ fn read_work<P: PieceSources>(
             out.raw.push(range);
             continue;
         };
-        let Pieces { parts, span_max, nodes: list, stats, raw, work, .. } = out;
+        let Pieces { parts, span_max, is_extent, nodes: list, stats, raw, work, .. } = out;
         chain.series_visit_into(track, *level, range.clone(), summary, |n| {
             nodes += 1;
             let end = n.first_item + n.items;
             let inside = n.first_item >= stretch.start && end <= stretch.end;
-            if inside && finite(n, *parts, *span_max) {
+            let whole = if *is_extent {
+                bounded(n, *parts)
+            } else {
+                finite(n, *parts, *span_max)
+            };
+            if inside && whole {
                 let from = stats.len();
                 stats.extend(node_values(n, *parts));
                 list.push((NodeAt { first: n.first_item, items: n.items, level: n.level }, from..stats.len()));

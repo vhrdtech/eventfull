@@ -178,6 +178,10 @@ fn read(store: &Store, tracks: &Tracks, shown: &TrackFacts, lineage: &Lineage, l
     let def = described.track_by_id(facts.id).ok_or(LaneError::NotReadable)?;
     let clock = described.clocks.values().find(|k| k.key() == facts.clock).ok_or(LaneError::NoClock)?;
     let figures = readers.figures(store, facts)?;
+    if matches!(facts.kind, TrackShape::Series { .. }) {
+        // no frame waits here: the picture is on the range of every sample
+        readers.whole_series_extents(store, facts)?;
+    }
     let size = look.size;
     let decoders = look.decoders.clone();
     let picture = Picture::of(def, clock, &figures, f64::from(size.0)).map(|p| {
@@ -255,7 +259,7 @@ fn measure(store: &Store, readers: &mut Readers<'_>, facts: &TrackFacts, clock: 
                 Err(_) => {}
             }
         }
-        TrackShape::Series { .. } => m.extents = readers.series_extents(store, facts)?.whole(),
+        TrackShape::Series { .. } => m.extents = readers.whole_series_extents(store, facts)?.whole(),
         TrackShape::Grid { .. } => {
             let read = readers.grid_mean(store, facts)?;
             (m.mean, damage) = (read.mean, read.damage);

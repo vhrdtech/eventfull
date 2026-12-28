@@ -1104,6 +1104,24 @@ impl SampleStore {
         self.put_over(w, &d, (0, end))
     }
 
+    /// Writes f32 series track `label` of `values` as one closed run on a 100 us grid from tick 0, without summaries, as
+    /// another writer may leave them out, and puts it over its ticks.
+    ///
+    /// # Errors
+    ///
+    /// The store refused.
+    pub fn bare_series(&self, label: &str, values: &[f32]) -> Result<TrackId, SampleError> {
+        let period = Ticks(100_000);
+        let (mut w, number) = self.chunk_run(label, 0)?;
+        let ratio = Ratio64::new(period.0.unsigned_abs(), 1).ok_or(SampleError::Empty)?;
+        let d = crate::series::def_nodes(label, number, (1, Element::F32), (ratio, None), Magnitude::ONE)?;
+        let mut s = w.add_series_track(&d, Tick(0), None, SeriesChain::Own)?;
+        s.push_samples(values)?;
+        drop(s);
+        let end = i64::try_from(values.len()).ok().and_then(|n| n.checked_mul(period.0)).ok_or(SampleError::Empty)?;
+        self.put_over(w, &d, (0, end))
+    }
+
     /// Writes state events track `label` as one closed run of `items` (start tick, payload), each the track's state
     /// from its start on, put over the first chunk's ticks ([CHUNK] from tick 0).
     ///

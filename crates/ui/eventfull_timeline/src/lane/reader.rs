@@ -30,6 +30,7 @@ use super::reads::{Edge, LaneError, Readers, Runs};
 use super::routes::Routes;
 use crate::small::LaneSource;
 use crate::wake::Waker;
+use crate::widget::clips::Shows;
 use crate::widget::list::FrameReads;
 use crate::widget::list::away::{RemoteLane, Waits};
 use crate::widget::splits::graphs_of;
@@ -315,8 +316,10 @@ pub(crate) fn is_pending(body: &LaneBody, bins: Option<&LayerBins>) -> bool {
         LaneBody::Events(l) => l.bins_pending || l.rows_pending,
         LaneBody::Packets(l) => l.events().bins_pending,
         LaneBody::Heatmap(l) => l.pending,
-        LaneBody::Series(_) => bins.is_some_and(|b| b.number.pending()),
-        LaneBody::Empty | LaneBody::Icons(_) | LaneBody::Pictures(_) | LaneBody::Clips(_) | LaneBody::Failed(_) => false,
+        LaneBody::Series(l) => l.range_unread || bins.is_some_and(|b| b.number.pending()),
+        LaneBody::Icons(l) => l.range_unread,
+        LaneBody::Clips(l) => l.clips.iter().any(|(_, shows)| matches!(shows, Shows::Wave(w) if w.range_unread)),
+        LaneBody::Empty | LaneBody::Pictures(_) | LaneBody::Failed(_) => false,
     }
 }
 
