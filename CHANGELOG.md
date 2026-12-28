@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- The timeline, its GPU bodies and the gallery mark input, frames, layout, lanes and painters for tracing (TL-381).
 - Player and FFmpeg mark decode, thumbnails, seeks and index scans, with queue gauges, for tracing (TL-380).
 - `ProjectFile::gather_at` and `ProjectFile::gather` put what an opening needs in one place of a project file (CORE-248).
 - `ProjectOptions::gather` says when a close does so: after 32 MiB, and 4 times what it writes (CORE-248).

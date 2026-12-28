@@ -522,6 +522,8 @@ impl XyView {
         (theme, beams): (&Theme, Option<&mut dyn BeamProvider>),
         background: Option<Background<'_>>,
     ) -> XyResponse {
+        crate::marks::input(ui.ctx());
+        let _marked = logweaver_marks::span!("timeline.xy.frame");
         if let Some(s) = self.link.take() {
             self.shared = s;
         }

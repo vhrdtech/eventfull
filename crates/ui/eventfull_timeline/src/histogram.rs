@@ -124,6 +124,8 @@ impl HistogramView {
 
     /// Shows the view in `rect` over `values` and takes this frame's input.
     pub fn show(&mut self, ui: &mut Ui, rect: Rect, theme: &Theme, values: &TrackValues) -> HistogramResponse {
+        crate::marks::input(ui.ctx());
+        let _marked = logweaver_marks::span!("timeline.histogram.frame");
         let mut changed = self.take_shared();
         let (toolbar_changed, toolbar_bottom) = self.toolbar(ui, theme, rect, values);
         changed |= toolbar_changed;

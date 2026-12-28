@@ -2481,6 +2481,21 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_player/src/` (`readers.rs`, `shared.rs`, `player.rs`), `eventfull_ffmpeg/src/` (`source.rs`,
     `index.rs`).
   - Tested: `eventfull_player` `tests/it/marks.rs`.
+- 🚧 **TL-381 ui-marks**
+  - The timeline, its GPU bodies and the gallery mark their frames with `logweaver_marks`; off until a filter selects them.
+  - Instants, at `info`: `timeline.input` (an event's kind alone, never what was typed), `timeline.repaint` (egui's cause:
+    file, line, reason; where the host calls `marks::repaint_causes`, as the gallery does).
+  - Spans at `info`: `timeline.frame`, `timeline.list.layout`, `timeline.runs.open`, `timeline.xy.frame`,
+    `timeline.histogram.frame`, `timeline.small.frame`, `gallery.frame`, `gallery.page`.
+  - Spans at `debug`: `timeline.lane.layout` (index, track), `timeline.lane.range`, `timeline.bins.build`,
+    `timeline.lane.bins` (on the pool's threads, caused by the build), `timeline.ruler.layout`, `timeline.lane.paint`,
+    `timeline.lane.texts`, `timeline.paint.*` (window, lanes, marks, heads, ruler, overview, cards), `gpu.lane.fill`,
+    `gpu.beam.fill`, `gpu.prepare.*` (pictures, beams, glass).
+  - A warm frame allocates no more with marks on. `repaint_causes` alone does: egui gives its causes as a new list.
+  - Where: `eventfull_timeline/src/marks.rs`, `widget/`, `window/`, `surface.rs`; `eventfull_gpu/src/`; `eventfull_gallery/src/gallery.rs`.
+  - Tested: `eventfull_timeline` `tests/ui/marks.rs`; `eventfull_gpu` `tests/it/allocs.rs`; gallery `tests/it/marks.rs`.
+  - Open, in vhrd_egui: the prepare of ve_gpu's lane batch, and GPU times by timestamp queries outside its headless harness.
+  - Open, in eframe's run loop: the egui pass, tessellation, submit and present.
 - ✅ **TL-110 vaapi-decode-probe**
   - `devices()` offers a GPU decoder only if it decodes from a later keyframe; an early failure falls back (`Fallback`).
   - Where: `eventfull_ffmpeg/src/video/probe.rs`, `src/video/mod.rs`, `src/pump/mod.rs`.

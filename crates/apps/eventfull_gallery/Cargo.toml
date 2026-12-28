@@ -33,6 +33,8 @@ eventfull_timeline = { workspace = true }
 eventfull_view = { workspace = true }
 exact_units = { workspace = true }
 inventory = { workspace = true }
+# Marks of the window's frame and its page
+logweaver_marks = { workspace = true }
 serde = { workspace = true }
 shrink_wrap = { workspace = true }
 tempfile = { workspace = true }
@@ -42,6 +44,7 @@ ww_tape = { workspace = true }
 ww_version = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
+logweaver_marks = { workspace = true, features = ["fakes"] }
 # Headless runs of every page (tests/it)
 egui_kittest = { workspace = true, features = ["snapshot"] }
 # The harness with its wgpu render state, for the lane bodies (tests/it)

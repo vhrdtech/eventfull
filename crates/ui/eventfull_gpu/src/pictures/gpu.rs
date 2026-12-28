@@ -336,6 +336,7 @@ impl CallbackTrait for SlotCallback {
         _encoder: &mut wgpu::CommandEncoder,
         resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
+        let _marked = logweaver_marks::span!(Level::Debug, "gpu.prepare.pictures");
         let Some(r) = resources.get_mut::<PicturesRenderer>() else {
             return Vec::new();
         };

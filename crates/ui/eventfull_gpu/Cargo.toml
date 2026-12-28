@@ -21,9 +21,12 @@ egui-wgpu = { workspace = true }
 eventfull_picture = { workspace = true }
 eventfull_timeline = { workspace = true }
 eventfull_view = { workspace = true }
+# Marks of the bodies filled and of the upload
+logweaver_marks = { workspace = true }
 ve_gpu = { workspace = true }
 
 [dev-dependencies]
+logweaver_marks = { workspace = true, features = ["fakes"] }
 eventfull_core = { workspace = true, features = ["std"] }
 eventfull_datagen = { workspace = true }
 eventfull_headless = { workspace = true }

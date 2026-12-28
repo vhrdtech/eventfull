@@ -142,6 +142,7 @@ impl CallbackTrait for GlassCallback {
         _encoder: &mut wgpu::CommandEncoder,
         resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
+        let _marked = logweaver_marks::span!(Level::Debug, "gpu.prepare.glass");
         let Some(r) = resources.get::<GlassRenderer>() else {
             return Vec::new();
         };
