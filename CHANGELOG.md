@@ -472,6 +472,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - Run records and the catalogue open no stream file whose track the project file defines and states the length of (CORE-254).
+- An open reads one of equal copies of a definition; damage in another shows in a verify and `ef check` (CORE-254).
 - A series lane's value range never reads a whole track in one frame; it widens while reading (TL-383).
 - A lane is drawn while the rest of its value range is on another PC (TL-383).
 - Value ranges over samples with NaN come from summaries, not from every sample (TL-383).

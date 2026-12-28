@@ -1662,8 +1662,12 @@ checked against the code on 3 Dec 2026.
   - Another file of exactly the length stated is not told by the listing. The first read of the track finds it: the track shows as one
     that does not read, and gives none of its items.
   - Reading a track opens every stream file of its run.
+  - A long file says each definition again and again. By the index an open reads the last of equal copies alone, and every definition that
+    took the place of another. A made stream file of 8 MB opens with 3 blocks, before 5.
+  - Damage in another copy is no longer told by an open. A verify of the run's chains (`ChainReader::verify_pieces`) finds it, and
+    `ef check` in the project file, whose every block it reads; it reads no stream file. Where the last copy does not read, the open says so and takes the one before.
   - Open: a run whose close stated nothing for a stream track, as an aborted one, is read in its stream files.
-  - Where: `eventfull_store/src/read/mod.rs` (`OpenStreams`), `parts.rs` (`Need`), `opener.rs`, `store.rs` (`stated_end`).
+  - Where: `eventfull_store/src/read/mod.rs` (`OpenStreams`), `read/known.rs`, `parts.rs` (`Need`), `opener.rs`, `store.rs` (`stated_end`).
   - Tested: `eventfull_store/tests/it/opening_blocks.rs`.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and

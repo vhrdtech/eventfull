@@ -1,12 +1,13 @@
 //! What an opening reads of a project whose runs keep their fast tracks in stream files (CORE-254): what the project file
 //! says of such a track is not read in its stream file, and a file that is not the one closed shows as it is.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eventfull_core::{ClockSpan, RunId, TrackId};
 use eventfull_store::{Aborted, Catalogue, CloseAs, Follow, Missing, RunOptions, Store, StoreOptions, TrackState, default_codec};
-use eventfull_time::{ClockKey, Tick, TickSpan};
+use eventfull_time::{ClockKey, ClockMap, MapSegment, Tick, TickSpan};
 use exact_units::Ratio64;
 use ww_tape::{Element, ElementDesc, Magnitude, SampleShape, TrackDefOwned};
 
@@ -262,4 +263,131 @@ fn a_stream_tracks_end_is_said_without_its_file() {
     assert_eq!(store.stated_end(runs[0], track).expect("asked"), None, "being written");
     w.close(CloseAs::Closed).expect("closed");
     store.close().expect("closed");
+}
+
+/// A closed run of `count` samples in a stream file in `root`, on a clock whose map to the host's grew once the half of them
+/// was in: the run and its file.
+fn grown_map(root: &Path, count: i32) -> (RunId, PathBuf) {
+    let project = common::project_with(root, never());
+    let mut w = W::begin_in(&project, &common::run_record(1), RunOptions::deterministic()).expect("begun");
+    w.chain = eventfull_store::SeriesChain::Own;
+    common::add_clocks(&mut w);
+    let track = on_dev(11, "adc.w");
+    w.add_series_track(&track, Tick(0), default_codec(ElementDesc::of(Element::I32))).expect("a track");
+    let samples = noise(1, count);
+    let (before, after) = samples.split_at(samples.len() / 2);
+    w.push_samples(11, before).expect("samples");
+    let segment =
+        |from, until: Option<i64>, to| MapSegment::new(Tick(from), until.map(Tick), Tick(to), Ratio64::ONE, 3).expect("a segment");
+    let map = ClockMap::new(DEV, HOST, vec![segment(0, Some(1_000_000), 500), segment(1_000_000, None, 1_000_600)]).expect("a map");
+    w.add_map(&map).expect("the map grown");
+    w.push_samples(11, after).expect("samples");
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("closed");
+    project.close().expect("closed");
+    (run, common::stream_path(root, run, id(&track)))
+}
+
+/// The blocks of `file` that hold definitions, as (offset in the file, length): those that hold only copies of definitions said
+/// again after them, those with the last copy of a definition replaced later, and those with one in force at the end.
+struct Definitions {
+    again: BTreeSet<(u64, u32)>,
+    replaced: BTreeSet<(u64, u32)>,
+    in_force: BTreeSet<(u64, u32)>,
+}
+
+fn definitions(file: &Path) -> Definitions {
+    let bytes = std::fs::read(file).expect("the file");
+    let t = ww_tape::TapeReader::open(bytes.as_slice()).expect("a tape");
+    assert_eq!(t.pieces().len(), 1, "one piece");
+    let start = t.pieces()[0].start;
+    let entries = t.entries(0).expect("entries");
+    let said = entries
+        .iter()
+        .filter_map(|e| e.state().filter(|s| s.slot.is_definition()).map(|s| (s.slot, s.hash, (start + e.offset, e.len))));
+    let mut last = BTreeMap::new();
+    let (mut all, mut replaced) = (BTreeSet::new(), BTreeSet::new());
+    for (slot, hash, at) in said {
+        all.insert(at);
+        if let Some((was, before)) = last.insert(slot, (hash, at))
+            && was != hash
+        {
+            replaced.insert(before);
+        }
+    }
+    let in_force: BTreeSet<_> = last.into_values().map(|(_, at)| at).collect();
+    let again = all.into_iter().filter(|at| !replaced.contains(at) && !in_force.contains(at)).collect();
+    Definitions { again, replaced, in_force }
+}
+
+/// Flips a byte in each of `blocks` of `file`.
+fn damage(file: &Path, blocks: &BTreeSet<(u64, u32)>) {
+    let mut bytes = std::fs::read(file).expect("the file");
+    for (at, len) in blocks {
+        bytes[usize::try_from(*at + u64::from(*len) / 2).expect("in memory")] ^= 0x04;
+    }
+    std::fs::write(file, bytes).expect("written");
+}
+
+/// Asserts that the stream file of `run` in `root` opens with damage at `blocks` alone and gives its samples and its grown map.
+fn assert_opens(root: &Path, run: RunId, count: i32, blocks: &BTreeSet<(u64, u32)>) {
+    let r = common::run_reader(root, run);
+    let track = id(&on_dev(11, "adc.w"));
+    let chain = &r.streams[&track];
+    let damaged: BTreeSet<_> = chain.damage().iter().map(|d| (d.offset, u32::try_from(d.len).expect("a block"))).collect();
+    assert_eq!(damaged, *blocks);
+    let read: u64 = chain.chunks(track).expect("chunks").iter().map(|c| c.count).sum();
+    assert_eq!(read, u64::try_from(count).expect("positive"));
+    let maps: Vec<_> = chain.described().maps.values().map(|m| m.segments().len()).collect();
+    assert_eq!(maps, [2], "the map grown");
+}
+
+/// Damage in a copy of a definition that the file says again later is not looked for by an open; a verify finds it. The
+/// last copy is read: where it does not read, an open says so and takes the one before.
+#[test]
+fn an_open_reads_the_last_copy_of_a_definition() {
+    let root = tempfile::tempdir().expect("scratch");
+    let count = 200_000;
+    let (run, file) = grown_map(root.path(), count);
+    let whole = std::fs::read(&file).expect("the file");
+    let blocks = definitions(&file);
+    assert!(!blocks.again.is_empty(), "the file says a definition again");
+    assert_opens(root.path(), run, count, &BTreeSet::new());
+
+    damage(&file, &blocks.again);
+    assert_opens(root.path(), run, count, &BTreeSet::new());
+    let r = common::run_reader(root.path(), run);
+    let chain = &r.streams[&id(&on_dev(11, "adc.w"))];
+    assert!(chain.verify_pieces().expect("verified").is_some(), "a verify finds it");
+
+    std::fs::write(&file, &whole).expect("whole again");
+    damage(&file, &blocks.in_force);
+    assert_opens(root.path(), run, count, &blocks.in_force);
+}
+
+/// A definition that took the place of another is no copy of it: both are read, and damage in either is said by the open.
+#[test]
+fn an_open_reads_each_definition_that_replaced_another() {
+    let root = tempfile::tempdir().expect("scratch");
+    let count = 200_000;
+    let (run, file) = grown_map(root.path(), count);
+    let blocks = definitions(&file);
+    assert!(!blocks.replaced.is_empty(), "the map before it grew");
+    damage(&file, &blocks.replaced);
+    assert_opens(root.path(), run, count, &blocks.replaced);
+}
+
+/// An open of a stream file of 8 MB, with 5 blocks of copies of its definitions among its samples, reads 3 blocks of 256 KiB:
+/// reading each copy it read 5.
+#[test]
+fn an_open_of_a_long_stream_file_reads_no_copies() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (run, file) = grown_map(root.path(), LONG);
+    let path = common::project_path(root.path());
+    let (store, files) = counted(&path);
+    store.opened_run(run).expect("open");
+    assert!(definitions(&file).again.len() >= 5, "the file says its definitions again");
+    let (read, blocks) = streams_read(&files, &path);
+    assert_eq!(read, 1);
+    assert!(blocks <= 3, "{blocks} blocks");
 }
