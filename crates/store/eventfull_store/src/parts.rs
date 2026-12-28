@@ -138,22 +138,42 @@ impl RunIndex {
 /// them. The shared chain's own, not a copy, unless a stream file adds a track.
 pub(crate) fn described_of(run: &RunReader) -> Result<Arc<Described>, StoreError> {
     let mut d = run.events.described_shared();
-    for (track, chain) in &run.streams {
-        if d.track_by_id(*track).is_none() && chain.described().track_by_id(*track).is_some() {
-            take_stream_def(Arc::make_mut(&mut d), *track, chain.described())?;
-        }
-    }
+    let mut streams: Vec<(TrackId, &Described)> = run.streams.iter().map(|(t, chain)| (*t, chain.described())).collect();
     if let Some(beside) = &run.beside {
-        for track in run.unopened.iter().filter(|t| !run.streams.contains_key(t)) {
-            take_stream_def(Arc::make_mut(&mut d), *track, beside)?;
-        }
+        let unopened = run.unopened.iter().filter(|t| !run.streams.contains_key(t));
+        streams.extend(unopened.map(|t| (*t, &**beside)));
+    }
+    streams.retain(|(track, says)| d.track_by_id(*track).is_none() && says.track_by_id(*track).is_some());
+    if !streams.is_empty() {
+        take_stream_defs(Arc::make_mut(&mut d), streams, &run.numbers)?;
     }
     Ok(d)
 }
 
+/// The numbers the project file gives a run's tracks that have stream files of their own, by track: given as each was
+/// added, among those of the run's other tracks.
+pub(crate) type StreamNumbers = BTreeMap<TrackId, u32>;
+
+/// Take into `d`, a run's own definitions in the project file, those of its tracks `streams`, each from the definitions
+/// that hold it ([take_stream_def]). A track has its number of `numbers`; those without one come after every other
+/// track, in the order of the numbers their stream files give them: a file that does not say when they were added.
+/// Refused at the first that does not take, those before it taken.
+pub(crate) fn take_stream_defs(d: &mut Described, streams: Vec<(TrackId, &Described)>, numbers: &StreamNumbers) -> Result<(), StoreError> {
+    let own = |track: TrackId, says: &Described| says.track_by_id(track).map(|def| def.number.get());
+    let (told, mut untold): (Vec<_>, Vec<_>) = streams.into_iter().partition(|(track, _)| numbers.contains_key(track));
+    untold.sort_by_key(|(track, says)| (own(*track, says), *track));
+    let mut taken = Ok(());
+    for (track, says) in told.into_iter().chain(untold) {
+        let number = numbers.get(&track).copied();
+        taken = taken.and(take_stream_def(d, track, (says, number)));
+    }
+    taken
+}
+
 /// Take into `d` the definition of track `track` that the definitions of its stream file `stream` hold, with its
-/// clock, unless `d` defines the track already or `stream` does not yet.
-pub(crate) fn take_stream_def(d: &mut Described, track: TrackId, stream: &Described) -> Result<(), StoreError> {
+/// clock, as number `number`, else the one after the highest of `d`, unless `d` defines the track already or `stream`
+/// does not yet.
+pub(crate) fn take_stream_def(d: &mut Described, track: TrackId, (stream, number): (&Described, Option<u32>)) -> Result<(), StoreError> {
     if d.track_by_id(track).is_some() {
         return Ok(());
     }
@@ -177,10 +197,11 @@ pub(crate) fn take_stream_def(d: &mut Described, track: TrackId, stream: &Descri
         def.clock = ww_tape::ClockNum::try_new(number).expect("clock numbers start at 1");
     }
     // track numbers are each file's own too: the stream file's number may be another track's in the shared chain
-    if d.tracks.contains_key(&def.number.get()) {
-        let free = (1..=u32::MAX).find(|n| !d.tracks.contains_key(n)).expect("fewer tracks than numbers");
-        def.number = ww_tape::TrackNum::try_new(free).expect("track numbers start at 1");
-    }
+    let after = || d.tracks.keys().next_back().map_or(Some(1), |n| n.checked_add(1));
+    let free = || (1..=u32::MAX).find(|n| !d.tracks.contains_key(n)).expect("fewer tracks than numbers");
+    // a damaged file may name a number twice, or the highest one
+    let number = number.filter(|n| !d.tracks.contains_key(n)).or_else(after).unwrap_or_else(free);
+    def.number = ww_tape::TrackNum::try_new(number).expect("track numbers start at 1");
     // a stream file's definitions name no owner: the piece's, the run's, which the shared chain names
     if let crate::describe::TrackOwner::Of(o) = d.owner() {
         def.owner = o.0;

@@ -286,8 +286,9 @@ fn a_piece_full_of_puts_is_cut_by_the_run_before_it_writes() {
     o.chunk_items = 1;
     o.window = 0;
     o.embed_bundles = false;
-    // a small piece: states, definitions and the run's typed items fill it within a few rounds
-    o.index.state_entries_max = exact_units::Count::new(48);
+    // a small piece: states, definitions and the run's typed items fill it within a few rounds; at 48 and less the entries
+    // each cut carries leave no room for the state in force beside them (CORE-258)
+    o.index.state_entries_max = exact_units::Count::new(56);
     let mut w = common::start(root.path(), 16, o);
     let rx = common::track(1, 1, "rx", "a", eventfull_core::EventsDef::INSTANTS);
     let state = ww_tape::TrackDefOwned {

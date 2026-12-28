@@ -542,10 +542,12 @@ pub fn assert_def(d: &eventfull_store::Described, written: &TrackDefOwned) {
     assert_eq!(&as_written, written, "track {}", written.label);
 }
 
-/// The one run's owner among the tracks of `sources`, as a reader of the pieces' own tracks lists them: other owners'.
+/// The one run's owner among the tracks of `sources`, as a reader of the pieces' own tracks lists them: other owners', but
+/// for that of the run's stream tracks, whose id is no run's.
 fn only_owner(sources: &[Vec<u8>]) -> Option<ww_tape::OwnerId> {
     let r = ChainReader::from_bytes(sources.to_vec(), ReadMode::Salvage).ok()?;
-    let owners: std::collections::BTreeSet<[u8; 32]> = r.described().others.values().copied().collect();
+    let is_run = |owner: &[u8; 32]| RunId::from_tape(&ww_tape::OwnerId(*owner)).is_some();
+    let owners: std::collections::BTreeSet<[u8; 32]> = r.described().others.values().copied().filter(is_run).collect();
     (owners.len() == 1).then(|| ww_tape::OwnerId(*owners.first().expect("one")))
 }
 

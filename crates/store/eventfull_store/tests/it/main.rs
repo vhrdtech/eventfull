@@ -112,6 +112,7 @@ mod timeline;
 mod timeline_series;
 mod times_apart;
 mod together;
+mod track_order;
 mod typed_item;
 mod undo_kinds;
 mod unlisted_blocks;

@@ -5,11 +5,11 @@
 //! mux's: the project file numbers every owner's tracks in one space ([ww_tape::Definitions]).
 
 use logweaver_marks::span;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use eventfull_core::{CallOwned, RunId, TracksOwned};
+use eventfull_core::{CallOwned, RunId, TrackId, TracksOwned};
 use eventfull_time::Clock;
 use shrink_wrap::prelude::*;
 use ww_tape::{
@@ -21,6 +21,7 @@ use ww_tape_summary::{EventFields, EventRuns, Scalar};
 
 use super::held::HeldClocks;
 use super::{Home, ProjectInner};
+use crate::describe::track_def_id;
 use crate::error::{CodecError, KeyedRefused, Refused, StoreError};
 use crate::live::{LiveRun, MemoryHome, PieceHome, PieceLoc};
 use crate::livelog::LogOut;
@@ -53,6 +54,8 @@ pub(crate) struct ProjectRun {
     records: RecordsHandle<RunTapes>,
     /// Where the pieces its chunks are placed in are kept
     home: PieceHome,
+    /// Its tracks in stream files that the project file defines too; None where it is to define none
+    streams: Option<BTreeSet<TrackId>>,
 }
 
 /// Where one track's chunks go: its sender, and the runs of its item tree's leaves (None for a track whose chunks
@@ -139,6 +142,7 @@ impl ProjectRun {
             held: HeldClocks::default(),
             in_file: Vec::new(),
             items: Vec::new(),
+            streams: Some(BTreeSet::new()),
         };
         let bundles = bundles
             .map(|b| Describe::from_ww_bytes(b).map_err(StoreError::Encode))
@@ -176,6 +180,7 @@ impl ProjectRun {
             held,
             in_file: Vec::new(),
             items: Vec::new(),
+            streams: Some(BTreeSet::new()),
         };
         // a reopen refused writes nothing
         if let Some(call) = entry {
@@ -380,8 +385,10 @@ impl ProjectRun {
     }
 
     /// Name track `id`, written to a stream file of its own, in a [TracksAdded](eventfull_core::Call::TracksAdded)
-    /// entry: the project knows every track of the run.
-    pub(crate) fn add_stream(&self, id: u64) -> Result<(), StoreError> {
+    /// entry: the project knows every track of the run. `defs`, the track with its clock, is defined here before
+    /// ([Self::define_streams]): its number then lies between those of the tracks added before it and after it.
+    pub(crate) fn add_stream(&mut self, id: u64, defs: &[(TrackDefOwned, ClockDefOwned)]) -> Result<(), StoreError> {
+        self.define_streams(defs)?;
         let tracks = vec![eventfull_core::TrackId(id)];
         self.project.call(CallOwned::TracksAdded(TracksOwned { run: self.run, tracks }))?;
         Ok(())
@@ -450,11 +457,30 @@ impl ProjectRun {
         self.project.trim_memory()
     }
 
-    /// Define tracks `defs`, each in a stream file of its own, in the project file too, with their clocks, as the run is
-    /// about to end: an opening knows their clocks without the stream files ([super::stream_tracks]). One the project's
+    /// Define no track of a stream file in the project file from here on, as an older build did.
+    #[cfg(feature = "fakes")]
+    pub(crate) fn leave_streams_undefined(&mut self) {
+        self.streams = None;
+    }
+
+    /// Take the tracks `ids`, in stream files of their own, as defined in the project file by an earlier session.
+    pub(crate) fn with_streams_defined(&mut self, ids: impl Iterator<Item = TrackId>) {
+        if let Some(streams) = &mut self.streams {
+            streams.extend(ids);
+        }
+    }
+
+    /// Define those of tracks `defs`, each in a stream file of its own, that are not yet in the project file there too, with
+    /// their clocks: an opening knows them without the stream files ([super::stream_tracks]). One the project's
     /// writer refuses is left out, as the stream file says it: only a writer that stopped is an error.
-    pub(crate) fn define_streams(&self, defs: &[(TrackDefOwned, ClockDefOwned)]) -> Result<(), StoreError> {
-        if defs.is_empty() || !super::gather::has_room(&self.project.options, defs.len()) {
+    pub(crate) fn define_streams(&mut self, defs: &[(TrackDefOwned, ClockDefOwned)]) -> Result<(), StoreError> {
+        let Some(streams) = &mut self.streams else { return Ok(()) };
+        let mut lacking = defs
+            .iter()
+            .map(|(def, clock)| (track_def_id(def), def, clock))
+            .filter(|(id, ..)| !streams.contains(id))
+            .peekable();
+        if lacking.peek().is_none() || !super::gather::has_room(&self.project.options, streams.len().saturating_add(defs.len())) {
             return Ok(());
         }
         let mux = self.project.mux()?;
@@ -462,12 +488,15 @@ impl ProjectRun {
         if !self.project.states_owned_clocks() {
             return Ok(());
         }
-        for (def, clock) in defs {
-            let defined = ProjectInner::define_stream_track(&mux, self.run, def, clock);
-            if let Err(StoreError::Mux(e @ (MuxError::Closed | MuxError::Failed(_)))) = defined {
-                return Err(StoreError::Mux(e));
+        let mut defined = Vec::new();
+        for (id, def, clock) in lacking {
+            match ProjectInner::define_stream_track(&mux, self.run, def, clock) {
+                Ok(()) => defined.push(id),
+                Err(StoreError::Mux(e @ (MuxError::Closed | MuxError::Failed(_)))) => return Err(StoreError::Mux(e)),
+                Err(_) => {}
             }
         }
+        streams.extend(defined);
         Ok(())
     }
 

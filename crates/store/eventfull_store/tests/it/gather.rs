@@ -220,9 +220,13 @@ fn long_run_begun(project: &ProjectFile, seed: u64, values: i32, from: Tick) -> 
     w
 }
 
-/// A run with a series in a stream file of its own, on a clock that nothing else of the run counts, still written.
-fn run_with_stream(project: &ProjectFile, seed: u64) -> W<eventfull_store::RunWriter> {
+/// A run with a series in a stream file of its own, on a clock that nothing else of the run counts, still written. An
+/// `older` build's leaves the project file without the series.
+fn run_with_stream(project: &ProjectFile, seed: u64, older: bool) -> W<eventfull_store::RunWriter> {
     let mut w = W::begin_in(project, &common::run_record(seed), RunOptions::deterministic()).expect("begun");
+    if older {
+        w.leave_streams_undefined();
+    }
     w.chain = eventfull_store::SeriesChain::Own;
     common::add_clocks(&mut w);
     w.add_series_track(&voltage(), Tick(0), default_codec(ElementDesc::of(Element::I32)))
@@ -231,11 +235,11 @@ fn run_with_stream(project: &ProjectFile, seed: u64) -> W<eventfull_store::RunWr
     w
 }
 
-/// A copy in `to` of a project written in `from`, of a run whose stream track the project file does not define: a killed
-/// writer's, recovered.
+/// A copy in `to` of a project written in `from`, of a run whose stream track the project file does not define: an older
+/// build's killed writer's, recovered.
 pub fn recovered_without_stream_tracks(from: &Path, to: &Path) -> PathBuf {
     let project = common::project_with(from, never());
-    let mut w = run_with_stream(&project, 1);
+    let mut w = run_with_stream(&project, 1, true);
     w.seal_all().expect("sealed");
     let run = w.id();
     // the files as a kill leaves them
@@ -325,7 +329,7 @@ fn an_opening_opens_no_stream_file() {
     let project = common::project_with(root.path(), never());
     let runs: Vec<RunId> = (0..3)
         .map(|seed| {
-            let w = run_with_stream(&project, seed);
+            let w = run_with_stream(&project, seed, false);
             let run = w.id();
             w.close(CloseAs::Closed).expect("closed");
             run
@@ -401,7 +405,7 @@ fn a_series_track_is_asked_without_a_chunk_of_its_runs() {
 fn a_run_does_not_own_its_stream_tracks_in_the_project_file() {
     let root = tempfile::tempdir().expect("scratch");
     let project = common::project_with(root.path(), always());
-    let w = run_with_stream(&project, 0);
+    let w = run_with_stream(&project, 0, false);
     let run = w.id();
     w.close(CloseAs::Closed).expect("closed");
     project.close().expect("closed");
@@ -611,7 +615,7 @@ fn a_close_with_too_many_definitions_to_gather_is_a_close() {
     let project = common::project_with(root.path(), options.clone());
     let runs: Vec<RunId> = (0..12)
         .map(|seed| {
-            let w = run_with_stream(&project, seed);
+            let w = run_with_stream(&project, seed, false);
             let run = w.id();
             w.close(CloseAs::Closed).expect("closed");
             run
@@ -709,7 +713,7 @@ fn a_gather_not_due_defines_no_stream_track() {
 fn a_run_with_a_writer_is_open_to_a_gather() {
     let root = tempfile::tempdir().expect("scratch");
     let project = common::project_with(root.path(), always());
-    let w = run_with_stream(&project, 1);
+    let w = run_with_stream(&project, 1, false);
     let mut other = common::W::begin_in(&project, &common::run_record(2), RunOptions::deterministic()).expect("begun");
     let closed = eventfull_core::RunOnly { run: other.id() };
     w.close(CloseAs::Closed).expect("closed");

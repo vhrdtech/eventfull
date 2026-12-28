@@ -588,21 +588,20 @@ impl EventTrack {
         let starts = batch.starts.get(p.from..p.to).expect("a range of the batch");
         let ends = batch.ends.get(p.from..p.to).expect("a range of the batch");
         let flags = batch.flags.get(p.from..p.to).expect("a range of the batch");
-        // a stream file numbers the track as the run does
-        let head = p.times.head.chunk_head(
-            ww_tape::TrackId::new(self.id),
-            ww_tape::TrackNum::new(self.number),
-            ww_tape::ItemNum::new(first_item),
-        );
+        let EventsOut::Own(own) = &mut self.out else {
+            unreachable!("checked above")
+        };
+        // a stream file may number the track otherwise than the run
+        let head = p
+            .times
+            .head
+            .chunk_head(ww_tape::TrackId::new(self.id), own.chain.track(), ww_tape::ItemNum::new(first_item));
         let columns: Vec<(ColumnSpec, &[u8])> = p
             .times
             .columns()
             .chain(p.payloads.columns())
             .chain(p.relations.iter().map(EncodedRelation::column))
             .collect();
-        let EventsOut::Own(own) = &mut self.out else {
-            unreachable!("checked above")
-        };
         let at = own.write(shared, (&head, &columns), (starts, ends, flags))?;
         Ok(self.sealed(batch, p, first_item, at))
     }
