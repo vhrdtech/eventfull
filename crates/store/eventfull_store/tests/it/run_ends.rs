@@ -462,7 +462,7 @@ fn stating(path: &Path, runs: &[RunId]) -> usize {
 #[test]
 fn a_gather_states_the_ends_of_runs_that_lack_them() {
     const VALUES: i32 = 3000;
-    const RUNS: u64 = 70;
+    const RUNS: u64 = 40;
     let root = tempfile::tempdir().expect("scratch");
     let project = common::project_with(root.path(), never());
     let runs: Vec<RunId> = (0..RUNS).map(|k| long_run_unstated(&project, k, VALUES)).collect();
@@ -480,7 +480,7 @@ fn a_gather_states_the_ends_of_runs_that_lack_them() {
     let project = common::project_with(root.path(), always());
     long_run(&project, RUNS + 1, VALUES);
     project.close().expect("closed");
-    assert_eq!(stating(&path, &runs), 64, "a close states the ends of a bounded number of runs");
+    assert_eq!(stating(&path, &runs), 16, "a close states the ends of a bounded number of runs");
 
     assert_eq!(ProjectFile::gather_at(&path, asked_only()).expect("gathered"), Gathered::Done);
     assert_eq!(stating(&path, &runs), runs.len(), "a gather asked for states the rest");
