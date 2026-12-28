@@ -32,7 +32,7 @@ mod tail;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock};
 
 use eventfull_core::{ChainRef, RunId, TrackId};
 use shrink_wrap::prelude::*;
@@ -49,8 +49,9 @@ use crate::describe::{Defined, Described, ItemOf, Logged, Passed, TrackOwner, Wi
 use crate::error::StoreError;
 use crate::files::away::whole;
 use crate::livelog::{LIVE_LOG_TRACK, LogEnds, LogStep, LogSteps, LoggedBlocks};
+use crate::marks::Marks;
 use crate::sources::{OpenFiles, PieceFile, PieceFiles, PieceSources};
-use crate::sync::Guarded;
+use crate::sync::Mutex;
 use crate::verdicts::PieceId;
 
 /// Project files and piece files whose indexes the process keeps, the least recently used let go past it.
@@ -420,7 +421,7 @@ impl ProjectIndex {
             let own = owners.iter().filter_map(|o| f.pages.of.get(o)).flatten();
             let pages = own.filter_map(|n| f.found.pages.pages.get(*n as usize)).filter(|p| p.key.kind == BlockKind::Events);
             for page in pages {
-                match self.pages.read(src, info, page) {
+                match self.pages.read(src, info, page, Marks::On) {
                     Ok(entries) => {
                         let before = entries.iter().copied().filter(|e| info.start.saturating_add(e.offset) < at);
                         out.extend(before.map(|e| (piece, e)));
@@ -998,7 +999,7 @@ struct KeptIndex {
 
 /// The indexes the process keeps.
 // spirit-level: allow(static-interior-mutability) a project file's index is shared by every store and reader of it in the process, as its verdicts are
-static KEPT: LazyLock<Mutex<Kept>> = LazyLock::new(Mutex::default);
+static KEPT: LazyLock<Mutex<Kept>> = LazyLock::new(|| Mutex::new(Marks::On.lock("project_indexes"), Kept::default()));
 
 /// The index of the project file whose open piece file is `id`: kept when the process read the same bytes before,
 /// whether a writer wrote them then or not, else read by `read` and kept in place of the file's older index, unless a

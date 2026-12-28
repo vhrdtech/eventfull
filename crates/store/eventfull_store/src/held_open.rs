@@ -10,17 +10,19 @@
 //! starts from; the resume reads the few blocks it needs of the closed ones before it as it comes to them.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use ww_tape::ByteSource;
 use ww_tape::sink::TapeSink;
 use ww_tape_fs::{FileSink, FileSource, FsError};
 
 use crate::file_hold::Hold;
+use crate::files::FileSystem;
+use crate::marks::Marks;
 use crate::read::project_index::{self, ProjectIndex};
-use crate::read_times::{ReadEnd, Timer};
+use crate::read_times::ReadEnd;
 use crate::sources::{OPEN_FILES_MAX, OpenFiles, PieceFile, PieceFiles, PieceSources};
-use crate::sync::Guarded;
+use crate::sync::Mutex;
 use crate::verdicts::PieceId;
 
 /// The file held for an open, and as it was when it was read.
@@ -87,12 +89,16 @@ pub(crate) struct Kept {
 
 impl HeldOpen {
     /// For an open of the project whose newest piece is in the file at `path`; nothing is read yet.
-    pub(crate) fn new(path: &Path) -> Self {
+    pub(crate) fn new(path: &Path, marks: Marks) -> Self {
         Self {
             path: path.into(),
-            open: OpenFiles::new(OPEN_FILES_MAX),
-            held: Arc::new(Mutex::new(Holding::NotYet)),
+            open: OpenFiles::marking(FileSystem::shared(), OPEN_FILES_MAX, marks),
+            held: Arc::new(Mutex::new(marks.lock("held_open"), Holding::NotYet)),
         }
+    }
+
+    fn marks(&self) -> Marks {
+        self.held.marks()
     }
 
     /// The file at `path` as the resume reads it, held from now on; None for another file, one that doesn't read, and
@@ -145,11 +151,11 @@ pub(crate) struct ReadFile {
 
 impl ReadFile {
     /// `source`, the file at `path`, read through `held` when that holds it.
-    pub(crate) fn new(source: FileSource, path: &Path, held: Option<&HeldOpen>) -> Self {
+    pub(crate) fn new(source: FileSource, path: &Path, (held, marks): (Option<&HeldOpen>, Marks)) -> Self {
         Self {
             source,
             held: held.and_then(|h| h.hold(path)),
-            read_to: ReadEnd::default(),
+            read_to: ReadEnd::new(path, marks),
         }
     }
 }
@@ -165,10 +171,7 @@ impl ByteSource for ReadFile {
         if let Some(held) = &self.held {
             return held.read_at(offset, buf);
         }
-        let t = Timer::start();
-        let read = self.source.read_at(offset, buf);
-        self.read_to.read(t, offset, buf.len());
-        read
+        self.read_to.read(offset, buf.len(), || self.source.read_at(offset, buf))
     }
 }
 
@@ -184,21 +187,21 @@ pub(crate) struct WriteFile {
 
 impl WriteFile {
     /// `sink`, nothing held for it.
-    pub(crate) fn new(sink: FileSink) -> Self {
-        Self { sink, held: None, unchanged_to: 0, read_to: ReadEnd::default() }
+    pub(crate) fn new(sink: FileSink, marks: Marks) -> Self {
+        let read_to = ReadEnd::new(sink.path(), marks);
+        Self { sink, held: None, unchanged_to: 0, read_to }
     }
 
     /// `sink`, just locked: read through `held` when that holds it.
-    pub(crate) fn held(sink: FileSink, held: HeldOpen) -> Result<Self, FsError> {
+    pub(crate) fn held(sink: FileSink, held: &HeldOpen) -> Result<Self, FsError> {
         if held.hold(sink.path()).is_none() {
-            return Ok(Self::new(sink));
+            return Ok(Self::new(sink, held.marks()));
         }
         let unchanged_to = sink.base().saturating_add(TapeSink::size(&sink)?);
         Ok(Self {
-            sink,
-            held: Some(held),
             unchanged_to,
-            read_to: ReadEnd::default(),
+            held: Some(held.clone()),
+            ..Self::new(sink, held.marks())
         })
     }
 
@@ -239,10 +242,8 @@ impl TapeSink for WriteFile {
         if self.read_held(offset, buf) {
             return Ok(());
         }
-        let t = Timer::start();
-        let read = TapeSink::read_at(&self.sink, offset, buf);
-        self.read_to.read(t, self.sink.base().saturating_add(offset), buf.len());
-        read
+        let at = self.sink.base().saturating_add(offset);
+        self.read_to.read(at, buf.len(), || TapeSink::read_at(&self.sink, offset, buf))
     }
 
     fn truncate(&mut self, len: u64) -> Result<(), FsError> {

@@ -4,6 +4,7 @@
 //! The run keeps the numbers it gives its producer (clock and track numbers of its describe set) and maps them to the
 //! mux's: the project file numbers every owner's tracks in one space ([ww_tape::Definitions]).
 
+use logweaver_marks::span;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -24,7 +25,6 @@ use crate::error::{CodecError, KeyedRefused, Refused, StoreError};
 use crate::live::{LiveRun, MemoryHome, PieceHome, PieceLoc};
 use crate::livelog::LogOut;
 use crate::sink::{RunTapes, SinkError};
-use crate::sync::Guarded;
 
 /// A run's place in its project: the project, the run's owner id and the mux's numbers of its clocks.
 pub(crate) struct ProjectRun {
@@ -679,7 +679,11 @@ impl TrackOut {
         // a sender's pressure is wait: a chunk is never dropped for want of room
         let placing = placing.ok_or(StoreError::Refused(Refused::Closed))?;
         // a chunk lost when the mux failed: the failure says why
-        let at = placing.wait().map_err(|e| {
+        let placed = {
+            let _marked = self.project.marks().span(|| span!(Level::Debug, "store.seal.wait"));
+            placing.wait()
+        };
+        let at = placed.map_err(|e| {
             self.project
                 .mux()
                 .and_then(|m| m.flush().map_err(StoreError::Mux))

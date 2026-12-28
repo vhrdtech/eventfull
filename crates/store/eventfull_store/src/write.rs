@@ -44,9 +44,10 @@
 //! them. Handles written from several threads at once interleave their chunks as the threads run, so their bytes
 //! differ from run to run.
 
+use logweaver_marks::span;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, MutexGuard};
 
 use eventfull_core::{
     Actor, ActorId, CallOwned, EntryOwned, InputReadOwned, OpenId, RunId, RunOnly, RunRecordOwned, StoreNote, TrackHints, TrackId,
@@ -65,11 +66,12 @@ use crate::grid_writer::{AnyGrid, GridValue, GridWriter};
 use crate::input::{InputOptions, InputReader, InputRefused, InputSource, LINEAGE_CLOCK, LINEAGE_TRACK, LineageOptions};
 use crate::live::{LiveRun, LogAt};
 use crate::livelog::{LIVE_LOG_TRACK, LiveLog, LogWriter};
+use crate::marks::Marks;
 use crate::project::run::{Sends, TrackOut};
 use crate::project::{MemoryHeld, Outlasts, ProjectOptions};
 use crate::series_writer::{SeriesTrack, SeriesWriter};
 use crate::sources::MemoryChain;
-use crate::sync::Guarded;
+use crate::sync::Mutex;
 use crate::verdicts::VerdictTable;
 
 /// Most items in an events chunk (time-storage Q26).
@@ -586,6 +588,9 @@ impl Core {
     /// Write the live log's waiting records.
     pub fn write_log(&mut self, log: &LogAt<'_>) -> Result<(), StoreError> {
         let mut taken = log.lock().take(log.now);
+        let (records, bytes) = taken.waiting();
+        let marks = if records == 0 { Marks::Off } else { self.project.project().marks() };
+        let _marked = marks.span(|| span!(Level::Debug, "store.log.write", records: u64, bytes: u64));
         self.project.write_log(&mut taken, log.now)?;
         // under the run's lock: logs are written in the order taken
         log.live.log_written_to(taken.pushed());
@@ -682,6 +687,7 @@ impl Shared {
     /// Run `id` written with `core` from here on, seen by readers in this process through `live`.
     pub(crate) fn new(id: RunId, options: RunOptions, run: RunRecordOwned, unordered: bool, core: Core, live: Arc<LiveRun>) -> Self {
         let project = Arc::clone(core.project.project());
+        let marks = project.marks();
         // a run taken again has tracks already
         for (track, clock) in core.describe.track_defs().iter().filter_map(|def| core.covered_on(def)) {
             live.writes_track(track, clock);
@@ -695,14 +701,19 @@ impl Shared {
             describe_len: AtomicUsize::new(core.describe.len()),
             ends_said: AtomicBool::new(false),
             maps_replaced: AtomicU64::new(core.describe.seen().replaced),
-            core: Mutex::new(core),
-            log: Mutex::default(),
-            backfill: Mutex::default(),
-            parked: Mutex::default(),
+            core: Mutex::new(marks.lock("writer.track"), core),
+            log: Mutex::new(marks.lock("writer.log"), Default::default()),
+            backfill: Mutex::new(marks.lock("writer.backfill"), Default::default()),
+            parked: Mutex::new(marks.lock("writer.parked"), Default::default()),
             closed: AtomicBool::new(false),
-            ending: Mutex::new(()),
+            ending: Mutex::new(marks.lock("writer.ending"), ()),
             project,
         }
+    }
+
+    /// Whether the store marks its operations.
+    pub(crate) fn marks(&self) -> Marks {
+        self.project.marks()
     }
 
     /// The producer the run's pieces name.
@@ -744,7 +755,10 @@ impl Shared {
     /// Track `number`'s slot; the map's lock is released before the slot is locked.
     fn slot(&self, number: u32) -> Slot {
         let mut map = self.parked.held("no panic holds the slot map");
-        Arc::clone(map.entry(number).or_default())
+        Arc::clone(
+            map.entry(number)
+                .or_insert_with(|| Arc::new(Mutex::new(self.marks().lock("writer.parked_track"), None))),
+        )
     }
 
     fn slots(&self) -> Vec<(u32, Slot)> {
@@ -1099,7 +1113,7 @@ impl Shared {
             self.core().own_chains -= 1;
             return Err(e);
         }
-        let made = Chain::create_stream(&path, (Scope::Stream(number), self.producer()), self.id, id.0, &self.options);
+        let made = Chain::create_stream((&path, self.marks()), (Scope::Stream(number), self.producer()), self.id, id.0, &self.options);
         let added = made.and_then(|chain| {
             let mut core = self.core();
             self.add_track(&mut core, def, Scope::Stream(number), note).map(|_| (chain, core))
@@ -1141,7 +1155,7 @@ impl Shared {
             (tracks.add((self.id, TrackId(id)))?, piece_bytes)
         };
         let scope = Scope::Memory(number);
-        let made = Chain::create_memory(tapes, (scope, self.producer()), (self.id, id), &self.options, piece_bytes);
+        let made = Chain::create_memory((tapes, self.marks()), (scope, self.producer()), (self.id, id), &self.options, piece_bytes);
         let added = made.and_then(|chain| {
             let mut core = self.core();
             self.add_track(&mut core, def, scope, note).map(|_| (chain, core))
@@ -1613,7 +1627,7 @@ impl RunWriter {
             chain: EVENTS_CHAIN,
             files: self.shared.live.verdicts().id(),
         };
-        MemoryChain::new(tapes, place, crate::sources::default_open_files()).map(Some)
+        MemoryChain::new(tapes, place, self.shared.project.open_files()).map(Some)
     }
 
     /// The owner a reader reads the run by ([TrackOwner::Of] its id).

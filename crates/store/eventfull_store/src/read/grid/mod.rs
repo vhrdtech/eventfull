@@ -42,7 +42,6 @@ use crate::error::{CodecError, Refused, StoreError};
 use crate::grid_writer::GridValue;
 use crate::open_series::OpenSeries;
 use crate::sources::PieceSources;
-use crate::sync::Guarded;
 use crate::verdicts::{Answer, TileBlocks, Verdict, VerdictCell};
 
 /// What a grid track's definition says of its cells: the fixed axes, their tiles, the time step and the values.

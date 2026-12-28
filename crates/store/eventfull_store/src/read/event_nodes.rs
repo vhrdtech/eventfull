@@ -12,7 +12,6 @@ use super::paged_dir::{GroupPages, PagedDir};
 use crate::error::StoreError;
 use crate::files::away::whole;
 use crate::sources::PieceSources;
-use crate::sync::Guarded;
 
 /// The leaf nodes kept of an events track for its paged directory `dir`: those within `runs`, the stretches of
 /// ordinals its chunks hold.

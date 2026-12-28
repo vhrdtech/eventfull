@@ -11,7 +11,7 @@
 //! that once per run it reads.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_time::{ClockKey, ClockMap, Rounding, Tick, TickSpan};
@@ -24,7 +24,7 @@ use crate::files::away::unsaid;
 use crate::live::{ChunkCache, ChunkLoc, OpenChunk, OpenPart, OpenStarts, TrackSnapshot};
 use crate::merge::{Loaded, Owned, PartStream, Sealed, keep_owned, owned_parts, owner_at, owns_all, touches};
 use crate::read::{ChunkRef, Damage, EventItem, ItemColumns, RunReader, StatePart, decode_items, overlaps};
-use crate::sync::Guarded;
+use crate::sync::Mutex;
 use crate::verdicts::{Answer, Cell, VerdictCell};
 
 /// Most runs whose opened files a store keeps for its timelines; the least recently used goes first.
@@ -44,9 +44,10 @@ pub(crate) struct RunIndex {
 
 impl RunIndex {
     pub(crate) fn new(reader: RunReader, hold: Arc<RunHold>) -> Self {
+        let marks = reader.marks();
         Self {
             reader,
-            orders: Mutex::default(),
+            orders: Mutex::new(marks.lock("chunk_orders"), Default::default()),
             described: OnceLock::new(),
             ends: OnceLock::new(),
             _hold: hold,

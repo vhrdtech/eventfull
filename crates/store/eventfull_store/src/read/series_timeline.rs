@@ -26,7 +26,6 @@ use ww_tape::{ChunkHead, GridFollow, ItemNum, SeriesGrid, SeriesTimeline, Stretc
 use super::{ChainReader, ChunkParsed, ChunkRef, Damage};
 use crate::error::StoreError;
 use crate::sources::PieceSources;
-use crate::sync::Guarded;
 
 /// A series track's timeline as a reader built it so far, see [ChainReader::series_timeline]: of its first samples, as
 /// far as a read needed.

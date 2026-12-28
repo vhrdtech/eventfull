@@ -46,6 +46,7 @@ impl Store {
     /// The state names the projects and runs to copy, and what the copies there hold: it is first held against every call
     /// the project holds, as by [Store::compact], and refused alike ([StoreError::State]).
     pub fn self_contain(&self) -> Result<Contained, StoreError> {
+        let _hushed = self.inner.marks().hush();
         let path = self.writable_path("a self-contain")?;
         let refs = self.references();
         refuse_missing(&refs)?;
@@ -76,6 +77,7 @@ impl Store {
     /// when `to` exists, and for a run of this project's own that is open ([ReferenceError::Open]); a transfer
     /// refused leaves nothing at `to`. The state is checked first, as by [Store::self_contain].
     pub fn transfer(&self, to: &Path) -> Result<Contained, StoreError> {
+        let _hushed = self.inner.marks().hush();
         let path = self.writable_path("a transfer")?;
         if to.exists() {
             return Err(io("transferring a project", to)(std::io::ErrorKind::AlreadyExists.into()));
@@ -141,6 +143,7 @@ impl Store {
     /// for a project not found ([ReferenceError::Missing]), a run whose data it doesn't hold
     /// ([ReferenceError::NotCopied]) and a run open ([ReferenceError::Open]).
     pub fn copy_runs(&self, project: ProjectId, runs: &BTreeSet<RunId>, to: &Path) -> Result<(), StoreError> {
+        let _hushed = self.inner.marks().hush();
         if project == self.project().id() {
             return lay_copy(self, project, runs, to, self.inner.options.project.index);
         }

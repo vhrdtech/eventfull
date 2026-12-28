@@ -11,7 +11,6 @@ use super::ProjectInner;
 use super::memory::{DroppedOf, MEMORY_BYTES_MIN, MemoryHeld};
 use super::shared_bound::SharedBound;
 use crate::error::{Refused, StoreError};
-use crate::sync::Shared as _;
 
 impl ProjectInner {
     /// The bytes the memory project's pieces may hold; None for a project with a file.

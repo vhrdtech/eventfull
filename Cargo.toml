@@ -283,7 +283,7 @@ rustfft = { version = "6.4", default-features = false, features = ["avx", "sse",
 realfft = { version = "3.5", default-features = false, features = ["avx", "sse", "neon"] }
 # Float transcendentals in deterministic crates (eventfull_datagen's waves): the same bits on every target
 libm = { version = "0.2", default-features = false }
-# Marks of the media and timeline crates' own work, off until a filter selects them; logweaver's [patch] names this URL, so a build holds one
+# Marks of the media, store and timeline crates' own work, off until a filter selects them; logweaver's [patch] names this URL, so a build holds one
 logweaver_marks = { git = "https://github.com/romixlab/logweaver", default-features = false }
 # The writer of those marks into a store and the decoder of what it wrote, for the gallery's feature `trace` alone: both build on the
 # eventfull of this workspace, by the [patch] at the end (AGENTS.md, Consumers)

@@ -41,8 +41,6 @@ use crate::describe::{ItemOf, is_entry_key, item_of, track_def_id};
 use crate::error::{Refused, StoreError, io};
 use crate::files::{FileSystem, StoreFiles};
 use crate::sink::RunTapes;
-use crate::sync::Guarded;
-use crate::sync::Shared;
 
 /// Why a compact is refused when the host's hook adjusts it: it removes every run it may or none.
 pub const COMPACT_ADJUSTED: &str = "a compact is made as asked or vetoed, never adjusted";
@@ -271,7 +269,7 @@ impl ProjectInner {
     /// The writer of the compacted file at `path`, its entry tracks those of the old one, `tracks`.
     fn resume_compacted(&self, path: &Path, tracks: EntryTracks) -> Result<TapeMux<RunTapes>, StoreError> {
         sync_parent(path)?;
-        let tapes = RunTapes::file(path);
+        let tapes = RunTapes::file(path, self.marks());
         let options = self.options.chain(PieceTapes::One);
         let (mux, _) = TapeMux::resume(tapes, self.id.to_tape(), 0, options, self.options.mux).map_err(StoreError::Mux)?;
         assert_eq!(

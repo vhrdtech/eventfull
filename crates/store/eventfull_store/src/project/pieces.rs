@@ -21,7 +21,7 @@ use crate::error::{Refused, StoreError, fs_err};
 use crate::files::StoreFiles;
 use crate::live::FolderPieces;
 use crate::read::{ChainReader, ReadMode, RunReader};
-use crate::sources::{FolderChain, ProjectPieces, default_open_files, open_files_over};
+use crate::sources::{FolderChain, ProjectPieces};
 
 /// One piece of a project ([ProjectFile::pieces]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,7 +90,7 @@ impl ProjectFile {
             // a piece's start never changes, and an open to write has read it
             Some((seq, wall)) if seq == file.seq => wall,
             _ => {
-                let open = open_files_over(&self.inner.files);
+                let open = self.inner.open_files();
                 let chain = FolderChain::within(folder.dir().to_path_buf(), open, None, file.seq..=file.seq)?;
                 let r = entries_in(ProjectPieces::Folder(chain))?;
                 newest_start(&r).and_then(|(_, wall)| wall)
@@ -383,7 +383,7 @@ impl ProjectInner {
         mux.flush().map_err(StoreError::Mux)?;
         // pieces taken off whose files a delete left are no part of the project
         let first = folder.left().last().map_or(0, |s| s + 1);
-        let chain = FolderChain::within(folder.dir().to_path_buf(), default_open_files(), None, first..=u64::MAX)?;
+        let chain = FolderChain::within(folder.dir().to_path_buf(), self.open_files(), None, first..=u64::MAX)?;
         let r = entries_in(ProjectPieces::Folder(chain))?;
         let held = self.calls_held(&r)?;
         let lacks: Vec<Lacks> = self.with_model(|state| {

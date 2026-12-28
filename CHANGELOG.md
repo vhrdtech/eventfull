@@ -14,6 +14,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- The store marks openings, reads, parses, seals, cache hits and misses, long lock waits and live-log writes for tracing (CORE-32).
+- `ProjectOptions::marks` turns a store's marks off: a new public field, so a full literal must name it (CORE-32).
+- A store over another PC marks what it asks for, how long it waits, and that bytes came (CORE-32).
 - `SeriesTrack::read_range_on` and `is_range_whole`: a value range read in bounded steps; `RANGE_RAW_BYTES_MAX` is a step's most (TL-383).
 - `SeriesLane::range_unread` and `IconLane::range_unread`: the lane's range is of a part of its samples (TL-383).
 - `SeriesLane::range_waits` and `IconLane::range_waits`: the rest of the range is still on another PC (TL-383).

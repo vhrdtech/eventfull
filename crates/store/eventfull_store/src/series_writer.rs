@@ -9,6 +9,7 @@
 //! Each series chunk's head carries its samples' [SeriesGrid] and scale: a gap or a change of scale holds from the
 //! next chunk on, and a series track has no records.
 
+use logweaver_marks::span;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -161,7 +162,7 @@ impl SeriesTrack {
         let shape = crate::series::series_shape(def).ok_or(series_err(ww_tape::SeriesError::Def("a series' items are numbers")))?;
         let own = matches!(place, Retaken::Own(_));
         let codec = if own { Codec::RAW } else { default_codec(shape.element) };
-        let (open, mut summaries) = series_buf(shape, series.summaries, shared.options.summary_block_bytes)
+        let (open, mut summaries) = series_buf(shape, series.summaries, (shared.options.summary_block_bytes, shared.marks()))
             .ok_or(series_err(ww_tape::SeriesError::Def("an element this writer doesn't know")))?;
         let frame_bits = u64::from(shape.element.container_bits()) * shape.lanes().map_or(1, u64::from);
         let wanted = ((shared.options.chunk_bytes as u64).saturating_mul(8) / frame_bits.max(1)).clamp(1, u64::from(u32::MAX));
@@ -284,6 +285,9 @@ impl SeriesTrack {
             return Ok(());
         }
         let count = u32::try_from(frames).map_err(|_e| StoreError::Refused(Refused::TooMany))?;
+        let mut marked = shared
+            .marks()
+            .span(|| span!(Level::Debug, "store.seal", track: u64 = self.id, items: u64 = frames, bytes: u64 = _));
         let (first_tick, last_tick) = self
             .grid
             .chunk_ticks(self.period, ww_tape::ItemNum::new(self.next_index), count)
@@ -298,6 +302,7 @@ impl SeriesTrack {
             codec: self.codec,
         };
         let chunk = self.open.encode(&at)?;
+        marked.set("bytes", self.open.column().len() + self.open.flag_column().len());
         if let Some(out) = self.out.as_mut() {
             chunk.send(out, self.open.as_ref())?;
         } else {
@@ -468,7 +473,7 @@ impl SeriesWriter {
             Codec::RAW
         });
         ww_tape::samples::max_encoded_len(codec, shape, 1).map_err(|e| StoreError::Codec(CodecError::Samples(e)))?;
-        let (open, mut summaries) = series_buf(shape, series.summaries, shared.options.summary_block_bytes)
+        let (open, mut summaries) = series_buf(shape, series.summaries, (shared.options.summary_block_bytes, shared.marks()))
             .ok_or(series_err(ww_tape::SeriesError::Def("an element this writer doesn't know")))?;
         let grid = SeriesGrid::start(0, first_tick.0, series.scale);
         grid.chunk_ticks(series.period, ww_tape::ItemNum::ZERO, 1).map_err(series_err)?;

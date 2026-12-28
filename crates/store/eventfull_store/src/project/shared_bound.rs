@@ -5,11 +5,12 @@
 //! of the next, until they fit or each holds only the piece it writes. A chunk placed in any of them asks for it.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 
 use super::ProjectInner;
 use crate::error::StoreError;
-use crate::sync::{Guarded as _, Shared as _};
+use crate::marks::Marks;
+use crate::sync::Mutex;
 
 /// A bound over the pieces of several memory projects; see the [module docs](self).
 #[derive(Debug)]
@@ -21,10 +22,10 @@ pub(crate) struct SharedBound {
 
 impl SharedBound {
     /// A bound of `bytes_max` bytes over no project yet.
-    pub(crate) fn new(bytes_max: u64) -> Arc<Self> {
+    pub(crate) fn new(bytes_max: u64, marks: Marks) -> Arc<Self> {
         Arc::new(Self {
             bytes_max: AtomicU64::new(bytes_max),
-            members: Mutex::new(Vec::new()),
+            members: Mutex::new(marks.lock("shared_bound.projects"), Vec::new()),
         })
     }
 

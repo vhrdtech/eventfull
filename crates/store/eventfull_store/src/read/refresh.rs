@@ -291,6 +291,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
     /// but for the pieces it dropped, and the next refresh reads the same bytes again. The tracks of a drop are
     /// reported by the next refresh that returns.
     pub fn refresh(&mut self) -> Result<Refreshed, StoreError> {
+        let _hushed = self.marks().hush();
         // the open frames were of the chain as it was: newer chunks hold them now
         self.drop_open();
         // summary blocks come and go with pieces: summed again on the next ask; a sum a panic left is let go too

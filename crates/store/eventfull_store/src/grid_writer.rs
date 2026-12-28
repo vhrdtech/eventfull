@@ -6,8 +6,9 @@
 //! steps since the last seal are shared with the readers of this process as a series' open frames are ([Frames]), a
 //! time step one frame: a reader sees a step as soon as it is pushed.
 
+use logweaver_marks::span;
 use std::any::Any;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use eventfull_core::{StoreNote, TrackId};
 use eventfull_time::Tick;
@@ -22,7 +23,7 @@ use crate::error::{CodecError, Refused, StoreError};
 use crate::open_series::Frames;
 use crate::series::default_codec;
 use crate::sink::RunTapes;
-use crate::sync::Guarded;
+use crate::sync::Mutex;
 use crate::write::{Parked, Shared};
 
 /// A scalar a grid's cells hold: the scalar of its track's element.
@@ -79,6 +80,11 @@ const NO_PANIC: &str = "no panic holds a grid's open time steps";
 
 impl<S: GridValue> AnyGrid for GridTrack<S> {
     fn complete(&mut self) -> Result<(), StoreError> {
+        // the mux encodes a grid's tiles: their bytes are not known here
+        let _marked = self.open.marks().span(|| {
+            let steps = self.open.held(NO_PANIC).len() / self.handle.step_len().max(1);
+            span!(Level::Debug, "store.seal", track: u64 = self.id.0, items: u64 = steps)
+        });
         self.handle.complete().map_err(StoreError::Mux)?;
         self.handle.flush().map_err(StoreError::Mux)?;
         // placed first: a reader that took the steps open finds them in the chain, one that comes later too
@@ -175,7 +181,7 @@ impl<S: GridValue> GridWriter<S> {
         let mut frames = Frames::new(shape, handle.step_len());
         let grid = SeriesGrid::start(handle.next_item().get(), first_tick.0, series.scale);
         frames.restart(handle.next_item().get(), grid);
-        let open = Arc::new(Mutex::new(frames));
+        let open = Arc::new(Mutex::new(shared.marks().lock("grid.open"), frames));
         let id = TrackId(id);
         shared.live.add_series(id, Arc::clone(&open) as _);
         let t = GridTrack {

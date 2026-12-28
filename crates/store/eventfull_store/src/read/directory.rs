@@ -31,6 +31,7 @@ use super::events::LeafNode;
 use super::pyramid::{Pyramid, level_shift};
 use super::segmented::Segmented;
 use crate::error::{Refused, StoreError};
+use crate::marks::Marks;
 use crate::read::group_sums::ChunkSums;
 pub(crate) use crate::verdicts::Verdict;
 use crate::verdicts::{Answer, CELLS, Cells, TrackVerdicts, VerdictCell, by_segment};
@@ -227,6 +228,10 @@ pub(crate) struct ChunkCell<'d> {
 }
 
 impl VerdictCell for ChunkCell<'_> {
+    fn marks(&self) -> Marks {
+        self.dir.verdicts().marks()
+    }
+
     fn get(&self) -> Verdict {
         self.dir.verdict(self.i)
     }

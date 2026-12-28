@@ -23,6 +23,7 @@ use ww_tape::{Block, BlockKind, DescribeOwned, EventsDef, OwnerId, RecordTrack, 
 
 use crate::describe::{defs_of, is_entry_key, store_key, track_def_id};
 use crate::livelog::{LIVE_LOG_NAME, LOG_BYTES_MAX, LOG_ITEMS_MAX, Pending};
+use crate::marks::Marks;
 use crate::read::chunk::{ParsedChunk, read_items};
 use crate::relations::StoredValues;
 
@@ -297,7 +298,7 @@ impl Track {
 
     /// The items of chunk `block` from its item number `from` on, as its log would hold them; None where one doesn't read.
     fn items_of(&self, block: &Block<'_>, first: u64, from: u64) -> Option<Vec<Item>> {
-        let parsed = ParsedChunk::parse(Arc::from(block.bytes()), false)?;
+        let parsed = ParsedChunk::parse(Arc::from(block.bytes()), (false, Marks::On))?;
         let mut items = Vec::new();
         read_items(&parsed, 0, None, &mut items).ok()?;
         let mut columns = Vec::new();
