@@ -7,7 +7,7 @@
 //! chunk. The two never overlap: a parse starts on bytes already read. Opening a chain (piece heads, indexes and
 //! definitions read as found) counts as reads only.
 //!
-//! Each of those is also a span, `store.read` or `store.parse`, from the same guard: what a trace shows and what is
+//! Each of those is also a span, `store.read` or `store.parse`, made in the same place: what a trace shows and what is
 //! counted are the same work ([crate::Marks]).
 //!
 //! Counting off, each of those costs one relaxed load more; on, two clock reads and four atomic adds. Time is
@@ -19,10 +19,10 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use exact_units::Nanos;
-use logweaver_marks::span;
+use logweaver_marks::{kind, span};
 
 use crate::livelog::LiveClock;
-use crate::marks::{Marked, Marks};
+use crate::marks::Marks;
 
 /// Bytes past the end of a file's read before within which its next read goes on: the system reads that far ahead, so
 /// such a read is no seek ([ReadTimes::jumps]).
@@ -177,12 +177,6 @@ fn now() -> Option<Duration> {
     clock().as_ref().map(LiveClock::now)
 }
 
-/// A read or a parse under way: a span while the store marks it, and a count while counting is on.
-pub(crate) struct Timer {
-    started: Option<Duration>,
-    marked: Marked,
-}
-
 /// The reads of a file: whose they are, and where the last one ended, which tells a jump ([ReadTimes::jumps]).
 #[derive(Debug)]
 pub(crate) struct ReadEnd {
@@ -204,51 +198,66 @@ impl ReadEnd {
     }
 
     /// `read`, a read of the file's `bytes` bytes from `offset` on, marked and counted.
+    #[inline]
     pub(crate) fn read<R>(&self, offset: u64, bytes: usize, read: impl FnOnce() -> R) -> R {
+        if !self.marks.is_on() {
+            let _hushed = self.marks.hush();
+            return self.timed(offset, bytes, read);
+        }
         let piece = self.piece;
-        let t = Timer::start(self.marks.span(|| span!(Level::Debug, "store.read", piece: u64, offset: u64, bytes: u64)));
-        let _hushed = self.marks.hush();
+        // bound where it is made: a span holds its arguments, and each move of one costs more than the mark
+        let _span = span!(Level::Debug, "store.read", piece: u64, offset: u64, bytes: u64);
+        self.timed(offset, bytes, read)
+    }
+
+    /// [Self::read] without its mark.
+    #[inline]
+    fn timed<R>(&self, offset: u64, bytes: usize, read: impl FnOnce() -> R) -> R {
+        let started = now();
         let got = read();
         let before = self.end.swap(offset.saturating_add(bytes as u64), Ordering::Relaxed);
-        t.read(bytes, offset.checked_sub(before).is_none_or(|gap| gap > READ_ON_MAX));
-        got
-    }
-}
-
-impl Timer {
-    fn start(marked: Marked) -> Self {
-        Self { started: now(), marked }
-    }
-
-    /// A parse of what a store with `marks` read, from now to [Self::parsed].
-    pub(crate) fn parse(marks: Marks) -> Self {
-        Self::start(marks.span(|| span!(Level::Debug, "store.parse", items: u64 = _)))
-    }
-
-    /// Counts a read of `bytes` that took from the start to now, a jump when `jumped`.
-    fn read(self, bytes: usize, jumped: bool) {
-        if let Some(t) = self.elapsed() {
+        if let Some(t) = elapsed(started) {
+            let jumped = offset.checked_sub(before).is_none_or(|gap| gap > READ_ON_MAX);
             READS.add_time(t);
             READS.jumps.fetch_add(u64::from(jumped), Ordering::Relaxed);
             READS.bytes.fetch_add(bytes as u64, Ordering::Relaxed);
             READS.count.fetch_add(1, Ordering::Relaxed);
         }
+        got
     }
+}
 
-    /// The parse is over: it gave `items` items, samples or summary nodes.
-    pub(crate) fn parsed(mut self, items: u64) {
-        if let Some(t) = self.elapsed() {
-            PARSES.add_time(t);
-            PARSES.count.fetch_add(1, Ordering::Relaxed);
-        }
-        self.marked.set("items", items);
+/// Does `work`, a parse of what a store with `marks` read, which gives its result and how many items, samples or summary
+/// nodes it parsed: a span while the store marks it, and a count while counting is on.
+#[inline]
+pub(crate) fn parse<R>(marks: Marks, work: impl FnOnce() -> (R, u64)) -> R {
+    if !marks.is_on() {
+        return parse_timed(work).0;
     }
+    // bound where it is made, as the span of a read
+    let mut span = span!(Level::Debug, "store.parse", items: u64 = _);
+    let (parsed, items) = parse_timed(work);
+    span.field::<kind::U64, _>("items", &items);
+    parsed
+}
 
-    /// From the start to now; none for a timer started while off, or when counting stopped since.
-    fn elapsed(&self) -> Option<Nanos<u64>> {
-        let (from, to) = (self.started?, now()?);
-        Some(Nanos::new(u64::try_from(to.saturating_sub(from).as_nanos()).unwrap_or(u64::MAX)))
+/// [parse] without its mark.
+#[inline]
+fn parse_timed<R>(work: impl FnOnce() -> (R, u64)) -> (R, u64) {
+    let started = now();
+    let done = work();
+    if let Some(t) = elapsed(started) {
+        PARSES.add_time(t);
+        PARSES.count.fetch_add(1, Ordering::Relaxed);
     }
+    done
+}
+
+/// From `started` to now; none for a start taken while off, or when counting stopped since.
+#[inline]
+fn elapsed(started: Option<Duration>) -> Option<Nanos<u64>> {
+    let (from, to) = (started?, now()?);
+    Some(Nanos::new(u64::try_from(to.saturating_sub(from).as_nanos()).unwrap_or(u64::MAX)))
 }
 
 #[cfg(test)]
@@ -260,7 +269,7 @@ mod tests {
 
     use std::path::Path;
 
-    use super::{LiveClock, Marks, ReadEnd, ReadTimes, Timer, count_read_times, counts_read_times};
+    use super::{LiveClock, Marks, ReadEnd, ReadTimes, count_read_times, counts_read_times, parse};
 
     /// A read and a parse on a set clock each count their own time, bytes and number, never the other's.
     #[test]
@@ -269,9 +278,7 @@ mod tests {
         let on = count_read_times(LiveClock::Manual(Arc::clone(&ns))).expect("counting");
         let before = ReadTimes::now();
         ReadEnd::new(Path::new("run.evf"), Marks::Off).read(0, 512, || ns.fetch_add(70, Ordering::Release));
-        let t = Timer::parse(Marks::Off);
-        ns.fetch_add(5, Ordering::Release);
-        t.parsed(1);
+        parse(Marks::Off, || (ns.fetch_add(5, Ordering::Release), 1));
         let d = ReadTimes::now().since(&before);
         assert_eq!(
             d,
@@ -299,9 +306,7 @@ mod tests {
         drop(b);
         assert!(!counts_read_times(), "off with the last");
         let before = ReadTimes::now();
-        let t = Timer::parse(Marks::Off);
-        ns.fetch_add(9, Ordering::Release);
-        t.parsed(1);
+        parse(Marks::Off, || (ns.fetch_add(9, Ordering::Release), 1));
         assert_eq!(ReadTimes::now(), before, "nothing counted while off");
         drop(count_read_times(LiveClock::Manual(Arc::default())).expect("another clock once off"));
     }
