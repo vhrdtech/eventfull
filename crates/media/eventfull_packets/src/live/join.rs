@@ -3,12 +3,15 @@
 use eventfull_time::Tick;
 
 /// How far a segment's timestamps may lie from where the stream before it ended and still be the same clock going on.
+// spirit-level: allow(C0033) exact_units stores no i128, and sums of nanosecond timestamps need 128 bits
 const JOIN_NS: i128 = 1_000_000_000;
 
 /// How far a packet's timestamp may lie from the packet before it in its segment before it is a jump of the clock.
+// spirit-level: allow(C0033) exact_units stores no i128, and sums of nanosecond timestamps need 128 bits
 const JUMP_NS: i128 = 10_000_000_000;
 
 /// After how long the timestamps of an MPEG transport stream start again: 2^33 ticks of 90 kHz, about 26.5 hours.
+// spirit-level: allow(C0033) exact_units stores no i128, and sums of nanosecond timestamps need 128 bits
 const WRAP_NS: i128 = (1_i128 << 33) * 1_000_000_000 / 90_000;
 
 /// What maps a stream's timestamps to the run's timeline: the timeline is the timestamp plus a shift, which changes where the
@@ -31,6 +34,7 @@ pub(super) enum Joined {
 impl Joint {
     /// The shift of a segment whose first timestamp is `first_ns`, after a stream held up to `end`, its host putting it at
     /// `at` where it says so. A hole of at most `hole_max` before it stays, a longer one closes.
+    // spirit-level: allow(C0033) exact_units stores no i128, and sums of nanosecond timestamps need 128 bits
     pub(super) fn segment(&mut self, first_ns: i128, end: Option<Tick>, at: Option<Tick>, hole_max: i64) -> (i128, Joined) {
         let at_ns = at.map(|t| i128::from(t.0));
         let (Some(shift), Some(end)) = (self.shift, end.map(|t| i128::from(t.0))) else {
@@ -57,6 +61,7 @@ impl Joint {
     /// The shift of a packet at `ns` inside a segment, of a stream shifted by `own` so far whose packet before it is at
     /// `last`: `own`, or where the clock jumped the shift another stream of the segment took at that jump, or one that puts
     /// it at `end`.
+    // spirit-level: allow(C0033) exact_units stores no i128, and sums of nanosecond timestamps need 128 bits
     pub(super) fn packet(&mut self, ns: i128, own: i128, last: Tick, end: Tick) -> i128 {
         let last = i128::from(last.0);
         let goes_on = |shift: &i128| (ns + shift - last).abs() <= JUMP_NS;

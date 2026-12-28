@@ -16,7 +16,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `Store::drop_before` drops a run's oldest pieces before a tick from a store in memory (CORE-255).
 - `SealedChunk` lends the bytes of a chunk's items, which outlive the drop of its piece (CORE-255).
-- `LiveTape` keeps the last minutes of a stream of segments in memory and joins its clock over jumps and wraps (TL-384).
+- `LiveTape` keeps the last minutes of a live stream in memory, over jumps and wraps of its clock (TL-384).
 - `Player::go_live`, `behind` and `lost`: play a set time behind a live edge, over what a store drops (TL-384).
 - `PlayerSettings` gains `live_refill` and `front_margin`: a literal of it needs `..Default::default()` (TL-384).
 - `FrameIndex::first`: the first frame still held, 0 by default (TL-384).

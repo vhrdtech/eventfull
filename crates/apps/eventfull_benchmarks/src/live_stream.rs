@@ -35,6 +35,8 @@ const BEHIND: Ticks = Ticks(45_000_000_000);
 const PLAY: Duration = Duration::from_secs(20);
 /// How often the host looks at the player: 60 times a second.
 const FRAME: Duration = Duration::from_micros(16_667);
+/// How much of the stream is held by default.
+const KEPT: Duration = Duration::from_mins(10);
 /// Against a hang only.
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -148,7 +150,7 @@ fn first_picture(segment: &[u8], device: HwDecode, wall: &Arc<dyn PlayClock>) ->
     Ok((held, came.elapsed()))
 }
 
-pub fn run(file: Option<&Path>, minutes: Option<u32>) -> Result<(), Error> {
+pub fn run(file: Option<&Path>, kept: Option<Duration>) -> Result<(), Error> {
     let segment = match file {
         Some(file) => std::fs::read(file)?,
         None => synthetic()?,
@@ -167,7 +169,7 @@ pub fn run(file: Option<&Path>, minutes: Option<u32>) -> Result<(), Error> {
     let before = anon_mib();
     let mut tape = tape()?;
     let reader = tape.reader();
-    let length = i64::from(minutes.unwrap_or(10)) * 60_000_000_000;
+    let length = i64::try_from(kept.unwrap_or(KEPT).as_nanos())?;
     let (started, used, mut worst) = (Instant::now(), cpu(), Duration::ZERO);
     let mut came = 0u32;
     // half as much again: the oldest part goes
@@ -184,7 +186,7 @@ pub fn run(file: Option<&Path>, minutes: Option<u32>) -> Result<(), Error> {
     let span = reader.reach().ok_or("nothing is held")?.span;
     println!(
         "{came} segments of {each:.2?} taken in: {:.2} % of a core, {:.1?} in all, the longest {worst:.1?}",
-        (cpu() - used).as_secs_f64() / took_in.as_secs_f64() * 100.0,
+        cpu().saturating_sub(used).as_secs_f64() / took_in.as_secs_f64() * 100.0,
         started.elapsed(),
     );
     println!(
@@ -216,7 +218,7 @@ pub fn run(file: Option<&Path>, minutes: Option<u32>) -> Result<(), Error> {
         println!(
             "{device:?}: {:.1} s of play in {real:.1} s, {pictures} pictures, {:.1} % of a core, memory {} MiB, {:.1} s behind",
             (player.position().0 - from.0) as f64 / 1e9,
-            (cpu() - used).as_secs_f64() / real * 100.0,
+            cpu().saturating_sub(used).as_secs_f64() / real * 100.0,
             anon_mib().saturating_sub(before),
             player.behind().0 as f64 / 1e9,
         );

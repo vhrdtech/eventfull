@@ -182,6 +182,10 @@ impl LiveTape {
     /// # Errors
     ///
     /// The store refused, for one a [LiveOptions::bytes_max] under its least.
+    ///
+    /// # Panics
+    ///
+    /// Never: the clock of nanoseconds it makes is a valid one.
     pub fn new(record: &RunRecordOwned, clock: ClockKey, options: LiveOptions) -> Result<Self, PacketTrackError> {
         let bound = MemoryBound::dropping(options.bytes_max.get());
         let store = Arc::new(Store::memory(StoreOptions::deterministic(), bound)?);
@@ -323,6 +327,7 @@ fn ns_of(ts: i64, tb: ff::Ratio) -> i128 {
 }
 
 /// `ns` nanoseconds in units of `tb`, to the nearest.
+// spirit-level: allow(C0033) exact_units stores no i128, and sums of nanosecond timestamps need 128 bits
 fn units_of(ns: i128, tb: ff::Ratio) -> Option<i64> {
     let unit = i128::from(tb.num.max(1)) * 1_000_000_000;
     i64::try_from((ns * i128::from(tb.den) + unit / 2).div_euclid(unit)).ok()

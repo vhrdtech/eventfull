@@ -566,7 +566,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             memory_run::run(!writer, mib, rate)?;
         }
         Some("media-read") => media_read::run(args.get(2).map(Path::new))?,
-        Some("live-stream") => live_stream::run(args.get(2).map(Path::new), args.get(3).map(|m| m.parse()).transpose()?)?,
+        Some("live-stream") => live_stream::run(
+            args.get(2).map(Path::new),
+            args.get(3).map(|m| m.parse().map(std::time::Duration::from_mins)).transpose()?,
+        )?,
         Some("frame-index") => frame_index::run(args.get(2).map(Path::new))?,
         Some("packet-index") => packet_index::run(args.get(2).map_or(".", String::as_str))?,
         Some("picture-lane") => picture_lane::run(args.get(2).map_or(".", String::as_str))?,

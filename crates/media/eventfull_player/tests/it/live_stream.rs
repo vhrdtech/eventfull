@@ -425,7 +425,7 @@ fn play_the_drop_overtakes_goes_on_with_what_is_held() {
     let at = r.player.position();
     come_past(&mut station, at);
     r.step();
-    assert_eq!(r.player.lost().map(|l| l.start()).is_some_and(|l| l >= at), true, "{:?}", r.player.lost());
+    assert!(r.player.lost().is_some_and(|l| l.start() >= at), "{:?}", r.player.lost());
     assert_eq!(r.player.speed(), Some(Speed::FORWARD), "still playing");
     r.plays(1, "after the drop");
 }
