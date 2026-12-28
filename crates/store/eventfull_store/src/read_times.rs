@@ -7,16 +7,22 @@
 //! chunk. The two never overlap: a parse starts on bytes already read. Opening a chain (piece heads, indexes and
 //! definitions read as found) counts as reads only.
 //!
+//! Each of those is also a span, `store.read` or `store.parse`, from the same guard: what a trace shows and what is
+//! counted are the same work ([crate::Marks]).
+//!
 //! Counting off, each of those costs one relaxed load more; on, two clock reads and four atomic adds. Time is
 //! read from the [LiveClock] the counting was started with, so a test sets it; a set clock is read under a lock.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use exact_units::Nanos;
+use logweaver_marks::span;
 
 use crate::livelog::LiveClock;
+use crate::marks::{Marked, Marks};
 
 /// Bytes past the end of a file's read before within which its next read goes on: the system reads that far ahead, so
 /// such a read is no seek ([ReadTimes::jumps]).
@@ -171,31 +177,52 @@ fn now() -> Option<Duration> {
     clock().as_ref().map(LiveClock::now)
 }
 
-/// A read or a parse being timed; started only while counting is on.
-pub(crate) struct Timer(Option<Duration>);
+/// A read or a parse under way: a span while the store marks it, and a count while counting is on.
+pub(crate) struct Timer {
+    started: Option<Duration>,
+    marked: Marked,
+}
 
-/// Where the last read of a file ended: what tells a jump ([ReadTimes::jumps]).
+/// The reads of a file: whose they are, and where the last one ended, which tells a jump ([ReadTimes::jumps]).
 #[derive(Debug)]
-pub(crate) struct ReadEnd(AtomicU64);
-
-impl Default for ReadEnd {
-    /// No read yet: the first is a jump.
-    fn default() -> Self {
-        Self(AtomicU64::new(u64::MAX))
-    }
+pub(crate) struct ReadEnd {
+    marks: Marks,
+    /// The seq of the piece the file is named after; 0 for a file of another name, whose pieces its reads' places tell
+    piece: u64,
+    end: AtomicU64,
 }
 
 impl ReadEnd {
-    /// Counts the file's read of `bytes` from `offset` on that `t` was started for.
-    pub(crate) fn read(&self, t: Timer, offset: u64, bytes: usize) {
-        let before = self.0.swap(offset.saturating_add(bytes as u64), Ordering::Relaxed);
+    /// No read yet of the file at `path`, of a store with `marks`: the first is a jump.
+    pub(crate) fn new(path: &Path, marks: Marks) -> Self {
+        let named = path.file_name().and_then(|n| n.to_str()).and_then(ww_tape_fs::chain::parse_piece_name);
+        Self {
+            marks,
+            piece: named.map_or(0, |(seq, _)| seq),
+            end: AtomicU64::new(u64::MAX),
+        }
+    }
+
+    /// `read`, a read of the file's `bytes` bytes from `offset` on, marked and counted.
+    pub(crate) fn read<R>(&self, offset: u64, bytes: usize, read: impl FnOnce() -> R) -> R {
+        let piece = self.piece;
+        let t = Timer::start(self.marks.span(|| span!(Level::Debug, "store.read", piece: u64, offset: u64, bytes: u64)));
+        let _hushed = self.marks.hush();
+        let got = read();
+        let before = self.end.swap(offset.saturating_add(bytes as u64), Ordering::Relaxed);
         t.read(bytes, offset.checked_sub(before).is_none_or(|gap| gap > READ_ON_MAX));
+        got
     }
 }
 
 impl Timer {
-    pub(crate) fn start() -> Self {
-        Self(now())
+    fn start(marked: Marked) -> Self {
+        Self { started: now(), marked }
+    }
+
+    /// A parse of what a store with `marks` read, from now to [Self::parsed].
+    pub(crate) fn parse(marks: Marks) -> Self {
+        Self::start(marks.span(|| span!(Level::Debug, "store.parse", items: u64 = _)))
     }
 
     /// Counts a read of `bytes` that took from the start to now, a jump when `jumped`.
@@ -208,17 +235,18 @@ impl Timer {
         }
     }
 
-    /// Counts a parse that took from the start to now.
-    pub(crate) fn parse(self) {
+    /// The parse is over: it gave `items` items, samples or summary nodes.
+    pub(crate) fn parsed(mut self, items: u64) {
         if let Some(t) = self.elapsed() {
             PARSES.add_time(t);
             PARSES.count.fetch_add(1, Ordering::Relaxed);
         }
+        self.marked.set("items", items);
     }
 
     /// From the start to now; none for a timer started while off, or when counting stopped since.
     fn elapsed(&self) -> Option<Nanos<u64>> {
-        let (from, to) = (self.0?, now()?);
+        let (from, to) = (self.started?, now()?);
         Some(Nanos::new(u64::try_from(to.saturating_sub(from).as_nanos()).unwrap_or(u64::MAX)))
     }
 }
@@ -230,7 +258,9 @@ mod tests {
 
     use exact_units::Nanos;
 
-    use super::{LiveClock, ReadTimes, Timer, count_read_times, counts_read_times};
+    use std::path::Path;
+
+    use super::{LiveClock, Marks, ReadEnd, ReadTimes, Timer, count_read_times, counts_read_times};
 
     /// A read and a parse on a set clock each count their own time, bytes and number, never the other's.
     #[test]
@@ -238,12 +268,10 @@ mod tests {
         let ns = Arc::new(AtomicU64::new(1000));
         let on = count_read_times(LiveClock::Manual(Arc::clone(&ns))).expect("counting");
         let before = ReadTimes::now();
-        let t = Timer::start();
-        ns.fetch_add(70, Ordering::Release);
-        t.read(512, true);
-        let t = Timer::start();
+        ReadEnd::new(Path::new("run.evf"), Marks::Off).read(0, 512, || ns.fetch_add(70, Ordering::Release));
+        let t = Timer::parse(Marks::Off);
         ns.fetch_add(5, Ordering::Release);
-        t.parse();
+        t.parsed(1);
         let d = ReadTimes::now().since(&before);
         assert_eq!(
             d,
@@ -271,9 +299,9 @@ mod tests {
         drop(b);
         assert!(!counts_read_times(), "off with the last");
         let before = ReadTimes::now();
-        let t = Timer::start();
+        let t = Timer::parse(Marks::Off);
         ns.fetch_add(9, Ordering::Release);
-        t.parse();
+        t.parsed(1);
         assert_eq!(ReadTimes::now(), before, "nothing counted while off");
         drop(count_read_times(LiveClock::Manual(Arc::default())).expect("another clock once off"));
     }

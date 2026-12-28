@@ -6,6 +6,7 @@
 //! tree per piece, from the piece's first chunk of it, its blocks deferred into the piece, as the project file's mux
 //! builds one. Its open items never go to the live log: what a crash keeps of it is its sealed chunks.
 
+use logweaver_marks::span;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -470,6 +471,9 @@ impl EventTrack {
         if n == 0 {
             return Ok(());
         }
+        let mut marked = shared
+            .marks()
+            .span(|| span!(Level::Debug, "store.seal", track: u64 = self.id, items: u64 = n, bytes: u64 = _));
         let batch = self.live.take_front(n);
         let chunks = match self.write_front(shared, &batch) {
             Ok(c) => c,
@@ -478,6 +482,7 @@ impl EventTrack {
                 return Err(e);
             }
         };
+        marked.set("bytes", chunks.iter().map(|(loc, ..)| u64::from(loc.len)).sum::<u64>());
         if let Some(noted) = &mut self.noted {
             for (loc, ..) in &chunks {
                 noted.sealed(loc.last_tick, loc.latest_end);

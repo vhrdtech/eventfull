@@ -18,6 +18,7 @@ use ww_tape::{
 
 use crate::describe::{DescribeState, Scope, Seen};
 use crate::error::StoreError;
+use crate::marks::Marks;
 use crate::sink::{Out, RunTapes};
 use crate::write::RunOptions;
 
@@ -116,7 +117,7 @@ impl Chain {
     /// for `producer`, its folder made when missing: the track id is the chain's number, so the file has its own piece
     /// ids and session tag.
     pub(crate) fn create_stream(
-        path: &Path,
+        (path, marks): (&Path, Marks),
         (scope, producer): (Scope, &str),
         id: RunId,
         number: u64,
@@ -125,7 +126,7 @@ impl Chain {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(crate::error::io("making the project's folder", dir))?;
         }
-        let tapes = RunTapes::file(path);
+        let tapes = RunTapes::file(path, marks);
         let pieces = PieceChain::create_on(tapes, id.to_tape(), number, &[], chain_options(scope, options, producer))?;
         Ok(Self::with(scope, Some(pieces), options))
     }
@@ -133,7 +134,7 @@ impl Chain {
     /// Start the memory chain of series track `number` of run `id` in `tapes`, a memory tape per piece, its pieces
     /// named for `producer` and cut at `piece_bytes` at most: the track id is the chain's number, as a stream file's.
     pub(crate) fn create_memory(
-        tapes: ww_tape::sink::MemPieces,
+        (tapes, marks): (ww_tape::sink::MemPieces, Marks),
         (scope, producer): (Scope, &str),
         (id, number): (RunId, u64),
         options: &RunOptions,
@@ -145,20 +146,20 @@ impl Chain {
         // 0 asks for no cut by size; a memory chain still cuts where the bound's piece ends
         let bytes = chain.cut.bytes.get();
         chain.cut.bytes = exact_units::Bytes::new(if bytes == 0 { piece_bytes } else { bytes.min(piece_bytes) });
-        let pieces = PieceChain::create_on(RunTapes::Memory(crate::sink::MemTapes::new(tapes)), id.to_tape(), number, &[], chain)?;
+        let pieces = PieceChain::create_on(RunTapes::Memory(crate::sink::MemTapes::new(tapes, marks)), id.to_tape(), number, &[], chain)?;
         Ok(Self::with(scope, Some(pieces), options))
     }
 
     /// Take the stream file at `path` of series track `number` of run `id` again, its writer stopped without closing
     /// it: its last piece resumed after its last whole block ([PieceChain::resume_on]).
     pub(crate) fn resume_stream(
-        path: &Path,
+        (path, marks): (&Path, Marks),
         (scope, producer): (Scope, &str),
         id: RunId,
         number: u64,
         options: &RunOptions,
     ) -> Result<Self, StoreError> {
-        let tapes = RunTapes::file(path);
+        let tapes = RunTapes::file(path, marks);
         let (pieces, _) = PieceChain::resume_on(tapes, id.to_tape(), number, chain_options(scope, options, producer))?;
         Ok(Self::with(scope, Some(pieces), options))
     }

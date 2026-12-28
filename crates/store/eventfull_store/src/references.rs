@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use eventfull_core::{ProjectId, ProjectModel, RunId, TrackId};
 
@@ -22,7 +22,7 @@ use crate::files::StoreFiles;
 use crate::files::away::met;
 use crate::project::Resolve;
 use crate::store::{Follow, Store, StoreOptions};
-use crate::sync::Guarded;
+use crate::sync::Mutex;
 
 /// Most projects one open resolves by default, at every depth ([StoreOptions::references_max]).
 pub const REFERENCES_MAX_DEFAULT: usize = 256;
@@ -177,7 +177,11 @@ pub(crate) struct Where {
 impl Registry {
     /// A registry for an open with `options`, its referenced projects followed as `follow` says.
     pub(crate) fn new(options: &StoreOptions, follow: Follow) -> Arc<Self> {
-        Arc::new(Self { options: options.clone(), follow, state: Mutex::default() })
+        Arc::new(Self {
+            options: options.clone(),
+            follow,
+            state: Mutex::new(options.project.marks.lock("store.references"), Default::default()),
+        })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, RegistryState> {

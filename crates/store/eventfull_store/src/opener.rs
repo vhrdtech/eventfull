@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 use std::thread::JoinHandle;
 
 use eventfull_core::RunId;
@@ -27,10 +27,11 @@ use eventfull_time::{ClockKey, Tick};
 
 use crate::error::{Refused, StoreError};
 use crate::files::{Missed, ReadWait};
+use crate::marks::Marks;
 use crate::parts::{Need, RunIndex, Stamp};
 use crate::read::{OpenStreams, RunReader};
 use crate::store::{Inner, Store};
-use crate::sync::Guarded;
+use crate::sync::Mutex;
 
 /// The work an opener does on the thread that asks before it leaves the runs to the store's threads, in the units of
 /// [work_of]: 64 runs of a small project, 7 of one with a thousand.
@@ -539,7 +540,6 @@ enum Taken {
 }
 
 /// The threads of a store that open runs, and what they are asked for.
-#[derive(Default)]
 pub(crate) struct Pool {
     queue: Mutex<Queue>,
     /// How often an asker was told to look again
@@ -579,6 +579,14 @@ struct Opening {
 }
 
 impl Pool {
+    /// The threads of a store with `marks`: none yet.
+    pub(crate) fn new(marks: Marks) -> Self {
+        Self {
+            queue: Mutex::new(marks.lock("store.opens"), Queue::default()),
+            told: AtomicU64::new(0),
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Queue> {
         self.queue.held("no panic holds the runs asked for")
     }
@@ -792,6 +800,8 @@ fn open(store: &Inner, key: Key, need: Need) -> Result<Answer, StoreError> {
 
 /// A thread that opens runs until nothing is asked for. It holds the store only while it opens one.
 fn work(pool: &Pool, store: &Weak<Inner>) {
+    // for life: the thread works for this store alone
+    let _hushed = pool.queue.marks().hush();
     let mut at_work = AtWork { pool, is_out: false };
     while let Some((key, need, wait)) = pool.next() {
         let Some(store) = store.upgrade() else {
@@ -845,7 +855,7 @@ impl Store {
         RunOpener(Arc::new(Asker {
             store: Arc::downgrade(&self.inner),
             pool: Arc::clone(&self.inner.opens),
-            state: Mutex::new(Asked { work: WORK_MAX, ..Asked::default() }),
+            state: Mutex::new(self.inner.marks().lock("store.opener"), Asked { work: WORK_MAX, ..Asked::default() }),
         }))
     }
 
@@ -885,7 +895,7 @@ mod tests {
     /// Runs are opened in the order asked for, those in view before the others, and a view that moved on changes that.
     #[test]
     fn runs_in_view_are_opened_first() {
-        let pool = Pool::default();
+        let pool = Pool::new(Marks::On);
         for n in 0..6 {
             let ask = Ask { askers: Vec::new(), need: Need::All, rank: (true, u64::from(n)) };
             pool.lock().asks.insert((run(n), None), ask);

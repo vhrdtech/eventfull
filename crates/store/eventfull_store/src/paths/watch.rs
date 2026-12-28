@@ -5,16 +5,17 @@
 //! holds is bounded by the names under its folder, not by the changes.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use eventfull_core::{CallOwned, EntryRef, PathEditOwned, ProjectModel};
 
 use crate::Store;
+use crate::marks::Marks;
 use crate::notify::Signal;
 use crate::store::Inner;
-use crate::sync::Guarded;
+use crate::sync::Mutex;
 
 /// A change of one path: a value put, replaced or removed, by an edit or by the undo or redo of one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,7 +144,7 @@ impl Kept {
 }
 
 /// The watches of a project. Each call is made with the model's lock held, so the entries are told in their order.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Watches(Mutex<Watching>);
 
 #[derive(Debug, Default)]
@@ -163,9 +164,17 @@ impl Watching {
 }
 
 impl Watches {
+    /// Those of a project with `marks`: none yet.
+    pub(crate) fn new(marks: Marks) -> Self {
+        Self(Mutex::new(marks.lock("path_watches"), Watching::default()))
+    }
+
     fn add(&self, folder: &str) -> Arc<Kept> {
         let folder = folder.trim_end_matches('/').to_owned();
-        let kept = Arc::new(Kept { folder, changes: Mutex::default() });
+        let kept = Arc::new(Kept {
+            folder,
+            changes: Mutex::new(self.0.marks().lock("path_watch.changes"), Default::default()),
+        });
         let mut watching = self.0.held("no panic holds the path watches");
         watching.watches.retain(|w| w.strong_count() > 0);
         watching.watches.push(Arc::downgrade(&kept));
@@ -273,7 +282,7 @@ mod tests {
     fn a_dropped_watch_is_let_go_at_the_next_change() {
         let mut model = ProjectModel::new(ProjectId([0; 16]));
         let (at, inverse) = put(&mut model, "data/a");
-        let watches = Watches::default();
+        let watches = Watches::new(Marks::On);
         let (dropped, held) = (watches.add("data"), watches.add("data"));
         drop(dropped);
         watches.tell(&model, at, &inverse);
@@ -287,7 +296,7 @@ mod tests {
         let project = ProjectId([0; 16]);
         let mut old = ProjectModel::new(project);
         put(&mut old, "data/a");
-        let watches = Watches::default();
+        let watches = Watches::new(Marks::On);
         watches.start_over(&old);
 
         let mut new = ProjectModel::new(project);
@@ -306,7 +315,7 @@ mod tests {
 
     #[test]
     fn a_folder_covers_its_paths_and_its_own_name() {
-        let kept = |folder: &str| Watches::default().add(folder);
+        let kept = |folder: &str| Watches::new(Marks::On).add(folder);
         assert!(kept("files/a").covers("files/a/b/c"));
         assert!(kept("files/a/").covers("files/a"));
         assert!(!kept("files/a").covers("files/ab"));

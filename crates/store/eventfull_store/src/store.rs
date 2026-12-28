@@ -12,10 +12,11 @@
 //! get, before anything of it is in the file; a backfill run is shown inside the run it is the backfill of. Changes
 //! raise the store's [Hub]; a [Subscription] says which runs and tracks changed since it last looked.
 
+use logweaver_marks::span;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, MutexGuard, Weak};
 use std::time::Duration;
 
 use eventfull_core::{
@@ -36,13 +37,14 @@ use crate::files::{FileSystem, LinkError, ReadView, StoreFiles};
 use crate::follow::{ProjectFollower, Refreshed};
 use crate::input::RunLineage;
 use crate::live::{CHUNK_CACHE_BYTES_DEFAULT, ChunkCache, Count, ItemCounts, LiveRun, LiveTrack, RunSnapshot};
+use crate::marks::Marks;
 use crate::notify::{Attached, FollowedWait, FollowedWaits, Hub, ItemWait, Registry, Signal, WaitSlot, WaitsEnded};
 use crate::open_series::OpenSeries;
 use crate::parts::{Need, Readers};
 use crate::project::{ProjectFile, ProjectOptions};
 use crate::read::{ChunkChecks, OpenStreams, ReadMode, RunReader};
 use crate::sources::{OPEN_FILES_MAX, OpenFiles};
-use crate::sync::Guarded;
+use crate::sync::Mutex;
 use crate::timeline::Timeline;
 use crate::verdicts::VerdictTable;
 use crate::write::{CloseAs, RunClosed, RunOptions, RunWriter};
@@ -332,6 +334,8 @@ impl Store {
     /// [Store::open] on `base`, or on none.
     fn open_with(path: &Path, options: StoreOptions, base: Option<Arc<Self>>) -> Result<Self, StoreError> {
         options.check_writable()?;
+        let marks = options.project.marks;
+        let (_hushed, _marked) = (marks.hush(), marks.opening());
         let registry = crate::references::Registry::new(&options, Follow::OnRefresh);
         let below = base.as_ref().map(|b| b.project().id());
         if let Some(b) = base {
@@ -343,7 +347,11 @@ impl Store {
         } else {
             ProjectFile::create_resolved(path, options.project.clone(), below, resolver)?
         };
-        let store = Self::opened(project, VerdictTable::of_project(path), (options, registry));
+        let store = Self::opened(
+            project,
+            VerdictTable::of_project_in(&crate::files::FileSystem::shared(), path, options.project.marks),
+            (options, registry),
+        );
         store.inner.make_clock_names();
         Ok(store)
     }
@@ -355,8 +363,12 @@ impl Store {
         options: (StoreOptions, Arc<crate::references::Registry>),
     ) -> Self {
         let runs = project.state().runs.keys().map(|id| (*id, Entry::Closed)).collect();
+        let marks = options.0.project.marks;
         let inner = Inner::new(project, runs, (None, verdicts), options);
-        Self { inner: Arc::new(inner), watcher: Mutex::new(None) }
+        Self {
+            inner: Arc::new(inner),
+            watcher: Mutex::new(marks.lock("store.watcher"), None),
+        }
     }
 
     /// A store kept in memory, bounded by `bound`: a [ProjectFile::memory] with no file, no lock and no stream files.
@@ -370,7 +382,7 @@ impl Store {
         options.check_writable()?;
         let project = ProjectFile::memory(options.project.clone(), bound)?;
         let registry = crate::references::Registry::new(&options, Follow::OnRefresh);
-        Ok(Self::opened(project, VerdictTable::new(), (options, registry)))
+        Ok(Self::opened(project, VerdictTable::marking(options.project.marks), (options, registry)))
     }
 
     /// Open the project file at `path` to read while another process may write it: no lock taken, nothing recovered,
@@ -394,6 +406,8 @@ impl Store {
 
     /// [Store::open_read] on `base`, or on none.
     fn open_read_with(path: &Path, options: StoreOptions, follow: Follow, base: Option<Arc<Self>>) -> Result<Self, StoreError> {
+        let marks = options.project.marks;
+        let (_hushed, _marked) = (marks.hush(), marks.opening());
         let registry = crate::references::Registry::new(&options, follow);
         let given = base.as_ref().map(|b| b.project().id());
         if let Some(b) = base {
@@ -414,6 +428,8 @@ impl Store {
         resolver: Arc<crate::references::Resolver>,
         copied: Option<BTreeSet<RunId>>,
     ) -> Result<Self, StoreError> {
+        let marks = options.project.marks;
+        let (_hushed, _marked) = (marks.hush(), marks.opening());
         let store = Self::open_following(path, options.clone(), follow, (resolver, None))?;
         store.inner.owns_references.store(false, std::sync::atomic::Ordering::Release);
         if let Some(runs) = copied {
@@ -431,7 +447,7 @@ impl Store {
     ) -> Result<Self, StoreError> {
         let registry = Arc::clone(resolver.registry());
         let project = ProjectFile::reading(Arc::clone(&options.files), path, options.project.clone(), Some(resolver))?;
-        let verdicts = VerdictTable::of_project_in(&options.files, path);
+        let verdicts = VerdictTable::of_project_in(&options.files, path, options.project.marks);
         let poll = match follow {
             Follow::Watched { poll } => poll,
             Follow::OnRefresh => ww_tape_fs::follow::POLL_DEFAULT,
@@ -439,7 +455,10 @@ impl Store {
         let mut follower = ProjectFollower::new(path, Arc::clone(project.inner()), Arc::clone(&verdicts), poll)?;
         // made before the first read: a change after it wakes the thread's first wait
         let wake = matches!(follow, Follow::Watched { .. }).then(|| follower.wake());
-        let first = follower.refresh()?;
+        let first = {
+            let _marked = options.project.marks.span(|| span!("store.project.entries"));
+            follower.refresh()?
+        };
         if let Some(e) = follower.take_behind() {
             return Err(e);
         }
@@ -455,16 +474,21 @@ impl Store {
         inner.hear_of_arrivals();
         let watcher = match wake {
             Some(wake) => {
-                let weak = Arc::downgrade(&inner);
+                let (weak, marks) = (Arc::downgrade(&inner), inner.marks());
                 let thread = std::thread::Builder::new()
                     .name("eventfull-follow".to_owned())
-                    .spawn(move || watch_loop(&weak, &*wake, poll))
+                    .spawn(move || {
+                        // for life: the thread works for this store alone
+                        let _hushed = marks.hush();
+                        watch_loop(&weak, &*wake, poll);
+                    })
                     .map_err(crate::error::io("starting the follower thread of", path))?;
                 Some(thread)
             }
             None => None,
         };
-        Ok(Self { inner, watcher: Mutex::new(watcher) })
+        let watcher = Mutex::new(inner.marks().lock("store.watcher"), watcher);
+        Ok(Self { inner, watcher })
     }
 
     /// Read on in a store open to read: what the writing process added since the last look is taken, and the
@@ -576,7 +600,8 @@ impl Inner {
         (follower, verdicts): (Option<ProjectFollower>, Arc<VerdictTable>),
         (options, references): (StoreOptions, Arc<crate::references::Registry>),
     ) -> Self {
-        let files = OpenFiles::over(Arc::clone(&options.files), options.open_files_max);
+        let marks = options.project.marks;
+        let files = OpenFiles::marking(Arc::clone(&options.files), options.open_files_max, marks);
         verdicts.limit_group_sums(options.group_sums_bytes_max);
         let cache = ChunkCache::new(options.chunk_cache_bytes, Arc::clone(&files));
         cache.set_times_budget(options.chunk_times_bytes);
@@ -588,36 +613,47 @@ impl Inner {
             references,
             owns_references: std::sync::atomic::AtomicBool::new(true),
             copied: std::sync::OnceLock::new(),
-            hub: Arc::default(),
-            others: FollowedWaits::default(),
-            closed: Mutex::default(),
-            sessions: Mutex::default(),
-            inputs: Mutex::default(),
-            pending: Mutex::default(),
-            runs: Mutex::new(runs),
-            unsaved: crate::unsaved::Unsaved::new(options.unsaved_bytes_max),
-            opens: Arc::default(),
-            readers: Mutex::default(),
-            cursors: crate::readers::Cursors::default(),
-            holds: Mutex::default(),
-            origin_cache: Mutex::default(),
-            records: Mutex::default(),
-            backfills: Mutex::default(),
-            run_clocks: Mutex::default(),
-            idle_clocks: Mutex::default(),
-            clock_names: Mutex::default(),
-            index: Mutex::default(),
-            follower: follower.map(Mutex::new),
+            hub: Arc::new(Hub::new(marks)),
+            others: FollowedWaits::new(marks),
+            closed: Mutex::new(marks.lock("store.closed"), Default::default()),
+            sessions: Mutex::new(marks.lock("store.sessions"), Default::default()),
+            inputs: Mutex::new(marks.lock("store.inputs"), Default::default()),
+            pending: Mutex::new(marks.lock("store.pending"), Default::default()),
+            runs: Mutex::new(marks.lock("store.runs"), runs),
+            unsaved: crate::unsaved::Unsaved::new(options.unsaved_bytes_max, marks),
+            opens: Arc::new(crate::opener::Pool::new(marks)),
+            readers: Mutex::new(marks.lock("store.readers"), Default::default()),
+            cursors: crate::readers::Cursors::new(marks),
+            holds: Mutex::new(marks.lock("store.holds"), Default::default()),
+            origin_cache: Mutex::new(marks.lock("store.origin_cache"), Default::default()),
+            records: Mutex::new(marks.lock("store.records"), Default::default()),
+            backfills: Mutex::new(marks.lock("store.backfills"), Default::default()),
+            run_clocks: Mutex::new(marks.lock("store.run_clocks"), Default::default()),
+            idle_clocks: Mutex::new(marks.lock("store.idle_clocks"), Default::default()),
+            clock_names: Mutex::new(marks.lock("store.clock_names"), Default::default()),
+            index: Mutex::new(marks.lock("store.index"), Default::default()),
+            follower: follower.map(|f| Mutex::new(marks.lock("store.follower"), f)),
             stop: std::sync::atomic::AtomicBool::new(false),
-            follow_failed: Mutex::new(None),
-            follow_status: Mutex::default(),
+            follow_failed: Mutex::new(marks.lock("store.follow_failed"), None),
+            follow_status: Mutex::new(marks.lock("store.follow_status"), Default::default()),
             #[cfg(test)]
-            before_wait: Mutex::default(),
+            before_wait: Mutex::new(marks.lock("store.before_wait"), Default::default()),
             #[cfg(test)]
-            run_taken: Mutex::default(),
+            run_taken: Mutex::new(marks.lock("store.run_taken"), Default::default()),
             options,
         }
     }
+
+    /// Whether the store marks its operations.
+    pub(crate) fn marks(&self) -> Marks {
+        self.options.project.marks
+    }
+}
+
+/// Run `id` in a mark: the first digits of its record's id.
+fn number_of(id: RunId) -> u64 {
+    let [a, b, c, d, e, f, g, h, ..] = id.record;
+    u64::from_be_bytes([a, b, c, d, e, f, g, h])
 }
 
 /// How many gaps the run's entries ended, and how many are open: another pair after any gap entry.
@@ -640,11 +676,14 @@ impl Inner {
 
     /// Run `id` read from the project: its file, or the pieces of a memory project; its stream files as `which` says.
     pub(crate) fn open_run(&self, id: RunId, which: OpenStreams) -> Result<RunReader, StoreError> {
+        let _hushed = self.marks().hush();
+        let mut marked = self.marks().span(|| span!("store.run.open", run: u64 = number_of(id), streams: u64 = _));
         let before = self.gaps_said(id);
         if crate::RunOpener::of(self).is_some() {
             self.opens.count(id);
         }
         let mut r = self.open_run_as_found(id, which)?;
+        marked.set("streams", r.streams.len());
         r.set_index_pages_bytes_max(self.options.index_pages_bytes_max);
         self.give_gaps(id, &mut r, before)?;
         Ok(r)
@@ -984,6 +1023,7 @@ impl Store {
     /// one names. [Refused::SlotsLeftOut] where the open left out slots, which may name it too. [Refused::ReadOnly] in a store
     /// open to read.
     pub fn prune_track(&self, run: RunId, track: TrackId) -> Result<EntryRef, StoreError> {
+        let _hushed = self.inner.marks().hush();
         if self.is_read_only() {
             return Err(StoreError::Refused(Refused::ReadOnly));
         }
@@ -1203,7 +1243,7 @@ impl Store {
     pub fn subscribe(&self) -> Subscription {
         Subscription {
             signal: self.inner.hub.subscribe(),
-            slot: Arc::default(),
+            slot: Arc::new(WaitSlot::new(self.inner.marks())),
             waiting: None,
             inner: Arc::downgrade(&self.inner),
             tracks: BTreeMap::new(),
@@ -1338,6 +1378,7 @@ impl Store {
     /// [Self::refresh_held] for a reader that takes its writer's open frames itself: it gives `held` none, and takes
     /// none from the writer. Such a reader takes them before this call, so a seal between leaves no frame out.
     pub(crate) fn refresh_chains(&self, held: &mut HeldRun) -> HeldRefresh {
+        let _hushed = self.inner.marks().hush();
         let gaps = self.inner.gaps_said(held.run);
         let mut r = HeldRefresh::default();
         match held.reader.events.refresh() {
@@ -3196,7 +3237,7 @@ pub(crate) mod tests {
         let mut sub = store.subscribe();
         let probe = Arc::new(LockProbe {
             free: Box::new(writer.writer.lock_probe()),
-            seen: Mutex::default(),
+            seen: Mutex::new(Marks::On.lock("store.seen"), Default::default()),
         });
         let waker = std::task::Waker::from(Arc::clone(&probe));
         let got = sub.poll_items(run, id, 1, Count::Durable, &mut std::task::Context::from_waker(&waker));

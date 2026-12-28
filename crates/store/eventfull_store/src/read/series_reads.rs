@@ -26,7 +26,6 @@ use super::series_summaries::{KeptBlock, NodeView, SummaryRead};
 use super::{ChainReader, ChunkChecks, ChunkRef, Damage, ReadMode, SamplesRead, Verified};
 use crate::error::StoreError;
 use crate::sources::PieceSources;
-use crate::sync::Guarded;
 use crate::verdicts::{Answer, Verdict};
 
 /// Reads of series track `track` of a chain, see the module docs of `read/series_reads.rs`.

@@ -10,11 +10,12 @@
 //! verdict answers items to it: a chunk found bad gives its damage, as its body would.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 
 use super::chunk::GroupSum;
-use crate::sync::Guarded;
+use crate::marks::Marks;
+use crate::sync::Mutex;
 
 /// Most bytes of sums a store keeps, and its default: 0.25 bytes an item, about 270 M items.
 pub const GROUP_SUMS_BYTES_MAX: usize = 64 << 20;
@@ -65,15 +66,14 @@ struct Inner<K> {
     stats: GroupSumsStats,
 }
 
-impl<K: Ord + Copy> Default for GroupSums<K> {
-    fn default() -> Self {
-        Self::with_max(GROUP_SUMS_BYTES_MAX)
-    }
-}
-
 impl<K: Ord + Copy> GroupSums<K> {
+    /// A store of the most bytes, for a store of runs with `marks`.
+    pub(crate) fn new(marks: Marks) -> Self {
+        Self::with_max(GROUP_SUMS_BYTES_MAX, marks)
+    }
+
     /// A store keeping at most `max` bytes.
-    pub(crate) fn with_max(max: usize) -> Self {
+    fn with_max(max: usize, marks: Marks) -> Self {
         let inner = Inner {
             by_chunk: BTreeMap::new(),
             by_use: BTreeMap::new(),
@@ -81,7 +81,7 @@ impl<K: Ord + Copy> GroupSums<K> {
             stats: GroupSumsStats::default(),
         };
         Self {
-            inner: Mutex::new(inner),
+            inner: Mutex::new(marks.lock("group_sums"), inner),
             max: AtomicUsize::new(max.min(GROUP_SUMS_BYTES_MAX)),
         }
     }
@@ -194,7 +194,7 @@ mod tests {
     #[test]
     fn the_least_recently_used_sums_go_past_the_max() {
         let one = sums(0, 32).bytes();
-        let s: GroupSums<u8> = GroupSums::with_max(3 * one);
+        let s: GroupSums<u8> = GroupSums::with_max(3 * one, Marks::On);
         for c in 0..3 {
             s.keep(1, c, sums(u64::from(c) * 4096, 32));
         }

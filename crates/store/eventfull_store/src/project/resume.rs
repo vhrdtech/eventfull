@@ -182,7 +182,7 @@ pub(crate) fn reopen(
                 let live = shared.live.add_track_sealed(def.clone(), kind, track, clock_key(&shared, def), rules, sealed);
                 let out = if let Some((_, path)) = stream {
                     let scope = (Scope::Stream(number), shared.producer());
-                    let mut chain = Chain::resume_stream(&path, scope, id, track.0, &shared.options)?;
+                    let mut chain = Chain::resume_stream((&path, shared.marks()), scope, id, track.0, &shared.options)?;
                     chain.sync(&shared.core().describe)?;
                     let fields = match events_sends(&shared, def) {
                         Sends::Events(fields) => Some(fields),
@@ -228,7 +228,7 @@ pub(crate) fn reopen(
                 let place = if let (Some(_), Some(files)) = (stream, &files) {
                     let path = crate::layout::stream_file(files, id, track);
                     let scope = (Scope::Stream(number), shared.producer());
-                    let mut chain = Chain::resume_stream(&path, scope, id, track.0, &shared.options)?;
+                    let mut chain = Chain::resume_stream((&path, shared.marks()), scope, id, track.0, &shared.options)?;
                     chain.sync(&shared.core().describe)?;
                     Retaken::Own(Box::new(chain))
                 } else {
@@ -256,13 +256,11 @@ fn take(
 ) -> Result<Option<Taken>, StoreError> {
     let cache = crate::live::ChunkCache::process();
     let reader = match (project.path(), project.ring()) {
-        (Some(path), _) => {
-            RunReader::open_project(path, id, ReadMode::Prefix, (&crate::sources::default_open_files(), &cache), &verdicts, true)?
-        }
+        (Some(path), _) => RunReader::open_project(path, id, ReadMode::Prefix, (&project.open_files(), &cache), &verdicts, true)?,
         (None, Some(ring)) => {
             let tapes = ring.tapes.clone();
             drop(ring);
-            RunReader::open_memory(tapes, id, ReadMode::Prefix, (&crate::sources::default_open_files(), &cache), &verdicts)?
+            RunReader::open_memory(tapes, id, ReadMode::Prefix, (&project.open_files(), &cache), &verdicts)?
         }
         (None, None) => return Err(StoreError::Runs(RunRefused::NotFound { run: id })),
     };
@@ -477,7 +475,7 @@ fn close_streams(project: &ProjectInner, reader: &RunReader, shared: &Shared) ->
         };
         let path = crate::layout::stream_file(&files, shared.id, *track);
         let scope = Scope::Stream(def.number.get());
-        let closed = Chain::resume_stream(&path, (scope, shared.producer()), shared.id, track.0, &shared.options)
+        let closed = Chain::resume_stream((&path, shared.marks()), (scope, shared.producer()), shared.id, track.0, &shared.options)
             .and_then(|resumed| resumed.close(CloseReason::Closed).map(drop));
         if let Err(why) = closed {
             holes.push(why);

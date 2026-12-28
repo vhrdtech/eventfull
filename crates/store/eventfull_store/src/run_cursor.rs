@@ -893,7 +893,7 @@ impl RunCursor {
             Err(gone @ StoreError::NoLongerHeld { .. }) => return Err(gone),
             Err(_unread) => return Ok(None),
         }
-        Ok(ParsedChunk::parse(Arc::from(bytes), false).and_then(|parsed| {
+        Ok(ParsedChunk::parse(Arc::from(bytes), (false, chain.marks())).and_then(|parsed| {
             if let Some(period) = place.period {
                 return parsed.head()?.grid?.tick(period, ItemNum::new(next));
             }

@@ -25,7 +25,7 @@
 use core::ops::ControlFlow;
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_time::{Tick, TickSpan};
@@ -39,7 +39,7 @@ use crate::item_name::{ItemName, ProvisionalItem};
 use crate::live::{ChunkCache, ChunkLoc, OpenChunk, OpenPart, RunSnapshot, TrackSnapshot};
 use crate::relations::{StoredValues, backfill_def};
 use crate::sources::PieceSources;
-use crate::sync::Guarded;
+use crate::sync::Mutex;
 
 /// The name of the relation whose values are the ordinal of each item's parent item in its target track.
 pub const PARENT: &str = "parent";
@@ -650,7 +650,7 @@ fn chain_part<P: PieceSources>(r: &ChainReader<P>, track: TrackId, stored: Store
         Some((first, open)) => (first, open),
         None => (r.last_chunk(track)?.map_or(0, |c| c.end_item()), OpenChunk::default()),
     };
-    let holding = Mutex::new(BTreeMap::new());
+    let holding = Mutex::new(r.marks().lock("run.relations"), BTreeMap::new());
     Ok(Part {
         run: r.run,
         track,

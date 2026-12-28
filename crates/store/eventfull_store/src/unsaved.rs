@@ -24,17 +24,18 @@
 //! of a run whose input is unsaved ([RunRefused::Unsaved]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 
 use eventfull_core::{Layer, ProjectId, RunId, RunRecordOwned, StoreNote, TrackId};
 
 use crate::error::{Refused, RunRefused, StoreError};
 use crate::live::ItemCounts;
+use crate::marks::Marks;
 use crate::project::memory::DroppedOf;
 use crate::project::shared_bound::SharedBound;
 use crate::store::{Aborted, Entry, Inner, Session, Store, StoreWriter};
-use crate::sync::Guarded as _;
+use crate::sync::Mutex;
 use crate::write::{RunOptions, RunWriter};
 use crate::{Attached, MemoryBound, ProjectFile};
 
@@ -104,10 +105,10 @@ pub struct UnsavedHeld {
 
 impl Unsaved {
     /// No unsaved run yet, every one bounded by `bytes_max` together.
-    pub(crate) fn new(bytes_max: u64) -> Self {
+    pub(crate) fn new(bytes_max: u64, marks: Marks) -> Self {
         Self {
-            bound: SharedBound::new(bytes_max),
-            runs: Mutex::default(),
+            bound: SharedBound::new(bytes_max, marks),
+            runs: Mutex::new(marks.lock("unsaved_runs"), Default::default()),
             moves: AtomicU64::new(0),
             begun: AtomicU64::new(0),
         }
@@ -545,7 +546,10 @@ impl Store {
     pub(crate) fn of_memory(project: ProjectFile, options: &crate::StoreOptions, verdicts: Arc<crate::VerdictTable>) -> Self {
         let registry = crate::references::Registry::new(options, crate::Follow::OnRefresh);
         let inner = Inner::new(project, BTreeMap::new(), (None, verdicts), (options.clone(), registry));
-        Self { inner: Arc::new(inner), watcher: Mutex::new(None) }
+        Self {
+            inner: Arc::new(inner),
+            watcher: Mutex::new(options.project.marks.lock("store.watcher"), None),
+        }
     }
 
     /// Run `id` as its entries say: closed, aborted, hidden, when it began. An unsaved run's are its memory project's

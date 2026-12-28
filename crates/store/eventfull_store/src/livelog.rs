@@ -263,6 +263,11 @@ impl LogWriter {
         taken
     }
 
+    /// The records that wait and the bytes of their items.
+    pub(crate) fn waiting(&self) -> (usize, usize) {
+        (self.pending.len(), self.bytes)
+    }
+
     /// Add a record; its sequence number.
     pub fn push(&mut self, p: Pending) -> u64 {
         self.bytes += p.item.len();

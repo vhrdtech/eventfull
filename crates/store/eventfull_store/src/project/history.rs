@@ -18,7 +18,6 @@ use super::{Home, ProjectInner, Replayed, Written, state};
 use crate::error::StoreError;
 use crate::files::away;
 use crate::sink::RunTapes;
-use crate::sync::Guarded as _;
 
 /// Times the entries are read beside calls that go on: calls that add entries meanwhile have them read again, and then
 /// they wait for the last read.
@@ -144,6 +143,7 @@ impl ProjectInner {
 
     /// Every entry of the project's file before place `until`, applied from the first; None for a project not in one file.
     fn entries_until(&self, until: u64) -> Result<Option<Replayed>, StoreError> {
+        let _hushed = self.marks().hush();
         let Home::File(path) = &self.home else { return Ok(None) };
         let mut r = super::entries_through(&self.files, path)?;
         if let Some(e) = r.take_unread() {
@@ -192,7 +192,6 @@ mod tests {
     use eventfull_core::{CallOwned, EditPathsOwned, PathContentOwned, PathEditOwned, PathValueOwned, PutPathOwned, TypedItemOwned};
     use exact_units::Bytes;
 
-    use crate::sync::Shared as _;
     use crate::{GatherOptions, ProjectFile, ProjectOptions};
 
     /// Fails a test that hangs; decides nothing else.

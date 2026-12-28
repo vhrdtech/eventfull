@@ -31,7 +31,7 @@
 //! more than were read means late items went in among them ([InputCheckpoint::late]). Items the source's writer sent
 //! to its backfill run, which no reader of the track sees, are counted in [InputCheckpoint::source_late].
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, MutexGuard};
 use std::time::Duration;
 
 use eventfull_core::{InputCheckpoint, LineageOff, OpenRead, RangeHashed, RunId, TrackId};
@@ -47,7 +47,7 @@ use crate::live::{ChunkCache, ChunkLoc, LiveRun, OpenChunk, TrackSnapshot};
 use crate::livelog::LiveClock;
 use crate::read::{ChainReader, Damage, EventItem, TARGET_RUN_LEN};
 use crate::sources::PieceSources;
-use crate::sync::Guarded;
+use crate::sync::Mutex;
 use crate::write::{Core, Shared};
 
 /// The number of the lineage track of a run: owned by the store, refused as a producer's track number.
@@ -432,23 +432,26 @@ pub(crate) fn open(
         u32::try_from(core.inputs.len()).expect("at most INPUTS_MAX inputs")
     };
     let lineage = shared.options.lineage.as_ref();
-    let state = Arc::new(Mutex::new(InputState {
-        run,
-        track,
-        reader,
-        past_stable: options.past_stable,
-        source: source.clone(),
-        cache: Arc::clone(cache),
-        next: 0,
-        last_start: None,
-        folded: Vec::new(),
-        end: 0,
-        first: 0,
-        counted: None,
-        late: 0,
-        written: (None, 0),
-        last_at: lineage.map_or(Duration::ZERO, |l| l.clock.now()),
-    }));
+    let state = Arc::new(Mutex::new(
+        shared.marks().lock("input"),
+        InputState {
+            run,
+            track,
+            reader,
+            past_stable: options.past_stable,
+            source: source.clone(),
+            cache: Arc::clone(cache),
+            next: 0,
+            last_start: None,
+            folded: Vec::new(),
+            end: 0,
+            first: 0,
+            counted: None,
+            late: 0,
+            written: (None, 0),
+            last_at: lineage.map_or(Duration::ZERO, |l| l.clock.now()),
+        },
+    ));
     match lineage {
         Some(l) if shared.core().lineage.is_none() => {
             let clock = shared.add_clock(&lineage_clock())?;

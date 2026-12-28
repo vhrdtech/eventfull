@@ -15,7 +15,6 @@ use crate::error::{Refused, StoreError};
 use crate::live::OpenChunk;
 use crate::read::pyramid::Block;
 use crate::sources::PieceSources;
-use crate::sync::Guarded;
 
 /// Bytes a track takes in memory, by what holds them, and in its file; a run's are the sum of its tracks'.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

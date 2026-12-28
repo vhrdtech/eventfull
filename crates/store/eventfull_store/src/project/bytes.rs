@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Write;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use eventfull_core::{ProjectId, ProjectModel, RunId, TrackId};
 use ww_tape::sink::{MemPieces, TapeSink as _};
@@ -20,10 +20,13 @@ use ww_tape_mux::TapeMux;
 use super::memory::{Ring, Starts, mem_err, place_in};
 use super::{Home, MEMORY_BYTES_MIN, MemoryBound, ModelRead, ProjectInner, ProjectOptions, ReadFor, Resolve};
 use crate::error::{Refused, RunRefused, StoreError};
+use crate::files::FileSystem;
+use crate::marks::Marks;
 use crate::read::{ChainReader, ReadMode, read_err};
 use crate::sink::{Found, MemTapes, RunTapes};
 use crate::sources::{ChainPlace, MemoryChain, OpenFiles, ProjectPieces};
 use crate::spill_file::{SpillSink, copy_piece};
+use crate::sync::Mutex;
 
 /// Most seq of a piece in the bytes of a project file given to open: 2^24. The seq is a number the bytes state, and
 /// readers count pieces up from it.
@@ -89,7 +92,7 @@ impl ProjectInner {
         }
         let head = usize::try_from(super::HEAD_BYTES_MAX).ok().and_then(|max| bytes.get(..max));
         let id = super::head_project(head.unwrap_or(bytes))?;
-        let Loaded { tapes, streams, starts } = Loaded::of(bytes, id, bound)?;
+        let Loaded { tapes, streams, starts } = Loaded::of(bytes, id, (bound, options.marks))?;
         let chain = super::memory_chain_options(&options, bound);
         let (mux, _) = TapeMux::resume(RunTapes::Memory(tapes.clone()), id.to_tape(), 0, chain, options.mux).map_err(StoreError::Mux)?;
         // torn before its first entry: the bytes hold no project
@@ -97,7 +100,11 @@ impl ProjectInner {
         check_streams(&read.model, &streams)?;
         let mut ring = Ring::resumed(tapes, bound, starts)?;
         ring.set_needed(super::memory::needed_by(&read.model))?;
-        let home = Home::Memory { bound, full: ring.full_flag(), ring: Box::new(Mutex::new(ring)) };
+        let home = Home::Memory {
+            bound,
+            full: ring.full_flag(),
+            ring: Box::new(Mutex::new(options.marks.lock("project.ring"), ring)),
+        };
         Self::opened(home, id, options, mux, read, (None, Some(resolver)))
     }
 }
@@ -128,7 +135,11 @@ pub(super) fn entry_chain(tapes: &MemTapes) -> Result<MemoryChain, StoreError> {
         chain: 0,
         files: crate::verdicts::VerdictTable::new().id(),
     };
-    MemoryChain::new(tapes.clone(), place, OpenFiles::new(crate::sources::OPEN_FILES_MAX))
+    MemoryChain::new(
+        tapes.clone(),
+        place,
+        OpenFiles::marking(FileSystem::shared(), crate::sources::OPEN_FILES_MAX, tapes.marks()),
+    )
 }
 
 /// The entries in `tapes` read as an open to write reads a file's; None when torn before the first.
@@ -162,7 +173,7 @@ struct Loaded {
 impl Loaded {
     /// The pieces of `bytes`, the file of project `id`: every one but the last closed, all of `id`'s, their seqs one
     /// after the other.
-    fn of(bytes: &[u8], id: ProjectId, bound: MemoryBound) -> Result<Self, StoreError> {
+    fn of(bytes: &[u8], id: ProjectId, (bound, marks): (MemoryBound, Marks)) -> Result<Self, StoreError> {
         let not_a_project = || StoreError::Refused(Refused::NotAProject);
         let r = TapeReader::open(bytes).map_err(read_err)?;
         if r.pieces().first().is_none_or(|p| p.start != 0) {
@@ -220,7 +231,7 @@ impl Loaded {
             }
         }
         Ok(Self {
-            tapes: MemTapes::loaded(memory, next.unwrap_or(0)),
+            tapes: MemTapes::loaded(memory, next.unwrap_or(0), marks),
             streams,
             starts,
         })

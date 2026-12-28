@@ -11,20 +11,20 @@
 
 use std::any::Any;
 use std::cell::RefCell;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use super::wait::ReadWait;
-use crate::sync::Guarded;
+use crate::marks::Marks;
+use crate::sync::Mutex;
 
 /// A part of the screen that reads without waiting, such as a lane.
 ///
 /// Its clones are the same view. What it asked for is fetched before what a waiting read needs, and no longer once the
 /// last clone is dropped.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct ReadView(Arc<Viewed>);
 
 /// What the clones of a [ReadView] share.
-#[derive(Default)]
 struct Viewed {
     /// By the number of the files
     asked: Mutex<Vec<(u64, Arc<dyn SourceView>)>>,
@@ -95,10 +95,20 @@ impl Drop for Before {
     }
 }
 
+impl Default for ReadView {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ReadView {
     /// A view that asked for nothing yet.
     pub fn new() -> Self {
-        Self::default()
+        // of no store: neither lock is held for longer than a list takes a value
+        Self(Arc::new(Viewed {
+            asked: Mutex::new(Marks::Off.lock("view.asked"), Vec::new()),
+            missed: Mutex::new(Marks::Off.lock("view.missed"), None),
+        }))
     }
 
     /// Run `f`, whose reads on this thread never wait for another PC.

@@ -1,6 +1,8 @@
 //! Where the blocks lie that an open to write reads of a project file, by its index: what it holds before ww_tape's
 //! resume asks for them ([crate::held_open]).
 
+use crate::marks::Marks;
+use crate::read::shared_pages::read_entries;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -46,7 +48,9 @@ impl ProjectIndex {
             }
             for pages in lists.values() {
                 let Some((last, before)) = pages.split_last() else { continue };
-                let Ok(puts) = last.read_entries(src, info) else { continue };
+                let Ok(puts) = read_entries(src, info, last, Marks::On) else {
+                    continue;
+                };
                 if !puts.last().and_then(IndexEntry::state).is_some_and(|s| matches!(s.slot, Slot::Keyed { .. })) {
                     puts.last().into_iter().for_each(|e| take(e, e.len));
                     continue;
@@ -55,7 +59,7 @@ impl ProjectIndex {
                     take(e, e.len);
                 }
                 for page in before {
-                    page.read_entries(src, info).iter().flatten().for_each(|e| take(e, e.len));
+                    read_entries(src, info, page, Marks::On).iter().flatten().for_each(|e| take(e, e.len));
                 }
             }
             if !newest {
@@ -63,7 +67,9 @@ impl ProjectIndex {
             }
             let mut last: BTreeMap<_, IndexEntry> = BTreeMap::new();
             for page in &found.pages.pages {
-                let Ok(entries) = self.pages.read(src, info, page) else { continue };
+                let Ok(entries) = self.pages.read(src, info, page, Marks::On) else {
+                    continue;
+                };
                 for e in entries.iter().filter(|e| matches!(e.kind, BlockKind::Events | BlockKind::Series) && !e.repeat) {
                     let of_track = last.entry((e.track_id, e.track(), e.tile)).or_insert(*e);
                     if of_track.offset < e.offset {

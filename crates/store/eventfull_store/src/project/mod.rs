@@ -22,7 +22,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use eventfull_core::{
     Actor, CallOwned, CreateOwned, EDIT_PATHS_MAX, EntryOwned, EntryRef, KeptClock, KeptClocks, OpenId, OpenedOwned, ProjectId,
@@ -41,11 +41,12 @@ use crate::describe::{TrackOwner, store_key};
 use crate::error::{Refused, StoreError, push_error};
 use crate::files::{FileSystem, StoreFiles, away};
 use crate::held_open::HeldOpen;
+use crate::marks::Marks;
 use crate::read::project_index::{self, ProjectIndex};
 use crate::read::{ChainReader, ReadMode};
 use crate::sink::{MemTapes, RunTapes};
 use crate::sources::{OpenFiles, PieceFiles, PieceSources, open_files_over};
-use crate::sync::{Guarded, Shared};
+use crate::sync::{Mutex, RwLock};
 use crate::write::WallClock;
 pub use gather::{GatherOptions, Gathered, ProjectClosed};
 pub use memory::{
@@ -135,6 +136,10 @@ pub struct ProjectOptions {
     pub attachments: AttachmentLimits,
     /// The types the application takes at paths, for every edit of this open; none by default: every value goes.
     pub path_types: Arc<crate::RootTypes>,
+    /// Whether the store marks its reads, parses, waits, seals and openings for a trace: on by default, and recorded only
+    /// while the process has a filter that selects them. Off for the project that holds the trace: reads of it would
+    /// be marks in it.
+    pub marks: Marks,
 }
 
 /// What the files of a project outlast ([ProjectOptions::outlasts], [RunOptions::outlasts](crate::RunOptions::outlasts)).
@@ -205,6 +210,7 @@ impl ProjectOptions {
             label: None,
             attachments: AttachmentLimits::default(),
             path_types: Arc::default(),
+            marks: Marks::On,
         }
     }
 
@@ -318,7 +324,7 @@ pub(crate) struct ProjectInner {
     options: ProjectOptions,
     open: OpenId,
     /// None once the project is closed
-    mux: std::sync::RwLock<Option<TapeMux<RunTapes>>>,
+    mux: crate::sync::RwLock<Option<TapeMux<RunTapes>>>,
     /// Open to read: another process writes the file, its entries come in through [Self::apply_followed]
     read_only: bool,
     /// The writers of runs written into the project in this open, for its close
@@ -353,7 +359,7 @@ pub(crate) struct ProjectInner {
     /// A resolution that failed while following the file, given to the open that read it first
     resolve_failed: Mutex<Failed>,
     /// The bound this memory project shares with others, asked after each chunk placed (CORE-188)
-    pub(crate) shared_bound: std::sync::RwLock<Option<Arc<shared_bound::SharedBound>>>,
+    pub(crate) shared_bound: crate::sync::RwLock<Option<Arc<shared_bound::SharedBound>>>,
 }
 
 /// How a project's model is given the models of the projects it rests on or references.
@@ -519,6 +525,7 @@ impl ProjectFile {
     ///
     /// Only on a broken invariant of this crate: the holes of an open are set twice.
     pub fn open(path: &Path, options: ProjectOptions) -> Result<Self, StoreError> {
+        let _marked = options.marks.opening();
         Self::open_with(path, options, None, None)
     }
 
@@ -526,6 +533,7 @@ impl ProjectFile {
     /// `base`'s, then takes its own entries. Refused ([Refused::Base]) unless its file names `base`. Nothing of `base`
     /// is recovered or written.
     pub fn open_on(path: &Path, options: ProjectOptions, base: &Self) -> Result<Self, StoreError> {
+        let _marked = options.marks.opening();
         Self::open_with(path, options, Some(base.inner.id), Some(base.given()))
     }
 
@@ -546,6 +554,7 @@ impl ProjectFile {
         base: Option<ProjectId>,
         resolver: Option<Arc<dyn Resolve>>,
     ) -> Result<Self, StoreError> {
+        let _hushed = options.marks.hush();
         let inner = Arc::new(ProjectInner::open(path, options, base, resolver)?);
         // the runs of other projects are theirs: none of them is recovered or swept here
         let foreign = inner.foreign_runs();
@@ -912,6 +921,7 @@ impl ProjectFile {
 
     /// [Self::close], telling what the gather at the close did.
     pub fn close_told(self) -> Result<ProjectClosed, StoreError> {
+        let _hushed = self.inner.marks().hush();
         self.inner.close_told()
     }
 }
@@ -940,15 +950,15 @@ impl ProjectInner {
             ProjectLayout::File if options.label.is_some() => {
                 return Err(StoreError::Refused(Refused::Layout { what: "a first piece's label" }));
             }
-            ProjectLayout::File => (Home::File(path.to_path_buf()), RunTapes::file(path), PieceTapes::One),
+            ProjectLayout::File => (Home::File(path.to_path_buf()), RunTapes::file(path, options.marks), PieceTapes::One),
             ProjectLayout::Pieces => {
-                let mut tapes = RunTapes::folder(path, None);
+                let mut tapes = RunTapes::folder(path, None, options.marks);
                 // checked before the folder is made: a label refused leaves nothing behind
                 tapes.set_label(options.label.as_deref()).map_err(crate::error::fs_err)?;
                 // a folder of its own: one there already, empty or not, may be another's
                 std::fs::create_dir(path).map_err(crate::error::io("make the project's folder", path))?;
                 (
-                    Home::Pieces(crate::live::FolderPieces::new(FileSystem::shared(), path.to_path_buf())),
+                    Home::Pieces(crate::live::FolderPieces::new(FileSystem::shared(), path.to_path_buf(), options.marks)),
                     tapes,
                     PieceTapes::Each,
                 )
@@ -971,11 +981,15 @@ impl ProjectInner {
         if bound.bytes_max < MEMORY_BYTES_MIN {
             return Err(StoreError::Refused(Refused::MemoryBoundTooSmall { bytes_max: bound.bytes_max }));
         }
-        let tapes = MemTapes::default();
+        let tapes = MemTapes::new(ww_tape::sink::MemPieces::default(), options.marks);
         let chain = memory_chain_options(&options, bound);
         let mux = TapeMux::create(RunTapes::Memory(tapes.clone()), id.to_tape(), 0, &[], chain, options.mux).map_err(StoreError::Mux)?;
         let ring = memory::Ring::new(tapes, bound);
-        let home = Home::Memory { bound, full: ring.full_flag(), ring: Box::new(Mutex::new(ring)) };
+        let home = Home::Memory {
+            bound,
+            full: ring.full_flag(),
+            ring: Box::new(Mutex::new(options.marks.lock("project.ring"), ring)),
+        };
         let project = Self::start(home, id, options, mux, (ProjectModel::new(id), state::Known::default(), None))?;
         let create = CreateOwned {
             project: id,
@@ -990,24 +1004,25 @@ impl ProjectInner {
     fn open(path: &Path, options: ProjectOptions, base: Option<ProjectId>, resolver: Option<Arc<dyn Resolve>>) -> Result<Self, StoreError> {
         // the first piece's head never changes once written: read before the lock, the entries after it
         let id = file_project(path)?;
-        let held = HeldOpen::new(&newest_piece_file(path)?);
-        let (tapes, each) = match home_at(&FileSystem::shared(), path) {
-            Home::Pieces(_) => (RunTapes::folder(path, last_label(path)?), PieceTapes::Each),
-            _ => (RunTapes::file(path), PieceTapes::One),
+        let held = HeldOpen::new(&newest_piece_file(path)?, options.marks);
+        let (tapes, each) = match home_at(&FileSystem::shared(), path, options.marks) {
+            Home::Pieces(_) => (RunTapes::folder(path, last_label(path)?, options.marks), PieceTapes::Each),
+            _ => (RunTapes::file(path, options.marks), PieceTapes::One),
         };
         let (mux, _) =
             TapeMux::resume(tapes.held(held.clone()), id.to_tape(), 0, options.chain(each), options.mux).map_err(StoreError::Mux)?;
         // a file the resume cut is read anew, the bytes held let go
         let held = held.take();
-        let open = held
-            .as_ref()
-            .map_or_else(|| OpenFiles::new(crate::sources::OPEN_FILES_MAX), |h| Arc::clone(&h.open));
+        let open = held.as_ref().map_or_else(
+            || OpenFiles::marking(FileSystem::shared(), crate::sources::OPEN_FILES_MAX, options.marks),
+            |h| Arc::clone(&h.open),
+        );
         let read = whole(read_entries(path, base, resolver.as_deref(), ReadFor::Writing, &open)?)?;
         drop(held);
         let Some(read) = read else {
             // torn before its first entry was whole: the project was never made, its create is made now
             let mut project = Self::start(
-                home_at(&FileSystem::shared(), path),
+                home_at(&FileSystem::shared(), path, options.marks),
                 id,
                 options,
                 mux,
@@ -1021,7 +1036,7 @@ impl ProjectInner {
             }))?;
             return Ok(project);
         };
-        Self::opened(home_at(&FileSystem::shared(), path), id, options, mux, read, (base, resolver))
+        Self::opened(home_at(&FileSystem::shared(), path, options.marks), id, options, mux, read, (base, resolver))
     }
 
     /// The project at `home` written on by `mux` from what an open to write `read` of it, on `base` when given, the
@@ -1058,7 +1073,7 @@ impl ProjectInner {
             w.tail = gain.map_or_else(Default::default, |g| g.tail);
             w.only_in_streams = only_in_streams;
         }
-        project.lost = Mutex::new(Arc::new(lost));
+        project.lost = Mutex::new(project.options.marks.lock("project.lost"), Arc::new(lost));
         project.newest = newest;
         project.resolver = resolver;
         Ok(project)
@@ -1075,47 +1090,54 @@ impl ProjectInner {
         let model = ProjectModel::new(id);
         let open = OpenId(if options.deterministic { 0 } else { crate::write::unique_nonce() });
         let wall = options.wall.clone();
+        let marks = options.marks;
         Ok(Self {
-            home: home_at(&files, path),
+            home: home_at(&files, path, marks),
             files,
             id,
             open,
             read_only: true,
-            mux: std::sync::RwLock::new(None),
-            writers: Mutex::new(Vec::new()),
+            mux: RwLock::new(marks.lock("project.mux"), None),
+            writers: Mutex::new(marks.lock("project.writers"), Vec::new()),
             tracks: None,
             options,
-            written: Mutex::new(Written {
-                shown: Some(model.state.clone()),
-                model,
-                opened: false,
-                wrote: false,
-                facts: BTreeMap::new(),
-                unwritten: false,
-                shown_at: 0,
-                slots: None,
-                wire: eventfull_core::VERSION,
-                fresh: BTreeSet::new(),
-                tail: gather::Tail::default(),
-                only_in_streams: stream_tracks::OnlyInStreams::new(),
-                ends_looked: BTreeSet::new(),
-                together_looked: BTreeSet::new(),
-                history: history::History::default(),
-            }),
-            reading_history: Mutex::default(),
+            written: Mutex::new(
+                marks.lock("project.written"),
+                Written {
+                    shown: Some(model.state.clone()),
+                    model,
+                    opened: false,
+                    wrote: false,
+                    facts: BTreeMap::new(),
+                    unwritten: false,
+                    shown_at: 0,
+                    slots: None,
+                    wire: eventfull_core::VERSION,
+                    fresh: BTreeSet::new(),
+                    tail: gather::Tail::default(),
+                    only_in_streams: stream_tracks::OnlyInStreams::new(),
+                    ends_looked: BTreeSet::new(),
+                    together_looked: BTreeSet::new(),
+                    history: history::History::default(),
+                },
+            ),
+            reading_history: Mutex::new(marks.lock("project.reading_history"), ()),
             version: std::sync::atomic::AtomicU64::new(0),
             compacts: std::sync::atomic::AtomicU64::new(0),
-            lost: Mutex::default(),
+            lost: Mutex::new(marks.lock("project.lost"), Default::default()),
             holes: std::sync::OnceLock::from(Vec::new()),
-            hook: Mutex::new(None),
-            path_watches: crate::paths::Watches::default(),
-            memory_tracks: Mutex::new(memory_tracks::MemoryTracks::new(MemoryBound::dropping(MEMORY_TRACKS_BYTES_DEFAULT), wall)),
-            held_items: Mutex::default(),
+            hook: Mutex::new(marks.lock("project.hook"), None),
+            path_watches: crate::paths::Watches::new(marks),
+            memory_tracks: Mutex::new(
+                marks.lock("project.memory_tracks"),
+                memory_tracks::MemoryTracks::new(MemoryBound::dropping(MEMORY_TRACKS_BYTES_DEFAULT), wall),
+            ),
+            held_items: Mutex::new(marks.lock("project.held_items"), Default::default()),
             resolver,
             newest: None,
-            resolve_failed: Mutex::default(),
-            shared_bound: std::sync::RwLock::new(None),
-            puts: attachments::OpenPuts::default(),
+            resolve_failed: Mutex::new(marks.lock("project.resolve_failed"), Default::default()),
+            shared_bound: RwLock::new(marks.lock("project.shared_bound"), None),
+            puts: attachments::OpenPuts::new(marks),
         })
     }
 
@@ -1200,7 +1222,7 @@ impl ProjectInner {
                     first
                 }
             }
-            None => read_entries(path, None, resolver, ReadFor::State, &open_files_over(&self.files))?,
+            None => read_entries(path, None, resolver, ReadFor::State, &self.open_files())?,
         };
         let (model, lost) = read.map_or((None, EntriesLost::default()), |(r, _)| (Some(r.model), r.lost));
         let any = wanted || !lost.is_empty();
@@ -1222,6 +1244,16 @@ impl ProjectInner {
     /// The project's owner id in the file: of its pieces and of the tracks defined with no owner.
     pub(crate) fn id_owner(&self) -> ww_tape::OwnerId {
         self.id.to_tape()
+    }
+
+    /// Whether the store marks its operations.
+    pub(crate) fn marks(&self) -> Marks {
+        self.options.marks
+    }
+
+    /// Files of the project's to open for one work on it.
+    pub(crate) fn open_files(&self) -> Arc<OpenFiles> {
+        OpenFiles::marking(Arc::clone(&self.files), crate::sources::OPEN_FILES_MAX, self.marks())
     }
 
     /// Whether the project is open to read: another process writes it.
@@ -1249,47 +1281,54 @@ impl ProjectInner {
         let slots = state::SlotsWritten::new(&mux, tracks.state, known)?;
         let open = OpenId(if options.deterministic { 0 } else { crate::write::unique_nonce() });
         let wall = options.wall.clone();
+        let marks = options.marks;
         Ok(Self {
             home,
             files: FileSystem::shared(),
             id,
             open,
             read_only: false,
-            mux: std::sync::RwLock::new(Some(mux)),
-            writers: Mutex::new(Vec::new()),
+            mux: RwLock::new(marks.lock("project.mux"), Some(mux)),
+            writers: Mutex::new(marks.lock("project.writers"), Vec::new()),
             tracks: Some(tracks),
             options,
-            written: Mutex::new(Written {
-                model,
-                opened: false,
-                wrote: false,
-                facts: BTreeMap::new(),
-                unwritten: false,
-                shown: None,
-                shown_at: 0,
-                slots: Some(slots),
-                wire,
-                fresh: BTreeSet::new(),
-                tail: gather::Tail::default(),
-                only_in_streams: stream_tracks::OnlyInStreams::new(),
-                ends_looked: BTreeSet::new(),
-                together_looked: BTreeSet::new(),
-                history: history::History::default(),
-            }),
-            reading_history: Mutex::default(),
+            written: Mutex::new(
+                marks.lock("project.written"),
+                Written {
+                    model,
+                    opened: false,
+                    wrote: false,
+                    facts: BTreeMap::new(),
+                    unwritten: false,
+                    shown: None,
+                    shown_at: 0,
+                    slots: Some(slots),
+                    wire,
+                    fresh: BTreeSet::new(),
+                    tail: gather::Tail::default(),
+                    only_in_streams: stream_tracks::OnlyInStreams::new(),
+                    ends_looked: BTreeSet::new(),
+                    together_looked: BTreeSet::new(),
+                    history: history::History::default(),
+                },
+            ),
+            reading_history: Mutex::new(marks.lock("project.reading_history"), ()),
             version: std::sync::atomic::AtomicU64::new(0),
             compacts: std::sync::atomic::AtomicU64::new(0),
-            lost: Mutex::default(),
+            lost: Mutex::new(marks.lock("project.lost"), Default::default()),
             holes: std::sync::OnceLock::new(),
-            hook: Mutex::new(None),
-            path_watches: crate::paths::Watches::default(),
-            memory_tracks: Mutex::new(memory_tracks::MemoryTracks::new(MemoryBound::dropping(MEMORY_TRACKS_BYTES_DEFAULT), wall)),
-            held_items: Mutex::default(),
+            hook: Mutex::new(marks.lock("project.hook"), None),
+            path_watches: crate::paths::Watches::new(marks),
+            memory_tracks: Mutex::new(
+                marks.lock("project.memory_tracks"),
+                memory_tracks::MemoryTracks::new(MemoryBound::dropping(MEMORY_TRACKS_BYTES_DEFAULT), wall),
+            ),
+            held_items: Mutex::new(marks.lock("project.held_items"), Default::default()),
             newest: None,
             resolver: None,
-            resolve_failed: Mutex::default(),
-            shared_bound: std::sync::RwLock::new(None),
-            puts: attachments::OpenPuts::default(),
+            resolve_failed: Mutex::new(marks.lock("project.resolve_failed"), Default::default()),
+            shared_bound: RwLock::new(marks.lock("project.shared_bound"), None),
+            puts: attachments::OpenPuts::new(marks),
         })
     }
 
@@ -2458,9 +2497,9 @@ pub(crate) fn entry_digests(files: &Arc<dyn StoreFiles>, path: &Path) -> Result<
 pub const HEAD_BYTES_MAX: u64 = 64 << 10;
 
 /// Where the project at `path` of `files` keeps its pieces: a folder of piece files when `path` is a folder, else its file.
-pub(crate) fn home_at(files: &Arc<dyn StoreFiles>, path: &Path) -> Home {
+pub(crate) fn home_at(files: &Arc<dyn StoreFiles>, path: &Path, marks: Marks) -> Home {
     if files.is_dir(path) {
-        Home::Pieces(crate::live::FolderPieces::new(Arc::clone(files), path.to_path_buf()))
+        Home::Pieces(crate::live::FolderPieces::new(Arc::clone(files), path.to_path_buf(), marks))
     } else {
         Home::File(path.to_path_buf())
     }

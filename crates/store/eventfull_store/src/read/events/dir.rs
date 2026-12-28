@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use crate::error::StoreError;
 use crate::live::ChunkKey;
+use crate::marks::Marks;
 use crate::read::ChunkRef;
 use crate::read::check::{Copy, Fetched, Keep};
 use crate::read::directory::{Directory, Entry, LeafNodes, Tally};
@@ -176,6 +177,13 @@ fn chunk_ref(o: &Opened, k: usize) -> ChunkRef {
 }
 
 impl VerdictCell for Located<'_> {
+    fn marks(&self) -> Marks {
+        match &self.at {
+            At::Whole { dir, .. } => dir.verdicts().marks(),
+            At::Paged { o, k, .. } => o.cells.get(*k).expect("an events group opened gives each chunk its cell").marks(),
+        }
+    }
+
     fn get(&self) -> Verdict {
         match &self.at {
             At::Whole { dir, .. } => dir.verdict(self.i),

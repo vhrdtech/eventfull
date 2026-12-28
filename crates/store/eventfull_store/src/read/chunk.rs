@@ -27,6 +27,8 @@ use ww_tape::{Block, BlockKind, ChunkHead, ColumnKind, ColumnSpec, FlagRuns, Fla
 use super::group_sums::ChunkSums;
 use super::{EventItem, overlaps};
 use crate::error::{CodecError, StoreError};
+use crate::marks::Marks;
+use crate::read_times::Timer;
 
 /// The shift of the finer blocks whose sums a parsed chunk keeps: 16 items, 8 to a group.
 pub(crate) const FINE_SHIFT: u32 = 4;
@@ -176,6 +178,8 @@ pub(crate) struct ParsedChunk {
     len: usize,
     /// The sums of its ordinal-aligned blocks, for the chunk's first item they were made for
     sums: OnceLock<BlockSums>,
+    /// Whether decoding its items is marked, as its parse was
+    marks: Marks,
 }
 
 /// The times of the items of one ordinal-aligned block of [GROUP] items in a chunk, or of its part in the chunk.
@@ -219,30 +223,28 @@ impl core::fmt::Debug for ParsedChunk {
 impl ParsedChunk {
     /// Check block `bytes` and parse its columns; a block that fails its check is salvaged with `salvage`. None when
     /// it doesn't read.
-    pub(crate) fn parse(bytes: Arc<[u8]>, salvage: bool) -> Option<Self> {
-        let t = crate::read_times::Timer::start();
-        let parsed = Self::parse_untimed(bytes, salvage);
-        t.parse();
-        parsed
+    pub(crate) fn parse(bytes: Arc<[u8]>, (salvage, marks): (bool, Marks)) -> Option<Self> {
+        let all = 0..bytes.len();
+        Self::parse_in(bytes, all, (salvage, marks))
     }
 
     /// The block at `at` in `piece`, bytes already in memory, checked and parsed where it lies: nothing is copied,
     /// the parse borrows the piece. A block that fails its check is salvaged with `salvage`. None when it doesn't read.
-    pub(crate) fn parse_in(piece: Arc<[u8]>, at: Range<usize>, salvage: bool) -> Option<Self> {
-        let t = crate::read_times::Timer::start();
-        let parsed = Self::parse_window(piece, at, salvage);
-        t.parse();
+    pub(crate) fn parse_in(piece: Arc<[u8]>, at: Range<usize>, (salvage, marks): (bool, Marks)) -> Option<Self> {
+        let t = Timer::parse(marks);
+        let parsed = Self::parse_window(piece, at, (salvage, marks));
+        t.parsed(parsed.as_ref().and_then(Self::head).map_or(0, |h| u64::from(h.count)));
         parsed
     }
 
     /// [Self::parse] without counting its time.
-    fn parse_untimed(bytes: Arc<[u8]>, salvage: bool) -> Option<Self> {
+    fn parse_untimed(bytes: Arc<[u8]>, (salvage, marks): (bool, Marks)) -> Option<Self> {
         let all = 0..bytes.len();
-        Self::parse_window(bytes, all, salvage)
+        Self::parse_window(bytes, all, (salvage, marks))
     }
 
     /// The block at `at` in `bytes`, parsed where it lies.
-    fn parse_window(bytes: Arc<[u8]>, at: Range<usize>, salvage: bool) -> Option<Self> {
+    fn parse_window(bytes: Arc<[u8]>, at: Range<usize>, (salvage, marks): (bool, Marks)) -> Option<Self> {
         let len = at.len();
         yoke::Yoke::try_attach_to_cart(bytes, |all: &[u8]| {
             let b = all.get(at).ok_or(())?;
@@ -254,7 +256,7 @@ impl ParsedChunk {
             Ok(views(&block))
         })
         .ok()
-        .map(|views| Self { views, len, sums: OnceLock::new() })
+        .map(|views| Self { views, len, sums: OnceLock::new(), marks })
     }
 
     /// `bytes` as a block that is not a chunk, not checked: for tests of what holds chunks.
@@ -262,11 +264,16 @@ impl ParsedChunk {
     pub(crate) fn bare(bytes: Arc<[u8]>) -> Self {
         let len = bytes.len();
         let views = yoke::Yoke::attach_to_cart(bytes, |_b: &[u8]| Views { columns: None, intact: true });
-        Self { views, len, sums: OnceLock::new() }
+        Self { views, len, sums: OnceLock::new(), marks: Marks::On }
     }
 
     fn views(&self) -> &Views<'_> {
         self.views.get()
+    }
+
+    /// Whether decoding its items is marked.
+    pub(crate) fn marks(&self) -> Marks {
+        self.marks
     }
 
     /// Bytes of the block.
@@ -368,7 +375,7 @@ pub(crate) struct ChunkTimes(ParsedChunk);
 impl ChunkTimes {
     /// The time columns of `chunk`, a chunk checked whole or by prefix, in a block of their own; None for a chunk that
     /// is not an events chunk or whose times don't read.
-    fn of(chunk: &ww_tape::Chunk<'_>) -> Option<Self> {
+    fn of(chunk: &ww_tape::Chunk<'_>, marks: Marks) -> Option<Self> {
         let head = chunk.head();
         if head.kind != ww_tape::BlockKind::Events {
             return None;
@@ -382,7 +389,7 @@ impl ChunkTimes {
         let mut block = vec![0u8; ww_tape::chunk::chunk_len(&head, &specs, 0)];
         let len = ww_tape::chunk::write_chunk(&mut block, TIMES_BLOCK_ID, &head, &columns, 0).ok()?;
         block.truncate(len);
-        let parsed = ParsedChunk::parse_untimed(Arc::from(block), false)?;
+        let parsed = ParsedChunk::parse_untimed(Arc::from(block), (false, marks))?;
         parsed.times()?.ok()?;
         Some(Self(parsed))
     }
@@ -393,16 +400,16 @@ impl ChunkTimes {
     pub(crate) fn of_body(body: &ParsedChunk) -> Option<Self> {
         let v = body.views();
         let c = v.columns.as_ref().filter(|_| v.intact)?;
-        let times = Self::of(&c.chunk)?;
+        let times = Self::of(&c.chunk, body.marks)?;
         (2 * times.held_bytes() < body.held_bytes()).then_some(times)
     }
 
     /// The times read from `prefix`, the first bytes of a chunk's block that [ww_tape::chunk::prefix_len] gives for its
     /// time columns: the head and each payload segment it holds checked. None when it doesn't read.
-    pub(crate) fn from_prefix(prefix: &[u8]) -> Option<Self> {
-        let t = crate::read_times::Timer::start();
-        let times = ww_tape::Chunk::read_prefix(prefix).ok().and_then(|chunk| Self::of(&chunk));
-        t.parse();
+    pub(crate) fn from_prefix(prefix: &[u8], marks: Marks) -> Option<Self> {
+        let t = Timer::parse(marks);
+        let times = ww_tape::Chunk::read_prefix(prefix).ok().and_then(|chunk| Self::of(&chunk, marks));
+        t.parsed(times.as_ref().map_or(0, |t| t.times().len() as u64));
         times
     }
 
@@ -786,9 +793,9 @@ pub(crate) fn decode_items(
     shows: &dyn Fn(i64) -> bool,
 ) -> Result<ItemColumns, StoreError> {
     let mut out = ItemColumns::default();
-    let t = crate::read_times::Timer::start();
+    let t = Timer::parse(parsed.marks);
     let decoded = decode_into(parsed, from, range, shows, &mut out);
-    t.parse();
+    t.parsed(out.len() as u64);
     decoded?;
     // most of the room unused, items left out or payloads smaller than their share: given back, so a held part
     // counts about what it holds
@@ -953,7 +960,7 @@ mod tests {
         let c = *r.chunks(crate::describe::track_def_id(&def)).unwrap().first().expect("a chunk");
         let mut buf = Vec::new();
         r.chunk_bytes(&c, &mut buf).expect("bytes");
-        ParsedChunk::parse(Arc::from(buf), false).expect("a good chunk")
+        ParsedChunk::parse(Arc::from(buf), (false, Marks::On)).expect("a good chunk")
     }
 
     /// The items from `from` on that overlap `range`, decoded one by one.

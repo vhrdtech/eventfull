@@ -1,10 +1,11 @@
 //! Reads that wait and can be called back: [ReadWait].
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 
 use super::view::{Missed, ReadsFor};
-use crate::sync::Guarded;
+use crate::marks::Marks;
+use crate::sync::Mutex;
 
 /// Reads that wait for bytes of another PC until they are called back, such as those of a player: a seek, a pause or its
 /// end does not sit behind a read that waits.
@@ -44,7 +45,7 @@ impl ReadWait {
             stops,
             ended: AtomicBool::new(false),
             lacking: AtomicUsize::new(0),
-            missed: Mutex::default(),
+            missed: Mutex::new(Marks::Off.lock("wait.missed"), Default::default()),
         }))
     }
 

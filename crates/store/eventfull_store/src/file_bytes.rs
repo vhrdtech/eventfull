@@ -69,6 +69,6 @@ impl Store {
         let registry = Registry::new(&options, Follow::OnRefresh);
         let resolver = Resolver::unplaced(Arc::clone(&registry));
         let project = ProjectFile::from_file_bytes(bytes, options.project.clone(), bound, resolver)?;
-        Ok(Self::opened(project, VerdictTable::new(), (options, registry)))
+        Ok(Self::opened(project, VerdictTable::marking(options.project.marks), (options, registry)))
     }
 }

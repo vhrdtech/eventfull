@@ -4,7 +4,7 @@ use std::any::Any;
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use ww_tape::ByteSource;
 use ww_tape_fs::FsError;
@@ -15,7 +15,8 @@ use ww_tape_fs::mapped::MapError;
 #[cfg(any(unix, windows))]
 use super::MapTape;
 use super::{FileId, FileStat, FileSystem, FollowChain, Listing, StoreFile, StoreFiles, Volume};
-use crate::sync::Guarded;
+use crate::marks::Marks;
+use crate::sync::Mutex;
 
 /// The files of a folder, named by paths under another one.
 ///
@@ -43,8 +44,8 @@ impl MovedFiles {
             shown: shown.to_path_buf(),
             real: real.to_path_buf(),
             volume: Volume::Other(number),
-            read: Mutex::default(),
-            broken: Mutex::default(),
+            read: Mutex::new(Marks::Off.lock("moved.read"), Default::default()),
+            broken: Mutex::new(Marks::Off.lock("moved.broken"), Default::default()),
         })
     }
 

@@ -176,6 +176,19 @@ checked against the code on 3 Dec 2026.
     import row.
 - 🚧 **CORE-32 timing-instrumentation**
   - Self-performance tracks record UI pass, layout, store read and parse time and ingest rate (TL-69, CORE-95).
+  - The store marks its own operations with `logweaver_marks`, off until a filter selects them; the trace panel shows them
+    (TL-382). No mark names a file: a piece is its number.
+  - At `info`: `store.project.open`, `store.project.entries`, `store.run.open` (stream files opened), `store.clocks.name`; of another PC's bytes
+    `store.remote.wait` (offset, bytes, whether they came), `store.remote.ask`, `store.remote.came`.
+  - At `debug`: `store.read` (piece, offset, bytes), `store.parse` (items), `store.index.page`, `store.seal` (track, items,
+    bytes; a grid's without bytes), `store.seal.wait`, `store.log.write`, `store.lock.wait` (10 us or longer, the lock's
+    name), `store.cache.miss`, `store.files.miss`, `store.residency`. At `trace`: `store.cache.hit`, `store.files.hit`.
+  - Gauges: `store.cache.bytes`, `store.cache.hits`, a value for each store and one for the readers without a store.
+  - Open: the trace panel shows no gauges until logweaver's writer keeps them (its CAP-6).
+  - `ProjectOptions::marks` turns a store's marks off, for the store that holds the trace. `store.remote.came` stays: the
+    thread that brings the bytes serves every store of its folder.
+  - Where: `eventfull_store/src/marks.rs`, `src/sync.rs`, `src/read_times.rs`; `eventfull_remote_store/src/file.rs`.
+  - Tested: `eventfull_store` `tests/it/marks.rs`, `src/sync.rs`; `eventfull_remote_store` `tests/it/marks.rs`.
   - Open: a writer's ingest time is not recorded, only benched (`store-live`, `blocking`); feeds TL-34.
 - 💡 **CORE-33 contiguous-array-iteration**
   - Reads return contiguous arrays for vectorized processing, with a speed comparison.
@@ -490,6 +503,7 @@ checked against the code on 3 Dec 2026.
   - Tested: `tests/it/explain.rs`, `tests/it/series_verdicts.rs` (`a_series_explain_lists_chunks_and_summary_blocks`).
 - ✅ **CORE-95 read-time-counters**
   - `count_read_times(clock)` sums the time reads spend in piece file reads and parses; off by default (TL-69).
+    The marks `store.read` and `store.parse` (CORE-32) span the same work, by the same guard.
   - Where: `eventfull_store/src/read_times.rs`.
   - Tested: `read_times.rs` unit tests, `tests/it/read_times.rs`.
 - ✅ **CORE-96 explain-levels-memory**
@@ -2598,7 +2612,8 @@ checked against the code on 3 Dec 2026.
   - Cargo.lock holds one copy of each eventfull, logweaver and ww_tape crate, by the workspace's `[patch]`.
   - Where: `eventfull_timeline/src/trace_panel.rs`, `src/widget/mod.rs`; `eventfull_gallery/src/trace/`.
   - Tested: `eventfull_timeline` `tests/ui/trace_panel.rs`; gallery `tests/it/trace.rs` (`just trace`), `tests/it/lock.rs`.
-  - Open: marks of the store (`store.read`), which will fill the group Store.
+  - The store's marks (CORE-32) lie on the lanes of the thread that did the work: the frame's own, or the store's threads in
+    the group Store. The trace's own store has its marks off.
   - Open, in the event lanes' labels: a span's name stands at its start, so a long span whose start is out of view shows none;
     with a mark less than a pixel beside it, it says a count.
 - ✅ **TL-110 vaapi-decode-probe**

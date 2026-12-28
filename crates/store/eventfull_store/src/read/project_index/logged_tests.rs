@@ -142,14 +142,14 @@ fn a_page_that_does_not_read_is_told_by_each_reader() {
     let found = &index.pieces.first().and_then(Option::as_ref).expect("its index").found;
     let page = *found.pages.pages.first().expect("a page");
     let (at, _) = page.span().expect("a page of the file");
-    let first = index.pages.read(&bytes[..], &info, &page).expect("reads");
+    let first = index.pages.read(&bytes[..], &info, &page, crate::Marks::On).expect("reads");
     let at = usize::try_from(info.start + at).expect("small");
     flip(&mut bytes, at + 8);
-    let again = index.pages.read(&bytes[..], &info, &page).expect("kept");
+    let again = index.pages.read(&bytes[..], &info, &page, crate::Marks::On).expect("kept");
     assert!(Arc::ptr_eq(&first, &again), "read once");
     let other = SharedPages::default();
     for _ in 0..2 {
-        other.read(&bytes[..], &info, &page).expect_err("damage is never kept");
+        other.read(&bytes[..], &info, &page, crate::Marks::On).expect_err("damage is never kept");
     }
 }
 

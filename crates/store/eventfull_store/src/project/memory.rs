@@ -614,6 +614,7 @@ impl Ring {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::marks::Marks;
     use ww_tape::TapeSink;
 
     /// A piece `seq` of `len` bytes in `tapes`, closed: the piece before the one being written.
@@ -627,7 +628,7 @@ mod tests {
     fn pieces_cut_by_puts_alone_are_dropped_past_the_bound() {
         let tapes = MemPieces::new();
         let bound = MemoryBound::dropping(1000);
-        let mut ring = Ring::new(MemTapes::new(tapes.clone()), bound);
+        let mut ring = Ring::new(MemTapes::new(tapes.clone(), Marks::On), bound);
         for seq in 0..5 {
             piece(&tapes, seq, 400);
             // no chunk is placed: puts and records alone filled the pieces
@@ -641,7 +642,7 @@ mod tests {
     #[test]
     fn a_bound_drops_no_piece_from_the_first_a_path_needs_on() {
         let tapes = MemPieces::new();
-        let mut ring = Ring::new(MemTapes::new(tapes.clone()), MemoryBound::dropping(1000));
+        let mut ring = Ring::new(MemTapes::new(tapes.clone(), Marks::On), MemoryBound::dropping(1000));
         let run = |n: u8| RunId { record: [n; 16], nonce: 0 };
         ring.set_needed([(run(1), "data/a".to_owned())].into()).expect("nothing held yet");
         assert_eq!(ring.kept().expect("read"), None);

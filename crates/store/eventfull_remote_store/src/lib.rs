@@ -90,6 +90,7 @@ impl Told {
     /// Count a piece of news and tell it to every listener, those that want no more let go.
     fn tell(&self) {
         self.count.fetch_add(1, Ordering::Release);
+        logweaver_marks::event!("store.remote.came");
         // told with the lock let go: a listener may add another
         let listeners = self.listeners().clone();
         let done: Vec<OnArrival> = listeners.into_iter().filter(|told| !told()).collect();

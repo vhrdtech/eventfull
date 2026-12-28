@@ -5,12 +5,13 @@
 //! readers' set ([Readers](crate::parts::Readers)) holds what is kept, so a run let go there is let go here.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use eventfull_core::{Layer, RunId, TrackId};
 
+use crate::marks::Marks;
 use crate::store::Inner;
-use crate::sync::Guarded;
+use crate::sync::Mutex;
 use crate::timeline::TimelineTrack;
 use crate::{Apart, LaneTrack};
 
@@ -41,7 +42,7 @@ pub(crate) struct LayersStamp {
 }
 
 /// The tracks built of one state of the project.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct KeptTracks(Mutex<Built>);
 
 #[derive(Debug, Default)]
@@ -52,6 +53,10 @@ struct Built {
 }
 
 impl KeptTracks {
+    fn new(marks: Marks) -> Self {
+        Self(Mutex::new(marks.lock("timeline.kept"), Built::default()))
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Built> {
         self.0.held("no panic holds the kept tracks")
     }
@@ -108,7 +113,7 @@ impl KeptTimelines {
     }
 
     /// Keep `layers`, taken for `apart` after `stamp`; those of another state go.
-    fn put(&mut self, apart: &Apart, stamp: LayersStamp, mut layers: LaneLayers) -> (Arc<LaneLayers>, Arc<KeptTracks>) {
+    fn put(&mut self, apart: &Apart, (stamp, marks): (LayersStamp, Marks), mut layers: LaneLayers) -> (Arc<LaneLayers>, Arc<KeptTracks>) {
         #[cfg(test)]
         {
             self.made += 1;
@@ -119,7 +124,7 @@ impl KeptTimelines {
         if self.kept.len() >= APARTS_MAX {
             self.kept.remove(0);
         }
-        let (layers, tracks) = (Arc::new(layers), Arc::<KeptTracks>::default());
+        let (layers, tracks) = (Arc::new(layers), Arc::new(KeptTracks::new(marks)));
         self.kept.push(Kept {
             apart: apart.clone(),
             stamp,
@@ -151,6 +156,6 @@ impl Inner {
             return kept;
         }
         let layers = self.make_layers_apart(apart);
-        self.lock_readers().timelines.put(apart, stamp, layers)
+        self.lock_readers().timelines.put(apart, (stamp, self.marks()), layers)
     }
 }

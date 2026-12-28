@@ -1,10 +1,12 @@
 //! The cursors that read a store's runs, and what each does when it is slow.
 
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, MutexGuard, Weak};
 
 use eventfull_core::{RunId, TrackId};
 
 use crate::live::LiveRun;
+use crate::marks::Marks;
+use crate::sync::Mutex;
 
 /// What a [RunCursor](crate::RunCursor) does when its reader is slower than the run grows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -73,7 +75,7 @@ pub(crate) struct Reader {
 
 impl Reader {
     pub(crate) fn lock(&self) -> MutexGuard<'_, ReaderStats> {
-        self.stats.lock().expect("no reader panics while it holds its numbers")
+        self.stats.held("no reader panics while it holds its numbers")
     }
 
     /// The run is written by `live`, or by nobody in this process.
@@ -82,7 +84,7 @@ impl Reader {
     }
 
     fn live(&self) -> MutexGuard<'_, Weak<LiveRun>> {
-        self.live.lock().expect("nothing panics while it holds the run")
+        self.live.held("nothing panics while it holds the run")
     }
 
     /// What it says, with the items that are final now. Asked of the writer here only, so the writer never pays for a
@@ -125,13 +127,22 @@ fn count(stats: &mut ReaderStats, live: &LiveRun) {
 }
 
 /// The cursors of a store.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Cursors(Mutex<Vec<Weak<Reader>>>);
 
 impl Cursors {
+    /// Those of a store with `marks`: none yet.
+    pub(crate) fn new(marks: Marks) -> Self {
+        Self(Mutex::new(marks.lock("readers"), Vec::new()))
+    }
+
     /// Lists a cursor until the last handle of it is gone.
     pub(crate) fn add(&self, stats: ReaderStats) -> Arc<Reader> {
-        let reader = Arc::new(Reader { stats: Mutex::new(stats), live: Mutex::new(Weak::new()) });
+        let marks = self.0.marks();
+        let reader = Arc::new(Reader {
+            stats: Mutex::new(marks.lock("reader.stats"), stats),
+            live: Mutex::new(marks.lock("reader.live"), Weak::new()),
+        });
         let mut all = self.lock();
         all.retain(|r| r.strong_count() > 0);
         all.push(Arc::downgrade(&reader));
@@ -153,6 +164,6 @@ impl Cursors {
     }
 
     fn lock(&self) -> MutexGuard<'_, Vec<Weak<Reader>>> {
-        self.0.lock().expect("nothing panics while it holds the list")
+        self.0.held("nothing panics while it holds the list")
     }
 }

@@ -28,7 +28,6 @@ use super::series_summaries::{SeriesBlock, node_shift};
 use super::{ChainReader, ChunkRef};
 use crate::error::{CodecError, StoreError};
 use crate::sources::PieceSources;
-use crate::sync::Guarded;
 
 /// Most level-0 nodes of samples a tail holds; the samples further back are left to the stored blocks.
 ///

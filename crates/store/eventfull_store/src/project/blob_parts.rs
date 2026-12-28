@@ -28,7 +28,6 @@ use crate::attachments::AttachmentError;
 use crate::read::read_err;
 use crate::sources::{PieceError, PieceSources, ProjectPiece, ProjectPieces};
 use crate::store::Inner;
-use crate::sync::Shared as _;
 use crate::{Refused, Store, StoreError};
 
 /// Bytes of a part [BlobReader::next_part] gives, the last one aside, and of one stored.

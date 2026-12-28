@@ -8,16 +8,17 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::Arc;
 
 use ww_tape::ByteSource;
 use ww_tape::sink::{TapeSink, check_base};
 use ww_tape_fs::{FileSink, FsError};
 
 use crate::error::StoreError;
+use crate::marks::Marks;
 use crate::sink::SinkError;
 use crate::sources::{OpenFiles, PieceFile};
-use crate::sync::{Guarded as _, Shared as _};
+use crate::sync::{Mutex, RwLock};
 
 /// A write to a spill file, `what` was done, that failed.
 pub(crate) fn write_err(what: &'static str) -> impl FnOnce(FsError) -> StoreError {
@@ -69,12 +70,12 @@ impl core::fmt::Debug for SpillFile {
 
 impl SpillFile {
     /// A new file at `path`, created exclusively: [FsError::Exists] when something is there.
-    pub(crate) fn create(path: &Path) -> Result<Arc<Self>, FsError> {
+    pub(crate) fn create(path: &Path, marks: Marks) -> Result<Arc<Self>, FsError> {
         let sink = FileSink::create_whole(path)?;
         Ok(Arc::new(Self {
-            path: RwLock::new(path.to_path_buf()),
-            sink: Mutex::new(Some(sink)),
-            starts: RwLock::default(),
+            path: RwLock::new(marks.lock("spill.path"), path.to_path_buf()),
+            sink: Mutex::new(marks.lock("spill.sink"), Some(sink)),
+            starts: RwLock::new(marks.lock("spill.starts"), Default::default()),
         }))
     }
 

@@ -76,7 +76,7 @@ impl ProjectInner {
             // another file system (the rename's EXDEV), or a system that won't rename a file open elsewhere: a copy
             std::fs::remove_file(to).map_err(io("removing the name held for a spill", to))?;
         }
-        let file = SpillFile::create(to).map_err(write_err("making the file a project spills to"))?;
+        let file = SpillFile::create(to, self.options.marks).map_err(write_err("making the file a project spills to"))?;
         let mut switched = false;
         let first = copy_sealed(&tapes, &file).and_then(|()| {
             self.cut(|mux| {

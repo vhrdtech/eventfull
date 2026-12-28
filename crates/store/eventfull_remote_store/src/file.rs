@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use eventfull_store::{FileStat, ReadWait, StoreFile};
+use logweaver_marks::{event, kind, span};
 use ww_tape::ByteSource;
 use ww_tape_fs::FsError;
 use ww_tape_fs::follow::FollowedFile;
@@ -75,6 +76,20 @@ impl RemoteStoreFile {
             Err(RemoteError::NotHere { range }) => range,
             done => return done,
         };
+        let bytes = range.end.saturating_sub(range.start);
+        let mut marked = span!("store.remote.wait", offset: u64 = range.start, bytes: u64, came: bool = _);
+        let got = self.wait_for(range, deadline, read);
+        marked.field::<kind::Bool, _>("came", &got.is_ok());
+        got
+    }
+
+    /// What `read` gives once the bytes `range`, asked for already, came: by `deadline`, or not at all.
+    fn wait_for<T>(
+        &self,
+        range: Range<u64>,
+        deadline: Option<Instant>,
+        mut read: impl FnMut(&RemoteFile) -> Result<T, RemoteError>,
+    ) -> Result<T, RemoteError> {
         let Some(wait) = ReadWait::current() else {
             return read(&self.file.reading(Reading::Wait(self.files.wait)));
         };
@@ -119,6 +134,8 @@ impl StoreFile for RemoteStoreFile {
     fn bring_soon(&self, ranges: &[Range<u64>]) -> Option<Box<dyn Any + Send + Sync>> {
         let view = self.files.folder.view();
         let len = self.file.status().len;
+        let bytes: u64 = ranges.iter().map(|r| r.end.min(len).saturating_sub(r.start)).sum();
+        event!("store.remote.ask", ranges: u64 = ranges.len(), bytes: u64);
         // of one view's asks the newest is fetched first: the last range is asked for first
         for range in ranges.iter().rev() {
             let end = range.end.min(len);

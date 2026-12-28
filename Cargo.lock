@@ -3352,6 +3352,7 @@ dependencies = [
  "eventfull_store",
  "eventfull_time",
  "exact_units",
+ "logweaver_marks",
  "shrink_wrap",
  "tempfile",
  "ww_tape",
@@ -3628,6 +3629,7 @@ dependencies = [
  "example_drive",
  "example_rf",
  "js-sys",
+ "logweaver_marks",
  "proptest",
  "sha2",
  "shrink_wrap",
@@ -4963,7 +4965,7 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 [[package]]
 name = "logweaver"
 version = "0.12.2"
-source = "git+https://github.com/romixlab/logweaver#a833713351befe6b5760815932b3c0b7535737c1"
+source = "git+https://github.com/romixlab/logweaver#72d281f34a236a8eaed9f94b5644e203328969d3"
 dependencies = [
  "eventfull_core",
  "eventfull_store",
@@ -4982,7 +4984,7 @@ dependencies = [
 [[package]]
 name = "logweaver_core"
 version = "0.12.2"
-source = "git+https://github.com/romixlab/logweaver#a833713351befe6b5760815932b3c0b7535737c1"
+source = "git+https://github.com/romixlab/logweaver#72d281f34a236a8eaed9f94b5644e203328969d3"
 dependencies = [
  "exact_units",
  "shrink_wrap",
@@ -4994,7 +4996,7 @@ dependencies = [
 [[package]]
 name = "logweaver_decoder"
 version = "0.12.2"
-source = "git+https://github.com/romixlab/logweaver#a833713351befe6b5760815932b3c0b7535737c1"
+source = "git+https://github.com/romixlab/logweaver#72d281f34a236a8eaed9f94b5644e203328969d3"
 dependencies = [
  "eventfull_core",
  "eventfull_store",
@@ -5008,7 +5010,7 @@ dependencies = [
 [[package]]
 name = "logweaver_macros"
 version = "0.12.2"
-source = "git+https://github.com/romixlab/logweaver#a833713351befe6b5760815932b3c0b7535737c1"
+source = "git+https://github.com/romixlab/logweaver#72d281f34a236a8eaed9f94b5644e203328969d3"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5018,7 +5020,7 @@ dependencies = [
 [[package]]
 name = "logweaver_marks"
 version = "0.12.2"
-source = "git+https://github.com/romixlab/logweaver#a833713351befe6b5760815932b3c0b7535737c1"
+source = "git+https://github.com/romixlab/logweaver#72d281f34a236a8eaed9f94b5644e203328969d3"
 dependencies = [
  "exact_units",
  "logweaver_core",

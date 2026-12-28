@@ -26,8 +26,7 @@ use crate::files::FileSystem;
 use crate::read::project_index::ProjectIndex;
 use crate::read::read_err;
 use crate::sink::RunTapes;
-use crate::sources::{OPEN_FILES_MAX, OpenFiles, open_files_over};
-use crate::sync::Shared as _;
+use crate::sources::OpenFiles;
 
 /// Bytes of definitions one block takes: a longer one has a block of its own.
 const BLOCK_BYTES: usize = 64 << 10;
@@ -159,8 +158,8 @@ struct InForce {
 impl InForce {
     /// Of the project file at `path`: each piece holds those a cut carried and those written in it, so the newest of all
     /// pieces is in force. None where some don't read, or don't stand by themselves.
-    fn read(path: &Path) -> Result<Option<Self>, StoreError> {
-        let file = OpenFiles::new(OPEN_FILES_MAX).get(path)?;
+    fn read(path: &Path, open: &OpenFiles) -> Result<Option<Self>, StoreError> {
+        let file = open.get(path)?;
         let _hold = file.hold();
         let t = TapeReader::open(&*file).map_err(read_err)?;
         let Some(newest) = t.pieces().last() else { return Ok(None) };
@@ -205,11 +204,16 @@ impl InForce {
     }
 
     /// Whether an events track of the runs `closed` lies scattered in the project file at `path`, which nothing writes.
-    fn has_scattered(&self, path: &Path, closed: &BTreeSet<RunId>, bounds: &GatherOptions) -> Result<bool, StoreError> {
+    fn has_scattered(
+        &self,
+        (path, open): (&Path, &OpenFiles),
+        closed: &BTreeSet<RunId>,
+        bounds: &GatherOptions,
+    ) -> Result<bool, StoreError> {
         let runs: Vec<RunId> = closed.iter().copied().collect();
         let tracks = events_tracks(self.blocks.iter().flatten(), &runs);
         let all_max = self.file_bytes / u64::from(bounds.together_part.max(1));
-        let file = OpenFiles::new(OPEN_FILES_MAX).get(path)?;
+        let file = open.get(path)?;
         Ok(!together::find(&file, (&tracks, &runs), bounds, (u64::MAX, all_max), None)?.is_empty())
     }
 
@@ -340,7 +344,7 @@ impl ProjectInner {
         }
         // spirit-level: allow(lock-held-across) a definition put between the flush and the cut would be missing from the piece gathered
         mux.flush().map_err(StoreError::Mux)?;
-        let Some(mut in_force) = InForce::read(path)? else {
+        let Some(mut in_force) = InForce::read(path, &self.open_files())? else {
             return Ok(Gathered::NothingToDo);
         };
         if !has_room(&self.options, in_force.count()) {
@@ -357,7 +361,7 @@ impl ProjectInner {
         if !due && !asked {
             return Ok(Gathered::NothingToDo);
         }
-        let logs = ToldLogs::read(path, &open_files_over(&self.files), &w.model, w.tail)?;
+        let logs = ToldLogs::read(path, &self.open_files(), &w.model, w.tail)?;
         due = due && bounds.is_due(passed, held.saturating_add(logs.bytes()));
         // the runs an older build closed, which state no end of their tracks: read once each
         let closed = w.model.state.runs.iter().filter(|(run, r)| r.is_closed() && !w.model.is_foreign(**run));
@@ -381,7 +385,7 @@ impl ProjectInner {
         let mut scattered = false;
         if !due && asked {
             let tracks = events_tracks(in_force.blocks.iter().flatten(), &scattered_of);
-            let found = together::find(&OpenFiles::new(OPEN_FILES_MAX).get(path)?, (&tracks, &scattered_of), &bounds, limits, None)?;
+            let found = together::find(&self.open_files().get(path)?, (&tracks, &scattered_of), &bounds, limits, None)?;
             scattered = !found.is_empty();
             if !scattered {
                 w.together_looked.extend(found.looked);
@@ -409,7 +413,7 @@ impl ProjectInner {
             w.ends_looked.extend(looked);
             if stated > 0 {
                 mux.flush().map_err(StoreError::Mux)?;
-                in_force = InForce::read(path)?.unwrap_or(in_force);
+                in_force = InForce::read(path, &self.open_files())?.unwrap_or(in_force);
             }
         }
         if !told.is_empty() {
@@ -418,7 +422,7 @@ impl ProjectInner {
                 w.only_in_streams.remove(&run);
             }
             mux.flush().map_err(StoreError::Mux)?;
-            in_force = InForce::read(path)?.unwrap_or(in_force);
+            in_force = InForce::read(path, &self.open_files())?.unwrap_or(in_force);
         }
         let tracks = events_tracks(in_force.blocks.iter().flatten(), &scattered_of);
         let mut place = w.model.next_place() + u64::from(!w.opened);
@@ -426,7 +430,7 @@ impl ProjectInner {
         self.cut_locked(&mux, &mut w, |mux| {
             // the pieces before this one are closed now: their scattered tracks go first, in a piece of their own
             mux.flush().map_err(StoreError::Mux)?;
-            let file = OpenFiles::new(OPEN_FILES_MAX).get(path)?;
+            let file = self.open_files().get(path)?;
             let found = together::find(&file, (&tracks, &scattered_of), &bounds, limits, Some(mux.watch().get().piece))?;
             if !found.is_empty() {
                 in_force.put_for(mux, &found.numbers())?;
@@ -494,6 +498,7 @@ impl ProjectFile {
     ///
     /// One that fails while it writes ends what this open can write; all written before is in the file.
     pub fn gather(&self) -> Result<Gathered, StoreError> {
+        let _hushed = self.inner.marks().hush();
         self.inner.gather(&mut false, true)
     }
 
@@ -507,7 +512,9 @@ impl ProjectFile {
     /// and among the files beside it; nothing of them is written. One that only a host's
     /// [Finder](crate::references::Finder) finds is an error here: such a project is gathered by the close of its store.
     pub fn gather_at(path: &Path, options: ProjectOptions) -> Result<Gathered, StoreError> {
+        let _hushed = options.marks.hush();
         let files = FileSystem::shared();
+        let open = OpenFiles::marking(std::sync::Arc::clone(&files), crate::sources::OPEN_FILES_MAX, options.marks);
         let stat = files.stat(path).map_err(crate::error::io("looking at the project file", path))?;
         if files.is_dir(path) || stat.len < options.gather.bytes_min.get() {
             return Ok(Gathered::NothingToDo);
@@ -525,11 +532,11 @@ impl ProjectFile {
             // only for the runs that state no end of their tracks (CORE-251) or whose tracks lie scattered (CORE-252)
             let closed = read.model.state.runs.iter().filter(|(run, r)| r.is_closed() && !read.model.is_foreign(**run));
             let closed: BTreeSet<RunId> = closed.map(|(run, _)| *run).collect();
-            let Some(in_force) = InForce::read(path)? else {
+            let Some(in_force) = InForce::read(path, &open)? else {
                 return Ok(Gathered::NothingToDo);
             };
             let lacking = !super::ends::lacking(in_force.blocks.iter().flatten(), &closed, None).is_empty();
-            if !lacking && !in_force.has_scattered(path, &closed, &options.gather)? {
+            if !lacking && !in_force.has_scattered((path, &open), &closed, &options.gather)? {
                 return Ok(Gathered::NothingToDo);
             }
         }
