@@ -14,6 +14,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Store::drop_before` drops a run's oldest pieces before a tick from a store in memory (CORE-255).
+- `SealedChunk` lends the bytes of a chunk's items, which outlive the drop of its piece (CORE-255).
+- `LiveTape` keeps the last minutes of a live stream in memory, over jumps and wraps of its clock (TL-384).
+- `Player::go_live`, `behind` and `lost`: play a set time behind a live edge, over what a store drops (TL-384).
+- `PlayerSettings` gains `live_refill` and `front_margin`: a literal of it needs `..Default::default()` (TL-384).
+- `FrameIndex::first`: the first frame still held, 0 by default (TL-384).
+- `TrackFile` and `TapePackets` read packets of a run in memory, decoded in place (TL-384).
+- The benchmark `live-stream` measures the first picture, memory and CPU of a stream held and played (TL-384).
 - The store marks openings, reads, parses, seals, cache hits and misses, long lock waits and live-log writes for tracing (CORE-32).
 - **Breaking:** `ProjectOptions::marks` turns a store's marks off: a full literal must name the new field (CORE-32).
 - A store over another PC marks what it asks for, how long it waits, and that bytes came (CORE-32).
@@ -340,6 +348,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Breaking: `PacketItem::bytes` is a `HeldBytes`, over a mapped file or memory; it derefs to the bytes as before (TL-384).
 - Breaking: hosts of `SeriesTrack` call `read_range_on` after a layout until `is_range_whole`; an open may read a part (TL-383).
 - **Breaking:** `rust-version` is 1.100, which `logweaver_marks` needs (TL-380).
 - **Breaking:** `StoreError::Opening`, `Missed::Opening` and `Missing::Away` are new: a `match` over all variants needs them (CORE-250).
@@ -476,6 +485,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A store in memory that drops its oldest pieces takes little more memory than it holds, not twice that (CORE-256).
+- `Player::wait_ready` no longer answers too early after an index grew, nor stands before a full queue (TL-104).
 - Run records and the catalogue open no stream file that the project file defines and states the length of (CORE-254).
 - An open reads one of equal copies of a definition; damage in another shows in `ChainReader::verify_pieces` (CORE-254).
 - A series lane's value range never reads a whole track in one frame; it widens while reading (TL-383).

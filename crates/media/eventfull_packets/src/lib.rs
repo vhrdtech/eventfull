@@ -14,6 +14,8 @@
 //!   and follow a run while it is written.
 //! - [Keys] and [find_frame]: the keyframe index, and a frame id resolved to its item.
 //! - [TapeFrames]: a video track's frame index for a player, read on demand from the keys that carry an ordinal.
+//! - [LiveTape]: a stream that comes in segments, kept in memory for its last minutes on one timeline whatever its clock does,
+//!   and [LiveReader], what a player plays it by.
 //! - [Recovered]: after a stop, the keys track made to agree with the packets the stream file kept.
 
 mod defs;
@@ -21,6 +23,7 @@ mod error;
 mod frames;
 mod key_tape;
 mod keys;
+mod live;
 mod params;
 mod place;
 mod read;
@@ -35,8 +38,9 @@ pub use defs::{FLAG_IDR, FLAG_KEYFRAME, FLAG_SETUP, PacketTrackDefs, PacketTrack
 pub use error::PacketTrackError;
 pub use frames::{Following, GroupReads, Grown, Ready, TapeFrames};
 pub use keys::{KeyAt, Keys, find_frame};
+pub use live::{Arrived, LIVE_BYTES_MAX, LIVE_HOLE_MAX, LIVE_KEPT, LiveFrames, LiveOptions, LiveReach, LiveReader, LiveTape};
 pub use params::{frame_type, from_tape, to_tape};
-pub use read::{PacketItem, TrackFile};
+pub use read::{HeldBytes, PacketItem, TrackFile};
 pub use recover::{MissingKey, Recovered};
 pub use source::{TapePackets, TrackIds};
 pub use write::{EncodedTape, PacketIn, PacketTape, PacketWriter, Pushed};

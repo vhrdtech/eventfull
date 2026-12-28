@@ -18,7 +18,8 @@ pub struct Extent {
 /// (`eventfull_store::Store::covered`).
 ///
 /// The player reads it on the host's thread at each [Player::update](crate::Player::update) and at each change of
-/// play, so it answers from memory at once. Its span may grow between two reads; its start stays.
+/// play, so it answers from memory at once. Between two reads its span may grow at its end, and lose its oldest part where
+/// the media is kept for its last minutes only: see [Player::lost](crate::Player::lost).
 pub trait ExtentSource: Send + Sync {
     /// The extent now.
     fn extent(&self) -> Extent;

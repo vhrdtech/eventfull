@@ -63,6 +63,7 @@ mod relations;
 pub mod repeating;
 mod run_cursor;
 mod run_ends;
+mod sealed_chunk;
 mod series;
 mod series_writer;
 mod sink;
@@ -166,6 +167,7 @@ pub use repeating::{
     REPEAT_DEPTH_MAX, REPEAT_HISTORY_BYTES_MAX_DEFAULT, Repeat, RepeatEnd, RepeatFinder, RepeatOptions, find_repeats, write_repeats,
 };
 pub use run_cursor::{CursorHeld, CursorItems, OpenItems, RunCursor, RunEnd};
+pub use sealed_chunk::{ItemBytes, SealedChunk};
 pub use series::default_codec;
 pub use series_writer::SeriesWriter;
 pub use sources::{

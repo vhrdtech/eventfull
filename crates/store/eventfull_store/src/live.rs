@@ -293,7 +293,7 @@ impl ChunkLoc {
     }
 
     /// Where the chunk lies, as damage names it.
-    fn damage(&self) -> Damage {
+    pub(crate) fn damage(&self) -> Damage {
         Damage::new(0, self.offset, u64::from(self.len)).with_ordinals(self.first_item, self.end_item())
     }
 

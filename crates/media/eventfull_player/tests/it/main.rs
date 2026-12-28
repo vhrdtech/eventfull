@@ -5,6 +5,7 @@ mod fakes;
 mod fast;
 mod join;
 mod live;
+mod live_stream;
 mod marks;
 mod play;
 mod remote;

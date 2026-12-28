@@ -45,6 +45,14 @@ pub const HOLE_FADE: Millis<u32> = Millis::new(5);
 /// Short enough to be heard at once, long enough for a change of the level not to click.
 pub const RENEW_FADE: Millis<u32> = Millis::new(10);
 
+/// How much must be ahead of the playhead before play that ran dry at a live extent's end goes on: none, it goes on with
+/// whatever comes. A stream that comes in bursts takes about a burst, a few seconds.
+pub const LIVE_REFILL: Millis<u32> = Millis::new(0);
+
+/// How far past the first tick held play goes on once the oldest part was dropped under the playhead, at most half of what is
+/// held: at the very first tick the next drop would overtake it at once.
+pub const FRONT_MARGIN: Millis<u32> = Millis::new(10_000);
+
 /// The player's limits, each defaulting to its constant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlayerSettings {
@@ -76,6 +84,11 @@ pub struct PlayerSettings {
     pub hole_fade: Millis<u32>,
     /// [RENEW_FADE]; 0 for a hard cut.
     pub renew_fade: Millis<u32>,
+    /// [LIVE_REFILL]; past 0 play over a live extent starts once its picture and its sound are both decoded, and one that
+    /// ran dry waits for so much ([Player::waiting](crate::Player::waiting)).
+    pub live_refill: Millis<u32>,
+    /// [FRONT_MARGIN].
+    pub front_margin: Millis<u32>,
 }
 
 impl Default for PlayerSettings {
@@ -95,6 +108,8 @@ impl Default for PlayerSettings {
             stretch_seek: STRETCH_SEEK,
             hole_fade: HOLE_FADE,
             renew_fade: RENEW_FADE,
+            live_refill: LIVE_REFILL,
+            front_margin: FRONT_MARGIN,
         }
     }
 }

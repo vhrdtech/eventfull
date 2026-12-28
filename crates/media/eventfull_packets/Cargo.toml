@@ -20,6 +20,7 @@ eventfull_ffmpeg = { workspace = true }
 eventfull_picture = { workspace = true }
 eventfull_store = { workspace = true }
 eventfull_time = { workspace = true }
+exact_units = { workspace = true }
 shrink_wrap = { workspace = true }
 ww_tape = { workspace = true }
 ww_tape_fs = { workspace = true }
@@ -30,7 +31,6 @@ eventfull_packets = { workspace = true, features = ["synth"] }
 eventfull_remote_store = { workspace = true, features = ["fakes"] }
 eventfull_sound = { workspace = true }
 eventfull_store = { workspace = true, features = ["fakes"] }
-exact_units = { workspace = true }
 tempfile = { workspace = true }
 ww_version = { workspace = true }
 

@@ -29,14 +29,17 @@ exact_units = { workspace = true }
 libm = { workspace = true }
 
 [dev-dependencies]
+eventfull_core = { workspace = true, features = ["std"] }
 # a sink that keeps the marks, for tests/it/marks.rs
 logweaver_marks = { workspace = true, features = ["fakes"] }
 eventfull_ffmpeg = { workspace = true, features = ["synth"] }
+eventfull_packets = { workspace = true }
 eventfull_player = { workspace = true, features = ["fakes"] }
 # files of another PC, held back (tests/it/remote.rs)
 eventfull_remote_store = { workspace = true, features = ["fakes"] }
 exact_units = { workspace = true }
 tempfile = { workspace = true }
+ww_version = { workspace = true }
 
 [lints]
 workspace = true

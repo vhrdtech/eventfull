@@ -93,13 +93,19 @@ impl FixedRate {
 /// from a file answers [Poll::Pending] for a frame it does not hold, reads it on a thread of its own and tells its
 /// owner when it has. An index held in memory answers every call at once; their defaults call the blocking ones.
 pub trait FrameIndex: Send + Sync {
-    /// Frames indexed; it may grow while a file is still being written.
+    /// Past the last frame's ordinal: the frames indexed, where [Self::first] is 0. It may grow while a file is still being
+    /// written.
     fn len(&self) -> u64;
+    /// The ordinal of the first frame indexed: 0 but for an index that lets go of its oldest frames, as one of a stream
+    /// kept for its last minutes does. A frame's ordinal never changes.
+    fn first(&self) -> u64 {
+        0
+    }
     /// Whether no frame is indexed.
     fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.len() <= self.first()
     }
-    /// Frame `ordinal`; none past the index.
+    /// Frame `ordinal`; none past the index, or before [Self::first].
     fn frame(&self, ordinal: u64) -> Option<FrameRef>;
     /// The last frame starting at or before `t`; none before the first frame.
     fn ordinal_at(&self, t: Tick) -> Option<u64>;

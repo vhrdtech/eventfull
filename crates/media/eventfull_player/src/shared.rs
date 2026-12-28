@@ -177,6 +177,10 @@ pub(crate) struct SoundOrder {
     /// The live extent's end: the reader reads the source up to it and waits there for it to move on. None while the
     /// extent is not live: the reader reads on to the source's end.
     pub(crate) edge: Option<Tick>,
+    /// The extent is live: where the source has no sound before the edge the reader gives silence, and looks again.
+    pub(crate) live: bool,
+    /// The feed's gate is shut: play that stands goes on once the feed holds enough, which the host is told.
+    pub(crate) gated: bool,
     /// The reader lacked bytes of another PC and has given the feed nothing since.
     pub(crate) stalled: bool,
     /// What the reader's reads wait in; none over files of this PC.
@@ -267,6 +271,8 @@ impl Shared {
                 from: None,
                 times: 1,
                 edge: None,
+                live: false,
+                gated: false,
                 stalled: false,
                 wait: wait(),
                 stopped: false,
@@ -357,6 +363,7 @@ impl Shared {
         s.renewal = 0;
         s.from = from;
         s.times = times;
+        s.gated = gate == Gate::Shut;
         if let Some(feed) = &self.feed {
             feed.restart(generation, from.is_some(), gate, s.samples_to_edge(feed.shape()));
         }
@@ -398,9 +405,10 @@ impl Shared {
     }
 
     /// Tells the sound reader the live extent's end, none for an extent that is not live; a reader waiting there
-    /// reads on.
-    pub(crate) fn set_edge(&self, edge: Option<Tick>) {
+    /// reads on. `live` says whether the extent is.
+    pub(crate) fn set_edge(&self, edge: Option<Tick>, live: bool) {
         let mut s = self.sound();
+        s.live = live;
         if s.edge == edge {
             return;
         }

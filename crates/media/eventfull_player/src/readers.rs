@@ -14,7 +14,7 @@ use exact_units::Millis;
 
 use crate::audio::SoundFeed;
 use crate::away::{RETRY_AFTER, has_missed, read_in};
-use crate::index::{extent_of, keyframe_at_or_after, keyframe_at_or_before};
+use crate::index::{keyframe_at_or_after, keyframe_at_or_before};
 use crate::renew::Reading;
 use crate::settings::PlayerSettings;
 use crate::shared::{OnScreen, Pace, PictureOrder, Pictures, ReaderFault, ReaderKind, Shared, SoundOrder};
@@ -198,10 +198,10 @@ impl PictureJob {
         };
         // the video's frames on screen during the fast frame's span
         let span = self.index.frame(own)?.span;
-        let first = video.frame(0)?;
+        let first = video.frame(video.first())?;
         let ordinal = match video.ordinal_at(span.start()) {
             Some(o) => o,
-            None if first.span.start() < span.end() => 0,
+            None if first.span.start() < span.end() => first.ordinal,
             None => return None,
         };
         let end = Tick(span.end().0.saturating_sub(1)).max(span.start());
@@ -296,9 +296,9 @@ impl PictureJob {
                     self.push(generation, f)?;
                 }
             }
-            // the file's end as read: the frame after it, once the index holds one
+            // the file's end as read: the frame after it, once the index holds one; its first where it dropped that since
             let next = match last {
-                Some(t) => self.index.ordinal_at(t).map_or(0, |o| o + 1),
+                Some(t) => self.index.ordinal_at(t).map_or_else(|| self.index.first(), |o| o + 1),
                 None => self.index.len(),
             };
             self.await_index(generation, |index| index.len() > next)?;
@@ -365,7 +365,7 @@ impl PictureJob {
                     let k = keyframe_at_or_before(&*self.index, target, search);
                     if k < l {
                         Some(k)
-                    } else if l == 0 {
+                    } else if l <= self.index.first() {
                         None
                     } else {
                         Some(keyframe_at_or_before(&*self.index, l - 1, search))
@@ -423,7 +423,7 @@ impl PictureJob {
             for f in group.into_iter().rev() {
                 self.push(generation, f)?;
             }
-            if g0 == 0 {
+            if g0 <= self.index.first() {
                 return Ok(());
             }
             o = g0 - 1;
@@ -441,7 +441,7 @@ pub(crate) fn sound_thread<S: SoundRead>(mut sound: S, shared: &Shared, shape: S
     let wait = shared.sound().wait.clone();
     let mut done = None;
     loop {
-        let (reading, first, from, times) = {
+        let (reading, first, from, times, gated) = {
             let s = shared.sound();
             let s = shared
                 .sound_order
@@ -453,7 +453,7 @@ pub(crate) fn sound_thread<S: SoundRead>(mut sound: S, shared: &Shared, shape: S
             // under the lock a newer order ends the wait in
             wait.iter().for_each(ReadWait::again);
             let reading = s.reading();
-            (reading, feed.begin(reading), s.from, s.times)
+            (reading, feed.begin(reading), s.from, s.times, s.gated)
         };
         done = Some(reading);
         let Some(from) = from else { continue };
@@ -463,7 +463,7 @@ pub(crate) fn sound_thread<S: SoundRead>(mut sound: S, shared: &Shared, shape: S
             Stretch::new(channels, times, hop, samples_of(shape, settings.stretch_seek))
         });
         let read = first.saturating_mul(u64::from(times));
-        let told = wait.is_none() && reading.renewal == 0;
+        let told = wait.is_none() && !gated && reading.renewal == 0;
         let at = SoundDone { read, stretch, out: Vec::new(), works: false, told };
         let job = SoundJob { shared, feed, wait: wait.as_ref(), reading, shape, from };
         match job.serve(&mut sound, &mut buf, at) {
@@ -507,14 +507,32 @@ struct SoundDone {
     told: bool,
 }
 
+/// How an opening of the source ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SoundRan {
+    /// At the sound's end.
+    Ended,
+    /// Bytes of another PC are away.
+    Away,
+    /// At what a live extent's source held when it was opened: it holds more by now, or gets it.
+    Short,
+}
+
+/// Chunks of silence given where a live extent's source has no sound, before it is opened again.
+const SILENT_CHUNKS: u32 = 8;
+
 impl SoundJob<'_> {
     /// Feeds the sound to its end. Where bytes of another PC ended a read, it reads on from the sample after the last one
-    /// once some came.
+    /// once some came; where a live extent's source ended, once the extent went on.
     fn serve<S: SoundRead>(&self, sound: &mut S, buf: &mut [f32], mut at: SoundDone) -> Result<(), Halt> {
         // what an earlier order missed is not this one's
         has_missed(self.wait);
-        while !read_in(self.wait, || self.run(sound, buf, &mut at))? {
-            self.stall()?;
+        loop {
+            match read_in(self.wait, || self.run(sound, buf, &mut at))? {
+                SoundRan::Ended => break,
+                SoundRan::Away => self.stall()?,
+                SoundRan::Short => {}
+            }
         }
         if let Some(s) = &mut at.stretch {
             at.out.clear();
@@ -526,18 +544,21 @@ impl SoundJob<'_> {
         Ok(())
     }
 
-    /// Reads on from where `at` is: whether to the sound's end, or a live extent's end; false where bytes are away.
-    fn run<S: SoundRead>(&self, sound: &mut S, buf: &mut [f32], at: &mut SoundDone) -> Result<bool, Halt> {
+    /// Reads on from where `at` is until the source ends or lacks bytes.
+    fn run<S: SoundRead>(&self, sound: &mut S, buf: &mut [f32], at: &mut SoundDone) -> Result<SoundRan, Halt> {
         let Self { shared, feed, reading, shape, .. } = *self;
         let channels = usize::from(shape.channels.get());
         let start = i64::try_from(at.read).ok().and_then(|read| shape.tick_of(self.from, read));
         let Some(span) = start.and_then(|start| TickSpan::new(start, OPEN_END.max(start))) else {
-            return Ok(true);
+            return Ok(SoundRan::Ended);
         };
+        // opened once there is something to read: a source of a stream sees what it held when it was opened
+        room_before_edge(shared, feed, reading, (shape, self.from, at.read))?;
         let mut stream = match sound.sound(span, shape).map_err(cause) {
-            Err(_) if has_missed(self.wait) => return Ok(false),
+            Err(_) if has_missed(self.wait) => return Ok(SoundRan::Away),
             opened => opened?,
         };
+        let mut gave = false;
         loop {
             let room = room_before_edge(shared, feed, reading, (shape, self.from, at.read))?;
             let room = room.map_or(usize::MAX, |r| usize::try_from(r).unwrap_or(usize::MAX).saturating_mul(channels));
@@ -548,7 +569,7 @@ impl SoundJob<'_> {
             logweaver_marks::end_span!(span, samples = got.as_ref().map_or(0, |n| (n / channels) as u64));
             // also a read that went on without the bytes: its samples are read again
             if has_missed(self.wait) {
-                return Ok(false);
+                return Ok(SoundRan::Away);
             }
             let n = got?;
             if !at.works {
@@ -556,29 +577,56 @@ impl SoundJob<'_> {
                 shared.sound_works();
             }
             let Some(values) = buf.get(..n).filter(|v| !v.is_empty()) else {
-                return Ok(true);
-            };
-            at.read += (n / channels) as u64;
-            let values = match &mut at.stretch {
-                Some(s) => {
-                    at.out.clear();
-                    s.push(values, &mut at.out);
-                    &at.out[..]
+                if !shared.sound().live {
+                    return Ok(SoundRan::Ended);
                 }
-                None => values,
+                if !gave {
+                    self.silence(buf, at)?;
+                }
+                return Ok(SoundRan::Short);
             };
-            if !values.is_empty() && !feed.push(reading, values) {
-                return Err(Halt::Stale);
-            }
-            if self.wait.is_some() {
-                shared.sound().stalled = false;
-            }
-            // play that stands for the sound goes on at the host's next frame
-            if !at.told && feed.is_half_full(reading.generation) {
-                at.told = true;
-                shared.repaint();
-            }
+            gave = true;
+            self.give(values, at)?;
         }
+    }
+
+    /// Gives [SILENT_CHUNKS] of silence for a stretch a live extent's source has no sound for, up to the extent's end.
+    fn silence(&self, buf: &mut [f32], at: &mut SoundDone) -> Result<(), Halt> {
+        let channels = usize::from(self.shape.channels.get());
+        buf.fill(0.0);
+        for _ in 0..SILENT_CHUNKS {
+            let room = room_before_edge(self.shared, self.feed, self.reading, (self.shape, self.from, at.read))?;
+            let room = room.map_or(usize::MAX, |r| usize::try_from(r).unwrap_or(usize::MAX).saturating_mul(channels));
+            let (silent, _) = buf.split_at(room.min(buf.len()));
+            self.give(silent, at)?;
+        }
+        Ok(())
+    }
+
+    /// Feeds `values`, the samples of the source after those read so far.
+    fn give(&self, values: &[f32], at: &mut SoundDone) -> Result<(), Halt> {
+        let Self { shared, feed, reading, shape, .. } = *self;
+        at.read += (values.len() / usize::from(shape.channels.get())) as u64;
+        let values = match &mut at.stretch {
+            Some(s) => {
+                at.out.clear();
+                s.push(values, &mut at.out);
+                &at.out[..]
+            }
+            None => values,
+        };
+        if !values.is_empty() && !feed.push(reading, values) {
+            return Err(Halt::Stale);
+        }
+        if self.wait.is_some() {
+            shared.sound().stalled = false;
+        }
+        // play that stands for the sound goes on at the host's next frame
+        if !at.told && feed.is_half_full(reading.generation) {
+            at.told = true;
+            shared.repaint();
+        }
+        Ok(())
     }
 
     /// Waits until bytes of another PC came, or [RETRY_AFTER], the order said to be short of them meanwhile.
@@ -802,5 +850,6 @@ const OPEN_END: Tick = Tick(i64::MAX / 2);
 
 /// The tick after the last frame the index holds now; an index that grows moves it on.
 fn end_of(index: &dyn FrameIndex) -> Tick {
-    extent_of(index).map_or(Tick(i64::MIN), |e| e.end())
+    let last = index.len().checked_sub(1).and_then(|last| index.frame(last));
+    last.map_or(Tick(i64::MIN), |f| f.span.end())
 }

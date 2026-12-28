@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use eventfull_core::{EventsDef, TrackId};
 use eventfull_store::{
-    ChainReader, ChunkCache, EventItem, MEMORY_BYTES_MIN, MemoryBound, OPEN_FILES_MAX, OpenFiles, ReadMode, SeriesChain, Store,
-    StoreOptions, StoreWriter, TrackSnapshot, default_codec,
+    ChainReader, ChunkCache, EventItem, MEMORY_BYTES_MIN, MemoryBound, OPEN_FILES_MAX, OpenFiles, ReadMode, SealedChunk, SeriesChain,
+    Store, StoreError, StoreOptions, StoreWriter, TrackSnapshot, default_codec,
 };
 use eventfull_time::{Tick, TickSpan};
 use ww_tape::{Element, Ends, KeyedItem, SyncPolicy};
@@ -36,7 +36,12 @@ const LONG: u64 = 40;
 
 /// A run in a store in memory bounded at [BOUND].
 fn begin() -> (Store, Written) {
-    let store = Store::memory(StoreOptions::deterministic(), MemoryBound::dropping(BOUND)).expect("a memory store");
+    begin_at(BOUND)
+}
+
+/// A run in a store in memory bounded at `bound`.
+fn begin_at(bound: u64) -> (Store, Written) {
+    let store = Store::memory(StoreOptions::deterministic(), MemoryBound::dropping(bound)).expect("a memory store");
     let mut o = eventfull_store::RunOptions::deterministic();
     o.sync = SyncPolicy::None;
     let mut w = W::new(store.begin_run(&common::run_record(61), o).expect("begin"));
@@ -450,4 +455,69 @@ fn many_state_tracks_are_counted_and_dropped_from_the_bound_on() {
         dropped = held.dropped_pieces;
     }
     assert!(dropped > 10, "{dropped} pieces dropped");
+}
+
+/// 512 bytes that no codec makes smaller, their own for each `i`.
+fn noise(i: i64) -> Vec<u8> {
+    let mut x = i.cast_unsigned().wrapping_add(1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let words = std::iter::repeat_with(move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x.to_le_bytes()
+    });
+    words.take(64).flatten().collect()
+}
+
+/// What is before a tick goes in whole pieces, the numbers of the rest stay, and nothing goes twice or past an item of the
+/// run at the tick or after it.
+#[test]
+fn what_is_before_a_tick_goes_on_request() {
+    let (store, mut w) = begin_at(64 * BOUND);
+    w.add_events_track(&common::track(1, 1, "ev", "a", EventsDef::INSTANTS)).expect("track");
+    let id = eventfull_store::describe::track_def_id(&common::track(1, 1, "ev", "a", EventsDef::INSTANTS));
+    for i in 0..8000 {
+        w.push(1, tick(i), tick(i), 0, &noise(i)).expect("push");
+    }
+    let whole = seen(&w, id);
+    assert_eq!(whole.dropped(), None, "the bound has room");
+    store.drop_before(w.id(), tick(5000)).expect("dropped");
+    let t = seen(&w, id);
+    let first = t.dropped().expect("some went").items.end;
+    let piece = whole.sealed.iter().next().expect("a chunk").count;
+    assert!((1..=5000).contains(&first), "{first} went, none from the tick on; a chunk holds {piece}");
+    assert_eq!(t.len(), 8000, "every item is counted, held or dropped");
+    store.drop_before(w.id(), tick(5000)).expect("nothing more");
+    assert_eq!(seen(&w, id).dropped().map(|d| d.items.end), Some(first));
+    let other = eventfull_core::RunId { nonce: w.id().nonce + 1, ..w.id() };
+    store.drop_before(other, tick(8000)).expect("another run");
+    assert_eq!(
+        seen(&w, id).dropped().map(|d| d.items.end),
+        Some(first),
+        "another run's drop takes nothing of this one"
+    );
+}
+
+/// A chunk read before its piece went is read on; one read after says that it is not held.
+#[test]
+fn a_chunk_taken_outlives_its_piece() {
+    let (store, mut w) = begin_at(64 * BOUND);
+    w.add_events_track(&common::track(1, 1, "ev", "a", EventsDef::INSTANTS)).expect("track");
+    let (id, cache) = (
+        eventfull_store::describe::track_def_id(&common::track(1, 1, "ev", "a", EventsDef::INSTANTS)),
+        cache(),
+    );
+    for i in 0..8000 {
+        w.push(1, tick(i), tick(i), 0, &noise(i)).expect("push");
+    }
+    let sealed = seen(&w, id).sealed;
+    let place = sealed.iter().next().expect("a chunk").clone();
+    let chunk = SealedChunk::read(&cache, id, &place).expect("held");
+    let bytes = chunk.item(3).expect("its fourth item");
+    assert_eq!((chunk.starts()[3], &bytes[..]), (tick(3).0, &noise(3)[..]));
+    assert!(chunk.item(place.count as usize).is_none(), "past its last");
+    store.drop_before(w.id(), tick(7000)).expect("dropped");
+    assert_eq!(&bytes[..], &noise(3)[..], "held apart");
+    let gone = SealedChunk::read(&cache, id, &place);
+    assert!(matches!(gone, Err(StoreError::NoLongerHeld { .. })), "{gone:?}");
 }

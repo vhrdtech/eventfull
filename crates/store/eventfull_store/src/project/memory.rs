@@ -500,13 +500,29 @@ impl Ring {
     /// Drop the oldest finished pieces while the pieces hold more than `limit`; the one being written stays, and those
     /// from the first the paths need on.
     fn trim_to(&mut self, limit: u64) -> Result<(), StoreError> {
+        self.drop_front(|held, _| held > limit)
+    }
+
+    /// Drop the oldest finished pieces whose items all belong to run `run` and start before `tick`, up to the first that
+    /// holds another; pieces of no item among them go too. Nothing of a project kept whole.
+    pub(crate) fn drop_before(&mut self, run: RunId, tick: i64) -> Result<(), StoreError> {
+        if self.when_full != WhenFull::DropOldest {
+            return Ok(());
+        }
+        self.drop_front(|_, starts| starts.is_none_or(|s| s.iter().all(|((r, _), p)| *r == run && p.last < tick)))
+    }
+
+    /// Drop the oldest finished pieces while `goes` says so of the bytes held and of what the oldest piece holds; the one
+    /// being written stays, and those from the first the paths need on.
+    fn drop_front(&mut self, goes: impl Fn(u64, Option<&Starts>) -> bool) -> Result<(), StoreError> {
         let (keys, sizes) = self.sizes()?;
         let mut held: u64 = sizes.iter().sum();
         let mut first = None;
         let mut dropped = Starts::new();
         let needed = self.needed_from().map(|(seq, ..)| seq);
         for (k, size) in keys.iter().zip(&sizes).take(keys.len().saturating_sub(1)) {
-            if held <= limit || needed.is_some_and(|from| *k >= from) {
+            let starts = self.starts.iter().find(|(seq, _)| seq == k).map(|(_, s)| s);
+            if !goes(held, starts) || needed.is_some_and(|from| *k >= from) {
                 break;
             }
             if self.tapes.memory.remove(k).map_err(mem_err("dropping a piece"))? {

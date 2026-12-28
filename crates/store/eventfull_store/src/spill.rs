@@ -5,6 +5,9 @@
 
 use std::path::{Path, PathBuf};
 
+use eventfull_core::RunId;
+use eventfull_time::Tick;
+
 use crate::error::{Refused, StoreError};
 use crate::store::Store;
 
@@ -60,6 +63,19 @@ impl Store {
         let project = self.inner.project.inner();
         let ring = project.ring()?;
         Some(ring.held())
+    }
+
+    /// Drop what the oldest pieces of a memory store hold of run `run` before `tick`, whatever room its bound leaves: a run
+    /// that keeps the last minutes of a stream. Whole pieces go, so a little before `tick` may stay; a piece with an item
+    /// of another run, or of this one from `tick` on, stops it. What went is told as what the bound drops
+    /// ([Store::evicted]). Nothing goes from a store that keeps every piece, or of a file or a folder.
+    pub fn drop_before(&self, run: RunId, tick: Tick) -> Result<(), StoreError> {
+        let project = self.inner.project.inner();
+        let Some(dropped) = project.ring().map(|mut ring| ring.drop_before(run, tick.0)) else {
+            return Ok(());
+        };
+        dropped?;
+        project.write_evicted()
     }
 
     /// Whether the store drops its oldest pieces at its bound now: until it is spilled. What a path keeps there takes the

@@ -66,6 +66,11 @@ impl PacketTrackError {
     pub fn is_away(&self) -> bool {
         matches!(self, Self::Store(e) if e.is_away())
     }
+
+    /// Whether a store in memory dropped what was read, past its bound: a look at the store again tells what it holds.
+    pub fn is_dropped(&self) -> bool {
+        matches!(self, Self::Store(StoreError::NoLongerHeld { .. }))
+    }
 }
 
 impl fmt::Display for PacketTrackError {
