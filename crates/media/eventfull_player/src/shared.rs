@@ -12,7 +12,7 @@ use logweaver_marks::{AsyncSpan, Pulled};
 
 use crate::audio::{Gate, SoundFeed};
 use crate::away::Away;
-use crate::readers::samples_before;
+use crate::readers::{samples_before, samples_within};
 use crate::renew::Reading;
 
 /// A picture of the video with its place: what the frame view shows.
@@ -172,6 +172,8 @@ pub(crate) struct SoundOrder {
     /// The renewal of its sound asked last, 0 for the order as given.
     pub(crate) renewal: u64,
     pub(crate) from: Option<Tick>,
+    /// The feed of the device that plays it; none while there is no device.
+    pub(crate) feed: Option<SoundFeed>,
     /// How many times real time the sound plays, forward.
     pub(crate) times: u8,
     /// The live extent's end: the reader reads the source up to it and waits there for it to move on. None while the
@@ -231,7 +233,6 @@ pub(crate) struct Shared {
     pub(crate) sound_order: Condvar,
     pub(crate) thumbs: Mutex<Thumbs>,
     pub(crate) thumb_asked: Condvar,
-    pub(crate) feed: Option<SoundFeed>,
     /// The sound was renewed and no source has given sound since: once one does, the sound reader's fault is over.
     pub(crate) sound_retried: AtomicBool,
     /// The playhead as the player last read its clock: a reader behind it skips ahead.
@@ -269,6 +270,7 @@ impl Shared {
                 generation: 0,
                 renewal: 0,
                 from: None,
+                feed,
                 times: 1,
                 edge: None,
                 live: false,
@@ -286,7 +288,6 @@ impl Shared {
                 stopped: false,
             }),
             thumb_asked: Condvar::new(),
-            feed,
             sound_retried: AtomicBool::new(false),
             playhead: AtomicI64::new(0),
             repaint,
@@ -299,7 +300,7 @@ impl Shared {
         let (pictures, sound, thumbs) = (Arc::clone(shared), Arc::clone(shared), Arc::clone(shared));
         [
             logweaver_marks::pull("player.queue.pictures", move || gauge(pictures.pictures().queue.len())),
-            logweaver_marks::pull("player.queue.sound", move || gauge(sound.feed.as_ref().map_or(0, |f| f.available()))),
+            logweaver_marks::pull("player.queue.sound", move || gauge(sound.feed().map_or(0, |f| f.available()))),
             logweaver_marks::pull("player.queue.thumbs", move || gauge(thumbs.thumbs().requests.len())),
         ]
     }
@@ -310,6 +311,11 @@ impl Shared {
 
     pub(crate) fn sound(&self) -> MutexGuard<'_, SoundOrder> {
         self.sound.lock().expect("the sound order's lock is not poisoned")
+    }
+
+    /// The feed of the sound device; none without one.
+    pub(crate) fn feed(&self) -> Option<SoundFeed> {
+        self.sound().feed.clone()
     }
 
     pub(crate) fn thumbs(&self) -> MutexGuard<'_, Thumbs> {
@@ -364,7 +370,7 @@ impl Shared {
         s.from = from;
         s.times = times;
         s.gated = gate == Gate::Shut;
-        if let Some(feed) = &self.feed {
+        if let Some(feed) = &s.feed {
             feed.restart(generation, from.is_some(), gate, s.samples_to_edge(feed.shape()));
         }
         s.stalled = false;
@@ -376,11 +382,32 @@ impl Shared {
         generation
     }
 
+    /// Gives the sound reader the feed of another device, with no sound ordered: what it reads for the old one ends.
+    pub(crate) fn give_feed(&self, feed: SoundFeed) {
+        let old = self.sound().feed.replace(feed);
+        if let Some(old) = old {
+            old.stop();
+        }
+        self.order_sound(None, 1, Gate::Open);
+    }
+
+    /// Drops the sound before `next` of the order of `generation`, kept from the device by a shut gate, as far as the feed
+    /// holds it: the tick of the first sample left. None after another order.
+    pub(crate) fn pass_sound(&self, generation: u64, next: Tick) -> Option<Tick> {
+        let mut s = self.sound();
+        let (from, feed) = (s.from.filter(|_| s.generation == generation)?, s.feed.clone()?);
+        let times = u64::from(s.times.max(1));
+        let passed = feed.pass(generation, samples_within(feed.shape(), from, next) / times);
+        let left = i64::try_from(passed.saturating_mul(times)).ok()?;
+        s.from = feed.shape().tick_of(from, left);
+        s.from
+    }
+
     /// Asks the sound reader to open its source anew for the order of `generation`, once it is done with a renewal it
     /// reads; it waits for neither the reader nor the device.
     pub(crate) fn renew_sound(&self, generation: u64) {
-        let Some(feed) = &self.feed else { return };
         let mut s = self.sound();
+        let Some(feed) = s.feed.clone() else { return };
         if s.generation != generation || s.from.is_none() {
             return;
         }
@@ -414,7 +441,7 @@ impl Shared {
         }
         s.edge = edge;
         // under the order's lock, before the reader looks at the new end: a device waiting for the reader waits on
-        if let Some(feed) = &self.feed {
+        if let Some(feed) = &s.feed {
             feed.edge_moved(s.samples_to_edge(feed.shape()));
         }
         drop(s);
@@ -436,9 +463,10 @@ impl Shared {
         let mut s = self.sound();
         s.stopped = true;
         s.wait.iter().for_each(ReadWait::end);
+        let feed = s.feed.clone();
         drop(s);
         self.sound_order.notify_all();
-        if let Some(feed) = &self.feed {
+        if let Some(feed) = feed {
             feed.stop();
         }
         let mut t = self.thumbs();

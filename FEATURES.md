@@ -2530,7 +2530,7 @@ checked against the code on 3 Dec 2026.
 - 🚧 **TL-104 media-player**
   - `eventfull_player`: plays any `VideoRead` and `SoundRead` on reader threads, clocked by the sound heard; seek,
     scrub, J/K/L; sound at every forward speed (TL-154).
-  - Where: `crates/media/eventfull_player/src/` (`player.rs`, `readers.rs`, `audio.rs`, `frames.rs`).
+  - Where: `crates/media/eventfull_player/src/` (`player/mod.rs`, `readers.rs`, `audio.rs`, `frames.rs`).
   - `Player::drive` takes in the view's linked context first: a cursor put in another view while playing is a seek.
   - `Player::renew_sound` opens the sound's source anew while it plays, for a host whose mix changed or whose take begins.
     The old sound plays on until the new one is ready and crosses over in `PlayerSettings::renew_fade`; the playhead goes on.
@@ -2578,7 +2578,7 @@ checked against the code on 3 Dec 2026.
     `ffmpeg.seek`, `ffmpeg.index.scan` (`frames` added a step).
   - Gauges: `player.queue.pictures`, `player.queue.sound` (samples), `player.queue.thumbs`.
   - Decode spans are at level `debug`, the rest at `info`. TL-382 shows them live.
-  - Where: `eventfull_player/src/` (`readers.rs`, `shared.rs`, `player.rs`), `eventfull_ffmpeg/src/` (`source.rs`,
+  - Where: `eventfull_player/src/` (`readers.rs`, `shared.rs`, `player/mod.rs`), `eventfull_ffmpeg/src/` (`source.rs`,
     `index.rs`).
   - Tested: `eventfull_player` `tests/it/marks.rs`.
 - 🚧 **TL-381 ui-marks**
@@ -2651,7 +2651,7 @@ checked against the code on 3 Dec 2026.
     `ticks_are_whole_pixels_at_every_zoom`.
 - ✅ **TL-118 one-sound-clock-record**
   - The player's clock on a sound device is the sound heard (`AudioOut::heard`, `Heard`), per feed generation.
-  - Where: `eventfull_player/src/audio.rs`, `src/player.rs`.
+  - Where: `eventfull_player/src/audio.rs`, `src/player/mod.rs`.
   - Tested: `eventfull_player/tests/it/play.rs` `a_device_clock_that_steps_back_or_stalls_holds_the_playhead`;
     `eventfull_audio_out/src/position.rs`.
 - ✅ **TL-119 window-pointer-input**
@@ -2685,7 +2685,7 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_ffmpeg/tests/it/broken.rs`.
 - 🐛 **TL-122 player-before-first-frame**
   - `Player::on_screen` shows no frame at tick 0 of an MPEG-TS file whose sound starts before its first picture.
-  - Where: `eventfull_player/src/player.rs`.
+  - Where: `eventfull_player/src/player/mod.rs`.
   - Bug: a `.ts` recording whose sound leads by 21 ms, seen in `eventfull_player/tests/it/synth.rs`. No ignored test.
 - ✅ **TL-123 mux-from-packets**
   - `PacketMux` writes a container from `StreamParams` and held packets, by reference; `PacketMux::copy` copies a span.
@@ -2722,7 +2722,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-129 player-fast-video**
   - Above 2x the player shows every frame of a `FastVideo` proxy, on its own reader thread
     (`PlayerSettings::fast_above`).
-  - Where: `eventfull_player/src/player.rs`, `src/readers.rs`, `src/shared.rs`.
+  - Where: `eventfull_player/src/player/mod.rs`, `src/readers.rs`, `src/shared.rs`.
   - Tested: `eventfull_player/tests/it/fast.rs`.
 - 🚧 **TL-130 picture-lane-keys**
   - `PictureLane` never reads on the UI thread: `FrameIndex`'s `poll_` calls answer from memory; it tiles by keys.
@@ -3020,7 +3020,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-154 speed-sound**
   - Forward play above real time plays the sound at its own pitch: WSOLA in pure Rust, 40 ms frames, a 10 ms seek.
   - The sound clock counts the samples heard times the speed, so the picture keeps to the sound; backward has none.
-  - Where: `eventfull_player/src/stretch.rs`, `readers.rs`, `player.rs`; `PlayerSettings::stretch_frame_ms`,
+  - Where: `eventfull_player/src/stretch.rs`, `readers.rs`, `player/mod.rs`; `PlayerSettings::stretch_frame_ms`,
     `stretch_seek_ms`.
   - Tested: `stretch.rs` unit tests (period, level, channels, chunking); `tests/it/play.rs`
     `sound_faster_than_real_time_is_heard_at_the_clock`,
@@ -3028,7 +3028,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-376 wait-without-a-click**
   - Play that waits at a live extent's end lets the last sample die away over 5 ms, and comes back over 5 ms.
   - The fades are no sound heard: the playhead stands. A loop's end and a pause at a stretch's end have none.
-  - Where: `eventfull_player/src/audio.rs` (`Smooth`), `player.rs` (`tell_edge`); `PlayerSettings::hole_fade`.
+  - Where: `eventfull_player/src/audio.rs` (`Smooth`), `player/mod.rs` (`tell_edge`); `PlayerSettings::hole_fade`.
   - Tested: `eventfull_player/tests/it/live.rs`
     `a_wait_at_the_live_edge_dies_away_and_comes_back_without_a_step`.
 - ✅ **TL-384 live-stream-in-memory**
@@ -3044,9 +3044,17 @@ checked against the code on 3 Dec 2026.
   - Measured, 1080p50 H.264 and AAC at 7 Mbit/s (bench `live-stream`): the first picture 80 ms after a segment of 4 s came,
     36 ms of it to take the segment in. Taking in costs 0.9 % of a core, play on VA-API 8 %, in software 24 to 45 %.
     10 minutes held (512 MiB) take 551 MiB of memory after 6 h of stream (CORE-256).
-  - Where: `eventfull_packets/src/live/`, `src/read.rs` (`HeldBytes`), `src/source.rs`; `eventfull_player/src/player.rs`,
+  - Where: `eventfull_packets/src/live/`, `src/read.rs` (`HeldBytes`), `src/source.rs`; `eventfull_player/src/player/mod.rs`,
     `readers.rs`.
   - Tested: `eventfull_packets/tests/it/live.rs`; `eventfull_player/tests/it/live_stream.rs`, on VA-API where a GPU opens.
+- ✅ **TL-385 lost-sound-device**
+  - `Player::reopen_with` opens a lost sound device again, or one that was not there at the start: of any rate and channels.
+  - The picture goes on by the wall clock; the new device's sound joins at the playhead, which neither jumps nor stops.
+  - A device that stops without a fault holds the picture for `PlayerSettings::device_stall` (0.2 s) at most; tries come each
+    `device_retry` (1 s). `eventfull_audio_out::opener` opens the PC's device; the gallery's Media page uses it.
+  - Where: `eventfull_player/src/player/device.rs`, `eventfull_audio_out/src/device.rs`.
+  - Tested: `eventfull_player/tests/it/reopen.rs` on a fake device; `eventfull_audio_out/tests/it/lost.rs` on a private PipeWire
+    server whose sink is removed and made again (skipped without WirePlumber).
 - 🚧 **TL-379 player-over-another-pc**
   - `Player::over` takes the files its sources read. Over another PC the readers wait for bytes on their own threads.
   - Play goes on through what is here. Where a reader runs short the playhead stands and the sound dies away.
@@ -3054,13 +3062,13 @@ checked against the code on 3 Dec 2026.
   - A seek, a pause and a drop end a read that waits. A read that lacked bytes is no fault.
   - `Player::waiting` says `NotHere` or `Link`; `Player::drive` passes it to the transport, whose bar says it beside the keys.
   - Missing: the first compile and test run.
-  - Where: `eventfull_player/src/away.rs`, `player.rs` (`Held`), `readers.rs`, `audio.rs` (`Gate`); `eventfull_timeline/src/window/transport.rs`.
+  - Where: `eventfull_player/src/away.rs`, `player/mod.rs` (`Held`), `readers.rs`, `audio.rs` (`Gate`); `eventfull_timeline/src/window/transport.rs`.
   - Tested: `eventfull_player/tests/it/remote.rs`; kittest `eventfull_timeline/tests/ui/transport.rs`
     `the_bar_says_what_the_hosts_player_waits_for`.
 - ✅ **TL-190 play-from-the-press**
   - Play on the sound moves the playhead on the wall clock from the press and joins the sound heard without a step.
   - The sound starts the device's latency ahead (`AudioOut::latency`, `Player::latency`); a gap closes at 10 %.
-  - Where: `eventfull_player/src/player.rs` (`Join`, `joined`), `src/fake.rs` (`PacedAudioOut`, `DevicePace`);
+  - Where: `eventfull_player/src/player/mod.rs` (`Join`, `joined`), `src/fake.rs` (`PacedAudioOut`, `DevicePace`);
     `eventfull_audio_out/src/position.rs` (`latency_s`).
   - Tested: `eventfull_player/tests/it/join.rs`; `eventfull_audio_out/tests/it/device.rs` on the desk's PipeWire
     device: the clock keeps within 0.5 ms of the wall after a pause.
@@ -3709,7 +3717,7 @@ checked against the code on 3 Dec 2026.
     run, over the extent the host's `ExtentSource` gives: a run's span.
   - A live extent (a run being written, its end at `Store::covered`) grows: the sound reader reads up to its end and
     waits there, play stands at the end without pausing and goes on as it moves. A closed run's end pauses play.
-  - Where: `eventfull_player/src/extent.rs`, `no_video.rs`, `player.rs` (`Reach`), `readers.rs` (`room_before_edge`),
+  - Where: `eventfull_player/src/extent.rs`, `no_video.rs`, `player/mod.rs` (`Reach`), `readers.rs` (`room_before_edge`),
     `shared.rs` (`set_edge`), `audio.rs` (`at_edge`).
   - Tested: `eventfull_player` `tests/it/live.rs`
     (`sound_only_play_stands_at_the_live_edge_and_goes_on_as_the_run_grows`,
@@ -4100,7 +4108,7 @@ checked against the code on 3 Dec 2026.
     `ViewState::set_lane_edges`). A button is off only while no click on it goes anywhere. Past
     `LaneEdges::STRETCHES_MAX` stretches it goes by all lanes together.
   - A host's player stops at the same tick: `Player::set_until`, which `Player::drive` sets from the view.
-  - Where: `eventfull_view/src/stretches.rs`, `state/stretches.rs`; `eventfull_player/src/player.rs`;
+  - Where: `eventfull_view/src/stretches.rs`, `state/stretches.rs`; `eventfull_player/src/player/mod.rs`;
     `eventfull_timeline/src/widget/quiet.rs`, `widget/transport.rs`, `window/transport.rs`.
   - Tested: `eventfull_view/tests/it/transport.rs`, the unit tests of `stretches.rs`; `eventfull_player/tests/it/play.rs`
     (`the_player_stops_at_the_end_of_a_views_stretch`); `eventfull_timeline/tests/ui/transport.rs`

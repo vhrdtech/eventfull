@@ -12,6 +12,8 @@
 //! - The clock: while sound plays, the samples the [AudioOut] device took from the feed minus its latency, the
 //!   sample heard by now times the speed; without sound (none, muted, a failed device, backward) the wall clock times
 //!   the speed.
+//! - A sound device that is lost, or not there at the start, is opened again ([Player::reopen_with]): the picture goes on by
+//!   the wall clock, and the sound of the new device, of whatever rate and channels, joins it at the playhead.
 //! - [Player::seek] and [Player::scrub] start a new generation: both queues empty and the readers drop what they
 //!   were decoding. A seek shows the frame at its tick exactly. A scrub while paused shows a preview at once: the fast
 //!   video's picture where it covers the tick, else the keyframe before it. The exact frame decodes once the playhead
@@ -65,12 +67,12 @@ pub use fake::{DevicePace, FAKE_KEPT_VALUES_MAX, FakeAudioOut, PacedAudioOut};
 pub use frames::PlayerFrames;
 pub use index::fixed_rate_of;
 pub use no_video::NoVideo;
-pub use player::{FastVideo, Player, PlayerError, PlayerInput, VideoInput};
+pub use player::{FastVideo, OpenAudio, Player, PlayerError, PlayerInput, VideoInput};
 pub use renew::{RenewalState, Renewed};
 pub use settings::{
-    FAST_ABOVE, FRONT_MARGIN, HOLE_FADE, KEYFRAME_SEARCH_FRAMES_MAX, LIVE_REFILL, PICTURES_AHEAD, PlayerSettings, RENEW_FADE,
-    REVERSE_GROUP_FRAMES_MAX, REVERSE_GROUP_FRAMES_MIN, SCRUB_SETTLE, SOUND_AHEAD, SOUND_CHUNK_SAMPLES, STRETCH_FRAME, STRETCH_SEEK,
-    THUMB_REQUESTS_MAX, THUMBS_KEPT_MAX,
+    DEVICE_RETRY, DEVICE_STALL, FAST_ABOVE, FRONT_MARGIN, HOLE_FADE, KEYFRAME_SEARCH_FRAMES_MAX, LIVE_REFILL, PICTURES_AHEAD,
+    PlayerSettings, RENEW_FADE, REVERSE_GROUP_FRAMES_MAX, REVERSE_GROUP_FRAMES_MIN, SCRUB_SETTLE, SOUND_AHEAD, SOUND_CHUNK_SAMPLES,
+    STRETCH_FRAME, STRETCH_SEEK, THUMB_REQUESTS_MAX, THUMBS_KEPT_MAX,
 };
 pub use shared::{OnScreen, ReaderFault, ReaderKind, Repaint};
 

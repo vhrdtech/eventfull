@@ -208,6 +208,8 @@ impl VideoRead for Video {
 pub struct Sound {
     pub info: AudioInfo,
     pub log: Log,
+    /// Gives any rate and channels, every channel the same, as a source that resamples does; else its own only.
+    pub any_shape: bool,
 }
 
 impl Sound {
@@ -217,7 +219,7 @@ impl Sound {
             channels: NonZeroU16::new(1).expect("not 0"),
             length: Some(length),
         };
-        Self { info, log: log.clone() }
+        Self { info, log: log.clone(), any_shape: false }
     }
 }
 
@@ -246,14 +248,15 @@ impl SoundStream for Stream {
 
     fn read(&mut self, out: &mut [f32]) -> Result<usize, Refused> {
         let mut n = 0;
-        for o in out.iter_mut() {
+        let channels = usize::from(self.shape.channels.get());
+        for frame in out.chunks_exact_mut(channels) {
             let t = self.shape.tick_of(self.span.start(), self.next).ok_or(Refused)?;
             if t >= self.span.end() {
                 break;
             }
-            *o = tick_value(t);
+            frame.fill(tick_value(t));
             self.next += 1;
-            n += 1;
+            n += channels;
         }
         Ok(n)
     }
@@ -278,7 +281,7 @@ impl SoundRead for Sound {
     }
 
     fn sound(&mut self, span: TickSpan, shape: SoundShape) -> Result<Stream, Refused> {
-        if shape != self.info.shape() {
+        if shape != self.info.shape() && !self.any_shape {
             return Err(Refused);
         }
         Ok(Stream { span, shape, next: 0 })

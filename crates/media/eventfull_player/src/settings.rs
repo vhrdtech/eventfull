@@ -53,6 +53,14 @@ pub const LIVE_REFILL: Millis<u32> = Millis::new(0);
 /// held: at the very first tick the next drop would overtake it at once.
 pub const FRONT_MARGIN: Millis<u32> = Millis::new(10_000);
 
+/// How long after a try to open a lost sound device the next one comes ([Player::reopen_with](crate::Player::reopen_with)).
+pub const DEVICE_RETRY: Millis<u32> = Millis::new(1_000);
+
+/// How long play waits for a silent sound device before it goes on by the wall clock, where the device may be opened again.
+///
+/// A removed output stops first and says so seconds later. It is longer than the periods sound servers ask for.
+pub const DEVICE_STALL: Millis<u32> = Millis::new(200);
+
 /// The player's limits, each defaulting to its constant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlayerSettings {
@@ -89,6 +97,10 @@ pub struct PlayerSettings {
     pub live_refill: Millis<u32>,
     /// [FRONT_MARGIN].
     pub front_margin: Millis<u32>,
+    /// [DEVICE_RETRY].
+    pub device_retry: Millis<u32>,
+    /// [DEVICE_STALL].
+    pub device_stall: Millis<u32>,
 }
 
 impl Default for PlayerSettings {
@@ -110,6 +122,8 @@ impl Default for PlayerSettings {
             renew_fade: RENEW_FADE,
             live_refill: LIVE_REFILL,
             front_margin: FRONT_MARGIN,
+            device_retry: DEVICE_RETRY,
+            device_stall: DEVICE_STALL,
         }
     }
 }

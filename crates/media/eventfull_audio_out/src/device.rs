@@ -10,7 +10,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{
     BufferSize, Device, ErrorKind, FromSample, OutputCallbackInfo, SampleFormat, SizedSample, Stream, StreamConfig, SupportedBufferSize,
 };
-use eventfull_player::{AudioFault, AudioOut, Heard, SoundFeed};
+use eventfull_player::{AudioFault, AudioOut, Heard, OpenAudio, SoundFeed};
 use eventfull_sound::SoundShape;
 use eventfull_time::FloatSecs;
 
@@ -88,6 +88,8 @@ pub enum OpenError {
     Spawn(std::io::Error),
     /// The device did not answer within [START_WAIT_MAX].
     Timeout,
+    /// The device's thread ended without an answer: it panicked.
+    Ended,
 }
 
 impl core::fmt::Display for OpenError {
@@ -99,6 +101,7 @@ impl core::fmt::Display for OpenError {
             Self::Shape => f.write_str("the sound device reports no channels or a rate of 0"),
             Self::Spawn(_) => f.write_str("the sound device's thread could not start"),
             Self::Timeout => write!(f, "the sound device did not answer in {} s", START_WAIT_MAX.as_secs()),
+            Self::Ended => f.write_str("the sound device's thread ended"),
         }
     }
 }
@@ -108,9 +111,28 @@ impl std::error::Error for OpenError {
         match self {
             Self::Device(e) => Some(e),
             Self::Spawn(e) => Some(e),
-            Self::NoDevice | Self::Format(_) | Self::Shape | Self::Timeout => None,
+            Self::NoDevice | Self::Format(_) | Self::Shape | Self::Timeout | Self::Ended => None,
         }
     }
+}
+
+/// What the player says of a device that could not be opened, with its cause.
+impl From<OpenError> for AudioFault {
+    fn from(e: OpenError) -> Self {
+        let message = match std::error::Error::source(&e) {
+            Some(cause) => format!("{e}: {cause}"),
+            None => e.to_string(),
+        };
+        Self { message }
+    }
+}
+
+/// Opens the device `choice` names each time it is called, for [Player::reopen_with](eventfull_player::Player::reopen_with).
+///
+/// [DeviceChoice::Default] is the system's default output of that moment, whichever it is; one named by its id is waited for.
+/// A device that does not answer is waited for without a limit, so a sound system that hangs holds one thread, not one a try.
+pub fn opener(choice: DeviceChoice, settings: OutputSettings) -> OpenAudio {
+    Arc::new(move || Ok(Arc::new(CpalOut::open_within(choice.clone(), settings, None)?) as Arc<dyn AudioOut>))
 }
 
 /// The names of the system's output devices with their ids for [DeviceChoice::Id].
@@ -196,19 +218,32 @@ impl CpalOut {
     ///
     /// No such device, a device that refuses or does not answer, or a sample format this crate does not convert to.
     pub fn open(choice: DeviceChoice, settings: OutputSettings) -> Result<Self, OpenError> {
+        Self::open_within(choice, settings, Some(START_WAIT_MAX))
+    }
+
+    /// [Self::open], waiting for the device up to `wait_max`, or for as long as it takes.
+    fn open_within(choice: DeviceChoice, settings: OutputSettings, wait_max: Option<Duration>) -> Result<Self, OpenError> {
         let (reply, opened) = mpsc::sync_channel(1);
         let (commands, receive) = mpsc::sync_channel(COMMANDS_MAX);
         let thread = std::thread::Builder::new()
             .name("eventfull-audio-out".to_owned())
             .spawn(move || device_thread(&choice, settings, &reply, &receive))
             .map_err(OpenError::Spawn)?;
-        let (shape, shared) = match opened.recv_timeout(START_WAIT_MAX) {
+        let answer = match wait_max {
+            Some(wait_max) => opened.recv_timeout(wait_max),
+            None => opened.recv().map_err(RecvTimeoutError::from),
+        };
+        let (shape, shared) = match answer {
             Ok(Ok(opened)) => opened,
             Ok(Err(e)) => {
                 join(thread);
                 return Err(e);
             }
-            Err(_) => return Err(OpenError::Timeout),
+            Err(RecvTimeoutError::Timeout) => return Err(OpenError::Timeout),
+            Err(RecvTimeoutError::Disconnected) => {
+                join(thread);
+                return Err(OpenError::Ended);
+            }
         };
         Ok(Self { shape, shared, commands, thread: Mutex::new(Some(thread)) })
     }

@@ -434,14 +434,12 @@ impl PictureJob {
 /// The sound reader: fills the feed from each order's tick until the sound ends or a newer order comes.
 ///
 /// A renewal of the order's sound opens the source anew at the next sample the device takes.
-pub(crate) fn sound_thread<S: SoundRead>(mut sound: S, shared: &Shared, shape: SoundShape, settings: PlayerSettings) {
-    let Some(feed) = &shared.feed else { return };
-    let channels = usize::from(shape.channels.get());
-    let mut buf = vec![0.0; settings.sound_chunk_samples.max(1) * channels];
+pub(crate) fn sound_thread<S: SoundRead>(mut sound: S, shared: &Shared, settings: PlayerSettings) {
+    let mut buf = Vec::new();
     let wait = shared.sound().wait.clone();
     let mut done = None;
     loop {
-        let (reading, first, from, times, gated) = {
+        let (reading, given, times, gated) = {
             let s = shared.sound();
             let s = shared
                 .sound_order
@@ -453,10 +451,15 @@ pub(crate) fn sound_thread<S: SoundRead>(mut sound: S, shared: &Shared, shape: S
             // under the lock a newer order ends the wait in
             wait.iter().for_each(ReadWait::again);
             let reading = s.reading();
-            (reading, feed.begin(reading), s.from, s.times, s.gated)
+            let given = s.from.zip(s.feed.clone()).map(|(from, feed)| (from, feed.begin(reading), feed));
+            (reading, given, s.times, s.gated)
         };
         done = Some(reading);
-        let Some(from) = from else { continue };
+        // no sound, or no device to play it on
+        let Some((from, first, feed)) = given else { continue };
+        let (feed, shape) = (&feed, feed.shape());
+        let channels = usize::from(shape.channels.get());
+        buf.resize(settings.sound_chunk_samples.max(1) * channels, 0.0);
         // above real time the sound is made shorter at its own pitch; at real time it plays as read
         let stretch = (times > 1).then(|| {
             let hop = samples_of(shape, Millis::new(settings.stretch_frame.get() / 2)).max(1);
@@ -689,6 +692,12 @@ pub(crate) fn samples_before(shape: SoundShape, from: Tick, edge: Tick) -> u64 {
     let n = (ticks * i128::from(shape.rate.get())).div_euclid(i128::from(crate::TICKS_PER_SECOND));
     let whole = n * i128::from(crate::TICKS_PER_SECOND) == ticks * i128::from(shape.rate.get());
     u64::try_from(if whole { n } else { n + 1 }).unwrap_or(u64::MAX)
+}
+
+/// Whole samples from `from` to `to`: 0 where `to` is before it.
+pub(crate) fn samples_within(shape: SoundShape, from: Tick, to: Tick) -> u64 {
+    let ticks = (i128::from(to.0) - i128::from(from.0)).max(0);
+    u64::try_from(ticks * i128::from(shape.rate.get()) / i128::from(crate::TICKS_PER_SECOND)).unwrap_or(u64::MAX)
 }
 
 /// Samples of `d` at `shape`'s rate.

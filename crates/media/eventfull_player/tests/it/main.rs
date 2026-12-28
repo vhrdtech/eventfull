@@ -10,4 +10,5 @@ mod marks;
 mod play;
 mod remote;
 mod renew;
+mod reopen;
 mod synth;

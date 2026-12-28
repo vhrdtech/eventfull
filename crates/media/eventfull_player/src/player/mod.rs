@@ -15,7 +15,7 @@ use exact_units::Millis;
 use logweaver_marks::Pulled;
 
 use crate::TICKS_PER_SECOND;
-use crate::audio::{AudioFault, AudioOut, Fades, Gate, Heard, SoundFeed};
+use crate::audio::{AudioFault, AudioOut, Gate, Heard};
 use crate::away::Away;
 use crate::extent::{Extent, ExtentSource};
 use crate::frames::PlayerFrames;
@@ -26,6 +26,10 @@ use crate::readers::{PictureJob, picture_thread, sound_thread, thumbs_thread};
 use crate::renew::{RenewalState, Renewed};
 use crate::settings::PlayerSettings;
 use crate::shared::{OnScreen, Pace, PictureOrder, Pictures, ReaderFault, Repaint, Shared};
+
+mod device;
+
+pub use device::OpenAudio;
 
 /// What a player is made of: its video, its sound, its sound device, its clocks, its extent and its limits.
 ///
@@ -40,7 +44,7 @@ pub struct PlayerInput<V, S> {
     /// device's shape, read on in order from a seek. The player reads it only within the extent while the extent is
     /// live, so a source of a run being written is never asked past the run's live edge.
     pub sound: Option<S>,
-    /// The sound device; none to play without sound on the wall clock.
+    /// The sound device; none to play without sound on the wall clock, until [Player::reopen_with] opens one.
     pub out: Option<Arc<dyn AudioOut>>,
     /// The wall clock: the clock while no sound plays (paused sound, muted, backward).
     pub wall: Arc<dyn PlayClock>,
@@ -229,6 +233,12 @@ pub struct Player {
     /// Play was ordered anew and none of its frames has shown yet: the frame on screen may be another order's.
     renewed: bool,
     fault: Option<AudioFault>,
+    /// Opens a lost device again; none leaves it lost.
+    reopening: Option<device::Reopening>,
+    /// The feed's generation whose sound joins play under way on a device opened anew.
+    joining: Option<u64>,
+    /// The sound heard at the look that saw it move last.
+    moved: Option<device::Moved>,
     /// The playhead the player last put into a view.
     driven: Option<Tick>,
     /// The last scrub while paused, whose exact frame is not ordered yet.
@@ -298,22 +308,16 @@ impl Player {
             (None, None) => return Err(PlayerError::NoExtent),
         };
         let extent = reach.extent();
-        let shape = out.as_ref().map(|o| o.shape());
-        let has_sound = sound.is_some() && shape.is_some();
-        let feed = shape.filter(|_| has_sound).map(|shape| {
-            let fades = Fades {
-                hole: samples_in(shape, settings.hole_fade),
-                renew: samples_in(shape, settings.renew_fade),
-            };
-            SoundFeed::new(shape, samples_in(shape, settings.sound_ahead).max(1), fades)
-        });
+        let has_sound = sound.is_some();
+        let out = out.filter(|_| has_sound);
+        let feed = out.as_ref().map(|o| device::feed_of(o.shape(), &settings));
         let shared = Arc::new(Shared::new(feed.clone(), repaint, away));
         tell_arrivals(&shared);
         shared.set_edge(extent.live.then_some(extent.span.end()), extent.live);
         let mut player = Self {
             shared: Arc::clone(&shared),
             threads: Vec::new(),
-            out: out.filter(|_| has_sound),
+            out,
             wall,
             index: index.clone(),
             fast: None,
@@ -329,6 +333,9 @@ impl Player {
             shown: None,
             renewed: false,
             fault: None,
+            reopening: None,
+            joining: None,
+            moved: None,
             driven: None,
             settle: None,
             looped: None,
@@ -355,9 +362,9 @@ impl Player {
                 player.give_fast(fast)?;
             }
         }
-        if let (Some(sound), Some(shape)) = (sound.filter(|_| has_sound), shape) {
+        if let Some(sound) = sound {
             let sh = Arc::clone(&shared);
-            player.spawn("eventfull-player-sound", move || sound_thread(sound, &sh, shape, settings))?;
+            player.spawn("eventfull-player-sound", move || sound_thread(sound, &sh, settings))?;
         }
         if let (Some(out), Some(feed)) = (&player.out, feed)
             && let Err(fault) = out.start(feed)
@@ -454,7 +461,8 @@ impl Player {
         matches!(self.base, TimeBase::Sound { .. })
     }
 
-    /// Why the sound device stopped, once it has: the player then runs on the wall clock.
+    /// Why the sound device stopped, once it has, or why it could not be opened: the player then runs on the wall clock. None
+    /// again once a device was opened in its place ([Player::reopen_with]).
     pub fn sound_fault(&self) -> Option<&AudioFault> {
         self.fault.as_ref()
     }
@@ -483,7 +491,7 @@ impl Player {
 
     /// Whether sound plays at `speed` now: forward at any speed, never backward.
     fn sound_plays(&self, speed: Speed) -> bool {
-        self.has_sound && !self.muted && self.fault.is_none() && !speed.is_reverse()
+        self.out.is_some() && !self.muted && self.fault.is_none() && !speed.is_reverse()
     }
 
     /// Plays at `speed` from the playhead: forward on the sound device's clock, the sound at its own pitch at any speed
@@ -744,7 +752,7 @@ impl Player {
         let TimeBase::Sound { generation, .. } = self.base else {
             return None;
         };
-        self.shared.feed.as_ref()?.renewal(generation)
+        self.shared.feed()?.renewal(generation)
     }
 
     /// Waits until no renewal of the sound is under way or `timeout` passes: whether none is. For tests and offline renders
@@ -754,7 +762,7 @@ impl Player {
     ///
     /// A thread panicked while it held the sound feed.
     pub fn wait_renewed(&self, timeout: Duration) -> bool {
-        self.shared.feed.as_ref().is_none_or(|f| f.wait_renewed(timeout))
+        self.shared.feed().is_none_or(|f| f.wait_renewed(timeout))
     }
 
     /// How long the sound device takes to play a sample given to it now; zero without sound.
@@ -840,7 +848,7 @@ impl Player {
         if speed.is_reverse() || self.refill().is_none() {
             return None;
         }
-        if let (TimeBase::Sound { generation, .. }, Some(feed), false) = (self.base, &self.shared.feed, self.stop_edge()) {
+        if let (TimeBase::Sound { generation, .. }, Some(feed), false) = (self.base, self.shared.feed(), self.stop_edge()) {
             // under the order's lock the edge does not move, and the feed's mark is of it
             let s = self.shared.sound();
             let p = feed.position();
@@ -903,7 +911,7 @@ impl Player {
             return;
         };
         self.held = None;
-        if let (Some((_, generation)), Some(feed)) = (held.sound, &self.shared.feed) {
+        if let (Some((_, generation)), Some(feed)) = (held.sound, self.shared.feed()) {
             feed.open_gate(generation);
         }
         self.run_clock(speed, t, held.sound);
@@ -923,7 +931,7 @@ impl Player {
                 return true;
             }
         }
-        let (TimeBase::Sound { generation, .. }, Some(feed)) = (self.base, &self.shared.feed) else {
+        let (TimeBase::Sound { generation, .. }, Some(feed)) = (self.base, self.shared.feed()) else {
             return false;
         };
         let p = feed.position();
@@ -938,7 +946,7 @@ impl Player {
             let p = self.shared.pictures();
             p.done || p.queue.len() >= half
         };
-        let sound = match (held.sound, &self.shared.feed) {
+        let sound = match (held.sound, self.shared.feed()) {
             (Some((_, generation)), Some(feed)) => feed.is_half_full(generation),
             _ => true,
         };
@@ -1028,7 +1036,7 @@ impl Player {
     /// `extent`, not where play wraps or pauses.
     fn tell_edge(&self, extent: Extent) {
         self.shared.set_edge(self.edge(extent), extent.live);
-        if let Some(feed) = &self.shared.feed {
+        if let Some(feed) = self.shared.feed() {
             // over another PC the sound also dies away into a wait for its bytes
             feed.set_smooths((extent.live || self.shared.away.is_some()) && !self.stop_edge());
         }
@@ -1097,7 +1105,7 @@ impl Player {
     /// again, a stalled one holds it until it plays on or reports a fault, one that jumps ahead moves it ahead.
     fn sound_position(&mut self, base: SoundBase, last: Tick) -> Tick {
         let SoundBase { from, generation, times, .. } = base;
-        let (Some(out), Some(feed)) = (&self.out, &self.shared.feed) else {
+        let (Some(out), Some(feed)) = (&self.out, self.shared.feed()) else {
             return from;
         };
         let now = self.wall.now();
@@ -1110,12 +1118,11 @@ impl Player {
         let stops = p.ended || (p.at_edge && self.stop_edge());
         let over = p.generation == generation && stops && p.taken >= p.added;
         if fault.is_some() || over {
-            if let Some(f) = fault {
-                self.fault = Some(f);
-                out.stop();
-            }
             let times = self.speed.map_or(1, |s| s.times());
-            self.quiet();
+            match fault {
+                Some(f) => self.lose_device(f),
+                None => self.quiet(),
+            }
             self.base = TimeBase::Wall { from: t, wall: now, times };
         }
         t
@@ -1124,9 +1131,12 @@ impl Player {
     /// Reads the clock and takes the frame on screen at it from the queue: the frame shown now. Fast play moves
     /// between the fast video and the video's keyframes where the playhead crosses an end of the fast video.
     ///
-    /// Over files of another PC it also stands play where bytes are missing and lets it go on ([Self::waiting]).
+    /// Over files of another PC it also stands play where bytes are missing and lets it go on ([Self::waiting]). It opens a
+    /// lost sound device again ([Self::reopen_with]).
     pub fn update(&mut self) -> Option<&OnScreen> {
+        self.watch_device();
         self.hold_or_go();
+        self.join_sound();
         let t = self.position();
         self.shared.playhead.store(t.0, Ordering::Release);
         self.settle_scrub();
@@ -1236,7 +1246,7 @@ impl Player {
         if self.held.is_some() {
             return Arc::new(StillClock);
         }
-        match (self.base, &self.out, &self.shared.feed) {
+        match (self.base, &self.out, self.shared.feed()) {
             (TimeBase::Sound { from, generation, heard, times, join }, Some(out), Some(feed)) => Arc::new(SoundClock {
                 base: SoundBase { from, generation, held: heard, times, join },
                 out: Arc::downgrade(out),
