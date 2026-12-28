@@ -28,7 +28,7 @@ use super::group_sums::ChunkSums;
 use super::{EventItem, overlaps};
 use crate::error::{CodecError, StoreError};
 use crate::marks::Marks;
-use crate::read_times::Timer;
+use crate::read_times;
 
 /// The shift of the finer blocks whose sums a parsed chunk keeps: 16 items, 8 to a group.
 pub(crate) const FINE_SHIFT: u32 = 4;
@@ -231,10 +231,11 @@ impl ParsedChunk {
     /// The block at `at` in `piece`, bytes already in memory, checked and parsed where it lies: nothing is copied,
     /// the parse borrows the piece. A block that fails its check is salvaged with `salvage`. None when it doesn't read.
     pub(crate) fn parse_in(piece: Arc<[u8]>, at: Range<usize>, (salvage, marks): (bool, Marks)) -> Option<Self> {
-        let t = Timer::parse(marks);
-        let parsed = Self::parse_window(piece, at, (salvage, marks));
-        t.parsed(parsed.as_ref().and_then(Self::head).map_or(0, |h| u64::from(h.count)));
-        parsed
+        read_times::parse(marks, || {
+            let parsed = Self::parse_window(piece, at, (salvage, marks));
+            let items = parsed.as_ref().and_then(Self::head).map_or(0, |h| u64::from(h.count));
+            (parsed, items)
+        })
     }
 
     /// [Self::parse] without counting its time.
@@ -407,10 +408,11 @@ impl ChunkTimes {
     /// The times read from `prefix`, the first bytes of a chunk's block that [ww_tape::chunk::prefix_len] gives for its
     /// time columns: the head and each payload segment it holds checked. None when it doesn't read.
     pub(crate) fn from_prefix(prefix: &[u8], marks: Marks) -> Option<Self> {
-        let t = Timer::parse(marks);
-        let times = ww_tape::Chunk::read_prefix(prefix).ok().and_then(|chunk| Self::of(&chunk, marks));
-        t.parsed(times.as_ref().map_or(0, |t| t.times().len() as u64));
-        times
+        read_times::parse(marks, || {
+            let times = ww_tape::Chunk::read_prefix(prefix).ok().and_then(|chunk| Self::of(&chunk, marks));
+            let items = times.as_ref().map_or(0, |t| t.times().len() as u64);
+            (times, items)
+        })
     }
 
     /// The chunk's head.
@@ -793,10 +795,10 @@ pub(crate) fn decode_items(
     shows: &dyn Fn(i64) -> bool,
 ) -> Result<ItemColumns, StoreError> {
     let mut out = ItemColumns::default();
-    let t = Timer::parse(parsed.marks);
-    let decoded = decode_into(parsed, from, range, shows, &mut out);
-    t.parsed(out.len() as u64);
-    decoded?;
+    read_times::parse(parsed.marks, || {
+        let decoded = decode_into(parsed, from, range, shows, &mut out);
+        (decoded, out.len() as u64)
+    })?;
     // most of the room unused, items left out or payloads smaller than their share: given back, so a held part
     // counts about what it holds
     if out.bytes() > 2 * out.used_bytes() {

@@ -750,10 +750,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// Summary block `r` of a series at `level` from its bytes `buf`, checked and decoded; Err with where when it is
     /// bad.
     fn decode_series_bytes(&self, r: &ChunkRef, buf: &[u8], level: u8, shift: Option<u8>) -> Result<Arc<SeriesBlock>, Damage> {
-        let t = crate::read_times::Timer::parse(self.marks());
-        let decoded = self.decode_series_untimed(r, buf, level, shift);
-        t.parsed(r.count);
-        decoded
+        crate::read_times::parse(self.marks(), || (self.decode_series_untimed(r, buf, level, shift), r.count))
     }
 
     /// [Self::decode_series_bytes] without counting its time.
@@ -917,10 +914,8 @@ impl<P: PieceSources> ChainReader<P> {
             // a summary is only as good as all its bytes: a salvaged one is not used
             ChunkBlock::Read(_) | ChunkBlock::Skip => return Ok(Err(bad)),
         };
-        let t = crate::read_times::Timer::parse(self.marks());
-        let taken = take_block_nodes(&block, (level, shift), gaps, node, out).ok_or(bad);
-        t.parsed(r.count);
-        Ok(taken)
+        let taken = crate::read_times::parse(self.marks(), || (take_block_nodes(&block, (level, shift), gaps, node, out), r.count));
+        Ok(taken.ok_or(bad))
     }
 }
 

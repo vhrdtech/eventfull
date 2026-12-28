@@ -2001,10 +2001,7 @@ fn read_samples<T: Sample>(
     span: (u64, u64),
     out: &mut Vec<T>,
 ) -> Result<Option<bool>, StoreError> {
-    let t = crate::read_times::Timer::parse(chunk.marks());
-    let read = read_samples_untimed(chunk, mode, shape, span, out);
-    t.parsed(span.1);
-    read
+    crate::read_times::parse(chunk.marks(), || (read_samples_untimed(chunk, mode, shape, span, out), span.1))
 }
 
 /// [read_samples] without counting its time.
