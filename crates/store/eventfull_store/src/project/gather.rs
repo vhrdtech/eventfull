@@ -44,7 +44,7 @@ pub struct GatherOptions {
     pub bytes_min: exact_units::Bytes<u64>,
     /// And at least this many times what the gather writes: 4 by default, so a file grows by a quarter at most.
     pub times_min: u32,
-    /// A closed run's events track is written together ([super::together]) when a whole read of it fetches at least
+    /// A closed run's events track is written together (CORE-252) when a whole read of it fetches at least
     /// this many times the blocks its bytes fill: 8 by default. Below 2 none is.
     pub scatter_min: u32,
     /// And holds at most this many bytes: 16 MiB by default.

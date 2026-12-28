@@ -222,7 +222,7 @@ fn read_blocks(file: &PieceFile, chunks: &[ChunkRef]) -> Result<Option<Vec<Vec<u
     for c in chunks {
         let mut buf = vec![0; c.len as usize];
         file.read_at(c.offset, &mut buf).map_err(source_err)?;
-        let is_chunk = Block::read(&buf).ok().is_some_and(|b| {
+        let is_chunk = Block::read(&buf).is_ok_and(|b| {
             let head = b.chunk().map(|chunk| chunk.head());
             b.kind == BlockKind::Events && head.is_some_and(|h| h.first_item.get() == c.first_item && u64::from(h.count) == c.count)
         });

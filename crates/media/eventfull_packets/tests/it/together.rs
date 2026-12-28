@@ -86,7 +86,7 @@ fn record(folder: &Path, seed: u64, seals: u64, at_close: AtClose) -> (RunId, Pa
     let (mut noise, mut filler) = (Noise(0x9e37_79b9_7f4a_7c15 ^ seed), vec![0; OTHER_ITEM_BYTES]);
     for (n, p) in stream.packets().iter().enumerate() {
         writer.push(&synth::packet_in(&params, p, &data)).expect("pushed");
-        if (n as u64 + 1) % SEAL_SECONDS == 0 {
+        if (n as u64 + 1).is_multiple_of(SEAL_SECONDS) {
             writer.seal().expect("sealed");
             let at = Tick(i64::try_from(n).expect("a small number") * 1_000_000_000);
             for _ in 0..OTHER_BYTES / OTHER_ITEM_BYTES {
