@@ -44,6 +44,15 @@ test-all:
     cargo test --workspace --doc
     just fuzz-smoke
 
+# No other recipe builds the feature: `test`, `lint` and `coverage` pass while logweaver does not build on this eventfull.
+# The gallery with its Trace switch (TL-382), on logweaver as Cargo.lock names it: clippy (`trace-build`), then its tests
+trace: trace-build
+    cargo nextest run --locked -p eventfull_gallery --features trace
+
+# Red alone: logweaver does not build on this eventfull; the way out is in AGENTS.md, Consumers
+trace-build:
+    cargo clippy --locked -p eventfull_gallery -p eventfull_scenarios_app --features eventfull_gallery/trace --all-targets --no-deps -- -D warnings
+
 # Every `proptest!` of the workspace on a random seed, printed so a failure can be replayed (`just seed=N explore`)
 # or pinned as a fixed test; failure persistence stays off, so nothing lands in the checkout either way.
 explore *flags:
@@ -237,7 +246,7 @@ book-shots:
 
 # The window: the scenarios and the UI elements' pages; `just scenarios crash-recovery` opens it running that scenario
 scenarios *args:
-    cargo run -p eventfull_scenarios_app --profile deploy -- {{ args }}
+    cargo run -p eventfull_scenarios_app --features trace --profile deploy -- {{ args }}
 
 # The scenarios headless, without egui: `just scenarios-run --size bench --json report.json` for their report
 scenarios-run *args:

@@ -2477,7 +2477,7 @@ checked against the code on 3 Dec 2026.
     `player.decode.thumb` (`frames`), `player.seek` (async, from the seek to its first frame; dropped when replaced),
     `ffmpeg.seek`, `ffmpeg.index.scan` (`frames` added a step).
   - Gauges: `player.queue.pictures`, `player.queue.sound` (samples), `player.queue.thumbs`.
-  - Decode spans are at level `debug`, the rest at `info`. A trace panel over them is not built yet.
+  - Decode spans are at level `debug`, the rest at `info`. TL-382 shows them live.
   - Where: `eventfull_player/src/` (`readers.rs`, `shared.rs`, `player.rs`), `eventfull_ffmpeg/src/` (`source.rs`,
     `index.rs`).
   - Tested: `eventfull_player` `tests/it/marks.rs`.
@@ -2496,6 +2496,21 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_timeline` `tests/ui/marks.rs`; `eventfull_gpu` `tests/it/allocs.rs`; gallery `tests/it/marks.rs`.
   - Open, in vhrd_egui: the prepare of ve_gpu's lane batch, and GPU times by timestamp queries outside its headless harness.
   - Open, in eframe's run loop: the egui pass, tessellation, submit and present.
+- 🚧 **TL-382 trace-panel**
+  - `TracePanel` is a timeline over a run of the app's own trace, as logweaver's writer makes one, beside the app's data.
+    It follows the newest 10 s until a pan; a zoom keeps following. Times count from the trace's start.
+  - Lanes stand by thread and nesting depth in the groups Frames, Input, Store, Workers and System; an empty group is not
+    shown. Input marks lie on the frame thread's lanes, where egui hands input over; Input takes threads named `input…`.
+  - It leaves no marks: `TimelineOptions::untraced` keeps a timeline and its pool work out of the trace.
+  - `eventfull_timeline` does not depend on the writer. The gallery's Trace switch does, behind its feature `trace`, off by
+    default (`just scenarios` has it); without the feature the switch is disabled and says why.
+  - The trace is a run in memory, bound by the store: `Settings::trace_bound_mib`, 64 MiB by default, drops the oldest pieces.
+    logweaver's ring (its CAP-11) is not built. The panel's line says what is held and how many marks are lost.
+  - While it is on the window repaints about 4 times a second, also when idle: the trace is sealed every 250 ms.
+  - Cargo.lock holds one copy of each eventfull, logweaver and ww_tape crate, by the workspace's `[patch]`.
+  - Where: `eventfull_timeline/src/trace_panel.rs`, `src/widget/mod.rs`; `eventfull_gallery/src/trace/`.
+  - Tested: `eventfull_timeline` `tests/ui/trace_panel.rs`; gallery `tests/it/trace.rs` (`just trace`), `tests/it/lock.rs`.
+  - Open: marks of the store (`store.read`), which will fill the group Store.
 - ✅ **TL-110 vaapi-decode-probe**
   - `devices()` offers a GPU decoder only if it decodes from a later keyframe; an early failure falls back (`Fallback`).
   - Where: `eventfull_ffmpeg/src/video/probe.rs`, `src/video/mod.rs`, `src/pump/mod.rs`.

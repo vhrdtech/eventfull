@@ -285,6 +285,10 @@ realfft = { version = "3.5", default-features = false, features = ["avx", "sse",
 libm = { version = "0.2", default-features = false }
 # Marks of the media and timeline crates' own work, off until a filter selects them; logweaver's [patch] names this URL, so a build holds one
 logweaver_marks = { git = "https://github.com/romixlab/logweaver", default-features = false }
+# The writer of those marks into a store and the decoder of what it wrote, for the gallery's feature `trace` alone: both build on the
+# eventfull of this workspace, by the [patch] at the end (AGENTS.md, Consumers)
+logweaver = { git = "https://github.com/romixlab/logweaver", default-features = false }
+logweaver_decoder = { git = "https://github.com/romixlab/logweaver", default-features = false }
 # std's clocks by their own names, and the page's in a browser, where std's panic; egui brings it too
 web-time = { version = "1.1", default-features = false }
 # eventfull_store in a browser page: its random source; in the graph through web-time
@@ -389,3 +393,11 @@ float_cmp_const = "warn"                     # comparing a float to a constant e
 imprecise_flops = "warn"                     # hypot, ln_1p and friends are more precise than the formula written out
 iter_over_hash_type = "warn"                 # iteration over a hash map changes order from run to run
 lossy_float_literal = "warn"                 # a float literal that does not fit its type silently becomes another number
+
+# logweaver takes these crates by git; here it gets the workspace's own, so that a build holds one of each. A crate of eventfull
+# that logweaver takes newly joins the list: the gallery's test `lock` names it (TL-382)
+[patch."https://github.com/vhrdtech/eventfull"]
+eventfull_core = { path = "crates/model/eventfull_core" }
+eventfull_store = { path = "crates/store/eventfull_store" }
+eventfull_time = { path = "crates/model/eventfull_time" }
+eventfull_view = { path = "crates/view/eventfull_view" }
