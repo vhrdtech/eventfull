@@ -2511,6 +2511,8 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_timeline/src/trace_panel.rs`, `src/widget/mod.rs`; `eventfull_gallery/src/trace/`.
   - Tested: `eventfull_timeline` `tests/ui/trace_panel.rs`; gallery `tests/it/trace.rs` (`just trace`), `tests/it/lock.rs`.
   - Open: marks of the store (`store.read`), which will fill the group Store.
+  - Open, in the event lanes' labels: a span's name stands at its start, so a long span whose start is out of view shows none;
+    with a mark less than a pixel beside it, it says a count.
 - ✅ **TL-110 vaapi-decode-probe**
   - `devices()` offers a GPU decoder only if it decodes from a later keyframe; an early failure falls back (`Fallback`).
   - Where: `eventfull_ffmpeg/src/video/probe.rs`, `src/video/mod.rs`, `src/pump/mod.rs`.

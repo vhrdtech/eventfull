@@ -41,6 +41,7 @@ mod on {
     use std::time::{Duration, Instant};
 
     use egui::{Event, Modifiers, MouseWheelUnit, Pos2, Rect, Sense, TouchPhase, Ui, UiBuilder, Vec2, pos2, vec2};
+    use eventfull_core::TrackId;
     use eventfull_gallery::{Globals, Page};
     use eventfull_samples::store::SampleStore;
     use eventfull_store::LaneTrack;
@@ -49,9 +50,9 @@ mod on {
     use eventfull_timeline::trace_panel::TracePanel;
     use eventfull_timeline::widget::{Frame, Timeline};
     use eventfull_view::arrange::NarrowRuler;
-    use eventfull_view::events::Mark;
+    use eventfull_view::decode::{Decoders, RunAt};
     use eventfull_view::lanes::Entry;
-    use eventfull_view::{LayoutOwned, ViewState, Window};
+    use eventfull_view::{LayoutOwned, Texts, ViewState, Window};
     use logweaver_marks::Filter;
 
     use super::*;
@@ -183,87 +184,68 @@ mod on {
         members.unwrap_or_default().into_iter().map(LaneTrack::of).collect()
     }
 
-    /// The texts on the panel's lanes of the frame thread.
-    fn names(g: &Gallery) -> Vec<String> {
-        let t = panel(g).timeline();
+    /// Whether a span that begins with `name` is named on the panel's lane `track`.
+    fn is_named(g: &Gallery, track: TrackId, name: &str) -> bool {
+        match panel(g).timeline().body(LaneTrack::of(track)) {
+            Some(Body::Events(body)) => body.labels.iter().any(|l| body.text(l).starts_with(name)),
+            _ => false,
+        }
+    }
+
+    /// A span of the frame thread as the store holds it.
+    struct Span {
+        track: TrackId,
+        name: String,
+        start: i64,
+        end: i64,
+    }
+
+    /// Every span of the frame thread sealed so far, named by the decoder the panel uses.
+    fn spans(g: &Gallery) -> Vec<Span> {
+        let p = panel(g);
+        let id = p.trace().run;
+        let mut decoders = Decoders::default();
+        logweaver_decoder::register_with_own_run(&mut decoders, id);
+        let run = p.store().read_run(id).expect("the live run reads");
         let mut out = Vec::new();
         for lane in group(g, "Frames") {
-            if let Some(Body::Events(body)) = t.body(lane) {
-                out.extend(body.labels.iter().map(|l| body.text(l).to_owned()));
+            let chain = run.chain_of(lane.track);
+            // a lane shows in the panel before its first items are sealed
+            let Some((_, Some(def))) = chain.tracks().find(|(t, _)| *t == lane.track) else {
+                continue;
+            };
+            let decoder = decoders.for_run_def(def, RunAt::new(id, &run));
+            for item in chain.items(lane.track, None).expect("its items").items {
+                let mut texts = Texts::default();
+                decoder.labels(&item.payload, item.flags, &mut texts);
+                let name = texts.list(texts.list_since(0)).next().unwrap_or_default().to_owned();
+                out.push(Span { track: lane.track, name, start: item.start, end: item.end });
             }
         }
         out
     }
 
-    /// The marks of the frame thread's outermost lane, one or more spans each, and where the lane stands on screen.
-    fn frames(g: &Gallery) -> Option<(Vec<Mark>, Rect)> {
-        let lane = *group(g, "Frames").first()?;
-        let t = panel(g).timeline();
-        let Some(Body::Events(body)) = t.body(lane) else { return None };
-        Some((body.marks.clone(), t.lane_rect(lane)?))
-    }
-
-    /// The newest of [frames] and the point at its middle.
-    fn newest_frame(g: &Gallery) -> Option<(Mark, Pos2)> {
-        let (marks, rect) = frames(g)?;
-        let newest = marks.into_iter().max_by(|a, b| a.along0.total_cmp(&b.along0))?;
-        #[expect(clippy::cast_possible_truncation, reason = "points on screen")]
-        let along = f64::midpoint(newest.along0, newest.along1) as f32;
-        Some((newest, pos2(rect.left() + along, rect.center().y)))
-    }
-
-    /// Zooms in until one frame alone is `wide` lanes long, and gives its start.
-    fn zoom_to_a_frame(h: &mut Harness<'_, Gallery>, wide: f64) -> Tick {
+    /// Pans and zooms the panel with the wheel to the start of `span`, where its name stands, until its lane says `name`:
+    /// marks right beside it share its place, and a count for a name, until there is room.
+    fn zoom_to_the_name(h: &mut Harness<'_, Gallery>, span: &Span, name: &str) {
         for _ in 0..200 {
-            let (mark, at) = newest_frame(h.state()).expect("a frame in view");
-            let (_, rect) = frames(h.state()).expect("the lane of the frames");
-            if mark.count == 1 && mark.reach.1 - mark.reach.0 >= wide * f64::from(rect.width()) {
-                return mark.start;
-            }
-            wheel(h, at, vec2(0.0, 40.0), Modifiers::CTRL);
-        }
-        panic!("no frame grew {wide} lanes wide");
-    }
-
-    /// The names in the panel while its view passes over the frame that starts at `start`, from its start to its end.
-    fn names_along(h: &mut Harness<'_, Gallery>, start: Tick) -> Vec<String> {
-        let mut out = Vec::new();
-        let mut from_its_start = false;
-        loop {
-            let (marks, rect) = frames(h.state()).expect("the lane of the frames");
-            let mark = marks.iter().find(|m| m.start == start).expect("the frame stays in view");
+            let g = h.state();
+            let w = panel(g).view().window();
+            let rect = panel(g).timeline().bodies_rect().expect("the panel is shown");
+            #[expect(clippy::cast_precision_loss, reason = "a trace of seconds")]
+            let part = |tick: i64| ((tick - w.anchor().tick.0) as f64 / 1e9 - w.start().get()) / w.span().get();
+            let first = part(span.start);
             #[expect(clippy::cast_possible_truncation, reason = "points on screen")]
-            let (first, last) = (mark.reach.0 as f32, mark.reach.1 as f32);
-            if !from_its_start {
-                from_its_start = true;
-                wheel(h, rect.center(), vec2(-first, 0.0), Modifiers::NONE);
-                continue;
-            }
-            out.extend(names(h.state()));
-            if last <= rect.width() {
-                return out;
-            }
-            wheel(h, rect.center(), vec2(-0.8 * rect.width(), 0.0), Modifiers::NONE);
-        }
-    }
-
-    /// Looks along frames of the page, closer until the spans wanted have room for their names.
-    fn the_names_of_a_frame_are_found(h: &mut Harness<'_, Gallery>) {
-        let wanted = ["gallery.frame", "timeline.frame", "timeline.lane.layout"];
-        let mut found = Vec::new();
-        // the longer a frame took, the closer its lanes' spans are to be looked at
-        for wide in [1.0, 8.0, 32.0] {
-            let start = zoom_to_a_frame(h, wide);
-            found.extend(names_along(h, start));
-            if wanted.iter().all(|w| found.iter().any(|n| n.starts_with(w))) {
-                break;
+            let along = |part: f64| part as f32 * rect.width();
+            if !(0.05..=0.3).contains(&first) {
+                wheel(h, rect.center(), vec2(along(0.1 - first), 0.0), Modifiers::NONE);
+            } else if is_named(g, span.track, name) {
+                return;
+            } else {
+                wheel(h, pos2(rect.left() + along(first), rect.center().y), vec2(0.0, 40.0), Modifiers::CTRL);
             }
         }
-        for name in wanted {
-            assert!(found.iter().any(|n| n.starts_with(name)), "{name} is named in the panel: {found:?}");
-        }
-        let timelines: BTreeSet<&String> = found.iter().filter(|n| n.starts_with("timeline.frame timeline=")).collect();
-        assert_eq!(timelines.len(), 1, "the page's timeline alone, not the panel's: {timelines:?}");
+        panic!("the panel does not name {}", span.name);
     }
 
     #[test]
@@ -284,12 +266,23 @@ mod on {
         assert!(panel(h.state()).follows(), "the page's gestures are not the panel's");
         until(&mut h, "reading of the system", |g| !group(g, "System").is_empty());
 
-        // the person stops the panel over the pan's frames, then zooms in until spans have room for their names
-        until(&mut h, "frame in the panel", |g| newest_frame(g).is_some());
-        let (_, over) = newest_frame(h.state()).expect("a frame in view");
-        wheel(&mut h, over, vec2(-60.0, 0.0), Modifiers::NONE);
+        // a pan of the panel stops it; then it is brought to spans of the page's pan, close enough for their names
+        let over = panel(h.state()).timeline().bodies_rect().expect("the panel is shown").center();
+        wheel(&mut h, over, vec2(60.0, 0.0), Modifiers::NONE);
         assert!(!panel(h.state()).follows(), "a pan stops the panel");
-        the_names_of_a_frame_are_found(&mut h);
+        let wanted = ["gallery.frame", "timeline.frame", "timeline.lane.layout"];
+        until(&mut h, "span of each name", |g| {
+            let held = spans(g);
+            wanted.iter().all(|w| held.iter().any(|s| s.name.starts_with(w)))
+        });
+        let held = spans(h.state());
+        for name in wanted {
+            let of_name = held.iter().filter(|s| s.name.starts_with(name));
+            let span = of_name.max_by_key(|s| s.end - s.start).unwrap_or_else(|| panic!("the trace holds no {name}"));
+            zoom_to_the_name(&mut h, span, name);
+        }
+        let timelines: BTreeSet<&str> = held.iter().map(|s| s.name.as_str()).filter(|n| n.starts_with("timeline.frame ")).collect();
+        assert_eq!(timelines.len(), 1, "the page's timeline alone, not the panel's: {timelines:?}");
 
         switch(&h).click();
         steps(&mut h, 3);

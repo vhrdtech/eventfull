@@ -606,9 +606,10 @@ impl Gallery {
     pub fn ui(&mut self, ui: &mut Ui, cpu: Option<FrameSecs>) {
         // before the first mark of the frame, so that a trace just started has the whole of it
         self.trace.follow(&self.settings, ui.ctx());
+        let _marked = logweaver_marks::span!("gallery.frame");
+        // inside the frame: right before it on its lane they would be drawn as one with it, and hide its name
         eventfull_timeline::marks::input(ui.ctx());
         eventfull_timeline::marks::repaint_causes(ui.ctx());
-        let _marked = logweaver_marks::span!("gallery.frame");
         let start = self.host.now();
         self.perf.follow(self.settings.self_perf, &self.settings, &self.host);
         let report = self.pages(ui, cpu, start);
