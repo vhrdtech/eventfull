@@ -1618,6 +1618,38 @@ checked against the code on 3 Dec 2026.
     `run_ends.rs`, `read/series_timeline.rs` (`stated_read`); `eventfull_core/src/ends.rs`; `eventfull_view/src/events/cells.rs`.
   - Tested: `eventfull_store/tests/it/extent.rs`, `shared_stretches.rs`, `run_ends.rs`, `src/read/events/extent_tests.rs`;
     `eventfull_view/tests/it/event_chunks.rs`.
+- ✅ **CORE-252 small-tracks-together**
+  - A track written live leaves a small chunk at every seal, each at another place of the project file. A whole read of
+    it over a block cache then fetches a block for nearly each chunk: 2,859 blocks of 256 KiB for 631 kB of one track.
+  - A gather writes the chunks of such events tracks of closed runs again, byte for byte, next to each other. They go
+    into a piece of their own, cut before the gather's piece, so the newest piece an opening reads whole stays small.
+  - A track is taken when a whole read touches at least 8 times the blocks its bytes fill and it holds at most 16 MiB;
+    one gather writes at most an eighth of the file (`GatherOptions::scatter_min`, `together_track_max`, `together_part`).
+  - A close looks at its 16 newest runs and reads and writes at most 64 MiB for them (`close_bytes_max`); the others
+    wait for a later close. A gather asked for (`gather`, `gather_at`) looks at all runs and runs for such a track alone.
+  - No saved type and no new wire: the index entries decide. Of two entries of a track that say the same but for their
+    place, a reader takes the later in the chain. An entry that differs in anything stays behind the first, as before.
+    A track written again in part, after a kill, reads right: part from each place. Each item is shown and counted once.
+  - A chunk that fails at the place read is read at the other one. It is damaged only when both fail, also with a
+    verdict kept from an earlier read. The read's damage names each bad block; a verify and `ef check` read both places.
+  - A compact after a deleted run leaves neither place of its chunks in the file.
+  - An older build keeps the first entry, so it reads such a file as before. Tested against 57acb1090: it reads and
+    checks the file, writes a run, deletes one and compacts; no byte of the removed run's chunks stays.
+  - Measured on a made project, 181 MB: 2 h of keys sealed every 6 s, 150 kB of another track between two seals. Over
+    `ww_tape_remote` the opening, the frame index and all keys fetch 181 MB before the gather and 1.3 MB, 5 blocks,
+    after it: no block more than the opening alone.
+  - Ten openings that each record 12 minutes and gather at their close leave 21 pieces, 20 of them with keys. The
+    opening and all keys fetch 6.8 MB, 26 blocks, no block more than the opening alone. Where the keys stay as they lie,
+    the opening fetches 5.5 MB, 21 blocks, one run's keys 23 MB and all keys the whole 184 MB.
+  - Open: every opening reads the end of each piece, so each piece of chunks written again costs it part of a block:
+    5 blocks over those ten openings, 26 against 21. A close that gathers writes 188 kB for it there: 26 kB of chunks,
+    129 kB of definitions the writer repeats at any cut of a session that wrote. It counts in a file of many pieces.
+  - Open: a file of many pieces with keys in each costs the index pages of the chunks as first written, about one
+    block a piece; the page rows (`PageRow::kept`) could spare them.
+  - Open: series tracks and tracks in stream files are not taken.
+  - Where: `eventfull_store/src/project/together.rs`, `project/gather.rs`, `read/mod.rs` (`one_per_first_item`,
+    `other_block`), `read/check.rs` (`Copy::Other`).
+  - Tested: `eventfull_store/tests/it/together.rs`, `src/read/paged_dir.rs`; `eventfull_packets/tests/it/together.rs`.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

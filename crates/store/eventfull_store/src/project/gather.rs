@@ -11,13 +11,14 @@
 //! does it for a project that nothing writes. A kill at any step leaves a newest piece without an entry or one whose
 //! index doesn't stand: the next open then reads the file whole, as before the cut, and a later close gathers again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use eventfull_core::CallOwned;
+use eventfull_core::{CallOwned, RunId};
 use ww_tape::{BlockId, BlockKind, BlockWriter, ClockNum, DefinitionKind, Definitions, SessionTag, Slot, TapeReader};
 use ww_tape_mux::{RelayMode, TapeMux};
 
+use super::together;
 use super::told_logs::ToldLogs;
 use super::{Home, ModelRead, Outlasts, ProjectFile, ProjectInner, ProjectOptions, ReadFor, Written};
 use crate::error::{Refused, StoreError};
@@ -43,11 +44,28 @@ pub struct GatherOptions {
     pub bytes_min: exact_units::Bytes<u64>,
     /// And at least this many times what the gather writes: 4 by default, so a file grows by a quarter at most.
     pub times_min: u32,
+    /// A closed run's events track is written together (CORE-252) when a whole read of it fetches at least
+    /// this many times the blocks its bytes fill: 8 by default. Below 2 none is.
+    pub scatter_min: u32,
+    /// And holds at most this many bytes: 16 MiB by default.
+    pub together_track_max: exact_units::Bytes<u64>,
+    /// The tracks one gather writes together take at most one part in this many of the file's bytes: 8 by default.
+    pub together_part: u32,
+    /// Bytes the gather at a close reads and writes for scattered tracks, at most: 64 MiB by default. The runs it did
+    /// not reach wait for the next close; a gather asked for looks at all.
+    pub close_bytes_max: exact_units::Bytes<u64>,
 }
 
 impl Default for GatherOptions {
     fn default() -> Self {
-        Self { bytes_min: exact_units::Bytes::new(32 << 20), times_min: 4 }
+        Self {
+            bytes_min: exact_units::Bytes::new(32 << 20),
+            times_min: 4,
+            scatter_min: 8,
+            together_track_max: exact_units::Bytes::new(16 << 20),
+            together_part: 8,
+            close_bytes_max: exact_units::Bytes::new(64 << 20),
+        }
     }
 }
 
@@ -132,6 +150,8 @@ impl Gain {
 struct InForce {
     /// In blocks, each after those it names a definition of
     blocks: Vec<Vec<Vec<u8>>>,
+    /// By slot
+    held: BTreeMap<Slot, Vec<u8>>,
     piece_bytes: u64,
     file_bytes: u64,
 }
@@ -152,7 +172,7 @@ impl InForce {
             }
             in_force.extend(at.items.into_iter().map(|(slot, s)| (slot, s.item)));
         }
-        let blocks = in_blocks(units(in_force));
+        let blocks = in_blocks(units(in_force.clone()));
         // taken as the writer takes them, before anything is written
         let mut held = Definitions::new();
         let stand = blocks.iter().all(|b| held.take_items(b.iter().map(Vec::as_slice)).is_ok());
@@ -160,11 +180,37 @@ impl InForce {
             piece_bytes: t.len().saturating_sub(newest.start),
             file_bytes: t.len(),
             blocks,
+            held: in_force,
         }))
     }
 
     fn bytes(&self) -> u64 {
         self.blocks.iter().flatten().map(|d| d.len() as u64).sum()
+    }
+
+    /// Put what the chunks of the tracks numbered `tracks` need in the piece `mux` writes: their definitions, after
+    /// every clock and map, which they may name. The types they name stay where they are, as large as they may be.
+    fn put_for(&self, mux: &TapeMux<RunTapes>, tracks: &BTreeSet<u32>) -> Result<(), StoreError> {
+        let needed = |slot: &Slot| match slot {
+            Slot::Track { number } => tracks.contains(&number.get()),
+            Slot::Clock { .. } | Slot::Map { .. } => true,
+            _ => false,
+        };
+        let held = self.held.iter().filter(|(slot, _)| needed(slot)).map(|(slot, d)| (*slot, d.clone())).collect();
+        let relay = mux.relay(RelayMode::Relay);
+        for block in in_blocks(units(held)) {
+            relay.send(definitions_block(&block)?).map_err(StoreError::Mux)?;
+        }
+        mux.flush().map_err(StoreError::Mux)
+    }
+
+    /// Whether an events track of the runs `closed` lies scattered in the project file at `path`, which nothing writes.
+    fn has_scattered(&self, path: &Path, closed: &BTreeSet<RunId>, bounds: &GatherOptions) -> Result<bool, StoreError> {
+        let runs: Vec<RunId> = closed.iter().copied().collect();
+        let tracks = events_tracks(self.blocks.iter().flatten(), &runs);
+        let all_max = self.file_bytes / u64::from(bounds.together_part.max(1));
+        let file = OpenFiles::new(OPEN_FILES_MAX).get(path)?;
+        Ok(!together::find(&file, (&tracks, &runs), bounds, (u64::MAX, all_max), None)?.is_empty())
     }
 
     fn count(&self) -> usize {
@@ -241,6 +287,17 @@ fn in_blocks(units: Vec<Vec<Vec<u8>>>) -> Vec<Vec<Vec<u8>>> {
     blocks
 }
 
+/// The events tracks of `runs` by number, as the definitions `records` in force name them: neither series nor entry
+/// tracks.
+fn events_tracks<'a>(records: impl Iterator<Item = &'a Vec<u8>>, runs: &[RunId]) -> together::Tracks {
+    let runs: BTreeSet<RunId> = runs.iter().copied().collect();
+    let defined = records.flat_map(|record| crate::describe::tracks_defined(record));
+    let of_runs = defined.filter(|d| !d.series && !d.entry);
+    of_runs
+        .filter_map(|d| Some((d.number, RunId::from_tape(&ww_tape::OwnerId(d.owner)).filter(|run| runs.contains(run))?)))
+        .collect()
+}
+
 /// A block of puts holding the definitions `items`.
 fn definitions_block(items: &[Vec<u8>]) -> Result<Vec<u8>, StoreError> {
     let bytes = items
@@ -305,9 +362,30 @@ impl ProjectInner {
         // the runs an older build closed, which state no end of their tracks: read once each
         let closed = w.model.state.runs.iter().filter(|(run, r)| r.is_closed() && !w.model.is_foreign(**run));
         let closed = closed.map(|(run, _)| *run).collect();
+        let closed: BTreeSet<RunId> = closed;
         let mut lacking = super::ends::lacking(in_force.blocks.iter().flatten(), &closed);
         lacking.retain(|run| !w.ends_looked.contains(run));
-        if !due && (!asked || lacking.is_empty()) {
+        // the runs whose events tracks may lie scattered, the newest first: looked at once an open (CORE-252)
+        let runs_max = if asked { usize::MAX } else { super::ends::CLOSE_ENDS_RUNS_MAX };
+        let newest = |run: &&RunId| std::cmp::Reverse(w.model.state.runs.get(*run).map(|r| r.opened));
+        let mut scattered_of: Vec<&RunId> = closed.iter().filter(|run| !w.together_looked.contains(run)).collect();
+        scattered_of.sort_by_key(newest);
+        let scattered_of: Vec<RunId> = scattered_of.into_iter().copied().take(runs_max).collect();
+        let limits = (
+            if asked { u64::MAX } else { bounds.close_bytes_max.get() },
+            in_force.file_bytes / u64::from(bounds.together_part.max(1)),
+        );
+        // a gather asked for that gains nothing else cuts only where a track lies scattered
+        let mut scattered = false;
+        if !due && asked {
+            let tracks = events_tracks(in_force.blocks.iter().flatten(), &scattered_of);
+            let found = together::find(&OpenFiles::new(OPEN_FILES_MAX).get(path)?, (&tracks, &scattered_of), &bounds, limits, None)?;
+            scattered = !found.is_empty();
+            if !scattered {
+                w.together_looked.extend(found.looked);
+            }
+        }
+        if !due && (!asked || (lacking.is_empty() && !scattered)) {
             return Ok(Gathered::NothingToDo);
         }
         // a file is opened for each track: only once a gather is due
@@ -318,9 +396,8 @@ impl ProjectInner {
         if self.options.outlasts == Outlasts::PowerFailure {
             mux.sync().map_err(StoreError::Mux)?;
         }
-        let runs_max = if asked { usize::MAX } else { super::ends::CLOSE_ENDS_RUNS_MAX };
         let looked: Vec<_> = lacking.into_iter().take(runs_max).collect();
-        if !due && !self.has_ends_to_state(path, &looked)? {
+        if !due && !scattered && !self.has_ends_to_state(path, &looked)? {
             w.ends_looked.extend(looked);
             return Ok(Gathered::NothingToDo);
         }
@@ -341,11 +418,34 @@ impl ProjectInner {
             mux.flush().map_err(StoreError::Mux)?;
             in_force = InForce::read(path)?.unwrap_or(in_force);
         }
-        let place = w.model.next_place() + u64::from(!w.opened);
+        let tracks = events_tracks(in_force.blocks.iter().flatten(), &scattered_of);
+        let mut place = w.model.next_place() + u64::from(!w.opened);
+        let (mut written, mut reached) = (0, Vec::new());
         self.cut_locked(&mux, &mut w, |mux| {
+            // the pieces before this one are closed now: their scattered tracks go first, in a piece of their own
+            mux.flush().map_err(StoreError::Mux)?;
+            let file = OpenFiles::new(OPEN_FILES_MAX).get(path)?;
+            let found = together::find(&file, (&tracks, &scattered_of), &bounds, limits, Some(mux.watch().get().piece))?;
+            if !found.is_empty() {
+                in_force.put_for(mux, &found.numbers())?;
+            }
+            written = found.put(&file, mux)?;
+            reached = found.looked;
+            if written > 0 {
+                return Ok(());
+            }
             in_force.put(mux)?;
             logs.put(mux)
         })?;
+        w.together_looked.extend(reached);
+        if written > 0 {
+            // every opening reads the newest piece's index: the chunks written again stay out of it
+            place = w.model.next_place();
+            self.cut_locked(&mux, &mut w, |mux| {
+                in_force.put(mux)?;
+                logs.put(mux)
+            })?;
+        }
         w.tail = Tail::From { piece: mux.watch().get().piece, place };
         Ok(Gathered::Done)
     }
@@ -420,11 +520,14 @@ impl ProjectFile {
             return Ok(Gathered::RunOpen);
         }
         if read.gain.is_some_and(|gain| !options.gather.is_due(gain.passed, gain.held)) {
-            // only for the runs that state no end of their tracks (CORE-251)
+            // only for the runs that state no end of their tracks (CORE-251) or whose tracks lie scattered (CORE-252)
             let closed = read.model.state.runs.iter().filter(|(run, r)| r.is_closed() && !read.model.is_foreign(**run));
-            let closed = closed.map(|(run, _)| *run).collect();
-            let lacking = InForce::read(path)?.is_some_and(|f| !super::ends::lacking(f.blocks.iter().flatten(), &closed).is_empty());
-            if !lacking {
+            let closed: BTreeSet<RunId> = closed.map(|(run, _)| *run).collect();
+            let Some(in_force) = InForce::read(path)? else {
+                return Ok(Gathered::NothingToDo);
+            };
+            let lacking = !super::ends::lacking(in_force.blocks.iter().flatten(), &closed).is_empty();
+            if !lacking && !in_force.has_scattered(path, &closed, &options.gather)? {
                 return Ok(Gathered::NothingToDo);
             }
         }

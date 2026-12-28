@@ -29,7 +29,7 @@ const DATA: &str = "data/gain";
 /// Options whose close gathers whatever it gains.
 pub fn always() -> ProjectOptions {
     ProjectOptions {
-        gather: GatherOptions { bytes_min: Bytes::new(0), times_min: 0 },
+        gather: GatherOptions { bytes_min: Bytes::new(0), times_min: 0, ..Default::default() },
         ..ProjectOptions::deterministic()
     }
 }
@@ -37,7 +37,11 @@ pub fn always() -> ProjectOptions {
 /// Options whose close never gathers.
 pub fn never() -> ProjectOptions {
     ProjectOptions {
-        gather: GatherOptions { bytes_min: Bytes::new(u64::MAX), times_min: 0 },
+        gather: GatherOptions {
+            bytes_min: Bytes::new(u64::MAX),
+            times_min: 0,
+            ..Default::default()
+        },
         ..ProjectOptions::deterministic()
     }
 }
@@ -45,7 +49,7 @@ pub fn never() -> ProjectOptions {
 /// Options that gather a file of any length when it gains twice what it writes.
 fn worth_it() -> ProjectOptions {
     ProjectOptions {
-        gather: GatherOptions { bytes_min: Bytes::new(0), times_min: 2 },
+        gather: GatherOptions { bytes_min: Bytes::new(0), times_min: 2, ..Default::default() },
         ..ProjectOptions::deterministic()
     }
 }
@@ -645,11 +649,19 @@ fn a_gather_not_due_defines_no_stream_track() {
     let copy = recovered_without_stream_tracks(from.path(), to.path());
     let bytes = std::fs::read(&copy).expect("the file");
     let far = ProjectOptions {
-        gather: GatherOptions { bytes_min: Bytes::new(1 << 40), times_min: 2 },
+        gather: GatherOptions {
+            bytes_min: Bytes::new(1 << 40),
+            times_min: 2,
+            ..Default::default()
+        },
         ..ProjectOptions::deterministic()
     };
     let costly = ProjectOptions {
-        gather: GatherOptions { bytes_min: Bytes::new(0), times_min: 1_000_000 },
+        gather: GatherOptions {
+            bytes_min: Bytes::new(0),
+            times_min: 1_000_000,
+            ..Default::default()
+        },
         ..ProjectOptions::deterministic()
     };
     for (options, why) in [(never(), "turned off"), (far, "too short"), (costly, "too dear")] {

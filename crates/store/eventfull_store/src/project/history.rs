@@ -200,7 +200,7 @@ mod tests {
 
     fn options() -> ProjectOptions {
         ProjectOptions {
-            gather: GatherOptions { bytes_min: Bytes::new(0), times_min: 0 },
+            gather: GatherOptions { bytes_min: Bytes::new(0), times_min: 0, ..Default::default() },
             ..ProjectOptions::deterministic()
         }
     }

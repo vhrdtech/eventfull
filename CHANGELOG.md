@@ -21,6 +21,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Player and FFmpeg mark decode, thumbnails, seeks and index scans, with queue gauges, for tracing (TL-380).
 - `ProjectFile::gather_at` and `ProjectFile::gather` put what an opening needs in one place of a project file (CORE-248).
 - `ProjectOptions::gather` says when a close does so: after 32 MiB, and 4 times what it writes (CORE-248).
+- A gather writes scattered small events tracks of closed runs together, the newest run first at a close (CORE-252).
+- `GatherOptions` gains `scatter_min`, `together_track_max`, `together_part` and `close_bytes_max`: a literal of it needs `..Default::default()` (CORE-252).
 - `ProjectModel::starts_from_slots`, `is_before_slots`, `place_of` and `take_history` tell and fill in entries not held (CORE-248).
 - A check lists logged items an older build lost in a recovery: `Check::lost_items`, `ef check` (CORE-249).
 - `StoreOptions::lost_items`: a compact is refused where it would drop the only copy of lost items, unless told (CORE-249).
