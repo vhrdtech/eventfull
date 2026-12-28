@@ -14,6 +14,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `TracePanel` shows an app's own trace live as a second timeline beside its data (TL-382).
+- `TimelineOptions::untraced` keeps a timeline's own work out of a trace: a new public field (TL-382).
 - The timeline, its GPU bodies and the gallery mark input, frames, layout, lanes and painters for tracing (TL-381).
 - Player and FFmpeg mark decode, thumbnails, seeks and index scans, with queue gauges, for tracing (TL-380).
 - `ProjectFile::gather_at` and `ProjectFile::gather` put what an opening needs in one place of a project file (CORE-248).

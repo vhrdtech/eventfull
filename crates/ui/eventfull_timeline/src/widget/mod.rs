@@ -165,6 +165,9 @@ pub struct TimelineOptions {
     pub series_budget: SeriesBudget,
     /// What a test or a benchmark counts of the layout alone, its allocations for one.
     pub around_layout: Option<AroundLayout>,
+    /// The timeline's own work leaves no marks (TL-382): for one that shows the trace those marks go into, which would
+    /// else show itself. Off by default.
+    pub untraced: bool,
 }
 
 /// Called on the UI thread around each list laid out.
@@ -182,6 +185,7 @@ impl Default for TimelineOptions {
             bin_build_cost: BIN_BUILD_COST_PER_LIST,
             series_budget: SeriesBudget::default(),
             around_layout: None,
+            untraced: false,
         }
     }
 }
@@ -355,6 +359,8 @@ pub struct Timeline {
     play_clock: Arc<dyn PlayClock>,
     /// Whether the widget takes the transport keys.
     transport_keys: bool,
+    /// Its work leaves no marks ([TimelineOptions::untraced]).
+    untraced: bool,
     /// Its name among the timelines shown, and how it stands among them this frame (TL-316).
     id: TimelineId,
     standing: Standing,
@@ -481,6 +487,7 @@ impl Timeline {
             anchor_item: None,
             play_clock: Arc::new(SystemPlayClock::new()),
             transport_keys: true,
+            untraced: options.untraced,
             id: TimelineId::new(),
             standing: Standing {
                 keys: false,
@@ -1139,7 +1146,10 @@ impl Timeline {
         head_extras: Option<&mut dyn HeadExtras>,
     ) -> Result<TimelineResponse, WindowError> {
         // nothing the frame reads waits for another PC: lanes, cards, texts, the overview, marks (TL-378)
-        crate::marks::input(ui.ctx());
+        let _untraced = self.untraced.then(logweaver_marks::suppress);
+        if !self.untraced {
+            crate::marks::input(ui.ctx());
+        }
         let _marked = logweaver_marks::span!("timeline.frame", timeline: u64 = self.id.number());
         let reads = self.list_layout.reads();
         reads.read(|| self.show_in((ui, rect), theme, (view, layout, frame), (provider, head_extras)))
