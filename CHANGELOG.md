@@ -324,6 +324,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** `rust-version` is 1.100, which `logweaver_marks` needs (TL-380).
 - **Breaking:** `StoreError::Opening`, `Missed::Opening` and `Missing::Away` are new: a `match` over all variants needs them (CORE-250).
 - `StoreError::is_away` is true for a run still being opened too: it is no damage (CORE-250).
 - A large project of closed runs opens from few blocks, after its next close that wrote (CORE-248).

@@ -825,6 +825,7 @@ eventfull_scenarios_ui = { layer = "apps", desc = "The window of eventfull's sce
 # Sibling repos by git, no pin (Cargo.lock fixes the commit); role: the lowest layer that may use the crate
 [external]
 exact_units = { git = "https://github.com/romixlab/exact_units", role = "model" }
+logweaver_marks = { git = "https://github.com/romixlab/logweaver", role = "store" }
 shrink_wrap = { git = "https://github.com/romixlab/shrink_wrap", role = "model" }
 wire_weaver_evolution = { git = "https://github.com/vhrdtech/wire_weaver", role = "model" }
 wire_weaver_core = { git = "https://github.com/vhrdtech/wire_weaver", role = "model" }

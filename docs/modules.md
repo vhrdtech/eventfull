@@ -43,7 +43,7 @@ A module is a library with the module in it, plus a binary of a few lines. The l
 name = "my_smoothing"
 version = "1.0.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 
 # the settings are wire types: this is the version of their wire form
 [package.metadata.wire_weaver]
