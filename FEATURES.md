@@ -1632,6 +1632,7 @@ checked against the code on 3 Dec 2026.
     A track written again in part, after a kill, reads right: part from each place. Each item is shown and counted once.
   - A chunk that fails at the place read is read at the other one. It is damaged only when both fail, also with a
     verdict kept from an earlier read. The read's damage names each bad block; a verify and `ef check` read both places.
+  - A track with a chunk that is not the block its entry names stays as it lies, and no gather runs for it alone.
   - A compact after a deleted run leaves neither place of its chunks in the file.
   - An older build keeps the first entry, so it reads such a file as before. Tested against 57acb1090: it reads and
     checks the file, writes a run, deletes one and compacts; no byte of the removed run's chunks stays.
