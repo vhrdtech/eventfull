@@ -324,6 +324,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `StoreError::is_away` is true for a run still being opened too: it is no damage (CORE-250).
 - A large project of closed runs opens from few blocks, after its next close that wrote (CORE-248).
 - An event lane over many small chunks reads only the chunks its window shows, no longer the whole track (CORE-251).
+- A series timeline takes a piece's stated stretches where other runs share the track's id but not the piece (CORE-251).
 - **Breaking:** `ProjectOptions` has a field `gather`: a literal without `..` needs it (CORE-248).
 - An undo in a project file reaches entries from before its newest slots; a folder of pieces still refuses (CORE-248).
 - A series chunk whose head does not read stays in its layer's reach in a run still written too (CORE-248).

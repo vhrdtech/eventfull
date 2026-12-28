@@ -1583,12 +1583,16 @@ checked against the code on 3 Dec 2026.
     its own in the file. The lane laid out is the same: cells use no flag and no item.
   - A salvaging read takes no chunk from its entry. A chunk whose head says other than its entry is found by the first read
     of it, as one under a leaf node is.
+  - A closed piece states a series track's stretches by id alone. A run's timeline now takes them where the rows of the
+    id's pages state one track number, which the run takes, also where other runs of the project share the id. Where two
+    runs' chunks of the id share a piece its stretches stay refused, and the timeline reads one chunk head a piece.
   - A 1.08 GB project of 1,001 closed runs, 10 minutes of it in 22 lanes: opening and first lanes touch 956 blocks of
     256 KiB, 250 MB, with 651 reads that wait. Before it was 1,898 blocks, 497 MB, 1,590 reads.
-  - Open: a series timeline reads a chunk head for each run, track and piece: 197 blocks.
+  - Open: its pieces hold chunks of up to 51 runs of one id, so the stretches gain nothing there: 197 blocks are chunk heads.
     Each opened run opens its stream files whole: 174 blocks. The video lane reads its chunks whole: 259 blocks.
-  - Where: `eventfull_store/src/read/events/mod.rs` (`node_extent`); `eventfull_view/src/events/cells.rs`.
-  - Tested: `eventfull_store/tests/it/extent.rs`, `src/read/events/extent_tests.rs`;
+  - Where: `eventfull_store/src/read/events/mod.rs` (`node_extent`), `read/chunk_list.rs` (`one_number`);
+    `eventfull_view/src/events/cells.rs`.
+  - Tested: `eventfull_store/tests/it/extent.rs`, `shared_stretches.rs`, `src/read/events/extent_tests.rs`;
     `eventfull_view/tests/it/event_chunks.rs`.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and

@@ -234,16 +234,19 @@ impl<P: PieceSources> ChainReader<P> {
                 })
                 .map(|(k, _)| k)
                 .collect();
-            let piece = super::chunk_list::PagedPiece {
+            let mut piece = super::chunk_list::PagedPiece {
                 piece: i,
                 source: at.source,
                 start,
                 numbers,
                 lineage,
                 pages,
-                stretches: found.pages.stretches.get(&id).cloned().flatten(),
+                stretches: None,
                 summaries,
             };
+            // the stretches the piece states of the id are this reader's where its chunks all go by a number it takes
+            let stated = found.pages.stretches.get(&id).filter(|s| piece.takes(s.number));
+            piece.stretches = stated.and_then(|s| s.rows.clone());
             if !logged.is_empty() {
                 self.log_pages(&piece, &logged)?;
             }
