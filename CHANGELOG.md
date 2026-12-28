@@ -25,7 +25,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `StoreError::is_locked` tells that another writer has the project open (CORE-248).
 - `EventReads::node_extent` and `LayerReads::extent`: where items start and end, whole chunks from their index entries (CORE-251).
 - Core wire `w4.21`: `RunDescribe::ends`, where a closed run's tracks end; a series timeline is taken from it (CORE-251).
-- A gather states the series ends of runs closed by an older build; `gather` and `gather_at` run for them alone too (CORE-251).
+- A gather states the series ends of runs an older build closed; one asked for runs for them alone (CORE-251).
 - `ProjectFile::close_told` and `Store::close_told` tell what the close's gather did, a failed one included (CORE-248).
 - `Player::renew_sound`: a host's changed sound takes over while it plays, without a gap, a click or a stop (TL-104).
 - `Player::renewal` and `wait_renewed`: whether the new sound is awaited or late, and a wait for it (TL-104).
