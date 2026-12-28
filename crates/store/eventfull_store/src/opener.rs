@@ -105,19 +105,46 @@ struct Asked {
     waits: BTreeMap<Key, Need>,
     /// The runs of [Self::waits] whose stretches are in view
     front: BTreeSet<RunId>,
-    /// Answers since the threads began, and those of them told of
-    answers: u64,
-    told: u64,
+    /// The answers that give a run's definitions alone
+    said: Answers,
+    /// Those that give its items: the ones before must not keep the first of these back
+    data: Answers,
     /// The work that may still be done on the thread that asks
     work: u64,
     /// Counts the calls of [RunOpener::let_go]
     round: u64,
 }
 
+/// The answers of one kind since the asker last waited for none.
+#[derive(Default)]
+struct Answers {
+    came: u64,
+    /// Those of them told of
+    told: u64,
+}
+
+impl Answers {
+    /// One more came, with `left` still waited for; whether to tell of it: it is the last, half as much came again as was told of
+    /// before, or `is_worth` says so. So a thousand runs are looked at about 15 times.
+    fn tells(&mut self, left: usize, is_worth: bool) -> bool {
+        self.came += 1;
+        let tells = left == 0 || is_worth || self.came - self.told > self.told / 2;
+        if tells {
+            self.told = self.came;
+        }
+        if left == 0 {
+            *self = Self::default();
+        }
+        tells
+    }
+}
+
 /// A run as an asker keeps it.
 struct Kept {
     stamp: Stamp,
     index: Result<Arc<RunIndex>, Failed>,
+    /// Where opening it further failed: the run as far as it was open
+    part: Option<Arc<RunIndex>>,
     /// A run being written holds more by now: it is opened again when next asked for, and read as it is until then
     is_old: bool,
     /// The round it was last asked for in; none while nobody saw that it is open
@@ -333,8 +360,11 @@ impl RunOpener {
                     Ok(_) if is_written && k.is_old => {}
                     Ok(index) if !index.serves(need) => {}
                     Ok(index) => return Some(Ok(Arc::clone(index))),
-                    Err(e) if e.is_worth_again(store) => {}
-                    Err(e) => return Some(Err(said_again(&e.why))),
+                    Err(e) => match &k.part {
+                        Some(part) if part.serves(need) => return Some(Ok(Arc::clone(part))),
+                        _ if e.is_worth_again(store) => {}
+                        _ => return Some(Err(said_again(&e.why))),
+                    },
                 }
             }
         }
@@ -380,7 +410,8 @@ impl RunOpener {
         // a run being written reads as it was until its newer state is open
         let s = self.0.lock();
         let was = s.kept.get(&id).filter(|k| k.stamp == store.run_stamp(id)).and_then(|k| k.index.as_ref().ok());
-        let was = was.map(Arc::clone);
+        // one open for its definitions alone would say that the track holds nothing
+        let was = was.filter(|index| index.serves(need)).map(Arc::clone);
         drop(s);
         let Some(was) = was else {
             return Err(crate::files::away::opening(id));
@@ -483,15 +514,22 @@ impl Asker {
             if !index.as_ref().is_ok_and(|i| i.serves(Need::All)) && s.kept.get(&id).is_some_and(is_further) {
                 return;
             }
-            s.kept.insert(id, Kept { stamp, index, is_old: false, round })
+            let was = s.kept.remove(&id);
+            // what was open stays so where opening it further failed
+            let part = match (&index, &was) {
+                (Err(_), Some(k)) if k.stamp == stamp && !stamp.is_changing() => k.index.as_ref().ok().or(k.part.as_ref()).cloned(),
+                _ => None,
+            };
+            s.kept.insert(id, Kept { stamp, index, part, is_old: false, round });
+            was
         };
         // it may be the last holder of the run's files: let go without the lock
         drop(was);
     }
 
-    /// Takes the threads' answer to `key`; whether another look pays: what is in view is whole, nothing more is
-    /// asked for, or half as much came again as was told of before. So a thousand runs are looked at about 15 times.
-    fn take(&self, key: Key, stamp: Stamp, answer: Answer) -> bool {
+    /// Takes the threads' answer to `key`, opened as far as `need`; whether another look pays: what is in view is whole, the
+    /// answer goes less far than asked for by now, no other of its kind is asked for, or [Answers] says so.
+    fn take(&self, (key, need): (Key, Need), stamp: Stamp, answer: Answer) -> bool {
         let is_away = matches!(&answer, Answer::Failed(f) if f.why.is_away());
         match answer {
             Answer::Shared(index) => self.keep(key.0, stamp, Ok(index), false),
@@ -500,17 +538,12 @@ impl Asker {
             Answer::Failed(f) => self.keep(key.0, stamp, Err(f), false),
         }
         let mut s = self.lock();
-        s.waits.remove(&key);
-        s.answers += 1;
+        let is_said = |need: Need| need == Need::Said;
+        let is_short = s.waits.remove(&key).is_some_and(|wanted| is_said(need) && !is_said(wanted));
         let is_front_whole = key.1.is_none() && s.front.remove(&key.0) && s.front.is_empty();
-        let tells = is_away || is_front_whole || s.waits.is_empty() || s.answers - s.told > s.told / 2;
-        if tells {
-            s.told = s.answers;
-        }
-        if s.waits.is_empty() {
-            (s.answers, s.told) = (0, 0);
-        }
-        tells
+        let left = s.waits.values().filter(|other| is_said(**other) == is_said(need)).count();
+        let answers = if is_said(need) { &mut s.said } else { &mut s.data };
+        answers.tells(left, is_away || is_front_whole || is_short)
     }
 }
 
@@ -610,7 +643,7 @@ impl Pool {
     }
 
     /// Run `id` as somebody holds it, opened when its files had `stamp`.
-    fn known(&self, id: RunId, stamp: Stamp) -> Option<Arc<RunIndex>> {
+    pub(crate) fn known(&self, id: RunId, stamp: Stamp) -> Option<Arc<RunIndex>> {
         self.lock().known.get(&id).filter(|(_, was)| *was == stamp)?.0.upgrade()
     }
 
@@ -786,9 +819,14 @@ impl std::error::Error for Panicked {}
 
 /// What `key` asks for, read from the files of `store`; a panic on the way is why it did not open.
 fn open(store: &Inner, key: Key, need: Need) -> Result<Answer, StoreError> {
+    // one that is open for less is opened further: the same opening
+    let stamp = store.run_stamp(key.0);
+    if key.1.is_some() || store.opened_part(key.0, stamp).is_none_or(|part| !part.reader.goes_further()) {
+        store.opens.count(key.0);
+    }
     let opens = || match key.1 {
         None => store.open_index(key.0, need).map(|index| {
-            index.read_ahead(&store.tracks_of(key.0).unwrap_or_default());
+            index.read_ahead();
             Answer::Shared(index)
         }),
         Some(_) => store.open_run_with_series(key.0, OpenStreams::All).map(|reader| Answer::Own(Box::new(reader))),
@@ -809,7 +847,6 @@ fn work(pool: &Pool, store: &Weak<Inner>) {
             return;
         };
         let stamp = store.run_stamp(key.0);
-        pool.count(key.0);
         let answer = wait.read(|| open(&store, key, need));
         if let Ok(Answer::Shared(index)) = &answer
             && !stamp.is_changing()
@@ -822,7 +859,7 @@ fn work(pool: &Pool, store: &Weak<Inner>) {
             continue;
         }
         let mut tells = false;
-        let mut give = |asker: &Asker, answer| tells |= asker.take(key, stamp, answer);
+        let mut give = |asker: &Asker, answer| tells |= asker.take((key, need), stamp, answer);
         match answer {
             Ok(Answer::Shared(index)) => {
                 for a in &askers {
@@ -878,7 +915,8 @@ impl Store {
     }
 
     /// How often the files of run `id` were opened for a [RunOpener] of this store, by a thread or inside
-    /// [RunOpener::read].
+    /// [RunOpener::read]. A run opened for its definitions and then for its items, whose stream files are opened then, was
+    /// opened once.
     pub fn openings_of(&self, id: RunId) -> u64 {
         self.inner.opens.openings_of(id)
     }

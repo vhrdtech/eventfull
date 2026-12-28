@@ -178,7 +178,7 @@ checked against the code on 3 Dec 2026.
   - Self-performance tracks record UI pass, layout, store read and parse time and ingest rate (TL-69, CORE-95).
   - The store marks its own operations with `logweaver_marks`, off until a filter selects them; the trace panel shows them
     (TL-382). No mark names a file: a piece is its number.
-  - At `info`: `store.project.open`, `store.project.entries`, `store.run.open` (stream files opened), `store.clocks.name`; of another PC's bytes
+  - At `info`: `store.project.open`, `store.project.entries`, `store.run.open` and `store.run.further` (stream files opened), `store.clocks.name`; of another PC's bytes
     `store.remote.wait` (offset, bytes, whether they came), `store.remote.ask`, `store.remote.came`.
   - At `debug`: `store.read` (piece, offset, bytes), `store.parse` (items), `store.index.page`, `store.seal` (track, items,
     bytes; a grid's without bytes), `store.seal.wait`, `store.log.write`, `store.lock.wait` (10 us or longer, the lock's
@@ -1692,15 +1692,18 @@ checked against the code on 3 Dec 2026.
     nothing is stated, the run is being written, or the file is gone or of another length.
   - Another file of exactly the length stated is not told by the listing. The first read of the track finds it: the track shows as one
     that does not read, and gives none of its items.
-  - Reading a track opens every stream file of its run.
+  - Reading a track opens every stream file of its run. A run open for its definitions is opened further by the files left alone, nothing
+    else read again, and counts as one opening (CORE-250). Until then its lane says that it is being opened, never that it has no data.
+  - A run that fails to open further keeps what its definitions say; its lane is told once that the run does not read.
   - A long file says each definition again and again. By the index an open reads the last of equal copies alone, and every definition that
     took the place of another. A made stream file of 8 MB opens with 3 blocks, before 5.
   - Damage in another copy is no longer told by an open. A verify of the run's chains (`ChainReader::verify_pieces`) finds it, and
     `ef check` in the project file, whose every block it reads; it reads no stream file. Where the last copy does not read, the open says so and takes the one before.
   - A gather states the end and file lengths of a stream track where no close did, as of an aborted run: from its stream file, which must
     be closed and whole. One at a close looks at 16 runs and about 64 stream files, one asked for at all; it writes nothing where it gains nothing. On the made project the catalogue then opens no stream file.
-  - Where: `eventfull_store/src/read/mod.rs` (`OpenStreams`), `read/known.rs`, `parts.rs` (`Need`), `opener.rs`, `store.rs` (`stated_end`).
-  - Tested: `eventfull_store/tests/it/opening_blocks.rs`.
+  - Where: `eventfull_store/src/read/mod.rs` (`OpenStreams`), `read/further.rs`, `read/known.rs`, `parts.rs` (`Need`), `opener.rs`,
+    `store.rs` (`stated_end`, `open_further`).
+  - Tested: `eventfull_store/tests/it/opening_blocks.rs`; over a link in `eventfull_timeline/tests/ui/remote.rs`.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

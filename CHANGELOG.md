@@ -349,6 +349,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - Breaking: `PacketItem::bytes` is a `HeldBytes`, over a mapped file or memory; it derefs to the bytes as before (TL-384).
+- A run open for its definitions is opened further by its other stream files alone, and counts as one opening (CORE-254).
 - Breaking: hosts of `SeriesTrack` call `read_range_on` after a layout until `is_range_whole`; an open may read a part (TL-383).
 - **Breaking:** `rust-version` is 1.100, which `logweaver_marks` needs (TL-380).
 - **Breaking:** `StoreError::Opening`, `Missed::Opening` and `Missing::Away` are new: a `match` over all variants needs them (CORE-250).

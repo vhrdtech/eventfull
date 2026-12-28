@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eventfull_core::{ClockSpan, RunId, TrackId};
+use eventfull_store::files::MovedFiles;
 use eventfull_store::{
-    Aborted, Catalogue, CloseAs, Follow, Gathered, Missing, ProjectFile, RunOptions, Store, StoreOptions, TrackState, default_codec,
+    Aborted, Catalogue, CloseAs, Follow, Gathered, Missing, ProjectFile, RunOpener, RunOptions, Store, StoreError, StoreOptions,
+    TrackState, default_codec,
 };
 use eventfull_time::{ClockKey, ClockMap, MapSegment, Tick, TickSpan};
 use exact_units::Ratio64;
@@ -196,6 +198,97 @@ fn a_track_read_after_the_catalogue_gives_its_samples() {
         let held = store.opened_run(*run).expect("open");
         assert_eq!(held.streams.len(), if seed == RUNS { 3 } else { 2 }, "run {seed}");
     }
+}
+
+/// Looks at `store` for `opener` whenever it told of something, until `done`.
+fn until(store: &Store, opener: &RunOpener, mut done: impl FnMut() -> bool) {
+    let mut told = store.subscribe();
+    while !opener.read(&mut done) {
+        let since = std::time::Instant::now();
+        told.wait(LONG_WAIT);
+        assert!(since.elapsed() < LONG_WAIT, "the store told nothing that ends the wait");
+    }
+}
+
+/// Longer than anything here takes: only a store that forgets to tell gets there.
+const LONG_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A run open for its definitions is opened further by the stream files left alone: the project file and the stream files read
+/// before are not read again, and it counts as one opening. Opened anew, each run was opened twice.
+#[test]
+fn a_run_open_for_its_definitions_is_opened_further_by_its_other_files() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (path, runs) = shaped(root.path());
+    let (store, files) = counted(&path);
+    let opener = store.run_opener();
+    until(&store, &opener, || runs.iter().all(|run| store.described(*run).is_ok()));
+    let before = files.reads_by_file();
+    assert_eq!(before.keys().filter(|file| **file != path).count(), UNTOLD);
+    until(&store, &opener, || runs.iter().all(|run| store.opened_run(*run).is_ok()));
+    let after = files.reads_by_file();
+    assert_eq!(after.len(), 1 + STREAMS, "every stream file is read now");
+    for (file, reads) in &before {
+        assert_eq!(after.get(file), Some(reads), "{} is not read again", file.display());
+    }
+    for run in &runs {
+        assert_eq!(store.openings_of(*run), 1, "{run:?}");
+    }
+    let whole = Store::open_read(&path, StoreOptions::deterministic(), Follow::OnRefresh).expect("a store");
+    assert_eq!(catalogue(&store, true), catalogue(&whole, true), "the same as opened at once");
+    for run in &runs {
+        let samples = |store: &Store| {
+            let run = store.opened_run(*run).expect("open");
+            run.track_digest(id(&voltage())).expect("its samples")
+        };
+        assert_eq!(samples(&store), samples(&whole), "{run:?}");
+    }
+}
+
+/// A run whose stream file cannot be opened keeps what its definitions say, and tells its reader of the failure at each ask
+/// without another opening.
+#[test]
+fn a_run_that_fails_to_open_further_keeps_its_definitions() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (path, runs) = shaped(root.path());
+    let bad = *runs.last().expect("runs");
+    let shown = Path::new("/shown");
+    let files = MovedFiles::new(shown, root.path(), 1);
+    let options = StoreOptions { files: files.clone(), ..StoreOptions::deterministic() };
+    let store = Store::open_read(&shown.join(path.file_name().expect("a name")), options, Follow::OnRefresh).expect("a store");
+    files.panic_at(&eventfull_store::layout::run_name(&bad));
+    let opener = store.run_opener();
+    let is_opening = |e: &StoreError| matches!(e, StoreError::Opening { .. });
+    let tracks = |store: &Store| store.described(bad).map(|d| d.tracks.len());
+    until(&store, &opener, || tracks(&store).is_ok());
+    until(&store, &opener, || !store.opened_run(bad).err().as_ref().is_some_and(is_opening));
+    for _ in 0..3 {
+        let why = opener.read(|| store.opened_run(bad)).expect_err("its stream files do not open");
+        assert!(why.to_string().contains("panicked"), "{why}");
+        assert_eq!(opener.read(|| tracks(&store)).expect("its definitions"), 3);
+    }
+    assert_eq!(store.openings_of(bad), 1);
+}
+
+/// The first run whose items are there is told of while others wait for their files, however many answers gave definitions
+/// before: else a lane draws nothing of it until the last run in view is open.
+#[test]
+fn a_run_opened_further_is_told_of_while_others_wait() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (path, runs) = shaped(root.path());
+    let shown = Path::new("/shown");
+    let files = MovedFiles::new(shown, root.path(), 1);
+    let options = StoreOptions { files: files.clone(), ..StoreOptions::deterministic() };
+    let store = Store::open_read(&shown.join(path.file_name().expect("a name")), options, Follow::OnRefresh).expect("a store");
+    let (waiting, told) = (runs[1], &runs[4..8]);
+    let _shut = files.shut(&eventfull_store::layout::run_name(&waiting));
+    let opener = store.run_opener();
+    // its definitions are in its stream files alone
+    let is_waiting = || store.described(waiting).is_err();
+    // as a frame does, each look asks for all of them
+    let described = || told.iter().filter(|run| store.described(**run).is_ok()).count();
+    until(&store, &opener, || is_waiting() && described() == told.len());
+    until(&store, &opener, || is_waiting() && store.opened_run(told[0]).is_ok());
+    assert_eq!(store.openings_of(told[0]), 1);
 }
 
 /// How a lane shows `track` of `run`, by a store that made its catalogue before.

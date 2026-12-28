@@ -424,7 +424,8 @@ fn the_lanes_stay_at_their_start_after_a_first_frame_with_lanes() {
 fn lanes_stay_at_their_start(early: usize, motion: Option<Motion>) {
     let mut below = Vec::new();
     let b = both_of(|near| {
-        let top = near.noise_series("mic.00", 1000, 0).expect("a series");
+        // the project file does not tell of its track, so its lane comes with its stream file
+        let top = near.aborted_noise_series("mic.00", 1000, 0).expect("a series");
         below.extend((1..45).map(|k| near.noise_series(&format!("mic.{k:02}"), 1000, k).expect("a series")));
         top
     });
@@ -464,6 +465,40 @@ fn lanes_stay_at_their_start(early: usize, motion: Option<Motion>) {
     let place = |track: TrackId| timeline(&h).lane_rect(track).map(|r| r.top());
     let first = place(b.track).expect("the lane that came last is in view");
     assert!(below.iter().filter_map(|t| place(*t)).all(|top| top > first), "it is the first lane");
+}
+
+/// A closed run's tracks are told by the project file (CORE-254): with every stream file on its way still, the lanes are
+/// listed, each says that its run is being opened, and nothing is drawn as if the run held no data.
+#[test]
+fn lanes_told_by_the_project_file_wait_for_their_runs() {
+    let mut tracks = Vec::new();
+    let b = both_of(|near| {
+        tracks.extend((0..4).map(|k| near.noise_series(&format!("mic.{k:02}"), 1000, k).expect("a series")));
+        *tracks.first().expect("a track")
+    });
+    b.home.shut();
+    b.home.let_files_through(&b.near.project_path().file_name().expect("a name").to_string_lossy());
+    let store = b.far_store();
+    let mut sample = SampleStore::short(2).expect("a sample store");
+    sample.store = Arc::clone(&store);
+    let mut h = harness_of(state_of(sample));
+    show(&mut h, (0.0, 0.1));
+    until_told(&store, || {
+        rest(&mut h);
+        let timeline = h.state().timeline.as_ref()?;
+        tracks.iter().all(|t| timeline.tracks().get(LaneTrack::from(*t)).is_some()).then_some(())
+    });
+    for track in &tracks {
+        assert_eq!(lacks(&h, *track), Some(Missed::Opening), "{track:?}");
+    }
+    let runs = runs_of(&store);
+    let mut small = small_over((Arc::clone(&store), b.track), (Tick(0), Tick(100_000_000)));
+    assert_eq!(answer(&mut small).state, LaneState::Waiting);
+
+    b.home.open_gate();
+    b.complete(&mut h);
+    assert_eq!(lane(&h, b.track), b.local((0.0, 0.1)), "the lane over the files of this PC");
+    assert!(runs.iter().all(|run| store.openings_of(*run) == 1), "{:?}", openings(&h));
 }
 
 /// The list set to its start stays there as a group of lanes slides in on top (TL-383). The group comes in from its end:

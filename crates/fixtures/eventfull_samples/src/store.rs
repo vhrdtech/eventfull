@@ -1091,6 +1091,21 @@ impl SampleStore {
     ///
     /// No sample, or the store refused.
     pub fn noise_series(&self, label: &str, n: usize, seed: u64) -> Result<TrackId, SampleError> {
+        self.noise_series_closed(label, (n, seed), CloseAs::Closed)
+    }
+
+    /// As [Self::noise_series], its run aborted at its end. Such a run states nowhere how long its stream file is, so an
+    /// opening reads the file to say what the run holds.
+    ///
+    /// # Errors
+    ///
+    /// No sample, or the store refused.
+    pub fn aborted_noise_series(&self, label: &str, n: usize, seed: u64) -> Result<TrackId, SampleError> {
+        self.noise_series_closed(label, (n, seed), CloseAs::Aborted { why: "a sample" })
+    }
+
+    /// [Self::noise_series], its run closed as `how`.
+    fn noise_series_closed(&self, label: &str, (n, seed): (usize, u64), how: CloseAs<'_>) -> Result<TrackId, SampleError> {
         let period = Ticks(100_000);
         let (mut w, number) = self.chunk_run(label, 0)?;
         let ratio = Ratio64::new(period.0.unsigned_abs(), 1).ok_or(SampleError::Empty)?;
@@ -1101,7 +1116,7 @@ impl SampleStore {
         s.push_samples(&samples)?;
         drop(s);
         let end = i64::try_from(n).ok().and_then(|n| n.checked_mul(period.0)).ok_or(SampleError::Empty)?;
-        self.put_over(w, &d, (0, end))
+        self.put_closed(w, &d, (0, end), how)
     }
 
     /// Writes f32 series track `label` of `values` as one closed run on a 100 us grid from tick 0, without summaries, as
@@ -1467,13 +1482,24 @@ impl SampleStore {
     }
 
     /// Closes run `w` of track `d` and puts it over the ticks from `start` to `end`, `end` excluded.
-    fn put_over(&self, mut w: StoreWriter, d: &ww_tape::TrackDefOwned, (start, end): (i64, i64)) -> Result<TrackId, SampleError> {
+    fn put_over(&self, w: StoreWriter, d: &ww_tape::TrackDefOwned, ticks: (i64, i64)) -> Result<TrackId, SampleError> {
+        self.put_closed(w, d, ticks, CloseAs::Closed)
+    }
+
+    /// [Self::put_over], the run closed as `how`.
+    fn put_closed(
+        &self,
+        mut w: StoreWriter,
+        d: &ww_tape::TrackDefOwned,
+        (start, end): (i64, i64),
+        how: CloseAs<'_>,
+    ) -> Result<TrackId, SampleError> {
         let run = w.id();
-        w.close(CloseAs::Closed)?;
+        w.close(how)?;
         let span = eventfull_time::TickSpan::new(Tick(start), Tick(end)).ok_or(SampleError::Empty)?;
         let id = track_def_id(d);
         self.store
-            .put(run, &[id], Some(eventfull_core::ClockSpan { clock: crate::HOST, span }), Aborted::Refuse)?;
+            .put(run, &[id], Some(eventfull_core::ClockSpan { clock: crate::HOST, span }), Aborted::Allow)?;
         Ok(id)
     }
 }
