@@ -1926,10 +1926,12 @@ dependencies = [
  "eventfull_module_trial_api",
  "eventfull_packets",
  "eventfull_picture",
+ "eventfull_player",
  "eventfull_program_testkit",
  "eventfull_sample_decoders",
  "eventfull_samples",
  "eventfull_selfperf",
+ "eventfull_sound",
  "eventfull_spectrogram",
  "eventfull_store",
  "eventfull_time",
@@ -3186,7 +3188,9 @@ dependencies = [
 name = "eventfull_player"
 version = "0.132.0"
 dependencies = [
+ "eventfull_core",
  "eventfull_ffmpeg",
+ "eventfull_packets",
  "eventfull_picture",
  "eventfull_player",
  "eventfull_remote_store",
@@ -3198,6 +3202,7 @@ dependencies = [
  "libm",
  "logweaver_marks",
  "tempfile",
+ "ww_version",
 ]
 
 [[package]]

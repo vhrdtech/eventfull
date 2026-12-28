@@ -63,6 +63,8 @@
 //!   bytes allocated per frame, warm and cold (`allocs.rs`; `gpu-lanes` counts every thread, the driver's too).
 //! - `media-read [FILE]`: every frame of a video read through `eventfull_ffmpeg` on the CPU and each GPU decoder
 //!   that opens, frames per second and the factor over real time; without FILE a synthetic 1080p60 H.264 recording.
+//! - `live-stream [FILE [MINUTES]]`: a live stream kept in memory and played 45 s behind its edge: the first picture, taking
+//!   it in, what is held, 20 s of play in real time on each decoder. FILE is one segment, sent over and over.
 //! - `frame-index [FILE]`: a video's frame index by a packet scan, frames per second and the factor over real time;
 //!   without FILE a synthetic 4 h 720p variable-rate recording, a missing FILE written first and kept.
 //! - `packet-index [SCRATCH]`: a video packet track's frame index read on demand from its keys against a scan of
@@ -102,6 +104,7 @@ mod history;
 mod inputs;
 mod lineage;
 mod live;
+mod live_stream;
 mod media_read;
 mod memory_run;
 mod packet_index;
@@ -563,6 +566,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             memory_run::run(!writer, mib, rate)?;
         }
         Some("media-read") => media_read::run(args.get(2).map(Path::new))?,
+        Some("live-stream") => live_stream::run(args.get(2).map(Path::new), args.get(3).map(|m| m.parse()).transpose()?)?,
         Some("frame-index") => frame_index::run(args.get(2).map(Path::new))?,
         Some("packet-index") => packet_index::run(args.get(2).map_or(".", String::as_str))?,
         Some("picture-lane") => picture_lane::run(args.get(2).map_or(".", String::as_str))?,

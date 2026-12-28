@@ -1626,6 +1626,7 @@ checked against the code on 3 Dec 2026.
   - `SealedChunk` reads one sealed chunk of an events track whole and lends its items' bytes (`ItemBytes`): held apart from
     the piece, they outlive its drop. A chunk dropped before is `StoreError::NoLongerHeld`.
   - Where: `eventfull_store/src/spill.rs`, `project/memory.rs` (`Ring::drop_front`), `sealed_chunk.rs`.
+  - Pieces of a bound of 64 MiB or more are cut at 1.5 MiB (`MEMORY_LARGE_PIECE_BYTES`): 512 MiB held take 641 MiB, not 803.
   - Tested: `eventfull_store/tests/it/memory_bound.rs` (`what_is_before_a_tick_goes_on_request`,
     `a_chunk_taken_outlives_its_piece`).
 - ✅ **CORE-252 small-tracks-together**
@@ -2629,8 +2630,8 @@ checked against the code on 3 Dec 2026.
   - A `PacketSource` feeds `Pump` and the readers a caller's packets; `PacketBytes` passes bytes uncopied.
   - A parameter change inside a `Pump::run_from` preroll reopens the decoders at its place (`src/pump/from.rs`).
   - Where: `eventfull_ffmpeg/src/packet_source.rs`, `src/held.rs`, `src/params_in.rs`, `src/memory.rs`.
-  - Tested: `eventfull_ffmpeg/tests/it/held.rs`, `src/held.rs` unit tests; `eventfull_player/tests/it/synth.rs`.
-  - Open: VA-API decode from held packets not checked.
+  - Tested: `eventfull_ffmpeg/tests/it/held.rs`, `src/held.rs` unit tests; `eventfull_player/tests/it/synth.rs`; on VA-API
+    `live_stream.rs` (TL-384).
 - ✅ **TL-372 broken-packet-skipped**
   - A packet its decoder refuses as invalid data is skipped and the read goes on: the pump over a file, ranges or a
     span, `VideoReader` and `SoundReader`. A capture stopped inside a frame leaves such a packet. Other errors still
@@ -2992,6 +2993,21 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_player/src/audio.rs` (`Smooth`), `player.rs` (`tell_edge`); `PlayerSettings::hole_fade`.
   - Tested: `eventfull_player/tests/it/live.rs`
     `a_wait_at_the_live_edge_dies_away_and_comes_back_without_a_step`.
+- ✅ **TL-384 live-stream-in-memory**
+  - `LiveTape` takes a stream's segments as they come and keeps its last minutes in memory: 10 minutes, at most 512 MiB
+    (`LiveOptions`). `LiveReader` gives players its packets, its frame index and its reach. The packets are decoded in place.
+  - The timeline is the tape's own: a clock that jumps, wraps or starts anew goes on right after what is held. A hole of at
+    most 2 s stays a hole. A segment that comes twice adds nothing.
+  - `Player::go_live` plays a set time behind the edge, `behind` tells how far. With `PlayerSettings::live_refill`, play that
+    ran dry stands until so much is ahead, then picture and sound start together.
+  - What is dropped under a paused playhead is told (`Player::lost`): the picture stays, the playhead goes with the front, and
+    play goes on `front_margin` past it.
+  - The last 3 pictures of a segment with B-frames wait for the next segment or `LiveTape::finish`.
+  - Measured, 1080p50 H.264 and AAC at 7 Mbit/s (bench `live-stream`): the first picture 80 ms after a segment of 4 s came,
+    36 ms of it to take the segment in. Taking in costs 0.9 % of a core, play on VA-API 8 %, in software 24 to 33 %.
+  - Where: `eventfull_packets/src/live/`, `src/read.rs` (`HeldBytes`), `src/source.rs`; `eventfull_player/src/player.rs`,
+    `readers.rs`.
+  - Tested: `eventfull_packets/tests/it/live.rs`; `eventfull_player/tests/it/live_stream.rs`, on VA-API where a GPU opens.
 - 🚧 **TL-379 player-over-another-pc**
   - `Player::over` takes the files its sources read. Over another PC the readers wait for bytes on their own threads.
   - Play goes on through what is here. Where a reader runs short the playhead stands and the sound dies away.

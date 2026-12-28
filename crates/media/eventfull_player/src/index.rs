@@ -26,7 +26,7 @@ pub fn fixed_rate_of(info: &VideoInfo) -> Option<FixedRate> {
 
 /// The keyframe at or before `ordinal`, at most `search_max` frames back; else `ordinal` itself.
 pub(crate) fn keyframe_at_or_before(index: &dyn FrameIndex, ordinal: u64, search_max: u64) -> u64 {
-    let lowest = ordinal.saturating_sub(search_max);
+    let lowest = ordinal.saturating_sub(search_max).max(index.first()).min(ordinal);
     (lowest..=ordinal).rev().find(|&o| index.frame(o).is_some_and(|f| f.keyframe)).unwrap_or(ordinal)
 }
 
@@ -44,26 +44,35 @@ pub(crate) fn keyframe_at_or_after(index: &dyn FrameIndex, ordinal: u64, search_
 
 /// From the first frame's start to the last frame's end.
 pub(crate) fn extent_of(index: &dyn FrameIndex) -> Option<TickSpan> {
-    let first = index.frame(0)?;
+    let first = index.frame(index.first())?;
     let last = index.frame(index.len().checked_sub(1)?)?;
     TickSpan::new(first.span.start(), last.span.end())
 }
 
-/// [extent_of] from what the index holds in memory; none while it reads either end.
-pub(crate) fn extent_known(index: &dyn FrameIndex) -> Option<TickSpan> {
-    let (Poll::Ready(Some(first)), Poll::Ready(Some(last))) = (index.poll_key(0), index.poll_frame(index.len().checked_sub(1)?)) else {
-        return None;
+/// Where the first frame starts, from what the index holds in memory: frame 0's as key 0's; none while it reads it.
+fn first_known(index: &dyn FrameIndex) -> Option<Tick> {
+    let start = match index.first() {
+        0 => index.poll_key(0).map(|k| k.map(|k| k.start)),
+        first => index.poll_frame(first).map(|f| f.map(|f| f.span.start())),
     };
-    TickSpan::new(first.start, last.span.end())
+    match start {
+        Poll::Ready(start) => start,
+        Poll::Pending => None,
+    }
 }
 
-/// The extent from what the index holds in memory, for the UI's thread: frame 0's start as key 0's, the last frame's
-/// end; `opened`'s end where the index is reading either.
-pub(crate) fn extent_held(index: &dyn FrameIndex, opened: TickSpan) -> TickSpan {
-    let start = match index.poll_key(0) {
-        Poll::Ready(Some(k)) => k.start,
-        Poll::Ready(None) | Poll::Pending => opened.start(),
+/// [extent_of] from what the index holds in memory; none while it reads either end.
+pub(crate) fn extent_known(index: &dyn FrameIndex) -> Option<TickSpan> {
+    let Poll::Ready(Some(last)) = index.poll_frame(index.len().checked_sub(1)?) else {
+        return None;
     };
+    TickSpan::new(first_known(index)?, last.span.end())
+}
+
+/// The extent from what the index holds in memory, for the UI's thread: the first frame's start, the last frame's end;
+/// `opened`'s end where the index is reading either.
+pub(crate) fn extent_held(index: &dyn FrameIndex, opened: TickSpan) -> TickSpan {
+    let start = first_known(index).unwrap_or(opened.start());
     let end = match index.len().checked_sub(1).map(|last| index.poll_frame(last)) {
         Some(Poll::Ready(Some(f))) => f.span.end(),
         Some(Poll::Ready(None) | Poll::Pending) | None => opened.end(),

@@ -16,6 +16,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `Store::drop_before` drops a run's oldest pieces before a tick from a store in memory (CORE-255).
 - `SealedChunk` lends the bytes of a chunk's items, which outlive the drop of its piece (CORE-255).
+- `LiveTape` keeps the last minutes of a stream of segments in memory and joins its clock over jumps and wraps (TL-384).
+- `Player::go_live`, `behind` and `lost`: play a set time behind a live edge, over what a store drops (TL-384).
+- `PlayerSettings` gains `live_refill` and `front_margin`: a literal of it needs `..Default::default()` (TL-384).
+- `FrameIndex::first`: the first frame still held, 0 by default (TL-384).
+- `TrackFile` and `TapePackets` read packets of a run in memory, decoded in place (TL-384).
+- The benchmark `live-stream` measures the first picture, memory and CPU of a stream held and played (TL-384).
 - `SeriesTrack::read_range_on` and `is_range_whole`: a value range read in bounded steps; `RANGE_RAW_BYTES_MAX` is a step's most (TL-383).
 - `SeriesLane::range_unread` and `IconLane::range_unread`: the lane's range is of a part of its samples (TL-383).
 - `SeriesLane::range_waits` and `IconLane::range_waits`: the rest of the range is still on another PC (TL-383).
@@ -336,6 +342,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Breaking: `PacketItem::bytes` is a `HeldBytes`, over a mapped file or memory; it derefs to the bytes as before (TL-384).
+- A memory store bounded at 64 MiB or more cuts pieces at 1.5 MiB, for a fifth less memory (CORE-255).
 - Breaking: hosts of `SeriesTrack` call `read_range_on` after a layout until `is_range_whole`; an open may read a part (TL-383).
 - **Breaking:** `rust-version` is 1.100, which `logweaver_marks` needs (TL-380).
 - **Breaking:** `StoreError::Opening`, `Missed::Opening` and `Missing::Away` are new: a `match` over all variants needs them (CORE-250).
@@ -472,6 +480,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- `Player::wait_ready` no longer answers too early after an index grew, nor stands before a full queue (TL-104).
 - A series lane's value range never reads a whole track in one frame; it widens while reading (TL-383).
 - A lane is drawn while the rest of its value range is on another PC (TL-383).
 - Value ranges over samples with NaN come from summaries, not from every sample (TL-383).

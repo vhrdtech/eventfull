@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use eventfull_picture::VideoRead;
 use eventfull_sound::{SoundRead, SoundShape};
 use eventfull_store::{Missed, ReadWait, StoreFiles};
-use eventfull_time::{ClockKey, FloatSecs, Tick, TickSpan};
+use eventfull_time::{ClockKey, FloatSecs, Tick, TickSpan, Ticks};
 use eventfull_view::{PlayClock, PlaySource, Speed, ViewState, WindowError};
 use exact_units::Millis;
 use logweaver_marks::Pulled;
@@ -155,13 +155,25 @@ enum Join {
     Joined,
 }
 
-/// Play that stands until its readers have read enough ahead, over files of another PC (TL-379).
+/// Play that stands until its readers have read enough ahead: over files of another PC (TL-379), and over a live extent with
+/// [PlayerSettings::live_refill].
 #[derive(Debug, Clone, Copy)]
 struct Held {
     /// The sound ordered behind a shut gate: its first tick and the feed's generation; none where none plays.
     sound: Option<(Tick, u64)>,
     /// A reader lacked bytes while play stood: said until play goes on, so the word does not blink.
     lacked: bool,
+    /// Play ran dry at a live extent's end: it stands until [PlayerSettings::live_refill] is ahead.
+    refills: bool,
+}
+
+/// A stretch dropped under the playhead.
+#[derive(Debug, Clone, Copy)]
+struct Lost {
+    /// From where the playhead stood to where it went.
+    span: TickSpan,
+    /// The playhead stands, paused, at the first tick held, and goes along with it.
+    stands: bool,
 }
 
 /// A scrub's exact frame, waiting for the playhead to stand still.
@@ -225,8 +237,10 @@ pub struct Player {
     looped: Option<TickSpan>,
     /// Where play pauses short of the extent's ends (TL-359).
     until: Option<Tick>,
-    /// Play stands at [TimeBase::Still] while its readers read ahead; only over files of another PC.
+    /// Play stands at [TimeBase::Still] while its readers read ahead.
     held: Option<Held>,
+    /// The stretch dropped under the playhead last, until a seek.
+    lost: Option<Lost>,
     /// The queue lengths as gauges, while the player lives.
     _gauges: [Pulled; 3],
 }
@@ -295,7 +309,7 @@ impl Player {
         });
         let shared = Arc::new(Shared::new(feed.clone(), repaint, away));
         tell_arrivals(&shared);
-        shared.set_edge(extent.live.then_some(extent.span.end()));
+        shared.set_edge(extent.live.then_some(extent.span.end()), extent.live);
         let mut player = Self {
             shared: Arc::clone(&shared),
             threads: Vec::new(),
@@ -320,6 +334,7 @@ impl Player {
             looped: None,
             until: None,
             held: None,
+            lost: None,
             _gauges: Shared::gauges(&shared),
         };
         if let (Some(VideoInput { video, thumbs, index: _, fast }), Some(index)) = (video, index) {
@@ -478,6 +493,11 @@ impl Player {
         let t = self.position();
         self.speed = Some(speed);
         self.settle = None;
+        if let Some(lost) = self.lost.filter(|l| l.stands && !speed.is_reverse()) {
+            // what is decoded is from before the drop
+            self.go_on_past_front(lost.span.start());
+            return;
+        }
         let mode = self.mode_of(speed, t);
         if self.mode != mode {
             self.order_play(t, mode);
@@ -534,7 +554,61 @@ impl Player {
 
     /// Moves the playhead to `t`, within the video: the frame on screen at `t` exactly, play going on from there.
     pub fn seek(&mut self, t: Tick) {
+        self.lost = None;
         self.jump(t, false);
+    }
+
+    /// Plays forward from `behind` before the extent's end, within what is held: a live stream's present, as far behind it as
+    /// the host wants to stand.
+    pub fn go_live(&mut self, behind: Ticks) {
+        self.lost = None;
+        self.speed = Some(Speed::FORWARD);
+        let end = self.extent().end();
+        self.jump(Tick(end.0.saturating_sub(behind.0.max(0))), false);
+    }
+
+    /// How far the playhead is before the extent's end now.
+    pub fn behind(&mut self) -> Ticks {
+        let end = self.extent().end();
+        Ticks(end.0.saturating_sub(self.position().0).max(0))
+    }
+
+    /// The stretch dropped under the playhead: from where it stood to where it went, until the next seek. None while nothing
+    /// was.
+    ///
+    /// An extent that keeps the last minutes of a stream loses its oldest part ([ExtentSource]). A playhead that stands paused
+    /// there goes along with the first tick held, its picture still on screen; play then goes on
+    /// [PlayerSettings::front_margin] past it. So does play overtaken by the drop.
+    pub fn lost(&self) -> Option<TickSpan> {
+        self.lost.map(|l| l.span)
+    }
+
+    /// The first tick held is `start`, past the playhead `t`: where the playhead goes ([Self::lost]).
+    fn overtaken(&mut self, t: Tick, start: Tick) -> Tick {
+        if self.speed.is_some_and(|s| !s.is_reverse()) {
+            return self.go_on_past_front(t);
+        }
+        let from = self.lost.filter(|l| l.stands).map_or(t, |l| l.span.start());
+        let span = TickSpan::new(from, start).unwrap_or(TickSpan::instant(start));
+        self.lost = Some(Lost { span, stands: true });
+        self.base = TimeBase::Still(start);
+        if matches!(self.mode, Mode::Play { .. }) {
+            // the pictures decoded ahead are of what went: the one on screen stays
+            self.mode = Mode::Exact;
+            self.shared.order_pictures(PictureOrder::Idle);
+        }
+        start
+    }
+
+    /// Goes on [PlayerSettings::front_margin] past the first tick held, what was before it lost from `from` on.
+    fn go_on_past_front(&mut self, from: Tick) -> Tick {
+        let held = self.extent();
+        let half = held.end().0.saturating_sub(held.start().0) / 2;
+        let to = Tick(held.start().0.saturating_add(ticks_in(self.settings.front_margin).min(half)));
+        let span = TickSpan::new(from, to).unwrap_or(TickSpan::instant(to));
+        self.lost = Some(Lost { span, stands: false });
+        self.jump(to, false);
+        to
     }
 
     /// Moves the playhead to `t` while the person drags it. Paused, a preview shows at once: the fast video's picture
@@ -542,6 +616,7 @@ impl Player {
     /// [PlayerSettings::scrub_settle] by the wall clock, taken by an [Player::update] after that; the latest scrub
     /// wins. While playing it is a seek.
     pub fn scrub(&mut self, t: Tick) {
+        self.lost = None;
         self.jump(t, self.speed.is_none());
     }
 
@@ -696,10 +771,11 @@ impl Player {
     /// The sound starts the device's latency ahead of `t`, no further than the extent's end, and the wall moves the
     /// playhead on from `t` until the sound is heard ([Join]).
     ///
-    /// Over files of another PC play stands at `t` until its readers have read ahead ([Held]).
+    /// Over files of another PC, and over a live extent with a refill, play stands at `t` until its readers have read ahead
+    /// ([Held]).
     fn start_clock(&mut self, t: Tick) {
         let Some(speed) = self.speed else { return };
-        if self.shared.away.is_some() {
+        if self.shared.away.is_some() || self.refill().is_some() {
             self.hold(speed, t);
             self.hold_or_go();
         } else {
@@ -749,16 +825,60 @@ impl Player {
     fn hold(&mut self, speed: Speed, t: Tick) {
         self.base = TimeBase::Still(t);
         let sound = self.start_sound(speed, t, Gate::Shut);
-        self.held = Some(Held { sound, lacked: self.lacks(speed) });
+        self.held = Some(Held { sound, lacked: self.lacks(speed), refills: false });
     }
 
-    /// Over files of another PC: stands play where a reader ran short of bytes, and lets it go on once every reader has
-    /// read half of what it keeps ahead.
+    /// [PlayerSettings::live_refill] in ticks, over a live extent; none where it is 0.
+    fn refill(&self) -> Option<i64> {
+        let refill = ticks_in(self.settings.live_refill);
+        (refill > 0 && self.is_live()).then_some(refill)
+    }
+
+    /// Where forward play at `t` ran dry: the last tick of a live extent once all up to it is played, or given to the
+    /// device. It is the end the sound reader stopped at, not the extent's now: that may have moved on since.
+    fn dry_at(&self, speed: Speed, t: Tick) -> Option<Tick> {
+        if speed.is_reverse() || self.refill().is_none() {
+            return None;
+        }
+        if let (TimeBase::Sound { generation, .. }, Some(feed), false) = (self.base, &self.shared.feed, self.stop_edge()) {
+            // under the order's lock the edge does not move, and the feed's mark is of it
+            let s = self.shared.sound();
+            let p = feed.position();
+            let given = p.generation == generation && p.at_edge && p.taken >= p.added;
+            if let (true, Some(edge)) = (given, s.edge) {
+                return Some(Tick(edge.0.saturating_sub(1)).max(t));
+            }
+        }
+        (t >= last_tick(self.extent())).then_some(t)
+    }
+
+    /// Whether play at `speed` that ran dry at `t` still waits for more to be ahead of it.
+    fn refills(&self, speed: Speed, t: Tick) -> bool {
+        let ahead = self.extent().end().0.saturating_sub(t.0);
+        self.refill().is_some_and(|r| ahead < r.saturating_mul(i64::from(speed.magnitude())))
+    }
+
+    /// Stands play where a reader ran short of bytes of another PC, or where it ran dry at a live extent's end, and lets it go
+    /// on once every reader has read half of what it keeps ahead.
     fn hold_or_go(&mut self) {
-        let (Some(speed), true) = (self.speed, self.shared.away.is_some()) else {
-            return;
-        };
+        let Some(speed) = self.speed else { return };
         let Some(mut held) = self.held else {
+            if self.refill().is_some() {
+                let t = self.position();
+                if self.speed == Some(speed)
+                    && self.held.is_none()
+                    && let Some(end) = self.dry_at(speed, t)
+                {
+                    self.hold(speed, end);
+                    if let Some(held) = &mut self.held {
+                        held.refills = true;
+                    }
+                    return;
+                }
+            }
+            if self.shared.away.is_none() {
+                return;
+            }
             if self.is_short(speed) {
                 let t = self.position();
                 // the clock may have reached an end or a loop's, which orders anew
@@ -768,6 +888,15 @@ impl Player {
             }
             return;
         };
+        if let (true, TimeBase::Still(t)) = (held.refills, self.base) {
+            if self.refills(speed, t) {
+                return;
+            }
+            // the sound anew: it starts the device's latency ahead of the playhead, which the extent now reaches past
+            self.hold(speed, t);
+            let Some(anew) = self.held else { return };
+            held = anew;
+        }
         held.lacked |= self.lacks(speed);
         self.held = Some(held);
         let (true, TimeBase::Still(t)) = (self.is_filled(held), self.base) else {
@@ -821,7 +950,12 @@ impl Player {
     ///
     /// Playing, it says so where the playhead stands for bytes: play goes on through what is here, also without the link.
     /// Paused, where the frame at the playhead is not on screen yet. It goes on by itself when the bytes come.
+    ///
+    /// Over a live extent with [PlayerSettings::live_refill] it says [Missed::NotHere] while play that ran dry waits for more.
     pub fn waiting(&self) -> Option<Missed> {
+        if self.held.is_some_and(|h| h.refills) {
+            return Some(Missed::NotHere);
+        }
         let away = self.shared.away.as_ref()?;
         let waits = match (self.held, self.speed) {
             (Some(held), _) => held.lacked,
@@ -858,7 +992,10 @@ impl Player {
             TimeBase::Wall { from, wall, times } => wall_tick(from, wall, self.wall.now(), f64::from(times)),
         };
         let (start, last) = (extent.span.start(), last_tick(extent.span));
-        if let Some(back) = self.loop_back(t, last) {
+        if t < start && !self.speed.is_some_and(|s| s.is_reverse()) {
+            return self.overtaken(t, start);
+        }
+        if let Some(back) = self.loop_back(t, extent.span) {
             self.jump(back, false);
             return back;
         }
@@ -890,7 +1027,7 @@ impl Player {
     /// Tells the sound reader where it stops, and the feed whether a wait there is one to smooth: at the end of a live
     /// `extent`, not where play wraps or pauses.
     fn tell_edge(&self, extent: Extent) {
-        self.shared.set_edge(self.edge(extent));
+        self.shared.set_edge(self.edge(extent), extent.live);
         if let Some(feed) = &self.shared.feed {
             // over another PC the sound also dies away into a wait for its bytes
             feed.set_smooths((extent.live || self.shared.away.is_some()) && !self.stop_edge());
@@ -912,10 +1049,12 @@ impl Player {
     }
 
     /// Where play at the playhead `t` goes back to while it loops: the loop's start once forward play reaches its
-    /// end (or the extent's `last` tick, the last a play reaches) or lies outside it, the loop's end once backward
-    /// play reaches its start or lies outside it. None while it plays on.
-    fn loop_back(&self, t: Tick, last: Tick) -> Option<Tick> {
-        let (l, speed) = (self.looped?, self.speed?);
+    /// end (or the last tick of `extent`, the last a play reaches) or lies outside it, the loop's end once backward
+    /// play reaches its start or lies outside it. None while it plays on, and for a loop dropped whole.
+    fn loop_back(&self, t: Tick, extent: TickSpan) -> Option<Tick> {
+        let last = last_tick(extent);
+        let looped = self.looped.filter(|l| l.end() > extent.start() || extent.start() == extent.end());
+        let (l, speed) = (looped?, self.speed?);
         if speed.is_reverse() {
             (t <= l.start() || t > l.end()).then_some(l.end())
         } else {
@@ -1034,6 +1173,10 @@ impl Player {
         }
         p.on_screen.clone_from(&self.shown);
         let grown = p.awaits_index.is_some_and(|awaited| len > awaited);
+        if grown {
+            // the reader goes on once its thread runs: until then its order is not done, or [Self::wait_ready] says so too early
+            p.done = false;
+        }
         drop(p);
         if took || grown {
             self.shared.picture_order.notify_all();
@@ -1075,6 +1218,11 @@ impl Player {
             let Some(left) = deadline.checked_duration_since(Instant::now()) else {
                 return false;
             };
+            if matches!(self.mode, Mode::Play { .. }) && !p.queue.is_empty() {
+                // frames pushed since the update above, all of them due: a full queue is taken first, or the reader waits
+                // for its room while this waits for the reader
+                continue;
+            }
             // a scrub's exact frame is ordered by an update once the wall clock passed its settle
             let left = self.settles_in().map_or(left, |s| s.min(left).max(SETTLE_POLL));
             // checked and waited under one guard: a frame pushed after the check wakes the wait
@@ -1336,6 +1484,11 @@ fn check(s: &PlayerSettings) -> Result<(), PlayerError> {
         Some((_, name)) => Err(PlayerError::Setting(name)),
         None => Ok(()),
     }
+}
+
+/// `time` in ticks.
+fn ticks_in(time: Millis<u32>) -> i64 {
+    i64::from(time.get()) * (TICKS_PER_SECOND / 1000)
 }
 
 /// Samples of `time` at `shape`'s rate, rounded down.
