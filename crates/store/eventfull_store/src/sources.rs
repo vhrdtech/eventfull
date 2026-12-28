@@ -627,6 +627,8 @@ impl PieceSources for ProjectPieces {
 pub struct PieceFile {
     path: PathBuf,
     source: Box<dyn StoreFile>,
+    /// Whether it is a file of this PC: no byte of it is ever away
+    is_here: bool,
     live: Arc<AtomicUsize>,
     /// What is kept of its bytes while an open holds it
     held: Mutex<HeldBytes>,
@@ -644,6 +646,11 @@ impl PieceFile {
     /// ([crate::file_hold]). The bytes are the file's when read: a caller holds only a file that is as it was.
     pub(crate) fn hold(self: &Arc<Self>) -> Hold {
         Hold::new(Arc::clone(self))
+    }
+
+    /// Whether it is a file of this PC's file system.
+    pub(crate) fn is_here(&self) -> bool {
+        self.is_here
     }
 
     pub(crate) fn held_bytes(&self) -> std::sync::MutexGuard<'_, HeldBytes> {
@@ -832,6 +839,7 @@ impl OpenFiles {
         let file = Arc::new(PieceFile {
             path: path.to_path_buf(),
             source,
+            is_here: self.through.is_file_system(),
             live: Arc::clone(&self.live),
             held: Mutex::default(),
             read_to: ReadEnd::default(),
@@ -1013,6 +1021,7 @@ mod tests {
         let file = Arc::new(PieceFile {
             path: PathBuf::from("asked"),
             source: Box::new(Asked { len: 100 << 20, asked: Arc::clone(&asked) }),
+            is_here: false,
             live: Arc::new(AtomicUsize::new(1)),
             held: Mutex::default(),
             read_to: ReadEnd::default(),

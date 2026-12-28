@@ -12,6 +12,7 @@ use eventfull_store::{Missed, ReadWait, StoreFiles};
 use eventfull_time::{ClockKey, FloatSecs, Tick, TickSpan};
 use eventfull_view::{PlayClock, PlaySource, Speed, ViewState, WindowError};
 use exact_units::Millis;
+use logweaver_marks::Pulled;
 
 use crate::TICKS_PER_SECOND;
 use crate::audio::{AudioFault, AudioOut, Fades, Gate, Heard, SoundFeed};
@@ -226,6 +227,8 @@ pub struct Player {
     until: Option<Tick>,
     /// Play stands at [TimeBase::Still] while its readers read ahead; only over files of another PC.
     held: Option<Held>,
+    /// The queue lengths as gauges, while the player lives.
+    _gauges: [Pulled; 3],
 }
 
 impl Player {
@@ -317,6 +320,7 @@ impl Player {
             looped: None,
             until: None,
             held: None,
+            _gauges: Shared::gauges(&shared),
         };
         if let (Some(VideoInput { video, thumbs, index: _, fast }), Some(index)) = (video, index) {
             let job = || PictureJob {
@@ -546,6 +550,12 @@ impl Player {
         let t = t.clamp(span.start(), last_tick(span));
         let preview = preview && self.index.is_some();
         self.shared.playhead.store(t.0, Ordering::Release);
+        let seek = logweaver_marks::async_span!("player.seek", tick: i64 = t.0);
+        if self.index.is_some() {
+            self.shared.pictures().next_seek = Some(seek);
+        } else {
+            seek.end();
+        }
         if let Some(speed) = self.speed {
             self.order_play(t, self.mode_of(speed, t));
             self.start_clock(t);

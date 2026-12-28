@@ -18,7 +18,7 @@ use ww_tape::index::{IndexEntry, STATE_TRACK_ID};
 use ww_tape::{BlockKind, ItemHash, OwnerId, PieceInfo, TapeReader};
 use ww_tape_fs::FsError;
 
-use super::{Filed, Numbers, ProjectIndex, Whose, file, in_order, start_of};
+use super::{Filed, Numbers, ProjectIndex, WalkStart, Whose, file, in_order, start_of};
 use crate::describe::Logged;
 use crate::error::StoreError;
 use crate::livelog::Stepped;
@@ -175,7 +175,7 @@ impl ProjectIndex {
             damage,
             pieces,
             in_order: true,
-            from: start_of(&t).map_err(read_err)?,
+            from: WalkStart::Read(start_of(&t).map_err(read_err)?.map(Box::new)),
             pages: Arc::default(),
             is_tail: false,
             start: None,
@@ -212,8 +212,10 @@ impl ProjectIndex {
         if let Some(whole) = self.whole.get() {
             return Ok(Arc::clone(whole));
         }
-        let read = Arc::new(crate::files::away::whole(|| Self::read_whole(file))?);
-        let whole = Arc::clone(self.whole.get_or_init(|| read));
+        let mut read = crate::files::away::whole(|| Self::read_whole(file))?;
+        // a follow asks the index it is of, never this one
+        read.from = WalkStart::LetGo;
+        let whole = Arc::clone(self.whole.get_or_init(|| Arc::new(read)));
         super::count_again(self);
         Ok(whole)
     }

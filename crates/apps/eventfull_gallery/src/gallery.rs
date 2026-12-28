@@ -566,6 +566,9 @@ impl Gallery {
     /// Draws the gallery into the whole of `ui`. `cpu` is the host's time spent on the previous frame, if it
     /// measures one (eframe's `cpu_usage`).
     pub fn ui(&mut self, ui: &mut Ui, cpu: Option<FrameSecs>) {
+        eventfull_timeline::marks::input(ui.ctx());
+        eventfull_timeline::marks::repaint_causes(ui.ctx());
+        let _marked = logweaver_marks::span!("gallery.frame");
         let start = self.host.now();
         self.perf.follow(self.settings.self_perf, &self.settings, &self.host);
         let report = self.pages(ui, cpu, start);
@@ -675,6 +678,7 @@ impl Gallery {
                 story_ui(ui, &g.theme, slot.entry);
                 let page = slot.page.get_or_insert_with(slot.entry.make);
                 page.self_perf(run.as_ref());
+                let _marked = logweaver_marks::span!("gallery.page", page: str plain = slot.entry.name);
                 page.ui(ui, &g);
                 report = page.report();
             });

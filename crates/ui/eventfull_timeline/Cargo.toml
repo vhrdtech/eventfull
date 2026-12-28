@@ -38,7 +38,11 @@ ve_chart_ui = { workspace = true }
 # The status lights of the lane heads (head/light.rs)
 ve_dash = { workspace = true }
 
+# Marks of the frames, layouts and painters (marks)
+logweaver_marks = { workspace = true }
+
 [dev-dependencies]
+logweaver_marks = { workspace = true, features = ["fakes"] }
 # the block cache of another PC's files (tests/ui/remote.rs)
 tempfile = { workspace = true }
 # the test binary's allocator, counting allocations per thread
@@ -51,6 +55,7 @@ eventfull_show_api = { workspace = true, features = ["std"] }
 eventfull_picture = { workspace = true }
 # Lanes over another PC (tests/ui/remote.rs)
 eventfull_remote_store = { workspace = true, features = ["fakes"] }
+eventfull_store = { workspace = true, features = ["fakes"] }
 eventfull_sample_decoders = { workspace = true }
 eventfull_samples = { workspace = true }
 # Headless UI tests: input, AccessKit queries, pixel reads and image snapshots (tests/ui)

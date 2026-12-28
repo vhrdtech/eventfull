@@ -1572,7 +1572,12 @@ checked against the code on 3 Dec 2026.
   - Runs in view come first. A lane says `loading` over the stretches of runs not open, and draws the others.
   - One thread for files of this PC, up to 8 for another PC, where each waits most of the time. They end when nothing is asked for, and a
     close or a drop of the store calls them back at their next block.
+  - A panic while a run is opened is kept as the reason the run does not open: its stretches say that the run does not read.
+  - A closed run of 43 tracks keeps 265 KB, before 300 KB: the maps of its definitions and of the catalogue's facts are built full.
+  - The index of a file of this PC no longer keeps where a follow starts, with every definition in force there: a follow that finds the index already kept reads it again. That of a file of another PC keeps it, so a follow fetches no block more.
+  - Open: a track known only from runs that do not open has no lane, so nothing says why (`Catalogue::failed` lists the runs).
   - Open: each run's reader still clones and hashes the typed items of the whole file, about 0.7 us an item and run, on the thread.
+    Decoding them once in the index, as bundles are, would share them, but `Described::items` would then become a method.
   - Where: `eventfull_store/src/opener.rs`, `describe/mod.rs`; `eventfull_timeline/src/lane/reads.rs`, `widget/list/{mod,away}.rs`.
   - Tested: `eventfull_remote_store/tests/it/opener.rs`, kittests `eventfull_timeline/tests/ui/remote.rs`.
 - ✅ **CORE-251 first-lanes-from-few-blocks**
@@ -2483,6 +2488,31 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_ffmpeg/src/index.rs`, `eventfull_picture/src/index.rs`.
   - Tested: `eventfull_ffmpeg/tests/it/index.rs`; `eventfull_player/tests/it/synth.rs`; bench `frame-index`.
   - Open: the index as a store track; the Media page scanning its files (TL-107).
+- ✅ **TL-380 media-marks**
+  - `eventfull_player` and `eventfull_ffmpeg` mark their work with `logweaver_marks`; off until a filter selects them.
+  - Spans: `player.decode.picture` (per source call; `frames` 0 at the end), `player.decode.sound` (`samples`),
+    `player.decode.thumb` (`frames`), `player.seek` (async, from the seek to its first frame; dropped when replaced),
+    `ffmpeg.seek`, `ffmpeg.index.scan` (`frames` added a step).
+  - Gauges: `player.queue.pictures`, `player.queue.sound` (samples), `player.queue.thumbs`.
+  - Decode spans are at level `debug`, the rest at `info`. A trace panel over them is not built yet.
+  - Where: `eventfull_player/src/` (`readers.rs`, `shared.rs`, `player.rs`), `eventfull_ffmpeg/src/` (`source.rs`,
+    `index.rs`).
+  - Tested: `eventfull_player` `tests/it/marks.rs`.
+- 🚧 **TL-381 ui-marks**
+  - The timeline, its GPU bodies and the gallery mark their frames with `logweaver_marks`; off until a filter selects them.
+  - Instants, at `info`: `timeline.input` (an event's kind alone, never what was typed), `timeline.repaint` (egui's cause:
+    file, line, reason; where the host calls `marks::repaint_causes`, as the gallery does).
+  - Spans at `info`: `timeline.frame`, `timeline.list.layout`, `timeline.runs.open`, `timeline.xy.frame`,
+    `timeline.histogram.frame`, `timeline.small.frame`, `gallery.frame`, `gallery.page`.
+  - Spans at `debug`: `timeline.lane.layout` (index, track), `timeline.lane.range`, `timeline.bins.build`,
+    `timeline.lane.bins` (on the pool's threads, caused by the build), `timeline.ruler.layout`, `timeline.lane.paint`,
+    `timeline.lane.texts`, `timeline.paint.*` (window, lanes, marks, heads, ruler, overview, cards), `gpu.lane.fill`,
+    `gpu.beam.fill`, `gpu.prepare.*` (pictures, beams, glass).
+  - A warm frame allocates no more with marks on. `repaint_causes` alone does: egui gives its causes as a new list.
+  - Where: `eventfull_timeline/src/marks.rs`, `widget/`, `window/`, `surface.rs`; `eventfull_gpu/src/`; `eventfull_gallery/src/gallery.rs`.
+  - Tested: `eventfull_timeline` `tests/ui/marks.rs`; `eventfull_gpu` `tests/it/allocs.rs`; gallery `tests/it/marks.rs`.
+  - Open, in vhrd_egui: the prepare of ve_gpu's lane batch, and GPU times by timestamp queries outside its headless harness.
+  - Open, in eframe's run loop: the egui pass, tessellation, submit and present.
 - ✅ **TL-110 vaapi-decode-probe**
   - `devices()` offers a GPU decoder only if it decodes from a later keyframe; an early failure falls back (`Fallback`).
   - Where: `eventfull_ffmpeg/src/video/probe.rs`, `src/video/mod.rs`, `src/pump/mod.rs`.
@@ -5546,6 +5576,8 @@ the same name was dropped (see below).
   - Times are read and told on any clock of the project, or on the asking program's own (`Source::on_clock`).
     Reads and replies are bounded; a cut answer says where, and a caller sets lower limits or stops a question
     (`Budget`). Live and unsaved data of an open store is included.
+  - A range without `from` or `to` goes from the first item shown to the end of the last there is so far, also while a run
+    is recorded; `compare` with `align` and times such as `+1s` count from that first item (`TimelineTrack::extent`).
   - Where: `eventfull_query/src/` (`buckets.rs`, `histogram.rs`, `spectrum.rs`, `search.rs`, `compare.rs`, `times.rs`,
     `budget.rs`), `eventfull_project_cli/src/render/figures.rs`.
   - Tested: `eventfull_query/tests/it/analysis.rs`, `eventfull_project_cli/tests/it/asks.rs`.

@@ -55,6 +55,7 @@ use crate::lane::layout::{
 use crate::lane::reads::{Edge, LaneError, Readers, Runs};
 use crate::lane::routes::Routes;
 use crate::wake::Waker;
+use logweaver_marks::MarkId;
 use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
 
 pub(crate) mod away;
@@ -624,6 +625,7 @@ impl ListLayout {
     /// Takes the runs of the catalogue's tracks into a new epoch: those open are taken as they are, unless their files
     /// changed. The runs being written are read on from where they were, unless the project was `touched`.
     fn open_runs(&mut self, store: &Store, touched: bool) {
+        let _marked = logweaver_marks::span!("timeline.runs.open");
         let followed = self.epoch.with_dependent_mut(|_, readers| readers.take_followed());
         // what the epoch read is let go before the runs are opened again
         self.epoch = nothing_open();
@@ -689,6 +691,7 @@ impl ListLayout {
         if !self.stale && !list.pending && !list.easing && self.laid.as_ref() == Some(r) {
             return false;
         }
+        let _marked = logweaver_marks::span!("timeline.list.layout", lanes: u64 = r.lanes.len());
         let started = Instant::now();
         if !self.stale && !list.pending && !list.easing && self.only_hover_moved(r) {
             self.read_hovered(store, r, list);
@@ -909,6 +912,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         let Some(facts) = tracks.get(ask.track).filter(|f| matches!(f.kind, TrackShape::Series { .. })) else {
             return;
         };
+        let _marked = logweaver_marks::span!(Level::Debug, "timeline.lane.range", track: u64 = ask.track.track.0);
         let on = match ask.clock {
             None => Some(axis),
             Some(k) => own.iter().find(|o| o.key == k).and_then(|o| o.axis.as_ref()),
@@ -941,8 +945,9 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         list.words.clear();
         list.words_of = r.decoders.clone();
     }
-    for ask in &r.lanes {
+    for (index, ask) in r.lanes.iter().enumerate() {
         let Some(facts) = tracks.get(ask.track) else { continue };
+        let _marked = logweaver_marks::span!(Level::Debug, "timeline.lane.layout", index: u64, track: u64 = ask.track.track.0);
         name_lane(store, readers, (tracks, facts), &r.decoders.0, list);
         note_fault(store, readers, (facts, ask.digits), &r.decoders.0, &mut list.show_faults);
         let started = Instant::now();
@@ -1274,8 +1279,10 @@ struct BinsJob<'a, 'r> {
 }
 
 impl BinsJob<'_, '_> {
-    /// Builds the lane's bins as its layout would, in the lane's own view.
-    fn run(&mut self) {
+    /// Builds the lane's bins as its layout would, in the lane's own view, for the list's build marked `cause`.
+    fn run(&mut self, cause: Option<MarkId>) {
+        let mut marked = logweaver_marks::span!(Level::Debug, "timeline.lane.bins", track: u64 = self.lane.track.track.0);
+        marked.caused_by(cause);
         match self.view {
             Some(view) => view.read(|| self.build()),
             None => self.build(),
@@ -1342,6 +1349,7 @@ fn build_bins(
     (bins, budget, list): (&mut BTreeMap<LaneTrack, LayerBins>, u64, u64),
     remotes: Option<&BTreeMap<LaneTrack, RemoteLane>>,
 ) -> u64 {
+    let marked = logweaver_marks::span!(Level::Debug, "timeline.bins.build", cold: u64 = _);
     let mut cold: Vec<ColdLane<'_>> = Vec::new();
     for ask in asks {
         let Some(facts) = c.tracks.get(ask.track) else { continue };
@@ -1385,6 +1393,7 @@ fn build_bins(
     }
     cold.sort_by_key(|l| l.track);
     cold.dedup_by_key(|l| l.track);
+    let lanes = cold.len();
     let readers = &*readers;
     let mut jobs: Vec<(BinsJob<'_, '_>, &mut Option<Built>)> = Vec::with_capacity(cold.len());
     for (track, lane) in bins.iter_mut() {
@@ -1408,7 +1417,8 @@ fn build_bins(
         };
         jobs.push((job, built));
     }
-    jobs.par_iter_mut().for_each(|(job, _)| job.run());
+    let cause = marked.id();
+    jobs.par_iter_mut().for_each(|(job, _)| job.run(cause));
     let mut spent = 0u64;
     for (job, built) in jobs {
         spent = spent.saturating_add(job.caches.iter().map(BinCache::spent).sum());
@@ -1417,6 +1427,7 @@ fn build_bins(
             *built = None;
         }
     }
+    logweaver_marks::end_span!(marked, cold = lanes);
     spent
 }
 

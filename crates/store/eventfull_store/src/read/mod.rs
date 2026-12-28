@@ -744,6 +744,7 @@ impl<P: PieceSources> ChainReader<P> {
         if let Some(refused) = r.described.refused() {
             return Err(StoreError::Refused(refused));
         }
+        Arc::make_mut(&mut r.described).pack();
         for list in r.chunks.values_mut() {
             let mut v = std::mem::take(list).into_vec();
             v.sort_by_key(|c| c.first_item);

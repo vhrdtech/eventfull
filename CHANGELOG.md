@@ -14,6 +14,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- The timeline, its GPU bodies and the gallery mark input, frames, layout, lanes and painters for tracing (TL-381).
+- Player and FFmpeg mark decode, thumbnails, seeks and index scans, with queue gauges, for tracing (TL-380).
 - `ProjectFile::gather_at` and `ProjectFile::gather` put what an opening needs in one place of a project file (CORE-248).
 - `ProjectOptions::gather` says when a close does so: after 32 MiB, and 4 times what it writes (CORE-248).
 - `ProjectModel::starts_from_slots`, `is_before_slots`, `place_of` and `take_history` tell and fill in entries not held (CORE-248).
@@ -53,6 +55,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Store::opened_run` gives a run that all its readers share, with where its tracks end (CORE-250).
 - `Store::came` says when a read that lacked something may read on; `Store::openings_of` counts a run's openings (CORE-250).
 - `FakeHome::let_through` and `FakeHome::let_files_through` let single answers or files through its shut gate (CORE-250).
+- `MovedFiles::panic_at`, a fake for tests, makes whoever opens a file of that name panic (CORE-250).
 - `Store::is_file_system` says whether the files of a project are those of this PC (CORE-247).
 - `eventfull_remote_store` feature `fakes`: `FakeHome`, another PC in memory, and `Bell`, which waits for its news (CORE-247).
 - `StoreOptions::files` takes a `StoreFiles`: a store reads its project through it, the file system by default (CORE-246).
@@ -318,9 +321,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull-audio-check shared` prints an endpoint's levels without taking it from other programs (AUD-17).
 - `in_use` names the programs that record through the sound server, not the server (AUD-16).
 - `search` takes `gap`, the least time between two rows: a click that rings around the level is one row (QRY-2).
+- `TimelineTrack::extent` gives the span of the items or samples a track shows, also while a run is recorded (QRY-2).
 
 ### Changed
 
+- **Breaking:** `rust-version` is 1.100, which `logweaver_marks` needs (TL-380).
 - **Breaking:** `StoreError::Opening`, `Missed::Opening` and `Missing::Away` are new: a `match` over all variants needs them (CORE-250).
 - `StoreError::is_away` is true for a run still being opened too: it is no damage (CORE-250).
 - A large project of closed runs opens from few blocks, after its next close that wrote (CORE-248).
@@ -448,12 +453,17 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- `buckets`, `compare` with `align` and times such as `+1s` work on a track that is being recorded (QRY-2).
+- A query `Source` lists the tracks that came after its first question; before, it refused them as unknown (QRY-1).
 - A closed piece's live log of over 131,072 items reads and recovers whole; broken since 0.80.0 (CORE-249).
 - A run opened again keeps the items only its live log holds, instead of numbering others over them (CORE-249).
 - Late items logged before a cut outlast a stopped writer, each once; broken since 0.80.0 (CORE-249).
 - Runs of a project with 1,000 runs open in 0.8 s in all, before 6.2 s (CORE-250).
 - A project with many runs no longer freezes the window: runs open beside the frames, their stretches say `loading` (CORE-250).
 - Over another PC each run is opened once, not again at every block that comes (CORE-250).
+- A run whose opening panics is said not to read; its lanes no longer say `loading` for ever (CORE-250).
+- A closed run of 43 tracks takes 35 KB less memory in an open store and its catalogue (CORE-250).
+- The index kept of a local project file takes 50 KB less memory for each run of 43 tracks (CORE-250).
 - A scenario `Worker` refuses commands after `wait` returns None also when its thread panicked (SCN-1).
 - A bounded store in memory drops a state track's old values, live too; the value in force stays (CORE-98).
 - A flush of a memory project drops past its bound; few state values wait uncounted (CORE-98).

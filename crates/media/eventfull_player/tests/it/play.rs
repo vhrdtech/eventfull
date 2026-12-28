@@ -18,22 +18,22 @@ use crate::fakes::{self, GOP, Log, RATE, Sound, Video, ordinal_of, value_tick};
 
 const S: i64 = 1_000_000_000;
 /// Against a hang only: every wait ends on a condition long before.
-const WAIT: Duration = Duration::from_secs(60);
+pub(crate) const WAIT: Duration = Duration::from_secs(60);
 const STEP_S: f64 = 1.0 / 120.0;
 const STEP_SAMPLES: usize = 400;
 const LATENCY: u64 = 960;
 const FRAMES: u64 = 300;
 
-struct Rig {
-    player: Player,
+pub(crate) struct Rig {
+    pub(crate) player: Player,
     out: Arc<FakeAudioOut>,
     wall: ManualPlayClock,
-    log: Log,
+    pub(crate) log: Log,
     index: FixedRate,
-    repainted: Receiver<()>,
+    pub(crate) repainted: Receiver<()>,
 }
 
-fn rig(thumbs: bool) -> Rig {
+pub(crate) fn rig(thumbs: bool) -> Rig {
     let log = Log::default();
     let video = Video::new(FRAMES, &log);
     let index = video.index;
@@ -70,7 +70,7 @@ fn rig(thumbs: bool) -> Rig {
 
 impl Rig {
     /// A 120th of a second: the wall clock moves, the device takes its samples, the picture catches up.
-    fn step(&mut self) {
+    pub(crate) fn step(&mut self) {
         self.wall.step(FloatSecs::of(STEP_S));
         self.out.play(STEP_SAMPLES);
         assert!(self.player.wait_ready(WAIT), "the picture reader caught up");
@@ -130,7 +130,7 @@ impl Rig {
     }
 }
 
-fn at(o: u64) -> Tick {
+pub(crate) fn at(o: u64) -> Tick {
     fakes::index(FRAMES).frame(o).expect("inside").span.start()
 }
 

@@ -55,7 +55,7 @@ use shrink_wrap::prelude::*;
 use ww_tape::index::IndexEntry;
 use ww_tape::piece::PieceHeadBlock;
 use ww_tape::{Block, BlockKind, Cut, DescribeOwned, OwnerId, PieceTapes, RecordTrack, TrackKindOwned};
-use ww_tape_fs::follow::{ChainWake, FollowError, FollowOptions, FollowStart, Followed};
+use ww_tape_fs::follow::{ChainWake, FollowError, FollowFrom, FollowOptions, FollowStart, Followed};
 
 use crate::clock_graph::RunClocks;
 use crate::describe::{Described, Passed, TrackOwner, track_def_id};
@@ -66,7 +66,7 @@ use crate::files::{FileId, FollowChain, ReadView, StoreFiles};
 use crate::live::{ChunkList, ChunkLoc, OpenChunk, PieceHome, PieceLoc, RunSnapshot, TrackSnapshot};
 use crate::livelog::{LIVE_LOG_TRACK, LogReader};
 use crate::project::ProjectInner;
-use crate::read::project_index::{self, ProjectIndex};
+use crate::read::project_index::{self, ProjectIndex, WalkStart};
 use crate::read::{Damage, LostStates, TrackRecords, is_state_block, state_items, state_part, unowned_after};
 use crate::relations::StoredValues;
 use crate::sources::{PieceFiles, PieceSources, open_files_over};
@@ -214,7 +214,7 @@ impl StreamFollow {
         // an index that is away is waited for: the walk from the first block would ask for the whole file
         let seed = whole(|| Ok(stream_seed(files, &path)))?;
         let (from, seed) = seed.map_or_else(|| (None, Vec::new()), |(from, seed)| (Some(from), seed));
-        let end = from.as_ref().map_or(0, ww_tape_fs::follow::FollowFrom::offset);
+        let end = from.as_ref().map_or(0, FollowFrom::offset);
         Ok(Self {
             chain: files.follow(&path, options, from).map_err(follow_error)?,
             through: Arc::clone(files),
@@ -721,8 +721,8 @@ impl ProjectFollower {
         let tapes = if folder { PieceTapes::Each } else { PieceTapes::One };
         let options = FollowOptions { start: FollowStart::First, poll, tapes };
         // a folder is walked from its first piece file: the project file's index is of one file
-        let seed = if folder { None } else { seed_of(&through, path)? };
-        let from = seed.as_ref().and_then(|s| s.index.follow_from()).cloned();
+        let (seed, from) = if folder { None } else { seed_of(&through, path)? }.unzip();
+        let from = from.flatten();
         let chain = through.follow(path, options, from).map_err(follow_error)?;
         let owner = project.id_owner();
         let home = if folder {
@@ -753,7 +753,7 @@ impl ProjectFollower {
             passed: 0,
             identity,
             refused: None,
-            start: seed.as_ref().and_then(|s| s.index.follow_from()).map(ww_tape_fs::follow::FollowFrom::offset),
+            start: seed.as_ref().and_then(|s| s.at),
             seed,
             block: 0,
             unread: BTreeSet::new(),
@@ -1385,18 +1385,25 @@ impl ProjectFollower {
     }
 }
 
-/// The project file at `path` pinned, with its index as the process holds it or reads it now; None when the file
-/// can't be looked at, which the walk then says.
-fn seed_of(through: &Arc<dyn StoreFiles>, path: &Path) -> Result<Option<Seed>, StoreError> {
+/// The project file at `path` pinned, with its index as the process holds it or reads it now, and where the walk starts by
+/// it; None when the file can't be looked at, which the walk then says.
+fn seed_of(through: &Arc<dyn StoreFiles>, path: &Path) -> Result<Option<(Seed, Option<FollowFrom>)>, StoreError> {
     let files = PieceFiles::pinned(path.to_path_buf(), open_files_over(through))?;
     let Some(id) = files.pinned_id(false) else { return Ok(None) };
     let file = files.open(0)?;
     let hold = file.hold();
-    let index = project_index::kept(&id, || ProjectIndex::read_file(&files.open(0)?))?;
+    let mut start = WalkStart::default();
+    let index = project_index::kept(&id, || {
+        let (index, read) = ProjectIndex::read_to_follow(&files.open(0)?)?;
+        start = read;
+        Ok(index)
+    })?;
     // an index the process held read no block now
     file.read_ahead(index.shared_blocks());
-    let at = index.follow_from().map(ww_tape_fs::follow::FollowFrom::offset);
-    Ok(Some(Seed { index, files, id, shared_taken: false, at, _hold: hold }))
+    let from = index.follow_from(&file, start)?;
+    let at = from.as_ref().map(FollowFrom::offset);
+    let seed = Seed { index, files, id, shared_taken: false, at, _hold: hold };
+    Ok(Some((seed, from)))
 }
 
 /// Ask for the blocks of `entries` of the index `index`, read through `files`, all of them before any is taken: Err when
@@ -1424,7 +1431,7 @@ fn ask_indexed((index, files): (&ProjectIndex, &PieceFiles), entries: &[(usize, 
 /// that has one, and what lies before, from its pieces' indexes: None where the file isn't there or can't be read, a
 /// piece's index doesn't read, no piece has a checkpoint or close, or the scan passed over anything before it. The walk then reads the file
 /// from its first block, and says what it finds.
-fn stream_seed(through: &Arc<dyn StoreFiles>, path: &Path) -> Option<(ww_tape_fs::follow::FollowFrom, Vec<Seeded>)> {
+fn stream_seed(through: &Arc<dyn StoreFiles>, path: &Path) -> Option<(FollowFrom, Vec<Seeded>)> {
     let files = PieceFiles::pinned(path.to_path_buf(), open_files_over(through)).ok()?;
     let src = files.open(0).ok()?;
     let mut t = ww_tape::TapeReader::open(&*src).ok()?;
@@ -1432,8 +1439,8 @@ fn stream_seed(through: &Arc<dyn StoreFiles>, path: &Path) -> Option<(ww_tape_fs
     // close of the piece before then bounds the walk
     let from = (0..t.pieces().len())
         .rev()
-        .find_map(|i| match ww_tape_fs::follow::FollowFrom::checkpoint(&t, i, 0) {
-            Ok(None) => ww_tape_fs::follow::FollowFrom::after_close(&t, i).transpose(),
+        .find_map(|i| match FollowFrom::checkpoint(&t, i, 0) {
+            Ok(None) => FollowFrom::after_close(&t, i).transpose(),
             r => r.transpose(),
         })?
         .ok()?;

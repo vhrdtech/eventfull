@@ -13,9 +13,11 @@
 //! changed, never because bytes came or a frame was drawn. The threads hold the store only while they open a run, and
 //! end when nothing is asked for.
 
+use std::any::Any;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
@@ -718,44 +720,75 @@ impl Pool {
     }
 }
 
-/// Takes the thread out of those at work when its opening panics, so that another takes its place.
+/// Takes the thread out of those at work when it ends by a panic, so that another takes its place. One that finds nothing
+/// asked for is taken out by [Pool::next].
 struct AtWork<'a> {
     pool: &'a Pool,
-    key: Key,
-    wait: ReadWait,
-    is_done: bool,
+    is_out: bool,
 }
 
 impl Drop for AtWork<'_> {
     fn drop(&mut self) {
-        if !self.is_done {
-            drop(self.pool.end(self.key, &self.wait));
+        if !self.is_out {
             self.pool.lock().working -= 1;
         }
     }
 }
 
+/// The opening of a run panicked: a fault of this program, kept for the run as any other reason it does not open.
+#[derive(Debug)]
+struct Panicked {
+    run: RunId,
+    /// What the panic said
+    what: String,
+}
+
+impl Panicked {
+    fn of(run: RunId, said: &(dyn Any + Send)) -> Self {
+        let text = said.downcast_ref::<&str>().copied().or_else(|| said.downcast_ref::<String>().map(String::as_str));
+        Self { run, what: text.unwrap_or("no reason given").to_owned() }
+    }
+}
+
+impl core::fmt::Display for Panicked {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "opening run {:?} panicked: {}", self.run, self.what)
+    }
+}
+
+impl std::error::Error for Panicked {}
+
+/// What `key` asks for, read from the files of `store`; a panic on the way is why it did not open.
+fn open(store: &Inner, key: Key) -> Result<Answer, StoreError> {
+    let opens = || match key.1 {
+        None => store.open_index(key.0).map(|index| {
+            index.read_ahead(&store.tracks_of(key.0).unwrap_or_default());
+            Answer::Shared(index)
+        }),
+        Some(_) => store.open_run_with_series(key.0).map(|reader| Answer::Own(Box::new(reader))),
+    };
+    // nothing half made is seen after: what was being opened is dropped, and a lock it held stays poisoned
+    let opened = std::panic::catch_unwind(AssertUnwindSafe(opens));
+    opened.unwrap_or_else(|said| Err(StoreError::Read(Box::new(Panicked::of(key.0, said.as_ref())))))
+}
+
 /// A thread that opens runs until nothing is asked for. It holds the store only while it opens one.
 fn work(pool: &Pool, store: &Weak<Inner>) {
+    let mut at_work = AtWork { pool, is_out: false };
     while let Some((key, wait)) = pool.next() {
-        let mut at_work = AtWork { pool, key, wait: wait.clone(), is_done: false };
-        let Some(store) = store.upgrade() else { return };
+        let Some(store) = store.upgrade() else {
+            pool.end(key, &wait);
+            return;
+        };
         let stamp = store.run_stamp(key.0);
         pool.count(key.0);
-        let answer = wait.read(|| match key.1 {
-            None => store.open_index(key.0).map(|index| {
-                index.read_ahead(&store.tracks_of(key.0).unwrap_or_default());
-                Answer::Shared(index)
-            }),
-            Some(_) => store.open_run_with_series(key.0).map(|reader| Answer::Own(Box::new(reader))),
-        });
+        let answer = wait.read(|| open(&store, key));
         if let Ok(Answer::Shared(index)) = &answer
             && !stamp.is_changing()
         {
             pool.note(key.0, stamp, index);
         }
         let askers = pool.end(key, &wait);
-        at_work.is_done = true;
         // called back: whoever asked is gone, or the store closes
         if wait.is_ended() && askers.is_empty() {
             continue;
@@ -785,6 +818,7 @@ fn work(pool: &Pool, store: &Weak<Inner>) {
             store.hub.raise();
         }
     }
+    at_work.is_out = true;
 }
 
 impl Store {

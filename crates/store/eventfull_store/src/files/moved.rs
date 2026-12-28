@@ -30,6 +30,8 @@ pub struct MovedFiles {
     real: PathBuf,
     volume: Volume,
     read: Mutex<Vec<PathBuf>>,
+    /// Part of the names of the files whose opening panics
+    broken: Mutex<Option<String>>,
 }
 
 impl MovedFiles {
@@ -42,12 +44,18 @@ impl MovedFiles {
             real: real.to_path_buf(),
             volume: Volume::Other(number),
             read: Mutex::default(),
+            broken: Mutex::default(),
         })
     }
 
     /// Every path opened, followed or mapped so far, in order.
     pub fn read(&self) -> Vec<PathBuf> {
         self.read.held("no panic holds the paths read").clone()
+    }
+
+    /// Whoever opens a file with `part` in its name panics from now on, as a fault in a reader would.
+    pub fn panic_at(&self, part: &str) {
+        *self.broken.held("no panic holds the name") = Some(part.to_owned());
     }
 
     /// Where the file at `path` is.
@@ -76,6 +84,9 @@ fn opening(path: &Path, error: io::Error) -> FsError {
 
 impl StoreFiles for MovedFiles {
     fn open(&self, path: &Path) -> Result<Box<dyn StoreFile>, FsError> {
+        let broken = self.broken.held("no panic holds the name").clone();
+        let is_broken = broken.is_some_and(|part| path.to_string_lossy().contains(&part));
+        assert!(!is_broken, "a reader of {} is at fault", path.display());
         let real = self.noted(path).map_err(|e| opening(path, e))?;
         let file = self.system.open(&real)?;
         Ok(Box::new(MovedFile { file, volume: self.volume }))

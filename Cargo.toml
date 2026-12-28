@@ -2,7 +2,7 @@
 authors = ["Roman Isaikin <roman@vhrd.tech>"]
 edition = "2024"
 version = "0.132.0"
-rust-version = "1.99"
+rust-version = "1.100"
 repository = "https://github.com/vhrdtech/eventfull"
 license = "MIT OR Apache-2.0"
 include = [
@@ -283,6 +283,8 @@ rustfft = { version = "6.4", default-features = false, features = ["avx", "sse",
 realfft = { version = "3.5", default-features = false, features = ["avx", "sse", "neon"] }
 # Float transcendentals in deterministic crates (eventfull_datagen's waves): the same bits on every target
 libm = { version = "0.2", default-features = false }
+# Marks of the media and timeline crates' own work, off until a filter selects them; logweaver's [patch] names this URL, so a build holds one
+logweaver_marks = { git = "https://github.com/romixlab/logweaver", default-features = false }
 # std's clocks by their own names, and the page's in a browser, where std's panic; egui brings it too
 web-time = { version = "1.1", default-features = false }
 # eventfull_store in a browser page: its random source; in the graph through web-time

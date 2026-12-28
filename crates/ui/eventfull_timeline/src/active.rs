@@ -33,6 +33,11 @@ impl TimelineId {
         Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
 
+    /// The name as a number, for marks.
+    pub(crate) const fn number(self) -> u64 {
+        self.0
+    }
+
     /// The egui id of `what` in this timeline: another's in the same window has another.
     pub(crate) fn key(self, what: &'static str) -> Id {
         Id::new(("eventfull-timeline", self.0, what))

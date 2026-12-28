@@ -328,18 +328,17 @@ impl Catalogue {
             }
         }
         let names = store.inner.clock_names();
-        let mut facts = BTreeMap::new();
-        for (&lane, layers) in &lanes {
-            let track = lane.track;
-            let found = layers.iter().rev().find_map(|l| Some((l.run, self.runs.get(&l.run)?.track_by_id(track)?)));
-            if let Some((run, def)) = found
-                && let Some(d) = self.runs.get(&run)
-                && let Some(mut f) = facts_of(track, run, snap.runs.contains_key(&run), (d.as_ref(), names.as_ref()), def)
-            {
-                f.project = lane.project;
-                facts.insert(lane, f);
-            }
-        }
+        let shown = lanes.iter().filter_map(|(&lane, layers)| {
+            let known = |l: &eventfull_core::Layer| {
+                let d = self.runs.get(&l.run)?;
+                Some((l.run, d, d.track_by_id(lane.track)?))
+            };
+            let (run, d, def) = layers.iter().rev().find_map(known)?;
+            let f = facts_of(lane.track, run, snap.runs.contains_key(&run), (d.as_ref(), names.as_ref()), def)?;
+            Some((lane, TrackFacts { project: lane.project, ..f }))
+        });
+        // collected, not inserted one by one in ascending order, which leaves the map's nodes half empty
+        let mut facts: BTreeMap<LaneTrack, TrackFacts> = shown.collect();
         for (run, written) in &snap.runs {
             if written.kept_back {
                 continue;

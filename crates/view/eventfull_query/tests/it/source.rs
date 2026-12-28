@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use eventfull_query::{Source, questions};
 use eventfull_samples::status::{GrowingGrid, Shown};
+use eventfull_samples::store::SampleStore;
 
 use crate::support::{ask, opened, question, refused, rows, sample};
 
@@ -89,6 +90,23 @@ fn an_open_store_answers_with_what_is_not_sealed() {
     let writer = sample.writing.as_mut().expect("the lane is being written");
     writer.push_open(100).expect("the writer writes");
     assert_eq!(count(&source), Some(before + 100));
+}
+
+/// The tracks a source lists are those there are at the question, not at its first one: of the open store, and of the file
+/// that it writes.
+#[test]
+fn a_track_that_came_after_the_first_question_is_listed() {
+    let sample = SampleStore::short(1).expect("the sample is written");
+    let open = Source::of(Arc::clone(&sample.store));
+    let read = Source::open(sample.project_path(), "eventfull_query tests").expect("the file opens");
+    let lists = |source: &Source| {
+        let tracks = ask(source, r#"{"question": "tracks"}"#);
+        rows(&tracks, "tracks").iter().any(|t| t["track"]["name"] == "late")
+    };
+    assert_eq!([lists(&open), lists(&read)], [false, false]);
+    sample.chunk_events("late", 1, 3).expect("a run");
+    sample.store.project().flush().expect("flushed");
+    assert_eq!([lists(&open), lists(&read)], [true, true]);
 }
 
 #[test]

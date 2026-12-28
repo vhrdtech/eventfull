@@ -1454,6 +1454,12 @@ impl Described {
         self.notes.contains(&StoreNote::ByModule)
     }
 
+    /// Build the map of the tracks anew with full nodes: definitions come in ascending order of number, and a map that
+    /// grows at its end leaves its nodes half empty, each place 800 bytes.
+    pub(crate) fn pack(&mut self) {
+        self.tracks = core::mem::take(&mut self.tracks).into_iter().collect();
+    }
+
     /// Take one definition or typed item; variants this reader doesn't know are skipped.
     pub fn take(&mut self, record: &[u8]) -> Result<(), StoreError> {
         let d = DescribeOwned::from_ww_bytes_owned(record).map_err(StoreError::Encode)?;

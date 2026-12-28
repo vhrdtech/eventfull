@@ -561,6 +561,7 @@ impl CallbackTrait for SlotCallback {
         encoder: &mut wgpu::CommandEncoder,
         resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
+        let _marked = logweaver_marks::span!(Level::Debug, "gpu.prepare.beams");
         let Some(r) = resources.get::<BeamsRenderer>() else {
             return Vec::new();
         };

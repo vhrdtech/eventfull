@@ -47,6 +47,24 @@ fn cause<E: std::error::Error + Send + Sync + 'static>(e: E) -> Halt {
     Halt::Failed(Arc::new(e))
 }
 
+/// Runs `read` under a picture decode span, its field the number of frames it gave.
+fn decode<T>(read: impl FnOnce() -> T, frames: impl FnOnce(&T) -> u64) -> T {
+    let span = logweaver_marks::span!(Level::Debug, "player.decode.picture", frames: u64 = _);
+    let got = read();
+    logweaver_marks::end_span!(span, frames = frames(&got));
+    got
+}
+
+/// The next frame of `frames`, under a picture decode span.
+fn decode_next<E>(frames: &mut impl Iterator<Item = Result<VideoFrame, E>>) -> Option<Result<VideoFrame, E>> {
+    decode(|| frames.next(), |f| u64::from(matches!(f, Some(Ok(_)))))
+}
+
+/// The frame of `video` at `t`, full size, under a picture decode span.
+fn decode_frame<V: VideoRead>(video: &mut V, t: Tick) -> Result<Option<VideoFrame>, Halt> {
+    decode(|| video.frame_at(t, FrameShape::Planes), |f| u64::from(matches!(f, Ok(Some(_))))).map_err(cause)
+}
+
 /// A picture reader: waits for an order it serves, decodes it into the queue, waits again; returns on a stop, and
 /// the fast video's reader also once another fast video replaced its own.
 ///
@@ -85,6 +103,7 @@ pub(crate) fn picture_thread<V: VideoRead>(mut video: V, job: &PictureJob) {
         if job.serves(&p, generation) {
             p.done = true;
             p.stalled = false;
+            p.end_seek();
         }
         drop(p);
         job.shared.pushed.notify_all();
@@ -218,6 +237,7 @@ impl PictureJob {
         p.pushed_at = Some(frame.start);
         p.stalled = false;
         p.queue.push_back(frame);
+        p.end_seek();
         drop(p);
         self.shared.pushed.notify_all();
         self.shared.repaint();
@@ -226,12 +246,12 @@ impl PictureJob {
 
     fn decode_at<V: VideoRead>(&self, video: &mut V, ordinal: u64) -> Result<Option<OnScreen>, Halt> {
         let Some(f) = self.index.frame(ordinal) else { return Ok(None) };
-        Ok(video.frame_at(f.span.start(), FrameShape::Planes).map_err(cause)?.and_then(|f| self.on_screen(f)))
+        Ok(decode_frame(video, f.span.start())?.and_then(|f| self.on_screen(f)))
     }
 
     /// The frame at `at`.
     fn exact<V: VideoRead>(&self, video: &mut V, generation: u64, at: Tick) -> Result<(), Halt> {
-        match video.frame_at(at, FrameShape::Planes).map_err(cause)?.and_then(|f| self.on_screen(f)) {
+        match decode_frame(video, at)?.and_then(|f| self.on_screen(f)) {
             Some(f) => self.push(generation, f),
             None => Ok(()),
         }
@@ -263,7 +283,8 @@ impl PictureJob {
                 return Ok(());
             };
             let mut last = None;
-            for f in video.frames(span, FrameShape::Planes, Step::Every).map_err(cause)? {
+            let mut frames = video.frames(span, FrameShape::Planes, Step::Every).map_err(cause)?;
+            while let Some(f) = decode_next(&mut frames) {
                 let f = f.map_err(cause)?;
                 let start = f.start;
                 self.await_index(generation, |index| end_of(index) > start)?;
@@ -390,7 +411,8 @@ impl PictureJob {
             let end = Tick(last.span.end().0.saturating_sub(1)).max(last.span.start());
             let span = TickSpan::new(first.span.start(), end).unwrap_or(TickSpan::instant(first.span.start()));
             let mut group = Vec::new();
-            for f in video.frames(span, FrameShape::Planes, Step::Every).map_err(cause)? {
+            let mut frames = video.frames(span, FrameShape::Planes, Step::Every).map_err(cause)?;
+            while let Some(f) = decode_next(&mut frames) {
                 if let Some((_, f)) = self.place(f.map_err(cause)?).filter(|(own, _)| (g0..=o).contains(own)) {
                     group.push(f);
                 }
@@ -521,7 +543,9 @@ impl SoundJob<'_> {
             let room = room.map_or(usize::MAX, |r| usize::try_from(r).unwrap_or(usize::MAX).saturating_mul(channels));
             let room = room.min(buf.len());
             let (ask, _) = buf.split_at_mut(room);
+            let span = logweaver_marks::span!(Level::Debug, "player.decode.sound", samples: u64 = _);
             let got = stream.read(ask).map_err(cause);
+            logweaver_marks::end_span!(span, samples = got.as_ref().map_or(0, |n| (n / channels) as u64));
             // also a read that went on without the bytes: its samples are read again
             if has_missed(self.wait) {
                 return Ok(false);
@@ -679,10 +703,10 @@ pub(crate) fn thumbs_thread<V: VideoRead>(mut video: V, job: &PictureJob, size: 
             let frames: Vec<FrameRef> = batch.iter().filter_map(|(o, _)| job.index.frame(*o)).collect();
             let read = match frames.as_slice() {
                 [] => Ok(Vec::new()),
-                [one] if one.keyframe => video.keyframe_at(one.span.start(), shape).map(|f| vec![f]),
+                [one] if one.keyframe => decode_thumbs(|| video.keyframe_at(one.span.start(), shape).map(|f| vec![f])),
                 _ => {
                     let ticks: Vec<Tick> = frames.iter().map(|f| f.span.start()).collect();
-                    video.frames_at(&ticks, shape)
+                    decode_thumbs(|| video.frames_at(&ticks, shape))
                 }
             };
             (frames, read)
@@ -706,6 +730,14 @@ pub(crate) fn thumbs_thread<V: VideoRead>(mut video: V, job: &PictureJob, size: 
             Err(e) => job.shared.fault(ReaderFault { reader: ReaderKind::Thumbs, cause: Arc::new(e) }),
         }
     }
+}
+
+/// Runs `read` under a thumbnail decode span, its field the number of thumbnails it gave.
+fn decode_thumbs<E>(read: impl FnOnce() -> Result<Vec<Option<VideoFrame>>, E>) -> Result<Vec<Option<VideoFrame>>, E> {
+    let span = logweaver_marks::span!(Level::Debug, "player.decode.thumb", frames: u64 = _);
+    let got = read();
+    logweaver_marks::end_span!(span, frames = got.as_ref().map_or(0, |g| g.iter().flatten().count() as u64));
+    got
 }
 
 /// Puts the requests `batch`, whose bytes are away, behind the others and waits until some bytes came, or [RETRY_AFTER].
