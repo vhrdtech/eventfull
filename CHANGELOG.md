@@ -449,6 +449,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A query `Source` lists the tracks that came after its first question; before, it refused them as unknown (QRY-1).
 - A closed piece's live log of over 131,072 items reads and recovers whole; broken since 0.80.0 (CORE-249).
 - A run opened again keeps the items only its live log holds, instead of numbering others over them (CORE-249).
 - Late items logged before a cut outlast a stopped writer, each once; broken since 0.80.0 (CORE-249).

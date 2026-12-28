@@ -10,7 +10,7 @@ use eventfull_store::describe::track_def_id;
 use eventfull_store::layout::parse_stream_file;
 use eventfull_store::{
     Catalogue, ChainReader, Described, Follow, OpenFiles, PieceFiles, PieceSources, ProjectOptions, ReadMode, Refused, Store, StoreError,
-    StoreOptions, StoreSnapshot, Timeline, TrackFacts, Tracks,
+    StoreOptions, StoreSnapshot, Subscription, Timeline, TrackFacts, Tracks,
 };
 use eventfull_time::{Clock, ClockMap};
 use eventfull_view::decode::Decoders;
@@ -37,7 +37,27 @@ pub struct Source {
     kind: Kind,
     decoders: Decoders,
     on: Option<OnClock>,
-    catalogue: Mutex<Catalogue>,
+    known: Mutex<Known>,
+}
+
+/// The tracks of the project as the last question found them, and what the store changed since.
+struct Known {
+    catalogue: Catalogue,
+    /// None of a tape
+    changes: Option<Subscription>,
+}
+
+impl Known {
+    /// The tracks as `store` shows them now.
+    fn tracks(&mut self, store: &Store) -> Result<Arc<Tracks>, StoreError> {
+        let changes = self.changes.as_mut().map(Subscription::take).unwrap_or_default();
+        if let Err(e) = self.catalogue.refresh(store, &changes) {
+            // the changes are taken: the next question reads everything
+            self.catalogue = Catalogue::new();
+            return Err(e);
+        }
+        Ok(Arc::clone(self.catalogue.tracks()))
+    }
 }
 
 enum Kind {
@@ -84,11 +104,15 @@ impl Source {
     }
 
     fn with(kind: Kind) -> Self {
+        let changes = match &kind {
+            Kind::Project(store) => Some(store.subscribe()),
+            Kind::Tape(_) => None,
+        };
         Self {
             kind,
             decoders: Decoders::default(),
             on: None,
-            catalogue: Mutex::new(Catalogue::new()),
+            known: Mutex::new(Known { catalogue: Catalogue::new(), changes }),
         }
     }
 
@@ -166,10 +190,7 @@ impl Source {
         match &self.kind {
             Kind::Project(store) => {
                 store.refresh()?;
-                let mut catalogue = self.catalogue.lock().unwrap_or_else(PoisonError::into_inner);
-                catalogue.refresh(store, &[])?;
-                let tracks = Arc::clone(catalogue.tracks());
-                drop(catalogue);
+                let tracks = self.known.lock().unwrap_or_else(PoisonError::into_inner).tracks(store)?;
                 Ok(View::Project(Box::new(Project {
                     budget,
                     decoders: &self.decoders,
