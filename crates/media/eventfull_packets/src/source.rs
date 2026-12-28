@@ -10,13 +10,12 @@ use eventfull_core::{RunId, StreamKind, TrackId};
 use eventfull_ffmpeg as ff;
 use eventfull_store::{Change, Store, Subscription};
 use eventfull_time::{Tick, TickSpan, Ticks};
-use ww_tape_fs::mapped::MappedBytes;
 
 use crate::error::PacketTrackError;
 use crate::key_tape::SeekKeys;
 use crate::keys::KeyAt;
 use crate::params::{from_tape, side_data};
-use crate::read::{PacketItem, TrackFile};
+use crate::read::{HeldBytes, PacketItem, TrackFile};
 
 /// A packet track of a run to read, and its keys track where it has one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,11 +47,49 @@ impl Lane {
         let n = self.gaps.partition_point(|g| g.start() <= at);
         n.checked_sub(1).and_then(|i| self.gaps.get(i)).map(|g| g.end())
     }
+
+    /// Where a lane in memory starts a read from `at`: its last packet decoded and shown at or before `at` that a read may
+    /// start at ([Self::starts]), no earlier than its gaps let it; else the first one after. None while it holds none.
+    fn start_held(&mut self, at: Tick) -> Result<Option<u64>, PacketTrackError> {
+        let floor = self.floor(at).unwrap_or(Tick(i64::MIN));
+        let first = self.file.first_item();
+        let lowest = match self.file.at_or_before(floor.0.saturating_sub(1))? {
+            Some(before) => before + 1,
+            None => first,
+        };
+        let from = self.file.at_or_before(at.0)?.unwrap_or(first);
+        for n in (lowest..=from).rev() {
+            if self.starts(n, at)? {
+                return Ok(Some(n));
+            }
+        }
+        self.start_from(lowest)
+    }
+
+    /// The first packet held from item `item` on that a read may start at.
+    fn start_from(&mut self, item: u64) -> Result<Option<u64>, PacketTrackError> {
+        for n in item.max(self.file.first_item())..self.file.items() {
+            if self.starts(n, Tick(i64::MAX))? {
+                return Ok(Some(n));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether a read may start at item `item` to show what is at `at`: its setup is held, and a video's is a keyframe shown
+    /// by then.
+    fn starts(&mut self, item: u64, at: Tick) -> Result<bool, PacketTrackError> {
+        let first = self.file.first_item();
+        let Some(p) = self.file.item(item)? else { return Ok(false) };
+        let packet = p.packet()?;
+        let shows = self.kind != StreamKind::Video || (packet.keyframe && packet.frame.is_none_or(|f| f <= at));
+        Ok(shows && packet.setup_item >= first)
+    }
 }
 
-/// A packet's bytes: a slice of the mapped item that holds it, padding included.
+/// A packet's bytes: a slice of the item that holds it, padding included.
 struct Slice {
-    bytes: MappedBytes,
+    bytes: HeldBytes,
     range: Range<usize>,
 }
 
@@ -73,6 +110,10 @@ impl core::ops::Deref for Slice {
 /// bounds it: a seek into a gap starts the track after it, and a seek after one never starts it before. While the run
 /// is written, a track at its last sealed packet is [Pending](ff::Next::Pending), and the others wait for it so the
 /// order holds.
+///
+/// In a store in memory a read starts at a packet whose setup is still held: a writer that repeats it
+/// ([PacketWriter::repeat_setup](crate::PacketWriter::repeat_setup)) gives one at each keyframe. A track whose next packet the
+/// store dropped goes on with the first such packet it holds.
 pub struct TapePackets {
     store: Arc<Store>,
     run: RunId,
@@ -98,15 +139,15 @@ impl core::fmt::Debug for TapePackets {
 
 impl TapePackets {
     /// The packet tracks `tracks` of run `run` of `store`, from their first packets. Each track must hold a sealed
-    /// packet, the first of which carries its stream's setup.
+    /// packet, the first of which carries its stream's setup; one in memory a packet a read may start at.
     pub fn open(store: Arc<Store>, run: RunId, tracks: &[TrackIds]) -> Result<Self, PacketTrackError> {
         let subscription = store.subscribe();
         let mut lanes = Vec::with_capacity(tracks.len());
         let mut origin_ns = None;
         for ids in tracks {
             let mut file = TrackFile::open(&store, run, ids.packets)?;
-            let first = file.first_item();
             let no_setup = || PacketTrackError::Track { run, track: ids.packets, not: "holding a packet with its setup" };
+            let first = Self::first_setup(&mut file, &store)?.ok_or_else(no_setup)?;
             let item = file.item(first)?.ok_or_else(no_setup)?;
             let setup = item.packet()?.setup.ok_or_else(no_setup)?;
             origin_ns.get_or_insert(i128::from(setup.origin_ns));
@@ -135,6 +176,21 @@ impl TapePackets {
         })
     }
 
+    /// The first item of `file` with its stream's setup: its first item, in memory the first held that carries one.
+    fn first_setup(file: &mut TrackFile, store: &Store) -> Result<Option<u64>, PacketTrackError> {
+        if !file.is_in_memory() {
+            return Ok(Some(file.first_item()));
+        }
+        with_drops(file, store, |file| {
+            for n in file.first_item()..file.items() {
+                if file.item(n)?.map(|p| p.packet().map(|p| p.setup.is_some())).transpose()? == Some(true) {
+                    return Ok(Some(n));
+                }
+            }
+            Ok(None)
+        })
+    }
+
     /// The stretches each track recorded nothing over, by stream index, as the store said at the last refresh.
     pub fn gaps(&self) -> Vec<(usize, TickSpan)> {
         self.lanes.iter().flat_map(|l| l.gaps.iter().map(|g| (l.stream, *g))).collect()
@@ -143,7 +199,12 @@ impl TapePackets {
     /// Where lane `i` starts a read from `at`: as [Self::start_before_gaps] gives it, but not before the end of the
     /// lane's gap at or before `at`: from there, its first IDR picture (by its keys) for video, else its first packet.
     fn start_for(&mut self, i: usize, at: Tick) -> Result<u64, PacketTrackError> {
-        let lane = self.lanes.get(i).expect("a lane of the source");
+        let lane = self.lanes.get_mut(i).expect("a lane of the source");
+        if lane.file.is_in_memory() {
+            let (run, track) = lane.file.place();
+            let none = PacketTrackError::Track { run, track, not: "holding a packet a read may start at" };
+            return lane.start_held(at)?.ok_or(none);
+        }
         let Some(floor) = lane.floor(at) else {
             return self.start_before_gaps(i, at);
         };
@@ -202,6 +263,10 @@ impl TapePackets {
         let mut best: Option<(i64, usize)> = None;
         let mut ended = true;
         for (i, lane) in self.lanes.iter_mut().enumerate() {
+            if lane.next < lane.file.first_item() {
+                // the store dropped it: on from the first a read may start at, or once one comes
+                lane.next = lane.start_from(lane.next)?.unwrap_or_else(|| lane.file.items());
+            }
             match lane.file.item(lane.next)? {
                 Some(p) => {
                     ended = false;
@@ -239,6 +304,73 @@ impl TapePackets {
             lane.index = Some(index);
         }
         Ok(found?.map(|k| k.key.item))
+    }
+
+    /// What `f` gives, done again from what the store holds now where it dropped what was read, at most [DROPS_MAX] times.
+    fn over_drops<T>(&mut self, mut f: impl FnMut(&mut Self) -> Result<T, PacketTrackError>) -> Result<T, PacketTrackError> {
+        let mut tries = DROPS_MAX;
+        loop {
+            match f(self) {
+                Err(e) if e.is_dropped() && tries > 0 => {}
+                done => return done,
+            }
+            tries -= 1;
+            for lane in &mut self.lanes {
+                lane.file.refresh(&self.store)?;
+            }
+        }
+    }
+
+    /// Puts every lane at its start for a read from `at`.
+    fn go_to(&mut self, at: Tick) -> Result<(), PacketTrackError> {
+        for lane in &mut self.lanes {
+            lane.file.drop_ahead();
+        }
+        // every lane's place first: a seek called back or failed leaves the source where it was
+        let mut starts = Vec::with_capacity(self.lanes.len());
+        for i in 0..self.lanes.len() {
+            let start = self.start_for(i, at)?;
+            starts.push((start, self.params_at(i, start)?));
+        }
+        self.queued.clear();
+        for (lane, (start, params)) in self.lanes.iter_mut().zip(starts) {
+            lane.next = start;
+            if params != lane.given {
+                self.queued.push_back(params);
+            }
+        }
+        Ok(())
+    }
+
+    /// The next packet, or what comes in its place ([`next`](ff::PacketSource::next)).
+    fn give(&mut self) -> Result<ff::Next, PacketTrackError> {
+        if let Some(params) = self.queued.pop_front() {
+            // given now, not when queued: a seek drops what is queued
+            if let Some(lane) = self.lanes.iter_mut().find(|l| l.stream == params.index) {
+                lane.given = params.clone();
+            }
+            return Ok(ff::Next::Params(params));
+        }
+        let i = match self.first_lane()? {
+            Head::Lane(i) => i,
+            // chunks sealed since the last look, so a read that goes on never ends short of them
+            Head::Pending if self.refresh()? => return self.give(),
+            Head::Pending => return Ok(ff::Next::Pending),
+            Head::End => return Ok(ff::Next::End),
+        };
+        let lane = self.lanes.get_mut(i).expect("a lane of the source");
+        let p = lane.file.item(lane.next)?.expect("the head lane holds its next packet");
+        lane.file.bring_ahead();
+        let packet = p.packet()?;
+        if let Some(setup) = packet.setup.as_ref().filter(|_| packet.setup_item == p.item) {
+            let params = from_tape(&setup.params)?;
+            if params != lane.given {
+                lane.given = params.clone();
+                return Ok(ff::Next::Params(params));
+            }
+        }
+        lane.next += 1;
+        Ok(ff::Next::Packet(held(lane.stream, p)?))
     }
 
     /// Look at the store again where it changed for these tracks since the last look: the tracks' sealed chunks and
@@ -290,6 +422,27 @@ impl TapePackets {
     }
 }
 
+/// What `read` gives of `file`, read again from what the store holds now where it dropped what was read: at most
+/// [DROPS_MAX] times.
+fn with_drops<T>(
+    file: &mut TrackFile,
+    store: &Store,
+    mut read: impl FnMut(&mut TrackFile) -> Result<T, PacketTrackError>,
+) -> Result<T, PacketTrackError> {
+    let mut tries = DROPS_MAX;
+    loop {
+        match read(file) {
+            Err(e) if e.is_dropped() && tries > 0 => file.refresh(store)?,
+            done => return done,
+        };
+        tries -= 1;
+    }
+}
+
+/// Times a read goes on from what the store holds after it dropped what was read. A drop takes whole pieces from the front,
+/// so a read overtaken this often is one the store drops faster than it is read.
+const DROPS_MAX: u32 = 8;
+
 enum Head {
     Lane(usize),
     Pending,
@@ -325,51 +478,11 @@ impl ff::PacketSource for TapePackets {
 
     fn seek(&mut self, at: Tick) -> Result<(), ff::SourceError> {
         self.refresh()?;
-        for lane in &mut self.lanes {
-            lane.file.drop_ahead();
-        }
-        // every lane's place first: a seek called back or failed leaves the source where it was
-        let mut starts = Vec::with_capacity(self.lanes.len());
-        for i in 0..self.lanes.len() {
-            let start = self.start_for(i, at)?;
-            starts.push((start, self.params_at(i, start)?));
-        }
-        self.queued.clear();
-        for (lane, (start, params)) in self.lanes.iter_mut().zip(starts) {
-            lane.next = start;
-            if params != lane.given {
-                self.queued.push_back(params);
-            }
-        }
-        Ok(())
+        Ok(self.over_drops(|source| source.go_to(at))?)
     }
 
     fn next(&mut self) -> Result<ff::Next, ff::SourceError> {
-        if let Some(params) = self.queued.pop_front() {
-            // given now, not when queued: a seek drops what is queued
-            if let Some(lane) = self.lanes.iter_mut().find(|l| l.stream == params.index) {
-                lane.given = params.clone();
-            }
-            return Ok(ff::Next::Params(params));
-        }
-        let i = match self.first_lane()? {
-            Head::Lane(i) => i,
-            Head::Pending => return Ok(ff::Next::Pending),
-            Head::End => return Ok(ff::Next::End),
-        };
-        let lane = self.lanes.get_mut(i).expect("a lane of the source");
-        let p = lane.file.item(lane.next)?.expect("the head lane holds its next packet");
-        lane.file.bring_ahead();
-        let packet = p.packet()?;
-        if let Some(setup) = packet.setup.as_ref().filter(|_| packet.setup_item == p.item) {
-            let params = from_tape(&setup.params)?;
-            if params != lane.given {
-                lane.given = params.clone();
-                return Ok(ff::Next::Params(params));
-            }
-        }
-        lane.next += 1;
-        Ok(ff::Next::Packet(held(lane.stream, p)?))
+        Ok(self.over_drops(Self::give)?)
     }
 
     fn wait(&mut self, max: Duration) -> Result<(), ff::SourceError> {

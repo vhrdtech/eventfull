@@ -213,6 +213,8 @@ pub struct PacketWriter {
     placed: Vec<Placed>,
     /// A gap ends at the next packet written
     gap: bool,
+    /// Each packet a read may start at carries the setup
+    repeats: bool,
     /// The packet's bytes and padding, kept between pushes
     padded: Vec<u8>,
 }
@@ -243,6 +245,7 @@ impl PacketWriter {
             placing: Placing::default(),
             placed: Vec::new(),
             gap: false,
+            repeats: false,
             padded: Vec::new(),
         }
     }
@@ -265,6 +268,14 @@ impl PacketWriter {
         Ok(w)
     }
 
+    /// Write the stream's setup with every packet a read may start at, a video's keyframes and each packet of another
+    /// stream, not only where it changes: for a run in memory whose oldest packets are dropped, the first one's setup with
+    /// them.
+    pub fn repeat_setup(mut self) -> Self {
+        self.repeats = true;
+        self
+    }
+
     /// Items written: the next item's number.
     pub fn items(&self) -> u64 {
         self.next
@@ -273,6 +284,16 @@ impl PacketWriter {
     /// Packets sealed into the stream file: what a stop of the writer keeps.
     pub fn sealed_items(&self) -> u64 {
         self.packets.live().snapshot().sealed_items()
+    }
+
+    /// The first packet still held: 0 but in memory, whose oldest are dropped.
+    pub(crate) fn first_held(&self) -> u64 {
+        self.packets.live().snapshot().dropped().map_or(0, |d| d.items.end)
+    }
+
+    /// Where the first packet still held starts; None while none is sealed.
+    pub(crate) fn first_tick_held(&self) -> Option<Tick> {
+        self.packets.live().snapshot().sealed.first_tick().map(Tick)
     }
 
     /// The stream was lost after the packets written: a capture stopped while the stream went on, a stream that
@@ -334,7 +355,8 @@ impl PacketWriter {
             origin_ns: i64::try_from(p.origin_ns).map_err(PacketTrackError::Origin)?,
             params: to_tape(p.params)?,
         };
-        let carried = self.setup.as_ref() != Some(&setup);
+        let video = matches!(p.params.kind, ff::PacketKind::Video);
+        let carried = self.setup.as_ref() != Some(&setup) || (self.repeats && (p.keyframe || !video));
         if carried {
             self.setup_item = item;
         }
@@ -342,7 +364,6 @@ impl PacketWriter {
         if ty == FrameType::Idr {
             self.group = Some(item);
         }
-        let video = matches!(p.params.kind, ff::PacketKind::Video);
         self.padded.clear();
         self.padded.extend_from_slice(p.data);
         self.padded.resize(p.data.len() + PACKET_PADDING, 0);
