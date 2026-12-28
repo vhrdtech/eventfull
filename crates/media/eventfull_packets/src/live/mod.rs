@@ -28,6 +28,9 @@ use join::{Joined, Joint};
 pub const LIVE_KEPT: Ticks = Ticks(600_000_000_000);
 
 /// Default of [LiveOptions::bytes_max]: 512 MiB, 10 minutes of 1080p50 at 7 Mbit/s.
+///
+/// Under glibc the process takes nearly twice that after some minutes, unless its large blocks are mapped each on its own
+/// (`M_MMAP_THRESHOLD` at 1 MiB).
 pub const LIVE_BYTES_MAX: Bytes<u64> = Bytes::new(512 << 20);
 
 /// Default of [LiveOptions::hole_max]: 2 seconds.
@@ -35,9 +38,6 @@ pub const LIVE_HOLE_MAX: Ticks = Ticks(2_000_000_000);
 
 /// How far one stream may end before the other before play no longer waits for it: a stream that lost its sound plays on.
 const LAG_MAX: i64 = 2_000_000_000;
-
-/// Bytes of packets after which a chunk is sealed: a part of a piece of the store, so a drop and a cut go in small steps.
-const CHUNK_BYTES: usize = 128 << 10;
 
 /// The number of the run's one clock.
 const CLOCK_NUMBER: u32 = 1;
@@ -186,8 +186,6 @@ impl LiveTape {
         let bound = MemoryBound::dropping(options.bytes_max.get());
         let store = Arc::new(Store::memory(StoreOptions::deterministic(), bound)?);
         let mut o = RunOptions::live();
-        // small steps, so a piece ends close to where it is cut
-        o.chunk_bytes = CHUNK_BYTES;
         // nothing outlasts the process, and no input is read: no log, no sync, no lineage
         (o.live_log, o.lineage, o.sync) = (None, None, SyncPolicy::None);
         let mut writer = store.begin_run(record, o)?;

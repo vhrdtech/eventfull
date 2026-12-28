@@ -511,6 +511,14 @@ checked against the code on 3 Dec 2026.
   - A run in memory grows by about 0.7 KB per piece dropped, past its bound.
   - Bug: ww_tape's `PieceChain` keeps a `ChainPiece` per finished piece and cannot let it go. No ignored test.
   - Where: `eventfull_store/src/project/memory.rs`.
+- 🐛 **CORE-256 memory-pieces-fragment-the-heap**
+  - Bug: under glibc a memory store of 512 MiB that drops for hours takes about 950 MiB, then stays there. ww_tape allocates
+    each piece in blocks of 2 MiB, and glibc puts them into its heap once one was freed. No ignored test.
+  - Measured with the bench `live-stream`, 6 h of 1080p50: 943 MiB; 553 with `MALLOC_MMAP_THRESHOLD_=1048576`, which maps each
+    block on its own. An app does the same with `mallopt(M_MMAP_THRESHOLD)` at its start. Past that it grows 1 MiB an hour (CORE-99).
+  - Pieces cut at 1.5 MiB, to fill their blocks, made it worse: 1167 MiB after 6 h, 1194 after 24 h.
+  - Open: ww_tape giving a dropped piece's blocks to the next piece.
+  - Where: `eventfull_store/src/project/memory.rs`; ww_tape `src/sink/segments.rs`.
 - 📋 **CORE-100 memory-run-cut-cost**
   - A refresh of a memory run will cost tens of microseconds at a cut or drop, not hundreds.
   - Open: ww_tape opening a piece without its definitions or by hash; frees off the follow.
@@ -1626,7 +1634,6 @@ checked against the code on 3 Dec 2026.
   - `SealedChunk` reads one sealed chunk of an events track whole and lends its items' bytes (`ItemBytes`): held apart from
     the piece, they outlive its drop. A chunk dropped before is `StoreError::NoLongerHeld`.
   - Where: `eventfull_store/src/spill.rs`, `project/memory.rs` (`Ring::drop_front`), `sealed_chunk.rs`.
-  - Pieces of a bound of 64 MiB or more are cut at 1.5 MiB (`MEMORY_LARGE_PIECE_BYTES`): 512 MiB held take 641 MiB, not 803.
   - Tested: `eventfull_store/tests/it/memory_bound.rs` (`what_is_before_a_tick_goes_on_request`,
     `a_chunk_taken_outlives_its_piece`).
 - ✅ **CORE-252 small-tracks-together**
@@ -3004,7 +3011,8 @@ checked against the code on 3 Dec 2026.
     play goes on `front_margin` past it.
   - The last 3 pictures of a segment with B-frames wait for the next segment or `LiveTape::finish`.
   - Measured, 1080p50 H.264 and AAC at 7 Mbit/s (bench `live-stream`): the first picture 80 ms after a segment of 4 s came,
-    36 ms of it to take the segment in. Taking in costs 0.9 % of a core, play on VA-API 8 %, in software 24 to 33 %.
+    36 ms of it to take the segment in. Taking in costs 0.9 % of a core, play on VA-API 8 %, in software 24 to 45 %.
+    10 minutes held (512 MiB) take 553 to 943 MiB of memory after 6 h of stream (CORE-256).
   - Where: `eventfull_packets/src/live/`, `src/read.rs` (`HeldBytes`), `src/source.rs`; `eventfull_player/src/player.rs`,
     `readers.rs`.
   - Tested: `eventfull_packets/tests/it/live.rs`; `eventfull_player/tests/it/live_stream.rs`, on VA-API where a GPU opens.
