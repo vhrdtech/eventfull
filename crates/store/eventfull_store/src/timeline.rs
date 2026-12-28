@@ -360,14 +360,18 @@ impl RunAt {
     /// The span the run's items of the track take on the track's clock: of every source together, and the stretches
     /// a memory bound dropped.
     pub(crate) fn extent(&self) -> Option<TickSpan> {
+        let evicted = self.evicted.iter().map(|e| e.span);
+        self.held_extent().into_iter().chain(evicted).reduce(TickSpan::hull)
+    }
+
+    /// [Self::extent] without what a memory bound dropped.
+    fn held_extent(&self) -> Option<TickSpan> {
         let series = self.series.as_ref().and_then(|s| s.extent);
         let own = self.sources.iter().filter_map(Source::extent).chain(series).chain(self.grid).reduce(TickSpan::hull);
-        let own = match self.route() {
+        match self.route() {
             Some(m) => own.and_then(|s| crate::placed::span_on(m, s)),
             None => own,
-        };
-        let evicted = self.evicted.iter().map(|e| e.span);
-        own.into_iter().chain(evicted).reduce(TickSpan::hull)
+        }
     }
 
     /// Push an [Evicted](HoleWhy::Evicted) hole for each stretch the run lost to a memory bound within `owned`, ticks
@@ -561,6 +565,17 @@ impl TimelineTrack {
     /// large track takes [Cursor::next_batch] steps.
     pub fn items(self: &Arc<Self>, range: Option<TickSpan>) -> Result<TimelineItems, StoreError> {
         self.cursor(range)?.collect()
+    }
+
+    /// The span of the items or samples the track shows: of each run, from its first to its last there is so far, within
+    /// the ticks it owns. None when it shows none.
+    ///
+    /// The [reach](LayerView::reach) of a run says where it is put, for one being recorded every tick to come too. Where
+    /// a newer run hides a run's last or first items, the span goes to where the newer one's ticks start or end.
+    pub fn extent(&self) -> Option<TickSpan> {
+        let held: Vec<Option<TickSpan>> = self.runs.iter().map(|r| r.held_extent().filter(|_| r.state.gives())).collect();
+        let shown = |o: &Owned| held.get(o.run).copied().flatten()?.intersect(o.span).filter(|s| !s.is_instant());
+        self.owned.iter().filter_map(shown).reduce(TickSpan::hull)
     }
 
     /// The most sealed chunks of one run whose starts share one tick, over the runs a read of this track takes: 1 or

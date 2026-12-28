@@ -169,8 +169,7 @@ pub(crate) fn resume(cursor: Option<&str>, asked: TickSpan) -> Result<(TickSpan,
 pub(crate) fn first_tick(view: &View<'_>, chosen: &Chosen) -> Option<eventfull_time::Tick> {
     let held = match (view, chosen.asked) {
         (View::Project(p), None) => {
-            let track = p.timeline.track(chosen.id).ok()?;
-            return track.layers.iter().filter_map(|l| l.reach).map(|r| r.start()).min();
+            return p.timeline.track(chosen.id).ok()?.extent().map(eventfull_time::TickSpan::start);
         }
         (View::Project(p), Some(run)) => p.holds(run, chosen.id),
         (View::Tape(t), _) => holds(&t.chain, chosen.id, &chosen.def),

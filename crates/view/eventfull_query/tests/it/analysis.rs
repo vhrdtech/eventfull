@@ -9,7 +9,7 @@ use eventfull_core::Burst;
 use eventfull_query::{Budget, QueryError, Source};
 use eventfull_samples::hosts;
 use eventfull_samples::status::Shown;
-use eventfull_samples::store::SampleStore;
+use eventfull_samples::store::{LiveSample, SampleStore};
 use eventfull_store::{MemoryBound, Store, StoreOptions};
 use eventfull_time::{ClockKey, ClockMap, Tick, Ticks};
 use exact_units::Fixed;
@@ -448,4 +448,67 @@ fn a_budget_cuts_what_is_read_and_a_flag_stops_it() {
         };
         assert!(matches!(source.ask_within(&asked, &stop), Err(QueryError::Cancelled)), "{typed}");
     }
+}
+
+/// A second, in ticks.
+const S: i64 = 1_000_000_000;
+
+/// The items of a run of track `label` that is recorded now, put over every tick from `from` on: they start at `starts`.
+fn recorded(store: &SampleStore, label: &str, (from, starts): (i64, &[i64])) -> LiveSample {
+    let mut live = store.live_put(label, from).expect("a run is recorded");
+    for at in starts {
+        live.push_at(Tick(*at)).expect("an item is recorded");
+    }
+    live
+}
+
+/// The range of the buckets of track `label` without `from` and `to`, and the items in all of them.
+fn whole_range(source: &Source, label: &str) -> (i64, i64, u64) {
+    let answer = ask(source, &format!(r#"{{"question": "buckets", "track": "{label}", "buckets": 4}}"#));
+    let tick = |end: &str| answer["range"][end].as_i64().unwrap_or_else(|| panic!("no {end} in {answer}"));
+    let counts = answer["buckets"].as_array().expect("buckets").iter().map(|b| b["count"].as_u64().expect("a count"));
+    (tick("start"), tick("end"), counts.sum())
+}
+
+#[test]
+fn buckets_of_a_track_being_recorded_reach_from_its_first_item_to_its_last() {
+    let store = SampleStore::short(1).expect("the sample is written");
+    let source = Source::of(Arc::clone(&store.store));
+    // the run is put from 0 on, its first item comes later
+    let mut live = recorded(&store, "alone", (0, &[2 * S, 3 * S, 5 * S]));
+    assert_eq!(whole_range(&source, "alone"), (2 * S, 5 * S + 1, 3));
+    live.push_at(Tick(9 * S)).expect("an item is recorded");
+    assert_eq!(whole_range(&source, "alone"), (2 * S, 9 * S + 1, 4), "what came since counts");
+
+    // a closed run of three items in the first second, and one that goes on after it
+    store.chunk_events("beside", 1, 3).expect("a closed run");
+    let closed = whole_range(&source, "beside");
+    assert_eq!((closed.0, closed.2), (0, 3), "{closed:?}");
+    let _beside = recorded(&store, "beside", (4 * S, &[6 * S, 7 * S]));
+    assert_eq!(whole_range(&source, "beside"), (0, 7 * S + 1, 5), "the newer items of the run still open count");
+
+    let layers = ask(&source, r#"{"question": "layers", "track": "alone"}"#);
+    let run = layers["layers"][0]["run"]["short"].as_str().unwrap_or_else(|| panic!("no run in {layers}"));
+    let no = refused(&source, &format!(r#"{{"question": "buckets", "track": "alone", "run": "{run}"}}"#));
+    assert!(no.contains("The last 4 items of the run are not in the file yet"), "{no}");
+
+    let _empty = recorded(&store, "empty", (0, &[]));
+    let no = refused(&source, r#"{"question": "buckets", "track": "empty"}"#);
+    assert!(no.contains("the track has no data in this range"), "{no}");
+}
+
+#[test]
+fn the_start_of_a_track_being_recorded_is_its_first_item() {
+    let store = SampleStore::short(1).expect("the sample is written");
+    let source = Source::of(Arc::clone(&store.store));
+    let _one = recorded(&store, "one", (0, &[2 * S, 3 * S, 5 * S]));
+    let _two = recorded(&store, "two", (S, &[12 * S, 13 * S, 15 * S]));
+    let aligned = ask(
+        &source,
+        r#"{"question": "compare", "track": "one", "other": "two", "field": "(length)", "align": true}"#,
+    );
+    assert_eq!((&aligned["pairs"], &aligned["only_one"]), (&3.into(), &0.into()), "{aligned}");
+    let after = ask(&source, r#"{"question": "items", "track": "one", "from": "+1s"}"#);
+    let starts: Vec<_> = rows(&after, "items").iter().map(|r| r["at"]["start"].as_i64()).collect();
+    assert_eq!(starts, [Some(3 * S), Some(5 * S)], "a second after the first item");
 }

@@ -5544,6 +5544,8 @@ the same name was dropped (see below).
   - Times are read and told on any clock of the project, or on the asking program's own (`Source::on_clock`).
     Reads and replies are bounded; a cut answer says where, and a caller sets lower limits or stops a question
     (`Budget`). Live and unsaved data of an open store is included.
+  - A range without `from` or `to` goes from the first item shown to the end of the last there is so far, also while a run
+    is recorded; `compare` with `align` and times such as `+1s` count from that first item (`TimelineTrack::extent`).
   - Where: `eventfull_query/src/` (`buckets.rs`, `histogram.rs`, `spectrum.rs`, `search.rs`, `compare.rs`, `times.rs`,
     `budget.rs`), `eventfull_project_cli/src/render/figures.rs`.
   - Tested: `eventfull_query/tests/it/analysis.rs`, `eventfull_project_cli/tests/it/asks.rs`.
