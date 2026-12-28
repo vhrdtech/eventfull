@@ -4140,6 +4140,9 @@ checked against the code on 3 Dec 2026.
   - A call reads at most `RANGE_RAW_BYTES_MAX` (2 MiB) of raw samples in whole chunks, one chunk at least. The rest waits.
   - `SeriesTrack::read_range_on` reads on, once a layout, and the range widens. Until `SeriesTrack::is_range_whole`,
     `SeriesLane::range_unread` and `IconLane::range_unread` say so, and `Timeline::settled` is false.
+  - Samples on another PC (TL-378): the lane is drawn on the range of what was read, and no frame is asked for until bytes
+    come. `SeriesLane::range_waits` and `IconLane::range_waits` say why, and `Timeline::settled` is false.
+  - The range goes on where it was when bytes come. A failed read keeps what its call read before.
   - An info window reads the whole range on its own thread. Where: `eventfull_view/src/series/range.rs`.
 - 🚧 **TL-378 lanes-over-another-pc**
   - No read of a frame waits for another PC: lanes, cards, the overview, the ruler, search marks and jumps read inside a `ReadView`.

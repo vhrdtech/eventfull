@@ -3384,6 +3384,7 @@ dependencies = [
  "ww_numeric",
  "ww_self",
  "ww_tape",
+ "ww_tape_fs",
  "ww_version",
 ]
 

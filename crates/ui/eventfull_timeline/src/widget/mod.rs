@@ -808,10 +808,11 @@ impl Timeline {
     }
 
     /// Whether the last frame kept its list: it asked what the frame before laid out, the store had not changed, every
-    /// lane's bins were built, no lane slides in, slides out or changes place, no info or inspector window
+    /// lane's bins were built and value range read, no lane slides in, slides out or changes place, no info or inspector window
     /// waits for a read, and no host is asked how items are shown ([Decoders::show_track]). The next frame lays nothing out unless the store, the view or the layout moves.
     pub fn settled(&self) -> bool {
         self.still
+            && !self.shown.range_waits
             && !self.lane_motion.moving()
             && !self.hidden.moving(self.lane_motion.length())
             && !self.organize.moving()

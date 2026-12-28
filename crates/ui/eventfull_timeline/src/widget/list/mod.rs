@@ -48,12 +48,12 @@ use super::splits::{HeldNumbers, Splits, graphs_of};
 use super::tape::{self, TapeFinder};
 use super::unrecorded::{UnrecordedScratch, unrecorded};
 use crate::lane::glyphs::Glyphs;
-use crate::lane::is_pending;
 use crate::lane::layout::{
     Built, Common, DecodersRef, LaneAsk, LaneBody, LayerBins, RangeKey, ease_range, icons_fit, lay_out_icon_row, lay_out_lane, packets,
 };
 use crate::lane::reads::{Edge, LaneError, Readers, Runs};
 use crate::lane::routes::Routes;
+use crate::lane::{is_pending, is_range_waiting};
 use crate::wake::Waker;
 use logweaver_marks::MarkId;
 use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
@@ -252,6 +252,9 @@ pub(crate) struct DrawList {
     pub clocks: Vec<OwnClock>,
     /// A lane's bins were not all built within the list's budget: the next frame lays the request out again (TL-94).
     pub pending: bool,
+    /// A lane's value range is of a part of its samples and the next are on another PC: they ask for the next list when
+    /// they come (TL-383).
+    pub range_waits: bool,
     /// A lane's value range is on its way to a new one: the next frame lays the request out again (TL-340).
     pub easing: bool,
     /// How long it took to lay out.
@@ -352,6 +355,7 @@ impl DrawList {
             hovered: Hovered::default(),
             clocks: Vec::new(),
             pending: false,
+            range_waits: false,
             easing: false,
             took: Duration::ZERO,
             bins_took: Duration::ZERO,
@@ -652,8 +656,8 @@ impl ListLayout {
     /// Has the lanes read again over the runs that are open.
     fn renew_readers(&mut self) {
         let mut was = core::mem::replace(&mut self.epoch, nothing_open());
-        let followed = was.with_dependent_mut(|_, readers| readers.take_followed());
-        self.epoch = Epoch::new(was.into_owner(), |runs| Readers::with_followed(runs, followed));
+        let (followed, ranges) = was.with_dependent_mut(|_, readers| (readers.take_followed(), readers.take_part_ranges()));
+        self.epoch = Epoch::new(was.into_owner(), |runs| Readers::with_followed(runs, followed).with_part_ranges(ranges));
     }
 
     /// What the frame reads for beside its lanes.
@@ -867,7 +871,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         reads,
     } = lanes;
     let tracks = &Arc::clone(&list.tracks);
-    list.pending = false;
+    (list.pending, list.range_waits) = (false, false);
     list.easing = false;
     list.jump = None;
     readers.pin(&r.edges, r.end, r.clock.key());
@@ -977,7 +981,10 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
                 Ok(on) => {
                     let remote = remotes.as_deref_mut().and_then(|kept| kept.rows.get_mut(&ask.track));
                     let lane = (facts, f64::from(ask.icons_px), value);
-                    keep_icon_row(store, readers, (&common, on, counts(ask, r, &list.clocks)), lane, (row, remote));
+                    if keep_icon_row(store, readers, (&common, on, counts(ask, r, &list.clocks)), lane, (row, remote)) {
+                        list.pending |= is_pending(row, None);
+                        list.range_waits |= is_range_waiting(row);
+                    }
                 }
                 Err(_) => *row = LaneBody::Empty,
             }
@@ -1030,6 +1037,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         }
         list.easing |= ease_range(body, (ask, value), ease);
         list.pending |= is_pending(body, bins.get(&ask.track));
+        list.range_waits |= is_range_waiting(body);
     }
     statuses(store, (readers, tracks), r, &mut list.statuses);
     let found = tape.find(store, (readers, tracks), routes, r.clock.key());
@@ -1054,23 +1062,24 @@ fn runs_wait((catalogue, missed): (&Catalogue, Option<Missed>), epoch: &Epoch) -
 }
 
 /// Lays the icon row of `lane` out into `row` along `on`, which counts `clock`, through what is kept of it over files of
-/// another PC. The lane under it says what is not here.
+/// another PC. The lane under it says what is not here. Whether the row is laid out anew, nothing of it away.
 fn keep_icon_row(
     store: &Store,
     readers: &mut Readers,
     (common, on, clock): (&Common<'_>, &TimeAxis, &Clock),
     lane: (&TrackFacts, f64, Option<&ValueAxisState>),
     (row, remote): (&mut LaneBody, Option<&mut RemoteLane>),
-) {
+) -> bool {
     let opened = readers.away();
     let mut lay = |on: &TimeAxis, row: &mut LaneBody, _: Option<&Extents>| lay_out_icon_row(store, readers, (common, on), lane, row);
     let laid = match remote {
-        Some(remote) => remote.lay_out((on, clock), row, (opened, Waits::default()), &mut lay).map(|_| ()),
-        None => lay(on, row, None),
+        Some(remote) => remote.lay_out((on, clock), row, (opened, Waits::default()), &mut lay).map(|away| away.is_none()),
+        None => lay(on, row, None).map(|()| true),
     };
-    if let Err(e) = laid {
+    laid.unwrap_or_else(|e| {
         away::fail(row, e);
-    }
+        false
+    })
 }
 
 /// Turns the lanes `r` asks for to the axes they are drawn on, main or a group's own, and lets go of the others with

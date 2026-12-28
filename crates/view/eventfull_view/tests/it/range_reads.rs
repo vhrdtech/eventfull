@@ -151,3 +151,32 @@ fn later_samples_widen_the_axis_where_they_lie() {
     }
     assert_eq!(track.axis(ValueScale::Linear), opened.axis(ValueScale::Linear));
 }
+
+/// A read that fails after others of its call: the axes hold what those found, and the next call reads on from there.
+#[test]
+fn the_axes_hold_what_was_read_before_a_failure() {
+    let mut rng = eventfull_datagen::Rng::new(11);
+    // each chunk goes past those before it, as noise on a slope that no codec makes small
+    let v: Vec<f32> = (0..SAMPLES).map(|i| (i as f64 / 1000.0 + rng.unit()) as f32).collect();
+    let run = bare_floats_run(ns_clock().expect("a clock"), "slope", 1, 1000, &v).expect("a run");
+    let chain = counted(&run);
+    let mut track = SeriesTrack::open(&chain, run.track()).expect("a track");
+    let first = track.extents().whole().expect("a range");
+    // one chunk of 1 MiB, and no second one
+    chain.sources().fail_after(3 << 19);
+    track.read_range_on(&chain).expect_err("the second chunk does not read");
+    let (lo, hi) = track.extents().whole().expect("a range");
+    assert!(lo < first.0 || hi > first.1, "a chunk was read before the failure");
+    let axis = track.axis(ValueScale::Linear).range;
+    assert!(axis.lo.value() <= lo && axis.hi.value() >= hi, "{axis:?} does not hold {lo} to {hi}");
+    assert!(!track.is_range_whole());
+
+    chain.sources().fail_after(u64::MAX);
+    while !track.is_range_whole() {
+        track.read_range_on(&chain).expect("read on");
+    }
+    let all = v
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(f64::from(*x)), hi.max(f64::from(*x))));
+    assert_eq!(track.extents().whole(), Some(all));
+}

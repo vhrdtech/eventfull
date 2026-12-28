@@ -103,6 +103,8 @@ pub struct IconLane {
     pub renderer: Option<Arc<dyn IconRenderer>>,
     /// A series the icons read has a value range of the samples read so far alone ([SeriesTrack::is_range_whole]).
     pub range_unread: bool,
+    /// Why no sample of [Self::range_unread] is read before bytes of another PC come: set by whoever reads the range on.
+    pub range_waits: Option<eventfull_store::Missed>,
     values: Vec<f64>,
     payloads: Vec<u8>,
     texts: Texts,
@@ -230,7 +232,7 @@ impl IconLane {
         self.payloads.clear();
         self.texts.clear();
         self.input_reads.clear();
-        self.range_unread = false;
+        (self.range_unread, self.range_waits) = (false, None);
         self.track.clone_from(input.track);
         self.side_px = (input.across_px - 2.0 * ICON_GAP_PX).clamp(ICON_MIN_PX, ICON_MAX_PX);
     }

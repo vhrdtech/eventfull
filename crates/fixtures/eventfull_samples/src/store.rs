@@ -1111,15 +1111,30 @@ impl SampleStore {
     ///
     /// The store refused.
     pub fn bare_series(&self, label: &str, values: &[f32]) -> Result<TrackId, SampleError> {
+        self.bare_runs(label, &[values])
+    }
+
+    /// As [Self::bare_series], a closed run per entry of `runs`, one after another without a gap.
+    ///
+    /// # Errors
+    ///
+    /// No run, or the store refused.
+    pub fn bare_runs(&self, label: &str, runs: &[&[f32]]) -> Result<TrackId, SampleError> {
         let period = Ticks(100_000);
-        let (mut w, number) = self.chunk_run(label, 0)?;
         let ratio = Ratio64::new(period.0.unsigned_abs(), 1).ok_or(SampleError::Empty)?;
-        let d = crate::series::def_nodes(label, number, (1, Element::F32), (ratio, None), Magnitude::ONE)?;
-        let mut s = w.add_series_track(&d, Tick(0), None, SeriesChain::Own)?;
-        s.push_samples(values)?;
-        drop(s);
-        let end = i64::try_from(values.len()).ok().and_then(|n| n.checked_mul(period.0)).ok_or(SampleError::Empty)?;
-        self.put_over(w, &d, (0, end))
+        let (mut track, mut start) = (None, 0);
+        for (k, values) in (0u32..).zip(runs) {
+            let (mut w, number) = self.chunk_run(label, k)?;
+            let d = crate::series::def_nodes(label, number, (1, Element::F32), (ratio, None), Magnitude::ONE)?;
+            let mut s = w.add_series_track(&d, Tick(start), None, SeriesChain::Own)?;
+            s.push_samples(values)?;
+            drop(s);
+            let len = i64::try_from(values.len()).ok().and_then(|n| n.checked_mul(period.0));
+            let end = len.and_then(|len| start.checked_add(len)).ok_or(SampleError::Empty)?;
+            track = Some(self.put_over(w, &d, (start, end))?);
+            start = end;
+        }
+        track.ok_or(SampleError::Empty)
     }
 
     /// Writes state events track `label` as one closed run of `items` (start tick, payload), each the track's state

@@ -910,6 +910,9 @@ pub struct SeriesLane {
     /// The track's value range is the one of the samples read so far, not of all it holds: it may widen with no new
     /// sample ([SeriesTrack::is_range_whole]).
     pub range_unread: bool,
+    /// Why no sample of [Self::range_unread] is read before bytes of another PC come. A layout leaves it None; whoever
+    /// reads the range on sets it.
+    pub range_waits: Option<eventfull_store::Missed>,
     /// The layout's own buffers, kept for the next frame.
     scratch: Scratch,
 }
@@ -1144,6 +1147,7 @@ impl SeriesLane {
             answered,
             truncated_at,
             range_unread,
+            range_waits,
             scratch: _,
         } = self;
         lanes.clear();
@@ -1166,7 +1170,7 @@ impl SeriesLane {
         (*dropped, *dots, *digital, *axis, *samples_per_px, *level) = (None, false, false, None, 0.0, None);
         (*cursor, *hover, *pointed, *pan_anchor, *mean) = (None, None, None, 0.0, MeanLine::default());
         (*nodes_read, *samples_read, *column_samples, *answered, *truncated_at) = (0, 0, 0, None, None);
-        *range_unread = false;
+        (*range_unread, *range_waits) = (false, None);
     }
 }
 

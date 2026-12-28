@@ -63,7 +63,11 @@ impl SeriesRun {
         let ProjectPieces::File(files) = self.chain().sources() else {
             return Err(SampleError::Empty);
         };
-        let counted = CountedFiles { files: files.clone(), bytes: std::sync::Arc::default() };
+        let counted = CountedFiles {
+            files: files.clone(),
+            bytes: std::sync::Arc::default(),
+            max: std::sync::Arc::new(u64::MAX.into()),
+        };
         Ok(ChainReader::open_as(
             counted,
             ReadMode::Prefix,
@@ -595,7 +599,11 @@ impl LiveSeries {
         let path = self.project_path()?.to_path_buf();
         let open = std::num::NonZeroUsize::new(LIVE_OPEN_FILES)?;
         let files = PieceFiles::new(vec![path], eventfull_store::OpenFiles::new(open));
-        let counted = CountedFiles { files, bytes: std::sync::Arc::default() };
+        let counted = CountedFiles {
+            files,
+            bytes: std::sync::Arc::default(),
+            max: std::sync::Arc::new(u64::MAX.into()),
+        };
         Some(ChainReader::open_as(counted, ReadMode::Prefix, self.run.owner()).map_err(SampleError::from))
     }
 
@@ -618,12 +626,19 @@ const LIVE_OPEN_FILES: usize = 8;
 pub struct CountedFiles {
     files: PieceFiles,
     bytes: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// A read past this many bytes in all fails.
+    max: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl CountedFiles {
     /// Bytes read from the files so far, by every reader of these files.
     pub fn bytes_read(&self) -> u64 {
         self.bytes.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Lets the readers of these files read `more` bytes from now on; a read past them fails.
+    pub fn fail_after(&self, more: u64) {
+        self.max.store(self.bytes_read().saturating_add(more), std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -632,6 +647,7 @@ impl CountedFiles {
 pub struct CountedFile {
     file: std::sync::Arc<<PieceFiles as PieceSources>::Source>,
     bytes: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    max: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl ww_tape::ByteSource for CountedFile {
@@ -642,7 +658,15 @@ impl ww_tape::ByteSource for CountedFile {
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), Self::Error> {
-        self.bytes.fetch_add(buf.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        let len = buf.len() as u64;
+        let read = self.bytes.fetch_add(len, std::sync::atomic::Ordering::Relaxed) + len;
+        if read > self.max.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(ww_tape_fs::FsError::Io {
+                what: "read",
+                path: std::path::PathBuf::new(),
+                error: std::io::Error::other("no more bytes are let through"),
+            });
+        }
         self.file.read_at(offset, buf)
     }
 }
@@ -657,7 +681,11 @@ impl PieceSources for CountedFiles {
 
     fn open(&self, i: usize) -> Result<std::sync::Arc<CountedFile>, eventfull_store::StoreError> {
         let file = self.files.open(i)?;
-        Ok(std::sync::Arc::new(CountedFile { file, bytes: std::sync::Arc::clone(&self.bytes) }))
+        Ok(std::sync::Arc::new(CountedFile {
+            file,
+            bytes: std::sync::Arc::clone(&self.bytes),
+            max: std::sync::Arc::clone(&self.max),
+        }))
     }
 
     fn rescan(&mut self) -> Result<eventfull_store::Rescanned, eventfull_store::StoreError> {

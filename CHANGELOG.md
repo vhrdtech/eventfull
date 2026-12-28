@@ -16,6 +16,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `SeriesTrack::read_range_on` and `is_range_whole`: a value range read in bounded steps; `RANGE_RAW_BYTES_MAX` is a step's most (TL-383).
 - `SeriesLane::range_unread` and `IconLane::range_unread`: the lane's range is of a part of its samples (TL-383).
+- `SeriesLane::range_waits` and `IconLane::range_waits`: the rest of the range is still on another PC (TL-383).
 - `TracePanel` shows an app's own trace live as a second timeline beside its data (TL-382).
 - The gallery's Trace switch records its own work and opens that panel, with the feature `trace` (TL-382).
 - `TimelineOptions::untraced` keeps a timeline's own work out of a trace: a new public field (TL-382).
@@ -461,6 +462,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A series lane's value range never reads a whole track in one frame; it widens while reading (TL-383).
+- A lane is drawn while the rest of its value range is on another PC (TL-383).
 - Value ranges over samples with NaN come from summaries, not from every sample (TL-383).
 - The lanes stay at their start while runs open, whichever run opens first (TL-383).
 - They also stay there from the first frame on, and while a group slides in on top (TL-383).

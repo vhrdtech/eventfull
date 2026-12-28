@@ -11,6 +11,8 @@ use eventfull_store::{ChainReader, LayerStretch, NumberBufs, PieceSources, Serie
 use shrink_wrap::prelude::*;
 use ww_tape::{Element, SeriesStretch, TrackKindOwned};
 
+use crate::away::missed;
+
 use super::{Extents, Round, SeriesChains, SeriesLaneError, SeriesTrack, ValueAxis, ValueRange, ValueScale, read};
 
 /// The most bytes of raw samples one call reads for a track's value axes, counted as stored and in whole chunks, as a
@@ -33,6 +35,15 @@ pub(super) struct Unread {
     part: Range<u64>,
     /// They were there as the track was opened, so they fit its axes; else they widen them by [RangeRule].
     is_opening: bool,
+}
+
+/// What a read of samples that waited did.
+#[derive(Debug, Clone, Copy, Default)]
+struct Took {
+    /// Some were there since the open: the axes fit them.
+    fits: bool,
+    /// An axis widened.
+    widened: bool,
 }
 
 /// How a growing track's value axes follow samples past them, saved per lane ([crate::LaneDef]).
@@ -233,14 +244,20 @@ impl SeriesTrack {
             widened |= more;
         }
         self.seen = ends;
-        self.read_unread(chains, (left, &mut marks), &mut widened)?;
+        let mut took = Took { widened, ..Took::default() };
+        let read = self.read_unread(chains, (left, &mut marks), &mut took);
         let fit = if self.extents.whole().is_some() { &self.extents } else { &stand_in };
         // given bounds are the axes since the track was opened, whatever the samples
         let given = matches!(self.rule, RangeRule::Bounds(_));
         if !given && (open || (is_opening && fit.whole().is_some()) || (self.rule == RangeRule::Widen && !is_opening)) {
             self.axes = [fit.axis(ValueScale::Linear), fit.axis(ValueScale::Log)];
         }
-        Ok(widened)
+        match read {
+            // they wait on, and the lane is drawn meanwhile: [Self::read_range_on] says what they wait for
+            Err(SeriesLaneError::Store(e)) if missed(&e).is_some() => {}
+            read => read?,
+        }
+        Ok(took.widened)
     }
 
     /// Takes samples `part` of `ls` into the extents as [Self::take] says. Whether an axis widened; None where no value was
@@ -278,16 +295,18 @@ impl SeriesTrack {
     ///
     /// # Errors
     ///
-    /// The store failed a read: what was not read is read by the next call.
+    /// The store failed a read, or its bytes are on another PC and not here yet: what was not read is read by the next
+    /// call, and what was read before counts.
     pub fn read_range_on<P: PieceSources, C: SeriesChains<P> + ?Sized>(&mut self, chains: &C) -> Result<bool, SeriesLaneError> {
-        let mut widened = false;
+        let mut took = Took::default();
         let samples_max = self.raw_samples_max();
-        let fits = self.read_unread(chains, (samples_max, &mut { samples_max }), &mut widened)?;
+        let read = self.read_unread(chains, (samples_max, &mut { samples_max }), &mut took);
+        // what was read before a failure counts
         let given = matches!(self.rule, RangeRule::Bounds(_));
-        if !given && (fits || self.rule == RangeRule::Widen) && self.extents.whole().is_some() {
+        if !given && (took.fits || self.rule == RangeRule::Widen) && self.extents.whole().is_some() {
             self.axes = [self.extents.axis(ValueScale::Linear), self.extents.axis(ValueScale::Log)];
         }
-        Ok(widened)
+        read.map(|()| took.widened)
     }
 
     /// The samples of [RANGE_RAW_BYTES_MAX], one at least.
@@ -317,19 +336,18 @@ impl SeriesTrack {
     }
 
     /// Reads up to `left` of the samples unread into the extents: later samples in their order; those there since the
-    /// open at [RANGE_PLACES] places while a part is longer than one. Whether some of the latter were read; `widened` is
-    /// set where an axis widened.
+    /// open at [RANGE_PLACES] places while a part is longer than one. `took` says what was done, also before a
+    /// failure.
     ///
     /// Parts of both kinds never wait together: samples that come while the first ones wait fit the axes too.
     fn read_unread<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         &mut self,
         chains: &C,
         (mut left, marks): (u64, &mut u64),
-        widened: &mut bool,
-    ) -> Result<bool, SeriesLaneError> {
+        took: &mut Took,
+    ) -> Result<(), SeriesLaneError> {
         let place = left.div_ceil(RANGE_PLACES).max(1);
         let len = |u: &Unread| u.part.end - u.part.start;
-        let mut fits = false;
         // parts only get shorter: once none is longer than a place, none is looked for
         let mut spread = true;
         let mut is_first = left == self.raw_samples_max();
@@ -351,12 +369,12 @@ impl SeriesTrack {
             }
             let (lo, hi) = self.raw_extent(chain, &u.of, core::slice::from_ref(&read))?;
             if lo <= hi {
-                *widened |= self.fold_in(chains, &u.of, read.clone(), (((lo, hi), u.is_opening), &mut *marks))?;
+                took.widened |= self.fold_in(chains, &u.of, read.clone(), (((lo, hi), u.is_opening), &mut *marks))?;
             }
             left = left.saturating_sub(cost);
             is_first = false;
             last = Some((u.of.source, read.end));
-            fits |= u.is_opening;
+            took.fits |= u.is_opening;
             let before = Unread { part: u.part.start..read.start, ..u.clone() };
             let after = Unread { part: read.end..u.part.end, ..u };
             self.unread.remove(at);
@@ -367,7 +385,7 @@ impl SeriesTrack {
                 self.unread.push_front(after);
             }
         }
-        Ok(fits)
+        Ok(())
     }
 
     /// `want` of `u`'s samples grown to the chunks that hold it, within its part, and the samples of those chunks: the
@@ -433,28 +451,33 @@ impl SeriesTrack {
         (((lo, hi), is_opening), marks): (((f64, f64), bool), &mut u64),
     ) -> Result<bool, SeriesLaneError> {
         let st = &ls.stretch;
-        self.extents.add(st.grid.scale, lo, hi);
-        if is_opening || matches!(self.rule, RangeRule::Fixed | RangeRule::Bounds(_)) {
-            return Ok(false);
-        }
-        let mut widened = false;
-        for scale in [ValueScale::Linear, ValueScale::Log] {
-            let from = *self.axis_ref(scale);
-            let (fit_lo, fit_hi) = from.fit_bounds();
-            if lo >= fit_lo && hi <= fit_hi {
-                continue;
+        let mut extents = self.extents.clone();
+        extents.add(st.grid.scale, lo, hi);
+        let mut widened = Vec::new();
+        if !is_opening && !matches!(self.rule, RangeRule::Fixed | RangeRule::Bounds(_)) {
+            for scale in [ValueScale::Linear, ValueScale::Log] {
+                let from = *self.axis_ref(scale);
+                let (fit_lo, fit_hi) = from.fit_bounds();
+                if lo >= fit_lo && hi <= fit_hi {
+                    continue;
+                }
+                let to = extents.axis(scale);
+                let levels = self.levels_of(ls.source);
+                let top = levels.len().checked_sub(1);
+                let chain = super::chain_of(chains, ls.source)?;
+                let found = first_beyond(chain, self, (st, part.clone()), (levels, top), (from.fit_bounds(), &mut *marks))?;
+                let index = found.unwrap_or(part.start);
+                widened.push((scale, Widening { source: ls.source, index, from, to }));
             }
-            let to = self.extents.axis(scale);
-            let levels = self.levels_of(ls.source);
-            let top = levels.len().checked_sub(1);
-            let chain = super::chain_of(chains, ls.source)?;
-            let found = first_beyond(chain, self, (st, part.clone()), (levels, top), (from.fit_bounds(), &mut *marks))?;
-            let index = found.unwrap_or(part.start);
-            self.widened.push(Widening { source: ls.source, index, from, to });
-            *self.axis_mut(scale) = to;
-            widened = true;
         }
-        Ok(widened)
+        // no read fails past here: samples whose place is not found yet are folded in by the next try
+        self.extents = extents;
+        let any = !widened.is_empty();
+        for (scale, w) in widened {
+            *self.axis_mut(scale) = w.to;
+            self.widened.push(w);
+        }
+        Ok(any)
     }
 
     /// The lowest and highest value on every channel of samples `part` of stretch `ls`, in the unit, finite samples only:

@@ -851,6 +851,21 @@ impl<'r> Readers<'r> {
         core::mem::take(&mut self.followed)
     }
 
+    /// The series tracks whose range is not whole, for the readers over the same runs that take the place of these: their
+    /// ranges go on where they are, never back to the first samples. One made without a run that was not open yet is not
+    /// among them: it is opened again with that run.
+    pub(crate) fn take_part_ranges(&mut self) -> BTreeMap<LaneTrack, Series> {
+        let mut series = core::mem::take(&mut self.series);
+        series.retain(|_, s| !s.track.is_range_whole() && !s.lacks_run);
+        series
+    }
+
+    /// Takes over what [Self::take_part_ranges] of the readers before gave.
+    pub(crate) fn with_part_ranges(mut self, series: BTreeMap<LaneTrack, Series>) -> Self {
+        self.series = series;
+        self
+    }
+
     /// What the store says of `facts`' track for its light (TL-243), its run kept in RAM only if `unsaved`: taken once
     /// an epoch, a progress' edge read again each call. Its stale inputs are named by `tracks`.
     pub(crate) fn store_facts(&mut self, store: &Store, tracks: &Tracks, facts: &TrackFacts, unsaved: bool) -> StoreFacts {
@@ -1407,6 +1422,15 @@ impl<'r> Readers<'r> {
         Ok(())
     }
 
+    /// [Self::read_range_on] after a layout: bytes of another PC that are not here leave the lane as it was laid out. Why
+    /// they are not; the view the lane reads for has asked for them.
+    fn read_range_on_or_wait(&mut self, facts: &TrackFacts) -> Result<Option<Missed>, LaneError> {
+        match self.read_range_on(facts) {
+            Ok(()) => Ok(None),
+            Err(e) => e.away(None).map(Some).ok_or(e),
+        }
+    }
+
     /// Every hole of `facts`' track its reads know of, in order of start; none for a grid of several layers.
     pub(crate) fn holes_of(&mut self, store: &Store, facts: &TrackFacts) -> Result<Vec<Hole>, LaneError> {
         match facts.kind {
@@ -1610,7 +1634,8 @@ impl<'r> Readers<'r> {
             eventfull_view::series::layout_into(&chains, &s.track, input, lane)?;
         }
         lane.mark_holes(&s.merge.holes, input);
-        self.read_range_on(facts)
+        lane.range_waits = self.read_range_on_or_wait(facts)?;
+        Ok(())
     }
 
     /// Lays out `facts`' series track into the icon lane `lane` (TL-162).
@@ -1635,7 +1660,8 @@ impl<'r> Readers<'r> {
             };
             lane.layout_series(&chains, &s.track, input)?;
         }
-        self.read_range_on(facts)
+        lane.range_waits = lane.range_waits.max(self.read_range_on_or_wait(facts)?);
+        Ok(())
     }
 
     /// Reads `facts`' series track as input `k` of the icon lane `lane` at each icon's tick, the cursor's at `cursor`,
@@ -1661,7 +1687,8 @@ impl<'r> Readers<'r> {
             };
             lane.read_input_series(k, (&chains, &s.track), at)?;
         }
-        self.read_range_on(facts)
+        lane.range_waits = lane.range_waits.max(self.read_range_on_or_wait(facts)?);
+        Ok(())
     }
 
     /// The chain of track `track` in run `run`: followed while written, else as the epoch opened it.
@@ -1710,7 +1737,7 @@ impl<'r> Readers<'r> {
             None => self.timeline.insert(store.timeline_apart(&self.runs.apart)?),
         };
         let layers = timeline.lane(facts.lane())?;
-        let merge = merged(&layers, &self.followed, live, facts.id)?;
+        let (merge, lacks_run) = merged(&layers, &self.followed, live, facts.id)?;
         let track = if merge.sources.is_empty() {
             SeriesTrack::open_with(self.alone(facts).ok_or(LaneError::NotReadable)?, facts.id, rule)?
         } else {
@@ -1725,6 +1752,7 @@ impl<'r> Readers<'r> {
         Ok(Series {
             layers,
             merge,
+            lacks_run,
             live,
             track,
             blocks: Vec::new(),
@@ -1746,9 +1774,11 @@ fn chain_in<'a>(
 }
 
 /// A series track as the widget draws it: over its layers' merge, or its run alone when the merge has no source.
-struct Series {
+pub(crate) struct Series {
     layers: Arc<TimelineTrack>,
     merge: SeriesMerge,
+    /// A run of its layers was not open yet when they were merged.
+    lacks_run: bool,
     /// The run being written it follows.
     live: Option<RunId>,
     track: SeriesTrack,
@@ -1767,17 +1797,19 @@ impl Series {
             self.track.refresh(chain)?;
             return Ok(());
         }
-        self.merge = merged(&self.layers, followed, Some(run), track)?;
+        (self.merge, self.lacks_run) = merged(&self.layers, followed, Some(run), track)?;
         let chains = LayerChains { layers: &self.layers, merge: &self.merge, track, followed };
         self.track.refresh_merged(&chains, &self.merge)?;
         Ok(())
     }
 }
 
-/// `merge` without the holes of runs that are not open yet.
-fn without_waiting(mut merge: SeriesMerge) -> SeriesMerge {
+/// `merge` without the holes of runs that are not open yet, and whether it had any.
+fn without_waiting(mut merge: SeriesMerge) -> (SeriesMerge, bool) {
+    let holes = merge.holes.len();
     merge.holes.retain(|h| !is_waiting(h));
-    merge
+    let lacks_run = merge.holes.len() < holes;
+    (merge, lacks_run)
 }
 
 /// The merge of `layers`, the run `live` taken as followed in `followed` now.
@@ -1786,7 +1818,7 @@ fn merged(
     followed: &BTreeMap<RunId, HeldRun>,
     live: Option<RunId>,
     track: TrackId,
-) -> Result<SeriesMerge, LaneError> {
+) -> Result<(SeriesMerge, bool), LaneError> {
     let Some((run, chain)) = live.and_then(|r| Some((r, followed.get(&r)?.chain_of(track)))) else {
         return Ok(without_waiting(layers.series_merge()?));
     };

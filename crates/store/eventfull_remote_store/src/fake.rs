@@ -40,6 +40,8 @@ struct State {
     passes: usize,
     /// Parts of the names of files whose requests pass the shut gate
     passing: Vec<String>,
+    /// Parts of names, and the bytes of those files whose requests pass the shut gate
+    passing_bytes: Vec<(String, Range<u64>)>,
     given: Vec<(String, Range<u64>)>,
     /// Asked for and not given yet: they stay while the gate is shut
     waiting: Vec<(String, Range<u64>)>,
@@ -105,6 +107,7 @@ impl FakeHome {
         self.change(|s| {
             (s.shut, s.passes) = (true, 0);
             s.passing.clear();
+            s.passing_bytes.clear();
         });
     }
 
@@ -116,6 +119,16 @@ impl FakeHome {
     /// Lets through the shut gate what is asked for of files with `part` in their name.
     pub fn let_files_through(&self, part: &str) {
         self.change(|s| s.passing.push(part.to_owned()));
+    }
+
+    /// Has the shut gate hold again what [Self::let_files_through] let through for `part`.
+    pub fn hold_files(&self, part: &str) {
+        self.change(|s| s.passing.retain(|p| p != part));
+    }
+
+    /// Lets through the shut gate what is asked for within `bytes` of files with `part` in their name.
+    pub fn let_bytes_through(&self, part: &str, bytes: Range<u64>) {
+        self.change(|s| s.passing_bytes.push((part.to_owned(), bytes)));
     }
 
     /// Bytes come again. A test opens the gate before it ends.
@@ -209,7 +222,11 @@ impl Transport for FakeHome {
     fn fetch(&self, name: &str, generation: &Generation, range: Range<u64>, out: &mut Vec<u8>) -> Result<(), TransportError> {
         let asked = (name.to_owned(), range.clone());
         self.change(|s| s.waiting.push(asked.clone()));
-        let is_passing = |s: &State| s.passing.iter().any(|part| name.contains(part.as_str()));
+        let is_passing = |s: &State| {
+            let is_within = |b: &Range<u64>| b.start <= range.start && range.end <= b.end;
+            s.passing.iter().any(|part| name.contains(part.as_str()))
+                || s.passing_bytes.iter().any(|(part, b)| name.contains(part.as_str()) && is_within(b))
+        };
         let waited = self.0.1.wait_while(self.lock(), |s| s.shut && s.passes == 0 && !is_passing(s) && !s.down);
         let mut state = waited.unwrap_or_else(PoisonError::into_inner);
         if state.shut && !is_passing(&state) {
