@@ -7,6 +7,7 @@ use ve_basics::{build_info, build_info_label};
 
 use crate::frames::{self, FrameSecs, FrameTimes};
 use crate::registry::{FrameReport, Page, PageEntry, PerfRun, entries};
+use crate::trace::{self, TraceState};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -242,21 +243,42 @@ pub struct Settings {
     /// Mebibytes the self-performance run keeps in memory, 1 to [SELF_PERF_BOUND_MIB_MAX]: past them its oldest
     /// pieces are dropped. None: 32. A new run each time the switch goes on; nothing is written to disk.
     pub self_perf_bound_mib: Option<u32>,
+    /// Trace the gallery's own work and show it live under any page (TL-382); off by default, and without effect in a
+    /// build without the feature `trace`.
+    pub trace: bool,
+    /// Mebibytes the trace keeps in memory, 1 to [TRACE_BOUND_MIB_MAX]: past them its oldest pieces are dropped. None:
+    /// 64. A new trace each time the switch goes on; nothing is written to disk.
+    pub trace_bound_mib: Option<u32>,
 }
 
 /// The largest [Settings::self_perf_bound_mib].
 pub const SELF_PERF_BOUND_MIB_MAX: u32 = 4096;
 /// [Settings::self_perf_bound_mib] when none is set.
 const SELF_PERF_BOUND_MIB_DEFAULT: u32 = 32;
+/// The largest [Settings::trace_bound_mib].
+pub const TRACE_BOUND_MIB_MAX: u32 = 4096;
+/// [Settings::trace_bound_mib] when none is set.
+const TRACE_BOUND_MIB_DEFAULT: u32 = 64;
+
+/// A run's bound of the `mib` that the setting `name` says; refused out of 1 to `mib_max`.
+fn bound_of(name: &str, mib: u32, mib_max: u32) -> Result<MemoryBound, String> {
+    if !(1..=mib_max).contains(&mib) {
+        return Err(format!("the setting {name} {mib} is out of 1 to {mib_max}"));
+    }
+    Ok(MemoryBound::dropping(u64::from(mib) << 20))
+}
 
 impl Settings {
     /// The self-performance run's bound in bytes; refused out of its range.
     pub fn self_perf_bound(&self) -> Result<MemoryBound, String> {
         let mib = self.self_perf_bound_mib.unwrap_or(SELF_PERF_BOUND_MIB_DEFAULT);
-        if !(1..=SELF_PERF_BOUND_MIB_MAX).contains(&mib) {
-            return Err(format!("the setting self_perf_bound_mib {mib} is out of 1 to {SELF_PERF_BOUND_MIB_MAX}"));
-        }
-        Ok(MemoryBound::dropping(u64::from(mib) << 20))
+        bound_of("self_perf_bound_mib", mib, SELF_PERF_BOUND_MIB_MAX)
+    }
+
+    /// The trace's bound in bytes; refused out of its range.
+    pub fn trace_bound(&self) -> Result<MemoryBound, String> {
+        let mib = self.trace_bound_mib.unwrap_or(TRACE_BOUND_MIB_DEFAULT);
+        bound_of("trace_bound_mib", mib, TRACE_BOUND_MIB_MAX)
     }
 
     /// The settings saved in `storage` under eframe's app key; the defaults when there are none or they do not read.
@@ -362,6 +384,8 @@ pub struct Gallery {
     frames: FrameTimes,
     /// The self-performance recorder while [Settings::self_perf] is on.
     perf: SelfPerfState,
+    /// The trace of the gallery's own work while [Settings::trace] is on.
+    trace: TraceState,
     /// Where time, memory and the store's read times are read.
     host: Arc<dyn Host>,
     /// The wgpu render state the lane bodies draw through; none under glow.
@@ -445,22 +469,15 @@ impl SelfPerfState {
     /// "held 3.1 of 32 MiB, 0 MiB dropped" while on; "off" else.
     fn held(&self) -> String {
         let Some(rec) = self.on.as_ref() else { return "off".to_owned() };
-        let mib = |b: u64| b as f64 / f64::from(1 << 20);
         match rec.run.memory_held().expect("the gallery's run is in memory") {
-            Ok(h) => format!(
-                "held {:.1} of {:.0} MiB, {:.1} MiB dropped",
-                mib(h.bytes),
-                mib(rec.bound.bytes_max),
-                mib(h.dropped_bytes)
-            ),
+            Ok(h) => held_text(&h, rec.bound),
             Err(e) => format!("held: {e}"),
         }
     }
 }
 
-/// A recorder at the default settings, attached to a new run in memory bounded as `settings` say.
-fn start_self_perf(settings: &Settings, host: &Arc<dyn Host>) -> Result<Recording, String> {
-    let bound = settings.self_perf_bound()?;
+/// The record of a run the gallery writes of itself: this build as its producer.
+pub(crate) fn own_record() -> RunRecordOwned {
     let b = build_info!();
     let number = |n: &str| n.parse().expect("cargo's version numbers are numbers");
     let version = VersionOwned::new(
@@ -468,7 +485,7 @@ fn start_self_perf(settings: &Settings, host: &Arc<dyn Host>) -> Result<Recordin
         number(env!("CARGO_PKG_VERSION_MINOR")),
         number(env!("CARGO_PKG_VERSION_PATCH")),
     );
-    let record = RunRecordOwned {
+    RunRecordOwned {
         producer: ProducerOwned {
             id: "eventfull-scenarios".into(),
             version: FullVersionOwned::new(b.name.into(), version),
@@ -480,10 +497,30 @@ fn start_self_perf(settings: &Settings, host: &Arc<dyn Host>) -> Result<Recordin
         application: None,
         aliases: Vec::new(),
         covers_parts: Vec::new(),
-    };
+    }
+}
+
+/// The project a run the gallery writes of itself lies in: in memory, of no person.
+pub(crate) fn own_project() -> eventfull_store::ProjectOptions {
+    eventfull_store::ProjectOptions::new(eventfull_core::Actor { id: eventfull_core::ActorId(0), session: 0 }, "gallery")
+}
+
+/// "held 3.1 of 32 MiB, 0.0 MiB dropped": what `held` says of a run of `bound` in memory.
+pub(crate) fn held_text(held: &eventfull_store::MemoryHeld, bound: MemoryBound) -> String {
+    let mib = |b: u64| b as f64 / f64::from(1 << 20);
+    format!(
+        "held {:.1} of {:.0} MiB, {:.1} MiB dropped",
+        mib(held.bytes),
+        mib(bound.bytes_max),
+        mib(held.dropped_bytes)
+    )
+}
+
+/// A recorder at the default settings, attached to a new run in memory bounded as `settings` say.
+fn start_self_perf(settings: &Settings, host: &Arc<dyn Host>) -> Result<Recording, String> {
+    let bound = settings.self_perf_bound()?;
     let options = RunOptions { lineage: None, ..RunOptions::live() };
-    let project = eventfull_store::ProjectOptions::new(eventfull_core::Actor { id: eventfull_core::ActorId(0), session: 0 }, "gallery");
-    let mut run = RunFile::memory(project, bound, &record, options).map_err(|e| e.to_string())?;
+    let mut run = RunFile::memory(own_project(), bound, &own_record(), options).map_err(|e| e.to_string())?;
     let perf = SelfPerf::attach(&mut run, &eventfull_selfperf::Settings::default(), Arc::clone(host)).map_err(|e| e.to_string())?;
     Ok(Recording { run, perf, bound })
 }
@@ -503,6 +540,7 @@ impl Gallery {
             slots,
             frames: FrameTimes::default(),
             perf: SelfPerfState::default(),
+            trace: TraceState::default(),
             host,
             render_state,
             lanes: None,
@@ -566,9 +604,12 @@ impl Gallery {
     /// Draws the gallery into the whole of `ui`. `cpu` is the host's time spent on the previous frame, if it
     /// measures one (eframe's `cpu_usage`).
     pub fn ui(&mut self, ui: &mut Ui, cpu: Option<FrameSecs>) {
+        // before the first mark of the frame, so that a trace just started has the whole of it
+        self.trace.follow(&self.settings, ui.ctx());
+        let _marked = logweaver_marks::span!("gallery.frame");
+        // inside the frame: right before it on its lane they would be drawn as one with it, and hide its name
         eventfull_timeline::marks::input(ui.ctx());
         eventfull_timeline::marks::repaint_causes(ui.ctx());
-        let _marked = logweaver_marks::span!("gallery.frame");
         let start = self.host.now();
         self.perf.follow(self.settings.self_perf, &self.settings, &self.host);
         let report = self.pages(ui, cpu, start);
@@ -615,8 +656,19 @@ impl Gallery {
         }
     }
 
-    /// Closes the self-performance recorder and finishes its run, when one is recorded.
+    /// The panel of the gallery's trace while [Settings::trace] is on.
+    pub fn trace_panel(&self) -> Option<&eventfull_timeline::trace_panel::TracePanel> {
+        self.trace.panel()
+    }
+
+    /// Why the trace stopped or did not start, until the switch goes on again.
+    pub fn trace_error(&self) -> Option<&str> {
+        self.trace.error()
+    }
+
+    /// Closes the self-performance recorder and the trace and finishes their runs, where they are recorded.
     pub fn close(&mut self) {
+        self.trace.stop();
         self.perf.stop();
     }
 
@@ -660,6 +712,12 @@ impl Gallery {
 
         Panel::top("gallery-switches").show(ui, |ui| self.switches(ui));
         Panel::left("gallery-pages").resizable(true).default_size(PAGE_LIST_PT).show(ui, |ui| self.list(ui));
+        if fonts_bound && self.trace.panel().is_some() {
+            Panel::bottom("gallery-trace")
+                .resizable(true)
+                .default_size(trace::PANEL_PT)
+                .show(ui, |ui| self.trace.ui(ui, &g));
+        }
         let chosen = self.chosen();
         let run = self.perf.run();
         let mut report = FrameReport::default();
@@ -754,14 +812,21 @@ impl Gallery {
             ui.checkbox(&mut s.self_perf, "Self-performance").on_hover_text(
                 "Record the gallery's frame times, store time, memory and ingest rate as tracks, in memory, a new run each time it goes on; the Live page shows them under its stream",
             );
+            trace::switch(ui, &mut s.trace);
             if let Some(Err(e)) = &self.lanes {
                 ui.separator();
                 ui.colored_label(ui.visuals().error_fg_color, e.to_string());
             }
-            ui.label(RichText::new(self.perf.held()).monospace())
-                .on_hover_text("What the self-performance run holds of its bound (the setting self_perf_bound_mib), and what the bound dropped");
+            // off, the switch alone says so: the room keeps the switches on two lines
+            if self.perf.on.is_some() {
+                ui.label(RichText::new(self.perf.held()).monospace())
+                    .on_hover_text("What the self-performance run holds of its bound (the setting self_perf_bound_mib), and what the bound dropped");
+            }
             if let Some(e) = &self.perf.error {
                 ui.label(RichText::new(format!("self-performance stopped: {e}")).monospace());
+            }
+            if let Some(e) = self.trace.error() {
+                ui.label(RichText::new(format!("trace stopped: {e}")).monospace());
             }
             ui.separator();
             frames::readout(ui, &self.frames);

@@ -2,16 +2,13 @@
 
 Guidance for AI agents and contributors. Read this before changing code.
 
-eventfull is an in-memory event database for timestamped data streams (`eventfull_core`). An egui timeline widget
-renders them (`eventfull_timeline`).
+eventfull is an in-memory event database for timestamped data streams (`eventfull_core`). An egui timeline widget renders them (`eventfull_timeline`).
 
-It was split out of [IOWeaver](https://github.com/vhrdtech/io_weaver) on 7 Oct 2026 (history kept) because a second
-app, RockFace, needed the same storage and timeline. Both apps depend on this repo by git; see *Consumers*.
+It was split out of [IOWeaver](https://github.com/vhrdtech/io_weaver) on 7 Oct 2026 (history kept) because a second app, RockFace, needed the same storage and timeline. Both apps depend on this repo by git; see *Consumers*.
 
 ## FEATURES.md is the source of truth
 
-[FEATURES.md](FEATURES.md) lists every feature with its status, every known bug, and what is planned, with
-stable IDs per area (`CORE-1`, `TL-1`, ...).
+[FEATURES.md](FEATURES.md) lists every feature with its status, every known bug, and what is planned, with stable IDs per area (`CORE-1`, `TL-1`, ...).
 
 - **Read the relevant area before starting.** A "new" bug or idea is often already recorded.
 - **Name IDs with a short slug when talking to the user** (answers, plans, summaries, tables), never a bare `CORE-3`: write `CORE-3 channel-sink` instead. The slug is 2-4 kebab-case words from the item's title; commit messages, CHANGELOG and code `TODO`s keep the bare ID.
@@ -63,23 +60,26 @@ Cargo workspace (`crates/<layer>/<crate>`), edition 2024, one shared version; la
 - `crates/apps/eventfull_book_shots/` — the ww_tape book's data figures (TL-79): `drive.rs` (example_drive's hour), `rf.rs` (example_rf's RF capture), `shots.rs`, `board.rs` (the timeline's painters), `render.rs` (PNG). `just book-shots` writes `shots/`; its tests fail when a committed shot differs from a fresh render. `crates/fixtures/eventfull_headless/`: `cpu_harness`, egui_kittest on a CPU rasteriser.
 - `crates/apps/eventfull_benchmarks/` — benchmarks of time codecs and lane rendering (`cargo run --release -p eventfull_benchmarks -- run DATA_DIR`); a binary, not part of any consumer's build. The scenarios (SCN): `eventfull_scenario` the frame (trait, runner, worker, report tables; no egui), `eventfull_scenarios` one module each, `eventfull_scenarios_ui` their gallery page; binaries `eventfull-scenarios-run` (headless, no egui; `just scenarios-run`) and `eventfull-scenarios` (the window; `just scenarios`), arguments in `eventfull_scenarios_args`.
 - `crates/apps/eventfull_gallery/` — the window's frame and the UI elements' pages, opened by `eventfull-scenarios`:
-  - `gallery.rs` (switches, the nested page list, the story over a page), `registry.rs` (`Page`, `PageEntry` with its `Story`, via inventory).
+  - `gallery.rs` (switches, the nested page list, the story over a page), `registry.rs` (`Page`, `PageEntry` with its `Story`, via inventory), `trace/` (the Trace switch and its recording, feature `trace`; TL-382).
   - `pages/` (a module per element, a page per variant, each registered with its story: theme, view model, ruler (`ruler/pages.rs`), event lane, series lane; `panel.rs` what the element pages share; `media.rs` the Media page: a file played by `eventfull_player` on `eventfull_ffmpeg` and `CpalOut`, so the gallery needs FFmpeg's and ALSA's headers).
 - `crates/ui/eventfull_timeline/` — the egui painters and the widget over a store (`widget/`); lane bodies go to a `SurfaceProvider` (`surface.rs`):
-  - `active.rs` (which of several timelines takes keys) and `kept.rs` (what its painters keep; TL-316), `away.rs` (how a lane says what is still on another PC; TL-378, with `widget/list/away.rs`), `marks.rs` (a pass's input and repaint causes as marks, TL-381), `wake.rs` (the window a thread wakes) and `widget/moved.rs` (a timeline taken to another window; TL-362), `input.rs` (the input map in egui, IX-23), `inspector/` (a track's inspector: windows, rail, sections, `contents/` the count and its figures; TL-345; `storage/` its Storage page, TL-349), `ruler/` (the time ruler's painter, both orientations), `events.rs`, `series.rs` and `packets.rs` (the lanes' texts; the packet card), `icons.rs` (icon lanes through egui's painter, TL-162), `xy.rs` (the XY view; `xy/` its grid painter and controls), `phosphor.rs` (the hook that draws a beam's light, TL-329), `frame.rs` (along and across to screen points), `overlay.rs` (the debug overlay), `cut.rs` (texts drawn shorter), `head/` (a lane's head: grid, icon, light, lines, scale; TL-312). `lane/` (one lane: `reads.rs` the readers and opened runs, `layout.rs` its body, `routes.rs` tracks through a clock map, `glyphs.rs`, `number.rs`, `reader.rs` the reader small lanes share), `small/` (a lane outside the timeline; TL-377). In `widget/`: `head.rs` (what a head says), `fold.rs`, `overview.rs` (TL-313), `info_read.rs` and `info_card.rs` (a track's overview, in its info window and in the inspector; TL-328), `strip.rs` (TL-314, with `window/strip.rs`), `window_path.rs` (a host's path over its window as a shape) and `time_pin.rs` (the ghost pin, a time picked; TL-365), `thing/` (the card over heads, groups, the cursor, markers and the project's ends; TL-55).
+  - `active.rs` (which of several timelines takes keys) and `kept.rs` (what its painters keep; TL-316), `away.rs` (how a lane says what is still on another PC; TL-378, with `widget/list/away.rs`), `marks.rs` (a pass's input and repaint causes as marks, TL-381), `trace_panel.rs` (the app's own trace as a timeline beside its data, TL-382), `wake.rs` (the window a thread wakes) and `widget/moved.rs` (a timeline taken to another window; TL-362), `input.rs` (the input map in egui, IX-23), `inspector/` (a track's inspector: windows, rail, sections, `contents/` the count and its figures; TL-345; `storage/` its Storage page, TL-349), `ruler/` (the time ruler's painter, both orientations), `events.rs`, `series.rs` and `packets.rs` (the lanes' texts; the packet card), `icons.rs` (icon lanes through egui's painter, TL-162), `xy.rs` (the XY view; `xy/` its grid painter and controls), `phosphor.rs` (the hook that draws a beam's light, TL-329), `frame.rs` (along and across to screen points), `overlay.rs` (the debug overlay), `cut.rs` (texts drawn shorter), `head/` (a lane's head: grid, icon, light, lines, scale; TL-312). `lane/` (one lane: `reads.rs` the readers and opened runs, `layout.rs` its body, `routes.rs` tracks through a clock map, `glyphs.rs`, `number.rs`, `reader.rs` the reader small lanes share), `small/` (a lane outside the timeline; TL-377). In `widget/`: `head.rs` (what a head says), `fold.rs`, `overview.rs` (TL-313), `info_read.rs` and `info_card.rs` (a track's overview, in its info window and in the inspector; TL-328), `strip.rs` (TL-314, with `window/strip.rs`), `window_path.rs` (a host's path over its window as a shape) and `time_pin.rs` (the ghost pin, a time picked; TL-365), `thing/` (the card over heads, groups, the cursor, markers and the project's ends; TL-55).
   - `theme/` (the new UI's colour tokens, sizes and fonts; the fonts and their OFL licences in `fonts/`).
 - `crates/ui/eventfull_gpu/` — lane bodies on the GPU, wgpu only (TL-95): `GpuLanes` on vhrd_egui's `ve_gpu::Batch`; `events.rs` (glyphs), `series.rs` (envelopes, traces, lines), `packets.rs` (packet rows, groups), `draw.rs`; `pictures/` (`GpuPictures`: YUV planes as textures, RGB in WGSL; the frame view and its widget `viewer.rs`, picture lanes; TL-38, TL-168); `beams/` (a phosphor beam's light in a float texture, TL-329). Generic GPU pieces go into ve_gpu.
 
-Keep both crates free of app-specific code (IOWeaver protocol types, RockFace-specific UI). A protocol decoder belongs
-in the app that knows the protocol and reaches lanes through hooks (an event lane's `look`), not in this repo.
+Keep both crates free of app-specific code (IOWeaver protocol types, RockFace-specific UI). A protocol decoder belongs in the app that knows the protocol and reaches lanes through hooks (an event lane's `look`), not in this repo.
 
 ## Consumers
 
 - [IOWeaver](https://github.com/vhrdtech/io_weaver) — protocol analyzer, the original home of this code.
 - RockFace — tracer and debugger for embedded firmware, on the same core.
 
-Both take this repo as a `git` dependency (see each repo's `Cargo.toml` file). A change that breaks a consumer's build
-is a breaking change: say so in the CHANGELOG and, if practical, open the matching fix there too.
+Both take this repo as a `git` dependency (see each repo's `Cargo.toml` file). A change that breaks a consumer's build is a breaking change: say so in the CHANGELOG and, if practical, open the matching fix there too.
+
+The gallery's feature `trace` (TL-382) links logweaver, which takes eventfull by git: `[patch]` gives it the crates here. When a change here breaks logweaver, only `just trace` and its CI job fail; main waits for them. The way out:
+- (a) Fix logweaver on a pushed branch of its own, its `Cargo.lock` at the eventfull branch's commit.
+- (b) Here, replace logweaver's commit in `Cargo.lock` by that branch's commit, in every entry; then `cargo check --locked`, `just trace`. The trap: `cargo update -p logweaver --precise` fails, as it moves wire_weaver too. The edit holds while logweaver's list of dependencies stays the same.
+- (c) Land eventfull, then merge that same logweaver commit, never rebased or squashed, so that the lock's commit stays reachable.
 
 ## Saved formats
 

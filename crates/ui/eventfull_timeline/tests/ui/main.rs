@@ -77,6 +77,7 @@ mod tape;
 mod theme;
 mod things;
 mod torch;
+mod trace_panel;
 mod transport;
 mod under;
 mod unsaved;

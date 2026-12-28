@@ -81,6 +81,24 @@ jobs:
           target/debug/smoothing_step --check-shape
           target/debug/example_pipeline --check-shape
 
+  # The feature `trace` of the gallery, which no other job builds. Its writer, logweaver, takes this repository by git and is built
+  # here on this tree: a change of eventfull can break it. main waits for this job as for the others
+  trace:
+    name: just trace (logweaver on this eventfull)
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    timeout-minutes: 60
+    steps:
+      - run: pacman -Syu --noconfirm --needed git
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/arch
+        with:
+          tools: cargo-nextest@0.9.151
+      # Named for how it reads when red; the way out is in AGENTS.md, Consumers
+      - name: "red: logweaver does not build on this eventfull"
+        run: just trace-build
+      - run: just trace
+
   windows:
     name: the export modules on Windows
     runs-on: windows-latest

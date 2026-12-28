@@ -434,6 +434,8 @@ pub(crate) struct ListLayout {
     series_budget: SeriesBudget,
     /// Called before and after each list laid out.
     around: Option<super::AroundLayout>,
+    /// The layout leaves no marks, on the pool's threads too ([super::TimelineOptions::untraced]).
+    untraced: bool,
     /// Lists laid out so far.
     lists: u64,
     /// The origin of the caches' time.
@@ -516,6 +518,7 @@ impl ListLayout {
             bin_build_cost: options.bin_build_cost,
             series_budget: options.series_budget,
             around: options.around_layout,
+            untraced: options.untraced,
             lists: 0,
             started: Instant::now(),
             reads: FrameReads::new(store),
@@ -735,6 +738,7 @@ impl ListLayout {
             routes,
             tape,
             budget: self.bin_build_cost,
+            untraced: self.untraced,
             series: self.series_budget,
             now: self.started.elapsed(),
             ease,
@@ -815,6 +819,8 @@ struct Lanes<'a> {
     tape: &'a mut TapeFinder,
     /// What the list may spend building bins.
     budget: u64,
+    /// The bins are built without marks.
+    untraced: bool,
     /// What a series lane may read per point.
     series: SeriesBudget,
     /// Time since the layout began.
@@ -851,6 +857,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         routes,
         tape,
         budget,
+        untraced,
         series,
         now,
         ease,
@@ -906,6 +913,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         (own, routes),
         (bins, budget, number),
         remotes.as_deref().map(|kept| &kept.lanes),
+        untraced,
     ));
     list.bins_took = started.elapsed();
     share_shown(&r.lanes, ranges, |ask, shown| {
@@ -1276,11 +1284,14 @@ struct BinsJob<'a, 'r> {
     view: Option<&'a ReadView>,
     /// Whether the caches' budget ran out; true for bins that failed a read.
     pending: bool,
+    /// The job leaves no marks: the pool's threads do not know that the list's own does not.
+    untraced: bool,
 }
 
 impl BinsJob<'_, '_> {
     /// Builds the lane's bins as its layout would, in the lane's own view, for the list's build marked `cause`.
     fn run(&mut self, cause: Option<MarkId>) {
+        let _untraced = self.untraced.then(logweaver_marks::suppress);
         let mut marked = logweaver_marks::span!(Level::Debug, "timeline.lane.bins", track: u64 = self.lane.track.track.0);
         marked.caused_by(cause);
         match self.view {
@@ -1348,6 +1359,7 @@ fn build_bins(
     (own, routes): (&[OwnAxis], &mut Routes),
     (bins, budget, list): (&mut BTreeMap<LaneTrack, LayerBins>, u64, u64),
     remotes: Option<&BTreeMap<LaneTrack, RemoteLane>>,
+    untraced: bool,
 ) -> u64 {
     let marked = logweaver_marks::span!(Level::Debug, "timeline.bins.build", cold: u64 = _);
     let mut cold: Vec<ColdLane<'_>> = Vec::new();
@@ -1414,6 +1426,7 @@ fn build_bins(
             orientation: c.frame.orientation,
             view: remotes.and_then(|lanes| lanes.get(track)).map(RemoteLane::view),
             pending: true,
+            untraced,
         };
         jobs.push((job, built));
     }

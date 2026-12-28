@@ -84,7 +84,7 @@ impl FrameTimes {
             self.cpu_s.push(c.get());
         }
         if self.next_text_at.is_none_or(|at| now.get() >= at.get()) {
-            self.text = format!("interval ms {}   CPU ms {}", fields(self.interval_s.stats()), fields(self.cpu_s.stats()));
+            self.text = format!("interval ms {} CPU ms {}", fields(self.interval_s.stats()), fields(self.cpu_s.stats()));
             self.next_text_at = Some(now + READOUT_PERIOD);
         }
     }

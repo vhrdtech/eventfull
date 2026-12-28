@@ -10,6 +10,11 @@ license.workspace = true
 include.workspace = true
 publish = false
 
+[features]
+# The Trace switch (TL-382): marks written into a store in memory. Off by default, so that an eventfull that logweaver does not
+# build on yet still builds; without it the switch is disabled and says so
+trace = ["dep:logweaver", "dep:logweaver_decoder"]
+
 [dependencies]
 eframe = { workspace = true }
 egui = { workspace = true }
@@ -33,6 +38,9 @@ eventfull_timeline = { workspace = true }
 eventfull_view = { workspace = true }
 exact_units = { workspace = true }
 inventory = { workspace = true }
+# The writer and the decoder of the feature `trace`
+logweaver = { workspace = true, optional = true }
+logweaver_decoder = { workspace = true, optional = true }
 # Marks of the window's frame and its page
 logweaver_marks = { workspace = true }
 serde = { workspace = true }
