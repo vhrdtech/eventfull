@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Store::stated_end`: whether a stream track of a closed run holds items, and where it ends, its file unread (CORE-254).
 - `SeriesTrack::read_range_on` and `is_range_whole`: a value range read in bounded steps; `RANGE_RAW_BYTES_MAX` is a step's most (TL-383).
 - `SeriesLane::range_unread` and `IconLane::range_unread`: the lane's range is of a part of its samples (TL-383).
 - `SeriesLane::range_waits` and `IconLane::range_waits`: the rest of the range is still on another PC (TL-383).
@@ -470,6 +471,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- Run records and the catalogue open no stream file whose track the project file defines and states the length of (CORE-254).
 - A series lane's value range never reads a whole track in one frame; it widens while reading (TL-383).
 - A lane is drawn while the rest of its value range is on another PC (TL-383).
 - Value ranges over samples with NaN come from summaries, not from every sample (TL-383).

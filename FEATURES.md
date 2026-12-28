@@ -1652,6 +1652,19 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/project/together.rs`, `project/gather.rs`, `read/mod.rs` (`one_per_first_item`,
     `other_block`), `read/check.rs` (`Copy::Other`).
   - Tested: `eventfull_store/tests/it/together.rs`, `src/read/paged_dir.rs`; `eventfull_packets/tests/it/together.rs`.
+- 🚧 **CORE-254 opening-without-stream-files**
+  - The record of a run, its notes, its tracks and their clocks are read in the project file. The catalogue of all tracks opened every
+    stream file for them: on a made project of 12 runs 25 files, 29 blocks of 256 KiB; now the 4 of an aborted run and of an older build's.
+  - A stream file is left unopened when the project file defines its track with its clock and the bundle of its type (CORE-248), and the
+    listing shows the file as long as the run's close states (CORE-251). Any other is read as before, each file for itself.
+  - `Store::stated_end` gives the first and last item of a stream track of a closed run and their ticks, its file unread. None where
+    nothing is stated, the run is being written, or the file is gone or of another length.
+  - Another file of exactly the length stated is not told by the listing. The first read of the track finds it: the track shows as one
+    that does not read, and gives none of its items.
+  - Reading a track opens every stream file of its run.
+  - Open: a run whose close stated nothing for a stream track, as an aborted one, is read in its stream files.
+  - Where: `eventfull_store/src/read/mod.rs` (`OpenStreams`), `parts.rs` (`Need`), `opener.rs`, `store.rs` (`stated_end`).
+  - Tested: `eventfull_store/tests/it/opening_blocks.rs`.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

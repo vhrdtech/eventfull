@@ -30,6 +30,7 @@ use crate::describe::{Described, track_def_id};
 use crate::files::Missed;
 use crate::files::away::lacking;
 use crate::opener::{Lacked, RunOpener};
+use crate::parts::Need;
 use crate::store::{Change, Store};
 
 mod fields;
@@ -320,7 +321,11 @@ impl Catalogue {
         self.runs.retain(|r, _| want.contains(r));
         self.failed.clear();
         if let Some(opener) = RunOpener::of(&store.inner) {
-            opener.plan(&store.inner, &newest_first(&lanes, |run| want.contains(run) && !self.runs.contains_key(run)));
+            opener.plan(
+                &store.inner,
+                Need::Said,
+                &newest_first(&lanes, |run| want.contains(run) && !self.runs.contains_key(run)),
+            );
         }
         for &run in &want {
             if !self.runs.contains_key(&run) || snap.runs.contains_key(&run) {
