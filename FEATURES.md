@@ -2577,7 +2577,8 @@ checked against the code on 3 Dec 2026.
   - Cargo.lock holds one copy of each eventfull, logweaver and ww_tape crate, by the workspace's `[patch]`.
   - Where: `eventfull_timeline/src/trace_panel.rs`, `src/widget/mod.rs`; `eventfull_gallery/src/trace/`.
   - Tested: `eventfull_timeline` `tests/ui/trace_panel.rs`; gallery `tests/it/trace.rs` (`just trace`), `tests/it/lock.rs`.
-  - Open: marks of the store (`store.read`), which will fill the group Store.
+  - The store's marks (CORE-32) lie on the lanes of the thread that did the work: the frame's own, or the store's threads in
+    the group Store. The trace's own store has its marks off.
   - Open, in the event lanes' labels: a span's name stands at its start, so a long span whose start is out of view shows none;
     with a mark less than a pixel beside it, it says a count.
 - ✅ **TL-110 vaapi-decode-probe**

@@ -44,7 +44,7 @@ mod on {
     use eventfull_core::TrackId;
     use eventfull_gallery::{Globals, Page};
     use eventfull_samples::store::SampleStore;
-    use eventfull_store::LaneTrack;
+    use eventfull_store::{Follow, LaneTrack, ProjectOptions, Store, StoreOptions};
     use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
     use eventfull_timeline::surface::{Body, SurfaceProvider};
     use eventfull_timeline::trace_panel::TracePanel;
@@ -173,6 +173,19 @@ mod on {
         tracks.collect()
     }
 
+    /// Opens the page's project once more on the frame thread and reads a track of it, as an app opens a recording: nothing
+    /// of it is in that store's cache.
+    fn open_again(data: &Rc<RefCell<Data>>) {
+        let data = data.borrow();
+        let path = data.sample.store.project().path().expect("a project in a file").to_owned();
+        let options = StoreOptions::new(ProjectOptions::deterministic());
+        let store = Store::open_read(&path, options, Follow::OnRefresh).expect("open");
+        let run = store.read_run(data.sample.run).expect("the run");
+        let track = data.sample.tracks[0];
+        let read = run.chain_of(track).items(track, None).expect("its items").items.len();
+        assert!(read > 0, "the track has items");
+    }
+
     fn panel(g: &Gallery) -> &TracePanel {
         g.trace_panel().expect("the trace is on")
     }
@@ -270,7 +283,8 @@ mod on {
         let over = panel(h.state()).timeline().bodies_rect().expect("the panel is shown").center();
         wheel(&mut h, over, vec2(60.0, 0.0), Modifiers::NONE);
         assert!(!panel(h.state()).follows(), "a pan stops the panel");
-        let wanted = ["gallery.frame", "timeline.frame", "timeline.lane.layout"];
+        open_again(&data);
+        let wanted = ["gallery.frame", "timeline.frame", "timeline.lane.layout", "store.read"];
         until(&mut h, "span of each name", |g| {
             let held = spans(g);
             wanted.iter().all(|w| held.iter().any(|s| s.name.starts_with(w)))
