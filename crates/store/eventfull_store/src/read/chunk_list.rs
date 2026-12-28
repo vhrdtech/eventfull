@@ -697,7 +697,7 @@ fn page_order(list: &ChunkList, key: impl Fn(&PageRow) -> u64) -> Vec<(u64, usiz
 /// item kept.
 fn listed(mut chunks: Vec<ChunkRef>) -> Vec<ChunkRef> {
     chunks.sort_by_key(|c| (c.first_item, c.piece, c.offset));
-    chunks.dedup_by_key(|c| c.first_item);
+    super::one_per_first_item(&mut chunks);
     chunks
 }
 
@@ -1061,7 +1061,7 @@ impl<P: PieceSources> ChainReader<P> {
         chunks.retain(|c| firsts.binary_search(&c.first_item).is_ok());
         // unstable: chunks of one key are one chunk, listed twice
         chunks.sort_unstable_by_key(|c| (c.first_item, c.piece, c.offset));
-        chunks.dedup_by_key(|c| c.first_item);
+        super::one_per_first_item(&mut chunks);
         chunks.retain(|c| rows.chunk(c));
         Ok(())
     }

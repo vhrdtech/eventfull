@@ -110,7 +110,7 @@ pub(crate) struct Opened {
 /// `chunks` listed as an open lists them, `entry` giving each one's entry: see the [module docs](self).
 pub(crate) fn open_group(mut chunks: Vec<ChunkRef>, entry: impl Fn(&ChunkRef) -> Entry) -> Opened {
     chunks.sort_by_key(|c| (c.first_item, c.piece, c.offset));
-    chunks.dedup_by_key(|c| c.first_item);
+    super::one_per_first_item(&mut chunks);
     let mut out = Opened { held: vec![0], ..Opened::default() };
     let mut end = 0;
     for c in chunks {

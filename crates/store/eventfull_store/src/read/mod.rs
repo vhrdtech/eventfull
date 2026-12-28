@@ -160,6 +160,12 @@ pub struct ChunkRef {
 }
 
 impl ChunkRef {
+    /// Whether this chunk is `other` written again elsewhere, by all their index entries say: the same items, ticks,
+    /// length and marks. A gather writes a scattered track's chunks again in a row (CORE-252).
+    pub(crate) fn is_again(&self, other: &Self) -> bool {
+        Self { piece: other.piece, offset: other.offset, ..*self } == *other
+    }
+
     /// Past its last item.
     pub fn end_item(&self) -> u64 {
         self.first_item.saturating_add(self.count)
@@ -748,8 +754,8 @@ impl<P: PieceSources> ChainReader<P> {
         for list in r.chunks.values_mut() {
             let mut v = std::mem::take(list).into_vec();
             v.sort_by_key(|c| c.first_item);
-            // the same chunk found twice (a concatenated copy, a salvaged headless piece): the first one stays
-            v.dedup_by_key(|c| c.first_item);
+            // the same chunk found twice: the one written again last is read (a gather's), else the first one stays
+            one_per_first_item(&mut v);
             *list = Held::from(v);
         }
         for list in r.summaries.values_mut() {
@@ -1996,6 +2002,21 @@ pub(crate) fn overlaps(start: i64, end: i64, range: Option<TickSpan>) -> bool {
 }
 
 /// The chunk ref of index entry `e` of piece `piece` of [ChainReader::pieces], which starts at `start` in its source.
+/// Keep one chunk per first item of `chunks`, which are in order of first item and of one first item in chain order:
+/// the first, or the last that is the first one written again ([ChunkRef::is_again]), which is read in its place. A
+/// chunk of the same first item that differs from the first is passed over, as damage leaves one.
+pub(crate) fn one_per_first_item(chunks: &mut Vec<ChunkRef>) {
+    chunks.dedup_by(|later, kept| {
+        if later.first_item != kept.first_item {
+            return false;
+        }
+        if later.is_again(kept) {
+            *kept = *later;
+        }
+        true
+    });
+}
+
 fn chunk_ref(piece: usize, start: u64, e: &IndexEntry) -> ChunkRef {
     ChunkRef {
         piece,
