@@ -54,10 +54,13 @@
 //! ```
 #![forbid(unsafe_code)]
 
+mod ahead;
 mod desk;
+mod feed;
 mod job;
 mod module;
 mod reader;
+mod recording;
 
 /// Those of what a module says about itself.
 pub use eventfull_module_api as module_api;
@@ -67,6 +70,11 @@ pub use eventfull_reader_api as api;
 pub use eventfull_table_api as tables;
 
 pub use desk::Desk;
-pub use eventfull_module_kit::{Group, JOBS_MAX, Refused, Result, Work, failed, read as settings, too_large, unfit, value};
+pub use eventfull_feed::{EventItems, FeedSample};
+pub use eventfull_feed_api::BundleOwned;
+pub use eventfull_module_kit::{
+    Group, Item, ItemType, JOBS_MAX, Refused, Result, When, Work, failed, items, read as settings, too_large, unfit, value,
+};
 pub use module::Module;
 pub use reader::{Reader, only};
+pub use recording::{Recording, definition};

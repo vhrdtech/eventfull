@@ -1,21 +1,34 @@
 //! The work's end of the app.
 
+use std::collections::BTreeMap;
+
 use eventfull_module_kit::{Line, Result, failed, too_large, unfit};
-use eventfull_reader_api::{ASK_BYTES_MAX, Ask, FoundOwned};
+use eventfull_reader_api::{Ask, FoundOwned, WantedOwned, WantedRecordingOwned};
 use eventfull_table_api::{BlockOwned, CellsOwned, Place, blocks};
 use exact_units::Ppm;
+use ww_tape::TrackNum;
+
+use crate::ahead::Ahead;
+use crate::feed::Written;
+use crate::recording::Recording;
 
 /// What a work asks.
 #[derive(Debug)]
 pub(crate) enum Question {
     /// For bytes of the file.
     Bytes(Ask),
-    /// Which parts are wanted.
+    /// What is wanted of it.
     Choose(FoundOwned),
     /// To take these rows.
     Give(BlockOwned),
     /// To go on.
     Rest(Option<Ppm<u32>>),
+    /// To begin the recording at this place.
+    Open(u16),
+    /// To take this for a track of the recording that is open.
+    Write(TrackNum, Written),
+    /// To end the recording that is open.
+    Finish,
 }
 
 /// What it is answered.
@@ -23,8 +36,10 @@ pub(crate) enum Question {
 pub(crate) enum Answer {
     /// The bytes, as many as were asked for.
     Bytes(Vec<u8>),
-    /// The parts, rising.
-    Parts(Vec<u16>),
+    /// What is wanted.
+    Wanted(WantedOwned),
+    /// The tracks of the recording, and of each that is wanted how many numbers a sample has.
+    Opened(BTreeMap<TrackNum, Option<usize>>),
     /// Go on.
     GoOn,
 }
@@ -34,11 +49,20 @@ pub(crate) enum Answer {
 pub struct Desk {
     line: Line<Question, Answer>,
     size: u64,
+    ahead: Ahead,
 }
 
 impl Desk {
     pub(crate) const fn new(size: u64, line: Line<Question, Answer>) -> Self {
-        Self { line, size }
+        Self { line, size, ahead: Ahead::new(size) }
+    }
+
+    /// Asks what only lets the work go on.
+    pub(crate) async fn ask(&mut self, question: Question) -> Result<()> {
+        match self.line.ask(question).await {
+            Answer::GoOn => Ok(()),
+            _ => Err(failed("The module is faulty: an answer came to another question.")),
+        }
     }
 
     /// The bytes of the file.
@@ -46,7 +70,10 @@ impl Desk {
         self.size
     }
 
-    /// The `len` bytes at `at`. More than [ASK_BYTES_MAX] are asked for in pieces, so a small `len` is quicker to stop.
+    /// The `len` bytes at `at`. More than [ASK_BYTES_MAX](crate::api::ASK_BYTES_MAX) are asked for in pieces.
+    ///
+    /// The kit keeps what was read last and reads ahead where reads follow each other, so many small reads are few calls of
+    /// the app.
     ///
     /// # Errors
     ///
@@ -60,20 +87,27 @@ impl Desk {
                 format!("The file is damaged or cut short: it names {len} bytes at {at}, and has {size}."),
             )
         })?;
+        self.ahead.begin(len);
         let mut bytes = Vec::new();
         let mut from = at;
         while from < end {
-            let left = u32::try_from(end - from).unwrap_or(ASK_BYTES_MAX);
-            let ask = Ask { at: from, len: left.min(ASK_BYTES_MAX) };
+            let kept = self.ahead.take(from, end, &mut bytes);
+            if kept > 0 {
+                from += kept;
+                continue;
+            }
+            let ask = self.ahead.ask(from, end - from);
             let Answer::Bytes(more) = self.line.ask(Question::Bytes(ask)).await else {
                 return Err(failed("The module is faulty: no bytes came."));
             };
-            from += u64::from(ask.len);
-            if bytes.is_empty() {
-                bytes = more;
-            } else {
-                bytes.extend_from_slice(&more);
+            let wanted = usize::try_from(end - from).unwrap_or(usize::MAX).min(more.len());
+            from += wanted as u64;
+            if bytes.is_empty() && wanted == more.len() && from == end {
+                self.ahead.keep(ask.at, &more);
+                return Ok(more);
             }
+            bytes.extend_from_slice(more.get(..wanted).unwrap_or_default());
+            self.ahead.keep(ask.at, &more);
         }
         Ok(bytes)
     }
@@ -91,12 +125,25 @@ impl Desk {
         self.bytes(0, self.size).await
     }
 
-    /// Says what the file holds, once, and gives the places of the parts whose rows are wanted, rising, at least one. Where
-    /// the person only looks, the work ends here.
-    pub async fn choose(&mut self, found: FoundOwned) -> Vec<u16> {
+    /// Says what the file holds, once, and gives what is wanted of it: the places of its parts and of its recordings, each
+    /// rising, at least one in all. Where the person only looks, the work ends here.
+    pub async fn choose(&mut self, found: FoundOwned) -> WantedOwned {
         match self.line.ask(Question::Choose(found)).await {
-            Answer::Parts(parts) => parts,
-            Answer::Bytes(_) | Answer::GoOn => Vec::new(),
+            Answer::Wanted(wanted) => wanted,
+            _ => WantedOwned::default(),
+        }
+    }
+
+    /// Begins `recording`, one of those that are [wanted](Self::choose). They come in their order, after the last row. Its
+    /// clocks, types and tracks go to the app as they were found.
+    ///
+    /// # Errors
+    ///
+    /// None that the author can mend: one that is not due ends the work.
+    pub async fn open(&mut self, recording: &WantedRecordingOwned) -> Result<Recording<'_>> {
+        match self.line.ask(Question::Open(recording.recording)).await {
+            Answer::Opened(tracks) => Ok(Recording::new(self, tracks)),
+            _ => Err(failed("The module is faulty: an answer came to another question.")),
         }
     }
 

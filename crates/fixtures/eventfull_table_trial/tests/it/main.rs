@@ -6,6 +6,7 @@ mod honest;
 mod host;
 mod program;
 mod real;
+mod takes;
 
 use eventfull_step_module::api::{InputColumnOwned, InputOwned, RequestOwned, StepInfoOwned};
 use eventfull_step_module::module_api::GroupValueOwned;
@@ -46,4 +47,19 @@ fn request(info: &StepInfoOwned, settings: Vec<GroupValueOwned>) -> RequestOwned
 fn file() -> Vec<u8> {
     let long: Vec<u16> = (0..2500).collect();
     eventfull_table_trial::counts_file(&[("Probe Ä", &[1, 2, 515]), ("", &long)], b"tail")
+}
+
+/// A table of no rows, named for what a reader made of its file.
+fn part_of(sum: u64) -> eventfull_reader_module::api::PartOwned {
+    let column = ColumnOwned {
+        name: "sum".to_owned(),
+        unit: String::new(),
+        role: Role::Measured,
+        kind: KindOwned::Number { stored: Stored::U16 },
+    };
+    eventfull_reader_module::api::PartOwned {
+        name: format!("Sum {sum}"),
+        conditions: vec![],
+        shape: eventfull_reader_module::api::PartShapeOwned::Table { columns: vec![column], rows: Some(0) },
+    }
 }

@@ -73,7 +73,7 @@ impl Reader for Counts {
         Box::pin(async move {
             let order = settings::<CountsSettings>(&request.settings)?.order;
             let (found, curves) = find(&mut desk).await?;
-            for part in desk.choose(found).await {
+            for part in desk.choose(found).await.parts {
                 let curve = curves.get(usize::from(part)).ok_or_else(|| unfit(Place::All, "The curve is not there."))?;
                 for from in (0..curve.counts).step_by(COUNTS_AT_ONCE as usize) {
                     let more = (curve.counts - from).min(COUNTS_AT_ONCE);

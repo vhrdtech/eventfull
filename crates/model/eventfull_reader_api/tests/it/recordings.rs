@@ -332,8 +332,8 @@ fn a_module_without_a_feed_refuses_an_attach() {
         limits: eventfull_feed_api::Limits::DEFAULT,
         delay_max: eventfull_feed_api::DELAY_MAX,
     };
-    let answer = futures_lite::future::block_on(NoFeed.attach(&cx, request));
+    let answer = futures_lite::future::block_on(NoFeed::default().attach(&cx, request));
     assert!(matches!(answer, Err(CallError::Api(FeedErrorOwned::Refused(_)))), "{answer:?}");
-    assert!(futures_lite::future::block_on(NoFeed.output(&cx)).is_err());
-    assert!(futures_lite::future::block_on(NoFeed.detach(&cx)).is_ok());
+    assert!(futures_lite::future::block_on(NoFeed::default().output(&cx)).is_err());
+    assert!(futures_lite::future::block_on(NoFeed::default().detach(&cx)).is_ok());
 }

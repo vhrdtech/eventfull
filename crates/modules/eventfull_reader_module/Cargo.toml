@@ -1,6 +1,6 @@
 [package]
 name = "eventfull_reader_module"
-description = "The author's kit for reader modules of eventfull: a reader as one async function that asks for bytes, says what the file holds and gives rows"
+description = "The author's kit for reader modules of eventfull: a reader as one async function that asks for bytes, says what the file holds, gives rows and writes recordings"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true
@@ -11,17 +11,21 @@ include.workspace = true
 publish = false
 
 [dependencies]
-# the level of the contract that this kit leaves empty
+# writes the recordings
+eventfull_feed = { workspace = true }
 eventfull_feed_api = { workspace = true, features = ["local"] }
 eventfull_module_api = { workspace = true, features = ["local"] }
 # settings, jobs, the module's own description and works, as every kit has them
 eventfull_module_kit = { workspace = true }
 eventfull_reader_api = { workspace = true, features = ["local"] }
 eventfull_table_api = { workspace = true, features = ["std"] }
+eventfull_time = { workspace = true, features = ["std"] }
 # how much of a work is done
 exact_units = { workspace = true, features = ["std", "dimensionless"] }
 shrink_wrap = { workspace = true, features = ["std"] }
 wire_weaver = { workspace = true, features = ["std"] }
+# the definitions of tracks and their time grids
+ww_tape = { workspace = true, features = ["std"] }
 
 [lints]
 workspace = true

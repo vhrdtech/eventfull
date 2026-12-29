@@ -304,7 +304,7 @@ impl ReaderModule for Module {
     }
 
     fn feed(&self) -> NoFeed {
-        NoFeed
+        NoFeed::default()
     }
 
     async fn recognise(&self, _: &CallContext, head: FileHeadOwned) -> Answer<RecognisedOwned> {

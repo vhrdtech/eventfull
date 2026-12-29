@@ -7,7 +7,7 @@ The contract of a block feed: the tracks of a run, live or recorded, go from one
 - `Frame`: a part of a definition or of a block, a gap, a mark (complete up to this time), or the end of a track.
 - `Attach` and `Attached`: which runs, where each side goes on, and how much each side takes.
 - `Bundle`: the definitions of item types, with their hash.
-- `NoFeed`: the feed of a module that has none; it refuses every attach.
+- `NoFeed`: the feed of a module that has none; it refuses every attach, with a sentence that says why.
 - `Limits`: the most a side takes, in bytes and counts. Both sides check them before they take memory.
 
 A position is an item's number in its track of one run. Nothing depends on how the items are cut into blocks.

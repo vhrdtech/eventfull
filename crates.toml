@@ -467,12 +467,14 @@ eventfull_pipeline_program = { layer = "modules", desc = "The main of a pipeline
     "eventfull_pipeline",
     "eventfull_pipeline_api",
 ] }
-eventfull_reader_module = { layer = "modules", wasm = true, desc = "The author's kit for reader modules of eventfull: a reader as one async function that asks for bytes, says what the file holds and gives rows", deps = [
+eventfull_reader_module = { layer = "modules", wasm = true, desc = "The author's kit for reader modules of eventfull: a reader as one async function that asks for bytes, says what the file holds, gives rows and writes recordings", deps = [
+    "eventfull_feed",
     "eventfull_feed_api",
     "eventfull_module_api",
     "eventfull_module_kit",
     "eventfull_reader_api",
     "eventfull_table_api",
+    "eventfull_time",
 ] }
 eventfull_step_module = { layer = "modules", wasm = true, desc = "The author's kit for step modules of eventfull: a step as one async function that takes rows, gives rows and says how far it is", deps = [
     "eventfull_module_api",
@@ -498,6 +500,7 @@ eventfull_table_program = { layer = "modules", desc = "The main of a step or rea
     "eventfull_feed_api",
     "eventfull_module",
     "eventfull_module_api",
+    "eventfull_module_kit",
     "eventfull_reader_api",
     "eventfull_reader_module",
     "eventfull_step_api",
@@ -693,6 +696,7 @@ eventfull_table_trial = { layer = "fixtures", desc = "Tests only: step and reade
     "eventfull_reader_module",
     "eventfull_step_module",
     "eventfull_table_program",
+    "eventfull_time",
 ] }
 eventfull_testalloc = { layer = "fixtures", unsafe = true, desc = "Tests only: a counting global allocator over the system's, per thread, so a test sees only its own allocations", deps = [
 ] }

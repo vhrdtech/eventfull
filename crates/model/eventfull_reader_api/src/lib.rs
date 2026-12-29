@@ -35,6 +35,8 @@ mod answer;
 mod breach;
 mod check;
 #[cfg(feature = "std")]
+mod clock;
+#[cfg(feature = "std")]
 mod flow;
 mod info;
 mod limits;
@@ -60,6 +62,8 @@ pub use answer::{
     RestOwned, StepOwned,
 };
 pub use breach::{FeedBreach, ReadBreach, TrackBreach};
+#[cfg(feature = "std")]
+pub use clock::defined_clock;
 pub use info::{ReaderInfo, Readers, Signature};
 #[cfg(feature = "std")]
 pub use info::{ReaderInfoOwned, ReadersOwned, SignatureOwned};
