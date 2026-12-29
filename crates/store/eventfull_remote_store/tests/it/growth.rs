@@ -11,7 +11,7 @@ use crate::reads::{all_paths, items, same, samples_end, timeline_items};
 use crate::{PROJECT, World, here, open, shown, until_told};
 
 /// The sealed chunks of each events track of run `run`, which another process writes; empty before the store knows the run.
-fn sealed(store: &Store, run: RunId) -> Vec<(TrackId, usize)> {
+pub fn sealed(store: &Store, run: RunId) -> Vec<(TrackId, usize)> {
     let snap = store.snapshot().expect("snapshot");
     snap.runs
         .get(&run)

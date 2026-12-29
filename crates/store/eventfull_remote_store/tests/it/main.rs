@@ -61,7 +61,8 @@ impl World {
         open(&self.files, Follow::OnRefresh)
     }
 
-    /// Publish the folder as it is now, and wait until the reader has the new list of files.
+    /// Publish the folder as it is now, and wait until the reader has the new list of files. Their new bytes, and with them
+    /// what a refresh of a store finds, come later.
     fn publish(&self) {
         let seen = self.files.folder().listing().mark;
         self.home.publish(&self.folder).expect("the folder reads");

@@ -52,11 +52,7 @@ impl RemoteStoreFile {
     fn read<T>(&self, mut read: impl FnMut(&RemoteFile) -> Result<T, RemoteError>) -> Result<T, RemoteError> {
         if let Some(view) = self.files.view() {
             return read(&self.file.reading(Reading::Present(view))).map_err(|e| match e {
-                // still asked for, but nothing is on its way while the other PC is not reached
-                RemoteError::NotHere { range } => match self.files.folder.link_error() {
-                    Some(link) => RemoteError::Late { range, link: Some(link) },
-                    None => RemoteError::NotHere { range },
-                },
+                RemoteError::NotHere { range } => self.away(range),
                 e => e,
             });
         }
@@ -64,6 +60,56 @@ impl RemoteStoreFile {
             Err(RemoteError::Late { .. }) => self.wait(read),
             // the bytes are here, or never come
             done => done,
+        }
+    }
+
+    /// Why the bytes `range`, asked for, are not here: nothing is on its way while the other PC is not reached.
+    fn away(&self, range: Range<u64>) -> RemoteError {
+        match self.files.folder.link_error() {
+            Some(link) => RemoteError::Late { range, link: Some(link) },
+            None => RemoteError::NotHere { range },
+        }
+    }
+
+    /// The bytes the other PC lists of the file and the file does not show yet; None for a file it no longer lists.
+    fn growing(&self) -> Option<Range<u64>> {
+        let listing = self.files.folder.listing();
+        let listed = listing.file(self.file.name()).filter(|f| f.generation == *self.file.generation())?;
+        let shown = self.file.status().len;
+        (shown < listed.len).then_some(shown..listed.len)
+    }
+
+    /// Wait until the file shows every byte listed of it, or not, as this thread reads now ([Self::read]).
+    pub(crate) fn bring_grown(&self) -> Result<(), RemoteError> {
+        let Some(range) = self.growing() else { return Ok(()) };
+        if self.files.view().is_some() {
+            return Err(self.away(range));
+        }
+        let bytes = range.end.saturating_sub(range.start);
+        let mut marked = span!("store.remote.wait", offset: u64 = range.start, bytes: u64, came: bool = _);
+        let got = self.wait_grown();
+        marked.field::<kind::Bool, _>("came", &got.is_ok());
+        got
+    }
+
+    /// [Self::bring_grown] on a thread that waits: late after the files' wait, not here once it is called back.
+    fn wait_grown(&self) -> Result<(), RemoteError> {
+        let deadline = Instant::now().checked_add(self.files.wait);
+        let wait = ReadWait::current();
+        let _lacking = wait.as_ref().map(ReadWait::lacking);
+        loop {
+            // taken before the look: a change after it ends the wait below
+            let seen = self.file.status();
+            let Some(range) = self.growing() else { return Ok(()) };
+            if wait.as_ref().is_some_and(ReadWait::is_ended) {
+                return Err(RemoteError::NotHere { range });
+            }
+            let left = deadline.map_or(CALLED_BACK_WITHIN, |d| d.saturating_duration_since(Instant::now()));
+            if left.is_zero() {
+                return Err(RemoteError::Late { range, link: self.files.folder.link_error() });
+            }
+            // the list of files may change with the status as it was: looked at again no later than a call back
+            self.file.wait_status(&seen, left.min(CALLED_BACK_WITHIN));
         }
     }
 

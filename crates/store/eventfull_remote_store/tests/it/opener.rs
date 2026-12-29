@@ -2,12 +2,15 @@
 //! run is opened once however its blocks come, no answer is older than the files, and a store or an opener that goes calls
 //! its threads back.
 
-use eventfull_core::RunId;
-use eventfull_store::{Catalogue, Missed, ReadView, RunOpener, Store, StoreError};
+use std::path::Path;
 
-use crate::project::{Writing, notes_id, packets_id, put, writer_in};
-use crate::reads::{items, timeline_items};
-use crate::{World, until_told};
+use eventfull_core::RunId;
+use eventfull_store::{Catalogue, Missed, OpenedRun, ReadView, RunOpener, Store, StoreError, Subscription};
+
+use crate::growth::sealed;
+use crate::project::{Writing, notes_id, packets_id, put, volts_id, writer_in};
+use crate::reads::{end, items, samples_end, timeline_items};
+use crate::{PROJECT, World, until_told};
 
 /// More than the threads of a store open at a time.
 const RUNS: u64 = 24;
@@ -119,11 +122,9 @@ fn a_look_waits_for_no_run() {
     until_told(&mut told, || !opener.is_waiting());
 }
 
-/// A run its owner writes on while it is being opened is read as its files are once the store knows of the change, never as
-/// the answer that was on its way says.
-#[test]
-fn a_run_written_on_while_it_is_opened_is_never_shown_older() {
-    let (w, (writer, mut writing)) = World::new(|folder| {
+/// A project whose one run is written on, and its writers.
+fn being_written() -> (World, (Store, Writing)) {
+    World::new(|folder| {
         let store = writer_in(folder);
         let mut writing = Writing::begin(&store, 1);
         put(&store, writing.run());
@@ -131,7 +132,51 @@ fn a_run_written_on_while_it_is_opened_is_never_shown_older() {
         writing.seal();
         store.project().flush().expect("flush");
         (store, writing)
+    })
+}
+
+/// Copies the files of folder `from`, and of the folders in it, to folder `to`.
+fn copy_folder(from: &Path, to: &Path) {
+    for entry in std::fs::read_dir(from).expect("the folder reads") {
+        let entry = entry.expect("its entry");
+        let to = to.join(entry.file_name());
+        if entry.file_type().expect("its kind").is_dir() {
+            std::fs::create_dir(&to).expect("a folder");
+            copy_folder(&entry.path(), &to);
+        } else {
+            std::fs::copy(entry.path(), to).expect("a file");
+        }
+    }
+}
+
+/// Refreshes `store` until it knows that `run` is closed.
+fn until_closed((store, told): (&Store, &mut Subscription), run: RunId) {
+    until_told(told, || {
+        store.refresh().expect("refresh the remote one");
+        store.snapshot().expect("snapshot").closed.contains(&run)
     });
+}
+
+/// Whether closed run `run` is open in `opened`; a panic when it failed, or lacks an item that `local` reads.
+fn is_whole(opened: Result<OpenedRun, StoreError>, (local, run): (&Store, RunId)) -> bool {
+    let opened = match opened {
+        Err(StoreError::Opening { .. }) => return false,
+        opened => opened.expect("the run opens"),
+    };
+    for track in [packets_id(), notes_id()] {
+        let got = format!("{:?}", opened.chain_of(track).items(track, None).expect("its items"));
+        assert!(got == items(local, run, track).expect("the local items"), "all of the closed run");
+    }
+    let samples = end(&opened, volts_id()).expect("its samples");
+    assert_eq!(samples, samples_end(local, run).expect("the local samples"), "all of its samples");
+    true
+}
+
+/// A run its owner writes on while it is being opened is read as its files are once the store knows of the change, never as
+/// the answer that was on its way says.
+#[test]
+fn a_run_written_on_while_it_is_opened_is_never_shown_older() {
+    let (w, (writer, mut writing)) = being_written();
     let run = writing.run();
     let (local, store) = (w.local(), w.remote());
     let mut told = store.subscribe();
@@ -147,7 +192,10 @@ fn a_run_written_on_while_it_is_opened_is_never_shown_older() {
     w.publish();
     w.home.open_gate();
     local.refresh().expect("refresh the local one");
-    store.refresh().expect("refresh the remote one");
+    until_told(&mut told, || {
+        store.refresh().expect("refresh the remote one");
+        sealed(&store, run) == sealed(&local, run)
+    });
     let want = items(&local, run, notes_id()).expect("the local items");
     until_told(&mut told, || match drawing(reads, || store.read_run(run)) {
         Err(StoreError::Opening { .. }) => false,
@@ -168,17 +216,71 @@ fn a_run_written_on_while_it_is_opened_is_never_shown_older() {
     w.publish();
     w.home.open_gate();
     local.refresh().expect("refresh the local one");
-    store.refresh().expect("refresh the remote one");
-    let want = items(&local, run, notes_id()).expect("the local items");
-    until_told(&mut told, || match drawing(reads, || store.opened_run(run)) {
-        Err(StoreError::Opening { .. }) => false,
-        Err(e) => panic!("{e}"),
-        Ok(r) => {
-            let got = format!("{:?}", r.chain_of(notes_id()).items(notes_id(), None).expect("its items"));
-            assert!(got == want, "all of the closed run");
-            true
-        }
-    });
+    until_closed((&store, &mut told), run);
+    until_told(&mut told, || is_whole(drawing(reads, || store.opened_run(run)), (&local, run)));
+    writer.close().expect("close the project");
+}
+
+/// The store learns from the project file that a run was closed while the last bytes of the run's stream files are on their
+/// way. The run is opened once they are here, never without them (CORE-260).
+#[test]
+fn a_closed_run_waits_for_the_last_bytes_of_its_stream_files() {
+    let (w, (writer, mut writing)) = being_written();
+    let run = writing.run();
+    let (local, store) = (w.local(), w.remote());
+    let mut told = store.subscribe();
+    let (view, opener) = (ReadView::new(), store.run_opener());
+    // it keeps the stream files open at the length they have now
+    let held = store.read_run(run).expect("the run as it is written");
+
+    w.home.shut();
+    w.home.let_files_through(PROJECT);
+    writing.push(300);
+    writing.close();
+    writer.project().flush().expect("flush");
+    w.publish();
+    local.refresh().expect("refresh the local one");
+    until_closed((&store, &mut told), run);
+    let at_once = view.read(|| store.opened_run(run));
+    assert!(matches!(at_once, Err(StoreError::NotHere(_))), "the stream files still grow: {at_once:?}");
+    assert_eq!(view.take_missed(), Some(Missed::NotHere));
+    assert!(!drawing((&view, &opener), || is_open(&store, run)));
+
+    w.home.open_gate();
+    until_told(&mut told, || is_whole(drawing((&view, &opener), || store.opened_run(run)), (&local, run)));
+    assert_eq!(store.openings_of(run), 1, "opened once for the state its files have now");
+    drop(held);
+    writer.close().expect("close the project");
+}
+
+/// The other PC lists the project file with a run's close before it lists the last bytes of the run's stream files.
+#[test]
+#[ignore = "CORE-261: a run opened from a list that lags stays short"]
+fn a_closed_run_is_opened_again_once_its_stream_files_are_listed_whole() {
+    let (w, (writer, mut writing)) = being_written();
+    let run = writing.run();
+    let (local, store) = (w.local(), w.remote());
+    let mut told = store.subscribe();
+    let (view, opener) = (ReadView::new(), store.run_opener());
+    let held = store.read_run(run).expect("the run as it is written");
+    // a folder whose project file is newer than its stream files
+    let lagging = tempfile::tempdir().expect("scratch");
+    copy_folder(&w.folder, lagging.path());
+    writing.push(300);
+    writing.close();
+    writer.project().flush().expect("flush");
+    std::fs::copy(w.folder.join(PROJECT), lagging.path().join(PROJECT)).expect("the newer project file");
+    w.home.publish(lagging.path()).expect("the folder reads");
+    local.refresh().expect("refresh the local one");
+    until_closed((&store, &mut told), run);
+    until_told(&mut told, || drawing((&view, &opener), || is_open(&store, run)));
+
+    w.publish();
+    // a reader of its own opens the files anew
+    let samples = samples_end(&local, run).expect("the local samples");
+    until_told(&mut told, || samples_end(&store, run).expect("the samples") == samples);
+    assert!(is_whole(drawing((&view, &opener), || store.opened_run(run)), (&local, run)), "opened again");
+    drop(held);
     writer.close().expect("close the project");
 }
 

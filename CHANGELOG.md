@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `StoreFiles::bring_grown` waits for a file's listed bytes; by default it does nothing (CORE-260).
 - `VideoOptions::node` (`NodeChoice`): a graphics chip by name, or first; a literal needs `..Default::default()` (TL-386).
 - `VideoReader::decoded_by` and `decode_watch`, `Pumped::node`: which graphics chip decodes, or the CPU (TL-386).
 - `Player::reopen_with` opens a lost or missing sound device again; its sound joins the picture at the playhead (TL-385).
@@ -499,6 +500,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - `Timeline::settled` is false while runs are still being opened: their lanes are to come (CORE-250).
+- A run closed on another PC opens with the last bytes of its stream files; it could lack them (CORE-260).
 - A fit of bands goes on when a band falls to height 0 or bounds turn a step uphill (DATA-8).
 - A live-logged run with tracks in stream files reopens after a stop; it was refused, so the recording ended (CORE-257).
 - Of several graphics chips the one that takes a video's codec, profile and size decodes it (TL-386).

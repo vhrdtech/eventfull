@@ -64,7 +64,7 @@ pub fn samples_end(store: &Store, run: RunId) -> Result<u64, StoreError> {
 }
 
 /// Past the last sealed item of `track`.
-fn end(r: &RunReader, track: TrackId) -> Result<u64, StoreError> {
+pub fn end(r: &RunReader, track: TrackId) -> Result<u64, StoreError> {
     let chunks = r.chain_of(track).chunks(track)?;
     Ok(chunks.iter().map(|c| c.first_item + c.count).max().unwrap_or(0))
 }

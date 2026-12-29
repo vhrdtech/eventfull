@@ -1740,6 +1740,20 @@ checked against the code on 3 Dec 2026.
     the track's state. The piece's head says so (`TrackStart::not_carried`), which the store does not read.
   - Trigger: a `state_entries_max` of 48 entries in the ignored test `chains::a_piece_without_room_for_the_state_in_force_reads_alone`;
     the default is 4 Mi. A read of the whole project gives the right state.
+- ✅ **CORE-260 closed-run-waits-for-its-files**
+  - Over another PC a file shows its new length once its new bytes are here, each file at its own time. A store could learn from the
+    project file that a run was closed while a stream file of the run, open already, still showed the length before.
+  - The run was then opened without its last items and samples, and stayed so: its stamp was that of the closed run, so nothing opened it again.
+  - A closed run is now opened once every stream file it reads shows all bytes listed of it (`StoreFiles::bring_grown`). Until then a read that
+    does not wait gives `StoreError::NotHere`, and a `RunOpener` says that the run is being opened. Files of this PC do nothing for it.
+  - Where: `eventfull_store/src/read/mod.rs` (`StreamFiles::chain`), `eventfull_remote_store/src/file.rs` (`bring_grown`).
+  - Tested: `opener::a_closed_run_waits_for_the_last_bytes_of_its_stream_files` in `eventfull_remote_store/tests/it/`.
+- 🐛 **CORE-261 closed-run-short-from-a-lagging-list**
+  - A list of files made while the run was closed can name the project file with the close and a stream file at its length before. A run
+    opened from such a list lacks its last items until the store is opened again, also once a newer list came.
+  - The run's close states how long its stream files are (CORE-251), so the store can tell. It cannot wait for that length: a file cut short
+    never has it. The run is to be opened again once the file's length changed, and what a timeline keeps of it let go.
+  - Trigger: the ignored test `opener::a_closed_run_is_opened_again_once_its_stream_files_are_listed_whole` in `eventfull_remote_store`.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

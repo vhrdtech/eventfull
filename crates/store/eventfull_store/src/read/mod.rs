@@ -2743,11 +2743,17 @@ pub(crate) struct StreamFiles<'a> {
     pub verdicts: &'a Arc<VerdictTable>,
     /// Whether this process writes the project file.
     pub growing: bool,
+    /// Whether nobody writes the run: its stream files grow no more, and each is read whole or not at all.
+    pub is_closed: bool,
 }
 
 impl StreamFiles<'_> {
     /// The chain in the stream file `file` of track `track` of run `run`.
     fn chain(&self, run: RunId, track: TrackId, file: &std::path::Path) -> Result<ChainReader<ProjectPieces>, StoreError> {
+        if self.is_closed {
+            let grown = self.open.through().bring_grown(file);
+            grown.map_err(crate::error::io("looking for the newest bytes of", file))?;
+        }
         let looked = self.open.look(file, self.growing);
         let files = PieceFiles::new(vec![file.to_path_buf()], Arc::clone(self.open));
         let name = file.file_name().unwrap_or_default();
@@ -2831,18 +2837,13 @@ impl RunReader {
         verdicts: &Arc<VerdictTable>,
         growing: bool,
     ) -> Result<Self, StoreError> {
-        Self::open_project_streams(path, run, mode, (open, cache), verdicts, (growing, OpenStreams::All))
+        let files = StreamFiles { path, mode, open, cache, verdicts, growing, is_closed: false };
+        Self::open_project_streams(&files, run, OpenStreams::All)
     }
 
-    /// [Self::open_project], its stream files opened as `which` says.
-    pub(crate) fn open_project_streams(
-        path: &std::path::Path,
-        run: RunId,
-        mode: ReadMode,
-        (open, cache): (&Arc<OpenFiles>, &Arc<ChunkCache>),
-        verdicts: &Arc<VerdictTable>,
-        (growing, which): (bool, OpenStreams),
-    ) -> Result<Self, StoreError> {
+    /// [Self::open_project] of the project file `files` names, its stream files opened as `which` says.
+    pub(crate) fn open_project_streams(files: &StreamFiles<'_>, run: RunId, which: OpenStreams) -> Result<Self, StoreError> {
+        let &StreamFiles { path, mode, open, cache, verdicts, growing, .. } = files;
         let mut told_by = None;
         let mut numbers = crate::parts::StreamNumbers::new();
         let events = if open.through().is_dir(path) {
@@ -2903,8 +2904,7 @@ impl RunReader {
             beside: beside.map(Box::new),
             numbers,
         };
-        let files = StreamFiles { path, mode, open, cache, verdicts, growing };
-        reader.open_streams(&files, which, chains.into_iter())?;
+        reader.open_streams(files, which, chains.into_iter())?;
         Ok(reader)
     }
 

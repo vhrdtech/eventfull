@@ -1,5 +1,7 @@
 //! The marks of waits for another PC: an opening over it shows what it asked for, waited for, and that it came.
 
+use std::sync::Arc;
+
 use logweaver_marks::fakes::{Collect, Owned};
 use logweaver_marks::{Drain, Filter, Level, set_filter};
 
@@ -7,7 +9,7 @@ use crate::project::{one_run, packets_id};
 use crate::reads::items;
 use crate::{World, options, shown};
 
-use eventfull_store::{Follow, Marks, Store, StoreOptions};
+use eventfull_store::{Follow, Marks, ReadWait, Store, StoreOptions};
 
 fn drained() -> Collect {
     let mut sink = Collect::default();
@@ -28,7 +30,10 @@ fn named(sink: &Collect, name: &str) -> Vec<(u64, u64, Vec<Owned>)> {
 fn an_opening_over_another_pc_shows_its_waits() {
     let (w, run) = World::new(one_run);
     set_filter(Filter::up_to(Level::Info));
-    let store = w.remote();
+    // the gate opens once a read of the opening waits, and no block comes before
+    w.home.shut();
+    let gate = w.home.clone();
+    let store = ReadWait::new(Arc::new(move || gate.open_gate())).read(|| w.remote());
     items(&store, run, packets_id()).expect("the packets");
     let sink = drained();
     let waits = named(&sink, "store.remote.wait");
