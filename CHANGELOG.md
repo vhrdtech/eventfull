@@ -15,7 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `theme::compact` gives a `Ui` the timeline's compact spacing where the app leaves egui's defaults; popovers do it themselves (TL-10).
-- `theme::field` draws a text field with the timeline's own padding; egui 0.38 gives a field that of a button (TL-10).
+- `theme::field` draws a text field with the timeline's own padding, no longer egui's default (TL-10).
 - `Fit::area_correlation` and `Fit::height_correlation`: how the errors of two bands of a fit go together (DATA-8).
 - `band_pairs` in `eventfull_step_module` hands the correlations of a fit of `eventfull_curve` to the findings (DATA-9).
 - `serve_readers_over` in `eventfull_table_program` serves readers over any two streams, without arguments, signals or sockets (MOD-28).
@@ -402,9 +402,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
-- **Breaking:** egui, eframe, egui-wgpu and egui_kittest are 0.38.1; apps move with it: `egui_app_skill/references/egui-0.38.md` in vhrd_egui (TL-10).
-- No signature of eventfull changed but by its egui types; an app's own `WidgetInfo` names an `egui::Role`, not a `WidgetType` (TL-10).
-- eventfull turns on egui's `default_fonts` and `monochrome_emoji_fonts` itself: egui_tabular no longer brings them (TL-10).
+- **Breaking:** apps move to egui 0.38.1 with eventfull: `egui_app_skill/references/egui-0.38.md` in vhrd_egui (TL-10).
+- **Breaking:** signatures carry the types of egui 0.38; `WidgetInfo` takes an `egui::Role`, not a `WidgetType` (TL-10).
+- eventfull turns on egui's `default_fonts` and `monochrome_emoji_fonts` itself (TL-10).
 - **Breaking:** `Findings` of a step has `band_pairs`: how the errors of two bands of one fit correlate (DATA-9).
 - **Breaking:** `Opening::read` of `eventfull_table_host` takes a `WantedOwned`, parts and recordings, instead of the parts (DATA-10).
 - **Breaking:** `Reading::run` takes a `RecordingSink` after the rows: `&mut NoRecordings` for tables only (DATA-10).
