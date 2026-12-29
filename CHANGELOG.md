@@ -496,6 +496,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A fit of bands goes on when a band falls to height 0 or bounds turn a step uphill (DATA-8).
 - A live-logged run with tracks in stream files reopens after a stop; it was refused, so the recording ended (CORE-257).
 - `FakeInput` lists an unplugged endpoint as not present, as a system does; it stayed active in the list (AUD-1).
 - Hovering live or moving marks no longer blinks the lane; `Surface::focus` is an `Option<Spotlight>` with a strength (TL-206).

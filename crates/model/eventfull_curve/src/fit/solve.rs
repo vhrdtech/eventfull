@@ -87,6 +87,7 @@ impl Problem<'_> {
             };
             let next: Vec<f64> = parameters.iter().zip(&step).map(|(p, s)| p + s).collect();
             let cost = self.cost(&next, pacer).await;
+            // Below 0 where bounds cut the step off so that it leads uphill: a shorter one still helps.
             let promised = normal.promised(&step);
             let gained = normal.cost - cost;
             let small = small_step(&parameters, &step);
@@ -101,7 +102,7 @@ impl Problem<'_> {
                     outcome = Outcome::Converged;
                     break;
                 }
-            } else if small || promised <= COST_TOLERANCE * normal.cost || damping > DAMPING_MAX {
+            } else if small || (0.0..=COST_TOLERANCE * normal.cost).contains(&promised) || damping > DAMPING_MAX {
                 outcome = if steepest <= FLAT_TO_THE_DIGITS {
                     Outcome::Converged
                 } else {
@@ -113,7 +114,7 @@ impl Problem<'_> {
                 growth *= 2.0;
             }
         }
-        let free = self.inner(&parameters);
+        let free = self.inner(&parameters, &normal);
         Solved {
             outcome,
             iterations,
@@ -186,21 +187,22 @@ impl Problem<'_> {
         normal
     }
 
-    /// The parameters that may move: not held, and not at a bound that the cost falls past.
+    /// The parameters that may move: not held, not at a bound that the cost falls past, and with a part in the model.
     fn free(&self, parameters: &[f64], normal: &Normal) -> Vec<usize> {
         (0..parameters.len())
             .filter(|&i| {
                 let at_least = parameters[i] <= self.model.least[i] && normal.slope[i] >= 0.0;
                 let at_most = parameters[i] >= self.model.most[i] && normal.slope[i] <= 0.0;
-                !self.model.held[i] && !at_least && !at_most
+                !self.model.held[i] && !at_least && !at_most && normal.has_part(i)
             })
             .collect()
     }
 
-    /// The parameters that are neither held nor at a bound.
-    fn inner(&self, parameters: &[f64]) -> Vec<usize> {
+    /// The parameters that are neither held nor at a bound, and have a part in the model.
+    fn inner(&self, parameters: &[f64], normal: &Normal) -> Vec<usize> {
         (0..parameters.len())
             .filter(|&i| !self.model.held[i] && parameters[i] > self.model.least[i] && parameters[i] < self.model.most[i])
+            .filter(|&i| normal.has_part(i))
             .collect()
     }
 
@@ -243,6 +245,12 @@ impl Problem<'_> {
 }
 
 impl Normal {
+    /// Whether the model changes with parameter `i` at all. The place and the width of a band of height 0 do nothing, and
+    /// with them the equations have no solution.
+    fn has_part(&self, i: usize) -> bool {
+        self.matrix[i * self.slope.len() + i] > 0.0
+    }
+
     /// The rows and columns of `places` alone.
     fn part(&self, places: &[usize]) -> Vec<f64> {
         let n = self.slope.len();

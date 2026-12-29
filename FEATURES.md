@@ -6334,6 +6334,7 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
     bounded Levenberg-Marquardt: standard errors, correlations, residuals, ratios of heights and areas with their errors.
   - The answer says whether the fit converged, which parameters stand at a bound, whether the noise came from the
     residuals, and when neighbouring residuals move together, which makes the errors too small.
+  - A band that falls to height 0 does not end the fit: its place and width, which then change nothing, wait and get no error.
   - Open: not yet used by a table or a plot; parameters of several bands cannot be tied to each other.
   - Where: `eventfull_curve/src/{find,faddeeva,shape}.rs`, `src/fit/`. Tested: `eventfull_curve/tests/it/{find,fit}.rs`.
 

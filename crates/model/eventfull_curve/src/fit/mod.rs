@@ -117,7 +117,7 @@ pub struct Estimate {
     /// The number.
     pub value: f64,
     /// Its standard error. None where the fit gives none: it did not converge, the points do not determine it, or it
-    /// was held or stands at a bound.
+    /// was held, stands at a bound, or changes nothing: the place and the width of a band of height 0.
     pub error: Option<f64>,
 }
 

@@ -103,6 +103,42 @@ fn a_parameter_at_its_bound_is_named() {
     assert_eq!(fit.correlation(0, 2), None);
 }
 
+/// Six narrow bands on a background that no line follows, one of them without a band in the curve: heights reach 0, where a
+/// place and a width do nothing, and steps are cut off at bounds.
+#[test]
+fn a_band_that_falls_to_nothing_does_not_end_the_fit() {
+    let x = even(130.0, 1.6, 132);
+    let real = [
+        (131.0, 152.5, 6.5),
+        (214.0, 163.6, 12.0),
+        (107.0, 202.8, 4.0),
+        (351.0, 246.1, 6.3),
+        (741.0, 259.6, 10.5),
+    ];
+    let starts = [(153.0, 7.0), (164.0, 12.0), (203.0, 5.0), (246.0, 6.0), (260.0, 10.0), (308.0, 5.0)];
+    let gave_up: Vec<u64> = (0..60)
+        .filter(|seed| {
+            let bent = 300.0 + 100.0 * (seed % 7) as f64;
+            let y: Vec<f64> = (x.iter().zip(normal(x.len(), *seed)))
+                .map(|(x, noise)| {
+                    let bands: f64 = real.iter().map(|&(height, centre, width)| lorentz(*x, height, centre, width)).sum();
+                    bands + bent * libm::exp(-(x - 130.0) / 40.0) + 8.0 * noise
+                })
+                .collect();
+            let bands = starts.map(|(centre, width)| {
+                let height = Parameter::from(100.0).between(0.0, f64::INFINITY);
+                Band::lorentz(height, Parameter::from(centre).between(130.0, 340.0), Parameter::from(width).between(1.6, 40.0))
+            });
+            let settings = FitSettings::new(bands.to_vec()).unwrap().baseline(1).unwrap();
+            let fit = fit_bands(&Curve::new(&x, &y).unwrap(), &settings, Noise::FromResiduals).unwrap();
+            // A band at height 0 has no error of its own; the high one beside it keeps its error.
+            let has_error = fit.bands[4].get(Role::Height).unwrap().error.is_some();
+            fit.outcome == Outcome::Stalled || (fit.outcome == Outcome::Converged && !has_error)
+        })
+        .collect();
+    assert_eq!(gave_up, [0_u64; 0], "the fits of these curves gave up");
+}
+
 #[test]
 fn a_held_parameter_stays_and_has_no_error() {
     let x = even(0.0, 1.0, 100);
