@@ -19,7 +19,7 @@ fn open(root: &Path) -> Store {
 }
 
 /// Every stream file of the project at `root`, with its bytes.
-fn stream_files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+pub(crate) fn stream_files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let dir = eventfull_store::layout::files_dir(&common::project_path(root));
     std::fs::read_dir(&dir)
         .expect("the files folder")
@@ -31,7 +31,7 @@ fn stream_files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         .collect()
 }
 
-fn run_files(root: &Path, run: RunId) -> [PathBuf; 2] {
+pub(crate) fn run_files(root: &Path, run: RunId) -> [PathBuf; 2] {
     [stream_file(root, run, id(&volts())), stream_file(root, run, id(&packets()))]
 }
 
@@ -50,7 +50,7 @@ fn restore_refused(store: &Store, run: RunId) {
 }
 
 /// A closed run of seed `seed` with its items in the project file: 4,000 notes of 64 bytes each.
-fn bulk(store: &Store, seed: u64) -> RunId {
+pub(crate) fn bulk(store: &Store, seed: u64) -> RunId {
     let mut w = common::W::new(
         store
             .begin_run(&common::run_record(seed), eventfull_store::RunOptions::deterministic())
@@ -76,7 +76,7 @@ fn bulk(store: &Store, seed: u64) -> RunId {
 }
 
 /// The items of the notes track of run `run`.
-fn notes(store: &Store, run: RunId) -> Vec<eventfull_store::EventItem> {
+pub(crate) fn notes(store: &Store, run: RunId) -> Vec<eventfull_store::EventItem> {
     let r = store.read_run(run).expect("read");
     r.chain_of(id(&crate::prune::notes())).items(id(&crate::prune::notes()), None).expect("items").items
 }
@@ -332,7 +332,7 @@ fn check_state(scratch: &Path, e: &Expected, compacted: bool, what: &str) {
 
 /// Lay out a crash state at `scratch`: the project file `project`, the part file `part` when some, and the stream
 /// files `streams` but those in `without`.
-fn lay_out(scratch: &Path, project: &[u8], part: Option<&[u8]>, streams: &BTreeMap<PathBuf, Vec<u8>>, without: &[PathBuf]) {
+pub(crate) fn lay_out(scratch: &Path, project: &[u8], part: Option<&[u8]>, streams: &BTreeMap<PathBuf, Vec<u8>>, without: &[PathBuf]) {
     let path = common::project_path(scratch);
     std::fs::write(&path, project).expect("the project file");
     if let Some(part) = part {

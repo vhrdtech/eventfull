@@ -1850,8 +1850,7 @@ impl ProjectInner {
                 if let Some(n) = w.facts.get(&f.run) {
                     *n
                 } else {
-                    let spec = entry_track(tracks.clock, FACTS_TRACK, f.run.to_tape().0);
-                    let n = mux.define_track(spec).map_err(StoreError::Mux)?;
+                    let n = mux.define_track(facts_track(tracks.clock, f.run)).map_err(StoreError::Mux)?;
                     w.facts.insert(f.run, n);
                     n
                 }
@@ -2106,6 +2105,11 @@ fn check_entry_fits(model: &ProjectModel, call: &CallOwned, clocks: usize) -> Re
         return Err(StoreError::Refused(Refused::EntryTooLong { bytes, bytes_max: ENTRY_BYTES_MAX }));
     }
     Ok(())
+}
+
+/// The facts track of run `run`, on `clock`.
+fn facts_track(clock: ClockNum, run: RunId) -> TrackSpec<'static> {
+    entry_track(clock, FACTS_TRACK, run.to_tape().0)
 }
 
 /// One record block holding `entry` on `track`.
@@ -2791,6 +2795,7 @@ fn random_id() -> [u8; 16] {
 pub(crate) mod attachments;
 pub(crate) mod blob_parts;
 mod bytes;
+mod bytes_told;
 pub(crate) mod compact;
 mod ends;
 mod gather;
@@ -2809,6 +2814,7 @@ pub(crate) use state::{head_applied, model_before, model_held, state_id};
 pub(crate) mod resume;
 pub(crate) mod run;
 mod run_file;
+pub(crate) mod runs_to_remove;
 pub(crate) mod shared_bound;
 pub(crate) mod spill;
 pub(crate) mod stream_tracks;

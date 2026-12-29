@@ -852,6 +852,8 @@ type Streams = BTreeMap<TrackId, Vec<ClosedPiece>>;
 /// What a run's definitions say of whose its clocks are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RunClocks {
+    /// The run whose late items it holds
+    pub backfill_of: Option<RunId>,
     pub by_module: bool,
     /// The run whose backfill run it is, or which it is a straightened copy of
     of: Option<RunId>,
@@ -879,6 +881,7 @@ impl RunClocks {
 
     pub(crate) fn of(d: &Described) -> Self {
         Self {
+            backfill_of: d.notes.iter().find_map(|n| if let StoreNote::Backfill { of } = n { Some(*of) } else { None }),
             by_module: d.by_module(),
             of: made_of(d),
             said: said(d.clocks.values()),

@@ -12,7 +12,7 @@
 //! From the first path on, builds that know none refuse the file ([Refused::WireLine](crate::Refused::WireLine)).
 
 mod history;
-mod of_writer;
+pub(crate) mod of_writer;
 mod typed;
 mod undo;
 mod watch;

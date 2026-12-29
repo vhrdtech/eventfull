@@ -64,6 +64,9 @@ pub const PROJECT_INDEXES_BYTES_MAX: usize = 64 << 20;
 /// About how many bytes a block of live log records takes beside its steps.
 const LOGGED_BLOCK_BYTES: usize = 32;
 
+/// Bytes of an index that lists the blocks since the one before, beside its rows, at most.
+const CHECKPOINT_AROUND_BYTES: u64 = 512;
+
 /// Indexes kept whatever their size: those of the projects open together.
 const PROJECT_INDEXES_KEPT: usize = 4;
 
@@ -436,6 +439,50 @@ impl ProjectIndex {
         Ok((out, unread))
     }
 
+    /// The bytes a copy of the file `file` loses without the tracks of `owners`, at least: the blocks that hold nothing but
+    /// data of theirs, and their definitions, as far as the index lists them. A page that doesn't read, one of several owners
+    /// and a block of records shared with others count nothing.
+    pub(crate) fn bytes_of(&self, file: &PieceFile, owners: &BTreeSet<[u8; 32]>) -> Result<u64, StoreError> {
+        let read = self.infos.iter().zip(&self.pieces).filter_map(|(info, f)| Some((info, f.as_ref()?)));
+        read.map(|(info, f)| f.bytes_of(owners, |page| self.pages.read(file, info, page, Marks::On)))
+            .try_fold(0, |sum: u64, bytes| Ok(sum.saturating_add(bytes?)))
+    }
+
+    /// The bytes of the indexes that a copy of the file `file` without the tracks of `owners` writes for the last piece where that is not closed yet, at
+    /// most, by the policy `policy`, less those the piece holds, which the copy leaves out.
+    pub(crate) fn index_lacking(
+        &self,
+        file: &PieceFile,
+        owners: &BTreeSet<[u8; 32]>,
+        policy: &ww_tape::IndexPolicy,
+    ) -> Result<u64, StoreError> {
+        match self.infos.iter().zip(&self.pieces).next_back() {
+            Some((info, Some(f))) if info.tail.is_none() => {
+                f.index_lacking((info, policy), owners, |page| self.pages.read(file, info, page, Marks::On))
+            }
+            _ => Ok(0),
+        }
+    }
+
+    /// The events chunks of tracks `tracks`, whoever owns them: the track, the first item and the bytes of each.
+    pub(crate) fn chunks_of(
+        &self,
+        file: &PieceFile,
+        tracks: &BTreeSet<ww_tape::TrackId>,
+    ) -> Result<Vec<(ww_tape::TrackId, u64, u64)>, StoreError> {
+        let mut chunks = Vec::new();
+        let is_theirs = |track: ww_tape::TrackId, kind| kind == BlockKind::Events && tracks.contains(&track);
+        let mut add = |e: &IndexEntry| chunks.push((e.track_id, e.first_item.get(), u64::from(e.len)));
+        for (info, f) in self.infos.iter().zip(&self.pieces) {
+            let Some(f) = f else { continue };
+            f.found.entries.iter().filter(|e| is_theirs(e.track_id, e.kind)).for_each(&mut add);
+            for page in f.found.pages.pages.iter().filter(|p| is_theirs(p.track_id, p.key.kind)) {
+                self.pages.read(file, info, page, Marks::On).map_err(read_err)?.iter().for_each(&mut add);
+            }
+        }
+        Ok(chunks)
+    }
+
     /// The entries at the positions `of` gives of each piece, before byte `at` of the file, one per block.
     fn before(&self, at: u64, of: impl Fn(&Filed) -> Vec<u32>) -> Vec<(usize, IndexEntry)> {
         let mut out: Vec<(usize, IndexEntry)> = Vec::new();
@@ -670,6 +717,86 @@ impl Filed {
             let is_shared = shared.next_if_eq(&n).is_some();
             (is_shared || e.track_id == STATE_TRACK_ID).then_some(e)
         })
+    }
+
+    /// The entries of the blocks that hold nothing but data of the tracks of `owners`, by their places.
+    fn alone(&self, owners: &BTreeSet<[u8; 32]>) -> BTreeSet<u32> {
+        let others = self.by_owner.iter().filter(|(owner, _)| !owners.contains(*owner));
+        let of_others: BTreeSet<u32> = others.flat_map(|(_, of)| of).copied().collect();
+        let own = owners.iter().filter_map(|o| self.by_owner.get(o)).flatten();
+        let alone = own.filter(|n| !of_others.contains(n) && self.shared.binary_search(n).is_err());
+        alone.copied().collect()
+    }
+
+    /// The bytes of the blocks that hold nothing but data of the tracks of `owners`, `read` giving the entries of a page:
+    /// their chunks, the summaries over them, and blocks of their records alone; with their definitions.
+    fn bytes_of(
+        &self,
+        owners: &BTreeSet<[u8; 32]>,
+        read: impl Fn(&ww_tape::IndexPage) -> Result<Arc<[IndexEntry]>, ReadError<FsError>>,
+    ) -> Result<u64, StoreError> {
+        // a copy writes a block of definitions anew without theirs
+        let defined = owners.iter().filter_map(|o| self.definitions.of.get(o)).flatten();
+        let defined = defined.filter_map(|n| self.found.definitions.get(*n as usize)).map(|d| d.len() as u64);
+        let (mut bytes, mut last) = (defined.fold(0, u64::saturating_add), None);
+        for e in self.alone(owners).into_iter().filter_map(|n| self.found.entries.get(n as usize)) {
+            // a block of state records has an entry per record
+            if last.replace(e.offset) != Some(e.offset) {
+                bytes = bytes.saturating_add(u64::from(e.len));
+            }
+        }
+        for n in owners.iter().filter_map(|o| self.pages.of.get(o)).flatten() {
+            let Some(page) = self.found.pages.pages.get(*n as usize) else {
+                continue;
+            };
+            match read(page) {
+                Ok(entries) => bytes = entries.iter().fold(bytes, |sum, e| sum.saturating_add(u64::from(e.len))),
+                Err(ReadError::Source(e)) => return Err(source_err(e)),
+                Err(_) => {}
+            }
+        }
+        Ok(bytes)
+    }
+
+    /// [ProjectIndex::index_lacking] of this piece `info`, `read` giving the entries of a page.
+    fn index_lacking(
+        &self,
+        (info, policy): (&PieceInfo, &ww_tape::IndexPolicy),
+        owners: &BTreeSet<[u8; 32]>,
+        read: impl Fn(&ww_tape::IndexPage) -> Result<Arc<[IndexEntry]>, ReadError<FsError>>,
+    ) -> Result<u64, StoreError> {
+        let (mut lists, mut blocks, mut rows) = (BTreeSet::new(), BTreeMap::new(), 0_usize);
+        let mut add = |e: &IndexEntry, stays: bool| {
+            blocks.insert(e.offset, u64::from(e.len));
+            if stays {
+                lists.insert((e.track_id, e.number, e.list()));
+                rows += 1;
+            }
+        };
+        let alone = self.alone(owners);
+        for (e, n) in self.found.entries.iter().zip(0..) {
+            add(e, !alone.contains(&n));
+        }
+        let own: BTreeSet<u32> = owners.iter().filter_map(|o| self.pages.of.get(o)).flatten().copied().collect();
+        let pages = self.found.pages.pages.iter().zip(0..).map(|(page, n)| (page, !own.contains(&n)));
+        for (page, stays) in pages.chain(self.found.pages.puts.iter().map(|page| (page, true))) {
+            read(page).map_err(read_err)?.iter().for_each(|e| add(e, stays));
+        }
+        // a list ends in a page of its own, whatever its length
+        let pages = rows / usize::try_from(policy.page_entries.get()).map_or(1, |n| n.max(1)) + lists.len();
+        let of_lists = lists.len().saturating_mul(ww_tape::index::LIST_LEN + ww_tape::index::STRETCH_LEN);
+        let of_rows = rows.saturating_mul(ww_tape::index::ENTRY_LEN);
+        let index = of_rows.saturating_add(of_lists).saturating_add(pages.saturating_mul(ww_tape::index::PAGE_LEN)) as u64;
+        // the copy lists its blocks once more as it goes, as this piece did, once it is long enough
+        let span = info.end.saturating_sub(info.start);
+        let lists_on_the_way = span.checked_div(policy.bytes.get()).map_or(0, |n| n.saturating_mul(CHECKPOINT_AROUND_BYTES));
+        let on_the_way = if lists_on_the_way == 0 && policy.interval.is_none() {
+            0
+        } else {
+            lists_on_the_way.saturating_add(CHECKPOINT_AROUND_BYTES).saturating_add(of_rows as u64)
+        };
+        let listed = blocks.values().fold(0, |sum: u64, len| sum.saturating_add(*len));
+        Ok(index.saturating_add(on_the_way).saturating_sub(span.saturating_sub(listed)))
     }
 
     /// About how many bytes it holds: its definitions and its entries.

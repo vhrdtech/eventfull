@@ -15,6 +15,7 @@ mod clock_maps;
 mod common;
 mod common_paths;
 mod compact;
+mod compact_runs;
 mod contain;
 mod coverage;
 mod covers_parts;

@@ -1,6 +1,7 @@
 //! Compact (CORE-134): the project file written again without the blocks of its removed runs.
 //!
-//! A compact removes every hidden run whose bytes are still there, but those a version of a path names (CORE-236).
+//! A compact removes every hidden run whose bytes are still there, but those a version of a path names (CORE-236), or the
+//! runs an app names ([super::runs_to_remove]), hidden by entries of the same copy where they are not hidden yet.
 //! The file's blocks are copied in file order into a new chain at a hidden name beside it
 //! ([compact_part](crate::layout::compact_part)), and the old pieces' cuts are kept. Left out are the data
 //! blocks of the removed runs' tracks, their track definitions, their clocks with the maps between them, and their own
@@ -11,7 +12,7 @@
 //! item numbers being positional. Of the puts of a slot of the project's state ([super::state]) each piece keeps the
 //! newest (CORE-212).
 //!
-//! The copy ends with the [Compact](eventfull_core::Call::Compact) entry, is closed and synced, and is renamed over
+//! The copy ends with the entries that hide runs and the [Compact](eventfull_core::Call::Compact) entry, is closed and synced, and is renamed over
 //! the project file: that rename is the commit. A kill before it leaves the old file whole and a part file the next
 //! open removes; a kill after it leaves the new file whole, and the next open removes the removed runs' stream files
 //! still there. The old file is never written the entry.
@@ -20,10 +21,11 @@
 //! first: the compact is committed then, and the project is left closed in this process with the lock's error.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use eventfull_core::{
-    BlobRef, CallOwned, CompactOwned, DropBlobsOwned, EntryOwned, EntryRef, KeptClock, OpenedOwned, ProjectId, ProjectModel, RunId, TrackId,
+    Actor, BlobRef, CallOwned, CompactOwned, DropBlobsOwned, EntryOwned, EntryRef, EntryTrack, KeptClock, OpenedOwned, ProjectId,
+    ProjectModel, RunId, RunOnly, TrackId,
 };
 use shrink_wrap::prelude::*;
 use ww_tape::{
@@ -35,11 +37,13 @@ use ww_tape_mux::TapeMux;
 
 use super::attachments::NamedParts;
 use super::hook::HookVerdict;
+use super::runs_to_remove::{ToRemove, Which};
 use super::{EntryTracks, Home, ProjectInner, RunHole, chain_options, entry_block};
 use crate::check::{Check, LostItemsRule, StateRefused, Undecided, UnsureState, Verdict, check_open};
 use crate::describe::{ItemOf, is_entry_key, item_of, track_def_id};
 use crate::error::{Refused, StoreError, io};
 use crate::files::{FileSystem, StoreFiles};
+use crate::paths::of_writer::STORE_ACTOR;
 use crate::sink::RunTapes;
 
 /// Why a compact is refused when the host's hook adjusts it: it removes every run it may or none.
@@ -53,7 +57,7 @@ const BLOCK_BYTES_MAX: usize = ww_tape::MAX_BLOCK_LEN;
 pub(crate) struct FileCompacted {
     /// The runs whose bytes it removed.
     pub runs: Vec<RunId>,
-    /// The hidden runs it left, as a version of a path names them.
+    /// The hidden runs it left.
     pub kept: Vec<RunId>,
     /// The attachments it removed.
     pub attachments: Vec<BlobRef>,
@@ -64,6 +68,23 @@ pub(crate) struct FileCompacted {
     pub bytes_after: u64,
     /// Why the project's state is not known to be whole.
     pub unsure: Vec<Undecided>,
+}
+
+/// What a compact is to do.
+pub(super) enum Asked {
+    /// Nothing: no run, no attachment and no part of one goes. The hidden runs `kept` stay.
+    Nothing {
+        kept: Vec<RunId>,
+    },
+    Go(Going),
+}
+
+/// What a compact removes.
+pub(super) struct Going {
+    pub to: ToRemove,
+    pub attachments: Vec<BlobRef>,
+    /// The calls it makes, each with who makes it
+    pub calls: Vec<(CallOwned, Actor)>,
 }
 
 /// Remove a compact's part file beside `project` that a kill left; nothing when there is none.
@@ -119,7 +140,7 @@ fn keeps_lost_items(path: &Path, found: &Check, runs: &[RunId], rule: LostItemsR
     })))
 }
 
-/// A compact that found nothing to remove from a file of `bytes` bytes, the runs `kept` for the paths that name them.
+/// A compact that found nothing to remove from a file of `bytes` bytes, the hidden runs `kept` left as they are.
 fn as_it_was(kept: Vec<RunId>, bytes: u64) -> FileCompacted {
     FileCompacted {
         runs: Vec::new(),
@@ -137,9 +158,10 @@ impl ProjectInner {
     /// writer held (no call or run can start meanwhile), whether they may go and what the project keeps of their clocks; its
     /// refusal writes nothing, and neither does that of a state that lacks calls ([Self::state_whole]) or, as `lost` says,
     /// of runs to remove with logged items no read shows. With no run, no
-    /// attachment and no parts of a put that ended early to remove, nothing is written either.
+    /// attachment and no parts of a put that ended early to remove, nothing is written either, nor where `which` names none.
     pub(crate) fn compact(
         &self,
+        which: &Which,
         (unsure, lost): (UnsureState, LostItemsRule),
         check: impl FnOnce(&[RunId]) -> Result<Vec<KeptClock>, StoreError>,
     ) -> Result<FileCompacted, StoreError> {
@@ -154,23 +176,16 @@ impl ProjectInner {
         let Some(mux) = writer.as_ref() else {
             return Err(StoreError::Refused(Refused::ProjectClosed));
         };
-        let (kept, runs) = self.hidden_runs();
-        let attachments = self.attachments_unneeded();
-        if runs.is_empty() && attachments.is_empty() && self.unnamed_blob_bytes()? == 0 {
-            return Ok(as_it_was(kept, file_len(path)?));
-        }
-        self.no_slot_left_out("a compact")?;
-        let clocks = check(&runs)?;
-        let forgets = self.with_model(|m| m.kept_unneeded(&[]));
-        let call = (!runs.is_empty()).then(|| CallOwned::Compact(CompactOwned { runs: runs.clone(), clocks, forgets }));
-        let (mut model, opened) = self.compact_asked(call.as_ref())?;
-        let hashes: Vec<_> = attachments.iter().map(|b| b.hash).collect();
-        let drop_blobs = (!hashes.is_empty()).then_some(CallOwned::DropBlobs(DropBlobsOwned { hashes }));
-        let calls = call.into_iter().chain(drop_blobs);
+        let Going { to: ToRemove { runs, kept, .. }, attachments, calls } = match self.going(which, check)? {
+            Asked::Nothing { kept } => return Ok(as_it_was(kept, file_len(path)?)),
+            Asked::Go(going) => going,
+        };
+        let (mut model, opened) = self.compact_asked(&calls)?;
+        let calls = self.placed(mux, tracks, !opened, calls)?;
         mux.flush().and_then(|()| mux.sync()).map_err(StoreError::Mux)?;
         let unsure = self.lets_go(path, &runs, (unsure, lost))?;
         let bytes_before = file_len(path)?;
-        let (entries, made) = self.compact_entries(&mut model, tracks, !opened, calls)?;
+        let (entries, made) = self.compact_entries(&mut model, tracks, calls)?;
         self.write_copy(path, Removed::new(&runs).attachments_but(&model.state.blobs), &entries)?;
         self.compact_committed(model);
         // the old writer writes only into the file no name reaches now
@@ -187,14 +202,32 @@ impl ProjectInner {
         })
     }
 
-    /// The hidden runs whose data is in the file: those a path names, which stay, then those to remove. The runs of other
-    /// projects are theirs to compact.
-    fn hidden_runs(&self) -> (Vec<RunId>, Vec<RunId>) {
-        self.with_model(|m| {
-            let needed = m.runs_of_paths();
-            let hidden = m.state.runs.iter().filter(|(id, r)| r.hidden && !r.removed && !m.is_foreign(**id));
-            hidden.map(|(id, _)| *id).partition(|id| needed.contains(id))
-        })
+    /// What a compact of the runs `which` tells removes, and the calls it makes; `check` as [Self::compact] says. Refused as
+    /// it is but for what a read of the whole file tells.
+    pub(super) fn going(
+        &self,
+        which: &Which,
+        check: impl FnOnce(&[RunId]) -> Result<Vec<KeptClock>, StoreError>,
+    ) -> Result<Asked, StoreError> {
+        let to = self.with_model(|m| which.in_model(m))?;
+        if which.is_nothing() {
+            return Ok(Asked::Nothing { kept: to.kept });
+        }
+        let attachments = self.attachments_unneeded();
+        if to.runs.is_empty() && attachments.is_empty() && self.unnamed_blob_bytes()? == 0 {
+            return Ok(Asked::Nothing { kept: to.kept });
+        }
+        self.no_slot_left_out("a compact")?;
+        let clocks = check(&to.runs)?;
+        let forgets = self.with_model(|m| m.kept_unneeded(&[]));
+        let actor = self.options.actor;
+        // no person hides them, so no undo of one steps on it
+        let hide = to.hide.iter().map(|run| (CallOwned::DeleteRun(RunOnly { run: *run }), STORE_ACTOR));
+        let compact = (!to.runs.is_empty()).then(|| CallOwned::Compact(CompactOwned { runs: to.runs.clone(), clocks, forgets }));
+        let hashes: Vec<_> = attachments.iter().map(|b| b.hash).collect();
+        let drop_blobs = (!hashes.is_empty()).then_some(CallOwned::DropBlobs(DropBlobsOwned { hashes }));
+        let calls = hide.chain(compact.into_iter().chain(drop_blobs).map(|call| (call, actor))).collect();
+        Ok(Asked::Go(Going { to, attachments, calls }))
     }
 
     /// The writer of the copy at `path`, its slots with it: the copy ends with the entries `made`, which no slot took yet.
@@ -280,14 +313,20 @@ impl ProjectInner {
         Ok(mux)
     }
 
-    /// The model a compact `call` starts from, and whether the open's entry is written, once the host's hook let it
-    /// through; None for one that removes attachments alone, which the hook isn't asked of.
-    fn compact_asked(&self, call: Option<&CallOwned>) -> Result<(ProjectModel, bool), StoreError> {
+    /// The model a compact making `calls` starts from, and whether the open's entry is written, once the host's hook let each
+    /// through, in the state the ones before it leave. It isn't asked of attachments let go.
+    pub(super) fn compact_asked(&self, calls: &[(CallOwned, Actor)]) -> Result<(ProjectModel, bool), StoreError> {
         let w = self.lock();
         if w.unwritten {
             return Err(StoreError::Refused(Refused::EntryUnwritten));
         }
-        call.map_or(Ok(()), |call| self.hooked(call, &w.model))?;
+        let mut asked = w.model.clone();
+        for (call, actor) in calls {
+            if !matches!(call, CallOwned::DropBlobs(_)) {
+                self.hooked(call, *actor, &asked)?;
+            }
+            asked.apply(self.options.wall_now(), *actor, call).map_err(StoreError::Project)?;
+        }
         Ok((w.model.clone(), w.opened))
     }
 
@@ -304,28 +343,46 @@ impl ProjectInner {
         self.compacts.fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 
-    /// The entry blocks a compact making the calls `made_by` ends its copy with, applied to `model`: the open's
-    /// [Opened](eventfull_core::Call::Opened) entry first when it is not written yet, then its own. With the
-    /// entries' names.
-    fn compact_entries(
+    /// `calls`, after the open's [Opened](eventfull_core::Call::Opened) call when it is to be made (`opened`).
+    pub(super) fn with_opened(&self, opened: bool, mut calls: Vec<(CallOwned, Actor)>) -> Vec<(CallOwned, Actor)> {
+        if opened {
+            let (machine, version) = (self.options.machine.clone(), eventfull_core::crate_version().make_owned());
+            calls.insert(0, (CallOwned::Opened(OpenedOwned { machine, version }), self.options.actor));
+        }
+        calls
+    }
+
+    /// The entries of a compact making `calls`, each with the number of the track it goes on: the open's
+    /// [Opened](eventfull_core::Call::Opened) entry first when it is not written yet. A closed run's facts track is defined in
+    /// the file, so asking `mux` for its number writes nothing.
+    fn placed(
+        &self,
+        mux: &TapeMux<RunTapes>,
+        tracks: EntryTracks,
+        opened: bool,
+        calls: Vec<(CallOwned, Actor)>,
+    ) -> Result<Vec<Placed>, StoreError> {
+        let placed = self.with_opened(opened, calls).into_iter().map(|(call, actor)| {
+            let track = match call.track() {
+                EntryTrack::Project => tracks.project,
+                EntryTrack::Facts(run) => mux.define_track(super::facts_track(tracks.clock, run)).map_err(StoreError::Mux)?,
+            };
+            Ok(Placed { call, actor, track })
+        });
+        placed.collect()
+    }
+
+    /// The entry blocks a compact making the calls `made_by` ends its copy with, applied to `model`, with the entries'
+    /// names.
+    pub(super) fn compact_entries(
         &self,
         model: &mut ProjectModel,
         tracks: EntryTracks,
-        opened: bool,
-        made_by: impl Iterator<Item = CallOwned>,
+        made_by: Vec<Placed>,
     ) -> Result<(Vec<Vec<u8>>, Vec<EntryRef>), StoreError> {
-        let mut calls = Vec::new();
-        if opened {
-            calls.push(CallOwned::Opened(OpenedOwned {
-                machine: self.options.machine.clone(),
-                version: eventfull_core::crate_version().make_owned(),
-            }));
-        }
-        calls.extend(made_by);
         let (mut blocks, mut made) = (Vec::new(), Vec::new());
-        for call in calls {
+        for Placed { call, actor, track } in made_by {
             let wall = self.options.wall_now();
-            let actor = self.options.actor;
             let place = Some(model.next_place());
             let (at, inverse) = model.apply(wall, actor, &call).map_err(StoreError::Project)?;
             let entry = EntryOwned {
@@ -337,11 +394,18 @@ impl ProjectInner {
                 place,
                 clocks: Vec::new(),
             };
-            blocks.push(entry_block(tracks.clock, tracks.project, &entry)?);
+            blocks.push(entry_block(tracks.clock, track, &entry)?);
             made.push(at);
         }
         Ok((blocks, made))
     }
+}
+
+/// An entry a compact makes, and the track of the file it goes on.
+pub(super) struct Placed {
+    pub call: CallOwned,
+    pub actor: Actor,
+    pub track: ww_tape::TrackNum,
 }
 
 impl ProjectInner {
@@ -369,11 +433,11 @@ impl ProjectInner {
         copy_without(&FileSystem, path, to, self.id, self.options.index, left)
     }
 
-    /// Ask the host's hook of `call`, against the state of `model`: a veto, or an adjust that changes the call
+    /// Ask the host's hook of `call`, made by `actor`, against the state of `model`: a veto, or an adjust that changes the call
     /// ([COMPACT_ADJUSTED]), refuses it.
-    fn hooked(&self, call: &CallOwned, model: &ProjectModel) -> Result<(), StoreError> {
+    fn hooked(&self, call: &CallOwned, actor: Actor, model: &ProjectModel) -> Result<(), StoreError> {
         let hook = self.hook.held("no panic holds the project's hook").clone();
-        match hook.map_or(HookVerdict::Accept, |h| h.check(call, self.options.actor, &model.state)) {
+        match hook.map_or(HookVerdict::Accept, |h| h.check(call, actor, &model.state)) {
             HookVerdict::Accept => Ok(()),
             HookVerdict::Adjust(c) if *c == *call => Ok(()),
             HookVerdict::Adjust(_) => Err(StoreError::Refused(Refused::Vetoed { why: COMPACT_ADJUSTED })),
@@ -409,29 +473,51 @@ pub(crate) struct StreamFilesGone {
     pub left: Vec<RunHole>,
 }
 
-/// Remove the stream files of `runs` from the project's folder `files`, each let go by `forget` first. A folder not
-/// there holds none; one that can't be listed is the error.
-pub(crate) fn remove_stream_files(files: &Path, runs: &[RunId], forget: impl Fn(&Path)) -> Result<StreamFilesGone, StoreError> {
+/// A stream file of a run, and its length where it can be told.
+struct StreamFile {
+    run: RunId,
+    path: PathBuf,
+    len: std::io::Result<u64>,
+}
+
+/// The stream files of `runs` in the project's folder `files`. A folder not there holds none; one that can't be listed is
+/// the error.
+fn stream_files(files: &Path, runs: &[RunId]) -> Result<Vec<StreamFile>, StoreError> {
     let runs: BTreeSet<RunId> = runs.iter().copied().collect();
     let entries = match std::fs::read_dir(files) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(StreamFilesGone::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(io("listing a project's stream files", files)(e)),
     };
-    let mut gone = StreamFilesGone::default();
-    let mut removed = false;
+    let mut found = Vec::new();
     for entry in entries {
         let entry = entry.map_err(io("listing a project's stream files", files))?;
         let name = entry.file_name();
-        let of = name
+        let run = name
             .to_str()
             .and_then(|n| n.split_once('-'))
             .and_then(|(run, _)| crate::layout::parse_run_name(run));
-        let Some(run) = of.filter(|r| runs.contains(r)) else {
-            continue;
-        };
-        let path = entry.path();
-        let len = entry.metadata().map(|m| m.len());
+        if let Some(run) = run.filter(|r| runs.contains(r)) {
+            found.push(StreamFile { run, path: entry.path(), len: entry.metadata().map(|m| m.len()) });
+        }
+    }
+    Ok(found)
+}
+
+/// The bytes the stream files of `runs` in the project's folder `files` hold; a file whose length can't be told is the error.
+pub(super) fn stream_bytes(files: &Path, runs: &[RunId]) -> Result<u64, StoreError> {
+    stream_files(files, runs)?.into_iter().try_fold(0, |sum: u64, f| {
+        let len = f.len.map_err(io("looking at a stream file", &f.path))?;
+        Ok(sum.saturating_add(len))
+    })
+}
+
+/// Remove the stream files of `runs` from the project's folder `files`, each let go by `forget` first. A folder not
+/// there holds none; one that can't be listed is the error.
+pub(crate) fn remove_stream_files(files: &Path, runs: &[RunId], forget: impl Fn(&Path)) -> Result<StreamFilesGone, StoreError> {
+    let mut gone = StreamFilesGone::default();
+    let mut removed = false;
+    for StreamFile { run, path, len } in stream_files(files, runs)? {
         forget(&path);
         match (std::fs::remove_file(&path), len) {
             (Ok(()), Ok(len)) => (gone.bytes, removed) = (gone.bytes.saturating_add(len), true),
@@ -603,11 +689,16 @@ impl AttachmentsKept {
     }
 }
 
+/// The owner ids of `runs` in a project file.
+pub(super) fn owners_of(runs: &[RunId]) -> impl Iterator<Item = [u8; 32]> + '_ {
+    runs.iter().flat_map(|r| [r.to_tape(), super::stream_tracks::owner_of(*r)]).map(|o| o.0)
+}
+
 impl Removed {
     fn new(runs: &[RunId]) -> Self {
         Self {
             runs: runs.iter().copied().collect(),
-            owners: runs.iter().flat_map(|r| [r.to_tape(), super::stream_tracks::owner_of(*r)]).map(|o| o.0).collect(),
+            owners: owners_of(runs).collect(),
             tracks: BTreeSet::new(),
             clocks: BTreeSet::new(),
             attachments: None,

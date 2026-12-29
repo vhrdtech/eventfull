@@ -509,6 +509,9 @@ pub enum RunRefused {
     /// A writer, in this process or another, holds the run now: it is not recovered, reopened, straightened or
     /// compacted away.
     Writing { run: RunId },
+    /// A compact of named runs ([Store::compact_runs](crate::Store::compact_runs)) names this one, and the project still
+    /// needs it, as `why` says.
+    Needed { run: RunId, why: crate::RunNeeded },
     /// A reader holds the hidden run outside the store's cache: a compact waits until it is let go, and is asked again.
     Held { run: RunId },
     /// Recovering the run would drop bytes of the piece at `path` that a reader may take: past where the piece stops

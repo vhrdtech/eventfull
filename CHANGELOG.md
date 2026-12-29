@@ -14,6 +14,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Store::compact_runs` removes the bytes of the runs an app names; every other hidden run keeps its own (CORE-262).
+- `Store::bytes_of_compact_runs` tells beforehand what that removes and how many bytes it frees at least (CORE-262).
+- `RunRefused::Needed` with `RunNeeded` says why a named run can't go; a `match` on `RunRefused` adds it (CORE-262).
 - `theme::compact` gives a `Ui` the timeline's compact spacing where the app leaves egui's defaults; popovers do it themselves (TL-10).
 - `theme::field` draws a text field with the timeline's own padding, no longer egui's default (TL-10).
 - `Fit::area_correlation` and `Fit::height_correlation`: how the errors of two bands of a fit go together (DATA-8).

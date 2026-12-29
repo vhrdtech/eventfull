@@ -114,6 +114,11 @@ impl Default for Parts {
 }
 
 impl Parts {
+    /// The tracks that hold parts.
+    pub(crate) fn tracks(&self) -> BTreeSet<TrackId> {
+        self.lanes.iter().map(|(_, track)| *track).collect()
+    }
+
     /// Note the chunk of track `track` that starts at `item` and whose block takes `bytes`, if it is a part.
     pub(crate) fn add(&mut self, track: TrackId, item: u64, bytes: u64) {
         if let Some((lane, _)) = self.lanes.iter().find(|(_, of)| *of == track) {

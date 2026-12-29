@@ -6,7 +6,7 @@ use eventfull_core::{Actor, ActorId, CallOwned, EditPathsOwned, EntryRef, PathEd
 use crate::{CallMadeError, RunOptions, Store, StoreError, StoreWriter};
 
 /// Who takes back what a producer left: no person, so no undo of one steps on it.
-const STORE_ACTOR: Actor = Actor { id: ActorId(u64::from_be_bytes(*b"evfstore")), session: 0 };
+pub(crate) const STORE_ACTOR: Actor = Actor { id: ActorId(u64::from_be_bytes(*b"evfstore")), session: 0 };
 
 impl StoreWriter {
     /// Change paths of the run's project by one entry of `actor`, as [Store::edit_paths_as] does, also once the run is

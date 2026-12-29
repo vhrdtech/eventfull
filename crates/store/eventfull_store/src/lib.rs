@@ -96,7 +96,7 @@ pub use clock_graph::{
     REFIT_TICKS_MAX, Route, RouteRefused,
 };
 pub use clock_names::{ClockConflict, ClockNames, ClockSaid, TakenItem};
-pub use compact::Compacted;
+pub use compact::{CompactTold, Compacted};
 pub use contain::Contained;
 pub use describe::{Described, TrackOwner};
 pub use error::{BlockWriteError, CodecError, ItemRule, KeyedRefused, Neighbour, Refused, RepeatRefused, RunRefused, StoreError};
@@ -136,6 +136,7 @@ pub use placed::LayerPlace;
 pub use project::blob_parts::{BLOB_PART_BYTES, BlobReader, BlobWriter};
 pub use project::hook::{CallHook, HookVerdict};
 pub use project::memory::DroppedOf;
+pub use project::runs_to_remove::RunNeeded;
 pub use project::{
     COMPACT_ADJUSTED, COPY_FIRST_PROCESS, CallMadeError, EntriesLost, GatherOptions, Gathered, LostEntry, MEMORY_BYTES_DEFAULT,
     MEMORY_BYTES_MIN, MEMORY_CHUNK_BYTES_MAX, MEMORY_PIECE_BYTES_MAX, MEMORY_TRACKS_BYTES_DEFAULT, MemoryBound, MemoryHeld, MemoryKept,

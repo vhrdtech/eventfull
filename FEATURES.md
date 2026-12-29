@@ -1781,7 +1781,20 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_core/src/{show,entry,slots,carry}.rs`, `eventfull_store/src/show.rs`, `check/replay.rs`.
   - Tested: `show_puts.rs` in `tests/it/` of both, with a child killed at each step of an import and a file cut at each block;
     `eventfull_store_ops` (`shows.rs`, `seeds-shows/`; fuzz target `show-ops`, `just fuzz-show-ops`).
-- 🚧 **CORE-262 compact-named-runs**
+- ✅ **CORE-262 compact-named-runs**
+  - `Store::compact_runs(&[RunId])` removes the bytes of the runs named and of no other, with the steps of `Store::compact`
+    (CORE-134). A run named is hidden, or closed with no put in force: that one is hidden in the same step, by an entry of the
+    store's own actor that nobody's undo steps on. The rename commits both, so a kill leaves the project as it was or done.
+  - Refused by name with nothing written: a run shown, pinned, named by a version of a path, being written, not closed, held by a
+    reader, of another project, removed already or unknown, and all a compact refuses. A run and its backfill run are named
+    together: one without the other is refused. A run named twice counts once; an empty list does nothing.
+  - Every other hidden run keeps its bytes and is told in `Compacted::kept`. Attachments nothing needs go as with a compact.
+  - `Store::bytes_of_compact_runs` tells beforehand what goes and the bytes, by the same rules. It is exact for stream files. For
+    the project file it is a lower bound from the index: it leaves out blocks shared with other runs and older indexes, so
+    many small runs in a file not yet closed may tell 0. Two refusals it can't give, as they need every block read: a state that is
+    not whole and lost items.
+  - With 1 000 runs it takes 20 to 80 ms, and 0.2 to 0.3 s the first time after a change, when the index is read again: ask it
+    beside the thread that draws.
   - An undo or a redo that needs a run whose bytes a compact removed can never be made again. It held up every older step of the
     person before. Now it is stepped over, whatever kinds are asked for, and `UndoStep::stepped_over` names it.
   - It is worked out from the entry: the calls that take it back, and which run each of them shows, hides, restores or names. An
@@ -1790,7 +1803,9 @@ checked against the code on 3 Dec 2026.
   - A step that still goes is offered: a cut of a removed run taken back, a withheld put of it withdrawn. An edit in force ends the
     redo as before. Nothing is saved for it, so projects compacted by older builds, reopened ones and followers say the same.
   - The answer is kept until the next entry. 10 000 steps in a row, all lost, take 21 to 38 ms once; asked again it takes 50 ns.
-  - Where: `eventfull_core/src/lost_steps.rs`. Tested: `eventfull_core/tests/it/lost_steps.rs`.
+  - Where: `eventfull_core/src/lost_steps.rs`; `eventfull_store/src/compact.rs`, `project/{compact,runs_to_remove,bytes_told}.rs`.
+  - Tested: `lost_steps.rs` in `eventfull_core/tests/it/`, `compact_runs.rs` in `eventfull_store/tests/it/`; `eventfull_store_ops`
+    (`Op::CompactRuns`, `ShowOp::CompactRun`; fuzz targets `store-ops`, `show-ops`).
 - 🐛 **CORE-263 undo-held-up-by-what-changed-nothing**
   - Two entries hold up every older undo of a person, and no compact is needed for it. An `Unpin` of what is not pinned changes nothing
     and has no undo, yet the pin before it counts as changed since. A withheld put withdrawn while its run is hidden does not come
