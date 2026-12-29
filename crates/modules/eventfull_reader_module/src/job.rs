@@ -1,39 +1,152 @@
 //! A reader that runs, between the host's calls and its work.
 
+use core::mem;
+use core::task::{Context, Poll, Waker, ready};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use eventfull_feed::Carrier;
+use eventfull_feed_api::{AttachOwned, FeedErrorOwned};
+use eventfull_module_api::misleads;
 use eventfull_module_kit::{Result, Talk, Turn, failed, own_fault};
 use eventfull_reader_api::{
-    FoundOwned, JobCheck, LeftOutOwned, NextOwned, PartOwned, PartShapeOwned, ReadBreach, RequestOwned, RestOwned, StepOwned, WantedOwned,
+    FoundOwned, JobCheck, LeftOutOwned, NextOwned, PartOwned, PartShapeOwned, ReadBreach, RecordingOwned, RequestOwned, RestOwned,
+    StartOwned, StepOwned, WantedOwned, WantedRecordingOwned,
 };
-use eventfull_table_api::{ConditionValueOwned, JobErrorOwned, KindOwned, NAME_MAX, NoteOwned, SENTENCE_MAX, is_text, name, sentence};
+use eventfull_table_api::{
+    ConditionOwned, ConditionValueOwned, JobErrorOwned, JobId, KindOwned, NAME_MAX, NoteOwned, SENTENCE_MAX, is_text, name, sentence,
+};
+use exact_units::Ppm;
+use ww_tape::TrackNum;
 
 use crate::desk::{Answer, Question};
+use crate::feed::{Feed, Track, Written, faulty};
 use crate::{Desk, Reader};
+
+/// The one job of a module that writes recordings: the feed carries one at a time.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Place(Arc<Mutex<Option<JobId>>>);
+
+/// Held by the job that has the [Place]. It is free again when that job is gone, however it ends.
+#[derive(Debug)]
+pub(crate) struct Taken(Place);
+
+impl Place {
+    /// Takes the place for `job`.
+    pub fn take(&self, job: JobId) -> Result<Taken> {
+        let mut held = self.lock();
+        if held.is_some() {
+            return Err(JobErrorOwned::Busy { jobs_max: 1 });
+        }
+        *held = Some(job);
+        Ok(Taken(self.clone()))
+    }
+
+    /// Who has it.
+    pub fn job(&self) -> Option<JobId> {
+        *self.lock()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<JobId>> {
+        // it holds one value, which is whole also after a panic
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Drop for Taken {
+    fn drop(&mut self) {
+        *self.0.lock() = None;
+    }
+}
+
+/// What the host's next `take` brings the work.
+#[derive(Debug)]
+enum Due {
+    /// Its start.
+    Start,
+    /// That it goes on.
+    GoOn,
+    /// The recording at this place, once a feed is attached for it.
+    Open(u16, BTreeMap<TrackNum, Track>),
+    /// That there is room, once the frames are taken.
+    Room,
+}
 
 /// A running reader.
 #[derive(Debug)]
 pub(crate) struct Job {
     talk: Talk<Question, Answer, Result<RestOwned>>,
     check: JobCheck,
-    has_begun: bool,
+    due: Due,
+    wanted: Vec<WantedRecordingOwned>,
+    /// The recording that is being written.
+    feed: Option<Feed>,
+    /// Whether a recording was opened: no row comes after it.
+    has_opened: bool,
+    /// How much was done at the last rest.
+    done: Option<Ppm<u32>>,
+    /// The call of `take` that waits for a count of frames.
+    waiting: Option<Waker>,
+    place: Option<Taken>,
+}
+
+/// A call that waits for the job gets its answer: the job is no more.
+impl Drop for Job {
+    fn drop(&mut self) {
+        // the place is free before anybody hears of it
+        self.place = None;
+        self.waiting.take().into_iter().for_each(Waker::wake);
+    }
 }
 
 impl Job {
     pub(crate) fn new(reader: &dyn Reader, request: RequestOwned) -> Self {
         let size = request.file.size;
         let talk = Talk::new(|line| reader.read(request, Desk::new(size, line)));
-        Self { talk, check: JobCheck::new(size), has_begun: false }
+        Self {
+            talk,
+            check: JobCheck::new(size),
+            due: Due::Start,
+            wanted: Vec::new(),
+            feed: None,
+            has_opened: false,
+            done: None,
+            waiting: None,
+            place: None,
+        }
     }
 
     pub(crate) fn is_over(&self) -> bool {
         self.check.is_over()
     }
 
-    pub(crate) fn take(&mut self) -> Result<StepOwned> {
-        self.check.take()?;
-        if self.has_begun {
-            self.talk.answer(Answer::GoOn);
+    /// The host calls `take`. After `Next::Room` the count that the host saw may still be on its way.
+    pub(crate) fn poll_take(&mut self, cx: &mut Context<'_>) -> Poll<Result<StepOwned>> {
+        if let Some(feed) = &mut self.feed {
+            self.waiting = Some(cx.waker().clone());
+            ready!(feed.poll_taken(cx, &mut self.check))?;
+            self.waiting = None;
         }
-        self.has_begun = true;
+        Poll::Ready(self.take())
+    }
+
+    fn take(&mut self) -> Result<StepOwned> {
+        self.check.take()?;
+        match mem::replace(&mut self.due, Due::GoOn) {
+            Due::Start => {}
+            Due::GoOn => self.talk.answer(Answer::GoOn),
+            Due::Open(recording, _) => {
+                return Err(faulty(&format!("recording {recording} could not be defined")));
+            }
+            Due::Room => {
+                if self.feed.as_ref().is_some_and(Feed::is_over) {
+                    self.feed = None;
+                } else if let Some(step) = self.room()? {
+                    return self.answered(step);
+                }
+                self.talk.answer(Answer::GoOn);
+            }
+        }
         self.go()
     }
 
@@ -43,63 +156,184 @@ impl Job {
         self.go()
     }
 
-    pub(crate) fn read(&mut self, wanted: WantedOwned) -> Result<StepOwned> {
+    pub(crate) fn read(&mut self, wanted: WantedOwned, place: Option<Taken>) -> Result<StepOwned> {
         self.check.read(&wanted)?;
-        if !wanted.recordings.is_empty() {
-            return Err(failed("The module gives the tables of a file, and none of its recordings."));
-        }
-        self.talk.answer(Answer::Parts(wanted.parts));
+        self.place = place;
+        self.wanted.clone_from(&wanted.recordings);
+        self.talk.answer(Answer::Wanted(wanted));
         self.go()
     }
 
-    /// Lets the work go on to its next question. An answer that breaks the contract never leaves the module.
+    /// The host attaches `carrier` for the recording that was opened.
+    pub(crate) fn attach(&mut self, request: &AttachOwned, carrier: Box<dyn Carrier>) -> core::result::Result<(), FeedErrorOwned> {
+        let refused = |why: &str| FeedErrorOwned::Refused(why.to_owned());
+        request.check().map_err(|e| FeedErrorOwned::Bad(e.to_string()))?;
+        if !request.inputs.is_empty() || !request.go_on.is_empty() {
+            return Err(FeedErrorOwned::Bad(
+                "a reader takes no tracks, and gives a recording once, from its start".to_owned(),
+            ));
+        }
+        let Due::Open(recording, tracks) = &self.due else {
+            return Err(refused(NOTHING_OPEN));
+        };
+        let recording = *recording;
+        let found = self.check.found().and_then(|found| found.recordings.get(usize::from(recording)));
+        let said = found.cloned().ok_or_else(|| refused(NOTHING_OPEN))?;
+        let lanes = said.tracks.iter().map(|track| (track.def.number, tracks.get(&track.def.number).map(Track::lanes)));
+        let lanes = lanes.collect();
+        let told = |error: JobErrorOwned| FeedErrorOwned::Refused(error.with_sentences().to_string());
+        let feed = Feed::begin((recording, &said), tracks.clone(), request, carrier).map_err(told)?;
+        self.check.attached(request.number).map_err(|e| FeedErrorOwned::Bad(e.to_string()))?;
+        feed.defined(&said, &mut self.check).map_err(told)?;
+        self.feed = Some(feed);
+        self.talk.answer(Answer::Opened(lanes));
+        self.due = Due::Start;
+        Ok(())
+    }
+
+    /// The step that tells the host to take frames first. None where there is room for more.
+    fn room(&mut self) -> Result<Option<StepOwned>> {
+        let Some(feed) = &mut self.feed else { return Ok(None) };
+        let until = feed.send(&mut self.check)?;
+        Ok(until.map(|until| next(NextOwned::Room { until, done: self.done })))
+    }
+
+    /// Whether no recording is being written: only then may the work go on to something else.
+    fn has_finished(&self) -> Result<()> {
+        match &self.feed {
+            Some(feed) => Err(faulty(&format!("it leaves recording {} without `Recording::finish`", feed.recording()))),
+            None => Ok(()),
+        }
+    }
+
+    /// The tracks of the recording at `place` that are wanted.
+    fn tracks(&self, place: u16) -> Result<BTreeMap<TrackNum, Track>> {
+        let found = self.check.found().and_then(|found| found.recordings.get(usize::from(place)));
+        let wanted = self.wanted.iter().find(|wanted| wanted.recording == place);
+        let (Some(found), Some(wanted)) = (found, wanted) else {
+            return Err(faulty(&format!("it opens recording {place}, which nobody wants")));
+        };
+        let tracks = found.tracks.iter().filter(|track| wanted.tracks.contains(&track.def.number));
+        tracks.map(|track| Ok((track.def.number, Track::new(&track.def)?))).collect()
+    }
+
+    /// Lets the work go on to its next question that needs the host.
     fn go(&mut self) -> Result<StepOwned> {
-        let next = |next| StepOwned { block: None, next };
-        let step = match self.talk.go() {
-            Turn::Asked(Question::Bytes(ask)) => next(NextOwned::Give(ask)),
-            Turn::Asked(Question::Choose(mut found)) => {
-                shown(&mut found);
-                next(NextOwned::Choose(found))
+        loop {
+            let turn = self.talk.go();
+            if let Some(step) = self.turned(turn)? {
+                return self.answered(step);
             }
-            Turn::Asked(Question::Give(block)) => StepOwned { block: Some(block), next: NextOwned::Take { done: None } },
-            Turn::Asked(Question::Rest(done)) => next(NextOwned::Take { done }),
+            self.talk.answer(Answer::GoOn);
+        }
+    }
+
+    /// The step for where the work came to rest. None where it can go on at once.
+    fn turned(&mut self, turn: Turn<Question, Result<RestOwned>>) -> Result<Option<StepOwned>> {
+        let question = match turn {
+            Turn::Asked(question) => question,
             Turn::Done(end) => {
                 let mut rest = end?;
+                self.has_finished()?;
                 shown_texts(&mut rest.notes, &mut rest.left_out);
-                next(NextOwned::Done(rest))
+                return Ok(Some(next(NextOwned::Done(rest))));
             }
             Turn::Stuck => return Err(failed("The module is faulty: its work waits for something that is not the app.")),
         };
+        match question {
+            Question::Bytes(ask) => Ok(Some(next(NextOwned::Give(ask)))),
+            Question::Choose(mut found) => {
+                self.has_finished()?;
+                shown(&mut found);
+                Ok(Some(next(NextOwned::Choose(found))))
+            }
+            Question::Give(block) => {
+                self.has_finished()?;
+                if self.has_opened {
+                    return Err(faulty("it gives rows after a recording, and all rows come before the first one"));
+                }
+                Ok(Some(StepOwned { block: Some(block), next: NextOwned::Take { done: None } }))
+            }
+            Question::Rest(done) => self.rest(done),
+            Question::Open(recording) => self.open(recording).map(Some),
+            Question::Write(track, what) => self.write(track, what),
+            Question::Finish => self.finish(),
+        }
+    }
+
+    fn open(&mut self, recording: u16) -> Result<StepOwned> {
+        self.has_finished()?;
+        let tracks = self.tracks(recording)?;
+        self.has_opened = true;
+        self.due = Due::Open(recording, tracks);
+        Ok(next(NextOwned::Open { recording }))
+    }
+
+    fn write(&mut self, track: TrackNum, what: Written) -> Result<Option<StepOwned>> {
+        let feed = self.feed.as_mut().ok_or_else(no_recording)?;
+        feed.write(track, what, &mut self.check)?;
+        if feed.is_due() { self.room() } else { Ok(None) }
+    }
+
+    fn finish(&mut self) -> Result<Option<StepOwned>> {
+        self.feed.as_mut().ok_or_else(no_recording)?.finish(&mut self.check)?;
+        self.room()
+    }
+
+    /// The step where the work rests. What was written goes out, so that the app sees how far the work is.
+    fn rest(&mut self, done: Option<Ppm<u32>>) -> Result<Option<StepOwned>> {
+        self.done = done;
+        if let Some(step) = self.room()? {
+            return Ok(Some(step));
+        }
+        if let Some(feed) = &self.feed {
+            feed.count(&mut self.check)?;
+        }
+        Ok(Some(next(NextOwned::Take { done })))
+    }
+
+    /// Checks `step`. An answer that breaks the contract never leaves the module.
+    fn answered(&mut self, step: StepOwned) -> Result<StepOwned> {
+        match step.next {
+            NextOwned::Room { .. } => self.due = Due::Room,
+            NextOwned::Take { .. } => self.due = Due::GoOn,
+            _ => {}
+        }
         self.check.step(&step).map_err(fault)?;
         Ok(step)
     }
 }
 
+/// Why an attach is refused that no recording waits for.
+const NOTHING_OPEN: &str = "no recording waits for a feed";
+
+fn no_recording() -> JobErrorOwned {
+    faulty("it writes without a recording")
+}
+
+fn next(next: NextOwned) -> StepOwned {
+    StepOwned { block: None, next }
+}
+
 /// What is told where the author's own code is about to break the contract.
-fn fault(breach: ReadBreach) -> JobErrorOwned {
+pub(crate) fn fault(breach: ReadBreach) -> JobErrorOwned {
     match breach {
         ReadBreach::Table(breach) => own_fault(breach),
-        other => failed(format!("The module is faulty: {other}.")),
+        other => faulty(&other.to_string()),
     }
 }
 
 /// Makes the texts of `found` fit to be shown: they come from the file.
 fn shown(found: &mut FoundOwned) {
     found.parts.iter_mut().for_each(shown_part);
+    found.recordings.iter_mut().for_each(shown_recording);
     shown_texts(&mut found.notes, &mut found.left_out);
 }
 
 /// The names, units and conditions of a part. One that fits stays as the file has it; a blank name stays blank.
 fn shown_part(part: &mut PartOwned) {
     fit_name(&mut part.name);
-    for condition in &mut part.conditions {
-        fit_name(&mut condition.name);
-        match &mut condition.value {
-            ConditionValueOwned::Text(text) if !is_text(text, SENTENCE_MAX) => *text = sentence(text),
-            ConditionValueOwned::Number { unit, .. } => fit_name(unit),
-            _ => {}
-        }
-    }
+    shown_conditions(&mut part.conditions);
     match &mut part.shape {
         PartShapeOwned::Table { columns, .. } => {
             for column in columns {
@@ -119,6 +353,41 @@ fn shown_part(part: &mut PartOwned) {
             fit_name(&mut cells.unit);
         }
         PartShapeOwned::Unknown(_) => {}
+    }
+}
+
+/// The texts of a recording. Those of its tracks stay as they are where they can be shown: they tell one track from another.
+fn shown_recording(recording: &mut RecordingOwned) {
+    fit_name(&mut recording.name);
+    shown_conditions(&mut recording.conditions);
+    if let Some(StartOwned::Local { zone, .. }) = &mut recording.start {
+        // a blank zone says nothing
+        zone.iter_mut().for_each(fit_name);
+        *zone = zone.take().filter(|zone| !zone.is_empty());
+    }
+    for found in &mut recording.clocks {
+        fit_name(&mut found.clock.label);
+    }
+    for track in &mut recording.tracks {
+        fit_name(&mut track.def.label);
+        for dimension in &mut track.def.dimensions {
+            for text in [&mut dimension.name, &mut dimension.value] {
+                if text.contains(misleads) {
+                    *text = text.replace(misleads, " ");
+                }
+            }
+        }
+    }
+}
+
+fn shown_conditions(conditions: &mut [ConditionOwned]) {
+    for condition in conditions {
+        fit_name(&mut condition.name);
+        match &mut condition.value {
+            ConditionValueOwned::Text(text) if !is_text(text, SENTENCE_MAX) => *text = sentence(text),
+            ConditionValueOwned::Number { unit, .. } => fit_name(unit),
+            _ => {}
+        }
     }
 }
 

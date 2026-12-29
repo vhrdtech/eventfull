@@ -72,6 +72,21 @@ impl<C: Carrier> FeedWriter<C> {
         &mut self.carrier
     }
 
+    /// The frames given to the carrier. With [taken](Self::taken) it says how many are on the way.
+    pub const fn sent(&self) -> u64 {
+        self.sender.sent()
+    }
+
+    /// The frames that the other side took out of the carrier.
+    pub fn taken(&self) -> u64 {
+        self.carrier.taken()
+    }
+
+    /// Whether the last frame was given to the carrier: [poll_finish](Self::poll_finish) waits only for it to be taken.
+    pub const fn has_finished(&self) -> bool {
+        self.sender.has_finished()
+    }
+
     /// Goes on over `carrier` from the positions the other side gave. A track not named starts at its first item, which
     /// only goes while that is still kept.
     pub fn resume(&mut self, carrier: C, begin: &Begin) -> Result<(), WriteError> {

@@ -2939,10 +2939,13 @@ version = "0.132.0"
 dependencies = [
  "eventfull_module_api",
  "eventfull_table_api",
+ "eventfull_time",
  "exact_units",
  "futures-lite",
  "shrink_wrap",
  "wire_weaver",
+ "ww_self",
+ "ww_tape",
  "ww_version",
 ]
 
@@ -3047,7 +3050,6 @@ dependencies = [
  "shrink_wrap",
  "ww_self",
  "ww_tape",
- "ww_version",
 ]
 
 [[package]]
@@ -3338,14 +3340,17 @@ dependencies = [
 name = "eventfull_reader_module"
 version = "0.132.0"
 dependencies = [
+ "eventfull_feed",
  "eventfull_feed_api",
  "eventfull_module_api",
  "eventfull_module_kit",
  "eventfull_reader_api",
  "eventfull_table_api",
+ "eventfull_time",
  "exact_units",
  "shrink_wrap",
  "wire_weaver",
+ "ww_tape",
 ]
 
 [[package]]
@@ -3739,6 +3744,7 @@ dependencies = [
  "eventfull_feed_api",
  "eventfull_module",
  "eventfull_module_api",
+ "eventfull_module_kit",
  "eventfull_reader_api",
  "eventfull_reader_module",
  "eventfull_step_api",
@@ -3774,6 +3780,8 @@ dependencies = [
  "eventfull_curve",
  "eventfull_dataset",
  "eventfull_dataset_blocks",
+ "eventfull_feed",
+ "eventfull_feed_api",
  "eventfull_module_host",
  "eventfull_program_testkit",
  "eventfull_reader_module",
@@ -3782,11 +3790,14 @@ dependencies = [
  "eventfull_table_host",
  "eventfull_table_program",
  "eventfull_table_testkit",
+ "eventfull_time",
  "exact_units",
  "futures-lite",
  "shrink_wrap",
  "wire_weaver",
  "ww_api",
+ "ww_tape",
+ "ww_version",
 ]
 
 [[package]]

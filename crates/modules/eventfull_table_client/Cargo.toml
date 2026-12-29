@@ -21,7 +21,7 @@ eventfull_table_api = { workspace = true, features = ["std"] }
 wire_weaver = { workspace = true, features = ["std"] }
 wire_weaver_client = { workspace = true, features = ["byte_stream"] }
 
-# only the code that `client!` generates names them, and that code is not in the sources; without any of them it does not compile
+# only the code that `client!` and `feed_client!` generate names them, and that code is not in the sources; without any of them it does not compile
 [package.metadata.cargo-machete]
 ignored = ["eventfull_feed_api", "eventfull_module_api", "eventfull_module_host", "wire_weaver_client"]
 

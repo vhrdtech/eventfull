@@ -17,6 +17,7 @@ eventfull_module_client::client! {
 
 type Answer<T> = Result<T, CallError<JobErrorOwned>>;
 
+/// The feed is no part of it: [ReaderProgram::attach] opens the four streams it needs.
 impl ReaderModule for ReaderProgram {
     type Module<'a> = Level<'a, ReaderClient>;
     type Feed<'a> = <ReaderClient as ReaderModule>::Feed<'a>;
@@ -52,4 +53,9 @@ impl ReaderModule for ReaderProgram {
     async fn cancel(&self, cx: &CallContext, job: JobId) -> Result<(), Error> {
         self.0.call("cancel", ReaderModule::cancel(self.0.client(), cx, job)).await
     }
+}
+
+eventfull_module_client::feed_client! {
+    trait: ReaderModule,
+    program: ReaderProgram,
 }

@@ -19,20 +19,29 @@ eventfull_program_testkit = { workspace = true }
 eventfull_reader_module = { workspace = true }
 eventfull_step_module = { workspace = true }
 eventfull_table_program = { workspace = true }
+eventfull_time = { workspace = true, features = ["std"] }
+exact_units = { workspace = true, features = ["std", "information"] }
 shrink_wrap = { workspace = true, features = ["std"] }
 wire_weaver = { workspace = true, features = ["std"] }
 ww_api = { workspace = true, features = ["std"] }
+ww_tape = { workspace = true, features = ["std"] }
+ww_version = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 eventfull_curve = { workspace = true }
 eventfull_dataset = { workspace = true }
 eventfull_dataset_blocks = { workspace = true }
+eventfull_feed = { workspace = true, features = ["fakes"] }
+eventfull_feed_api = { workspace = true, features = ["std"] }
 eventfull_module_host = { workspace = true }
 eventfull_table_client = { workspace = true }
 eventfull_table_host = { workspace = true }
 eventfull_table_testkit = { workspace = true }
-exact_units = { workspace = true, features = ["std", "information"] }
 futures-lite = { workspace = true }
+
+# only the code that `items!` generates names it, and that code is not in the sources
+[package.metadata.cargo-machete]
+ignored = ["ww_version"]
 
 [lints]
 workspace = true

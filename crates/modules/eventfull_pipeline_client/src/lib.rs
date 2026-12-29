@@ -1,10 +1,8 @@
 //! A pipeline module that is a program of its own (MOD-19).
 #![forbid(unsafe_code)]
 
-use eventfull_feed_api::{AttachOwned, AttachedOwned};
 use eventfull_module_api::GroupValueOwned;
 use eventfull_module_client::Level;
-use eventfull_module_host::feed::{AttachError, HostCarrier, Links, attach};
 use eventfull_pipeline_api::{
     CONTRACT, PipelineErrorOwned, PipelineModule, PipelinesOwned, PlanOwned, RequestOwned, StatusOwned, Switched,
 };
@@ -60,23 +58,7 @@ impl PipelineModule for PipelineProgram {
     }
 }
 
-impl PipelineProgram {
-    /// Attaches the feed of the job that was started: the module's answer, and this end of the link.
-    ///
-    /// # Errors
-    ///
-    /// The module refuses, its answer breaks the contract, or the link fails.
-    pub async fn attach(&self, cx: &CallContext, request: AttachOwned) -> Result<(AttachedOwned, HostCarrier), AttachError> {
-        let level = PipelineModule::feed(self.0.client());
-        let attached = async {
-            let links = Links {
-                input: level.input().await.map_err(Error::from)?,
-                output: level.output(),
-                output_taken: level.output_taken().await.map_err(Error::from)?,
-                input_taken: level.input_taken(),
-            };
-            attach(&level, cx, request, links).await
-        };
-        self.0.call("attach", Box::pin(attached)).await
-    }
+eventfull_module_client::feed_client! {
+    trait: PipelineModule,
+    program: PipelineProgram,
 }

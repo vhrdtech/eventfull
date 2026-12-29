@@ -156,6 +156,16 @@ impl<S: Source> Sender<S> {
         &self.source
     }
 
+    /// The frames given to the carrier since [begin](Self::begin).
+    pub const fn sent(&self) -> u64 {
+        self.sent
+    }
+
+    /// Whether the last frame, [FrameOwned::Finish], was given to the carrier.
+    pub const fn has_finished(&self) -> bool {
+        matches!(self.stage, Stage::Finished | Stage::Done)
+    }
+
     /// The source, to give it more. What it gets after it ended its feed is not sent before the next
     /// [begin](Self::begin).
     pub(crate) fn source_mut(&mut self) -> &mut S {

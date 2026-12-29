@@ -36,6 +36,25 @@ pub trait Carrier: Send {
     fn taken(&self) -> u64;
 }
 
+/// For an end whose kind is known only while the program runs.
+impl<C: Carrier + ?Sized> Carrier for Box<C> {
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Broken>> {
+        (**self).poll_ready(cx)
+    }
+
+    fn send(&mut self, frame: FrameOwned) -> Result<(), Broken> {
+        (**self).send(frame)
+    }
+
+    fn poll_receive(&mut self, cx: &mut Context<'_>) -> Poll<Result<FrameOwned, Broken>> {
+        (**self).poll_receive(cx)
+    }
+
+    fn taken(&self) -> u64 {
+        (**self).taken()
+    }
+}
+
 /// The link is gone.
 #[derive(Debug, Default)]
 pub struct Broken {

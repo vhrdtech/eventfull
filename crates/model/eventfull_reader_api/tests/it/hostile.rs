@@ -94,7 +94,7 @@ impl ReaderModule for Hostile {
     }
 
     fn feed(&self) -> NoFeed {
-        NoFeed
+        NoFeed::default()
     }
 
     async fn recognise(&self, _: &CallContext, _: FileHeadOwned) -> Answer<RecognisedOwned> {

@@ -1,6 +1,9 @@
 //! Readers served as the contract.
 
-use eventfull_feed_api::NoFeed;
+use core::future::poll_fn;
+
+use eventfull_feed::Carrier;
+use eventfull_feed_api::{AttachOwned, AttachedOwned, FeedErrorOwned, Limits, NoFeed};
 use eventfull_module_api::{NeedsOwned, PermissionKindOwned, ShapeOwned};
 use eventfull_module_kit::{About, Answer, Describes, Group, Jobs, Level, Result, answer};
 use eventfull_reader_api::{
@@ -11,15 +14,21 @@ use wire_weaver::CallContext;
 use wire_weaver::call::Error;
 
 use crate::Reader;
-use crate::job::Job;
+use crate::job::{Job, Place};
 
 /// The readers of a module, served as the contract.
 ///
-/// An app calls it as it is. Every call answers at once, so the futures never wait: the work of a reader runs inside the call.
+/// An app calls it as it is. The work of a reader runs inside the calls, and none of them waits for more than the app: a
+/// `take` after `Next::Room` waits until the count of the frames taken has arrived.
+///
+/// At `Next::Open` an app gives it a carrier by [attach](Self::attach): inside an app there is no link whose streams
+/// the [feed](ReaderModule::feed) of the contract could open. One job at a time reads recordings; another one gets `Busy` at `read`.
 pub struct Module {
     about: About,
     readers: Vec<Box<dyn Reader>>,
     jobs: Jobs<Job>,
+    /// Which of them reads recordings.
+    place: Place,
 }
 
 impl Module {
@@ -29,6 +38,7 @@ impl Module {
             about: About::new(id, label, version, licence),
             readers: Vec::new(),
             jobs: Jobs::default(),
+            place: Place::default(),
         }
     }
 
@@ -74,6 +84,22 @@ impl Module {
         self.about.shape(&CONTRACT, &self.readers(), [], |_| None)
     }
 
+    /// Attaches the feed for the recording that a job named by `Next::Open`: the module writes it into `carrier`.
+    ///
+    /// The host reads the other end, a queue in memory or a link. Both ends may be on one thread: the module never waits for
+    /// a frame to be taken inside a call but answers `Next::Room`. A carrier that breaks ends the job.
+    ///
+    /// # Errors
+    ///
+    /// No recording waits for a feed, or the request has inputs, goes on somewhere or is not above the one before.
+    pub fn attach(&self, request: &AttachOwned, carrier: Box<dyn Carrier>) -> core::result::Result<AttachedOwned, FeedErrorOwned> {
+        let none = || FeedErrorOwned::Refused("no recording waits for a feed".to_owned());
+        let job = self.place.job().ok_or_else(none)?;
+        let attached = self.jobs.step(job.0, |job| (job.attach(request, carrier), true));
+        attached.ok_or_else(none)??;
+        Ok(AttachedOwned { go_on: Vec::new(), limits: Limits::DEFAULT })
+    }
+
     fn guesses(&self, file: &FileHeadOwned) -> Result<RecognisedOwned> {
         file.check()?;
         let guesses = (0_u16..).zip(&self.readers).filter_map(|(n, reader)| {
@@ -104,7 +130,7 @@ impl ReaderModule for Module {
     }
 
     fn feed(&self) -> NoFeed {
-        NoFeed
+        NoFeed::new("a module inside the app takes its feed by `Module::attach`")
     }
 
     async fn recognise(&self, _: &CallContext, head: FileHeadOwned) -> Answer<RecognisedOwned> {
@@ -121,7 +147,7 @@ impl ReaderModule for Module {
     }
 
     async fn take(&self, _: &CallContext, job: JobId) -> Answer<StepOwned> {
-        self.jobs.go_on(job, Job::take, Job::is_over)
+        poll_fn(|cx| self.jobs.poll_on(job, |job| job.poll_take(cx), Job::is_over)).await
     }
 
     async fn give(&self, _: &CallContext, job: JobId, bytes: Vec<u8>) -> Answer<StepOwned> {
@@ -129,7 +155,15 @@ impl ReaderModule for Module {
     }
 
     async fn read(&self, _: &CallContext, job: JobId, wanted: WantedOwned) -> Answer<StepOwned> {
-        self.jobs.go_on(job, |job| job.read(wanted), Job::is_over)
+        let read = |running: &mut Job| {
+            let place = if wanted.recordings.is_empty() {
+                None
+            } else {
+                Some(self.place.take(job)?)
+            };
+            running.read(wanted, place)
+        };
+        self.jobs.go_on(job, read, Job::is_over)
     }
 
     async fn cancel(&self, _: &CallContext, job: JobId) -> core::result::Result<(), Error> {

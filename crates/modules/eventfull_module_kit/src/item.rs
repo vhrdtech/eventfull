@@ -1,5 +1,8 @@
-//! Types that are items of a track.
+//! Types that are items of a track, and where an item lies in time.
 
+use core::ops::Range;
+
+use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
 use ww_self::{TypeLocationOwned, TypeOwned};
 use ww_tape::{FullVersionOwned, TypeRefOwned};
@@ -9,6 +12,27 @@ use ww_version::{VersionOwned, WireVersion};
 pub trait Item: SerializeShrinkWrapOwned + DeserializeShrinkWrapOwned + 'static {
     /// Which type it is, and its definition.
     fn ty() -> ItemType;
+}
+
+/// Where an item lies in time: a tick, or `start..end`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct When {
+    /// Where it starts.
+    pub start: Tick,
+    /// Where it ends.
+    pub end: Tick,
+}
+
+impl From<Tick> for When {
+    fn from(at: Tick) -> Self {
+        Self { start: at, end: at }
+    }
+}
+
+impl From<Range<Tick>> for When {
+    fn from(range: Range<Tick>) -> Self {
+        Self { start: range.start, end: range.end }
+    }
 }
 
 /// The name and the definition of an item type.

@@ -14,6 +14,8 @@
 //! All calls share one thread. That is enough: a job is many short calls, and a work rests between them.
 #![forbid(unsafe_code)]
 
+mod service;
+
 use std::io::Write as _;
 use std::process::ExitCode;
 
@@ -33,7 +35,7 @@ mod steps {
     pub(crate) use served::run;
 }
 
-/// Serves readers.
+/// Serves readers, whose recordings go through the feed.
 mod readers {
     eventfull_module::serve! {
         contract: eventfull_reader_api :: ReaderModuleApi,
@@ -41,7 +43,7 @@ mod readers {
         local: "eventfull_reader_api::ReaderModule",
         id: eventfull_reader_api::READER_MODULE_API_FULL_GID,
         wire: eventfull_reader_api::READER_MODULE_API_WIRE_VERSION,
-        module: eventfull_reader_module::Module,
+        module: crate::service::Service,
     }
 
     pub(crate) use served::run;
@@ -61,7 +63,7 @@ pub fn run_steps(module: eventfull_step_module::Module) -> ExitCode {
 /// Runs the program with the readers of `module`, as [run_steps] does with steps.
 pub fn run_readers(module: eventfull_reader_module::Module) -> ExitCode {
     let shape = module.shape();
-    run(shape, |shape| readers::run(module, shape))
+    run(shape, |shape| readers::run(service::Service::new(module), shape))
 }
 
 fn run(shape: Result<ShapeOwned, shrink_wrap::Error>, serve: impl FnOnce(&ShapeOwned) -> ExitCode) -> ExitCode {

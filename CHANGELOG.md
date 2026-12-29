@@ -17,7 +17,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `StoreFiles::bring_grown` waits for a file's listed bytes; by default it does nothing (CORE-260).
 - `eventfull_reader_api`: recordings in `Found`, their tracks over a block feed, `Next::Open` and `Next::Room` (DATA-10).
 - `JobCheck` follows a reader's calls and the frames of its feed, on either side (DATA-10).
-- `NoFeed` in `eventfull_feed_api`: the feed of a module that has none (DATA-10).
+- `NoFeed` in `eventfull_feed_api`: the feed of a module that has none, with the sentence it refuses by (DATA-10).
+- `eventfull_reader_module`: `Desk::open` gives a `Recording`, which takes samples, items and gaps of any size (DATA-10).
+- `Module::attach` of `eventfull_reader_module` takes any carrier for a recording's feed; one job at a time reads recordings (DATA-10).
+- A reader's small reads in a row are read ahead, so they cost few calls of the app (DATA-10).
+- `ReaderProgram::attach` and `run_readers` carry the feed of recordings between an app and a program (DATA-10).
+- `feed_client!` in `eventfull_module_client` gives a program of any contract with a feed its `attach` (DATA-10).
+- `Item`, `items!` and `When` are in `eventfull_module_kit`, for readers too; `eventfull_pipeline` gives them on (DATA-10).
+- `FeedWriter::sent`, `taken` and `has_finished`, and `Carrier` for a boxed carrier (DATA-10).
+- `FoundClockOwned::definition` and `defined_clock`: a recording's clock as its feed defines it, and back (DATA-10).
 - `Shower::check` tells whether bytes are one whole item of its type (DATA-10).
 - `ShowPuts` shows and hides puts and edits items and paths as one entry and one step of undo (CORE-259).
 - `Store::prepare_put` puts a run without showing it; `Store::never_shown` finds runs an import cut off left behind (CORE-259).
@@ -372,6 +380,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `Found` gains `recordings`: a literal of `FoundOwned` needs `..FoundOwned::default()` (DATA-10).
 - **Breaking:** `Rest` gains `short`: a literal of `RestOwned` needs `..RestOwned::default()` (DATA-10).
 - **Breaking:** `Next` gains `Open` and `Room`: an exhaustive match must name them (DATA-10).
+- **Breaking:** `Desk::choose` gives `WantedOwned`: a reader of tables goes through its `parts` (DATA-10).
 - **Breaking:** `Bundle`, `BUNDLES_MAX` and `BUNDLES_BYTES_MAX` move from `eventfull_pipeline_api` to `eventfull_feed_api` (DATA-10).
 - Breaking: `PacketItem::bytes` is a `HeldBytes`, over a mapped file or memory; it derefs to the bytes as before (TL-384).
 - A closed run lists its tracks in the order they were added; those in stream files came last (CORE-257).

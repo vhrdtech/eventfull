@@ -341,7 +341,7 @@ A module that needs more than the app gives, such as more memory, asks for it in
 
 ## Write a reader
 
-A reader turns the file of another program into tables. It never opens the file: it asks the app for bytes at an offset. The example reads a format made up for this guide, a temperature log:
+A reader turns the file of another program into tables and recordings. It never opens the file: it asks the app for bytes at an offset. The example reads a format made up for this guide, a temperature log:
 
 ```text
 TLOG 1
@@ -458,7 +458,7 @@ impl Reader for Thermolog {
 
 ### Read the file
 
-The work asks for bytes, says what the file holds, and then gives rows. `desk.all` takes a small file whole; for a large one, use `desk.bytes` and read it in pieces. `choose` says what the file holds, once, before any row is given.
+The work asks for bytes, says what the file holds, and then gives rows. `desk.all` takes a small file whole; for a large one, use `desk.bytes` and read it in pieces. `choose` says what the file holds, once, before any row is given, and gives what the person wants of it: `parts` for tables and `recordings`. This reader has one table, so it need not look. Many small reads in a row cost few calls: the kit reads ahead.
 
 <!-- whole: crates/fixtures/eventfull_example_reader/src/lib.rs -->
 ```rust
@@ -634,9 +634,89 @@ fn wrong(number: u64, what: &str) -> eventfull_reader_module::tables::JobErrorOw
 }
 ```
 
+### Read a recording
+
+A **recording** is tracks of samples or items over a clock, such as a sound file or a capture of a bus. It goes into the project as a run. Say it in `recordings` of what the file holds, with its clocks, its tracks, and the definitions of its item types. Items are types of your crate, as for a pipeline: see [Define the items](#define-the-items). The code of this section is from a reader of takes, a format made up for tests.
+
+<!-- from: crates/fixtures/eventfull_table_trial/src/takes.rs -->
+```rust
+    Ok(RecordingOwned {
+        name: format!("Take {n}"),
+        conditions: vec![],
+        start: None,
+        about: None,
+        clocks: vec![FoundClockOwned { number: ClockNum::new(1), clock }],
+        bundles: vec![definition::<Note>()],
+        tracks: vec![
+            FoundTrackOwned { def: sound, amount: Some(Amount::Stated(samples)) },
+            FoundTrackOwned { def: notes, amount: None },
+        ],
+    })
+```
+
+`Amount::Stated` is a number that the file itself says. The reader then gives exactly as many, lost ones included, or says in `short` why there are fewer. Take `Amount::About` for a guess, and `None` where nothing is known.
+
+Tables come first, then the recordings in the order of `wanted`. Finish each one:
+
+<!-- from: crates/fixtures/eventfull_table_trial/src/takes.rs -->
+```rust
+            for recording in &wanted.recordings {
+                let take = takes.get(usize::from(recording.recording));
+                let take = take.ok_or_else(|| unfit(Place::All, "The take is not there."))?;
+                let mut out = desk.open(recording).await?;
+                write(&mut out, take, batch).await?;
+                out.finish().await?;
+            }
+```
+
+Write samples and items as they come out of the file, in pieces of any size, and the tracks in any turns:
+
+<!-- from: crates/fixtures/eventfull_table_trial/src/takes.rs -->
+```rust
+/// Writes the pieces of a take as they lie in the file.
+async fn write(out: &mut Recording<'_>, take: &Pieces, batch: u64) -> ReadResult<()> {
+    let mut at = take.at;
+    while at < take.end {
+        let head = out.bytes(at, PIECE_LEN).await?;
+        let (letter, number) = head.split_first_chunk().map_or((0, 0), |([letter], number)| (*letter, four(number)));
+        at += PIECE_LEN;
+        match letter {
+            b'S' => {
+                let sample = take.channels * 2;
+                for from in (0..number).step_by(usize::try_from(batch).unwrap_or(usize::MAX)) {
+                    let bytes = out.bytes(at + from * sample, (number - from).min(batch) * sample).await?;
+                    let values: Vec<i16> = bytes.as_chunks().0.iter().map(|two| i16::from_le_bytes(*two)).collect();
+                    out.samples(SOUND, &values).await?;
+                }
+                at += number * sample;
+            }
+            b'L' => out.gap(SOUND, number).await?,
+            b'M' => out.gap(NOTES, number).await?,
+            b'N' => {
+                let time = out.bytes(at, 8).await?;
+                let time = Tick(i64::from_le_bytes(time.first_chunk().copied().unwrap_or_default()));
+                let value = u32::try_from(number).unwrap_or(u32::MAX);
+                out.items(NOTES, &[(time, Note { value })]).await?;
+                at += 8;
+            }
+            _ => return Err(unfit(Place::All, format!("The file is damaged at byte {at}."))),
+        }
+    }
+    Ok(())
+}
+```
+
+- **Bytes come from `out.bytes`** while a recording is open. It is the same as `desk.bytes`.
+- **Say what is lost with `gap`.** The samples after it keep their time, so you never compute one. Items of an unknown number are no gap: name them in `left_out`.
+- **`start_samples` sets a time.** Use it for a track that does not start at tick 0, or for a pause that the file tells the length of.
+- **What nobody wants is dropped.** Ask `out.wants(track)` first where a track costs work to decode.
+- **You never wait for room.** The kit rests while the app is busy. A decoder that works long without writing calls `out.rest`.
+
+One job at a time reads recordings. A write that is wrong ends the job with a sentence that names the track and the item.
+
 ### Test a reader
 
-`check_readers` needs one sample file for each reader. It cuts the file short, damages its bytes, and stops the reader at every call. A reader that panics or gives more rows than fit in memory fails the test. Make your sample files in the test, and never use a file that belongs to someone else.
+`check_readers` needs one sample file for each reader. It cuts the file short, damages its bytes, and stops the reader at every call. A reader that panics or gives more rows than fit in memory fails the test. Make your sample files in the test, and never use a file that belongs to someone else. `check_readers` reads tables only.
 
 <!-- from: crates/fixtures/eventfull_example_reader/tests/it/reader.rs -->
 ```rust
@@ -1382,6 +1462,7 @@ The app refuses a module that goes past a limit. The main ones are these.
 | Circles in a chart | 4,000 |
 | Jobs of steps, readers, or charts that run at once | 16 |
 | Jobs of pipelines that run at once in one program | 1 |
+| Jobs of readers that read recordings at once in one module | 1 |
 | Steps, readers, charts, or pipelines in one module | 64 |
 | The text of `about` | 300 bytes |
 | A name of a column, table, or condition | 255 bytes |
