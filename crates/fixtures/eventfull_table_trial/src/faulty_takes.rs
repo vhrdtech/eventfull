@@ -1,11 +1,11 @@
 //! Works of authors who write a recording wrong.
 
-use crate::takes::{NOTES, Note, SOUND, recording, table};
 use eventfull_reader_module::api::{
     FileHeadOwned, FoundOwned, FoundTrackOwned, ReaderInfoOwned, RequestOwned, RestOwned, Sure, WantedRecordingOwned,
 };
 use eventfull_reader_module::tables::{CellsOwned, ValuesOwned};
 use eventfull_reader_module::{Desk, EventItems, Module, Reader, Recording, Result as ReadResult, Work, failed, items};
+use eventfull_takes_trial::{NOTES, Note, SOUND, recording, table};
 use eventfull_time::Tick;
 use exact_units::Nanos;
 use shrink_wrap::prelude::*;

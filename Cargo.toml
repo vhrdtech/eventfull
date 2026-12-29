@@ -114,6 +114,7 @@ eventfull_table_client = { path = "crates/modules/eventfull_table_client" }
 eventfull_table_host = { path = "crates/modules/eventfull_table_host" }
 eventfull_table_program = { path = "crates/modules/eventfull_table_program" }
 eventfull_table_testkit = { path = "crates/fixtures/eventfull_table_testkit" }
+eventfull_takes_trial = { path = "crates/fixtures/eventfull_takes_trial" }
 eventfull_testalloc = { path = "crates/fixtures/eventfull_testalloc" }
 eventfull_testfork = { path = "crates/fixtures/eventfull_testfork" }
 eventfull_time = { path = "crates/model/eventfull_time" }

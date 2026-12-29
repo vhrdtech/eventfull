@@ -638,7 +638,7 @@ fn wrong(number: u64, what: &str) -> eventfull_reader_module::tables::JobErrorOw
 
 A **recording** is tracks of samples or items over a clock, such as a sound file or a capture of a bus. It goes into the project as a run. Say it in `recordings` of what the file holds, with its clocks, its tracks, and the definitions of its item types. Items are types of your crate, as for a pipeline: see [Define the items](#define-the-items). They are saved in the project, so set the wire version of the crate to `w1.0` or later. A project takes no items of a `w0` version, and the import fails. The code of this section is from a reader of takes, a format made up for tests.
 
-<!-- from: crates/fixtures/eventfull_table_trial/src/takes.rs -->
+<!-- from: crates/fixtures/eventfull_takes_trial/src/takes.rs -->
 ```rust
     Ok(RecordingOwned {
         name: format!("Take {n}"),
@@ -658,7 +658,7 @@ A **recording** is tracks of samples or items over a clock, such as a sound file
 
 Tables come first, then the recordings in the order of `wanted`. Finish each one:
 
-<!-- from: crates/fixtures/eventfull_table_trial/src/takes.rs -->
+<!-- from: crates/fixtures/eventfull_takes_trial/src/takes.rs -->
 ```rust
             for recording in &wanted.recordings {
                 let take = takes.get(usize::from(recording.recording));
@@ -680,7 +680,7 @@ Tables come first, then the recordings in the order of `wanted`. Finish each one
 
 Write samples and items as they come out of the file, in pieces of any size, and the tracks in any turns:
 
-<!-- from: crates/fixtures/eventfull_table_trial/src/takes.rs -->
+<!-- from: crates/fixtures/eventfull_takes_trial/src/takes.rs -->
 ```rust
 /// Writes the pieces of a take as they lie in the file, up to where it is cut short. The number of its samples.
 async fn write(out: &mut Recording<'_>, take: &Pieces, batch: u64) -> ReadResult<u64> {

@@ -3813,6 +3813,7 @@ dependencies = [
  "eventfull_table_host",
  "eventfull_table_program",
  "eventfull_table_testkit",
+ "eventfull_takes_trial",
  "eventfull_time",
  "exact_units",
  "futures-lite",
@@ -3826,6 +3827,18 @@ dependencies = [
  "ww_stream",
  "ww_tape",
  "ww_version",
+]
+
+[[package]]
+name = "eventfull_takes_trial"
+version = "0.132.0"
+dependencies = [
+ "eventfull_reader_module",
+ "eventfull_time",
+ "exact_units",
+ "shrink_wrap",
+ "ww_api",
+ "ww_tape",
 ]
 
 [[package]]

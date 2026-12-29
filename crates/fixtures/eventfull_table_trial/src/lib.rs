@@ -8,8 +8,8 @@ mod lying_takes;
 mod readers;
 mod settings;
 mod steps;
-mod takes;
 
+pub use eventfull_takes_trial::{NOTES, Note, Piece, SOUND, Take, TakesSettings, takes, takes_file};
 pub use faulty::{faulty_readers, faulty_steps};
 pub use faulty_takes::{TakeFault, faulty_takes};
 pub use lying::{Lie, LyingReaders, LyingSteps};
@@ -17,4 +17,3 @@ pub use lying_takes::{LyingTakes, TakeLie};
 pub use readers::{counts_file, readers};
 pub use settings::{CountsSettings, Order, ScaleSettings};
 pub use steps::steps;
-pub use takes::{NOTES, Note, Piece, SOUND, Take, TakesSettings, takes, takes_file};
