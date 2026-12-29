@@ -8,6 +8,8 @@ it says is checked, and nothing runs that the person did not allow.
 - `start` confines an allowed module, starts it without an environment and connects the contract's client.
 - `Grants` holds what the person granted: memory, temporary files, the GPU, the network. All is off at first.
 - `Running` limits each call, shows the reports of a long one, and ends the module with everything it started.
+- `over` takes a process of the app's own program that the app started and confined itself (`OwnProcess`, `OwnEnd`). It asks no allow list, so
+  it is never for a module of others.
 - `GroupModel` merges the settings of a group over its layers, by the model the module gives.
 
 An app calls `relay_main` first of all in its `main` for one hidden subcommand: its own program confines itself and then

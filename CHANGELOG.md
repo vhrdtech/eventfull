@@ -14,6 +14,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `ReaderProgram::over` takes a process of the app's own program that the app started and confined itself (MOD-28).
+- `OwnProcess`, `OwnEnd` and `over` in `eventfull_module_host`, `Program::over` in `eventfull_module_client` (MOD-28).
+- `Ended::told` and `EndReason::OtherOwnShape`: how an app's own process ended, and that it is of another version (MOD-28).
 - `StoreFiles::bring_grown` waits for a file's listed bytes; by default it does nothing (CORE-260).
 - `eventfull_reader_api`: recordings in `Found`, their tracks over a block feed, `Next::Open` and `Next::Room` (DATA-10).
 - `JobCheck` follows a reader's calls and the frames of its feed, on either side (DATA-10).

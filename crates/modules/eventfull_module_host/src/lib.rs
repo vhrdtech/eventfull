@@ -9,6 +9,9 @@
 //! 3. [start] asks that itself, [confines](Confinement) the module and connects the contract's client.
 //! 4. [Running::call] puts a time limit on each call. [Running::end] ends the module with everything it started.
 //!
+//! [over] takes a process of the app's own program instead, which the app started and confined itself. It is never for a
+//! module of others.
+//!
 //! [GroupModel] merges the settings of a group over their layers, by the model the module gives.
 //!
 //! A browser starts no process: there only the shapes, the allow list and the settings are built.
@@ -33,6 +36,8 @@ mod leftover;
 mod link;
 mod model;
 #[cfg(not(target_family = "wasm"))]
+mod own;
+#[cfg(not(target_family = "wasm"))]
 mod reports;
 mod shape_file;
 #[cfg(unix)]
@@ -55,6 +60,8 @@ pub use layers::{Dropped, GroupTexts, GroupTextsError, Layer, LayerError, LayerT
 #[cfg(not(target_family = "wasm"))]
 pub use link::client_config;
 pub use model::{GroupModel, ModelError};
+#[cfg(not(target_family = "wasm"))]
+pub use own::{OwnEnd, OwnProcess, over};
 #[cfg(not(target_family = "wasm"))]
 pub use reports::ShownReport;
 pub use shape_file::{ModuleFile, ModuleFileError, ModuleHash, path_text, read_module};
