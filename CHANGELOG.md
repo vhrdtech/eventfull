@@ -18,6 +18,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_reader_api`: recordings in `Found`, their tracks over a block feed, `Next::Open` and `Next::Room` (DATA-10).
 - `JobCheck` follows a reader's calls and the frames of its feed, on either side (DATA-10).
 - `NoFeed` in `eventfull_feed_api`: the feed of a module that has none (DATA-10).
+- `feed_client!` in `eventfull_module_client` gives a program of any contract with a feed its `attach` (DATA-10).
+- `Item`, `items!` and `When` are in `eventfull_module_kit`, for readers too; `eventfull_pipeline` gives them on (DATA-10).
+- `FeedWriter::sent`, `taken` and `has_finished`, and `Carrier` for a boxed carrier (DATA-10).
 - `Shower::check` tells whether bytes are one whole item of its type (DATA-10).
 - `VideoOptions::node` (`NodeChoice`): a graphics chip by name, or first; a literal needs `..Default::default()` (TL-386).
 - `VideoReader::decoded_by` and `decode_watch`, `Pumped::node`: which graphics chip decodes, or the CPU (TL-386).

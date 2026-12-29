@@ -1,6 +1,7 @@
 //! The errors steps and readers answer with, and their jobs.
 
 use core::fmt::Display;
+use core::task::Poll;
 
 use eventfull_table_api::{Breach, JobErrorOwned, JobId, Place};
 use wire_weaver::call::CallError;
@@ -77,11 +78,54 @@ impl<J> Jobs<J> {
     ///
     /// `NoJob` where it does not run, else that of `act`.
     pub fn go_on<T>(&self, job: JobId, act: impl FnOnce(&mut J) -> Result<T>, is_over: impl FnOnce(&J) -> bool) -> Answer<T> {
+        match self.poll_on(job, |job| Poll::Ready(act(job)), is_over) {
+            Poll::Ready(step) => step,
+            Poll::Pending => unreachable!("a step that is ready"),
+        }
+    }
+
+    /// As [go_on](Self::go_on), for a call that may have to wait: `act` keeps who to wake, and the job stays as it is.
+    ///
+    /// A job that is dropped while a call waits for it wakes that call, which then gets `NoJob`: that is the job's to do.
+    ///
+    /// # Errors
+    ///
+    /// As [go_on](Self::go_on).
+    pub fn poll_on<T>(&self, job: JobId, act: impl FnOnce(&mut J) -> Poll<Result<T>>, is_over: impl FnOnce(&J) -> bool) -> Poll<Answer<T>> {
         let step = self.step(job.0, |job| {
             let step = act(job);
-            let goes_on = step.is_ok() && !is_over(job);
+            let goes_on = match &step {
+                Poll::Pending => true,
+                Poll::Ready(step) => step.is_ok() && !is_over(job),
+            };
             (step, goes_on)
         });
-        answer(step.unwrap_or(Err(JobErrorOwned::NoJob)))
+        step.unwrap_or(Poll::Ready(Err(JobErrorOwned::NoJob))).map(answer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::task::Poll;
+
+    use eventfull_table_api::JobErrorOwned;
+    use wire_weaver::call::CallError;
+
+    use super::failed;
+    use crate::Jobs;
+
+    /// A call that waits leaves the job as it is; one that fails or ends it is the last.
+    #[test]
+    fn a_job_that_waits_goes_on() {
+        let jobs = Jobs::default();
+        let id = jobs.begin(|| Ok(1)).expect("room");
+        assert!(jobs.poll_on(id, |_| Poll::<super::Result<()>>::Pending, |_| true).is_pending());
+        assert!(matches!(jobs.poll_on(id, |job| Poll::Ready(Ok(*job)), |_| false), Poll::Ready(Ok(1))));
+        assert!(matches!(
+            jobs.poll_on(id, |_| Poll::Ready(Err::<(), _>(failed("no"))), |_| false),
+            Poll::Ready(Err(_))
+        ));
+        let gone = jobs.poll_on(id, |job| Poll::Ready(Ok(*job)), |_| false);
+        assert!(matches!(gone, Poll::Ready(Err(CallError::Api(JobErrorOwned::NoJob)))));
     }
 }
