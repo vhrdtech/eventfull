@@ -70,6 +70,8 @@ pub(crate) struct Input {
     pub(crate) clock: Clock,
     /// What it is, for errors: the file's path, or the packet source's name.
     pub(crate) name: String,
+    /// Whether what was read can be read again: not from a byte stream.
+    reads_again: bool,
 }
 
 /// FFmpeg's demuxer over a file or a byte stream, or a caller's packets.
@@ -155,6 +157,7 @@ impl Input {
     /// Open `source`: a file, a byte stream read until FFmpeg knows its streams, or a caller's packets.
     pub(crate) fn open_source(source: MediaSource) -> Result<Self, FfmpegError> {
         init()?;
+        let reads_again = !matches!(source, MediaSource::Stream(_));
         let (input, name) = match source {
             MediaSource::File(path) => (format::input(&path), path.display().to_string()),
             MediaSource::Stream(read) => (
@@ -167,7 +170,14 @@ impl Input {
         let video = input.streams().best(media::Type::Video).map(|s| s.index());
         let audio = input.streams().best(media::Type::Audio).map(|s| s.index());
         let clock = Clock { start: start(&input, video, audio) };
-        Ok(Self { demux: Demux::Container(input), video, audio, clock, name })
+        Ok(Self {
+            demux: Demux::Container(input),
+            video,
+            audio,
+            clock,
+            name,
+            reads_again,
+        })
     }
 
     /// Open a caller's packets: their first video and sound stream are the ones decoded.
@@ -181,7 +191,19 @@ impl Input {
         }
         let first = |kind: PacketKind| packets.streams.iter().flatten().find(|k| k.plain.kind == kind).map(|k| k.plain.index);
         let (video, audio) = (first(PacketKind::Video), first(PacketKind::Sound));
-        Ok(Self { demux: Demux::Packets(packets), video, audio, clock, name })
+        Ok(Self {
+            demux: Demux::Packets(packets),
+            video,
+            audio,
+            clock,
+            name,
+            reads_again: true,
+        })
+    }
+
+    /// Whether what was read can be read again, by a seek back.
+    pub(crate) fn reads_again(&self) -> bool {
+        self.reads_again
     }
 
     /// How many streams it has: one more than the highest index.

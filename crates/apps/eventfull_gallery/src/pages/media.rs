@@ -241,6 +241,7 @@ impl Session {
             device: HwDecode::Vaapi,
             fallback: HwDecode::Software,
             threads: DecodeThreads::ONE,
+            ..VideoOptions::default()
         };
         let video = VideoReader::open(path, options).map_err(|e| e.to_string())?;
         let decode = video.info().decode;

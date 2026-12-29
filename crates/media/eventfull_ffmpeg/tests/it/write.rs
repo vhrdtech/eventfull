@@ -480,7 +480,10 @@ fn vaapi_decode_writes_the_same_proxies_as_software() {
     };
     let cpu = proxies(&source, &dir.path().join("cpu"), cpu(), audio, AUDIO_RATE, false).expect("decode on the CPU");
     assert_eq!(gpu.pumped.decoded_on, Some(HwDecode::Vaapi), "the GPU decoded the frames");
-    let strip = |w: &Written| Written { pumped: Pumped { decoded_on: None, ..w.pumped }, ..w.clone() };
+    let strip = |w: &Written| Written {
+        pumped: Pumped { decoded_on: None, node: None, ..w.pumped },
+        ..w.clone()
+    };
     assert_eq!(strip(&gpu), strip(&cpu), "the same counts and keyframes");
     let (gpu, cpu) = (files(&dir.path().join("gpu")), files(&dir.path().join("cpu")));
     assert_eq!(gpu.keys().collect::<Vec<_>>(), cpu.keys().collect::<Vec<_>>(), "the same proxy files");
@@ -657,6 +660,7 @@ fn a_device_failing_as_it_starts_falls_back_in_a_pump() {
             device: HwDecode::Vaapi,
             fallback: HwDecode::Software,
             threads: DecodeThreads::ONE,
+            ..VideoOptions::default()
         },
     );
     assert_eq!(cpu.len(), 60, "two seconds from the cut");

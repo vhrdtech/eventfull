@@ -203,6 +203,7 @@ fn a_device_failing_before_its_first_frame_falls_back() {
             device: HwDecode::Vaapi,
             fallback: HwDecode::Software,
             threads: DecodeThreads::ONE,
+            ..VideoOptions::default()
         },
     )
     .expect("open");

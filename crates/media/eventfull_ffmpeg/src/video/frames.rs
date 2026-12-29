@@ -179,6 +179,7 @@ impl<'r> Frames<'r> {
     }
 
     fn open(reader: &'r mut VideoReader, span: TickSpan, shape: FrameShape, step: Step, alone: bool) -> Result<Self, FfmpegError> {
+        reader.leave()?;
         let (convert, out) = convert_to(shape);
         let mut frames = Self {
             reader,
@@ -231,7 +232,7 @@ impl<'r> Frames<'r> {
                     tries = 0;
                     continue;
                 }
-                first => first.map_err(Pulled::into_error)?,
+                first => self.given(first)?,
             };
             // a try that lands past the last keyframe decodes nothing: inside the file, the frame on screen lies back
             let short = match &first {
@@ -260,8 +261,16 @@ impl<'r> Frames<'r> {
                 self.seek()?;
                 Ok(self.pending.take())
             }
-            next => next.map_err(Pulled::into_error),
+            next => self.given(next),
         }
+    }
+
+    /// What the decoder gave, its failure noted where no other place takes over at once.
+    fn given(&mut self, pulled: Result<Option<Held>, Pulled>) -> Result<Option<Held>, FfmpegError> {
+        if let Err(Pulled::Decode(error)) = &pulled {
+            self.reader.failed(error);
+        }
+        pulled.map_err(Pulled::into_error)
     }
 
     /// The next frame the decoder gives, in memory. A packet on changed parameters ends the old decoder's stream
@@ -279,6 +288,7 @@ impl<'r> Frames<'r> {
                 continue;
             }
             if matches!(received, Received::Frame) {
+                r.decoded(self.scratch.format()).map_err(Pulled::Decode)?;
                 let mut frame = frame::Video::empty();
                 match r.device {
                     Some(device) if self.scratch.format() == device.pixel => {

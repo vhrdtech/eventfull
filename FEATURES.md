@@ -3085,6 +3085,15 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_packets/src/live/`, `src/read.rs` (`HeldBytes`), `src/source.rs`; `eventfull_player/src/player/mod.rs`,
     `readers.rs`.
   - Tested: `eventfull_packets/tests/it/live.rs`; `eventfull_player/tests/it/live_stream.rs`, on VA-API where a GPU opens.
+- ✅ **TL-386 decoding-chip**
+  - On a PC with several graphics chips each is tried for a video's codec, profile and size, then the fallback. What a chip
+    refused is remembered for the process, so the next video of that profile starts on the chip that decodes.
+  - `NodeChoice` names a chip, or the one to try first: the one that draws. A chip that fails midway goes behind the others
+    with the next read; one that decoded a profile before is never written off.
+  - `VideoReader::decoded_by`, its `DecodeWatch` and `Pumped::node` say which chip decodes, or that the CPU does.
+  - CUDA opens the first device, as before. Windows waits for TL-103.
+  - Where: `crates/media/eventfull_ffmpeg/src/nodes.rs`, `hw.rs`, `video/mod.rs`, `pump/mod.rs`.
+  - Tested: `nodes.rs` with made chips; `eventfull_ffmpeg` `tests/it/refused.rs` on a PC with a GPU.
 - ✅ **TL-385 lost-sound-device**
   - `Player::reopen_with` opens a lost sound device again, or one that was not there at the start: of any rate and channels.
   - The picture goes on by the wall clock; the new device's sound joins at the playhead, which neither jumps nor stops.
