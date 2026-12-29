@@ -536,6 +536,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A module whose link the client let go is always told as `LinkLost`, never as ended by itself (MOD-28).
 - `Timeline::settled` is false while runs are still being opened: their lanes are to come (CORE-250).
 - A run closed on another PC opens with the last bytes of its stream files; it could lack them (CORE-260).
 - A fit of bands goes on when a band falls to height 0 or bounds turn a step uphill (DATA-8).
