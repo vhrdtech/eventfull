@@ -23,8 +23,8 @@ use crate::{HostError, Policy, State};
 
 use desk::Desk;
 pub use desk::JobHandle;
-use timer::TokioTimer;
-pub use timer::{Sleeping, Timer};
+pub use eventfull_feed::{Sleeping, Timer};
+use eventfull_module_host::TokioTimer;
 
 /// Starts a program of the module anew, as one program runs one job in its life. A test counts the starts.
 pub trait Programs: Send + 'static {

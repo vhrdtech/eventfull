@@ -13,9 +13,9 @@ use std::time::Duration;
 
 use eventfull_feed::Runs;
 use eventfull_feed_api::{HowOwned, RunId};
+use eventfull_module_host::TokioTimer;
 use exact_units::Bytes;
 
-use crate::job::timer::TokioTimer;
 use crate::job::{Ended, Job, JobHandle, Programs, Sleeping, Timer};
 use crate::{HostError, Policy};
 use change::{Checked, check};

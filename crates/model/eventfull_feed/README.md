@@ -9,7 +9,7 @@ Both ends of a block feed: the tracks of a run, live or recorded, go from one pr
 - `Pump` writes what a reader gives into a writer.
 - `Cutter` encodes items as blocks.
 
-The crate does no I/O and has no clock: time is an argument, waiting is a poll. It needs no store and builds for
+The crate does no I/O and has no clock: time is an argument, waiting is a poll. `Timer` is the port for the caller's clock. It needs no store and builds for
 `wasm32-unknown-unknown`. Feature `fakes` adds a carrier in memory that delays, cuts and breaks by a seed.
 
 `eventfull_feed_api` holds the contract, `eventfull_feed_store` joins a feed to a store.

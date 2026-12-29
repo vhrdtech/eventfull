@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use eventfull_feed::Runs;
+use eventfull_feed::{Alarm, Runs, Timer, first_of};
 use eventfull_feed_api::{HowOwned, Input, Position, RunId};
 use eventfull_pipeline_api::{PipelineErrorOwned, PipelineModule, RequestOwned, StatusOwned};
 use eventfull_pipeline_client::PipelineProgram;
@@ -18,7 +18,7 @@ use wire_weaver::call::BoxFuture;
 use super::deaths::{Deaths, Spot};
 use super::desk::{Desk, Switch};
 use super::pulse::Pulse;
-use super::timer::{Alarm, Timer, Unanswered, first_of};
+use super::timer::Unanswered;
 use super::{Ended, Programs, why};
 use crate::ends::Earlier;
 use crate::remote::{Left, Remote, Terms, failed};

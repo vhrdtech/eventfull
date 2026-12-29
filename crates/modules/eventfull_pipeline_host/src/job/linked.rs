@@ -15,10 +15,10 @@ use ww_tape::TrackNum;
 
 use super::deaths::Spot;
 use super::desk::Desk;
-use super::timer::{Alarm, Timer, first_of};
 use super::{Ended, words};
 use crate::ends::{Earlier, Ends, Home, take_home};
 use crate::{HostError, Linked, State};
+use eventfull_feed::{Alarm, Timer, first_of};
 
 /// How long the pipeline works at one poll, one batch at least.
 const TURN: Duration = Duration::from_millis(10);

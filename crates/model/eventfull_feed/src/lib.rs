@@ -5,7 +5,7 @@
 //! ```
 //!
 //! - A position is an item's number in its track of one run. Nothing depends on how the items are cut into blocks.
-//! - Nothing here does I/O or reads a clock: time is an argument, waiting is a poll that wakes its task.
+//! - Nothing here does I/O or reads a clock: time is an argument, waiting is a poll that wakes its task. A [Timer] is the caller's.
 //! - The other side is not trusted: [Receiver] checks each frame before it takes memory for it, and each block before an
 //!   item of it is given. A [Fault] ends the feed.
 
@@ -25,6 +25,7 @@ mod receiver;
 mod runs;
 mod sender;
 mod source;
+mod timer;
 mod values;
 mod write;
 mod writer;
@@ -45,6 +46,7 @@ pub use receiver::Receiver;
 pub use runs::{RunTrack, Runs, RunsError};
 pub use sender::{SendError, Sender};
 pub use source::{Begin, Source, Supply, SupplyBlock};
+pub use timer::{Alarm, Sleeping, Timer, first_of};
 pub use values::{FeedSample, SampleValues};
 pub use write::{EventRef, WriteItems};
 pub use writer::{CarrierHalf, FeedWriter, Misuse, WriteError, halves};

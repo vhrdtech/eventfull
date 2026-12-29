@@ -39,6 +39,8 @@ mod shape_file;
 mod size;
 #[cfg(not(target_family = "wasm"))]
 mod start;
+#[cfg(not(target_family = "wasm"))]
+mod timer;
 
 pub use allow::{AllowList, AllowListError, KeptList, MissingGrants, Standing, VoidEntry};
 #[cfg(windows)]
@@ -62,3 +64,5 @@ pub use shape_file::{ModuleFile, ModuleFileError, ModuleHash, path_text, read_mo
 pub use size::grows_past;
 #[cfg(not(target_family = "wasm"))]
 pub use start::{ClientError, LinkError, ModuleClient, StartError, Started, Starter, start};
+#[cfg(not(target_family = "wasm"))]
+pub use timer::TokioTimer;

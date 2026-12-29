@@ -6,8 +6,9 @@ use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
-use eventfull_feed::{Begin, FeedReader, Pump, PumpError, Receiver, Runs, SendError, Sender, Source, Supply, go_on};
+use eventfull_feed::{Alarm, Begin, FeedReader, Pump, PumpError, Receiver, Runs, SendError, Sender, Source, Supply, Timer, go_on};
 use eventfull_feed_api::{AttachOwned, AttachedOwned, HowOwned, Input, Limits, RunId};
+use eventfull_module_host::TokioTimer;
 use eventfull_module_host::feed::HostCarrier;
 use eventfull_pipeline_api::{
     Breach, GivesOwned, PipelineErrorOwned, PipelineInfoOwned, PipelineModule, PlanOwned, PlannedOwned, RequestOwned, StatusOwned,
@@ -21,7 +22,7 @@ use ww_tape::{ItemNum, Segment, TrackDefOwned, TrackNum, api_root_id, track_key}
 
 use crate::begun::Begun;
 use crate::ends::{Earlier, Ends};
-use crate::job::timer::{Alarm, Timer, TokioTimer, within};
+use crate::job::timer::within;
 use crate::job::why;
 use crate::{HostError, Policy, same_tracks};
 

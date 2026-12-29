@@ -26,6 +26,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Item`, `items!` and `When` are in `eventfull_module_kit`, for readers too; `eventfull_pipeline` gives them on (DATA-10).
 - `FeedWriter::sent`, `taken` and `has_finished`, and `Carrier` for a boxed carrier (DATA-10).
 - `FoundClockOwned::definition` and `defined_clock`: a recording's clock as its feed defines it, and back (DATA-10).
+- `Timer`, `Alarm` and `Sleeping` are in `eventfull_feed`, `TokioTimer` in `eventfull_module_host`; `eventfull_pipeline_host` gives `Timer` on (DATA-10).
 - `Shower::check` tells whether bytes are one whole item of its type (DATA-10).
 - `ShowPuts` shows and hides puts and edits items and paths as one entry and one step of undo (CORE-259).
 - `Store::prepare_put` puts a run without showing it; `Store::never_shown` finds runs an import cut off left behind (CORE-259).
