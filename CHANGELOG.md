@@ -496,6 +496,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A gather that states the ends of many runs reads the project index a few times, not once a run (CORE-251).
 - `Store::reopen` takes a run whose stream file numbers its track as the project file numbers another (CORE-257).
 - A store in memory that drops its oldest pieces takes little more memory than it holds, not twice that (CORE-256).
 - `Player::wait_ready` no longer answers too early after an index grew, nor stands before a full queue (TL-104).
