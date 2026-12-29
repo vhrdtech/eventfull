@@ -1556,17 +1556,16 @@ mod tests {
         assert_eq!(ended.status.and_then(|status| status.code()), Some(3));
     }
 
-    /// How a module that exits with its closed input ended, by what `call` makes of its input and its exit.
+    /// How a module that exits with its closed input ended, by what `call` makes of its input.
     #[cfg(unix)]
-    fn let_go<F: Future<Output = Result<(), &'static str>>>(call: impl FnOnce(ModuleInput, watch::Receiver<Stage>) -> F) -> Ended {
+    fn let_go<F: Future<Output = Result<(), &'static str>>>(call: impl FnOnce(ModuleInput) -> F) -> Ended {
         let work = tempfile::tempdir().expect("a work folder");
         let (launched, watched) = unconfined(sh("cat >/dev/null"), work.path());
         let watching = std::thread::spawn(|| watched.run());
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
         let ended = runtime.block_on(async {
             let (running, _output, input) = Running::of(launched, HANG_MAX).await.expect("its pipes");
-            let call = call(input, running.stage.clone());
-            running.call("ping", HANG_MAX, call).await.expect_err("it is gone")
+            running.call("ping", HANG_MAX, call(input)).await.expect_err("it is gone")
         });
         watching.join().expect("it was waited for");
         *ended
@@ -1575,12 +1574,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_module_that_exits_before_the_call_hears_of_its_lost_link_has_lost_it() {
-        let ended = let_go(async |input, mut stage| {
+        let ended = let_go(async |input| {
             drop(input);
-            exited(&mut stage).await;
-            // the host sees the exit first
-            tokio::task::yield_now().await;
-            Err("no link")
+            // its error never comes, so the host always sees the exit first
+            std::future::pending().await
         });
         assert_eq!(ended.reason, EndReason::LinkLost);
     }
@@ -1588,7 +1585,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_call_after_the_client_let_go_tells_the_lost_link() {
-        let ended = let_go(|input, _| {
+        let ended = let_go(|input| {
             drop(input);
             std::future::ready(Err("no link"))
         });
