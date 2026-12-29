@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::future::poll_fn;
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use eventfull_feed::{Alarm, Broken, Carrier, FeedReader, News, ReadError, ReadItems as _, Receiver, go_on as goes_on};
@@ -18,6 +18,7 @@ use ww_tape::{DescribeOwned, ItemNum, Ratio64, TrackKindOwned, TrackNum};
 use crate::link::Attach;
 use crate::run::go_on;
 use crate::storing::Storing;
+use crate::turns::Turns;
 use crate::{Pace, Progress, RunError};
 
 /// How often a person who waits for a frame or for the disk is asked whether to go on.
@@ -72,6 +73,7 @@ pub(crate) struct Recordings<'s, 'l, S: RecordingSink> {
     wanted: Vec<WantedRecordingOwned>,
     /// The writers work on this thread
     here: bool,
+    turns: Turns,
     taking: Option<Taking<S::Writer>>,
 }
 
@@ -89,11 +91,12 @@ struct Taking<W> {
     comes_late: bool,
     /// Since when nothing came while nothing was left to take
     quiet: Option<Duration>,
+    turns: Turns,
 }
 
 impl<'s, 'l, S: RecordingSink> Recordings<'s, 'l, S> {
-    pub fn new(sink: &'s mut S, link: Option<&'l dyn Attach>, wanted: Vec<WantedRecordingOwned>, here: bool) -> Self {
-        Self { sink, link, wanted, here, taking: None }
+    pub fn new(sink: &'s mut S, link: Option<&'l dyn Attach>, wanted: Vec<WantedRecordingOwned>, (here, turns): (bool, Turns)) -> Self {
+        Self { sink, link, wanted, here, turns, taking: None }
     }
 
     /// Begins a run for the recording at `place` and attaches its feed.
@@ -106,6 +109,7 @@ impl<'s, 'l, S: RecordingSink> Recordings<'s, 'l, S> {
         let (Some(said), Some(wanted)) = (found, wanted) else {
             return Err(RunError::answer(FeedBreach::NotDue { recording: place }));
         };
+        self.turns.step().await;
         let begun = self.sink.begin(said, &wanted.tracks);
         let (run, writer) = begun.map_err(|error| match error {
             BeginError::Refused { reason } => RunError::Refused { reason },
@@ -120,11 +124,13 @@ impl<'s, 'l, S: RecordingSink> Recordings<'s, 'l, S> {
             periods: periods.collect(),
             said: said.clone(),
             feed: None,
-            storing: Some(Storing::start(writer, self.here)),
+            storing: Some(Storing::start(writer, self.here, self.turns.clone())),
             alarm: link.alarm(),
             comes_late: link.comes_late(),
             quiet: None,
+            turns: self.turns.clone(),
         });
+        self.turns.step().await;
         taking.attach(link, run, desk.check).await
     }
 
@@ -147,6 +153,7 @@ impl<'s, 'l, S: RecordingSink> Recordings<'s, 'l, S> {
             desk.check.ended(taking.place, true).map_err(RunError::answer)?;
             poll_fn(|cx| taking.poll_stored(cx, &desk)).await?;
             if let Some(writer) = taking.storing.take().and_then(|mut storing| storing.writer()) {
+                self.turns.step().await;
                 self.sink.end(writer, &HowOwned::Finished).map_err(|e| RunError::Sink(e.into()))?;
             }
         }
@@ -167,10 +174,12 @@ impl<'s, 'l, S: RecordingSink> Recordings<'s, 'l, S> {
                 other => HowOwned::Failed(sentence(&other.to_string())),
             };
             if let Some(writer) = storing.writer() {
+                self.turns.step().await;
                 // what ended the job is what the person has to know
                 drop(self.sink.end(writer, &how));
             }
         }
+        self.turns.step().await;
         let told = self.sink.close(match &ended {
             Ok(rest) => JobEnd::Done(rest),
             Err(RunError::Stopped) => JobEnd::Cancelled,
@@ -283,8 +292,10 @@ where
     /// The count of frames decides, not the news: a block may need frames that the module sends only in its next call.
     fn poll_take(&mut self, cx: &mut Context<'_>, until: u64, desk: &mut Desk<'_>) -> Poll<Result<bool, RunError>> {
         for _ in 0..NEWS_AT_ONCE {
+            ready!(self.turns.poll_rest(cx));
             desk.go_on()?;
             self.poll_writer(cx)?;
+            ready!(self.turns.poll_rest(cx));
             let (Some(feed), Some(storing)) = (&mut self.feed, &self.storing) else {
                 return Poll::Ready(Err(RunError::answer(FeedBreach::NoFeed)));
             };
@@ -301,6 +312,7 @@ where
             let before = feed.carrier_mut().frames;
             match feed.poll_next(cx) {
                 Poll::Ready(Ok(Some(news))) => {
+                    self.turns.did();
                     self.quiet = None;
                     self.tell(&news, desk.check, desk.progress)?;
                     if let Some(storing) = &self.storing {
@@ -349,6 +361,7 @@ where
 
     /// Ready once everything that came is written.
     fn poll_stored(&mut self, cx: &mut Context<'_>, desk: &Desk<'_>) -> Poll<Result<(), RunError>> {
+        ready!(self.turns.poll_rest(cx));
         desk.go_on()?;
         let Some(storing) = &mut self.storing else {
             return Poll::Ready(Err(RunError::answer(FeedBreach::NoFeed)));
@@ -357,6 +370,7 @@ where
         if storing.poll_over(cx).is_ready() {
             return Poll::Ready(storing.failure().map_or(Ok(()), Err));
         }
+        ready!(self.turns.poll_rest(cx));
         if let Some(feed) = &mut self.feed {
             drop(feed.carrier_mut().poll_ready(cx));
         }

@@ -3,6 +3,7 @@
 use std::future::poll_fn;
 use std::pin::pin;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use eventfull_reader_api::{
     FileHeadOwned, FoundOwned, GuessOwned, JobCheck, NextOwned, ReaderInfoOwned, ReaderModuleDyn, RecordingSink, RequestOwned, RestOwned,
@@ -18,6 +19,7 @@ use crate::link::Attach;
 use crate::recordings::{Desk, Recordings};
 use crate::room::Room;
 use crate::run::go_on;
+use crate::turns::Turns;
 use crate::{ByteSource, Pace, Progress, RESULT_BYTES_MAX, RowSink, RunError};
 
 /// What the `readers` of `module` take a file for, from its name, its size and its first bytes. Readers that do not know
@@ -77,6 +79,8 @@ struct Job<'a> {
     link: Option<&'a dyn Attach>,
     /// The sink's writers work on this thread.
     stores_here: bool,
+    /// When the thread is given back.
+    turns: Turns,
     /// It ended, by itself or by an error.
     is_over: bool,
 }
@@ -94,6 +98,7 @@ impl Job<'_> {
         if self.is_over {
             return Err(RunError::request("the job is over"));
         }
+        self.turns.step().await;
         let answer = match &self.next {
             NextOwned::Give(ask) => {
                 let given = bytes.bytes(ask.at, ask.len).map_err(RunError::Source)?;
@@ -101,6 +106,7 @@ impl Job<'_> {
                     return Err(RunError::Source("the file is shorter than it was".into()));
                 }
                 self.check.give(given.len()).map_err(RunError::request)?;
+                self.turns.step().await;
                 during(beside, self.module.give(self.cx, self.id, given)).await
             }
             NextOwned::Take { .. } | NextOwned::Open { .. } | NextOwned::Room { .. } => {
@@ -145,6 +151,7 @@ impl Job<'_> {
             return None;
         }
         self.is_over = true;
+        self.turns.step().await;
         self.module.cancel(self.cx, self.id).await.err().map(RunError::Call)
     }
 
@@ -191,6 +198,7 @@ impl<'a> Opening<'a> {
             progress: Progress::default(),
             link: None,
             stores_here: false,
+            turns: Turns::default(),
             is_over: false,
         }))
     }
@@ -214,6 +222,22 @@ impl<'a> Opening<'a> {
     #[must_use]
     pub fn store_here(self) -> Self {
         Self(Job { stores_here: true, ..self.0 })
+    }
+
+    /// The same in turns of about `time` by the clock `now`, for a thread that has other work, such as that of a page: once a
+    /// turn is over the job is pending, with its task woken, and the next poll begins another one.
+    ///
+    /// - [TURN] is a good `time` where the thread draws. `now` is the time since any moment, `Instant::elapsed` for example.
+    /// - A turn ends between two steps, and has at least one: a call of the module, a piece of a recording written, a call of a
+    ///   sink. So it may be longer than `time` by one of them. The module is asked for no more than 1 MiB of the file at once.
+    /// - The job begins with a rest, as nobody knows how long the caller was at work before.
+    /// - What comes out is the same for every `time`.
+    /// - [Pending](Poll::Pending) gives the thread back to whoever polls. An executor of a browser polls a woken task again
+    ///   before the page or the next message has its turn. Poll the job once for each message there.
+    /// - It says nothing of the thread that a recording is written on: see [store_here](Self::store_here).
+    #[must_use]
+    pub fn in_turns(self, now: impl Fn() -> Duration + Send + Sync + 'static, time: Duration) -> Self {
+        Self(Job { turns: Turns::new(now, time), ..self.0 })
     }
 
     /// Makes one call of the module. What the file holds, once the module knows it; none before.
@@ -268,6 +292,7 @@ impl<'a> Opening<'a> {
         };
         let begun = match may_ask {
             Ok(()) => {
+                job.turns.step().await;
                 let answer = job.module.read(job.cx, job.id, wanted).await;
                 job.answered(answer)
             }
@@ -331,7 +356,7 @@ impl Reading<'_> {
         pace: Pace<'_>,
     ) -> Result<RestOwned, RunError> {
         let wanted = core::mem::take(&mut self.wanted);
-        let mut recordings = Recordings::new(tracks, self.job.link, wanted, self.job.stores_here);
+        let mut recordings = Recordings::new(tracks, self.job.link, wanted, (self.job.stores_here, self.job.turns.clone()));
         let ended = loop {
             match self.turn(bytes, rows, &mut recordings, pace).await {
                 Ok(None) => {}
@@ -360,6 +385,7 @@ impl Reading<'_> {
         self.job.ended(taken).await?;
         match self.step_beside(bytes, &mut |cx| recordings.poll_beside(cx)).await? {
             Event::Rows(block) => {
+                self.job.turns.step().await;
                 let taken = rows.block(block).map_err(RunError::Sink);
                 self.job.ended(taken).await?;
             }

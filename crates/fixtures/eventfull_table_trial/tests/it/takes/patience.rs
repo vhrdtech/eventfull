@@ -285,7 +285,7 @@ fn silent(lie: TakeLie, in_app: bool, pace: &dyn Fn(&Jumps) -> bool) -> (Duratio
         }
     };
     let file = takes_file(&[], &made());
-    let way = Way { pace: &stops, here: false };
+    let way = Way { pace: &stops, here: false, ..Way::default() };
     let ended = block_on(through(&module, &link, &job(&file, 4096, 64 << 10), &mut disk, &way));
     assert_eq!((disk.closed, module.cancelled()), (vec![false], 1));
     (clock.at(), ended.map(drop).unwrap_err().0)
@@ -334,7 +334,13 @@ fn a_person_stops_a_job_whose_disk_is_stuck() {
             }
         };
         let file = takes_file(&[], &takes_of_file);
-        let ended = block_on(through(&module, &link, &job(&file, 50_000, 64 << 10), &mut disk, &Way { pace: &stops, here }));
+        let ended = block_on(through(
+            &module,
+            &link,
+            &job(&file, 50_000, 64 << 10),
+            &mut disk,
+            &Way { pace: &stops, here, ..Way::default() },
+        ));
         let error = ended.map(drop).unwrap_err().0;
         assert!(matches!(error, RunError::Stopped), "{here}: {error:?}");
         assert_eq!((clock.at(), disk.samples, disk.closed), (Duration::from_secs(1), vec![0], vec![false]), "{here}");

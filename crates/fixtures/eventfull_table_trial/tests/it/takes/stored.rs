@@ -281,7 +281,7 @@ fn ended_early(file: &[u8], sink: impl Fn(&Arc<Store>) -> Watched, pace: impl Fn
                 ControlFlow::Continue(())
             }
         };
-        let error = import(&mut sink, file, &Way { pace: &stops, here }).unwrap_err();
+        let error = import(&mut sink, file, &Way { pace: &stops, here, ..Way::default() }).unwrap_err();
         assert_nothing_stays(&store, &sink, &format!("{error:?}"));
         (sink, error)
     })
@@ -395,7 +395,12 @@ fn import_child() {
         }
         ControlFlow::Continue(())
     };
-    import(&mut sink, &takes_file(&[], &[take(150_000), take(150_000)]), &Way { pace: &pace, here: true }).unwrap();
+    import(
+        &mut sink,
+        &takes_file(&[], &[take(150_000), take(150_000)]),
+        &Way { pace: &pace, here: true, ..Way::default() },
+    )
+    .unwrap();
     if step == Step::Prepared {
         for StoredRecording { run, tracks, .. } in sink.sink.stored() {
             let put = PreparedPut { run: *run, tracks: tracks.clone(), range: None, over: vec![] };

@@ -91,11 +91,11 @@ impl Timer for Still {
 
 /// Recordings as lists.
 #[derive(Default)]
-struct Lists {
+pub struct Lists {
     begun: u16,
-    ended: Vec<(HowOwned, BTreeMap<TrackNum, Track>)>,
+    pub ended: Vec<(HowOwned, BTreeMap<TrackNum, Track>)>,
     /// How the job was closed, each time that it was.
-    closed: Vec<bool>,
+    pub closed: Vec<bool>,
 }
 
 /// The lists of one recording.
@@ -260,11 +260,13 @@ pub struct Way<'a> {
     pub pace: &'a dyn Fn(Progress) -> ControlFlow<()>,
     /// The recordings are written on the thread that reads.
     pub here: bool,
+    /// The clock of its turns and how long one is.
+    pub turns: Option<(Arc<dyn Fn() -> Duration + Send + Sync>, Duration)>,
 }
 
 impl Default for Way<'_> {
     fn default() -> Self {
-        Self { pace: &|_| ControlFlow::Continue(()), here: false }
+        Self { pace: &|_| ControlFlow::Continue(()), here: false, turns: None }
     }
 }
 
@@ -297,6 +299,10 @@ pub async fn through<S: RecordingSink>(
     let mut opening = Opening::new(module, &cx, &info, request).await.map_err(before)?.feed_link(link);
     if way.here {
         opening = opening.store_here();
+    }
+    if let Some((now, time)) = &way.turns {
+        let now = Arc::clone(now);
+        opening = opening.in_turns(move || now(), *time);
     }
     let found = opening.found(&mut bytes, way.pace).await.map_err(before)?;
     let wanted = (job.choose)(&found);

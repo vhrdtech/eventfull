@@ -7,6 +7,7 @@ mod hostile;
 mod own;
 mod patience;
 mod stored;
+mod turns;
 
 use core::pin::pin;
 use core::sync::atomic::{AtomicU64, Ordering};
