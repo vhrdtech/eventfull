@@ -505,6 +505,21 @@ fn a_gather_states_the_ends_of_runs_that_lack_them() {
     assert_eq!(check(&path, &StoreOptions::deterministic()).expect("checked").damaged_data, 0);
 }
 
+/// A gather that states the ends of many runs reads the file's index a few times, not once a run.
+#[test]
+fn a_gather_reads_the_index_as_often_for_many_runs_as_for_few() {
+    const RUNS: u64 = 300;
+    let root = tempfile::tempdir().expect("scratch");
+    let project = common::project_with(root.path(), never());
+    let runs: Vec<RunId> = (0..RUNS).map(|k| long_run_unstated(&project, k, 100)).collect();
+    project.close().expect("closed");
+    let path = common::project_path(root.path());
+    let len = std::fs::metadata(&path).expect("the file").len();
+    let (gathered, read) = crate::open_reads::read_by(|| ProjectFile::gather_at(&path, asked_only()).expect("gathered"));
+    assert_eq!((gathered, stating(&path, &runs)), (Gathered::Done, runs.len()));
+    assert!(read.read_bytes < 16 * len, "{} bytes read of a file of {len}", read.read_bytes);
+}
+
 /// A run whose ends cannot be stated is looked at once in an open project, and a gather asked for it alone writes
 /// nothing.
 #[test]

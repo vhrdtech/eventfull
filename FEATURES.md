@@ -1634,6 +1634,7 @@ checked against the code on 3 Dec 2026.
     fixture `w4_21_ends` is such a file. That build keeps 326 bytes more a run, at 1,000 runs opened.
   - A gather that runs anyway states the series ends of runs closed before this, read once from their chunks: at most 16
     runs at a close, all in a gather asked for (`gather`, `gather_at`), which runs for them alone too (`project/ends.rs`).
+    All are read before the first is stated: a file that grew has its index read again.
   - Open: the entries of tracks in stream files are written by a close only and not read yet: each opened run still
     opens its stream files.
   - Open: a typed item of a path a build does not know is kept by every open run of the file, so a new item type costs
