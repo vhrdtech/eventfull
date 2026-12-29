@@ -374,6 +374,10 @@ impl Running {
         if let Some(reason) = self.process.0.over.get() {
             return Err(Box::new(self.finish(reason.clone()).await));
         }
+        if self.link.was_asked() {
+            // the call before heard only its error, and the client let go after it
+            return Err(Box::new(self.finish(EndReason::LinkLost).await));
+        }
         let mut stage = self.stage.clone();
         let raced = {
             let mut work = pin!(work);
@@ -407,6 +411,8 @@ impl Running {
                 EndReason::ByItself
             }
             Raced::OutOfTime => late,
+            // the client let go first: the module only did what the closed input asks
+            Raced::Exited if self.link.was_asked() => EndReason::LinkLost,
             Raced::Exited => EndReason::ByItself,
         };
         Err(Box::new(self.finish(reason).await))
@@ -1548,6 +1554,45 @@ mod tests {
         });
         assert_eq!(ended.reason, EndReason::ByItself);
         assert_eq!(ended.status.and_then(|status| status.code()), Some(3));
+    }
+
+    /// How a module that exits with its closed input ended, by what `call` makes of its input and its exit.
+    #[cfg(unix)]
+    fn let_go<F: Future<Output = Result<(), &'static str>>>(call: impl FnOnce(ModuleInput, watch::Receiver<Stage>) -> F) -> Ended {
+        let work = tempfile::tempdir().expect("a work folder");
+        let (launched, watched) = unconfined(sh("cat >/dev/null"), work.path());
+        let watching = std::thread::spawn(|| watched.run());
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        let ended = runtime.block_on(async {
+            let (running, _output, input) = Running::of(launched, HANG_MAX).await.expect("its pipes");
+            let call = call(input, running.stage.clone());
+            running.call("ping", HANG_MAX, call).await.expect_err("it is gone")
+        });
+        watching.join().expect("it was waited for");
+        *ended
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_module_that_exits_before_the_call_hears_of_its_lost_link_has_lost_it() {
+        let ended = let_go(async |input, mut stage| {
+            drop(input);
+            exited(&mut stage).await;
+            // the host sees the exit first
+            tokio::task::yield_now().await;
+            Err("no link")
+        });
+        assert_eq!(ended.reason, EndReason::LinkLost);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_call_after_the_client_let_go_tells_the_lost_link() {
+        let ended = let_go(|input, _| {
+            drop(input);
+            std::future::ready(Err("no link"))
+        });
+        assert_eq!(ended.reason, EndReason::LinkLost);
     }
 
     #[cfg(unix)]
