@@ -17,7 +17,8 @@ use wire_weaver::call::{CallError, Error};
 use ww_tape::{ItemNum, TypedItemOwned};
 
 use crate::SOUND;
-use crate::takes::{Mark, Note};
+use crate::faulty_takes::Mark;
+use crate::takes::Note;
 
 /// How a recording is made wrong.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

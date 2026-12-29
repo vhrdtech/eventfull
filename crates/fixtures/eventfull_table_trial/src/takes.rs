@@ -10,7 +10,7 @@ use eventfull_reader_module::api::{
 };
 use eventfull_reader_module::tables::{CellsOwned, ColumnOwned, KindOwned, Place, Role, Stored, ValuesOwned};
 use eventfull_reader_module::{
-    Desk, Group as _, Item as _, Module, Reader, Recording, Result as ReadResult, Work, definition, items, settings, unfit,
+    Desk, Group, Item as _, Module, Reader, Recording, Result as ReadResult, Work, definition, items, settings, unfit,
 };
 use eventfull_time::{ClockDefOwned, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::{Micros, Nanos};
@@ -20,8 +20,6 @@ use ww_tape::{
     ClockNum, ElementDesc, Ends, EventsDef, GridDefOwned, ItemsOwned, Magnitude, MagnitudeOf, Ratio64, TrackDefOwned, TrackKey,
     TrackKindOwned, TrackNum, TrackRepeat,
 };
-
-use crate::TakesSettings;
 
 /// The letters such a file starts with.
 const MAGIC: &[u8] = b"TAKE";
@@ -41,14 +39,34 @@ pub struct Note {
     pub value: u32,
 }
 
-/// Another type, for an author who mixes them up.
+items!(Note);
+
+/// Settings of the reader of takes. They change how it works, never what comes out.
 #[derive_shrink_wrap(owned, derive(Debug, Clone, Copy, PartialEq, Eq))]
-pub(crate) struct Mark {
-    /// A number.
-    pub value: u8,
+pub struct TakesSettings {
+    /// The samples it reads and writes at once.
+    pub batch: u32,
 }
 
-items!(Note, Mark);
+impl Default for TakesSettings {
+    fn default() -> Self {
+        Self { batch: 4096 }
+    }
+}
+
+impl Group for TakesSettings {
+    const ID: &'static str = "tech.vhrd.trial-takes.work";
+    const LABEL: &'static str = "Work";
+    const MODEL: &'static [u8] = ww_api::type_bundle!(crate::TakesSettings);
+
+    fn check(&self) -> Result<(), (&'static str, String)> {
+        if self.batch > 0 {
+            Ok(())
+        } else {
+            Err(("batch", "A batch has at least one sample.".to_owned()))
+        }
+    }
+}
 
 /// A take of a made file.
 #[derive(Debug, Clone)]
@@ -262,7 +280,7 @@ fn four(bytes: &[u8]) -> u64 {
     u32::from_le_bytes(bytes.first_chunk().copied().unwrap_or_default()).into()
 }
 
-pub(crate) fn table(rows: u64) -> PartOwned {
+pub fn table(rows: u64) -> PartOwned {
     let column = ColumnOwned {
         name: "level".to_owned(),
         unit: String::new(),
@@ -277,7 +295,7 @@ pub(crate) fn table(rows: u64) -> PartOwned {
 }
 
 /// Take `n`: its samples, whose number the file states, and its notes, over a clock of nanoseconds.
-pub(crate) fn recording(n: u8, channels: u32, period: Nanos<u64>, samples: u64) -> ReadResult<RecordingOwned> {
+pub fn recording(n: u8, channels: u32, period: Nanos<u64>, samples: u64) -> ReadResult<RecordingOwned> {
     let clock = ClockDefOwned {
         key: ClockKey(1),
         origin: ClockOrigin::RunStart,
