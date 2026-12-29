@@ -5,8 +5,8 @@
 //! as two, and its channels as one. A piece is a letter and a number of four bytes, and what that letter has behind it.
 
 use eventfull_reader_module::api::{
-    Amount, FileHeadOwned, FoundClockOwned, FoundOwned, FoundTrackOwned, PartOwned, PartShapeOwned, ReaderInfoOwned, RecordingOwned,
-    RequestOwned, RestOwned, SignatureOwned, Sure,
+    Amount, FileHeadOwned, FoundClockOwned, FoundOwned, FoundTrackOwned, LeftOutOwned, PartOwned, PartShapeOwned, ReaderInfoOwned,
+    RecordingOwned, RequestOwned, RestOwned, Short, SignatureOwned, Sure,
 };
 use eventfull_reader_module::tables::{CellsOwned, ColumnOwned, KindOwned, Place, Role, Stored, ValuesOwned};
 use eventfull_reader_module::{
@@ -126,8 +126,11 @@ struct Takes;
 /// Where the pieces of a take are.
 struct Pieces {
     at: u64,
+    /// That of the file where it is cut short.
     end: u64,
     channels: u64,
+    /// The samples that the file states.
+    samples: u64,
 }
 
 impl Reader for Takes {
@@ -155,48 +158,67 @@ impl Reader for Takes {
                 let values = ValuesOwned::U16(levels.clone());
                 desk.give(part, vec![CellsOwned { missing: vec![], values }]).await;
             }
+            let mut rest = RestOwned::default();
             for recording in &wanted.recordings {
                 let take = takes.get(usize::from(recording.recording));
                 let take = take.ok_or_else(|| unfit(Place::All, "The take is not there."))?;
                 let mut out = desk.open(recording).await?;
-                write(&mut out, take, batch).await?;
+                let written = write(&mut out, take, batch).await?;
                 out.finish().await?;
+                if written < take.samples && recording.tracks.contains(&SOUND) {
+                    let text = format!("Take {} ends {} samples too early.", recording.recording + 1, take.samples - written);
+                    rest.short.push(Short {
+                        recording: recording.recording,
+                        track: SOUND,
+                        left_out: rest.left_out.len() as u16,
+                    });
+                    rest.left_out.push(LeftOutOwned { text, at: None });
+                }
             }
-            Ok(RestOwned::default())
+            Ok(rest)
         })
     }
 }
 
-/// Writes the pieces of a take as they lie in the file.
-async fn write(out: &mut Recording<'_>, take: &Pieces, batch: u64) -> ReadResult<()> {
-    let mut at = take.at;
-    while at < take.end {
+/// Writes the pieces of a take as they lie in the file, up to where it is cut short. The number of its samples.
+async fn write(out: &mut Recording<'_>, take: &Pieces, batch: u64) -> ReadResult<u64> {
+    let (mut at, mut written) = (take.at, 0);
+    while at + PIECE_LEN <= take.end {
         let head = out.bytes(at, PIECE_LEN).await?;
         let (letter, number) = head.split_first_chunk().map_or((0, 0), |([letter], number)| (*letter, four(number)));
         at += PIECE_LEN;
+        if matches!(letter, b'S' | b'L') && written + number > take.samples {
+            return Err(unfit(Place::All, format!("The take has more samples than it states, at byte {at}.")));
+        }
         match letter {
             b'S' => {
                 let sample = take.channels * 2;
-                for from in (0..number).step_by(usize::try_from(batch).unwrap_or(usize::MAX)) {
-                    let bytes = out.bytes(at + from * sample, (number - from).min(batch) * sample).await?;
+                let there = number.min((take.end - at) / sample);
+                for from in (0..there).step_by(usize::try_from(batch).unwrap_or(usize::MAX)) {
+                    let bytes = out.bytes(at + from * sample, (there - from).min(batch) * sample).await?;
                     let values: Vec<i16> = bytes.as_chunks().0.iter().map(|two| i16::from_le_bytes(*two)).collect();
                     out.samples(SOUND, &values).await?;
                 }
+                written += there;
                 at += number * sample;
             }
-            b'L' => out.gap(SOUND, number).await?,
+            b'L' => {
+                out.gap(SOUND, number).await?;
+                written += number;
+            }
             b'M' => out.gap(NOTES, number).await?,
-            b'N' => {
+            b'N' if at + 8 <= take.end => {
                 let time = out.bytes(at, 8).await?;
                 let time = Tick(i64::from_le_bytes(time.first_chunk().copied().unwrap_or_default()));
                 let value = u32::try_from(number).unwrap_or(u32::MAX);
                 out.items(NOTES, &[(time, Note { value })]).await?;
                 at += 8;
             }
+            b'N' => break,
             _ => return Err(unfit(Place::All, format!("The file is damaged at byte {at}."))),
         }
     }
-    Ok(())
+    Ok(written)
 }
 
 /// What the file holds: that as the app is told, the levels, and where the takes are.
@@ -217,12 +239,13 @@ async fn find(desk: &mut Desk) -> ReadResult<(FoundOwned, Vec<u16>, Vec<Pieces>)
             return Err(unfit(Place::All, "The file is cut short."));
         };
         at += HEAD_LEN;
-        let end = at + len;
+        // a file cut short still gives what is there
+        let end = (at + len).min(desk.size());
         let period = Nanos::new(u64::from(u16::from_le_bytes([low, high])) * 1000);
-        if end > desk.size() || channels == 0 || period.get() == 0 {
+        if channels == 0 || period.get() == 0 {
             return Err(unfit(Place::All, format!("Take {n} is damaged.")));
         }
-        takes.push(Pieces { at, end, channels: channels.into() });
+        takes.push(Pieces { at, end, channels: channels.into(), samples });
         recordings.push(recording(n, u32::from(channels), period, samples)?);
         at = end;
     }

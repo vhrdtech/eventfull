@@ -6418,7 +6418,8 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
     A module in the app and a program go one path.
   - `StoreRecordings` is that sink over a store. Its runs carry the name of the import and are shown by nothing until the app makes
     one `ShowPuts`. A job that is not done has its runs taken back; those of an app that was killed are found by the name.
-  - Open: recordings in `check_readers`, which asks for tables only, and in turns on the web; files that belong together, the readers themselves.
+  - `check_recordings` is the test of a reader of recordings. It finds each lie and fault that the repo's own trials make.
+  - Open: a test of recordings in turns on the web; files that belong together, the readers themselves.
   - Where: `eventfull_reader_api/src/` (`recording.rs`, `flow.rs`, `turns.rs`), `eventfull_reader_module/src/`, `eventfull_table_{host,client,program}/src/`,
     `eventfull_reader_api/src/sink.rs`, `eventfull_feed_store/src/runs/recordings.rs`.
   - Tested: `eventfull_reader_api/tests/it/` (a made format, a hostile module, each rule broken on both sides, random orders), `eventfull_table_trial/tests/it/`

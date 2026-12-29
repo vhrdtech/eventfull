@@ -92,5 +92,6 @@ impl ReaderModule for ReaderProgram {
 
 eventfull_module_client::feed_client! {
     trait: ReaderModule,
+    client: ReaderClient,
     program: ReaderProgram,
 }

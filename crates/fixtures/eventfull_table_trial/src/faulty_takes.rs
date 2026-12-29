@@ -114,6 +114,33 @@ impl Reader for TakeFault {
 }
 
 impl TakeFault {
+    /// All of them.
+    pub const ALL: [Self; 23] = [
+        Self::Forgets,
+        Self::ForgetsBetween,
+        Self::ForgetsForRows,
+        Self::RowsAfter,
+        Self::OtherOrder,
+        Self::Unwanted,
+        Self::Skips,
+        Self::OtherNumbers,
+        Self::HalfASample,
+        Self::ItemsForSamples,
+        Self::SamplesForItems,
+        Self::OtherItems,
+        Self::UnevenColumns,
+        Self::ItemWithEnd,
+        Self::NoTrack,
+        Self::TooMany,
+        Self::TooFew,
+        Self::BackInTime,
+        Self::SamplesBackInTime,
+        Self::StartsItems,
+        Self::LosesTooMany,
+        Self::StateTrack,
+        Self::Idle,
+    ];
+
     /// What it does up to the second recording.
     async fn first(self, desk: &mut Desk, first: &WantedRecordingOwned, second: &WantedRecordingOwned) -> Result<()> {
         match self {

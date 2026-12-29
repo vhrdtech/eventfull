@@ -34,6 +34,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `FeedLink::with_timer`: a person can stop a reader in the app also while the disk is stuck (DATA-10).
 - `RecordingSink`, `BeginError`, `JobEnd` and `NoRecordings` in `eventfull_reader_api`, feature `sink` (DATA-10).
 - `Opening::in_turns` gives the thread back after each turn of a set time, for a page or its worker; `TURN` is 4 ms (DATA-10).
+- `check_recordings` tests a reader of recordings: cut and damaged files, stops, refusals, frames of any size (DATA-10).
+- `read_whole` in `eventfull_table_testkit` gives a file's rows and recordings as lists, for an author's tests (DATA-10).
+- `feed_client!` takes `client:` too, which gives a client without its program the same `attach` (DATA-10).
 - `StoreRecordings` writes recordings into marked runs that nothing shows, and finds those of an import cut off (DATA-10).
 - `Progress::items_out` counts the items and samples of recordings (DATA-10).
 - `queue` in `eventfull_feed`: a carrier in memory between two ends in one process (DATA-10).

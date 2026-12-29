@@ -3770,16 +3770,23 @@ dependencies = [
 name = "eventfull_table_testkit"
 version = "0.132.0"
 dependencies = [
+ "eventfull_feed",
+ "eventfull_feed_api",
+ "eventfull_look",
  "eventfull_module_api",
+ "eventfull_module_host",
  "eventfull_program_testkit",
  "eventfull_reader_api",
  "eventfull_step_api",
  "eventfull_table_api",
  "eventfull_table_client",
  "eventfull_table_host",
+ "eventfull_time",
  "exact_units",
  "futures-lite",
  "wire_weaver",
+ "ww_self",
+ "ww_tape",
 ]
 
 [[package]]

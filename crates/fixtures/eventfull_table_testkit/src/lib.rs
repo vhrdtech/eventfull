@@ -7,10 +7,12 @@
 
 mod curves;
 mod readers;
+mod recorded;
 mod refusal;
 mod steps;
 
 pub use curves::{Table, Twist, tables};
-pub use readers::{Sample, check_readers, check_readers_program, read_all};
+pub use readers::{Sample, Whole, check_readers, check_readers_program, check_recordings, read_all, read_whole};
+pub use recorded::{Recorded, RecordedItem, RecordedTrack, Stretch};
 pub use refusal::{is_bad_call, is_gone, refusal};
 pub use steps::{Made, check_steps, check_steps_but, check_steps_program, given_settings, run_step};

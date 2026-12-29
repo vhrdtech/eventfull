@@ -688,13 +688,18 @@ eventfull_pipeline_trial = { layer = "fixtures", desc = "Tests only: a pipeline 
     "eventfull_time",
 ] }
 eventfull_table_testkit = { layer = "fixtures", desc = "What step and reader modules of eventfull are tested with: made curves cut in every way, files cut short and damaged, runs stopped at every call", deps = [
+    "eventfull_feed",
+    "eventfull_feed_api",
+    "eventfull_look",
     "eventfull_module_api",
+    "eventfull_module_host",
     "eventfull_program_testkit",
     "eventfull_reader_api",
     "eventfull_step_api",
     "eventfull_table_api",
     "eventfull_table_client",
     "eventfull_table_host",
+    "eventfull_time",
 ] }
 eventfull_table_trial = { layer = "fixtures", desc = "Tests only: step and reader modules of eventfull, honest ones and ones that break the contract, in the app and as programs of their own", deps = [
     "eventfull_feed",

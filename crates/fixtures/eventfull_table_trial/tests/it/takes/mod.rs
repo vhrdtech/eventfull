@@ -2,6 +2,7 @@
 
 mod cost;
 mod faults;
+mod honest;
 mod host;
 mod hostile;
 mod own;
