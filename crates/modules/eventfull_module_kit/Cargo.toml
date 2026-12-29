@@ -1,6 +1,6 @@
 [package]
 name = "eventfull_module_kit"
-description = "What the authors' kits of eventfull's contracts share: a module's description, settings groups, running jobs, work written as one async function"
+description = "What the authors' kits of eventfull's contracts share: a module's description, settings groups, running jobs, work written as one async function, types that are items"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true
@@ -20,6 +20,9 @@ futures-lite = { workspace = true }
 # settings groups travel as bytes
 shrink_wrap = { workspace = true, features = ["std"] }
 wire_weaver = { workspace = true, features = ["std"] }
+# an item type by its definition
+ww_self = { workspace = true }
+ww_tape = { workspace = true, features = ["std"] }
 ww_version = { workspace = true, features = ["std"] }
 
 [lints]

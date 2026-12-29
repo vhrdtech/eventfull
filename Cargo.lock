@@ -2943,6 +2943,8 @@ dependencies = [
  "futures-lite",
  "shrink_wrap",
  "wire_weaver",
+ "ww_self",
+ "ww_tape",
  "ww_version",
 ]
 
@@ -3047,7 +3049,6 @@ dependencies = [
  "shrink_wrap",
  "ww_self",
  "ww_tape",
- "ww_version",
 ]
 
 [[package]]

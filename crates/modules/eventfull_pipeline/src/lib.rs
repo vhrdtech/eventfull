@@ -14,7 +14,6 @@ mod control;
 mod engine;
 mod info;
 mod input;
-mod item;
 mod module;
 mod no_settings;
 mod outputs;
@@ -26,13 +25,10 @@ mod windows;
 pub use control::{Control, Now};
 pub use engine::{Engine, EngineError, HELD_MAX, Step};
 pub use eventfull_look::{LookOwned as Look, Severity};
-pub use eventfull_module_kit::{Group, Refused};
+pub use eventfull_module_kit::{Group, Item, ItemType, Refused, items};
 pub use eventfull_pipeline_api::{PipelineErrorOwned as Error, Spot};
 pub use info::{Info, iq, samples_of};
 pub use input::{Cause, EVENTS_MAX, Event, Events, Gap, SAMPLES_MAX, Samples};
-#[doc(hidden)]
-pub use item::type_name;
-pub use item::{Item, ItemType};
 pub use module::{Job, Make, Module};
 pub use no_settings::NoSettings;
 pub use outputs::{OUTPUT_BYTES_MAX, OutTrack, Outputs, Target, When};
@@ -59,12 +55,10 @@ pub fn failed(cause: impl core::fmt::Display) -> Error {
     Error::failed(cause.to_string())
 }
 
-/// What the code of [items!] names, and what the crates that run a pipeline share.
+/// What the crates that run a pipeline share.
 #[doc(hidden)]
 pub mod private {
     use std::any::Any;
-
-    pub use ww_version::WireVersion;
 
     /// What a panic of the author's code said.
     pub fn said(panic: &(dyn Any + Send)) -> &str {
