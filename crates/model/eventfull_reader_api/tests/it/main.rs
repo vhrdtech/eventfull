@@ -7,4 +7,8 @@ mod hostile;
 mod info;
 mod messages;
 mod module;
+mod random;
 mod reading;
+mod recordings;
+mod rules;
+mod sides;

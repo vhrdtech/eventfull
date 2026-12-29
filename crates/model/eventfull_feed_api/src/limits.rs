@@ -37,6 +37,11 @@ pub const UNPACKED_MIN: Bytes<u32> = Fixed::new(64 << 10);
 /// The reason a side gives when a track fails or an attach is refused, in bytes: a sentence or two.
 pub const REASON_MAX: usize = 300;
 
+/// The bundles that define the types of one list, such as that of a module's outputs.
+pub const BUNDLES_MAX: usize = 64;
+/// The bytes of all these bundles together.
+pub const BUNDLES_BYTES_MAX: usize = 256 << 10;
+
 /// The most one side takes, told to the other at the attach.
 ///
 /// Neither side takes an attach whose limits are below [FRAME_MIN], [BLOCK_MIN], [UNFINISHED_MIN] or [UNPACKED_MIN].

@@ -6,7 +6,7 @@ use core::time::Duration;
 
 use eventfull_reader_api::{
     CONTRACT, FileHeadOwned, FileInfoOwned, FoundOwned, HEAD_BYTES_MAX, JobCheck, NextOwned, ReadBreach, ReaderModuleDyn, RecognisedOwned,
-    RequestOwned, RestOwned, StepOwned,
+    RequestOwned, RestOwned, StepOwned, WantedOwned,
 };
 use eventfull_table_api::{BlockOwned, Breach, JobErrorOwned, JobId};
 use shrink_wrap::prelude::*;
@@ -130,14 +130,15 @@ fn steps(
                 if parts.is_empty() {
                     return Ok(Read { found, blocks, rest: RestOwned::default(), asked });
                 }
-                check.read(&parts)?;
-                module.read(cx, job, parts)
+                let wanted = WantedOwned { parts, ..WantedOwned::default() };
+                check.read(&wanted)?;
+                module.read(cx, job, wanted)
             }
             NextOwned::Done(rest) => {
                 let found = check.found().expect("it was chosen from").clone();
                 return Ok(Read { found, blocks, rest, asked });
             }
-            NextOwned::Unknown(_) => unreachable!("the check refuses it"),
+            NextOwned::Open { .. } | NextOwned::Room { .. } | NextOwned::Unknown(_) => unreachable!("the check refuses it"),
         };
     }
 }

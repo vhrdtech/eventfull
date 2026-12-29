@@ -1,12 +1,33 @@
 //! Whose turn it is in a job, and whether what comes is what was said.
 
-use eventfull_table_api::{BlockCheck, Breach, IdleCheck, What, require};
+use std::time::Duration;
 
-use crate::{ASK_BYTES_MAX, ASK_COST_MIN, ASKED_FREE_MAX, Ask, FoundOwned, NextOwned, PASSES_MAX, ReadBreach, StepOwned};
+use eventfull_feed_api::{EndOwned, Gap};
+use eventfull_table_api::{BlockCheck, BlockOwned, Breach, IdleCheck, What, require};
+use eventfull_time::{Clock, Tick};
+use ww_tape::{ClockNum, ItemNum, TrackDefOwned, TrackNum};
+
+use crate::flow::Flow;
+use crate::{
+    ASK_BYTES_MAX, ASK_COST_MIN, ASKED_FREE_MAX, Ask, FoundOwned, NextOwned, PASSES_MAX, ReadBreach, RestOwned, StepOwned, WantedOwned,
+};
 
 /// A job as it runs, checked call by call: the host's calls and the module's answers.
 ///
 /// A host asks it before each call and with each answer, a module's kit the other way round. Both see the same faults.
+///
+/// It is told of the feed too, by the side that has the facts: a host tells what its receiver took and checked, a
+/// module's kit what it wrote and how much of it the host says it has taken. The facts of one frame come first, then the
+/// count of [frames](Self::frames) with it, then [ended](Self::ended) after `Finish`.
+///
+/// | What comes | What it is told |
+/// |---|---|
+/// | The answer to an attach | [attached](Self::attached) |
+/// | A definition | [clock_defined](Self::clock_defined), [track_defined](Self::track_defined) |
+/// | A block, a gap, the end of a track | [items](Self::items), [gap](Self::gap), [track_ended](Self::track_ended) |
+/// | A new count of the frames taken | [frames](Self::frames) |
+/// | `Finish`, once it is taken | [ended](Self::ended) |
+/// | No frame for some time while the host waits | [waited](Self::waited) |
 #[derive(Debug, Clone)]
 pub struct JobCheck {
     /// The bytes of the file.
@@ -16,6 +37,8 @@ pub struct JobCheck {
     found: Option<FoundOwned>,
     /// The parts being read, once the host chose.
     blocks: Option<BlockCheck>,
+    /// The recordings being read.
+    flow: Flow,
     idle: IdleCheck,
     turn: Turn,
 }
@@ -25,6 +48,10 @@ pub struct JobCheck {
 enum Turn {
     /// A call of `take`.
     Take,
+    /// A call of `take` once the feed is attached.
+    Attach,
+    /// A call of `take` once the frames were taken.
+    Room,
     /// A call of `give` with these bytes.
     Give(Ask),
     /// A call of `read`.
@@ -43,6 +70,7 @@ impl JobCheck {
             asked: 0,
             found: None,
             blocks: None,
+            flow: Flow::default(),
             idle: IdleCheck::default(),
             turn: Turn::Take,
         }
@@ -52,9 +80,14 @@ impl JobCheck {
     ///
     /// # Errors
     ///
-    /// It is not due.
+    /// It is not due: after `Next::Open` before the feed is attached, after `Next::Room` before the frames were taken.
     pub fn take(&mut self) -> Result<(), ReadBreach> {
-        require(self.turn == Turn::Take, Breach::OutOfTurn)?;
+        match self.turn {
+            Turn::Take => {}
+            Turn::Attach => self.flow.is_attached()?,
+            Turn::Room => self.flow.has_room()?,
+            Turn::Give(_) | Turn::Read | Turn::Answer | Turn::Over => return Err(Breach::OutOfTurn.into()),
+        }
         self.turn = Turn::Answer;
         Ok(())
     }
@@ -77,20 +110,20 @@ impl JobCheck {
         }
     }
 
-    /// The host calls `read` with `parts`: places in what was found, each above the one before.
+    /// The host calls `read` for what is `wanted` of what was found.
     ///
     /// # Errors
     ///
-    /// It is not due, or the parts are none, not there or not in order.
-    pub fn read(&mut self, parts: &[u16]) -> Result<(), ReadBreach> {
+    /// It is not due, or what is wanted is nothing, not there or not in order.
+    pub fn read(&mut self, wanted: &WantedOwned) -> Result<(), ReadBreach> {
         require(self.turn == Turn::Read, Breach::OutOfTurn)?;
         self.turn = Turn::Answer;
-        require(!parts.is_empty(), Breach::TooFew(What::Table))?;
-        require(parts.is_sorted_by(|a, b| a < b), Breach::Unfit(What::Table))?;
         let found = self.found.as_ref().ok_or(Breach::OutOfTurn)?;
-        let expected = parts.iter().map(|at| found.parts.get(usize::from(*at)).map(|part| part.expected(*at)));
+        wanted.check(found)?;
+        let expected = wanted.parts.iter().map(|at| found.parts.get(usize::from(*at)).map(|part| part.expected(*at)));
         let expected = expected.collect::<Option<Vec<_>>>().ok_or(Breach::NoPlace(What::Table))?;
         self.blocks = Some(BlockCheck::new(expected));
+        self.flow = Flow::new(&wanted.recordings);
         self.idle = IdleCheck::default();
         Ok(())
     }
@@ -102,37 +135,158 @@ impl JobCheck {
     /// It is not due, asks for bytes it can't have, or is not what the module said before.
     pub fn step(&mut self, step: &StepOwned) -> Result<(), ReadBreach> {
         require(self.turn == Turn::Answer, Breach::OutOfTurn)?;
-        let rows = match (&step.block, &mut self.blocks) {
-            (None, _) => 0,
-            (Some(block), Some(blocks)) => blocks.block(block)?,
-            (Some(_), None) => return Err(Breach::OutOfTurn.into()),
-        };
+        let rows = step.block.as_ref().map_or(Ok(0), |block| self.rows(block))?;
         self.turn = match &step.next {
             NextOwned::Give(ask) => {
                 self.ask(*ask)?;
                 Turn::Give(*ask)
             }
             NextOwned::Take { done } => {
-                self.idle.step(rows > 0, *done)?;
+                self.idle.step(self.flow.take_fresh() || rows > 0, *done)?;
                 Turn::Take
             }
             NextOwned::Choose(found) => {
-                require(self.found.is_none(), Breach::OutOfTurn)?;
-                found.check(self.size)?;
-                self.found = Some(found.clone());
+                self.choose(found)?;
                 Turn::Read
             }
             NextOwned::Done(rest) => {
-                let (Some(found), Some(blocks)) = (&self.found, &self.blocks) else {
-                    return Err(Breach::OutOfTurn.into());
-                };
-                blocks.end()?;
-                rest.check(self.size, &found.columns())?;
+                self.end(rest)?;
                 Turn::Over
+            }
+            NextOwned::Open { recording } => {
+                self.open(*recording)?;
+                Turn::Attach
+            }
+            NextOwned::Room { until, done } => {
+                self.flow.room(*until)?;
+                self.idle.step(self.flow.take_fresh(), *done)?;
+                Turn::Room
             }
             NextOwned::Unknown(_) => return Err(Breach::Newer(What::Progress).into()),
         };
         Ok(())
+    }
+
+    /// Counts the rows of `block`. None may come once a recording was opened.
+    fn rows(&mut self, block: &BlockOwned) -> Result<u64, Breach> {
+        match &mut self.blocks {
+            Some(blocks) if !self.flow.has_begun() => blocks.block(block),
+            _ => Err(Breach::OutOfTurn),
+        }
+    }
+
+    fn choose(&mut self, found: &FoundOwned) -> Result<(), Breach> {
+        require(self.found.is_none(), Breach::OutOfTurn)?;
+        found.check(self.size)?;
+        self.found = Some(found.clone());
+        Ok(())
+    }
+
+    /// What was found and is being read, once every row of its tables has come.
+    fn past_rows<'a>(found: Option<&'a FoundOwned>, blocks: Option<&BlockCheck>) -> Result<&'a FoundOwned, Breach> {
+        let (Some(found), Some(blocks)) = (found, blocks) else {
+            return Err(Breach::OutOfTurn);
+        };
+        blocks.end()?;
+        Ok(found)
+    }
+
+    fn end(&self, rest: &RestOwned) -> Result<(), ReadBreach> {
+        let found = Self::past_rows(self.found.as_ref(), self.blocks.as_ref())?;
+        self.flow.is_done()?;
+        rest.check(self.size, &found.columns())?;
+        Ok(self.flow.check_short(&rest.short, rest.left_out.len())?)
+    }
+
+    fn open(&mut self, recording: u16) -> Result<(), ReadBreach> {
+        let found = Self::past_rows(self.found.as_ref(), self.blocks.as_ref())?;
+        Ok(self.flow.open(recording, &found.recordings)?)
+    }
+
+    /// The feed is attached for the recording that `Next::Open` named, by the attach `number`.
+    ///
+    /// # Errors
+    ///
+    /// No recording waits for it, or the number is not above that of the attach before.
+    pub fn attached(&mut self, number: u32) -> Result<(), ReadBreach> {
+        require(self.turn == Turn::Attach, Breach::OutOfTurn)?;
+        Ok(self.flow.attached(number)?)
+    }
+
+    /// The feed defines the clock `number`.
+    ///
+    /// # Errors
+    ///
+    /// No feed runs, or the clock is not the one that was found.
+    pub fn clock_defined(&mut self, number: ClockNum, clock: &Clock) -> Result<(), ReadBreach> {
+        Ok(self.flow.clock(number, clock)?)
+    }
+
+    /// The feed defines a track. It may do so again.
+    ///
+    /// # Errors
+    ///
+    /// No feed runs, nobody asked for the track, or it is not as it was found.
+    pub fn track_defined(&mut self, def: &TrackDefOwned) -> Result<(), ReadBreach> {
+        Ok(self.flow.defined(def)?)
+    }
+
+    /// `count` items or samples of a track came: those from `first` on, the last one at the time `last`.
+    ///
+    /// # Errors
+    ///
+    /// No feed runs, the track is not there, or they are not those that were due or more than the file states.
+    pub fn items(&mut self, track: TrackNum, first: ItemNum, count: u64, last: Tick) -> Result<(), ReadBreach> {
+        Ok(self.flow.items(track, first, count, last)?)
+    }
+
+    /// A gap came.
+    ///
+    /// # Errors
+    ///
+    /// As [items](Self::items), or the last lost sample has no time on the track's clock.
+    pub fn gap(&mut self, gap: &Gap) -> Result<(), ReadBreach> {
+        Ok(self.flow.gap(gap)?)
+    }
+
+    /// A track ended.
+    ///
+    /// # Errors
+    ///
+    /// No feed runs, the track is not there or over, has had another number of items, or did not end well.
+    pub fn track_ended(&mut self, end: &EndOwned) -> Result<(), ReadBreach> {
+        Ok(self.flow.track_ended(end)?)
+    }
+
+    /// The host has taken so many frames of this attach.
+    ///
+    /// # Errors
+    ///
+    /// No feed is attached, or the count goes back, or goes on after the end.
+    pub fn frames(&mut self, taken: u64) -> Result<(), ReadBreach> {
+        Ok(self.flow.frames(taken)?)
+    }
+
+    /// The feed of `recording` is over, and `Finish` was taken if it is `finished`. [frames](Self::frames) counts it before.
+    ///
+    /// # Errors
+    ///
+    /// No feed runs for it, not all of it came, or the module waits for more frames than there were.
+    pub fn ended(&mut self, recording: u16, finished: bool) -> Result<(), ReadBreach> {
+        Ok(self.flow.ended(recording, finished)?)
+    }
+
+    /// The host has nothing left to take, and no frame came for the time `silent`.
+    ///
+    /// # Errors
+    ///
+    /// The module promised frames by `Next::Room`, and the time is [FRAME_WAIT_MAX](crate::FRAME_WAIT_MAX) or more.
+    pub fn waited(&self, silent: Duration) -> Result<(), ReadBreach> {
+        if self.turn == Turn::Room {
+            Ok(self.flow.waited(silent)?)
+        } else {
+            Ok(())
+        }
     }
 
     /// What the module found in the file, once it said so.

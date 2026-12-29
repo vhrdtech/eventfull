@@ -155,9 +155,14 @@ impl LyingReaders {
 
 impl ReaderModule for LyingReaders {
     type Module<'a> = <eventfull_reader_module::Module as ReaderModule>::Module<'a>;
+    type Feed<'a> = <eventfull_reader_module::Module as ReaderModule>::Feed<'a>;
 
     fn module(&self) -> Self::Module<'_> {
         self.honest.module()
+    }
+
+    fn feed(&self) -> Self::Feed<'_> {
+        self.honest.feed()
     }
 
     async fn recognise(&self, cx: &CallContext, head: read::FileHeadOwned) -> Answer<read::RecognisedOwned> {
@@ -184,8 +189,8 @@ impl ReaderModule for LyingReaders {
         Ok(self.lie(ReaderModule::give(&self.honest, cx, job, bytes).await?))
     }
 
-    async fn read(&self, cx: &CallContext, job: JobId, parts: Vec<u16>) -> Answer<read::StepOwned> {
-        Ok(self.lie(ReaderModule::read(&self.honest, cx, job, parts).await?))
+    async fn read(&self, cx: &CallContext, job: JobId, wanted: read::WantedOwned) -> Answer<read::StepOwned> {
+        Ok(self.lie(ReaderModule::read(&self.honest, cx, job, wanted).await?))
     }
 
     async fn cancel(&self, cx: &CallContext, job: JobId) -> Result<(), Error> {

@@ -27,5 +27,5 @@ pub trait Reader: Send + Sync + 'static {
 
 /// What a file holds that has a single `part`, with nothing to note and nothing left out.
 pub fn only(part: PartOwned) -> FoundOwned {
-    FoundOwned { parts: vec![part], notes: Vec::new(), left_out: Vec::new() }
+    FoundOwned { parts: vec![part], ..FoundOwned::default() }
 }

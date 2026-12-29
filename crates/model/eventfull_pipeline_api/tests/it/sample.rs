@@ -1,10 +1,11 @@
 //! A pipeline that joins pulses into bursts, as its messages say it.
 
 use eventfull_core::TrackHints;
+use eventfull_feed_api::BundleOwned;
 use eventfull_look::LookOwned;
 use eventfull_pipeline_api::{
-    BundleOwned, GivesOwned, InputPortOwned, OfferedOwned, OutputPortOwned, PipelineInfoOwned, PipelinesOwned, PlanOwned, PlannedOwned,
-    RequestOwned, TakesOwned,
+    GivesOwned, InputPortOwned, OfferedOwned, OutputPortOwned, PipelineInfoOwned, PipelinesOwned, PlanOwned, PlannedOwned, RequestOwned,
+    TakesOwned,
 };
 use ww_tape::{
     ClockDefOwned, ClockKey, ClockNum, ClockOrigin, ClockRate, ClockResolution, Ends, EventsDef, FullVersionOwned, ItemsOwned, Magnitude,

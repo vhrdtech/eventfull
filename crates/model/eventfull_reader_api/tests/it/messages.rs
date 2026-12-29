@@ -5,7 +5,7 @@ use eventfull_reader_api::{
     AXES_MAX, AxisOwned, AxisPlacesOwned, Extent, FileHeadOwned, FileInfoOwned, FoundOwned, HEAD_BYTES_MAX, LEFT_OUT_MAX, LeftOutOwned,
     PLACES_MAX, PartOwned, PartShapeOwned, QuantityOwned, ReadBreach, RequestOwned,
 };
-use eventfull_table_api::{Breach, NoteLevel, NoteOwned, Place, ROWS_MAX, Stored, What};
+use eventfull_table_api::{Breach, ColumnOwned, KindOwned, NoteLevel, NoteOwned, Place, ROWS_MAX, Role, Stored, What};
 
 use crate::module::info;
 
@@ -44,6 +44,18 @@ fn a_request_has_every_settings_group_once() {
     assert_eq!(settings(&["a.b", "a.b"]), Err(Breach::NoPlace(What::Setting).into()));
 }
 
+/// A table with one column of numbers.
+pub fn table(name: &str, rows: Option<u64>) -> PartOwned {
+    let column = ColumnOwned {
+        name: "counts".to_owned(),
+        unit: String::new(),
+        role: Role::Measured,
+        kind: KindOwned::Number { stored: Stored::F64 },
+    };
+    let shape = PartShapeOwned::Table { columns: vec![column], rows };
+    PartOwned { name: name.to_owned(), conditions: Vec::new(), shape }
+}
+
 fn axis(name: &str, places: AxisPlacesOwned) -> AxisOwned {
     AxisOwned { name: name.to_owned(), unit: "um".to_owned(), places }
 }
@@ -63,7 +75,7 @@ fn grid(axes: Vec<AxisOwned>, complex: bool) -> PartOwned {
 }
 
 fn found(parts: Vec<PartOwned>) -> FoundOwned {
-    FoundOwned { parts, notes: Vec::new(), left_out: Vec::new() }
+    FoundOwned { parts, ..FoundOwned::default() }
 }
 
 fn axes(places: Vec<AxisPlacesOwned>) -> Result<(), Breach> {

@@ -38,12 +38,10 @@ use ww_api::prelude::*;
 pub use answer::{At, PipelineError, Plan, Planned, Script, Spot, Status, Switched};
 #[cfg(feature = "std")]
 pub use answer::{PipelineErrorOwned, PlanOwned, PlannedOwned, ScriptOwned, StatusOwned};
-pub use info::{Bundle, Gives, InputPort, OutputPort, PipelineInfo, Pipelines, SamplesTaken, Takes};
+pub use info::{Gives, InputPort, OutputPort, PipelineInfo, Pipelines, SamplesTaken, Takes};
 #[cfg(feature = "std")]
-pub use info::{
-    BundleOwned, GivesOwned, InputPortOwned, OutputPortOwned, PipelineInfoOwned, PipelinesOwned, SamplesTakenOwned, TakesOwned,
-};
-pub use limits::{BUNDLES_BYTES_MAX, BUNDLES_MAX, FIELD_MAX, NOTES_MAX, PORTS_MAX, TAKES_MAX, TRACKS_IN_MAX, TRACKS_OUT_MAX};
+pub use info::{GivesOwned, InputPortOwned, OutputPortOwned, PipelineInfoOwned, PipelinesOwned, SamplesTakenOwned, TakesOwned};
+pub use limits::{FIELD_MAX, NOTES_MAX, PORTS_MAX, TAKES_MAX, TRACKS_IN_MAX, TRACKS_OUT_MAX};
 #[cfg(feature = "local")]
 pub use local::{PipelineModule, PipelineModuleDyn};
 #[cfg(feature = "std")]

@@ -31,7 +31,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_module_api`](crates/model/eventfull_module_api) | model | What a module of eventfull says about itself: its shape, the contracts it serves, its settings groups and needs, checked before use |
 | [`eventfull_picture`](crates/model/eventfull_picture) | model | Pictures for eventfull: pixel formats, YUV colour, checked planes and a video's frame index |
 | [`eventfull_pipeline_api`](crates/model/eventfull_pipeline_api) | model | The contract of the pipeline modules of eventfull: tracks and settings in, tracks out, recorded or live, over a block feed |
-| [`eventfull_reader_api`](crates/model/eventfull_reader_api) | model | The contract of the reader modules of eventfull: the bytes of a foreign file at the offsets a module asks for, tables and grids with conditions given back |
+| [`eventfull_reader_api`](crates/model/eventfull_reader_api) | model | The contract of the reader modules of eventfull: the bytes of a foreign file at the offsets a module asks for, tables, grids and recordings given back |
 | [`eventfull_show_api`](crates/model/eventfull_show_api) | model | The contract for showing the items of a track in eventfull: a batch of items with their type in, a label, a colour, a row, a value and details for each out, and the summary of a group |
 | [`eventfull_sound`](crates/model/eventfull_sound) | model | Sound for eventfull: interleaved sound buffers, their shape, audio stream info and the SoundRead contract |
 | [`eventfull_step_api`](crates/model/eventfull_step_api) | model | The contract of the step modules of eventfull: a table and settings in, tables, bands, marks and notes out, each output column with its relation to the input |

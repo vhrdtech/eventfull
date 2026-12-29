@@ -186,6 +186,7 @@ impl Log {
             parts: vec![part],
             notes: self.notes(),
             left_out: self.left_out(),
+            ..FoundOwned::default()
         }
     }
 

@@ -15,6 +15,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `StoreFiles::bring_grown` waits for a file's listed bytes; by default it does nothing (CORE-260).
+- `eventfull_reader_api`: recordings in `Found`, their tracks over a block feed, `Next::Open` and `Next::Room` (DATA-10).
+- `JobCheck` follows a reader's calls and the frames of its feed, on either side (DATA-10).
+- `NoFeed` in `eventfull_feed_api`: the feed of a module that has none (DATA-10).
+- `Shower::check` tells whether bytes are one whole item of its type (DATA-10).
 - `VideoOptions::node` (`NodeChoice`): a graphics chip by name, or first; a literal needs `..Default::default()` (TL-386).
 - `VideoReader::decoded_by` and `decode_watch`, `Pumped::node`: which graphics chip decodes, or the CPU (TL-386).
 - `Player::reopen_with` opens a lost or missing sound device again; its sound joins the picture at the playhead (TL-385).
@@ -359,6 +363,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** `ReaderModule::read` and `JobCheck::read` take `Wanted`, parts and recordings, instead of the parts (DATA-10).
+- **Breaking:** `ReaderModule` mounts a block feed: a module without recordings names `NoFeed` as its `Feed` (DATA-10).
+- **Breaking:** `Found` gains `recordings`: a literal of `FoundOwned` needs `..FoundOwned::default()` (DATA-10).
+- **Breaking:** `Rest` gains `short`: a literal of `RestOwned` needs `..RestOwned::default()` (DATA-10).
+- **Breaking:** `Next` gains `Open` and `Room`: an exhaustive match must name them (DATA-10).
+- **Breaking:** `Bundle`, `BUNDLES_MAX` and `BUNDLES_BYTES_MAX` move from `eventfull_pipeline_api` to `eventfull_feed_api` (DATA-10).
 - Breaking: `PacketItem::bytes` is a `HeldBytes`, over a mapped file or memory; it derefs to the bytes as before (TL-384).
 - A closed run lists its tracks in the order they were added; those in stream files came last (CORE-257).
 - Breaking: a reopened run numbers tracks in stream files as `Store::described` lists them, not as they were added (CORE-257).

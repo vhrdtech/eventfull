@@ -52,6 +52,18 @@ pub enum What {
     Ground,
     /// The size and the zoomed panes of a picture.
     View,
+    /// The recordings of a file.
+    Recording,
+    /// When a recording started.
+    Start,
+    /// The clocks of a recording.
+    Clock,
+    /// The bundles with the types of a recording.
+    Bundle,
+    /// The bytes of these bundles.
+    Definition,
+    /// The value that tells programs of a recording.
+    About,
 }
 
 impl fmt::Display for What {
@@ -80,6 +92,12 @@ impl fmt::Display for What {
             Self::Property => "properties",
             Self::Ground => "panes of the app",
             Self::View => "the size or the zoom",
+            Self::Recording => "recordings",
+            Self::Start => "start times",
+            Self::Clock => "clocks",
+            Self::Bundle => "bundles of types",
+            Self::Definition => "bytes of definitions",
+            Self::About => "bytes that tell of a recording",
         })
     }
 }

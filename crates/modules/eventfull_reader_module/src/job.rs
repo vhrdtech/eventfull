@@ -2,7 +2,7 @@
 
 use eventfull_module_kit::{Result, Talk, Turn, failed, own_fault};
 use eventfull_reader_api::{
-    FoundOwned, JobCheck, LeftOutOwned, NextOwned, PartOwned, PartShapeOwned, ReadBreach, RequestOwned, RestOwned, StepOwned,
+    FoundOwned, JobCheck, LeftOutOwned, NextOwned, PartOwned, PartShapeOwned, ReadBreach, RequestOwned, RestOwned, StepOwned, WantedOwned,
 };
 use eventfull_table_api::{ConditionValueOwned, JobErrorOwned, KindOwned, NAME_MAX, NoteOwned, SENTENCE_MAX, is_text, name, sentence};
 
@@ -43,9 +43,12 @@ impl Job {
         self.go()
     }
 
-    pub(crate) fn read(&mut self, parts: Vec<u16>) -> Result<StepOwned> {
-        self.check.read(&parts)?;
-        self.talk.answer(Answer::Parts(parts));
+    pub(crate) fn read(&mut self, wanted: WantedOwned) -> Result<StepOwned> {
+        self.check.read(&wanted)?;
+        if !wanted.recordings.is_empty() {
+            return Err(failed("The module gives the tables of a file, and none of its recordings."));
+        }
+        self.talk.answer(Answer::Parts(wanted.parts));
         self.go()
     }
 

@@ -1,8 +1,11 @@
 //! Readers served as the contract.
 
+use eventfull_feed_api::NoFeed;
 use eventfull_module_api::{NeedsOwned, PermissionKindOwned, ShapeOwned};
 use eventfull_module_kit::{About, Answer, Describes, Group, Jobs, Level, Result, answer};
-use eventfull_reader_api::{CONTRACT, FileHeadOwned, GuessOwned, ReaderModule, ReadersOwned, RecognisedOwned, RequestOwned, StepOwned};
+use eventfull_reader_api::{
+    CONTRACT, FileHeadOwned, GuessOwned, ReaderModule, ReadersOwned, RecognisedOwned, RequestOwned, StepOwned, WantedOwned,
+};
 use eventfull_table_api::{JobErrorOwned, JobId, sentence};
 use wire_weaver::CallContext;
 use wire_weaver::call::Error;
@@ -94,9 +97,14 @@ impl Describes for Module {
 #[expect(clippy::unused_async_trait_impl, reason = "the contract is async; these calls answer at once")]
 impl ReaderModule for Module {
     type Module<'a> = Level<'a, Self>;
+    type Feed<'a> = NoFeed;
 
     fn module(&self) -> Level<'_, Self> {
         Level(self)
+    }
+
+    fn feed(&self) -> NoFeed {
+        NoFeed
     }
 
     async fn recognise(&self, _: &CallContext, head: FileHeadOwned) -> Answer<RecognisedOwned> {
@@ -120,8 +128,8 @@ impl ReaderModule for Module {
         self.jobs.go_on(job, |job| job.give(bytes), Job::is_over)
     }
 
-    async fn read(&self, _: &CallContext, job: JobId, parts: Vec<u16>) -> Answer<StepOwned> {
-        self.jobs.go_on(job, |job| job.read(parts), Job::is_over)
+    async fn read(&self, _: &CallContext, job: JobId, wanted: WantedOwned) -> Answer<StepOwned> {
+        self.jobs.go_on(job, |job| job.read(wanted), Job::is_over)
     }
 
     async fn cancel(&self, _: &CallContext, job: JobId) -> core::result::Result<(), Error> {

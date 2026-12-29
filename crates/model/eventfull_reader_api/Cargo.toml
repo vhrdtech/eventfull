@@ -1,6 +1,6 @@
 [package]
 name = "eventfull_reader_api"
-description = "The contract of the reader modules of eventfull: the bytes of a foreign file at the offsets a module asks for, tables and grids with conditions given back"
+description = "The contract of the reader modules of eventfull: the bytes of a foreign file at the offsets a module asks for, tables, grids and recordings given back"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true
@@ -16,20 +16,43 @@ wire = "w0.0"
 
 [features]
 # The owned types and the checks of what both sides send, for the author's kit and the host
-std = ["eventfull_table_api/std", "eventfull_module_api/std", "exact_units/std", "shrink_wrap/std", "ww_api/std", "ww_version/std"]
+std = [
+    "dep:eventfull_look",
+    "dep:ww_self",
+    "eventfull_feed_api/std",
+    "eventfull_look/std",
+    "eventfull_module_api/std",
+    "eventfull_table_api/std",
+    "eventfull_time/std",
+    "exact_units/std",
+    "shrink_wrap/std",
+    "ww_api/std",
+    "ww_tape/std",
+    "ww_version/std",
+]
 # `ReaderModule`, the contract as an async trait
-local = ["std", "dep:wire_weaver", "eventfull_module_api/local"]
+local = ["std", "dep:wire_weaver", "eventfull_feed_api/local", "eventfull_module_api/local"]
 
 [dependencies]
+# the feed that the samples and items of a recording come by
+eventfull_feed_api = { workspace = true }
+# reads the value that tells of a recording, by the bundle beside it
+eventfull_look = { workspace = true, optional = true }
 # the shape every module answers with
 eventfull_module_api = { workspace = true }
 # the tables, their cells, notes and errors both contracts share
 eventfull_table_api = { workspace = true }
-# how much of a long work is done
+# the clocks of a recording
+eventfull_time = { workspace = true, features = ["shrink_wrap"] }
+# how much of a long work is done, dates and times of day
 exact_units = { workspace = true, features = ["shrink_wrap", "dimensionless"] }
 shrink_wrap = { workspace = true }
 wire_weaver = { workspace = true, features = ["std"], optional = true }
 ww_api = { workspace = true }
+# the bundles that define the types of a recording
+ww_self = { workspace = true, optional = true }
+# the definitions of tracks
+ww_tape = { workspace = true }
 # the contract's wire version
 ww_version = { workspace = true }
 

@@ -378,6 +378,17 @@ fn bytes_that_are_no_item_give_an_error() {
 
 /// Cut and changed bytes read as an item or are refused: each call returns, and what it makes is bounded.
 #[test]
+fn an_item_is_checked_whole() {
+    let shower = shower("Call", None);
+    let whole = bytes(&call());
+    shower.check(&whole).expect("one item");
+    let behind = [whole.as_slice(), &[0; 16]].concat();
+    assert!(matches!(shower.check(&behind), Err(ShowError::Item(_))), "something behind it");
+    assert!(matches!(shower.check(&[]), Err(ShowError::Item(_))), "nothing");
+    assert!(shower.check(&whole[..whole.len() / 2]).is_err(), "cut short");
+}
+
+#[test]
 fn damaged_bytes_never_panic() {
     let look = LookOwned::line("{address:x} {kind.len} {points.1}")
         .label("{status.code}")

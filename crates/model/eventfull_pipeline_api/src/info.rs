@@ -1,6 +1,9 @@
 //! What a module says about its pipelines.
 
 use eventfull_core::TrackHints;
+use eventfull_feed_api::Bundle;
+#[cfg(feature = "std")]
+use eventfull_feed_api::BundleOwned;
 use eventfull_look::Look;
 #[cfg(feature = "std")]
 use eventfull_look::LookOwned;
@@ -16,15 +19,6 @@ pub struct Pipelines<'i> {
     pub pipelines: RefVec<'i, PipelineInfo<'i>>,
     /// The definitions of the types that the outputs name, so an app shows the fields of an item it does not know.
     pub bundles: RefVec<'i, Bundle<'i>>,
-}
-
-/// The definitions of types: a `ww_self` bundle and its hash.
-#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
-pub struct Bundle<'i> {
-    /// The hash, as a [TypeRef] names it.
-    pub hash: RefVec<'i, u8>,
-    /// The bundle.
-    pub bytes: RefVec<'i, u8>,
 }
 
 /// One pipeline: what an app shows of it, which tracks it takes and what it gives.

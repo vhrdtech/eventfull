@@ -11,6 +11,8 @@ include.workspace = true
 publish = false
 
 [dependencies]
+# the level of the contract that this kit leaves empty
+eventfull_feed_api = { workspace = true, features = ["local"] }
 eventfull_module_api = { workspace = true, features = ["local"] }
 # settings, jobs, the module's own description and works, as every kit has them
 eventfull_module_kit = { workspace = true }
