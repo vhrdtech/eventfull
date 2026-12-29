@@ -6421,6 +6421,9 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
   - `check_recordings` is the test of a reader of recordings. It finds each lie and fault that the repo's own trials make.
   - A page or its worker reads in turns of about 4 ms (`Opening::in_turns`), by the same code. `just web-test` holds the runs that
     wasm32 makes to the digest that the app and confined programs are held to.
+  - `eventfull_benchmarks reader-tracks`, an hour of stereo sound (691 MB) into a run on a quiet virtual machine of 16 cores: 2.2 s
+    in the app, 2.4 s in turns, 3.8 s confined, by large reads and small ones alike; 2.5 s by symphonia without a module. A confined
+    reader whose sink works on the thread of the job (`store_here`) takes 8.8 s, so an app gives the sink its own thread there.
   - Open: files that belong together, the readers themselves.
   - Where: `eventfull_reader_api/src/` (`recording.rs`, `flow.rs`, `turns.rs`), `eventfull_reader_module/src/`, `eventfull_table_{host,client,program}/src/`,
     `eventfull_reader_api/src/sink.rs`, `eventfull_feed_store/src/runs/recordings.rs`.

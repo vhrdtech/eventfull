@@ -88,8 +88,8 @@ struct Took {
     module: Option<Duration>,
 }
 
-/// Runs the cases in folder `scratch`, with the programs beside this binary.
-pub(crate) fn run(scratch: &str) -> Result<(), Failed> {
+/// Runs the cases whose name has `only` in it, all by an empty one, in folder `scratch`, with the programs beside this binary.
+pub(crate) fn run(scratch: &str, only: &str) -> Result<(), Failed> {
     let programs = beside()?;
     let dir = tempfile::tempdir_in(scratch)?;
     let files = Files::made(dir.path())?;
@@ -98,9 +98,11 @@ pub(crate) fn run(scratch: &str) -> Result<(), Failed> {
         mb(SAMPLES * 4)
     );
     println!("{:<52} {:>8} {:>8} {:>8} {:>8}", "case", "wall s", "MB/s", "app s", "module s");
-    report("read the file only", || timed(|| files.read_only()))?;
-    report("symphonia into a series writer, no module", || files.symphonia(scratch))?;
-    report("the samples into the sink, no module", || files.sink_alone(scratch))?;
+    let report =
+        |case: &str, round: &mut dyn FnMut() -> Result<Took, Failed>| if case.contains(only) { report(case, round) } else { Ok(()) };
+    report("read the file only", &mut || timed(|| files.read_only()))?;
+    report("symphonia into a series writer, no module", &mut || files.symphonia(scratch))?;
+    report("the samples into the sink, no module", &mut || files.sink_alone(scratch))?;
     let cases = [
         ("confined, large reads, nothing comes back", Runs::Confined, LARGE, Into::Nowhere),
         ("confined, large reads, the samples are dropped", Runs::Confined, LARGE, Into::Dropped),
@@ -114,9 +116,12 @@ pub(crate) fn run(scratch: &str) -> Result<(), Failed> {
         ("in the app, large reads, into a run in turns", Runs::Here, LARGE, Into::RunInTurns),
     ];
     for (name, runs, batch, into) in cases {
-        report(name, || read(&programs, scratch, &files.take, runs, batch, into))?;
+        report(name, &mut || read(&programs, scratch, &files.take, runs, batch, into))?;
     }
-    for (name, runs) in [("confined", Runs::Confined), ("in the app", Runs::Here)] {
+    for (name, runs) in [("confined, empty", Runs::Confined), ("in the app, empty", Runs::Here)] {
+        if !name.contains(only) {
+            continue;
+        }
         let took = middle(|| read(&programs, scratch, &files.empty, runs, LARGE, Into::Run))?;
         let each = took.wall.as_secs_f64() * 1e3 / EMPTY as f64;
         println!("{name}: {each:.2} ms for each of {EMPTY} recordings without a sample");

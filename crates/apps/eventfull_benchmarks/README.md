@@ -43,7 +43,7 @@ cargo run --release -p eventfull_benchmarks -- store-open-runs SCRATCH [RUNS]
 cargo run --release -p eventfull_benchmarks -- store-open-file PROJECT
 cargo run --release -p eventfull_benchmarks -- store-open-write COPY-OF-PROJECT
 cargo build --release -p eventfull_export_trial --bin export_trial && cargo run --release -p eventfull_benchmarks -- export-blocks SCRATCH [MIB]
-cargo build --release -p eventfull_table_trial --bins && cargo run --release -p eventfull_benchmarks -- reader-tracks SCRATCH
+cargo build --release -p eventfull_table_trial --bins && cargo run --release -p eventfull_benchmarks -- reader-tracks SCRATCH [CASE]
 cargo run --release -p eventfull_benchmarks -- simd
 cargo run --release -p eventfull_benchmarks -- alloc-survey SCRATCH
 DHAT_DIR=OUT CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo run --release -p eventfull_benchmarks --features dhat -- alloc-survey SCRATCH
@@ -59,7 +59,7 @@ Built with `--features dhat`, the same run writes `dhat-PATH.json` per path into
 
 ## Recordings of a reader
 
-`reader-tracks SCRATCH` reads an hour of stereo sound, 691 MB, by a reader module (DATA-10): in the app and as a confined program, by reads of 1 MiB and of 1 KiB, into a run and dropped, on a thread of its own, on one thread and in turns. It prints wall time and the CPU time of the app and the module (Linux). The same sound without a module is beside it. SCRATCH needs 3 GB; run it on a quiet PC.
+`reader-tracks SCRATCH [CASE]` reads an hour of stereo sound, 691 MB, by a reader module (DATA-10): in the app and as a confined program, by reads of 1 MiB and of 1 KiB, into a run and dropped, on a thread of its own, on one thread and in turns. It prints wall time and the CPU time of the app and the module (Linux). The same sound without a module is beside it. SCRATCH needs 3 GB; run it on a quiet PC. The confined cases depend on how fast the PC wakes a thread on another core, so compare them on one PC only.
 
 ## SIMD decoding
 
