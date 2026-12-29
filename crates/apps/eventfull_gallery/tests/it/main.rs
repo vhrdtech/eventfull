@@ -12,6 +12,7 @@ mod pages;
 mod panel;
 mod rows;
 mod ruler;
+mod saved;
 mod scale;
 mod series;
 mod snapshots;

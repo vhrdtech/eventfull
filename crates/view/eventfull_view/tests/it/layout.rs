@@ -757,3 +757,13 @@ fn a_saved_layout_names_a_clock_by_key_and_run() {
     there.save_clocks(&elsewhere.clock_names());
     assert_eq!(there, saved);
 }
+
+/// The layout `debug`, saved by eventfull 0.132 on egui 0.36.
+const SAVED_ON_EGUI_0_36: &[u8] = include_bytes!("../saved/layout_w5.bin");
+
+/// A layout file written before the move to egui 0.38 opens whole.
+#[test]
+fn a_layout_saved_on_egui_0_36_opens() {
+    let read = LayoutOwned::from_ww_bytes_owned(SAVED_ON_EGUI_0_36).expect("opens");
+    assert_eq!(read, layout("debug"));
+}

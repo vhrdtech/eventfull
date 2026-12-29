@@ -1,0 +1,1 @@
+(page:"Lane info",theme:Dark,orientation:Vertical,wheel:"eventfull",scale:125,text:130,continuous:true,self_perf:true,self_perf_bound_mib:Some(48),trace:true,trace_bound_mib:Some(96))

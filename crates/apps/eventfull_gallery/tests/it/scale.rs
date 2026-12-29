@@ -14,7 +14,7 @@ const NATIVES: [f32; 2] = [1.0, 2.0];
 
 /// eframe's storage in memory.
 #[derive(Default)]
-struct Memory(HashMap<String, String>);
+pub(crate) struct Memory(HashMap<String, String>);
 
 impl eframe::Storage for Memory {
     fn get_string(&self, key: &str) -> Option<String> {
