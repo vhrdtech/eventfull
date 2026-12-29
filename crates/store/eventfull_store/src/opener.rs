@@ -972,7 +972,7 @@ mod tests {
 
         let closed = store.inner.run_stamp(id);
         assert!(!closed.is_changing());
-        let between = Stamp(closed.0, closed.1, closed.2, closed.3, true);
+        let between = Stamp(closed.0, closed.1, closed.2, closed.3, true, closed.5);
         let opener = store.run_opener();
         opener.0.keep(id, between, Ok(Arc::clone(&early)), false);
         let found = opener.read(|| store.opened_run(id)).expect("a small project opens here");

@@ -246,10 +246,12 @@ impl Inner {
 
     /// What [Self::layers_apart] rests on as of now.
     pub(crate) fn layers_stamp(&self) -> crate::kept_timeline::LayersStamp {
+        self.short.look(&*self.options.files);
         crate::kept_timeline::LayersStamp {
             project: self.project.inner().layers_stamp(),
             unsaved: self.unsaved.unsaved().iter().map(|u| (u.run(), u.store.project().inner().layers_stamp())).collect(),
             names: self.names_of(),
+            renewed: self.short.renewed(),
         }
     }
 

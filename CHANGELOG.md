@@ -22,6 +22,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `OwnProcess`, `OwnEnd` and `over` in `eventfull_module_host`, `Program::over` in `eventfull_module_client` (MOD-28).
 - `Ended::told` and `EndReason::OtherOwnShape`: how an app's own process ended, and that it is of another version (MOD-28).
 - `StoreFiles::bring_grown` waits for a file's listed bytes; by default it does nothing (CORE-260).
+- `StoreFiles::listed` and `stat_all`, with defaults: whether files were listed anew, and what many paths name (CORE-261).
+- `Change::Run` also tells of a closed run on another PC that is to be read again (CORE-261).
 - `eventfull_reader_api`: recordings in `Found`, their tracks over a block feed, `Next::Open` and `Next::Room` (DATA-10).
 - `JobCheck` follows a reader's calls and the frames of its feed, on either side (DATA-10).
 - `NoFeed` in `eventfull_feed_api`: the feed of a module that has none, with the sentence it refuses by (DATA-10).
@@ -551,6 +553,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - A module whose link the client let go is always told as `LinkLost`, never as ended by itself (MOD-28).
 - `Timeline::settled` is false while runs are still being opened: their lanes are to come (CORE-250).
+- A closed run opened from an outdated file list opens again once its files are listed longer (CORE-261).
 - A run closed on another PC opens with the last bytes of its stream files; it could lack them (CORE-260).
 - A fit of bands goes on when a band falls to height 0 or bounds turn a step uphill (DATA-8).
 - A live-logged run with tracks in stream files reopens after a stop; it was refused, so the recording ended (CORE-257).

@@ -103,6 +103,7 @@ impl RunReader {
             pruned: self.pruned.clone(),
             memory: self.memory.clone(),
             as_stated: self.as_stated.clone(),
+            short: self.short.clone(),
             unopened: Default::default(),
             beside: self.beside.clone(),
             numbers: self.numbers.clone(),
