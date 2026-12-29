@@ -244,15 +244,15 @@ fn bytes_of_every_version_are_needed() {
 }
 
 #[test]
-fn a_file_with_a_path_states_the_newest_wire() {
+fn a_file_with_a_path_states_the_wire_of_paths() {
     let mut m = ProjectModel::new(PROJECT);
     assert_eq!(m.wire(), WIRE_WITHOUT_BLOBS);
     let call = edit(vec![put("settings/a", 1)]);
-    assert_eq!(call.wire(), VERSION);
+    assert_eq!(call.wire(), WIRE_OF_PATHS);
     let of = apply(&mut m, &call);
-    assert_eq!(m.wire(), VERSION);
+    assert_eq!(m.wire(), WIRE_OF_PATHS);
     apply(&mut m, &CallOwned::Undo(Undo { of }));
-    assert_eq!(m.wire(), VERSION, "its entries are of the newest wire");
+    assert_eq!(m.wire(), WIRE_OF_PATHS, "its entries are of that wire");
     assert_eq!(m.compacted().wire(), WIRE_WITHOUT_BLOBS, "no slot is of a path no entry in force changed");
 }
 

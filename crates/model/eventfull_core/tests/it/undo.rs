@@ -32,6 +32,7 @@ fn put(r: u8) -> CallOwned {
         range: None,
         over: Vec::new(),
         from: None,
+        withheld: false,
     })
 }
 
@@ -207,6 +208,7 @@ fn pins_are_layers_above_the_puts() {
         range: part,
         over: vec![fact(p)],
         from: None,
+        withheld: false,
     });
     let p2 = apply(&mut m, ACTOR, over);
     let range = Some(ClockSpan { clock: ClockKey(1), span: span(0, 9) });

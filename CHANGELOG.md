@@ -19,6 +19,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `JobCheck` follows a reader's calls and the frames of its feed, on either side (DATA-10).
 - `NoFeed` in `eventfull_feed_api`: the feed of a module that has none (DATA-10).
 - `Shower::check` tells whether bytes are one whole item of its type (DATA-10).
+- `ShowPuts` shows and hides puts and edits items and paths as one entry and one step of undo (CORE-259).
+- `Store::prepare_put` puts a run without showing it; `Store::never_shown` finds runs an import cut off left behind (CORE-259).
+- Core wire `w4.22`: only projects with withheld puts state it, and older builds refuse those by name (CORE-259).
+- **Breaking:** `PutOwned` gains `withheld`; exhaustive matches of `Call`, `SlotKey`, `Slot`, `UserRefusal` and `Limit` gain variants (CORE-259).
 - `VideoOptions::node` (`NodeChoice`): a graphics chip by name, or first; a literal needs `..Default::default()` (TL-386).
 - `VideoReader::decoded_by` and `decode_watch`, `Pumped::node`: which graphics chip decodes, or the CPU (TL-386).
 - `Player::reopen_with` opens a lost or missing sound device again; its sound joins the picture at the playhead (TL-385).

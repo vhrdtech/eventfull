@@ -44,7 +44,7 @@ impl ProjectModel {
         let beside = match call {
             CallOwned::Put(p) => p.tracks.len().saturating_mul(TRACK_BYTES),
             CallOwned::Withdraw(w) => {
-                let over = s.puts.get(&w.put).map_or(0, |p| p.over.len());
+                let over = s.puts.get(&w.put).or_else(|| s.withheld.get(&w.put)).map_or(0, |p| p.over.len());
                 w.tracks.len().saturating_mul(TRACK_BYTES).saturating_add(over.saturating_mul(FACT_BYTES))
             }
             CallOwned::Cut(c) => c.stretches.len().saturating_mul(STRETCH_BYTES),
@@ -60,13 +60,10 @@ impl ProjectModel {
             // deletes of new items
             CallOwned::PutItems(p) => p.items.len().saturating_mul(LISTED_BYTES),
             CallOwned::EditItems(e) => self.item_edits_bytes(&e.edits)?,
-            CallOwned::EditPaths(e) => {
-                let mut sum = 0usize;
-                for path in e.edits.iter().filter_map(|e| e.path()) {
-                    let value = s.paths.get(path).map(encoded).transpose()?.unwrap_or(0);
-                    sum = sum.saturating_add(path.len()).saturating_add(value).saturating_add(LISTED_BYTES);
-                }
-                sum
+            CallOwned::EditPaths(_) => self.path_edits_bytes(call)?,
+            CallOwned::ShowPuts(p) => {
+                let puts = p.show.len().saturating_add(p.hide.len()).saturating_mul(FACT_BYTES);
+                puts.saturating_add(self.item_edits_bytes(&p.items)?).saturating_add(self.path_edits_bytes(call)?)
             }
             _ => 0,
         };
@@ -106,6 +103,16 @@ impl ProjectModel {
     fn tree_bytes(&self, id: EntryRef) -> Result<usize, shrink_wrap::Error> {
         let own = self.item_bytes(id)?;
         self.children(id).try_fold(own, |sum, child| Ok(sum.saturating_add(self.item_bytes(child)?)))
+    }
+
+    /// What undoes the edits of paths `call` makes: each puts back the value there now.
+    fn path_edits_bytes(&self, call: &CallOwned) -> Result<usize, shrink_wrap::Error> {
+        let mut sum = 0usize;
+        for path in call.path_edits().iter().filter_map(|e| e.path()) {
+            let value = self.state.paths.get(path).map(encoded).transpose()?.unwrap_or(0);
+            sum = sum.saturating_add(path.len()).saturating_add(value).saturating_add(LISTED_BYTES);
+        }
+        Ok(sum)
     }
 
     /// What undoes `edits`: each puts back the item as the edit before it left it, each delete the children too.

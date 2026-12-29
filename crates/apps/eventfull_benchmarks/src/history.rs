@@ -133,7 +133,17 @@ fn layers(n: u64) -> Result<f64, Box<dyn std::error::Error>> {
         apply(&mut m, CallOwned::Began(TracksOwned { run, tracks: vec![track] }))?;
         let range = Some(span(i.cast_signed() * ITEMS)?);
         let over = m.put_tops(track);
-        apply(&mut m, CallOwned::Put(PutOwned { run, tracks: vec![track], range, over, from: None }))?;
+        apply(
+            &mut m,
+            CallOwned::Put(PutOwned {
+                run,
+                tracks: vec![track],
+                range,
+                over,
+                from: None,
+                withheld: false,
+            }),
+        )?;
     }
     let time = median(|| {
         std::hint::black_box(m.layers(track));

@@ -35,7 +35,7 @@ const HELD_PER_BYTE_MAX: u64 = 16;
 const VALUE_BYTES: usize = eventfull_core::PATH_VALUE_BYTES_MAX;
 
 /// A second writer of the project file at a path, which checks nothing.
-struct OtherWriter {
+pub(crate) struct OtherWriter {
     mux: TapeMux<FilePieces>,
     id: ProjectId,
     clock: ClockNum,
@@ -59,7 +59,7 @@ fn track(name: &'static str, clock: ClockNum, items: TypeRef<'static>, repeat: T
 }
 
 impl OtherWriter {
-    fn of(path: &Path) -> Self {
+    pub(crate) fn of(path: &Path) -> Self {
         let id = ProjectFile::read_id(path).expect("its id");
         let options = ChainOptions { tapes: PieceTapes::One, ..ChainOptions::default() };
         let (mux, _) = TapeMux::resume(FilePieces::file(path), id.to_tape(), 0, options, MuxOptions::default()).expect("resumes");
@@ -123,7 +123,7 @@ impl OtherWriter {
         self.mux.records().send(out).expect("sent");
     }
 
-    fn slot(&self, place: u64, key: SlotKey, value: &SlotOwned) {
+    pub(crate) fn slot(&self, place: u64, key: SlotKey, value: &SlotOwned) {
         let (key, value) = (key.to_ww_bytes_owned().expect("a key"), value.to_ww_bytes_owned().expect("a value"));
         self.slots.put_key(i64::try_from(place).expect("a place"), &key, &value).expect("put");
     }
@@ -151,7 +151,7 @@ impl OtherWriter {
     }
 
     /// Start the next piece, which carries the slots, with an entry in it: the next open starts from the slots.
-    fn cut(self, last: u64) {
+    pub(crate) fn cut(self, last: u64) {
         self.cut_after(last);
         self.close();
     }
@@ -177,7 +177,7 @@ impl OtherWriter {
         self.close();
     }
 
-    fn close(self) {
+    pub(crate) fn close(self) {
         drop(self.slots);
         self.mux.close().expect("closes");
     }

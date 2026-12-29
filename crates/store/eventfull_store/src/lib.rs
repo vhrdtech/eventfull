@@ -66,6 +66,7 @@ mod run_ends;
 mod sealed_chunk;
 mod series;
 mod series_writer;
+mod show;
 mod sink;
 pub mod sources;
 mod spill;
@@ -170,6 +171,7 @@ pub use run_cursor::{CursorHeld, CursorItems, OpenItems, RunCursor, RunEnd};
 pub use sealed_chunk::{ItemBytes, SealedChunk};
 pub use series::default_codec;
 pub use series_writer::SeriesWriter;
+pub use show::PreparedPut;
 pub use sources::{
     ChainPlace, FolderChain, MemoryChain, OPEN_FILES_MAX, OpenFiles, PieceBytes, PieceError, PieceFiles, PieceSources, ProjectPiece,
     ProjectPieces, Rescanned,

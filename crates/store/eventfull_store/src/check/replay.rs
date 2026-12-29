@@ -317,7 +317,7 @@ impl Kind {
         match self {
             Self::Put => matches!(call, CallOwned::Put(_)),
             Self::Cut => matches!(call, CallOwned::Cut(_)),
-            Self::Item => matches!(call, CallOwned::PutItem(_) | CallOwned::PutItems(_) | CallOwned::EditItems(_)),
+            Self::Item => matches!(call, CallOwned::PutItem(_) | CallOwned::PutItems(_)) || !call.item_edits().is_empty(),
             Self::Edit => same_actor && !matches!(call, CallOwned::Undo(_) | CallOwned::Redo(_)),
             Self::Undo => same_actor && matches!(call, CallOwned::Undo(_)),
             Self::Any => true,
@@ -339,14 +339,13 @@ fn items_put(call: &CallOwned) -> Vec<EntryRef> {
     match call {
         CallOwned::PutItem(i) => vec![i.id],
         CallOwned::PutItems(p) => p.items.iter().map(|i| i.item.id).collect(),
-        CallOwned::EditItems(e) => {
+        _ => {
             let put = |e: &ItemEditOwned| match e {
                 ItemEditOwned::Put(i) => Some(i.id),
                 _ => None,
             };
-            e.edits.iter().filter_map(put).collect()
+            call.item_edits().iter().filter_map(put).collect()
         }
-        _ => Vec::new(),
     }
 }
 
@@ -371,17 +370,25 @@ impl Names<'_> {
             CallOwned::Keep(k) => self.fact(&mut k.of, Kind::Cut),
             CallOwned::PutItem(i) => self.item(i),
             CallOwned::PutItems(p) => p.items.iter_mut().try_for_each(|i| self.item(&mut i.item)),
-            CallOwned::EditItems(e) => e.edits.iter_mut().try_for_each(|e| match e {
-                ItemEditOwned::Put(i) => self.item(i),
-                ItemEditOwned::Delete(d) => self.entry(&mut d.id, Kind::Item),
-                ItemEditOwned::Unknown(_) => Ok(()),
-            }),
+            CallOwned::EditItems(e) => self.item_edits(&mut e.edits),
+            CallOwned::ShowPuts(s) => {
+                s.show.iter_mut().chain(&mut s.hide).try_for_each(|f| self.fact(f, Kind::Put))?;
+                self.item_edits(&mut s.items)
+            }
             CallOwned::DeleteItem(d) => self.entry(&mut d.id, Kind::Item),
             CallOwned::Undo(u) => self.entry(&mut u.of, Kind::Edit),
             CallOwned::Redo(r) => self.entry(&mut r.of, Kind::Undo),
             CallOwned::Revert(r) => self.entry(&mut r.of, Kind::Any),
             _ => Ok(()),
         }
+    }
+
+    fn item_edits(&self, edits: &mut [ItemEditOwned]) -> Result<(), String> {
+        edits.iter_mut().try_for_each(|e| match e {
+            ItemEditOwned::Put(i) => self.item(i),
+            ItemEditOwned::Delete(d) => self.entry(&mut d.id, Kind::Item),
+            ItemEditOwned::Unknown(_) => Ok(()),
+        })
     }
 
     fn item(&self, item: &mut UserItemOwned) -> Result<(), String> {

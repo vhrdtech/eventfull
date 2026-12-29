@@ -163,7 +163,11 @@ impl CallOwned {
             Self::PutItem(item) => of_item(item).into(),
             Self::PutItems(p) => p.items.iter().map(|n| of_item(&n.item)).collect(),
             // what a delete took away is in the inverse
-            Self::EditItems(e) => e.edits.iter().filter_map(of_edit).collect(),
+            Self::EditItems(_) => self.item_edits().iter().filter_map(of_edit).collect(),
+            Self::ShowPuts(_) => {
+                let items = self.item_edits().iter().filter_map(of_edit);
+                items.chain(self.path_edits().iter().filter_map(of_path)).chain([UndoKind::Timeline]).collect()
+            }
             Self::EditPaths(e) => e.edits.iter().filter_map(of_path).collect(),
             Self::DeleteItem(_)
             | Self::Began(_)

@@ -126,7 +126,7 @@ pub struct Objects {
 #[non_exhaustive]
 pub enum ObjectKind {
     Run,
-    /// A run on the timeline
+    /// A run on the timeline, or held back from it
     Put,
     Cut,
     /// A marker, a label, a comment, an application's own
@@ -150,7 +150,7 @@ impl ObjectKind {
     fn of(slot: &SlotKey) -> Option<Self> {
         match slot {
             SlotKey::Run(_) => Some(Self::Run),
-            SlotKey::Put(_) => Some(Self::Put),
+            SlotKey::Put(_) | SlotKey::Withheld(_) => Some(Self::Put),
             SlotKey::Cut(_) => Some(Self::Cut),
             SlotKey::Item(_) => Some(Self::Item),
             SlotKey::Segment(_) | SlotKey::RunSegment(_) => Some(Self::Segment),
@@ -608,6 +608,7 @@ fn without_places(mut slot: SlotOwned) -> SlotOwned {
             r.last_closed = r.last_closed.map(|_| 0);
         }
         SlotOwned::Put(p) => clear(&mut p.by),
+        SlotOwned::Withheld(w) => clear(&mut w.put.by),
         SlotOwned::Cut(c) => clear(&mut c.by),
         SlotOwned::Item(i) => {
             i.made.iter_mut().chain(&mut i.gone_by).for_each(clear);

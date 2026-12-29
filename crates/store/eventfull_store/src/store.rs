@@ -1046,8 +1046,8 @@ impl Store {
         Ok(redo)
     }
 
-    /// Hide run `run`: its puts no longer show, and a put of it is refused until [Store::restore_run]. Its bytes stay
-    /// in the project file. Refused while a put of the run is in force, and with
+    /// Hide run `run`: a put of it is refused until [Store::restore_run]. Its bytes stay
+    /// in the project file. Refused while a put of the run is in force, one withheld not counted, and with
     /// [RunRefused::Writing](crate::RunRefused::Writing) while a reopen or a prune does its file work on it, or while
     /// the run it is the backfill run of is written again.
     pub fn delete_run(&self, run: RunId) -> Result<(), StoreError> {
@@ -2095,7 +2095,7 @@ impl Inner {
             return Ok(at);
         }
         let over = self.project.inner().tops(&tracks);
-        let at = self.project.call(CallOwned::Put(PutOwned { run, tracks, range, over, from }))?;
+        let at = self.project.call(CallOwned::Put(PutOwned { run, tracks, range, over, from, withheld: false }))?;
         self.raise();
         match at {
             eventfull_core::EntryRef::Fact(f) => Ok(f),

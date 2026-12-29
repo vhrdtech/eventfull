@@ -237,6 +237,7 @@ fn a_refused_put_of_a_referenced_run_leaves_it_unknown() {
         range: None,
         over: Vec::new(),
         from: Some(x),
+        withheld: false,
     };
     let refused = p.project().call(eventfull_core::CallOwned::Put(put)).expect_err("no such track");
     assert!(matches!(refused, StoreError::Project(Refusal::Missing(_))), "{refused}");

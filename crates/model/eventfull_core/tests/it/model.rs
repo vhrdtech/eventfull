@@ -16,9 +16,10 @@ const ORDINALS: [u64; 6] = [0, 3, 9, 20, 41, 90];
 /// entry holds it. A put again after a withdrawal is a new entry showing the same.
 fn shown(s: &ProjectState) -> BTreeSet<(RunId, TrackId, String)> {
     let mut out = BTreeSet::new();
-    for (at, put) in &s.puts {
+    let puts = s.puts.iter().map(|p| (p, "shown"));
+    for ((at, put), hold) in puts.chain(s.withheld.iter().map(|p| (p, "withheld"))) {
         for t in &put.tracks {
-            out.insert((at.run, *t, format!("{:?} over {:?}", put.range, put.over)));
+            out.insert((at.run, *t, format!("{hold} {:?} over {:?}", put.range, put.over)));
         }
     }
     out
@@ -27,7 +28,12 @@ fn shown(s: &ProjectState) -> BTreeSet<(RunId, TrackId, String)> {
 /// What two states must agree on: every field, puts by what they show, cuts by what they remove of each probed
 /// item.
 pub(crate) fn assert_same(before: &ProjectState, after: &ProjectState, what: &str) {
-    let rest = |s: &ProjectState| ProjectState { cuts: Default::default(), puts: Default::default(), ..s.clone() };
+    let rest = |s: &ProjectState| ProjectState {
+        cuts: Default::default(),
+        puts: Default::default(),
+        withheld: Default::default(),
+        ..s.clone()
+    };
     assert_eq!(rest(after), rest(before), "{what}");
     assert_eq!(shown(after), shown(before), "{what}");
     for r in 1..=3 {
@@ -68,7 +74,7 @@ pub(crate) fn call_of((kind, a, b, c, x, y): (u8, u8, u8, u8, i8, i8)) -> CallOw
     let file = FileId([b % 2; 32]);
     let item_id = EntryRef::Project(ProjectRef { project: PROJECT, ordinal: u64::from(b % 2) });
     let stretch = Stretch { track, reach: reach(x, y), frontier: frontier(y) };
-    match kind % 24 {
+    match kind % 26 {
         0 => CallOwned::Began(TracksOwned { run: r, tracks }),
         1 => CallOwned::TracksAdded(TracksOwned { run: r, tracks }),
         2 | 3 => CallOwned::Put(PutOwned {
@@ -81,6 +87,7 @@ pub(crate) fn call_of((kind, a, b, c, x, y): (u8, u8, u8, u8, i8, i8)) -> CallOw
                 vec![FactRef { run: run(b % 3 + 1), ordinal: u64::from(c % 5) }]
             },
             from: None,
+            withheld: x % 3 == 0,
         }),
         4 => CallOwned::Withdraw(WithdrawOwned { put: fact, tracks: vec![track] }),
         5 => CallOwned::Cut(CutOwned { run: r, stretches: vec![stretch], why: None }),
@@ -150,6 +157,29 @@ pub(crate) fn call_of((kind, a, b, c, x, y): (u8, u8, u8, u8, i8, i8)) -> CallOw
                 ],
             };
             CallOwned::EditPaths(EditPathsOwned { edits })
+        }
+        // puts with an item and a path, one of them often refused: taken back whole then
+        23 | 24 => {
+            let other = FactRef { run: run(b % 3 + 1), ordinal: u64::from(b % 8) };
+            let (show, hide) = match y.rem_euclid(3) {
+                0 => (vec![fact], Vec::new()),
+                1 => (Vec::new(), vec![fact]),
+                _ => (vec![fact], vec![other]),
+            };
+            let items = match x.rem_euclid(4) {
+                0 => vec![ItemEditOwned::Put(UserItemOwned {
+                    id: item_id,
+                    ..item_at(Place::At(Tick(y.into())))
+                })],
+                1 => vec![ItemEditOwned::Delete(DeleteItem { id: item_id })],
+                _ => Vec::new(),
+            };
+            let paths = match c % 5 {
+                0 => vec![crate::paths::put("data/a", b)],
+                1 => vec![crate::paths::remove("data/a")],
+                _ => Vec::new(),
+            };
+            CallOwned::ShowPuts(ShowPutsOwned { show, hide, items, paths })
         }
         _ => match y % 8 {
             0 => CallOwned::Undo(Undo { of: entry }),
@@ -272,6 +302,7 @@ fn delete_waits_for_withdrawal_and_compact_ends_restore() {
         range: None,
         over: Vec::new(),
         from: None,
+        withheld: false,
     });
     let (EntryRef::Fact(at), _) = m.apply(Tick(0), ACTOR, &put).expect("put") else {
         panic!("on the facts track")

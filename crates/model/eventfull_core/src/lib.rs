@@ -25,6 +25,8 @@ mod project;
 #[cfg(feature = "std")]
 mod refs;
 mod run;
+#[cfg(feature = "std")]
+mod show;
 mod slots;
 #[cfg(feature = "std")]
 mod stretches;
@@ -42,8 +44,8 @@ pub use entry::{
     Abort, Absorb, Actor, Attach, Call, Combine, Compact, Create, Cut, DeleteItem, Dereference, Detach, DropMapSegment, EditItems,
     EndMirror, Entry, EntryRef, EntryTrack, Evicted, EvictedTrack, Eviction, FactRef, FileId, Frontier, Gap, GapFrom, HeadRef, ItemEdit,
     Keep, KeptClock, MirrorFailed, NewItem, OpenId, Opened, PieceCut, Pin, ProjectId, ProjectRef, Prune, PruneTrack, Put, PutItems,
-    PutMapSegment, Reach, Redo, Reference, Relink, RestorePoint, Revert, RunExtent, RunOnly, SavedAs, SetMirror, StoreTransaction, Stretch,
-    Tracks, Undo, Unpin, Withdraw,
+    PutMapSegment, Reach, Redo, Reference, Relink, RestorePoint, Revert, RunExtent, RunOnly, SHOW_PUTS_MAX, SavedAs, SetMirror, ShowPuts,
+    StoreTransaction, Stretch, Tracks, Undo, Unpin, Withdraw,
 };
 /// The time model, with its wire forms (feature `shrink_wrap` of `eventfull_time`).
 pub use eventfull_time;
@@ -70,7 +72,7 @@ pub use paths::{
     EDIT_PATHS_MAX, EditPaths, MEDIA_TYPE_BYTES_MAX, PATH_BYTES_MAX, PATH_EDIT_BYTES_MAX, PATH_NAMED_MAX, PATH_VALUE_BYTES_MAX, PathBlob,
     PathContent, PathEdit, PathFault, PathKey, PathRefusal, PathRoot, PathValue, PutPath, RemovePath,
 };
-pub use project::{Limit, Missing, Refusal, UserRefusal};
+pub use project::{Limit, Missing, PutsRefusal, Refusal, UserRefusal};
 pub use run::{
     COVERS_PARTS_MAX, ChainEntry, ChainRef, ChunkVerdictKind, ChunkVerdictRecord, CoversPartsRefused, Declared, FeedStretch,
     InputCheckpoint, InputRead, LeftOut, LeftOutCause, LineageOff, LiveLogMark, OpenRead, OriginStretch, Producer, RangeHashed,
@@ -78,8 +80,8 @@ pub use run::{
 };
 pub use slots::{
     AbsorbedSlot, ClocksSlot, CutSlot, EntryMark, HeadSlot, ItemSlot, ItemVersion, Kept, MirrorsSlot, NextSlot, PathVersionKey,
-    PathVersionSlot, PinKey, PinSlot, PutShows, PutSlot, ReferenceSlot, RunSegmentKey, RunSlot, RunTrackKey, SLOT_PATH, SegmentKey,
-    SegmentSlot, Slot, SlotKey, TrackPage, TrackSlot, TracksSlot,
+    PathVersionSlot, PinKey, PinSlot, PutHold, PutShows, PutSlot, ReferenceSlot, RunSegmentKey, RunSlot, RunTrackKey, SLOT_PATH,
+    SegmentKey, SegmentSlot, Slot, SlotKey, TrackPage, TrackSlot, TracksSlot, WithheldSlot,
 };
 pub use user::{
     ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDef, ActorId, ActorKind, Anchor, CLIP_EFFECTS_MAX, CLIP_NAME_BYTES_MAX, CLIP_PATH,
@@ -99,8 +101,8 @@ pub use ends::TrackEndOwned;
 pub use entry::{
     AbortOwned, AbsorbOwned, AttachOwned, CallOwned, CombineOwned, CompactOwned, CreateOwned, CutOwned, EditItemsOwned, EndMirrorOwned,
     EntryOwned, EvictedOwned, ItemEditOwned, KeepOwned, MirrorFailedOwned, NewItemOwned, OpenedOwned, PieceCutOwned, PruneOwned,
-    PutItemsOwned, PutOwned, ReferenceOwned, RelinkOwned, RestorePointOwned, SetMirrorOwned, StoreTransactionOwned, TracksOwned,
-    WithdrawOwned,
+    PutItemsOwned, PutOwned, ReferenceOwned, RelinkOwned, RestorePointOwned, SetMirrorOwned, ShowPutsOwned, StoreTransactionOwned,
+    TracksOwned, WithdrawOwned,
 };
 #[cfg(feature = "std")]
 pub use eventfull_time::{ClockDefOwned, ClockMapDefOwned};
@@ -135,7 +137,7 @@ pub use run::{
 #[cfg(feature = "std")]
 pub use slots::{
     AbsorbedSlotOwned, ClocksSlotOwned, CutSlotOwned, ItemSlotOwned, ItemVersionOwned, KeptOwned, MirrorsSlotOwned, PathVersionSlotOwned,
-    PutShowsOwned, PutSlotOwned, ReferenceSlotOwned, RunSlotOwned, SlotOwned, TrackSlotOwned, TracksSlotOwned,
+    PutShowsOwned, PutSlotOwned, ReferenceSlotOwned, RunSlotOwned, SlotOwned, TrackSlotOwned, TracksSlotOwned, WithheldSlotOwned,
 };
 #[cfg(feature = "std")]
 pub use undo_kinds::{UndoKind, UndoKinds, UndoStep};
@@ -163,8 +165,8 @@ pub const VERSION: WireVersion = ww_api::wire_version!();
 /// The wire version a [type_ref] states: the oldest that reads whatever these types hold but a blob.
 ///
 /// A project that holds blobs ([Call::PutBlob]) states [WIRE_OF_OWNED_CLOCKS] on its project track, one with paths
-/// ([Call::EditPaths]) [VERSION]. One that never did stays readable
-/// by a build of this version. A later revision that older readers can't take moves this up, or is stated as blobs are.
+/// ([Call::EditPaths]) [WIRE_OF_PATHS], one with a withheld put or a [Call::ShowPuts] [WIRE_OF_WITHHELD_PUTS]. One that
+/// never did stays readable by a build of this version. A later revision that older readers can't take moves this up, or is stated as blobs are.
 pub const WIRE_WITHOUT_BLOBS: WireVersion = WireVersion::new(4, 16);
 
 /// The wire version a run's describe states when the run owns its clocks.
@@ -181,6 +183,17 @@ pub const WIRE_OF_OWNED_CLOCKS: WireVersion = WireVersion::new(4, 18);
 ///
 /// A build before it takes no longer blob, and would look for the bytes on lane 0.
 pub const WIRE_OF_LARGE_BLOBS: WireVersion = WireVersion::new(4, 19);
+
+/// The wire version a project states once a path was ever changed ([Call::EditPaths]), or once it keeps a clock of places
+/// ([KeptClock::places]).
+///
+/// A build before it would lose the paths.
+pub const WIRE_OF_PATHS: WireVersion = WireVersion::new(4, 21);
+
+/// The wire version a project states that holds a withheld put ([Put::withheld]) or a [Call::ShowPuts].
+///
+/// A build before it would show what is withheld, beside what it replaces.
+pub const WIRE_OF_WITHHELD_PUTS: WireVersion = WireVersion::new(4, 22);
 
 // SNAPSHOT_BUNDLE, this crate's API bundle from its saved snapshot (what a file's describe carries so a reader knows
 // eventfull's types without this crate), and SNAPSHOT_API_HASH, its ApiHash, as `ww_tape`'s `Describe::Bundle` and
@@ -357,4 +370,9 @@ pub trait Project {
     /// breaks a rule of paths ([PathFault]), or a run that is hidden; then none is changed.
     #[since = "w4.19"]
     fn edit_paths(edit: EditPaths<'i>) -> Result<EntryRef, Refusal>;
+    /// Puts shown and hidden, user items and paths changed, one entry. Refused past [SHOW_PUTS_MAX], for a put to show that
+    /// is not withheld or whose run is deleted, a put to hide that is not shown, a put named twice, and for what
+    /// [Self::edit_items] and [Self::edit_paths] refuse; then nothing is changed.
+    #[since = "w4.22"]
+    fn show_puts(show: ShowPuts<'i>) -> Result<EntryRef, Refusal>;
 }

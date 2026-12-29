@@ -51,6 +51,10 @@ fn assert_alike(a: &ProjectModel, b: &ProjectModel, what: &str) {
         assert_eq!(a.item_version(*id), b.item_version(*id), "{what}: version of {id:?}");
         assert_eq!(a.credit_of(*id), b.credit_of(*id), "{what}: credit of {id:?}");
     }
+    for r in 1..=3 {
+        let run = crate::round_trip::run(r);
+        assert_eq!(a.was_ever_shown(run), b.was_ever_shown(run), "{what}: run {r} ever shown");
+    }
     for path in ["files/a", "data/a", "scripts/a", "settings/a"] {
         assert!(a.path_versions(path).eq(b.path_versions(path)), "{what}: versions of {path}");
     }
@@ -184,6 +188,7 @@ fn a_redo_of_an_undone_put_shows_it_again_in_the_slots_written() {
         range: None,
         over: Vec::new(),
         from: None,
+        withheld: false,
     });
     let at = w.apply(&put, &[]).expect("put");
     let undone = w.apply(&CallOwned::Undo(Undo { of: at }), &[]).expect("undone");
@@ -290,7 +295,7 @@ fn a_kept_clock_of_places_is_no_time() {
     let read = ProjectModel::from_slots(m.project, through_bytes(&m)).expect("from slots");
     let clocks = &read.state.kept.get(&run).expect("kept").clocks;
     assert_eq!(clocks.iter().map(KeptClock::time_rate).collect::<Vec<_>>(), [None]);
-    assert_eq!((m.wire(), read.wire()), (VERSION, VERSION));
+    assert_eq!((m.wire(), read.wire()), (WIRE_OF_PATHS, WIRE_OF_PATHS));
 }
 
 /// The clock kept of a run stays while an item names it or an undo would bring one back that does, and one is kept once,

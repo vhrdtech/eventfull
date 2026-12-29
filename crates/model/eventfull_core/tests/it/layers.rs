@@ -22,7 +22,14 @@ fn begun() -> ProjectModel {
 }
 
 fn put(model: &mut ProjectModel, wall: i64, r: u8, tracks: &[TrackId], range: Option<ClockSpan>, over: Vec<FactRef>) -> FactRef {
-    let call = CallOwned::Put(PutOwned { run: run(r), tracks: tracks.to_vec(), range, over, from: None });
+    let call = CallOwned::Put(PutOwned {
+        run: run(r),
+        tracks: tracks.to_vec(),
+        range,
+        over,
+        from: None,
+        withheld: false,
+    });
     match model.apply(Tick(wall), ACTOR, &call) {
         Ok((EntryRef::Fact(at), _)) => at,
         other => panic!("{call:?}: {other:?}"),

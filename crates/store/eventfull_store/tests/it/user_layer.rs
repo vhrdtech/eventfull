@@ -84,6 +84,7 @@ fn undo_and_redo_of_a_put_a_delete_and_a_marker_survive_reopens() {
             range: None,
             over: Vec::new(),
             from: None,
+            withheld: false,
         }),
         CallOwned::DeleteRun(RunOnly { run: b }),
         CallOwned::PutItem(m.clone()),

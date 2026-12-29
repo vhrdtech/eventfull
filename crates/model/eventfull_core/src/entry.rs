@@ -14,10 +14,10 @@ use ww_version::FullVersionOwned;
 
 use crate::blobs::{DropBlobs, StoredBlob};
 use crate::ids::{ClockRef, RunId, TrackId};
-use crate::paths::EditPaths;
+use crate::paths::{EditPaths, PathEdit};
 use crate::user::{ActorDef, ActorId, UserItem};
 #[cfg(feature = "std")]
-use crate::{blobs::DropBlobsOwned, paths::EditPathsOwned, user::ActorDefOwned, user::UserItemOwned};
+use crate::{blobs::DropBlobsOwned, paths::EditPathsOwned, paths::PathEditOwned, user::ActorDefOwned, user::UserItemOwned};
 use eventfull_time::{ClockKey, ClockOrigin, ClockSpan, MapSegment, Rate, Tick, TickSpan};
 
 /// One project: 16 random bytes given when it is created, new for a project saved under another name.
@@ -116,6 +116,9 @@ pub enum EntryTrack {
     /// The project track.
     Project,
 }
+
+/// Puts one [ShowPuts] may show, and as many it may hide.
+pub const SHOW_PUTS_MAX: usize = 4096;
 
 /// Bits of an item id of a [PutItems] its entry's ordinal takes.
 const SHIFT: u32 = 40;
@@ -284,6 +287,34 @@ pub enum Call<'i> {
     /// Values put at paths and removed from them by one entry, so one undo takes them all back.
     #[since = "w4.19"]
     EditPaths(EditPaths<'i>),
+    /// Puts shown and hidden, user items and paths changed by one entry, all or none, so one undo takes them all back.
+    #[since = "w4.22"]
+    ShowPuts(ShowPuts<'i>),
+}
+
+/// Puts shown, puts hidden, user items and paths changed by one entry, in this order and all or none.
+///
+/// What an import brings in comes by it: its runs are written and closed one by one, each under a [Put] that is
+/// [withheld](Put::withheld), and one entry shows them all, hides what they replace and names them in an item or at a path.
+///
+/// A put hidden is withheld, not withdrawn: it keeps its tracks, its range and its place among the layers, and showing it
+/// again brings back exactly the tracks it had left. A run whose puts are all withheld may be deleted
+/// ([Call::DeleteRun]); a put of a deleted run is not shown.
+///
+/// Make the whole call while the project is held, from the items, paths and puts as they are then
+/// (`Store::call_made_as` of eventfull_store): what was read before may have been changed since, and a put of an item
+/// read then would take that change back. An undo is refused once a later entry changed any of what this one did.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
+pub struct ShowPuts<'i> {
+    /// Withheld puts, each once, at most [SHOW_PUTS_MAX](crate::SHOW_PUTS_MAX).
+    pub show: RefVec<'i, FactRef>,
+    /// Shown puts, each once and none also in `show`, at most [SHOW_PUTS_MAX](crate::SHOW_PUTS_MAX).
+    pub hide: RefVec<'i, FactRef>,
+    /// User items put and deleted, by the rules of [EditItems]: a new item put by edit `k` has the id
+    /// [EntryRef::item_id] of the entry and `k`.
+    pub items: RefVec<'i, ItemEdit<'i>>,
+    /// Values put at paths and removed from them, by the rules of [EditPaths].
+    pub paths: RefVec<'i, PathEdit<'i>>,
 }
 
 /// User items one entry changes, in order and all or none, at most [EDIT_ITEMS_MAX](crate::EDIT_ITEMS_MAX). A new item
@@ -352,6 +383,10 @@ pub struct Put<'i> {
     #[default = None]
     #[since = "w4.4"]
     pub from: Option<ProjectId>,
+    /// The put is recorded and shows nothing until a [ShowPuts] shows it. It has its place among the layers from now on.
+    #[default = false]
+    #[since = "w4.22"]
+    pub withheld: bool,
 }
 
 /// A put taken back for `tracks`: those of its tracks the run is no longer shown over. On the facts track of the run

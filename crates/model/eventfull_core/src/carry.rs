@@ -19,8 +19,8 @@ use crate::project::{Missing, Refusal};
 use crate::refs::{AbsorbedState, ReferenceState};
 use crate::slots::{
     AbsorbedSlotOwned, ClocksSlotOwned, CutSlotOwned, EntryMark, HeadSlot, ItemSlotOwned, ItemVersionOwned, KeptOwned, MirrorsSlotOwned,
-    NextSlot, PathVersionKey, PinKey, PinSlot, PutShowsOwned, PutSlotOwned, ReferenceSlotOwned, RunSegmentKey, RunSlotOwned, RunTrackKey,
-    SegmentKey, SegmentSlot, SlotKey, SlotOwned, TrackPage, TrackSlotOwned, TracksSlotOwned,
+    NextSlot, PathVersionKey, PinKey, PinSlot, PutHold, PutShowsOwned, PutSlotOwned, ReferenceSlotOwned, RunSegmentKey, RunSlotOwned,
+    RunTrackKey, SegmentKey, SegmentSlot, SlotKey, SlotOwned, TrackPage, TrackSlotOwned, TracksSlotOwned, WithheldSlotOwned,
 };
 use crate::user::UserItemOwned;
 use eventfull_time::Tick;
@@ -82,7 +82,15 @@ impl ProjectModel {
             return keys;
         };
         let (call, inverse) = self.call_and_inverse(root).expect("an entry's chain of undos ends at an entry applied");
-        keys.extend(subjects(root, call, inverse).iter().filter_map(slot_of));
+        let named = subjects(root, call, inverse);
+        keys.extend(named.iter().filter_map(slot_of));
+        // a put held back, or shown again, leaves one key for the other; a plain put has no second one to delete
+        if inverse.iter().chain([call]).any(CallOwned::is_of_withheld) {
+            keys.extend(named.iter().filter_map(|s| match s {
+                Subject::Put(f) => Some(SlotKey::Withheld(*f)),
+                _ => None,
+            }));
+        }
         keys.extend(self.slots_made_along(at));
         // a keep taken back joins its cut, which an undo of an older build may have made: what undoes this entry names it
         let undoes = self.call_and_inverse(at).map_or(&[][..], |(_, undoes)| undoes);
@@ -101,7 +109,7 @@ impl ProjectModel {
             CallOwned::Prune(p) => keys.extend(p.runs.iter().flatten().chain(&p.forgets).map(|run| SlotKey::Clocks(*run))),
             CallOwned::Compact(c) => keys.extend(c.forgets.iter().map(|run| SlotKey::Clocks(*run))),
             CallOwned::DropBlobs(d) => keys.extend(d.hashes.iter().map(|h| SlotKey::Blob(*h))),
-            CallOwned::EditPaths(_) => keys.extend(versions_by(root, call).map(SlotKey::PathVersion)),
+            CallOwned::EditPaths(_) | CallOwned::ShowPuts(_) => keys.extend(versions_by(root, call).map(SlotKey::PathVersion)),
             _ => {}
         }
         keys
@@ -119,6 +127,7 @@ impl ProjectModel {
         for f in facts {
             keys.extend(self.state.cuts.contains_key(&f).then_some(SlotKey::Cut(f)));
             keys.extend(self.state.puts.contains_key(&f).then_some(SlotKey::Put(f)));
+            keys.extend(self.hold_of(f).map(|_| SlotKey::Withheld(f)));
         }
         keys
     }
@@ -133,7 +142,8 @@ impl ProjectModel {
             }),
             SlotKey::Next(run) => SlotOwned::Next(NextSlot { next: self.next.get(&EntryTrack::Facts(run)).copied()? }),
             SlotKey::Run(run) => SlotOwned::Run(self.run_slot(run)?),
-            SlotKey::Put(f) => SlotOwned::Put(self.put_slot(f)?),
+            SlotKey::Put(f) if self.hold_of(f).is_none() => SlotOwned::Put(self.put_slot(f)?),
+            SlotKey::Withheld(f) => SlotOwned::Withheld(WithheldSlotOwned { hold: self.hold_of(f)?, put: self.put_slot(f)? }),
             SlotKey::Cut(f) => {
                 let cut = self.state.cuts.get(&f)?;
                 SlotOwned::Cut(CutSlotOwned {
@@ -184,7 +194,7 @@ impl ProjectModel {
                 SlotOwned::Clocks(ClocksSlotOwned { clocks: kept.clocks.clone(), trimmed: kept.trimmed })
             }
             SlotKey::PathVersion(k) => SlotOwned::PathVersion(self.path_version_slot(k)?),
-            SlotKey::Unknown(_) => return None,
+            SlotKey::Put(_) | SlotKey::Unknown(_) => return None,
         })
     }
 
@@ -207,7 +217,8 @@ impl ProjectModel {
             let detailed = r.pruned.keys().chain(r.gaps.keys()).chain(r.evicted.keys()).chain(r.open_gaps.keys());
             keys.extend(detailed.map(|track| SlotKey::Track(RunTrackKey { run: *run, track: *track })));
         }
-        keys.extend(self.made.keys().chain(self.state.puts.keys()).map(|f| SlotKey::Put(*f)));
+        let puts = self.made.keys().chain(self.state.puts.keys()).chain(self.state.withheld.keys());
+        keys.extend(puts.map(|f| self.hold_of(*f).map_or(SlotKey::Put(*f), |_| SlotKey::Withheld(*f))));
         keys.extend(self.state.cuts.keys().map(|f| SlotKey::Cut(*f)));
         keys.extend(self.touched.keys().filter_map(|s| match s {
             Subject::Item(_) | Subject::Segment(..) => slot_of(s),
@@ -276,6 +287,7 @@ impl ProjectModel {
             _ => None,
         });
         let (mut runs, mut tracks) = (BTreeSet::new(), BTreeMap::<_, Vec<SlotKey>>::new());
+        let (mut puts, mut withheld) = (BTreeSet::new(), BTreeSet::new());
         for (key, value) in slots {
             if head.is_some_and(|h| is_ahead(project, &h, &value)) {
                 left_out(key);
@@ -287,6 +299,8 @@ impl ProjectModel {
                 SlotKey::Tracks(TrackPage { run, .. }) | SlotKey::Track(RunTrackKey { run, .. }) => {
                     tracks.entry(run).or_default().push(key);
                 }
+                SlotKey::Put(f) => _ = puts.insert(f),
+                SlotKey::Withheld(f) => _ = withheld.insert(f),
                 _ => {}
             }
             if m.take_slot(key, value).is_none() {
@@ -296,6 +310,12 @@ impl ProjectModel {
         for (run, keys) in tracks.into_iter().filter(|(run, _)| !runs.contains(run)) {
             m.state.runs.remove(&run);
             keys.into_iter().for_each(&mut *left_out);
+        }
+        // no writer leaves a put under both keys: it was shown once, so its run is none that an import left
+        for f in puts.intersection(&withheld) {
+            m.state.withheld.remove(f);
+            m.prepared.remove(f);
+            left_out(SlotKey::Withheld(*f));
         }
         m.settle_paths();
         m.horizon = m.next.clone();
@@ -493,7 +513,7 @@ impl ProjectModel {
 
     fn put_slot(&self, f: FactRef) -> Option<PutSlotOwned> {
         let made = self.made.get(&f);
-        let shows = self.state.puts.get(&f).map(|p| PutShowsOwned {
+        let shows = self.state.puts.get(&f).or_else(|| self.state.withheld.get(&f)).map(|p| PutShowsOwned {
             tracks: p.tracks.iter().copied().collect(),
             range: p.range,
             over: p.over.clone(),
@@ -561,7 +581,11 @@ impl ProjectModel {
                     r.open_gaps.insert(k.track, from);
                 }
             }
-            (SlotKey::Put(f), SlotOwned::Put(p)) => self.take_put(f, p),
+            (SlotKey::Put(f), SlotOwned::Put(p)) => {
+                let shows = self.take_put(f, p);
+                self.state.puts.extend(shows.map(|s| (f, s)));
+            }
+            (SlotKey::Withheld(f), SlotOwned::Withheld(w)) => self.take_withheld(f, w)?,
             (SlotKey::Cut(f), SlotOwned::Cut(c)) => {
                 self.carried.insert(c.by.at, c.by);
                 let keeps = c.keeps.into_iter().map(|k| k.stretches).collect();
@@ -610,18 +634,28 @@ impl ProjectModel {
         Some(())
     }
 
-    fn take_put(&mut self, f: FactRef, p: PutSlotOwned) {
+    /// Take withheld put `f`; none, and nothing taken, where why it is held back is not known.
+    fn take_withheld(&mut self, f: FactRef, w: WithheldSlotOwned) -> Option<()> {
+        match w.hold {
+            PutHold::Prepared => _ = self.prepared.insert(f),
+            PutHold::Hidden => {}
+            PutHold::Unknown(_) => return None,
+        }
+        let would_show = self.take_put(f, w.put);
+        self.state.withheld.extend(would_show.map(|s| (f, s)));
+        Some(())
+    }
+
+    /// Take put `f` as made; what it shows, or would.
+    fn take_put(&mut self, f: FactRef, p: PutSlotOwned) -> Option<PutState> {
         self.carried.insert(p.by.at, p.by);
         self.made.insert(f, Made { over: p.over, range: p.range, wall: p.by.wall });
-        if let Some(s) = p.shows {
-            let state = PutState {
-                tracks: s.tracks.into_iter().collect(),
-                range: s.range,
-                over: s.over,
-                from: s.from,
-            };
-            self.state.puts.insert(f, state);
-        }
+        p.shows.map(|s| PutState {
+            tracks: s.tracks.into_iter().collect(),
+            range: s.range,
+            over: s.over,
+            from: s.from,
+        })
     }
 
     fn take_item(&mut self, id: EntryRef, i: ItemSlotOwned) {
@@ -680,10 +714,9 @@ pub(crate) fn put_by(call: &CallOwned, id: EntryRef) -> Option<&UserItemOwned> {
     match call {
         CallOwned::PutItem(item) => (item.id == id).then_some(item),
         CallOwned::PutItems(batch) => batch.items.iter().map(|n| &n.item).find(|item| item.id == id),
-        CallOwned::EditItems(edit) => edit.edits.iter().rev().find_map(|e| match e {
+        _ => call.item_edits().iter().rev().find_map(|e| match e {
             ItemEditOwned::Put(item) if item.id == id => Some(item),
             _ => None,
         }),
-        _ => None,
     }
 }

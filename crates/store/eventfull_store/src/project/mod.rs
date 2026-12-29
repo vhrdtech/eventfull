@@ -1696,7 +1696,7 @@ impl ProjectInner {
 
     /// Refused for `what`, which removes data no path is known to name, when the open left out slots of the state
     /// ([Refused::SlotsLeftOut]). Asked of the open, not of the model: a cut makes that again from its own slots.
-    fn no_slot_left_out(&self, what: &'static str) -> Result<(), StoreError> {
+    pub(crate) fn no_slot_left_out(&self, what: &'static str) -> Result<(), StoreError> {
         match self.lost.held("no panic holds what the read passed over").slots {
             0 => Ok(()),
             slots => Err(StoreError::Refused(Refused::SlotsLeftOut { what, slots })),
@@ -1760,7 +1760,7 @@ impl ProjectInner {
             slots.check_room(&w.model, &call, state::StateRoom::of(&self.options, self.memory_bound()))?;
         }
         let wire = if clocks.iter().any(|c| c.places) {
-            eventfull_core::VERSION
+            eventfull_core::WIRE_OF_PATHS
         } else if clocks.is_empty() {
             eventfull_core::WIRE_WITHOUT_BLOBS
         } else {

@@ -2,7 +2,7 @@
 
 use shrink_wrap::prelude::*;
 
-use crate::entry::{EntryRef, FileId, ProjectId};
+use crate::entry::{EntryRef, FactRef, FileId, ProjectId};
 use crate::ids::{RunId, TrackId};
 use crate::paths::PathRefusal;
 use eventfull_time::Tick;
@@ -71,6 +71,20 @@ pub enum UserRefusal {
     /// An edit of an [EditPaths](crate::EditPaths) breaks a rule of paths.
     #[since = "w4.19"]
     Path(PathRefusal),
+    /// A [ShowPuts](crate::ShowPuts) names a put it can't show or hide.
+    #[since = "w4.22"]
+    Puts(PutsRefusal),
+}
+
+/// Why a [ShowPuts](crate::ShowPuts) is refused for the puts it names.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
+pub enum PutsRefusal {
+    /// A put to show is not withheld: it is shown, or withdrawn from every track.
+    NotWithheld { put: FactRef },
+    /// A put to hide is not shown: it is withheld, or withdrawn from every track.
+    NotShown { put: FactRef },
+    /// The call names the put twice.
+    Twice { put: FactRef },
 }
 
 /// A limit of user items and actors.
@@ -114,6 +128,9 @@ pub enum Limit {
     /// ([Entry::clocks](crate::Entry::clocks)).
     #[since = "w4.18"]
     KeptClocks,
+    /// [SHOW_PUTS_MAX](crate::SHOW_PUTS_MAX) puts shown, or as many hidden, by one [ShowPuts](crate::ShowPuts).
+    #[since = "w4.22"]
+    ShowPuts,
 }
 
 /// What a refused call names that the project doesn't hold.

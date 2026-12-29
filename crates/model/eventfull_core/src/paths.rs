@@ -18,7 +18,7 @@ use ww_tape::TypedItemOwned;
 #[cfg(feature = "std")]
 use crate::{
     CallOwned, EntryMark, EntryRef, Missing, ProjectModel, Refusal, UserRefusal,
-    model::{Applied, Subject},
+    model::Subject,
     slots::{PathVersionKey, PathVersionSlotOwned},
 };
 #[cfg(feature = "std")]
@@ -288,6 +288,7 @@ impl CallOwned {
     pub fn path_edits(&self) -> &[PathEditOwned] {
         match self {
             Self::EditPaths(e) => &e.edits,
+            Self::ShowPuts(s) => &s.paths,
             _ => &[],
         }
     }
@@ -370,14 +371,14 @@ impl ProjectModel {
         self.paths_of_run(run).next().or_else(older)
     }
 
-    /// Paths changed by one entry, all or none; one [EditPaths] that puts back what was there undoes it.
-    pub(crate) fn edit_paths(&mut self, edit: &EditPathsOwned) -> Applied {
-        if edit.edits.len() > EDIT_PATHS_MAX {
+    /// Paths changed by one entry, all or none; the edits given back put back what was there.
+    pub(crate) fn edit_paths(&mut self, edits: &[PathEditOwned]) -> Result<Vec<PathEditOwned>, Refusal> {
+        if edits.len() > EDIT_PATHS_MAX {
             return Err(Refusal::TooMany);
         }
-        self.check_edits(&edit.edits)?;
-        let mut undo = Vec::with_capacity(edit.edits.len());
-        for e in &edit.edits {
+        self.check_edits(edits)?;
+        let mut undo = Vec::with_capacity(edits.len());
+        for e in edits {
             let (path, old) = match e {
                 PathEditOwned::Put(p) => (&p.path, self.state.paths.insert(p.path.clone(), p.value.clone())),
                 PathEditOwned::Remove(r) => (&r.path, self.state.paths.remove(&r.path)),
@@ -390,7 +391,7 @@ impl ProjectModel {
             });
         }
         undo.reverse();
-        Ok(vec![CallOwned::EditPaths(EditPathsOwned { edits: undo })])
+        Ok(undo)
     }
 
     fn check_edits(&self, edits: &[PathEditOwned]) -> Result<(), Refusal> {

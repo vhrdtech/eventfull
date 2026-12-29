@@ -11,6 +11,7 @@ mod map_track;
 mod model;
 mod paths;
 mod round_trip;
+mod show_puts;
 mod slots;
 mod thread;
 mod undo;

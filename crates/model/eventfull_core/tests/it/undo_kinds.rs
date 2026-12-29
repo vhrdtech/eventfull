@@ -35,6 +35,7 @@ fn an_entry_has_the_kinds_of_all_it_changed() {
         range: None,
         over: Vec::new(),
         from: None,
+        withheld: false,
     });
     let cases = [
         (edit(vec![put("files/a", 1)]), kinds(&[UndoKind::Data])),
@@ -377,6 +378,7 @@ fn each_call_has_its_kinds() {
         let want = match &call {
             CallOwned::PutItem(_) | CallOwned::PutItems(_) | CallOwned::EditItems(_) => kinds(&[UndoKind::Notes]),
             CallOwned::EditPaths(_) => kinds(&[UndoKind::Data]),
+            CallOwned::ShowPuts(_) => kinds(&[UndoKind::Data, UndoKind::Notes, UndoKind::Timeline]),
             CallOwned::Put(_)
             | CallOwned::Withdraw(_)
             | CallOwned::Cut(_)
@@ -574,13 +576,14 @@ impl Random {
 
     /// An edit that the model may refuse; none where what it would change is not there.
     fn edit(&mut self) -> Option<CallOwned> {
-        match self.rng.below(12) {
+        match self.rng.below(14) {
             0 => self.edit_of_runs(),
             1 => self.edit_of_cuts(),
             2 => Some(self.edit_of_files()),
             3 => Some(self.edit_of_segments_and_pins()),
             4 => Some(self.edit_of_mirrors_and_references()),
             5..=7 => self.edit_of_items(),
+            8 | 9 => self.edit_of_puts_shown(),
             _ => self.edit_of_paths(),
         }
     }
@@ -597,11 +600,11 @@ impl Random {
                 })
             }
             1 => {
-                let shown: Vec<_> = self
-                    .m
-                    .state
+                let state = &self.m.state;
+                let shown: Vec<_> = state
                     .puts
                     .iter()
+                    .chain(&state.withheld)
                     .map(|(at, p)| (*at, p.tracks.iter().copied().collect::<Vec<_>>()))
                     .collect();
                 let (put, tracks) = self.rng.one_of(&shown)?;
@@ -615,6 +618,7 @@ impl Random {
                     range: Some(ClockSpan { clock: ClockKey(1), span: span(0, self.puts) }),
                     over: Vec::new(),
                     from: None,
+                    withheld: self.rng.below(2) == 0,
                 }))
             }
         }
@@ -701,6 +705,25 @@ impl Random {
             }
             _ => CallOwned::PutItem(item),
         })
+    }
+
+    /// Some puts shown and hidden, with an item and a path or without.
+    fn edit_of_puts_shown(&mut self) -> Option<CallOwned> {
+        let of = |puts: &BTreeMap<FactRef, PutState>| puts.keys().copied().collect::<Vec<_>>();
+        let (withheld, shown) = (of(&self.m.state.withheld), of(&self.m.state.puts));
+        let mut some = |all: Vec<FactRef>| all.into_iter().filter(|_| self.rng.below(3) == 0).collect::<Vec<_>>();
+        let (show, hide) = (some(withheld), some(shown));
+        if show.is_empty() && hide.is_empty() {
+            return None;
+        }
+        let items = (self.rng.below(2) == 0).then(|| self.edit_of_items()).flatten();
+        let paths = (self.rng.below(2) == 0).then(|| self.edit_of_paths()).flatten();
+        Some(CallOwned::ShowPuts(ShowPutsOwned {
+            show,
+            hide,
+            items: items.map(|c| c.item_edits().to_vec()).unwrap_or_default(),
+            paths: paths.map(|c| c.path_edits().to_vec()).unwrap_or_default(),
+        }))
     }
 
     fn edit_of_paths(&mut self) -> Option<CallOwned> {

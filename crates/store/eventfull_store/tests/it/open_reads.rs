@@ -40,6 +40,7 @@ pub(crate) fn add_run(project: &ProjectFile, seed: u64) -> RunId {
         range: None,
         over: Vec::new(),
         from: None,
+        withheld: false,
     };
     project.call(CallOwned::Put(put)).expect("a put");
     run
@@ -223,7 +224,14 @@ fn recorded(project: &ProjectFile, seed: u64) -> RunId {
     let run = w.id();
     w.close(CloseAs::Closed).expect("closed");
     project
-        .call(CallOwned::Put(PutOwned { run, tracks, range: None, over: Vec::new(), from: None }))
+        .call(CallOwned::Put(PutOwned {
+            run,
+            tracks,
+            range: None,
+            over: Vec::new(),
+            from: None,
+            withheld: false,
+        }))
         .expect("a put");
     run
 }

@@ -232,7 +232,7 @@ pub enum Refused {
     },
     /// The open left out `slots` slots of the project's state that did not read
     /// ([EntriesLost::slots](crate::project::EntriesLost::slots)): one may be a version of a path that names a table or bytes,
-    /// so `what`, which removes data that nothing is known to name, removes nothing.
+    /// or a put of a run, so `what`, which removes data that nothing is known to name or finds such data, does nothing.
     SlotsLeftOut { what: &'static str, slots: u64 },
     /// One call changes `paths` paths, or moves them, and one entry takes `paths_max`
     /// ([EDIT_PATHS_MAX](eventfull_core::EDIT_PATHS_MAX); a move changes each path twice): make it in parts.

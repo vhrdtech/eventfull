@@ -11,8 +11,9 @@ use crate::Call;
 use crate::ids::{BlobRef, ContentHash};
 #[cfg(feature = "std")]
 use crate::{
-    CallOwned, ClockRef, EntryRef, Missing, ProjectModel, Refusal, UserItemOwned, UserRefusal, VERSION, WIRE_OF_LARGE_BLOBS,
-    WIRE_OF_OWNED_CLOCKS, WIRE_WITHOUT_BLOBS, WireVersion, entry::ItemEditOwned, model::Applied, paths::PathValueOwned, project::Limit,
+    CallOwned, ClockRef, EntryRef, Missing, ProjectModel, Refusal, UserItemOwned, UserRefusal, WIRE_OF_LARGE_BLOBS, WIRE_OF_OWNED_CLOCKS,
+    WIRE_OF_PATHS, WIRE_OF_WITHHELD_PUTS, WIRE_WITHOUT_BLOBS, WireVersion, entry::ItemEditOwned, model::Applied, paths::PathValueOwned,
+    project::Limit,
 };
 
 /// Bytes of the longest blob a build before [WIRE_OF_LARGE_BLOBS](crate::WIRE_OF_LARGE_BLOBS) takes. No limit of the
@@ -142,8 +143,8 @@ impl ProjectModel {
     }
 
     /// The wire version a file of this model states on its project track: the oldest whose reader loses nothing of it.
-    /// [VERSION] once it has a path or keeps a clock of places, [WIRE_OF_LARGE_BLOBS] with a blob that
-    /// [needs it](StoredBlob::needs_large_blobs), [WIRE_OF_OWNED_CLOCKS] with another blob or a clock named by its run,
+    /// [WIRE_OF_WITHHELD_PUTS] with a withheld put or a [ShowPuts](crate::ShowPuts), [WIRE_OF_PATHS] once it has a path or
+    /// keeps a clock of places, [WIRE_OF_LARGE_BLOBS] with a blob that [needs it](StoredBlob::needs_large_blobs), [WIRE_OF_OWNED_CLOCKS] with another blob or a clock named by its run,
     /// else [WIRE_WITHOUT_BLOBS].
     pub fn wire(&self) -> WireVersion {
         let blobs = !self.state.blobs.is_empty()
@@ -154,9 +155,13 @@ impl ProjectModel {
             || self.state.manual_pairs().any(|(from, to)| of_run(&from) || of_run(&to))
             || self.state.runs.values().any(|r| !r.clocks.is_empty())
             || !self.state.kept.is_empty();
+        let withheld = !self.state.withheld.is_empty() || !self.prepared.is_empty();
+        if withheld || self.held_calls().any(CallOwned::is_of_withheld) {
+            return WIRE_OF_WITHHELD_PUTS;
+        }
         let places = self.state.kept.values().any(|k| k.clocks.iter().any(|c| c.places));
         if places || !self.paths.names.is_empty() {
-            return VERSION;
+            return WIRE_OF_PATHS;
         }
         let large_in_call = |c: &CallOwned| matches!(c, CallOwned::PutBlob(b) if b.needs_large_blobs());
         if self.state.blobs.values().any(StoredBlob::needs_large_blobs) || self.held_calls().any(large_in_call) {
@@ -198,11 +203,14 @@ impl CallOwned {
 
     /// The oldest wire version a file that takes this call may state. A reader of [WIRE_WITHOUT_BLOBS] would lose blobs,
     /// or the run whose clock the call names, and so take another clock; one of [WIRE_OF_OWNED_CLOCKS] would lose paths, and
-    /// blobs that [need more](StoredBlob::needs_large_blobs).
+    /// blobs that [need more](StoredBlob::needs_large_blobs); one of [WIRE_OF_PATHS] would show withheld puts.
     pub fn wire(&self) -> WireVersion {
+        if self.is_of_withheld() {
+            return WIRE_OF_WITHHELD_PUTS;
+        }
         let places = matches!(self, Self::Compact(c) if c.clocks.iter().any(|c| c.places));
         if places || matches!(self, Self::EditPaths(_)) {
-            return VERSION;
+            return WIRE_OF_PATHS;
         }
         if matches!(self, Self::PutBlob(b) if b.needs_large_blobs()) {
             return WIRE_OF_LARGE_BLOBS;
@@ -219,17 +227,14 @@ impl CallOwned {
 /// The ids of the user items `call` deletes; their children are the model's to know.
 #[cfg(feature = "std")]
 fn items_deleted(call: &CallOwned) -> Vec<EntryRef> {
-    match call {
-        CallOwned::DeleteItem(d) => vec![d.id],
-        CallOwned::EditItems(e) => {
-            let deletes = e.edits.iter().filter_map(|e| match e {
-                ItemEditOwned::Delete(d) => Some(d.id),
-                _ => None,
-            });
-            deletes.collect()
-        }
-        _ => Vec::new(),
+    if let CallOwned::DeleteItem(d) = call {
+        return vec![d.id];
     }
+    let deletes = call.item_edits().iter().filter_map(|e| match e {
+        ItemEditOwned::Delete(d) => Some(d.id),
+        _ => None,
+    });
+    deletes.collect()
 }
 
 /// Whether an anchor of `item`, or a source of the clip it holds, names a clock by the run that defines it.
@@ -245,13 +250,12 @@ pub(crate) fn items_of(call: &CallOwned) -> Vec<&UserItemOwned> {
     match call {
         CallOwned::PutItem(item) => vec![item],
         CallOwned::PutItems(p) => p.items.iter().map(|n| &n.item).collect(),
-        CallOwned::EditItems(e) => {
-            let puts = e.edits.iter().filter_map(|e| match e {
+        _ => {
+            let puts = call.item_edits().iter().filter_map(|e| match e {
                 ItemEditOwned::Put(item) => Some(item),
                 _ => None,
             });
             puts.collect()
         }
-        _ => Vec::new(),
     }
 }

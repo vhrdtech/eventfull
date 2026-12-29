@@ -28,14 +28,14 @@ use crate::carry::CarriedItem;
 use crate::clocks::{KEPT_CLOCKS_MAX, KeptClocks};
 use crate::entry::Actor;
 use crate::entry::{
-    AttachOwned, CallOwned, CutOwned, DeleteItem, DropMapSegment, EditItemsOwned, EndMirrorOwned, EntryOwned, EntryRef, EntryTrack,
-    EvictedOwned, Eviction, FactRef, FileId, Frontier, Gap, HeadRef, ItemEditOwned, KeepOwned, KeptClock, Pin, ProjectId, ProjectRef,
-    PruneTrack, PutItemsOwned, PutMapSegment, PutOwned, Reach, RelinkOwned, RunOnly, SetMirrorOwned, Stretch, Unpin, WithdrawOwned,
+    AttachOwned, CallOwned, CutOwned, DeleteItem, DropMapSegment, EndMirrorOwned, EntryOwned, EntryRef, EntryTrack, EvictedOwned, Eviction,
+    FactRef, FileId, Frontier, Gap, HeadRef, ItemEditOwned, KeepOwned, KeptClock, Pin, ProjectId, ProjectRef, PruneTrack, PutItemsOwned,
+    PutMapSegment, PutOwned, Reach, RelinkOwned, RunOnly, SetMirrorOwned, Stretch, Unpin, WithdrawOwned,
 };
 use crate::ids::{ClockRef, ContentHash, RunId, TrackId};
 use crate::layers::Made;
-use crate::paths::{KnownPaths, PathFault, PathKey, PathValueOwned};
-use crate::project::{Limit, Missing, Refusal, UserRefusal};
+use crate::paths::{EditPathsOwned, KnownPaths, PathFault, PathKey, PathValueOwned};
+use crate::project::{Limit, Missing, PutsRefusal, Refusal, UserRefusal};
 use crate::refs::{AbsorbedState, Contributed, Foreign, ReferenceState};
 use crate::slots::EntryMark;
 use crate::stretches::cut_again;
@@ -61,6 +61,8 @@ pub struct ProjectState {
     pub runs: BTreeMap<RunId, RunState>,
     /// Puts showing at least one track, with the tracks they still show.
     pub puts: BTreeMap<FactRef, PutState>,
+    /// Puts recorded that show nothing now, with the tracks they would show ([Put::withheld](crate::Put::withheld)).
+    pub withheld: BTreeMap<FactRef, PutState>,
     /// Cuts with the keeps carved out of them, in order.
     pub cuts: BTreeMap<FactRef, CutState>,
     /// User items by id.
@@ -298,6 +300,10 @@ pub struct ProjectModel {
     actor: ActorId,
     /// Every put made, withdrawn ones included: the order of a track's layers runs through them.
     pub(crate) made: BTreeMap<FactRef, Made>,
+    /// The puts made withheld that no [ShowPuts](crate::ShowPuts) ever named.
+    pub(crate) prepared: BTreeSet<FactRef>,
+    /// The put that the edit being undone or redone made or withdrew tracks of.
+    turned_put: Option<FactRef>,
     /// The wall time of the entry being applied.
     wall: Tick,
     /// Entries applied so far: the place of the next among all the project's entries.
@@ -383,6 +389,8 @@ impl ProjectModel {
             touched: BTreeMap::new(),
             actor: ActorId(0),
             made: BTreeMap::new(),
+            prepared: BTreeSet::new(),
+            turned_put: None,
             wall: Tick(0),
             applied: 0,
             replaying: false,
@@ -500,7 +508,7 @@ impl ProjectModel {
                 self.remerge();
             }
             CallOwned::DefineActor(a) => self.owns_actor(a.id),
-            CallOwned::EditPaths(_) => self.paths.note_edits(at, call),
+            CallOwned::EditPaths(_) | CallOwned::ShowPuts(_) => self.paths.note_edits(at, call),
             _ => {}
         }
         let kept = self.keep_clocks(call, clocks);
@@ -735,10 +743,14 @@ impl ProjectModel {
             return self.put_items(at, p);
         }
         if let CallOwned::EditItems(e) = call {
-            return self.edit_items(at, e);
+            return self.edit_items(at, &e.edits);
         }
         if let CallOwned::EditPaths(e) = call {
-            return self.edit_paths(e);
+            let edits = self.edit_paths(&e.edits)?;
+            return Ok(vec![CallOwned::EditPaths(EditPathsOwned { edits })]);
+        }
+        if let CallOwned::ShowPuts(s) = call {
+            return self.show_puts(at, s);
         }
         if let Some(r) = self.user_call(call) {
             return r;
@@ -850,10 +862,18 @@ impl ProjectModel {
         let back = self.replaying.then(|| self.withdrawn(p, &over)).flatten();
         if back.is_none() {
             self.made.insert(at, Made { over: over.clone(), range: p.range, wall: self.wall });
+            if p.withheld {
+                self.prepared.insert(at);
+            }
         }
         let at = back.unwrap_or(at);
         let empty = || PutState { tracks: BTreeSet::new(), range: p.range, over, from: p.from };
-        self.state.puts.entry(at).or_insert_with(empty).tracks.extend(tracks.iter().copied());
+        let puts = if p.withheld {
+            &mut self.state.withheld
+        } else {
+            &mut self.state.puts
+        };
+        puts.entry(at).or_insert_with(empty).tracks.extend(tracks.iter().copied());
         Ok(vec![CallOwned::Withdraw(WithdrawOwned { put: at, tracks: tracks.into_iter().collect() })])
     }
 
@@ -882,15 +902,24 @@ impl ProjectModel {
 
     /// The newest put made of `p`'s run, range and over-references that shows none of its tracks: the put an undone
     /// withdrawal puts them back on, so it keeps its place among the layers.
+    /// A withheld put is the one the undone edit names: another put made alike may be shown.
     fn withdrawn(&self, p: &PutOwned, over: &[FactRef]) -> Option<FactRef> {
+        if p.withheld {
+            return self.turned_put.filter(|at| at.run == p.run && self.made.contains_key(at));
+        }
         let fits = |m: &Made| m.over == over && m.range == p.range;
         let shows_none = |at: &FactRef| self.state.puts.get(at).is_none_or(|s| p.tracks.iter().all(|t| !s.tracks.contains(t)));
-        self.made.range(facts_of(p.run)).rev().find(|(at, m)| fits(m) && shows_none(at)).map(|(at, _)| *at)
+        let held_back = |at: &FactRef| self.prepared.contains(at) || self.state.withheld.contains_key(at);
+        let found = self.made.range(facts_of(p.run)).rev();
+        found.into_iter().find(|(at, m)| fits(m) && shows_none(at) && !held_back(at)).map(|(at, _)| *at)
     }
 
-    /// A withdrawal; a new put of the tracks withdrawn, with the put's range and the puts it went over, undoes it.
+    /// A withdrawal; a new put of the tracks withdrawn, with the put's range and the puts it went over, undoes it. A
+    /// withheld put stays withheld.
     fn withdraw(&mut self, w: &WithdrawOwned) -> Applied {
-        let put = self.state.puts.get_mut(&w.put).ok_or(Refusal::Missing(Missing::Entry(EntryRef::Fact(w.put))))?;
+        let withheld = self.state.withheld.contains_key(&w.put);
+        let puts = if withheld { &mut self.state.withheld } else { &mut self.state.puts };
+        let put = puts.get_mut(&w.put).ok_or(Refusal::Missing(Missing::Entry(EntryRef::Fact(w.put))))?;
         if let Some(&track) = w.tracks.iter().find(|t| !put.tracks.contains(t)) {
             return Err(Refusal::Missing(Missing::Track { run: w.put.run, track }));
         }
@@ -900,12 +929,13 @@ impl ProjectModel {
             range: put.range,
             over: put.over.clone(),
             from: put.from,
+            withheld,
         };
         for t in &w.tracks {
             put.tracks.remove(t);
         }
         if put.tracks.is_empty() {
-            self.state.puts.remove(&w.put);
+            puts.remove(&w.put);
         }
         Ok(vec![CallOwned::Put(again)])
     }
@@ -1094,10 +1124,12 @@ impl ProjectModel {
             self.state.runs.remove(run);
             remove_facts(&mut self.state.puts, *run);
             remove_facts(&mut self.state.cuts, *run);
+            remove_facts(&mut self.state.withheld, *run);
             remove_facts(&mut self.made, *run);
             self.next.remove(&EntryTrack::Facts(*run));
         }
         self.state.pins.retain(|(_, r), _| !runs.contains(r));
+        self.prepared.retain(|put| !runs.contains(&put.run));
         Ok(Vec::new())
     }
 
@@ -1255,12 +1287,12 @@ impl ProjectModel {
 
     /// User items put and deleted by the entry at `at`, in order, all or none; the inverses of the edits, the last
     /// edit's first, undo it.
-    fn edit_items(&mut self, at: EntryRef, edit: &EditItemsOwned) -> Applied {
-        if edit.edits.len() > EDIT_ITEMS_MAX {
+    pub(crate) fn edit_items(&mut self, at: EntryRef, edits: &[ItemEditOwned]) -> Applied {
+        if edits.len() > EDIT_ITEMS_MAX {
             return Err(over(Limit::EditItems));
         }
         let mut undo: Vec<Vec<CallOwned>> = Vec::new();
-        for (k, e) in edit.edits.iter().enumerate() {
+        for (k, e) in edits.iter().enumerate() {
             let step = match e {
                 ItemEditOwned::Put(item) => {
                     let known = self.state.items.contains_key(&item.id) || self.touched.contains_key(&Subject::Item(item.id));
@@ -1276,7 +1308,7 @@ impl ProjectModel {
             match step {
                 Ok(u) => undo.push(u),
                 Err(r) => {
-                    self.roll_back(&newest_first(undo));
+                    self.roll_back(at, &newest_first(undo));
                     return Err(r);
                 }
             }
@@ -1284,14 +1316,14 @@ impl ProjectModel {
         Ok(newest_first(undo))
     }
 
-    /// The edits of user items a refused entry made before the one refused, taken back by `undo`, their inverses, newest
-    /// first.
-    fn roll_back(&mut self, undo: &[CallOwned]) {
+    /// What the refused entry at `at` changed before the refusal, taken back by `undo`, the inverses, newest first.
+    pub(crate) fn roll_back(&mut self, at: EntryRef, undo: &[CallOwned]) {
         for call in undo {
             let back = match call {
                 CallOwned::PutItem(item) => self.put_item(item),
                 CallOwned::DeleteItem(DeleteItem { id }) => self.delete_item(*id),
-                _ => unreachable!("the inverse of a put or a delete of a user item is a put or a delete"),
+                CallOwned::ShowPuts(s) => self.show_puts(at, s),
+                _ => unreachable!("a list of calls undoes only changes of user items and of puts shown"),
             };
             back.expect("an inverse applied newest first meets the state its edit left");
         }
@@ -1362,11 +1394,23 @@ impl ProjectModel {
         } else {
             let (_, inverse) = self.call_and_inverse(from).expect("an edit is turned only by entries the model applied");
             let inverse = inverse.to_vec();
-            self.apply_all(at, &inverse).map_err(|r| self.earlier_gone(of, edit, &r).unwrap_or(r))?
+            self.turned_put = self.put_of_edit(edit);
+            let applied = self.apply_all(at, &inverse);
+            self.turned_put = None;
+            applied.map_err(|r| self.earlier_gone(of, edit, &r).unwrap_or(r))?
         };
         self.flip(of, at);
         self.turns.turn(edit, at);
         Ok(undoes)
+    }
+
+    /// The put that entry `edit` made or withdrew tracks of; none for another edit.
+    fn put_of_edit(&self, edit: EntryRef) -> Option<FactRef> {
+        match (&self.entries.get(&edit)?.call, edit) {
+            (CallOwned::Put(_), EntryRef::Fact(at)) => Some(at),
+            (CallOwned::Withdraw(w), _) => Some(w.put),
+            _ => None,
+        }
     }
 
     /// The calls an undo, a redo or a revert of entry `of` would apply now; none where the state is already as it wants
@@ -1426,7 +1470,9 @@ impl ProjectModel {
     fn earlier_gone(&self, of: EntryRef, edit: EntryRef, why: &Refusal) -> Option<Refusal> {
         let missing = match why {
             Refusal::Missing(Missing::Entry(_) | Missing::Track { .. } | Missing::File(_) | Missing::Reference(_))
-            | Refusal::User(UserRefusal::ParentGone { .. }) => true,
+            | Refusal::User(
+                UserRefusal::ParentGone { .. } | UserRefusal::Puts(PutsRefusal::NotShown { .. } | PutsRefusal::NotWithheld { .. }),
+            ) => true,
             Refusal::User(UserRefusal::Path(p)) => p.why == PathFault::NotThere,
             _ => false,
         };
@@ -1504,8 +1550,8 @@ impl ProjectModel {
             match self.take(at, c) {
                 Ok(u) => undoes.push(u),
                 Err(r) => {
-                    // more than one call undoes only an edit of user items
-                    self.roll_back(&newest_first(undoes));
+                    // more than one call undoes only an edit of user items and a ShowPuts
+                    self.roll_back(at, &newest_first(undoes));
                     self.replaying = replaying;
                     return Err(r);
                 }
@@ -1522,7 +1568,7 @@ fn newest_first(steps: Vec<Vec<CallOwned>>) -> Vec<CallOwned> {
 }
 
 /// The entries of run `run`'s facts track.
-fn facts_of(run: RunId) -> core::ops::RangeInclusive<FactRef> {
+pub(crate) fn facts_of(run: RunId) -> core::ops::RangeInclusive<FactRef> {
     FactRef { run, ordinal: 0 }..=FactRef { run, ordinal: u64::MAX }
 }
 
@@ -1619,20 +1665,10 @@ pub(crate) fn subjects(at: EntryRef, call: &CallOwned, inverse: &[CallOwned]) ->
         CallOwned::MirrorFailed(m) => vec![Subject::Mirror(m.path.clone())],
         CallOwned::PutItem(i) => vec![Subject::Item(i.id)],
         CallOwned::PutItems(p) => p.items.iter().map(|n| Subject::Item(n.item.id)).collect(),
-        CallOwned::EditItems(e) => {
-            // the deleted items' children come back by the inverse's puts
-            let named = e.edits.iter().filter_map(|x| match x {
-                ItemEditOwned::Put(i) => Some(i.id),
-                ItemEditOwned::Delete(d) => Some(d.id),
-                ItemEditOwned::Unknown(_) => None,
-            });
-            let undone = inverse.iter().filter_map(|c| match c {
-                CallOwned::PutItem(i) => Some(i.id),
-                CallOwned::DeleteItem(d) => Some(d.id),
-                _ => None,
-            });
-            let ids: BTreeSet<EntryRef> = named.chain(undone).collect();
-            ids.into_iter().map(Subject::Item).collect()
+        CallOwned::EditItems(_) => items_edited(call, inverse),
+        CallOwned::ShowPuts(s) => {
+            let puts = s.show.iter().chain(&s.hide).map(|put| Subject::Put(*put));
+            puts.chain(items_edited(call, inverse)).chain(paths_edited(call)).collect()
         }
         CallOwned::DeleteItem(d) => {
             let children = inverse.iter().filter_map(|c| match c {
@@ -1647,9 +1683,30 @@ pub(crate) fn subjects(at: EntryRef, call: &CallOwned, inverse: &[CallOwned]) ->
         CallOwned::Unpin(u) => vec![Subject::Pin(u.track, u.run)],
         CallOwned::Reference(r) => vec![Subject::Reference(r.project)],
         CallOwned::Dereference(d) => vec![Subject::Reference(d.project)],
-        CallOwned::EditPaths(_) => call.path_edits().iter().filter_map(|e| Some(Subject::Path(PathKey::of(e.path()?)))).collect(),
+        CallOwned::EditPaths(_) => paths_edited(call),
         _ => Vec::new(),
     }
+}
+
+/// The items `call` edits, undone by `inverse`: the children of those it deletes come back by the inverse's puts.
+fn items_edited(call: &CallOwned, inverse: &[CallOwned]) -> Vec<Subject> {
+    let named = call.item_edits().iter().filter_map(|x| match x {
+        ItemEditOwned::Put(i) => Some(i.id),
+        ItemEditOwned::Delete(d) => Some(d.id),
+        ItemEditOwned::Unknown(_) => None,
+    });
+    let undone = inverse.iter().filter_map(|c| match c {
+        CallOwned::PutItem(i) => Some(i.id),
+        CallOwned::DeleteItem(d) => Some(d.id),
+        _ => None,
+    });
+    let ids: BTreeSet<EntryRef> = named.chain(undone).collect();
+    ids.into_iter().map(Subject::Item).collect()
+}
+
+/// The paths `call` edits.
+fn paths_edited(call: &CallOwned) -> Vec<Subject> {
+    call.path_edits().iter().filter_map(|e| Some(Subject::Path(PathKey::of(e.path()?)))).collect()
 }
 
 /// Whether `call` changes the data of the run it is about, not only how the project shows it.

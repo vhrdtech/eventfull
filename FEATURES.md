@@ -1754,6 +1754,25 @@ checked against the code on 3 Dec 2026.
   - The run's close states how long its stream files are (CORE-251), so the store can tell. It cannot wait for that length: a file cut short
     never has it. The run is to be opened again once the file's length changed, and what a timeline keeps of it let go.
   - Trigger: the ignored test `opener::a_closed_run_is_opened_again_once_its_stream_files_are_listed_whole` in `eventfull_remote_store`.
+- ✅ **CORE-259 show-puts**
+  - A run can be put without being shown: `Put::withheld`. `Call::ShowPuts` shows such puts, hides others, and edits items and paths,
+    all or none, as one entry. An import of many runs so appears at once and is one step of undo.
+  - A hidden put is withheld, not withdrawn: it keeps its tracks, range and place among the layers. The undo swaps what was shown
+    and hidden and puts items and paths back; refused by a later edit of the same, or once a run it would show is deleted.
+  - Refused, nothing changed: a put not withheld to show, one not shown to hide, one named twice, a deleted run, an item or path
+    edit that alone would be refused, over 4096 of a kind. `DeleteRun` is refused only for a run that is shown.
+  - `Store::prepare_put` makes a withheld put by an actor of the caller's, so it is on no person's undo list. The app builds the
+    `ShowPuts` inside `Store::call_made_as`, from the project as it is then.
+  - `Store::never_shown` finds the runs that no entry ever showed, in force or not: what an import that was cut off left. The caller
+    tells an import's runs by a mark of its own, and asks before an import begins.
+  - Saved, core wire `w4.22`: a withheld put has a state slot of its own, `SlotKey::Withheld` with `WithheldSlot`. Its field `hold`
+    says why: `PutHold::Prepared` was never shown, `PutHold::Hidden` was. Without it a project opened from its slots could take an
+    undone import, or a run a person had, for one that was cut off.
+  - The slot of a shown put is as before, byte for byte. A project states `w4.22` only while it holds a withheld put or a
+    `ShowPuts`; an older build reads every other project, and refuses this one by name (`Refused::WireLine`).
+  - A damaged slot of a withheld put is told by `ef check` and never shows the put.
+  - Where: `eventfull_core/src/{show,entry,slots,carry}.rs`, `eventfull_store/src/show.rs`, `check/replay.rs`.
+  - Tested: `show_puts.rs` in `tests/it/` of both, with a child killed at each step of an import and a file cut at each block.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

@@ -183,7 +183,9 @@ impl ProjectModel {
         let new = ReferenceState { path: r.path.clone(), whole: r.whole, extents: r.extents.clone() };
         let old = self.state.references.insert(r.project, new);
         let whole_before = old.as_ref().is_some_and(|o| o.whole);
-        if whole_before != r.whole {
+        // a run that a withheld put names from it left the view with the reference
+        let back = old.is_none() && self.state.withheld.values().any(|p| p.from == Some(r.project));
+        if whole_before != r.whole || back {
             self.remerge();
             if let Err(e) = self.pins_hold() {
                 match &old {
@@ -202,7 +204,7 @@ impl ProjectModel {
     }
 
     /// A reference dropped; the reference undoes it. Refused while a put names its project or a pin names a run only
-    /// it reaches ([Refusal::Shown]).
+    /// it reaches ([Refusal::Shown]). A withheld put does not count: it can't be shown while the reference is gone.
     pub(crate) fn dereference(&mut self, project: ProjectId) -> Result<Vec<CallOwned>, Refusal> {
         let Some(old) = self.state.references.get(&project).cloned() else {
             return Err(Refusal::Missing(Missing::Reference(project)));
@@ -308,7 +310,10 @@ impl ProjectModel {
         for model in &bands {
             self.merge(model);
         }
-        let named: Vec<(RunId, ProjectId)> = self.state.puts.iter().filter_map(|(at, p)| Some((at.run, p.from?))).collect();
+        let named: Vec<(RunId, ProjectId)> = {
+            let withheld = self.state.withheld.iter().filter(|(_, p)| p.from.is_some_and(|from| self.needs(from)));
+            self.state.puts.iter().chain(withheld).filter_map(|(at, p)| Some((at.run, p.from?))).collect()
+        };
         for (run, from) in named {
             // a put taken already, checked then: a run its project lost since reads as missing
             if self.take_run(run, from).is_err() {

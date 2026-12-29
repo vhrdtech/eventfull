@@ -3,7 +3,8 @@
 use std::collections::BTreeSet;
 
 use eventfull_core::{
-    AnchorOwned, CallOwned, ClipOwned, ClockRef, ItemEditOwned, KeptClock, OnOwned, ProjectModel, ProjectState, RunId, UserItemOwned,
+    AnchorOwned, CallOwned, ClipOwned, ClockRef, EditItemsOwned, ItemEditOwned, KeptClock, OnOwned, ProjectModel, ProjectState, RunId,
+    ShowPutsOwned, UserItemOwned,
 };
 use eventfull_time::{ClockKey, MapSegment, Tick};
 use shrink_wrap::prelude::*;
@@ -264,8 +265,8 @@ impl ClockNames {
                 self.save_item(item, before)?;
             }
             CallOwned::PutItems(p) => p.items.iter_mut().try_for_each(|n| self.save_item(&mut n.item, None))?,
-            CallOwned::EditItems(e) => {
-                for edit in &mut e.edits {
+            CallOwned::EditItems(EditItemsOwned { edits: items }) | CallOwned::ShowPuts(ShowPutsOwned { items, .. }) => {
+                for edit in items {
                     if let ItemEditOwned::Put(item) = edit {
                         let before = before(item);
                         self.save_item(item, before)?;
@@ -300,6 +301,7 @@ pub(super) fn holds_clock(call: &CallOwned) -> bool {
         | CallOwned::EditItems(_)
         | CallOwned::PutMapSegment(_)
         | CallOwned::DropMapSegment(_) => true,
+        CallOwned::ShowPuts(s) => !s.items.is_empty(),
         CallOwned::Put(p) => p.range.is_some(),
         CallOwned::Pin(p) => p.range.is_some(),
         _ => false,

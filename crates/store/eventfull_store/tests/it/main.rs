@@ -98,6 +98,7 @@ mod series_flags;
 mod series_overlap;
 mod series_verdicts;
 mod shared_stretches;
+mod show_puts;
 mod spill;
 mod stale_reads;
 mod state_gaps;

@@ -41,6 +41,7 @@ pub(crate) fn every_call() -> Vec<CallOwned> {
             range: Some(ClockSpan { clock: ClockKey(1), span: span(5, 9) }),
             over: vec![fact(2, 0)],
             from: Some(OTHER),
+            withheld: true,
         }),
         CallOwned::Withdraw(WithdrawOwned { put: fact(1, 2), tracks: vec![TrackId(5)] }),
         CallOwned::Cut(CutOwned {
@@ -159,6 +160,15 @@ pub(crate) fn every_call() -> Vec<CallOwned> {
                 PathEditOwned::Remove(RemovePathOwned { path: "files/old.csv".into() }),
             ],
         }),
+        CallOwned::ShowPuts(ShowPutsOwned {
+            show: vec![fact(1, 3), fact(2, 3)],
+            hide: vec![fact(1, 2)],
+            items: vec![
+                ItemEditOwned::Put(item()),
+                ItemEditOwned::Delete(DeleteItem { id: EntryRef::Fact(fact(1, 9)) }),
+            ],
+            paths: vec![PathEditOwned::Remove(RemovePathOwned { path: "data/old".into() })],
+        }),
     ]
 }
 
@@ -214,6 +224,7 @@ fn method_of(call: &CallOwned) -> &'static str {
         CallOwned::PutBlob(_) => "put_blob",
         CallOwned::DropBlobs(_) => "drop_blobs",
         CallOwned::EditPaths(_) => "edit_paths",
+        CallOwned::ShowPuts(_) => "show_puts",
         CallOwned::Unknown(_) => "",
     }
 }

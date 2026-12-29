@@ -116,10 +116,12 @@ fn grows(call: &CallOwned, model: &ProjectModel) -> Grows {
     match call {
         // bytes stored again, by a trim or over damaged ones: their slot is replaced
         CallOwned::PutBlob(p) if model.state.blobs.contains_key(&p.blob.hash) => Grows::Frees,
+        CallOwned::ShowPuts(s) if s.items.is_empty() && s.paths.is_empty() => Grows::Tells,
         CallOwned::EditPaths(_)
         | CallOwned::PutItem(_)
         | CallOwned::PutItems(_)
         | CallOwned::EditItems(_)
+        | CallOwned::ShowPuts(_)
         | CallOwned::PutBlob(_)
         | CallOwned::Attach(_)
         | CallOwned::SetMirror(_)

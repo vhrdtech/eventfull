@@ -360,9 +360,8 @@ impl BlobPut {
 
 /// Whether `call`, made as the entry at `at`, puts an item under an id that entry gives.
 fn ids_of_entry(call: &CallOwned, at: EntryRef) -> bool {
-    let CallOwned::EditItems(e) = call else { return false };
     let own = |(k, e): (usize, &ItemEditOwned)| matches!(e, ItemEditOwned::Put(i) if at.item_id(k) == Some(i.id));
-    e.edits.iter().enumerate().any(own)
+    call.item_edits().iter().enumerate().any(own)
 }
 
 /// The attachments `w` holds that nothing needs: see [ProjectInner::attachments_unneeded].

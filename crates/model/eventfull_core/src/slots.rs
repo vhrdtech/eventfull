@@ -73,6 +73,10 @@ pub enum SlotKey {
     /// again.
     #[since = "w4.19"]
     PathVersion(PathVersionKey),
+    /// A put held back, in place of its [Self::Put] for as long as it is ([WithheldSlot]). A key of its own: a shown put is
+    /// written as before there were withheld ones, and one whose slot is lost is missing, never shown.
+    #[since = "w4.22"]
+    Withheld(FactRef),
 }
 
 impl SlotKey {
@@ -82,7 +86,7 @@ impl SlotKey {
             Self::Next(run) | Self::Run(run) => Some(*run),
             Self::Tracks(p) => Some(p.run),
             Self::Track(k) => Some(k.run),
-            Self::Put(f) | Self::Cut(f) => Some(f.run),
+            Self::Put(f) | Self::Cut(f) | Self::Withheld(f) => Some(f.run),
             Self::Pin(k) => Some(k.run),
             _ => None,
         }
@@ -157,6 +161,8 @@ pub enum Slot<'i> {
     Clocks(ClocksSlot<'i>),
     #[since = "w4.19"]
     PathVersion(PathVersionSlot<'i>),
+    #[since = "w4.22"]
+    Withheld(WithheldSlot<'i>),
 }
 
 /// The version entry `by` made of path `path`.
@@ -275,6 +281,24 @@ pub struct PutSlot<'i> {
     pub over: RefVec<'i, FactRef>,
     pub range: Option<ClockSpan>,
     pub shows: Option<PutShows<'i>>,
+}
+
+/// A put held back.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct WithheldSlot<'i> {
+    /// The put, its `shows` what it gives once it is shown.
+    pub put: PutSlot<'i>,
+    pub hold: PutHold,
+}
+
+/// Why a put is held back: the entries that say it may be gone. A run whose puts are all [Prepared](Self::Prepared) is what
+/// an import that was cut off left; one an undo hid again is [Hidden](Self::Hidden), for the redo.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
+pub enum PutHold {
+    /// Not yet: it was made [withheld](crate::Put::withheld), and no [ShowPuts](crate::ShowPuts) ever named it.
+    Prepared,
+    /// Not now: a [ShowPuts](crate::ShowPuts) hid it, or one that showed it was taken back.
+    Hidden,
 }
 
 /// What a put shows, as [PutState](crate::PutState) holds it.
