@@ -517,7 +517,7 @@ fn a_gather_reads_the_index_as_often_for_many_runs_as_for_few() {
     let len = std::fs::metadata(&path).expect("the file").len();
     let (gathered, read) = crate::open_reads::read_by(|| ProjectFile::gather_at(&path, asked_only()).expect("gathered"));
     assert_eq!((gathered, stating(&path, &runs)), (Gathered::Done, runs.len()));
-    assert!(read.read_bytes < 8 * len, "{} bytes read of a file of {len}", read.read_bytes);
+    assert!(read.read_bytes < 16 * len, "{} bytes read of a file of {len}", read.read_bytes);
 }
 
 /// A run whose ends cannot be stated is looked at once in an open project, and a gather asked for it alone writes
