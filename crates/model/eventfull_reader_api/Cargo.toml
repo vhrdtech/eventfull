@@ -32,8 +32,12 @@ std = [
 ]
 # `ReaderModule`, the contract as an async trait
 local = ["std", "dep:wire_weaver", "eventfull_feed_api/local", "eventfull_module_api/local"]
+# `RecordingSink`, where an app takes the recordings: no part of the contract, for the host and the stores
+sink = ["std", "dep:eventfull_feed"]
 
 [dependencies]
+# what writes the items of a recording
+eventfull_feed = { workspace = true, optional = true }
 # the feed that the samples and items of a recording come by
 eventfull_feed_api = { workspace = true }
 # reads the value that tells of a recording, by the bundle beside it

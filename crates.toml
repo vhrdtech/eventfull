@@ -91,6 +91,7 @@ eventfull_pipeline_api = { layer = "model", no_std = true, wasm = true, desc = "
     "eventfull_time",
 ] }
 eventfull_reader_api = { layer = "model", no_std = true, wasm = true, desc = "The contract of the reader modules of eventfull: the bytes of a foreign file at the offsets a module asks for, tables, grids and recordings given back", deps = [
+    "eventfull_feed",
     "eventfull_feed_api",
     "eventfull_look",
     "eventfull_module_api",
@@ -492,9 +493,12 @@ eventfull_table_client = { layer = "modules", desc = "Step and reader modules of
     "eventfull_table_api",
 ] }
 eventfull_table_host = { layer = "modules", wasm = true, desc = "The app's side of steps and readers of eventfull: rows or bytes carried to a module, every answer checked, results bounded, progress and stop", deps = [
+    "eventfull_feed",
+    "eventfull_feed_api",
     "eventfull_reader_api",
     "eventfull_step_api",
     "eventfull_table_api",
+    "eventfull_time",
 ] }
 eventfull_table_program = { layer = "modules", desc = "The main of a step or reader module of eventfull that is a program of its own: serves it to an app, and writes its shape file", deps = [
     "eventfull_feed_api",

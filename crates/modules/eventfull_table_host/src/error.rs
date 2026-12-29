@@ -28,6 +28,15 @@ pub enum RunError {
         /// The most it takes.
         max: u64,
     },
+    /// The feed of a recording was not attached, or broke.
+    Feed(OwnError),
+    /// Recordings are asked for without a [FeedLink](crate::FeedLink), over which they would come.
+    NoFeedLink,
+    /// The app does not take a recording: a sentence for the person. No fault of the module.
+    Refused {
+        /// The sentence, as the sink gave it.
+        reason: String,
+    },
     /// The rows or bytes for the module were not read.
     Source(OwnError),
     /// The result was not taken.
@@ -48,7 +57,7 @@ impl RunError {
     /// Whether the module is at fault: it broke the contract or did not answer. A person should hear of it another way than
     /// of a table it cannot use.
     pub const fn is_fault_of_module(&self) -> bool {
-        matches!(self, Self::Call(_) | Self::Answer(_) | Self::TooMuch { .. })
+        matches!(self, Self::Call(_) | Self::Answer(_) | Self::TooMuch { .. } | Self::Feed(_))
     }
 }
 
@@ -62,6 +71,17 @@ impl From<CallError<JobErrorOwned>> for RunError {
     }
 }
 
+/// The text of `error` and of what caused it.
+fn with_causes(error: &(dyn Error + 'static)) -> String {
+    let mut text = error.to_string();
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        text = format!("{text}: {error}");
+        cause = error.source();
+    }
+    text
+}
+
 impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -72,6 +92,9 @@ impl fmt::Display for RunError {
             Self::Call(e) => write!(f, "the module failed: {}", sentence(&e.to_string())),
             Self::Answer(how) => write!(f, "the module is faulty: {how}"),
             Self::TooMuch { max } => write!(f, "the result has more than {max} bytes, the most that is taken"),
+            Self::Feed(e) => write!(f, "the feed of a recording failed: {}", sentence(&with_causes(e.as_ref()))),
+            Self::NoFeedLink => write!(f, "recordings are asked for without a feed"),
+            Self::Refused { reason } => f.write_str(reason),
             Self::Source(e) => write!(f, "the data was not read: {e}"),
             Self::Sink(e) => write!(f, "the result was not taken: {e}"),
         }
@@ -83,8 +106,8 @@ impl Error for RunError {
         match self {
             Self::Module(e) => Some(e),
             Self::Call(e) => Some(e),
-            Self::Source(e) | Self::Sink(e) => Some(e.as_ref()),
-            Self::Stopped | Self::Request(_) | Self::Answer(_) | Self::TooMuch { .. } => None,
+            Self::Source(e) | Self::Sink(e) | Self::Feed(e) => Some(e.as_ref()),
+            Self::Stopped | Self::Request(_) | Self::Answer(_) | Self::TooMuch { .. } | Self::NoFeedLink | Self::Refused { .. } => None,
         }
     }
 }

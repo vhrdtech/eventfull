@@ -29,6 +29,7 @@
 //! - **The limits** are constants of this crate and of `eventfull_table_api`, and both sides check them.
 //!
 //! Feature `std` adds the owned types and the checks. Feature `local` adds `ReaderModule`, the contract as an async trait.
+//! Feature `sink` adds `RecordingSink`, which an app implements to take recordings: no part of the wire.
 #![cfg_attr(not(feature = "std"), no_std)]
 
 mod answer;
@@ -46,6 +47,8 @@ mod recording;
 #[cfg(feature = "std")]
 mod recording_check;
 mod request;
+#[cfg(feature = "sink")]
+mod sink;
 #[cfg(feature = "std")]
 mod turns;
 
@@ -79,6 +82,8 @@ pub use recording::{FoundClockOwned, FoundTrackOwned, RecordingOwned, StartOwned
 pub use request::{FileHead, FileInfo, Request};
 #[cfg(feature = "std")]
 pub use request::{FileHeadOwned, FileInfoOwned, RequestOwned};
+#[cfg(feature = "sink")]
+pub use sink::{BeginError, JobEnd, NoRecordings, NoWriter, RecordingSink};
 #[cfg(feature = "std")]
 pub use turns::JobCheck;
 

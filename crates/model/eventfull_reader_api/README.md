@@ -17,6 +17,7 @@ reader built into the app and one in a program of its own.
 - `LeftOut`: what the reader met and does not give, with its place in the file. Nothing is dropped in silence.
 - `JobCheck`: follows a job and the frames of its feed on either side. It names the first thing that is not due: a file
   read over and over, a wait for frames that cannot come, or more items than the file states.
+- `RecordingSink`, `JobEnd` (feature `sink`): where an app puts recordings. It is no part of the contract with a module.
 - `CONTRACT`: the contract's id, wire version and time limits. The other limits are constants too.
 
 The crate does no I/O, is `no_std` and builds for `wasm32-unknown-unknown`. Feature `std` adds the owned types and the

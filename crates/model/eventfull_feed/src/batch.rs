@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use eventfull_feed_api::{EndOwned, Gap, Late, Limits, Mark};
+use exact_units::Bytes;
 use ww_tape::{DescribeOwned, ItemNum, SampleShape, SeriesGrid, TrackNum};
 
 use crate::error::Wrong;
@@ -42,6 +43,20 @@ impl News {
             _ => 0,
         };
         u64::try_from(count).unwrap_or(u64::MAX)
+    }
+
+    /// About the bytes that it takes in memory, for one who keeps a bounded number of them.
+    pub fn size(&self) -> Bytes<u64> {
+        let more = match self {
+            Self::Events(batch) => batch.items.size(),
+            Self::Samples(batch) => batch.values.size(),
+            Self::Define(definition) => match definition.as_ref() {
+                DescribeOwned::Bundle { bytes, .. } => bytes.len(),
+                _ => 0,
+            },
+            _ => 0,
+        };
+        Bytes::new(u64::try_from(size_of::<Self>().saturating_add(more)).unwrap_or(u64::MAX))
     }
 
     /// The items of `chunk` from `from` on: a sealed chunk of the track of `form`, as a store holds it. The chunk is not

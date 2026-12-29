@@ -1,23 +1,23 @@
-//! A host of recordings over any carrier. It trusts no module: it checks every answer and every frame.
+//! A file read by the host of an app into lists, by any way that the frames come.
 
-use core::future::poll_fn;
-use core::pin::pin;
+use core::ops::ControlFlow;
 use core::task::{Context, Poll};
+use core::time::Duration;
 use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::sync::{Arc, Mutex};
 
-use eventfull_feed::{Broken, Carrier, FeedReader, News, ReadItems as _, Receiver, TrackForm, TrackShape};
-use eventfull_feed_api::{AttachOwned, AttachedOwned, FrameOwned, HowOwned, Limits, RunId};
+use eventfull_feed::{Carrier, EventRef, FeedSample, RunsError, Sleeping, Timer, WriteItems};
+use eventfull_feed_api::{AttachOwned, AttachedOwned, Gap, HowOwned, Late, Limits, RunId};
 use eventfull_reader_module::api::{
-    FileInfoOwned, FoundOwned, JobCheck, NextOwned, ReaderModuleDyn, RequestOwned, RestOwned, WantedOwned, WantedRecordingOwned,
-    defined_clock,
+    FileInfoOwned, FoundOwned, ReaderInfoOwned, ReaderModuleDyn, RecordingOwned, RequestOwned, RestOwned, WantedOwned, WantedRecordingOwned,
 };
 use eventfull_reader_module::module_api::GroupValueOwned;
-use eventfull_reader_module::tables::{BlockOwned, JobErrorOwned, JobId};
+use eventfull_reader_module::tables::{BlockOwned, JobErrorOwned};
+use eventfull_table_host::{BeginError, ByteSource, FeedLink, JobEnd, Opening, OwnError, Progress, RecordingSink, RunError};
 use eventfull_time::Tick;
-use shrink_wrap::prelude::*;
 use wire_weaver::CallContext;
-use wire_weaver::call::CallError;
-use ww_tape::{DescribeOwned, ItemNum, Ratio64, TrackNum};
+use ww_tape::{DescribeOwned, ItemNum, Ratio64, SeriesGrid, TrackKindOwned, TrackNum};
 
 /// What came of a file.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -50,8 +50,6 @@ pub struct Cost {
     pub gives: u64,
     /// The bytes it asked for.
     pub bytes: u64,
-    /// How often it had no room.
-    pub rooms: u64,
 }
 
 /// A file and how it is read.
@@ -78,227 +76,237 @@ pub fn all(found: &FoundOwned) -> WantedOwned {
     }
 }
 
-/// Counts the frames that this side took.
-struct Counted<C> {
-    inner: C,
-    frames: u64,
-}
+/// A clock that stands still: a host that waits by it waits for ever, so nothing here depends on how fast a PC is.
+pub struct Still;
 
-impl<C: Carrier> Carrier for Counted<C> {
-    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Broken>> {
-        self.inner.poll_ready(cx)
+impl Timer for Still {
+    fn now(&self) -> Duration {
+        Duration::ZERO
     }
 
-    fn send(&mut self, frame: FrameOwned) -> Result<(), Broken> {
-        self.inner.send(frame)
-    }
-
-    fn poll_receive(&mut self, cx: &mut Context<'_>) -> Poll<Result<FrameOwned, Broken>> {
-        let polled = self.inner.poll_receive(cx);
-        self.frames += u64::from(matches!(polled, Poll::Ready(Ok(_))));
-        polled
-    }
-
-    fn taken(&self) -> u64 {
-        self.inner.taken()
+    fn sleep_until(&self, _: Duration) -> Sleeping {
+        Box::pin(core::future::pending())
     }
 }
 
-/// The feed of a recording.
-struct Feed<C> {
-    recording: u16,
-    reader: FeedReader<Counted<C>>,
-    periods: BTreeMap<TrackNum, Ratio64>,
-    is_over: bool,
+/// Recordings as lists.
+#[derive(Default)]
+struct Lists {
+    begun: u16,
+    ended: Vec<(HowOwned, BTreeMap<TrackNum, Track>)>,
+    /// How the job was closed, each time that it was.
+    closed: Vec<bool>,
 }
 
-/// The sentence of an error, or how a call failed.
-pub fn said<T: core::fmt::Debug>(answer: Result<T, CallError<JobErrorOwned>>) -> Result<T, String> {
-    answer.map_err(|error| match error {
-        CallError::Api(JobErrorOwned::Failed { reason }) => reason,
-        other => format!("{other:?}"),
-    })
+/// The lists of one recording.
+#[derive(Default)]
+pub struct List {
+    pub tracks: BTreeMap<TrackNum, Track>,
+    /// The channels of each series track, and the time between two samples.
+    series: BTreeMap<TrackNum, (usize, Ratio64)>,
+    grids: BTreeMap<TrackNum, SeriesGrid>,
+    next: BTreeMap<TrackNum, u64>,
 }
 
-impl<C: Carrier> Feed<C> {
-    /// Lets the link work while `call` runs: the module waits in it for the count of the frames taken here, and a carrier
-    /// sends that only when it is polled.
-    async fn during<T>(&mut self, call: impl Future<Output = T>) -> T {
-        let mut call = pin!(call);
-        poll_fn(|cx| {
-            // a broken link ends the call by itself
-            drop(self.reader.carrier_mut().poll_ready(cx));
-            call.as_mut().poll(cx)
-        })
-        .await
+impl RecordingSink for Lists {
+    type Writer = List;
+
+    fn begin(&mut self, _: &RecordingOwned, _: &[TrackNum]) -> Result<(RunId, List), BeginError> {
+        self.begun += 1;
+        Ok((RunId { record: [7; 16], nonce: self.begun.into() }, List::default()))
     }
 
-    /// Takes frames until `until` of them are taken, and tells `check` what they are.
-    async fn take(&mut self, until: u64, check: &mut JobCheck, got: &mut Got) -> Result<(), String> {
-        while self.reader.carrier_mut().frames < until {
-            // a block may need frames that the module sends only in its next call: what counts is the frames, not the news
-            let next = poll_fn(|cx| match self.reader.poll_next(cx) {
-                Poll::Pending if self.reader.carrier_mut().frames >= until => Poll::Ready(None),
-                polled => polled.map(Some),
-            });
-            let Some(news) = next.await else { break };
-            let news = news.map_err(|e| format!("{e:?}"))?;
-            let Some(news) = news else {
-                self.is_over = true;
-                break;
-            };
-            self.tell(news, check, got).map_err(|e| format!("host: {e}"))?;
-        }
-        check.frames(self.reader.carrier_mut().frames).map_err(|e| format!("host: {e}"))?;
-        if self.is_over {
-            check.ended(self.recording, true).map_err(|e| format!("host: {e}"))?;
+    fn end(&mut self, writer: List, how: &HowOwned) -> Result<(), RunsError> {
+        self.ended.push((how.clone(), writer.tracks));
+        Ok(())
+    }
+
+    fn close(&mut self, over: JobEnd<'_>) -> Result<(), RunsError> {
+        self.closed.push(over.is_done());
+        Ok(())
+    }
+}
+
+impl WriteItems for List {
+    type Error = Infallible;
+
+    fn poll_room(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn define(&mut self, definition: &DescribeOwned) -> Result<(), Infallible> {
+        if let DescribeOwned::Track(def) = definition {
+            self.tracks.entry(def.number).or_default();
+            if let TrackKindOwned::Series(grid) = &def.kind {
+                self.series.insert(def.number, (grid.channels.0 as usize, grid.period));
+            }
         }
         Ok(())
     }
 
-    fn tell(&mut self, news: News, check: &mut JobCheck, got: &mut Got) -> Result<(), String> {
-        let text = |e: eventfull_reader_module::api::ReadBreach| e.to_string();
-        if let News::Define(define) = &news {
-            return match &**define {
-                DescribeOwned::Clock(def) => {
-                    let found = check.found().unwrap().recordings[usize::from(self.recording)].clocks.iter();
-                    let found = found.clone().find(|found| found.number == def.number).ok_or("no such clock")?;
-                    assert_eq!(&found.definition(), def, "the clock as it was found");
-                    let clock = defined_clock(def).ok_or("no clock of a recording")?;
-                    check.clock_defined(def.number, &clock).map_err(text)
-                }
-                DescribeOwned::Track(def) => {
-                    let form = TrackForm::read(&define.to_ww_bytes_owned().unwrap()).unwrap();
-                    if let TrackShape::Series { period, .. } = form.shape {
-                        self.periods.insert(def.number, period);
-                    }
-                    check.track_defined(def).map_err(text)
-                }
-                _ => Ok(()),
-            };
+    fn restart(&mut self, track: TrackNum) -> Result<(), Infallible> {
+        panic!("track {track:?} restarts")
+    }
+
+    fn begin_track(&mut self, _: TrackNum, first_item: ItemNum) -> Result<ItemNum, Infallible> {
+        Ok(first_item)
+    }
+
+    fn push(&mut self, track: TrackNum, item: EventRef<'_>) -> Result<(), Infallible> {
+        let next = self.next.entry(track).or_default();
+        self.tracks.get_mut(&track).unwrap().items.push((*next, item.start.0, item.payload.to_vec()));
+        *next += 1;
+        Ok(())
+    }
+
+    fn start_samples(&mut self, track: TrackNum, grid: SeriesGrid) -> Result<(), Infallible> {
+        self.grids.insert(track, grid);
+        Ok(())
+    }
+
+    fn push_flagged<T: FeedSample>(&mut self, track: TrackNum, values: &[T], flags: u32) -> Result<(), Infallible> {
+        assert_eq!(flags, 0);
+        let list = self.tracks.get_mut(&track).unwrap();
+        let next = self.next.entry(track).or_default();
+        let (grid, (channels, period)) = (self.grids[&track], self.series[&track]);
+        for sample in T::wrap(values.to_vec()).get::<i16>().unwrap().chunks(channels) {
+            let at = grid.tick(period, ItemNum::new(*next)).unwrap();
+            list.samples.push((*next, at, sample.to_vec()));
+            *next += 1;
         }
-        let number = news.track().unwrap();
-        let track = got.tracks.entry((self.recording, number)).or_default();
-        match news {
-            News::Events(batch) => {
-                let first = batch.first_item;
-                let items = batch.items.starts.iter().zip(batch.items.payloads()).zip(first.get()..);
-                track.items.extend(items.map(|((at, payload), n)| (n, *at, payload.to_vec())));
-                let last = Tick(*batch.items.starts.last().unwrap());
-                check.items(number, first, batch.items.len() as u64, last).map_err(text)
-            }
-            News::Samples(batch) => {
-                let values = batch.values.get::<i16>().unwrap();
-                let lanes = values.len() / batch.len();
-                let time = |n| batch.grid.tick(self.periods[&number], ItemNum::new(n)).unwrap();
-                let first = batch.first_item.get();
-                track
-                    .samples
-                    .extend((first..).zip(values.chunks(lanes)).map(|(n, sample)| (n, time(n), sample.to_vec())));
-                let last = Tick(time(first + batch.len() as u64 - 1));
-                check.items(number, batch.first_item, batch.len() as u64, last).map_err(text)
-            }
-            News::Gap(gap) => {
-                track.gaps.push((gap.first_item.get(), gap.items));
-                check.gap(&gap).map_err(text)
-            }
-            News::Mark(mark) => {
-                track.mark = Some(mark.until.0);
-                Ok(())
-            }
-            News::End(end) => {
-                assert_eq!(end.how, HowOwned::Finished);
-                track.end = Some(end.items.get());
-                check.track_ended(&end).map_err(text)
-            }
-            other => Err(format!("not of a recording: {other:?}")),
-        }
+        Ok(())
+    }
+
+    fn gap(&mut self, gap: Gap) -> Result<(), Infallible> {
+        self.tracks.get_mut(&gap.track).unwrap().gaps.push((gap.first_item.get(), gap.items));
+        *self.next.entry(gap.track).or_default() += gap.items;
+        Ok(())
+    }
+
+    fn mark(&mut self, track: TrackNum, until: Tick) -> Result<(), Infallible> {
+        self.tracks.get_mut(&track).unwrap().mark = Some(until.0);
+        Ok(())
+    }
+
+    fn late(&mut self, late: Late) -> Result<(), Infallible> {
+        panic!("{late:?}")
+    }
+
+    fn end(&mut self, track: TrackNum, how: &HowOwned) -> Result<(), Infallible> {
+        assert_eq!(*how, HowOwned::Finished);
+        self.tracks.get_mut(&track).unwrap().end = Some(self.next.get(&track).copied().unwrap_or_default());
+        Ok(())
+    }
+}
+
+/// The file, and how often it was read.
+struct Counted<'a> {
+    file: &'a [u8],
+    cost: Cost,
+}
+
+impl ByteSource for Counted<'_> {
+    fn bytes(&mut self, at: u64, len: u32) -> Result<Vec<u8>, OwnError> {
+        self.cost.gives += 1;
+        self.cost.bytes += u64::from(len);
+        self.file.bytes(at, len)
+    }
+}
+
+/// The sentence of a module that failed, or how the job ended.
+fn said(error: RunError) -> String {
+    match error {
+        RunError::Module(JobErrorOwned::Failed { reason }) => reason,
+        other => format!("{other:?}"),
     }
 }
 
 /// Reads a file by `module`. `attach` gives the end of a carrier for each recording.
-pub async fn read<C: Carrier>(
+pub async fn read<C: Carrier + 'static>(
     module: &dyn ReaderModuleDyn,
-    attach: impl AsyncFnMut(AttachOwned) -> Result<(AttachedOwned, C), String>,
+    attach: impl AsyncFnMut(AttachOwned) -> Result<(AttachedOwned, C), String> + Send,
     job: &Job<'_>,
 ) -> Result<(Got, Cost), String> {
+    // one attach at a time takes it and puts it back
+    let attach = Mutex::new(Some(attach));
+    let link = FeedLink::new(Arc::new(Still), |request| {
+        let attach = &attach;
+        async move {
+            let mut now = attach.lock().unwrap().take().unwrap();
+            let attached = now(request).await;
+            *attach.lock().unwrap() = Some(now);
+            attached
+        }
+    });
+    let link = link.with_limits(job.limits);
+    let mut lists = Lists::default();
+    let ended = through(module, &link, job, &mut lists, &Way::default()).await;
+    let is_done = ended.is_ok();
+    let (rows, rest, cost, recordings) = ended.map_err(|(error, began)| {
+        assert_eq!(lists.closed, if began { vec![false] } else { vec![] }, "{error:?}");
+        said(error)
+    })?;
+    assert_eq!((lists.closed, lists.ended.len()), (vec![is_done], recordings.len()));
+    let mut tracks = BTreeMap::new();
+    for (recording, (how, came)) in recordings.into_iter().zip(lists.ended) {
+        assert_eq!(how, HowOwned::Finished);
+        tracks.extend(came.into_iter().map(|(number, track)| ((recording, number), track)));
+    }
+    Ok((Got { rows, tracks, rest }, cost))
+}
+
+/// How an app reads.
+pub struct Way<'a> {
+    pub pace: &'a dyn Fn(Progress) -> ControlFlow<()>,
+    /// The recordings are written on the thread that reads.
+    pub here: bool,
+}
+
+impl Default for Way<'_> {
+    fn default() -> Self {
+        Self { pace: &|_| ControlFlow::Continue(()), here: false }
+    }
+}
+
+type Through = (Vec<BlockOwned>, RestOwned, Cost, Vec<u16>);
+
+/// The way of an app. An error says whether the contents were being read.
+pub async fn through<S: RecordingSink>(
+    module: &dyn ReaderModuleDyn,
+    link: &FeedLink<'_>,
+    job: &Job<'_>,
+    sink: &mut S,
+    way: &Way<'_>,
+) -> Result<Through, (RunError, bool)> {
     let cx = CallContext::local();
     let request = RequestOwned {
         reader: job.reader.to_owned(),
         file: FileInfoOwned { name: "a.take".to_owned(), size: job.file.len() as u64 },
         settings: job.settings.clone(),
     };
-    let id = said(module.begin(&cx, request).await)?;
-    let read = steps(module, attach, job, id).await;
-    module.cancel(&cx, id).await.unwrap();
-    read
-}
-
-async fn steps<C: Carrier>(
-    module: &dyn ReaderModuleDyn,
-    mut attach: impl AsyncFnMut(AttachOwned) -> Result<(AttachedOwned, C), String>,
-    job: &Job<'_>,
-    id: JobId,
-) -> Result<(Got, Cost), String> {
-    let cx = CallContext::local();
-    let mut check = JobCheck::new(job.file.len() as u64);
-    let (mut got, mut cost, mut feed, mut attaches) = (Got::default(), Cost::default(), None::<Feed<C>>, 0);
-    let host = |e: eventfull_reader_module::api::ReadBreach| format!("host: {e}");
-    check.take().map_err(host)?;
-    let mut step = said(module.take(&cx, id).await)?;
-    loop {
-        check.step(&step).map_err(host)?;
-        got.rows.extend(step.block);
-        step = match step.next {
-            NextOwned::Give(ask) => {
-                cost.gives += 1;
-                cost.bytes += u64::from(ask.len);
-                let bytes = job.file[ask.at as usize..][..ask.len as usize].to_vec();
-                check.give(bytes.len()).map_err(host)?;
-                said(module.give(&cx, id, bytes).await)?
-            }
-            NextOwned::Choose(found) => {
-                let wanted = (job.choose)(&found);
-                check.read(&wanted).map_err(host)?;
-                said(module.read(&cx, id, wanted).await)?
-            }
-            NextOwned::Done(rest) => {
-                got.rest = rest;
-                return Ok((got, cost));
-            }
-            NextOwned::Open { recording } => {
-                attaches += 1;
-                // an attach waits for the end of the one before
-                drop(feed.take());
-                let output = RunId { record: [7; 16], nonce: attaches.into() };
-                let request = AttachOwned {
-                    number: attaches,
-                    inputs: vec![],
-                    output,
-                    go_on: vec![],
-                    limits: job.limits,
-                    delay_max: eventfull_feed_api::DELAY_MAX,
-                };
-                let (_, carrier) = attach(request).await?;
-                check.attached(attaches).map_err(host)?;
-                let mut reader = FeedReader::new(Counted { inner: carrier, frames: 0 }, Receiver::new(job.limits));
-                reader.begin_output(output, &[]);
-                feed = Some(Feed { recording, reader, periods: BTreeMap::new(), is_over: false });
-                check.take().map_err(host)?;
-                said(module.take(&cx, id).await)?
-            }
-            NextOwned::Room { until, .. } => {
-                cost.rooms += 1;
-                let feed = feed.as_mut().unwrap();
-                feed.take(until, &mut check, &mut got).await?;
-                check.take().map_err(host)?;
-                said(feed.during(module.take(&cx, id)).await)?
-            }
-            NextOwned::Take { .. } => {
-                check.take().map_err(host)?;
-                said(module.take(&cx, id).await)?
-            }
-            NextOwned::Unknown(_) => unreachable!("the check refuses it"),
-        };
+    let info = ReaderInfoOwned {
+        id: job.reader.to_owned(),
+        label: "Takes".to_owned(),
+        about: String::new(),
+        extensions: vec![],
+        signatures: vec![],
+        settings: job.settings.iter().map(|group| group.group.clone()).collect(),
+    };
+    let mut bytes = Counted { file: job.file, cost: Cost::default() };
+    let before = |error| (error, false);
+    let mut opening = Opening::new(module, &cx, &info, request).await.map_err(before)?.feed_link(link);
+    if way.here {
+        opening = opening.store_here();
     }
+    let found = opening.found(&mut bytes, way.pace).await.map_err(before)?;
+    let wanted = (job.choose)(&found);
+    let recordings = wanted.recordings.iter().map(|wanted| wanted.recording).collect();
+    let reading = opening.read(wanted).await.map_err(before)?;
+    let mut rows = Vec::new();
+    let mut keep = |block| {
+        rows.push(block);
+        Ok::<(), OwnError>(())
+    };
+    let rest = reading.run(&mut bytes, &mut keep, sink, way.pace).await.map_err(|error| (error, true))?;
+    Ok((rows, rest, bytes.cost, recordings))
 }

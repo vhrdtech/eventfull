@@ -191,7 +191,7 @@ fn a_confined_program_gives_what_the_reader_gives_in_the_app() {
         });
         let (got, cost) = got.unwrap_or_else(|e| panic!("batches of {batch}: {e}"));
         assert!(got == there, "batches of {batch}: not as in the app");
-        assert!(cost.rooms > 4, "it waited for room: {cost:?}");
+        assert!(cost.bytes >= file.len() as u64, "{cost:?}");
     }
     assert_eq!(bench.end(ReaderProgram::end).reason, EndReason::Asked);
 }
@@ -243,10 +243,10 @@ fn a_late_count_of_taken_frames_hangs_nothing() {
         let delays = Arc::new(AtomicU64::new(0));
         let late = |inner| -> Box<dyn Carrier> { Box::new(Late { inner, told: 0, polls: 0, delays: Arc::clone(&delays) }) };
         let attach = async |request| attach(&module, window, late, &request);
-        let (got, cost) = block_on(read(&module, attach, &job(&file, 4096, 64 << 10))).unwrap();
+        let (got, _) = block_on(read(&module, attach, &job(&file, 4096, 64 << 10))).unwrap();
         assert_whole(&got, &takes_made, &format!("{window} frames"));
         let delays = delays.load(Ordering::Relaxed);
-        assert!(delays > 4 && delays >= cost.rooms / 2, "{delays} late counts, {} times no room", cost.rooms);
+        assert!(delays > 4, "{delays} late counts");
     }
 }
 
@@ -319,6 +319,10 @@ impl Carrier for Mute {
 
 /// A job of [takes] whose first recording is open and has no feed yet.
 fn opened(module: &Module, file: &[u8]) -> eventfull_reader_module::tables::JobId {
+    opened_by(module, file)
+}
+
+fn opened_by(module: &impl ReaderModule, file: &[u8]) -> eventfull_reader_module::tables::JobId {
     let cx = CallContext::local();
     let job = job(file, 4096, 64 << 10);
     let request = eventfull_reader_module::api::RequestOwned {

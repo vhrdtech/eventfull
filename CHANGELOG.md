@@ -26,6 +26,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Item`, `items!` and `When` are in `eventfull_module_kit`, for readers too; `eventfull_pipeline` gives them on (DATA-10).
 - `FeedWriter::sent`, `taken` and `has_finished`, and `Carrier` for a boxed carrier (DATA-10).
 - `FoundClockOwned::definition` and `defined_clock`: a recording's clock as its feed defines it, and back (DATA-10).
+- `eventfull_table_host`: `Reading::run` takes recordings into a `RecordingSink`, for a reader in the app and a program alike (DATA-10).
+- `FeedLink` attaches the feed of each recording; an app keeps one for each reader module (DATA-10).
+- `RecordingSink`, `BeginError`, `JobEnd` and `NoRecordings` in `eventfull_reader_api`, feature `sink` (DATA-10).
+- `Progress::items_out` counts the items and samples of recordings (DATA-10).
+- `queue` in `eventfull_feed`: a carrier in memory between two ends in one process (DATA-10).
 - `Timer`, `Alarm` and `Sleeping` are in `eventfull_feed`, `TokioTimer` in `eventfull_module_host`; `eventfull_pipeline_host` gives `Timer` on (DATA-10).
 - `Shower::check` tells whether bytes are one whole item of its type (DATA-10).
 - `ShowPuts` shows and hides puts and edits items and paths as one entry and one step of undo (CORE-259).
@@ -376,6 +381,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** `Opening::read` of `eventfull_table_host` takes a `WantedOwned`, parts and recordings, instead of the parts (DATA-10).
+- **Breaking:** `Reading::run` takes a `RecordingSink` after the rows: `&mut NoRecordings` for tables only (DATA-10).
+- **Breaking:** `Progress` of `eventfull_table_host` gains `items_out`: a literal must name it (DATA-10).
 - **Breaking:** `ReaderModule::read` and `JobCheck::read` take `Wanted`, parts and recordings, instead of the parts (DATA-10).
 - **Breaking:** `ReaderModule` mounts a block feed: a module without recordings names `NoFeed` as its `Feed` (DATA-10).
 - **Breaking:** `Found` gains `recordings`: a literal of `FoundOwned` needs `..FoundOwned::default()` (DATA-10).

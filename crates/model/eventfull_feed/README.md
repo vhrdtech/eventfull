@@ -5,6 +5,7 @@ Both ends of a block feed: the tracks of a run, live or recorded, go from one pr
 - `Sender` cuts what a `Source` supplies into frames within the limits of the other side.
 - `Receiver` checks every frame, puts blocks together and gives them as items: `News`.
 - `Carrier` is what frames travel over. A carrier over a wire_weaver link is planned (FEED-8).
+- `queue` is a carrier between two ends in one process.
 - `ReadItems` and `WriteItems` are what an author reads and writes with. `FeedReader` is the first over a carrier.
 - `Pump` writes what a reader gives into a writer.
 - `Cutter` encodes items as blocks.

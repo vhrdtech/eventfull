@@ -1,14 +1,21 @@
 //! A file read by a module, one call at a time.
 
+use std::future::poll_fn;
+use std::pin::pin;
+use std::task::{Context, Poll};
+
 use eventfull_reader_api::{
-    FileHeadOwned, FoundOwned, GuessOwned, JobCheck, NextOwned, ReaderInfoOwned, ReaderModuleDyn, RequestOwned, RestOwned, StepOwned,
-    WantedOwned,
+    FileHeadOwned, FoundOwned, GuessOwned, JobCheck, NextOwned, ReaderInfoOwned, ReaderModuleDyn, RecordingSink, RequestOwned, RestOwned,
+    StepOwned, WantedOwned, WantedRecordingOwned,
 };
 use eventfull_table_api::{BlockOwned, JobErrorOwned, JobId};
 use exact_units::{Bytes, Ppm};
 use wire_weaver::CallContext;
 use wire_weaver::call::CallError;
 
+use crate::FeedLink;
+use crate::link::Attach;
+use crate::recordings::{Desk, Recordings};
 use crate::room::Room;
 use crate::run::go_on;
 use crate::{ByteSource, Pace, Progress, RESULT_BYTES_MAX, RowSink, RunError};
@@ -36,13 +43,14 @@ pub async fn recognise(
 /// Dropped without [stop](Self::stop), it leaves the job open in the module.
 pub struct Opening<'a>(Job<'a>);
 
-/// A file whose rows come: those of the parts that were chosen.
+/// A file whose contents come: the parts and the recordings that were chosen.
 ///
 /// Dropped without [stop](Self::stop) before [Event::Done] or an error, it leaves the job open in the module.
 pub struct Reading<'a> {
     job: Job<'a>,
     /// Rows that came with the choice.
     first: Option<BlockOwned>,
+    wanted: Vec<WantedRecordingOwned>,
 }
 
 /// What one call of [Reading::step] brought.
@@ -66,18 +74,23 @@ struct Job<'a> {
     next: NextOwned,
     room: Room,
     progress: Progress,
+    link: Option<&'a dyn Attach>,
+    /// The sink's writers work on this thread.
+    stores_here: bool,
     /// It ended, by itself or by an error.
     is_over: bool,
 }
 
 impl Job<'_> {
     /// Makes the call that is due and gives the rows it brought. An error ends the job.
-    async fn step(&mut self, bytes: &mut dyn ByteSource) -> Result<Option<BlockOwned>, RunError> {
-        let stepped = self.stepped(bytes).await;
+    ///
+    /// `beside` is polled while the call runs.
+    async fn step(&mut self, bytes: &mut dyn ByteSource, beside: Beside<'_>) -> Result<Option<BlockOwned>, RunError> {
+        let stepped = self.stepped(bytes, beside).await;
         self.ended(stepped).await
     }
 
-    async fn stepped(&mut self, bytes: &mut dyn ByteSource) -> Result<Option<BlockOwned>, RunError> {
+    async fn stepped(&mut self, bytes: &mut dyn ByteSource, beside: Beside<'_>) -> Result<Option<BlockOwned>, RunError> {
         if self.is_over {
             return Err(RunError::request("the job is over"));
         }
@@ -88,16 +101,13 @@ impl Job<'_> {
                     return Err(RunError::Source("the file is shorter than it was".into()));
                 }
                 self.check.give(given.len()).map_err(RunError::request)?;
-                self.module.give(self.cx, self.id, given).await
+                during(beside, self.module.give(self.cx, self.id, given)).await
             }
-            NextOwned::Take { .. } => {
+            NextOwned::Take { .. } | NextOwned::Open { .. } | NextOwned::Room { .. } => {
                 self.check.take().map_err(RunError::request)?;
-                self.module.take(self.cx, self.id).await
+                during(beside, self.module.take(self.cx, self.id)).await
             }
-            // the check lets no recording begin, as none is asked for
-            NextOwned::Choose(_) | NextOwned::Open { .. } | NextOwned::Room { .. } | NextOwned::Done(_) | NextOwned::Unknown(_) => {
-                return Ok(None);
-            }
+            NextOwned::Choose(_) | NextOwned::Done(_) | NextOwned::Unknown(_) => return Ok(None),
         };
         self.answered(answer)
     }
@@ -110,7 +120,7 @@ impl Job<'_> {
             self.room.take(block)?;
             self.progress.rows_out += block.columns.first().map_or(0, |cells| cells.values.len()) as u64;
         }
-        if let NextOwned::Take { done } = step.next {
+        if let NextOwned::Take { done } | NextOwned::Room { done, .. } = step.next {
             self.progress.done = done.or(self.progress.done);
         }
         self.next = step.next;
@@ -119,19 +129,41 @@ impl Job<'_> {
 
     /// `result`; an error is also the end of the job in the module.
     async fn ended<T>(&mut self, result: Result<T, RunError>) -> Result<T, RunError> {
-        if result.is_err() {
-            self.stop().await;
+        match result {
+            Err(error) => {
+                let gone = self.stop().await;
+                // a program that died breaks its feed: how it ended says more
+                Err(gone.filter(|_| matches!(error, RunError::Feed(_))).unwrap_or(error))
+            }
+            whole => whole,
         }
-        result
     }
 
-    async fn stop(&mut self) {
-        if !self.is_over {
-            self.is_over = true;
-            // it is over either way, and a job that is gone is no error
-            drop(self.module.cancel(self.cx, self.id).await);
+    /// Why the module did not hear of the end, if it did not. The job is over either way.
+    async fn stop(&mut self) -> Option<RunError> {
+        if self.is_over {
+            return None;
         }
+        self.is_over = true;
+        self.module.cancel(self.cx, self.id).await.err().map(RunError::Call)
     }
+
+    fn desk<'j>(&'j mut self, pace: Pace<'j>) -> Desk<'j> {
+        Desk { check: &mut self.check, progress: &mut self.progress, pace }
+    }
+}
+
+/// What works while a call runs.
+type Beside<'b> = &'b mut dyn FnMut(&mut Context<'_>);
+
+/// `call`, with `beside` polled each time before it.
+async fn during<T>(beside: Beside<'_>, call: impl Future<Output = T>) -> T {
+    let mut call = pin!(call);
+    poll_fn(|cx| -> Poll<T> {
+        beside(cx);
+        call.as_mut().poll(cx)
+    })
+    .await
 }
 
 impl<'a> Opening<'a> {
@@ -157,6 +189,8 @@ impl<'a> Opening<'a> {
             next: NextOwned::Take { done: None },
             room: Room::new(RESULT_BYTES_MAX),
             progress: Progress::default(),
+            link: None,
+            stores_here: false,
             is_over: false,
         }))
     }
@@ -167,13 +201,28 @@ impl<'a> Opening<'a> {
         Self(Job { room: Room::new(bytes_max), ..self.0 })
     }
 
+    /// The same, able to read recordings: their feeds come over `link`, the one of this module for all its jobs.
+    #[must_use]
+    pub fn feed_link(self, link: &'a FeedLink<'_>) -> Self {
+        Self(Job { link: Some(link), ..self.0 })
+    }
+
+    /// The same, with the writers of the recordings on the thread that polls the job, between two calls of the module.
+    ///
+    /// Without it each recording is written on a thread of its own, so that the disk and the module work at once. A browser
+    /// has no other thread and always works this way. It is the same code either way.
+    #[must_use]
+    pub fn store_here(self) -> Self {
+        Self(Job { stores_here: true, ..self.0 })
+    }
+
     /// Makes one call of the module. What the file holds, once the module knows it; none before.
     ///
     /// # Errors
     ///
     /// What failed; the job is over then.
     pub async fn step(&mut self, bytes: &mut dyn ByteSource) -> Result<Option<&FoundOwned>, RunError> {
-        self.0.step(bytes).await?;
+        self.0.step(bytes, &mut |_| {}).await?;
         Ok(match &self.0.next {
             NextOwned::Choose(found) => Some(found),
             _ => None,
@@ -200,17 +249,24 @@ impl<'a> Opening<'a> {
         self.0.progress.done
     }
 
-    /// Takes in the `parts` of what was found: their places, rising, at least one.
+    /// Takes in what is `wanted` of what was found: places of parts and of recordings, each rising, at least one.
     ///
     /// # Errors
     ///
-    /// The parts are not there, or what is found is not known yet: [RunError::Request]. Else what failed.
-    pub async fn read(self, parts: &[u16]) -> Result<Reading<'a>, RunError> {
+    /// It is not there, or what is found is not known yet: [RunError::Request]. [RunError::NoFeedLink] for recordings without
+    /// a [feed_link](Self::feed_link). [RunError::Module] with `Busy` where the module reads recordings for another job:
+    /// this one is over, and begins anew later. Else what failed.
+    pub async fn read(self, wanted: WantedOwned) -> Result<Reading<'a>, RunError> {
         let mut job = self.0;
         // the module says anew how much is done
         job.progress.done = None;
-        let wanted = WantedOwned { parts: parts.to_vec(), recordings: Vec::new() };
-        let begun = match job.check.read(&wanted).map_err(RunError::request) {
+        let recordings = wanted.recordings.clone();
+        let may_ask = if job.link.is_none() && !recordings.is_empty() {
+            Err(RunError::NoFeedLink)
+        } else {
+            job.check.read(&wanted).map_err(RunError::request)
+        };
+        let begun = match may_ask {
             Ok(()) => {
                 let answer = job.module.read(job.cx, job.id, wanted).await;
                 job.answered(answer)
@@ -218,7 +274,7 @@ impl<'a> Opening<'a> {
             Err(e) => Err(e),
         };
         let first = job.ended(begun).await?;
-        Ok(Reading { job, first })
+        Ok(Reading { job, first, wanted: recordings })
     }
 
     /// Ends the job: the person only looked.
@@ -228,12 +284,19 @@ impl<'a> Opening<'a> {
 }
 
 impl Reading<'_> {
-    /// Makes one call of the module and gives what it brought.
+    /// Makes one call of the module and gives what it brought. For tables only: [run](Self::run) takes recordings.
     ///
     /// # Errors
     ///
-    /// What failed; the job is over then, and the rows until then are no result.
+    /// [RunError::Request] once a recording is due. Else what failed; the job is over then, and the rows until then are no result.
     pub async fn step(&mut self, bytes: &mut dyn ByteSource) -> Result<Event, RunError> {
+        if let NextOwned::Open { .. } = self.job.next {
+            return self.job.ended(Err(RunError::request("recordings come by `Reading::run`"))).await;
+        }
+        self.step_beside(bytes, &mut |_| {}).await
+    }
+
+    async fn step_beside(&mut self, bytes: &mut dyn ByteSource, beside: Beside<'_>) -> Result<Event, RunError> {
         if let Some(rows) = self.first.take() {
             return Ok(Event::Rows(rows));
         }
@@ -241,28 +304,68 @@ impl Reading<'_> {
             self.job.is_over = true;
             return Ok(Event::Done(core::mem::take(rest)));
         }
-        Ok(self.job.step(bytes).await?.map_or(Event::Working, Event::Rows))
+        Ok(self.job.step(bytes, beside).await?.map_or(Event::Working, Event::Rows))
     }
 
-    /// Reads to the end: every row to `sink`. `pace` is told the progress at each step and stops with `Break`. What only the
-    /// rows could show comes back.
+    /// Reads to the end: every row to `rows`, then every recording to `tracks`. What only the reading could show comes back.
+    ///
+    /// - `pace` is told the progress at each step and stops with `Break`, also while a frame or the disk is waited for.
+    /// - For each recording the sink begins a run and gets it back. [close](RecordingSink::close) is called once, last,
+    ///   however the job ends, also without recordings.
+    /// - The host waits [FRAME_WAIT_MAX](eventfull_reader_api::FRAME_WAIT_MAX) at most for a frame that the module promised.
+    ///   That time runs only while nothing is left to take: a slow sink counts against no module.
+    ///
+    /// To end it early, stop it by `pace`. Where the future is dropped, the sink is told nothing, and the job stays open in
+    /// the module.
     ///
     /// # Errors
     ///
-    /// [RunError::Stopped] when `pace` stopped it; else what failed. What the sink took is no result then.
-    pub async fn run(mut self, bytes: &mut dyn ByteSource, sink: &mut dyn RowSink, pace: Pace<'_>) -> Result<RestOwned, RunError> {
-        loop {
-            let told = go_on(pace, self.job.progress);
-            self.job.ended(told).await?;
-            match self.step(bytes).await? {
-                Event::Rows(rows) => {
-                    let taken = sink.block(rows).map_err(RunError::Sink);
-                    self.job.ended(taken).await?;
-                }
-                Event::Working => {}
-                Event::Done(rest) => return Ok(rest),
+    /// [RunError::Stopped] when `pace` stopped it, [RunError::Refused] when the sink refused a recording; else what failed.
+    /// What the sinks took is no result then.
+    pub async fn run<S: RecordingSink>(
+        mut self,
+        bytes: &mut dyn ByteSource,
+        rows: &mut dyn RowSink,
+        tracks: &mut S,
+        pace: Pace<'_>,
+    ) -> Result<RestOwned, RunError> {
+        let wanted = core::mem::take(&mut self.wanted);
+        let mut recordings = Recordings::new(tracks, self.job.link, wanted, self.job.stores_here);
+        let ended = loop {
+            match self.turn(bytes, rows, &mut recordings, pace).await {
+                Ok(None) => {}
+                Ok(Some(rest)) => break Ok(rest),
+                Err(e) => break Err(e),
             }
+        };
+        recordings.close(ended).await
+    }
+
+    /// What is due before the next call of the module, and that call. The end, once it is there. An error ends the job.
+    async fn turn<S: RecordingSink>(
+        &mut self,
+        bytes: &mut dyn ByteSource,
+        rows: &mut dyn RowSink,
+        recordings: &mut Recordings<'_, '_, S>,
+        pace: Pace<'_>,
+    ) -> Result<Option<RestOwned>, RunError> {
+        let told = go_on(pace, self.job.progress);
+        self.job.ended(told).await?;
+        let taken = match self.job.next {
+            NextOwned::Open { recording } => recordings.open(recording, self.job.desk(pace)).await,
+            NextOwned::Room { until, .. } => recordings.take(until, self.job.desk(pace)).await,
+            _ => Ok(()),
+        };
+        self.job.ended(taken).await?;
+        match self.step_beside(bytes, &mut |cx| recordings.poll_beside(cx)).await? {
+            Event::Rows(block) => {
+                let taken = rows.block(block).map_err(RunError::Sink);
+                self.job.ended(taken).await?;
+            }
+            Event::Working => {}
+            Event::Done(rest) => return Ok(Some(rest)),
         }
+        Ok(None)
     }
 
     /// How far it is.

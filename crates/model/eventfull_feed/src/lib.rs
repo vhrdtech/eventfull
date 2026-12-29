@@ -20,6 +20,7 @@ mod form;
 #[cfg(feature = "fakes")]
 mod memory;
 mod pump;
+mod queue;
 mod read;
 mod receiver;
 mod runs;
@@ -41,6 +42,7 @@ pub use form::{FormError, TrackForm, TrackShape};
 #[cfg(feature = "fakes")]
 pub use memory::{LinkOptions, MemoryEnd, MemoryLink};
 pub use pump::{Pump, PumpError, PumpResult};
+pub use queue::{QueueEnd, queue};
 pub use read::{FeedReader, ReadError, ReadItems};
 pub use receiver::Receiver;
 pub use runs::{RunTrack, Runs, RunsError};

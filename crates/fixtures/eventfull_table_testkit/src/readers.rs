@@ -12,7 +12,7 @@ use eventfull_reader_api::{
 };
 use eventfull_table_api::{BlockOwned, JobErrorOwned};
 use eventfull_table_client::ReaderClient;
-use eventfull_table_host::{Opening, OwnError, Progress, RunError, recognise};
+use eventfull_table_host::{NoRecordings, Opening, OwnError, Progress, RunError, recognise};
 use exact_units::Bytes;
 use futures_lite::future::block_on;
 use wire_weaver::CallContext;
@@ -157,12 +157,13 @@ fn read_until(
         let mut opening = Opening::new(module, &cx, info, request).await?.bytes_max(RESULT_BYTES_MAX);
         let found = opening.found(&mut bytes, &pace).await?;
         let parts = part.map_or_else(|| (0..).take(found.parts.len()).collect(), |part| vec![part]);
+        let wanted = WantedOwned { parts, recordings: Vec::new() };
         let mut blocks = Vec::new();
         let mut sink = |block| {
             blocks.push(block);
             Ok::<(), OwnError>(())
         };
-        let rest = opening.read(&parts).await?.run(&mut bytes, &mut sink, &pace).await?;
+        let rest = opening.read(wanted).await?.run(&mut bytes, &mut sink, &mut NoRecordings, &pace).await?;
         Ok((found, blocks, rest))
     })
 }

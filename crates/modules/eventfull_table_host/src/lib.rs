@@ -4,19 +4,25 @@
 //! answer is checked before anything of it is used, and what comes out has a limit.
 //!
 //! - [Stepper] runs a step: rows in by a [RowSource], rows out to a [RowSink].
-//! - [Opening] and [Reading] read a file: bytes in by a [ByteSource], what the file holds, then the rows of the parts that
-//!   are wanted.
+//! - [Opening] and [Reading] read a file: bytes in by a [ByteSource], what the file holds, then the rows of the parts
+//!   and the recordings that are wanted. Rows go to a [RowSink], recordings to a [RecordingSink], over one [FeedLink] for
+//!   each module.
 //!
 //! The calls are async, as the contracts are. A module in the app computes inside the call, so block on them on a thread of
 //! the job's own, never on the one that draws.
 #![forbid(unsafe_code)]
 
 mod error;
+mod link;
 mod read;
+mod recordings;
 mod room;
 mod run;
+mod storing;
 
 pub use error::{OwnError, RunError};
+pub use eventfull_reader_api::{BeginError, JobEnd, NoRecordings, NoWriter, RecordingSink};
+pub use link::FeedLink;
 pub use read::{Event, Opening, Reading, recognise};
 pub use room::RESULT_BYTES_MAX;
 pub use run::{RowSource, Stepper};
@@ -33,6 +39,8 @@ pub struct Progress {
     pub rows_in: u64,
     /// Rows it gave.
     pub rows_out: u64,
+    /// Items and samples it gave, over all recordings.
+    pub items_out: u64,
     /// How much of its work is done, as the module last said it.
     pub done: Option<Ppm<u32>>,
 }

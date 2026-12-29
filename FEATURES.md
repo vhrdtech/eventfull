@@ -6403,8 +6403,12 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
   - An author writes a recording by `Desk::open`: samples, items and gaps in pieces of any size. The kit cuts them into blocks, keeps
     the time after a gap, rests while the app has no room, and turns each fault of the author into a sentence. Small reads in a row
     are read ahead, never past what a job may ask for. A program and an app give the same.
-  - Open: recordings in the host and in `check_readers`, which ask for tables only; files that belong together, the readers themselves.
-  - Where: `eventfull_reader_api/src/` (`recording.rs`, `flow.rs`, `turns.rs`), `eventfull_reader_module/src/`, `eventfull_table_{host,client,program}/src/`.
+  - An app takes recordings by `Reading::run`: a `RecordingSink` begins a run for each, or refuses it with a sentence, and hears once
+    how the whole job ended. A module that sends no frame it promised is given up after 10 s; the time of the disk does not count.
+    A module in the app and a program go one path.
+  - Open: recordings in `check_readers`, which asks for tables only, and in turns on the web; files that belong together, the readers themselves.
+  - Where: `eventfull_reader_api/src/` (`recording.rs`, `flow.rs`, `turns.rs`), `eventfull_reader_module/src/`, `eventfull_table_{host,client,program}/src/`,
+    `eventfull_reader_api/src/sink.rs`.
   - Tested: `eventfull_reader_api/tests/it/` (a made format, a hostile module, each rule broken on both sides, random orders), `eventfull_table_trial/tests/it/`
     (`takes/`: recordings in the app and confined, late counts, gaps, faults of authors, what reads cost).
 - ✅ **DATA-11 shared-table-blocks**
