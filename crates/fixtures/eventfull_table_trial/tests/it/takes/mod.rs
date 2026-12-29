@@ -4,6 +4,7 @@ mod cost;
 mod faults;
 mod host;
 mod hostile;
+mod own;
 mod patience;
 mod stored;
 

@@ -17,16 +17,23 @@ wire = "w1.0"
 
 [dependencies]
 eventfull_feed = { workspace = true }
-eventfull_feed_api = { workspace = true, features = ["std"] }
+eventfull_feed_api = { workspace = true, features = ["std", "local"] }
+eventfull_module = { workspace = true }
+eventfull_module_api = { workspace = true, features = ["local"] }
 eventfull_program_testkit = { workspace = true }
+eventfull_reader_api = { workspace = true, features = ["local"] }
 eventfull_reader_module = { workspace = true }
 eventfull_step_module = { workspace = true }
+eventfull_table_api = { workspace = true, features = ["std"] }
 eventfull_table_program = { workspace = true }
 eventfull_time = { workspace = true, features = ["std"] }
 exact_units = { workspace = true, features = ["std", "information"] }
 shrink_wrap = { workspace = true, features = ["std"] }
 wire_weaver = { workspace = true, features = ["std"] }
+wire_weaver_server = { workspace = true }
 ww_api = { workspace = true, features = ["std"] }
+ww_client_server = { workspace = true }
+ww_stream = { workspace = true }
 ww_tape = { workspace = true, features = ["std"] }
 ww_version = { workspace = true, features = ["std"] }
 
@@ -44,10 +51,12 @@ eventfull_table_host = { workspace = true }
 eventfull_table_testkit = { workspace = true }
 futures-lite = { workspace = true }
 tempfile = { workspace = true }
+# a process that the test starts itself
+tokio = { workspace = true, features = ["io-util", "process", "rt", "sync"] }
 
-# only the code that `items!` generates names it, and that code is not in the sources
+# only the code that `items!` and `serve!` generate names them, and that code is not in the sources
 [package.metadata.cargo-machete]
-ignored = ["ww_version"]
+ignored = ["eventfull_module_api", "eventfull_table_api", "wire_weaver_server", "ww_client_server", "ww_stream", "ww_version"]
 
 [lints]
 workspace = true

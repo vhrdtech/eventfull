@@ -6167,6 +6167,16 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - Where: `eventfull_export_video/src/`, `eventfull_export_picture/src/png.rs`.
   - Tested: `eventfull_export_video/tests/it/` (read back by FFmpeg, Chromium and Firefox where the PC has them), fuzz target `film-damage` (`eventfull_film_trial`),
     `eventfull_export_picture/tests/it/main.rs`.
+- ✅ **MOD-28 own-process**
+  - An app that starts and confines a process of its own program itself calls it as any module: `ReaderProgram::over` takes an `OwnProcess`, its
+    streams and how it ends (`OwnEnd`). The feed of recordings works over it.
+  - Checked as for a started module: contract and wire line when the link opens, the size of each message, the shape, the time for the start and
+    each call. It is told that it was granted nothing. After any failure the process was killed and its end waited for.
+  - Left to the app: which program it is, its confinement, its limit of memory, its standard error. `Ended::told` is what the app says of the end.
+  - For the app's own program only: no allow list is asked. It takes no `ModuleFile`, so modules of others start only by `start`.
+  - Where: `eventfull_module_host/src/own.rs`, `eventfull_module_client/src/program.rs`, `eventfull_table_client/src/reader.rs`.
+  - Tested: `eventfull_table_client/tests/it/` (silence, a long first message, an end at the start, a dropped start),
+    `eventfull_table_trial/tests/it/own.rs` (real processes), `takes/own.rs` (recordings equal to those of a started module).
 
 ## Block feed (`FEED`)
 

@@ -4,8 +4,9 @@ use core::time::Duration;
 
 use eventfull_module_api::{Contract, GrantedOwned, Module, ReportOwned, ShapeOwned};
 use eventfull_module_host::{
-    AllowList, EndReason, Ended, ModuleClient, ModuleFile, OpenPart, Running, StartError, Started, Starter, start,
+    AllowList, EndReason, Ended, ModuleClient, ModuleFile, OpenPart, OwnProcess, Running, StartError, Started, Starter, over, start,
 };
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::runtime::Handle;
 use tokio::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use tokio_util::context::TokioContext;
@@ -63,17 +64,39 @@ impl<C: ModuleClient + WwClient> Program<C> {
     ) -> impl Future<Output = Result<Self, StartError>> + use<C> {
         let started = start(list, file, contract, starter, link::<C>);
         let answer_max = contract.answer_max;
-        async move {
-            let Started { client, running, open } = started.await?;
-            Ok(Self {
-                client,
-                running,
-                open,
-                answer_max,
-                runtime: Handle::current(),
-                attaches: Mutex::new(0),
-                waiting_calls: RwLock::new(()),
-            })
+        async move { Ok(Self::of(started.await?, answer_max)) }
+    }
+
+    /// The program over `own`, a process of the app's own binary that the app started and confined itself, as [over] says.
+    ///
+    /// It asks no allow list and confines nothing. A module of others comes only by [start](Self::start).
+    ///
+    /// # Errors
+    ///
+    /// See [over]. The process is gone.
+    ///
+    /// # Panics
+    ///
+    /// Outside a tokio runtime with its time on.
+    pub async fn over<R, W>(own: OwnProcess<R, W>, contract: &Contract, shape: &ShapeOwned) -> Result<Self, StartError>
+    where
+        R: AsyncRead + Send + 'static,
+        W: AsyncWrite + Send + 'static,
+    {
+        Ok(Self::of(over(own, contract, shape, link::<C>).await?, contract.answer_max))
+    }
+
+    /// The program `started`, whose calls have `answer_max` each.
+    fn of(started: Started<C>, answer_max: Duration) -> Self {
+        let Started { client, running, open } = started;
+        Self {
+            client,
+            running,
+            open,
+            answer_max,
+            runtime: Handle::current(),
+            attaches: Mutex::new(0),
+            waiting_calls: RwLock::new(()),
         }
     }
 }
@@ -95,7 +118,7 @@ impl<C> Program<C> {
         Level(self)
     }
 
-    /// What this system leaves open to the program.
+    /// What this system leaves open to the program. Empty for a process of the [app's own](Self::over): the app knows what it left open.
     pub fn open(&self) -> &[OpenPart] {
         &self.open
     }

@@ -18,12 +18,18 @@ eventfull_module_host = { workspace = true }
 eventfull_reader_api = { workspace = true, features = ["local"] }
 eventfull_step_api = { workspace = true, features = ["local"] }
 eventfull_table_api = { workspace = true, features = ["std"] }
+tokio = { workspace = true }
 wire_weaver = { workspace = true, features = ["std"] }
 wire_weaver_client = { workspace = true, features = ["byte_stream"] }
 
+[dev-dependencies]
+eventfull_reader_module = { workspace = true }
+# paused time
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "test-util"] }
+
 # only the code that `client!` and `feed_client!` generate names them, and that code is not in the sources; without any of them it does not compile
 [package.metadata.cargo-machete]
-ignored = ["eventfull_feed_api", "eventfull_module_api", "eventfull_module_host", "wire_weaver_client"]
+ignored = ["eventfull_feed_api", "wire_weaver_client"]
 
 [lints]
 workspace = true

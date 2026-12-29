@@ -20,6 +20,11 @@ use wire_weaver_client::{ClientConfig, StreamOpener};
 
 use crate::path_text;
 
+/// The input of a module, whoever started it.
+pub(crate) type AnyInput = Pin<Box<dyn AsyncWrite + Send>>;
+/// The output of a module, whoever started it.
+pub(crate) type AnyOutput = Pin<Box<dyn AsyncRead + Send>>;
+
 /// The resolver of every link: it knows no snapshot, reads no file and keeps nothing of what a module says.
 static RESOLVER: std::sync::LazyLock<Resolver> = std::sync::LazyLock::new(Resolver::new);
 
@@ -69,14 +74,14 @@ pub(crate) struct Link {
 
 /// The module's input, until it is closed.
 struct Input {
-    pipe: Option<InputPipe>,
+    pipe: Option<AnyInput>,
     /// The writer that waits for room in the pipe.
     waiting: Option<Waker>,
 }
 
 impl Link {
     /// A link over the module's `input`.
-    pub(crate) fn new(input: InputPipe) -> Arc<Self> {
+    pub(crate) fn new(input: AnyInput) -> Arc<Self> {
         Arc::new(Self {
             input: Mutex::new(Input { pipe: Some(input), waiting: None }),
             left: AtomicBool::new(false),
@@ -118,7 +123,7 @@ impl Link {
     fn with_input<T>(
         &self,
         cx: &mut Context<'_>,
-        write: impl FnOnce(Pin<&mut InputPipe>, &mut Context<'_>) -> Poll<io::Result<T>>,
+        write: impl FnOnce(Pin<&mut AnyInput>, &mut Context<'_>) -> Poll<io::Result<T>>,
     ) -> Poll<io::Result<T>> {
         let mut input = lock(&self.input);
         let Some(pipe) = input.pipe.as_mut() else {
@@ -160,7 +165,7 @@ impl Drop for ModuleInput {
 
 /// The client's end of the module's output.
 pub(crate) struct ModuleOutput {
-    pub(crate) pipe: OutputPipe,
+    pub(crate) pipe: AnyOutput,
     pub(crate) link: Arc<Link>,
 }
 

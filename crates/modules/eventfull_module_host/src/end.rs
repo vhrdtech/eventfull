@@ -23,9 +23,9 @@ use wire_weaver::CallContext;
 use wire_weaver::call::ItemStream;
 
 use crate::folder::{PrivateFolder, Taken, taken};
-use crate::link::{ErrorsPipe, InputPipe, Link, ModuleInput, ModuleOutput, OutputPipe, lock};
+use crate::link::{AnyInput, AnyOutput, ErrorsPipe, InputPipe, Link, ModuleInput, ModuleOutput, OutputPipe, lock};
 use crate::reports::Reports;
-use crate::{ModuleClient, ShownReport};
+use crate::{ModuleClient, OwnEnd, ShownReport};
 #[cfg(windows)]
 use {
     crate::{Contained as Child, ContainedCommand as Command, ContainedJob},
@@ -116,10 +116,12 @@ impl Drop for LongTurn<'_> {
 
 impl fmt::Debug for Running {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Running")
-            .field("name", &self.name)
-            .field("id", &self.process.0.id)
-            .finish_non_exhaustive()
+        let mut shown = f.debug_struct("Running");
+        shown.field("name", &self.name);
+        if let Some(id) = self.process.0.id() {
+            shown.field("id", &id);
+        }
+        shown.finish_non_exhaustive()
     }
 }
 
@@ -152,18 +154,57 @@ impl Running {
                 return Err(cause);
             }
         };
-        let link = Link::new(input);
         kill_with_runtime(&process, stage.clone());
+        Ok(Self::linked(name, process, stage, Said::read(errors), exit_max, Box::pin(output), Box::pin(input)))
+    }
+
+    /// A process that the caller started, and its pipes. `end` is asked on the tokio runtime of the caller, and the process
+    /// is killed when that runtime ends.
+    pub(crate) fn over(
+        name: String,
+        end: Box<dyn OwnEnd>,
+        output: AnyOutput,
+        input: AnyInput,
+        exit_max: Duration,
+    ) -> (Self, ModuleOutput, ModuleInput) {
+        let process = Arc::new(Process {
+            held: Held::Own { end, told: OnceLock::new() },
+            over: OnceLock::new(),
+            files_max: Bytes::new(0),
+        });
+        let (tells, stage) = watch::channel(Stage::Runs);
+        let watched = Handle(Arc::clone(&process));
+        // nobody waits for it: it ends with the process or with the runtime, which kills the process
+        drop(tokio::spawn(async move {
+            watched.0.own_end().await;
+            tells.send_replace(Stage::Gone(None));
+        }));
+        // its standard error is the caller's
+        let said = Said::read(tokio::io::empty());
+        Self::linked(name, Handle(process), stage, said, exit_max, output, input)
+    }
+
+    /// The running `process` with the link over its pipes.
+    fn linked(
+        name: String,
+        process: Handle,
+        stage: watch::Receiver<Stage>,
+        said: Said,
+        exit_max: Duration,
+        output: AnyOutput,
+        input: AnyInput,
+    ) -> (Self, ModuleOutput, ModuleInput) {
+        let link = Link::new(input);
         let running = Self {
             name,
             process,
             stage,
             link: Arc::clone(&link),
-            said: Said::read(errors),
+            said,
             exit_max,
             long: Mutex::new(Long::Free),
         };
-        Ok((running, ModuleOutput { pipe: output, link: Arc::clone(&link) }, ModuleInput(link)))
+        (running, ModuleOutput { pipe: output, link: Arc::clone(&link) }, ModuleInput(link))
     }
 
     /// Waits for `call`, named `name` in messages, at most `limit`.
@@ -414,7 +455,7 @@ impl Running {
         if self.link.was_asked() {
             return false;
         }
-        let ended = !matches!(*self.stage.borrow(), Stage::Runs) || lock(&self.process.0.group).has_ended();
+        let ended = !matches!(*self.stage.borrow(), Stage::Runs) || self.process.0.has_ended();
         ended || (self.has_left() && timeout(LEAVE_MAX, exited(&mut self.stage.clone())).await.is_ok())
     }
 
@@ -436,7 +477,12 @@ impl Running {
         } else {
             reason
         };
-        Ended { reason, status, said: self.said.text() }
+        Ended {
+            reason,
+            status,
+            said: self.said.text(),
+            told: self.process.0.told(),
+        }
     }
 }
 
@@ -638,18 +684,71 @@ impl Drop for Handle {
 
 /// The process of a module, shared by [Running] and the thread that watches it.
 struct Process {
-    id: u32,
-    group: Mutex<Group>,
+    held: Held,
     /// Why the host ended it, the first reason.
     over: OnceLock<EndReason>,
     /// The most its files may take.
     files_max: Bytes<u64>,
 }
 
+/// Who can end a process.
+enum Held {
+    /// The host started it.
+    Started { id: u32, group: Arc<Mutex<Group>> },
+    /// The caller started it.
+    Own {
+        end: Box<dyn OwnEnd>,
+        /// Why it ended, once it did.
+        told: OnceLock<String>,
+    },
+}
+
 impl Process {
     /// Kills the module and the programs it started. After its end this does nothing.
     fn kill(&self) {
-        lock(&self.group).kill();
+        match &self.held {
+            Held::Started { group, .. } => lock(group).kill(),
+            Held::Own { end, told } => {
+                if told.get().is_none() {
+                    end.kill();
+                }
+            }
+        }
+    }
+
+    /// The process id, of one the host started.
+    const fn id(&self) -> Option<u32> {
+        match &self.held {
+            Held::Started { id, .. } => Some(*id),
+            Held::Own { .. } => None,
+        }
+    }
+
+    /// Whether the process ended, as far as it is known at once.
+    fn has_ended(&self) -> bool {
+        match &self.held {
+            Held::Started { group, .. } => lock(group).has_ended(),
+            Held::Own { told, .. } => told.get().is_some(),
+        }
+    }
+
+    /// Waits until the process that the caller started is gone. For one of the host's own it waits for ever: its thread tells.
+    async fn own_end(&self) {
+        poll_fn(|cx| match &self.held {
+            Held::Started { .. } => Poll::Pending,
+            Held::Own { end, told } => end.poll_ended(cx).map(|why| {
+                told.get_or_init(|| shown_text(why.as_bytes()));
+            }),
+        })
+        .await;
+    }
+
+    /// What the caller said of the end of its process.
+    fn told(&self) -> Option<String> {
+        match &self.held {
+            Held::Started { .. } => None,
+            Held::Own { told, .. } => told.get().cloned(),
+        }
     }
 
     /// Kills the module for `reason`, and gives the reason that counts: the first one.
@@ -781,7 +880,7 @@ pub(crate) struct Launched {
 /// What the watching thread does after the start: it waits for the end of the module and clears up behind it.
 pub(crate) struct Watched {
     child: Child,
-    process: Arc<Process>,
+    group: Arc<Mutex<Group>>,
     stage: watch::Sender<Stage>,
     folders: PrivateFolder,
     /// `None`: the system itself keeps the module from writing any file.
@@ -838,7 +937,7 @@ fn hold_size(process: &Arc<Process>, max: Bytes<u64>) -> io::Result<SyncSender<(
     let process = Arc::clone(process);
     let (alive, ends) = sync_channel(1);
     thread::Builder::new().name("module size".into()).spawn(move || {
-        let runs = || (!lock(&process.group).has_ended()).then_some(process.id);
+        let runs = || process.id().filter(|_| !process.has_ended());
         if crate::size::grows_past(max, runs, &ends) {
             process.end_for(EndReason::TooMuchMemory { limit: max });
         }
@@ -895,9 +994,9 @@ fn rest(took: Duration, counted: bool) -> Duration {
 pub(crate) fn launch(command: Command, name: String, limits: Limits, folders: PrivateFolder) -> io::Result<(Launched, Watched)> {
     let started = Instant::now();
     let (mut child, group) = Group::spawn(command)?;
+    let (id, group) = (child.id(), Arc::new(Mutex::new(group)));
     let process = Arc::new(Process {
-        id: child.id(),
-        group: Mutex::new(group),
+        held: Held::Started { id, group: Arc::clone(&group) },
         over: OnceLock::new(),
         files_max: limits.files,
     });
@@ -916,14 +1015,14 @@ pub(crate) fn launch(command: Command, name: String, limits: Limits, folders: Pr
         Err(cause) => (Err(cause), None),
     };
     #[cfg(target_os = "linux")]
-    let counting = counting.and_then(|counting| crate::leftover::note(folders.path(), process.id).map(|()| counting));
+    let counting = counting.and_then(|counting| crate::leftover::note(folders.path(), id).map(|()| counting));
     let (counting, uncounted) = match counting {
         Ok(counting) => (counting, None),
         Err(cause) => (None, Some(cause)),
     };
     let watched = Watched {
         child,
-        process,
+        group,
         stage,
         folders,
         counting,
@@ -957,8 +1056,8 @@ pub(crate) fn launch(command: Command, name: String, limits: Limits, folders: Pr
 impl Watched {
     /// Waits for the end of the module, then ends the programs it left and removes its folders.
     pub(crate) fn run(self) {
-        let Self { mut child, process, stage, folders, counting, .. } = self;
-        let status = Group::wait(&process.group, &mut child);
+        let Self { mut child, group, stage, folders, counting, .. } = self;
+        let status = Group::wait(&group, &mut child);
         stage.send_replace(Stage::Exited(status));
         // or it would find the folders half removed
         if let Some(counting) = counting {
@@ -1060,6 +1159,13 @@ impl Tail {
     }
 }
 
+/// The last [SAID_MAX] bytes of `text`, fit to be shown.
+fn shown_text(text: &[u8]) -> String {
+    let mut tail = Tail::default();
+    tail.push(text);
+    tail.into_text()
+}
+
 /// `c`, or what stands for it when it [misleads].
 fn harmless(c: char) -> char {
     match c {
@@ -1081,6 +1187,9 @@ pub struct Ended {
     pub status: Option<ExitStatus>,
     /// What it wrote to standard error, as [Running::said].
     pub said: String,
+    /// What the app said of the end of [its own process](crate::OwnProcess), as [OwnEnd::poll_ended] gave it. `None`: the host
+    /// started the module, or the app did not say it in time.
+    pub told: Option<String>,
 }
 
 /// Why a module ended.
@@ -1134,6 +1243,9 @@ pub enum EndReason {
     },
     /// It answered with another shape than the person allowed.
     OtherShape,
+    /// The app's [own process](crate::OwnProcess) answered with another shape than the app has for it: the two are of different
+    /// versions, or it is another program.
+    OtherOwnShape,
 }
 
 impl fmt::Display for Ended {
@@ -1144,9 +1256,10 @@ impl fmt::Display for Ended {
             EndReason::OutOfTime { call, limit } => {
                 write!(f, "the module did not answer {call} within {} ms and was ended", limit.as_millis())
             }
-            EndReason::ByItself => match self.status {
-                Some(status) => write!(f, "the module ended by itself: {status}"),
-                None => f.write_str("the module ended by itself"),
+            EndReason::ByItself => match (&self.told, self.status) {
+                (Some(told), _) => write!(f, "the module ended by itself: {told}"),
+                (None, Some(status)) => write!(f, "the module ended by itself: {status}"),
+                (None, None) => f.write_str("the module ended by itself"),
             },
             EndReason::LinkLost => f.write_str("the link to the module broke, and it was ended"),
             EndReason::TooMuchWritten { limit } => write!(f, "the module wrote more than {} bytes of files and was ended", limit.get()),
@@ -1157,6 +1270,7 @@ impl fmt::Display for Ended {
             EndReason::Unsettled { call } => write!(f, "the module did not say that its work on {call} is over, and was ended"),
             EndReason::Uncountable { cause } => write!(f, "the files of the module can't be counted, and it was ended: {cause}"),
             EndReason::OtherShape => f.write_str("the module says something else about itself than its shape file, and was ended"),
+            EndReason::OtherOwnShape => f.write_str("the app's own program is of another version than the app, and was ended"),
         }
     }
 }
@@ -1419,7 +1533,7 @@ mod tests {
             // the client's ends are held: neither side closes the link
             let (running, _output, _input) = Running::of(launched, HANG_MAX).await.expect("its pipes");
             let start = std::time::Instant::now();
-            while !lock(&running.process.0.group).has_ended() {
+            while !running.process.0.has_ended() {
                 assert!(start.elapsed() < HANG_MAX, "it ends");
                 std::thread::sleep(LOOK_AGAIN);
             }

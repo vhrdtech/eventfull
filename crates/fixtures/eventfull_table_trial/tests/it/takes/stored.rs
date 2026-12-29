@@ -30,6 +30,7 @@ use ww_version::{FullVersionOwned, VersionOwned};
 
 use super::host::{List, Still, Track, Way, through};
 use super::{LEVELS, PROGRAM, RELAY, job, made, samples};
+use crate::own;
 
 const PERSON: Actor = Actor { id: ActorId(1), session: 0 };
 const MACHINE: Actor = Actor { id: ActorId(70), session: 0 };
@@ -178,9 +179,9 @@ fn show(store: &Store, stored: &[StoredRecording]) {
     store.call_made_as(PERSON, shows).unwrap();
 }
 
-/// Two recordings and a table: in the app on a thread, in the app in turns, and by a confined program.
+/// Two recordings and a table: in the app on a thread, in the app in turns, by a confined program and by an own process.
 #[test]
-fn a_file_is_the_same_runs_from_the_app_and_from_a_confined_program() {
+fn a_file_is_the_same_runs_from_the_app_and_from_every_program() {
     let file = takes_file(&LEVELS, &made());
     let job = job(&file, 4096, 64 << 10);
     let mut all = vec![];
@@ -192,8 +193,7 @@ fn a_file_is_the_same_runs_from_the_app_and_from_a_confined_program() {
         let (rows, ..) = block_on(through(&module, &link, &job, &mut sink, &way)).map_err(|(e, _)| e).unwrap();
         all.push((rows, store, sink));
     }
-    let bench = Bench::new(PROGRAM, RELAY, ReaderProgram::start);
-    all.push(bench.run(async |program| {
+    let of_program = async |program: &ReaderProgram| {
         let store = memory();
         let cx = CallContext::local();
         let cx = &cx;
@@ -201,8 +201,18 @@ fn a_file_is_the_same_runs_from_the_app_and_from_a_confined_program() {
         let mut sink = Watched::new(&store, "one");
         let (rows, ..) = through(program, &link, &job, &mut sink, &Way::default()).await.map_err(|(e, _)| e).unwrap();
         (rows, store, sink)
-    }));
+    };
+    let bench = Bench::new(PROGRAM, RELAY, ReaderProgram::start);
+    all.push(bench.run(async |program| of_program(program).await));
     drop(bench.end(ReaderProgram::end));
+    let shape = takes().shape().unwrap();
+    all.push(own::runtime().block_on(async {
+        let (process, _gone) = own::started(PROGRAM);
+        let program = ReaderProgram::over(process, &shape).await.unwrap();
+        let got = of_program(&program).await;
+        drop(program.end().await);
+        got
+    }));
 
     let (rows, store, sink) = &all[0];
     let runs: Vec<_> = sink.sink.stored().iter().map(|stored| held(store, stored)).collect();
