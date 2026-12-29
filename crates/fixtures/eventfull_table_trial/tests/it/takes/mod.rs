@@ -3,6 +3,7 @@
 mod cost;
 mod faults;
 mod host;
+mod own;
 
 use core::pin::pin;
 use core::sync::atomic::{AtomicU64, Ordering};

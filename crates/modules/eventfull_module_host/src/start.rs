@@ -19,7 +19,7 @@ use crate::confine::closes_files;
 use crate::end::{FAR, Launched, Limits, launch};
 use crate::folder::PrivateFolder;
 use crate::layers::shown as one_line;
-use crate::link::shown;
+use crate::link::{ModuleInput, ModuleOutput, shown};
 use crate::shape_file::{PROGRAM_MAX, open_plain, shape_file_of};
 use crate::{
     AllowList, Confinement, EndReason, Ended, Grants, ModuleFile, ModuleFileError, OpenPart, Relay, Running, Standing, client_config,
@@ -200,7 +200,7 @@ where
     Fut: Future<Output = Result<C, ClientError>>,
     C: ModuleClient,
 {
-    let (link_max, start_max) = (starter.start_max.saturating_add(LINK_LATER), starter.start_max);
+    let start_max = starter.start_max;
     let (launched, open) = launched(module.clone(), contract, starter).await?;
     let Allowed { file, grants } = module;
     let begun = launched.started;
@@ -208,8 +208,54 @@ where
         Ok(connected) => connected,
         Err(cause) => return Err(StartError::Io { what: "the link", cause }),
     };
-    let config = ClientConfig::new().default_timeout(CLIENT_CALL_MAX);
-    let config = client_config(config, &contract, &shown(&file.program), output, input, link_max);
+    let expected = Expected {
+        link: ClientConfig::new(),
+        name: &shown(&file.program),
+        shape: &file.shape,
+        other: EndReason::OtherShape,
+        permissions: grants.given(&file.shape),
+        begun,
+        start_max,
+    };
+    let (client, running) = greet(running, output, input, &contract, expected, connect).await?;
+    Ok(Started { client, running, open })
+}
+
+/// What a process must say about itself, and what it is told.
+pub(crate) struct Expected<'a> {
+    /// What the client asks of it when the link opens.
+    pub(crate) link: ClientConfig,
+    /// Its name in errors.
+    pub(crate) name: &'a str,
+    pub(crate) shape: &'a ShapeOwned,
+    /// Why it is ended when it says another shape.
+    pub(crate) other: EndReason,
+    /// What it was granted.
+    pub(crate) permissions: Vec<PermissionKindOwned>,
+    /// When it was started.
+    pub(crate) begun: Instant,
+    /// How long it has from then until it took what it was granted.
+    pub(crate) start_max: Duration,
+}
+
+/// Connects the client of `contract` over `output` and `input`, asks the process for its shape and tells it what it was granted.
+/// After an error the process is gone.
+pub(crate) async fn greet<C, F, Fut>(
+    running: Running,
+    output: ModuleOutput,
+    input: ModuleInput,
+    contract: &Contract,
+    expected: Expected<'_>,
+    connect: F,
+) -> Result<(C, Running), StartError>
+where
+    F: FnOnce(ClientConfig) -> Fut,
+    Fut: Future<Output = Result<C, ClientError>>,
+    C: ModuleClient,
+{
+    let Expected { link, name, shape, other, permissions, begun, start_max } = expected;
+    let config = link.default_timeout(CLIENT_CALL_MAX);
+    let config = client_config(config, contract, name, output, input, start_max.saturating_add(LINK_LATER));
     let first = Greeting { running: &running, begun, start_max };
     let (client, said) = match first.wait(SHAPE_CALL, connected(connect(config))).await {
         Ok(Ok(connected)) => connected,
@@ -221,17 +267,16 @@ where
         }
         Err(ended) => return Err(StartError::Ended(ended)),
     };
-    if said != file.shape {
+    if said != *shape {
         drop(client);
-        return Err(StartError::Ended(Box::new(running.finish(EndReason::OtherShape).await)));
+        return Err(StartError::Ended(Box::new(running.finish(other).await)));
     }
-    let permissions = grants.given(&file.shape);
     let told = async {
         client.level().granted(&CallContext::local(), GrantedOwned { permissions }).await?;
         Ok::<_, ClientError>(())
     };
     match first.wait(GRANTED_CALL, told).await {
-        Ok(Ok(())) => Ok(Started { client, running, open }),
+        Ok(Ok(())) => Ok((client, running)),
         Ok(Err(cause)) => {
             drop(client);
             Err(StartError::Connect {
