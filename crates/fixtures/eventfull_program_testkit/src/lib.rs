@@ -2,8 +2,15 @@
 //! should fail.
 #![forbid(unsafe_code)]
 
+// a browser starts no program
+#[cfg(not(target_family = "wasm"))]
 mod bench;
+#[cfg(not(target_family = "wasm"))]
 mod check;
+mod shape;
 
+#[cfg(not(target_family = "wasm"))]
 pub use bench::{Bench, relay};
-pub use check::{check_program, check_shape};
+#[cfg(not(target_family = "wasm"))]
+pub use check::check_program;
+pub use shape::check_shape;

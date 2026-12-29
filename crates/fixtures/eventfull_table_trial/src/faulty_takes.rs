@@ -4,14 +4,24 @@ use eventfull_reader_module::api::{
     FileHeadOwned, FoundOwned, FoundTrackOwned, ReaderInfoOwned, RequestOwned, RestOwned, Sure, WantedRecordingOwned,
 };
 use eventfull_reader_module::tables::{CellsOwned, ValuesOwned};
-use eventfull_reader_module::{Desk, EventItems, Module, Reader, Recording, Result, Work, failed};
+use eventfull_reader_module::{Desk, EventItems, Module, Reader, Recording, Result as ReadResult, Work, failed, items};
+use eventfull_takes_trial::{NOTES, Note, SOUND, recording, table};
 use eventfull_time::Tick;
 use exact_units::Nanos;
+use shrink_wrap::prelude::*;
 use ww_tape::{StatePolicy, TrackNum, TrackRepeat};
 
-use crate::takes::{Mark, NOTES, Note, SOUND, recording, table};
-
 const PERIOD: Nanos<u64> = Nanos::new(1000);
+
+/// Another type, for an author who mixes them up.
+#[derive_shrink_wrap(owned, derive(Debug, Clone, Copy, PartialEq, Eq))]
+pub(crate) struct Mark {
+    /// A number.
+    pub value: u8,
+}
+
+items!(Mark);
+
 /// The samples that the recordings of [faulty_takes] state.
 const STATED: u64 = 4;
 
@@ -87,7 +97,7 @@ impl Reader for TakeFault {
         None
     }
 
-    fn read(&self, _request: RequestOwned, mut desk: Desk) -> Work<Result<RestOwned>> {
+    fn read(&self, _request: RequestOwned, mut desk: Desk) -> Work<ReadResult<RestOwned>> {
         let fault = *self;
         Box::pin(async move {
             let mut recordings = vec![recording(1, 2, PERIOD, STATED)?, recording(2, 2, PERIOD, STATED)?];
@@ -114,8 +124,35 @@ impl Reader for TakeFault {
 }
 
 impl TakeFault {
+    /// All of them.
+    pub const ALL: [Self; 23] = [
+        Self::Forgets,
+        Self::ForgetsBetween,
+        Self::ForgetsForRows,
+        Self::RowsAfter,
+        Self::OtherOrder,
+        Self::Unwanted,
+        Self::Skips,
+        Self::OtherNumbers,
+        Self::HalfASample,
+        Self::ItemsForSamples,
+        Self::SamplesForItems,
+        Self::OtherItems,
+        Self::UnevenColumns,
+        Self::ItemWithEnd,
+        Self::NoTrack,
+        Self::TooMany,
+        Self::TooFew,
+        Self::BackInTime,
+        Self::SamplesBackInTime,
+        Self::StartsItems,
+        Self::LosesTooMany,
+        Self::StateTrack,
+        Self::Idle,
+    ];
+
     /// What it does up to the second recording.
-    async fn first(self, desk: &mut Desk, first: &WantedRecordingOwned, second: &WantedRecordingOwned) -> Result<()> {
+    async fn first(self, desk: &mut Desk, first: &WantedRecordingOwned, second: &WantedRecordingOwned) -> ReadResult<()> {
         match self {
             Self::OtherOrder => return desk.open(second).await.map(drop),
             Self::Unwanted => {
@@ -149,7 +186,7 @@ impl TakeFault {
     }
 
     /// Writes what does not fit the samples, else what does not fit the items.
-    async fn wrong(self, out: &mut Recording<'_>) -> Result<()> {
+    async fn wrong(self, out: &mut Recording<'_>) -> ReadResult<()> {
         match self {
             Self::OtherNumbers => out.samples(SOUND, &[1.0_f32; 2]).await,
             Self::HalfASample => out.samples(SOUND, &[1_i16; 3]).await,
@@ -164,7 +201,7 @@ impl TakeFault {
         }
     }
 
-    async fn wrong_items(self, out: &mut Recording<'_>) -> Result<()> {
+    async fn wrong_items(self, out: &mut Recording<'_>) -> ReadResult<()> {
         match self {
             Self::SamplesForItems => out.samples(NOTES, &[1_i16; 2]).await,
             Self::OtherItems => out.items(NOTES, &[(Tick(9), Mark { value: 1 })]).await,
@@ -196,7 +233,7 @@ async fn row(desk: &mut Desk) {
 }
 
 /// Writes all that a recording states, and a note.
-async fn whole(out: &mut Recording<'_>) -> Result<()> {
+async fn whole(out: &mut Recording<'_>) -> ReadResult<()> {
     out.samples(SOUND, &[1_i16; 2 * STATED as usize]).await?;
     out.items(NOTES, &[(Tick(5), Note { value: 1 })]).await
 }

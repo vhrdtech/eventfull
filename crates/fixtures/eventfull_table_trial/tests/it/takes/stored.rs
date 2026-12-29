@@ -2,8 +2,7 @@
 //! entry.
 
 use core::ops::ControlFlow;
-use core::task::{Context, Waker};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -11,8 +10,8 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use eventfull_core::{Actor, ActorId, CallOwned, ProducerOwned, RunId, RunRecordOwned, ShowPutsOwned};
-use eventfull_feed::{Pump, RunsError};
+use eventfull_core::{Actor, ActorId, CallOwned, RunId, ShowPutsOwned};
+use eventfull_feed::RunsError;
 use eventfull_feed_api::HowOwned;
 use eventfull_feed_store::{StoreOutput, StoreReader, StoreRecordings, StoreTrack, StoredRecording};
 use eventfull_program_testkit::Bench;
@@ -21,15 +20,16 @@ use eventfull_store::describe::track_def_id;
 use eventfull_store::{Aborted, MemoryBound, PreparedPut, Pressure, RunOptions, Store, StoreOptions};
 use eventfull_table_client::ReaderProgram;
 use eventfull_table_host::{BeginError, FeedLink, JobEnd, Progress, RecordingSink, RunError};
+use eventfull_table_testkit::Recorded;
 use eventfull_table_trial::{NOTES, Piece, SOUND, Take, takes, takes_file};
+use eventfull_takes_trial::{DIGEST, LEVELS, digest, made, record, samples};
 use exact_units::Micros;
 use futures_lite::future::block_on;
 use wire_weaver::CallContext;
 use ww_tape::{ItemNum, TrackNum};
-use ww_version::{FullVersionOwned, VersionOwned};
 
-use super::host::{List, Still, Track, Way, through};
-use super::{LEVELS, PROGRAM, RELAY, job, made, samples};
+use super::host::{Still, Way, through};
+use super::{PROGRAM, RELAY, job};
 use crate::own;
 
 const PERSON: Actor = Actor { id: ActorId(1), session: 0 };
@@ -43,22 +43,6 @@ pub fn memory() -> Arc<Store> {
 
 fn open(path: &Path) -> Arc<Store> {
     Arc::new(Store::open(path, StoreOptions::deterministic()).unwrap())
-}
-
-fn record(name: &str) -> RunRecordOwned {
-    RunRecordOwned {
-        producer: ProducerOwned {
-            id: name.into(),
-            version: FullVersionOwned::new("eventfull_table_trial".into(), VersionOwned::new(0, 1, 0)),
-            git_sha: String::new(),
-        },
-        settings: None,
-        inputs: vec![],
-        covers: None,
-        application: None,
-        aliases: vec![],
-        covers_parts: vec![],
-    }
 }
 
 /// The sink of the store, with what a test wants to know of it.
@@ -141,18 +125,17 @@ pub fn assert_nothing_stays(store: &Store, sink: &Watched, case: &str) {
     assert!(state.runs.values().all(|run| run.hidden), "{case}: a run is there");
 }
 
-/// What a run holds, as it leaves the store.
-fn held(store: &Arc<Store>, recording: &StoredRecording) -> BTreeMap<TrackNum, Track> {
-    let tracks: Vec<StoreTrack> = [SOUND, NOTES]
-        .into_iter()
-        .zip(&recording.tracks)
-        .map(|(number, id)| StoreTrack { number, run: recording.run, id: *id, first_item: ItemNum::ZERO })
-        .collect();
-    let mut reader = StoreReader::new(store, &tracks, Pressure::Everything).unwrap();
-    let (mut pump, mut list) = (Pump::default(), List::default());
-    let mut cx = Context::from_waker(Waker::noop());
-    while pump.poll(&mut cx, &mut reader, &mut list).map(Result::unwrap).is_pending() {}
-    list.tracks
+/// What the runs of an import hold, as they leave the store.
+fn held(store: &Arc<Store>, sink: &Watched) -> Vec<Recorded> {
+    let recorded = |stored: &StoredRecording| {
+        let tracks: Vec<StoreTrack> = [SOUND, NOTES]
+            .into_iter()
+            .zip(&stored.tracks)
+            .map(|(number, id)| StoreTrack { number, run: stored.run, id: *id, first_item: ItemNum::ZERO })
+            .collect();
+        Recorded::of(&mut StoreReader::new(store, &tracks, Pressure::Everything).unwrap()).unwrap()
+    };
+    sink.sink.stored().iter().map(recorded).collect()
 }
 
 /// An import by an honest reader in the app.
@@ -215,16 +198,19 @@ fn a_file_is_the_same_runs_from_the_app_and_from_every_program() {
     }));
 
     let (rows, store, sink) = &all[0];
-    let runs: Vec<_> = sink.sink.stored().iter().map(|stored| held(store, stored)).collect();
+    let runs = held(store, sink);
     assert_eq!((rows.len(), runs.len()), (1, 2));
-    assert_eq!((runs[0][&SOUND].samples.len(), runs[0][&NOTES].items.len()), (500_000, 2));
-    let times: Vec<i64> = runs[1][&SOUND].samples.iter().map(|sample| sample.1).collect();
-    assert_eq!((times.len(), times[0], times[1000]), (1300, 50_000, 10_820_000), "the gaps keep their time");
+    assert_eq!((runs[0].tracks[&SOUND].len, runs[0].tracks[&NOTES].items.len()), (Some(500_000), 2));
+    let stretches: Vec<_> = runs[1].tracks[&SOUND].samples.iter().map(|samples| (samples.first, samples.at.0)).collect();
+    assert_eq!(stretches, [(5, 50_000), (1082, 10_820_000)], "the gaps keep their time");
     for (other, store, sink) in &all {
         assert_eq!((other, sink.closed.as_slice()), (rows, &["Done"][..]));
         assert_eq!(sink.ended, [HowOwned::Finished, HowOwned::Finished]);
-        let others: Vec<_> = sink.sink.stored().iter().map(|stored| held(store, stored)).collect();
-        assert!(others == runs, "another result");
+        for (run, first) in held(store, sink).iter().zip(&runs) {
+            run.same(first).unwrap();
+        }
+        // the runs that a page makes have this digest too: the web test of `eventfull_takes_trial` holds it to that
+        assert_eq!(digest(store, sink.sink.stored()).unwrap(), DIGEST);
         assert_eq!(shown(store), BTreeSet::new(), "nothing is shown before the app says so");
         assert_eq!(StoreRecordings::left_over(store, |name| name == "one").unwrap().len(), 2);
     }
@@ -281,7 +267,7 @@ fn ended_early(file: &[u8], sink: impl Fn(&Arc<Store>) -> Watched, pace: impl Fn
                 ControlFlow::Continue(())
             }
         };
-        let error = import(&mut sink, file, &Way { pace: &stops, here }).unwrap_err();
+        let error = import(&mut sink, file, &Way { pace: &stops, here, ..Way::default() }).unwrap_err();
         assert_nothing_stays(&store, &sink, &format!("{error:?}"));
         (sink, error)
     })
@@ -395,7 +381,12 @@ fn import_child() {
         }
         ControlFlow::Continue(())
     };
-    import(&mut sink, &takes_file(&[], &[take(150_000), take(150_000)]), &Way { pace: &pace, here: true }).unwrap();
+    import(
+        &mut sink,
+        &takes_file(&[], &[take(150_000), take(150_000)]),
+        &Way { pace: &pace, here: true, ..Way::default() },
+    )
+    .unwrap();
     if step == Step::Prepared {
         for StoredRecording { run, tracks, .. } in sink.sink.stored() {
             let put = PreparedPut { run: *run, tracks: tracks.clone(), range: None, over: vec![] };

@@ -8,6 +8,7 @@ use std::task::{Context, Poll, Waker, ready};
 
 use eventfull_feed::{News, Pump, PumpError, ReadItems, WriteItems};
 
+use crate::turns::Turns;
 use crate::{OwnError, RunError};
 
 /// The most bytes of items that wait for the sink before no more frames are taken. The news that passes it is kept.
@@ -33,14 +34,22 @@ struct Waiting {
 }
 
 /// The writer's end of what waits.
-struct Rest(Arc<Mutex<Waiting>>);
+struct Rest {
+    waiting: Arc<Mutex<Waiting>>,
+    /// Those of the job, where the writer is on its thread
+    turns: Turns,
+}
 
 impl ReadItems for Rest {
     type Error = Infallible;
 
     fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<News>, Infallible>> {
+        if self.turns.is_over() {
+            // the host rests as soon as the writer lets go
+            return Poll::Pending;
+        }
         let (news, host) = {
-            let mut waiting = lock(&self.0);
+            let mut waiting = lock(&self.waiting);
             let Some((size, news)) = waiting.news.pop_front() else {
                 if waiting.is_whole {
                     return Poll::Ready(Ok(None));
@@ -52,6 +61,7 @@ impl ReadItems for Rest {
             (news, waiting.host.clone())
         };
         host.iter().for_each(Waker::wake_by_ref);
+        self.turns.did();
         Poll::Ready(Ok(Some(news)))
     }
 }
@@ -76,7 +86,7 @@ enum Over<W> {
 impl<W: WriteItems<Error: Error + Send + Sync + 'static>> Work<W> {
     fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), OwnError>> {
         {
-            let mut waiting = lock(&self.rest.0);
+            let mut waiting = lock(&self.rest.waiting);
             if waiting.is_dropped {
                 return Poll::Ready(Ok(()));
             }
@@ -88,6 +98,11 @@ impl<W: WriteItems<Error: Error + Send + Sync + 'static>> Work<W> {
             Err(PumpError::Write(e)) => Err(Box::new(e)),
             Err(PumpError::Read(never)) => match never {},
         })
+    }
+
+    fn in_turns(mut self, turns: Turns) -> Self {
+        self.rest.turns = turns;
+        self
     }
 
     fn over(self, how: Result<(), OwnError>) -> Over<W> {
@@ -134,8 +149,8 @@ impl<W> Drop for Tells<W> {
 
 #[cfg(not(target_family = "wasm"))]
 impl<W: WriteItems<Error: Error + Send + Sync + 'static> + Send + 'static> Place<W> {
-    /// A thread for `work`; where there is none to be had it is done here.
-    fn beside(work: Work<W>) -> Self {
+    /// A thread for `work`; where there is none to be had it is done here, in `turns`.
+    fn beside(work: Work<W>, turns: Turns) -> Self {
         let place = Arc::new(Mutex::new(Beside { over: None, host: None }));
         let handed = Arc::new(Mutex::new(Some(work)));
         let (tells, taken) = (Arc::clone(&place), Arc::clone(&handed));
@@ -149,7 +164,7 @@ impl<W: WriteItems<Error: Error + Send + Sync + 'static> + Send + 'static> Place
         });
         match started {
             Ok(_) => Self::Beside(place),
-            Err(_) => Self::Here(lock(&handed).take()),
+            Err(_) => Self::Here(lock(&handed).take().map(|work| work.in_turns(turns))),
         }
     }
 }
@@ -162,16 +177,25 @@ pub(crate) struct Storing<W> {
 }
 
 impl<W: WriteItems<Error: Error + Send + Sync + 'static> + Send + 'static> Storing<W> {
-    /// Starts to write into `writer`: on a thread of its own unless it is to be done `here`.
-    pub fn start(writer: W, here: bool) -> Self {
+    /// Starts to write into `writer`: on a thread of its own unless it is to be done `here`,
+    /// in the `turns` of the job.
+    pub fn start(writer: W, here: bool, turns: Turns) -> Self {
         let waiting = Arc::new(Mutex::new(Waiting::default()));
-        let work = Work { rest: Rest(Arc::clone(&waiting)), pump: Pump::default(), writer };
+        let work = Work {
+            rest: Rest { waiting: Arc::clone(&waiting), turns: Turns::default() },
+            pump: Pump::default(),
+            writer,
+        };
         #[cfg(not(target_family = "wasm"))]
-        let place = if here { Place::Here(Some(work)) } else { Place::beside(work) };
+        let place = if here {
+            Place::Here(Some(work.in_turns(turns)))
+        } else {
+            Place::beside(work, turns)
+        };
         #[cfg(target_family = "wasm")]
         let place = {
             let _ = here;
-            Place::Here(Some(work))
+            Place::Here(Some(work.in_turns(turns)))
         };
         Self { waiting, place, over: None }
     }

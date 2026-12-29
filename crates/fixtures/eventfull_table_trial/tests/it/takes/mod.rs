@@ -2,6 +2,7 @@
 
 mod cost;
 mod faults;
+mod honest;
 mod host;
 mod hostile;
 mod own;
@@ -24,6 +25,7 @@ use eventfull_reader_module::tables::{JobErrorOwned, ValuesOwned};
 use eventfull_reader_module::{Module, value};
 use eventfull_table_client::ReaderProgram;
 use eventfull_table_trial::{NOTES, Piece, SOUND, Take, TakesSettings, takes, takes_file};
+use eventfull_takes_trial::{LEVELS, made, samples};
 use exact_units::{Bytes, Micros};
 use futures_lite::future::block_on;
 use wire_weaver::CallContext;
@@ -33,42 +35,6 @@ use host::{Got, Job, Track, all, read};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_trial_takes");
 const RELAY: &str = env!("CARGO_BIN_EXE_table_relay");
-
-/// The levels of the made file.
-const LEVELS: [u16; 3] = [3, 1, 2];
-
-/// `count` samples of `channels` that differ from each other.
-fn samples(count: usize, channels: usize) -> Vec<i16> {
-    (0..count * channels).map(|n| i16::try_from(n * 31 % 30_011).unwrap()).collect()
-}
-
-/// Two takes: one of a million numbers, one with a gap at every place.
-fn made() -> Vec<Take> {
-    let long = Take {
-        channels: 2,
-        period: Micros::new(21),
-        pieces: vec![
-            Piece::Samples(samples(400_000, 2)),
-            Piece::Note(7, 1),
-            Piece::Samples(samples(100_000, 2)),
-            Piece::Note(900, 2),
-        ],
-    };
-    let holes = Take {
-        channels: 1,
-        period: Micros::new(10),
-        pieces: vec![
-            Piece::Lost(5),
-            Piece::Samples(samples(1000, 1)),
-            Piece::Lost(70),
-            Piece::Lost(7),
-            Piece::Samples(samples(300, 1)),
-            Piece::Lost(9),
-            Piece::NotesLost(4),
-        ],
-    };
-    vec![long, holes]
-}
 
 /// What a take is by its file: the samples keep their place in time, whatever is lost before them.
 fn expected(take: &Take) -> [Track; 2] {

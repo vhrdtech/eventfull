@@ -4,12 +4,11 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use eventfull_module_api::{Contract, Module, Shape, ShapeOwned};
+use eventfull_module_api::{Contract, Module};
 use eventfull_module_client::link;
-use eventfull_module_host::{GroupModel, ModuleClient, client_config, read_module};
+use eventfull_module_host::{ModuleClient, client_config, read_module};
 use tokio::process::Child;
 use wire_weaver::CallContext;
-use wire_weaver::shrink_wrap::prelude::*;
 use wire_weaver_client::WwClient;
 
 /// Longer than any call takes on a busy PC: only a hang reaches it.
@@ -47,19 +46,6 @@ pub fn check_program<C: WwClient + ModuleClient>(program: &Path, contract: &Cont
     let ended = runtime.block_on(async { tokio::time::timeout(HANG_MAX, child.wait()).await });
     let status = ended.expect("the program ends when its input closes").expect("its status");
     assert!(status.success(), "the program ended with {status}");
-}
-
-/// Checks that an app accepts `shape`, and can read the model of every settings group in it.
-///
-/// # Panics
-///
-/// When it can't, with the reason.
-pub fn check_shape(shape: &ShapeOwned) {
-    let bytes = shape.to_ww_bytes_owned().expect("the shape as bytes");
-    Shape::read(&bytes).unwrap_or_else(|e| panic!("a shape no app accepts: {e}"));
-    for group in &shape.groups {
-        GroupModel::read(group).unwrap_or_else(|e| panic!("the settings group {}: {e}: {e:?}", group.id));
-    }
 }
 
 /// `program` started and connected. Killed when the child drops.

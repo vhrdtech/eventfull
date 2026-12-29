@@ -12,13 +12,16 @@ publish = false
 
 [dependencies]
 eventfull_module_api = { workspace = true, features = ["local"] }
-eventfull_module_client = { workspace = true }
 eventfull_module_host = { workspace = true }
+wire_weaver = { workspace = true, features = ["std"] }
+
+# a browser starts no program
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+eventfull_module_client = { workspace = true }
 exact_units = { workspace = true, features = ["std", "information"] }
 tempfile = { workspace = true }
 # a module's program, called over its standard input and output
 tokio = { workspace = true, features = ["process", "rt-multi-thread", "time"] }
-wire_weaver = { workspace = true, features = ["std"] }
 wire_weaver_client = { workspace = true, features = ["byte_stream"] }
 
 [lints]

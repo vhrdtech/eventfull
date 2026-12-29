@@ -119,9 +119,43 @@ macro_rules! client {
 /// Gives the `program` of a contract that mounts a block feed the method `attach`. The contract's `trait` is that of
 /// [client!](crate::client), used in the same module.
 ///
+/// With `client`, the client gets the same `attach`, for tests that have a link and no started program.
 /// The crate that uses it needs `eventfull_feed_api` too.
 #[macro_export]
 macro_rules! feed_client {
+    (trait: $trait:path, client: $client:ident, program: $program:ident $(,)?) => {
+        $crate::feed_client!(@level $trait, $client);
+        $crate::feed_client!(trait: $trait, program: $program);
+    };
+    (@level $trait:path, $client:ident) => {
+        impl $client {
+            /// Attaches the feed as the program's `attach` does, for a client without its program. No call has a limit in time.
+            ///
+            /// # Errors
+            ///
+            /// The module refuses, its answer breaks the contract, or the link fails.
+            pub async fn attach(
+                &self,
+                cx: &::wire_weaver::CallContext,
+                request: ::eventfull_feed_api::AttachOwned,
+            ) -> ::core::result::Result<
+                (::eventfull_feed_api::AttachedOwned, ::eventfull_module_host::feed::HostCarrier),
+                ::eventfull_module_host::feed::AttachError,
+            > {
+                $crate::feed_client!(@attach $trait, self, cx, request)
+            }
+        }
+    };
+    (@attach $trait:path, $client:expr, $cx:expr, $request:expr) => {{
+        let level = <_ as $trait>::feed($client);
+        let links = ::eventfull_module_host::feed::Links {
+            input: level.input().await.map_err(::wire_weaver::call::Error::from)?,
+            output: level.output(),
+            output_taken: level.output_taken().await.map_err(::wire_weaver::call::Error::from)?,
+            input_taken: level.input_taken(),
+        };
+        ::eventfull_module_host::feed::attach(&level, $cx, $request, links).await
+    }};
     (trait: $trait:path, program: $program:ident $(,)?) => {
         impl $program {
             /// Attaches the feed that the module is ready for: the module's answer, and this end of the link.
@@ -137,16 +171,7 @@ macro_rules! feed_client {
                 (::eventfull_feed_api::AttachedOwned, ::eventfull_module_host::feed::HostCarrier),
                 ::eventfull_module_host::feed::AttachError,
             > {
-                let level = <_ as $trait>::feed(self.0.client());
-                let attached = async {
-                    let links = ::eventfull_module_host::feed::Links {
-                        input: level.input().await.map_err(::wire_weaver::call::Error::from)?,
-                        output: level.output(),
-                        output_taken: level.output_taken().await.map_err(::wire_weaver::call::Error::from)?,
-                        input_taken: level.input_taken(),
-                    };
-                    ::eventfull_module_host::feed::attach(&level, cx, request, links).await
-                };
+                let attached = async { $crate::feed_client!(@attach $trait, self.0.client(), cx, request) };
                 self.0.call("attach", ::std::boxed::Box::pin(attached)).await
             }
         }

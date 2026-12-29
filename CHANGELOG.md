@@ -35,6 +35,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `FeedLink` attaches the feed of each recording; an app keeps one for each reader module (DATA-10).
 - `FeedLink::with_timer`: a person can stop a reader in the app also while the disk is stuck (DATA-10).
 - `RecordingSink`, `BeginError`, `JobEnd` and `NoRecordings` in `eventfull_reader_api`, feature `sink` (DATA-10).
+- `Opening::in_turns` reads in turns of a set time, so a page never stands still; `TURN` is 4 ms (DATA-10).
+- `check_recordings` tests a reader of recordings: cut and damaged files, stops, refusals, frames of any size (DATA-10).
+- `check_recordings` refuses items of a crate on wire `w0`, which no project keeps (DATA-10).
+- The guide to modules tells how to set up, write and test a reader of recordings (DATA-10).
+- `eventfull_benchmarks -- reader-tracks` measures an hour of sound read by a module, in the app and confined (DATA-10).
+- `read_whole` in `eventfull_table_testkit` gives a file's rows and recordings as lists, for an author's tests (DATA-10).
+- `feed_client!` takes `client:` too, which gives a client without its program the same `attach` (DATA-10).
+- `eventfull_table_testkit` builds for wasm32, so a reader is checked where it runs; `just web-test` is an example (DATA-10).
 - `StoreRecordings` writes recordings into marked runs that nothing shows, and finds those of an import cut off (DATA-10).
 - `Progress::items_out` counts the items and samples of recordings (DATA-10).
 - `queue` in `eventfull_feed`: a carrier in memory between two ends in one process (DATA-10).
