@@ -1772,7 +1772,8 @@ checked against the code on 3 Dec 2026.
     `ShowPuts`; an older build reads every other project, and refuses this one by name (`Refused::WireLine`).
   - A damaged slot of a withheld put is told by `ef check` and never shows the put.
   - Where: `eventfull_core/src/{show,entry,slots,carry}.rs`, `eventfull_store/src/show.rs`, `check/replay.rs`.
-  - Tested: `show_puts.rs` in `tests/it/` of both, with a child killed at each step of an import and a file cut at each block.
+  - Tested: `show_puts.rs` in `tests/it/` of both, with a child killed at each step of an import and a file cut at each block;
+    `eventfull_store_ops` (`shows.rs`, `seeds-shows/`; fuzz target `show-ops`, `just fuzz-show-ops`).
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

@@ -80,6 +80,8 @@ fuzz-smoke:
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} unsaved-ops smoke-unsaved ../crates/fixtures/eventfull_store_ops/seeds-unsaved -- -runs=30 -max_len=320 {{ fuzz_limits }}
     rm -rf smoke-marks && mkdir smoke-marks
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} mark-ops smoke-marks ../crates/fixtures/eventfull_store_ops/seeds-marks -- -runs=30 -max_len=192 {{ fuzz_limits }}
+    rm -rf smoke-shows && mkdir smoke-shows
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} show-ops smoke-shows ../crates/fixtures/eventfull_store_ops/seeds-shows -- -runs=30 -max_len=192 {{ fuzz_limits }}
     rm -rf smoke-shape && mkdir smoke-shape
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} module-shape smoke-shape ../crates/fixtures/eventfull_module_trial/seeds-shape -- -runs=300 -max_len=1024 {{ fuzz_limits }}
     rm -rf smoke-answers && mkdir smoke-answers
@@ -117,6 +119,13 @@ fuzz-unsaved-ops *args:
 fuzz-mark-ops *args:
     mkdir -p corpus-marks
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} mark-ops corpus-marks ../crates/fixtures/eventfull_store_ops/seeds-marks -- -max_len=192 {{ fuzz_limits }} {{ args }}
+
+# Fuzz puts prepared, shown and hidden by one entry: undo, redo, others' edits, compactions, trims and opens (CORE-259). The corpus
+# grows in fuzz/corpus-shows, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
+[working-directory('fuzz')]
+fuzz-show-ops *args:
+    mkdir -p corpus-shows
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} show-ops corpus-shows ../crates/fixtures/eventfull_store_ops/seeds-shows -- -max_len=192 {{ fuzz_limits }} {{ args }}
 
 # Fuzz damaged and cut films: repaired, opened, read and copied, or refused (MOD-27). The corpus grows in
 # fuzz/corpus-film, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed

@@ -5,4 +5,5 @@ mod dropping;
 mod marks;
 mod model;
 mod seeds;
+mod shows;
 mod unsaved;

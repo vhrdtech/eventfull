@@ -11,6 +11,9 @@
 //! Comments on the clocks of runs that go and come back (CORE-235) have [MarkOp] and [check_marks], the property test
 //! `tests/it/marks.rs`, the fuzz target `mark-ops` and its corpus `seeds-marks/`.
 //!
+//! Puts prepared, shown and hidden by one entry (CORE-259) have [ShowOp] and [check_shows], the property test
+//! `tests/it/shows.rs`, the fuzz target `show-ops` and its corpus `seeds-shows/`.
+//!
 //! A memory store that drops its oldest pieces and is then saved by a spill has [DroppingOp] and [check_dropping],
 //! and the property test `tests/it/dropping.rs`.
 
@@ -19,6 +22,7 @@ mod dropping;
 mod marks;
 mod model;
 mod ops;
+mod shows;
 mod unsaved;
 
 pub use drive::{Backing, Mismatch};
@@ -28,6 +32,7 @@ pub use dropping::{
 pub use marks::{MARK_OPS_MAX, MARK_RUNS, MarkMoved, MarkOp, MarksMismatch, MarksSeen, Written, check_marks, decode_marks, encode_marks};
 pub use model::{Applied, Item, Model, RunModel};
 pub use ops::{OPS_MAX, Op, PAYLOAD_BYTES_MAX, RUNS_MAX, TRACKS_MAX, decode, encode};
+pub use shows::{Change, Look, PutAs, SHOW_OPS_MAX, SHOW_RUNS, ShowOp, ShowsMismatch, ShowsSeen, check_shows, decode_shows, encode_shows};
 pub use unsaved::{
     PUSH_ITEMS_MAX, UNSAVED_OPS_MAX, UNSAVED_RUNS_MAX, UNSAVED_TRACKS, UnsavedMismatch, UnsavedOp, UnsavedSeen, check_unsaved,
     decode_unsaved, encode_unsaved,

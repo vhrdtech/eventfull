@@ -42,6 +42,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "show-ops"
+path = "src/show_ops.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "module-shape"
 path = "src/module_shape.rs"
 test = false
