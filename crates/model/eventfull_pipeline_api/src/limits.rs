@@ -10,9 +10,5 @@ pub const TRACKS_IN_MAX: usize = 1024;
 pub const TRACKS_OUT_MAX: usize = 1024;
 /// The notes of a plan.
 pub const NOTES_MAX: usize = 64;
-/// The bundles that define the types of the outputs.
-pub const BUNDLES_MAX: usize = 64;
-/// All these bundles together.
-pub const BUNDLES_BYTES_MAX: usize = 256 << 10;
 /// The name of a field in a settings group.
 pub const FIELD_MAX: usize = 128;

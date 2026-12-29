@@ -1,8 +1,9 @@
 //! What a pipeline says about itself.
 
 use eventfull_core::TrackHints;
+use eventfull_feed_api::BundleOwned;
 use eventfull_look::LookOwned;
-use eventfull_pipeline_api::{BundleOwned, GivesOwned, InputPortOwned, OutputPortOwned, PipelineInfoOwned, SamplesTakenOwned, TakesOwned};
+use eventfull_pipeline_api::{GivesOwned, InputPortOwned, OutputPortOwned, PipelineInfoOwned, SamplesTakenOwned, TakesOwned};
 use ww_tape::samples::Scalar;
 use ww_tape::{ElementDesc, TypeRefOwned};
 

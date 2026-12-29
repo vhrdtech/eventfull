@@ -24,6 +24,7 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 
 mod attach;
+mod bundle;
 #[cfg(feature = "std")]
 mod check;
 mod error;
@@ -35,6 +36,9 @@ use ww_api::prelude::*;
 pub use attach::{Attach, Attached, Input, Next, Position, RunId, Taken};
 #[cfg(feature = "std")]
 pub use attach::{AttachOwned, AttachedOwned};
+pub use bundle::Bundle;
+#[cfg(feature = "std")]
+pub use bundle::BundleOwned;
 #[cfg(feature = "std")]
 pub use check::{Bad, Part};
 pub use error::FeedError;
@@ -44,8 +48,8 @@ pub use frame::{BlockPart, DefinePart, End, Frame, Gap, GapCause, How, Late, Mar
 #[cfg(feature = "std")]
 pub use frame::{BlockPartOwned, DefinePartOwned, EndOwned, FrameOwned, HowOwned};
 pub use limits::{
-    BLOCK_MIN, DEFINITIONS_MAX, DELAY_MAX, FRAME_MIN, INPUT_CREDIT, Limits, OUTPUT_WINDOW, REASON_MAX, REPLACED_MAPS_MAX, TRACKS_MAX,
-    UNFINISHED_MIN, UNPACKED_MIN,
+    BLOCK_MIN, BUNDLES_BYTES_MAX, BUNDLES_MAX, DEFINITIONS_MAX, DELAY_MAX, FRAME_MIN, INPUT_CREDIT, Limits, OUTPUT_WINDOW, REASON_MAX,
+    REPLACED_MAPS_MAX, TRACKS_MAX, UNFINISHED_MIN, UNPACKED_MIN,
 };
 #[cfg(feature = "local")]
 pub use local::{Feed, FeedDyn};

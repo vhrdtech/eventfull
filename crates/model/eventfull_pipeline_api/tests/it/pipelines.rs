@@ -1,6 +1,7 @@
 //! What a module says about its pipelines.
 
-use eventfull_pipeline_api::{BUNDLES_BYTES_MAX, GivesOwned, Pipelines, PipelinesOwned};
+use eventfull_feed_api::BUNDLES_BYTES_MAX;
+use eventfull_pipeline_api::{GivesOwned, Pipelines, PipelinesOwned};
 use eventfull_table_api::EntriesError;
 use eventfull_table_api::entry::EntryPart;
 use shrink_wrap::prelude::*;

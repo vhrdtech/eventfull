@@ -358,6 +358,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** `Bundle`, `BUNDLES_MAX` and `BUNDLES_BYTES_MAX` move from `eventfull_pipeline_api` to `eventfull_feed_api` (DATA-10).
 - Breaking: `PacketItem::bytes` is a `HeldBytes`, over a mapped file or memory; it derefs to the bytes as before (TL-384).
 - A closed run lists its tracks in the order they were added; those in stream files came last (CORE-257).
 - Breaking: a reopened run numbers tracks in stream files as `Store::described` lists them, not as they were added (CORE-257).
