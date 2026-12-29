@@ -64,13 +64,15 @@ pub enum TakeLie {
     GoesOn,
     /// Its blocks are not what they were.
     BadBlock,
+    /// It sends the first part of a block, and nothing after it.
+    HalfBlock,
     /// It reads recordings for two jobs at once.
     TwoJobs,
 }
 
 impl TakeLie {
     /// All of them but [TwoJobs](Self::TwoJobs), which needs a second job, each with words of what a host says of it.
-    pub const ALL: [(Self, &str); 21] = [
+    pub const ALL: [(Self, &str); 22] = [
         (Self::OtherTrack, "its definition is not the one that was said"),
         (Self::OtherClock, "not as it was said"),
         (Self::FewerStated, "items that the file states"),
@@ -92,6 +94,7 @@ impl TakeLie {
         (Self::NoAttach, "refuses the feed"),
         (Self::GoesOn, "goes on and was not attached"),
         (Self::BadBlock, "a bad block"),
+        (Self::HalfBlock, "no frame came for too long"),
     ];
 }
 
@@ -133,7 +136,7 @@ impl LyingTakes {
             TakeLie::FinishFirst => drop(carrier.send(FrameOwned::Finish)),
             _ => {}
         }
-        let mut answer = self.honest.attach(request, Box::new(Bent { inner: carrier, lie: self.lie }))?;
+        let mut answer = self.honest.attach(request, Box::new(Bent { inner: carrier, lie: self.lie, is_mute: false }))?;
         if self.lie == TakeLie::GoesOn {
             answer.go_on = vec![Position { track: SOUND, run: request.output, next_item: ItemNum::new(3) }];
         }
@@ -188,6 +191,8 @@ impl LyingTakes {
 struct Bent {
     inner: Box<dyn Carrier>,
     lie: TakeLie,
+    /// It sends nothing any more
+    is_mute: bool,
 }
 
 impl Carrier for Bent {
@@ -196,7 +201,14 @@ impl Carrier for Bent {
     }
 
     fn send(&mut self, mut frame: FrameOwned) -> Result<(), Broken> {
+        if self.is_mute {
+            return Ok(());
+        }
         match (&mut frame, self.lie) {
+            (FrameOwned::Block(part), TakeLie::HalfBlock) => {
+                part.bytes.truncate(part.bytes.len() / 2);
+                self.is_mute = true;
+            }
             (FrameOwned::Gap(gap), TakeLie::EndlessGap) => gap.items = u64::MAX,
             (FrameOwned::Finish, TakeLie::NoFinish) => return Ok(()),
             (FrameOwned::Block(part), TakeLie::BadBlock) => part.bytes.iter_mut().for_each(|byte| *byte = !*byte),

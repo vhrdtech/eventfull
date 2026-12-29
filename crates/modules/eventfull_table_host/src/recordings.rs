@@ -85,6 +85,8 @@ struct Taking<W> {
     /// None once the sink has its writer back
     storing: Option<Storing<W>>,
     alarm: Option<Alarm>,
+    /// A frame may come between two calls of the module
+    comes_late: bool,
     /// Since when nothing came while nothing was left to take
     quiet: Option<Duration>,
 }
@@ -120,6 +122,7 @@ impl<'s, 'l, S: RecordingSink> Recordings<'s, 'l, S> {
             feed: None,
             storing: Some(Storing::start(writer, self.here)),
             alarm: link.alarm(),
+            comes_late: link.comes_late(),
             quiet: None,
         });
         taking.attach(link, run, desk.check).await
@@ -328,10 +331,13 @@ where
         if came {
             self.quiet = None;
         }
-        let Some(now) = self.now() else {
-            // the reader was woken by itself where it has only paused
-            let silent = if came { Duration::ZERO } else { FRAME_WAIT_MAX };
-            return check.waited(silent).err().map(RunError::answer);
+        let Some(now) = self.now().filter(|_| self.comes_late) else {
+            if came {
+                // what came was no news, and nobody else wakes the host: it looks once more, and then nothing has come
+                cx.waker().wake_by_ref();
+                return None;
+            }
+            return check.waited(FRAME_WAIT_MAX).err().map(RunError::answer);
         };
         let since = *self.quiet.get_or_insert(now);
         if let Err(e) = check.waited(now.saturating_sub(since)) {

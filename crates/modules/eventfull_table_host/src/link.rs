@@ -28,8 +28,9 @@ pub struct FeedLink<'m> {
     attach: Box<dyn Fn(AttachOwned) -> Attaching<'m> + Send + Sync + 'm>,
     /// How many attaches there were
     attaches: AtomicU32,
-    /// None where nothing comes between two calls of the module
     timer: Option<Arc<dyn Timer>>,
+    /// Frames come also between two calls of the module
+    comes_late: bool,
     limits: Limits,
 }
 
@@ -69,13 +70,15 @@ impl<'m> FeedLink<'m> {
             attach: Box::new(attach),
             attaches: AtomicU32::new(0),
             timer: Some(timer),
+            comes_late: true,
             limits: Limits::DEFAULT,
         }
     }
 
     /// The link of a module in the app, which works inside its calls only: `attach` gives it its end of a queue.
     ///
-    /// It needs no clock. A frame that is not there when a call has returned never comes.
+    /// The module needs no clock: a frame that is not there when a call has returned never comes. Give one by
+    /// [with_timer](Self::with_timer), so that a person can stop also while the disk is stuck.
     pub fn in_app(attach: impl Fn(&AttachOwned, Box<dyn Carrier>) -> Result<AttachedOwned, FeedErrorOwned> + Send + Sync + 'm) -> Self {
         let attach = move |request: AttachOwned| -> Attaching<'m> {
             let (theirs, ours) = queue(OUTPUT_WINDOW);
@@ -86,8 +89,16 @@ impl<'m> FeedLink<'m> {
             attach: Box::new(attach),
             attaches: AtomicU32::new(0),
             timer: None,
+            comes_late: false,
             limits: Limits::DEFAULT,
         }
+    }
+
+    /// The same, going by `timer`. A link of [in_app](Self::in_app) uses it only to ask the job's pace while the disk is waited
+    /// for: its frames are judged at once all the same.
+    #[must_use]
+    pub fn with_timer(self, timer: Arc<dyn Timer>) -> Self {
+        Self { timer: Some(timer), ..self }
     }
 
     /// The same, taking frames, blocks and definitions within `limits` instead of [Limits::DEFAULT].
@@ -120,6 +131,8 @@ pub(crate) trait Attach {
     fn attach(&self, output: RunId) -> Numbered<'_>;
     fn limits(&self) -> Limits;
     fn alarm(&self) -> Option<Alarm>;
+    /// Whether a frame may come between two calls of the module.
+    fn comes_late(&self) -> bool;
 }
 
 /// The number of an attach, and what came of it.
@@ -136,6 +149,10 @@ impl Attach for FeedLink<'_> {
 
     fn alarm(&self) -> Option<Alarm> {
         self.timer.clone().map(Alarm::new)
+    }
+
+    fn comes_late(&self) -> bool {
+        self.comes_late
     }
 }
 

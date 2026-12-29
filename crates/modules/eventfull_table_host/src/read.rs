@@ -309,7 +309,8 @@ impl Reading<'_> {
 
     /// Reads to the end: every row to `rows`, then every recording to `tracks`. What only the reading could show comes back.
     ///
-    /// - `pace` is told the progress at each step and stops with `Break`, also while a frame or the disk is waited for.
+    /// - `pace` is told the progress at each step and stops with `Break`. Where the [FeedLink] has a timer, it is asked also while
+    ///   a frame or the disk is waited for. Without one it is asked again only once the disk goes on.
     /// - For each recording the sink begins a run and gets it back. [close](RecordingSink::close) is called once, last,
     ///   however the job ends, also without recordings.
     /// - The host waits [FRAME_WAIT_MAX](eventfull_reader_api::FRAME_WAIT_MAX) at most for a frame that the module promised.

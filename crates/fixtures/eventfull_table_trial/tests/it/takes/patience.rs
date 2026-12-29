@@ -11,13 +11,14 @@ use eventfull_feed::{Broken, Carrier, EventRef, FeedSample, RunsError, Sleeping,
 use eventfull_feed_api::{FrameOwned, Gap, HowOwned, Late, OUTPUT_WINDOW, RunId};
 use eventfull_reader_module::api::{FRAME_WAIT_MAX, RecordingOwned};
 use eventfull_table_host::{BeginError, FeedLink, JobEnd, Progress, RecordingSink, RunError};
-use eventfull_table_trial::{LyingTakes, TakeLie, takes, takes_file};
+use eventfull_table_trial::{LyingTakes, Piece, Take, TakeLie, takes, takes_file};
 use eventfull_time::Tick;
+use exact_units::Micros;
 use futures_lite::future::block_on;
 use ww_tape::{DescribeOwned, ItemNum, SeriesGrid, TrackNum};
 
 use super::host::{List, Way, through};
-use super::{job, made};
+use super::{job, made, samples};
 
 /// A clock that jumps to the moment that somebody sleeps for.
 #[derive(Default)]
@@ -60,6 +61,8 @@ struct Slow {
     works: Option<Duration>,
     /// Until when it takes nothing at all.
     until: Duration,
+    /// It takes nothing ever, and wakes nobody.
+    is_stuck: bool,
 }
 
 /// How often the disk says no before each thing that it takes.
@@ -69,6 +72,9 @@ impl WriteItems for Slow {
     type Error = core::convert::Infallible;
 
     fn poll_room(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        if self.is_stuck {
+            return Poll::Pending;
+        }
         if self.clock.at() < self.until {
             cx.waker().wake_by_ref();
             std::thread::yield_now();
@@ -131,6 +137,7 @@ struct Disk {
     works: Option<Duration>,
     /// How long each takes nothing at first.
     sleeps: Duration,
+    is_stuck: bool,
     samples: Vec<usize>,
     closed: Vec<bool>,
 }
@@ -145,6 +152,7 @@ impl RecordingSink for Disk {
             left: NOES,
             works: self.works,
             until: self.clock.at() + self.sleeps,
+            is_stuck: self.is_stuck,
         };
         Ok((RunId { record: [1; 16], nonce: 1 }, slow))
     }
@@ -208,6 +216,7 @@ fn read_slowly(pause: Duration, works: Option<Duration>, sleeps: Duration, here:
         clock: Arc::clone(&clock),
         works,
         sleeps,
+        is_stuck: false,
         samples: vec![],
         closed: vec![],
     };
@@ -245,19 +254,26 @@ fn a_frame_that_comes_too_late_is_the_fault_of_the_module() {
     }
 }
 
-/// A module that promises a frame and sends none, over a link whose frames may come at any time.
-fn silent(pace: &dyn Fn(&Jumps) -> bool) -> (Duration, RunError) {
+/// A module that promises a frame and sends none or a part, over a link whose frames may come at any time or, `in_app`,
+/// only while it is called.
+fn silent(lie: TakeLie, in_app: bool, pace: &dyn Fn(&Jumps) -> bool) -> (Duration, RunError) {
     let clock = Arc::new(Jumps::default());
-    let module = LyingTakes::new(TakeLie::NoFrame);
-    let link = FeedLink::new(Arc::new(Clock(Arc::clone(&clock))), |request| {
-        let (theirs, ours) = queue(OUTPUT_WINDOW);
-        let answer = module.attach(&request, Box::new(theirs)).map_err(|e| format!("{e:?}"));
-        core::future::ready(answer.map(|answer| (answer, ours)))
-    });
+    let module = LyingTakes::new(lie);
+    let timer = Arc::new(Clock(Arc::clone(&clock)));
+    let link = if in_app {
+        FeedLink::in_app(|request, carrier| module.attach(request, carrier)).with_timer(timer)
+    } else {
+        FeedLink::new(timer, |request| {
+            let (theirs, ours) = queue(OUTPUT_WINDOW);
+            let answer = module.attach(&request, Box::new(theirs)).map_err(|e| format!("{e:?}"));
+            core::future::ready(answer.map(|answer| (answer, ours)))
+        })
+    };
     let mut disk = Disk {
         clock: Arc::clone(&clock),
         works: None,
         sleeps: Duration::ZERO,
+        is_stuck: false,
         samples: vec![],
         closed: vec![],
     };
@@ -277,10 +293,50 @@ fn silent(pace: &dyn Fn(&Jumps) -> bool) -> (Duration, RunError) {
 
 #[test]
 fn a_silent_module_is_given_up_at_the_limit_or_when_the_person_stops() {
-    let (at, error) = silent(&|_| false);
-    assert!(format!("{error:?}").contains("no frame came for too long"), "{error:?}");
-    assert_eq!(at, FRAME_WAIT_MAX);
-    let (at, error) = silent(&|clock| clock.at() >= Duration::from_secs(1));
+    for lie in [TakeLie::NoFrame, TakeLie::HalfBlock] {
+        // a clock in the app gives no module more time: what is not there after its call never comes
+        for (in_app, limit) in [(false, FRAME_WAIT_MAX), (true, Duration::ZERO)] {
+            let (at, error) = silent(lie, in_app, &|_| false);
+            assert!(format!("{error:?}").contains("no frame came for too long"), "{lie:?}: {error:?}");
+            assert_eq!(at, limit, "{lie:?}, in the app: {in_app}");
+        }
+    }
+    let (at, error) = silent(TakeLie::NoFrame, false, &|clock| clock.at() >= Duration::from_secs(1));
     assert!(matches!(error, RunError::Stopped), "{error:?}");
     assert_eq!(at, Duration::from_secs(1));
+}
+
+/// The host waits for room where more comes than may wait, and for the end of the writer where all of it has come.
+#[test]
+fn a_person_stops_a_job_whose_disk_is_stuck() {
+    let long = Take {
+        channels: 1,
+        period: Micros::new(10),
+        pieces: vec![Piece::Samples(samples(4 << 20, 1))],
+    };
+    for (takes_of_file, here) in [(vec![long.clone()], false), (vec![long], true), (made(), false), (made(), true)] {
+        let clock = Arc::new(Jumps::default());
+        let module = takes();
+        let link = FeedLink::in_app(|request, carrier| module.attach(request, carrier)).with_timer(Arc::new(Clock(Arc::clone(&clock))));
+        let mut disk = Disk {
+            clock: Arc::clone(&clock),
+            works: None,
+            sleeps: Duration::ZERO,
+            is_stuck: true,
+            samples: vec![],
+            closed: vec![],
+        };
+        let stops = |_: Progress| {
+            if clock.at() >= Duration::from_secs(1) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        };
+        let file = takes_file(&[], &takes_of_file);
+        let ended = block_on(through(&module, &link, &job(&file, 50_000, 64 << 10), &mut disk, &Way { pace: &stops, here }));
+        let error = ended.map(drop).unwrap_err().0;
+        assert!(matches!(error, RunError::Stopped), "{here}: {error:?}");
+        assert_eq!((clock.at(), disk.samples, disk.closed), (Duration::from_secs(1), vec![0], vec![false]), "{here}");
+    }
 }

@@ -7,7 +7,7 @@ The app's side of steps (`eventfull_step_api`) and readers (`eventfull_reader_ap
 - `Reading::run` takes recordings into a `RecordingSink`: `begin` and `end` for each, `close` once and last. An app of tables
   gives `NoRecordings`. `eventfull_feed_store` has a sink into a store.
 - `FeedLink`: attaches the feed of each recording, one link for each module as long as it lives. `FeedLink::in_app` for a
-  reader in the app, `FeedLink::new` for a program.
+  reader in the app, `FeedLink::new` for a program. With `with_timer` a job in the app can be stopped while the disk is stuck.
 - `recognise`: which readers of a module know a file.
 - `RunError`: why it ended early, with the module's fault apart from the app's own.
 

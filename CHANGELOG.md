@@ -31,6 +31,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `FoundClockOwned::definition` and `defined_clock`: a recording's clock as its feed defines it, and back (DATA-10).
 - `eventfull_table_host`: `Reading::run` takes recordings into a `RecordingSink`, for a reader in the app and a program alike (DATA-10).
 - `FeedLink` attaches the feed of each recording; an app keeps one for each reader module (DATA-10).
+- `FeedLink::with_timer`: a person can stop a reader in the app also while the disk is stuck (DATA-10).
 - `RecordingSink`, `BeginError`, `JobEnd` and `NoRecordings` in `eventfull_reader_api`, feature `sink` (DATA-10).
 - `StoreRecordings` writes recordings into marked runs that nothing shows, and finds those of an import cut off (DATA-10).
 - `Progress::items_out` counts the items and samples of recordings (DATA-10).
