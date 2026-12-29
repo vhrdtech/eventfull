@@ -314,6 +314,11 @@ impl StoreFiles for RemoteStoreFiles {
         self.file(path).ok()?.bring_soon(&[range])
     }
 
+    /// The folder fetches a file's new bytes by itself, and shows its new length once they are here.
+    fn bring_grown(&self, path: &Path) -> io::Result<()> {
+        self.file(path)?.bring_grown().map_err(|e| io_error(e, path))
+    }
+
     fn name(&self) -> &'static str {
         "the files of another PC"
     }

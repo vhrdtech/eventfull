@@ -723,15 +723,20 @@ impl Inner {
         }
         let project = self.project.inner();
         let Some(path) = project.path() else { return Ok(None) };
-        let files = StreamFiles {
+        part.further(&self.stream_files(id, path), which)
+    }
+
+    /// The files of run `id` of the project file at `path`, to be opened now.
+    fn stream_files<'a>(&'a self, id: RunId, path: &'a Path) -> StreamFiles<'a> {
+        StreamFiles {
             path,
             mode: ReadMode::Prefix,
             open: &self.files,
             cache: &self.cache,
             verdicts: &self.verdicts,
-            growing: project.grows(),
-        };
-        part.further(&files, which)
+            growing: self.project.inner().grows(),
+            is_closed: !self.is_changing(id),
+        }
     }
 
     /// The store that holds run `id` for this one: of an unsaved run, or of another project. None for a run of this
@@ -804,8 +809,7 @@ impl Inner {
                 self.files.forget(&crate::layout::stream_file(&files, id, *track));
             }
             let memory = project.memory_tracks().chains_of(id);
-            let how = (project.grows(), which);
-            return RunReader::open_project_streams(path, id, ReadMode::Prefix, (&self.files, &self.cache), &self.verdicts, how)
+            return RunReader::open_project_streams(&self.stream_files(id, path), id, which)
                 .map(|r| r.with_heads(&heads).with_memory(memory, &self.cache));
         }
         let tapes = project.ring().expect("a project without a file is kept in memory").tapes.clone();

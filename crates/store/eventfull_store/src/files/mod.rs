@@ -177,6 +177,14 @@ pub trait StoreFiles: core::fmt::Debug + Send + Sync {
         None
     }
 
+    /// See that a file opened at `path` has every byte that [Self::stat] says it has. A file that is open already may
+    /// show a shorter length while its newest bytes are on their way: it waits for them, or answers at once, as a read of them
+    /// does. Files that are never away do nothing.
+    fn bring_grown(&self, path: &Path) -> io::Result<()> {
+        let _ = path;
+        Ok(())
+    }
+
     /// What these files are, for a person: "the file system".
     fn name(&self) -> &'static str;
 
