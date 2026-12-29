@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Shower::check` tells whether bytes are one whole item of its type (DATA-10).
 - `VideoOptions::node` (`NodeChoice`): a graphics chip by name, or first; a literal needs `..Default::default()` (TL-386).
 - `VideoReader::decoded_by` and `decode_watch`, `Pumped::node`: which graphics chip decodes, or the CPU (TL-386).
 - `Player::reopen_with` opens a lost or missing sound device again; its sound joins the picture at the playhead (TL-385).

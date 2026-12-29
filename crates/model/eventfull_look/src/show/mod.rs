@@ -324,6 +324,20 @@ impl Shower {
         (!told.about.is_empty()).then_some(told.about.as_str())
     }
 
+    /// Whether `payload` is an item of the type and nothing more: written anew, the item has the same bytes.
+    ///
+    /// # Errors
+    ///
+    /// Bytes that are no item of the type, or that hold more than one.
+    pub fn check(&self, payload: &[u8]) -> Result<(), ShowError> {
+        let anew = self.decode(payload)?.ser_shrink_wrap_dyn(&self.ty, &self.bundle);
+        if anew.map_err(|cause| ShowError::Item(cause.into()))? == payload {
+            Ok(())
+        } else {
+            Err(ShowError::Item("the item written anew has other bytes".into()))
+        }
+    }
+
     fn decode(&self, payload: &[u8]) -> Result<ValueOwned, ShowError> {
         match ValueOwned::des_shrink_wrap_dyn(payload, &self.ty, &self.bundle) {
             Ok(ValueOwned::Opaque(opaque)) => Err(ShowError::Undefined(opaque.type_name)),
