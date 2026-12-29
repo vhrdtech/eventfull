@@ -2,11 +2,12 @@
 //! far the run is open (CORE-257).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use eventfull_core::{EventsDef, RunId};
 use eventfull_store::{
-    CloseAs, Described, EventsChain, EventsOptions, Follow, Gathered, ProjectFile, RunOptions, RunReader, RunWriter, SeriesChain, Store,
-    StoreOptions, default_codec,
+    CloseAs, Described, EventsChain, EventsOptions, Follow, Gathered, LiveClock, LiveLog, ProjectFile, RunOptions, RunReader, RunWriter,
+    SeriesChain, Store, StoreOptions, default_codec,
 };
 use eventfull_time::{ClockKey, ClockMap, Tick};
 use ww_tape::{Element, ElementDesc, Magnitude, TrackDefOwned};
@@ -302,4 +303,73 @@ fn a_track_on_a_clock_linked_later_is_listed_where_it_was_added() {
     w.close(CloseAs::Closed).expect("closed");
     project.close().expect("closed");
     assert_lists(&common::project_path(root.path()), run, &["can", "S late", "aux", "S adc"]);
+}
+
+/// The items of each stream track of run `run` that a reader of the project shows, by label.
+fn shown(store: &Store, run: RunId, tracks: &[TrackDefOwned]) -> Vec<(String, u64)> {
+    let snap = store.snapshot().expect("snapshot");
+    let r = snap.runs.get(&run).expect("the run is written");
+    let sealed = |def: &TrackDefOwned| r.tracks.get(&id(def)).map_or(0, |t| t.sealed.iter().map(|c| c.count).sum());
+    tracks.iter().map(|def| (def.label.clone(), sealed(def))).collect()
+}
+
+/// A run whose writer stopped is taken again and written on. Its tracks in stream files have the numbers their files give
+/// them, far from those of the project file. A reader opened before the stop, one opened after it and one opened after each
+/// seal show all that is sealed, and so does a reader of the run once it is closed. The run is logged live: each stream file
+/// defines the live log's track beside its own.
+#[test]
+fn a_run_taken_again_after_a_stop_is_followed_in_its_stream_files() {
+    let tracks = [
+        shared(1, "can"),
+        shared(101, "S video"),
+        shared(102, "keys"),
+        shared(103, "S audio"),
+    ];
+    let streams = [tracks[1].clone(), tracks[3].clone()];
+    let streams = &streams[..];
+    let live_log = LiveLog { clock: LiveClock::Manual(Arc::default()), ..LiveLog::default() };
+    let options = RunOptions { live_log: Some(live_log), ..RunOptions::deterministic() };
+    let root = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(root.path());
+    let project = common::project_with(root.path(), never());
+    let mut w = W::begin_in(&project, &common::run_record(2), options.clone()).expect("begun");
+    common::add_clocks(&mut w);
+    for def in &tracks {
+        add(&mut w, def);
+    }
+    w.seal_all().expect("sealed");
+    project.sync().expect("synced");
+    let run = w.id();
+    let before = read(&path);
+    let want = |sessions: u64| vec![("S video".to_owned(), sessions), ("S audio".to_owned(), sessions)];
+    assert_eq!(shown(&before, run, streams), want(1), "before the stop");
+    drop(w);
+    drop(project);
+
+    let store = written(&path);
+    let mut w = store.reopen(run, options).expect("reopened");
+    let after = read(&path);
+    for session in 2..5_u64 {
+        for def in streams {
+            let number = w.track_number(id(def)).expect("the track");
+            let at = Tick(session.cast_signed() * 1_000_000_000);
+            let mut events = w.events(number).expect("its handle");
+            events.push(at, at, 0, b"item").expect("an item");
+            events.seal().expect("sealed");
+        }
+        store.project().sync().expect("synced");
+        assert_eq!(shown(&store, run, streams), want(session), "in the writer's process");
+        assert_eq!(shown(&read(&path), run, streams), want(session), "opened now, session {session}");
+        for (reader, when) in [(&after, "after"), (&before, "before")] {
+            reader.refresh().expect("refreshed");
+            assert_eq!(shown(reader, run, streams), want(session), "opened {when} the stop, session {session}");
+        }
+    }
+    w.close(CloseAs::Closed).expect("closed");
+    store.close().expect("closed");
+    let reader: RunReader = common::run_reader(root.path(), run);
+    for (def, (label, items)) in streams.iter().zip(want(4)) {
+        let chain = reader.streams.get(&id(def)).expect("its stream file");
+        assert_eq!(chain.chunks(id(def)).expect("chunks").iter().map(|c| c.count).sum::<u64>(), items, "{label} closed");
+    }
 }

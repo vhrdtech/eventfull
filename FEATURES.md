@@ -1730,6 +1730,8 @@ checked against the code on 3 Dec 2026.
     gather and a reopen write that order down. So do memory-only tracks, which no file has.
   - A reopened run gives its tracks those numbers, so the number after the highest is free. The stream file keeps its own.
     A stream track and one in the project file with the same number refused the reopen before.
+  - Every stream file of a live run also defines the live log's track, which keeps its own number. It was renumbered
+    too at first, so a reopen of such a run was refused whenever a stream file's number differed from the run's.
   - Where: `eventfull_store/src/parts.rs` (`take_stream_defs`), `project/run.rs` (`define_streams`), `project/resume.rs`, `chain.rs`.
   - Tested: `eventfull_store/tests/it/track_order.rs`.
 - 🐛 **CORE-258 state-not-carried-said-whole**

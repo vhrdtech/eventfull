@@ -259,15 +259,19 @@ impl Chain {
         Ok(())
     }
 
-    /// Give the chain's one track, where `defs` define it, its number in the chain's files.
+    /// Give the chain's one track, where `defs` define it, its number in the chain's files. The live log's track, which every
+    /// chain defines too, keeps its own.
     fn number_track(&self, defs: &mut [Vec<u8>]) -> Result<(), StoreError> {
-        if let Scope::Stream(n) | Scope::Memory(n) = self.scope
-            && n == self.track.get()
-        {
+        let (Scope::Stream(own) | Scope::Memory(own)) = self.scope else {
+            return Ok(());
+        };
+        if own == self.track.get() {
             return Ok(());
         }
         for bytes in defs {
-            if let DescribeOwned::Track(mut def) = DescribeOwned::from_ww_bytes_owned(bytes).map_err(StoreError::Encode)? {
+            if let DescribeOwned::Track(mut def) = DescribeOwned::from_ww_bytes_owned(bytes).map_err(StoreError::Encode)?
+                && def.number.get() == own
+            {
                 def.number = self.track;
                 *bytes = DescribeOwned::Track(def).to_ww_bytes_owned().map_err(StoreError::Encode)?;
             }
