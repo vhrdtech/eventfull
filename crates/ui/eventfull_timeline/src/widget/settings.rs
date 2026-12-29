@@ -157,6 +157,7 @@ pub(super) fn popover(
         .width(POPOVER_PX)
         .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
         .show(|ui| {
+            crate::theme::compact(ui);
             ui.label(egui::RichText::new("Cursor").font(theme.label_font()).strong());
             snap_choice(ui, layout, (lanes, tracks));
             ui.separator();
@@ -189,7 +190,7 @@ pub(super) fn popover(
 
 /// The id of the popover of the window shown in `ui`.
 pub(super) fn popover_id(ui: &egui::Ui) -> egui::Id {
-    ui.id().with("eventfull-settings-popover")
+    ui.scope_id().with("eventfull-settings-popover")
 }
 
 /// Whether the popover `id` is open ([popover]).
@@ -218,10 +219,13 @@ fn idle_choice(ui: &mut Ui, theme: &Theme, view: &mut ViewState) {
         view.set_idle(mode);
     }
     ui.horizontal(|ui| {
-        ui.label("Fold from");
+        let label = ui.label("Fold from");
         let mut s = view.settings().idle_min().get();
         let drag = egui::DragValue::new(&mut s).range(IDLE_MIN_DRAG_MIN.get()..=f64::MAX).speed(0.01).suffix(" s");
-        let r = ui.add_enabled(idle == IdleMode::Folded, drag).on_disabled_hover_text("True time folds nothing.");
+        let r = ui
+            .add_enabled(idle == IdleMode::Folded, drag)
+            .labelled_by(label.id)
+            .on_disabled_hover_text("True time folds nothing.");
         if r.changed()
             && let Ok(settings) = view.settings().with_idle_min(FloatSecs::of(s))
         {
@@ -377,6 +381,7 @@ fn snap_choice(ui: &mut Ui, layout: &mut LayoutOwned, (lanes, tracks): (&Lanes, 
         };
         let shown = current.map_or_else(|| "a track".to_owned(), name);
         egui::ComboBox::from_id_salt("eventfull-snap-track").selected_text(shown).show_ui(ui, |ui| {
+            crate::theme::compact(ui);
             for &t in &order {
                 if ui.selectable_label(current == Some(t), name(t)).clicked() {
                     *snap = CursorSnap::Samples { track: t };
@@ -398,6 +403,7 @@ fn snap_choice(ui: &mut Ui, layout: &mut LayoutOwned, (lanes, tracks): (&Lanes, 
         };
         let shown = current.map_or_else(|| period_text(SNAP_PERIOD_DEFAULT), period_text);
         egui::ComboBox::from_id_salt("eventfull-snap-period").selected_text(shown).show_ui(ui, |ui| {
+            crate::theme::compact(ui);
             for p in SNAP_PERIODS {
                 if ui.selectable_label(current == Some(p), period_text(p)).clicked() {
                     *snap = every(p);

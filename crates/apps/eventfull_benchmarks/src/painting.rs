@@ -109,7 +109,7 @@ impl Painting {
         let screen = Rect::from_min_size(pos2(0.0, 0.0), size);
         let start = std::time::Instant::now();
         let mut out = self.ctx.run_ui(input(screen), |ui| {
-            let p = ui.ctx().layer_painter(LayerId::new(egui::Order::Foreground, egui::Id::new("lane")));
+            let p = ui.ctx().layer_painter(LayerId::new(egui::Order::Foreground, egui::Id::unique("lane")));
             paint(&p, screen, &self.theme);
         });
         let paint = start.elapsed();

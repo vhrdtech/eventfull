@@ -308,9 +308,9 @@ pub(super) fn heads(
         let light = HeadGrid::of(a.head_step, (r, a.orientation), g.depth, false).light;
         let state = own.and_then(|s| content.folded_state(s, light));
         group_head(&clip, theme, (g, &lanes, state), (r, a.orientation), a.head_step);
-        let id = ui.id().with(("eventfull-group-head", i));
+        let id = ui.scope_id().with(("eventfull-group-head", i));
         let resp = ui.interact(shown, id, Sense::click());
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("group {}", g.label)));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("group {}", g.label)));
         if resp.clicked() {
             toggled = Some(g.key.clone());
         }
@@ -462,8 +462,8 @@ pub(super) fn brand(
         name = name.union(Rect::from_min_size(at, galley.size()));
         painter.galley(at, galley, c.ink);
     }
-    let resp = ui.interact(name.expand(3.0), ui.id().with("eventfull-name"), Sense::hover());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, full));
+    let resp = ui.interact(name.expand(3.0), ui.scope_id().with("eventfull-name"), Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, full));
     if cut {
         resp.on_hover_text(full);
     }
@@ -568,9 +568,9 @@ fn more_chip(ui: &Ui, painter: &Painter, (origin, theme): (Pos2, &Theme), a: &Ar
         whole
     };
     let r = anchor.anchor_size(at, galley.size()).expand2(vec2(5.0, 2.0));
-    let id = ui.id().with(("eventfull-window-more", edge == Edge::Near));
+    let id = ui.scope_id().with(("eventfull-window-more", edge == Edge::Near));
     let resp = ui.interact(r, id, Sense::click()).on_hover_text(what);
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &text));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &text));
     let (line, ink) = if resp.hovered() { (c.accent, c.ink) } else { (c.line, c.ink2) };
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -614,8 +614,8 @@ fn scroll_bar(ui: &Ui, painter: &Painter, origin: Pos2, theme: &Theme, a: &Arran
     let thumb = (s.view / s.content * len).max(SCROLL_THUMB_MIN_PX).min(len);
     let at = start + s.offset / s.max * (len - thumb);
     let track = scroll_track(origin, a);
-    let resp = ui.interact(track, ui.id().with("eventfull-window-scroll"), Sense::drag());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "lanes scroll bar"));
+    let resp = ui.interact(track, ui.scope_id().with("eventfull-window-scroll"), Sense::drag());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, "lanes scroll bar"));
     let active = resp.hovered() || resp.dragged();
     let (thick, ink) = if active {
         (SCROLL_BAR_PX * 1.5, c.ink3)

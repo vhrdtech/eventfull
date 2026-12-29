@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use egui::{Align, Rect, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2};
+use egui::{Align, Rect, Role, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2};
 use eventfull_view::decode::Decoders;
 use eventfull_view::group_digits;
 use eventfull_view::inspect::made_from::{
@@ -353,7 +353,7 @@ fn lines_ui(ui: &mut Ui, theme: &Theme, chain: &Chain, boxes: &[Rect]) {
             Some(why) => format!("Read: {part}. {}", stale_line("The input", why)),
             None => format!("Read: {part}"),
         };
-        ui.interact(over, ui.id().with(("inspector-line", at)), Sense::hover()).on_hover_text(full);
+        ui.interact(over, ui.scope_id().with(("inspector-line", at)), Sense::hover()).on_hover_text(full);
     }
 }
 
@@ -375,9 +375,9 @@ fn maker_ui(ui: &mut Ui, theme: &Theme, (maker, at): (&Maker, usize), r: Rect) {
     let (version, _) = cut::fit(ui.painter(), &maker.version, &theme.tick_font(), room);
     ui.painter()
         .text(pos2(left, middle + LABEL_GAP_PX), egui::Align2::LEFT_TOP, version, theme.tick_font(), c.ink3);
-    let response = ui.interact(r, ui.id().with(("inspector-box", at)), Sense::hover());
+    let response = ui.interact(r, ui.scope_id().with(("inspector-box", at)), Sense::hover());
     let says = format!("{} {} wrote run {}", maker.name, maker.version, run_short(maker.run));
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &says));
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &says));
     response.on_hover_text(&says);
 }
 
@@ -387,8 +387,8 @@ fn track_ui(ui: &mut Ui, cx: &SectionCx<'_>, (track, at, looked_at): (&TrackAt, 
     let c = &theme.colors;
     let opens = track.opens.is_some() && !looked_at;
     let sense = if opens { Sense::click() } else { Sense::hover() };
-    let response = ui.interact(r, ui.id().with(("inspector-box", at)), sense);
-    let kind = if opens { WidgetType::Button } else { WidgetType::Label };
+    let response = ui.interact(r, ui.scope_id().with(("inspector-box", at)), sense);
+    let kind = if opens { Role::Button } else { Role::Label };
     response.widget_info(|| WidgetInfo::labeled(kind, true, format!("{}: {}", track.name, holds(track))));
 
     let fill = if opens && response.hovered() { c.raised } else { c.surface };

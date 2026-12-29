@@ -85,6 +85,7 @@ impl RowsNote {
             let at = pos2(r.left() + PAD_PX, r.center().y);
             ui.painter().text(at, Align2::LEFT_CENTER, shown, font, theme.colors.ink3);
             egui::Popup::menu(&resp).show(|ui| {
+                crate::theme::compact(ui);
                 ui.set_width(MENU_PX);
                 ui.label(ROWS_NOT_TIME);
                 egui::ScrollArea::vertical().show(ui, |ui| {

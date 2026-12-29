@@ -948,7 +948,7 @@ fn head_live(
 ) -> HeadClicks {
     let (cuts, plan) = head_cell(painter, head, theme, ruler, clock, switch);
     // the cell itself, for assistive technology: what its texts sit in
-    let id = ui.id().with(("ruler-head", head.min.x.to_bits(), head.min.y.to_bits()));
+    let id = ui.scope_id().with(("ruler-head", head.min.x.to_bits(), head.min.y.to_bits()));
     ui.ctx().accesskit_node_builder(id, |n| {
         n.set_role(egui::accesskit::Role::Group);
         n.set_label(HEAD_LABEL);

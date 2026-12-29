@@ -1,6 +1,6 @@
 //! An events track: its items along time, and a table of how each field spreads.
 
-use egui::{Align2, Id, Painter, Rect, Sense, Shape, Ui, WidgetInfo, WidgetType, pos2, vec2};
+use egui::{Align2, Id, Painter, Rect, Role, Sense, Shape, Ui, WidgetInfo, pos2, vec2};
 use eventfull_view::inspect::contents::{Bars, BarsScale, EventsFigure, FieldRow, FieldShown, Mark};
 
 use super::draw::{self, AXIS_PX, Ink};
@@ -141,7 +141,7 @@ fn row_says(row: &FieldRow) -> String {
 fn row_ui(ui: &mut Ui, ink: Ink<'_>, columns: Columns, row: &FieldRow) {
     let c = &ink.theme.colors;
     let (r, response) = ui.allocate_exact_size(vec2(columns.width(), ROW_PX), Sense::hover());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, row_says(row)));
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, row_says(row)));
     if !ui.is_rect_visible(r) {
         return;
     }
@@ -192,7 +192,7 @@ fn spread_bars(painter: &Painter, ink: Ink<'_>, r: Rect, (bars, middle, high): (
 /// in words shows on hover.
 pub(crate) fn values_ui(ui: &Ui, ink: Ink<'_>, (r, id): (Rect, Id), row: &FieldRow) {
     let response = ui.interact(r, id, Sense::hover());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, row_says(row)));
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, row_says(row)));
     match &row.shown {
         FieldShown::Said(text) => {
             let font = ink.theme.ui_font();
@@ -202,6 +202,7 @@ pub(crate) fn values_ui(ui: &Ui, ink: Ink<'_>, (r, id): (Rect, Id), row: &FieldR
         FieldShown::Spread { bars, middle, high, .. } => spread_bars(ui.painter(), ink, r, (bars, *middle, *high)),
     }
     response.on_hover_ui(|ui| {
+        crate::theme::compact(ui);
         ui.label(row_says(row));
     });
 }

@@ -88,7 +88,7 @@ impl Timeline {
             card.foot = self.transport_keys.then(|| ("Space", "pauses".to_owned()));
         }
         Some(Thing {
-            id: Id::new(("eventfull-thing-cursor", view.transport().playing().is_some())),
+            id: Id::unique(("eventfull-thing-cursor", view.transport().playing().is_some())),
             near: Near::Lane(area_of(ruler)),
             card,
         })
@@ -115,7 +115,7 @@ impl Timeline {
         let on = card_clock(drawn);
         let length = TickSpan::new(tape.from, tape.to).and_then(|s| on.stretch(s).lasts);
         Some(Thing {
-            id: Id::new(("eventfull-thing-end", word)),
+            id: Id::unique(("eventfull-thing-end", word)),
             near: Near::Lane(area_of(strip)),
             card: ThingCard {
                 title: title.to_owned(),
@@ -152,7 +152,7 @@ fn selection_thing(theme: &Theme, (p, ruler): (Pos2, Rect), drawn: Drawn<'_>) ->
         facts.push(Fact::new("play", "loops it"));
     }
     Some(Thing {
-        id: Id::new("eventfull-thing-selection"),
+        id: Id::unique("eventfull-thing-selection"),
         near: Near::Lane(area_of(ruler)),
         card: ThingCard {
             lead: Lead::Swatch(theme.colors.accent),
@@ -225,7 +225,7 @@ fn markers_thing(ui: &Ui, theme: &Theme, p: Pos2, drawn: Drawn<'_>) -> Option<Th
     };
     let first = hit.first().map(|m| m.number);
     Some(Thing {
-        id: Id::new(("eventfull-thing-marker", first, hit.len())),
+        id: Id::unique(("eventfull-thing-marker", first, hit.len())),
         near: Near::Lane(area_of(area)),
         card,
     })

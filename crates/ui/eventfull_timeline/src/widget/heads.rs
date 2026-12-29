@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use egui::{CursorIcon, Popup, Pos2, Rect, Response, Sense, SetOpenCommand, Ui, WidgetInfo, WidgetType};
+use egui::{CursorIcon, Popup, Pos2, Rect, Response, Role, Sense, SetOpenCommand, Ui, WidgetInfo};
 use eventfull_store::LaneTrack;
 use eventfull_store::{TrackFacts, Tracks};
 use eventfull_view::arrange::{Arrangement, Hit, RaisedOf, Slot};
@@ -394,6 +394,7 @@ impl Heads {
                 // the panel brings its own
                 .frame(egui::Frame::NONE)
                 .show(|ui| {
+                    crate::theme::compact(ui);
                     // a menu taller than the window scrolls, so its last settings stay in reach
                     let room = ui.ctx().content_rect().height() - 2.0 * MENU_EDGE_PX;
                     egui::ScrollArea::vertical()
@@ -486,7 +487,7 @@ impl Heads {
         (lane, size, scrolled, view_px): (LaneId, f32, f32, f32),
         layout: &mut LayoutOwned,
     ) -> Option<Resized> {
-        let resp = ui.interact(band, ui.id().with(lane.key("eventfull-lane-edge")), Sense::click_and_drag());
+        let resp = ui.interact(band, ui.scope_id().with(lane.key("eventfull-lane-edge")), Sense::click_and_drag());
         if resp.hovered() || resp.dragged() {
             ui.ctx().set_cursor_icon(match o {
                 Orientation::Horizontal => CursorIcon::ResizeVertical,
@@ -552,11 +553,11 @@ impl Heads {
 /// [the thing card's](super::thing).
 fn head_label(ui: &Ui, lane: &LaneId, shown: Rect, name: &str) -> Response {
     let id = match lane {
-        LaneId::Track(track) => ui.id().with(("eventfull-lane-head", *track)),
-        LaneId::View(id) => ui.id().with(("eventfull-lane-head", id.as_str())),
+        LaneId::Track(track) => ui.scope_id().with(("eventfull-lane-head", *track)),
+        LaneId::View(id) => ui.scope_id().with(("eventfull-lane-head", id.as_str())),
     };
     let resp = ui.interact(shown, id, Sense::hover());
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, name));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, name));
     resp
 }
 
@@ -581,8 +582,8 @@ pub(super) fn body_click(ui: &Ui, (hover, a): (Option<&Hit>, &Arrangement), on_s
 
 /// The gear of `lane` in `r`: a click opens the lane's menu, as a secondary click on the head does (TL-187).
 fn gear_click(ui: &Ui, lane: &LaneId, r: Rect) -> Response {
-    let resp = ui.interact(r, ui.id().with(lane.key("eventfull-lane-gear")), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Lane settings"));
+    let resp = ui.interact(r, ui.scope_id().with(lane.key("eventfull-lane-gear")), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Lane settings"));
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }

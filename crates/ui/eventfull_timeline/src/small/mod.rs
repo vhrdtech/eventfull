@@ -21,7 +21,7 @@ pub use choice::{Choice, Chosen, Offer, Scale, Span, SpanOffer};
 
 use std::time::Duration;
 
-use egui::{Color32, CursorIcon, Response, Sense, Ui, Vec2, WidgetInfo, WidgetType, vec2};
+use egui::{Color32, CursorIcon, Response, Role, Sense, Ui, Vec2, WidgetInfo, vec2};
 use eventfull_store::LaneTrack;
 use eventfull_time::Tick;
 
@@ -252,7 +252,7 @@ impl<'a> SmallLane<'a> {
             });
             WidgetInfo {
                 current_text_value: Some(said),
-                ..WidgetInfo::labeled(WidgetType::Other, ui.is_enabled(), self.name)
+                ..WidgetInfo::labeled(Role::Unknown, ui.is_enabled(), self.name)
             }
         });
     }

@@ -98,10 +98,11 @@ fn the_track_dropdown_opens_inside_the_popover() {
     let name = h.state().timeline.as_ref().and_then(|t| t.tracks().get(second)).expect("a track").display.clone();
     h.get_by_label(SETTINGS_LABEL).click();
     h.run_steps(2);
+    let before: Vec<egui::Rect> = h.query_all_by_label(&name).map(|n| n.rect()).collect();
     h.get_by_value("a track").click();
     h.run_steps(2);
     h.get_by_label("Free");
-    h.get_all_by_label(&name).last().expect("its item").click();
+    h.query_all_by_label(&name).find(|n| !before.contains(&n.rect())).expect("its item").click();
     h.run_steps(2);
     assert_eq!(h.state().layout.cursor_snap, CursorSnap::Samples { track: second }, "the choice applies");
     h.get_by_label("Free");

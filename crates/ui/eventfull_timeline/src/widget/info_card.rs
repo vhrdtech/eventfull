@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use egui::{
-    Align, Align2, Color32, CursorIcon, FontFamily, FontId, Galley, Layout, Mesh, Painter, Pos2, Rect, Response, RichText, Sense, Shape,
-    Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, pos2, vec2,
+    Align, Align2, Color32, CursorIcon, FontFamily, FontId, Galley, Layout, Mesh, Painter, Pos2, Rect, Response, RichText, Role, Sense,
+    Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 use eventfull_store::{LaneTrack, TrackShape};
 use eventfull_view::Orientation;
@@ -157,7 +157,7 @@ fn picture_ui(ui: &mut Ui, theme: &Theme, of: &Of<'_>, (picture, body, (wide, hi
     let resp = resp
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(format!("All of its time; a click opens {}", PICTURE_OPENS.name()));
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "The track over all of its time"));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "The track over all of its time"));
     let r = Rect::from_min_size(all.min, vec2(wide, high));
     let around = ui.painter().with_clip_rect(ui.clip_rect().intersect(all.expand(theme.sizes.hairline_px)));
     let painter = around.with_clip_rect(around.clip_rect().intersect(r));
@@ -294,7 +294,7 @@ fn line_ui(ui: &mut Ui, theme: &Theme, line: &Line) -> Response {
     });
     let height = said.response.rect.height().max(theme.sizes.text_ui_px) + 2.0 * LINE_PAD_PX;
     let r = Rect::from_min_size(top, vec2(wide, height.ceil()));
-    let resp = ui.interact(r, ui.id().with(("eventfull-info-line", line.name)), Sense::click());
+    let resp = ui.interact(r, ui.scope_id().with(("eventfull-info-line", line.name)), Sense::click());
     ui.advance_cursor_after_rect(r);
     let mut resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     if let Some(share) = line.share {
@@ -305,7 +305,7 @@ fn line_ui(ui: &mut Ui, theme: &Theme, line: &Line) -> Response {
         let badges = line.badges.join(", ");
         let said = [&badges, &line.value, &line.note, &line.trouble].map(String::as_str);
         let said: Vec<&str> = said.into_iter().filter(|s| !s.is_empty()).collect();
-        WidgetInfo::labeled(WidgetType::Button, true, format!("{}: {}", line.name, said.join(", ")))
+        WidgetInfo::labeled(Role::Button, true, format!("{}: {}", line.name, said.join(", ")))
     });
     let lit = resp.hovered() || shows_focus(&resp);
     if lit {

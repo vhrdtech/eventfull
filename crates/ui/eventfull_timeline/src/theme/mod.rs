@@ -8,13 +8,17 @@
 //!
 //! [install_fonts] adds the fonts to an egui context under their own family names; egui's `Proportional` and
 //! `Monospace` families stay as they are, so a host's other widgets look the same with or without it.
+//! [compact] is the look of the popovers where the app leaves egui's own.
 //! [install_tooltip_delay] makes the context's tooltips show after [TOOLTIP_DELAY].
 
 pub mod board;
 mod controls;
 mod fonts;
+mod look;
 
 pub use fonts::{FAMILY_MONO, FAMILY_MONO_BOLD, FAMILY_SANS, FAMILY_SANS_SEMIBOLD, install_fonts};
+pub(crate) use look::within;
+pub use look::{compact, field};
 
 use std::time::Duration;
 

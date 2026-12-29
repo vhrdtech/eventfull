@@ -2,8 +2,8 @@
 //! line that folds.
 
 use egui::{
-    Align2, Color32, CursorIcon, FontId, Mesh, Painter, Pos2, Rangef, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
-    WidgetInfo, WidgetType, pos2, vec2,
+    Align2, Color32, CursorIcon, FontId, Mesh, Painter, Pos2, Rangef, Rect, Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, Ui,
+    Vec2, WidgetInfo, pos2, vec2,
 };
 use eventfull_time::{Clock, FloatSecs, Tick};
 use eventfull_view::amount::Size;
@@ -299,7 +299,7 @@ pub(super) fn fold(ui: &mut Ui, theme: &Theme, open: bool, text: &str) -> bool {
     let c = &theme.colors;
     let galley = ui.painter().layout_no_wrap(text.to_owned(), theme.ui_font(), c.ink2);
     let (rect, resp) = ui.allocate_exact_size(vec2(SIGN_PX + 6.0 + galley.size().x, galley.size().y + 6.0), Sense::click());
-    resp.widget_info(|| WidgetInfo::selected(WidgetType::CollapsingHeader, true, open, text));
+    resp.widget_info(|| WidgetInfo::selected(Role::DisclosureTriangle, true, open, text));
     let ink = if resp.hovered() { c.ink } else { c.ink3 };
     let mark = Rect::from_center_size(pos2(rect.min.x + SIGN_PX / 2.0, rect.center().y), Vec2::splat(7.0));
     let corners = if open {
@@ -319,6 +319,7 @@ pub(super) fn fold(ui: &mut Ui, theme: &Theme, open: bool, text: &str) -> bool {
 /// Shows `lines` at the pointer over a figure, the first one its name.
 pub(super) fn tip(resp: Response, theme: &Theme, lines: &[String]) {
     resp.on_hover_ui_at_pointer(|ui| {
+        crate::theme::compact(ui);
         for (i, line) in lines.iter().enumerate() {
             let text = RichText::new(line);
             let text = if i == 0 {

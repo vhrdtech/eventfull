@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use egui::{Button, CursorIcon, Popup, PopupCloseBehavior, Rect, Sense, Ui, WidgetInfo, WidgetType};
+use egui::{Button, CursorIcon, Popup, PopupCloseBehavior, Rect, Role, Sense, Ui, WidgetInfo};
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{LaneTrack, Store};
 use ve_theme::Tip;
@@ -82,10 +82,10 @@ impl Marks {
         for m in &self.painted {
             let resp = ui.interact(
                 m.rect.with_max_x(m.rect.left() + GRAB_PX),
-                ui.id().with(("eventfull-unsaved-mark", m.track)),
+                ui.scope_id().with(("eventfull-unsaved-mark", m.track)),
                 Sense::click(),
             );
-            resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, UNSAVED_TIP));
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, UNSAVED_TIP));
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
@@ -105,6 +105,7 @@ impl Marks {
 
 /// Save and Discard of unsaved run `run`: the one clicked.
 fn actions(ui: &mut Ui, run: RunId) -> Option<UnsavedChosen> {
+    crate::theme::compact(ui);
     ui.label(UNSAVED_TIP);
     let mut chosen = None;
     ui.horizontal(|ui| {

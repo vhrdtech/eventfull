@@ -8,7 +8,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use egui::{CursorIcon, Painter, Pos2, Rect, Sense, Stroke, Ui, WidgetInfo, WidgetType};
+use egui::{CursorIcon, Painter, Pos2, Rect, Role, Sense, Stroke, Ui, WidgetInfo};
 use eventfull_store::{LaneTrack, Tracks};
 use eventfull_time::Clock;
 use eventfull_view::card::Tone;
@@ -187,9 +187,9 @@ impl Lights {
                 .filter(|_| p.stale() && !p.group)
                 .and_then(|f| f(tracks.track_of(p.track)).into_iter().find(|a| a.recompute && a.off.is_none()));
             let sense = if again.is_some() { Sense::click() } else { Sense::hover() };
-            let resp = ui.interact(p.rect, ui.id().with(("eventfull-lane-light", p.track, p.group, twin)), sense);
+            let resp = ui.interact(p.rect, ui.scope_id().with(("eventfull-lane-light", p.track, p.group, twin)), sense);
             let label = p.status.top().map(LaneState::line).or(p.besides.as_deref().map(str::to_owned)).unwrap_or_default();
-            let of = if again.is_some() { WidgetType::Button } else { WidgetType::Label };
+            let of = if again.is_some() { Role::Button } else { Role::Label };
             resp.widget_info(|| WidgetInfo::labeled(of, true, &label));
             let Some(again) = again else { continue };
             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {

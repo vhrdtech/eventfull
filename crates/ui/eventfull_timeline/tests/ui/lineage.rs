@@ -149,6 +149,7 @@ fn a_source_scrolled_away_is_named_at_the_edge() {
         let at = h.state().timeline.as_ref().expect("timeline").bodies_rect().expect("the lanes").center();
         h.event(Event::PointerMoved(at));
         h.event(Event::MouseWheel {
+            source: egui::MouseWheelSource::Unknown,
             unit: MouseWheelUnit::Point,
             delta: vec2(0.0, -WHEEL_STEP_PX),
             phase: TouchPhase::Move,

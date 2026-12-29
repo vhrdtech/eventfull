@@ -16,7 +16,7 @@ use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Timeline, TimelineOptions};
 use eventfull_view::{GroupDefOwned, GroupKeyOwned, Orientation, ViewState};
 
-use crate::widget::{State, drag, harness, harness_sized, settle, state, until};
+use crate::widget::{State, card_up, drag, harness, harness_sized, settle, state};
 
 /// The test view's id.
 const ID: &str = "test.stretch";
@@ -165,7 +165,7 @@ fn the_card_and_the_click_read_the_views_hit() {
     let (mut h, _) = with_view(62, Orientation::Horizontal, |_| ViewPlace { pinned: true, ..ViewPlace::default() });
     let p = at(&h, 600_000_000);
     h.hover_at(p);
-    until(&mut h, "the card", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
+    card_up(&mut h);
     h.get_by_label("the stretch");
     drag(&mut h, p, vec2(0.0, 0.0), PointerButton::Primary);
     let sel = h.state().view.selection().clone();
@@ -198,6 +198,7 @@ fn a_drag_on_its_edge_sizes_the_view_lane() {
 fn plain_wheel(h: &mut Harness<'_, State>, p: Pos2, dy: f32) {
     h.event(Event::PointerMoved(p));
     h.event(Event::MouseWheel {
+        source: egui::MouseWheelSource::Unknown,
         unit: MouseWheelUnit::Point,
         delta: vec2(0.0, dy),
         phase: TouchPhase::Move,

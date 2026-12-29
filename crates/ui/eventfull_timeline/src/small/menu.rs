@@ -143,6 +143,7 @@ pub(super) fn menu(
 
 /// The entries of the menu, each kind apart from the next; the one clicked.
 fn entries(ui: &mut Ui, theme: &Theme, choices: &[Choice], present: Present) -> Option<Chosen> {
+    crate::theme::compact(ui);
     let mut chosen = None;
     let mut before: Option<Chosen> = None;
     for choice in choices {

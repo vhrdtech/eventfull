@@ -1,9 +1,7 @@
 //! The chunks along time: a strip for each run the track is made of, the levels of its summaries over them, and a grid's
 //! chunks over its axis.
 
-use egui::{
-    Align2, Color32, CursorIcon, Mesh, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2,
-};
+use egui::{Align2, Color32, CursorIcon, Mesh, Painter, Pos2, Rect, Response, Role, Sense, Shape, Stroke, Ui, WidgetInfo, pos2, vec2};
 use eventfull_store::{Residency, ResidencyColumn};
 use eventfull_time::FloatSecs;
 use eventfull_view::group_digits;
@@ -138,7 +136,7 @@ pub(super) fn show(ui: &mut Ui, pen: &Pen<'_>, page: &Page, lit: Option<usize>) 
     let levels_px = s.levels.len() as f32 * LEVEL_STEP_PX;
     let strips_px = (s.strips.len() as f32 * (strip_px + STRIP_GAP_PX) - STRIP_GAP_PX).max(0.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), levels_px + strips_px), Sense::CLICK);
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, "The chunks along time"));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, "The chunks along time"));
     let row = |top: f32, high: f32| Rect::from_min_size(pos2(rect.min.x, rect.min.y + top), vec2(rect.width(), high));
     let mut pointed = Pointed::default();
     let mut lines = Vec::new();
@@ -483,7 +481,7 @@ pub(super) fn tiles(
     let beside = format!("the {}, a stronger colour for more bytes a cell", counted(map.chunks as u64, "chunk"));
     parts::heading(ui, pen.theme, &format!("Along {}", map.axis), &beside);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), TILES_PX), Sense::CLICK);
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, format!("The chunks along {}", map.axis)));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, format!("The chunks along {}", map.axis)));
     let area = rect.with_min_x((rect.min.x + LEFT_PX).min(rect.max.x));
     let scale = TimeScale::new(map.ticks, (area.min.x, area.max.x));
     let cell = vec2(area.width() / TILE_MAP_COLUMNS as f32, area.height() / map.rows.max(1) as f32);

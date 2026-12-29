@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use egui::{Align2, Color32, CursorIcon, Pos2, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2};
+use egui::{Align2, Color32, CursorIcon, Pos2, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 use eventfull_view::group_digits;
 use eventfull_view::inspect::storage::{FileChunk, FilePicture, FileUse, Storage};
 
@@ -146,7 +146,7 @@ pub(super) fn show(ui: &mut Ui, pen: &Pen<'_>, page: &Page, (name, lit): (&str, 
     parts::heading(ui, pen.theme, title(s), &beside);
     let high = rows as f32 * (ROW_PX + ROW_GAP_PX) - ROW_GAP_PX;
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), high), Sense::CLICK);
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, "The chunks in the file"));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, "The chunks in the file"));
     let lines = Lines {
         min: pos2(rect.min.x + MARGIN_PX, rect.min.y),
         per,

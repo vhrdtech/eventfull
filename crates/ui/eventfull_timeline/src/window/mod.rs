@@ -565,9 +565,9 @@ impl Over {
     fn new(ui: &Ui, origin: Pos2, a: &Arrangement) -> Self {
         let r = |x: Area| rect(origin, x);
         Self {
-            lanes: ui.interact(r(a.lanes_area()), ui.id().with("eventfull-window-lanes"), Sense::click_and_drag()),
-            ruler: ui.interact(r(a.ruler), ui.id().with("eventfull-window-ruler"), Sense::click_and_drag()),
-            marks: ui.interact(r(a.markers), ui.id().with("eventfull-window-markers"), Sense::drag()),
+            lanes: ui.interact(r(a.lanes_area()), ui.scope_id().with("eventfull-window-lanes"), Sense::click_and_drag()),
+            ruler: ui.interact(r(a.ruler), ui.scope_id().with("eventfull-window-ruler"), Sense::click_and_drag()),
+            marks: ui.interact(r(a.markers), ui.scope_id().with("eventfull-window-markers"), Sense::drag()),
         }
     }
 }
@@ -705,7 +705,7 @@ fn wheel(ui: &Ui, (origin, timed): (Pos2, Rect), view: &mut ViewState, input: &W
     let Some(p) = hover_pos(ui).filter(|p| over.contains(*p) && ui.rect_contains_pointer(over)) else {
         return Ok(());
     };
-    let turn_id = ui.id().with("eventfull-window-wheel-turn");
+    let turn_id = ui.scope_id().with("eventfull-window-wheel-turn");
     if over_strip(a, input.strips, p - origin) {
         // no lanes to scroll across there: the plain wheel zooms (IX-26)
         let at = f64::from(a.along_at(p.x - origin.x, p.y - origin.y));
@@ -806,7 +806,7 @@ fn along_cursor(view: &ViewState, input: &WindowInput) -> Option<f64> {
 /// A drag that began on the cursor's line keeps the distance it began at, so the line does not jump; any other puts the
 /// cursor under the pointer.
 fn grab_offset(ui: &Ui, resp: &egui::Response, cursor: Option<f64>, near_line: impl Fn(Pos2) -> bool, along: impl Fn(Pos2) -> f64) -> f64 {
-    let key = ui.id().with("eventfull-window-grab");
+    let key = ui.scope_id().with("eventfull-window-grab");
     if resp.drag_started() {
         let offset = ui
             .input(|i| i.pointer.press_origin())

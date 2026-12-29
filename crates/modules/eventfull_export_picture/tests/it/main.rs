@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use egui::PaintCallbackInfo;
-use egui::epaint::ClippedShape;
-use egui::epaint::{PaintCallback, PathShape, PathStroke};
+use egui::emath::TSTransform;
+use egui::epaint::{BandPoint, BandShape, ClippedShape, PaintCallback, PathShape, PathStroke};
 use egui::text::FontDefinitions;
 use egui::{Align2, Color32, Context, FontId, Mesh, Painter, Pos2, RawInput, Rect, Shape, Stroke, StrokeKind, Theme, Ui, Vec2, pos2, vec2};
 use egui_wgpu::{Callback, CallbackResources, CallbackTrait, ScreenDescriptor, wgpu};
@@ -232,11 +232,33 @@ fn a_mesh_of_one_colour_is_a_shape() {
     assert_eq!(count(parsed(&svg(&drawing, None)).root()), (2, 0), "the ground and the mesh");
 }
 
+/// A band of changing width is a path, moved by the transform its shape carries; a cleared place shows the ground.
+#[test]
+fn a_band_and_a_cleared_place_are_shapes() {
+    let points = vec![BandPoint::new(10.0, 20.0..=30.0), BandPoint::new(30.0, 10.0..=40.0)];
+    let clip_rect = Rect::from_min_size(Pos2::ZERO, PAGE);
+    let mut band = ClippedShape::new(clip_rect, Shape::Band(BandShape::filled(points, Color32::GOLD)));
+    band.transform_after_tessellation = TSTransform::from_translation(vec2(100.0, 0.0));
+    let cleared = Rect::from_min_size(pos2(5.0, 50.0), vec2(20.0, 10.0));
+    let shapes = vec![band, ClippedShape::new(clip_rect, Shape::Clear(cleared))];
+    let drawing = Drawing::new(shapes, size(PAGE, 1.0), Color32::WHITE, &FontDefinitions::empty()).expect("two shapes");
+    assert!(!drawing.needs_pixels());
+    let tree = parsed(&svg(&drawing, None));
+    let boxes = tree.root().children().iter().filter_map(|node| node.abs_bounding_box());
+    let boxes: Vec<_> = boxes.map(|b| [b.left(), b.top(), b.right(), b.bottom()]).collect();
+    let page = [0.0, 0.0, PAGE.x, PAGE.y];
+    assert_eq!(
+        boxes,
+        [page, [110.0, 10.0, 130.0, 40.0], [5.0, 50.0, 25.0, 60.0]],
+        "the ground, the band, the cleared place"
+    );
+}
+
 #[test]
 fn too_many_shapes_name_the_way_out() {
     let shape = Shape::line_segment([pos2(1.0, 1.0), pos2(9.0, 9.0)], Stroke::new(1.0, Color32::BLACK));
     let clip_rect = Rect::from_min_size(Pos2::ZERO, PAGE);
-    let shapes = vec![ClippedShape { clip_rect, shape }; SVG_SHAPES_MAX + 1];
+    let shapes = vec![ClippedShape::new(clip_rect, shape); SVG_SHAPES_MAX + 1];
     let error = Drawing::new(shapes, size(PAGE, 1.0), Color32::WHITE, &FontDefinitions::empty()).expect_err("one too many");
     assert!(matches!(error, PictureError::TooManyShapes), "{error}");
     assert!(error.to_string().contains("PNG"), "{error}");
@@ -438,10 +460,10 @@ fn a_view_is_laid_out_again_and_read_back() {
 fn a_picture_shows_in_egui_with_its_transparency() {
     let pixels = Pixels::from_premultiplied([2, 1], vec![128, 0, 0, 128, 0, 0, 255, 255]).expect("two pixels");
     let image = pixels.image();
-    assert_eq!(image.size, [2, 1]);
+    assert_eq!(image.resolution(), [2, 1]);
     let colours = [
         egui::Color32::from_rgba_premultiplied(128, 0, 0, 128),
         egui::Color32::from_rgb(0, 0, 255),
     ];
-    assert_eq!(image.pixels, colours);
+    assert_eq!(image.pixels(), colours);
 }

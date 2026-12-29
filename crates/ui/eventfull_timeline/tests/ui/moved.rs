@@ -19,7 +19,7 @@ use eventfull_view::{Selection, ViewContext};
 use crate::info::read;
 use crate::inspector::inspect;
 use crate::pinned::{pin_packet, pinned, video};
-use crate::widget::{State, harness, harness_of, settle, state, state_of, until};
+use crate::widget::{State, card_up, harness, harness_of, settle, state, state_of, until};
 
 /// The harness draws this many frames a second of its time.
 const FRAMES_PER_S: usize = 60;
@@ -171,7 +171,7 @@ fn times_of_the_old_window_do_not_hold_the_new_one() {
     let phase = h.state().sample.tracks[2];
     let at = timeline(&h).lane_rect(phase).expect("on screen").center();
     h.hover_at(at);
-    until(&mut h, "the card", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
+    card_up(&mut h);
 }
 
 /// Two windows over one view context, each view in a place of its own: the lead stays with the window used last, so

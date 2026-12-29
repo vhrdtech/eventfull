@@ -29,7 +29,7 @@ pub fn input(ctx: &Context) {
         return;
     }
     let pass = ctx.cumulative_pass_nr();
-    let key = Id::new("eventfull-input-marked").with(ctx.viewport_id());
+    let key = Id::unique("eventfull-input-marked").with(ctx.viewport_id());
     let last = ctx.data_mut(|d| d.get_temp_mut_or_default::<Option<u64>>(key).replace(pass));
     if last == Some(pass) {
         return;
@@ -63,6 +63,8 @@ const fn kind(event: &Event) -> &'static str {
         Event::Copy => "copy",
         Event::Cut => "cut",
         Event::Paste(_) => "paste",
+        Event::PasteImage(_) => "paste.image",
+        Event::MiddleClickPaste { .. } => "paste.middle",
         Event::Text(_) => "text",
         Event::Key { .. } => "key",
         Event::ModifiersChanged(_) => "modifiers",
@@ -77,6 +79,5 @@ const fn kind(event: &Event) -> &'static str {
         Event::MouseWheel { .. } => "wheel",
         Event::WindowFocused(_) => "focus",
         Event::AccessKitActionRequest(_) => "accesskit",
-        Event::Screenshot { .. } => "screenshot",
     }
 }

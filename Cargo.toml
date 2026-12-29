@@ -227,12 +227,13 @@ tempfile = { version = "3", default-features = false }
 self_cell = { version = "1", default-features = false }
 # The timeline's lanes built on several threads inside a frame; rayon-core's `links` key only, pure Rust
 rayon = { version = "1", default-features = false }
-egui = { version = "0.36", default-features = false, features = ["default_fonts"] }
+# monochrome_emoji_fonts: the play, pause, triangle, tick and cross signs of the lanes and controls (egui 0.38 has them apart)
+egui = { version = "0.38.1", default-features = false, features = ["default_fonts", "monochrome_emoji_fonts"] }
 # The gallery's window: wgpu (the renderer egui_kittest already builds), Wayland and X11 through winit, eframe's
-# persistence (ron) for the gallery's switches and window size; no glow, no accesskit, no web
-eframe = { version = "0.36", default-features = false, features = ["wgpu", "wayland", "x11", "persistence", "default_fonts"] }
+# persistence (ron) for the gallery's switches and window size, the system clipboard; no glow, no accesskit, no web
+eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "wayland", "x11", "persistence", "default_fonts", "clipboard"] }
 inventory = { version = "0.3", default-features = false }
-# The gallery's build badge (build_info); egui 0.36 like eventfull's, so one egui
+# The gallery's build badge (build_info); egui 0.38 like eventfull's, so one egui
 ve_basics = { git = "https://github.com/vhrdtech/vhrd_egui", default-features = false }
 # The book shots' PNG files (eventfull_book_shots), the version egui_kittest takes
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -240,9 +241,9 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # in UTC (no time zone database)
 egui_tabular = { git = "https://github.com/romixlab/egui_tabular", default-features = false }
 # The test harness on wgpu; the snapshot compare (dify, rayon) only in the dev-dependencies of the tests that use it
-egui_kittest = { version = "0.36", default-features = false, features = ["wgpu"] }
+egui_kittest = { version = "0.38.1", default-features = false, features = ["wgpu"] }
 # The wgpu render state the lane bodies draw through (eventfull_gpu, the gallery, the headless harness)
-egui-wgpu = { version = "0.36", default-features = false }
+egui-wgpu = { version = "0.38.1", default-features = false }
 serde = { version = "1", default-features = false, features = ["derive"] }
 # the store's writer lock (eventfull_store), the host clock and page size of eventfull_selfperf: pure Rust on Linux
 # (linux_raw backend), libc elsewhere

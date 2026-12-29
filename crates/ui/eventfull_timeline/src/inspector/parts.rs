@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    Align, Color32, CursorIcon, FontFamily, FontId, Galley, Id, Label, Layout, Rect, Response, Sense, Stroke, StrokeKind, Ui, UiBuilder,
-    Vec2, WidgetInfo, WidgetType, pos2, vec2,
+    Align, Color32, CursorIcon, FontFamily, FontId, Galley, Id, Label, Layout, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui,
+    UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 use ve_theme::shows_focus;
 
@@ -285,7 +285,7 @@ impl Table {
     ) -> Option<TableClick> {
         let measured = self.measure(ui, theme);
         let titles: Vec<Cell> = self.titles.iter().map(|t| Cell::new(*t, Look::Quiet)).collect();
-        let id = ui.id().with(salt);
+        let id = ui.scope_id().with(salt);
         let mut click = None;
         if self.titles.iter().any(|t| !t.is_empty()) {
             let row = Row::plain(titles);
@@ -404,7 +404,7 @@ fn row_ui(ui: &mut Ui, theme: &Theme, (row, id): (&Row, Id), (widths, height): (
         for (n, (to, r)) in links.into_iter().enumerate() {
             let r = r.translate(at.to_vec2());
             let resp = ui.interact(r, id.with((i, n)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-            resp.widget_info(|| WidgetInfo::labeled(WidgetType::Link, true, format!("entry {to}")));
+            resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, format!("entry {to}")));
             let line = if resp.hovered() || shows_focus(&resp) { c.ink } else { c.ink4 };
             ui.painter().hline(r.x_range(), r.max.y, Stroke::new(theme.sizes.hairline_px, line));
             if resp.clicked() {
@@ -424,7 +424,7 @@ fn name_ui(ui: &mut Ui, theme: &Theme, (row, id): (&Row, Id), (first, whole): (R
     match row.role {
         RowRole::Plain => {}
         RowRole::Fold { open } => {
-            resp.widget_info(|| WidgetInfo::selected(WidgetType::CollapsingHeader, true, open, name()));
+            resp.widget_info(|| WidgetInfo::selected(Role::DisclosureTriangle, true, open, name()));
             let x = first.min.x + f32::from(row.depth) * INDENT_PX;
             let line = ui.painter().layout_no_wrap("0".to_owned(), theme.ui_font(), c.ink3).size().y;
             let mark = Rect::from_center_size(pos2(x + MARK_PX / 2.0, first.min.y + ROW_PAD_PX + line / 2.0), Vec2::splat(MARK_PX));
@@ -437,7 +437,7 @@ fn name_ui(ui: &mut Ui, theme: &Theme, (row, id): (&Row, Id), (first, whole): (R
             ui.painter().add(egui::Shape::convex_polygon(corners, ink, Stroke::NONE));
         }
         RowRole::Pick { picked } => {
-            resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, picked, name()));
+            resp.widget_info(|| WidgetInfo::selected(Role::Button, true, picked, name()));
             if picked {
                 ui.painter().rect_filled(whole, 0.0, c.raised);
             } else if resp.hovered() {

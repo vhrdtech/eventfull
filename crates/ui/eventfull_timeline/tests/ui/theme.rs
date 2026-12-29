@@ -232,3 +232,74 @@ fn theme_swatches_snapshot() {
 fn near(a: Color32, b: Color32, tol: u8) -> bool {
     a.to_array().iter().zip(b.to_array()).all(|(x, y)| x.abs_diff(y) <= tol)
 }
+
+/// The style a closure sees in a `Ui` of `app`'s style, after `calls` of [theme::compact].
+fn compacted(theme: egui::Theme, app: fn(&mut egui::Style), calls: usize) -> egui::Style {
+    let ctx = egui::Context::default();
+    ctx.set_theme(theme);
+    ctx.all_styles_mut(app);
+    let mut style = None;
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        for _ in 0..calls {
+            theme::compact(ui);
+        }
+        style = Some(egui::Style::clone(ui.style()));
+    });
+    out.textures_delta.clear();
+    style.expect("a frame")
+}
+
+#[test]
+fn compact_changes_what_the_app_left_at_eguis_default() {
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        let style = compacted(theme, |_| {}, 1);
+        assert_eq!(style.spacing.item_spacing, vec2(8.0, 3.0));
+        assert_eq!(style.spacing.button_padding, vec2(4.0, 1.0));
+        assert_eq!(style.spacing.interact_size.y, 18.0);
+        let w = &style.visuals.widgets;
+        let corners = [w.noninteractive, w.inactive, w.hovered, w.active, w.open].map(|v| v.corner_radius.nw);
+        assert_eq!(corners, [2, 2, 3, 2, 2]);
+        assert!(!style.visuals.table.striped && !style.visuals.grid.striped);
+        let twice = compacted(theme, |_| {}, 2);
+        assert_eq!((&style.spacing, &style.visuals), (&twice.spacing, &twice.visuals), "a second call changes nothing");
+    }
+}
+
+#[test]
+fn compact_keeps_the_style_an_app_sets() {
+    let own = |s: &mut egui::Style| {
+        s.spacing.item_spacing = vec2(5.0, 7.0);
+        s.spacing.button_padding = vec2(9.0, 5.0);
+        s.spacing.interact_size.y = 31.0;
+        s.visuals.widgets.inactive.weak_bg_fill = egui::Color32::RED;
+        s.visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(9);
+    };
+    let style = compacted(egui::Theme::Dark, own, 1);
+    assert_eq!((style.spacing.item_spacing, style.spacing.button_padding), (vec2(5.0, 7.0), vec2(9.0, 5.0)));
+    assert_eq!(style.spacing.interact_size.y, 31.0);
+    let inactive = style.visuals.widgets.inactive;
+    assert_eq!((inactive.weak_bg_fill, inactive.corner_radius), (egui::Color32::RED, egui::CornerRadius::same(9)));
+}
+
+/// An app with vhrd_egui's look keeps all of its spacing, and of its controls.
+#[test]
+fn compact_keeps_the_look_of_ve_theme() {
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        let seen = |calls: usize| {
+            let ctx = egui::Context::default();
+            ve_theme::setup(&ctx);
+            ctx.set_theme(theme);
+            let mut style = None;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                for _ in 0..calls {
+                    theme::compact(ui);
+                }
+                style = Some(egui::Style::clone(ui.style()));
+            });
+            out.textures_delta.clear();
+            style.expect("a frame")
+        };
+        let (before, after) = (seen(0), seen(1));
+        assert_eq!((&before.spacing, &before.visuals), (&after.spacing, &after.visuals), "{theme:?}");
+    }
+}

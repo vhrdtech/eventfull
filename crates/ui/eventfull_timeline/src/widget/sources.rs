@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use egui::{
-    Button, CollapsingHeader, Color32, CursorIcon, Label, Popup, PopupCloseBehavior, Rect, RichText, ScrollArea, Sense, Ui, WidgetInfo,
-    WidgetType,
+    Button, CollapsingHeader, Color32, CursorIcon, Label, Popup, PopupCloseBehavior, Rect, RichText, Role, ScrollArea, Sense, Ui,
+    WidgetInfo,
 };
 use eventfull_core::{ProjectId, RunId};
 use eventfull_store::{Apart, LaneTrack, Store, Tracks};
@@ -135,7 +135,7 @@ impl Sources {
         peeking: impl Fn(LaneTrack) -> Option<(RunId, PeekMode)>,
     ) -> Option<SourcesPick> {
         for b in &self.bands {
-            ui.interact(b.rect, ui.id().with(("eventfull-project-band", b.track)), Sense::hover())
+            ui.interact(b.rect, ui.scope_id().with(("eventfull-project-band", b.track)), Sense::hover())
                 .on_hover_text(&b.name);
         }
         let names = self.names.as_ref()?;
@@ -144,8 +144,8 @@ impl Sources {
             let Some(lane) = self.lanes.get(&p.track) else { continue };
             let Some(badge) = &lane.badge else { continue };
             let full = badge.forms.first().map_or("", String::as_str);
-            let resp = ui.interact(p.rect, ui.id().with(("eventfull-layer-badge", p.track)), Sense::click());
-            resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("{BADGE_LABEL}: {full}")));
+            let resp = ui.interact(p.rect, ui.scope_id().with(("eventfull-layer-badge", p.track)), Sense::click());
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{BADGE_LABEL}: {full}")));
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
@@ -154,6 +154,7 @@ impl Sources {
             let picked = Popup::from_toggle_button_response(&resp)
                 .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
                 .show(|ui| {
+                    crate::theme::compact(ui);
                     let room = ui.ctx().content_rect().height() - 2.0 * MENU_EDGE_PX;
                     let list = ScrollArea::vertical().max_height(room).min_scrolled_height(room);
                     let of = Opened { host: p.track, name, lane, names, clocks };

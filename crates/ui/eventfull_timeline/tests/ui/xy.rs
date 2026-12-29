@@ -223,6 +223,7 @@ fn the_wheel_zooms_about_the_pointer_and_fit_shows_the_path_again() {
     let world = h.state().frame.expect("drawn").to_world(p);
     h.event(Event::PointerMoved(p));
     h.event(Event::MouseWheel {
+        source: egui::MouseWheelSource::Unknown,
         unit: MouseWheelUnit::Point,
         delta: vec2(0.0, 120.0),
         phase: TouchPhase::Move,

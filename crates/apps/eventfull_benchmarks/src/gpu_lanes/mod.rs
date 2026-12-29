@@ -249,9 +249,9 @@ pub(crate) fn run(pick: Pick, frames: Option<usize>, save: Option<&std::path::Pa
 
 /// A picture as a binary PPM, alpha dropped.
 fn ppm(img: &egui::ColorImage) -> Vec<u8> {
-    let [w, h] = img.size;
+    let [w, h] = img.resolution();
     let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
-    for p in &img.pixels {
+    for p in img.pixels() {
         out.extend_from_slice(&[p.r(), p.g(), p.b()]);
     }
     out
@@ -277,7 +277,7 @@ mod tests {
             assert_eq!(stats.batches, 1, "{kind:?}: one batch for every lane");
             assert!(stats.shapes + stats.columns > 0, "{kind:?}: {stats:?}");
             let img = c.headless.read().expect("the pixels");
-            assert!(img.pixels.iter().any(|p| *p != theme.colors.bg), "{kind:?}: something drawn");
+            assert!(img.pixels().iter().any(|p| *p != theme.colors.bg), "{kind:?}: something drawn");
         }
     }
 }

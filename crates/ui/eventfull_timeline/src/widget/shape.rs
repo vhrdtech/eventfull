@@ -320,6 +320,7 @@ impl Timeline {
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .at_pointer_fixed()
             .show(|ui| {
+                crate::theme::compact(ui);
                 let entries = host.as_ref().map(|h| h(view.selection())).unwrap_or_default();
                 let comment = match instead {
                     Some(own) => CommentEntry::Host(own(view.selection())),

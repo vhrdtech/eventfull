@@ -40,6 +40,7 @@ fn is_inside(m: &Kept, span: &Kept) -> bool {
 
 fn wheel(h: &Harness<'_, State>, along: f32) {
     h.event(Event::MouseWheel {
+        source: egui::MouseWheelSource::Unknown,
         unit: MouseWheelUnit::Point,
         delta: vec2(along, 0.0),
         phase: TouchPhase::Move,

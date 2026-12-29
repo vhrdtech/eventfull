@@ -102,7 +102,7 @@ pub(super) fn pan_and_zoom(ui: &Ui, hit: Rect, o: Orientation, vp: Viewport, vie
             Orientation::Vertical => p.y - hit.top(),
         })
     };
-    let response = ui.interact(hit, ui.id().with("event-panel-body"), Sense::click_and_drag());
+    let response = ui.interact(hit, ui.scope_id().with("event-panel-body"), Sense::click_and_drag());
     if response.clicked()
         && let Some(p) = response.interact_pointer_pos()
     {

@@ -18,7 +18,7 @@ use eventfull_view::{CardAct, Selection};
 
 use crate::hover::{at_along, live_frames, marks};
 use crate::inspector::click_at;
-use crate::widget::{State, harness_of, last_spotlight, settle, state_of, until};
+use crate::widget::{State, card_up, harness_of, last_spotlight, settle, state_of, until};
 
 /// The harness over the sample video, and its packet track.
 pub(crate) fn video() -> (Harness<'static, State>, TrackId) {
@@ -50,7 +50,7 @@ pub(crate) fn pin_packet(h: &mut Harness<'_, State>, track: TrackId, ordinal: u6
     until(h, "the packet hovered", |s| {
         s.timeline.as_ref().is_some_and(|t| t.hovered().is_some_and(|(_, o, _)| o.start == ordinal))
     });
-    until(h, "the card up", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
+    card_up(h);
     h.key_press(Key::P);
     until(h, "the card pinned", |s| {
         let p = pinned(s);
@@ -70,7 +70,7 @@ fn p_pins_the_card_under_the_pointer_with_every_field() {
     let (mut h, track) = video();
     let at = at_packet(&h, track, 30);
     h.hover_at(at);
-    until(&mut h, "the card up", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
+    card_up(&mut h);
     assert!(h.query_by_label("P").is_some(), "the foot names the key");
     assert!(h.query_by_label("decode time").is_none(), "named in the foot alone");
 
@@ -230,7 +230,7 @@ fn pinned_group() -> (Harness<'static, State>, LiveSample, core::ops::Range<u64>
     assert!(group.end - group.start > 1_000, "a large group: {group:?}");
     let at = at_along(&h, live.track, f64::midpoint(a, b));
     h.hover_at(at);
-    until(&mut h, "the card up", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
+    card_up(&mut h);
     h.key_press(Key::P);
     until(&mut h, "the group pinned", |s| pinned(s).first().is_some_and(|p| p.rect.is_some()));
     leave(&mut h);
@@ -269,6 +269,7 @@ fn scroll_to(h: &mut Harness<'_, State>, live: &LiveSample, (points, ordinal): (
     h.hover_at(card.center());
     h.step();
     h.event(egui::Event::MouseWheel {
+        source: egui::MouseWheelSource::Unknown,
         unit: egui::MouseWheelUnit::Point,
         delta: egui::vec2(0.0, points),
         phase: egui::TouchPhase::Move,

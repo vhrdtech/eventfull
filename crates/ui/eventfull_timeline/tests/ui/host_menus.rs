@@ -47,7 +47,7 @@ fn a_host_entry_in_a_submenu_reports_its_choice() {
     open_menu(&mut h, frames);
     h.get_by_label("Settings ⏵").click();
     h.run_steps(2);
-    h.get_by_label("FFT size ⏵").click();
+    h.get_by_label("FFT size").click();
     h.run_steps(2);
     let ticked = |h: &egui_kittest::Harness<'_, _>, label: &str| h.get_by_label(label).accesskit_node().toggled();
     assert_eq!(ticked(&h, "4096 points"), Some(Toggled::True), "the choice that holds");

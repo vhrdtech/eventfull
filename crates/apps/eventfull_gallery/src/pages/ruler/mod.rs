@@ -321,7 +321,7 @@ fn interact(ui: &Ui, body: Rect, o: Orientation, vp: Viewport, row: &mut Row) ->
             Orientation::Vertical => p.y - body.top(),
         })
     };
-    let response = ui.interact(body, ui.id().with("ruler-body"), Sense::click_and_drag());
+    let response = ui.interact(body, ui.scope_id().with("ruler-body"), Sense::click_and_drag());
     let (mut ops, mut error) = (Vec::new(), None);
     if response.drag_started() {
         let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(body.center());

@@ -57,12 +57,12 @@ pub(super) fn pointer(ui: &Ui, (origin, theme): (Pos2, &Theme), view: &mut ViewS
         return Ok(());
     };
     let map = StripMap { strip, o, scale };
-    let resp = ui.interact(strip, ui.id().with("eventfull-overview"), Sense::click_and_drag());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, OVERVIEW_LABEL));
+    let resp = ui.interact(strip, ui.scope_id().with("eventfull-overview"), Sense::click_and_drag());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, OVERVIEW_LABEL));
     if let Some(pick) = WidthMenu::of(view, input.fits).context_menu(&resp, theme) {
         return pick.apply(view, input.fits);
     }
-    let key = ui.id().with("eventfull-overview-grab");
+    let key = ui.scope_id().with("eventfull-overview-grab");
     if resp.drag_started_by(PointerButton::Primary)
         && let Some(p) = ui.input(|i| i.pointer.press_origin())
     {

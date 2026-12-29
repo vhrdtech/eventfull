@@ -54,7 +54,7 @@ pub(super) fn handle(
     let along = (t.follow_place() as f32 * len).round();
     let (tip, base) = triangle(a.orientation, parts, along);
     let grab = Rect::from_points(&[tip, base[0], base[1]]).expand(GRAB_PX);
-    let resp = ui.interact(grab, ui.id().with("eventfull-window-follow-handle"), Sense::drag());
+    let resp = ui.interact(grab, ui.scope_id().with("eventfull-window-follow-handle"), Sense::drag());
     let place = view.transport().follow_place();
     resp.widget_info(|| egui::WidgetInfo::slider(true, place * 100.0, HANDLE_LABEL));
     let resp = resp.on_hover_text("Where follow holds the cursor: drag along the ruler");

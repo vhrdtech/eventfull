@@ -10,7 +10,7 @@ use eventfull_timeline::widget::Timeline;
 
 use eventfull_timeline::widget::TimelineOptions;
 
-use crate::widget::{SIZE, State, harness_of, harness_themed, settle, state_of, until};
+use crate::widget::{SIZE, State, card_up, harness_of, harness_themed, settle, state_of};
 
 fn spectrogram(h: &egui_kittest::Harness<'_, State>) -> eventfull_core::TrackId {
     *h.state().sample.more.first().expect("the spectrogram's track")
@@ -63,7 +63,7 @@ fn the_card_reads_frequency_and_level_under_the_pointer() {
     let rect = timeline(&h).lane_rect(mic).expect("the spectrogram on screen");
     let up = up_of(chirp_hz(1.0)) as f32;
     h.hover_at(pos2(rect.center().x, rect.max.y - up * rect.height()));
-    until(&mut h, "the card", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
+    card_up(&mut h);
     // the chirp's line is 1e-2 over the floor: −20 dB, beside the track's name
     let level = h.query_by_label_contains(" dB").expect("the level");
     let text = level.accesskit_node().value().unwrap_or_default();

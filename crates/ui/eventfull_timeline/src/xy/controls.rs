@@ -171,7 +171,7 @@ fn row(ui: &Ui, theme: &Theme, Now { look, can_glow, has_path }: Now, form: Form
         "Outline the stretch selected on the timeline. Off, the selection stays, and so do the cursor's dot and the skim's ring",
     );
     let fit = word("Fit", picture::RECT, "Fit the paths in the view (double-click off the path)");
-    Segments::new(ui.id().with("eventfull-xy-controls"))
+    Segments::new(ui.scope_id().with("eventfull-xy-controls"))
         .menus([
             (Control::Tube, tubes.off_because(no_gpu)),
             (Control::Screen, screens),
@@ -222,6 +222,7 @@ fn menus(theme: &Theme, out: &SegmentsResponse<Control>, now: Now, look: &mut Xy
 
 /// How long the light may stay.
 fn persistence_menu(ui: &mut Ui, theme: &Theme, look: &mut XyLook) {
+    crate::theme::compact(ui);
     for p in PERSISTENCE_CHOICES {
         let text = egui::RichText::new(persistence_text(p)).font(theme.ui_font());
         if ui.selectable_label(p == look.persistence, text).clicked() {
@@ -232,6 +233,7 @@ fn persistence_menu(ui: &mut Ui, theme: &Theme, look: &mut XyLook) {
 
 /// Every tube as its own light; a click draws the path on it and lets it glow as long as the tube did.
 fn tube_menu(ui: &mut Ui, theme: &Theme, look: &mut XyLook) {
+    crate::theme::compact(ui);
     let size = vec2(TILE_PICTURE_PX[0], TILE_PICTURE_PX[1]);
     Group::new("Tube").show(ui, |ui| {
         let own = [theme.colors.beam, theme.colors.beam_hot];
@@ -249,6 +251,7 @@ fn tube_menu(ui: &mut Ui, theme: &Theme, look: &mut XyLook) {
 
 /// Every screen with the path's light on it, and the strength of its glass.
 fn screen_menu(ui: &mut Ui, theme: &Theme, can_glow: bool, look: &mut XyLook) {
+    crate::theme::compact(ui);
     let size = vec2(TILE_PICTURE_PX[0], TILE_PICTURE_PX[1]);
     Group::new("Screen").show(ui, |ui| {
         let picked = look.screen.known();
@@ -286,6 +289,7 @@ fn nearest(stops: &[(u8, &str)], value: u8) -> usize {
 
 /// Every grid as a small one, its strength, and for a constellation the modulation and its fit.
 fn grid_menu(ui: &mut Ui, look: &mut XyLook) {
+    crate::theme::compact(ui);
     let size = vec2(TILE_PICTURE_PX[0], TILE_PICTURE_PX[1]);
     let kind = look.grid.kind.known();
     Group::new("Grid").show(ui, |ui| {

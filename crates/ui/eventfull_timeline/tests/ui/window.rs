@@ -120,6 +120,7 @@ fn wheel(h: &mut Harness<'_, State>, at: Pos2, delta: Vec2, modifiers: Modifiers
     h.event(Event::PointerMoved(at));
     h.event(Event::ModifiersChanged(modifiers));
     h.event(Event::MouseWheel {
+        source: egui::MouseWheelSource::Unknown,
         unit: MouseWheelUnit::Point,
         delta,
         phase: TouchPhase::Move,
@@ -408,7 +409,13 @@ fn under_resolve_s_preset_ctrl_scrolls_time_alt_zooms_and_shift_goes_faster() {
 fn wheel_phase(h: &mut Harness<'_, State>, at: Pos2, (delta, phase): (Vec2, TouchPhase), modifiers: Modifiers) {
     h.event(Event::PointerMoved(at));
     h.event(Event::ModifiersChanged(modifiers));
-    h.event(Event::MouseWheel { unit: MouseWheelUnit::Point, delta, phase, modifiers });
+    h.event(Event::MouseWheel {
+        source: egui::MouseWheelSource::Unknown,
+        unit: MouseWheelUnit::Point,
+        delta,
+        phase,
+        modifiers,
+    });
     settle_wheel(h);
     h.event(Event::ModifiersChanged(Modifiers::NONE));
     h.step();
@@ -479,6 +486,7 @@ fn a_smoothed_wheel_keeps_its_modifiers_after_their_release() {
     h.event(Event::PointerMoved(at));
     h.event(Event::ModifiersChanged(Modifiers::SHIFT));
     h.event(Event::MouseWheel {
+        source: egui::MouseWheelSource::Unknown,
         unit: MouseWheelUnit::Point,
         delta: vec2(0.0, -60.0),
         phase: TouchPhase::Move,
@@ -641,7 +649,10 @@ fn the_near_chip_brings_back_the_lanes_scrolled_past() {
     assert!(shown(&h).iter().all(|(t, _)| *t != first), "the first lane is scrolled past");
     let chip = h.get_by_label_contains(" lanes ⌃");
     assert!(chip.rect().top() < shown(&h)[0].1.bottom(), "the chip sits at the top edge");
-    h.hover_at(chip.rect().center());
+    let at = chip.rect().center();
+    // a pointer that moves within 0.1 s of a click opens no tooltip
+    h.run_steps(8);
+    h.hover_at(at);
     for _ in 0..40 {
         h.step();
     }
@@ -846,7 +857,10 @@ fn a_width_the_view_does_not_show_is_listed_disabled_with_the_reason() {
     let item = h.get_by_label("100 µs");
     assert!(item.accesskit_node().is_disabled(), "shorter than the shortest width");
     assert!(!h.get_by_label("1 ms").accesskit_node().is_disabled(), "the shortest width itself is offered");
-    h.hover_at(item.rect().center());
+    let at = item.rect().center();
+    // a pointer that moves within 0.1 s of a click opens no tooltip
+    h.run_steps(8);
+    h.hover_at(at);
     for _ in 0..40 {
         h.step();
     }

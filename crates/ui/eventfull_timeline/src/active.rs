@@ -40,7 +40,7 @@ impl TimelineId {
 
     /// The egui id of `what` in this timeline: another's in the same window has another.
     pub(crate) fn key(self, what: &'static str) -> Id {
-        Id::new(("eventfull-timeline", self.0, what))
+        Id::unique(("eventfull-timeline", self.0, what))
     }
 }
 
@@ -218,7 +218,7 @@ fn pointed(ctx: &Context) -> Vec<Pos2> {
 
 /// Runs `f` on the timelines of `ctx` with the pass's input read; `f` must not call `ctx`.
 fn with<R>(ctx: &Context, f: impl FnOnce(&mut Timelines, &Now) -> R) -> R {
-    let state = ctx.data_mut(|d| d.get_temp_mut_or_default::<Arc<Mutex<Timelines>>>(Id::new("eventfull-active-timeline")).clone());
+    let state = ctx.data_mut(|d| d.get_temp_mut_or_default::<Arc<Mutex<Timelines>>>(Id::unique("eventfull-active-timeline")).clone());
     let now = Now::of(ctx);
     let mut t = state.lock().unwrap_or_else(PoisonError::into_inner);
     t.read(ctx, &now);

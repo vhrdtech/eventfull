@@ -528,7 +528,7 @@ impl XyView {
             self.shared = s;
         }
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "XY view"));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, "XY view"));
         let size = [f64::from(rect.width()), f64::from(self.fit_height_px(rect))];
         let fitted = self.bounds().and_then(|b| XyTransform::fit(b, size, self.y_axis));
         let kept = self.transform.filter(|_| !(self.reading.is_some() && self.is_fitted));
@@ -623,8 +623,8 @@ impl XyView {
             return false;
         };
         let place = Rect::from_center_size(at, vec2(HANDLE_REACH_PX, HANDLE_REACH_PX));
-        let r = ui.interact(place, ui.id().with("eventfull-xy-level"), Sense::click_and_drag());
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Constellation level"));
+        let r = ui.interact(place, ui.scope_id().with("eventfull-xy-level"), Sense::click_and_drag());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, "Constellation level"));
         if r.dragged()
             && let Some(p) = r.interact_pointer_pos()
         {
@@ -880,7 +880,7 @@ fn glow(
 
 /// The wheel and a pinch zoom about the pointer at `p`.
 fn zoom(ui: &Ui, frame: &mut XyFrame, p: Pos2) {
-    let factor = input::zoom_factor(ui, ui.id().with("eventfull-xy-wheel-turn"));
+    let factor = input::zoom_factor(ui, ui.scope_id().with("eventfull-xy-wheel-turn"));
     if factor != 1.0 {
         let d = p - frame.rect.center();
         frame.transform = frame.transform.zoomed_about([f64::from(d.x), f64::from(d.y)], factor);

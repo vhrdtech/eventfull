@@ -1836,8 +1836,10 @@ checked against the code on 3 Dec 2026.
 ## Timeline widget (`TL`)
 
 - ✅ **TL-10 egui-upgrade**
-  - `egui` 0.36 in `[workspace.dependencies]`, one version for eventfull, IOWeaver and RockFace (vhrd_egui PLT-1).
-  - Where: workspace `Cargo.toml`; CHANGELOG TL-10; CORE-11.
+  - `egui` 0.38 in `[workspace.dependencies]`, one version for eventfull, IOWeaver and RockFace (vhrd_egui PLT-1).
+  - Popovers, menus and the inspector keep their compact spacing where the app leaves egui's defaults, without a call.
+  - Where: workspace `Cargo.toml`; `eventfull_timeline/src/theme/look.rs` (`compact`); CHANGELOG TL-10; CORE-11.
+    Tested: `tests/ui/theme.rs`, `eventfull_gallery/tests/it/saved.rs` (what egui 0.36 saved opens).
 - ✅ **TL-11 kittest-suite**
   - Headless egui_kittest tests of painters and widget: pixels read back and image snapshots on llvmpipe
     (`eventfull_headless::cpu_harness`, `gpu_harness`).

@@ -15,8 +15,8 @@ use core::time::Duration;
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    Align, Align2, CursorIcon, Id, LayerId, Order, Pos2, Rect, Response, ScrollArea, Sense, Shape, Stroke, Ui, Vec2, WidgetInfo,
-    WidgetType, pos2, vec2,
+    Align, Align2, CursorIcon, Id, LayerId, Order, Pos2, Rect, Response, Role, ScrollArea, Sense, Shape, Stroke, Ui, Vec2, WidgetInfo,
+    pos2, vec2,
 };
 use eventfull_core::RunId;
 use eventfull_store::{ItemTimes, LaneTrack};
@@ -720,7 +720,12 @@ fn show(
         .show(ctx, |ui| {
             let frame = card::frame(theme).shadow(ui.style().visuals.popup_shadow);
             let room = PINNED_WIDTH_PX_MAX - frame.total_margin().sum().x;
-            frame.show(ui, |ui| contents(ui, (theme, lane), (p, read), (cursor, there, room))).inner
+            frame
+                .show(ui, |ui| {
+                    crate::theme::compact(ui);
+                    contents(ui, (theme, lane), (p, read), (cursor, there, room))
+                })
+                .inner
         });
     let rect = r.response.rect;
     p.rect = Some(rect);
@@ -911,8 +916,10 @@ fn title_row(
     let (text, cut) = fit(ui.painter(), title, &font, end - x);
     ui.painter().text(pos2(x, row.center().y), Align2::LEFT_CENTER, text, font, c.ink);
     let grip = Rect::from_min_max(row.min, pos2(end, row.max.y));
-    let mut grip = ui.interact(grip, ui.id().with("title"), Sense::drag()).on_hover_and_drag_cursor(CursorIcon::Grab);
-    grip.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, title));
+    let mut grip = ui
+        .interact(grip, ui.scope_id().with("title"), Sense::drag())
+        .on_hover_and_drag_cursor(CursorIcon::Grab);
+    grip.widget_info(|| WidgetInfo::labeled(Role::Label, true, title));
     if cut {
         grip = grip.on_hover_text(title);
     }
@@ -955,8 +962,8 @@ fn title_row(
 /// A button in the title row at `rect`: its word, unless it is the cross; dim where not `enabled`.
 fn button(ui: &Ui, theme: &Theme, rect: Rect, (label, enabled): (&str, bool)) -> Response {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let r = ui.interact(rect.expand2(vec2(TITLE_GAP_PX / 2.0, 0.0)), ui.id().with(label), sense);
-    r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
+    let r = ui.interact(rect.expand2(vec2(TITLE_GAP_PX / 2.0, 0.0)), ui.scope_id().with(label), sense);
+    r.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
     let c = &theme.colors;
     let ink = match (enabled, r.hovered()) {
         (false, _) => c.ink4,

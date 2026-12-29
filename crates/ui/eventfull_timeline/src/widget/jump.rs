@@ -4,7 +4,7 @@
 //! pointer. A step counts from the cursor, or from the view's middle while the cursor is out of view; what an item is
 //! on each lane kind is [eventfull_view::jump]'s. A button with nowhere to go shows disabled and its tooltip says why.
 
-use egui::{CursorIcon, Pos2, Rect, Sense, Shape, Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2};
+use egui::{CursorIcon, Pos2, Rect, Role, Sense, Shape, Stroke, Ui, WidgetInfo, pos2, vec2};
 use eventfull_store::{LaneTrack, TrackShape};
 use eventfull_time::{FloatSecs, Tick, TickSpan};
 use eventfull_view::time_text::clock_time;
@@ -113,12 +113,12 @@ pub(super) fn frame(
             continue;
         }
         let r = button_rect(lane.body, o, end);
-        let id = ui.id().with(("eventfull-lane-jump", lane.track, end == End::After));
+        let id = ui.scope_id().with(("eventfull-lane-jump", lane.track, end == End::After));
         let resp = ui.interact(r, id, Sense::click());
         let enabled = target.is_ok();
         let coarse = answer.and_then(|j| j.ends.as_ref().ok()).is_some_and(|n| n.coarse);
         let what = lane.stops.press(end, coarse);
-        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, format!("{what} on {name}")));
+        resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, format!("{what} on {name}")));
         if enabled && resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }

@@ -194,7 +194,7 @@ fn segments(ui: &mut Ui, theme: &Theme, of: &[&LaneAction]) -> Option<String> {
 /// way. One that is off says why while the slider is on it.
 fn stops(ui: &mut Ui, name: &str, of: &[&LaneAction]) -> Option<String> {
     let now = checked(of);
-    let held_id = ui.id().with(("eventfull-lane-stops", name));
+    let held_id = ui.scope_id().with(("eventfull-lane-stops", name));
     let mut pick = ui.data(|d| d.get_temp::<usize>(held_id)).unwrap_or(now);
     let shown = of.get(pick);
     let longest = of.iter().map(|e| e.label.chars().count()).max().unwrap_or_default();
@@ -221,7 +221,7 @@ fn analyse(ui: &mut Ui, theme: &Theme, all: &[&LaneAction], holds: Holds) -> Opt
     }
     let tiles = tiles_of(all);
     let (own, other): (Vec<&TileOf<'_>>, Vec<&TileOf<'_>>) = tiles.iter().partition(|t| holds.fits(t.input));
-    let more_id = ui.id().with("eventfull-lane-analyse-more");
+    let more_id = ui.scope_id().with("eventfull-lane-analyse-more");
     let was_open = ui.data(|d| d.get_temp::<bool>(more_id)).unwrap_or(false);
     let mut open = was_open;
     let mut group = Group::new(if holds == Holds::View { "" } else { "Analyse" });
@@ -292,7 +292,7 @@ fn tile_grid(ui: &mut Ui, theme: &Theme, tiles: &[&TileOf<'_>], salt: &str) -> O
         let picture = first.picture.unwrap_or(LanePicture::FLASK).picture(theme.colors.accent);
         grid = grid.tile(Tile::new(picture, tile.name).tooltip(first.hover.as_str()).disabled_because(off));
     }
-    let open_id: Id = ui.id().with(("eventfull-lane-tile", salt));
+    let open_id: Id = ui.scope_id().with(("eventfull-lane-tile", salt));
     let mut open = ui.data(|d| d.get_temp::<String>(open_id));
     if let Some(tile) = grid.show(ui).and_then(|i| tiles.get(i)) {
         match tile.of.as_slice() {
@@ -330,7 +330,13 @@ pub(in crate::widget) fn entries(ui: &mut Ui, host: &[&LaneAction], depth: usize
             Some(name) if !shown.contains(&name.as_str()) => {
                 shown.push(name);
                 let inner: Vec<&LaneAction> = host.iter().copied().filter(|e| e.menu.get(depth) == Some(name)).collect();
-                let picked = ui.menu_button(name.as_str(), |ui| entries(ui, &inner, depth + 1)).inner.flatten();
+                let picked = ui
+                    .menu_button(name.as_str(), |ui| {
+                        crate::theme::compact(ui);
+                        entries(ui, &inner, depth + 1)
+                    })
+                    .inner
+                    .flatten();
                 chosen = picked.or(chosen);
             }
             Some(_) => {}

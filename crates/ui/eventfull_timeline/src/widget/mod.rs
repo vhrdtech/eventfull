@@ -1639,7 +1639,7 @@ impl Timeline {
             view.lead();
         }
         ui.advance_cursor_after_rect(rect);
-        ui.new_child(UiBuilder::new().id(self.id.key("ui")).max_rect(ui.max_rect()))
+        ui.new_child(UiBuilder::new().scope_id(self.id.key("ui")).max_rect(ui.max_rect()))
     }
 
     /// Draws the line along the top of the active timeline while several are shown.
@@ -1891,10 +1891,10 @@ impl Timeline {
         let mut clicked = None;
         for head::ChipAt { host, track, rect, .. } in &self.chips {
             let (host, track) = (*host, *track);
-            let id = ui.id().with(("eventfull-layer-chip", host, track));
+            let id = ui.scope_id().with(("eventfull-layer-chip", host, track));
             let resp = ui.interact(*rect, id, Sense::click());
             let name = self.shown.tracks.get(track).map_or("", |f| f.display.as_str());
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, self.active_layer(host) == track, name));
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, self.active_layer(host) == track, name));
             if resp.clicked() {
                 clicked = Some((host, track));
             }
@@ -1907,9 +1907,9 @@ impl Timeline {
     /// A click on a folded row's head opens the fold of its lane, written into `layout` (TL-199).
     fn fold_clicks(&self, ui: &Ui, layout: &mut LayoutOwned) {
         for &(track, r) in &self.folds {
-            let resp = ui.interact(r, ui.id().with(("eventfull-row-fold", track)), Sense::click());
+            let resp = ui.interact(r, ui.scope_id().with(("eventfull-row-fold", track)), Sense::click());
             let name = self.shown.tracks.get(track).map_or("", |f| f.display.as_str());
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Show all rows of {name}")));
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Show all rows of {name}")));
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }

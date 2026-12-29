@@ -2,7 +2,7 @@
 //! place of a group's chevron, and a click there folds the lane to a line of its name, its light and one value, or
 //! opens it. The fold is the layout's; so are whether lanes fold at all and how high a folded one is.
 
-use egui::{CursorIcon, Id, Pos2, Rect, Sense, Ui, WidgetInfo, WidgetType};
+use egui::{CursorIcon, Id, Pos2, Rect, Role, Sense, Ui, WidgetInfo};
 use eventfull_view::arrange::{LaneSize, Slot, SlotKind};
 use eventfull_view::{LayoutOwned, Orientation};
 use ve_theme::Tip;
@@ -52,9 +52,9 @@ impl Folds {
         let mut focused = None;
         for Arrow { lane, name, rect } in &self.arrows {
             let folded = lane.folded(layout);
-            let resp = ui.interact(*rect, ui.id().with(arrow_id(lane)), Sense::click());
+            let resp = ui.interact(*rect, ui.scope_id().with(arrow_id(lane)), Sense::click());
             let label = if folded { format!("Open {name}") } else { format!("Fold {name}") };
-            resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &label));
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
             if resp.has_focus() {
                 focused = Some(lane.clone());
             }

@@ -418,11 +418,11 @@ fn gpu_lanes_draw_a_picture_lane_as_its_painter_does() {
     let at = (Orientation::Horizontal, [600.0, 36.0], (1.0, 0.25), Tick(S + S / 10));
     let (alone, _) = lane(&Theme::LIGHT, at.0, at.1, at.2, at.3);
     let through = lane_in_provider(&Theme::LIGHT, at.0, at.1, at.2, at.3);
-    assert_eq!(alone.size, through.size);
-    let differ = alone.pixels.iter().zip(&through.pixels).filter(|(a, b)| a != b).count();
+    assert_eq!(alone.resolution(), through.resolution());
+    let differ = alone.pixels().iter().zip(through.pixels()).filter(|(a, b)| a != b).count();
     assert_eq!(differ, 0, "{differ} pixels differ");
-    let lit = through.pixels.iter().filter(|c| **c != Theme::LIGHT.colors.surface).count();
-    assert!(lit > through.pixels.len() / 2, "pictures drawn: {lit} pixels off the surface colour");
+    let lit = through.pixels().iter().filter(|c| **c != Theme::LIGHT.colors.surface).count();
+    assert!(lit > through.pixels().len() / 2, "pictures drawn: {lit} pixels off the surface colour");
 }
 
 /// Zoomed in: a quarter second over 600 points, 80 a frame, tiles of 64: each frame its own tile; the cursor's frame

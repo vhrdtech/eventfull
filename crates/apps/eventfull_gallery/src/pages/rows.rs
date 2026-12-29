@@ -216,8 +216,8 @@ impl RowsPage {
             ui.selectable_value(&mut self.keyed, true, "a row per piece")
                 .on_hover_text("Each piece its own row, its name in the row's head");
             ui.separator();
-            ui.label("Rows before folding");
-            ui.add(DragValue::new(&mut self.max).range(1..=ROWS_MAX));
+            let label = ui.label("Rows before folding");
+            ui.add(DragValue::new(&mut self.max).range(1..=ROWS_MAX)).labelled_by(label.id);
             ui.checkbox(&mut self.open, "show all rows");
         });
         let err = self.error.map_or_else(String::new, |e| format!("refused: {e}"));

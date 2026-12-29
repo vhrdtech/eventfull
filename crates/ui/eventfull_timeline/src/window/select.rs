@@ -192,7 +192,7 @@ fn does_at(origin: Pos2, view: &ViewState, input: &WindowInput, (p, modifiers): 
 /// What the primary drag on `lanes` does: decided when it starts and kept until it ends. The pointer shows what a drag
 /// would take of the selection, and what one moves.
 pub(super) fn does(ui: &Ui, origin: Pos2, view: &ViewState, input: &WindowInput, lanes: &egui::Response) -> Does {
-    let key = ui.id().with("eventfull-window-lane-drag");
+    let key = ui.scope_id().with("eventfull-window-lane-drag");
     let modifiers = ui.input(|i| i.modifiers);
     if lanes.drag_started_by(PointerButton::Primary) {
         let does = ui
@@ -238,7 +238,7 @@ pub(super) fn move_drag(
     input: &WindowInput,
     (lanes, does): (&egui::Response, Does),
 ) -> Result<(bool, Option<Shape>), WindowError> {
-    let key = ui.id().with("eventfull-window-selection-move");
+    let key = ui.scope_id().with("eventfull-window-selection-move");
     if lanes.drag_started_by(PointerButton::Primary)
         && let Some(p) = ui.input(|i| i.pointer.press_origin())
     {
@@ -288,7 +288,7 @@ pub(super) fn move_drag(
 ///
 /// A tick the view's clock does not reach.
 pub(super) fn drag(ui: &Ui, origin: Pos2, view: &mut ViewState, input: &WindowInput, lanes: &egui::Response) -> Result<bool, WindowError> {
-    let key = ui.id().with("eventfull-window-range-drag");
+    let key = ui.scope_id().with("eventfull-window-range-drag");
     let a = input.arrangement;
     let slot_at = |p: Pos2| a.slot_across(p.x - origin.x, p.y - origin.y);
     if lanes.drag_started_by(PointerButton::Primary) {
@@ -377,7 +377,7 @@ pub(super) fn shape_drag(
     input: &WindowInput,
     (lanes, kind): (&egui::Response, ShapeKind),
 ) -> Result<Option<Shape>, WindowError> {
-    let key = ui.id().with("eventfull-window-shape-drag");
+    let key = ui.scope_id().with("eventfull-window-shape-drag");
     let a = input.arrangement;
     if lanes.drag_started_by(PointerButton::Primary) {
         let Some(p) = ui.input(|i| i.pointer.press_origin()) else {

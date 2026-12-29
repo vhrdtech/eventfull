@@ -200,8 +200,8 @@ pub(super) fn say(ui: &Ui, painter: &Painter, theme: &Theme, (rect, is_labelled)
         let place = Align2::RIGHT_BOTTOM.anchor_size(at, galley.size());
         painter.rect_filled(place.expand(2.0), 2.0, c.bg);
         painter.galley(place.min, galley, c.ink);
-        let r = ui.interact(place, ui.id().with(("eventfull-xy-note", i)), Sense::hover());
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, note.to_string()));
+        let r = ui.interact(place, ui.scope_id().with(("eventfull-xy-note", i)), Sense::hover());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, note.to_string()));
         ve_theme::Tip::new("Long path").text(note.about()).show(r);
         at.y = place.top() - PAD_PX;
     }

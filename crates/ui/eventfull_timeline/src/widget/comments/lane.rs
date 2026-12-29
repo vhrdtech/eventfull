@@ -202,9 +202,9 @@ impl Commenting {
             let r = frame.rect(m.along0, m.along1, across0 + 1.0, across0 + row_px - 1.0);
             self.rects.push(r);
             let label = self.paint_mark(painter, s, m, r);
-            let resp = ui.interact(r, ui.id().with(("eventfull-comment-mark", n)), Sense::click());
+            let resp = ui.interact(r, ui.scope_id().with(("eventfull-comment-mark", n)), Sense::click());
             let focused = m.threads.iter().any(|&i| self.view.threads().get(i).map(ShownThread::root) == self.view.focused());
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, focused, &label));
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, focused, &label));
             let resp = resp.on_hover_ui(|ui| self.tooltip(ui, s, m));
             if resp.clicked() {
                 clicked = Some(n);
@@ -288,6 +288,7 @@ impl Commenting {
     /// The tooltip over mark `m`: a thread's posts, or every thread of a count mark.
     fn tooltip(&self, ui: &mut Ui, s: &LaneScene<'_>, m: &LaneMark) {
         ui.set_max_width(TOOLTIP_PX);
+        crate::theme::compact(ui);
         let threads = self.view.threads();
         let mut card = Card::new(ui, s.theme);
         if m.is_count() {
@@ -361,8 +362,8 @@ impl Commenting {
             paint_edge(painter, s.theme, r, (s.o, back), count);
             let side = if back { "before" } else { "after" };
             let label = format!("{count} anchors {side} the window");
-            let resp = ui.interact(r, ui.id().with(("eventfull-comment-edge", side)), Sense::click());
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
+            let resp = ui.interact(r, ui.scope_id().with(("eventfull-comment-edge", side)), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
             if resp.on_hover_text(format!("{label}: click to go to the nearest")).clicked() {
                 go = self.nearest_off(visible, back);
             }
@@ -394,11 +395,12 @@ impl Commenting {
             Orientation::Vertical => s.lane.right_top() + vec2(4.0, 8.0),
         };
         let theme = s.theme;
-        egui::Area::new(ui.id().with("eventfull-comment-error"))
+        egui::Area::new(ui.scope_id().with("eventfull-comment-error"))
             .fixed_pos(at)
             .order(egui::Order::Foreground)
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).fill(theme.colors.error_bg).show(ui, |ui| {
+                    crate::theme::compact(ui);
                     ui.label(egui::RichText::new(e).font(theme.ui_font()).color(theme.colors.error));
                 });
             });

@@ -15,7 +15,7 @@ use eventfull_timeline::widget::Timeline;
 use eventfull_view::events::{CountScale, EventLane, FlagTable, Focus, GroupGlyph, HostEvents, HostItem, HostLaneInput, HostRows};
 use eventfull_view::{Orientation, Texts, ViewState, Window};
 
-use crate::widget::{State, bodies_of, harness, settle, until};
+use crate::widget::{State, bodies_of, card_up, harness, settle};
 
 /// The view's id.
 const ID: &str = "test.pieces";
@@ -192,7 +192,7 @@ fn pointing_at_an_item_answers_the_hosts_id() {
     // item 3, 30 ms in, in the "chat" row
     let p = at(&h, 3 * STEP_NS + STEP_NS / 4, (&drawn, 7003));
     h.hover_at(p);
-    until(&mut h, "the card", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
+    card_up(&mut h);
     h.get_by_label("piece 7003");
 }
 

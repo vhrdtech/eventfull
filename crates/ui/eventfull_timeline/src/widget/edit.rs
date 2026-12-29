@@ -330,12 +330,10 @@ impl Editing {
         (shown, anchor): (&ShownItem, usize),
         (hit, frame, a, b): (Rect, &Frame, f64, f64),
     ) -> Option<EditEvent> {
-        let id = ui.id().with(("eventfull-user-item", shown.item.id, anchor));
+        let id = ui.scope_id().with(("eventfull-user-item", shown.item.id, anchor));
         let resp = ui.interact(hit, id, Sense::click_and_drag());
         let label = item_label(shown);
-        resp.widget_info(|| {
-            egui::WidgetInfo::selected(egui::WidgetType::Button, true, self.editor.selected() == Some(shown.item.id), &label)
-        });
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, self.editor.selected() == Some(shown.item.id), &label));
         let mut handle = Handle::Body;
         // a clip's edges are trimmed by TL-166, not stretched here
         let clip = matches!(shown.payload, UserPayload::Clip(_));
@@ -457,7 +455,7 @@ impl Editing {
             return None;
         }
         for &(track, body) in s.bodies {
-            let resp = ui.interact(body, ui.id().with(("eventfull-edit-row", track)), Sense::drag());
+            let resp = ui.interact(body, ui.scope_id().with(("eventfull-edit-row", track)), Sense::drag());
             if !resp.drag_started() {
                 continue;
             }
@@ -553,16 +551,18 @@ impl Editing {
             .map_or_else(|| ui.max_rect().left_top(), |(_, r)| r.left_top());
         let mut done = None;
         let focus = core::mem::take(&mut self.focus);
-        egui::Area::new(ui.id().with("eventfull-rename"))
+        egui::Area::new(ui.scope_id().with("eventfull-rename"))
             .fixed_pos(at + vec2(4.0, 4.0))
             .order(egui::Order::Foreground)
             .show(ui.ctx(), |ui| {
+                crate::theme::compact(ui);
                 let Some(text) = self.editor.renaming_text() else {
                     return;
                 };
                 let chars = text.chars().count();
-                let edit_id = ui.id().with("eventfull-rename-text");
-                let out = egui::TextEdit::singleline(text).id(edit_id).desired_width(160.0).hint_text("name").show(ui);
+                let edit_id = ui.scope_id().with("eventfull-rename-text");
+                let edit = egui::TextEdit::singleline(text).id(edit_id).desired_width(160.0).hint_text("name");
+                let out = crate::theme::field(ui, |ui| edit.show(ui));
                 let resp = out.response;
                 if focus {
                     // the whole text selected: typing replaces it
@@ -593,11 +593,12 @@ impl Editing {
         for (n, c) in self.editor.conflicts().iter().enumerate() {
             let by = self.name(c.by());
             let pos = lanes.right_top() + vec2(-CARD_PX - 8.0, 8.0 + 76.0 * n as f32);
-            egui::Area::new(ui.id().with(("eventfull-conflict", n)))
+            egui::Area::new(ui.scope_id().with(("eventfull-conflict", n)))
                 .fixed_pos(pos)
                 .order(egui::Order::Foreground)
                 .show(ui.ctx(), |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        crate::theme::compact(ui);
                         ui.set_width(CARD_PX);
                         match c {
                             Conflict::Edited { mine, theirs, .. } => {

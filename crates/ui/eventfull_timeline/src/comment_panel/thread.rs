@@ -186,8 +186,8 @@ fn with_wall(line: String, wall: eventfull_time::Tick) -> String {
 fn edit_box(ui: &mut Ui, theme: &Theme, act: &mut Act<'_>) {
     if let Some(d) = act.comments.draft_mut() {
         let label = ui.label(RichText::new("New text").font(theme.ui_font()).color(theme.colors.ink2));
-        ui.add(TextEdit::multiline(&mut d.text).desired_rows(TEXT_ROWS).desired_width(f32::INFINITY))
-            .labelled_by(label.id);
+        let edit = TextEdit::multiline(&mut d.text).desired_rows(TEXT_ROWS).desired_width(f32::INFINITY);
+        crate::theme::field(ui, |ui| ui.add(edit)).labelled_by(label.id);
     }
     ui.horizontal(|ui| {
         if ui.button("Save").clicked() {
@@ -210,13 +210,11 @@ fn edit_box(ui: &mut Ui, theme: &Theme, act: &mut Act<'_>) {
 fn reply_box(panel: &mut CommentPanel, ui: &mut Ui, theme: &Theme, root: EntryRef, resolved: bool, act: &mut Act<'_>) {
     let text = panel.replies.entry(root).or_default();
     let label = ui.label(RichText::new("Reply").font(theme.ui_font()).color(theme.colors.ink2));
-    ui.add(
-        TextEdit::multiline(text)
-            .hint_text("Write a reply")
-            .desired_rows(TEXT_ROWS)
-            .desired_width(f32::INFINITY),
-    )
-    .labelled_by(label.id);
+    let edit = TextEdit::multiline(text)
+        .hint_text("Write a reply")
+        .desired_rows(TEXT_ROWS)
+        .desired_width(f32::INFINITY);
+    crate::theme::field(ui, |ui| ui.add(edit)).labelled_by(label.id);
     let empty = text.trim().is_empty();
     let mut send = None;
     ui.horizontal(|ui| {

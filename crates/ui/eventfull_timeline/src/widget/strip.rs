@@ -96,12 +96,12 @@ fn popup(ui: &Ui) -> bool {
 /// What the strip's cell with the keyboard's focus opens.
 fn focused(ui: &Ui, a: &Arrangement) -> Option<Open> {
     let id = ui.ctx().memory(|m| m.focused())?;
-    if id == ui.id().with(window::HEADS_KEY) {
+    if id == ui.scope_id().with(window::HEADS_KEY) {
         return Some(Open::Corner);
     }
     a.visible_slots()
         .filter_map(|(_, s)| LaneId::of(s))
-        .find(|l| ui.id().with(l.key(organize::HEAD_KEY)) == id)
+        .find(|l| ui.scope_id().with(l.key(organize::HEAD_KEY)) == id)
         .map(Open::Lane)
 }
 

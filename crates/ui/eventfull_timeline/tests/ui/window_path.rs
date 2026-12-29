@@ -1,11 +1,11 @@
 //! A host whose tools draw over its whole window (TL-365): the shape a path draws on the lanes, the tool buttons on
 //! their own, a tool changed from outside, the host's entries in place of Comment, the ghost pin and a time picked.
 
+use crate::cpu_harness;
 use egui::{Key, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use eventfull_core::TrackId;
-use eventfull_headless::cpu_harness;
 use eventfull_time::Tick;
 use eventfull_timeline::ruler::HEAD_LABEL;
 use eventfull_timeline::theme::{Mode, Theme, install_fonts};

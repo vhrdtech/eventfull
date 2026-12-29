@@ -556,6 +556,7 @@ impl HoverPopup {
                     .shadow(ui.style().visuals.popup_shadow)
                     .show(ui, |ui| {
                         ui.set_min_size(size);
+                        crate::theme::compact(ui);
                         let chosen = draw(ui, (theme, clock, point), content);
                         (ui.min_rect().size(), chosen)
                     })

@@ -15,7 +15,7 @@ mod tests;
 
 use std::time::Duration;
 
-use egui::{Align, Layout, Sense, Ui, WidgetInfo, WidgetType, vec2};
+use egui::{Align, Layout, Role, Sense, Ui, WidgetInfo, vec2};
 use eventfull_view::inspect::contents::{Figure, ProgressShown, Step};
 use eventfull_view::inspect::section::Section;
 use ve_theme::segments::{Segment, Segments};
@@ -183,7 +183,7 @@ pub(super) fn progress(ui: &mut Ui, theme: &Theme, count: &Count) -> Option<Coun
 /// A bar filled up to `share` in the blue of computing.
 fn bar(ui: &mut Ui, theme: &Theme, share: f32) {
     let (r, response) = ui.allocate_exact_size(vec2(PROGRESS_WIDTH_PX, PROGRESS_PX), Sense::hover());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::ProgressIndicator, true, "Counting"));
+    response.widget_info(|| WidgetInfo::labeled(Role::ProgressIndicator, true, "Counting"));
     let corner = theme.sizes.corner_small_px;
     ui.painter().rect_filled(r, corner, theme.colors.line);
     let filled = r.with_max_x(r.min.x + r.width() * share.clamp(0.0, 1.0));

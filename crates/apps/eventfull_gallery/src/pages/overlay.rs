@@ -448,7 +448,7 @@ fn show_panel(
         overlay::paint_readout(painter, strip, theme, o);
         hover_readout(ui, (band.body, strip), vo, o, panel.name.as_str());
         if !o.lane.is_empty() {
-            let r = ui.interact(under, ui.id().with(("overlay-under", panel.name.as_str())), egui::Sense::hover());
+            let r = ui.interact(under, ui.scope_id().with(("overlay-under", panel.name.as_str())), egui::Sense::hover());
             if let Some(p) = r.hover_pos() {
                 let texts = overlay::lane_hover(under, vo, theme, settings, &o.lane, p);
                 if !texts.is_empty() {
@@ -464,7 +464,7 @@ fn show_panel(
 /// The hover readouts: over the lane, the labels of the overlay's bands and the chunk under the pointer; over the
 /// readout strip, every fact line.
 fn hover_readout(ui: &Ui, (lane, strip): (egui::Rect, egui::Rect), vo: eventfull_view::Orientation, o: &LaneOverlay, name: &str) {
-    let lane_r = ui.interact(lane, ui.id().with(("overlay-lane", name)), egui::Sense::hover());
+    let lane_r = ui.interact(lane, ui.scope_id().with(("overlay-lane", name)), egui::Sense::hover());
     if let Some(p) = lane_r.hover_pos() {
         let along = f64::from(match vo {
             eventfull_view::Orientation::Horizontal => p.x - lane.left(),
@@ -476,7 +476,7 @@ fn hover_readout(ui: &Ui, (lane, strip): (egui::Rect, egui::Rect), vo: eventfull
         }
     }
     if !o.texts.is_empty() {
-        ui.interact(strip, ui.id().with(("overlay-strip", name)), egui::Sense::hover())
+        ui.interact(strip, ui.scope_id().with(("overlay-strip", name)), egui::Sense::hover())
             .on_hover_text(o.texts.join("\n"));
     }
 }

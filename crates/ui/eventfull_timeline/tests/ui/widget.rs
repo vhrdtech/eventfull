@@ -291,6 +291,12 @@ pub(crate) fn until(h: &mut Harness<'_, State>, what: &str, done: impl Fn(&State
     panic!("{what}: not after 100 frames");
 }
 
+/// Steps until the hover card is drawn. Its first frame only measures it: nothing is painted, no text is on screen.
+pub(crate) fn card_up(h: &mut Harness<'_, State>) {
+    until(h, "the card up", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
+    h.step();
+}
+
 fn lane_tracks(t: &Timeline) -> Vec<TrackId> {
     t.lanes()
         .groups
@@ -636,7 +642,7 @@ fn hovering_a_series_shows_each_channel_s_value() {
     assert!((v.along - f64::from(along)).abs() < 1.0, "at the pointer: {} vs {along}", v.along);
     assert_eq!(values, lane.list(v.texts).collect::<Vec<_>>(), "the lane's values at the pointer");
     assert!(!values.is_empty() && values.iter().all(|v| v.chars().any(|c| c.is_ascii_digit())), "{values:?}");
-    until(&mut h, "the card", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
+    card_up(&mut h);
     assert_card_shows(&h, phase);
     h.hover_at(egui::pos2(rect.min.x + 4.0, 4.0));
     h.step();
@@ -1186,7 +1192,7 @@ fn decoders_give_categories_and_tooltip_lines() {
     let t = h.state().timeline.as_ref().expect("timeline");
     let first = t.hovered_lines().items().next().expect("an item");
     assert_eq!(first.lines().collect::<Vec<_>>(), [("kind", "crc")]);
-    until(&mut h, "the card", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
+    card_up(&mut h);
     h.get_by_label("crc");
     assert!(h.query_by_label("kind").is_none(), "its first value titles the card, and no row says it again");
 }
@@ -1660,7 +1666,7 @@ fn a_packet_sits_on_its_key_and_the_menu_draws_decode_order() {
     until(&mut h, "the hovered packet", |s| {
         s.timeline.as_ref().is_some_and(|t| t.hovered().is_some_and(|(_, o, _)| o.start == 30))
     });
-    until(&mut h, "the card", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
+    card_up(&mut h);
     assert!(h.query_by_label_contains("decode time").is_some(), "its foot names the decode time");
 
     let head = h.state().timeline.as_ref().and_then(|t| t.head_rect(video)).expect("the video's head");
@@ -1687,7 +1693,7 @@ fn a_hovered_packet_shows_its_card() {
     until(&mut h, "the hovered packet", |s| {
         s.timeline.as_ref().is_some_and(|t| t.hovered().is_some_and(|(_, o, _)| o.start == 30))
     });
-    until(&mut h, "the card", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
+    card_up(&mut h);
     for label in ["IDR frame", "pts", "duration", "keyframe"] {
         assert!(h.query_by_label(label).is_some(), "{label} on the card");
     }

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use core::ops::Range;
 
-use egui::{Align2, CursorIcon, Rect, ScrollArea, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2};
+use egui::{Align2, CursorIcon, Rect, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2};
 use eventfull_time::{Clock, Tick, TickSpan};
 use eventfull_view::card::Mark;
 use eventfull_view::decode::TOOLTIP_ITEMS_MAX;
@@ -193,10 +193,10 @@ fn draw(ui: &Ui, theme: &Theme, (rect, ordinal): (Rect, u64), (line, sought): (O
         return false;
     };
     let r = ui
-        .interact(rect, ui.id().with(("item", ordinal)), Sense::click())
+        .interact(rect, ui.scope_id().with(("item", ordinal)), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
     let says = format!("{} {}", l.time, l.title);
-    r.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, sought, &says));
+    r.widget_info(|| WidgetInfo::selected(Role::Button, true, sought, &says));
     if r.hovered() || sought {
         ui.painter().rect_filled(rect, SWATCH_CORNER_PX, c.stripe);
     }

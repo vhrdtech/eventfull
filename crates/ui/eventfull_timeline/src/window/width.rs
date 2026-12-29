@@ -148,6 +148,7 @@ impl WidthMenu {
 
     /// The menu's entries: Fit all, then the widths, the window's own marked; the one clicked.
     fn entries(&self, ui: &mut Ui, theme: &Theme) -> Option<WidthPick> {
+        crate::theme::compact(ui);
         let span = self.span;
         let font = |t: &str| egui::RichText::new(t).font(theme.label_font());
         let all = ui.add_enabled(self.all.is_some(), egui::Button::selectable(false, font(FIT_ALL_LABEL)));
@@ -175,7 +176,7 @@ impl WidthMenu {
 
 /// The id of the menu of a window shown in `ui`.
 fn popup_id(ui: &Ui) -> egui::Id {
-    ui.id().with("eventfull-window-width-menu")
+    ui.scope_id().with("eventfull-window-width-menu")
 }
 
 /// Opens the width menu of the window [super::show] draws next in `ui`: a key's or a host's way to it.

@@ -652,7 +652,7 @@ fn show_panel(
     if let Ok(r) = &lane {
         series::paint_value_axis(painter, band.head, o, theme, r);
         g.paint_lane(painter, band.body, o, Body::Series(r));
-        let id = ui.id().with(("value-axis", panel.name));
+        let id = ui.scope_id().with(("value-axis", panel.name));
         if series::value_axis_control(ui, (band.head, id, name), &mut panel.value, r).0.is_some() {
             ui.ctx().request_repaint();
         }

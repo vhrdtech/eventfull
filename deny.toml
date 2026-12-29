@@ -84,19 +84,19 @@ allow-org = { github = ["romixlab", "vhrdtech"] }
 [bans]
 multiple-versions = "warn"
 skip-tree = [
-    # eframe 0.36's window stack: winit 0.30 still takes the older calloop, rustix, smithay-client-toolkit, objc2 and
+    # eframe 0.38's window stack: winit 0.30 still takes the older calloop, rustix, smithay-client-toolkit, objc2 and
     # windows-sys that egui's own crates have moved past.
-    { crate = "winit@0.30.13", reason = "eframe 0.36 pins winit 0.30; goes with eframe's move to winit 0.31" },
+    { crate = "winit@0.30.13", reason = "eframe 0.38 pins winit 0.30; goes with eframe's move to winit 0.31" },
 ]
 skip = [
     { crate = "constant_time_eq@0.4.2", reason = "blake3 1.8 requires it, zip 9.10 (the XLSX export) takes 0.6; goes with blake3's next release" },
-    # accesskit_consumer 0.35 and gpu-allocator 0.28 (wgpu 30) take hashbrown 0.16; indexmap 2.14, which toml needs,
-    # takes 0.17.
-    { crate = "hashbrown@0.16.1", reason = "accesskit_consumer 0.35 and gpu-allocator 0.28 require it; goes with their next releases" },
-    # naga and wgpu-core 30 take rustc-hash 1; egui-wgpu 0.36 requires type-map 0.5.1, which takes rustc-hash 2.
-    # tiff 0.10, which egui_kittest's image takes by default, requires zune-jpeg 0.4; image's jpeg feature (eventfull_image)
-    # takes 0.5.
-    { crate = "zune-jpeg@0.4.21", reason = "tiff 0.10 (egui_kittest's image) requires it; goes with tiff's move to zune-jpeg 0.5" },
-    { crate = "zune-core@0.4.12", reason = "zune-jpeg 0.4 requires it; goes with zune-jpeg 0.4" },
+    # gpu-allocator 0.28 (wgpu 30) takes hashbrown 0.16; indexmap 2.14, which toml needs, takes 0.17. petgraph 0.8, under
+    # the Wayland clipboard of eframe's arboard, takes 0.15 and with it foldhash 0.1.
+    { crate = "hashbrown@0.16.1", reason = "gpu-allocator 0.28 requires it; goes with its next release" },
+    { crate = "hashbrown@0.15.5", reason = "petgraph 0.8 (the Wayland clipboard) requires it; goes with petgraph's next release" },
+    { crate = "foldhash@0.1.5", reason = "hashbrown 0.15 requires it; goes with hashbrown 0.15" },
+    # cexpr 0.6, under bindgen (the FFmpeg bindings), takes nom 7; the Wayland clipboard takes nom 8.
+    { crate = "nom@7.1.3", reason = "cexpr 0.6 (bindgen) requires it; goes with cexpr's next release" },
+    # naga and wgpu-core 30 take rustc-hash 1; egui-wgpu 0.38 requires type-map 0.5.1, which takes rustc-hash 2.
     { crate = "rustc-hash@1.1.0", reason = "naga and wgpu-core 30 require it; goes with wgpu's move to rustc-hash 2" },
 ]

@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use egui::{Align2, Color32, CursorIcon, Order, Pos2, Rect, Response, Sense, Ui, UiBuilder, WidgetInfo, WidgetType, pos2, vec2};
+use egui::{Align2, Color32, CursorIcon, Order, Pos2, Rect, Response, Role, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use eventfull_store::{LaneTrack, Tracks};
 use eventfull_view::arrange::{Arrangement, HeadStep, HiddenRoom};
 use eventfull_view::colour::LaneHue;
@@ -269,6 +269,7 @@ impl HiddenLanes {
             let resp = head_line(ui, theme, (&text, self.hidden.len()), (place.width(), row.min(place.height())), under && self.open);
             if !under {
                 egui::Popup::menu(&resp).show(|ui| {
+                    crate::theme::compact(ui);
                     ui.set_width(MENU_PX);
                     egui::ScrollArea::vertical().show(ui, |ui| self.rows(ui, (theme, colours), layout));
                 });
@@ -344,7 +345,7 @@ impl HiddenLanes {
             [(_, name)] => format!("{name} is hidden."),
             many => format!("{} lanes are hidden.", many.len()),
         };
-        let shown = egui::Area::new(ui.id().with("eventfull-hidden-notice"))
+        let shown = egui::Area::new(ui.scope_id().with("eventfull-hidden-notice"))
             .order(Order::Foreground)
             .pivot(Align2::LEFT_BOTTOM)
             .fixed_pos(pos2(body.left() + NOTICE_OFF_PX, body.bottom() - NOTICE_OFF_PX))
@@ -352,6 +353,7 @@ impl HiddenLanes {
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style())
                     .show(ui, |ui| {
+                        crate::theme::compact(ui);
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new(text).color(theme.colors.ink2));
                             ui.add(LinkButton::new("Undo").tooltip("Shows it again, where it stood."))
@@ -390,7 +392,7 @@ fn share(gone: Duration, length: Duration) -> f32 {
 /// A row of `size` that takes clicks and the keyboard: its wash under the pointer or the focus.
 pub(super) fn row(ui: &mut Ui, theme: &Theme, size: egui::Vec2, label: &str) -> (Rect, Response) {
     let (r, resp) = ui.allocate_exact_size(size, Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
     if resp.hovered() || resp.has_focus() {
         ui.painter().rect_filled(r, 0.0, theme.colors.wash);
     }

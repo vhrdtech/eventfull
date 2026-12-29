@@ -4,7 +4,7 @@
 //! last one. A click on a strip opens the group and selects that lane; its card names it. An open group's row
 //! holds its name in a faint ink at its end, and a click anywhere on it folds the group back.
 
-use egui::{Align2, Color32, CursorIcon, Mesh, Painter, Pos2, Rect, Sense, Ui, WidgetInfo, WidgetType};
+use egui::{Align2, Color32, CursorIcon, Mesh, Painter, Pos2, Rect, Role, Sense, Ui, WidgetInfo};
 use eventfull_store::LaneTrack;
 use eventfull_view::arrange::{Arrangement, Slot, SlotKind};
 use eventfull_view::events::{EventLane, Glyph, Mark, Severity};
@@ -174,8 +174,8 @@ impl Overviews {
             if more > 0 {
                 names.push(format!("{more} more not drawn"));
             }
-            let resp = ui.interact(rect, ui.id().with(("eventfull-group-strip", key, place)), Sense::click());
-            resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("{label}: {}", names.join(", "))));
+            let resp = ui.interact(rect, ui.scope_id().with(("eventfull-group-strip", key, place)), Sense::click());
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{label}: {}", names.join(", "))));
             if resp.clicked() {
                 layout.set_collapsed(key, false);
                 chosen = tracks.first().map(|t| LaneId::Track(*t));
@@ -192,8 +192,8 @@ fn open_row(ui: &Ui, (key, label): (&GroupKeyOwned, &str), row: Rect, layout: &m
     if !row.is_positive() {
         return;
     }
-    let resp = ui.interact(row, ui.id().with(("eventfull-group-row", key)), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("Fold group {label}")));
+    let resp = ui.interact(row, ui.scope_id().with(("eventfull-group-row", key)), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Fold group {label}")));
     if resp.clicked() {
         layout.set_collapsed(key, true);
         ui.ctx().request_repaint();

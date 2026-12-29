@@ -16,7 +16,7 @@ use eventfull_view::{InputMap, ViewState, Viewport, WindowError};
 pub use ve_chart_ui::{ChartTurn, StripTurn, WheelTurn, holds, holds_strip, modifiers};
 
 fn key() -> Id {
-    Id::new("eventfull-input-map")
+    Id::unique("eventfull-input-map")
 }
 
 /// Gives every view in `ctx` the mapping `map`, from the next frame.

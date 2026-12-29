@@ -19,6 +19,8 @@ mod export;
 mod path;
 mod rows;
 
+use std::sync::Arc;
+
 use egui::{Response, Ui};
 use egui_tabular::{SortKey, TableEvent, TableView, TableViewConfig, TableViewOptions};
 use eventfull_core::ItemRef;
@@ -79,7 +81,7 @@ impl EventTableView {
     /// A table linked to `ctx`, with no rows yet.
     pub fn new(ctx: &ViewContext) -> Self {
         let options = TableViewOptions {
-            id_salt: egui::Id::new("eventfull-table"),
+            id_salt: egui::Id::unique("eventfull-table"),
             tool_column: false,
             read_only: true,
             // each cell writes its unit, prefixed to its value
@@ -154,6 +156,8 @@ impl EventTableView {
         };
         self.follow(&rows);
         self.cells.drawn.clear();
+        let style = Arc::clone(ui.style());
+        compact(ui);
         summary(ui, rows.table());
         let linked = self
             .shared
@@ -163,6 +167,7 @@ impl EventTableView {
             .map(EventRows::uid);
         self.view.set_linked_hover(linked);
         let shown = self.view.show(ui, &mut rows, &mut self.cells, &mut self.config);
+        ui.set_style(style);
         for event in shown.events {
             self.take(&rows, &event, &mut out);
         }
@@ -237,6 +242,15 @@ impl EventTableView {
         self.shared.skim = self.link.set_skim(start);
         // spirit-level: allow(egui-repaint-every-frame) only when the hover changed, returned above otherwise
         ui.ctx().request_repaint();
+    }
+}
+
+/// Rows 3 points apart, as in the timeline's lists, where the app leaves egui's own spacing.
+fn compact(ui: &mut Ui) {
+    const ROW_GAP_PX: f32 = 3.0;
+    let (own, egui) = (ui.spacing(), egui::style::Spacing::default());
+    if own.item_spacing == egui.item_spacing && own.button_padding == egui.button_padding {
+        ui.spacing_mut().item_spacing.y = ROW_GAP_PX;
     }
 }
 

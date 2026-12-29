@@ -9,7 +9,7 @@ use eventfull_timeline::widget::Timeline;
 use eventfull_view::series::AutoRange;
 use eventfull_view::{Orientation, ViewState, Window};
 
-use crate::widget::{State, harness_of, settle, state_of, until};
+use crate::widget::{State, card_up, harness_of, settle, state_of, until};
 
 /// The sample store's three channels, the second at an offset, on a range that follows the window, `across_px` thick.
 fn capsules(across_px: u16, o: Orientation) -> (Harness<'static, State>, TrackId) {
@@ -100,7 +100,7 @@ fn a_row_without_zero_marks_its_side() {
         };
         assert!(part > from && part < to, "{o:?}: at the row's low edge: {part}");
         h.hover_at(at[0]);
-        until(&mut h, "the card", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
+        card_up(&mut h);
         let tip = "zero is outside this row's range";
         h.run_steps(4);
         let shown = texts(&h, Rect::EVERYTHING);
@@ -134,7 +134,7 @@ fn the_mark_keeps_inside_the_project() {
         "as far from the project's start: {at:?} from {start}, {first}"
     );
     h.hover_at(at[0]);
-    until(&mut h, "the card", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
+    card_up(&mut h);
     h.run_steps(4);
     let tip = "zero is outside this row's range";
     assert!(texts(&h, Rect::EVERYTHING).iter().any(|(t, _)| t == tip), "the mark's card");

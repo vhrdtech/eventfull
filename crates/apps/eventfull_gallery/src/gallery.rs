@@ -677,6 +677,7 @@ impl Gallery {
         let ctx = ui.ctx().clone();
         self.apply_scale(&ctx);
         self.apply_text_size(&ctx);
+        theme::compact(ui);
         let egui_theme = match self.settings.theme {
             ThemeChoice::Light => egui::Theme::Light,
             ThemeChoice::Dark => egui::Theme::Dark,
@@ -721,7 +722,7 @@ impl Gallery {
         let chosen = self.chosen();
         let run = self.perf.run();
         let mut report = FrameReport::default();
-        // spirit-level: allow(egui-panel-api) egui 0.36: `show` takes the Ui, `show_inside` is its deprecated name
+        // spirit-level: allow(egui-panel-api) egui 0.38: `show` takes the Ui, `show_inside` is its deprecated name
         CentralPanel::default()
             .frame(Frame::new().fill(g.theme.colors.bg).inner_margin(PAGE_MARGIN_PX))
             .show(ui, |ui| {

@@ -193,7 +193,7 @@ fn a_packet_lane_takes_its_colour_as_accent() {
                 panel(ui, &p, &theme, 0.0, ("2 min", 0.0, 120.0), (COLUMN_PX, None, colour));
             }
         });
-        img.pixels.iter().filter(|p| p.r() >= 0xb0 && p.b() >= 0xb0 && p.g() <= 0x60).count()
+        img.pixels().iter().filter(|p| p.r() >= 0xb0 && p.b() >= 0xb0 && p.g() <= 0x60).count()
     };
     assert_eq!(accented(None), 0, "nothing in the accent without a colour");
     assert!(accented(Some(own)) >= 50, "the groups' bars and brackets in it");

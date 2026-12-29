@@ -171,6 +171,7 @@ fn wheel(h: &mut Harness<'_, State>, at: Pos2, y: f32, modifiers: Modifiers) {
     h.event(Event::PointerMoved(at));
     h.event(Event::ModifiersChanged(modifiers));
     h.event(Event::MouseWheel {
+        source: egui::MouseWheelSource::Unknown,
         unit: MouseWheelUnit::Point,
         delta: vec2(0.0, y),
         phase: TouchPhase::Move,

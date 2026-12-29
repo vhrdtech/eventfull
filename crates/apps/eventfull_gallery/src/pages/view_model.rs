@@ -249,7 +249,7 @@ impl ViewModelPage {
         let Some(vp) = Viewport::new(f64::from(f.len_along())) else {
             return;
         };
-        let response = ui.interact(rect, ui.id().with(("view-strip", i)), Sense::click_and_drag());
+        let response = ui.interact(rect, ui.scope_id().with(("view-strip", i)), Sense::click_and_drag());
         let pointer = response.hover_pos();
         let mut result: Result<(), WindowError> = Ok(());
         if response.drag_started() {

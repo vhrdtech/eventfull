@@ -7,10 +7,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use egui::emath::Rot2;
 use egui::epaint::text::{ByteRangeExt as _, FontDefinitions, Galley, LayoutSection};
 use egui::epaint::{
-    CircleShape, ClippedShape, ColorMode, CornerRadius, CubicBezierShape, EllipseShape, Mesh, PathShape, PathStroke, QuadraticBezierShape,
-    RectShape, TextShape, WHITE_UV,
+    BandShape, CircleShape, ClippedShape, ColorMode, CornerRadius, CubicBezierShape, EllipseShape, Mesh, PathShape, PathStroke,
+    QuadraticBezierShape, RectShape, TextShape, WHITE_UV,
 };
 use egui::{Color32, FontFamily, Pos2, Rect, Shape, Stroke, StrokeKind, TextureId, pos2, vec2};
 
@@ -214,7 +215,8 @@ impl Drawing {
             points: 0,
             families: families.collect(),
         };
-        for ClippedShape { clip_rect, shape } in shapes {
+        for ClippedShape { clip_rect, mut shape, transform_after_tessellation } in shapes {
+            shape.transform(transform_after_tessellation);
             drawing.add(clip_rect, shape)?;
         }
         Ok(drawing)
@@ -280,6 +282,7 @@ impl Drawing {
                 }
             }
             Shape::Path(path) => self.path(cut, &path),
+            Shape::Band(band) => self.path(cut, &outline(&band)),
             Shape::Rect(rect) => self.rect(cut, &rect),
             Shape::Text(text) => self.text(clip, cut, &text),
             Shape::Mesh(mesh) => self.mesh(cut, &mesh),
@@ -288,6 +291,11 @@ impl Drawing {
             }
             Shape::CubicBezier(CubicBezierShape { points: [from, by, and, to], closed, fill, stroke }) => {
                 self.curve(cut, [Step::Move(from), Step::Cubic(by, and, to)], closed, (fill, &stroke));
+            }
+            // An SVG takes nothing away that is drawn: the ground over it looks the same.
+            Shape::Clear(rect) => {
+                let ground = self.ground;
+                self.filled(cut, None, ground, None, |fill, line| Mark::Rect { rect, radius: 0.0, fill, line });
             }
         }
         self.within_limits()
@@ -462,7 +470,7 @@ impl Drawing {
         if !seen.is_positive() {
             return;
         }
-        self.raster.push(ClippedShape { clip_rect: clip, shape });
+        self.raster.push(ClippedShape::new(clip, shape));
         self.pictured.insert(why);
         // Whole pixels, with one more around it for a smoothed edge.
         let scale = self.size.scale();
@@ -545,6 +553,19 @@ fn mesh_pictured(mesh: &Mesh) -> Option<Pictured> {
 
 fn turned(center: Pos2, radians: f32) -> Option<Turn> {
     (radians != 0.0 && radians.is_finite()).then_some(Turn { center, radians })
+}
+
+/// The edge of `band` as a closed path: along its upper side, then back along its lower one.
+fn outline(band: &BandShape) -> PathShape {
+    let turn = Rot2::from_angle(band.angle);
+    let upper = band.points.iter().map(|point| vec2(point.x, point.y.min));
+    let lower = band.points.iter().rev().map(|point| vec2(point.x, point.y.max));
+    PathShape {
+        points: upper.chain(lower).map(|at| (turn * at).to_pos2()).collect(),
+        closed: true,
+        fill: band.fill,
+        stroke: band.stroke.into(),
+    }
 }
 
 /// `rect` grown by `grow` on each side, with its corners rounded.

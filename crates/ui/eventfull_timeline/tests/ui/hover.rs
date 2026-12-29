@@ -21,7 +21,7 @@ use eventfull_view::colour::LaneColour;
 use eventfull_view::group_digits;
 use eventfull_view::{Orientation, ViewState, Viewport, Window};
 
-use crate::widget::{State, assert_card_shows, harness_of, harness_sized, over_seconds, overlay_harness, settle, state_of, until};
+use crate::widget::{State, assert_card_shows, card_up, harness_of, harness_sized, over_seconds, overlay_harness, settle, state_of, until};
 
 /// The harness's step, in seconds: its frames run on this clock, not the wall's.
 const STEP_S: f64 = 1.0 / 60.0;
@@ -73,7 +73,7 @@ fn values_on(h: &mut Harness<'_, State>, track: TrackId) -> Vec<String> {
 /// Rests the pointer at `at` until the card is up.
 pub(crate) fn open_at(h: &mut Harness<'_, State>, at: Pos2) {
     h.hover_at(at);
-    until(h, "the card up", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
+    card_up(h);
 }
 
 /// The middle of the widest stretch of the sparse errors lane with no item, at least a few points from either.
@@ -231,6 +231,7 @@ fn assert_put_away(what: &str, away: impl FnOnce(&mut Harness<'_, State>)) {
 fn the_wheel_puts_the_card_away() {
     assert_put_away("the wheel", |h| {
         h.event(egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Unknown,
             unit: egui::MouseWheelUnit::Point,
             delta: egui::vec2(0.0, 40.0),
             phase: egui::TouchPhase::Move,
@@ -406,7 +407,7 @@ fn on_item(h: &Harness<'_, State>, track: TrackId) -> Pos2 {
 /// The card's size once the pointer rests at `at` and what is there has been read and drawn.
 pub(crate) fn size_at(h: &mut Harness<'_, State>, at: Pos2) -> Vec2 {
     h.hover_at(at);
-    until(h, "the card up", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
+    card_up(h);
     for _ in 0..10 {
         h.step();
     }

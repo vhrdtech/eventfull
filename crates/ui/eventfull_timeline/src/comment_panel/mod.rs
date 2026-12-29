@@ -12,7 +12,7 @@ mod thread;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use egui::{Button, ComboBox, RichText, ScrollArea, TextEdit, Ui, WidgetInfo, WidgetType};
+use egui::{Button, ComboBox, RichText, Role, ScrollArea, TextEdit, Ui, WidgetInfo};
 use eventfull_core::{ActorId, EntryRef, ThreadState, TrackId};
 use eventfull_store::{Openness, ReadView, Scope, Store, ThreadFilter, Tracks, ViewClock};
 use eventfull_view::ViewState;
@@ -153,7 +153,7 @@ impl CommentPanel {
     pub fn show(&mut self, ui: &mut Ui, theme: &Theme, cx: PanelContext<'_>) -> PanelResponse {
         // the panel waits for no other PC (TL-378)
         let reads = self.reads.clone();
-        reads.read(|| self.show_in(ui, theme, cx))
+        reads.read(|| crate::theme::within(ui, |ui| self.show_in(ui, theme, cx)))
     }
 
     /// [Self::show] with every read on this thread made for the panel.
@@ -267,6 +267,7 @@ impl CommentPanel {
             let name = |a: Option<ActorId>| a.and_then(|a| self.authors.get(&a).cloned()).unwrap_or_else(|| "anyone".to_owned());
             let combo = ComboBox::from_id_salt("comment-panel-author").width(CONTROL_PX).selected_text(name(self.author));
             let r = combo.show_ui(ui, |ui| {
+                crate::theme::compact(ui);
                 ui.selectable_value(&mut self.author, None, "anyone");
                 for (id, n) in &self.authors {
                     ui.selectable_value(&mut self.author, Some(*id), n);
@@ -278,6 +279,7 @@ impl CommentPanel {
             let l = label(ui, "Tag");
             let tag = self.tag.as_ref().map_or_else(|| "any".to_owned(), |t| format!("#{t}"));
             let r = ComboBox::from_id_salt("comment-panel-tag").width(CONTROL_PX).selected_text(tag).show_ui(ui, |ui| {
+                crate::theme::compact(ui);
                 ui.selectable_value(&mut self.tag, None, "any");
                 for t in &self.tags {
                     ui.selectable_value(&mut self.tag, Some(t.clone()), format!("#{t}"));
@@ -291,6 +293,7 @@ impl CommentPanel {
                 .width(CONTROL_PX)
                 .selected_text(scope_text(self.scope, tracks));
             let r = combo.show_ui(ui, |ui| {
+                crate::theme::compact(ui);
                 let tracks_seen = self.scopes.iter().map(|t| ScopeChoice::Track(*t));
                 for s in [ScopeChoice::Everywhere, ScopeChoice::Selection].into_iter().chain(tracks_seen) {
                     ui.selectable_value(&mut self.scope, s, scope_text(s, tracks));
@@ -300,8 +303,8 @@ impl CommentPanel {
             ui.end_row();
 
             let l = label(ui, "Search");
-            ui.add(TextEdit::singleline(&mut self.search).hint_text("text of any post").desired_width(CONTROL_PX))
-                .labelled_by(l.id);
+            let search = TextEdit::singleline(&mut self.search).hint_text("text of any post").desired_width(CONTROL_PX);
+            crate::theme::field(ui, |ui| ui.add(search)).labelled_by(l.id);
             ui.end_row();
         });
     }
@@ -356,7 +359,7 @@ impl CommentPanel {
             ui.horizontal(|ui| {
                 let mut ticked = self.ticked.contains(&root);
                 let tick = ui.checkbox(&mut ticked, "");
-                tick.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, ticked, format!("tick {title}")));
+                tick.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, ticked, format!("tick {title}")));
                 if tick.changed() {
                     if ticked {
                         self.ticked.insert(root);

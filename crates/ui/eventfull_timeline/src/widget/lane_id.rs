@@ -157,6 +157,6 @@ impl LaneId {
 
     /// A key for the ids of its head's widgets.
     pub(super) fn key(&self, what: &'static str) -> egui::Id {
-        egui::Id::new((what, self))
+        egui::Id::unique((what, self))
     }
 }

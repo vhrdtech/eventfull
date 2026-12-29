@@ -189,8 +189,8 @@ impl MediaPage {
         }
         paint_picture_lane(ui.painter(), body, o, &g.theme, &mut pictures.borrow_mut(), &self.lane);
         // the strip is the media's lane: a click or a drag on it puts the playhead there (the player seeks or scrubs)
-        let lane = ui.interact(body, ui.id().with("media-lane"), Sense::click_and_drag());
-        lane.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, LANE_LABEL));
+        let lane = ui.interact(body, ui.scope_id().with("media-lane"), Sense::click_and_drag());
+        lane.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, LANE_LABEL));
         if (lane.clicked() || lane.dragged())
             && let Some(p) = lane.interact_pointer_pos()
         {
@@ -220,11 +220,10 @@ impl MediaPage {
         }
         ui.horizontal(|ui| {
             ui.label("file");
-            let field = ui.add(
-                egui::TextEdit::singleline(&mut self.path)
-                    .desired_width(ui.available_width() - 90.0)
-                    .hint_text("path to a video file, or drop one here"),
-            );
+            let path = egui::TextEdit::singleline(&mut self.path)
+                .desired_width(ui.available_width() - 90.0)
+                .hint_text("path to a video file, or drop one here");
+            let field = eventfull_timeline::theme::field(ui, |ui| ui.add(path));
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if (ui.button("Open").clicked() || enter) && !self.path.trim().is_empty() {
                 self.pending = Some(PathBuf::from(self.path.trim()));

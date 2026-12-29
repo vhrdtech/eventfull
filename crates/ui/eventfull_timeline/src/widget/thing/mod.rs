@@ -155,6 +155,7 @@ impl ThingPopup {
                     .shadow(ui.style().visuals.popup_shadow)
                     .show(ui, |ui| {
                         ui.set_min_size(size);
+                        crate::theme::compact(ui);
                         thing.card.draw(ui, theme, tip);
                         ui.min_rect().size()
                     })

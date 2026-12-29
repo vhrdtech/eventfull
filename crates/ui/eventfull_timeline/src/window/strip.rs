@@ -4,7 +4,7 @@
 use core::ops::Range;
 
 use egui::layers::ShapeIdx;
-use egui::{CursorIcon, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, pos2, vec2};
+use egui::{CursorIcon, Painter, Pos2, Rect, Response, Role, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use eventfull_view::arrange::{Arrangement, Corner, HeadStep, Raised};
 use eventfull_view::ruler::{RulerLayout, RulerStyle};
 use eventfull_view::{Orientation, ViewState, WindowError};
@@ -123,8 +123,8 @@ pub(super) fn switch(ui: &Ui, painter: &Painter, (origin, theme): (Pos2, &Theme)
     let c = &theme.colors;
     let r = Rect::from_center_size(pos2(cell.left() + chrome::PAD_PX + SWITCH_PX / 2.0, cell.center().y), vec2(SWITCH_PX, SWITCH_PX));
     let (step, next) = (a.head_step, a.head_step.next());
-    let resp = ui.interact(r, ui.id().with(HEADS_KEY), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("{HEADS_LABEL}: {}", step_word(step))));
+    let resp = ui.interact(r, ui.scope_id().with(HEADS_KEY), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{HEADS_LABEL}: {}", step_word(step))));
     let ink = if resp.hovered() || resp.has_focus() { c.ink } else { c.ink3 };
     let size = vec2(GLYPH_PX.0, GLYPH_PX.1);
     let outline = Rect::from_center_size(r.center(), size);
@@ -164,7 +164,7 @@ pub(super) fn edge(ui: &Ui, painter: &Painter, (origin, theme): (Pos2, &Theme), 
     let x = heads.right();
     let past = if a.raised.is_some() { 0.0 } else { EDGE_GRAB_PX.1 };
     let band = Rect::from_x_y_ranges(x - EDGE_GRAB_PX.0..=x + past, heads.y_range());
-    let resp = ui.interact(band, ui.id().with("eventfull-heads-edge"), Sense::CLICK | Sense::DRAG);
+    let resp = ui.interact(band, ui.scope_id().with("eventfull-heads-edge"), Sense::CLICK | Sense::DRAG);
     if resp.hovered() || resp.dragged() {
         ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
         let line = Stroke::new(theme.sizes.selection_px, theme.colors.accent);
@@ -182,7 +182,7 @@ pub(super) fn ground(ui: &Ui, painter: &Painter, (origin, theme): (Pos2, &Theme)
     let shown = rect(origin, raised.shown);
     painter.add(ui.visuals().popup_shadow.as_shape(shown, theme.sizes.corner_px));
     painter.rect_filled(shown, 0.0, theme.colors.surface);
-    let response = ui.interact(shown, ui.id().with("eventfull-heads-raised"), Sense::CLICK | Sense::DRAG);
+    let response = ui.interact(shown, ui.scope_id().with("eventfull-heads-raised"), Sense::CLICK | Sense::DRAG);
     (painter.with_clip_rect(shown), response)
 }
 

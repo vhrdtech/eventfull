@@ -183,6 +183,7 @@ fn settle(h: &mut Harness<'_, State>) {
 fn wheel(h: &mut Harness<'_, State>, delta: egui::Vec2, modifiers: Modifiers) {
     h.event(Event::PointerMoved(pos2(700.0, 300.0)));
     h.event(Event::MouseWheel {
+        source: egui::MouseWheelSource::Unknown,
         unit: MouseWheelUnit::Point,
         delta,
         phase: TouchPhase::Move,

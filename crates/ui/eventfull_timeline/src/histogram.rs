@@ -132,7 +132,7 @@ impl HistogramView {
         let area = Rect::from_min_max(pos2(rect.left(), toolbar_bottom.min(rect.bottom())), rect.max);
         let plot_rect = Rect::from_min_max(area.min + vec2(LEFT_PX, TOP_PX), area.max - vec2(RIGHT_PX, BOTTOM_PX));
         let response = ui.allocate_rect(area, Sense::click_and_drag());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Histogram"));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, "Histogram"));
         let d = values.distribution();
         let bins = Bins::new(d, &self.settings);
         self.refit(values);

@@ -5,8 +5,8 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use egui::{
-    Align, Context, CornerRadius, EventFilter, FontFamily, FontId, Frame, Id, Key, LayerId, Layout, Modifiers, Order, Rect, RichText,
-    ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, pos2, vec2,
+    Align, Context, CornerRadius, EventFilter, FontFamily, FontId, Frame, Id, Key, LayerId, Layout, Modifiers, Order, Rect, RichText, Role,
+    ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 use eventfull_core::RunId;
 use eventfull_store::{Described, LaneTrack, TrackFacts};
@@ -133,7 +133,7 @@ impl Window {
     /// Draws the window, the one `at` in the order opened, inside the app's own: a window of the system would hide the
     /// lanes where the desktop puts an app's windows into one group of tabs. False once it is closed.
     pub(super) fn show(&mut self, ctx: &Context, (shown, facts): (&Shown<'_>, &TrackFacts), at: usize) -> (bool, Option<InspectorAsk>) {
-        let id = Id::new(("eventfull-inspector", self.lane));
+        let id = Id::unique(("eventfull-inspector", self.lane));
         let title = format!("{} – inspector", facts.display);
         let c = &shown.theme.colors;
         let sizes = &shown.theme.sizes;
@@ -152,7 +152,10 @@ impl Window {
             .default_pos(place.min)
             .default_size(place.size())
             .min_size(SIZE_MIN_PX)
-            .show(ctx, |ui| self.body(ui, (shown, facts)))
+            .show(ctx, |ui| {
+                crate::theme::compact(ui);
+                self.body(ui, (shown, facts))
+            })
             .and_then(|r| r.inner)
             .unwrap_or((true, None))
     }
@@ -246,7 +249,7 @@ fn is_clicked(ui: &Ui) -> bool {
 
 /// The line of `s` in the rail of the window drawn in `ui`.
 fn rail_id(ui: &Ui, s: Section) -> Id {
-    ui.id().with(("inspector-rail", s))
+    ui.scope_id().with(("inspector-rail", s))
 }
 
 /// Where the `at`th window opens on `screen`: each a step further than the one before, inside the screen where the least
@@ -356,7 +359,7 @@ fn rail_ui(
         y = row.max.y;
         let resp = ui.interact(row, id(s), Sense::click());
         let fact = section.fact(cx).unwrap_or_else(|| DASH.to_owned());
-        resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, s == on, format!("{}: {fact}", s.name())));
+        resp.widget_info(|| WidgetInfo::selected(Role::Button, true, s == on, format!("{}: {fact}", s.name())));
         if s == on {
             ui.painter().rect_filled(row, 0.0, c.raised);
             ui.painter().rect_filled(row.with_max_x(row.min.x + RAIL_BAR_PX), 0.0, c.accent);

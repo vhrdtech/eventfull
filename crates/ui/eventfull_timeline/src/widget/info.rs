@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use egui::{CursorIcon, Pos2, Rect, RichText, Sense, Ui, WidgetInfo, WidgetType, vec2};
+use egui::{CursorIcon, Pos2, Rect, RichText, Role, Sense, Ui, WidgetInfo, vec2};
 use eventfull_store::{LaneTrack, Tracks};
 use eventfull_view::colour::LaneHue;
 use eventfull_view::inspect::overview::Overview;
@@ -108,9 +108,9 @@ impl InfoWindows {
         };
         let mut asked = Asked::default();
         for (lane, r) in buttons {
-            let resp = ui.interact(*r, ui.id().with(lane.key("eventfull-lane-info")), Sense::click());
+            let resp = ui.interact(*r, ui.scope_id().with(lane.key("eventfull-lane-info")), Sense::click());
             let name = title(lane).unwrap_or_default();
-            resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("info on {name}")));
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("info on {name}")));
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
@@ -149,47 +149,50 @@ impl InfoWindows {
             };
             let mut keep = true;
             let window = Window::new(name.as_str())
-                .id(ui.id().with(lane.key("eventfull-lane-info-window")))
+                .id(ui.scope_id().with(lane.key("eventfull-lane-info-window")))
                 .default_pos(at)
                 .open(&mut keep)
                 .default_width(PICTURE_PX.0)
                 .resizable(false)
                 .collapsible(false)
                 .scroll([false, true])
-                .show(ui.ctx(), |ui| match lane {
-                    LaneId::Track(track) => {
-                        ui.set_width(PICTURE_PX.0);
-                        let Some(facts) = tracks.get(*track) else { return };
-                        match self
-                            .readers
-                            .entry(*track)
-                            .or_default()
-                            .get(ui.ctx(), (*track, Again::Changes), &shown.from, PICTURE_PX)
-                        {
-                            Reading::Ready(info) => {
-                                let note = shown.notes.and_then(|n| n(facts));
-                                let of = Of {
-                                    track: *track,
-                                    shape: tracks.stored(*track).map_or(facts.kind, |f| f.kind),
-                                    origin: &facts.origin,
-                                    hue: (shown.colour)(*track),
-                                    waits: (shown.waits)(*track),
-                                    kept: &self.kept,
-                                    place: Place::Window,
-                                };
-                                if let Some(section) = info_card::show(ui, theme, &of, info, note.as_ref()) {
-                                    asked.inspect = Some((*track, section));
+                .show(ui.ctx(), |ui| {
+                    crate::theme::compact(ui);
+                    match lane {
+                        LaneId::Track(track) => {
+                            ui.set_width(PICTURE_PX.0);
+                            let Some(facts) = tracks.get(*track) else { return };
+                            match self
+                                .readers
+                                .entry(*track)
+                                .or_default()
+                                .get(ui.ctx(), (*track, Again::Changes), &shown.from, PICTURE_PX)
+                            {
+                                Reading::Ready(info) => {
+                                    let note = shown.notes.and_then(|n| n(facts));
+                                    let of = Of {
+                                        track: *track,
+                                        shape: tracks.stored(*track).map_or(facts.kind, |f| f.kind),
+                                        origin: &facts.origin,
+                                        hue: (shown.colour)(*track),
+                                        waits: (shown.waits)(*track),
+                                        kept: &self.kept,
+                                        place: Place::Window,
+                                    };
+                                    if let Some(section) = info_card::show(ui, theme, &of, info, note.as_ref()) {
+                                        asked.inspect = Some((*track, section));
+                                    }
                                 }
+                                Reading::Failed(e) => _ = ui.label(RichText::new(format!("Not read: {e}")).color(theme.colors.error)),
+                                Reading::Waiting => _ = ui.label(RichText::new("Reading…").color(theme.colors.ink3)),
                             }
-                            Reading::Failed(e) => _ = ui.label(RichText::new(format!("Not read: {e}")).color(theme.colors.error)),
-                            Reading::Waiting => _ = ui.label(RichText::new("Reading…").color(theme.colors.ink3)),
                         }
-                    }
-                    LaneId::View(id) => {
-                        if let Some(m) = measured(id) {
-                            view_body(ui, theme, (m, tracks));
+                        LaneId::View(id) => {
+                            if let Some(m) = measured(id) {
+                                view_body(ui, theme, (m, tracks));
+                            }
+                            (shown.tip)(id, ui);
                         }
-                        (shown.tip)(id, ui);
                     }
                 });
             if let Some(window) = window {

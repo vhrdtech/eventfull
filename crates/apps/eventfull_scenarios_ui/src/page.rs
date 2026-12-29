@@ -223,8 +223,8 @@ impl ScenariosPage {
             for s in Size::ALL {
                 changed |= ui.radio_value(&mut self.options.size, s, s.as_str()).changed();
             }
-            ui.label("seed");
-            changed |= ui.add(egui::DragValue::new(&mut self.options.seed)).changed();
+            let label = ui.label("seed");
+            changed |= ui.add(egui::DragValue::new(&mut self.options.seed)).labelled_by(label.id).changed();
         });
         changed
     }
@@ -344,9 +344,9 @@ fn steps_list(ui: &mut Ui, r: &Running, theme: &Theme) {
         let (mark, color, time) = match state {
             StepState::Waiting => ("○", theme.colors.ink2, String::new()),
             StepState::Running => ("▶", theme.colors.ink, String::new()),
-            StepState::Done(run) if run.passed() => ("✓", theme.colors.ink, format!("{:.1} ms", run.wall.as_secs_f64() * 1e3)),
-            StepState::Done(run) => ("✗", theme.colors.error, format!("{:.1} ms", run.wall.as_secs_f64() * 1e3)),
-            StepState::Failed(_) => ("✗", theme.colors.error, "failed".to_owned()),
+            StepState::Done(run) if run.passed() => ("✔", theme.colors.ink, format!("{:.1} ms", run.wall.as_secs_f64() * 1e3)),
+            StepState::Done(run) => ("✖", theme.colors.error, format!("{:.1} ms", run.wall.as_secs_f64() * 1e3)),
+            StepState::Failed(_) => ("✖", theme.colors.error, "failed".to_owned()),
         };
         let line = ui.label(RichText::new(format!("{mark} {:<10} {time}", info.name)).monospace().color(color));
         let hover = match state {

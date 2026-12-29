@@ -1,8 +1,6 @@
 //! The frame view as a widget: its zoom and pan (TL-168) and fullscreen (IX-24).
 
-use egui::{
-    Area, Context, CursorIcon, Id, Order, PointerButton, Rect, Sense, Ui, UiBuilder, ViewportCommand, WidgetInfo, WidgetType, vec2,
-};
+use egui::{Area, Context, CursorIcon, Id, Order, PointerButton, Rect, Role, Sense, Ui, UiBuilder, ViewportCommand, WidgetInfo, vec2};
 use eventfull_timeline::input;
 use eventfull_timeline::theme::Theme;
 use eventfull_view::ViewState;
@@ -33,7 +31,7 @@ const EXIT_PAD_PX: f32 = 8.0;
 /// Fullscreen covers the host's window above everything else in it and asks the window system for a fullscreen window;
 /// leaving gives the window back as it was. The zoom is the view's own and stays through both.
 pub fn show_frame_view(ui: &mut Ui, rect: Rect, theme: &Theme, pictures: &mut GpuPictures, view: &mut FrameView, state: &mut ViewState) {
-    let id = ui.id().with("eventfull-viewer");
+    let id = ui.scope_id().with("eventfull-viewer");
     let full = state.viewer_fullscreen();
     follow_window(ui.ctx(), id, full);
     if !full {
@@ -76,7 +74,7 @@ fn follow_window(ctx: &Context, id: Id, full: bool) {
 /// The picture in `rect` with the wheel, drags and the double-click over it.
 fn body(ui: &mut Ui, id: Id, rect: Rect, theme: &Theme, pictures: &mut GpuPictures, view: &mut FrameView) {
     let response = ui.interact(rect, id.with("picture"), Sense::click_and_drag());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, VIEWER_LABEL));
+    response.widget_info(|| WidgetInfo::labeled(Role::Image, true, VIEWER_LABEL));
     let size = view.shown().map(|s| [s.picture.width(), s.picture.height()]);
     if let Some(size) = size {
         let area = [f64::from(rect.width()), f64::from(rect.height())];

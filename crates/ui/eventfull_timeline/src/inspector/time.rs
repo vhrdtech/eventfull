@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use egui::{Rect, Sense, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, pos2, vec2};
+use egui::{Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use eventfull_time::{Tick, TickSpan};
 use eventfull_view::group_digits;
 use eventfull_view::holes::HoleKind;
@@ -270,8 +270,8 @@ fn strip_ui(ui: &Ui, cx: &SectionCx<'_>, (strip, at): (&Strip, usize), (along, r
             Some(kind) => hole_ui(&painter, theme, kind, along.rect(mark.span, (r.min.y, r.max.y))),
         }
     }
-    let response = ui.interact(r, ui.id().with(("inspector-strip", at)), Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("{}: {}", strip.name(), strip.covers)));
+    let response = ui.interact(r, ui.scope_id().with(("inspector-strip", at)), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{}: {}", strip.name(), strip.covers)));
     if shows_focus(&response) {
         painter.rect_stroke(r, 0.0, Stroke::new(theme.sizes.hairline_px, c.ink2), StrokeKind::Inside);
     }

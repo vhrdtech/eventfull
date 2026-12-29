@@ -55,6 +55,7 @@ impl ValueCard<'_> {
             .constrain_to(ctx.content_rect())
             .show(ctx, |ui| {
                 frame(theme).shadow(ui.style().visuals.popup_shadow).show(ui, |ui| {
+                    crate::theme::compact(ui);
                     Quick::show(ui, theme, |card| {
                         let key = self.key.map(|KeyValue { value, unit, tone }| (with_unit(value, unit), tone));
                         card.title(self.title, key, |_, _| {});

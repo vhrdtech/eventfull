@@ -201,7 +201,7 @@ impl Timeline {
             }
         }
         Some(Thing {
-            id: Id::new(("eventfull-thing-light", light.track, light.group)),
+            id: Id::unique(("eventfull-thing-light", light.track, light.group)),
             near: Near::Head(area_of(light.rect)),
             card,
         })
@@ -245,7 +245,7 @@ impl Timeline {
             (HeadIcon::Fold, "folds the group")
         };
         Some(Thing {
-            id: Id::new(("eventfull-thing-group", &g.key)),
+            id: Id::unique(("eventfull-thing-group", &g.key)),
             near: Near::Head(area_of(shown)),
             card: ThingCard {
                 lead: Lead::Icon(icon, theme.colors.ink3),
@@ -281,7 +281,7 @@ impl Timeline {
         }
         let first = tracks.first().map(|t| self.lane_name(&LaneId::Track(*t))).unwrap_or_default();
         Some(Thing {
-            id: Id::new(("eventfull-thing-strip", key, place)),
+            id: Id::unique(("eventfull-thing-strip", key, place)),
             near: Near::Lane(area_of(rect)),
             card: ThingCard {
                 title: label.to_owned(),

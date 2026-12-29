@@ -257,12 +257,12 @@ fn the_selection_s_menu_shows_a_host_entry_in_its_submenu() {
     })));
     right_click(&mut h, at(rect, 0.45, 0.5));
     assert!(h.query_by_label("Bursts").is_none(), "inside its submenu until it opens");
-    h.get_by_label("Analyse span ⏵").click();
+    h.get_by_label("Analyse span").click();
     h.run_steps(2);
     h.get_by_label("Bursts").click();
     h.run_steps(2);
     assert_eq!(h.state().selection_actions, ["Bursts"]);
-    assert!(h.query_by_label("Analyse span ⏵").is_none(), "a choice closes the menu");
+    assert!(h.query_by_label("Analyse span").is_none(), "a choice closes the menu");
 }
 
 /// TL-207: a tool button says what a drag draws, its key in a place of its own.

@@ -182,7 +182,7 @@ pub(crate) fn mark(track: TrackId, ui: &mut egui::Ui) {
     let ink = ui.visuals().text_color();
     ui.painter().line_segment([r.left_center(), r.right_center()], egui::Stroke::new(2.0, ink));
     let label = format!("mark of {}", track.0);
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, &label));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, &label));
     resp.on_hover_text("no pass writes it");
 }
 
@@ -255,7 +255,7 @@ fn a_hosts_widgets_on_a_head_stay_clear_of_its_buttons_and_name() {
 /// A host's control too wide to stand beside a name.
 fn wide(track: TrackId, ui: &mut egui::Ui) {
     let (_, resp) = ui.allocate_exact_size(egui::vec2(60.0, 12.0), egui::Sense::hover());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, format!("control of {}", track.0)));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, format!("control of {}", track.0)));
 }
 
 /// The lane's name keeps its place and its room beside a host's control: the control goes to the line under the name,

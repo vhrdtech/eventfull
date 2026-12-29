@@ -81,7 +81,7 @@ pub(crate) fn image(h: &mut Harness<'_, State>) -> ColorImage {
 
 /// How far the pixel at (`x`, `y`) points from the middle is from the view's background: the light's alpha there.
 pub(crate) fn light(img: &ColorImage, theme: &Theme, (x, y): (f32, f32)) -> i32 {
-    let ppp = img.size[0] as f32 / SIZE[0];
+    let ppp = img.width() as f32 / SIZE[0];
     let at = |v: f32, size: f32| ((v + size / 2.0) * ppp) as usize;
     let far = |a: Color32, b: Color32| (0..3).map(|k| (i32::from(a[k]) - i32::from(b[k])).abs()).sum();
     far(img[(at(x, SIZE[0]), at(y, SIZE[1]))], theme.colors.bg)
@@ -186,9 +186,9 @@ fn a_still_view_draws_nothing_and_a_live_one_only_its_new_segments() {
     let mut whole = harness(path((0..2040).map(sample)), (Mode::Dark, 1.0), None);
     let whole = image(&mut whole);
     let off = grown
-        .pixels
+        .pixels()
         .iter()
-        .zip(&whole.pixels)
+        .zip(whole.pixels())
         .filter(|(a, b)| (0..3).any(|k| a[k].abs_diff(b[k]) > 8))
         .count();
     assert!(off < 60, "grown frame by frame as drawn at once: {off} pixels differ");
@@ -255,7 +255,7 @@ fn glass_rounds_shades_and_spreads_and_costs_nothing_while_still() {
         let glass = image(&mut h);
         assert_eq!(h.state().stats(), before, "the light is kept, only its spread is new");
         h.run_steps(5);
-        assert_eq!(image(&mut h).pixels, glass.pixels, "no flicker");
+        assert_eq!(image(&mut h).pixels(), glass.pixels(), "no flicker");
         assert_eq!(h.state().stats(), before, "a still view");
         let screen = h.state().xy.screen_theme(&Theme::of(Mode::Dark), true);
         let at = |img: &ColorImage, x: f32, y: f32| img[((x * ppp) as usize, (y * ppp) as usize)];
@@ -308,9 +308,9 @@ fn a_p7_trace_turns_from_blue_to_yellow_green_as_it_ages() {
         assert!(old < -20, "yellow-green: {old} ({mode:?})");
         assert!(new > old + 40, "bluer by the beam: {new} over {old} ({mode:?})");
         assert_eq!(light(&img, &screen, (0.0, -60.0)), 0, "a dark screen ({mode:?})");
-        pixels.push(img.pixels);
+        pixels.push(img);
     }
-    let differ = pixels[0].iter().zip(&pixels[1]).filter(|(a, b)| a != b).count();
+    let differ = pixels[0].pixels().iter().zip(pixels[1].pixels()).filter(|(a, b)| a != b).count();
     // the buttons and menus follow the theme, along the top
     assert!(differ < 40 * SIZE[0] as usize, "{differ} pixels differ between the themes");
 }

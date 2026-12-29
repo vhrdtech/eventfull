@@ -220,14 +220,9 @@ fn a_fit_over_the_selected_tail_finds_the_exponent_and_draws_it() {
     h.run_steps(2);
     let fit = h.state().histogram.fit().expect("a fit");
     assert!((fit.alpha - ALPHA).abs() < 3.0 * fit.sigma + 0.02, "{fit:?}");
-    // egui draws one sign for every character no font has
-    let drawn = |c: char, font: egui::FontId| {
-        let galley = h.ctx.fonts_mut(|f| f.layout_no_wrap(c.to_string(), font, egui::Color32::BLACK));
-        galley.rows[0].glyphs[0].uv_rect
-    };
     let theme = Theme::of(Mode::Light);
     for font in [theme.tick_font(), theme.caption_font()] {
-        assert_ne!(drawn('\u{207b}', font.clone()), drawn('\u{10fffd}', font), "the fonts have the raised minus");
+        assert!(h.ctx.fonts_mut(|f| f.has_glyph(&font, '\u{207b}')), "the fonts have the raised minus");
     }
     let plot = h.state().last.as_ref().and_then(|r| r.plot.clone()).expect("a plot");
     assert!(!plot.fit.is_empty(), "the curve is drawn");
@@ -238,6 +233,7 @@ fn a_fit_over_the_selected_tail_finds_the_exponent_and_draws_it() {
 fn wheel(h: &mut Harness<'_, State>, at: Pos2, modifiers: Modifiers) {
     h.event(Event::PointerMoved(at));
     h.event(Event::MouseWheel {
+        source: egui::MouseWheelSource::Unknown,
         unit: egui::MouseWheelUnit::Point,
         delta: vec2(0.0, 100.0),
         phase: egui::TouchPhase::Move,

@@ -10,7 +10,7 @@ use eventfull_timeline::widget::Timeline;
 use eventfull_view::time_text::clock_time;
 
 use crate::hover::{at_along, marks as groups, popup};
-use crate::widget::{harness_of, settle, state_of, until};
+use crate::widget::{card_up, harness_of, settle, state_of};
 
 /// The window's span, s, from tick 0 of the view's clock.
 const WINDOW_S: f64 = 2.0;
@@ -68,7 +68,7 @@ fn a_mapped_group_names_the_item_at_the_pointer() {
     for share in [0.2, 0.5, 0.9] {
         let at = at_along(&h, track, a + (b - a) * share);
         h.hover_at(at);
-        until(&mut h, "the card up", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
+        card_up(&mut h);
         h.run_steps(20);
         assert!(popup(&h).is_some());
         let t = h.state().timeline.as_ref().expect("timeline");

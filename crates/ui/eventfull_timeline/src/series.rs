@@ -10,7 +10,7 @@
 //! painted in the lane's head ([paint_value_axis]) and is its control there ([value_axis_control]): linear or log,
 //! fitted to the window or to the whole track.
 
-use egui::{Align2, Color32, CornerRadius, Id, Painter, Rect, Response, Sense, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, vec2};
+use egui::{Align2, Color32, CornerRadius, Id, Painter, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, vec2};
 use eventfull_view::Orientation;
 use eventfull_view::absence::Absence;
 use eventfull_view::colour::Axis;
@@ -459,7 +459,7 @@ pub fn value_axis_control(
     drawn: &SeriesLane,
 ) -> (Option<ValueAxisChange>, Response) {
     let r = ui.interact(head, id, Sense::click());
-    r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("{name} value axis")));
+    r.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{name} value axis")));
     let mut change = None;
     if r.double_clicked() {
         state.autoscale(drawn);
@@ -474,6 +474,7 @@ pub fn value_axis_control(
         change = Some(ValueAxisChange::Scale(state.scale));
     }
     r.context_menu(|ui| {
+        crate::theme::compact(ui);
         for scale in [ValueScale::Linear, ValueScale::Log] {
             let text = match scale {
                 ValueScale::Log => "Log (L)",

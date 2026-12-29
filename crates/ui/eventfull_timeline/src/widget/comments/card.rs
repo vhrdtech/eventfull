@@ -63,11 +63,12 @@ impl Commenting {
         if let Some(t) = &focused {
             let can = hand.writer.is_some();
             let mut composed = None;
-            egui::Area::new(ui.id().with("eventfull-comment-card"))
+            egui::Area::new(ui.scope_id().with("eventfull-comment-card"))
                 .fixed_pos(card_at)
                 .order(egui::Order::Foreground)
                 .show(ui.ctx(), |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        crate::theme::compact(ui);
                         ui.set_width(CARD_PX);
                         action = self.thread_card(ui, s, t, &mut hand);
                         if reply_open {
@@ -87,7 +88,7 @@ impl Commenting {
         if self.view.draft().is_some() && !self.reply_open(focused.as_ref()) {
             let can_post = hand.writer.is_some();
             let mut composed = None;
-            egui::Area::new(ui.id().with("eventfull-comment-composer"))
+            egui::Area::new(ui.scope_id().with("eventfull-comment-composer"))
                 .fixed_pos(if focused.is_some() {
                     card_at + vec2(outer + CARD_GAP_PX, 0.0)
                 } else {
@@ -96,6 +97,7 @@ impl Commenting {
                 .order(egui::Order::Foreground)
                 .show(ui.ctx(), |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        crate::theme::compact(ui);
                         ui.set_width(CARD_PX);
                         composed = self.composer(ui, s, can_post);
                     });
@@ -288,7 +290,7 @@ impl Commenting {
                 ui.label(RichText::new(note).font(theme.ui_font()).weak());
             }
         }
-        let id = ui.id().with("eventfull-comment-text");
+        let id = ui.scope_id().with("eventfull-comment-text");
         // the text typed in takes the key whichever timeline is active; with no text field in use, the active one does
         let typing = ui.memory(|m| m.focused());
         let post_key = typing.map_or(s.keys, |f| f == id) && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
@@ -297,8 +299,8 @@ impl Commenting {
             .id(id)
             .desired_rows(TEXT_ROWS)
             .desired_width(f32::INFINITY)
-            .hint_text("Comment; #tag adds a tag")
-            .show(ui);
+            .hint_text("Comment; #tag adds a tag");
+        let edit = crate::theme::field(ui, |ui| edit.show(ui));
         if focus {
             edit.response.request_focus();
         }

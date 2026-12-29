@@ -1,6 +1,6 @@
 //! What the figures of the Contents section are drawn with: places, bars, axes and lines.
 
-use egui::{Align2, Color32, FontId, Mesh, Painter, Pos2, Rangef, Rect, Sense, Shape, Stroke, Ui, Vec2, WidgetInfo, WidgetType, pos2};
+use egui::{Align2, Color32, FontId, Mesh, Painter, Pos2, Rangef, Rect, Role, Sense, Shape, Stroke, Ui, Vec2, WidgetInfo, pos2};
 use eventfull_view::heatmap::AxisTick;
 use eventfull_view::inspect::contents::TimeSpan;
 
@@ -43,7 +43,7 @@ impl Ink<'_> {
 /// Takes `size` for a figure that `says` what it shows to assistive technology. None where it is out of sight.
 pub(super) fn figure(ui: &mut Ui, size: Vec2, says: &str) -> Option<(Painter, Rect)> {
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, says));
+    response.widget_info(|| WidgetInfo::labeled(Role::Image, true, says));
     ui.is_rect_visible(rect).then(|| (ui.painter().clone(), rect))
 }
 

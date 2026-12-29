@@ -166,6 +166,7 @@ pub(super) fn card(ui: &Ui, theme: &Theme, response: &Response, (at, lines): (Po
     let mut tip = Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), response.id.with("small-lane-card"), about);
     tip.popup = tip.popup.gap(CARD_GAP_PX).frame(card::frame(theme));
     tip.show(|ui| {
+        crate::theme::compact(ui);
         for (i, line) in lines.iter().enumerate() {
             let ink: Color32 = if i == 0 { theme.colors.ink } else { theme.colors.ink2 };
             let text = RichText::new(line).font(theme.ui_font()).color(ink);
