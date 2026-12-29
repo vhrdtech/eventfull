@@ -479,6 +479,7 @@ eventfull_reader_module = { layer = "modules", wasm = true, desc = "The author's
     "eventfull_time",
 ] }
 eventfull_step_module = { layer = "modules", wasm = true, desc = "The author's kit for step modules of eventfull: a step as one async function that takes rows, gives rows and says how far it is", deps = [
+    "eventfull_curve",
     "eventfull_module_api",
     "eventfull_module_kit",
     "eventfull_step_api",

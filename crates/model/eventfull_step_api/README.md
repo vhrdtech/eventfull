@@ -9,7 +9,8 @@ bands. The same contract serves a step built into the app and one in a program o
   draws in the plot. `Steps::of` reads them from a shape and checks them.
 - `Plan`: which tables come out, said before anything runs. The `Relation` of each column to the input says whether it
   replaces a column, is taken from it or lies over it. The app draws by that; a module never draws.
-- `Findings`: bands with errors, marks, figures such as a ratio of areas, limits of what did not show, and notes.
+- `Findings`: bands with errors, marks, figures such as a ratio of areas, limits of what did not show, and notes. Pairs of
+  bands of one fit say how their errors correlate.
 - `JobCheck`: follows a run on either side and names the first thing that is not due.
 - `CONTRACT`: the contract's id, wire version and time limits. The other limits are constants too.
 

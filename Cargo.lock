@@ -3630,6 +3630,7 @@ dependencies = [
 name = "eventfull_step_module"
 version = "0.132.0"
 dependencies = [
+ "eventfull_curve",
  "eventfull_module_api",
  "eventfull_module_kit",
  "eventfull_step_api",
@@ -3830,6 +3831,7 @@ dependencies = [
  "eventfull_time",
  "exact_units",
  "futures-lite",
+ "libm",
  "shrink_wrap",
  "tempfile",
  "tokio",

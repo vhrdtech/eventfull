@@ -1,12 +1,14 @@
 //! What a request, a plan and an answer must be, checked on both sides.
 
+use std::collections::BTreeSet;
+
 use eventfull_table_api::{
     Breach, ColumnAt, KindOwned, NAME_MAX, Places, ROWS_MAX, Role, TABLES_MAX, Tally, What, at_most, check_inputs, check_settings, require,
 };
 
 use crate::{
-    BANDS_MAX, FIGURES_MAX, FindingsOwned, LIMITS_MAX, MARKS_MAX, OutputColumnOwned, OutputOwned, PlanOwned, Relation, RequestOwned, Rows,
-    StepInfoOwned,
+    BAND_PAIRS_MAX, BANDS_MAX, BandPair, FIGURES_MAX, FindingsOwned, LIMITS_MAX, MARKS_MAX, OutputColumnOwned, OutputOwned, PlanOwned,
+    Relation, RequestOwned, Rows, StepInfoOwned,
 };
 
 impl RequestOwned {
@@ -120,6 +122,7 @@ impl FindingsOwned {
         for band in &self.bands {
             band.check(&mut tally, |at| is_number(request, at))?;
         }
+        check_pairs(&self.band_pairs, self.bands.len())?;
         for mark in &self.marks {
             mark.check(&mut tally, |at| is_number(request, at))?;
         }
@@ -140,6 +143,23 @@ impl FindingsOwned {
         }
         tally.notes(&self.notes, places)
     }
+}
+
+/// Whether `pairs` are not too many, and each is of two of the `bands` bands, the smaller place first, is there once, and has right numbers.
+fn check_pairs(pairs: &[BandPair], bands: usize) -> Result<(), Breach> {
+    at_most(What::BandPair, pairs.len(), BAND_PAIRS_MAX)?;
+    let mut seen = BTreeSet::new();
+    for pair in pairs {
+        require(pair.one < pair.other, Breach::PairOrder)?;
+        // the place of `one` is smaller
+        require(usize::from(pair.other) < bands, Breach::NoPlace(What::BandPair))?;
+        require(seen.insert((pair.one, pair.other)), Breach::Twice(What::BandPair))?;
+        let numbers = [pair.area_correlation, pair.height_correlation];
+        // a NaN lies in no range
+        let right = numbers.into_iter().flatten().all(|correlation| (-1.0..=1.0).contains(&correlation));
+        require(right, Breach::Number(What::BandPair))?;
+    }
+    Ok(())
 }
 
 /// All, in ppm: no limit is that sure.

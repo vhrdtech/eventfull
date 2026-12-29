@@ -51,6 +51,7 @@ eventfull_table_client = { workspace = true }
 eventfull_table_host = { workspace = true }
 eventfull_table_testkit = { workspace = true }
 futures-lite = { workspace = true }
+libm = { workspace = true }
 tempfile = { workspace = true }
 # a process that the test starts itself
 tokio = { workspace = true, features = ["io-util", "process", "rt", "sync"] }

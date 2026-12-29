@@ -117,6 +117,7 @@ impl Step for Floor {
             let measure = Measure { value: floor, error: None };
             Ok(FindingsOwned {
                 bands: vec![],
+                band_pairs: vec![],
                 marks: vec![MarkOwned {
                     across: ColumnAt { table: 0, column: 0 },
                     name: "Floor".to_owned(),

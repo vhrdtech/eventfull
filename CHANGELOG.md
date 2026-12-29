@@ -15,6 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `Fit::area_correlation` and `Fit::height_correlation`: how the errors of two bands of a fit go together (DATA-8).
+- `band_pairs` in `eventfull_step_module` hands the correlations of a fit of `eventfull_curve` to the findings (DATA-9).
 - `serve_readers_over` in `eventfull_table_program` serves readers over any two streams, without arguments, signals or sockets (MOD-28).
 - `eventfull_module::serve_over` and `served::parts` do that for a module of any contract (MOD-28).
 - `ReaderProgram::over` takes a process of the app's own program that the app started and confined itself (MOD-28).
@@ -397,6 +398,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** `Findings` of a step has `band_pairs`: how the errors of two bands of one fit correlate (DATA-9).
 - **Breaking:** `Opening::read` of `eventfull_table_host` takes a `WantedOwned`, parts and recordings, instead of the parts (DATA-10).
 - **Breaking:** `Reading::run` takes a `RecordingSink` after the rows: `&mut NoRecordings` for tables only (DATA-10).
 - **Breaking:** `Progress` of `eventfull_table_host` gains `items_out`: a literal must name it (DATA-10).

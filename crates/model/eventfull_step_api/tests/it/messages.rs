@@ -1,15 +1,16 @@
 //! Requests, plans and findings that are wrong, each in one way.
 
-use eventfull_module_api::GroupValueOwned;
+use eventfull_module_api::{GroupValueOwned, MESSAGE_MAX};
 use eventfull_step_api::{
-    BANDS_MAX, FIGURES_MAX, FigureOwned, FindingsOwned, LIMITS_MAX, LimitOwned, MARKS_MAX, OutputColumnOwned, OutputOwned, PlanOwned,
-    Relation, RequestOwned, Rows,
+    BAND_PAIRS_MAX, BANDS_MAX, BandPair, FIGURES_MAX, FigureOwned, FindingsOwned, LIMITS_MAX, LimitOwned, MARKS_MAX, OutputColumnOwned,
+    OutputOwned, PlanOwned, Relation, RequestOwned, Rows,
 };
 use eventfull_table_api::{
     BandOwned, Breach, ColumnAt, ConditionOwned, ConditionValueOwned, KindOwned, MarkAt, MarkOwned, Measure, NoteLevel, NoteOwned, Place,
     ROWS_MAX, Region, Role, Stored, What,
 };
 use exact_units::Ppm;
+use shrink_wrap::prelude::*;
 
 use crate::baseline::{Baseline, output};
 use crate::host::{Curve, numbers};
@@ -92,6 +93,15 @@ fn a_relation_needs_rows_it_can_be_drawn_over() {
     assert_eq!(planned(same, twice).check(&request()), Err(Breach::Twice(What::Column)));
 }
 
+fn pair(one: u16, other: u16) -> BandPair {
+    BandPair {
+        one,
+        other,
+        area_correlation: Some(-0.6),
+        height_correlation: Some(-0.4),
+    }
+}
+
 fn found(change: impl FnOnce(&mut FindingsOwned)) -> Result<(), Breach> {
     let across = ColumnAt { table: 0, column: 0 };
     let one = Measure { value: 1.0, error: Some(0.1) };
@@ -117,7 +127,8 @@ fn found(change: impl FnOnce(&mut FindingsOwned)) -> Result<(), Breach> {
         number: one,
     };
     let mut findings = FindingsOwned {
-        bands: vec![band],
+        bands: vec![band.clone(), band.clone(), band],
+        band_pairs: vec![pair(0, 1), pair(0, 2)],
         marks: vec![mark],
         figures: vec![figure],
         limits: vec![LimitOwned {
@@ -146,7 +157,7 @@ fn findings_are_of_what_went_in() {
     assert_eq!(found(|f| f.marks[0].name.clear()), Err(Breach::Text(What::Mark)));
     let turned = MarkAt::Region(Region { from: 2.0, to: 1.0 });
     assert_eq!(found(|f| f.marks[0].at = turned), Err(Breach::Number(What::Mark)));
-    assert_eq!(found(|f| f.notes[0].place = Place::Band(1)), Err(Breach::NoPlace(What::Note)));
+    assert_eq!(found(|f| f.notes[0].place = Place::Band(3)), Err(Breach::NoPlace(What::Note)));
     assert_eq!(
         found(|f| f.notes[0].place = Place::Column(ColumnAt { table: 0, column: 1 })),
         Err(Breach::NoPlace(What::Note))
@@ -154,11 +165,50 @@ fn findings_are_of_what_went_in() {
 }
 
 #[test]
+fn a_pair_is_two_bands_that_are_there_named_once() {
+    assert_eq!(found(|f| f.band_pairs.clear()), Ok(()), "nothing is known");
+    assert_eq!(found(|f| f.band_pairs[1] = pair(1, 2)), Ok(()));
+    let order = Err(Breach::PairOrder);
+    assert_eq!(found(|f| f.band_pairs[0] = pair(1, 0)), order);
+    assert_eq!(found(|f| f.band_pairs[0] = pair(1, 1)), order, "a band with itself");
+    assert_eq!(found(|f| f.band_pairs[0] = pair(0, 3)), Err(Breach::NoPlace(What::BandPair)));
+    assert_eq!(found(|f| f.band_pairs[0] = pair(3, 4)), Err(Breach::NoPlace(What::BandPair)));
+    assert_eq!(found(|f| f.band_pairs.push(pair(0, 1))), Err(Breach::Twice(What::BandPair)));
+    assert_eq!(Breach::PairOrder.to_string(), "a pair of bands names one band twice, or the greater place first");
+}
+
+#[test]
+fn a_correlation_lies_between_minus_one_and_one() {
+    for right in [None, Some(-1.0), Some(0.0), Some(1.0)] {
+        assert_eq!(found(|f| f.band_pairs[1].area_correlation = right), Ok(()), "{right:?}");
+        assert_eq!(found(|f| f.band_pairs[1].height_correlation = right), Ok(()), "{right:?}");
+    }
+    let number = Err(Breach::Number(What::BandPair));
+    for wrong in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1.0 + f64::EPSILON, -1.0 - f64::EPSILON] {
+        assert_eq!(found(|f| f.band_pairs[1].area_correlation = Some(wrong)), number, "{wrong}");
+        assert_eq!(found(|f| f.band_pairs[1].height_correlation = Some(wrong)), number, "{wrong}");
+    }
+}
+
+/// The limit leaves room for every pair of each fit, and for all else in one message.
+#[test]
+fn the_most_pairs_are_those_of_full_fits_and_fit_a_message() {
+    let in_fit = eventfull_curve::BANDS_MAX;
+    assert!(BANDS_MAX / in_fit * (in_fit * (in_fit - 1) / 2) <= BAND_PAIRS_MAX);
+    let findings = FindingsOwned {
+        band_pairs: vec![pair(1022, 1023); BAND_PAIRS_MAX],
+        ..FindingsOwned::default()
+    };
+    let sent = findings.to_ww_bytes_owned().unwrap();
+    assert!(sent.len() < MESSAGE_MAX / 4, "{} bytes", sent.len());
+}
+
+#[test]
 fn a_figure_has_a_name_and_is_about_what_is_there() {
     assert_eq!(found(|f| f.figures[0].unit.clear()), Ok(()), "a ratio has no unit");
     assert_eq!(found(|f| f.figures[0].name.clear()), Err(Breach::Text(What::Figure)));
     assert_eq!(found(|f| f.figures[0].unit = "\n".to_owned()), Err(Breach::Text(What::Unit)));
-    assert_eq!(found(|f| f.figures[0].place = Place::Band(1)), Err(Breach::NoPlace(What::Figure)));
+    assert_eq!(found(|f| f.figures[0].place = Place::Band(3)), Err(Breach::NoPlace(What::Figure)));
     assert_eq!(found(|f| f.figures[0].place = Place::Unknown(9)), Err(Breach::Newer(What::Figure)));
     assert_eq!(found(|f| f.figures[0].number.value = f64::INFINITY), Err(Breach::Number(What::Figure)));
 }
@@ -167,7 +217,7 @@ fn a_figure_has_a_name_and_is_about_what_is_there() {
 fn a_limit_is_a_number_with_a_confidence_that_is_not_all() {
     assert_eq!(found(|f| f.limits[0].name.clear()), Err(Breach::Text(What::Limit)));
     assert_eq!(found(|f| f.limits[0].unit.clear()), Ok(()));
-    assert_eq!(found(|f| f.limits[0].place = Place::Band(1)), Err(Breach::NoPlace(What::Limit)));
+    assert_eq!(found(|f| f.limits[0].place = Place::Band(3)), Err(Breach::NoPlace(What::Limit)));
     let number = Err(Breach::Number(What::Limit));
     assert_eq!(found(|f| f.limits[0].at_most = f64::NAN), number);
     for confidence in [0, 1_000_000, u32::MAX] {
@@ -183,6 +233,12 @@ fn the_number_of_findings_is_bounded() {
         max: BANDS_MAX as u64,
     };
     assert_eq!(found(|f| f.bands = vec![f.bands[0].clone(); BANDS_MAX + 1]), Err(bands));
+    let pairs = Breach::TooMany {
+        what: What::BandPair,
+        has: BAND_PAIRS_MAX as u64 + 1,
+        max: BAND_PAIRS_MAX as u64,
+    };
+    assert_eq!(found(|f| f.band_pairs = vec![pair(0, 1); BAND_PAIRS_MAX + 1]), Err(pairs));
     let marks = Breach::TooMany {
         what: What::Mark,
         has: MARKS_MAX as u64 + 1,

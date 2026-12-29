@@ -26,6 +26,8 @@ pub enum What {
     LeftOut,
     /// The bands of an answer or of a setting.
     Band,
+    /// The pairs of bands of an answer.
+    BandPair,
     /// The marks of an answer, or the places and regions of a setting.
     Mark,
     /// The figures of an answer.
@@ -79,6 +81,7 @@ impl fmt::Display for What {
             Self::Note => "notes",
             Self::LeftOut => "things left out",
             Self::Band => "bands",
+            Self::BandPair => "pairs of bands",
             Self::Mark => "marks",
             Self::Figure => "figures",
             Self::Limit => "limits",
@@ -127,6 +130,8 @@ pub enum Breach {
     NoPlace(What),
     /// It is not of the kind, the unit or the order it must have.
     Unfit(What),
+    /// A pair of bands names the greater place first, or one band twice.
+    PairOrder,
     /// It is of a kind that is newer than this version.
     Newer(What),
     /// A number is not finite, or lies outside its bounds.
@@ -158,6 +163,7 @@ impl fmt::Display for Breach {
             Self::Twice(what) => write!(f, "two of the {what} are the same"),
             Self::NoPlace(what) => write!(f, "one of the {what} is named and not there"),
             Self::Unfit(what) => write!(f, "one of the {what} does not go with the rest"),
+            Self::PairOrder => f.write_str("a pair of bands names one band twice, or the greater place first"),
             Self::Newer(what) => write!(f, "one of the {what} is of a kind this version does not know"),
             Self::Number(what) => write!(f, "a number of the {what} is not finite or outside its bounds"),
             Self::Cells { column } => write!(f, "the cells of column {} are not what was said", column.saturating_add(1)),

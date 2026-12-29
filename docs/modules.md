@@ -253,6 +253,12 @@ fn mean_around(values: &[f64], row: usize, half: usize) -> f64 {
 }
 ```
 
+A step ends with its **findings**: bands, marks, single figures, limits, and notes, each with its place. This step has none, so it gives the default. A step that fits bands gives each band with the error of every number. Bands of one fit are not independent: where two overlap, one is larger when the other is smaller. The app needs that for the error of a figure of both, such as the ratio of their areas. So fill `band_pairs` too:
+
+- For a fit by `eventfull_curve`, call `band_pairs(&fit, &places)` of the kit. `places` says where each band of the fit stands in `bands` of the findings.
+- For another fit, give the correlation of the areas and that of the heights, from -1 to 1. Name each pair once, the smaller place first.
+- Leave out a correlation you do not know. The app then knows that it is missing. A 0 says that the two errors have nothing to do with each other.
+
 ## Test it with the test kit
 
 Two lines test the whole contract. `check_steps` runs each step on a plain curve, on awkward ones, and on calls a host must not make. It cuts the rows in several ways, and expects the same bits each time. `check_steps_program` does the same with the built program, through its standard input and output.
@@ -1708,6 +1714,8 @@ The app refuses a module that goes past a limit. The main ones are these.
 | A name of a column, table, or condition | 255 bytes |
 | A sentence for the person | 1000 bytes |
 | A block of rows | 1 MiB, which the kit cuts for you |
+| Bands in the findings of a step | 1024 |
+| Pairs of bands in the findings of a step | 32,768 |
 | Items in a batch | 256 |
 | Samples in a batch | 65,536 |
 | What a pipeline puts out in one batch | 64 MiB |

@@ -6400,11 +6400,14 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
     each column replaces one of the input, is taken from it or lies over it. Bands and figures come with errors, and
     what did not show with a limit. A mask, a place or a band is a setting drawn in the plot. A module that breaks the
     contract is stopped with the first thing that is wrong.
+  - Findings say for pairs of bands of one fit how the errors of their areas and heights correlate, so an app takes the error of
+    a ratio after the step has ended. A pair that is not there is unknown, not 0.
   - An author writes a step as one async function that takes rows, gives rows and rests (`eventfull_step_module`). An app runs it
     by `Stepper`, in itself or as a program, with a limit on what comes out. `check_steps` is the test every module passes.
   - Open: the kept results of an app, the steps themselves.
   - Where: `eventfull_step_api/src/`, `eventfull_step_module/src/`, `eventfull_table_{host,client,program}/src/`.
-  - Tested: `eventfull_step_api/tests/it/` (the baseline and fit of `eventfull_curve`, a hostile module), `eventfull_table_trial/tests/it/`.
+  - Tested: `eventfull_step_api/tests/it/` (the baseline and fit of `eventfull_curve`, a hostile module), `eventfull_table_trial/tests/it/`
+    (`bands.rs`: a ratio of areas from the findings alone).
 - 🚧 **DATA-10 reader-contract**
   - The file of another program is read by a module that never opens it: it asks for bytes at an offset. It says which tables
     and grids there are and what it leaves out before any row is read. A file read over and over is stopped.

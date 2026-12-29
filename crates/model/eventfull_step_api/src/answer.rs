@@ -99,6 +99,9 @@ pub enum Next<'i> {
 pub struct Findings<'i> {
     /// Bands. At most [BANDS_MAX](crate::BANDS_MAX).
     pub bands: RefVec<'i, Band<'i>>,
+    /// How the errors of two bands of one fit go together. At most [BAND_PAIRS_MAX](crate::BAND_PAIRS_MAX), each pair of
+    /// bands once. Nothing is known of a pair that is not here, which is not the same as a correlation of 0.
+    pub band_pairs: RefVec<'i, BandPair>,
     /// Points and regions. At most [MARKS_MAX](crate::MARKS_MAX).
     pub marks: RefVec<'i, Mark<'i>>,
     /// Single numbers with a name. At most [FIGURES_MAX](crate::FIGURES_MAX).
@@ -107,6 +110,22 @@ pub struct Findings<'i> {
     pub limits: RefVec<'i, Limit<'i>>,
     /// What the person should know now. Their places count in the plan's tables and in [bands](Self::bands).
     pub notes: RefVec<'i, Note<'i>>,
+}
+
+/// How the errors of two bands of one fit go together.
+///
+/// An app that makes a figure of both bands later, such as a ratio of their areas, needs it for the error of that figure:
+/// a correlation times the errors of both numbers is their covariance.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq))]
+pub struct BandPair {
+    /// The place of one band in [bands](Findings::bands), the smaller of the two.
+    pub one: u16,
+    /// The place of the other band.
+    pub other: u16,
+    /// The correlation of their areas, -1 to 1. `None`: it is not known, as where one has no error.
+    pub area_correlation: Option<f64>,
+    /// The correlation of their heights, as that of their areas.
+    pub height_correlation: Option<f64>,
 }
 
 /// A single number with a name: the ratio of two areas, the period of a ripple, the share of a shape in a band.

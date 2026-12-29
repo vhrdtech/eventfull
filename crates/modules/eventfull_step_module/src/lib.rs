@@ -61,6 +61,7 @@
 
 mod job;
 mod module;
+mod pairs;
 mod step;
 
 /// Those of what a module says about itself.
@@ -72,6 +73,7 @@ pub use eventfull_table_api as tables;
 
 pub use eventfull_module_kit::{Group, JOBS_MAX, Refused, Result, Work, failed, read as settings, share, too_large, unfit, value};
 pub use module::Module;
+pub use pairs::band_pairs;
 pub use step::{Step, column, need};
 
 /// The desk of a running step: rows come in, rows go out.
