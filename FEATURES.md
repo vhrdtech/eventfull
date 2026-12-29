@@ -1781,6 +1781,21 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_core/src/{show,entry,slots,carry}.rs`, `eventfull_store/src/show.rs`, `check/replay.rs`.
   - Tested: `show_puts.rs` in `tests/it/` of both, with a child killed at each step of an import and a file cut at each block;
     `eventfull_store_ops` (`shows.rs`, `seeds-shows/`; fuzz target `show-ops`, `just fuzz-show-ops`).
+- 🚧 **CORE-262 compact-named-runs**
+  - An undo or a redo that needs a run whose bytes a compact removed can never be made again. It held up every older step of the
+    person before. Now it is stepped over, whatever kinds are asked for, and `UndoStep::stepped_over` names it.
+  - It is worked out from the entry: the calls that take it back, and which run each of them shows, hides, restores or names. An
+    entry of several runs, items and paths is stepped over whole. What waits on such an entry is lost with it: an older change of the
+    same, and an entry that needs an item, a path or a put as only the lost one leaves it.
+  - A step that still goes is offered: a cut of a removed run taken back, a withheld put of it withdrawn. An edit in force ends the
+    redo as before. Nothing is saved for it, so projects compacted by older builds, reopened ones and followers say the same.
+  - The answer is kept until the next entry. 10 000 steps in a row, all lost, take 21 to 38 ms once; asked again it takes 50 ns.
+  - Where: `eventfull_core/src/lost_steps.rs`. Tested: `eventfull_core/tests/it/lost_steps.rs`.
+- 🐛 **CORE-263 undo-held-up-by-what-changed-nothing**
+  - Two entries hold up every older undo of a person, and no compact is needed for it. An `Unpin` of what is not pinned changes nothing
+    and has no undo, yet the pin before it counts as changed since. A withheld put withdrawn while its run is hidden does not come
+    back by an undo: the put of a hidden run is refused.
+  - The random calls of `eventfull_core/tests/it/lost_steps.rs` leave both out.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

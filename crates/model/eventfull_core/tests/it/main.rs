@@ -7,6 +7,7 @@ mod entries;
 mod evolution;
 mod kept_clocks;
 mod layers;
+mod lost_steps;
 mod map_track;
 mod model;
 mod paths;

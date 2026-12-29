@@ -34,6 +34,7 @@ use crate::entry::{
 };
 use crate::ids::{ClockRef, ContentHash, RunId, TrackId};
 use crate::layers::Made;
+use crate::lost_steps::{KeptSteps, Way};
 use crate::paths::{EditPathsOwned, KnownPaths, PathFault, PathKey, PathValueOwned};
 use crate::project::{Limit, Missing, PutsRefusal, Refusal, UserRefusal};
 use crate::refs::{AbsorbedState, Contributed, Foreign, ReferenceState};
@@ -346,6 +347,8 @@ pub struct ProjectModel {
     unstated: usize,
     /// The entries applied whose inverse had no room there.
     unheld: BTreeSet<EntryRef>,
+    /// The next undos and redos asked for since the model last changed.
+    pub(crate) steps: KeptSteps,
 }
 
 /// The most bytes that what undoes the entries of a file takes beyond what the file says of them: 8 MiB.
@@ -412,6 +415,7 @@ impl ProjectModel {
             ahead: BTreeSet::new(),
             unstated: 0,
             unheld: BTreeSet::new(),
+            steps: KeptSteps::default(),
         }
     }
 
@@ -496,6 +500,7 @@ impl ProjectModel {
             self.wall = wall_before;
             self.actor = actor_before;
         })?;
+        self.steps.forget();
         if call.of().is_none() {
             for s in subjects(at, call, &inverse) {
                 self.owns(&s);
@@ -603,13 +608,13 @@ impl ProjectModel {
     /// The undo `actor` makes next: of its newest edit in force, in file order across every track. An edit is an
     /// entry with an inverse that is not an undo or a redo; a revert is one. None when it has no edit in force.
     pub fn undo_next(&self, actor: ActorId) -> Option<CallOwned> {
-        self.undo_step(actor, UndoKinds::NONE).map(|s| s.call)
+        self.step((actor, Way::Undo, UndoKinds::NONE)).map(|s| s.call.clone())
     }
 
     /// The redo `actor` makes next: of its newest undo in force made after its last edit in force. None when an edit
     /// of its own came after its undos, or it undid nothing.
     pub fn redo_next(&self, actor: ActorId) -> Option<CallOwned> {
-        self.redo_step(actor, UndoKinds::NONE).map(|s| s.call)
+        self.step((actor, Way::Redo, UndoKinds::NONE)).map(|s| s.call.clone())
     }
 
     /// The entries of `actor` in force, the newest first, in file order across every track.

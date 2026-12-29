@@ -4,11 +4,13 @@
 //! taken back whole or not at all.
 
 use crate::entry::EntryRef;
+use crate::lost_steps::{LostSteps, Way};
 use crate::model::ProjectModel;
 use crate::paths::{PathEditOwned, PathRoot};
 use crate::user::{ActorId, UserItemOwned, is_clip};
 use crate::{CallOwned, ItemEditOwned, Redo, Undo};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::vec::Vec;
 
 /// A kind of change a person may step over.
@@ -103,7 +105,8 @@ pub struct UndoStep {
     pub call: CallOwned,
     /// The entry whose change it takes back or brings back.
     pub edit: EntryRef,
-    /// The newer entries in force it steps over, the newest first: edits, and for a redo undos too.
+    /// The newer entries in force it steps over, the newest first: edits, and for a redo undos too. Those of the kinds
+    /// asked for, and those whose turn needs a run that a compact removed.
     pub stepped_over: Vec<EntryRef>,
 }
 
@@ -235,12 +238,36 @@ impl ProjectModel {
     }
 
     /// The undo `actor` makes next where entries of the kinds in `over` are stepped over: of its newest edit in force
-    /// that is not. With an empty list it is [Self::undo_next]. Whether it goes is asked by applying it: a later entry
-    /// that changed the same is named then ([Refusal::ChangedSince](crate::Refusal::ChangedSince)).
+    /// that is not. With an empty list it is [Self::undo_next].
+    ///
+    /// An undo that can never be made again, as a compact removed a run it needs, is stepped over whatever `over` is.
+    /// Whether another goes is asked by applying it: a later entry that changed the same is named then
+    /// ([Refusal::ChangedSince](crate::Refusal::ChangedSince)).
     pub fn undo_step(&self, actor: ActorId, over: UndoKinds) -> Option<UndoStep> {
+        self.step((actor, Way::Undo, over)).as_deref().cloned()
+    }
+
+    /// The redo `actor` makes next where entries of the kinds in `over` are stepped over: of its newest undo in force
+    /// that is not, made after its last edit in force that is not. With an empty list it is [Self::redo_next].
+    ///
+    /// A redo that can never be made again, as a compact removed a run it needs, is stepped over whatever `over` is.
+    pub fn redo_step(&self, actor: ActorId, over: UndoKinds) -> Option<UndoStep> {
+        self.step((actor, Way::Redo, over)).as_deref().cloned()
+    }
+
+    /// The next step, kept until the model changes.
+    pub(crate) fn step(&self, (actor, way, over): (ActorId, Way, UndoKinds)) -> Option<Arc<UndoStep>> {
+        self.steps.step((actor, way, over), || match way {
+            Way::Undo => self.find_undo(actor, over),
+            Way::Redo => self.find_redo(actor, over),
+        })
+    }
+
+    fn find_undo(&self, actor: ActorId, over: UndoKinds) -> Option<UndoStep> {
+        let mut lost = LostSteps::of(self);
         let mut stepped_over = Vec::new();
         for at in self.edits_back(actor).filter(|at| self.is_edit(*at)) {
-            if self.undo_kinds(at).is_stepped_over_by(over) {
+            if self.undo_kinds(at).is_stepped_over_by(over) || lost.is_lost(at) {
                 stepped_over.push(at);
                 continue;
             }
@@ -253,16 +280,15 @@ impl ProjectModel {
         None
     }
 
-    /// The redo `actor` makes next where entries of the kinds in `over` are stepped over: of its newest undo in force
-    /// that is not, made after its last edit in force that is not. With an empty list it is [Self::redo_next].
-    pub fn redo_step(&self, actor: ActorId, over: UndoKinds) -> Option<UndoStep> {
+    fn find_redo(&self, actor: ActorId, over: UndoKinds) -> Option<UndoStep> {
+        let mut lost = LostSteps::of(self);
         let mut stepped_over = Vec::new();
         for at in self.edits_back(actor) {
             let is_undo = matches!(self.call_of(at), Some(CallOwned::Undo(_)));
             if !is_undo && !self.is_edit(at) {
                 continue;
             }
-            if self.undo_kinds(at).is_stepped_over_by(over) {
+            if self.undo_kinds(at).is_stepped_over_by(over) || (is_undo && lost.is_lost(at)) {
                 stepped_over.push(at);
                 continue;
             }

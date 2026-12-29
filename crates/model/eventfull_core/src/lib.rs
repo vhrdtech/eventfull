@@ -16,6 +16,8 @@ mod hints;
 mod ids;
 #[cfg(feature = "std")]
 mod layers;
+#[cfg(feature = "std")]
+mod lost_steps;
 mod map_track;
 mod media;
 #[cfg(feature = "std")]

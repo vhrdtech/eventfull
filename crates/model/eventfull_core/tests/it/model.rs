@@ -48,7 +48,7 @@ pub(crate) fn assert_same(before: &ProjectState, after: &ProjectState, what: &st
     }
 }
 
-fn reach(a: i8, b: i8) -> Reach {
+pub(crate) fn reach(a: i8, b: i8) -> Reach {
     let start = i64::from(a.rem_euclid(12));
     Reach {
         start: Tick(start),

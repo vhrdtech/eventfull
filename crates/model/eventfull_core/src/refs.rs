@@ -292,6 +292,7 @@ impl ProjectModel {
     /// Put back what the bands beneath give, and the runs puts name `from` other projects: after the set of bands
     /// changed. What an own call changed stays as it made it.
     pub(crate) fn remerge(&mut self) {
+        self.steps.forget();
         let was = core::mem::take(&mut self.contributed);
         for r in &was.runs {
             self.state.runs.remove(r);
