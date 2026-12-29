@@ -53,6 +53,8 @@ futures-lite = { workspace = true }
 tempfile = { workspace = true }
 # a process that the test starts itself
 tokio = { workspace = true, features = ["io-util", "process", "rt", "sync"] }
+# streams in memory, read and written by a thread
+tokio-util = { workspace = true, features = ["io-util"] }
 
 # only the code that `items!` and `serve!` generate names them, and that code is not in the sources
 [package.metadata.cargo-machete]

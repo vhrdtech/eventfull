@@ -14,6 +14,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `serve_readers_over` in `eventfull_table_program` serves readers over any two streams, without arguments, signals or sockets (MOD-28).
+- `eventfull_module::serve_over` and `served::parts` do that for a module of any contract (MOD-28).
 - `ReaderProgram::over` takes a process of the app's own program that the app started and confined itself (MOD-28).
 - `OwnProcess`, `OwnEnd` and `over` in `eventfull_module_host`, `Program::over` in `eventfull_module_client` (MOD-28).
 - `Ended::told` and `EndReason::OtherOwnShape`: how an app's own process ended, and that it is of another version (MOD-28).
