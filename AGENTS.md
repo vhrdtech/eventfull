@@ -112,7 +112,7 @@ Build defaults: `split-debuginfo = "unpacked"` in `[profile.dev]` (test inherits
 and `[profile.deploy]` (release plus incremental) for `install`/`deploy`.
 
 CI: `.github/workflows/ci.yml` runs on pushes to main, on pull requests, and on `next` when started by hand: one parallel job each for `just lint`,
-`just test` and `just coverage` (Codecov upload, table in the job summary), the standard workflow of every repository. Arch Linux
+`just test` (then `just web-test`) and `just coverage` (Codecov upload, table in the job summary), the standard workflow of every repository. Arch Linux
 container for FFmpeg 9, setup shared in `.github/actions/arch`. A new check goes into the recipe, not the workflow.
 
 ## Code conventions

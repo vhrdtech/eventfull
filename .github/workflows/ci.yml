@@ -60,6 +60,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/arch
         with:
+          # the tests of a page
+          targets: wasm32-unknown-unknown
           # the nightly of the justfile's fuzz recipes
           toolchains: nightly-2026-11-19
           tools: cargo-nextest@0.9.151,cargo-fuzz@0.13.2
@@ -67,6 +69,9 @@ jobs:
             . -> target
             fuzz -> target
       - run: just test
+      # DATA-10: the tests of a page, on wasm32 in Node; the recipe builds their runner at the version of Cargo.lock
+      - run: pacman -S --noconfirm --needed nodejs
+      - run: just web-test
       # MOD-16: the example modules of docs/modules.md, built as programs; their committed shape files are those they write.
       # Their tests ran with `just test`
       - name: the shape files of the example modules
