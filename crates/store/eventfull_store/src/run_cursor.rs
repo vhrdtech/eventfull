@@ -112,9 +112,9 @@ struct Backfill {
     run: RunId,
     /// The store noted it as such
     noted: bool,
-    /// How many items its files hold of each track read, and its closes when they were counted: one that nobody writes
-    /// changes with its closes alone
-    in_files: Option<(u64, Vec<u64>)>,
+    /// How many items its files hold of each track read, and the state of its files when they were counted: those of one
+    /// that nobody writes change with it alone
+    in_files: Option<(crate::parts::Stamp, Vec<u64>)>,
 }
 
 /// Where a track is read.
@@ -1047,8 +1047,8 @@ impl Backfill {
         if let Some(followed) = inner.followed_of(self.run) {
             return tracks.iter().map(|t| followed.tracks.get(t).map_or(0, TrackSnapshot::len)).collect();
         }
-        let closes = inner.with_run_state(self.run, |r| r.closes).unwrap_or_default();
-        if self.in_files.as_ref().is_none_or(|(counted, _)| *counted != closes)
+        let stamp = inner.run_stamp(self.run);
+        if self.in_files.as_ref().is_none_or(|(counted, _)| *counted != stamp)
             // bytes that are away are counted once they came
             && let Ok(held) = whole(|| {
                 let index = inner.run_index(self.run)?;
@@ -1056,7 +1056,7 @@ impl Backfill {
                 Ok(tracks.iter().map(|t| sealed_items(&index.reader, *t).unwrap_or_default()).collect())
             })
         {
-            self.in_files = Some((closes, held));
+            self.in_files = Some((stamp, held));
         }
         self.in_files.as_ref().map_or_else(Vec::new, |(_, held)| held.clone())
     }

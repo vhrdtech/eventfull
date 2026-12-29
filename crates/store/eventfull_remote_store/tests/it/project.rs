@@ -172,10 +172,15 @@ impl Writing {
     }
 
     pub fn close(self) -> RunId {
+        self.end(CloseAs::Closed)
+    }
+
+    /// Close the run as `how` says.
+    pub fn end(self, how: CloseAs<'_>) -> RunId {
         let Self { mut writer, packets, notes, volts, .. } = self;
         drop((packets, notes, volts));
         let run = writer.id();
-        writer.close(CloseAs::Closed).expect("close");
+        writer.close(how).expect("close");
         run
     }
 }

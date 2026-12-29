@@ -1748,12 +1748,19 @@ checked against the code on 3 Dec 2026.
     does not wait gives `StoreError::NotHere`, and a `RunOpener` says that the run is being opened. Files of this PC do nothing for it.
   - Where: `eventfull_store/src/read/mod.rs` (`StreamFiles::chain`), `eventfull_remote_store/src/file.rs` (`bring_grown`).
   - Tested: `opener::a_closed_run_waits_for_the_last_bytes_of_its_stream_files` in `eventfull_remote_store/tests/it/`.
-- 🐛 **CORE-261 closed-run-short-from-a-lagging-list**
-  - A list of files made while the run was closed can name the project file with the close and a stream file at its length before. A run
-    opened from such a list lacks its last items until the store is opened again, also once a newer list came.
-  - The run's close states how long its stream files are (CORE-251), so the store can tell. It cannot wait for that length: a file cut short
-    never has it. The run is to be opened again once the file's length changed, and what a timeline keeps of it let go.
-  - Trigger: the ignored test `opener::a_closed_run_is_opened_again_once_its_stream_files_are_listed_whole` in `eventfull_remote_store`.
+- ✅ **CORE-261 closed-run-short-from-a-lagging-list**
+  - A list of files made while the run was closed can name the project file with the close and a stream file at its length before, or not
+    at all. A run opened from such a list lacked its last items until the store was opened again, also once a newer list came.
+  - The run's close states how long its stream files are (CORE-251), so an open tells a short one. Where nothing is stated, a stream file whose
+    last piece is not closed counts as short. The open waits for no length: a file cut short for good opens with what is there.
+  - The store looks at the files of its short runs once in each newer list, and reads no block for it. Once one changed, the run's stamp is
+    another: the run is opened again, and what a timeline, a reader or a `RunOpener` keeps of the short one is of an older state.
+    Subscribers hear `Change::Run`. Without a short run nothing is looked at, and a run that is whole is not opened again.
+  - A file listed longer and still short is a change too: the run is opened again with what more there is. A list that names the same length changes nothing.
+  - Files of this PC are not looked at again: they are not listed.
+  - Where: `eventfull_store/src/short.rs`, `read/mod.rs` (`RunReader::short`), `timeline.rs` (`run_stamp`), `files/mod.rs` (`StoreFiles::listed`, `stat_all`).
+  - Tested: `opener::a_closed_run_is_opened_again_once_its_stream_files_are_listed_whole` and the five tests after it in
+    `eventfull_remote_store/tests/it/`; `remote::a_lane_drawn_from_a_lagging_list_is_whole_after_the_next_one` in `eventfull_timeline/tests/ui/`.
 - ✅ **CORE-259 show-puts**
   - A run can be put without being shown: `Put::withheld`. `Call::ShowPuts` shows such puts, hides others, and edits items and paths,
     all or none, as one entry. An import of many runs so appears at once and is one step of undo.

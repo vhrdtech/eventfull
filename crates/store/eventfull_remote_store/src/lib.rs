@@ -31,7 +31,7 @@ mod fake;
 mod file;
 
 use std::any::Any;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read};
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
@@ -325,6 +325,21 @@ impl StoreFiles for RemoteStoreFiles {
 
     fn arrivals(&self) -> u64 {
         self.0.news.count.load(Ordering::Acquire)
+    }
+
+    fn listed(&self) -> u64 {
+        self.0.folder.listing().mark.0
+    }
+
+    fn stat_all(&self, paths: &[&Path]) -> Vec<Option<FileStat>> {
+        let listing = self.0.folder.listing();
+        // by name: a list is long, and looked through for each file otherwise
+        let files: BTreeMap<&str, _> = listing.files.iter().filter(|f| is_plain(&f.name)).map(|f| (f.name.as_str(), f)).collect();
+        let stat = |path: &&Path| {
+            let file = files.get(self.0.name_of(path).ok()?.as_str())?;
+            Some(self.0.stat_of(&file.name, &file.generation, file.len))
+        };
+        paths.iter().map(stat).collect()
     }
 
     fn on_arrival(&self, told: OnArrival) {

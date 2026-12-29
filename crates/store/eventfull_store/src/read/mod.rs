@@ -45,6 +45,7 @@ use crate::livelog::{LIVE_LOG_TRACK, LogReader, LogStep, LoggedBlocks};
 use crate::marks::Marks;
 use crate::open_series::OpenSeries;
 use crate::relations::StoredValues;
+use crate::short::ShortFile;
 use crate::sync::Mutex;
 use crate::verdicts::VerdictTable;
 use known::KnownDefinitions;
@@ -2713,6 +2714,8 @@ pub struct RunReader {
     pub memory: BTreeSet<TrackId>,
     /// Stream files as long as the run's close states them ([Described::stated_end]).
     pub(crate) as_stated: BTreeSet<TrackId>,
+    /// Stream files of a closed run that were not whole when they were opened, or not there.
+    pub(crate) short: BTreeMap<TrackId, ShortFile>,
     /// Stream files there and not opened: the project file defines their tracks ([OpenStreams::Untold]).
     pub(crate) unopened: BTreeSet<TrackId>,
     /// What the project file says of the tracks of [Self::unopened].
@@ -2792,6 +2795,16 @@ fn tells_whole(d: &Described, told: &Described, track: TrackId) -> bool {
         _ => true,
     };
     has_types && told.clocks.contains_key(&def.clock.get()) && d.track_by_id(track).is_none()
+}
+
+/// Whether the stream file of a closed run that gave `opened` lacks its end: it is shorter than `stated`, what the run's
+/// close states, or where that states nothing its last piece is not closed. One that did not open was listed `len` long.
+fn is_short(opened: &Result<ChainReader<ProjectPieces>, StoreError>, (len, stated): (Option<u64>, Option<u64>)) -> bool {
+    match (opened, stated) {
+        (Ok(stream), Some(stated)) => stream.lens.last().is_none_or(|(_, len)| *len < stated),
+        (Ok(stream), None) => stream.end() == ChainEnd::Unclosed,
+        (Err(_), stated) => stated.is_none_or(|stated| len.is_some_and(|len| len < stated)),
+    }
 }
 
 impl RunReader {
@@ -2900,6 +2913,7 @@ impl RunReader {
             pruned: BTreeSet::new(),
             memory: BTreeSet::new(),
             as_stated: BTreeSet::new(),
+            short: BTreeMap::new(),
             unopened: BTreeSet::new(),
             beside: beside.map(Box::new),
             numbers,
@@ -2921,10 +2935,16 @@ impl RunReader {
         for c in chains {
             let ChainRef::Stream(id) = c else { continue };
             let file = crate::layout::stream_file(&folder, run, id);
-            let len = match files.open.through().stat(&file) {
+            self.short.remove(&id);
+            // before the open: a file listed longer while it is opened has changed since
+            let listed = files.open.through().stat(&file);
+            let len = match &listed {
                 Ok(s) => (s.kind == crate::files::FileKind::File).then_some(s.len),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     self.as_stated.remove(&id);
+                    if files.is_closed {
+                        self.short.insert(id, ShortFile { path: file, listed: None });
+                    }
                     self.missing.push(c);
                     continue;
                 }
@@ -2946,7 +2966,14 @@ impl RunReader {
             } else {
                 self.as_stated.remove(&id);
             }
-            match files.chain(run, id, &file) {
+            let opened = files.chain(run, id, &file);
+            if files.is_closed
+                && let Ok(listed) = listed
+                && is_short(&opened, (len, stated))
+            {
+                self.short.insert(id, ShortFile { path: file.clone(), listed: Some(listed.into()) });
+            }
+            match opened {
                 // the listing takes a file of the same length for the one that was closed: its definitions tell
                 Ok(r) if self.as_stated.contains(&id) && r.damage().is_empty() && r.described().track_by_id(id).is_none() => {
                     self.failed.push((c, StoreError::Read(Box::new(OtherFile { path: file }))));
@@ -2998,6 +3025,7 @@ impl RunReader {
             pruned: BTreeSet::new(),
             memory: BTreeSet::new(),
             as_stated: BTreeSet::new(),
+            short: BTreeMap::new(),
             unopened: BTreeSet::new(),
             beside: None,
             numbers: crate::parts::StreamNumbers::new(),
@@ -3016,6 +3044,7 @@ impl RunReader {
             self.streams.remove(&track);
             self.unopened.remove(&track);
             self.as_stated.remove(&track);
+            self.short.remove(&track);
             let name = std::ffi::OsString::from(format!("head {:016x}", track.0));
             let generation = self.events.verdicts.generation(run, &name, Vec::new());
             let opened = crate::head::read(&self.events.sources, run, track, head).and_then(|image| {
@@ -3057,6 +3086,7 @@ impl RunReader {
                         .with_cache(cache, (run, track.0));
                     self.streams.insert(track, r);
                     self.unopened.remove(&track);
+                    self.short.remove(&track);
                     self.manifest.entry(chain).or_default().insert(track);
                     self.memory.insert(track);
                 }

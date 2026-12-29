@@ -262,6 +262,8 @@ pub(crate) struct Inner {
     pub(crate) unsaved: crate::unsaved::Unsaved,
     /// The threads that open runs for what draws
     pub(crate) opens: Arc<crate::opener::Pool>,
+    /// The closed runs that were opened short, from a list of files that lagged
+    pub(crate) short: crate::short::ShortRuns,
     /// Closed runs opened for timelines, at most [RUN_READERS_MAX](crate::timeline::RUN_READERS_MAX)
     readers: Mutex<Readers>,
     /// The [RunCursor](crate::RunCursor)s that read its runs. No writer takes it
@@ -633,6 +635,7 @@ impl Inner {
             runs: Mutex::new(marks.lock("store.runs"), runs),
             unsaved: crate::unsaved::Unsaved::new(options.unsaved_bytes_max, marks),
             opens: Arc::new(crate::opener::Pool::new(marks)),
+            short: crate::short::ShortRuns::new(marks),
             readers: Mutex::new(marks.lock("store.readers"), Default::default()),
             cursors: crate::readers::Cursors::new(marks),
             holds: Mutex::new(marks.lock("store.holds"), Default::default()),
@@ -694,6 +697,7 @@ impl Inner {
             self.opens.count(id);
         }
         let mut r = self.open_run_as_found(id, which)?;
+        self.note_short(id, &r);
         marked.set("streams", r.streams.len());
         r.set_index_pages_bytes_max(self.options.index_pages_bytes_max);
         self.give_gaps(id, &mut r, before)?;
@@ -710,10 +714,20 @@ impl Inner {
         let Some(mut r) = self.further_as_found(id, part, which)? else {
             return Ok(None);
         };
+        self.note_short(id, &r);
         marked.set("streams", r.streams.len() - part.streams.len());
         r.set_index_pages_bytes_max(self.options.index_pages_bytes_max);
         self.give_gaps(id, &mut r, before)?;
         Ok(Some(r))
+    }
+
+    /// Keeps in mind that run `id` was opened as `r` with stream files that are not whole, if it was, to open it again once
+    /// one of them changes.
+    fn note_short(&self, id: RunId, r: &RunReader) {
+        if self.short.note(&*self.options.files, id, r.short.values().cloned().collect()) {
+            // who was told of the change found nothing to read again then
+            self.hub.raise();
+        }
     }
 
     /// [Self::open_further], its readers as they open.
@@ -1308,6 +1322,7 @@ impl Store {
             covered: BTreeMap::new(),
             // calls before the subscription are no change to it
             project: (self.inner.project.inner().version(), self.inner.unsaved.moves()),
+            renewed: self.inner.short.renewed(),
         }
     }
 
@@ -2740,7 +2755,8 @@ impl StoreSnapshot {
 /// What changed since a [Subscription] last looked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change {
-    /// A run seen for the first time, or a writer took it or let it go: `writer` says whether one holds it now.
+    /// A run seen for the first time, or a writer took it or let it go: `writer` says whether one holds it now. Also a
+    /// closed run of another PC whose files were listed longer than it was opened from: it is read again.
     Run { run: RunId, writer: bool },
     /// A track was seen for the first time, or got items or chunks; `version` counts its changes. A track first seen
     /// may hold no item yet. A wait for items waits for them, not for the first change.
@@ -2822,6 +2838,8 @@ pub struct Subscription {
     covered: BTreeMap<RunId, u64>,
     /// The project's version and the unsaved runs discarded at the last look
     project: (u64, u64),
+    /// How often runs opened short had been found changed at the last look
+    renewed: u64,
 }
 
 impl Subscription {
@@ -2991,6 +3009,12 @@ impl Subscription {
         let seen = (version, inner.unsaved.moves());
         if std::mem::replace(&mut self.project, seen) != seen {
             out.push(Change::Project { version });
+        }
+        inner.short.look(&*inner.options.files);
+        let renewed = inner.short.renewed();
+        for run in inner.short.renewed_since(std::mem::replace(&mut self.renewed, renewed)) {
+            // told below, as one seen for the first time
+            self.runs.remove(&run);
         }
         let mut versions = Vec::new();
         // a backfill run being written is reached through the run it is the backfill of

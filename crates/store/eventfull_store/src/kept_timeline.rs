@@ -39,6 +39,8 @@ pub(crate) struct LayersStamp {
     /// What the names of the runs' clocks rest on: a run being written may define a clock with no entry. Not the names,
     /// which read every run
     pub names: crate::clock_names::NamesOf,
+    /// How often a run opened short was found changed ([crate::short]): its tracks are built again
+    pub renewed: u64,
 }
 
 /// The tracks built of one state of the project.

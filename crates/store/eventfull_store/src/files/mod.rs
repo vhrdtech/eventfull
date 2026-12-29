@@ -194,6 +194,17 @@ pub trait StoreFiles: core::fmt::Debug + Send + Sync {
         0
     }
 
+    /// A number that differs once the files were listed anew: with the same number, [Self::stat] says what it said. Always the
+    /// same for files that are never away.
+    fn listed(&self) -> u64 {
+        self.arrivals()
+    }
+
+    /// What each of `paths` names, None where nothing is there or can be looked at: [Self::stat] of many at once.
+    fn stat_all(&self, paths: &[&Path]) -> Vec<Option<FileStat>> {
+        paths.iter().map(|path| self.stat(path).ok()).collect()
+    }
+
     /// Call `told` after each change of [Self::arrivals], and after the PC that holds the files is no longer reached or is
     /// again, for as long as it returns true. It is called on the thread that brought the news, with no lock held, and is
     /// short. Files that are never away never call it, and let go of it at once.

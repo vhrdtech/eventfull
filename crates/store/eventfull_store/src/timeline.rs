@@ -1570,13 +1570,16 @@ impl Inner {
     }
 
     /// The state of the files of run `id`. They change only while this process writes the run: its closes count each session
-    /// that did, its prunes each stream file replaced by its head, the compacts each project file written anew.
+    /// that did, its prunes each stream file replaced by its head, the compacts each project file written anew. Those of
+    /// another PC change too as they are listed, where a closed run was opened short ([crate::short]).
     pub(crate) fn run_stamp(&self, id: RunId) -> Stamp {
         let compacts = self.project.inner().compacts();
         let dropped = self.project.inner().memory_tracks().dropped_of(id) + self.unsaved_dropped(id);
         let is_changing = self.is_changing(id);
-        self.with_run_state(id, |r| Stamp(r.closes, r.pruned.len(), compacts, dropped, is_changing))
-            .unwrap_or(Stamp(0, 0, compacts, dropped, is_changing))
+        self.short.look(&*self.options.files);
+        let renewals = self.short.renewals(id);
+        self.with_run_state(id, |r| Stamp(r.closes, r.pruned.len(), compacts, dropped, is_changing, renewals))
+            .unwrap_or(Stamp(0, 0, compacts, dropped, is_changing, renewals))
     }
 
     /// Whether run `id` is being written, here or by the process this one follows.
