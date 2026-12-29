@@ -496,6 +496,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- `FakeInput` lists an unplugged endpoint as not present, as a system does; it stayed active in the list (AUD-1).
+- Hovering live or moving marks no longer blinks the lane; `Surface::focus` is an `Option<Spotlight>` with a strength (TL-206).
 - A gather that states the ends of many runs no longer reads the project index once a run (CORE-251).
 - `Store::reopen` takes a run whose stream file numbers its track as the project file numbers another (CORE-257).
 - A store in memory that drops its oldest pieces takes little more memory than it holds, not twice that (CORE-256).
@@ -646,8 +648,6 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
-- `FakeInput` lists an unplugged endpoint as not present, as a system does; it stayed active in the list (AUD-1).
-- Hovering live or moving marks no longer blinks the lane; `Surface::focus` is an `Option<Spotlight>` with a strength (TL-206).
 - A run's reader refuses a project file holding another run's types on an unreadable wire, as a folder's did (CORE-225).
 - The question `check` works on a memory project saved to a file; `Source::path` returns a `PathBuf` (QRY-1).
 - An API bundle stored with its generic types already instantiated decodes, instead of showing bytes (TL-90).
