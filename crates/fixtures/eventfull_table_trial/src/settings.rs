@@ -37,33 +37,6 @@ pub struct CountsSettings {
     pub order: Order,
 }
 
-/// Settings of the reader of takes. They change how it works, never what comes out.
-#[derive_shrink_wrap(owned, derive(Debug, Clone, Copy, PartialEq, Eq))]
-pub struct TakesSettings {
-    /// The samples it reads and writes at once.
-    pub batch: u32,
-}
-
-impl Default for TakesSettings {
-    fn default() -> Self {
-        Self { batch: 4096 }
-    }
-}
-
-impl Group for TakesSettings {
-    const ID: &'static str = "tech.vhrd.trial-takes.work";
-    const LABEL: &'static str = "Work";
-    const MODEL: &'static [u8] = ww_api::type_bundle!(crate::settings::TakesSettings);
-
-    fn check(&self) -> Result<(), (&'static str, String)> {
-        if self.batch > 0 {
-            Ok(())
-        } else {
-            Err(("batch", "A batch has at least one sample.".to_owned()))
-        }
-    }
-}
-
 /// Which byte of a number comes first.
 #[derive_shrink_wrap(owned, derive(Debug, Clone, Copy, PartialEq, Eq, Default), ww_repr = unib32)]
 pub enum Order {

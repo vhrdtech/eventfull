@@ -1,6 +1,6 @@
 //! A module that gives recordings against the contract: what a host has to catch by itself.
 //!
-//! It works as [takes](crate::takes) does. What it says of its work is made wrong, or what it sends.
+//! It works as [takes](eventfull_takes_trial::takes) does. What it says of its work is made wrong, or what it sends.
 
 use core::task::{Context, Poll};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -12,12 +12,12 @@ use eventfull_reader_module::api::{
 };
 use eventfull_reader_module::tables::{BlockOwned, JobErrorOwned, JobId};
 use eventfull_reader_module::{Item as _, Module};
+use eventfull_takes_trial::{Note, SOUND};
+
+use crate::faulty_takes::Mark;
 use wire_weaver::CallContext;
 use wire_weaver::call::{CallError, Error};
 use ww_tape::{ItemNum, TypedItemOwned};
-
-use crate::SOUND;
-use crate::takes::{Mark, Note};
 
 /// How a recording is made wrong.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,7 +113,7 @@ impl LyingTakes {
     /// The one that lies by `lie`.
     pub fn new(lie: TakeLie) -> Self {
         Self {
-            honest: crate::takes(),
+            honest: eventfull_takes_trial::takes(),
             lie,
             attached: AtomicBool::new(false),
             cancelled: AtomicUsize::new(0),

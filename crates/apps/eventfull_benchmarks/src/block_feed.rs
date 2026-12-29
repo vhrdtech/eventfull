@@ -238,7 +238,7 @@ impl Feed {
 
 /// Counts the events that come back and drops them.
 #[derive(Debug, Default)]
-struct Back {
+pub(crate) struct Back {
     events: usize,
 }
 
