@@ -6,6 +6,10 @@ use eventfull_table_api::{BlockOwned, ColumnOwned, ConditionOwned, NoteOwned};
 use exact_units::Ppm;
 use shrink_wrap::prelude::*;
 
+#[cfg(feature = "std")]
+use crate::RecordingOwned;
+use crate::{Recording, Short};
+
 /// What the readers of a module take a file for.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct Recognised<'i> {
@@ -54,16 +58,28 @@ pub enum Next<'i> {
         /// How much of the work is done, where known. It starts anew once the host called `read`.
         done: Option<Ppm<u32>>,
     },
-    /// The module knows what the file holds. The host calls `read` with the parts it wants, or `cancel`. It comes once.
+    /// The module knows what the file holds. The host calls `read` with what it wants, or `cancel`. It comes once.
     Choose(
         /// What the file holds.
         Found<'i>,
     ),
-    /// Every part is whole and the job is gone.
+    /// Every part and recording is whole and the job is gone.
     Done(
         /// What only the rows could show.
         Rest<'i>,
     ),
+    /// The module is ready to write this recording. The host attaches the feed for its run, then calls `take`.
+    Open {
+        /// Its place in [`Found::recordings`](Found): the next one that the host wants.
+        recording: u16,
+    },
+    /// The module has no room in the feed. The host calls `take` once it has taken so many frames.
+    Room {
+        /// The frames of this attach, counted from its start. It rises from answer to answer.
+        until: u64,
+        /// How much of the work is done, where known.
+        done: Option<Ppm<u32>>,
+    },
 }
 
 /// Bytes of the file. They lie within it.
@@ -76,10 +92,13 @@ pub struct Ask {
 }
 
 /// What a file holds, said before anything of it is taken in.
-#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, PartialEq))]
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, PartialEq, Default))]
 pub struct Found<'i> {
-    /// The tables and grids, at least one: a file without any is an error, `Unfit`. At most [TABLES_MAX](eventfull_table_api::TABLES_MAX).
+    /// The tables and grids, at most [TABLES_MAX](eventfull_table_api::TABLES_MAX). A file without any part and
+    /// any recording is an error, `Unfit`.
     pub parts: RefVec<'i, Part<'i>>,
+    /// The recordings, at most [RECORDINGS_MAX](crate::RECORDINGS_MAX). A file with more is an error, `TooLarge`.
+    pub recordings: RefVec<'i, Recording<'i>>,
     /// What the file says beside its numbers, such as its history, and what the person should look at.
     pub notes: RefVec<'i, Note<'i>>,
     /// What would be left out. At most [LEFT_OUT_MAX](crate::LEFT_OUT_MAX).
@@ -93,6 +112,8 @@ pub struct Rest<'i> {
     pub notes: RefVec<'i, Note<'i>>,
     /// More that was left out.
     pub left_out: RefVec<'i, LeftOut<'i>>,
+    /// Every track that has fewer samples or items than the file states.
+    pub short: RefVec<'i, Short>,
 }
 
 /// Something in the file that the reader met and does not give: a block of a kind it does not know, a picture.

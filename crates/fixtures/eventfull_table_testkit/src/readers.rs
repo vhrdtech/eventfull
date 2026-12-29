@@ -8,7 +8,7 @@ use eventfull_module_api::{GroupValueOwned, Shape, ShapeOwned};
 use eventfull_program_testkit::{check_program, check_shape};
 use eventfull_reader_api::{
     CONTRACT, FileHeadOwned, FileInfoOwned, FoundOwned, HEAD_BYTES_MAX, NextOwned, ReaderInfoOwned, ReaderModuleDyn, Readers, ReadersOwned,
-    RequestOwned, RestOwned, Sure,
+    RequestOwned, RestOwned, Sure, WantedOwned,
 };
 use eventfull_table_api::{BlockOwned, JobErrorOwned};
 use eventfull_table_client::ReaderClient;
@@ -266,7 +266,8 @@ impl Checked<'_> {
         is_bad_call("bytes nobody asked for", &block_on(self.module.give(self.cx, job, vec![0])));
         is_gone("bytes nobody asked for", &block_on(self.module.take(self.cx, job)));
         let job = begin();
-        is_bad_call("a choice before anything is found", &block_on(self.module.read(self.cx, job, vec![0])));
+        let first = WantedOwned { parts: vec![0], ..WantedOwned::default() };
+        is_bad_call("a choice before anything is found", &block_on(self.module.read(self.cx, job, first)));
         let job = begin();
         let first = block_on(self.module.take(self.cx, job)).expect("the first step");
         if let NextOwned::Give(ask) = first.next {

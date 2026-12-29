@@ -9,7 +9,8 @@ use eventfull_table_api::{
 
 use crate::{
     AXES_MAX, AxisOwned, AxisPlacesOwned, Extent, FILE_NAME_MAX, FileHeadOwned, FileInfoOwned, FoundOwned, HEAD_BYTES_MAX, LEFT_OUT_MAX,
-    LeftOutOwned, PLACES_MAX, PartOwned, PartShapeOwned, ReadBreach, ReaderInfoOwned, RecognisedOwned, RequestOwned, RestOwned, Sure,
+    LeftOutOwned, PLACES_MAX, PartOwned, PartShapeOwned, RECORDINGS_MAX, ReadBreach, ReaderInfoOwned, RecognisedOwned, RequestOwned,
+    RestOwned, Sure,
 };
 
 impl FileInfoOwned {
@@ -83,14 +84,18 @@ impl FoundOwned {
     ///
     /// The first thing that is wrong with it.
     pub fn check(&self, size: u64) -> Result<(), Breach> {
-        require(!self.parts.is_empty(), Breach::TooFew(What::Table))?;
+        require(!self.parts.is_empty() || !self.recordings.is_empty(), Breach::TooFew(What::Table))?;
         at_most(What::Table, self.parts.len(), TABLES_MAX)?;
+        at_most(What::Recording, self.recordings.len(), RECORDINGS_MAX)?;
         let (mut tally, mut places) = (Tally::default(), 0);
         for part in &self.parts {
             tally.text(What::Table, &part.name, NAME_MAX)?;
             tally.conditions(&part.conditions)?;
             tally.columns(&part.columns().iter().collect::<Vec<_>>())?;
             part.check_size(&mut tally, &mut places)?;
+        }
+        for recording in &self.recordings {
+            recording.check(&mut tally)?;
         }
         check_said(&mut tally, &self.notes, &self.left_out, &self.columns(), size)
     }

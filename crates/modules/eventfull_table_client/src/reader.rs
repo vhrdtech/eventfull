@@ -1,7 +1,7 @@
 //! A program of readers as a module.
 
 use eventfull_module_client::Level;
-use eventfull_reader_api::{CONTRACT, FileHeadOwned, ReaderModule, RecognisedOwned, RequestOwned, StepOwned};
+use eventfull_reader_api::{CONTRACT, FileHeadOwned, ReaderModule, RecognisedOwned, RequestOwned, StepOwned, WantedOwned};
 use eventfull_table_api::{JobErrorOwned, JobId};
 use wire_weaver::CallContext;
 use wire_weaver::call::{CallError, Error};
@@ -19,9 +19,14 @@ type Answer<T> = Result<T, CallError<JobErrorOwned>>;
 
 impl ReaderModule for ReaderProgram {
     type Module<'a> = Level<'a, ReaderClient>;
+    type Feed<'a> = <ReaderClient as ReaderModule>::Feed<'a>;
 
     fn module(&self) -> Level<'_, ReaderClient> {
         self.0.level()
+    }
+
+    fn feed(&self) -> Self::Feed<'_> {
+        ReaderModule::feed(self.0.client())
     }
 
     async fn recognise(&self, cx: &CallContext, head: FileHeadOwned) -> Answer<RecognisedOwned> {
@@ -40,8 +45,8 @@ impl ReaderModule for ReaderProgram {
         self.0.call("give", ReaderModule::give(self.0.client(), cx, job, bytes)).await
     }
 
-    async fn read(&self, cx: &CallContext, job: JobId, parts: Vec<u16>) -> Answer<StepOwned> {
-        self.0.call("read", ReaderModule::read(self.0.client(), cx, job, parts)).await
+    async fn read(&self, cx: &CallContext, job: JobId, wanted: WantedOwned) -> Answer<StepOwned> {
+        self.0.call("read", ReaderModule::read(self.0.client(), cx, job, wanted)).await
     }
 
     async fn cancel(&self, cx: &CallContext, job: JobId) -> Result<(), Error> {

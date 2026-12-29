@@ -125,7 +125,7 @@ async fn find(desk: &mut Desk) -> Result<(FoundOwned, Vec<Curve>)> {
             at: Some(Extent { at, len }),
         });
     }
-    Ok((FoundOwned { parts, notes: vec![], left_out }, curves))
+    Ok((FoundOwned { parts, left_out, ..FoundOwned::default() }, curves))
 }
 
 fn part(name: String, counts: u64) -> PartOwned {

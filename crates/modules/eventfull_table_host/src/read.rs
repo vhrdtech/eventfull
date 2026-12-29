@@ -2,6 +2,7 @@
 
 use eventfull_reader_api::{
     FileHeadOwned, FoundOwned, GuessOwned, JobCheck, NextOwned, ReaderInfoOwned, ReaderModuleDyn, RequestOwned, RestOwned, StepOwned,
+    WantedOwned,
 };
 use eventfull_table_api::{BlockOwned, JobErrorOwned, JobId};
 use exact_units::{Bytes, Ppm};
@@ -93,7 +94,10 @@ impl Job<'_> {
                 self.check.take().map_err(RunError::request)?;
                 self.module.take(self.cx, self.id).await
             }
-            NextOwned::Choose(_) | NextOwned::Done(_) | NextOwned::Unknown(_) => return Ok(None),
+            // the check lets no recording begin, as none is asked for
+            NextOwned::Choose(_) | NextOwned::Open { .. } | NextOwned::Room { .. } | NextOwned::Done(_) | NextOwned::Unknown(_) => {
+                return Ok(None);
+            }
         };
         self.answered(answer)
     }
@@ -205,9 +209,10 @@ impl<'a> Opening<'a> {
         let mut job = self.0;
         // the module says anew how much is done
         job.progress.done = None;
-        let begun = match job.check.read(parts).map_err(RunError::request) {
+        let wanted = WantedOwned { parts: parts.to_vec(), recordings: Vec::new() };
+        let begun = match job.check.read(&wanted).map_err(RunError::request) {
             Ok(()) => {
-                let answer = job.module.read(job.cx, job.id, parts.to_vec()).await;
+                let answer = job.module.read(job.cx, job.id, wanted).await;
                 job.answered(answer)
             }
             Err(e) => Err(e),

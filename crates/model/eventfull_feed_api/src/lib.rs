@@ -30,6 +30,8 @@ mod check;
 mod error;
 mod frame;
 mod limits;
+#[cfg(feature = "local")]
+mod none;
 
 use ww_api::prelude::*;
 
@@ -53,6 +55,8 @@ pub use limits::{
 };
 #[cfg(feature = "local")]
 pub use local::{Feed, FeedDyn};
+#[cfg(feature = "local")]
+pub use none::NoFeed;
 
 /// The wire version of the contract, from `Cargo.toml`.
 pub const VERSION: ww_version::WireVersion = ww_api::wire_version!();

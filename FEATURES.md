@@ -6360,11 +6360,14 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
 - 🚧 **DATA-10 reader-contract**
   - The file of another program is read by a module that never opens it: it asks for bytes at an offset. It says which tables
     and grids there are and what it leaves out before any row is read. A file read over and over is stopped.
+  - The contract also has recordings: tracks over clocks of their own, a start, a typed value for programs, and how many items the file
+    states. Their tracks come over a block feed, one recording after another. `JobCheck` follows calls and frames on both sides: it
+    stops a wait for frames that cannot come, more items than stated, and fewer without a reason.
   - An author writes a reader as one async function that asks for bytes (`eventfull_reader_module`). An app reads by `Opening` and
     `Reading`, one call at a time. `check_readers` is the test every module passes; it cuts and damages the files it is given.
-  - Open: files that belong together, the readers themselves.
-  - Where: `eventfull_reader_api/src/`, `eventfull_reader_module/src/`, `eventfull_table_{host,client,program}/src/`.
-  - Tested: `eventfull_reader_api/tests/it/` (a made format, a hostile module), `eventfull_table_trial/tests/it/`.
+  - Open: recordings in the kit and in the host, which refuse them by now; files that belong together, the readers themselves.
+  - Where: `eventfull_reader_api/src/` (`recording.rs`, `flow.rs`, `turns.rs`), `eventfull_reader_module/src/`, `eventfull_table_{host,client,program}/src/`.
+  - Tested: `eventfull_reader_api/tests/it/` (a made format, a hostile module, each rule broken on both sides, random orders), `eventfull_table_trial/tests/it/`.
 - ✅ **DATA-11 shared-table-blocks**
   - Steps and readers describe tables alike and send rows in the same typed blocks, with the same limits, notes and errors.
   - Where: `eventfull_table_api/src/`. Tested: `eventfull_table_api/tests/it/`.

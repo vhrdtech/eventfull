@@ -7,11 +7,12 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 
+use eventfull_feed_api::NoFeed;
 use eventfull_module_api::{GrantedOwned, Module as ModuleLevel, NeedsOwned, ReportOwned, ServedOwned, ShapeOwned};
 use eventfull_reader_api::{
     Ask, AxisOwned, AxisPlacesOwned, CONTRACT, Extent, FileHeadOwned, FoundOwned, GuessOwned, JobCheck, LeftOutOwned, NextOwned, PartOwned,
     PartShapeOwned, QuantityOwned, ReaderInfoOwned, ReaderModule, ReadersOwned, RecognisedOwned, RequestOwned, RestOwned, SignatureOwned,
-    StepOwned, Sure, VERSION,
+    StepOwned, Sure, VERSION, WantedOwned,
 };
 use eventfull_table_api::{
     BlockOwned, CellsOwned, ColumnOwned, ConditionOwned, ConditionValueOwned, JobErrorOwned, JobId, KindOwned, NoteLevel, NoteOwned, Place,
@@ -296,9 +297,14 @@ type Answer<T> = Result<T, CallError<JobErrorOwned>>;
 #[expect(clippy::unused_async_trait_impl, reason = "the contract is async; these calls answer at once")]
 impl ReaderModule for Module {
     type Module<'a> = &'a Self;
+    type Feed<'a> = NoFeed;
 
     fn module(&self) -> &Self {
         self
+    }
+
+    fn feed(&self) -> NoFeed {
+        NoFeed
     }
 
     async fn recognise(&self, _: &CallContext, head: FileHeadOwned) -> Answer<RecognisedOwned> {
@@ -324,9 +330,8 @@ impl ReaderModule for Module {
             check: JobCheck::new(size),
             at: At::Start,
             found: FoundOwned {
-                parts: Vec::new(),
                 notes: vec![note("Counts are as the detector gave them.")],
-                left_out: Vec::new(),
+                ..FoundOwned::default()
             },
             starts: Vec::new(),
             wanted: Vec::new(),
@@ -356,10 +361,10 @@ impl ReaderModule for Module {
         })
     }
 
-    async fn read(&self, _: &CallContext, job: JobId, parts: Vec<u16>) -> Answer<StepOwned> {
+    async fn read(&self, _: &CallContext, job: JobId, wanted: WantedOwned) -> Answer<StepOwned> {
         self.step(job, |job| {
-            job.check.read(&parts)?;
-            job.wanted = parts.into_iter().rev().collect();
+            job.check.read(&wanted)?;
+            job.wanted = wanted.parts.into_iter().rev().collect();
             let first = job.wanted.pop().expect("the check wants one");
             Ok(StepOwned { block: None, next: job.part(first, 0) })
         })

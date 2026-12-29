@@ -581,6 +581,7 @@ A **condition** is a named value that holds for a whole table, such as a tempera
             parts: vec![part],
             notes: self.notes(),
             left_out: self.left_out(),
+            ..FoundOwned::default()
         }
     }
 

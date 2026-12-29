@@ -3318,14 +3318,19 @@ dependencies = [
 name = "eventfull_reader_api"
 version = "0.132.0"
 dependencies = [
+ "eventfull_feed_api",
+ "eventfull_look",
  "eventfull_module_api",
  "eventfull_reader_api",
  "eventfull_table_api",
+ "eventfull_time",
  "exact_units",
  "futures-lite",
  "shrink_wrap",
  "wire_weaver",
  "ww_api",
+ "ww_self",
+ "ww_tape",
  "ww_version",
 ]
 
@@ -3333,6 +3338,7 @@ dependencies = [
 name = "eventfull_reader_module"
 version = "0.132.0"
 dependencies = [
+ "eventfull_feed_api",
  "eventfull_module_api",
  "eventfull_module_kit",
  "eventfull_reader_api",
@@ -3704,6 +3710,7 @@ dependencies = [
 name = "eventfull_table_client"
 version = "0.132.0"
 dependencies = [
+ "eventfull_feed_api",
  "eventfull_module_api",
  "eventfull_module_client",
  "eventfull_module_host",
@@ -3729,6 +3736,7 @@ dependencies = [
 name = "eventfull_table_program"
 version = "0.132.0"
 dependencies = [
+ "eventfull_feed_api",
  "eventfull_module",
  "eventfull_module_api",
  "eventfull_reader_api",
@@ -3740,6 +3748,7 @@ dependencies = [
  "wire_weaver",
  "wire_weaver_server",
  "ww_client_server",
+ "ww_stream",
 ]
 
 [[package]]

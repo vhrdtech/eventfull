@@ -2,9 +2,10 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use eventfull_feed_api::NoFeed;
 use eventfull_reader_api::{
     ASK_BYTES_MAX, ASKED_FREE_MAX, Ask, FileHeadOwned, FoundOwned, GuessOwned, NextOwned, PASSES_MAX, PartOwned, PartShapeOwned,
-    ReadBreach, ReaderModule, RecognisedOwned, RequestOwned, RestOwned, StepOwned, Sure,
+    ReadBreach, ReaderModule, RecognisedOwned, RequestOwned, RestOwned, StepOwned, Sure, WantedOwned,
 };
 use eventfull_table_api::{
     BLOCK_BYTES_MAX, BlockOwned, Breach, COLUMNS_MAX, CellsOwned, ColumnOwned, IDLE_STEPS_MAX, JobErrorOwned, JobId, KindOwned, Role,
@@ -79,16 +80,21 @@ impl Hostile {
         let known = (self.how == How::LongBlock).then_some(10);
         let shape = PartShapeOwned::Table { columns: (0..columns).map(column).collect(), rows: known };
         let part = PartOwned { name: "Curve".to_owned(), conditions: Vec::new(), shape };
-        FoundOwned { parts: vec![part], notes: Vec::new(), left_out: Vec::new() }
+        FoundOwned { parts: vec![part], ..FoundOwned::default() }
     }
 }
 
 #[expect(clippy::unused_async_trait_impl, reason = "the contract is async; these calls answer at once")]
 impl ReaderModule for Hostile {
     type Module<'a> = &'a Module;
+    type Feed<'a> = NoFeed;
 
     fn module(&self) -> &Module {
         &self.honest
+    }
+
+    fn feed(&self) -> NoFeed {
+        NoFeed
     }
 
     async fn recognise(&self, _: &CallContext, _: FileHeadOwned) -> Answer<RecognisedOwned> {
@@ -111,7 +117,7 @@ impl ReaderModule for Hostile {
         Ok(self.answer())
     }
 
-    async fn read(&self, _: &CallContext, _: JobId, _: Vec<u16>) -> Answer<StepOwned> {
+    async fn read(&self, _: &CallContext, _: JobId, _: WantedOwned) -> Answer<StepOwned> {
         let len = if self.how == How::LargeBlock { BLOCK_BYTES_MAX / 8 + 1 } else { 11 };
         Ok(StepOwned {
             block: Some(rows(len)),
