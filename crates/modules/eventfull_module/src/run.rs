@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use eventfull_module_api::{Contract, ShapeOwned};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, Join};
-use tokio::runtime::Runtime;
+use tokio::runtime::{Handle, Runtime};
 use tokio_util::compat::TokioAsyncReadCompatExt;
 use wire_weaver::{Peer, WireWeaverAsyncApiBackend};
 use wire_weaver_client::in_process::TokioClock;
@@ -94,7 +94,7 @@ fn try_run(
     make: impl MakeBackend + Send + 'static,
 ) -> Result<(), Box<dyn Error>> {
     match Command::parse(std::env::args_os().skip(1))? {
-        Command::Serve => Ok(serve(shape, contract, link, make)?),
+        Command::Serve => Ok(serve(shape, contract, link, make, (io::stdin(), io::stdout()), runtime(), || Ok(()))?),
         Command::WriteShape => {
             let file = write_shape_file(&program()?, shape, contract)?;
             tell(&format!("wrote {}", file.display()));
@@ -109,20 +109,55 @@ fn program() -> io::Result<PathBuf> {
     std::env::current_exe()
 }
 
-/// Serves on standard input and output until the app closes them.
+/// Serves on `input` and `output` until the app closes the input: what [run] does with standard input and output, for a program
+/// that has arguments and a start of its own.
+///
+/// `shape`, `contract`, `link` and `make` are those of [run]; [serve!](crate::serve) gives the last two by `served::parts`.
+///
+/// - It reads no argument, writes nothing to standard error and exits nothing. A panic still runs the program's panic hook.
+/// - Its runtime has timers only: no signals, and no sockets of its own. So a program may confine itself before. A call of the module
+///   that opens a socket panics.
+/// - `ready` is called on the caller's thread once all threads are there and before the first byte is read: there a program sets its
+///   limit of memory, as Linux counts the stack of each thread. Later only [long work](crate::LongWork) starts threads.
+/// - It blocks the caller until the end. In an async program call it on a thread of its own.
+///
+/// The end is that of [run]: once the input closes, a call has 150 ms. A program that ends after this ends what is left. In
+/// one that goes on, a call that computes or blocks goes on too, and so does a read of an `input` that is still open.
+/// A program may serve several modules at once. Only a panic in long work may then end another one than its own.
+///
+/// # Errors
+///
+/// No app opened the link within 2 s, a call panicked, `ready` failed, or no thread or runtime could start.
+pub fn serve_over(
+    shape: &ShapeOwned,
+    contract: &Contract,
+    link: LinkConfig<'static>,
+    make: impl MakeBackend + Send + 'static,
+    input: impl Read + Send + 'static,
+    output: impl Write + Send + 'static,
+    ready: impl FnOnce() -> Result<(), Box<dyn Error + Send + Sync>>,
+) -> Result<(), ServeError> {
+    serve(shape, contract, link, make, (input, output), timers_only(), ready)
+}
+
+/// [serve_over] on `runtime`.
 fn serve(
     shape: &ShapeOwned,
     contract: &Contract,
     link: LinkConfig<'static>,
     make: impl MakeBackend + Send + 'static,
-) -> Result<(), RunError> {
+    (from, to): (impl Read + Send + 'static, impl Write + Send + 'static),
+    runtime: io::Result<Runtime>,
+    ready: impl FnOnce() -> Result<(), Box<dyn Error + Send + Sync>>,
+) -> Result<(), ServeError> {
+    let runtime = InBackground(Some(runtime.map_err(ServeError::Runtime)?));
     let name = format!("{} {}", shape.module, shape.version);
     let message_max = contract.message_max();
     let (mut waiting, input) = tokio::io::duplex(WAITING_MAX);
     let (output, answers) = tokio::io::duplex(ANSWERS_MAX);
     let stream = tokio::io::join(input, output);
-    let input_waiter = waiter().map_err(RunError::Runtime)?;
-    let output_waiter = waiter().map_err(RunError::Runtime)?;
+    let input_waiter = waiter().map_err(ServeError::Runtime)?;
+    let output_waiter = waiter().map_err(ServeError::Runtime)?;
     // one word of each thread: neither ever waits to say it
     let (server_says, says) = mpsc::sync_channel(2);
     let input_says = server_says.clone();
@@ -132,57 +167,71 @@ fn serve(
     writer
         .spawn(move || {
             let _writes = writes;
-            write_all(answers, io::stdout(), &output_waiter);
+            write_all(answers, to, &output_waiter);
         })
-        .map_err(RunError::Thread)?;
+        .map_err(ServeError::Thread)?;
+    let handle = runtime.handle().clone();
     let server = thread::Builder::new().name("module".to_owned()).stack_size(STACK_BYTES);
     server
         .spawn(move || {
+            let runtime = runtime;
             // nothing of what the panic left is used again
-            let served = catch_unwind(AssertUnwindSafe(|| serve_stream(&name, message_max, stream, &link, make)));
+            let served = catch_unwind(AssertUnwindSafe(|| serve_stream(&name, message_max, stream, &link, make, &handle)));
             let served = match served {
                 Ok(served) => served,
                 // the panic hook wrote its text to standard error
-                Err(_) => Err(RunError::Panicked),
+                Err(_) => Err(ServeError::Panicked),
             };
+            drop(runtime);
             // the last answers leave before the program ends, unless the app does not read them
             let _closed_or_late = all_written.recv_timeout(END_MAX);
             // the main thread is gone only when the program ends
             drop(server_says.send(Said::Served(served)));
         })
-        .map_err(RunError::Thread)?;
+        .map_err(ServeError::Thread)?;
+    // where `ready` fails it closes unused, and nothing is read
+    let (starts, started) = mpsc::sync_channel(1);
     let reader = thread::Builder::new().name("module input".to_owned());
     reader
         .spawn(move || {
-            read_all(io::stdin().lock(), &mut waiting, &input_waiter);
+            if started.recv() == Ok(Start) {
+                read_all(from, &mut waiting, &input_waiter);
+            }
             // said before the server sees the end: a server without a link then ends because the app left
             drop(input_says.send(Said::InputClosed));
             drop(waiting);
         })
-        .map_err(RunError::Thread)?;
+        .map_err(ServeError::Thread)?;
+    ready().map_err(ServeError::Ready)?;
+    // the thread waits for it
+    drop(starts.send(Start));
     wait(&says)
 }
+
+/// Tells the input's thread to read.
+#[derive(Debug, PartialEq, Eq)]
+struct Start;
 
 /// What a thread of the module tells the main thread.
 #[derive(Debug)]
 enum Said {
     /// The server is done.
-    Served(Result<(), RunError>),
+    Served(Result<(), ServeError>),
     /// The app closed the input.
     InputClosed,
 }
 
 /// Waits until the server is done, or the input closed and the server had its time.
-fn wait(says: &Receiver<Said>) -> Result<(), RunError> {
+fn wait(says: &Receiver<Said>) -> Result<(), ServeError> {
     match says.recv() {
         Ok(Said::Served(served)) => return served,
         Ok(Said::InputClosed) => {}
         // each thread says its word also after a panic
-        Err(mpsc::RecvError) => return Err(RunError::Panicked),
+        Err(mpsc::RecvError) => return Err(ServeError::Panicked),
     }
     match says.recv_timeout(END_MAX) {
         // the app left before it opened the link, or a call still runs: the app asked for the end and gets it
-        Ok(Said::Served(Err(RunError::NoLink)) | Said::InputClosed) | Err(_) => Ok(()),
+        Ok(Said::Served(Err(ServeError::NoLink)) | Said::InputClosed) | Err(_) => Ok(()),
         Ok(Said::Served(served)) => served,
     }
 }
@@ -233,11 +282,18 @@ fn write_all(mut answers: DuplexStream, mut to: impl Write, waiter: &Runtime) {
 
 /// The runtime a module's calls run on, whose blocking threads do the long work.
 fn runtime() -> io::Result<Runtime> {
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(WORKERS)
-        .thread_stack_size(STACK_BYTES)
-        .enable_all()
-        .build()
+    threads().enable_all().build()
+}
+
+/// The same with timers only: it opens no file, no socket and no signal.
+fn timers_only() -> io::Result<Runtime> {
+    threads().enable_time().build()
+}
+
+fn threads() -> tokio::runtime::Builder {
+    let mut threads = tokio::runtime::Builder::new_multi_thread();
+    threads.worker_threads(WORKERS).thread_stack_size(STACK_BYTES);
+    threads
 }
 
 /// The contract's server, which also notes that a link came up.
@@ -276,11 +332,9 @@ fn serve_stream(
     stream: Join<DuplexStream, DuplexStream>,
     link: &LinkConfig<'static>,
     make: impl MakeBackend,
-) -> Result<(), RunError> {
+    handle: &Handle,
+) -> Result<(), ServeError> {
     let link = over_pipes(link);
-    let runtime = runtime().map_err(RunError::Runtime)?;
-    let handle = runtime.handle().clone();
-    let _shut_down = InBackground(Some(runtime));
     let linked = Cell::new(false);
     let make = Noted { make, linked: &linked };
     let serving = async {
@@ -296,16 +350,22 @@ fn serve_stream(
         let served: Result<(), Infallible> = Server::new(clock).serve(link, listener, make, pending::<()>()).await;
         match served {
             Ok(()) if linked.get() => Ok(()),
-            Ok(()) => Err(RunError::NoLink),
+            Ok(()) => Err(ServeError::NoLink),
             Err(never) => match never {},
         }
     };
     // the panic hook wrote its text to standard error
-    handle.block_on(until_a_panic(&PANICKED, serving, Err(RunError::Panicked)))
+    handle.block_on(until_a_panic(&PANICKED, serving, Err(ServeError::Panicked)))
 }
 
 /// A runtime that is dropped without a wait for its blocking work, also when a panic drops it.
 struct InBackground(Option<Runtime>);
+
+impl InBackground {
+    fn handle(&self) -> &Handle {
+        self.0.as_ref().expect("it is there until the drop").handle()
+    }
+}
 
 impl Drop for InBackground {
     fn drop(&mut self) {
@@ -317,7 +377,8 @@ impl Drop for InBackground {
 
 /// Why a module stopped serving.
 #[derive(Debug)]
-enum RunError {
+#[non_exhaustive]
+pub enum ServeError {
     /// No thread for the server, the input or the output.
     Thread(io::Error),
     /// A runtime could not start.
@@ -326,24 +387,32 @@ enum RunError {
     NoLink,
     /// A call panicked, or the server did.
     Panicked,
+    /// What the program does before the first byte is read failed.
+    Ready(Box<dyn Error + Send + Sync>),
+    /// The module's shape can't be written.
+    Shape(shrink_wrap::Error),
 }
 
-impl fmt::Display for RunError {
+impl fmt::Display for ServeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+        let text = match self {
+            Self::Shape(cause) => return write!(f, "the shape of the module can't be written: {cause:?}"),
             Self::Thread(_) => "the module can't start a thread",
             Self::Runtime(_) => "the module's runtime can't start",
+            Self::Ready(_) => "the module's program is not ready",
             Self::NoLink => "no app opened the link: a module is started by an app, not by hand",
             Self::Panicked => "the module ended after a panic: this is a fault in the module",
-        })
+        };
+        f.write_str(text)
     }
 }
 
-impl Error for RunError {
+impl Error for ServeError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Thread(cause) | Self::Runtime(cause) => Some(cause),
-            Self::NoLink | Self::Panicked => None,
+            Self::Ready(cause) => Some(cause.as_ref()),
+            Self::NoLink | Self::Panicked | Self::Shape(_) => None,
         }
     }
 }
@@ -374,7 +443,7 @@ mod tests {
 
     #[test]
     fn an_error_is_told_with_all_its_causes() {
-        let error = RunError::Runtime(io::Error::other("no more threads"));
+        let error = ServeError::Runtime(io::Error::other("no more threads"));
         assert_eq!(with_causes(&error), "the module's runtime can't start: no more threads");
     }
 
@@ -394,18 +463,18 @@ mod tests {
     fn a_panic_is_the_result_also_after_the_input_closed() {
         let (server_says, says) = mpsc::sync_channel(2);
         server_says.send(Said::InputClosed).expect("the receiver is here");
-        server_says.send(Said::Served(Err(RunError::Panicked))).expect("the receiver is here");
-        assert!(matches!(wait(&says), Err(RunError::Panicked)));
+        server_says.send(Said::Served(Err(ServeError::Panicked))).expect("the receiver is here");
+        assert!(matches!(wait(&says), Err(ServeError::Panicked)));
     }
 
     #[test]
     fn a_link_that_never_came_up_is_an_error_only_while_the_input_is_open() {
         let (server_says, says) = mpsc::sync_channel(2);
-        server_says.send(Said::Served(Err(RunError::NoLink))).expect("the receiver is here");
-        assert!(matches!(wait(&says), Err(RunError::NoLink)));
+        server_says.send(Said::Served(Err(ServeError::NoLink))).expect("the receiver is here");
+        assert!(matches!(wait(&says), Err(ServeError::NoLink)));
 
         server_says.send(Said::InputClosed).expect("the receiver is here");
-        server_says.send(Said::Served(Err(RunError::NoLink))).expect("the receiver is here");
+        server_says.send(Said::Served(Err(ServeError::NoLink))).expect("the receiver is here");
         wait(&says).expect("the app left");
     }
 

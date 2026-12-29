@@ -1,7 +1,7 @@
 //! The server of a contract, made from its local trait.
 
 /// Makes the server of a contract from the contract's local trait, as a private module `served` with a `run` that
-/// [runs](crate::run) the program.
+/// [runs](crate::run) the program, and `parts` for [serve_over](crate::serve_over).
 ///
 /// ```ignore
 /// eventfull_module::serve! {
@@ -62,7 +62,7 @@ macro_rules! serve {
             use ::std::process::ExitCode;
             use ::std::sync::Arc;
 
-            use $crate::private::{Backend, COMPACT_VERSION, Connection, LinkConfig, Pumps, Serves, ServesSinks, SinkLimits};
+            use $crate::private::{Backend, COMPACT_VERSION, Connection, LinkConfig, MakeBackend, Pumps, Serves, ServesSinks, SinkLimits};
 
             /// The server of one connection: the shared module and the connection's pumps.
             pub struct Server {
@@ -108,12 +108,19 @@ macro_rules! serve {
 
             /// Runs the program: serves `module`, or does what an argument asks with `shape`.
             pub fn run(module: $module, shape: &::eventfull_module_api::ShapeOwned) -> ExitCode {
+                let (link, make) = parts(module);
+                $crate::run(shape, &$terms, link, make)
+            }
+
+            /// The link of the contract, and what makes the server of a connection from `module`.
+            pub fn parts(module: $module) -> (LinkConfig<'static>, impl MakeBackend + Send + 'static) {
                 let module = Arc::new(module);
                 let link = LinkConfig::new($id, $wire, api_impl::api_hash(), api_impl::image_facts(), COMPACT_VERSION);
-                $crate::run(shape, &$terms, link, move |connection: &Connection| Server {
+                let make = move |connection: &Connection| Server {
                     module: Arc::clone(&module),
                     pumps: connection.pumps.clone(),
-                })
+                };
+                (link, make)
             }
         }
     };

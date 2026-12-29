@@ -6,6 +6,7 @@
 //! - [Described] is the module level every contract mounts: it answers with the module's shape.
 //! - [Described::long] runs the work of a long call beside the link, with [reports and cancel](LongWork).
 //! - [run] is the program's `main`: it serves on standard input and output, or does what an [option](Command) asks.
+//! - [serve_over] serves over any two streams instead, for a program that has a start of its own.
 //! - [write_shape_file] and [check_shape_file] keep the file beside the program that a host reads before it starts
 //!   anything.
 //!
@@ -30,7 +31,7 @@ mod shape_file;
 pub use args::{ArgsError, Command};
 pub use described::Described;
 pub use long::LongWork;
-pub use run::run;
+pub use run::{ServeError, run, serve_over};
 pub use shape_file::{ShapeFileError, check_shape_file, shape_file_of, write_shape_file};
 
 /// What [serve!](crate::serve) names in a module's crate.
@@ -38,7 +39,7 @@ pub use shape_file::{ShapeFileError, check_shape_file, shape_file_of, write_shap
 pub mod private {
     pub use wire_weaver;
     pub use wire_weaver_server::sink::SinkLimits;
-    pub use wire_weaver_server::{Backend, Connection, Pumps, Serves, ServesSinks};
+    pub use wire_weaver_server::{Backend, Connection, MakeBackend, Pumps, Serves, ServesSinks};
     pub use ww_client_server::COMPACT_VERSION;
     pub use ww_device::LinkConfig;
 }

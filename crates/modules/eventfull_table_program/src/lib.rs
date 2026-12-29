@@ -16,9 +16,11 @@
 
 mod service;
 
-use std::io::Write as _;
+use std::error::Error;
+use std::io::{Read, Write};
 use std::process::ExitCode;
 
+pub use eventfull_module::ServeError;
 use eventfull_module_api::ShapeOwned;
 
 /// Serves steps.
@@ -46,7 +48,7 @@ mod readers {
         module: crate::service::Service,
     }
 
-    pub(crate) use served::run;
+    pub(crate) use served::{parts, run};
 }
 
 /// Runs the program: serves the steps of `module` on standard input and output until the app closes them.
@@ -64,6 +66,28 @@ pub fn run_steps(module: eventfull_step_module::Module) -> ExitCode {
 pub fn run_readers(module: eventfull_reader_module::Module) -> ExitCode {
     let shape = module.shape();
     run(shape, |shape| readers::run(service::Service::new(module), shape))
+}
+
+/// Serves the readers of `module` over `input` and `output` until the app closes the input.
+///
+/// It is for an app that starts its own program as a module and confines it itself (`ReaderProgram::over` of `eventfull_table_client`).
+/// `ready` is called once all threads are there and before the first byte is read, for the program's limit of memory.
+///
+/// It is what [run_readers] does, without its arguments, its standard streams and its exit code. It opens no socket and no
+/// signal, so the program may confine itself before. [serve_over](eventfull_module::serve_over) has the rest: its threads and its end.
+///
+/// # Errors
+///
+/// No app opened the link, a call panicked, `ready` failed, or no thread or runtime could start.
+pub fn serve_readers_over(
+    module: eventfull_reader_module::Module,
+    input: impl Read + Send + 'static,
+    output: impl Write + Send + 'static,
+    ready: impl FnOnce() -> Result<(), Box<dyn Error + Send + Sync>>,
+) -> Result<(), ServeError> {
+    let shape = module.shape().map_err(ServeError::Shape)?;
+    let (link, make) = readers::parts(service::Service::new(module));
+    eventfull_module::serve_over(&shape, &eventfull_reader_api::CONTRACT, link, make, input, output, ready)
 }
 
 fn run(shape: Result<ShapeOwned, shrink_wrap::Error>, serve: impl FnOnce(&ShapeOwned) -> ExitCode) -> ExitCode {
