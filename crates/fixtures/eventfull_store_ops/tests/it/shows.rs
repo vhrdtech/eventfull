@@ -21,6 +21,7 @@ fn op() -> impl Strategy<Value = ShowOp> {
         1 => run().prop_map(|run| ShowOp::Delete { run }),
         1 => Just(ShowOp::Cut),
         1 => Just(ShowOp::Compact),
+        2 => run().prop_map(|run| ShowOp::CompactRun { run }),
         1 => Just(ShowOp::Trim),
         2 => Just(ShowOp::Open),
     ]
@@ -78,6 +79,15 @@ fn every_show_operation() -> Vec<ShowOp> {
         show(0b100_0000, 0, Change::Keep, Change::Keep, true),
         ShowOp::Undo,
         ShowOp::Open,
+        // a shown put goes with its run: the redo of it is stepped over, the edit before it is undone
+        show(0, 0, Change::Put, Change::Keep, false),
+        write(PutAs::Withheld),
+        show(0b1000_0000, 0, Change::Keep, Change::Keep, false),
+        ShowOp::CompactRun { run: 7 },
+        ShowOp::Undo,
+        ShowOp::CompactRun { run: 7 },
+        ShowOp::Redo,
+        ShowOp::Undo,
     ]
 }
 
@@ -86,7 +96,7 @@ fn every_show_operation_once() {
     let seen = check_shows(&every_show_operation()).expect("as the model");
     let counts = seen.map(|s| (s.shown, s.turned, s.refused, s.trims));
     // shown, undone or redone, refused, trims: a cut and an open of a folder let go of what was before them
-    assert_eq!(counts, [(4, 5, 4, 0), (4, 3, 6, 1)]);
+    assert_eq!(counts, [(6, 7, 6, 0), (6, 6, 6, 1)]);
 }
 
 #[test]

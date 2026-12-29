@@ -46,6 +46,10 @@ pub enum Op {
     /// Move the memory store's pieces to a new folder while its runs are written, the folder before removed; a file
     /// store does nothing.
     Spill,
+    /// Withdraw every put of the closed runs `run` and `also`, hide `also`, and remove the bytes of `run`, and of `also` when
+    /// `both`, with [compact_runs](eventfull_store::Store::compact_runs). One not named is restored and put again after it. Refused by a memory
+    /// store, and while a run is written.
+    CompactRuns { run: u8, also: u8, both: bool },
 }
 
 /// Operations from `bytes`, at most [OPS_MAX]: a tag byte, then the operation's fields, missing bytes read as 0.
@@ -53,7 +57,7 @@ pub fn decode(bytes: &[u8]) -> Vec<Op> {
     let mut r = Bytes(bytes);
     let mut ops = Vec::new();
     while !r.0.is_empty() && ops.len() < OPS_MAX {
-        let op = match r.byte() % 10 {
+        let op = match r.byte() % 11 {
             0 => Op::Begin,
             1 => Op::Track { run: r.byte(), spans: r.byte() % 2 == 1 },
             2 => {
@@ -70,7 +74,8 @@ pub fn decode(bytes: &[u8]) -> Vec<Op> {
             6 => Op::Cut,
             7 => Op::Snapshot,
             8 => Op::Read,
-            _ => Op::Spill,
+            9 => Op::Spill,
+            _ => Op::CompactRuns { run: r.byte(), also: r.byte(), both: r.byte() % 2 == 1 },
         };
         ops.push(op);
     }
@@ -97,6 +102,7 @@ pub fn encode(ops: &[Op]) -> Vec<u8> {
             Op::Snapshot => out.push(7),
             Op::Read => out.push(8),
             Op::Spill => out.push(9),
+            Op::CompactRuns { run, also, both } => out.extend([10, *run, *also, u8::from(*both)]),
         }
     }
     out

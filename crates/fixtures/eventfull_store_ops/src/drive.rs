@@ -1,7 +1,9 @@
 //! A store driven by applied operations, and what it reads compared with the model.
 
-use eventfull_core::{Ends, EventsDef, ProducerOwned, RunId, RunRecordOwned, TrackId};
-use eventfull_store::{Aborted, CloseAs, EventsWriter, MemoryBound, RunOptions, Store, StoreError, StoreOptions, StoreWriter};
+use eventfull_core::{Ends, EventsDef, FactRef, ProducerOwned, Refusal, RunId, RunRecordOwned, TrackId};
+use eventfull_store::{
+    Aborted, CloseAs, EventsWriter, MemoryBound, Refused, RunNeeded, RunOptions, RunRefused, Store, StoreError, StoreOptions, StoreWriter,
+};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::UNib32;
@@ -50,6 +52,8 @@ pub enum Mismatch {
         got: Vec<Item>,
         want: Vec<Item>,
     },
+    /// A compact of named runs did other than the model, or freed less than was told.
+    Compact { backing: Backing, why: String },
     /// A read gave items out of order of start, or a hole.
     Order {
         backing: Backing,
@@ -65,6 +69,8 @@ struct DrivenRun {
     id: RunId,
     writer: Option<StoreWriter>,
     tracks: Vec<(TrackId, Option<EventsWriter>)>,
+    /// The put of each track
+    puts: Vec<FactRef>,
 }
 
 /// A store with the runs it writes.
@@ -182,6 +188,8 @@ impl Driver {
             Applied::Snapshot => self.snapshot(model),
             Applied::Read => self.read(model),
             Applied::Spill => self.spill().map_err(refused),
+            Applied::CompactRuns { run, also, both } => self.compact_runs(*run, *also, *both),
+            Applied::CompactRunsRefused { run } => self.compact_refused(*run),
         }
     }
 
@@ -201,13 +209,91 @@ impl Driver {
         }
     }
 
+    /// Withhold run `run`, hide `also`, and compact those named; the one not named is restored.
+    fn compact_runs(&mut self, run: usize, also: Option<usize>, both: bool) -> Result<(), Mismatch> {
+        let backing = self.backing;
+        let op = Applied::CompactRuns { run, also, both };
+        let refused = |error| Mismatch::Refused { backing, op: op.clone(), error: Box::new(error) };
+        let differs = |why: String| Mismatch::Compact { backing, why };
+        for r in std::iter::once(run).chain(also).filter_map(|r| self.runs.get(r)) {
+            for (put, (track, _)) in r.puts.iter().zip(&r.tracks) {
+                self.store.withdraw(*put, &[*track]).map_err(refused)?;
+            }
+        }
+        let r = self.runs.get(run).expect("the model compacts a run it closed");
+        let restored = also.filter(|_| !both);
+        let also = also.map(|a| self.runs.get(a).expect("the model hides a run it closed").id);
+        also.map_or(Ok(()), |id| self.store.delete_run(id).map(drop)).map_err(refused)?;
+        let mut named: Vec<RunId> = std::iter::once(r.id).chain(also.filter(|_| both)).collect();
+        if backing == Backing::Memory {
+            let asked = self.store.compact_runs(&named);
+            if !matches!(asked, Err(StoreError::Refused(Refused::InMemory { .. }))) {
+                return Err(differs(format!("a memory store: {asked:?}")));
+            }
+        } else {
+            // a run with late items is refused by the name of its backfill run, which is then named too
+            let told = loop {
+                match self.store.bytes_of_compact_runs(&named) {
+                    Err(StoreError::Runs(RunRefused::Needed { why: RunNeeded::HasBackfill { backfill }, .. }))
+                        if !named.contains(&backfill) =>
+                    {
+                        named.push(backfill);
+                    }
+                    told => break told.map_err(refused)?,
+                }
+            };
+            let done = self.store.compact_runs(&named).map_err(refused)?;
+            named.sort();
+            let freed = done.project_bytes.0.saturating_sub(done.project_bytes.1);
+            let kept: Vec<RunId> = also.filter(|_| !both).into_iter().collect();
+            let as_told = told.runs == done.runs && told.kept == done.kept && told.stream_bytes == done.stream_bytes;
+            if done.runs != named || done.kept != kept || !as_told || told.project_bytes_min > freed {
+                return Err(differs(format!("named {named:?}, told {told:?}, done {done:?}")));
+            }
+            for id in named {
+                let again = self.store.restore_run(id);
+                if !matches!(again, Err(StoreError::Project(Refusal::Removed { run })) if run == id) {
+                    return Err(differs(format!("{id:?} restored: {again:?}")));
+                }
+            }
+        }
+        let Some(r) = restored.and_then(|a| self.runs.get_mut(a)) else {
+            return Ok(());
+        };
+        self.store.restore_run(r.id).map_err(refused)?;
+        for (put, (track, _)) in r.puts.iter_mut().zip(&r.tracks) {
+            *put = self.store.put(r.id, &[*track], None, Aborted::Allow).map_err(refused)?;
+        }
+        Ok(())
+    }
+
+    /// A compact of run `run` while a run is written: refused, and told so.
+    fn compact_refused(&self, run: usize) -> Result<(), Mismatch> {
+        let id = self.runs.get(run).expect("the model compacts a run it closed").id;
+        let is_refused = |e: &StoreError| match self.backing {
+            Backing::File => matches!(e, StoreError::Runs(_)),
+            Backing::Memory => matches!(e, StoreError::Refused(Refused::InMemory { .. })),
+        };
+        let (told, done) = (self.store.bytes_of_compact_runs(&[id]), self.store.compact_runs(&[id]));
+        if told.as_ref().is_err_and(is_refused) && done.as_ref().is_err_and(is_refused) {
+            return Ok(());
+        }
+        let why = format!("while a run is written: told {told:?}, done {done:?}");
+        Err(Mismatch::Compact { backing: self.backing, why })
+    }
+
     fn writer(&self, run: usize) -> Option<&StoreWriter> {
         self.runs.get(run).and_then(|r| r.writer.as_ref())
     }
 
     fn begin(&mut self) -> Result<(), StoreError> {
         let w = self.store.begin_run(&record(self.runs.len()), options())?;
-        self.runs.push(DrivenRun { id: w.id(), writer: Some(w), tracks: Vec::new() });
+        self.runs.push(DrivenRun {
+            id: w.id(),
+            writer: Some(w),
+            tracks: Vec::new(),
+            puts: Vec::new(),
+        });
         Ok(())
     }
 
@@ -222,7 +308,7 @@ impl Driver {
         let def = track_def(run, r.tracks.len(), (w.next_track_number()?, clock), spans);
         let h = w.add_events_track(&def)?;
         let id = eventfull_store::describe::track_def_id(&def);
-        self.store.put(r.id, &[id], None, Aborted::Allow)?;
+        r.puts.push(self.store.put(r.id, &[id], None, Aborted::Allow)?);
         r.tracks.push((id, Some(h)));
         Ok(())
     }
@@ -304,7 +390,8 @@ impl Driver {
         let backing = self.backing;
         let err = |error| Mismatch::Refused { backing, op: Applied::Read, error: Box::new(error) };
         let timeline = self.store.timeline().map_err(err)?;
-        for (run, r) in self.runs.iter().enumerate() {
+        let gone = |run: usize| model.runs.get(run).is_some_and(|m| m.gone);
+        for (run, r) in self.runs.iter().enumerate().filter(|(run, _)| !gone(*run)) {
             for (track, (id, _)) in r.tracks.iter().enumerate() {
                 let read = timeline.track(*id).and_then(|t| t.items(None)).map_err(err)?;
                 if let Some(h) = read.holes.first() {

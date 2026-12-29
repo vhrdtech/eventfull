@@ -1,6 +1,6 @@
 //! The property test: random operations on a memory store and a file store read as the model says.
 
-use eventfull_store_ops::{Op, PAYLOAD_BYTES_MAX, check};
+use eventfull_store_ops::{Op, PAYLOAD_BYTES_MAX, RUNS_MAX, check};
 use proptest::prelude::*;
 
 /// One random operation: pushes most often, starts in a small range so items collide and come late.
@@ -25,7 +25,19 @@ fn op() -> impl Strategy<Value = Op> {
         2 => Just(Op::Snapshot),
         2 => Just(Op::Read),
         1 => Just(Op::Spill),
+        2 => (any::<u8>(), any::<u8>(), any::<bool>()).prop_map(|(run, also, both)| Op::CompactRuns { run, also, both }),
     ]
+}
+
+/// Random operations, then in half of the sequences every run closed, some compacted by name, and more operations.
+fn ops() -> impl Strategy<Value = Vec<Op>> {
+    let compact = (any::<u8>(), any::<u8>(), any::<bool>()).prop_map(|(run, also, both)| Op::CompactRuns { run, also, both });
+    let end = (prop::collection::vec(compact, 1..4), prop::collection::vec(op(), 0..20)).prop_map(|(compacts, after)| {
+        let closes = (0..RUNS_MAX).filter_map(|run| u8::try_from(run).ok()).map(|run| Op::Close { run });
+        closes.chain(compacts).chain([Op::Read]).chain(after).collect::<Vec<_>>()
+    });
+    let end = prop_oneof![Just(Vec::new()), end];
+    (prop::collection::vec(op(), 1..80), end).prop_map(|(ops, end)| ops.into_iter().chain(end).collect())
 }
 
 proptest! {
@@ -34,14 +46,14 @@ proptest! {
     /// Whatever the operations, a memory store and a file store read every run's items as the model holds them,
     /// live and closed, the late ones through backfill runs.
     #[test]
-    fn a_memory_store_and_a_file_store_read_as_the_model(ops in prop::collection::vec(op(), 1..80)) {
+    fn a_memory_store_and_a_file_store_read_as_the_model(ops in ops()) {
         let checked = check(&ops);
         prop_assert!(checked.is_ok(), "{checked:?}");
     }
 }
 
 /// A sequence that touches every operation: runs, tracks, late items, seals, a close, a reopen, cuts, snapshots,
-/// reads, and spills of a run being written, the second a move. `seeds/every-operation` is its bytes.
+/// reads, spills of a run being written, the second a move, and compacts of named runs, the first refused. `seeds/every-operation` is its bytes.
 pub(crate) fn every_operation() -> Vec<Op> {
     let push = |track, start, payload: &[u8]| Op::Push {
         run: 0,
@@ -88,6 +100,16 @@ pub(crate) fn every_operation() -> Vec<Op> {
             flags: 0,
             payload: Vec::new(),
         },
+        Op::Read,
+        Op::Close { run: 1 },
+        Op::CompactRuns { run: 1, also: 0, both: false },
+        Op::Close { run: 0 },
+        Op::Begin,
+        Op::Track { run: 2, spans: false },
+        Op::Close { run: 2 },
+        Op::CompactRuns { run: 1, also: 0, both: false },
+        Op::Read,
+        Op::CompactRuns { run: 2, also: 0, both: true },
         Op::Read,
     ]
 }

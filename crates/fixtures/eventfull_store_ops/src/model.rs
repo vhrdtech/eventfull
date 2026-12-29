@@ -12,6 +12,8 @@ pub struct RunModel {
     pub live: bool,
     /// Reopened at least once: late items of an earlier session are in a backfill run the live snapshot may not name.
     pub reopened: bool,
+    /// Its bytes are removed: nothing applies to it, and no read gives it.
+    pub gone: bool,
     /// Each track: spans or instants, and its items in push order.
     pub tracks: Vec<(bool, Vec<Item>)>,
 }
@@ -26,15 +28,38 @@ pub struct Model {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Applied {
     Begin,
-    Track { run: usize, spans: bool },
-    Push { run: usize, track: usize, item: Item },
-    Seal { run: usize },
-    Close { run: usize },
-    Reopen { run: usize },
+    Track {
+        run: usize,
+        spans: bool,
+    },
+    Push {
+        run: usize,
+        track: usize,
+        item: Item,
+    },
+    Seal {
+        run: usize,
+    },
+    Close {
+        run: usize,
+    },
+    Reopen {
+        run: usize,
+    },
     Cut,
     Snapshot,
     Read,
     Spill,
+    /// The closed run `run` withheld, `also` hidden, and those named removed: `run`, and `also` when `both`
+    CompactRuns {
+        run: usize,
+        also: Option<usize>,
+        both: bool,
+    },
+    /// The same asked while a run is written: refused, with nothing changed
+    CompactRunsRefused {
+        run: usize,
+    },
 }
 
 impl Model {
@@ -84,7 +109,7 @@ impl Model {
             }
             Op::Reopen { run } => {
                 let run = run_at(&self.runs, *run)?;
-                let r = self.runs.get_mut(run).filter(|r| !r.live)?;
+                let r = self.runs.get_mut(run).filter(|r| !r.live && !r.gone)?;
                 r.live = true;
                 r.reopened = true;
                 Applied::Reopen { run }
@@ -93,6 +118,19 @@ impl Model {
             Op::Snapshot => Applied::Snapshot,
             Op::Read => Applied::Read,
             Op::Spill => Applied::Spill,
+            Op::CompactRuns { run, also, both } => {
+                let closed = |r: &RunModel| !r.live && !r.gone;
+                let run = run_at(&self.runs, *run)?;
+                self.runs.get(run).filter(|r| closed(r))?;
+                if self.runs.iter().any(|r| r.live) {
+                    return Some(Applied::CompactRunsRefused { run });
+                }
+                let also = run_at(&self.runs, *also).filter(|a| *a != run && self.runs.get(*a).is_some_and(closed));
+                for named in std::iter::once(run).chain(also.filter(|_| *both)) {
+                    self.runs.get_mut(named)?.gone = true;
+                }
+                Applied::CompactRuns { run, also, both: *both }
+            }
         };
         Some(applied)
     }

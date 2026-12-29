@@ -86,6 +86,8 @@ pub enum ShowOp {
     Cut,
     /// Remove the runs deleted, of the project in one file.
     Compact,
+    /// Remove one run by name, hidden or withheld, of the project in one file.
+    CompactRun { run: u8 },
     /// Start another piece, remove those before it from the folder with the runs in them, and open the project from what the new one carries.
     Trim,
     /// Close the project, hold its state against its entries, and open it: the folder from a new piece, whose slots are all
@@ -145,7 +147,7 @@ pub fn decode_shows(bytes: &[u8]) -> Vec<ShowOp> {
     let mut ops = Vec::new();
     while !r.0.is_empty() && ops.len() < SHOW_OPS_MAX {
         let (tag, a, b, more) = (r.byte(), r.byte(), r.byte(), r.byte());
-        ops.push(match tag % 12 {
+        ops.push(match tag % 13 {
             0 => ShowOp::Write {
                 put: [PutAs::Unput, PutAs::Withheld, PutAs::Shown][usize::from(a % 3)],
             },
@@ -165,7 +167,8 @@ pub fn decode_shows(bytes: &[u8]) -> Vec<ShowOp> {
             8 => ShowOp::Cut,
             9 => ShowOp::Compact,
             10 => ShowOp::Trim,
-            _ => ShowOp::Open,
+            11 => ShowOp::Open,
+            _ => ShowOp::CompactRun { run: a },
         });
     }
     ops
@@ -187,6 +190,7 @@ pub fn encode_shows(ops: &[ShowOp]) -> Vec<u8> {
             ShowOp::Compact => [9, 0, 0, 0],
             ShowOp::Trim => [10, 0, 0, 0],
             ShowOp::Open => [11, 0, 0, 0],
+            ShowOp::CompactRun { run } => [12, run, 0, 0],
         })
         .collect()
 }
@@ -233,6 +237,8 @@ fn step(op: ShowOp, project: &mut Project, model: &mut Model, seen: &mut ShowsSe
             }
             Ok(None)
         }
+        // a folder's pieces are never compacted
+        ShowOp::Compact | ShowOp::CompactRun { .. } if project.layout == ProjectLayout::Pieces => Ok(None),
         ShowOp::Trim | ShowOp::Open => {
             let trims = op == ShowOp::Trim;
             seen.trims += u32::from(project.cut_off(trims).map_err(failed)?);
@@ -281,6 +287,25 @@ impl Edit {
             || (self.item.is_some() && other.item.is_some())
             || (self.path.is_some() && other.path.is_some())
     }
+
+    /// Whether it changes the put of a run of `runs`.
+    fn changes_put_of(&self, runs: &BTreeSet<usize>) -> bool {
+        self.show.iter().chain(&self.hide).chain(&self.withdraw).any(|run| runs.contains(run))
+    }
+
+    /// What it finds other than it needs in `made`, each as an edit of that alone.
+    fn finds_wrong_in(&self, made: &Made) -> Vec<Self> {
+        let needs = self.hide.iter().map(|run| (*run, true)).chain(self.show.iter().map(|run| (*run, false)));
+        let puts = needs.filter(|(run, shows)| made.puts[*run] != Some(*shows));
+        let mut wrong: Vec<Self> = puts.map(|(run, _)| Self { show: vec![run], ..Self::default() }).collect();
+        if self.item == Some(Change::Remove) && !made.items.contains_key(&0) {
+            wrong.push(Self { item: self.item, ..Self::default() });
+        }
+        if self.path == Some(Change::Remove) && made.path.is_none() {
+            wrong.push(Self { path: self.path, ..Self::default() });
+        }
+        wrong
+    }
 }
 
 /// What the edits in force make, from what was there before them.
@@ -300,6 +325,8 @@ struct Model {
     /// Runs an entry showed, in force or not
     ever_shown: BTreeSet<usize>,
     deleted: BTreeSet<usize>,
+    /// Runs whose bytes a compact removed: no edit that changes their puts is turned again
+    removed: BTreeSet<usize>,
     /// The person's edits undone since their last one, the last undone last
     undone: Vec<usize>,
     /// The first of the edits and of those undone that the open project still holds: a cut lets go of what was before it
@@ -376,6 +403,30 @@ impl Model {
         fits
     }
 
+    /// Whether edit `n` stays as it is for good: it changes the put of a removed run, or it waits on an edit that stays, a later
+    /// one of the same or the one that would make what it needs.
+    fn stays(&self, n: usize) -> bool {
+        let e = &self.edits[n];
+        if e.changes_put_of(&self.removed) {
+            return true;
+        }
+        let mut later = (n + 1..self.edits.len()).filter(|l| self.edits[*l].on && self.edits[*l].meets(e));
+        if later.any(|l| self.stays(l)) {
+            return true;
+        }
+        let wrong = if e.on {
+            Vec::new()
+        } else {
+            e.finds_wrong_in(&self.made().expect("made after each edit"))
+        };
+        wrong.iter().any(|w| {
+            let same = |m: &usize| self.edits[*m].meets(w);
+            let after = (0..self.edits.len()).rev().filter(same).find(|m| self.edits[*m].on).map_or(0, |m| m + 1);
+            // what a cut let go of is not known
+            (after.max(self.held[0])..n).find(same).is_some_and(|m| self.stays(m))
+        })
+    }
+
     /// Do `op`; whether it is one the project takes.
     fn apply(&mut self, op: ShowOp) -> bool {
         match op {
@@ -404,7 +455,20 @@ impl Model {
                 self.held = [self.edits.len(), self.undone.len()];
                 true
             }
-            ShowOp::Write { .. } | ShowOp::Compact | ShowOp::Trim | ShowOp::Open => true,
+            ShowOp::Compact => {
+                self.removed.clone_from(&self.deleted);
+                true
+            }
+            ShowOp::CompactRun { run } => {
+                let run = usize::from(run);
+                let is_hidden = self.made().is_some_and(|m| m.puts.get(run).is_some_and(|put| *put != Some(true)));
+                let done = is_hidden && self.removed.insert(run);
+                if done {
+                    self.deleted.insert(run);
+                }
+                done
+            }
+            ShowOp::Write { .. } | ShowOp::Trim | ShowOp::Open => true,
         }
     }
 
@@ -424,18 +488,20 @@ impl Model {
     }
 
     fn undo(&mut self) -> bool {
-        let newest = self.edits.iter().rposition(|e| e.on && e.of_person);
-        let done = newest.filter(|n| *n >= self.held[0]).filter(|n| self.turn(*n, false));
+        let held = (self.held[0]..self.edits.len()).rev().filter(|n| self.edits[*n].on && self.edits[*n].of_person);
+        let newest = held.into_iter().find(|n| !self.stays(*n));
+        let done = newest.filter(|n| self.turn(*n, false));
         self.undone.extend(done);
         done.is_some()
     }
 
     fn redo(&mut self) -> bool {
-        let done = self.undone[self.held[1]..].last().copied().is_some_and(|n| self.turn(n, true));
-        if done {
-            self.undone.pop();
+        let last = (self.held[1]..self.undone.len()).rev().find(|at| !self.stays(self.undone[*at]));
+        let done = last.filter(|at| self.turn(self.undone[*at], true));
+        if let Some(at) = done {
+            self.undone.remove(at);
         }
-        done
+        done.is_some()
     }
 
     /// Delete run `run`, where nothing shows it.
@@ -606,8 +672,12 @@ impl Project {
                 None => Err(StoreError::Refused(eventfull_store::Refused::NothingToUndo)),
             },
             ShowOp::Cut => self.store.cut(),
-            ShowOp::Compact if self.layout == ProjectLayout::File => self.store.compact().map(drop),
-            ShowOp::Write { .. } | ShowOp::Compact | ShowOp::Trim | ShowOp::Open => Ok(()),
+            ShowOp::Compact => self.store.compact().map(drop),
+            ShowOp::CompactRun { run } => match self.runs.get(usize::from(run)) {
+                Some((run, _)) => self.store.compact_runs(&[*run]).map(drop),
+                None => Err(StoreError::Refused(eventfull_store::Refused::NothingToUndo)),
+            },
+            ShowOp::Write { .. } | ShowOp::Trim | ShowOp::Open => Ok(()),
         }
     }
 
