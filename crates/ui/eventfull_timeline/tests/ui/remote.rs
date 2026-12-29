@@ -147,6 +147,10 @@ fn timeline_missed(h: &Harness<'_, State>) -> Option<Missed> {
     h.state().timeline.as_ref().expect("a timeline").missed()
 }
 
+fn is_settled(h: &Harness<'_, State>) -> bool {
+    h.state().timeline.as_ref().expect("a timeline").settled()
+}
+
 /// Why the lane of `track` lacks data.
 fn lacks(h: &Harness<'_, State>, track: TrackId) -> Option<Missed> {
     h.state().timeline.as_ref().expect("a timeline").lane_lacks(track).map(|l| l.why)
@@ -326,6 +330,7 @@ fn runs_over_a_link_are_opened_once_as_blocks_come() {
     show(&mut h, (4.0, 0.05));
     rest(&mut h);
     assert_eq!(timeline_missed(&h), Some(Missed::Opening), "the runs are being opened");
+    assert!(!is_settled(&h), "lanes are still to come");
     assert_eq!(b.home.given().len(), given, "not one answer came, and every frame ended");
 
     until_told(&store, || {
@@ -334,6 +339,8 @@ fn runs_over_a_link_are_opened_once_as_blocks_come() {
         (timeline_missed(&h).is_none() && lacks(&h, b.track).is_none()).then_some(())
     });
     b.home.open_gate();
+    rest(&mut h);
+    assert!(is_settled(&h), "every run is open");
     let openings = openings(&h);
     assert!(openings.len() >= 11, "{openings:?}");
     assert!(openings.iter().all(|(_, count)| *count == 1), "{openings:?}");

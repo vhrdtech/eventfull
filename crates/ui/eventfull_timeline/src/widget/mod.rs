@@ -809,9 +809,13 @@ impl Timeline {
 
     /// Whether the last frame kept its list: it asked what the frame before laid out, the store had not changed, every
     /// lane's bins were built and value range read, no lane slides in, slides out or changes place, no info or inspector window
-    /// waits for a read, and no host is asked how items are shown ([Decoders::show_track]). The next frame lays nothing out unless the store, the view or the layout moves.
+    /// waits for a read, no run is still being opened, and no host is asked how items are shown ([Decoders::show_track]). The
+    /// next frame lays nothing out unless the store, the view or the layout moves.
     pub fn settled(&self) -> bool {
+        // as the last frame knew it: a run that has opened since is drawn by the next one
+        let runs_open = [self.shown.missed, self.list_layout.runs_wait()].contains(&Some(eventfull_store::Missed::Opening));
         self.still
+            && !runs_open
             && !self.shown.range_waits
             && !self.lane_motion.moving()
             && !self.hidden.moving(self.lane_motion.length())

@@ -498,6 +498,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- `Timeline::settled` is false while runs are still being opened: their lanes are to come (CORE-250).
 - A fit of bands goes on when a band falls to height 0 or bounds turn a step uphill (DATA-8).
 - A live-logged run with tracks in stream files reopens after a stop; it was refused, so the recording ended (CORE-257).
 - Of several graphics chips the one that takes a video's codec, profile and size decodes it (TL-386).

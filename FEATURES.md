@@ -1593,6 +1593,7 @@ checked against the code on 3 Dec 2026.
   - A run is opened once for each state of its files, shared by all readers, however its blocks come. An older state is never taken for
     the newer one. A run being written shows what it held until its newer state is open.
   - Runs in view come first. A lane says `loading` over the stretches of runs not open, and draws the others.
+    `Timeline::settled` is false until every run it waits for has opened.
   - One thread for files of this PC, up to 8 for another PC, where each waits most of the time. They end when nothing is asked for, and a
     close or a drop of the store calls them back at their next block.
   - A panic while a run is opened is kept as the reason the run does not open: its stretches say that the run does not read.
