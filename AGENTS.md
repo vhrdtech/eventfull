@@ -96,11 +96,10 @@ The gallery's feature `trace` (TL-382) links logweaver, which takes eventfull by
 ## Commands
 
 ```sh
-just test        # cargo nextest run (unit tests + the kittest suite), then cargo test --doc
+just test        # cargo nextest run (unit tests + the kittest suite), then cargo test --doc; `just web-test` those of a page, in Node on wasm32 (needs `node`)
 just lint        # spl check (rustfmt and clippy among its lints), the evolution check of saved data; checks only, never edits
 cargo fmt --all  # fixes formatting, max_width 140 (rustfmt.toml)
 just scenarios   # the window: the scenarios and the UI elements' pages; `just scenarios-run` the scenarios headless, with a report
-just web-test    # the tests of a page: a file read in turns, in Node on wasm32 (needs `node`)
 just coverage    # line coverage of the nextest suite (cargo-llvm-cov): lcov and a table per crate in target/coverage/
 just snapshots   # refresh the kittest image snapshots after an intended visual change, then commit the PNG files
 just install     # puts `ef` on PATH: what a project file or tape holds

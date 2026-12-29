@@ -227,7 +227,7 @@ impl<'a> Opening<'a> {
     /// The same in turns of about `time` by the clock `now`, for a thread that has other work, such as that of a page: once a
     /// turn is over the job is pending, with its task woken, and the next poll begins another one.
     ///
-    /// - [TURN] is a good `time` where the thread draws. `now` is the time since any moment, `Instant::elapsed` for example.
+    /// - [`TURN`](crate::TURN) is a good `time` where the thread draws. `now` is the time since any moment, `Instant::elapsed` for example.
     /// - A turn ends between two steps, and has at least one: a call of the module, a piece of a recording written, a call of a
     ///   sink. So it may be longer than `time` by one of them. The module is asked for no more than 1 MiB of the file at once.
     /// - The job begins with a rest, as nobody knows how long the caller was at work before.

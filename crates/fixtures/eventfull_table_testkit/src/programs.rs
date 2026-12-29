@@ -32,8 +32,8 @@ pub fn check_steps_program(program: &Path, settings: &[GroupValueOwned]) {
 
 /// Checks that the module `program`, a program of its own, keeps the contract.
 ///
-/// It is checked as by [check_readers] and [check_recordings] with fewer damaged files, over its standard input and output, and as by
-/// [check_program] with its shape file and its end.
+/// It is checked as by [`check_readers`](crate::check_readers) and [`check_recordings`](crate::check_recordings) with fewer damaged
+/// files, over its standard input and output, and as by [check_program] with its shape file and its end.
 ///
 /// Give the program by `Path::new(env!("CARGO_BIN_EXE_my_module"))`.
 ///

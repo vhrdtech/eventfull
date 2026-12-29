@@ -33,7 +33,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `FeedLink` attaches the feed of each recording; an app keeps one for each reader module (DATA-10).
 - `FeedLink::with_timer`: a person can stop a reader in the app also while the disk is stuck (DATA-10).
 - `RecordingSink`, `BeginError`, `JobEnd` and `NoRecordings` in `eventfull_reader_api`, feature `sink` (DATA-10).
-- `Opening::in_turns` gives the thread back after each turn of a set time, for a page or its worker; `TURN` is 4 ms (DATA-10).
+- `Opening::in_turns` reads in turns of a set time, so a page never stands still; `TURN` is 4 ms (DATA-10).
 - `check_recordings` tests a reader of recordings: cut and damaged files, stops, refusals, frames of any size (DATA-10).
 - `check_recordings` refuses items of a crate on wire `w0`, which no project keeps (DATA-10).
 - The guide to modules tells how to set up, write and test a reader of recordings (DATA-10).
