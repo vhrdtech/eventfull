@@ -14,6 +14,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `VideoOptions::node` (`NodeChoice`): a graphics chip by name, or first; a literal needs `..Default::default()` (TL-386).
+- `VideoReader::decoded_by` and `decode_watch`, `Pumped::node`: which graphics chip decodes, or the CPU (TL-386).
 - `Player::reopen_with` opens a lost or missing sound device again; its sound joins the picture at the playhead (TL-385).
 - `eventfull_audio_out::opener` gives the player the PC's sound device each time one is needed (TL-385).
 - `PlayerSettings` gains `device_retry` and `device_stall`: a literal of it needs `..Default::default()` (TL-385).
@@ -498,6 +500,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - A fit of bands goes on when a band falls to height 0 or bounds turn a step uphill (DATA-8).
 - A live-logged run with tracks in stream files reopens after a stop; it was refused, so the recording ended (CORE-257).
+- Of several graphics chips the one that takes a video's codec, profile and size decodes it (TL-386).
+- `VideoInfo::decode` says `Software` where the device opened and did not take the stream (TL-386).
 - `FakeInput` lists an unplugged endpoint as not present, as a system does; it stayed active in the list (AUD-1).
 - Hovering live or moving marks no longer blinks the lane; `Surface::focus` is an `Option<Spotlight>` with a strength (TL-206).
 - A gather that states the ends of many runs no longer reads the project index once a run (CORE-251).

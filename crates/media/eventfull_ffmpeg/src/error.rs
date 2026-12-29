@@ -238,3 +238,8 @@ pub(crate) fn ff(step: &'static str) -> impl FnOnce(ffmpeg_next::Error) -> Ffmpe
 pub(crate) fn io(path: &std::path::Path) -> impl FnOnce(std::io::Error) -> FfmpegError + '_ {
     move |source| FfmpegError::Io { path: path.to_owned(), source }
 }
+
+/// The error of a stream that a device opened for it does not take: FFmpeg gives its CPU's frames instead, no error.
+pub(crate) fn device_refuses() -> FfmpegError {
+    ff("decode the video on the device")(ffmpeg_next::Error::Other { errno: ffmpeg_next::error::ENOTSUP })
+}

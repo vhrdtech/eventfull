@@ -9,15 +9,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use eventfull_picture::{FrameRate, HwDecode, PixelFormat, VideoInfo};
 use eventfull_time::{Tick, TickSpan, Ticks};
+use ffmpeg_next::format::Pixel;
 use ffmpeg_next::{ChannelLayout, Packet, Rational, codec, decoder, frame};
 
-use crate::error::{FfmpegError, ff};
+use crate::error::{FfmpegError, device_refuses, ff};
 use crate::held::share;
+use crate::nodes::{RenderNode, Route};
 use crate::params::{Ratio, StreamParams};
 use crate::skip::{Received, Sent, SkippedPacket, SkippedPackets, refused, span_of};
 use crate::source::{Clock, Follow, Input, NS_PER_S, frame_end, frame_rate, open_audio, seek_target};
 use crate::video::frames::{passed, planes, set_matrix};
-use crate::video::{Device, Fallback, VideoOptions, open_video};
+use crate::video::{Device, Fallback, VideoOptions, open_video, plan};
 use crate::{MediaSource, PlaneRef, SourceInfo, hw};
 
 pub(crate) use self::cadence::Cadence;
@@ -25,7 +27,7 @@ pub use self::from::SpanEnd;
 pub use self::packets::FrameType;
 use self::packets::Streams;
 
-/// Video packets a pump keeps from the file's start, to decode them again on the fallback where the device fails
+/// Video packets a pump keeps from the file's start, to decode them again at the next place where the device fails
 /// within them: a device that fails later is not given up.
 const REPLAY_PACKETS_MAX: usize = 64;
 
@@ -251,6 +253,8 @@ pub struct Pumped {
     pub video_frames: u64,
     /// Where the video was decoded: the device when it decoded the frames, else the CPU; `None` without video.
     pub decoded_on: Option<HwDecode>,
+    /// The graphics chip that decoded the frames; `None` on the CPU, and where FFmpeg chose the device by itself.
+    pub node: Option<RenderNode>,
     /// The device given up for the fallback within its first packets; `None` where none was.
     pub fallback: Option<Fallback>,
     /// The threads of the decoder that decoded the video, as FFmpeg counts them once open; `None` without video.
@@ -322,12 +326,15 @@ struct VideoDecoding {
     decoder: decoder::Video,
     sent: Sent,
     device: Option<Device>,
-    decode: HwDecode,
+    /// Where the decoder is, and the places after it.
+    route: Route,
+    /// Whether the device decoded the last frame of this decoder; `None` before the first one.
+    by_device: Option<bool>,
     /// The stream's codec parameters, for the fallback's decoder.
     params: codec::Parameters,
     options: VideoOptions,
-    /// The packets sent to the device from the start; `None` past [`REPLAY_PACKETS_MAX`], after a fallback, or where
-    /// there is none.
+    /// The packets sent to the device from the start; `None` past [`REPLAY_PACKETS_MAX`], or where there is no other
+    /// place.
     replay: Option<Vec<Packet>>,
     fallback: Option<Fallback>,
     /// The generation of the stream's parameters it opened on ([`Input::generation`]).
@@ -397,7 +404,14 @@ impl State {
             video_end: self.video_end.map(Tick),
             sound_end: self.sound_end.map(Tick),
             video_frames: self.video_frames,
-            decoded_on: video.map(|v| if self.on_device > 0 { v.decode } else { HwDecode::Software }),
+            decoded_on: video.map(|v| {
+                if self.on_device > 0 {
+                    v.route.at().device
+                } else {
+                    HwDecode::Software
+                }
+            }),
+            node: video.filter(|_| self.on_device > 0).and_then(|v| v.route.at().node),
             fallback: video.and_then(|v| v.fallback),
             decode_threads: video.map(|v| u16::try_from(v.decoder.threading().count).unwrap_or(u16::MAX)),
             until: None,
@@ -452,9 +466,10 @@ impl Pump {
         let input = Input::open_source(source)?;
         let video = match (options.video, input.video.and_then(|i| Some((i, input.parameters(i)?)))) {
             (Some(opts), Some((index, params))) => {
-                let (decoder, device, decode) = open_video(&params, opts)?;
+                let mut route = plan(&params, opts);
+                let (decoder, device) = open_video(&params, &mut route, opts)?;
                 let rate = input.frame_rate(index);
-                let falls_back = decode != HwDecode::Software && decode != opts.fallback;
+                let falls_back = device.is_some() && route.has_next();
                 Some(VideoDecoding {
                     index,
                     tb: input.time_base(index),
@@ -463,7 +478,8 @@ impl Pump {
                     sent: Sent::new(index, PacketKind::Video, &decoder),
                     decoder,
                     device,
-                    decode,
+                    route,
+                    by_device: None,
                     params,
                     options: opts,
                     replay: falls_back.then(Vec::new),
@@ -495,7 +511,7 @@ impl Pump {
                 height: v.decoder.height(),
                 frame_rate: v.frame_rate,
                 length: input.length(),
-                decode: v.decode,
+                decode: v.route.at().device,
             }),
             audio: audio_info,
             length: input.length(),
@@ -700,8 +716,8 @@ impl Pump {
 
 /// Send `packet` to the video decoder, `None` for the file's end, and give on what it decodes.
 ///
-/// Where the device fails within its first packets, the fallback takes over and decodes them again; the frames it
-/// gives again, at or before the last one given, are dropped.
+/// Where the device fails within its first packets or does not take the stream, the next place takes over and decodes
+/// them again; the frames it gives again, at or before the last one given, are dropped.
 fn decode_video(
     v: &mut VideoDecoding,
     packet: Option<&Packet>,
@@ -716,23 +732,67 @@ fn decode_video(
             v.replay = None;
         }
     }
-    let Err(error) = feed_video(v, packet, clock, state, sinks) else {
+    let Err(mut error) = feed_video(v, packet, clock, state, sinks) else {
         return Ok(());
     };
-    let (FfmpegError::Ffmpeg { step, source }, Some(replay)) = (&error, v.replay.take()) else {
+    let Some(replay) = v.replay.take() else {
         return Err(error);
     };
-    let (decoder, device, decode) = open_video(&v.params, VideoOptions::only(v.options.fallback).with_threads(v.options.threads))?;
-    v.fallback = Some(Fallback { from: v.decode, to: decode, step, cause: *source });
-    (v.decoder, v.device, v.decode) = (decoder, device, decode);
-    v.sent.restart(&v.decoder);
-    for p in &replay {
-        feed_video(v, Some(p), clock, state, sinks)?;
+    // each place that is left decodes the packets again, until one of them takes them
+    loop {
+        let FfmpegError::Ffmpeg { step, source } = error else {
+            return Err(error);
+        };
+        if !v.falls_back() {
+            return Err(error);
+        }
+        // a refusal is noted where it is seen, and a stream's broken start is not the device's fault
+        if v.by_device != Some(false) && source.0 != ffmpeg_next::Error::InvalidData {
+            v.route.failed();
+        }
+        let from = v.route.at().device;
+        (v.decoder, v.device) = open_video(&v.params, &mut v.route, v.options)?;
+        v.by_device = None;
+        let to = v.route.at().device;
+        if from != to {
+            v.fallback = Some(Fallback { from, to, step, cause: source });
+        }
+        v.sent.restart(&v.decoder);
+        // the refusals of a place that has another after it go on being errors while it decodes them
+        v.replay = v.falls_back().then(Vec::new);
+        let end = packet.is_none().then_some(None);
+        let fed = (replay.iter().map(Some).chain(end)).try_for_each(|p| feed_video(v, p, clock, state, sinks));
+        match fed {
+            Ok(()) => {
+                v.replay = v.falls_back().then_some(replay);
+                return Ok(());
+            }
+            Err(e) => error = e,
+        }
     }
-    if packet.is_none() {
-        feed_video(v, None, clock, state, sinks)?;
+}
+
+impl VideoDecoding {
+    /// Whether another place decodes the stream where the device does not.
+    fn falls_back(&self) -> bool {
+        self.device.is_some() && self.route.has_next()
     }
-    Ok(())
+
+    /// Note who decoded the frame in `state`; the error of a device that does not take the stream, where the packets
+    /// are still held for the next place.
+    fn decoded(&mut self, pixel: Pixel) -> Result<(), FfmpegError> {
+        let by_device = self.device.is_some_and(|device| device.pixel == pixel);
+        if self.device.is_none() || self.by_device == Some(by_device) {
+            return Ok(());
+        }
+        self.by_device = Some(by_device);
+        if by_device {
+            self.route.decoded();
+            return Ok(());
+        }
+        self.route.refused();
+        if self.replay.is_some() { Err(device_refuses()) } else { Ok(()) }
+    }
 }
 
 /// Open the video decoder again on its stream's parameters as they are now, on the same devices; the old decoder has
@@ -740,16 +800,18 @@ fn decode_video(
 fn reopen_video(v: &mut VideoDecoding, input: &Input) -> Result<(), FfmpegError> {
     let params = input.parameters(v.index).ok_or_else(|| FfmpegError::NoVideo { input: input.name.clone() })?;
     let options = match v.fallback {
-        Some(f) => VideoOptions::only(f.to).with_threads(v.options.threads),
+        Some(f) => VideoOptions { device: f.to, fallback: f.to, ..v.options },
         None => v.options,
     };
-    (v.decoder, v.device, v.decode) = open_video(&params, options)?;
+    v.route = plan(&params, options);
+    (v.decoder, v.device) = open_video(&params, &mut v.route, options)?;
+    v.by_device = None;
     v.sent.restart(&v.decoder);
     v.params = params;
     v.tb = input.time_base(v.index);
     v.rate = input.frame_rate(v.index);
     v.frame_rate = frame_rate(v.rate);
-    v.replay = None;
+    v.replay = v.falls_back().then(Vec::new);
     v.generation = input.generation(v.index);
     Ok(())
 }
@@ -824,6 +886,7 @@ fn drain_video(v: &mut VideoDecoding, clock: Clock, state: &mut State, sinks: &m
             }
             Received::Empty => break,
         }
+        v.decoded(state.decoded.format())?;
         let frame = match v.device {
             Some(device) if state.decoded.format() == device.pixel => {
                 hw::download(&state.decoded, &mut state.copied)?;

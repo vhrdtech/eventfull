@@ -10,7 +10,8 @@ use eventfull_time::{Tick, TickSpan};
 use ffmpeg_next::format::Pixel;
 use ffmpeg_next::{Dictionary, Rational, codec, decoder};
 
-use crate::error::{FfmpegCause, FfmpegError, ff};
+use crate::error::{FfmpegCause, FfmpegError, device_refuses, ff};
+use crate::nodes::{DecodeWatch, DecodedBy, MEMORY, NodeChoice, Route, render_nodes};
 use crate::pump::PacketKind;
 use crate::skip::{OnSkipped, Sent, SkippedPacket};
 use crate::source::{Input, frame_rate};
@@ -18,8 +19,8 @@ use crate::{MediaSource, hw};
 
 pub use self::frames::{Frame, FrameIter, Frames, PlaneRef};
 
-/// Where a video reader decodes: on `device`, else on `fallback` where that device does not open, has no decoder
-/// for the stream's codec, or fails as it starts ([`Fallback`]).
+/// Where a video reader decodes: on `device`, else on `fallback` where that device does not open, does not take the
+/// stream, or fails as it starts ([`Fallback`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct VideoOptions {
     /// The device asked for.
@@ -28,17 +29,24 @@ pub struct VideoOptions {
     pub fallback: HwDecode,
     /// The threads of FFmpeg's decoder on the CPU; a GPU's decoder takes none.
     pub threads: DecodeThreads,
+    /// The graphics chip, on a PC with several.
+    pub node: NodeChoice,
 }
 
 impl VideoOptions {
     /// Decode on `device` only, on one thread where that is the CPU: no fallback.
     pub fn only(device: HwDecode) -> Self {
-        Self { device, fallback: device, threads: DecodeThreads::default() }
+        Self { device, fallback: device, ..Self::default() }
     }
 
     /// These options with the decoder's threads on the CPU set to `threads`.
     pub fn with_threads(self, threads: DecodeThreads) -> Self {
         Self { threads, ..self }
+    }
+
+    /// These options with the graphics chip of `node`.
+    pub fn with_node(self, node: NodeChoice) -> Self {
+        Self { node, ..self }
     }
 }
 
@@ -180,6 +188,13 @@ pub struct VideoReader {
     /// The stream's codec parameters, for the fallback's decoder.
     params: codec::Parameters,
     options: VideoOptions,
+    /// Where the decoder is, and the places after it.
+    route: Route,
+    /// Whether the device decoded the last frame of this decoder; `None` before the first one.
+    on_device: Option<bool>,
+    /// Another place takes over with the next read, for what the decoder did.
+    leaving: Option<Leaving>,
+    watch: DecodeWatch,
     /// The decoder has given a frame: from then on its errors are errors, not a reason to fall back.
     pub(crate) proven: bool,
     /// The fallback taken and not reported yet.
@@ -188,6 +203,15 @@ pub struct VideoReader {
     pub(crate) generation: u32,
     /// The frames it gives.
     pub(crate) set: FrameSet,
+}
+
+/// Why a decoder that has given frames is left.
+#[derive(Debug, Clone, Copy)]
+enum Leaving {
+    /// It failed: the other chips are tried, then it again.
+    Failed,
+    /// Its device does not take what the stream has become.
+    Refused(FfmpegCause),
 }
 
 impl VideoReader {
@@ -207,13 +231,14 @@ impl VideoReader {
         let index = input.video.ok_or_else(no_video)?;
         let params = input.parameters(index).ok_or_else(no_video)?;
         let (tb, rate) = (input.time_base(index), input.frame_rate(index));
-        let (decoder, device, decode) = open_video(&params, options)?;
+        let mut route = plan(&params, options);
+        let (decoder, device) = open_video(&params, &mut route, options)?;
         let info = VideoInfo {
             width: decoder.width(),
             height: decoder.height(),
             frame_rate: frame_rate(rate),
             length: input.length(),
-            decode,
+            decode: route.at().device,
         };
         let generation = input.generation(index);
         let sent = Sent::new(index, PacketKind::Video, &decoder);
@@ -229,6 +254,10 @@ impl VideoReader {
             info,
             params,
             options,
+            route,
+            on_device: None,
+            leaving: None,
+            watch: DecodeWatch::default(),
             proven: false,
             fallback: None,
             generation,
@@ -243,19 +272,21 @@ impl VideoReader {
             .input
             .parameters(self.index)
             .ok_or_else(|| FfmpegError::NoVideo { input: self.input.name.clone() })?;
-        let options = if self.info.decode == self.options.device {
+        let device = self.route.at().device;
+        let options = if device == self.options.device {
             self.options
         } else {
-            VideoOptions::only(self.info.decode).with_threads(self.options.threads)
+            VideoOptions { device, fallback: device, ..self.options }
         };
-        let (decoder, device, decode) = open_video(&params, options)?;
-        (self.decoder, self.device, self.params) = (decoder, device, params);
+        self.route = plan(&params, options);
+        (self.decoder, self.device) = open_video(&params, &mut self.route, options)?;
+        (self.params, self.on_device, self.leaving) = (params, None, None);
         self.sent.restart(&self.decoder);
         (self.tb, self.rate) = (self.input.time_base(self.index), self.input.frame_rate(self.index));
         self.info.width = self.decoder.width();
         self.info.height = self.decoder.height();
         self.info.frame_rate = frame_rate(self.rate);
-        self.info.decode = decode;
+        self.info.decode = self.route.at().device;
         self.generation = self.input.generation(self.index);
         Ok(())
     }
@@ -296,6 +327,16 @@ impl VideoReader {
         self.params.id().name()
     }
 
+    /// Who decodes: known with the first frame, `None` before. A device that opens may not take the stream.
+    pub fn decoded_by(&self) -> Option<DecodedBy> {
+        self.watch.get()
+    }
+
+    /// What tells who decodes once a player has the reader.
+    pub fn decode_watch(&self) -> DecodeWatch {
+        self.watch.clone()
+    }
+
     /// The fallback taken, once: `Some` the first time it is asked after the device failed, then `None`.
     ///
     /// A device that fails before it gives its first frame is given up for the fallback and the read starts again
@@ -304,13 +345,12 @@ impl VideoReader {
         self.fallback.take()
     }
 
-    /// Whether an error now gives the device up for the fallback: it has given no frame yet, and there is another.
+    /// Whether an error now gives the device up for the next place: it has given no frame yet, and there is another.
     pub(crate) fn may_fall_back(&self) -> bool {
-        let from = self.info.decode;
-        !self.proven && from != HwDecode::Software && from != self.options.fallback
+        !self.proven && self.device.is_some() && self.route.has_next()
     }
 
-    /// Give up the device for the fallback after `error`, where the device has given no frame yet: whether it did.
+    /// Give up the device for the next place after `error`, where the device has given no frame yet: whether it did.
     pub(crate) fn fall_back(&mut self, error: &FfmpegError) -> Result<bool, FfmpegError> {
         let FfmpegError::Ffmpeg { step, source } = *error else {
             return Ok(false);
@@ -318,12 +358,75 @@ impl VideoReader {
         if !self.may_fall_back() {
             return Ok(false);
         }
-        let (from, to) = (self.info.decode, self.options.fallback);
-        let (decoder, device, decode) = open_video(&self.params, VideoOptions::only(to).with_threads(self.options.threads))?;
-        (self.decoder, self.device, self.info.decode) = (decoder, device, decode);
-        self.sent.restart(&self.decoder);
-        self.fallback = Some(Fallback { from, to: decode, step, cause: source });
+        // the refusal is noted where it is seen, and a stream's broken start is not the device's fault
+        if self.on_device.is_none() && source.0 != ffmpeg_next::Error::InvalidData {
+            self.route.failed();
+        }
+        self.take_next(step, source)?;
         Ok(true)
+    }
+
+    /// Open the decoder at the next place, for `cause` at `step`.
+    fn take_next(&mut self, step: &'static str, cause: FfmpegCause) -> Result<(), FfmpegError> {
+        let from = self.route.at().device;
+        (self.decoder, self.device) = open_video(&self.params, &mut self.route, self.options)?;
+        self.sent.restart(&self.decoder);
+        (self.on_device, self.leaving, self.proven) = (None, None, false);
+        let to = self.route.at().device;
+        self.info.decode = to;
+        if from != to {
+            self.fallback = Some(Fallback { from, to, step, cause });
+        }
+        Ok(())
+    }
+
+    /// Note who decoded a frame of the format `pixel`; the error of a device that does not take the stream, where the
+    /// next place takes over at once.
+    pub(crate) fn decoded(&mut self, pixel: Pixel) -> Result<(), FfmpegError> {
+        let on_device = self.device.is_some_and(|device| device.pixel == pixel);
+        if self.on_device == Some(on_device) {
+            return Ok(());
+        }
+        self.on_device = Some(on_device);
+        let mut by = self.route.at();
+        if on_device {
+            self.route.decoded();
+        } else if self.device.is_some() {
+            self.route.refused();
+            let refusal = device_refuses();
+            if self.may_fall_back() && self.input.reads_again() {
+                return Err(refusal);
+            }
+            // FFmpeg's own decoder on the CPU goes on with the read
+            by = DecodedBy { device: HwDecode::Software, node: None };
+            if let (true, FfmpegError::Ffmpeg { source, .. }) = (self.input.reads_again() && self.route.has_next(), refusal) {
+                self.leaving = Some(Leaving::Refused(source));
+            }
+        }
+        self.info.decode = by.device;
+        self.watch.set(by);
+        Ok(())
+    }
+
+    /// The decoder failed after it gave frames: another chip takes over with the next read, where there is one.
+    ///
+    /// Not where the stream is broken, which it is for every chip.
+    pub(crate) fn failed(&mut self, error: &FfmpegError) {
+        let is_broken = matches!(error, FfmpegError::Ffmpeg { source, .. } if source.0 == ffmpeg_next::Error::InvalidData);
+        if self.proven && self.on_device == Some(true) && !is_broken {
+            self.route.failed();
+            self.leaving = Some(Leaving::Failed);
+        }
+    }
+
+    /// Go to the next place where the decoder is to be left; a read begins.
+    pub(crate) fn leave(&mut self) -> Result<(), FfmpegError> {
+        match self.leaving.take() {
+            Some(Leaving::Refused(cause)) => self.take_next("decode the video on the device", cause),
+            // without another chip it goes on: whoever reads decides how often it may fail
+            Some(Leaving::Failed) if self.route.put_last() => self.take_next("decode the video", FfmpegCause(ffmpeg_next::Error::External)),
+            _ => Ok(()),
+        }
     }
 
     /// The frames on screen during `span`, in `shape`, every frame or at a rate as `step` says, each borrowed until
@@ -362,9 +465,9 @@ impl VideoRead for VideoReader {
 
 /// The GPU decoders that decode on this PC, and the CPU, which always does.
 ///
-/// A device counts where it opens and decodes a short generated H.264 clip from its second keyframe, as a seek
-/// does, to the CPU's pictures; without libx264 in this FFmpeg build no clip is made and no GPU counts. FFmpeg's
-/// log is silent while it probes: a device that fails is the answer, not an error.
+/// A device counts where it opens, on any of the PC's graphics chips, and decodes a short generated H.264 clip from
+/// its second keyframe, as a seek does, to the CPU's pictures; without libx264 in this FFmpeg build no clip is made
+/// and no GPU counts. FFmpeg's log is silent while it probes: a device that fails is the answer, not an error.
 pub fn devices() -> Vec<HwDecode> {
     if crate::source::init().is_err() {
         return vec![HwDecode::Software];
@@ -378,32 +481,58 @@ pub fn devices() -> Vec<HwDecode> {
     found
 }
 
-/// The video decoder of a stream of `params` on the device `options` name, else on its fallback, and where it decodes.
+/// The places a stream of `params` may be decoded at on this PC, as `options` say.
+pub(crate) fn plan(params: &codec::Parameters, options: VideoOptions) -> Route {
+    let uses_nodes = [options.device, options.fallback].contains(&HwDecode::Vaapi);
+    let nodes = if uses_nodes { render_nodes() } else { Vec::new() };
+    Route::plan(&MEMORY, &nodes, hw::coded(params), options)
+}
+
+/// The video decoder of a stream of `params` at the next place of `route` that opens, which `route` is at then.
 ///
-/// On the CPU the decoder runs the threads `options` give; on a GPU one thread feeds the device.
+/// On the CPU the decoder runs `threads`; on a GPU one thread feeds the device.
 pub(crate) fn open_video(
     params: &codec::Parameters,
+    route: &mut Route,
     options: VideoOptions,
-) -> Result<(decoder::Video, Option<Device>, HwDecode), FfmpegError> {
-    let codec = decoder::find(params.id());
-    for decode in [options.device, options.fallback] {
-        let mut context = codec::context::Context::from_parameters(params.clone()).map_err(ff("open the video decoder"))?;
-        let device = match (decode, codec) {
-            (HwDecode::Software, _) => None,
-            (_, Some(codec)) => match hw::attach(decode, &codec, &mut context) {
-                Some(pixel) => Some(Device { pixel }),
-                None => continue,
-            },
-            (_, None) => continue,
-        };
-        let threads = if device.is_some() { DecodeThreads::ONE } else { options.threads };
-        let codec = codec.ok_or(ffmpeg_next::Error::DecoderNotFound).map_err(ff("open the video decoder"))?;
-        let decoder = context
-            .decoder()
-            .open_as_with(codec, threads.dictionary())
-            .and_then(|opened| opened.video())
-            .map_err(ff("open the video decoder"))?;
-        return Ok((decoder, device, decode));
+) -> Result<(decoder::Video, Option<Device>), FfmpegError> {
+    while let Some(place) = route.advance() {
+        match open_at(params, place, options.threads) {
+            Ok(Some(opened)) => {
+                route.opened();
+                return Ok(opened);
+            }
+            Ok(None) => {}
+            Err(_) if route.has_next() => {}
+            Err(e) => return Err(e),
+        }
     }
     Err(FfmpegError::NoDevice { fallback: options.fallback })
+}
+
+/// The video decoder of a stream of `params` at `place`; `None` where that is a device that does not open or has no
+/// decoder for the codec.
+fn open_at(
+    params: &codec::Parameters,
+    place: DecodedBy,
+    threads: DecodeThreads,
+) -> Result<Option<(decoder::Video, Option<Device>)>, FfmpegError> {
+    let codec = decoder::find(params.id());
+    let mut context = codec::context::Context::from_parameters(params.clone()).map_err(ff("open the video decoder"))?;
+    let device = match (place.device, codec) {
+        (HwDecode::Software, _) => None,
+        (_, Some(codec)) => match hw::attach(place, &codec, &mut context) {
+            Some(pixel) => Some(Device { pixel }),
+            None => return Ok(None),
+        },
+        (_, None) => return Ok(None),
+    };
+    let threads = if device.is_some() { DecodeThreads::ONE } else { threads };
+    let codec = codec.ok_or(ffmpeg_next::Error::DecoderNotFound).map_err(ff("open the video decoder"))?;
+    let decoder = context
+        .decoder()
+        .open_as_with(codec, threads.dictionary())
+        .and_then(|opened| opened.video())
+        .map_err(ff("open the video decoder"))?;
+    Ok(Some((decoder, device)))
 }

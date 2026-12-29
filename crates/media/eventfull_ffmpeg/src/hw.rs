@@ -4,6 +4,7 @@
 //! default format choice takes the device's pixel format once the decoder holds a device of the codec's kind, and
 //! falls back to its own decoder on the CPU where the device refuses the stream.
 
+use std::ffi::CString;
 use std::ptr;
 
 use eventfull_picture::HwDecode;
@@ -15,6 +16,7 @@ use ffmpeg_next::format::Pixel;
 use ffmpeg_next::{Codec, codec, frame};
 
 use crate::error::{FfmpegError, ff};
+use crate::nodes::{Area, Coded, DecodedBy};
 
 /// FFmpeg's device type of a hardware decode; `None` for the CPU and for a device this build does not open yet.
 fn device_type(decode: HwDecode) -> Option<AVHWDeviceType> {
@@ -41,17 +43,31 @@ fn device_pixel(codec: &Codec, kind: AVHWDeviceType) -> Option<Pixel> {
     None
 }
 
-/// Attach the first device of `decode` to the unopened decoder `context` of `codec`.
+/// What a stream of `params` asks of a decoder.
+pub(crate) fn coded(params: &codec::Parameters) -> Coded {
+    // SAFETY: `params` owns a valid AVCodecParameters for as long as it lives; only plain numbers are read.
+    let p = unsafe { &*params.as_ptr() };
+    let side = |pixels: i32| u64::try_from(pixels).unwrap_or(0);
+    Coded {
+        codec: params.id(),
+        profile: (p.profile >= 0).then_some(p.profile),
+        area: Area(side(p.width) * side(p.height)),
+    }
+}
+
+/// Attach the device of `place` to the unopened decoder `context` of `codec`: its chip, else the first FFmpeg finds.
 ///
-/// The pixel format its frames come in; `None` where `decode` is the CPU, no such device opens or `codec` has no
-/// decoder on it.
-pub(crate) fn attach(decode: HwDecode, codec: &Codec, context: &mut codec::context::Context) -> Option<Pixel> {
-    let kind = device_type(decode)?;
+/// The pixel format its frames come in; `None` where `place` is the CPU, no such device opens or `codec` has no
+/// decoder on it. A device that opens may still not take the stream.
+pub(crate) fn attach(place: DecodedBy, codec: &Codec, context: &mut codec::context::Context) -> Option<Pixel> {
+    let kind = device_type(place.device)?;
     let pixel = device_pixel(codec, kind)?;
+    let name = place.node.and_then(|node| CString::new(node.to_string()).ok());
+    let name = name.as_ref().map_or(ptr::null(), |name| name.as_ptr());
     let mut device: *mut AVBufferRef = ptr::null_mut();
-    // SAFETY: `device` is a valid place for the new reference; a null name opens the type's first device, and null
-    // options are allowed.
-    let opened = unsafe { av_hwdevice_ctx_create(&raw mut device, kind, ptr::null(), ptr::null_mut(), 0) };
+    // SAFETY: `device` is a valid place for the new reference; `name` is null, which opens the type's first device, or
+    // a string that outlives the call, and null options are allowed.
+    let opened = unsafe { av_hwdevice_ctx_create(&raw mut device, kind, name, ptr::null_mut(), 0) };
     if opened < 0 || device.is_null() {
         return None;
     }

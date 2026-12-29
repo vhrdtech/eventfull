@@ -12,6 +12,7 @@ use ffmpeg_next::{Dictionary, Packet, Rational, codec, decoder, encoder, frame};
 
 use crate::error::{FfmpegError, ff};
 use crate::hw;
+use crate::nodes::{DecodedBy, render_nodes};
 
 /// The probe clip's width, pixels: the synthetic recordings' size, which every decoder takes.
 const PROBE_WIDTH: u32 = 320;
@@ -69,7 +70,7 @@ pub(crate) fn h264_encoder(shape: H264Shape, global: bool) -> Result<encoder::Vi
     enc.open_with(options).map_err(ff("open an encoder"))
 }
 
-/// Whether `decode` decodes the probe clip on this PC as the CPU does; the CPU always does.
+/// Whether `decode` decodes the probe clip on this PC as the CPU does, VA-API on any graphics chip; the CPU always does.
 ///
 /// Without libx264 no clip is made and no GPU counts.
 pub(crate) fn decodes(decode: HwDecode) -> bool {
@@ -84,10 +85,13 @@ pub(crate) fn decodes(decode: HwDecode) -> bool {
         return false;
     };
     let tail = packets.get(from..).unwrap_or_default();
-    match (lumas(&params, tail, HwDecode::Software), lumas(&params, tail, decode)) {
-        (Ok(cpu), Ok(gpu)) => !gpu.is_empty() && gpu == cpu,
-        _ => false,
-    }
+    let at = |device, node| lumas(&params, tail, DecodedBy { device, node });
+    let Ok(cpu) = at(HwDecode::Software, None) else {
+        return false;
+    };
+    let nodes = if decode == HwDecode::Vaapi { render_nodes() } else { Vec::new() };
+    let mut places = nodes.into_iter().map(Some).chain([None]);
+    places.any(|node| at(decode, node).is_ok_and(|gpu| !gpu.is_empty() && gpu == cpu))
 }
 
 /// The probe clip: its codec parameters, which hold its headers, and its packets in decode order, a gradient
@@ -130,14 +134,15 @@ fn receive(enc: &mut encoder::Video, packets: &mut Vec<Packet>) {
     }
 }
 
-/// The luma rows of each picture `packets` of a stream of `params` decode to on `decode`; an error where a picture
+/// The luma rows of each picture `packets` of a stream of `params` decode to at `place`; an error where a picture
 /// is not decoded there.
-fn lumas(params: &codec::Parameters, packets: &[Packet], decode: HwDecode) -> Result<Vec<Vec<u8>>, FfmpegError> {
+fn lumas(params: &codec::Parameters, packets: &[Packet], place: DecodedBy) -> Result<Vec<Vec<u8>>, FfmpegError> {
+    let decode = place.device;
     let codec = decoder::find(codec::Id::H264).ok_or(FfmpegError::NoDevice { fallback: decode })?;
     let mut context = codec::context::Context::from_parameters(params.clone()).map_err(ff("open the video decoder"))?;
     let device = match decode {
         HwDecode::Software => None,
-        _ => Some(hw::attach(decode, &codec, &mut context).ok_or(FfmpegError::NoDevice { fallback: decode })?),
+        _ => Some(hw::attach(place, &codec, &mut context).ok_or(FfmpegError::NoDevice { fallback: decode })?),
     };
     let mut decoder = context.decoder().video().map_err(ff("open the video decoder"))?;
     let (mut decoded, mut copied, mut out) = (frame::Video::empty(), frame::Video::empty(), Vec::new());

@@ -12,7 +12,9 @@
 //!   copy; [`Frames::pictures`] copies each into a `Picture`, as `VideoRead` gives them.
 //! - Hardware decode on VA-API or CUDA (NVDEC) where [`VideoOptions`] ask for it, else on a fallback, also where
 //!   the device fails before its first frame ([`Fallback`]); a frame the GPU decodes is copied to memory, so frames
-//!   are the same either way. [`devices`] says which decode on this PC. On the CPU the decoder runs the
+//!   are the same either way. [`devices`] says which decode on this PC. Of several graphics chips the one that takes the
+//!   stream's codec, profile and size decodes ([`NodeChoice`]), and is remembered; [`DecodedBy`] names it.
+//!   On the CPU the decoder runs the
 //!   [`DecodeThreads`] the options give: one by default, or frame and slice threads up to one a core, the same frames.
 //! - [`FrameSet`]: a reader gives every frame, or only the frames on a grid, the decoder skipping the frames no
 //!   other refers to: a stream whose grid frames are its only reference frames reads at the grid's rate for the cost
@@ -57,7 +59,7 @@
 //! Ticks count the file's media clock: a nanosecond each, tick 0 the earliest start of its video and audio stream.
 //! Both readers of a file count the same ticks. Mapping them to a run's clock is the caller's.
 //!
-//! Its items in `FEATURES.md`: `TL-102`, `TL-103`, `TL-105`, `TL-109`, `TL-111`, `TL-113`, `TL-120`, `TL-121`, `TL-123`, `TL-372`.
+//! Its items in `FEATURES.md`: `TL-102`, `TL-103`, `TL-105`, `TL-109`, `TL-111`, `TL-113`, `TL-120`, `TL-121`, `TL-123`, `TL-372`, `TL-386`.
 
 mod error;
 mod feed;
@@ -68,6 +70,7 @@ mod hw;
 mod index;
 mod memory;
 mod nal;
+mod nodes;
 mod packet_source;
 #[expect(
     unsafe_code,
@@ -94,6 +97,7 @@ pub use crate::filter::{FilterGraph, SoundGraph};
 pub use crate::held::{PACKET_BYTES_MAX, PACKET_PADDING, PacketBytes, PacketBytesError};
 pub use crate::index::{FrameScan, REORDER_FRAMES_MAX, ScanCounts, ScanStep, ScannedIndex, scan};
 pub use crate::memory::{MemoryPackets, MemorySource, MemoryWriter};
+pub use crate::nodes::{DecodeWatch, DecodedBy, NodeChoice, RenderNode};
 pub use crate::packet_source::{HeldPacket, Next, PacketSource, SourceError};
 pub use crate::params::{MediaParams, Ratio, SoundParams, StreamParams, VideoParams};
 pub use crate::pump::{
