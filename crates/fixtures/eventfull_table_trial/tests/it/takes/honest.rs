@@ -3,12 +3,15 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
-use eventfull_reader_module::api::Amount;
-use eventfull_reader_module::{Module, value};
+use eventfull_reader_module::api::{Amount, FileHeadOwned, FoundOwned, ReaderInfoOwned, RequestOwned, RestOwned, Sure};
+use eventfull_reader_module::{Desk, Module, Reader, Result as ReadResult, Work, value};
 use eventfull_table_host::FeedLink;
 use eventfull_table_testkit::{Sample, check_readers, check_readers_program, check_recordings, read_whole};
 use eventfull_table_trial::{LyingTakes, NOTES, Piece, SOUND, Take, TakeFault, TakeLie, TakesSettings, faulty_takes, takes, takes_file};
-use exact_units::Micros;
+use eventfull_takes_trial::recording;
+use exact_units::{Micros, Nanos};
+use ww_tape::ItemsOwned;
+use ww_version::WireVersion;
 
 use super::{LEVELS, PROGRAM, samples};
 
@@ -124,6 +127,45 @@ fn every_fault_of_an_author_is_found() {
         let said = found(|| check(&module, Sample { reader: "faulty", name: "a.bad", bytes: &[0; 100] }));
         assert!(said.is_some(), "{fault:?} is not found");
     }
+}
+
+/// A reader whose crate has the wire version `w0.0`, as a new crate has.
+struct Unstable;
+
+impl Reader for Unstable {
+    fn info(&self) -> ReaderInfoOwned {
+        ReaderInfoOwned {
+            id: "unstable".to_owned(),
+            settings: vec![],
+            ..takes().readers().readers.remove(0)
+        }
+    }
+
+    fn recognise(&self, _: &FileHeadOwned) -> Option<(Sure, String)> {
+        Some((Sure::Sure, "It reads every file.".to_owned()))
+    }
+
+    fn read(&self, _: RequestOwned, mut desk: Desk) -> Work<ReadResult<RestOwned>> {
+        Box::pin(async move {
+            let mut recording = recording(1, 1, Nanos::new(1000), 0)?;
+            if let ItemsOwned::ShrinkWrap(ty) = &mut recording.tracks[1].def.items {
+                ty.wire = Some(WireVersion::new(0, 0));
+            }
+            let wanted = desk.choose(FoundOwned { recordings: vec![recording], ..FoundOwned::default() }).await;
+            for recording in &wanted.recordings {
+                desk.open(recording).await?.finish().await?;
+            }
+            Ok(RestOwned::default())
+        })
+    }
+}
+
+#[test]
+fn items_that_no_project_keeps_are_found() {
+    let module = Module::new("org.example.unstable", "Unstable", "1.0.0", "MIT").reader(Unstable);
+    let said = found(|| check(&module, Sample { reader: "unstable", name: "a.bad", bytes: &[0; 100] }));
+    let said = said.expect("it is found");
+    assert!(said.contains("set `w1.0` or later"), "{said}");
 }
 
 #[test]

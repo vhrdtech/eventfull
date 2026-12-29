@@ -176,6 +176,12 @@ pub(crate) fn check_recorded(case: &str, place: u16, said: &RecordingOwned, reco
             );
         }
         let ItemsOwned::ShrinkWrap(ty) = &found.def.items else { continue };
+        assert!(
+            ty.wire.is_some_and(|wire| wire.line.0 > 0),
+            "{case}: no project keeps items of {}, whose crate has the wire version {:?}: set `w1.0` or later",
+            ty.path,
+            ty.wire
+        );
         let bundle = said.bundles.iter().find(|bundle| bundle.hash == ty.bundle);
         let bundle = bundle.unwrap_or_else(|| panic!("{case}: no bundle defines the items of track {number:?}"));
         let bundle = ww_self::snapshot::decode(&bundle.bytes).unwrap_or_else(|e| panic!("{case}: a bundle does not read: {e}"));

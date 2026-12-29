@@ -356,7 +356,7 @@ comment=Heater on a copper block
 
 The first line is the **signature**, which tells the format. Header lines give a condition of the measurement and a comment. After `---`, each line is a time in seconds and a temperature in degrees Celsius. An empty temperature is a missing cell. A line that starts with `!` is a marker, which this reader leaves out.
 
-A reader's crate has the same form as a step's, with `eventfull_reader_module` in place of `eventfull_step_module`, and without `exact_units`.
+A reader's crate has the same form as a step's, with `eventfull_reader_module` in place of `eventfull_step_module`, and without `exact_units`. A reader of recordings needs more: see [Set up the crate](#set-up-the-crate).
 
 <!-- whole: crates/fixtures/eventfull_example_reader/src/lib.rs -->
 ```rust
@@ -636,10 +636,114 @@ fn wrong(number: u64, what: &str) -> eventfull_reader_module::tables::JobErrorOw
 
 ### Read a recording
 
-A **recording** is tracks of samples or items over a clock, such as a sound file or a capture of a bus. It goes into the project as a run. Say it in `recordings` of what the file holds, with its clocks, its tracks, and the definitions of its item types. Items are types of your crate, as for a pipeline: see [Define the items](#define-the-items). They are saved in the project, so set the wire version of the crate to `w1.0` or later. A project takes no items of a `w0` version, and the import fails. The code of this section is from a reader of takes, a format made up for tests.
+A **recording** is a set of tracks of samples or items that share a clock, such as a sound file or a capture of a bus. The app stores each recording as a **run** of its project and shows its tracks on the timeline. A reader can give recordings, tables, or both from one file.
+
+A **track** holds one thing over time. There are two kinds:
+
+- A **series** has samples at a fixed rate, such as the two channels of a sound file. You give the numbers, and the app computes the time of each.
+- An **events** track has items, each with a time of its own, such as the messages of a bus or the notes of a person.
+
+The code of this section is from a reader of takes, a format made up for tests. A take has 16-bit samples at a fixed rate, notes with a time, and marks where samples were lost. The part that finds the takes in the file reads bytes as [the reader of tables](#write-a-reader) does, so it is not repeated here. You find the whole file at the path above each block, in the repository of eventfull.
+
+#### Set up the crate
+
+A reader of recordings needs three more crates than a reader of tables:
+
+```toml
+# the items are saved in the person's project, so their wire line is stable
+[package.metadata.wire_weaver]
+wire = "w1.0"
+
+[dependencies]
+eventfull_reader_module = { git = "https://github.com/vhrdtech/eventfull" }
+eventfull_table_program = { git = "https://github.com/vhrdtech/eventfull" }
+# the clock of a recording
+eventfull_time = { git = "https://github.com/vhrdtech/eventfull", features = ["std"] }
+exact_units = { git = "https://github.com/romixlab/exact_units", default-features = false, features = ["std", "shrink_wrap", "counting"] }
+shrink_wrap = { git = "https://github.com/romixlab/shrink_wrap", default-features = false, features = ["std"] }
+ww_api = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false, features = ["std"] }
+# the definition of a track
+ww_tape = { git = "https://github.com/vhrdtech/ww_tape", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+eventfull_table_host = { git = "https://github.com/vhrdtech/eventfull" }
+eventfull_table_testkit = { git = "https://github.com/vhrdtech/eventfull" }
+```
+
+Set the wire version to `w1.0` or later. The types of your items are saved in the project, and a project takes no items of a `w0` version: the import fails.
+
+These are the names that the code below uses:
 
 <!-- from: crates/fixtures/eventfull_takes_trial/src/takes.rs -->
 ```rust
+use eventfull_reader_module::api::{
+    Amount, FileHeadOwned, FoundClockOwned, FoundOwned, FoundTrackOwned, LeftOutOwned, PartOwned, PartShapeOwned, ReaderInfoOwned,
+    RecordingOwned, RequestOwned, RestOwned, Short, SignatureOwned, Sure,
+};
+use eventfull_reader_module::tables::{CellsOwned, ColumnOwned, KindOwned, Place, Role, Stored, ValuesOwned};
+use eventfull_reader_module::{
+    Desk, Group, Item as _, Module, Reader, Recording, Result as ReadResult, Work, definition, items, settings, unfit,
+};
+use eventfull_time::{ClockDefOwned, ClockKey, ClockOrigin, Rate, Tick};
+use exact_units::{Micros, Nanos};
+use shrink_wrap::prelude::*;
+use ww_tape::samples::Scalar;
+use ww_tape::{
+    ClockNum, ElementDesc, Ends, EventsDef, GridDefOwned, ItemsOwned, Magnitude, MagnitudeOf, Ratio64, TrackDefOwned, TrackKey,
+    TrackKindOwned, TrackNum, TrackRepeat,
+};
+```
+
+#### Name the tracks and the item types
+
+Give each track a number that is unique within its recording. You use it again when you write. An item type is one struct, and `items!` makes it usable. [Define the items](#define-the-items) says how such a type may change later.
+
+<!-- from: crates/fixtures/eventfull_takes_trial/src/takes.rs -->
+```rust
+/// The track of the samples.
+pub const SOUND: TrackNum = TrackNum::new(1);
+/// The track of the notes.
+pub const NOTES: TrackNum = TrackNum::new(2);
+
+/// What was noted during a take.
+#[derive_shrink_wrap(owned, derive(Debug, Clone, Copy, PartialEq, Eq))]
+pub struct Note {
+    /// A number.
+    pub value: u32,
+}
+
+items!(Note);
+```
+
+A reader of samples alone needs no item type and no `items!`.
+
+#### Say what the file holds
+
+A recording is said in `recordings` of what the file holds, before anything of it is written. The person sees this list and chooses from it.
+
+<!-- from: crates/fixtures/eventfull_takes_trial/src/takes.rs -->
+```rust
+/// Take `n`: its samples, whose number the file states, and its notes, over a clock of nanoseconds.
+pub fn recording(n: u8, channels: u32, period: Nanos<u64>, samples: u64) -> ReadResult<RecordingOwned> {
+    let clock = ClockDefOwned {
+        key: ClockKey(1),
+        origin: ClockOrigin::RunStart,
+        rate: Rate::new(Magnitude::pow10(9)),
+        resolution: MagnitudeOf::new(Magnitude::pow10(-9)),
+        label: "take".to_owned(),
+    };
+    let grid = GridDefOwned {
+        channels: UNib32(channels),
+        period: Ratio64::new(period.get(), 1).ok_or_else(|| unfit(Place::All, "The samples have no rate."))?,
+        scale: Magnitude::ONE,
+        summaries: None,
+        media: None,
+        axes: vec![],
+    };
+    let element = ElementDesc::of_scalar(Scalar::I16, 1);
+    let sound = track(SOUND, "Sound", ItemsOwned::Numbers { element, unit: None }, TrackKindOwned::Series(grid));
+    let notes = EventsDef { ends: Ends::Instants, flags: false };
+    let notes = track(NOTES, "Notes", ItemsOwned::ShrinkWrap(Note::ty().reference()), TrackKindOwned::Events(notes));
     Ok(RecordingOwned {
         name: format!("Take {n}"),
         conditions: vec![],
@@ -652,14 +756,45 @@ A **recording** is tracks of samples or items over a clock, such as a sound file
             FoundTrackOwned { def: notes, amount: None },
         ],
     })
+}
 ```
-
-`Amount::Stated` is a number that the file itself says. The reader then gives exactly as many, lost ones included, or says in `short` why there are fewer. Take `Amount::About` for a guess, and `None` where nothing is known.
-
-Tables come first, then the recordings in the order of `wanted`. Finish each one:
 
 <!-- from: crates/fixtures/eventfull_takes_trial/src/takes.rs -->
 ```rust
+fn track(number: TrackNum, label: &str, items: ItemsOwned, kind: TrackKindOwned) -> TrackDefOwned {
+    TrackDefOwned {
+        number,
+        key: TrackKey::new(number.get().into()),
+        clock: ClockNum::new(1),
+        dimensions: vec![],
+        items,
+        label: label.to_owned(),
+        repeat: TrackRepeat::Stream,
+        kind,
+        owner: [0; 32],
+        relations: vec![],
+        defined_twice: false,
+    }
+}
+```
+
+The parts of this code are:
+
+- **The clock** says what one **tick** is, the unit in which times are counted. Here the rate is 10⁹ ticks per second, so a tick is 1 ns. `ClockOrigin::RunStart` means that tick 0 is the start of the recording. Say the date and time of that start in `start`, where the file has it.
+- **The grid** belongs to a series. `channels` is the count of numbers in one sample, and `period` is the count of ticks between two samples. It is a fraction, so 44.1 kHz is exact: the period is 10⁹/44100 ticks.
+- **The element** is the type of one number in the file. Give the numbers as they are stored, and do not convert them to floating point.
+- **The bundles** hold the definitions of your item types. Add `definition::<T>()` once for each type that a track of this recording holds.
+- **The key** of a track tells the app which tracks of two recordings are the same thing. Keep it the same for the same thing in every file, and in later versions of your reader.
+- **The amount** says how many samples or items the track has, lost ones included. `Amount::Stated` is a number that the file itself says, and the app holds you to it. Take `Amount::About` for a guess, and `None` where nothing is known.
+- **The owner** is the recording itself, which the zeros stand for.
+
+#### Give the recordings that are wanted
+
+`desk.choose` returns what the person wants. Give the rows of all tables first. Then open the recordings in the order of `wanted`, and finish each before you open the next one:
+
+<!-- from: crates/fixtures/eventfull_takes_trial/src/takes.rs -->
+```rust
+            let mut rest = RestOwned::default();
             for recording in &wanted.recordings {
                 let take = takes.get(usize::from(recording.recording));
                 let take = take.ok_or_else(|| unfit(Place::All, "The take is not there."))?;
@@ -676,9 +811,14 @@ Tables come first, then the recordings in the order of `wanted`. Finish each one
                     rest.left_out.push(LeftOutOwned { text, at: None });
                 }
             }
+            Ok(rest)
 ```
 
-Write samples and items as they come out of the file, in pieces of any size, and the tracks in any turns:
+This code also shows what to do with a file that ends too early. The good part is still useful, so the reader gives it. It then adds a sentence for the person to `left_out`, and names the track that it is about in `short`. A track with fewer samples than stated and no entry in `short` is a fault of the module, and the import fails.
+
+#### Write samples and items
+
+Write samples and items as they come out of the file, in pieces of any size, and the tracks in any order:
 
 <!-- from: crates/fixtures/eventfull_takes_trial/src/takes.rs -->
 ```rust
@@ -724,9 +864,11 @@ async fn write(out: &mut Recording<'_>, take: &Pieces, batch: u64) -> ReadResult
 }
 ```
 
-- **Bytes come from `out.bytes`** while a recording is open. It is the same as `desk.bytes`.
+- **Bytes come from `out.bytes`** while a recording is open. It is the same as `desk.bytes`. Small reads in a row are read ahead, so a header of 5 bytes costs no call of the app.
+- **Samples are interleaved.** A stereo sample is two numbers, left and right. One call takes whole samples only.
 - **Say what is lost with `gap`.** The samples after it keep their time, so you never compute one. Items of an unknown number are no gap: name them in `left_out`.
 - **`start_samples` sets a time.** Use it for a track that does not start at tick 0, or for a pause that the file tells the length of.
+- **Items never go back in time.** The time of an item is that of the one before it, or later. Sort the items of a file that keeps them in another order.
 - **What nobody wants is dropped.** Ask `out.wants(track)` first where a track costs work to decode.
 - **You never wait for room.** The kit rests while the app is busy. A decoder that works long without writing calls `out.rest`.
 
@@ -734,9 +876,20 @@ The app shows nothing of a file before all of it came. Where a recording fails o
 
 One job at a time reads recordings. A write that is wrong ends the job with a sentence that names the track and the item.
 
+#### What a first reader of recordings gets wrong
+
+- **The wire version is `w0.0`.** A project then keeps none of your items. The test kit says so. Set `w1.0`.
+- **The number stated is that of single numbers.** A stereo file of 1000 samples has 2000 numbers. State 1000.
+- **`finish` is forgotten.** Each recording that you open needs it, also an empty one.
+- **A lost part is left out in silence.** Everything after it then moves to an earlier time. Call `gap`.
+- **A whole file is read into memory.** Read and write in pieces, so that a file of many gigabytes needs no more memory than a small one.
+- **Times are added up in floating point.** The error grows over a long file. Let the app compute the times of samples, and compute those of items from whole numbers.
+
 ### Test a reader
 
-`check_readers` needs one sample file for each reader. It cuts the file short, damages its bytes, and stops the reader at every call. A reader that panics or gives more rows than fit in memory fails the test. Make your sample files in the test, and never use a file that belongs to someone else. A reader of recordings goes through `check_recordings`, which checks its tables too.
+The test kit reads each sample file whole, then cuts it short, damages its bytes, and stops the reader at every call. A reader that panics or gives more rows than fit in memory fails the test. Give one sample file for each reader. Make these files in the test, and never use a file that belongs to someone else.
+
+A reader of tables goes through `check_readers`:
 
 <!-- from: crates/fixtures/eventfull_example_reader/tests/it/reader.rs -->
 ```rust
@@ -751,7 +904,74 @@ fn the_program_keeps_the_contract() {
 }
 ```
 
-The binary of a reader calls `run_readers`:
+A reader of recordings goes through `check_recordings`, which checks its tables too. It takes the function `attach` of your module, by which the samples and items travel:
+
+<!-- from: crates/fixtures/eventfull_table_trial/tests/it/takes/honest.rs -->
+```rust
+#[test]
+fn the_reader_of_takes_keeps_the_contract() {
+    let module = takes();
+    let link = FeedLink::in_app(|request, carrier| module.attach(request, carrier));
+    let file = short();
+    check_recordings(&module, link, &[Sample { reader: "takes", name: "a.take", bytes: &file }], &[]);
+}
+```
+
+Beside what `check_readers` does, it compares each recording bit for bit:
+
+- In frames and blocks of other sizes, written on a thread of its own and in turns with the module
+- Alone, and with one track alone, as among the others
+
+It also refuses recordings as an app does that has no room, and asks for two jobs at once. A track with fewer samples than stated has to be in `short`, and each item has to read as its type.
+
+Keep the sample file short, a few hundred bytes, because it is read again for each byte that is damaged. Put a gap, an empty recording, and every kind of track in it. Add a second file of some hundred kilobytes, so that the feed has to wait for room.
+
+`check_readers_program` checks tables and recordings of a program:
+
+<!-- from: crates/fixtures/eventfull_table_trial/tests/it/takes/honest.rs -->
+```rust
+#[test]
+fn a_program_of_recordings_keeps_the_contract() {
+    check_readers_program(Path::new(PROGRAM), &[sample(&short())], &[]);
+}
+```
+
+These tests say that a reader keeps the contract. They do not say that it reads the right numbers. Test that with `read_whole`, which gives what came as lists:
+
+<!-- from: crates/fixtures/eventfull_table_trial/tests/it/takes/honest.rs -->
+```rust
+/// A file that ends too early gives what is there, and says what is not.
+#[test]
+fn a_file_cut_short_gives_its_good_part() {
+    let module = takes();
+    let link = FeedLink::in_app(|request, carrier| module.attach(request, carrier));
+    let file = takes_file(
+        &[],
+        &[Take {
+            channels: 1,
+            period: Micros::new(10),
+            pieces: vec![Piece::Samples(samples(9, 1))],
+        }],
+    );
+    let read = |bytes: &[u8]| {
+        let settings = vec![value(&TakesSettings::default()).unwrap()];
+        read_whole(&module, &link, &module.readers().readers[0], "a.take", bytes, settings).unwrap()
+    };
+    let cut = read(&file[..file.len() - 5]);
+    assert_eq!(cut.recordings[&0].tracks[&SOUND].samples[0].values.get::<i16>().unwrap(), &samples(9, 1)[..6]);
+    assert_eq!(cut.rest.left_out[0].text, "Take 1 ends 3 samples too early.");
+    assert_eq!((cut.rest.short.len(), cut.rest.short[0].track), (1, SOUND));
+    assert_eq!(read(&file).rest.short, []);
+}
+```
+
+In a list, samples without a break are one **stretch**, with the number and the time of its first sample. So the test does not depend on the pieces in which you wrote them. For a reader of tables, `read_all` gives the rows.
+
+The test kit also builds for `wasm32-unknown-unknown`. An app in a browser runs a reader as part of itself, so test there too if your reader is meant for one.
+
+#### The program
+
+The binary of a reader calls `run_readers`. It is the same for tables and for recordings:
 
 <!-- from: crates/fixtures/eventfull_example_reader/src/bin/thermolog_reader.rs -->
 ```rust
