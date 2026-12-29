@@ -103,9 +103,13 @@ impl ProjectInner {
     /// describe item a run, put through `mux`. A run whose tracks give no entry gets none. How many were put.
     pub(super) fn state_ends(&self, mux: &Mux<RunTapes>, path: &Path, runs: impl Iterator<Item = RunId>) -> Result<usize, StoreError> {
         let open = self.open_files();
-        let mut put = 0;
+        // all are read before the first is put: a put makes the file another one, whose index is then read again
+        let mut records = Vec::new();
         for run in runs {
-            let Some(record) = ends_of(path, run, &open)? else { continue };
+            records.extend(ends_of(path, run, &open)?.map(|record| (run, record)));
+        }
+        let mut put = 0;
+        for (run, record) in records {
             if let Describe::Item(item) = Describe::from_ww_bytes(&record).map_err(StoreError::Encode)? {
                 let mut held = self.held_items();
                 let hash = held.put(mux, &item, run.to_tape())?;
