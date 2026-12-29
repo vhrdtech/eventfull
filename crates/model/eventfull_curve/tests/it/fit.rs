@@ -1,8 +1,8 @@
 //! Fits against scipy, against the bands a curve was made of, and where a fit gives no answer.
 
 use eventfull_curve::{
-    BANDS_MAX, Band, Bound, Caution, Curve, CurveError, Fit, FitSettings, Noise, NoiseUsed, Outcome, Parameter, Region, Role, Shape,
-    SmoothSettings, fit_bands, smooth,
+    BANDS_MAX, Band, Bound, Caution, Curve, CurveError, Estimate, Fit, FitSettings, Noise, NoiseUsed, Outcome, Parameter, Region, Role,
+    Shape, SmoothSettings, fit_bands, smooth,
 };
 use proptest::prelude::*;
 
@@ -220,6 +220,90 @@ fn errors_are_the_scatter_of_repeated_fits() {
     near(scatter / told, 1.0, 0.13);
 }
 
+/// Two Gauss bands of width 16, `apart` from each other, with noise from `seed`, fitted.
+fn pair(apart: f64, seed: u64) -> Fit {
+    let x = even(0.0, 1.0, 240);
+    let y: Vec<f64> = (x.iter().zip(normal(240, seed)))
+        .map(|(x, noise)| gauss(*x, 40.0, 60.0, 16.0) + gauss(*x, 30.0, 60.0 + apart, 16.0) + noise)
+        .collect();
+    let settings = FitSettings::new(vec![Band::gauss(35.0, 58.0, 14.0), Band::gauss(35.0, 62.0 + apart, 14.0)]).unwrap();
+    let fit = fit_bands(&Curve::new(&x, &y).unwrap(), &settings, Noise::Same(1.0)).unwrap();
+    assert_eq!(fit.outcome, Outcome::Converged);
+    fit
+}
+
+/// The correlation of pairs of numbers.
+fn scattered(pairs: &[[f64; 2]]) -> f64 {
+    let n = pairs.len() as f64;
+    let mean = [0, 1].map(|i| pairs.iter().map(|pair| pair[i]).sum::<f64>() / n);
+    let sum = |i: usize, j: usize| pairs.iter().map(|pair| (pair[i] - mean[i]) * (pair[j] - mean[j])).sum::<f64>();
+    sum(0, 1) / (sum(0, 0) * sum(1, 1)).sqrt()
+}
+
+/// Areas and heights of two bands move together from one measurement to the next as the fit says.
+#[test]
+fn correlations_of_bands_are_the_scatter_of_repeated_fits() {
+    let (mut areas, mut heights, mut told) = (Vec::new(), Vec::new(), [0.0; 2]);
+    for seed in 0..400 {
+        let fit = pair(14.0, 5000 + seed);
+        areas.push([0, 1].map(|band| fit.bands[band].area.value));
+        heights.push([0, 1].map(|band| fit.bands[band].get(Role::Height).unwrap().value));
+        told[0] += fit.area_correlation(0, 1).unwrap() / 400.0;
+        told[1] += fit.height_correlation(0, 1).unwrap() / 400.0;
+    }
+    assert!(told[0] < -0.5, "bands that overlap share their area: {told:?}");
+    // the scatter of a correlation over 400 fits is (1 - r²) / 20
+    near(scattered(&areas), told[0], 4.0 * (1.0 - told[0] * told[0]) / 20.0);
+    near(scattered(&heights), told[1], 4.0 * (1.0 - told[1] * told[1]) / 20.0);
+}
+
+#[test]
+fn bands_far_apart_do_not_correlate() {
+    let fit = pair(120.0, 3);
+    near(fit.area_correlation(0, 1).unwrap(), 0.0, 1e-6);
+    near(fit.height_correlation(0, 1).unwrap(), 0.0, 1e-6);
+}
+
+/// The error of a ratio from two errors and a correlation, as a caller takes it after the fit is gone.
+fn error_of_ratio(top: Estimate, bottom: Estimate, correlation: f64) -> f64 {
+    let [a, b] = [top, bottom].map(|figure| figure.error.unwrap() / figure.value);
+    (top.value / bottom.value).abs() * (a * a + b * b - 2.0 * correlation * a * b).sqrt()
+}
+
+#[test]
+fn a_correlation_gives_the_error_of_a_ratio_back() {
+    // a Voigt and a pseudo-Voigt band on a baseline: an area of either follows from three parameters
+    let (x, y) = overlapping();
+    let fit = fit_bands(&Curve::new(&x, &y).unwrap(), &start(), Noise::FromResiduals).unwrap();
+    let areas = [0, 1].map(|band| fit.bands[band].area);
+    let heights = [0, 1].map(|band| fit.bands[band].get(Role::Height).unwrap());
+    for (a, b) in [(0, 1), (1, 0)] {
+        let area = fit.area_ratio(a, b).unwrap().error.unwrap();
+        near(error_of_ratio(areas[a], areas[b], fit.area_correlation(a, b).unwrap()), area, 1e-9 * area);
+        let height = fit.height_ratio(a, b).unwrap().error.unwrap();
+        near(error_of_ratio(heights[a], heights[b], fit.height_correlation(a, b).unwrap()), height, 1e-9 * height);
+        // the height is a parameter, so the two ways to its correlation agree
+        near(fit.height_correlation(a, b).unwrap(), fit.correlation(4 * a, 4 * b).unwrap(), 1e-9);
+    }
+    near(fit.area_correlation(1, 1).unwrap(), 1.0, 1e-12);
+}
+
+#[test]
+fn a_figure_without_an_error_has_no_correlation() {
+    let (x, y) = overlapping();
+    let curve = Curve::new(&x, &y).unwrap();
+    let fit = fit_bands(&curve, &start(), Noise::FromResiduals).unwrap();
+    assert_eq!((fit.area_correlation(0, 2), fit.height_correlation(2, 0)), (None, None), "no such band");
+    let short = fit_bands(&curve, &start().iterations_max(2).unwrap(), Noise::Same(0.5)).unwrap();
+    assert_eq!((short.area_correlation(0, 1), short.height_correlation(0, 1)), (None, None));
+
+    let bands = vec![Band::gauss(Parameter::held(78.0), 70.0, 9.0), Band::gauss(48.0, 95.0, 14.0)];
+    let held = fit_bands(&curve, &FitSettings::new(bands).unwrap().baseline(1).unwrap(), Noise::Same(0.5)).unwrap();
+    assert_eq!(held.outcome, Outcome::Converged);
+    assert_eq!(held.height_correlation(0, 1), None, "a held height has no error");
+    assert!(held.area_correlation(0, 1).is_some(), "its area has one, from the width");
+}
+
 /// Pinned, so that a platform or a compiler that computes otherwise is noticed.
 #[test]
 fn a_fit_has_the_same_bits_everywhere() {
@@ -227,7 +311,11 @@ fn a_fit_has_the_same_bits_everywhere() {
     let fit = fit_bands(&Curve::new(&x, &y).unwrap(), &start(), Noise::FromResiduals).unwrap();
     let bits: Vec<u64> = fit.parameters().map(|p| p.estimate.value.to_bits()).collect();
     assert_eq!(bits, PINNED, "{bits:?}");
+    let correlations = [fit.area_correlation(0, 1), fit.height_correlation(0, 1)].map(|r| r.unwrap().to_bits());
+    assert_eq!(correlations, PINNED_CORRELATIONS, "{correlations:?}");
 }
+
+const PINNED_CORRELATIONS: [u64; 2] = [13_826_199_839_596_303_856, 13_818_197_790_277_344_118];
 
 const PINNED: [u64; 10] = [
     4_635_322_279_110_635_528,

@@ -264,7 +264,7 @@ impl Fit {
     ///
     /// Its error knows how the two correlate. None where a band is not there or the height of `b` is 0.
     pub fn height_ratio(&self, a: usize, b: usize) -> Option<Estimate> {
-        self.ratio(a, b, |_, parameters| parameters.first().copied().unwrap_or(0.0))
+        self.ratio(a, b, height)
     }
 
     /// The area of band `a` over that of band `b`, as [Self::height_ratio].
@@ -272,7 +272,35 @@ impl Fit {
         self.ratio(a, b, area)
     }
 
-    fn ratio(&self, a: usize, b: usize, figure: fn(Shape, &[f64]) -> f64) -> Option<Estimate> {
+    /// The correlation of the heights of the bands `a` and `b`, -1 to 1, by their places in [Self::bands].
+    ///
+    /// With the errors of both heights it gives their covariance, and so the error of any figure made of the two. None
+    /// where a band is not there or its height has no error: held, at a bound, or of a fit without a covariance.
+    pub fn height_correlation(&self, a: usize, b: usize) -> Option<f64> {
+        self.figure_correlation(a, b, height)
+    }
+
+    /// The correlation of the areas of the bands `a` and `b`, as [Self::height_correlation].
+    ///
+    /// The error of a ratio of areas `A / B` taken from it is that of [Self::area_ratio]: the square root of
+    /// `(sA / A)² + (sB / B)² - 2 r (sA / A) (sB / B)`, times `|A / B|`.
+    pub fn area_correlation(&self, a: usize, b: usize) -> Option<f64> {
+        self.figure_correlation(a, b, area)
+    }
+
+    fn figure_correlation(&self, a: usize, b: usize, figure: Figure) -> Option<f64> {
+        let slopes = |at: usize| {
+            let band = self.bands.get(at)?;
+            Some(Slopes::of_band(figure, band.shape, &band.values(), self.place(at)))
+        };
+        let (a, b) = (slopes(a)?, slopes(b)?);
+        let count = self.parameters().count();
+        let errors = spread(&self.covariance, count, &a)? * spread(&self.covariance, count, &b)?;
+        let correlation = joint(&self.covariance, count, &a, &b) / errors;
+        correlation.is_finite().then(|| correlation.clamp(-1.0, 1.0))
+    }
+
+    fn ratio(&self, a: usize, b: usize, figure: Figure) -> Option<Estimate> {
         let (top, bottom) = (self.bands.get(a)?, self.bands.get(b)?);
         let (top_value, bottom_value) = (figure(top.shape, &top.values()), figure(bottom.shape, &bottom.values()));
         if bottom_value.abs() <= 0.0 {
@@ -281,13 +309,13 @@ impl Fit {
         let value = top_value / bottom_value;
         let mut slopes = vec![0.0; self.parameters().count()];
         for (at, band, factor) in [(a, top, 1.0 / bottom_value), (b, bottom, -value / bottom_value)] {
-            let own = slopes_of(|p| figure(band.shape, p), &band.values());
-            let place = self.place(at);
-            for (slope, own) in slopes.iter_mut().skip(place).zip(own) {
+            let own = Slopes::of_band(figure, band.shape, &band.values(), self.place(at));
+            for (slope, own) in slopes.iter_mut().skip(own.place).zip(own.along) {
                 *slope += factor * own;
             }
         }
-        Some(Estimate { value, error: spread(&self.covariance, &slopes) })
+        let (count, slopes) = (slopes.len(), Slopes { place: 0, along: slopes });
+        Some(Estimate { value, error: spread(&self.covariance, count, &slopes) })
     }
 
     /// The place of a band's first parameter.
@@ -296,15 +324,40 @@ impl Fit {
     }
 }
 
-/// The standard error of a figure with these slopes along the parameters.
+/// A number that follows from the parameters of one band.
+type Figure = fn(Shape, &[f64]) -> f64;
+
+/// The height of a band, its first parameter in every shape.
+fn height(_: Shape, parameters: &[f64]) -> f64 {
+    parameters.first().copied().unwrap_or(0.0)
+}
+
+/// The slopes of a figure along the parameters from `place` on. It depends on no other.
+struct Slopes {
+    place: usize,
+    along: Vec<f64>,
+}
+
+impl Slopes {
+    /// Those of a figure of the band whose first parameter is at `place`.
+    fn of_band(figure: Figure, shape: Shape, values: &[f64], place: usize) -> Self {
+        Self { place, along: slopes_of(|p| figure(shape, p), values) }
+    }
+}
+
+/// The covariance of two figures, from that of all `count` parameters.
+fn joint(covariance: &[f64], count: usize, a: &Slopes, b: &Slopes) -> f64 {
+    let rows = covariance.chunks_exact(count).skip(a.place);
+    rows.zip(&a.along)
+        .map(|(row, slope)| slope * dot(row.get(b.place..).unwrap_or_default(), &b.along))
+        .sum()
+}
+
+/// The standard error of a figure.
 ///
 /// None without a covariance, and where the figure depends on no parameter that has an error.
-fn spread(covariance: &[f64], slopes: &[f64]) -> Option<f64> {
-    if covariance.is_empty() {
-        return None;
-    }
-    let rows = covariance.chunks_exact(slopes.len());
-    let variance: f64 = rows.zip(slopes).map(|(row, slope)| slope * dot(row, slopes)).sum();
+fn spread(covariance: &[f64], count: usize, slopes: &Slopes) -> Option<f64> {
+    let variance = joint(covariance, count, slopes, slopes);
     (variance > 0.0).then(|| libm::sqrt(variance))
 }
 
@@ -575,14 +628,9 @@ fn fitted_parameters(model: &Model, solved: &Solved, covariance: &[f64]) -> Vec<
 
 fn fitted_band(shape: Shape, parameters: Vec<Fitted>, place: usize, count: usize, covariance: &[f64]) -> FittedBand {
     let values: Vec<f64> = parameters.iter().map(|p| p.estimate.value).collect();
-    let estimate = |figure: fn(Shape, &[f64]) -> f64| {
-        let mut slopes = vec![0.0; count];
-        let own = slopes_of(|p| figure(shape, p), &values);
-        slopes.iter_mut().skip(place).zip(own).for_each(|(slope, own)| *slope = own);
-        Estimate {
-            value: figure(shape, &values),
-            error: spread(covariance, &slopes),
-        }
+    let estimate = |figure: Figure| Estimate {
+        value: figure(shape, &values),
+        error: spread(covariance, count, &Slopes::of_band(figure, shape, &values, place)),
     };
     FittedBand {
         shape,

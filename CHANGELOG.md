@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Fit::area_correlation` and `Fit::height_correlation`: how the errors of two bands of a fit go together (DATA-8).
 - `serve_readers_over` in `eventfull_table_program` serves readers over any two streams, without arguments, signals or sockets (MOD-28).
 - `eventfull_module::serve_over` and `served::parts` do that for a module of any contract (MOD-28).
 - `ReaderProgram::over` takes a process of the app's own program that the app started and confined itself (MOD-28).

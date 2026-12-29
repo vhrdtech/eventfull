@@ -6388,6 +6388,7 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
 - 🚧 **DATA-8 band-fit**
   - Finds bands and shoulders, and fits Lorentz, Gauss, pseudo-Voigt and Voigt bands with an optional baseline by a
     bounded Levenberg-Marquardt: standard errors, correlations, residuals, ratios of heights and areas with their errors.
+  - The areas and the heights of two bands have a correlation too, so the error of any figure of both can be taken later.
   - The answer says whether the fit converged, which parameters stand at a bound, whether the noise came from the
     residuals, and when neighbouring residuals move together, which makes the errors too small.
   - A band that falls to height 0 does not end the fit: its place and width, which then change nothing, wait and get no error.
