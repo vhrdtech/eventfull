@@ -131,6 +131,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_store_ops`](crates/fixtures/eventfull_store_ops) | fixtures | Tests only: operations on a store as data, a naive model of what they leave, and a check of a memory store and a file store against it |
 | [`eventfull_table_testkit`](crates/fixtures/eventfull_table_testkit) | fixtures | What step and reader modules of eventfull are tested with: made curves cut in every way, files cut short and damaged, runs stopped at every call |
 | [`eventfull_table_trial`](crates/fixtures/eventfull_table_trial) | fixtures | Tests only: step and reader modules of eventfull, honest ones and ones that break the contract, in the app and as programs of their own |
+| [`eventfull_takes_trial`](crates/fixtures/eventfull_takes_trial) | fixtures | Tests only: a reader of recordings of eventfull, which builds for the web too |
 | [`eventfull_testalloc`](crates/fixtures/eventfull_testalloc) | fixtures | Tests only: a counting global allocator over the system's, per thread, so a test sees only its own allocations |
 | [`eventfull_testfork`](crates/fixtures/eventfull_testfork) | fixtures | Tests only, the unsafe calls of tests: a child forked and held with the parent's descriptors, a limit on the size of files (unix), a handle inherited unnamed (Windows) |
 | [`eventfull_audio_check`](crates/apps/eventfull_audio_check) | apps | Checks of an audio input backend over its contract: endpoints, probes and state as text, a recording to WAV or a store run bit for bit with a report |

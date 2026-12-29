@@ -3,19 +3,15 @@
 use core::cell::Cell;
 use core::ops::ControlFlow;
 use std::collections::BTreeMap;
-use std::path::Path;
-use std::sync::Arc;
 
 use eventfull_feed_api::{BLOCK_MIN, FRAME_MIN, HowOwned, Limits, UNPACKED_MIN};
 use eventfull_module_api::{GroupValueOwned, Shape, ShapeOwned};
-use eventfull_module_host::TokioTimer;
-use eventfull_program_testkit::{check_program, check_shape};
+use eventfull_program_testkit::check_shape;
 use eventfull_reader_api::{
     CONTRACT, FileHeadOwned, FileInfoOwned, FoundOwned, HEAD_BYTES_MAX, NextOwned, ReaderInfoOwned, ReaderModuleDyn, Readers, ReadersOwned,
     RecordingOwned, RequestOwned, RestOwned, Sure, WantedOwned, WantedRecordingOwned,
 };
 use eventfull_table_api::{BlockOwned, JobErrorOwned};
-use eventfull_table_client::ReaderClient;
 use eventfull_table_host::{FeedLink, Opening, OwnError, Progress, RunError, recognise};
 use exact_units::Bytes;
 use futures_lite::future::block_on;
@@ -33,8 +29,6 @@ const STOPS_MAX: u32 = 200;
 const CALLS_MAX: u32 = 1 << 20;
 /// Lengths a file is cut to, and places it is damaged at, spread over it.
 const DAMAGES_MAX: usize = 300;
-/// The same for a program, where each call goes through two pipes.
-const PROGRAM_DAMAGES_MAX: usize = 25;
 /// The rows a reader may give of a damaged file: a damaged length must not fill the memory.
 const RESULT_BYTES_MAX: Bytes<u64> = Bytes::new(256 << 20);
 
@@ -119,7 +113,7 @@ fn odd_limits() -> [Limits; 3] {
     ]
 }
 
-fn check(
+pub(crate) fn check(
     module: &dyn ReaderModuleDyn,
     mut link: Option<FeedLink<'_>>,
     files: &[Sample<'_>],
@@ -169,24 +163,6 @@ fn check(
             }
         }
     }
-}
-
-/// Checks that the module `program`, a program of its own, keeps the contract.
-///
-/// It is checked as by [check_readers] and [check_recordings] with fewer damaged files, over its standard input and output, and as by
-/// [check_program] with its shape file and its end.
-///
-/// Give the program by `Path::new(env!("CARGO_BIN_EXE_my_module"))`.
-///
-/// # Panics
-///
-/// When the module does otherwise, with what it did.
-pub fn check_readers_program(program: &Path, files: &[Sample<'_>], settings: &[GroupValueOwned]) {
-    check_program::<ReaderClient>(program, &CONTRACT, |client| {
-        let attach = async |request| client.attach(&CallContext::local(), request).await;
-        let link = FeedLink::new(Arc::new(TokioTimer::start()), attach);
-        check(client, Some(link), files, settings, PROGRAM_DAMAGES_MAX);
-    });
 }
 
 /// The readers a shape tells of.

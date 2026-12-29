@@ -2,13 +2,11 @@
 
 use core::cell::Cell;
 use core::ops::ControlFlow;
-use std::path::Path;
 
 use eventfull_module_api::{GroupValueOwned, Shape, ShapeOwned};
-use eventfull_program_testkit::{check_program, check_shape};
+use eventfull_program_testkit::check_shape;
 use eventfull_step_api::{CONTRACT, FindingsOwned, PlanOwned, RequestOwned, StepInfoOwned, StepModuleDyn, Steps, StepsOwned};
 use eventfull_table_api::{BlockOwned, CellsOwned, JobErrorOwned, blocks};
-use eventfull_table_client::StepClient;
 use eventfull_table_host::{OwnError, Progress, RowSource, RunError, Stepper};
 use futures_lite::future::block_on;
 use wire_weaver::CallContext;
@@ -89,20 +87,6 @@ pub fn check_steps_but(module: &dyn StepModuleDyn, settings: &[GroupValueOwned],
         let needs_more = need_more.contains(&info.id.as_str());
         Checked { module, cx: &cx, info, settings, needs_more }.all();
     }
-}
-
-/// Checks that the module `program`, a program of its own, keeps the contract.
-///
-/// It is checked as by [check_steps] over its standard input and output, and as by [check_program] with its shape file and
-/// its end.
-///
-/// Give the program by `Path::new(env!("CARGO_BIN_EXE_my_module"))`.
-///
-/// # Panics
-///
-/// When the module does otherwise, with what it did.
-pub fn check_steps_program(program: &Path, settings: &[GroupValueOwned]) {
-    check_program::<StepClient>(program, &CONTRACT, |client| check_steps(client, settings));
 }
 
 /// The steps a shape tells of.

@@ -16,12 +16,27 @@ publish = false
 wire = "w1.0"
 
 [dependencies]
+blake3 = { workspace = true }
+eventfull_core = { workspace = true, features = ["std"] }
+eventfull_feed_store = { workspace = true }
 eventfull_reader_module = { workspace = true }
+eventfull_store = { workspace = true }
+eventfull_table_testkit = { workspace = true }
 eventfull_time = { workspace = true, features = ["std"] }
 exact_units = { workspace = true, features = ["std", "information"] }
 shrink_wrap = { workspace = true, features = ["std"] }
 ww_api = { workspace = true, features = ["std"] }
 ww_tape = { workspace = true, features = ["std"] }
+ww_version = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+eventfull_feed = { workspace = true }
+eventfull_feed_api = { workspace = true, features = ["std"] }
+eventfull_table_host = { workspace = true }
+# the version that goes with the wasm-bindgen of the lock file
+wasm-bindgen-test = { workspace = true }
+web-time = { workspace = true }
+wire_weaver = { workspace = true, features = ["std"] }
 
 [lints]
 workspace = true

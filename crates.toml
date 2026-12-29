@@ -628,7 +628,7 @@ eventfull_module_trial_api = { layer = "fixtures", desc = "Tests only: a small c
     "eventfull_feed_api",
     "eventfull_module_api",
 ] }
-eventfull_program_testkit = { layer = "fixtures", desc = "Tests only: a module of eventfull that is a program, installed, allowed and started as an app does, and the checks of such a program for any contract", deps = [
+eventfull_program_testkit = { layer = "fixtures", wasm = true, desc = "Tests only: a module of eventfull that is a program, installed, allowed and started as an app does, and the checks of such a program for any contract", deps = [
     "eventfull_module_api",
     "eventfull_module_client",
     "eventfull_module_host",
@@ -687,7 +687,7 @@ eventfull_pipeline_trial = { layer = "fixtures", desc = "Tests only: a pipeline 
     "eventfull_store",
     "eventfull_time",
 ] }
-eventfull_table_testkit = { layer = "fixtures", desc = "What step and reader modules of eventfull are tested with: made curves cut in every way, files cut short and damaged, runs stopped at every call", deps = [
+eventfull_table_testkit = { layer = "fixtures", wasm = true, desc = "What step and reader modules of eventfull are tested with: made curves cut in every way, files cut short and damaged, runs stopped at every call", deps = [
     "eventfull_feed",
     "eventfull_feed_api",
     "eventfull_look",
@@ -716,7 +716,11 @@ eventfull_table_trial = { layer = "fixtures", desc = "Tests only: step and reade
     "eventfull_time",
 ] }
 eventfull_takes_trial = { layer = "fixtures", wasm = true, desc = "Tests only: a reader of recordings of eventfull, which builds for the web too", deps = [
+    "eventfull_core",
+    "eventfull_feed_store",
     "eventfull_reader_module",
+    "eventfull_store",
+    "eventfull_table_testkit",
     "eventfull_time",
 ] }
 eventfull_testalloc = { layer = "fixtures", unsafe = true, desc = "Tests only: a counting global allocator over the system's, per thread, so a test sees only its own allocations", deps = [

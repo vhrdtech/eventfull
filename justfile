@@ -198,6 +198,18 @@ fuzz-chart-drawing *args:
 # Where the coverage build goes; the CLI tests find their binaries there by CARGO_TARGET_DIR
 cov_target := justfile_directory() / "target/llvm-cov-target"
 
+# The tests of a page: in Node, on wasm32. Its runner has to be of the version of the wasm-bindgen in the lock file.
+web-test:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/, ""); print }' Cargo.lock)
+    runner="$PWD/target/web-test/$version"
+    if [ ! -x "$runner/bin/wasm-bindgen-test-runner" ]; then
+        cargo install --quiet --locked wasm-bindgen-cli --version "$version" --root "$runner"
+    fi
+    export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER="$runner/bin/wasm-bindgen-test-runner"
+    cargo test --locked -p eventfull_takes_trial --target wasm32-unknown-unknown --test it
+
 # nextest (unit tests, the egui_kittest UI tests, the fuzz corpus replayed) under cargo-llvm-cov, which needs the
 # llvm-tools component. Doctests are not measured: cargo-llvm-cov runs them only on a nightly rustdoc.
 # Tests end programs by force, and one ended while it writes its profile leaves a broken file: it is told and left out.

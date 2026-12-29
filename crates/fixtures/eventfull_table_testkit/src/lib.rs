@@ -6,13 +6,17 @@
 )]
 
 mod curves;
+#[cfg(not(target_family = "wasm"))]
+mod programs;
 mod readers;
 mod recorded;
 mod refusal;
 mod steps;
 
 pub use curves::{Table, Twist, tables};
-pub use readers::{Sample, Whole, check_readers, check_readers_program, check_recordings, read_all, read_whole};
+#[cfg(not(target_family = "wasm"))]
+pub use programs::{check_readers_program, check_steps_program};
+pub use readers::{Sample, Whole, check_readers, check_recordings, read_all, read_whole};
 pub use recorded::{Recorded, RecordedItem, RecordedTrack, Stretch};
 pub use refusal::{is_bad_call, is_gone, refusal};
-pub use steps::{Made, check_steps, check_steps_but, check_steps_program, given_settings, run_step};
+pub use steps::{Made, check_steps, check_steps_but, given_settings, run_step};

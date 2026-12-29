@@ -37,6 +37,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `check_recordings` tests a reader of recordings: cut and damaged files, stops, refusals, frames of any size (DATA-10).
 - `read_whole` in `eventfull_table_testkit` gives a file's rows and recordings as lists, for an author's tests (DATA-10).
 - `feed_client!` takes `client:` too, which gives a client without its program the same `attach` (DATA-10).
+- `eventfull_table_testkit` builds for wasm32, so a reader is checked where it runs; `just web-test` is an example (DATA-10).
 - `StoreRecordings` writes recordings into marked runs that nothing shows, and finds those of an import cut off (DATA-10).
 - `Progress::items_out` counts the items and samples of recordings (DATA-10).
 - `queue` in `eventfull_feed`: a carrier in memory between two ends in one process (DATA-10).

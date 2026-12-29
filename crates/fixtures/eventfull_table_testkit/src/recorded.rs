@@ -1,11 +1,11 @@
 //! A recording as lists, the same however its feed was cut.
 
 use core::fmt;
-use core::task::{Context, Poll};
+use core::task::{Context, Poll, Waker};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use eventfull_feed::{EventRef, FeedSample, RunsError, SampleValues, TrackForm, TrackShape, WriteItems};
+use eventfull_feed::{EventRef, FeedSample, Pump, ReadItems, RunsError, SampleValues, TrackForm, TrackShape, WriteItems};
 use eventfull_feed_api::{Gap, HowOwned, Late, RunId};
 use eventfull_look::{Shower, find_stored};
 use eventfull_reader_api::{Amount, BeginError, JobEnd, RecordingOwned, RecordingSink, RestOwned};
@@ -72,6 +72,22 @@ pub struct RecordedItem {
 }
 
 impl Recorded {
+    /// All that `source` gives, such as a run that a store reads back.
+    ///
+    /// # Errors
+    ///
+    /// The source fails, or gives what does not go with its definitions.
+    pub fn of<R: ReadItems<Error: fmt::Debug>>(source: &mut R) -> Result<Self, String> {
+        let (mut pump, mut lists) = (Pump::default(), Lists::new(u64::MAX, false));
+        // whatever a source waits for goes on by itself or in the next poll
+        let mut cx = Context::from_waker(Waker::noop());
+        loop {
+            if let Poll::Ready(ended) = pump.poll(&mut cx, source, &mut lists) {
+                return ended.map(|()| lists.recorded).map_err(|error| format!("{error:?}"));
+            }
+        }
+    }
+
     /// Whether both are the same, bit for bit: another zero or another NaN is another number.
     ///
     /// # Errors
@@ -235,14 +251,7 @@ impl RecordingSink for Recorder {
         }
         self.begun += 1;
         let run = RunId { record: [1; 16], nonce: self.begun as u64 };
-        Ok((
-            run,
-            Lists {
-                recorded: Recorded::default(),
-                refuses: self.refuses.items,
-                left: self.bytes_max,
-            },
-        ))
+        Ok((run, Lists::new(self.bytes_max, self.refuses.items)))
     }
 
     fn end(&mut self, writer: Lists, how: &HowOwned) -> Result<(), RunsError> {
@@ -267,6 +276,10 @@ impl RecordingSink for Recorder {
 pub(crate) const REFUSED: &str = "The test takes no more recordings.";
 
 impl Lists {
+    fn new(bytes_max: u64, refuses: bool) -> Self {
+        Self { recorded: Recorded::default(), refuses, left: bytes_max }
+    }
+
     /// The track, with room for so many bytes more.
     fn track(&mut self, number: TrackNum, bytes: usize) -> Result<&mut RecordedTrack, Full> {
         if self.refuses {

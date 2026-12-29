@@ -6419,12 +6419,14 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
   - `StoreRecordings` is that sink over a store. Its runs carry the name of the import and are shown by nothing until the app makes
     one `ShowPuts`. A job that is not done has its runs taken back; those of an app that was killed are found by the name.
   - `check_recordings` is the test of a reader of recordings. It finds each lie and fault that the repo's own trials make.
-  - Open: a test of recordings in turns on the web; files that belong together, the readers themselves.
+  - A page or its worker reads in turns of about 4 ms (`Opening::in_turns`), by the same code. `just web-test` holds the runs that
+    wasm32 makes to the digest that the app and confined programs are held to.
+  - Open: files that belong together, the readers themselves.
   - Where: `eventfull_reader_api/src/` (`recording.rs`, `flow.rs`, `turns.rs`), `eventfull_reader_module/src/`, `eventfull_table_{host,client,program}/src/`,
     `eventfull_reader_api/src/sink.rs`, `eventfull_feed_store/src/runs/recordings.rs`.
   - Tested: `eventfull_reader_api/tests/it/` (a made format, a hostile module, each rule broken on both sides, random orders), `eventfull_table_trial/tests/it/`
     (`takes/`: recordings in the app and confined, late counts, gaps, faults of authors, what reads cost; a hostile module, slow disks
-    by a clock of the test, jobs that end early, an app killed at each step of an import).
+    by a clock of the test, jobs that end early, an app killed at each step of an import), `eventfull_takes_trial/tests/it/` (turns, in Node too).
 - ✅ **DATA-11 shared-table-blocks**
   - Steps and readers describe tables alike and send rows in the same typed blocks, with the same limits, notes and errors.
   - Where: `eventfull_table_api/src/`. Tested: `eventfull_table_api/tests/it/`.
