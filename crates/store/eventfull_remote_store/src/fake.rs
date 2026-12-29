@@ -77,8 +77,15 @@ impl FakeHome {
     /// A file that only grew stays the same file. One whose bytes changed is another under its name, as after a
     /// compaction. One that is gone is listed no more.
     pub fn publish(&self, folder: &Path) -> io::Result<()> {
+        self.publish_cut(folder, |_, len| Some(len))
+    }
+
+    /// [Self::publish] of a list that lags: `cut` gives how many bytes of a file it names, by the file's name and its length
+    /// now, and None for one it does not name yet.
+    pub fn publish_cut(&self, folder: &Path, cut: impl Fn(&str, usize) -> Option<usize>) -> io::Result<()> {
         let mut found = BTreeMap::new();
         read_folder(folder, "", &mut found)?;
+        found.retain(|name, bytes| cut(name, bytes.len()).map(|len| bytes.truncate(len)).is_some());
         self.change(|s| {
             let mut before = std::mem::take(&mut s.files);
             for (name, bytes) in found {

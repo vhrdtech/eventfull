@@ -347,6 +347,31 @@ fn runs_over_a_link_are_opened_once_as_blocks_come() {
     assert_eq!(lane(&h, b.track), b.local((4.0, 0.05)), "the lane over the files of this PC");
 }
 
+/// A list of files that names the project file with a run's close and half of the run's stream file (CORE-261): the lane
+/// draws what there is, and once a newer list has the file whole it is the lane drawn over the files of this PC.
+#[test]
+fn a_lane_drawn_from_a_lagging_list_is_whole_after_the_next_one() {
+    const WHOLE: (f64, f64) = (0.0, 100.0);
+    let b = both();
+    let dir = b.near.project_path().parent().expect("a folder");
+    let seen = b.files.folder().listing().mark;
+    let half = |name: &str, len| Some(if name.contains('/') { len / 2 } else { len });
+    b.home.publish_cut(dir, half).expect("its files");
+    b.files.folder().wait_listing(seen, LONG);
+    let mut h = b.far();
+    show(&mut h, WHOLE);
+    b.complete(&mut h);
+    let want = b.local(WHOLE);
+    assert_ne!(lane(&h, b.track), want, "the run is short");
+
+    b.home.publish(dir).expect("its files");
+    let store = Arc::clone(&h.state().sample.store);
+    until_told(&store, || {
+        rest(&mut h);
+        (timeline_missed(&h).is_none() && lacks(&h, b.track).is_none() && lane(&h, b.track) == want).then_some(())
+    });
+}
+
 /// A project of `runs` closed runs in one lane, and their track.
 fn many_runs(runs: u32) -> (SampleStore, TrackId) {
     let near = SampleStore::short(1).expect("a sample store");

@@ -4,11 +4,14 @@
 
 use std::path::Path;
 
-use eventfull_core::RunId;
-use eventfull_store::{Catalogue, Missed, OpenedRun, ReadView, RunOpener, Store, StoreError, Subscription};
+use eventfull_core::{RunId, TrackId};
+use eventfull_remote_store::LONG;
+use eventfull_store::{
+    Aborted, Catalogue, Change, CloseAs, Follow, Missed, OpenedRun, ReadView, RunOpener, Store, StoreError, StoreOptions, Subscription,
+};
 
 use crate::growth::sealed;
-use crate::project::{Writing, notes_id, packets_id, put, volts_id, writer_in};
+use crate::project::{Writing, notes_id, one_run, packets_id, put, tracks, volts_id, writer_in};
 use crate::reads::{end, items, samples_end, timeline_items};
 use crate::{PROJECT, World, until_told};
 
@@ -255,7 +258,6 @@ fn a_closed_run_waits_for_the_last_bytes_of_its_stream_files() {
 
 /// The other PC lists the project file with a run's close before it lists the last bytes of the run's stream files.
 #[test]
-#[ignore = "CORE-261: a run opened from a list that lags stays short"]
 fn a_closed_run_is_opened_again_once_its_stream_files_are_listed_whole() {
     let (w, (writer, mut writing)) = being_written();
     let run = writing.run();
@@ -279,9 +281,209 @@ fn a_closed_run_is_opened_again_once_its_stream_files_are_listed_whole() {
     // a reader of its own opens the files anew
     let samples = samples_end(&local, run).expect("the local samples");
     until_told(&mut told, || samples_end(&store, run).expect("the samples") == samples);
-    assert!(is_whole(drawing((&view, &opener), || store.opened_run(run)), (&local, run)), "opened again");
+    // a thread opens it again: until it did the run is on its way, and never short once it is open
+    until_told(&mut told, || is_whole(drawing((&view, &opener), || store.opened_run(run)), (&local, run)));
+    assert_eq!(store.openings_of(run), 2, "opened again once");
     drop(held);
     writer.close().expect("close the project");
+}
+
+/// A closed run whose stream files the other PC lists cut by `cut`, opened from that list.
+struct Lagging {
+    w: World,
+    run: RunId,
+    local: Store,
+    store: Store,
+    told: Subscription,
+    view: ReadView,
+    opener: RunOpener,
+}
+
+impl Lagging {
+    fn new(cut: impl Fn(usize) -> Option<usize>) -> Self {
+        Self::of(cut, one_run)
+    }
+
+    /// [Self::new] of the run that `write` writes.
+    fn of(cut: impl Fn(usize) -> Option<usize>, write: impl FnOnce(&Path) -> RunId) -> Self {
+        let (w, run) = World::new(write);
+        w.publish_cut(cut);
+        let (local, store) = (w.local(), w.remote());
+        let (told, opener) = (store.subscribe(), store.run_opener());
+        let mut lagging = Self { w, run, local, store, told, view: ReadView::new(), opener };
+        lagging.open();
+        assert_eq!(lagging.openings(), 1);
+        lagging
+    }
+
+    /// Waits until the run is open, as far as its files are listed.
+    fn open(&mut self) {
+        let Self { store, told, view, opener, run, .. } = self;
+        until_told(told, || drawing((view, opener), || is_open(store, *run)));
+    }
+
+    fn openings(&self) -> u64 {
+        self.store.openings_of(self.run)
+    }
+
+    /// What the timeline gives of `track`; None while the run is being opened.
+    fn timeline(&self, track: TrackId) -> Option<String> {
+        // what was missed before is not this read's
+        self.view.take_missed();
+        let got = drawing((&self.view, &self.opener), || timeline_items(&self.store, track));
+        self.view.take_missed().is_none().then(|| got.expect("the timeline"))
+    }
+
+    /// [Self::timeline] once all it reads is here.
+    fn timeline_here(&self, track: TrackId) -> String {
+        let mut found = None;
+        until_told(&mut self.store.subscribe(), || {
+            found = self.timeline(track);
+            found.is_some()
+        });
+        found.expect("waited for")
+    }
+
+    /// Waits until the run and the timeline are those of this PC's files.
+    fn until_whole(&mut self) {
+        let want = timeline_items(&self.local, packets_id()).expect("the local timeline");
+        until_told(&mut self.store.subscribe(), || {
+            let opened = drawing((&self.view, &self.opener), || self.store.opened_run(self.run));
+            is_whole(opened, (&self.local, self.run)) && self.timeline(packets_id()).is_some_and(|got| got == want)
+        });
+    }
+}
+
+/// Half of a file of so many bytes, as [World::publish_cut] takes it.
+const HALF: fn(usize) -> Option<usize> = |len| Some(len / 2);
+
+/// What the timeline kept of a run opened short is let go once a newer list has the stream files whole, and who follows the
+/// store is told of the run. A stream file not listed at all is no other case.
+#[test]
+fn a_timeline_kept_from_a_short_run_shows_the_whole_one() {
+    for cut in [HALF, |_| None] {
+        let mut l = Lagging::new(cut);
+        let want = timeline_items(&l.local, packets_id()).expect("the local timeline");
+        assert_ne!(l.timeline_here(packets_id()), want, "the run is short");
+        l.told.take();
+
+        l.w.publish();
+        let again = Change::Run { run: l.run, writer: false };
+        let since = std::time::Instant::now();
+        // bytes that come tell of nothing
+        while !l.told.wait(LONG).contains(&again) {
+            assert!(since.elapsed() < LONG, "nobody was told that the run is to be read again");
+        }
+        l.until_whole();
+        assert_eq!(l.openings(), 2, "opened again once");
+        // and whole it stays, whatever is listed
+        l.w.publish();
+        l.until_whole();
+        assert_eq!(l.openings(), 2);
+    }
+}
+
+/// An aborted run states no length of its stream files: one whose last piece is not closed lacks its end.
+#[test]
+fn a_short_run_that_states_no_lengths_is_opened_again() {
+    let mut l = Lagging::of(HALF, |folder| {
+        let store = writer_in(folder);
+        let mut writing = Writing::begin(&store, 1);
+        writing.push(ITEMS);
+        let run = writing.end(CloseAs::Aborted { why: "a test" });
+        store.put(run, &tracks(), None, Aborted::Allow).expect("put");
+        store.close().expect("close the project");
+        run
+    });
+    l.w.publish();
+    l.until_whole();
+    assert_eq!(l.openings(), 2, "opened again once");
+}
+
+/// A newer list with the stream files as short as before opens nothing. One with more of them gives what more there is, and
+/// the one that has them whole gives the run.
+#[test]
+fn a_run_stays_short_until_its_files_are_listed_longer() {
+    let mut l = Lagging::new(HALF);
+    let short = l.timeline_here(packets_id());
+    l.w.publish_cut(HALF);
+    l.open();
+    assert_eq!(l.timeline_here(packets_id()), short, "nothing changed");
+    assert_eq!(l.openings(), 1);
+
+    l.w.publish_cut(|len| Some(len * 3 / 4));
+    l.open();
+    assert_eq!(l.openings(), 2);
+    let longer = l.timeline_here(packets_id());
+    assert!(longer.len() > short.len(), "what more there is");
+
+    l.w.publish();
+    l.until_whole();
+    assert_eq!(l.openings(), 3);
+
+    std::fs::write(l.w.folder.join("other.txt"), "another file").expect("write");
+    l.w.publish();
+    l.until_whole();
+    assert_eq!(l.openings(), 3, "whole, it is not opened again");
+}
+
+/// A stream file cut short for good never has the length that the run's close states. The run opens at once with what there
+/// is, as over files of this PC, and is not opened again, whatever else the lists that come say.
+#[test]
+fn a_run_cut_short_for_good_is_opened_once() {
+    let l = Lagging::new(HALF);
+    let cut = tempfile::tempdir().expect("scratch");
+    copy_folder(&l.w.folder, cut.path());
+    cut_files(cut.path(), false);
+    let near = Store::open_read(&cut.path().join(PROJECT), StoreOptions::deterministic(), Follow::OnRefresh).expect("open the cut project");
+    let want = timeline_items(&near, packets_id()).expect("the timeline of the cut project");
+    assert_eq!(l.timeline_here(packets_id()), want, "what there is");
+    // a read of a block not here yet would say so
+    l.w.home.shut();
+    for n in 0..5 {
+        std::fs::write(l.w.folder.join(format!("{n}.txt")), "another file").expect("write");
+        l.w.publish_cut(HALF);
+        assert!(drawing((&l.view, &l.opener), || is_open(&l.store, l.run)), "it stays open");
+        assert_eq!(l.timeline(packets_id()).as_ref(), Some(&want), "and as it was");
+    }
+    l.w.home.open_gate();
+    assert_eq!(l.openings(), 1);
+}
+
+/// Halves every file in the folders of `folder`; `is_within` for the files of a folder in it.
+fn cut_files(folder: &Path, is_within: bool) {
+    for entry in std::fs::read_dir(folder).expect("the folder reads") {
+        let entry = entry.expect("its entry");
+        let len = entry.metadata().expect("its length").len();
+        if entry.file_type().expect("its kind").is_dir() {
+            cut_files(&entry.path(), true);
+        } else if is_within {
+            let file = std::fs::File::options().write(true).open(entry.path()).expect("a stream file");
+            file.set_len(len / 2).expect("cut it");
+        }
+    }
+}
+
+/// Runs that are whole are never opened again, and ask for no block, however often the files are listed anew.
+#[test]
+fn whole_runs_are_opened_once_whatever_is_listed() {
+    let (w, runs) = many();
+    let store = w.remote();
+    let mut told = store.subscribe();
+    let reads = (&ReadView::new(), &store.run_opener());
+    let are_open = || drawing(reads, || runs.iter().filter(|run| is_open(&store, **run)).count()) == runs.len();
+    until_told(&mut told, are_open);
+    // a run opened again would wait behind it
+    w.home.shut();
+    for n in 0..5 {
+        std::fs::write(w.folder.join(format!("{n}.txt")), "another file").expect("write");
+        w.publish();
+        assert!(are_open(), "they stay open");
+    }
+    w.home.open_gate();
+    for run in &runs {
+        assert_eq!(store.openings_of(*run), 1, "{run:?}");
+    }
 }
 
 /// A store closed, or dropped, while its threads wait for blocks that never come ends them: this test would hang.

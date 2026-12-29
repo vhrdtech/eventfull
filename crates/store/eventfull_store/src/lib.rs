@@ -66,6 +66,7 @@ mod run_ends;
 mod sealed_chunk;
 mod series;
 mod series_writer;
+mod short;
 mod show;
 mod sink;
 pub mod sources;

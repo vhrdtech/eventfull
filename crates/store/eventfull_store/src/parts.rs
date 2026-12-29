@@ -340,10 +340,11 @@ impl RunHolds {
 /// of the project's compacts, and of the pieces dropped of its memory-only tracks. A run's bytes in the project file
 /// change only while a writer writes it, and each such session ends with a close; a prune replaces a stream file by
 /// its head; a compact writes the project file anew, every run's bytes at other places; a reader of a memory-only
-/// track holds the pieces it found until it is opened again. Last, whether the run was being written: a refresh counts a
-/// close before it has read the run's last pieces, and a run opened between the two lacks them.
+/// track holds the pieces it found until it is opened again. Then whether the run was being written: a refresh counts a
+/// close before it has read the run's last pieces, and a run opened between the two lacks them. Last, how often a stream
+/// file changed that the closed run was opened short from ([ShortRuns](crate::short::ShortRuns)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Stamp(pub u64, pub usize, pub u64, pub u64, pub bool);
+pub(crate) struct Stamp(pub u64, pub usize, pub u64, pub u64, pub bool, pub u64);
 
 impl Stamp {
     /// Whether the run was being written.
@@ -970,7 +971,7 @@ mod tests {
         let mut r = Readers::default();
         let id = |n: usize| RunId { record: [0; 16], nonce: n as u64 + 1 };
         let i = index(root.path());
-        let stamp = Stamp(0, 0, 0, 0, false);
+        let stamp = Stamp(0, 0, 0, 0, false, 0);
         for n in 0..RUN_READERS_MAX {
             r.put(id(n), Arc::clone(&i), stamp);
         }

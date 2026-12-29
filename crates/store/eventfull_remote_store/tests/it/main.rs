@@ -64,8 +64,14 @@ impl World {
     /// Publish the folder as it is now, and wait until the reader has the new list of files. Their new bytes, and with them
     /// what a refresh of a store finds, come later.
     fn publish(&self) {
+        self.publish_cut(Some);
+    }
+
+    /// [Self::publish] of a list that names the first `cut(len)` bytes of each stream file, or not the file.
+    fn publish_cut(&self, cut: impl Fn(usize) -> Option<usize>) {
         let seen = self.files.folder().listing().mark;
-        self.home.publish(&self.folder).expect("the folder reads");
+        let cut = |name: &str, len| if name.contains('/') { cut(len) } else { Some(len) };
+        self.home.publish_cut(&self.folder, cut).expect("the folder reads");
         let listing = self.files.folder().wait_listing(seen, LONG);
         assert_ne!(listing.mark, seen, "the new list came");
     }
