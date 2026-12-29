@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 
 use eventfull_core::{RunId, TRACK_ORIGIN_ROWS_MAX, TRACK_ORIGIN_VALUE_MAX, TrackId};
 use eventfull_feed::RunsError;
+use eventfull_store::describe::Described;
 use eventfull_store::{Store, StoreError};
 
 use super::runs;
@@ -14,6 +15,12 @@ use crate::numbers::source_row;
 
 /// The track that the rows are of. No run defines it.
 pub(super) const MARK: TrackId = TrackId(u64::from_be_bytes(*b"evfattch"));
+
+/// The track that the rows of an import are of. No run defines it either.
+pub(super) const IMPORT_MARK: TrackId = TrackId(u64::from_be_bytes(*b"evfimprt"));
+
+/// The row with the name of the import.
+const IMPORT_ROW: &str = "import";
 
 /// The row with the name of the attachment.
 const NAME_ROW: &str = "attachment";
@@ -37,6 +44,20 @@ pub(super) fn rows(name: &str, inputs: &BTreeSet<RunId>) -> Result<Vec<(String, 
     let ids: Vec<String> = inputs.iter().map(|run| source_row(*run).1).collect();
     let runs = ids.chunks(ROW_RUNS_MAX).enumerate().map(|(n, ids)| (format!("input_runs_{n}"), ids.join(" ")));
     Ok(std::iter::once((NAME_ROW.to_owned(), name.to_owned())).chain(runs).collect())
+}
+
+/// What a run of the import `name` says.
+pub(super) fn import_rows(name: &str) -> Result<Vec<(String, String)>, RunsError> {
+    if name.is_empty() || name.len() > TRACK_ORIGIN_VALUE_MAX {
+        return Err(runs(format!("the name of an import has 1 to {TRACK_ORIGIN_VALUE_MAX} bytes")));
+    }
+    Ok(vec![(IMPORT_ROW.to_owned(), name.to_owned())])
+}
+
+/// The name of the import that a run is of.
+pub(super) fn import_in(described: &Described) -> Option<&str> {
+    let rows = described.track_origins.get(&IMPORT_MARK)?;
+    rows.iter().find(|(row, _)| row == IMPORT_ROW).map(|(_, name)| name.as_str())
 }
 
 /// The runs of `store` that say `rows`, have no writer and were not closed by one, oldest first.

@@ -10,11 +10,14 @@ license.workspace = true
 include.workspace = true
 publish = false
 
-# The settings are wire types: their models go into a module's shape
+# The settings are wire types: their models go into a module's shape. The items of its recordings are saved, and a store takes
+# none of a line that may still change.
 [package.metadata.wire_weaver]
-wire = "w0.0"
+wire = "w1.0"
 
 [dependencies]
+eventfull_feed = { workspace = true }
+eventfull_feed_api = { workspace = true, features = ["std"] }
 eventfull_program_testkit = { workspace = true }
 eventfull_reader_module = { workspace = true }
 eventfull_step_module = { workspace = true }
@@ -28,16 +31,19 @@ ww_tape = { workspace = true, features = ["std"] }
 ww_version = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
+eventfull_core = { workspace = true, features = ["std"] }
 eventfull_curve = { workspace = true }
 eventfull_dataset = { workspace = true }
 eventfull_dataset_blocks = { workspace = true }
 eventfull_feed = { workspace = true, features = ["fakes"] }
-eventfull_feed_api = { workspace = true, features = ["std"] }
+eventfull_feed_store = { workspace = true }
 eventfull_module_host = { workspace = true }
+eventfull_store = { workspace = true }
 eventfull_table_client = { workspace = true }
 eventfull_table_host = { workspace = true }
 eventfull_table_testkit = { workspace = true }
 futures-lite = { workspace = true }
+tempfile = { workspace = true }
 
 # only the code that `items!` generates names it, and that code is not in the sources
 [package.metadata.cargo-machete]

@@ -5,7 +5,7 @@ The app's side of steps (`eventfull_step_api`) and readers (`eventfull_reader_ap
 - `Stepper`: asks a step what would come out, and runs it over rows the app gives.
 - `Opening` and `Reading`: a file on its way, one call of the module at a time. What it holds is known before any row is taken in.
 - `Reading::run` takes recordings into a `RecordingSink`: `begin` and `end` for each, `close` once and last. An app of tables
-  gives `NoRecordings`.
+  gives `NoRecordings`. `eventfull_feed_store` has a sink into a store.
 - `FeedLink`: attaches the feed of each recording, one link for each module as long as it lives. `FeedLink::in_app` for a
   reader in the app, `FeedLink::new` for a program.
 - `recognise`: which readers of a module know a file.

@@ -29,6 +29,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_table_host`: `Reading::run` takes recordings into a `RecordingSink`, for a reader in the app and a program alike (DATA-10).
 - `FeedLink` attaches the feed of each recording; an app keeps one for each reader module (DATA-10).
 - `RecordingSink`, `BeginError`, `JobEnd` and `NoRecordings` in `eventfull_reader_api`, feature `sink` (DATA-10).
+- `StoreRecordings` writes recordings into marked runs that nothing shows, and finds those of an import cut off (DATA-10).
 - `Progress::items_out` counts the items and samples of recordings (DATA-10).
 - `queue` in `eventfull_feed`: a carrier in memory between two ends in one process (DATA-10).
 - `Timer`, `Alarm` and `Sleeping` are in `eventfull_feed`, `TokioTimer` in `eventfull_module_host`; `eventfull_pipeline_host` gives `Timer` on (DATA-10).

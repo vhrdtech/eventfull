@@ -636,7 +636,7 @@ fn wrong(number: u64, what: &str) -> eventfull_reader_module::tables::JobErrorOw
 
 ### Read a recording
 
-A **recording** is tracks of samples or items over a clock, such as a sound file or a capture of a bus. It goes into the project as a run. Say it in `recordings` of what the file holds, with its clocks, its tracks, and the definitions of its item types. Items are types of your crate, as for a pipeline: see [Define the items](#define-the-items). The code of this section is from a reader of takes, a format made up for tests.
+A **recording** is tracks of samples or items over a clock, such as a sound file or a capture of a bus. It goes into the project as a run. Say it in `recordings` of what the file holds, with its clocks, its tracks, and the definitions of its item types. Items are types of your crate, as for a pipeline: see [Define the items](#define-the-items). They are saved in the project, so set the wire version of the crate to `w1.0` or later. A project takes no items of a `w0` version, and the import fails. The code of this section is from a reader of takes, a format made up for tests.
 
 <!-- from: crates/fixtures/eventfull_table_trial/src/takes.rs -->
 ```rust
@@ -711,6 +711,8 @@ async fn write(out: &mut Recording<'_>, take: &Pieces, batch: u64) -> ReadResult
 - **`start_samples` sets a time.** Use it for a track that does not start at tick 0, or for a pause that the file tells the length of.
 - **What nobody wants is dropped.** Ask `out.wants(track)` first where a track costs work to decode.
 - **You never wait for room.** The kit rests while the app is busy. A decoder that works long without writing calls `out.rest`.
+
+The app shows nothing of a file before all of it came. Where a recording fails or the person stops, it takes back those before it too. A module that promises more and then sends nothing for 10 seconds is ended.
 
 One job at a time reads recordings. A write that is wrong ends the job with a sentence that names the track and the item.
 

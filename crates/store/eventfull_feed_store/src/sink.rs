@@ -327,6 +327,17 @@ pub enum FeedEnd<'a> {
     },
 }
 
+impl<'a> FeedEnd<'a> {
+    /// The end of the run of a job that ended `how`.
+    pub(crate) fn of(how: &'a HowOwned) -> Self {
+        match how {
+            HowOwned::Finished => Self::Finished,
+            HowOwned::Failed(why) => Self::Stopped { why },
+            _ => Self::Stopped { why: "it was stopped" },
+        }
+    }
+}
+
 /// Why a store cannot take what a feed brings.
 #[derive(Debug)]
 pub enum SinkError {

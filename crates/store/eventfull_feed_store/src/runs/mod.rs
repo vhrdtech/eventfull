@@ -2,10 +2,12 @@
 //!
 //! - An output names its attachment and its input runs from its first moment on ([mark]), so a later start of the app finds
 //!   what a crash left.
+//! - A recording of a file does the same with the name of its import ([recordings]).
 //! - An output that nobody needs is hidden by entries of the machine ([shown]): no Undo of a person steps on them.
 
 mod mark;
 mod output;
+mod recordings;
 mod shown;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,6 +30,7 @@ use crate::source::{StoreSource, StoreTrack};
 use self::output::MayWrite;
 
 pub use self::output::{OutputError, StoreOutput};
+pub use self::recordings::{BeginRecording, StoreRecordings, StoredRecording};
 
 /// Begins the run that a job writes.
 pub type BeginRun = dyn Fn() -> Result<StoreWriter, Box<dyn Error + Send + Sync>> + Send + Sync;
@@ -210,12 +213,7 @@ impl Runs for StoreRuns {
     }
 
     fn end(&self, writer: StoreOutput, how: &HowOwned) -> Result<(), RunsError> {
-        let end = match how {
-            HowOwned::Finished => FeedEnd::Finished,
-            HowOwned::Failed(why) => FeedEnd::Stopped { why },
-            _ => FeedEnd::Stopped { why: "it was stopped" },
-        };
-        writer.close(end).map_err(runs)
+        writer.close(FeedEnd::of(how)).map_err(runs)
     }
 
     fn after(&self, done: &[Position]) -> Result<Self, RunsError> {

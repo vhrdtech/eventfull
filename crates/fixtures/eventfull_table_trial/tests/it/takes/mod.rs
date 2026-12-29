@@ -3,6 +3,9 @@
 mod cost;
 mod faults;
 mod host;
+mod hostile;
+mod patience;
+mod stored;
 
 use core::pin::pin;
 use core::sync::atomic::{AtomicU64, Ordering};
