@@ -6,7 +6,7 @@
 //! - [Talk] runs a work written as one async function, whose waits are the calls of the host.
 //! - [Desk] is the end of the app that a work over rows has.
 //! - [Numbers] gathers the rows that come in, and [share] says how much of a work is done.
-//! - [Item] is a type whose values are items of a track, [items!] makes one of it.
+//! - [Item] is a type whose values are items of a track, [items!] makes one of it, [When] says where an item lies.
 //! - [failed], [unfit], [too_large] and [own_fault] are the errors of steps, readers and charts.
 #![forbid(unsafe_code)]
 
@@ -24,7 +24,7 @@ pub use desk::{Desk, Question, Reply};
 pub use group::{Group, Refused, describe, read, value};
 #[doc(hidden)]
 pub use item::type_name;
-pub use item::{Item, ItemType};
+pub use item::{Item, ItemType, When};
 pub use job_error::{Answer, Result, answer, failed, own_fault, too_large, unfit};
 pub use jobs::{JOBS_MAX, Jobs};
 pub use rows::{Numbers, share};

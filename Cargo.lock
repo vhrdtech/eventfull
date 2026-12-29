@@ -2939,6 +2939,7 @@ version = "0.132.0"
 dependencies = [
  "eventfull_module_api",
  "eventfull_table_api",
+ "eventfull_time",
  "exact_units",
  "futures-lite",
  "shrink_wrap",

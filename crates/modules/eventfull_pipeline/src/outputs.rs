@@ -1,7 +1,6 @@
 //! What a pipeline puts out.
 
 use std::fmt::Display;
-use std::ops::Range;
 use std::sync::Arc;
 
 use eventfull_feed::{EventItems, FeedSample, SampleValues};
@@ -14,31 +13,10 @@ use ww_tape::{ClockNum, DimensionOwned, ItemNum, ItemsOwned, Magnitude, Ratio64,
 
 use crate::control::Control;
 use crate::plan::{definition, events};
-use crate::{Error, Info, Item, Port, Result, failed};
+use crate::{Error, Info, Item, Port, Result, When, failed};
 
 /// The most bytes one batch puts out. More ends the work.
 pub const OUTPUT_BYTES_MAX: usize = 64 << 20;
-
-/// Where an item lies in time: a tick, or `start..end`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct When {
-    /// Where it starts.
-    pub start: Tick,
-    /// Where it ends.
-    pub end: Tick,
-}
-
-impl From<Tick> for When {
-    fn from(at: Tick) -> Self {
-        Self { start: at, end: at }
-    }
-}
-
-impl From<Range<Tick>> for When {
-    fn from(range: Range<Tick>) -> Self {
-        Self { start: range.start, end: range.end }
-    }
-}
 
 /// A further track of an output, made by [Outputs::track].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

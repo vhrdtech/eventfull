@@ -428,6 +428,7 @@ eventfull_module_host = { layer = "modules", wasm = true, desc = "The host of mo
 eventfull_module_kit = { layer = "modules", wasm = true, desc = "What the authors' kits of eventfull's contracts share: a module's description, settings groups, running jobs, work written as one async function, types that are items", deps = [
     "eventfull_module_api",
     "eventfull_table_api",
+    "eventfull_time",
 ] }
 eventfull_pipeline = { layer = "modules", wasm = true, desc = "The author's kit for pipeline modules: items and samples of several tracks in order of time in, items and samples out, the same code in an app and as a program", deps = [
     "eventfull_core",
