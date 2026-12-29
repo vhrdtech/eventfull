@@ -75,6 +75,8 @@
 //!   one hour and on six hours of 60 fps: median, p99 and maximum (`PAYLOAD=` bytes a packet).
 //! - `block-feed [SCRATCH] [PROGRAM]`: a block feed into a module over its pipes, calls beside it, a live item's delay,
 //!   recording with a stuck reader; PROGRAM is `module_feed`, by default the one beside this binary.
+//! - `reader-tracks [SCRATCH]`: an hour of sound brought in by a reader, in the app and confined, by small and large reads,
+//!   into a run and dropped, with the CPU time of both; the reader is `trial_takes` beside this binary.
 //! - `export-blocks [SCRATCH] [MIB]`: a recording into a file through a confined export module, by columns and by blocks,
 //!   with the peak memory of both programs; the module is `export_trial` beside this binary.
 //! - `capture-timer OUT SECS`, `import-journal IN OUT`: make the real captures.
@@ -114,6 +116,7 @@ mod paths_open;
 mod picture_lane;
 mod project_open;
 mod read_path;
+mod reader_tracks;
 mod refresh_cost;
 mod relations;
 mod render;
@@ -525,6 +528,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?,
         Some("block-feed") => block_feed::run(args.get(2).map_or(".", String::as_str), args.get(3).map(String::as_str))
             .map_err(|e| e as Box<dyn std::error::Error>)?,
+        Some("reader-tracks") => {
+            reader_tracks::run(args.get(2).map_or(".", String::as_str)).map_err(|e| e as Box<dyn std::error::Error>)?;
+        }
         Some("export-blocks") => {
             export_blocks::run(args.get(2).map_or(".", String::as_str), args.get(3).map(|mib| mib.parse()).transpose()?)
                 .map_err(|e| e as Box<dyn std::error::Error>)?;

@@ -21,8 +21,8 @@ A page has one thread. While a job runs on it, nothing is drawn and no click is 
 short turns: after about 4 ms (`TURN`) the job is pending, and the next poll goes on where it stopped. The module, the host and the
 sink take turns within it, by the same code that reads a file on a PC, and the recordings are the same bit for bit.
 
-Prefer a worker: a turn can be longer than its time by one step, which takes many milliseconds until the browser has compiled the code. In turns, a
-worker still hears that the person wants to stop, and it tells how far the job is.
+Prefer a worker: a turn can be longer than its time by one step, which takes many milliseconds until the browser has compiled
+the code. In turns, a worker still hears that the person wants to stop, and it tells how far the job is.
 
 1. Give the job a clock: `let began = web_time::Instant::now();`, then `opening.in_turns(move || began.elapsed(), TURN)`.
    `std::time::Instant` panics in a browser.

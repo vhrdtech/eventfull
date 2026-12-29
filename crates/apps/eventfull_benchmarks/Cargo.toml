@@ -36,6 +36,14 @@ eventfull_feed_store = { workspace = true }
 eventfull_module_host = { workspace = true }
 eventfull_module_trial = { workspace = true }
 eventfull_module_trial_api = { workspace = true }
+# reader-tracks: a reader of recordings in the app and confined, and symphonia without one
+eventfull_reader_api = { workspace = true, features = ["std", "local", "sink"] }
+eventfull_reader_module = { workspace = true }
+eventfull_symphonia = { workspace = true }
+eventfull_table_client = { workspace = true }
+eventfull_table_host = { workspace = true }
+eventfull_takes_trial = { workspace = true }
+futures-lite = { workspace = true }
 # export-blocks: an export through a confined module, started as an app does it
 eventfull_export_client = { workspace = true }
 eventfull_export_host = { workspace = true }
