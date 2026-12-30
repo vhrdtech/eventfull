@@ -105,6 +105,8 @@ mod shared_stretches;
 mod show_puts;
 mod spill;
 mod spill_cuts;
+#[cfg(unix)]
+mod spill_full_disk;
 mod stale_reads;
 mod state_gaps;
 mod state_ordinals;

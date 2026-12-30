@@ -1,6 +1,6 @@
 //! [Store::spill] (CORE-180): a store kept in memory whole moves to one file while it is written.
 //!
-//! The project's side is [crate::project::spill]: the pieces copied, the writer switched at a cut. Here the store's
+//! The project's side is [crate::project::spill]: the pieces copied, the writer moved. Here the store's
 //! side: who may spill, and the readers told.
 
 use std::path::{Path, PathBuf};
@@ -32,8 +32,11 @@ impl Store {
     /// # Errors
     ///
     /// [Refused::ReadOnly] in a store open to read; [Refused::Layout] for a store of a file or a folder; an I/O error
-    /// making `to` (it exists) or moving a piece. A failure before the writer switched to `to` removes it and
-    /// leaves the store as it was, one that dropped dropping again; a later one is the writer's and stops it.
+    /// making `to` (it exists) or copying into it, a disk without room among them. A spill that fails removes `to`, and the
+    /// store goes on where it was, in memory or in the file it spilled to last, one that dropped dropping again: runs go on
+    /// being written, and a later spill may succeed. Only a store whose writer had stopped before takes no more writes.
+    ///
+    /// Once this returned the store writes to `to`: a disk that fills up then fails the writes, as in a store of a file.
     pub fn spill(&self, to: &Path) -> Result<(), StoreError> {
         self.spill_by(to, crate::project::spill::rename)
     }
@@ -154,12 +157,13 @@ mod tests {
         assert_eq!(starts, (0..400).collect::<Vec<_>>(), "every item, from the copy");
     }
 
-    /// A spill that failed after its writer switched leaves pieces in the file before: a compact is refused by name, and
-    /// both files stay as they are.
+    /// A piece left in memory, as by a spill that could not let go of it, is in no file: a compact is refused by name, and the
+    /// file stays as it is.
     #[test]
-    fn a_compact_is_refused_while_a_spill_is_half_done() {
+    fn a_compact_is_refused_while_a_piece_is_in_memory() {
+        use ww_tape::sink::TapeSink as _;
         let root = tempfile::tempdir().expect("scratch");
-        let (first, second) = (root.path().join("first.wwt"), root.path().join("second.wwt"));
+        let first = root.path().join("first.wwt");
         let store = Store::memory(StoreOptions::deterministic(), MemoryBound::keeping(1 << 30, 1 << 29)).expect("memory");
         let (mut w, track) = crate::store::tests::live_writer(&store, RunOptions::deterministic());
         track.borrow_mut().push(Tick(1), Tick(1), 0, &[7; 64]).expect("push");
@@ -169,14 +173,122 @@ mod tests {
         store.spill(&first).expect("spill");
         store.project().flush().expect("flush");
         let tapes = store.inner.project.inner().ring().expect("in memory").tapes.clone();
-        tapes.spill_to(crate::spill_file::SpillFile::create(&second, store.inner.marks()).expect("a new file"));
+        tapes.memory.create(&1_000).expect("a piece").close().expect("closed");
         let before = std::fs::read(&first).expect("the file");
         let in_memory = |r: Result<(), StoreError>| assert!(matches!(r, Err(StoreError::Refused(Refused::InMemory { .. }))), "{r:?}");
         in_memory(store.compact().map(drop));
         in_memory(store.compact_runs(&[run]).map(drop));
         in_memory(store.bytes_of_compact_runs(&[run]).map(drop));
         assert_eq!(std::fs::read(&first).expect("the file"), before);
-        assert_eq!(std::fs::metadata(&second).expect("the new file").len(), 0);
+    }
+
+    /// The starts of the items of track `id` that `r` reads.
+    fn starts(r: &crate::RunReader, id: eventfull_core::TrackId) -> Vec<i64> {
+        r.chain_of(id).items(id, None).expect("items").items.iter().map(|i| i.start).collect()
+    }
+
+    /// A spill on to another file system without room there: the store goes on in the file it had, its open run too, and one
+    /// with room then holds everything. Neither file may grow meanwhile, so nothing is written to the old one either.
+    #[cfg(unix)]
+    #[test]
+    fn a_second_spill_to_a_full_disk_goes_on_in_the_first_file() {
+        let fail = |_: &Path, _: &Path| Err(std::io::ErrorKind::CrossesDevices.into());
+        for cuts in [0, 1, 4] {
+            let root = tempfile::tempdir().expect("scratch");
+            let (first, second) = (root.path().join("first.wwt"), root.path().join("second.wwt"));
+            let store = Store::memory(StoreOptions::deterministic(), MemoryBound::keeping(1 << 30, 1 << 29)).expect("memory");
+            let (mut w, track) = crate::store::tests::live_writer(&store, RunOptions { chunk_items: 8, ..RunOptions::deterministic() });
+            let id = track.borrow().id();
+            let push = |range: std::ops::Range<i64>| {
+                for i in range {
+                    track.borrow_mut().push(Tick(i), Tick(i), 0, &[7; 64]).expect("push");
+                }
+                store.project().flush().expect("flush");
+            };
+            push(0..80);
+            store.spill(&first).expect("spill");
+            for i in 0..cuts {
+                push(80 + i * 8..88 + i * 8);
+                store.cut().expect("cut");
+            }
+            let mut end = 80 + cuts * 8;
+            let mut held = store.read_run(w.id()).expect("a reader");
+            let all = std::fs::metadata(&first).expect("the file").len();
+            for room in [0, 1, 500, 5_000, all / 2, all - 1] {
+                let before = std::fs::read(&first).expect("the file");
+                let full = eventfull_testfork::FileSizeMax::set(room);
+                let failed = store.spill_by(&second, fail);
+                drop(full);
+                assert!(matches!(failed, Err(StoreError::Write(_))), "{cuts} cuts, {room} bytes: {failed:?}");
+                assert!(!second.exists(), "{cuts} cuts, {room} bytes: the new file is removed");
+                assert_eq!(store.spilled_to().as_deref(), Some(first.as_path()));
+                assert!(std::fs::read(&first).expect("the file") == before, "{cuts} cuts, {room} bytes: as it was");
+                push(end..end + 8);
+                end += 8;
+                store.refresh_held(&mut held);
+                assert_eq!(starts(&held, id), (0..end).collect::<Vec<_>>(), "{cuts} cuts, {room} bytes: a reader held");
+            }
+            store.spill_by(&second, fail).expect("a spill with room");
+            // the reader's last piece grows on in the new file, though the old one is still there
+            push(end..end + 8);
+            store.cache().set_budget(0);
+            store.refresh_held(&mut held);
+            assert_eq!(starts(&held, id), (0..end + 8).collect::<Vec<_>>(), "{cuts} cuts: over the copy");
+            std::fs::remove_file(&first).expect("the caller's to remove");
+            assert_eq!(starts(&held, id), (0..end + 8).collect::<Vec<_>>(), "{cuts} cuts: the old file gone");
+            drop(track);
+            let run = w.close(CloseAs::Closed).expect("close").id;
+            drop(w);
+            store.compact().expect("all of it is in one file");
+            store.close().expect("close the store");
+            let opened = Store::open(&second, StoreOptions::deterministic()).expect("the file opens as the project");
+            assert_eq!(starts(&opened.read_run(run).expect("read"), id), (0..end + 8).collect::<Vec<_>>(), "{cuts} cuts");
+        }
+    }
+
+    /// Spills, some without room, while another thread writes, its pieces cut at every chunk: no item is lost or refused.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_is_written_while_the_store_spills() {
+        let fail = |_: &Path, _: &Path| Err(std::io::ErrorKind::CrossesDevices.into());
+        let root = tempfile::tempdir().expect("scratch");
+        let mut options = StoreOptions::deterministic();
+        options.project.memory_cut_bytes = Some(exact_units::Bytes::new(1));
+        let store = Store::memory(options, MemoryBound::keeping(1 << 30, 1 << 29)).expect("memory");
+        let (ready, begun) = std::sync::mpsc::sync_channel(0);
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let (run, id, n) = std::thread::scope(|s| {
+            let writer = s.spawn(|| {
+                let (mut w, track) = crate::store::tests::live_writer(&store, RunOptions { chunk_items: 8, ..RunOptions::deterministic() });
+                let mut n = 0;
+                while n < 2_000 || !stop.load(std::sync::atomic::Ordering::Acquire) {
+                    track.borrow_mut().push(Tick(n), Tick(n), 0, &[7; 64]).expect("push");
+                    n += 1;
+                    if n == 100 {
+                        ready.send(()).expect("begun");
+                    }
+                }
+                let id = track.borrow().id();
+                drop(track);
+                (w.close(CloseAs::Closed).expect("close").id, id, n)
+            });
+            begun.recv().expect("begun");
+            // the limit is for the process: the new file alone is refused, for the store is in memory
+            for i in 0..5 {
+                let full = eventfull_testfork::FileSizeMax::set(500);
+                store.spill(&root.path().join(format!("full{i}.wwt"))).expect_err("no room");
+                drop(full);
+            }
+            store.spill(&root.path().join("0.wwt")).expect("spill");
+            for i in 1..5 {
+                store.spill_by(&root.path().join(format!("{i}.wwt")), fail).expect("a copy");
+            }
+            stop.store(true, std::sync::atomic::Ordering::Release);
+            writer.join().expect("the writer")
+        });
+        store.close().expect("close the store");
+        let opened = Store::open(&root.path().join("4.wwt"), StoreOptions::deterministic()).expect("the file opens");
+        assert_eq!(starts(&opened.read_run(run).expect("read"), id), (0..n).collect::<Vec<_>>());
     }
 
     /// A compacted file spilled on to another file system is copied piece by piece, as one never compacted.

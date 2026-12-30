@@ -205,8 +205,8 @@ impl MemoryChain {
         Ok(added)
     }
 
-    /// Take the pieces a spill moved out of memory since the last rescan from the file spilled to, letting go of their
-    /// memory.
+    /// Take the pieces a spill moved since the last rescan from the file spilled to, letting go of their memory. The last piece
+    /// held is looked for whatever is before it: a spill moves it while it grows, and it grows on in the new file alone.
     fn follow_spill(&mut self) -> Result<(), StoreError> {
         while let Some(Found::Memory(_)) = self.held.get(self.files) {
             let seq = self.first + self.files as u64;
@@ -219,6 +219,12 @@ impl MemoryChain {
                 }
                 _ => break,
             }
+        }
+        if let Some(last) = self.end().checked_sub(1).filter(|_| !self.held.is_empty())
+            && let Some(now) = self.tapes.find(last)?
+            && let Some(held) = self.held.last_mut()
+        {
+            *held = now;
         }
         Ok(())
     }

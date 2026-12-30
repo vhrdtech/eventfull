@@ -44,10 +44,10 @@ impl ProjectInner {
         for (seq, piece, len) in self.pieces_now()? {
             let sink = |chunk: &[u8]| to.write_all(chunk).map_err(StoreError::Output);
             match piece {
-                Found::Memory(piece) => copy_piece(&piece, len, sink)?,
+                Found::Memory(piece) => copy_piece(&piece, 0..len, sink)?,
                 Found::Spilled(file) => {
                     let piece = SpillSink::closed(&file, seq).expect("a piece found in a spill file stays there");
-                    copy_piece(&piece, len, sink)?;
+                    copy_piece(&piece, 0..len, sink)?;
                 }
             }
             written += len;

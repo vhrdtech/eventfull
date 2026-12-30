@@ -1760,10 +1760,15 @@ impl ProjectInner {
         let mut w = self.lock();
         before(mux)?;
         self.cut_locked(mux, &mut w, |_| Ok(()))?;
+        self.end_history_at_cut(&mut w);
+        Ok(())
+    }
+
+    /// End the undo history at a cut just made, where a later open may lack the pieces before it.
+    fn end_history_at_cut(&self, w: &mut Written) {
         if w.slots.is_some() && !self.keeps_entries() {
             w.end_history();
         }
-        Ok(())
     }
 
     /// Whether the pieces hold every entry for good: those of a project in one file, and of one in memory that keeps every piece,

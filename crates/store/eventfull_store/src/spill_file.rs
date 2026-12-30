@@ -7,6 +7,7 @@
 //! it are closed and never written again.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -28,21 +29,23 @@ pub(crate) fn write_err(what: &'static str) -> impl FnOnce(FsError) -> StoreErro
 /// Bytes copied from a piece at a time.
 pub(crate) const COPY_BYTES_MAX: usize = 1 << 20;
 
-/// Give `sink` the first `end` bytes of `piece`, a piece of a memory project, [COPY_BYTES_MAX] at a time.
-pub(crate) fn copy_piece<B>(piece: &B, end: u64, mut sink: impl FnMut(&[u8]) -> Result<(), StoreError>) -> Result<(), StoreError>
+/// Give `sink` the bytes `range` of `piece`, a piece of a memory project, [COPY_BYTES_MAX] at a time.
+pub(crate) fn copy_piece<B>(piece: &B, range: Range<u64>, mut sink: impl FnMut(&[u8]) -> Result<(), StoreError>) -> Result<(), StoreError>
 where
     B: ByteSource + ?Sized,
     B::Error: std::error::Error + Send + Sync + 'static,
 {
     let read = |e| StoreError::read(e);
-    let mut at = piece.start().map_err(read)?;
-    assert_eq!(at, 0, "a memory project's pieces keep their front: a copied piece is whole");
-    let mut buf = vec![0; usize::try_from(end).unwrap_or(usize::MAX).min(COPY_BYTES_MAX)];
+    let front = piece.start().map_err(read)?;
+    assert_eq!(front, 0, "a memory project's pieces keep their front: a copied piece is whole");
+    let Range { start: mut at, end } = range;
+    let next = |at: u64| usize::try_from(end.saturating_sub(at)).unwrap_or(usize::MAX).min(COPY_BYTES_MAX);
+    let mut buf = vec![0; next(at)];
     while at < end {
-        let len = usize::try_from(end - at).unwrap_or(usize::MAX).min(COPY_BYTES_MAX);
-        let chunk = buf.get_mut(..len).expect("a chunk is at most the buffer");
-        piece.read_at(at, chunk).map_err(read)?;
-        sink(chunk)?;
+        let len = next(at);
+        let part = buf.get_mut(..len).expect("the buffer holds the largest read");
+        piece.read_at(at, part).map_err(read)?;
+        sink(part)?;
         at += len as u64;
     }
     Ok(())
@@ -203,26 +206,22 @@ impl SpillFile {
         Ok(SpillSink { file: Arc::clone(self), seq, start })
     }
 
-    /// Copy closed piece `seq`, `piece`'s bytes from its start to its size, to the file's end.
-    pub(crate) fn append<B>(&self, seq: u64, piece: &B) -> Result<(), StoreError>
+    /// Copy bytes `range` of `piece` to the file's end: the last piece begun here, whose bytes before `range` are here.
+    pub(crate) fn copy<B>(&self, piece: &B, range: Range<u64>) -> Result<(), StoreError>
     where
         B: ByteSource + ?Sized,
         B::Error: std::error::Error + Send + Sync + 'static,
     {
-        let end = piece.size().map_err(StoreError::read)?;
-        let copied = self.with_sink(|sink| {
-            let start = TapeSink::size(&*sink)?;
-            let copied = copy_piece(piece, end, |chunk| sink.write_all(chunk).map_err(write_err("copying a piece to a spill file")));
-            if copied.is_err() {
-                // a piece copied in part is no piece: the file ends where it began
-                sink.truncate(start)?;
-            }
-            Ok(copied.map(|()| start))
-        });
-        let start = copied.map_err(write_err("copying a piece to a spill file"))??;
-        // held once whole: no reader finds a piece copied in part
-        self.record(seq, start);
-        Ok(())
+        copy_piece(piece, range, |chunk| {
+            // the lock is let go between two chunks: nobody waits for a whole piece
+            self.with_sink(|s| s.write_all(chunk)).map_err(write_err("copying a piece to a spill file"))
+        })
+    }
+
+    /// Take back every byte of the last piece here: it is copied anew.
+    pub(crate) fn restart_last(&self) -> Result<(), FsError> {
+        let start = self.starts().last_key_value().map(|(_, start)| *start);
+        start.map_or(Ok(()), |start| self.with_sink(|s| s.truncate(start)))
     }
 
     /// Make every byte written durable.

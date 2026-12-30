@@ -19,11 +19,11 @@ use crate::series::wave_i32;
 use crate::spill::kept;
 
 /// Past the last full summary block of each level.
-const SAMPLES: usize = 100_000;
+pub(crate) const SAMPLES: usize = 100_000;
 const NOTES: u64 = 5_000;
 
 /// A run of seed `seed` with a series and an events track in the project file, not closed yet.
-fn begun(store: &Store, seed: u64) -> common::W<eventfull_store::StoreWriter> {
+pub(crate) fn begun(store: &Store, seed: u64) -> common::W<eventfull_store::StoreWriter> {
     let mut w = common::W::new(store.begin_run(&common::run_record(seed), RunOptions::deterministic()).expect("begin"));
     w.chain = SeriesChain::Shared;
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
@@ -32,7 +32,7 @@ fn begun(store: &Store, seed: u64) -> common::W<eventfull_store::StoreWriter> {
     w
 }
 
-fn written(store: &Store, seed: u64) -> RunId {
+pub(crate) fn written(store: &Store, seed: u64) -> RunId {
     let mut w = begun(store, seed);
     more(&mut w, seed, 0);
     let run = w.id();
@@ -41,7 +41,7 @@ fn written(store: &Store, seed: u64) -> RunId {
 }
 
 /// Write the samples and notes of part `part` of a run.
-fn more(w: &mut common::W<eventfull_store::StoreWriter>, seed: u64, part: u64) {
+pub(crate) fn more(w: &mut common::W<eventfull_store::StoreWriter>, seed: u64, part: u64) {
     w.push_samples(10, &wave_i32(SAMPLES, i32::try_from(seed + part).expect("small"))).expect("samples");
     for i in part * NOTES..(part + 1) * NOTES {
         let at = Tick(i.cast_signed() * 7);
@@ -51,7 +51,7 @@ fn more(w: &mut common::W<eventfull_store::StoreWriter>, seed: u64, part: u64) {
 
 /// The summaries of run `run` in the file, its `parts` parts written: nodes of the series at each level, which cover every
 /// sample once, and the levels of the events' tree with the items each covers.
-fn summaries(store: &Store, run: RunId, parts: usize) -> String {
+pub(crate) fn summaries(store: &Store, run: RunId, parts: usize) -> String {
     let r = store.read_run(run).expect("read");
     let all = 0..(SAMPLES * parts) as u64;
     let v = r.chain_of(id(&volts()));
@@ -152,7 +152,7 @@ fn a_reopened_run_is_summarised_once_over_compacts() {
 }
 
 /// Every sample and event that the file holds of run `run` is in one node of each level.
-fn assert_covered(store: &Store, run: RunId, when: &str) {
+pub(crate) fn assert_covered(store: &Store, run: RunId, when: &str) {
     let r = store.read_run(run).expect("read");
     let (v, n) = (r.chain_of(id(&volts())), r.chain_of(id(&notes())));
     let samples: u64 = v.chunks(id(&volts())).expect("chunks").iter().map(|c| c.count).sum();
@@ -314,7 +314,7 @@ fn a_kill_gives_a_backfill_run_no_tree() {
 
 /// `why` says that a file could not grow.
 #[cfg(unix)]
-fn assert_full(failed: &eventfull_store::StoreError, when: &str) {
+pub(crate) fn assert_full(failed: &eventfull_store::StoreError, when: &str) {
     let why: Vec<String> = std::iter::successors(Some(failed as &dyn std::error::Error), |e| e.source())
         .map(ToString::to_string)
         .collect();
@@ -474,7 +474,7 @@ fn a_spilled_store_without_room_for_a_writer_goes_on_once_there_is() {
 
 /// The state of the project at `path` is the one its entries make.
 #[cfg(unix)]
-fn assert_state_whole(path: &Path) {
+pub(crate) fn assert_state_whole(path: &Path) {
     let found = eventfull_store::check::check(path, &StoreOptions::deterministic()).expect("checked");
     assert_eq!(found.verdict(), eventfull_store::check::Verdict::Whole, "{found:?}");
 }

@@ -1079,10 +1079,10 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-180 store-spill**
   - `MemoryBound::keeping` keeps every piece of a memory store: past `warn_bytes` it shows warned (`MemoryHeld`), at
     `bytes_max` each data call is refused (`Refused::MemoryFull`) before the item enters a chunk; nothing is dropped.
-  - `Store::spill(file)` moves such a store into a new project file while runs are written: closed pieces are
-    copied into it back to back, the writer switches to it at a cut, the rest follow, the memory copies go. Seqs stay,
+  - `Store::spill(file)` moves such a store into a new project file while runs are written: the pieces are copied into it
+    back to back, the one being written last, then the writer goes on in it and the memory copies go. Seqs stay,
     and a reader reads each piece at its place in the file, so readers read on. A second spill moves the file
-    (CORE-192).
+    (CORE-192). One that finds no room changes nothing (CORE-271).
   - The file opens as the project (`Store::open`). `spilled_to` names it.
   - The pieces written after a spill are cut as a project file's (CORE-198).
   - Why: a session recorded in memory (Scopewright P2482) must never drop data, and must go to disk at a size or
@@ -1155,7 +1155,7 @@ checked against the code on 3 Dec 2026.
     what was dropped as `Evicted` entries, keeps every piece from then on and moves to the file as CORE-180 does.
   - What was dropped stays an evicted hole (CORE-184) in the store and in the file, which opens as the project:
     a cut carries every live slot, so the first pieces are not needed. `MemoryHeld::dropped_bytes` keeps counting it.
-  - A spill that fails before the writer switched leaves the store dropping as before.
+  - A spill that fails leaves the store dropping as before.
   - Why: a session that drops its oldest data at its RAM limit (Scopewright P2482) can still be saved or spilled.
   - Where: `eventfull_store/src/project/spill.rs`, `project/memory.rs` (`Ring::bound`, `set_bound`), `spill.rs`.
   - Tested: `eventfull_store/tests/it/spill.rs` (`a_store_that_drops_spills_and_keeps_its_evicted_hole`,
@@ -1163,7 +1163,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-192 spill-move**
   - A spill of a store spilled before (a save of a spilled session) renames its file to the new name, made first so
     that no other file is replaced. Where the system refuses the rename (another file system), it copies the file
-    into a new one at a cut, and the old file is the caller's to remove.
+    into a new one without a cut, and the old file is the caller's to remove.
   - A reader made before the move reads on through its open file, or opens the file again under its new name.
   - Measured: a save of 1.08 GB spilled on ext4 took 2.38 s by copy, 16 to 34 ms by rename.
   - Where: `eventfull_store/src/spill_file.rs` (`SpillFile::rename`, `open_piece`), `project/spill.rs`.
@@ -1835,8 +1835,8 @@ checked against the code on 3 Dec 2026.
     CORE-134 and CORE-262. The store stays one in memory: it goes on writing, spilling and undoing, now in the copy.
   - The rename over the file is the commit: a kill leaves the file before or done, and `Store::open` takes either. The copy
     becomes a new set of pieces with places of its own. A reader opened before keeps the old set and the old file open.
-  - Refused as `Refused::InMemory`: a store never spilled, and one with a piece in memory or in the file before, left by a spill
-    that failed half way. Unsaved runs and memory-only tracks are not in the file and stay as they are.
+  - Refused as `Refused::InMemory`: a store never spilled, and one with a piece left in memory. Unsaved runs and memory-only
+    tracks are not in the file and stay as they are.
   - A store that dropped its oldest pieces before it spilled can't be told whole: `Compacted::unsure`, or refused by
     `UnsureState::Refuse`. A spill and a compact asked at once take turns.
   - Where: `eventfull_store/src/project/{compact,spill}.rs`, `spill_file.rs` (`adopt`, `hold_open`), `sink.rs` (`MemTapes`).
@@ -1905,22 +1905,31 @@ checked against the code on 3 Dec 2026.
   - What still stops the writer on a full disk, until the project is opened again:
     - any cut while a run is being written, those made by size or age among them: the run's writer can't outlive the project's;
     - `Store::cut` where the next piece starts and the cut's own entry finds no room (`Refused::EntryUnwritten`);
-    - a store of a file where the head of the next piece finds no room: it lets go of the file's lock, so it doesn't try again;
-    - the cut of a spill, a first one or one to another file system (CORE-271). A spill by a rename makes no cut.
+    - a store of a file where the head of the next piece finds no room: it lets go of the file's lock, so it doesn't try again.
   - A store in memory or spilled refuses `transfer` and `copy_runs` of its own runs (CORE-182), so they make no cut there.
   - Where: `eventfull_store/src/project/{torn_piece,compact}.rs` (`go_on_after_cut`), `project/mod.rs` (`mux`).
   - Tested: `tests/it/compact_summaries.rs`, `spill_cuts.rs`, `together.rs`.
 - 🐛 **CORE-270 tree-levels-of-another-run**
   - Bug: `ChainReader::event_tree_levels` can name levels that a run has no blocks of, after an open of a file where another run
     shares its index pages. Seen on a backfill run, which has no item tree. `event_tree` gives no wrong node, only `uncovered`.
-- 🐛 **CORE-271 spill-to-a-full-disk-stops-the-store**
-  - Bug: `Store::spill` to a disk too full for the pieces copied at its cut stops the store, and with it a run being written. The
-    data in memory still reads, but takes no more writes. A disk too full for the pieces copied before the cut is safe: the
-    new file is removed and the store stays as it was.
-  - Seen with two pieces in memory: none is copied before the cut, so any spill to a full disk stops the store.
-  - Way out: where the first piece in the new file can't be begun, `RunTapes::create` makes it where the pieces were, and the
-    spill fails without stopping the writer. A new writer after the cut is no way: a run being written can't outlive its own.
-  - Where: `eventfull_store/src/project/spill.rs` (`move_pieces`), `sink.rs` (`RunTapes::create`).
+- ✅ **CORE-271 spill-to-a-full-disk-stops-the-store**
+  - `Store::spill` to a disk without room fails with the disk's error and removes the new file. The store goes on in memory, its
+    bound, cut size and undo as before. Open runs are written on, readers read on, and a later spill holds everything.
+  - So does a second spill to another file system: the store goes on in the file it had. It writes nothing to that file either,
+    whose disk may be the full one.
+  - How: only the spill writes to the new file until it holds every byte, synced. The piece being written is copied too, and its
+    writer moves into the file between two writes, which wait for the last bytes to be copied and synced.
+  - A first spill cuts in memory once most is copied, so what came before lies in ended pieces. A spill that fails after that cut
+    leaves one piece more in memory, none lost.
+  - Why not begin the next piece in memory where the file can't take it: its head and definitions are written after it was
+    begun, and a disk that fills up there would still stop the writer.
+  - A disk that fills up after `spill` returned fails a write as in any store of a file: a push, a flush or an entry gives the
+    disk's error, and so does every later one. The store then takes no more writes until it is opened again.
+    - Kept in the file: all that was in memory at the spill, and what was written to the file since.
+    - Lost: what was pushed and not yet written there. No copy of it stays in memory.
+  - Where: `eventfull_store/src/project/spill.rs` (`Copying`), `piece_place.rs`, `sources.rs` (`follow_spill`).
+  - Tested: `tests/it/spill_full_disk.rs` against twins that met no full disk; `src/spill.rs` (a second spill, a run written
+    meanwhile).
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

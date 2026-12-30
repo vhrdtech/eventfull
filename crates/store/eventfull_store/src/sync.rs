@@ -100,6 +100,11 @@ impl<T: ?Sized> Mutex<T> {
         marks.lock(self.site.name).take(why, self.inner.try_lock(), || self.inner.lock())
     }
 
+    /// The guard of the lock, waited for; None where a panic poisoned it: for a drop, which must not panic.
+    pub(crate) fn held_unless_poisoned(&self) -> Option<MutexGuard<'_, T>> {
+        self.inner.lock().ok()
+    }
+
     /// The guard if nobody holds the lock.
     pub(crate) fn try_lock(&self) -> TryLockResult<MutexGuard<'_, T>> {
         self.inner.try_lock()

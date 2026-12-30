@@ -53,6 +53,7 @@ mod opener;
 pub mod origin;
 pub(crate) mod parts;
 pub mod paths;
+mod piece_place;
 mod placed;
 pub mod project;
 pub mod read;
