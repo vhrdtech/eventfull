@@ -7,6 +7,9 @@
 //! go. A piece keeps its seq and its bytes, so every place a reader holds stays true, and the file opens as a project
 //! file once the store closes.
 //!
+//! From the switch on the writer cuts as that of a project file does ([ProjectOptions::cut](crate::ProjectOptions::cut)); until
+//! then its pieces are small ([ProjectOptions::memory_cut_bytes](crate::ProjectOptions::memory_cut_bytes), CORE-198).
+//!
 //! A spill of a project spilled before renames the file where both names are on one file system: its writer and its
 //! readers go on with the file they hold open. Elsewhere it copies the closed pieces into a new file and switches the
 //! writer there at a cut as a first spill does; the old file is the caller's to remove once the spill returns.
@@ -83,6 +86,8 @@ impl ProjectInner {
             self.cut(|mux| {
                 mux.flush().map_err(StoreError::Mux)?;
                 copy_sealed(&tapes, &file)?;
+                // the pieces from here on are those of a file
+                mux.set_cut_policy(self.options.cut).map_err(StoreError::Mux)?;
                 tapes.spill_to(Arc::clone(&file));
                 switched = true;
                 Ok(())

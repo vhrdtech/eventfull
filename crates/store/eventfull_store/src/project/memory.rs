@@ -23,8 +23,9 @@ use crate::sink::{MemTapes, SinkError};
 /// ([Store::spill](crate::Store::spill)).
 ///
 /// Dropping, held bytes stay at most the bound plus the piece being written. A piece is cut at
-/// [ProjectOptions::cut](crate::ProjectOptions::cut) bytes, an eighth of the bound or [MEMORY_PIECE_BYTES_MAX],
-/// whichever is least, counted past the definitions it carries at its head; the bound counts whole pieces, those
+/// [ProjectOptions::memory_cut_bytes](crate::ProjectOptions::memory_cut_bytes), else at
+/// [ProjectOptions::cut](crate::ProjectOptions::cut) bytes, but never past an eighth of the bound or
+/// [MEMORY_PIECE_BYTES_MAX], counted past the definitions it carries at its head; the bound counts whole pieces, those
 /// definitions too. What the writer and each reader in the process keep per chunk, block, record or piece (verdict
 /// cells, group sums, chunk lists, directories, caches) goes when its piece is dropped, so the process's memory stops
 /// growing once the bound is first reached, but for the entry ww_tape keeps for each piece ever cut (CORE-99). The
@@ -48,8 +49,8 @@ use crate::sink::{MemTapes, SinkError};
 /// or [ProjectOptions::state_bytes_max](crate::ProjectOptions::state_bytes_max) where that is less. A call that adds to it
 /// past that is refused ([Refused::StateFull](crate::Refused::StateFull)).
 ///
-/// Kept whole, a piece is cut at [ProjectOptions::cut](crate::ProjectOptions::cut) bytes or an eighth of the bound,
-/// whichever is less: a spill copies whole pieces into piece files, so they are no smaller than they need to be.
+/// Kept whole, a piece is cut at those bytes or an eighth of the bound, whichever is less. A spill copies whole pieces into
+/// the file, so they are no smaller than they need to be; the pieces after it are cut as those of a project file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryBound {
     /// Bytes the project's pieces may hold, at least [MEMORY_BYTES_MIN].

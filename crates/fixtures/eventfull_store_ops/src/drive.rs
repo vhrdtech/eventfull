@@ -25,6 +25,10 @@ pub enum Backing {
 /// The bound of a driven memory store: [crate::OPS_MAX] operations write far less.
 const MEMORY_BOUND_BYTES: u64 = 1 << 30;
 
+/// Where a piece of a driven memory store is cut until it spills: a few operations fill one. The file it spills to is never cut
+/// by size.
+const MEMORY_CUT_BYTES: exact_units::Bytes<u64> = exact_units::Bytes::new(4 << 10);
+
 /// Items of a run's chunk: small, so a few pushes seal.
 const CHUNK_ITEMS: u32 = 4;
 
@@ -174,7 +178,9 @@ impl Driver {
             Backing::File => Store::open(&dir.path().join("p.wwt"), StoreOptions::deterministic()).map_err(open)?,
             Backing::Memory => {
                 let bound = MemoryBound::keeping(MEMORY_BOUND_BYTES, MEMORY_BOUND_BYTES);
-                Store::memory(StoreOptions::deterministic(), bound).map_err(open)?
+                let mut options = StoreOptions::deterministic();
+                options.project.memory_cut_bytes = Some(MEMORY_CUT_BYTES);
+                Store::memory(options, bound).map_err(open)?
             }
         };
         Ok(Self { backing, store, runs: Vec::new(), dir, spills: 0 })

@@ -355,8 +355,7 @@ impl ProjectInner {
         // no name reaches it: its readers hold it open
         old.release()
             .map_err(crate::spill_file::write_err("closing the file a project was compacted from"))?;
-        let bound = self.memory_bound().expect("only a memory project spills");
-        Ok((RunTapes::Memory(tapes), super::memory_chain_options(&self.options, bound)))
+        Ok((RunTapes::Memory(tapes), super::spilled_chain_options(&self.options)))
     }
 
     /// The model a compact making `calls` starts from, and whether the open's entry is written, once the host's hook let each

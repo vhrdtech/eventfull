@@ -1084,7 +1084,7 @@ checked against the code on 3 Dec 2026.
     and a reader reads each piece at its place in the file, so readers read on. A second spill moves the file
     (CORE-192).
   - The file opens as the project (`Store::open`). `spilled_to` names it.
-  - Open: the pieces written after a spill keep the memory store's cut size (CORE-198).
+  - The pieces written after a spill are cut as a project file's (CORE-198).
   - Why: a session recorded in memory (Scopewright P2482) must never drop data, and must go to disk at a size or
     an idle time.
   - Where: `eventfull_store/src/spill.rs`, `spill_file.rs`, `project/spill.rs`, `sink.rs` (`MemTapes`), `sources.rs`
@@ -1191,10 +1191,16 @@ checked against the code on 3 Dec 2026.
   - Why: projects saved as folders (Scopewright before P2482) convert to one file without a loss.
   - Where: `eventfull_store/src/join.rs`.
   - Tested: `eventfull_store/tests/it/join.rs`.
-- 📋 **CORE-198 spill-cut-policy**
-  - After a spill the writer keeps the memory store's cut size (Scopewright: 1 MiB), so the file grows in many small
-    pieces, where a project file is one piece (CORE-142).
-  - Plan: a ww_tape setter for a chain's cut policy, called at the spill's switch with the file's policy.
+- ✅ **CORE-198 spill-cut-policy**
+  - From a spill on, over a compact and a later spill, the writer cuts at `ProjectOptions::cut`, as that of a project file
+    (CORE-142): one piece where no size is set, so the definitions are not repeated every megabyte.
+  - `ProjectOptions::memory_cut_bytes` is the size of a piece in memory, until the spill, where it is not the file's. None: the
+    file's, else the bound's. It never goes past the bound's.
+  - Where: `eventfull_store/src/project/mod.rs` (`memory_chain_options`, `spilled_chain_options`), `project/spill.rs`,
+    `project/compact.rs` (`moved_to_copy`); ww_tape's `TapeMux::set_cut_policy`.
+  - Tested: `eventfull_store/tests/it/spill_cuts.rs`, `src/spill.rs`; `eventfull_store_ops` cuts its memory store every 4 KiB.
+  - Open: a spilled file's writer still makes no second copy of a definition near its first, as one in memory. A lost sector
+    may cost the definitions of a whole piece, and pieces are longer now.
 - ✅ **CORE-199 refresh-extends-caches**
   - A refresh of a growing chain extends the reader's kept caches with what was added, not builds them again, so a
     live view's cost per frame stays flat as the track grows. `ChainReader::work` counts what each cache took.

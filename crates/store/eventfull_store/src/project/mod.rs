@@ -113,7 +113,16 @@ pub struct ProjectOptions {
     /// Off by default: a project file holds one piece, cut only at the index policy's state entries
     /// ([ww_tape::IndexPolicy::state_entries_max]) or when asked ([ProjectFile::cut]). A long unattended recording
     /// sets a size, as [PROJECT_CUT_BYTES_DEFAULT], so an open after a stopped writer replays the last piece alone.
+    ///
+    /// A project in memory ([ProjectFile::memory]) is cut so once it is spilled ([Store::spill](crate::Store::spill)).
+    /// Until then [Self::memory_cut_bytes] and its [MemoryBound] say at how many bytes.
     pub cut: ww_tape::CutPolicy,
+    /// The bytes a piece of a project in memory is cut at until it is spilled, in place of the bytes of [Self::cut]; at most
+    /// those its [MemoryBound] says. None, the default: the bytes of [Self::cut] where set, else the bound's.
+    ///
+    /// Small pieces in memory, where a drop lets go of whole ones and summaries are read once a piece is cut, so need no small
+    /// pieces in the file, each of which repeats every definition. A project on disk ignores it.
+    pub memory_cut_bytes: Option<exact_units::Bytes<u64>>,
     /// When a close gathers what the next opening needs in a new piece, so that it reads few places of a long file.
     pub gather: GatherOptions,
     /// What each piece's index lists, and the most state entries a piece holds before the mux cuts it:
@@ -199,6 +208,7 @@ impl ProjectOptions {
             wall: WallClock::System,
             mux: MuxOptions::default(),
             cut: ww_tape::CutPolicy::default(),
+            memory_cut_bytes: None,
             gather: GatherOptions::default(),
             index: ww_tape::IndexPolicy {
                 state_entries_max: STATE_ENTRIES_DEFAULT,
@@ -2065,14 +2075,28 @@ fn chain_options(tapes: PieceTapes, cut: ww_tape::CutPolicy, index: ww_tape::Ind
     ChainOptions { writer, tapes, cut }
 }
 
-/// The chain options of a memory project of `options` bounded by `bound`.
+/// The chain options of a memory project of `options` bounded by `bound`, until it is spilled.
 fn memory_chain_options(options: &ProjectOptions, bound: MemoryBound) -> ChainOptions {
     let most = bound.piece_bytes_max();
-    let mut cut = options.cut;
-    // 0 asks for no cut by size; a memory project still cuts where its bound's piece ends, and at most at
-    // PROJECT_CUT_BYTES_DEFAULT: its sink reserves a whole piece up front
-    let unset = most.min(PROJECT_CUT_BYTES_DEFAULT.get());
-    cut.bytes = exact_units::Bytes::new(if cut.bytes.get() == 0 { unset } else { cut.bytes.get().min(most) });
+    let bytes = match (options.memory_cut_bytes, options.cut.bytes.get()) {
+        (Some(asked), _) => asked.get().min(most),
+        // 0 asks for no cut by size; a memory project still cuts where its bound's piece ends, and at most at
+        // PROJECT_CUT_BYTES_DEFAULT: its sink reserves a whole piece up front
+        (None, 0) => most.min(PROJECT_CUT_BYTES_DEFAULT.get()),
+        (None, of_file) => of_file.min(most),
+    };
+    // a limit of 0 bytes would be none
+    let bytes = exact_units::Bytes::new(bytes.max(1));
+    memory_tapes_options(options, ww_tape::CutPolicy { bytes, ..options.cut })
+}
+
+/// The chain options of a memory project of `options` that lies in the file it spilled to: cut as a project file is.
+fn spilled_chain_options(options: &ProjectOptions) -> ChainOptions {
+    memory_tapes_options(options, options.cut)
+}
+
+/// The chain options of a memory project's tapes, a piece each, cut as `cut` says.
+fn memory_tapes_options(options: &ProjectOptions, cut: ww_tape::CutPolicy) -> ChainOptions {
     let mut chain = chain_options(PieceTapes::Each, cut, options.index);
     let kept_bytes_max = chain.writer.near.kept_bytes_max;
     chain.writer.near = ww_tape::NearPolicy { kept_bytes_max, ..crate::chain::memory_near_policy() };

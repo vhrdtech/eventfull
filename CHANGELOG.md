@@ -17,6 +17,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Store::compact_runs` removes the bytes of the runs an app names; every other hidden run keeps its own (CORE-262).
 - `Store::bytes_of_compact_runs` tells beforehand what that removes and how many bytes it frees at least (CORE-262).
 - A memory store spilled to a file takes `compact`, `compact_runs` and `bytes_of_compact_runs`; one never spilled is refused as before (CORE-264).
+- `ProjectOptions::memory_cut_bytes`: the piece size in memory; an app with small ones sets it in place of `cut.bytes` (CORE-198).
 - `RunRefused::Needed` with `RunNeeded` says why a named run can't go; a `match` on `RunRefused` adds it (CORE-262).
 - `Store::end_undo` ends undo; a compact after it, no longer after a cut, frees deleted attachments (CORE-268).
 - `theme::compact` gives a `Ui` the timeline's compact spacing where the app leaves egui's defaults; popovers do it themselves (TL-10).
@@ -561,6 +562,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A spilled store's file is cut as `ProjectOptions::cut` says, no longer in small pieces, after a compact too (CORE-198).
 - A compact keeps the last summary blocks of runs closed since the last cut; their newest samples had none (CORE-265).
 - zbus 6.11 replaces 6.9: a D-Bus message could end the sound card reservation's connection or fill memory (AUD-10).
 - A compact joins the small pieces of a file that began in memory and never makes a file larger (CORE-208).

@@ -21,6 +21,9 @@ impl Store {
     /// it still holds and keeps every piece from then on; what it dropped before reads as evicted holes, in the store
     /// and in `to`. [MemoryHeld::dropped_bytes](crate::MemoryHeld::dropped_bytes) goes on counting it.
     ///
+    /// The pieces written from then on, after a compact and a later spill too, are cut as those of a project file
+    /// ([ProjectOptions::cut](crate::ProjectOptions::cut)), no longer at the small size of a store in memory.
+    ///
     /// The file is compacted while the store writes it ([Store::compact], [Store::compact_runs]).
     ///
     /// A store spilled before moves the file it spilled to last to `to`: renamed where both are on one file system,
@@ -107,8 +110,16 @@ mod tests {
     fn a_spill_whose_rename_fails_copies_the_project() {
         let root = tempfile::tempdir().expect("scratch");
         let (first, second) = (root.path().join("first.wwt"), root.path().join("second.wwt"));
-        let store = Store::memory(StoreOptions::deterministic(), MemoryBound::keeping(1 << 30, 1 << 29)).expect("memory");
-        let (mut w, track) = crate::store::tests::live_writer(&store, RunOptions::deterministic());
+        let mut options = StoreOptions::deterministic();
+        // the least size: every chunk in memory ends its piece
+        options.project.memory_cut_bytes = Some(exact_units::Bytes::new(1));
+        let store = Store::memory(options, MemoryBound::keeping(1 << 30, 1 << 29)).expect("memory");
+        let (mut w, track) = crate::store::tests::live_writer(&store, RunOptions { chunk_items: 8, ..RunOptions::deterministic() });
+        let pieces = |path: &Path| {
+            store.project().flush().expect("flush");
+            let file = ww_tape_fs::FileSource::open(path).expect("open");
+            ww_tape::TapeReader::open(&file).expect("a tape").pieces().len()
+        };
         let push = |range: std::ops::Range<i64>| {
             for i in range {
                 track.borrow_mut().push(Tick(i), Tick(i), 0, &[7; 64]).expect("push");
@@ -118,14 +129,19 @@ mod tests {
         store.cut().expect("cut");
         push(100..200);
         store.spill(&first).expect("spill");
+        let at_spill = pieces(&first);
+        assert!(at_spill > 20, "a piece a chunk in memory: {at_spill}");
         push(200..300);
+        assert_eq!(pieces(&first), at_spill, "one piece in the file");
         store.cut().expect("cut");
         let fail = |_: &Path, _: &Path| Err(std::io::ErrorKind::CrossesDevices.into());
         store.spill_by(&second, fail).expect("a copy");
         assert_eq!(store.spilled_to().as_deref(), Some(second.as_path()));
         assert!(first.is_file(), "the old file is the caller's to remove");
         std::fs::remove_file(&first).expect("removed");
+        let at_copy = pieces(&second);
         push(300..400);
+        assert_eq!(pieces(&second), at_copy, "one piece in the copy too");
         let id = track.borrow().id();
         drop(track);
         let run = w.close(CloseAs::Closed).expect("close").id;
