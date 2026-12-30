@@ -106,7 +106,7 @@ pub struct UndoStep {
     /// The entry whose change it takes back or brings back.
     pub edit: EntryRef,
     /// The newer entries in force it steps over, the newest first: edits, and for a redo undos too. Those of the kinds
-    /// asked for, and those whose turn needs a run that a compact removed.
+    /// asked for, and those whose turn needs a run, bytes or a kept clock that a compact removed.
     pub stepped_over: Vec<EntryRef>,
 }
 
@@ -240,7 +240,8 @@ impl ProjectModel {
     /// The undo `actor` makes next where entries of the kinds in `over` are stepped over: of its newest edit in force
     /// that is not. With an empty list it is [Self::undo_next].
     ///
-    /// An undo that can never be made again, as a compact removed a run it needs, is stepped over whatever `over` is.
+    /// An undo that needs what a compact removed is stepped over whatever `over` is: a run, or while they are missing the
+    /// bytes or the clock of what it brings back. The latter still goes by the name of its edit, without them.
     /// Whether another goes is asked by applying it: a later entry that changed the same is named then
     /// ([Refusal::ChangedSince](crate::Refusal::ChangedSince)).
     pub fn undo_step(&self, actor: ActorId, over: UndoKinds) -> Option<UndoStep> {
@@ -250,8 +251,8 @@ impl ProjectModel {
     /// The redo `actor` makes next where entries of the kinds in `over` are stepped over: of its newest undo in force
     /// that is not, made after its last edit in force that is not. With an empty list it is [Self::redo_next].
     ///
-    /// A redo that can never be made again, as a compact removed a run it needs, is stepped over whatever `over` is. Its edit
-    /// still ended the redo of what was undone before it: a compact offers no redo that there was not without it.
+    /// A redo that needs what a compact removed is stepped over whatever `over` is, as for [Self::undo_step]. Its edit still
+    /// ended the redo of what was undone before it: a compact offers no redo that there was not without it.
     pub fn redo_step(&self, actor: ActorId, over: UndoKinds) -> Option<UndoStep> {
         self.step((actor, Way::Redo, over)).as_deref().cloned()
     }

@@ -121,6 +121,26 @@ impl ProjectModel {
         Ok(())
     }
 
+    /// Whether `call` puts an item or a path's value that names bytes neither this project nor one beneath holds, where what it
+    /// changes does not name them already: a picture lost before is lost either way. False while a project beneath is not found.
+    pub(crate) fn puts_without_bytes(&self, call: &CallOwned) -> bool {
+        let of_items = items_of(call).into_iter().any(|item| {
+            let before = self.state.items.get(&item.id).map(|i| i.attachments.as_slice()).unwrap_or_default();
+            item.attachments.iter().any(|b| !before.contains(b) && self.lacks_blob(b))
+        });
+        let named = |b: &BlobRef| {
+            let mut before = call.path_edits().iter().filter_map(|e| self.state.paths.get(e.path()?));
+            before.any(|v| v.needed_blobs().any(|n| n == *b))
+        };
+        of_items || call.path_values().flat_map(PathValueOwned::needed_blobs).any(|b| self.lacks_blob(&b) && !named(&b))
+    }
+
+    /// Whether neither this project nor one beneath holds `blob`, each of them found.
+    fn lacks_blob(&self, blob: &BlobRef) -> bool {
+        let held = self.state.blobs.get(&blob.hash).is_some_and(|s| s.blob == *blob);
+        !held && self.unresolved().is_empty() && self.bands().into_iter().all(|(_, beneath)| beneath.lacks_blob(blob))
+    }
+
     /// The blobs `call` or what undoes it names that the project doesn't hold, each once: those of the items it puts and
     /// of the versions it takes away, a deleted item's children among them. An undo, a redo or a revert puts what
     /// undoes the last turn of the edit it leads to. In a project resting on another they may be that one's.

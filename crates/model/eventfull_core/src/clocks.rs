@@ -140,6 +140,15 @@ impl ProjectModel {
         gone.into_iter().filter(|run| !named.contains(run)).collect()
     }
 
+    /// Whether `call` puts an item or a map segment on a clock that an entry kept and nothing knows any more: its run is
+    /// gone, and a compact or a trim let go of what was kept of it. False for a clock no entry held ever kept.
+    pub(crate) fn puts_on_forgotten_clock(&self, call: &CallOwned) -> bool {
+        let is_known = |run: RunId| self.data_in(run).is_some() || self.kept_clocks().contains_key(&run);
+        let runs: BTreeSet<RunId> = call.clocks_of_runs().into_iter().filter_map(|c| c.run).collect();
+        runs.into_iter()
+            .any(|run| !self.state.kept.contains_key(&run) && self.was_kept(run) && !is_known(run))
+    }
+
     /// The clocks that user items and manual map segments name by a run now. An anchor on items that names no run, as older
     /// builds saved it, is on the clock of the items' run.
     pub fn clocks_named(&self) -> BTreeSet<ClockRef> {

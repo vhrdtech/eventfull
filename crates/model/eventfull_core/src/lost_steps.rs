@@ -1,10 +1,11 @@
-//! Undos and redos that can never be made again because a compact removed a run they need (CORE-262), and the answers of
-//! the questions which one is next.
+//! Undos and redos that can't be made because a compact removed what they need (CORE-262, CORE-267), and the answers of the
+//! questions which one is next.
 //!
 //! What takes an edit back is known: the calls that undo its last turn. One of them that shows, hides, restores or names
-//! a removed run is refused for good, and so is the undo of the edit. What waits on such an edit is lost with it: an older
-//! change of the same, and a call that needs an item, a path or a put as only that edit leaves it. Nothing is lost in a
-//! project without a removed run.
+//! a removed run is refused for good, and so is the undo of the edit. One that brings back an item or a path's value
+//! without its bytes, or on a clock nothing knows any more, is not offered while they are missing: whoever names the edit
+//! still gets the rest. What waits on such an edit is lost with it: an older change of the same, and a call that needs an
+//! item, a path or a put as only that edit leaves it.
 //!
 //! It is worked out from the entries and the state, so it says the same of a project opened again, of a follower, and of a
 //! compact that an older build made. An app asks for the next step at every frame, so the answers are kept until the next
@@ -78,11 +79,9 @@ impl KeptSteps {
     }
 }
 
-/// Which edits can never be turned again, found as they are asked for in one state of a model.
+/// Which edits can't be turned as the project is, found as they are asked for in one state of a model.
 pub(crate) struct LostSteps<'a> {
     model: &'a ProjectModel,
-    /// No run is removed: nothing is lost
-    none: bool,
     known: BTreeMap<EntryRef, bool>,
     /// The newest entry in force on each subject asked for
     writers: BTreeMap<Subject, Option<EntryRef>>,
@@ -90,7 +89,7 @@ pub(crate) struct LostSteps<'a> {
 
 /// What turning an edit now would meet.
 enum Turn {
-    /// A call for a removed run
+    /// A call for a removed run, or for bytes or a clock that are gone
     Lost,
     /// It goes once these edits are turned, or right away where there is none
     After(Vec<EntryRef>),
@@ -154,19 +153,11 @@ impl Items<'_> {
 
 impl<'a> LostSteps<'a> {
     pub(crate) fn of(model: &'a ProjectModel) -> Self {
-        Self {
-            model,
-            none: !model.state.runs.values().any(|r| r.removed),
-            known: BTreeMap::new(),
-            writers: BTreeMap::new(),
-        }
+        Self { model, known: BTreeMap::new(), writers: BTreeMap::new() }
     }
 
-    /// Whether taking entry `of` back, by an undo or a redo, is refused for good because a run is removed.
+    /// Whether taking entry `of` back, by an undo or a redo, needs what a compact removed.
     pub(crate) fn is_lost(&mut self, of: EntryRef) -> bool {
-        if self.none {
-            return false;
-        }
         let (edit, leaves) = self.model.turned_by(of);
         if self.model.in_force(edit) == leaves {
             return self.is_stuck(edit);
@@ -219,7 +210,10 @@ impl<'a> LostSteps<'a> {
         let Some((_, calls)) = model.call_and_inverse(model.turns.last(edit)) else {
             return Turn::After(Vec::new());
         };
-        if calls.iter().any(|c| self.needs_removed(c)) {
+        if calls
+            .iter()
+            .any(|c| self.needs_removed(c) || model.puts_without_bytes(c) || model.puts_on_forgotten_clock(c))
+        {
             return Turn::Lost;
         }
         let mut after = Vec::new();

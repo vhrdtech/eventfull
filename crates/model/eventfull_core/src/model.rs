@@ -449,6 +449,11 @@ impl ProjectModel {
         self.keepers.get(&at).map_or(&[], |runs| runs)
     }
 
+    /// Whether an entry applied by this model kept clocks of run `run`.
+    pub(crate) fn was_kept(&self, run: RunId) -> bool {
+        self.keepers.values().any(|runs| runs.contains(&run))
+    }
+
     /// The call of every entry this model holds, and the calls that undo it.
     pub(crate) fn held_calls(&self) -> impl Iterator<Item = &CallOwned> {
         self.entries.values().flat_map(|a| std::iter::once(&a.call).chain(&a.inverse))

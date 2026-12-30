@@ -9,6 +9,8 @@
 //! the next [Store::compact] lets them go, or the [trim](crate::ProjectFile::trim) of the pieces they lie in. In a
 //! project of one file the undo history ends only at a [cut](crate::ProjectFile::cut), so a deleted picture's bytes stay
 //! until one. An older version of a comment, once its edit can't be undone, may name bytes that are gone.
+//! The next open reads the edits again: an undo that would bring an item back without its bytes is stepped over until they
+//! are put again ([UndoStep::stepped_over](eventfull_core::UndoStep::stepped_over)).
 //!
 //! A project laid over another reads its base's attachments. An item new in it names only bytes put in it. A call that
 //! changes an item of the base copies the attachments it or its undo names into the project, each once: the base

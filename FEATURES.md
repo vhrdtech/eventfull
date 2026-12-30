@@ -1832,6 +1832,16 @@ checked against the code on 3 Dec 2026.
   - Open: whether undos go by the order of the redos where the two differ, which changes the order of undo.
   - Repro: ignored test `edits_redone_in_another_order_are_undone_again` in `eventfull_core/tests/it/lost_steps.rs`; the random
     test beside it leaves out this case alone (`is_redone_out_of_order`).
+- ✅ **CORE-267 undo-without-its-bytes**
+  - An undo could bring a comment back whose picture was gone, or on a clock nothing knew any more: a compact had let both go once
+    no undo of that open needed them, and the next open reads the older entries again.
+  - Such an undo or redo is stepped over and named in `UndoStep::stepped_over`, as one that needs a removed run (CORE-262), with
+    what waits on it. One entry goes whole or not: a delete of several comments, one with a lost picture, is stepped over.
+  - The state is asked, no list is kept: put the same bytes again, and the step is offered again. Bytes that a project beneath
+    holds are not missing, nor is anything while a project beneath is not found.
+  - An undo that names its edit still goes: whoever wants the comment without its picture gets it.
+  - Where: `eventfull_core/src/{lost_steps,blobs,clocks}.rs`.
+  - Tested: `lost_steps.rs` in `eventfull_core/tests/it/`; `attachments.rs`, `marks_attacked.rs` in `eventfull_store/tests/it/`.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

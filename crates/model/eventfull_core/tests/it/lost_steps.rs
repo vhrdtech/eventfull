@@ -707,3 +707,122 @@ fn many_lost_steps_are_all_named() {
     let project = EntryRef::Project(ProjectRef { project: PROJECT, ordinal: 0 });
     assert_eq!(first, project);
 }
+
+fn blob(n: u8) -> BlobRef {
+    BlobRef { hash: ContentHash([n; 32]), len: 10 }
+}
+
+fn put_blob(n: u8) -> CallOwned {
+    CallOwned::PutBlob(StoredBlob { blob: blob(n), value: u64::from(n) * 2, parts: 2, lane: 0 })
+}
+
+fn drop_blob(n: u8) -> CallOwned {
+    CallOwned::DropBlobs(DropBlobsOwned { hashes: vec![blob(n).hash] })
+}
+
+fn pictured(n: u64, blobs: Vec<BlobRef>) -> CallOwned {
+    CallOwned::PutItem(UserItemOwned { attachments: blobs, ..comment(n, None, "with a picture") })
+}
+
+fn file_of(n: u8) -> CallOwned {
+    let value = PathValueOwned { blobs: vec![blob(n)], ..typed_value(1, vec![]) };
+    edit(vec![PathEditOwned::Put(PutPathOwned {
+        path: "files/a".to_owned(),
+        value,
+        moved_from: None,
+    })])
+}
+
+/// Two comments deleted at once, one with a picture, and a file removed: while the bytes are missing the undo of either is
+/// stepped over whole, with the edits behind it. Put again, it is offered again.
+#[test]
+fn an_undo_whose_bytes_are_missing_waits_for_them() {
+    let edits = [1, 2].map(|n| ItemEditOwned::Delete(DeleteItem { id: id(n) })).to_vec();
+    let delete_both = CallOwned::EditItems(EditItemsOwned { edits });
+    let cases = [
+        ("comments", pictured(2, vec![blob(1)]), delete_both),
+        ("a file", file_of(1), edit(vec![remove("files/a")])),
+    ];
+    for (what, make, take) in cases {
+        let mut m = closed();
+        apply_as(&mut m, STORE, &put_blob(1));
+        apply_as(&mut m, STORE, &pictured(1, vec![]));
+        let older = apply(&mut m, &marker(1000));
+        let made = apply(&mut m, &make);
+        let taken = apply(&mut m, &take);
+        let step = |m: &ProjectModel| m.undo_step(ACTOR.id, NONE).map(|s| (s.edit, s.stepped_over));
+        assert_eq!(step(&m), Some((taken, vec![])), "{what}");
+        apply_as(&mut m, STORE, &drop_blob(1));
+        assert_eq!(step(&m), Some((older, vec![taken, made])), "{what}");
+        assert_eq!(m.undo_next(ACTOR.id), Some(undo(older)), "{what}");
+        assert_eq!(refused(&m, ACTOR, &undo(taken)), None, "{what}: by its name the rest still comes back");
+        apply_as(&mut m, STORE, &put_blob(1));
+        assert_eq!(step(&m), Some((taken, vec![])), "{what}");
+    }
+}
+
+/// A redo likewise. An edit that finds the picture named and lost already takes nothing away, so it is undone.
+#[test]
+fn a_redo_whose_bytes_are_missing_waits_for_them() {
+    let mut m = closed();
+    apply_as(&mut m, STORE, &put_blob(1));
+    let first = apply(&mut m, &pictured(1, vec![blob(1)]));
+    let edited = apply(&mut m, &pictured(1, vec![blob(1)]));
+    apply_as(&mut m, STORE, &drop_blob(1));
+    for edit in [edited, first] {
+        let step = m.undo_step(ACTOR.id, NONE).expect("each goes");
+        assert_eq!((step.edit, step.stepped_over), (edit, vec![]));
+        apply(&mut m, &step.call);
+    }
+    assert_eq!(m.redo_step(ACTOR.id, NONE), None);
+    apply_as(&mut m, STORE, &put_blob(1));
+    assert_eq!(m.redo_step(ACTOR.id, NONE).map(|s| s.edit), Some(first));
+}
+
+/// The bytes a project beneath holds are not missing, nor is anything told missing while that project is not found.
+#[test]
+fn bytes_of_a_project_beneath_are_not_missing() {
+    let base = ProjectId([9; 16]);
+    let mut m = ProjectModel::new(PROJECT);
+    apply_as(
+        &mut m,
+        STORE,
+        &CallOwned::Create(CreateOwned {
+            project: PROJECT,
+            base: Some(base),
+            version: crate::round_trip::version(),
+        }),
+    );
+    let mut beneath = ProjectModel::new(base);
+    apply_as(&mut beneath, STORE, &put_blob(1));
+    apply(&mut m, &pictured(1, vec![blob(1)]));
+    let taken = apply(&mut m, &CallOwned::DeleteItem(DeleteItem { id: id(1) }));
+    let offered = |m: &ProjectModel| m.undo_step(ACTOR.id, NONE).map(|s| s.edit) == Some(taken);
+    assert!(offered(&m), "the base is not found");
+    m.offer(base, Some(std::sync::Arc::new(beneath.clone())));
+    assert!(offered(&m), "the base holds them");
+    apply_as(&mut beneath, STORE, &drop_blob(1));
+    m.offer(base, Some(std::sync::Arc::new(beneath)));
+    assert!(!offered(&m), "nobody holds them");
+}
+
+/// The undo that puts an item back on a clock whose run is gone, and whose keeping a compact forgot.
+#[test]
+fn an_undo_onto_a_forgotten_clock_is_stepped_over() {
+    let elsewhere = run(9);
+    let mut m = closed();
+    let older = apply(&mut m, &marker(1000));
+    let mut on_clock = comment(1, None, "on a clock of a run elsewhere");
+    for a in &mut on_clock.anchors {
+        (a.clock, a.run) = (ClockKey(1), Some(elsewhere));
+    }
+    let kept = [crate::slots::kept_clock(elsewhere)];
+    let (made, _) = m.apply_keeping(Tick(0), ACTOR, &CallOwned::PutItem(on_clock), &kept).expect("a comment");
+    let taken = apply(&mut m, &CallOwned::DeleteItem(DeleteItem { id: id(1) }));
+    assert_eq!(m.undo_step(ACTOR.id, NONE).map(|s| s.edit), Some(taken));
+    apply_as(&mut m, STORE, &delete(1));
+    let forget = CompactOwned { runs: vec![run(1)], clocks: vec![], forgets: vec![elsewhere] };
+    apply_as(&mut m, STORE, &CallOwned::Compact(forget));
+    let step = m.undo_step(ACTOR.id, NONE).expect("the older one");
+    assert_eq!((step.edit, step.stepped_over), (older, vec![taken, made]));
+}

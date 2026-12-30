@@ -267,6 +267,35 @@ fn bytes_go_at_the_compact_after_no_item_and_no_undo_needs_them() {
     assert_whole(&path);
 }
 
+/// A picture went with a compact once no undo of that open needed it. The next open reads the entries again: the undo of the
+/// delete is stepped over until the same picture is put once more.
+#[test]
+fn an_undo_brings_back_no_comment_whose_picture_is_gone() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = project_path(root.path());
+    let store = open(&path);
+    store.call(comment(&store, 1, Vec::new())).expect("a comment without one");
+    let gone = put(&store, 2, &picture(2));
+    delete(&store, 2);
+    store.cut().expect("cut");
+    assert_eq!(store.compact().expect("compact").attachments, [gone]);
+    store.close().expect("close");
+
+    let store = open(&path);
+    let actor = eventfull_core::Actor { session: 0, ..StoreOptions::deterministic().project.actor };
+    let step = store.undo_next_by(actor, eventfull_core::UndoKinds::NONE).expect("the first comment");
+    assert_eq!(step.stepped_over.len(), 2, "the delete, and the put behind it");
+    assert_eq!(
+        store.attachment(&gone).map_err(|e| matches!(e, StoreError::Refused(Refused::NoAttachment { .. }))),
+        Err(true)
+    );
+    assert_eq!(store.put_attachment(&picture(2)).expect("put again"), gone);
+    store.undo().expect("the delete undone");
+    let state = store.project().state();
+    assert_eq!(state.items[&item_id(&store, 2)].attachments, [gone]);
+    assert_eq!(store.attachment(&gone).expect("reads"), picture(2));
+}
+
 /// A project opened again reads what it is given in that open, before it is closed.
 #[test]
 fn a_reopened_project_reads_an_attachment_at_once() {

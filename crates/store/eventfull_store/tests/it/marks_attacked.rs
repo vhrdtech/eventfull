@@ -437,12 +437,14 @@ fn a_comment_on_an_idle_clock_is_no_modules_however_the_recording_ended() {
     assert_eq!(on_idle_after(drop), nine, "left");
 }
 
-/// A compact lets go what is kept of a run that is not here. An undo that the project still takes brings the comment back.
+/// A compact lets go what is kept of a run that is not here. An undo that the project still takes brings the comment back; one
+/// that would bring it back on a clock nothing knows any more is not offered, also not after the next open.
 #[test]
 fn a_comment_brought_back_after_a_compact_knows_its_clock() {
     for cut in [false, true] {
         let dir = tempfile::tempdir().expect("scratch");
-        let store = open(&dir.path().join("p.wwt"));
+        let path = dir.path().join("p.wwt");
+        let store = open(&path);
         let gone = Writes { storage: Storage::unsaved(), ..Writes::on(1, DEVICE, 9) }.write(&store);
         let mark = comment(&store, DEVICE);
         store.discard_run(gone).expect("discarded");
@@ -457,6 +459,13 @@ fn a_comment_brought_back_after_a_compact_knows_its_clock() {
         assert_eq!(store.undo().is_ok(), !cut);
         if !cut {
             assert_eq!(rate_of(&store, mark), clock(DEVICE, 9).rate());
+        }
+        store.close().expect("closes");
+        let store = open(&path);
+        while store.undo().is_ok() {
+            if store.project().state().items.contains_key(&mark) {
+                assert_eq!(rate_of(&store, mark), clock(DEVICE, 9).rate());
+            }
         }
     }
 }
