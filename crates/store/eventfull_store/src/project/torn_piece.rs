@@ -13,11 +13,15 @@
 //!   from holds their tree;
 //! - those of no run.
 //!
+//! The summary blocks of a series are as large as a run's by default ([PROJECT_SUMMARY_BLOCK_BYTES_MAX]): the first write makes the trees again,
+//! before a run taken again says its own size. A tree the piece kept blocks of goes on in their size.
+//!
 //! What doesn't read is left out too: such a track lacks its last summary blocks, and keeps its items.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use eventfull_core::{RunId, StoreNote};
+use exact_units::Bytes;
 use shrink_wrap::{DeserializeShrinkWrap, DeserializeShrinkWrapOwned};
 use ww_tape::{
     BlockKind, ByteSource, ClockDef, ClockMap, ClockNum, ClockOrigin, Definitions, Describe, DescribeOwned, MapSegment, OwnerId, Resumed,
@@ -26,15 +30,18 @@ use ww_tape::{
 use ww_tape_mux::{MuxError, TapeMux};
 
 use super::gather::{in_blocks, units};
+use super::memory::MemoryBound;
 use crate::describe::run_described_by;
 use crate::error::StoreError;
 use crate::read::read_err;
 use crate::sink::{RunTapes, SinkError};
+use crate::write::{PROJECT_SUMMARY_BLOCK_BYTES_MAX, summary_blocks};
 
 /// Have `mux`, just resumed as `resumed` says, hold the definitions of the summarised tracks with chunks in the piece it goes
 /// on in, the last of `src`; see the [module docs](self).
-pub(super) fn hold_definitions<S: ByteSource>(mux: &TapeMux<RunTapes>, resumed: &Resumed, src: S) {
-    let held = Torn::read(resumed, src).map(|torn| torn.hold(mux));
+pub(super) fn hold_definitions<S: ByteSource>(mux: &TapeMux<RunTapes>, resumed: &Resumed, bound: Option<MemoryBound>, src: S) {
+    let blocks = summary_blocks(PROJECT_SUMMARY_BLOCK_BYTES_MAX, bound);
+    let held = Torn::read(resumed, src).map(|torn| torn.hold(mux, blocks));
     debug_assert!(!matches!(held, Some(Err(_))), "the definitions of a piece are held as they were: {held:?}");
 }
 
@@ -108,8 +115,8 @@ impl Torn {
         Some(Self { defs, tracks })
     }
 
-    /// Have `mux` hold them, each under its number in the piece.
-    fn hold(&self, mux: &TapeMux<RunTapes>) -> Result<(), MuxError<SinkError>> {
+    /// Have `mux` hold them, each under its number in the piece, the summary blocks of series, not of grids, within `blocks`.
+    fn hold(&self, mux: &TapeMux<RunTapes>, blocks: Bytes<u32>) -> Result<(), MuxError<SinkError>> {
         let needed: BTreeSet<Slot> = self.tracks.iter().flat_map(|t| self.defs.needs(*t)).collect();
         let decoded: Vec<Describe<'_>> = needed.iter().filter_map(|slot| Describe::from_ww_bytes(self.defs.get(slot)?).ok()).collect();
         let (mut maps, mut others, mut epochs) = (Vec::new(), Vec::new(), Vec::new());
@@ -135,7 +142,10 @@ impl Torn {
         mux.define_all(&others)?;
         for d in &decoded {
             if let Describe::Track(t) = d {
-                mux.define_track(t.spec())?;
+                let number = mux.define_track(t.spec())?;
+                if t.series().is_some_and(|s| s.axes.is_empty()) {
+                    mux.set_summary_block_bytes(number, blocks)?;
+                }
             }
         }
         Ok(())

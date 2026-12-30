@@ -201,8 +201,9 @@ on_both! {
 fn a_folded_tail_reads_the_nodes_the_writer_stores(b) {
     let root = common::At::new(b);
     let store = root.store(StoreOptions::deterministic());
-    // chunks of 16 Ki samples, summary blocks of about 4 Ki: the stored blocks catch up with the tail as it grows
-    let o = eventfull_store::RunOptions { chunk_bytes: 1 << 16, summary_block_bytes: 1 << 12, ..eventfull_store::RunOptions::deterministic() };
+    // chunks of 16 Ki samples: the stored blocks catch up with the tail as it grows. Summary blocks of 2 048 samples: the
+    // close fills one more, as in memory a last block that is not full is never written (CORE-202)
+    let o = eventfull_store::RunOptions { chunk_bytes: 1 << 16, summary_block_bytes: 1 << 11, ..eventfull_store::RunOptions::deterministic() };
     let mut w = common::W::new(store.begin_run(&common::run_record(5), o).expect("begin"));
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     w.chain = SeriesChain::Own;

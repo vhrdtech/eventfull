@@ -24,7 +24,12 @@ const NOTES: u64 = 5_000;
 
 /// A run of seed `seed` with a series and an events track in the project file, not closed yet.
 pub(crate) fn begun(store: &Store, seed: u64) -> common::W<eventfull_store::StoreWriter> {
-    let mut w = common::W::new(store.begin_run(&common::run_record(seed), RunOptions::deterministic()).expect("begin"));
+    begun_with(store, seed, RunOptions::deterministic())
+}
+
+/// As [begun], with `options`.
+pub(crate) fn begun_with(store: &Store, seed: u64, options: RunOptions) -> common::W<eventfull_store::StoreWriter> {
+    let mut w = common::W::new(store.begin_run(&common::run_record(seed), options).expect("begin"));
     w.chain = SeriesChain::Shared;
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     w.add_series_track(&volts(), Tick(0), default_codec(ElementDesc::of(Element::I32))).expect("series");
@@ -126,6 +131,18 @@ fn a_compact_of_a_spilled_store_keeps_the_last_summary_blocks() {
     assert_kept(&kept(1 << 30), true, &path);
 }
 
+/// Run `run` of `store` taken again with `options`, to be written on.
+pub(crate) fn reopened(store: &Store, run: RunId, options: RunOptions) -> common::W<eventfull_store::StoreWriter> {
+    let mut w = common::W::new(store.reopen(run, options).expect("reopened"));
+    let number = |def| w.track_number(id(&def)).expect("a track of the run");
+    let (series, events) = (w.series(number(volts())), w.events(number(notes())));
+    let mut series = series.expect("the series taken again");
+    series.continue_grid().expect("no time passed");
+    w.series.insert(10, series);
+    w.events.insert(2, events.expect("the events taken again"));
+    w
+}
+
 /// A run reopened and written on has two trees in one piece, with a compact before, between and after: no sample is counted twice.
 #[test]
 fn a_reopened_run_is_summarised_once_over_compacts() {
@@ -137,13 +154,7 @@ fn a_reopened_run_is_summarised_once_over_compacts() {
     for (part, gone) in (1..).zip(gone) {
         store.compact_runs(&[gone]).expect("compacted");
         summaries(&store, run, part);
-        let mut w = common::W::new(store.reopen(run, RunOptions::deterministic()).expect("reopened"));
-        let number = |def| w.track_number(id(&def)).expect("a track of the run");
-        let (series, events) = (w.series(number(volts())), w.events(number(notes())));
-        let mut series = series.expect("the series taken again");
-        series.continue_grid().expect("no time passed");
-        w.series.insert(10, series);
-        w.events.insert(2, events.expect("the events taken again"));
+        let mut w = reopened(&store, run, RunOptions::deterministic());
         more(&mut w, 4, part as u64);
         w.close(CloseAs::Closed).expect("close");
     }
@@ -169,7 +180,7 @@ pub(crate) fn assert_covered(store: &Store, run: RunId, when: &str) {
 }
 
 /// The project at `path` as a kill of its writer now leaves it, in the file `name` beside it.
-fn killed(store: &Store, path: &Path, name: &str) -> std::path::PathBuf {
+pub(crate) fn killed(store: &Store, path: &Path, name: &str) -> std::path::PathBuf {
     store.project().flush().expect("flush");
     let killed = path.with_file_name(name);
     std::fs::copy(path, &killed).expect("copied");

@@ -201,7 +201,7 @@ fn writer_of(
     options: &ProjectOptions,
 ) -> Result<TapeMux<RunTapes>, StoreError> {
     let (mux, resumed) = TapeMux::resume(tapes, project.to_tape(), 0, chain, options.mux).map_err(StoreError::Mux)?;
-    torn_piece::hold_definitions(&mux, &resumed, &*newest_of(&FileSystem::shared(), path)?);
+    torn_piece::hold_definitions(&mux, &resumed, None, &*newest_of(&FileSystem::shared(), path)?);
     Ok(mux)
 }
 

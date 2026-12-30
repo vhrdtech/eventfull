@@ -299,6 +299,18 @@ fn whole_items(path: &Path, run: RunId) -> Vec<EventItem> {
     items
 }
 
+/// Bytes an opening reads of a file at once.
+const PAGE: usize = 64 << 10;
+
+/// The pages of the project file `bytes` that hold what runs put.
+fn pages_of_puts(bytes: &[u8]) -> std::collections::BTreeSet<usize> {
+    let t = ww_tape::TapeReader::open(bytes).expect("a tape");
+    let start = t.pieces()[0].start;
+    let puts = t.entries(0).expect("an index").into_iter().filter(|e| e.kind == ww_tape::BlockKind::KeyedPuts);
+    let pages = puts.map(|e| (start + e.offset) as usize).map(|at| at / PAGE);
+    pages.collect()
+}
+
 /// Runs whose logs are told to hold nothing are opened without a block of them: the bytes read don't grow with the logs, nor
 /// with a log longer than a reader keeps of one.
 #[test]
@@ -314,7 +326,8 @@ fn an_opening_reads_no_log_of_runs_closed_whole() {
     let long = w.id();
     w.close(CloseAs::Closed).expect("closed");
     project.close().expect("closed");
-    let logs = log_blocks(&std::fs::read(&path).expect("the file"));
+    let bytes = std::fs::read(&path).expect("the file");
+    let logs = log_blocks(&bytes);
     let logs_read = |name: &str| {
         let files = Arc::new(Counted::default());
         let options = StoreOptions { files: files.clone(), ..StoreOptions::deterministic() };
@@ -328,7 +341,14 @@ fn an_opening_reads_no_log_of_runs_closed_whole() {
     assert_eq!(ProjectFile::gather_at(&path, always()).expect("gathered"), Gathered::Done);
     // an open reads the head of the file at once with what lies after it
     let read = logs_read("after.wwt");
-    assert!(read.iter().all(|at| *at < 64 << 10), "{} of {} blocks: {read:?}", read.len(), logs.len());
+    // and what a run puts at its close in the same read as the end of its log
+    let puts = pages_of_puts(&bytes);
+    assert!(
+        read.iter().all(|at| *at < PAGE || puts.contains(&(at / PAGE))),
+        "{} of {} blocks: {read:?}",
+        read.len(),
+        logs.len()
+    );
     let read = items(&path, long);
     assert!(read.iter().map(|i| i.start).eq(0..count), "{} items", read.len());
 }

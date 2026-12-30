@@ -408,6 +408,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- An import of 2 GiB of sound into one project file peaks at 83 MB of memory, not 599 (CORE-272).
 - **Breaking:** apps move to egui 0.38.1 with eventfull: `egui_app_skill/references/egui-0.38.md` in vhrd_egui (TL-10).
 - **Breaking:** signatures carry the types of egui 0.38; `WidgetInfo` takes an `egui::Role`, not a `WidgetType` (TL-10).
 - eventfull turns on egui's `default_fonts` and `monochrome_emoji_fonts` itself (TL-10).
