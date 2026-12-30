@@ -1821,6 +1821,17 @@ checked against the code on 3 Dec 2026.
     and has no undo, yet the pin before it counts as changed since. A withheld put withdrawn while its run is hidden does not come
     back by an undo: the put of a hidden run is refused.
   - The random calls of `eventfull_core/tests/it/lost_steps.rs` leave both out.
+- 🐛 **CORE-266 undo-after-redos-out-of-order**
+  - Bug: an undo that is offered can be refused, and every older step waits behind it. Redos that step over a lost edit
+    (CORE-262) bring edits back in another order than they were made, and undos go by the order they were made in.
+  - Smallest case, one person, runs 1 to 3 closed: (a) `data/a` names run 2; (b) `data/a` names run 1; (c) run 2 is hidden;
+    (d) `data/a` names run 3. Undo three times: d, c, b. A compact removes run 1, so the redo of b is lost.
+  - Redo gives d, then c. The next undo is that of d, as the newest: it puts run 2 back at `data/a`, which c hides, and is
+    refused as `Refusal::Hidden { run: 2 }`. An undo of c by its name goes, then d and a go too. Nothing is lost.
+  - Likewise `Missing::Entry`: a new reply redone after a later edit of its comment, whose undo comes first and takes the reply along.
+  - Open: whether undos go by the order of the redos where the two differ, which changes the order of undo.
+  - Repro: ignored test `edits_redone_in_another_order_are_undone_again` in `eventfull_core/tests/it/lost_steps.rs`; the random
+    test beside it leaves out this case alone (`is_redone_out_of_order`).
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

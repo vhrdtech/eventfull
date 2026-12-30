@@ -228,6 +228,11 @@ impl<'a> LostSteps<'a> {
         for subject in wrong_for(model, calls) {
             after.extend(self.left_by(&subject, place));
         }
+        if !after.is_empty() {
+            // a later edit may leave there what is gone again once it is taken back
+            let made_on = needed(calls).into_iter().filter_map(|s| made_on(model, &s, place));
+            after.extend(made_on.filter(|at| !model.in_force(*at)));
+        }
         Turn::After(after)
     }
 
@@ -270,7 +275,7 @@ impl<'a> LostSteps<'a> {
     }
 
     /// The edit whose turn makes `subject` what an edit at `place` left or met, where it is not: a later one still in
-    /// force, or the first earlier one that is not.
+    /// force, or the earlier one it was made on: the newest that left force only since, else the first out of force.
     fn left_by(&mut self, subject: &Subject, place: u64) -> Option<EntryRef> {
         let model = self.model;
         let writer = self.writer(subject);
@@ -280,7 +285,8 @@ impl<'a> LostSteps<'a> {
         }
         let changes = model.touched.get(subject)?;
         let after = changes.partition_point(|at| model.place_of(*at) <= written);
-        changes.get(after).copied().filter(|at| model.place_of(*at).is_some_and(|p| p < place))
+        let first = || changes.get(after).copied().filter(|at| model.place_of(*at).is_some_and(|p| p < place));
+        made_on(model, subject, place).filter(|at| model.place_of(*at) > written).or_else(first)
     }
 
     /// [ProjectModel::writer], kept.
@@ -294,6 +300,34 @@ impl<'a> LostSteps<'a> {
     }
 }
 
+/// The edit of `subject` that an edit at `place` was made on: the newest before it that was in force then, as far as its last
+/// turn tells.
+fn made_on(model: &ProjectModel, subject: &Subject, place: u64) -> Option<EntryRef> {
+    let changes = model.touched.get(subject)?;
+    let before = changes.partition_point(|at| model.place_of(*at) < Some(place));
+    let was_in_force = |at: &&EntryRef| model.in_force(**at) || model.place_of(model.turns.last(**at)) > Some(place);
+    changes.get(..before)?.iter().rev().find(was_in_force).copied()
+}
+
+/// What `calls` need to be as they met it: items and paths they remove, parents of items, puts they show, hide or withdraw,
+/// runs they hide or restore.
+fn needed(calls: &[CallOwned]) -> BTreeSet<Subject> {
+    let mut needed = BTreeSet::new();
+    for call in calls {
+        match call {
+            CallOwned::PutItem(item) => needed.extend(item.parent.map(Subject::Item)),
+            CallOwned::DeleteItem(DeleteItem { id }) => _ = needed.insert(Subject::Item(*id)),
+            CallOwned::Withdraw(w) => _ = needed.insert(Subject::Put(w.put)),
+            CallOwned::DeleteRun(r) | CallOwned::RestoreRun(r) => _ = needed.insert(Subject::Run(r.run)),
+            CallOwned::ShowPuts(s) => needed.extend(s.show.iter().chain(&s.hide).map(|put| Subject::Put(*put))),
+            _ => {}
+        }
+        let removed = call.path_edits().iter().filter(|e| e.value().is_none()).filter_map(PathEditOwned::path);
+        needed.extend(removed.map(|path| Subject::Path(PathKey::of(path))));
+    }
+    needed
+}
+
 /// Whether put `put` is there, shown or withheld, with each of `tracks`.
 fn has_tracks(model: &ProjectModel, put: FactRef, tracks: &[crate::TrackId]) -> bool {
     let state = model.state.puts.get(&put).or_else(|| model.state.withheld.get(&put));
@@ -305,8 +339,10 @@ fn wrong_for(model: &ProjectModel, calls: &[CallOwned]) -> BTreeSet<Subject> {
     let state = &model.state;
     let mut items = Items { model, changed: BTreeMap::new() };
     let mut wrong = BTreeSet::new();
+    let is_hidden = |run: &RunId| state.runs.get(run).is_some_and(|r| r.hidden);
     for call in calls {
         match call {
+            CallOwned::RestoreRun(r) if !is_hidden(&r.run) => _ = wrong.insert(Subject::Run(r.run)),
             CallOwned::PutItem(item) => wrong.extend(items.put(item).into_iter().map(Subject::Item)),
             CallOwned::DeleteItem(DeleteItem { id }) => wrong.extend(items.delete(*id).map(Subject::Item)),
             CallOwned::Withdraw(w) if !has_tracks(model, w.put, &w.tracks) => _ = wrong.insert(Subject::Put(w.put)),
@@ -317,6 +353,7 @@ fn wrong_for(model: &ProjectModel, calls: &[CallOwned]) -> BTreeSet<Subject> {
             }
             // it stays while something shows the run
             CallOwned::DeleteRun(r) => {
+                wrong.extend(is_hidden(&r.run).then_some(Subject::Run(r.run)));
                 wrong.extend(state.puts.range(facts_of(r.run)).map(|(put, _)| Subject::Put(*put)));
                 wrong.extend(state.pins.keys().filter(|(_, run)| *run == r.run).map(|(t, run)| Subject::Pin(*t, *run)));
                 wrong.extend(model.paths_of_run(r.run).map(|path| Subject::Path(PathKey::of(path))));

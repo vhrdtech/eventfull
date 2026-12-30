@@ -1,6 +1,8 @@
 //! Undos and redos that a compact made impossible are stepped over (CORE-262): each stays refused by its name when it is
 //! asked for, and what is offered goes.
 
+use std::collections::BTreeMap;
+
 use eventfull_core::*;
 use proptest::prelude::*;
 
@@ -247,6 +249,80 @@ fn a_lost_redo_leaves_the_others_undone_with_it() {
     }
 }
 
+/// A path removed again is as only the lost edit left it; an older edit of the same path, undone before, is no way to it.
+#[test]
+fn a_redo_waits_for_the_edit_it_was_made_on() {
+    let mut m = closed();
+    let older = apply(&mut m, &edit(vec![path_of("data/a", 1)]));
+    apply(&mut m, &undo(older));
+    let named = apply(&mut m, &edit(vec![path_of("data/a", 2)]));
+    let removed = apply(&mut m, &edit(vec![remove("data/a")]));
+    let undone = apply(&mut m, &undo(removed));
+    apply(&mut m, &undo(named));
+    compact(&mut m, 2);
+    assert!(refused(&m, ACTOR, &CallOwned::Redo(Redo { of: undone })).is_some());
+    assert_eq!(m.redo_step(ACTOR.id, NONE), None);
+}
+
+/// The same with a later edit of the path in force again: without it the path is gone.
+#[test]
+fn a_later_edit_in_force_does_not_hide_what_is_lost() {
+    let mut m = closed();
+    let named = apply(&mut m, &edit(vec![path_of("data/a", 2)]));
+    let removed = apply(&mut m, &edit(vec![remove("data/a")]));
+    let again = apply(&mut m, &edit(vec![path_of("data/a", 1)]));
+    for of in [again, removed, named] {
+        apply(&mut m, &undo(of));
+    }
+    compact(&mut m, 2);
+    let step = m.redo_step(ACTOR.id, NONE).expect("a path put needs no other");
+    assert_eq!((step.edit, step.stepped_over.len()), (again, 2));
+    apply(&mut m, &step.call);
+    assert_eq!(m.redo_step(ACTOR.id, NONE), None);
+}
+
+/// A run restored needs its delete, and that the lost edit which took its name from a path.
+#[test]
+fn a_restore_waits_for_a_delete_that_waits_for_a_lost_edit() {
+    let mut m = closed();
+    let named = apply(&mut m, &edit(vec![path_of("data/a", 3)]));
+    let over = apply(&mut m, &edit(vec![path_of("data/a", 1)]));
+    let deleted = apply(&mut m, &delete(3));
+    let restored = apply(&mut m, &restore(3));
+    for of in [restored, deleted, over] {
+        apply(&mut m, &undo(of));
+    }
+    compact(&mut m, 1);
+    assert_eq!(m.redo_step(ACTOR.id, NONE), None);
+    assert_eq!(m.undo_step(ACTOR.id, NONE).map(|s| s.edit), Some(named));
+}
+
+/// The smallest case of CORE-266: the path names run 2, then run 1, run 2 is hidden, the path names run 3; all but the first
+/// undone, run 1 removed. The redos bring back the last edit, then the hiding: the undo of the last edit names run 2, now hidden.
+#[test]
+#[ignore = "CORE-266: an undo by the order of the edits, not of their redos"]
+fn edits_redone_in_another_order_are_undone_again() {
+    let mut m = closed();
+    let first = apply(&mut m, &edit(vec![path_of("data/a", 2)]));
+    let lost = apply(&mut m, &edit(vec![path_of("data/a", 1)]));
+    let hidden = apply(&mut m, &delete(2));
+    let last = apply(&mut m, &edit(vec![path_of("data/a", 3)]));
+    for of in [last, hidden, lost] {
+        apply(&mut m, &undo(of));
+    }
+    compact(&mut m, 1);
+    for edit in [last, hidden] {
+        let step = m.redo_step(ACTOR.id, NONE).expect("each comes back");
+        assert_eq!(step.edit, edit);
+        apply(&mut m, &step.call);
+    }
+    for _ in [last, hidden, first] {
+        let step = m.undo_step(ACTOR.id, NONE).expect("one is left");
+        assert_eq!(refused(&m, ACTOR, &step.call), None, "{:?} is offered", step.edit);
+        apply(&mut m, &step.call);
+    }
+}
+
 /// So does a revert, an edit itself: the edit it took back is older than what was undone.
 #[test]
 fn a_revert_whose_redo_is_lost_still_ends_the_redo_before_it() {
@@ -479,6 +555,61 @@ fn check_lost(m: &ProjectModel, actor: Actor, step: &UndoStep) {
     }
 }
 
+/// Every entry of `m`, by its track.
+fn entries_of(m: &ProjectModel) -> Vec<EntryRef> {
+    let runs = m.state.runs.keys().map(|run| EntryTrack::Facts(*run));
+    let mut entries = Vec::new();
+    for track in runs.chain([EntryTrack::Project]) {
+        entries.extend(match m.next_ref(track) {
+            EntryRef::Fact(next) => (0..next.ordinal).map(|ordinal| EntryRef::Fact(FactRef { ordinal, ..next })).collect::<Vec<_>>(),
+            EntryRef::Project(next) => (0..next.ordinal).map(|ordinal| EntryRef::Project(ProjectRef { ordinal, ..next })).collect(),
+        });
+    }
+    entries
+}
+
+/// Undos in a row, each as it is offered.
+#[derive(Default)]
+struct UndosInRow {
+    /// The model before the first, and the edits undone since
+    since: Option<(ProjectModel, Vec<EntryRef>)>,
+}
+
+impl UndosInRow {
+    /// Undo `edit` in `m`, which offers it: the entry made. It goes, or is refused for CORE-266 alone, and none is made then.
+    fn undo(&mut self, m: &mut ProjectModel, edit: EntryRef, call: &CallOwned) -> Option<EntryRef> {
+        let (before, undone) = self.since.get_or_insert_with(|| (m.clone(), Vec::new()));
+        undone.push(edit);
+        let why = match m.apply(Tick(0), ACTOR, call) {
+            Ok((at, _)) => return Some(at),
+            Err(why) => why,
+        };
+        assert!(is_redone_out_of_order(before, undone), "{:?} is offered and refused: {why:?}", m.call_of(edit));
+        None
+    }
+}
+
+/// Whether `undone`, undone in this order from `m` and the last refused, were redone in another order than they were made in, and
+/// each goes by the order of the redos (CORE-266).
+fn is_redone_out_of_order(m: &ProjectModel, undone: &[EntryRef]) -> bool {
+    let mut turned: BTreeMap<EntryRef, Option<u64>> = undone.iter().map(|at| (*at, m.place_of(*at))).collect();
+    let mut redone = BTreeMap::new();
+    for at in entries_of(m).into_iter().filter(|at| matches!(m.call_of(*at), Some(CallOwned::Redo(_)))) {
+        let place = redone.entry(edit_of(m, at)).or_insert(None);
+        *place = (*place).max(m.place_of(at));
+    }
+    let last = undone.last().and_then(|edit| redone.get(edit)).copied().flatten();
+    let after_last = redone.iter().filter(|(of, place)| m.in_force(**of) && **place > last);
+    turned.extend(after_last.map(|(of, place)| (*of, *place)));
+    for (of, place) in &mut turned {
+        *place = (*place).max(redone.get(of).copied().flatten());
+    }
+    let mut by_redo: Vec<EntryRef> = turned.keys().copied().collect();
+    by_redo.sort_by_key(|of| core::cmp::Reverse(turned.get(of).copied()));
+    let mut m = m.clone();
+    last.is_some() && !by_redo.starts_with(undone) && by_redo.iter().all(|of| m.apply(Tick(0), ACTOR, &undo(*of)).is_ok())
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(2048))]
 
@@ -498,19 +629,26 @@ proptest! {
                 undone_edits.made(&m, at, &call);
             }
             // several in a row, often right before a compact
+            let mut in_row = UndosInRow::default();
             for _ in undone.iter().chain(&removed).filter(|(at, _)| *at == n).flat_map(|(_, times)| 0..times % 8) {
-                if let Some(call) = m.undo_next(ACTOR.id) {
-                    let at = apply(&mut m, &call);
-                    undone_edits.made(&m, at, &call);
-                }
+                let Some(step) = m.undo_step(ACTOR.id, NONE) else { break };
+                let Some(at) = in_row.undo(&mut m, step.edit, &step.call) else { break };
+                undone_edits.made(&m, at, &step.call);
             }
             for (_, which) in removed.iter().filter(|(at, _)| *at == n) {
                 compact_one(&mut m, *which);
             }
             undone_edits.check(&m);
         }
-        for way in [ProjectModel::undo_step, ProjectModel::redo_step, ProjectModel::undo_step] {
-            while let Some(step) = way(&m, ACTOR.id, NONE) {
+        for _ in 0..2 {
+            let mut in_row = UndosInRow::default();
+            while let Some(step) = m.undo_step(ACTOR.id, NONE) {
+                check_lost(&m, ACTOR, &step);
+                if in_row.undo(&mut m, step.edit, &step.call).is_none() {
+                    break;
+                }
+            }
+            while let Some(step) = m.redo_step(ACTOR.id, NONE) {
                 check_lost(&m, ACTOR, &step);
                 prop_assert_eq!(refused(&m, ACTOR, &step.call), None, "{:?} is offered", m.call_of(step.edit));
                 apply(&mut m, &step.call);
