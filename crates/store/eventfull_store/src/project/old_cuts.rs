@@ -28,6 +28,7 @@ use ww_tape::index::CHECKPOINT_ENTRIES_MAX;
 use ww_tape::{Block, CutPolicy, Definitions, IndexPolicy, Slot, TapeReader};
 
 use super::ProjectOptions;
+use super::compact::Source;
 use super::gather::{in_blocks, units};
 use crate::error::StoreError;
 use crate::files::StoreFiles;
@@ -78,17 +79,36 @@ pub(super) struct OldCuts {
     copied: BTreeSet<u64>,
     /// The newest piece, where an opening starts from it
     tail: Option<u64>,
+    /// The piece not to copy, where the file ends with one
+    after: Option<u64>,
+    /// Where the last piece to copy ends
+    bytes: u64,
+}
+
+/// Whether an opening of the project file at `from` of `files` starts from its newest piece.
+pub(super) fn starts_at_newest(files: &Arc<dyn StoreFiles>, from: &Path) -> Result<bool, StoreError> {
+    let file = OpenFiles::over(Arc::clone(files), NonZeroUsize::MIN).get(from)?;
+    Ok(ProjectIndex::read_file(&file)?.is_tail())
 }
 
 impl OldCuts {
-    /// Of the project file at `from` of `files`. A piece whose index does not read is in none of the lists: its cut stays.
-    pub(super) fn read(files: &Arc<dyn StoreFiles>, from: &Path, policy: PiecePolicy) -> Result<Self, StoreError> {
+    /// Of the project file at `from` of `files`, but for the piece after those `source` tells when given. A piece whose index does not read is
+    /// in none of the lists: its cut stays.
+    pub(super) fn read(files: &Arc<dyn StoreFiles>, from: &Path, policy: PiecePolicy, source: Option<&Source>) -> Result<Self, StoreError> {
         let file = OpenFiles::over(Arc::clone(files), NonZeroUsize::MIN).get(from)?;
         let hold = file.hold();
         let t = TapeReader::open(&*file).map_err(read_err)?;
         let (mut pieces, mut copied) = (BTreeMap::new(), BTreeSet::new());
+        let after = source.map(|s| s.after);
+        let mut bytes = t.pieces().last().map_or(0, |p| p.end);
         for at in 0..t.pieces().len() {
             let head = t.head(at).ok().and_then(|h| h.head.as_ref());
+            if let (Some((head, _)), Some(piece)) = (head, t.pieces().get(at))
+                && is_past(after, head.ident.seq)
+            {
+                bytes = piece.start;
+                break;
+            }
             if let (Some((head, _)), Ok(listed)) = (head, t.entries(at)) {
                 let state = listed.iter().filter(|e| e.state().is_some()).count() as u64;
                 let layouts = listed.iter().filter_map(ww_tape::index::IndexEntry::state).filter(|s| s.slot == Slot::Layout);
@@ -99,10 +119,24 @@ impl OldCuts {
             }
         }
         let newest = pieces.last_key_value().map(|(seq, _)| *seq);
-        let is_tail = newest.is_some() && ProjectIndex::read_file(&file)?.is_tail();
+        let is_tail = match source {
+            Some(source) => newest == Some(source.newest) && source.is_tail,
+            None => newest.is_some() && ProjectIndex::read_file(&file)?.is_tail(),
+        };
         drop(t);
         drop(hold);
-        Ok(Self { file, policy, pieces, copied, tail: newest.filter(|_| is_tail) })
+        let tail = newest.filter(|_| is_tail);
+        Ok(Self { file, policy, pieces, copied, tail, after, bytes })
+    }
+
+    /// Whether the piece `seq` is past the last one to copy.
+    pub(super) fn is_past(&self, seq: Option<u64>) -> bool {
+        seq.is_some_and(|seq| is_past(self.after, seq))
+    }
+
+    /// The bytes of the file up to the end of the last piece to copy.
+    pub(super) fn bytes(&self) -> u64 {
+        self.bytes
     }
 
     /// The seq of the oldest piece.
@@ -153,6 +187,11 @@ impl OldCuts {
         let stand = blocks.all(|b| carried.take_items(b.iter().map(Vec::as_slice)).is_ok());
         Ok(stand.then_some(carried))
     }
+}
+
+/// Whether piece `seq` comes after those to copy: it is piece `after`, when given, or a later one.
+fn is_past(after: Option<u64>, seq: u64) -> bool {
+    after.is_some_and(|after| seq >= after)
 }
 
 /// The seq of the piece that starts with the head `block`; None where it does not read.

@@ -26,7 +26,8 @@ pub struct Compacted {
     pub kept: Vec<RunId>,
     /// The attachments removed ([crate::attachments]): no item names them and no undo brings one back that does.
     pub attachments: Vec<eventfull_core::BlobRef>,
-    /// The project file's bytes before and after.
+    /// The project file's bytes before and after. Those before count the last summary blocks of runs closed since the last cut,
+    /// which the compact places first.
     pub project_bytes: (u64, u64),
     /// The bytes of the stream files removed.
     pub stream_bytes: u64,

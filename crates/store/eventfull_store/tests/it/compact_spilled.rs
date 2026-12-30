@@ -148,7 +148,7 @@ fn a_reader_held_over_a_compact_reads_the_old_file() {
     let path = project_path(root.path());
     let store = kept(1 << 30);
     let [a, b, c] = [1, 2, 3].map(|seed| write(&store, seed));
-    // a series' last summary block is placed at the cut (CORE-265)
+    // the reads before the compact need a series' last summary block, which a cut places
     store.cut().expect("cut");
     let whole = [reads(&store, b), reads(&store, c)];
     store.spill(&path).expect("spill");

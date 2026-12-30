@@ -12,6 +12,10 @@
 //! item numbers being positional. Of the puts of a slot of the project's state ([super::state]) each piece keeps the
 //! newest (CORE-212).
 //!
+//! Before the copy the writer makes a cut in the old file. Only that writer holds the summary trees of the runs closed since its
+//! last cut, and a cut places their last blocks. A writer resumed on the copy can't make them again as they were: the copy joins
+//! pieces, so a run in two of them would get a second tree over the first. A copy that fails leaves the old file with that cut.
+//!
 //! The copy ends with the entries that hide runs and the [Compact](eventfull_core::Call::Compact) entry, is closed and synced, and is renamed over
 //! the project file: that rename is the commit. A kill before it leaves the old file whole and a part file the next
 //! open removes; a kill after it leaves the new file whole, and the next open removes the removed runs' stream files
@@ -148,6 +152,16 @@ fn keeps_lost_items(path: &Path, found: &Check, runs: &[RunId], rule: LostItemsR
     })))
 }
 
+/// End the piece `mux` writes of the project file at `path`, so that a copy finds the last summary blocks of the runs closed
+/// since the last cut: only this writer holds them. The piece it goes on in repeats what is before it, and is not copied.
+fn end_for_copy(mux: &TapeMux<RunTapes>, path: &Path) -> Result<Source, StoreError> {
+    let newest = mux.watch().get().piece;
+    // told before the cut: the piece after it is never one an opening starts from
+    let is_tail = old_cuts::starts_at_newest(&FileSystem::shared(), path)?;
+    mux.cut().map_err(StoreError::Mux)?;
+    Ok(Source { newest, is_tail, after: mux.watch().get().piece })
+}
+
 /// A compact that found nothing to remove from a file of `bytes` bytes, the hidden runs `kept` left as they are.
 fn as_it_was(kept: Vec<RunId>, bytes: u64) -> FileCompacted {
     FileCompacted {
@@ -191,15 +205,14 @@ impl ProjectInner {
         let calls = self.placed(mux, tracks, !opened, calls)?;
         mux.flush().and_then(|()| mux.sync()).map_err(StoreError::Mux)?;
         let unsure = self.lets_go(path, &runs, (unsure, lost))?;
-        let bytes_before = file_len(path)?;
         if let Some(spilled) = &file.spilled {
             // its readers read on in it once the copy has its name
             spilled.hold_open(&self.open_files())?;
         }
         let (entries, made) = self.compact_entries(&mut model, tracks, calls)?;
-        let newest = mux.watch().get().piece;
-        let tail = self.write_copy(path, Removed::new(&runs).attachments_but(&model.state.blobs), &entries)?;
-        self.compact_committed(model, (newest, tail));
+        let source = end_for_copy(mux, path)?;
+        let copied = self.write_copy(path, &source, Removed::new(&runs).attachments_but(&model.state.blobs), &entries)?;
+        self.compact_committed(model, (source.newest, copied.tail));
         // the old writer writes only into the file no name reaches now
         drop(writer.take());
         *writer = Some(self.go_on_in_copy(&file, tracks, &made)?);
@@ -208,7 +221,7 @@ impl ProjectInner {
             kept,
             attachments,
             rewritten: true,
-            bytes_before,
+            bytes_before: copied.source_bytes,
             bytes_after: file_len(path)?,
             unsure,
         })
@@ -297,20 +310,22 @@ impl ProjectInner {
     }
 
     /// Write the copy of project file `path` without what `removed` names, ended by the blocks `entries`, and rename
-    /// it over `path`: the compact's commit. The seq [copy] tells.
-    fn write_copy(&self, path: &Path, removed: Removed, entries: &[Vec<u8>]) -> Result<Option<u64>, StoreError> {
+    /// it over `path`: the compact's commit.
+    fn write_copy(&self, path: &Path, source: &Source, removed: Removed, entries: &[Vec<u8>]) -> Result<Copied, StoreError> {
         let part = crate::layout::compact_part(path);
         remove_part(path)?;
         let policy = PiecePolicy::of(&self.options);
-        let copied = copy(&FileSystem::shared(), path, &part, (self.id.to_tape(), policy), removed, entries);
-        let tail = copied.inspect_err(|_| {
+        let files = FileSystem::shared();
+        let cuts = OldCuts::read(&files, path, policy, Some(source));
+        let copied = cuts.and_then(|cuts| copy(&files, path, &part, (self.id.to_tape(), policy, cuts), removed, entries));
+        let copied = copied.inspect_err(|_| {
             // the part file is never the project: a failed copy leaves the old file as it was, and a part file this
             // removal leaves is removed by the next open
             drop(std::fs::remove_file(&part));
         })?;
         sync_parent(&part)?;
         std::fs::rename(&part, path).map_err(io("renaming a compact's copy over the project file", path))?;
-        Ok(tail)
+        Ok(copied)
     }
 
     /// The writer of the compacted file that took the place of `file`, its entry tracks those of the old one, `tracks`.
@@ -431,6 +446,25 @@ impl ProjectInner {
         }
         Ok((blocks, made))
     }
+}
+
+/// What a compact copies of the old project file: every piece but the one that the cut made for the copy started.
+pub(super) struct Source {
+    /// The seq of the newest piece before that cut
+    pub newest: u64,
+    /// Whether an opening started from it
+    pub is_tail: bool,
+    /// The seq of the piece the cut started, which only repeats what is before it
+    pub after: u64,
+}
+
+/// What [copy] made.
+struct Copied {
+    /// The seq of the copy's newest piece where an opening starts from that, as from the old file's
+    tail: Option<u64>,
+    /// The bytes of the old file up to its last block copied or left out: without what a cut made for the copy ends the piece
+    /// with, which the file did not hold before
+    source_bytes: u64,
 }
 
 /// An entry a compact makes, and the track of the file it goes on.
@@ -573,22 +607,21 @@ pub(crate) fn copy_without(
     (project, policy): (ProjectId, PiecePolicy),
     left: &[RunId],
 ) -> Result<(), StoreError> {
-    copy(files, from, to, (project.to_tape(), policy), Removed::new(left), &[])?;
+    let cuts = OldCuts::read(files, from, policy, None)?;
+    copy(files, from, to, (project.to_tape(), policy, cuts), Removed::new(left), &[])?;
     sync_parent(to)
 }
 
 /// Copy the project file at `from` of `files` into a new chain at `to` without the blocks of the runs `removed` names, then
-/// `entries`; closed and synced. `owner` and `policy` are the project's. The seq of its newest piece where an opening
-/// starts from that, as from the old file's.
+/// `entries`; closed and synced. `owner` and `policy` are the project's, `cuts` the cuts of the file.
 fn copy(
     files: &Arc<dyn StoreFiles>,
     from: &Path,
     to: &Path,
-    (owner, policy): (OwnerId, PiecePolicy),
+    (owner, policy, cuts): (OwnerId, PiecePolicy, OldCuts),
     mut removed: Removed,
     entries: &[Vec<u8>],
-) -> Result<Option<u64>, StoreError> {
-    let cuts = OldCuts::read(files, from, policy)?;
+) -> Result<Copied, StoreError> {
     let file = files.reader(from).map_err(io("opening the project file to compact it", from))?;
     let mut blocks = FileBlocks::new(file);
     // cut by the old cuts kept, never by the chain itself: the slots held back go into the piece first
@@ -608,12 +641,18 @@ fn copy(
     let mut slots = SlotPuts::default();
     // whether the next block is of the carry of an old piece joined with the one before
     let mut carried = false;
+    // where the blocks of the old writer's own that end the file so far start
+    let mut ends = None;
     while let Some(block) = blocks.next_block() {
         let block = block.map_err(StoreError::read)?;
+        let mut is_own = false;
         match block.kind {
             BlockKind::PieceHead => {
                 heads += 1;
                 let seq = old_cuts::seq_of(&block);
+                if cuts.is_past(seq) {
+                    break;
+                }
                 let w = chain.writer()?;
                 let piece = old_cuts::Piece {
                     bytes: w.data_bytes(),
@@ -639,6 +678,7 @@ fn copy(
             }
             // the writer's own: a piece's index, close, tail and append head, a close's summary; parity is never written
             BlockKind::Index | BlockKind::Close | BlockKind::Tail | BlockKind::AppendHead | BlockKind::CloseSummary | BlockKind::Parity => {
+                is_own = true;
             }
             _ => {
                 if let Some(kept) = removed.kept(&block, &mut buf)?
@@ -649,6 +689,7 @@ fn copy(
                 carried = carried && block.flags & ww_tape::FLAG_WITH_NEXT != 0;
             }
         }
+        ends = is_own.then(|| ends.unwrap_or(blocks.offset()));
     }
     slots.write(&mut chain, &mut defs)?;
     for entry in entries {
@@ -657,7 +698,7 @@ fn copy(
         chain.write_block(&defs, &entry)?;
     }
     chain.close()?;
-    Ok(tail)
+    Ok(Copied { tail, source_bytes: ends.unwrap_or(cuts.bytes()) })
 }
 
 /// Write the copied block `block` as the next of `chain`.

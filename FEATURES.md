@@ -1832,11 +1832,16 @@ checked against the code on 3 Dec 2026.
     `UnsureState::Refuse`. A spill and a compact asked at once take turns.
   - Where: `eventfull_store/src/project/{compact,spill}.rs`, `spill_file.rs` (`adopt`, `hold_open`), `sink.rs` (`MemTapes`).
   - Tested: `tests/it/compact_spilled.rs`, `spill.rs` unit tests; `eventfull_store_ops` (`Op::Spill` before `Op::CompactRuns`).
-- 🐛 **CORE-265 compact-leaves-last-summary-block-out**
-  - Bug: a series' last summary block, not full yet, is placed at a cut or the close. A compact before either copies the file without
-    it, and the close after does not place it: a series closed since the last cut has no summary over its last samples, up to
-    some 1 700 of 100 000 seen. The samples are whole and read the same; a drawing reads them in place of the summary.
-  - Any compact does it, of a project file too. A cut before the compact (`Store::cut`) avoids it.
+- ✅ **CORE-265 compact-keeps-last-summary-blocks**
+  - A series' or events track's last summary block, not full yet, waits in the writer for a cut or the close. A compact dropped
+    that writer, so a run closed since the last cut had no summary over its last samples: some 1 700 of 100 000 seen.
+  - The writer now ends its piece after the last refusal and before the copy, so the copy holds these blocks when its rename commits
+    it. The piece after that end only repeats what is before it and is not copied. No undo step ends.
+  - The writer resumed on the copy could not make them again: the copy joins pieces, so a run in two of them would get a second
+    tree over the first, and a track written out of order would get one it never had.
+  - `Compacted::project_bytes` counts these blocks among the bytes before.
+  - Where: `eventfull_store/src/project/compact.rs` (`end_for_copy`), `old_cuts.rs` (`Source`).
+  - Tested: `tests/it/compact_summaries.rs`.
 - 🐛 **CORE-266 undo-after-redos-out-of-order**
   - Bug: an undo that is offered can be refused, and every older step waits behind it. Redos that step over a lost edit
     (CORE-262) bring edits back in another order than they were made, and undos go by the order they were made in.
@@ -1870,6 +1875,13 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/project/mod.rs` (`keeps_entries`), `project/history.rs`.
   - Tested: `eventfull_store/tests/it/undo_over_cuts.rs`, each project against a twin never cut; `eventfull_store_ops`, whose
     `show-ops` cuts and ends undo at random.
+- 🐛 **CORE-269 last-summary-blocks-lost-elsewhere**
+  - Bug: two other ways lose the blocks of CORE-265. The samples are whole; a drawing reads them in place of the summary.
+  - A transfer (`Store::transfer`, `self_contain`) copies the file beside its writer, which still holds them: the copy lacks them.
+  - A writer killed before the next cut takes them along. The next open makes the trees of runs left unclosed again, not those of
+    closed ones, whose tracks it does not define.
+  - A `Store::cut` once the runs are closed avoids both.
+  - Repro: the two ignored tests in `eventfull_store/tests/it/compact_summaries.rs`.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

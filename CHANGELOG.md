@@ -561,6 +561,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A compact keeps the last summary blocks of runs closed since the last cut; their newest samples had none (CORE-265).
 - zbus 6.11 replaces 6.9: a D-Bus message could end the sound card reservation's connection or fill memory (AUD-10).
 - A compact joins the small pieces of a file that began in memory and never makes a file larger (CORE-208).
 - An undo or redo that needs a removed run is stepped over, named in `stepped_over`; it blocked older steps (CORE-262).
