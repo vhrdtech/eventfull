@@ -87,6 +87,18 @@ fn items(path: &Path, run: RunId) -> Vec<EventItem> {
     r.events.items(id(&keys()), None).expect("items").items
 }
 
+/// The items that the lowest nodes of the keys' item tree cover.
+fn items_in_tree(path: &Path, run: RunId) -> u64 {
+    let r = RunReader::open(path, run, ReadMode::Prefix).expect("the run opens");
+    r.events
+        .event_tree(id(&keys()), 0, 0..u64::MAX)
+        .expect("a tree")
+        .nodes
+        .iter()
+        .map(|n| n.items)
+        .sum()
+}
+
 /// The chunks of track `track` of `run` as a reader of the project at `path` lists them.
 fn chunks(path: &Path, run: RunId, track: TrackId) -> Vec<ChunkRef> {
     let r = RunReader::open(path, run, ReadMode::Prefix).expect("the run opens");
@@ -260,6 +272,7 @@ fn a_gather_of_scattered_tracks_killed_at_any_step_loses_nothing() {
             assert!(items(&torn, run) == want, "cut at byte {len}, opened to write");
             let checked = check(&torn, &StoreOptions::deterministic()).expect("checked");
             assert_eq!(checked.verdict(), Verdict::Whole, "cut at byte {len}: {checked:?}");
+            assert_eq!(items_in_tree(&torn, run), want.len() as u64, "cut at byte {len}: each item is in the tree once");
             // and the next gather writes the track together, whatever the first left
             // a next gather writes together what the first left scattered, and nothing a second time
             let _: Gathered = ProjectFile::gather_at(&torn, asked()).expect("gathered");

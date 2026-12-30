@@ -5,7 +5,8 @@
 //! up to there reads. Its writer is made again from what the file holds of it: its record, notes, clocks, maps,
 //! hints and typed items ([DescribeState::resumed]), its tracks taken again from the mux under the numbers they have
 //! in the file ([ProjectRun::retake_track]). A track whose [TracksAdded](eventfull_core::Call::TracksAdded) entry a
-//! kill cut after its definition is named in a new entry.
+//! kill cut after its definition is named in a new entry. The summary trees of the piece, those of closed runs too, are made
+//! again before that ([super::torn_piece]).
 //!
 //! A recovery seals the items the live log holds past each events track's last chunk, closes each stream file after
 //! its last whole block, then ends the run with [Recovered](eventfull_core::Call::Recovered) and

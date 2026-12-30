@@ -94,7 +94,12 @@ impl ProjectInner {
         let id = super::head_project(head.unwrap_or(bytes))?;
         let Loaded { tapes, streams, starts } = Loaded::of(bytes, id, (bound, options.marks))?;
         let chain = super::memory_chain_options(&options, bound);
-        let (mux, _) = TapeMux::resume(RunTapes::Memory(tapes.clone()), id.to_tape(), 0, chain, options.mux).map_err(StoreError::Mux)?;
+        let (mux, resumed) =
+            TapeMux::resume(RunTapes::Memory(tapes.clone()), id.to_tape(), 0, chain, options.mux).map_err(StoreError::Mux)?;
+        if let Some(Found::Memory(newest)) = tapes.find(mux.watch().get().piece)? {
+            // before anything is written
+            super::torn_piece::hold_definitions(&mux, &resumed, &newest);
+        }
         // torn before its first entry: the bytes hold no project
         let read = read_tapes(&tapes, &*resolver)?.ok_or(StoreError::Refused(Refused::NotAProject))?;
         check_streams(&read.model, &streams)?;

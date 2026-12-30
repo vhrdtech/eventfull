@@ -1036,7 +1036,7 @@ impl ProjectInner {
             Home::Pieces(_) => (RunTapes::folder(path, last_label(path)?, options.marks), PieceTapes::Each),
             _ => (RunTapes::file(path, options.marks), PieceTapes::One),
         };
-        let (mux, _) =
+        let (mux, resumed) =
             TapeMux::resume(tapes.held(held.clone()), id.to_tape(), 0, options.chain(each), options.mux).map_err(StoreError::Mux)?;
         // a file the resume cut is read anew, the bytes held let go
         let held = held.take();
@@ -1044,6 +1044,10 @@ impl ProjectInner {
             || OpenFiles::marking(FileSystem::shared(), crate::sources::OPEN_FILES_MAX, options.marks),
             |h| Arc::clone(&h.open),
         );
+        if torn_piece::is_torn(&resumed) {
+            // before anything is written
+            torn_piece::hold_definitions(&mux, &resumed, &*open.get(&newest_piece_file(path)?)?);
+        }
         let read = whole(read_entries(path, base, resolver.as_deref(), ReadFor::Writing, &open)?)?;
         drop(held);
         let Some(read) = read else {
@@ -2863,6 +2867,7 @@ mod held;
 mod history;
 pub mod hook;
 mod together;
+mod torn_piece;
 pub use compact::COMPACT_ADJUSTED;
 pub(crate) mod memory;
 pub(crate) mod memory_tracks;

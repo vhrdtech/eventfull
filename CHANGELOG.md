@@ -564,6 +564,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - A spilled store's file is cut as `ProjectOptions::cut` says, no longer in small pieces, after a compact too (CORE-198).
 - A compact keeps the last summary blocks of runs closed since the last cut; their newest samples had none (CORE-265).
+- A transfer, `self_contain`, `copy_runs` and a killed writer no longer lose those summary blocks either (CORE-269).
+- A compact on a disk too full for its first cut fails, and the store goes on writing (CORE-269).
 - zbus 6.11 replaces 6.9: a D-Bus message could end the sound card reservation's connection or fill memory (AUD-10).
 - A compact joins the small pieces of a file that began in memory and never makes a file larger (CORE-208).
 - An undo or redo that needs a removed run is stepped over, named in `stepped_over`; it blocked older steps (CORE-262).

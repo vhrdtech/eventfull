@@ -1038,7 +1038,7 @@ pub(crate) fn item_of(item: &TypedItemOwned) -> ItemOf {
         return ItemOf::Declared(owners);
     }
     let run = if is_eventfull(item, RUN_DESCRIBE_PATH) {
-        RunDescribeOwned::from_ww_bytes_owned(&item.value).ok().map(|d| d.id)
+        run_described_by(item).map(|d| d.id)
     } else if is_eventfull(item, LINEAGE_OFF_PATH) {
         eventfull_core::LineageOff::from_ww_bytes_owned(&item.value).ok().map(|o| o.of)
     } else if is_eventfull(item, HINTS_PATH) {
@@ -1051,6 +1051,11 @@ pub(crate) fn item_of(item: &TypedItemOwned) -> ItemOf {
         looks::run_of(item)
     };
     run.map_or(ItemOf::Other, ItemOf::Run)
+}
+
+/// The describe of a run that `item` is; None for another item.
+pub(crate) fn run_described_by(item: &TypedItemOwned) -> Option<RunDescribeOwned> {
+    is_eventfull(item, RUN_DESCRIBE_PATH).then(|| RunDescribeOwned::from_ww_bytes_owned(&item.value).ok())?
 }
 
 /// A definition of a chain holding many owners' tracks, read once for every reader of one owner's tracks: what such

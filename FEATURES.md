@@ -1884,13 +1884,27 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/project/mod.rs` (`keeps_entries`), `project/history.rs`.
   - Tested: `eventfull_store/tests/it/undo_over_cuts.rs`, each project against a twin never cut; `eventfull_store_ops`, whose
     `show-ops` cuts and ends undo at random.
-- 🐛 **CORE-269 last-summary-blocks-lost-elsewhere**
-  - Bug: two other ways lose the blocks of CORE-265. The samples are whole; a drawing reads them in place of the summary.
-  - A transfer (`Store::transfer`, `self_contain`) copies the file beside its writer, which still holds them: the copy lacks them.
-  - A writer killed before the next cut takes them along. The next open makes the trees of runs left unclosed again, not those of
-    closed ones, whose tracks it does not define.
-  - A `Store::cut` once the runs are closed avoids both.
-  - Repro: the two ignored tests in `eventfull_store/tests/it/compact_summaries.rs`.
+- ✅ **CORE-269 last-summary-blocks-lost-elsewhere**
+  - Two other ways lost the blocks of CORE-265, so a drawing read the newest samples in place of their summary.
+  - A copy (`Store::transfer`, `self_contain`, `copy_runs`) was made beside the writer, which still held them. The writer now ends
+    its piece first, as for a compact, but only where chunks were written after the last end: a project copied twice is cut once.
+  - A referenced project is only read. Where its piece lacks its end, a copy of the whole file beside the target is ended and
+    copied from, then removed: twice the room while it lasts. Without that room the copy holds what the file holds.
+  - A killed writer took them along. The next one reads the torn piece's chunks back before its first write anyway, but made
+    trees only of tracks it held the definition of. An open to write now has it hold those of closed runs too.
+  - Why there: a live recording pays nothing. A cut at each run's close would start a piece, which repeats every definition,
+    and a reader that makes the blocks would do so at every open.
+  - A project opened only to read after a kill still has none for that stretch, until a writer opens it, writes and closes.
+  - A disk too full for the cut before a compact: the compact fails with the disk's error, nothing written is lost, and a new
+    writer goes on in the file. A copy to another place is then made without the cut.
+  - Open: a memory project spilled to a file gets no new writer there: it takes no more writes until it is opened again. Likewise
+    a file project whose copy (`copy_runs`) finds no room for the cut while a run is being recorded; the recording's own next cut
+    would have found none either.
+  - Where: `eventfull_store/src/project/{torn_piece,compact}.rs`.
+  - Tested: `tests/it/compact_summaries.rs`, `together.rs`.
+- 🐛 **CORE-270 tree-levels-of-another-run**
+  - Bug: `ChainReader::event_tree_levels` can name levels that a run has no blocks of, after an open of a file where another run
+    shares its index pages. Seen on a backfill run, which has no item tree. `event_tree` gives no wrong node, only `uncovered`.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

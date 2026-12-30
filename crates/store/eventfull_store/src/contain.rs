@@ -20,7 +20,6 @@ use crate::error::{Refused, StoreError, io};
 use crate::files::{FileSystem, StoreFiles};
 use crate::layout::{files_dir, parse_run_name, ref_file};
 use crate::project::ProjectOptions;
-use crate::project::old_cuts::PiecePolicy;
 use crate::read::{ReadMode, RunReader};
 use crate::references::{MissingReferences, ReferenceError, ReferenceInfo};
 use crate::store::{Follow, Store, StoreOptions};
@@ -257,7 +256,7 @@ fn lay_copy(source: &Store, project: ProjectId, runs: &BTreeSet<RunId>, place: &
     if source.project().id() == project && !source.is_read_only() {
         source.project().inner().copy_without_to(&staged, &left)?;
     } else {
-        crate::project::compact::copy_without(files, from, &staged, (project, PiecePolicy::of(options)), &left)?;
+        crate::project::compact::copy_without(files, from, &staged, (project, options), &left)?;
     }
     copy_stream_files(&**files, &files_dir(from), &files_dir(&staged), |run| runs.contains(&run))?;
     for run in runs {

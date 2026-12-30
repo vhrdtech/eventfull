@@ -15,6 +15,10 @@
 //! Before the copy the writer makes a cut in the old file. Only that writer holds the summary trees of the runs closed since its
 //! last cut, and a cut places their last blocks. A writer resumed on the copy can't make them again as they were: the copy joins
 //! pieces, so a run in two of them would get a second tree over the first. A copy that fails leaves the old file with that cut.
+//! A disk too full for the cut fails the compact, and the writer goes on in the old file ([ProjectInner::end_to_copy]).
+//!
+//! A copy of the project to another place ([ProjectInner::copy_to]) makes the same cut, but only where the newest piece holds
+//! chunks written since its last end: a file copied twice is cut once.
 //!
 //! The copy ends with the entries that hide runs and the [Compact](eventfull_core::Call::Compact) entry, is closed and synced, and is renamed over
 //! the project file: that rename is the commit. A kill before it leaves the old file whole and a part file the next
@@ -29,6 +33,7 @@
 //! first: the compact is committed then, and the project is left closed in this process with the lock's error.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -49,13 +54,14 @@ use super::hook::HookVerdict;
 use super::old_cuts::{self, OldCuts, PiecePolicy};
 use super::runs_to_remove::{ToRemove, Which};
 use super::spill::WholeFile;
-use super::{EntryTracks, Home, ProjectInner, RunHole, chain_options, entry_block};
+use super::{EntryTracks, Home, ProjectInner, ProjectOptions, RunHole, chain_options, entry_block, torn_piece};
 use crate::check::{Check, LostItemsRule, StateRefused, Undecided, UnsureState, Verdict, check_open};
 use crate::describe::{ItemOf, is_entry_key, item_of, track_def_id};
 use crate::error::{Refused, StoreError, io};
 use crate::files::{FileSystem, StoreFiles};
 use crate::paths::of_writer::STORE_ACTOR;
 use crate::sink::RunTapes;
+use crate::sources::{OpenFiles, PieceFile};
 use crate::spill_file::SpillFile;
 
 /// Why a compact is refused when the host's hook adjusts it: it removes every run it may or none.
@@ -175,6 +181,26 @@ fn as_it_was(kept: Vec<RunId>, bytes: u64) -> FileCompacted {
     }
 }
 
+/// Whether the project's writer takes calls: no write of it failed.
+fn mux_goes_on(writer: Option<&TapeMux<RunTapes>>) -> bool {
+    writer.is_some_and(|mux| mux.flush().is_ok())
+}
+
+/// The writer of the file at `path`, of project `project`, that no other writes: it goes on after the last whole block and holds
+/// the definitions that the trees of the last piece need.
+fn writer_of_file(path: &Path, project: ProjectId, options: &ProjectOptions) -> Result<TapeMux<RunTapes>, StoreError> {
+    let tapes = RunTapes::file(path, options.marks);
+    let chain = options.chain(PieceTapes::One);
+    let (mux, resumed) = TapeMux::resume(tapes, project.to_tape(), 0, chain, options.mux).map_err(StoreError::Mux)?;
+    torn_piece::hold_definitions(&mux, &resumed, &*newest_of(&FileSystem::shared(), path)?);
+    Ok(mux)
+}
+
+/// The file at `path` of `files`, opened to read.
+fn newest_of(files: &Arc<dyn StoreFiles>, path: &Path) -> Result<Arc<PieceFile>, StoreError> {
+    OpenFiles::over(Arc::clone(files), NonZeroUsize::MIN).get(path)
+}
+
 impl ProjectInner {
     /// Compact the project file, see the [module docs](self). `check` is asked, with the runs to remove and the
     /// writer held (no call or run can start meanwhile), whether they may go and what the project keeps of their clocks; its
@@ -210,7 +236,7 @@ impl ProjectInner {
             spilled.hold_open(&self.open_files())?;
         }
         let (entries, made) = self.compact_entries(&mut model, tracks, calls)?;
-        let source = end_for_copy(mux, path)?;
+        let source = self.end_to_copy(&mut writer, path)?;
         let copied = self.write_copy(path, &source, Removed::new(&runs).attachments_but(&model.state.blobs), &entries)?;
         self.compact_committed(model, (source.newest, copied.tail));
         // the old writer writes only into the file no name reaches now
@@ -341,6 +367,38 @@ impl ProjectInner {
             tracks,
             "a compact copies every definition under its number"
         );
+        Ok(mux)
+    }
+
+    /// [end_for_copy] by `writer`, the project's, of the project file at `path`. A cut that failed, as on a full disk, stops
+    /// the writer: a new one then goes on in the file, which holds all that was written before the cut, and the error is the
+    /// cut's. The writer stays stopped, until the next open, where that fails too, while a run is written through it, and in
+    /// a memory project spilled to a file.
+    fn end_to_copy(&self, writer: &mut Option<TapeMux<RunTapes>>, path: &Path) -> Result<Source, StoreError> {
+        let mux = writer.as_ref().ok_or(StoreError::Refused(Refused::ProjectClosed))?;
+        end_for_copy(mux, path).inspect_err(|_| {
+            if mux_goes_on(writer.as_ref()) || self.has_open_writer() || !matches!(self.home, Home::File(_)) {
+                return;
+            }
+            // its lock on the file goes with it
+            drop(writer.take());
+            *writer = self.go_on_in_file(path).ok();
+        })
+    }
+
+    /// A new writer of the project file at `path`, whose last one stopped. The slots it did not take are put by the next cut.
+    fn go_on_in_file(&self, path: &Path) -> Result<TapeMux<RunTapes>, StoreError> {
+        let tracks = self.tracks.ok_or(StoreError::Refused(Refused::ReadOnly))?;
+        let mux = writer_of_file(path, self.id, &self.options)?;
+        if EntryTracks::define(&mux, self.lock().wire)? != tracks {
+            return Err(StoreError::Refused(Refused::NotAProject));
+        }
+        self.held_items().mux_renewed();
+        let w = &mut *self.lock();
+        w.facts.clear();
+        if let Some(slots) = w.slots.as_mut() {
+            slots.moved(&mux, &w.model, &[])?;
+        }
         Ok(mux)
     }
 
@@ -489,13 +547,22 @@ impl ProjectInner {
         if self.tracks.is_none() {
             return Err(StoreError::Refused(Refused::ReadOnly));
         }
-        let writer = self.mux.writing("no panic holds the project's writer");
+        let mut writer = self.mux.writing("no panic holds the project's writer");
         let Some(mux) = writer.as_ref() else {
             return Err(StoreError::Refused(Refused::ProjectClosed));
         };
         mux.flush().map_err(StoreError::Mux)?;
         mux.sync().map_err(StoreError::Mux)?;
-        copy_without(&FileSystem::shared(), path, to, (self.id, PiecePolicy::of(&self.options)), left)
+        let files = FileSystem::shared();
+        // a cut that fails here leaves the end to the copy, whose place may have the room
+        if torn_piece::lacks_end(&*newest_of(&files, path)?)?
+            && let Ok(source) = self.end_to_copy(&mut writer, path)
+        {
+            // the newest piece only repeats what is before it: the close gathers again what an opening needs
+            self.lock().wrote = true;
+            return copy_ended((&files, path), to, (self.id, &self.options), left, Some(&source));
+        }
+        copy_without(&files, path, to, (self.id, &self.options), left)
     }
 
     /// Ask the host's hook of `call`, made by `actor`, against the state of `model`: a veto, or an adjust that changes the call
@@ -597,16 +664,48 @@ pub(crate) fn remove_stream_files(files: &Path, runs: &[RunId], forget: impl Fn(
     Ok(gone)
 }
 
-/// Copy the project file of `project` at `from` of `files`, its pieces as `policy` says, into a new file at `to` without the blocks of runs `left`: every entry
-/// kept, the facts of the runs left among them ([Store::self_contain](crate::Store::self_contain)).
+/// Copy the project file of `project` at `from` of `files`, its pieces as `options` say, into a new file at `to` without the
+/// blocks of runs `left`: every entry kept, the facts of the runs left among them
+/// ([Store::self_contain](crate::Store::self_contain)).
+///
+/// Where the newest piece lacks its end, as a writer elsewhere or a killed one leaves it, its last summary blocks are made in
+/// a copy of the whole file beside `to`, never in the file itself. A file that can't be written on there is copied as it is.
 pub(crate) fn copy_without(
     files: &Arc<dyn StoreFiles>,
     from: &Path,
     to: &Path,
-    (project, policy): (ProjectId, PiecePolicy),
+    (project, options): (ProjectId, &ProjectOptions),
     left: &[RunId],
 ) -> Result<(), StoreError> {
-    let cuts = OldCuts::read(files, from, policy, None)?;
+    if !torn_piece::lacks_end(&*newest_of(files, from)?)? {
+        return copy_ended((files, from), to, (project, options), left, None);
+    }
+    let whole = crate::layout::compact_part(to);
+    let made = files
+        .fetch(from, &whole)
+        .map_err(io("copying a project file to end its last piece", from))
+        .and_then(|_| end_for_copy(&writer_of_file(&whole, project, options)?, &whole));
+    let copied = if let Ok(source) = made {
+        copy_ended((&FileSystem::shared(), &whole), to, (project, options), left, Some(&source))
+    } else {
+        // its room may be what the copy needs
+        remove_part(to)?;
+        copy_ended((files, from), to, (project, options), left, None)
+    };
+    let removed = remove_part(to);
+    copied.and(removed)
+}
+
+/// [copy_without] of a file whose newest piece has its end, or as it is; but for the piece after those `source` tells when given.
+fn copy_ended(
+    (files, from): (&Arc<dyn StoreFiles>, &Path),
+    to: &Path,
+    (project, options): (ProjectId, &ProjectOptions),
+    left: &[RunId],
+    source: Option<&Source>,
+) -> Result<(), StoreError> {
+    let policy = PiecePolicy::of(options);
+    let cuts = OldCuts::read(files, from, policy, source)?;
     copy(files, from, to, (project.to_tape(), policy, cuts), Removed::new(left), &[])?;
     sync_parent(to)
 }

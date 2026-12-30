@@ -1,17 +1,20 @@
-//! Summaries over a compact (CORE-265): the last summary blocks of the runs closed since the last cut, which their writer holds
-//! until a cut or the close, are in the compact's copy. Each project reads as its twin does that is cut, and never compacted.
+//! Summaries over a compact (CORE-265), a copy and a kill (CORE-269). A writer holds the last summary blocks of the runs closed
+//! since the last cut until a cut or the close. They are in the copy that a compact or a transfer makes, and in the file of a
+//! killed writer once the next one wrote. Each project reads as its twin does that is cut, and never compacted.
 
 use std::fmt::Write as _;
 use std::path::Path;
 
 use eventfull_core::RunId;
-use eventfull_store::{CloseAs, RunOptions, SeriesChain, Store, default_codec};
+use eventfull_store::layout::{files_dir, ref_file};
+use eventfull_store::{Aborted, CloseAs, Follow, MemoryBound, RunOptions, SeriesChain, Store, StoreOptions, default_codec};
 use eventfull_time::Tick;
 use ww_tape::{Element, ElementDesc};
 
 use crate::common::{self, HOST, project_path};
 use crate::common_paths::open;
 use crate::prune::{id, notes, volts};
+use crate::references::own_id;
 use crate::series::wave_i32;
 use crate::spill::kept;
 
@@ -148,32 +151,242 @@ fn a_reopened_run_is_summarised_once_over_compacts() {
     summaries(&open(&path), run, 4);
 }
 
-/// A copy of the file made beside its writer lacks what only the writer holds.
+/// Every sample and event that the file holds of run `run` is in one node of each level.
+fn assert_covered(store: &Store, run: RunId, when: &str) {
+    let r = store.read_run(run).expect("read");
+    let (v, n) = (r.chain_of(id(&volts())), r.chain_of(id(&notes())));
+    let samples: u64 = v.chunks(id(&volts())).expect("chunks").iter().map(|c| c.count).sum();
+    let events: u64 = n.chunks(id(&notes())).expect("chunks").iter().map(|c| c.count).sum();
+    assert!(samples > 0 && events > 0, "{when}: {samples} samples, {events} events");
+    for level in 0..4 {
+        let read = v.series_summaries(id(&volts()), level, 0..samples).expect("summaries");
+        assert_eq!((read.stopped, read.uncovered.as_slice()), (None, [].as_slice()), "{when}: level {level}");
+        assert_eq!(read.nodes.iter().map(|n| n.items).sum::<u64>(), samples, "{when}: level {level}");
+        let read = n.event_tree(id(&notes()), level, 0..events).expect("a tree");
+        assert_eq!((read.stopped, read.uncovered.as_slice()), (None, [].as_slice()), "{when}: tree level {level}");
+        assert_eq!(read.nodes.iter().map(|n| n.items).sum::<u64>(), events, "{when}: tree level {level}");
+    }
+}
+
+/// The project at `path` as a kill of its writer now leaves it, in the file `name` beside it.
+fn killed(store: &Store, path: &Path, name: &str) -> std::path::PathBuf {
+    store.project().flush().expect("flush");
+    let killed = path.with_file_name(name);
+    std::fs::copy(path, &killed).expect("copied");
+    killed
+}
+
+/// A copy of the project is whole, and its writer cuts once for two of them.
 #[test]
-#[ignore = "CORE-269: a transfer's copy lacks the last summary blocks"]
 fn a_transfer_keeps_the_last_summary_blocks() {
     let root = tempfile::tempdir().expect("scratch");
     let path = project_path(root.path());
     let store = open(&path);
+    let (twin, of_twin) = twin(&[1]);
     let run = written(&store, 1);
-    let to = root.path().join("to.wwt");
-    store.transfer(&to).expect("copied");
-    summaries(&open(&to), run, 1);
+    let mut pieces = Vec::new();
+    for name in ["to.wwt", "again.wwt"] {
+        let to = root.path().join(name);
+        store.transfer(&to).expect("copied");
+        assert_eq!(summaries(&open(&to), run, 1), summaries(&twin, of_twin[0], 1), "{name}");
+        pieces.push(common::piece_spans(&path).len());
+    }
+    assert_eq!(pieces, [2, 2], "one cut");
+    let later = written(&store, 2);
+    store.close().expect("close");
+    let store = open(&path);
+    for run in [run, later] {
+        summaries(&store, run, 1);
+        assert_covered(&store, run, "the project copied");
+    }
 }
 
-/// The next writer makes the summary trees of the runs left unclosed again, not those of closed ones.
+/// A file whose writer is elsewhere, or was killed, is copied whole too and stays as it is.
 #[test]
-#[ignore = "CORE-269: a kill before the next cut loses the last summary blocks of closed runs"]
+fn a_copy_of_a_referenced_project_keeps_the_last_summary_blocks() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("library.wwt");
+    let library = Store::open(&path, own_id()).expect("open");
+    let run = written(&library, 1);
+    let killed = killed(&library, &path, "killed.wwt");
+    let before = std::fs::read(&killed).expect("the file");
+    let p = root.path().join("p.wwt");
+    let store = Store::open(&p, own_id()).expect("open");
+    let project = library.project().id();
+    store.refer(project, "killed.wwt", true).expect("referenced");
+    store.put_from(project, run, &[id(&notes())], None, Aborted::Refuse).expect("put");
+    store.self_contain().expect("contained");
+    assert!(std::fs::read(&killed).expect("the file") == before, "only read");
+    let copy = ref_file(&files_dir(&p), project);
+    let folder = copy.parent().expect("a folder");
+    let names: Vec<_> = std::fs::read_dir(folder).expect("listed").map(|e| e.expect("an entry").file_name()).collect();
+    assert_eq!(names, [copy.file_name().expect("a name")], "nothing is left beside the copy");
+    let copy = Store::open_read(&copy, own_id(), Follow::OnRefresh).expect("a copy");
+    summaries(&copy, run, 1);
+    assert_covered(&copy, run, "the copy");
+}
+
+/// The next writer makes the summary trees of every run again, whichever writes first.
+#[test]
 fn a_kill_keeps_the_last_summary_blocks() {
     let root = tempfile::tempdir().expect("scratch");
     let path = project_path(root.path());
     let store = open(&path);
+    let (twin, of_twin) = twin(&[1, 2, 3]);
+    let first = written(&store, 1);
+    store.cut().expect("cut");
+    let second = written(&store, 2);
+    // two left unclosed: the first one taken again writes before the second is
+    let mut unclosed = [begun(&store, 4), begun(&store, 5)];
+    for (w, seed) in unclosed.iter_mut().zip([4, 5]) {
+        more(w, seed, 0);
+        w.seal_all().expect("sealed");
+    }
+    let left = unclosed.each_ref().map(|w| w.id());
+    let once = killed(&store, &path, "once.wwt");
+    let store = open(&once);
+    let third = written(&store, 3);
+    let twice = killed(&store, &once, "twice.wwt");
+    drop(store);
+    for (path, runs) in [(once, 2), (twice, 3)] {
+        // a kill without a write between changes nothing, and neither does an open that writes nothing itself
+        open(&path).close().expect("close");
+        let store = open(&path);
+        let later = written(&store, 6);
+        store.close().expect("close");
+        let store = open(&path);
+        for (run, of_twin) in [first, second, third].into_iter().zip(&of_twin).take(runs) {
+            assert_eq!(summaries(&store, run, 1), summaries(&twin, *of_twin, 1), "{path:?}");
+            assert_covered(&store, run, "a closed run");
+        }
+        for run in left {
+            assert_covered(&store, run, "a run left unclosed");
+        }
+        assert_covered(&store, later, "a run written after");
+    }
+}
+
+/// The bytes a killed store left are read back into memory.
+#[test]
+fn a_killed_store_read_into_memory_keeps_the_last_summary_blocks() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = project_path(root.path());
+    let store = open(&path);
     let run = written(&store, 1);
-    store.project().flush().expect("flush");
-    let killed = root.path().join("killed.wwt");
-    std::fs::copy(&path, &killed).expect("copied");
+    let bytes = std::fs::read(killed(&store, &path, "killed.wwt")).expect("the file");
+    let store = Store::from_file_bytes(&bytes, StoreOptions::deterministic(), MemoryBound::keeping(1 << 30, 1 << 29)).expect("opened");
+    store.cut().expect("cut");
+    summaries(&store, run, 1);
+    assert_covered(&store, run, "in memory");
+}
+
+/// The chunks of a backfill run overlap: its writer made no tree of them, and neither does the next one.
+#[test]
+fn a_kill_gives_a_backfill_run_no_tree() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = project_path(root.path());
+    let store = open(&path);
+    let mut w = begun(&store, 1);
+    more(&mut w, 1, 0);
+    let from = i64::try_from(NOTES).expect("small") * 7;
+    // each before the one before it, so all but the first are late
+    for i in 0..from {
+        w.push(2, Tick(-i), Tick(-i), 0, b"late").expect("push");
+    }
+    let run = w.id();
+    let done = w.close(CloseAs::Closed).expect("close");
+    let backfill = done.backfill.expect("late items").id;
+    let nodes = |store: &Store| {
+        let r = store.read_run(backfill).expect("read");
+        let read = r.chain_of(id(&notes())).event_tree(id(&notes()), 0, 0..from.unsigned_abs()).expect("a tree");
+        (read.nodes, read.blocks)
+    };
+    let killed = killed(&store, &path, "killed.wwt");
+    store.cut().expect("cut");
+    assert_eq!(nodes(&store), (vec![], 0), "its writer makes none");
     let store = open(&killed);
     written(&store, 2);
     store.close().expect("close");
-    summaries(&open(&killed), run, 1);
+    let store = open(&killed);
+    assert_covered(&store, run, "its run");
+    assert_eq!(nodes(&store), (vec![], 0), "as its writer left it");
+}
+
+/// A disk too full for the cut before the copy, or for the copy: the compact fails, says why and changes nothing, and the store
+/// goes on once there is room.
+#[cfg(unix)]
+#[test]
+fn a_compact_on_a_full_disk_leaves_the_store_as_it_was() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = project_path(root.path());
+    let store = open(&path);
+    let (twin, of_twin) = twin(&[1, 2, 3]);
+    let a = written(&store, 1);
+    store.cut().expect("cut");
+    let b = written(&store, 2);
+    // from no room at all to more than the cut takes
+    for room in [0, 1, 500, 5_000] {
+        store.project().flush().expect("flush");
+        let before = store.project().state();
+        let len = std::fs::metadata(&path).expect("the file").len();
+        let full = eventfull_testfork::FileSizeMax::set(len + room);
+        let failed = store.compact_runs(&[a]);
+        drop(full);
+        let failed = failed.expect_err("no room");
+        let why: Vec<String> = std::iter::successors(Some(&failed as &dyn std::error::Error), |e| e.source())
+            .map(ToString::to_string)
+            .collect();
+        assert!(why.iter().any(|w| w.contains("File too large")), "{room} bytes of room: {why:?}");
+        assert_eq!(store.project().state(), before, "{room} bytes of room: nothing is removed");
+        // it goes on in the same file, and what it writes is there after a kill
+        store.put(b, &[id(&notes())], None, Aborted::Refuse).expect("it goes on");
+        let killed = killed(&store, &path, &format!("{room}.wwt"));
+        let after = open(&killed);
+        assert_eq!(after.project().state().runs, store.project().state().runs, "{room} bytes of room");
+        written(&after, 4);
+        after.close().expect("close");
+        let after = open(&killed);
+        for (run, of_twin) in [a, b].into_iter().zip(&of_twin) {
+            assert_eq!(summaries(&after, run, 1), summaries(&twin, *of_twin, 1), "{room} bytes of room");
+        }
+    }
+    let c = written(&store, 3);
+    store.compact_runs(&[a]).expect("compacted");
+    store.close().expect("close");
+    let store = open(&path);
+    for (run, of_twin) in [b, c].into_iter().zip(&of_twin[1..]) {
+        assert_eq!(summaries(&store, run, 1), summaries(&twin, *of_twin, 1), "with room again");
+    }
+}
+
+/// A copy needs no room beside the project: where the cut before it finds none, the copy is made of what the file holds, and the
+/// project keeps its last summary blocks for the next cut.
+#[cfg(unix)]
+#[test]
+fn a_copy_from_a_full_disk_is_made_without_the_cut() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = project_path(root.path());
+    let store = open(&path);
+    let (run, left) = (written(&store, 1), written(&store, 2));
+    store.project().flush().expect("flush");
+    let to = root.path().join("to.wwt");
+    let full = eventfull_testfork::FileSizeMax::set(std::fs::metadata(&path).expect("the file").len());
+    // the limit holds for the copy too, which is smaller by the run it leaves out
+    let copied = store.copy_runs(store.project().id(), &[run].into(), &to);
+    drop(full);
+    copied.expect("copied");
+    assert_eq!(common::piece_spans(&path).len(), 1, "the cut found no room");
+    let samples = |path: &Path| {
+        let r = open(path).read_run(run).expect("read");
+        let chunks = r.chain_of(id(&volts())).chunks(id(&volts())).expect("chunks").iter().map(|c| c.count).sum::<u64>();
+        usize::try_from(chunks).expect("in memory")
+    };
+    assert_eq!(samples(&to), SAMPLES, "every sample is in the copy");
+    let later = written(&store, 3);
+    store.close().expect("close");
+    let store = open(&path);
+    for run in [run, left, later] {
+        summaries(&store, run, 1);
+        assert_covered(&store, run, "the project copied");
+    }
 }
