@@ -17,7 +17,7 @@ use crate::{Piece, Take};
 ///
 /// A page and a program are both held to it, so their runs
 /// are equal bit for bit. It changes with the takes, or with the types that define a clock or a track.
-pub const DIGEST: &str = "88524919f0f3880015901f23c649bdd7c315d4063a9b40cc21b121c8ab244e38";
+pub const DIGEST: &str = "a05e1f5c84d047429fd70a451283839c467c1763d87a7a79294e26094b50e15c";
 
 /// The levels of the made file.
 pub const LEVELS: [u16; 3] = [3, 1, 2];
