@@ -211,8 +211,8 @@ fn a_hosts_limits_refuse_a_put_and_write_nothing() {
     store.put_attachment(&sized(4, 50)).expect("to the limit");
 }
 
-/// The undo of an edit and of a delete bring the picture back, through a compact between; once a cut ended the undo
-/// history the compact lets both go, and what stays reads on, also from a file of several parts.
+/// The undo of an edit and of a delete bring the picture back, through a cut and a compact between; once undo is ended
+/// the compact lets both go, and what stays reads on, also from a file of several parts.
 #[test]
 fn bytes_go_at_the_compact_after_no_item_and_no_undo_needs_them() {
     let root = tempfile::tempdir().expect("scratch");
@@ -225,6 +225,7 @@ fn bytes_go_at_the_compact_after_no_item_and_no_undo_needs_them() {
     let last = put(&store, 4, &picture(4));
     delete(&store, 1);
 
+    store.cut().expect("cut");
     let done = store.compact().expect("nothing to let go");
     assert_eq!((done.attachments, done.project_bytes.0), (Vec::new(), done.project_bytes.1));
     store.undo().expect("the delete undone");
@@ -238,7 +239,7 @@ fn bytes_go_at_the_compact_after_no_item_and_no_undo_needs_them() {
         store.redo().expect("redone");
     }
 
-    store.cut().expect("the undo history ends");
+    store.end_undo().expect("ended");
     let before = file_len(&path);
     let done = store.compact().expect("compact");
     let mut gone = done.attachments.clone();
@@ -277,7 +278,7 @@ fn an_undo_brings_back_no_comment_whose_picture_is_gone() {
     store.call(comment(&store, 1, Vec::new())).expect("a comment without one");
     let gone = put(&store, 2, &picture(2));
     delete(&store, 2);
-    store.cut().expect("cut");
+    store.end_undo().expect("ended");
     assert_eq!(store.compact().expect("compact").attachments, [gone]);
     store.close().expect("close");
 
@@ -446,7 +447,7 @@ fn an_overlay_keeps_the_pictures_its_edits_and_their_undo_need() {
     for n in 1..=4 {
         delete(&below, n);
     }
-    below.cut().expect("cut");
+    below.end_undo().expect("ended");
     assert_eq!(below.compact().expect("compact").attachments.len(), 4, "the base lets all go");
     below.close().expect("close");
 

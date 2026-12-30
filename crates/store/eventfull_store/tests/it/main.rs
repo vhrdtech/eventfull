@@ -118,6 +118,7 @@ mod together;
 mod track_order;
 mod typed_item;
 mod undo_kinds;
+mod undo_over_cuts;
 mod unlisted_blocks;
 mod unsaved;
 mod unsaved_moves;

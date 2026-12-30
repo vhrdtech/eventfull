@@ -31,7 +31,7 @@ pub(super) enum History {
     Unread,
     /// The last read of them failed: a call that needs them tries again, a question doesn't
     Failed,
-    /// They are not read any more: they don't give the model's state, or a cut ended the undo history
+    /// They are not read any more: they don't give the model's state, or the undo history was ended
     Ended,
 }
 
@@ -155,6 +155,12 @@ impl ProjectInner {
 }
 
 impl Written {
+    /// Let go of every entry held, and read none again.
+    pub(super) fn end_history(&mut self) {
+        self.model = self.model.compacted();
+        self.history = History::Ended;
+    }
+
     /// Whether the model lacks entries that a read for `asked` may give it.
     fn lacks_history(&self, asked: Asked) -> bool {
         let tries = match self.history {

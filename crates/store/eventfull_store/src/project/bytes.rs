@@ -1,8 +1,8 @@
 //! A memory project's pieces as the bytes of a project file, and a memory project made from such bytes (CORE-224).
 //!
 //! The pieces of a memory project are, byte for byte, those of a project file ([crate::project::spill]), so the bytes
-//! of the file are the pieces one after the other. They are taken without a cut: a cut would end the undo of every
-//! call before it. The last piece then ends as that of a file whose writer stopped, which every open resumes.
+//! of the file are the pieces one after the other. They are taken without a cut: where the bound drops pieces, a cut
+//! would end the undo of every call before it. The last piece then ends as that of a file whose writer stopped, which every open resumes.
 //!
 //! The other way, each piece found in the bytes becomes a memory tape under its seq, the last one is resumed, and the
 //! entries are read as an open of a file reads them. The bytes come from outside: what is found in them is checked

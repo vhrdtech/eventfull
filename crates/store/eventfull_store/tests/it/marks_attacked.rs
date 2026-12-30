@@ -441,7 +441,7 @@ fn a_comment_on_an_idle_clock_is_no_modules_however_the_recording_ended() {
 /// that would bring it back on a clock nothing knows any more is not offered, also not after the next open.
 #[test]
 fn a_comment_brought_back_after_a_compact_knows_its_clock() {
-    for cut in [false, true] {
+    for ends in [false, true] {
         let dir = tempfile::tempdir().expect("scratch");
         let path = dir.path().join("p.wwt");
         let store = open(&path);
@@ -451,13 +451,13 @@ fn a_comment_brought_back_after_a_compact_knows_its_clock() {
         let hidden = Writes::on(2, HOST, 9).write(&store);
         store.delete_run(hidden).expect("hidden");
         store.call(CallOwned::DeleteItem(DeleteItem { id: mark })).expect("deleted");
-        if cut {
-            store.cut().expect("cut");
+        store.cut().expect("cut");
+        if ends {
+            store.end_undo().expect("ended");
         }
         store.compact().expect("compacts");
-        // no undo reaches back over the cut
-        assert_eq!(store.undo().is_ok(), !cut);
-        if !cut {
+        assert_eq!(store.undo().is_ok(), !ends);
+        if !ends {
             assert_eq!(rate_of(&store, mark), clock(DEVICE, 9).rate());
         }
         store.close().expect("closes");

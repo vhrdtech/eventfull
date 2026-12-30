@@ -7,8 +7,8 @@
 //!
 //! Bytes stay while an item names them, or an entry an undo or redo can reach would bring back one that does. Past that
 //! the next [Store::compact] lets them go, or the [trim](crate::ProjectFile::trim) of the pieces they lie in. In a
-//! project of one file the undo history ends only at a [cut](crate::ProjectFile::cut), so a deleted picture's bytes stay
-//! until one. An older version of a comment, once its edit can't be undone, may name bytes that are gone.
+//! project of one file every edit can be undone, so a deleted picture's bytes stay until [Store::end_undo] and a compact
+//! after it. An older version of a comment, once its edit can't be undone, may name bytes that are gone.
 //! The next open reads the edits again: an undo that would bring an item back without its bytes is stepped over until they
 //! are put again ([UndoStep::stepped_over](eventfull_core::UndoStep::stepped_over)).
 //!

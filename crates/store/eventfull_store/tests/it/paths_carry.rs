@@ -344,7 +344,7 @@ fn a_trim_goes_on_past_a_table_no_version_names() {
     let (gone, streamed) = (table(&store, 1, Columns::InProject), table(&store, 2, Columns::InStream));
     store.edit_paths(vec![put(SETTING, of_run(2, streamed))]).expect("put");
     store.cut().expect("cut");
-    // after the cut: an entry before one is not undone
+    // after the cut: in a folder, an entry before one is not undone
     store.edit_paths(vec![put(TABLE, of_run(1, gone))]).expect("put");
     let held = store.project().trim(1).expect("trim");
     assert_eq!((held.removed, held.held_by), (0, vec![gone]));

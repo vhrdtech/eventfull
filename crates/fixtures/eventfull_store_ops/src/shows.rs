@@ -29,6 +29,9 @@ pub const SHOW_RUNS: usize = 8;
 /// Most operations [decode_shows] makes from one input.
 pub const SHOW_OPS_MAX: usize = 48;
 
+/// The bit that makes [ShowOp::EndUndo] of the bytes of a cut.
+const END_UNDO: u8 = 128;
+
 /// Who shows, undoes and redoes.
 const PERSON: Actor = Actor { id: ActorId(1), session: 0 };
 /// Whoever does the rest.
@@ -82,8 +85,10 @@ pub enum ShowOp {
     Path { change: Change },
     /// Delete a run.
     Delete { run: u8 },
-    /// Start another piece: until the next open, no edit made before is undone.
+    /// Start another piece: in a folder, no edit made before is undone until the next open.
     Cut,
+    /// End undo: no edit made before is undone until the next open.
+    EndUndo,
     /// Remove the runs deleted, of the project in one file.
     Compact,
     /// Remove one run by name, hidden or withheld, of the project in one file.
@@ -164,6 +169,8 @@ pub fn decode_shows(bytes: &[u8]) -> Vec<ShowOp> {
             5 => ShowOp::Item { change: change(a) },
             6 => ShowOp::Path { change: change(a) },
             7 => ShowOp::Delete { run: a },
+            // one tag for both: a tag more would change what each seed says
+            8 if a & END_UNDO != 0 => ShowOp::EndUndo,
             8 => ShowOp::Cut,
             9 => ShowOp::Compact,
             10 => ShowOp::Trim,
@@ -187,6 +194,7 @@ pub fn encode_shows(ops: &[ShowOp]) -> Vec<u8> {
             ShowOp::Path { change } => [6, change as u8, 0, 0],
             ShowOp::Delete { run } => [7, run, 0, 0],
             ShowOp::Cut => [8, 0, 0, 0],
+            ShowOp::EndUndo => [8, END_UNDO, 0, 0],
             ShowOp::Compact => [9, 0, 0, 0],
             ShowOp::Trim => [10, 0, 0, 0],
             ShowOp::Open => [11, 0, 0, 0],
@@ -204,7 +212,7 @@ pub fn check_shows(ops: &[ShowOp]) -> Result<[ShowsSeen; 2], ShowsMismatch> {
 fn check_in(layout: ProjectLayout, ops: &[ShowOp]) -> Result<ShowsSeen, ShowsMismatch> {
     let dir = tempfile::tempdir().map_err(ShowsMismatch::Scratch)?;
     let mut project = Project::new(dir.path().join("p.wwt"), layout).map_err(|error| ShowsMismatch::Store { after: None, error })?;
-    let mut model = Model::default();
+    let mut model = Model { layout, ..Model::default() };
     let mut seen = ShowsSeen::default();
     for &op in ops {
         let Some(taken) = step(op, &mut project, &mut model, &mut seen)? else {
@@ -243,7 +251,7 @@ fn step(op: ShowOp, project: &mut Project, model: &mut Model, seen: &mut ShowsSe
             let trims = op == ShowOp::Trim;
             seen.trims += u32::from(project.cut_off(trims).map_err(failed)?);
             project.reopen(Some(op))?;
-            model.reopen(project.layout, trims);
+            model.reopen(trims);
             Ok(Some(true))
         }
         _ => {
@@ -319,6 +327,7 @@ struct Made {
 
 #[derive(Debug, Default)]
 struct Model {
+    layout: ProjectLayout,
     /// What there was before the first edit kept
     base: Made,
     edits: Vec<Edit>,
@@ -329,7 +338,8 @@ struct Model {
     removed: BTreeSet<usize>,
     /// The person's edits undone since their last one, the last undone last
     undone: Vec<usize>,
-    /// The first of the edits and of those undone that the open project still holds: a cut lets go of what was before it
+    /// The first of the edits and of those undone that can still be turned: the others are from before undo was ended, or
+    /// before a cut in a folder
     held: [usize; 2],
 }
 
@@ -422,7 +432,7 @@ impl Model {
         wrong.iter().any(|w| {
             let same = |m: &usize| self.edits[*m].meets(w);
             let after = (0..self.edits.len()).rev().filter(same).find(|m| self.edits[*m].on).map_or(0, |m| m + 1);
-            // what a cut let go of is not known
+            // what was let go of is not known
             (after.max(self.held[0])..n).find(same).is_some_and(|m| self.stays(m))
         })
     }
@@ -451,7 +461,8 @@ impl Model {
             ShowOp::Item { change } => self.add(Edit { item: changed(change), ..Edit::default() }),
             ShowOp::Path { change } => self.add(Edit { path: changed(change), ..Edit::default() }),
             ShowOp::Delete { run } => self.delete(usize::from(run)),
-            ShowOp::Cut => {
+            ShowOp::Cut if self.layout == ProjectLayout::File => true,
+            ShowOp::Cut | ShowOp::EndUndo => {
                 self.held = [self.edits.len(), self.undone.len()];
                 true
             }
@@ -517,9 +528,9 @@ impl Model {
     }
 
     /// The project was opened anew: a file's entries are read again, a folder starts from its slots.
-    fn reopen(&mut self, layout: ProjectLayout, trims: bool) {
+    fn reopen(&mut self, trims: bool) {
         self.held = [0; 2];
-        if layout == ProjectLayout::Pieces {
+        if self.layout == ProjectLayout::Pieces {
             self.forget_edits();
             if trims {
                 self.lose_runs();
@@ -672,6 +683,7 @@ impl Project {
                 None => Err(StoreError::Refused(eventfull_store::Refused::NothingToUndo)),
             },
             ShowOp::Cut => self.store.cut(),
+            ShowOp::EndUndo => self.store.end_undo(),
             ShowOp::Compact => self.store.compact().map(drop),
             ShowOp::CompactRun { run } => match self.runs.get(usize::from(run)) {
                 Some((run, _)) => self.store.compact_runs(&[*run]).map(drop),

@@ -1842,6 +1842,18 @@ checked against the code on 3 Dec 2026.
   - An undo that names its edit still goes: whoever wants the comment without its picture gets it.
   - Where: `eventfull_core/src/{lost_steps,blobs,clocks}.rs`.
   - Tested: `lost_steps.rs` in `eventfull_core/tests/it/`; `attachments.rs`, `marks_attacked.rs` in `eventfull_store/tests/it/`.
+- ✅ **CORE-268 undo-over-cuts**
+  - A cut (`Store::cut`), and so a save that cuts, leaves undo, redo and revert as they were: steps from before it and after it in
+    their order, and a step undone before the cut is redone after it. It ended them until the next open.
+  - It holds for a project in one file, and for a memory project that keeps every piece and dropped none, as after a spill.
+  - In a folder of pieces, whose oldest a trim takes, and in a memory project that drops its oldest, a cut still ends them: an undo
+    of an entry whose piece is gone could not be read back.
+  - `Store::end_undo` ends them on purpose while this open lasts and writes nothing: a compact after it frees the pictures of
+    deleted comments (MRK-14). The next open offers again each step that misses nothing (CORE-267).
+  - `compact` and `compact_runs` end only the steps that need what they removed (CORE-262).
+  - Where: `eventfull_store/src/project/mod.rs` (`keeps_entries`), `project/history.rs`.
+  - Tested: `eventfull_store/tests/it/undo_over_cuts.rs`, each project against a twin never cut; `eventfull_store_ops`, whose
+    `show-ops` cuts and ends undo at random.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.
@@ -5300,7 +5312,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Equal bytes are stored once. An open reads none; a damaged one fails its own read alone and a put heals it.
   - `UserItem::attachments` names them, at most `ATTACHMENTS_MAX`; an item naming bytes the project lacks is refused.
   - They stay while an item names them or an undo can bring such an item back; the first compact or trim after that
-    drops them. Undo ends at a cut, so a one-file project gives a deleted picture's bytes back at a cut and a compact.
+    drops them. A one-file project gives a deleted picture's bytes back at a compact after
+    `Store::end_undo` (CORE-268).
   - An older version of a comment, once it can't be undone to, may name bytes that are gone.
   - Bytes put in this open and not named yet stay until it ends; those of a crash go at the next compact.
   - `ProjectOptions::attachments` limits each and all of a project, neither by default, refused with a typed error.

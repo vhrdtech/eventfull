@@ -19,7 +19,8 @@ fn op() -> impl Strategy<Value = ShowOp> {
         1 => change().prop_map(|change| ShowOp::Item { change }),
         1 => change().prop_map(|change| ShowOp::Path { change }),
         1 => run().prop_map(|run| ShowOp::Delete { run }),
-        1 => Just(ShowOp::Cut),
+        2 => Just(ShowOp::Cut),
+        1 => Just(ShowOp::EndUndo),
         1 => Just(ShowOp::Compact),
         2 => run().prop_map(|run| ShowOp::CompactRun { run }),
         1 => Just(ShowOp::Trim),
@@ -64,7 +65,7 @@ fn every_show_operation() -> Vec<ShowOp> {
         ShowOp::Undo,
         ShowOp::Redo,
         write(PutAs::Withheld),
-        ShowOp::Cut,
+        ShowOp::EndUndo,
         ShowOp::Undo,
         ShowOp::Open,
         show(0b10010, 0b100, Change::Keep, Change::Put, false),
@@ -88,6 +89,11 @@ fn every_show_operation() -> Vec<ShowOp> {
         ShowOp::CompactRun { run: 7 },
         ShowOp::Redo,
         ShowOp::Undo,
+        // redone and undone over a cut, until undo is ended
+        ShowOp::Cut,
+        ShowOp::Redo,
+        ShowOp::EndUndo,
+        ShowOp::Undo,
     ]
 }
 
@@ -95,8 +101,8 @@ fn every_show_operation() -> Vec<ShowOp> {
 fn every_show_operation_once() {
     let seen = check_shows(&every_show_operation()).expect("as the model");
     let counts = seen.map(|s| (s.shown, s.turned, s.refused, s.trims));
-    // shown, undone or redone, refused, trims: a cut and an open of a folder let go of what was before them
-    assert_eq!(counts, [(6, 7, 6, 0), (6, 6, 6, 1)]);
+    // shown, undone or redone, refused, trims: in a folder, a cut and an open let go of what was before them
+    assert_eq!(counts, [(6, 8, 7, 0), (6, 6, 8, 1)]);
 }
 
 #[test]

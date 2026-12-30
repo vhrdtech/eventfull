@@ -94,8 +94,8 @@ impl ProjectModel {
     }
 
     /// The hashes of the bytes that must stay: those an item names now, and those of every entry this model holds, its
-    /// call or its inverse, as an undo or a redo of it brings its items back. An entry before a cut is held no more, nor
-    /// undone. Bytes put and not named yet are not among them: whoever put them knows.
+    /// call or its inverse, as an undo or a redo of it brings its items back. An entry the model let go of
+    /// ([Self::compacted]) is not undone. Bytes put and not named yet are not among them: whoever put them knows.
     pub fn needed_blobs(&self) -> std::collections::BTreeSet<ContentHash> {
         let mut needed: std::collections::BTreeSet<ContentHash> =
             self.state.items.values().flat_map(|i| i.attachments.iter().map(|b| b.hash)).collect();

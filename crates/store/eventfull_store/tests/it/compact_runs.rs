@@ -537,9 +537,9 @@ fn an_undo_still_made_finds_its_attachment() {
     assert_eq!(told_then_compacted(&store, &[other]).attachments, []);
     assert_walk(&store);
 
-    // past a cut nothing brings back the one only a redo needed: it goes with the next run. The versions of paths stay
+    // once undo is ended nothing brings back the one only a redo needed: it goes with the next run. The versions of paths stay
     let third = write(&store, 3);
-    store.cut().expect("the undo history ends");
+    store.end_undo().expect("ended");
     assert_eq!(told_then_compacted(&store, &[third]).attachments, [redone]);
     for (blob, bytes) in &blobs[..2] {
         assert_eq!(read(&store, blob), *bytes);

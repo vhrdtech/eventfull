@@ -54,6 +54,10 @@ Each call on the project is an entry on the project's track, or on a run's facts
 An open reads the entries back in file order and rebuilds the model. A second process that reads the file follows the
 same entries, so it sees the same runs and layers.
 
+A cut leaves undo and redo as they were in a project in one file, and in memory where no piece was ever dropped and all are
+kept. In a folder of pieces, or in memory with old pieces dropped, no entry before a cut is undone until the next open.
+`Store::end_undo` ends undo on purpose, so that a compact can free what only an undo needed.
+
 ## Deleting runs
 
 Deleting takes two steps:

@@ -1620,6 +1620,14 @@ impl Store {
         self.inner.project.cut()
     }
 
+    /// End undo for as long as this open lasts, so that a compact gives back what only an undo needed ([ProjectFile::end_undo]).
+    /// Subscribers hear of it.
+    pub fn end_undo(&self) -> Result<(), StoreError> {
+        self.inner.project.end_undo()?;
+        self.inner.raise();
+        Ok(())
+    }
+
     /// Close the store and its project file ([ProjectFile::close]): every run still written ended, every unit sent
     /// placed, the file's lock let go, though others may hold the store still. A run's writer, a timeline or a
     /// subscription holding it refuses what would write from then on ([Refused::ProjectClosed]) and reads what the

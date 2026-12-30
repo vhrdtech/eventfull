@@ -874,8 +874,22 @@ impl ProjectFile {
     /// End the piece being written now: every unit sent before is placed, and the piece gets its index and summary
     /// trees. The runs written go on in the next piece. A reader of the file then reads what was written as it
     /// reads a closed file; before, the piece being written reads by its blocks alone.
+    ///
+    /// Undo and redo stay as they were, in a project in one file and in one in memory that never dropped a piece and keeps
+    /// them all, as after a spill. In a folder of pieces, and in memory where old pieces are dropped, entries can be gone:
+    /// there no entry before the cut is undone while this open lasts. [Self::end_undo] ends undo on purpose.
     pub fn cut(&self) -> Result<(), StoreError> {
         self.inner.cut(|_| Ok(()))
+    }
+
+    /// End undo: no entry made so far is undone, redone or reverted while this open lasts, and nothing is written. Later
+    /// entries are undone as ever.
+    ///
+    /// A compact after it gives back the bytes that only an undo needed, those of deleted attachments
+    /// ([Store::put_attachment](crate::Store::put_attachment)). The next open reads the entries again and offers the steps that
+    /// miss nothing. Refused in a project open to read, and once it is closed.
+    pub fn end_undo(&self) -> Result<(), StoreError> {
+        self.inner.end_undo()
     }
 
     /// Wait until every unit sent so far is placed in the file: a reader in another process
@@ -1704,19 +1718,38 @@ impl ProjectInner {
     }
 
     /// Cut the piece being written, after `before` (a label set), under the model's lock. Slots behind the model are
-    /// put whole first, so the next piece carries the model's; the model then starts from them, as an open of the
-    /// chain cut there does: an undo of an entry before the cut is refused from now on. The next piece's first entry
-    /// is a [PieceCut](eventfull_core::Call::PieceCut) naming its label: its wall time dates the piece (CORE-167).
+    /// put whole first, so the next piece carries the model's. The next piece's first entry is a
+    /// [PieceCut](eventfull_core::Call::PieceCut) naming its label: its wall time dates the piece (CORE-167).
+    ///
+    /// The model keeps its entries where none can be gone from the pieces ([Self::keeps_entries]). Else it then starts
+    /// from the slots, as an open of the chain cut there does: an undo of an entry before the cut is refused from now on,
+    /// as a file whose first pieces are gone could not be read with it.
     pub(crate) fn cut(&self, before: impl FnOnce(&TapeMux<RunTapes>) -> Result<(), StoreError>) -> Result<(), StoreError> {
         let mux = self.mux()?;
         let mut w = self.lock();
         before(&mux)?;
         self.cut_locked(&mux, &mut w, |_| Ok(()))?;
-        if w.slots.is_some() {
-            // the undo history ends with a cut that was asked for, for as long as this open lasts
-            w.model = w.model.compacted();
-            w.history = history::History::Ended;
+        if w.slots.is_some() && !self.keeps_entries() {
+            w.end_history();
         }
+        Ok(())
+    }
+
+    /// Whether the pieces hold every entry for good: those of a project in one file, and of one in memory that keeps every piece,
+    /// as after a spill, and dropped none before. A trim takes entries from a folder, a memory bound from the ring.
+    fn keeps_entries(&self) -> bool {
+        match &self.home {
+            Home::File(_) => true,
+            Home::Pieces(_) => false,
+            Home::Memory { .. } => self.ring().is_some_and(|ring| ring.keeps_all()),
+        }
+    }
+
+    /// End the undo history: no entry made so far is undone, redone or reverted while this open lasts.
+    pub(crate) fn end_undo(&self) -> Result<(), StoreError> {
+        // refused in a project open to read, or closed
+        self.mux()?;
+        self.lock().end_history();
         Ok(())
     }
 

@@ -17,6 +17,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Store::compact_runs` removes the bytes of the runs an app names; every other hidden run keeps its own (CORE-262).
 - `Store::bytes_of_compact_runs` tells beforehand what that removes and how many bytes it frees at least (CORE-262).
 - `RunRefused::Needed` with `RunNeeded` says why a named run can't go; a `match` on `RunRefused` adds it (CORE-262).
+- `Store::end_undo` ends undo; a compact after it, no longer after a cut, frees deleted attachments (CORE-268).
 - `theme::compact` gives a `Ui` the timeline's compact spacing where the app leaves egui's defaults; popovers do it themselves (TL-10).
 - `theme::field` draws a text field with the timeline's own padding, no longer egui's default (TL-10).
 - `Fit::area_correlation` and `Fit::height_correlation`: how the errors of two bands of a fit go together (DATA-8).
@@ -563,6 +564,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A compact joins the small pieces of a file that began in memory and never makes a file larger (CORE-208).
 - An undo or redo that needs a removed run is stepped over, named in `stepped_over`; it blocked older steps (CORE-262).
 - No undo or redo brings back a comment without its picture or its clock; it is stepped over instead (CORE-267).
+- `Store::cut` keeps undo and redo in a one-file project, and in a memory project kept whole or spilled (CORE-268).
 - The scenarios window marks passed and failed steps with signs its fonts have, not with boxes (SCN-2).
 - A module whose link the client let go is always told as `LinkLost`, never as ended by itself (MOD-28).
 - `Timeline::settled` is false while runs are still being opened: their lanes are to come (CORE-250).

@@ -30,7 +30,7 @@ use crate::sink::{MemTapes, SinkError};
 /// growing once the bound is first reached, but for the entry ww_tape keeps for each piece ever cut (CORE-99). The
 /// bound does not cover what stays per track or per definition, the caches' own bounds
 /// ([ChunkCache](crate::ChunkCache), [SERIES_BLOCKS_KEPT](crate::SERIES_BLOCKS_KEPT)) filled with pieces held, the
-/// open chunks, what the writer keeps of a state track's puts to show them live (about 48 bytes a put and its item, until
+/// open chunks, the entries kept for undo, what the writer keeps of a state track's puts to show them live (about 48 bytes a put and its item, until
 /// the piece after its own is dropped), the memory ww_tape takes for a piece past its bytes (blocks of 2 MiB), live
 /// snapshots a caller keeps (each holds what it names), nor the pieces a reader not refreshed since a drop still holds: a
 /// [MemoryChain](crate::MemoryChain) lets go of them at its next rescan.
@@ -473,6 +473,11 @@ impl Ring {
     pub(crate) fn keep_all(&mut self) {
         self.bytes_max = u64::MAX;
         self.when_full = WhenFull::Keep { warn_bytes: u64::MAX };
+    }
+
+    /// Whether every piece ever cut is held, and stays.
+    pub(crate) fn keeps_all(&self) -> bool {
+        self.bound().keeps() && self.dropped_pieces == 0
     }
 
     /// The bound in force now.
