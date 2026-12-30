@@ -809,5 +809,6 @@ fn up() -> MountPresenceOwned {
         api: FullVersionOwned::from(crate::CRATE),
         hash: ApiHashPairOwned { no_docs: empty(), with_docs: empty() },
         wire: None,
+        load: None,
     }
 }
