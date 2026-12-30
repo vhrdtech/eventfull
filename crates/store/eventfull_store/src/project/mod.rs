@@ -2118,12 +2118,15 @@ fn memory_chain_options(options: &ProjectOptions, bound: MemoryBound) -> ChainOp
     memory_tapes_options(options, ww_tape::CutPolicy { bytes, ..options.cut })
 }
 
-/// The chain options of a memory project of `options` that lies in the file it spilled to: cut as a project file is.
+/// The chain options of a memory project of `options` that lies in the file it spilled to: cut as a project file is, its
+/// definitions copied as there.
 fn spilled_chain_options(options: &ProjectOptions) -> ChainOptions {
-    memory_tapes_options(options, options.cut)
+    let mut chain = memory_tapes_options(options, options.cut);
+    chain.writer.near = options.chain(PieceTapes::Each).writer.near;
+    chain
 }
 
-/// The chain options of a memory project's tapes, a piece each, cut as `cut` says.
+/// The chain options of a memory project's tapes, a piece each, cut as `cut` says, each definition once in a piece.
 fn memory_tapes_options(options: &ProjectOptions, cut: ww_tape::CutPolicy) -> ChainOptions {
     let mut chain = chain_options(PieceTapes::Each, cut, options.index);
     let kept_bytes_max = chain.writer.near.kept_bytes_max;

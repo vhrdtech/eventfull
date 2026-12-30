@@ -61,6 +61,7 @@ pub struct ClosedPiece {
 /// How the writer of a piece in memory copies its definitions and state items near their first record: never. A near
 /// copy keeps a file readable past a lost sector (ww_tape's TRACK-12); a piece in memory loses none, and a copy of
 /// eventfull_core's bundle in each piece would take a share of the bound.
+/// Once spilled, the writer copies as that of a file (CORE-198).
 pub(crate) fn memory_near_policy() -> ww_tape::NearPolicy {
     let never = exact_units::Bytes::new(u64::MAX);
     ww_tape::NearPolicy {

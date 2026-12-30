@@ -518,7 +518,8 @@ checked against the code on 3 Dec 2026.
   - Tested: `tests/it/refresh.rs`, eventfull_view `tests/it/follow.rs`, `read::directory::tests`.
 - ✅ **CORE-98 memory-run**
   - A run in a memory project bounded by bytes (`MemoryBound`), oldest pieces dropped, for self-performance (TL-69).
-  - Each piece carries the definitions at its head once; no near copies (ww_tape's TRACK-12), which guard a file's sectors.
+  - Each piece carries the definitions at its head once; no near copies (ww_tape's TRACK-12), which guard a file's sectors,
+    until a spill (CORE-198).
   - A state track's values go with their pieces; the one in force where the held ones begin stays, one per key.
   - Where: `eventfull_store/src/project/memory.rs`, `sink.rs`, `sources.rs` (`MemoryChain`), `write.rs`; CORE-126.
   - Tested: `tests/it/memory.rs`, `tests/it/memory_bound.rs`, `tests/it/refresh.rs`, `read::held::tests`.
@@ -1197,10 +1198,17 @@ checked against the code on 3 Dec 2026.
   - `ProjectOptions::memory_cut_bytes` is the size of a piece in memory, until the spill, where it is not the file's. None: the
     file's, else the bound's. It never goes past the bound's.
   - Where: `eventfull_store/src/project/mod.rs` (`memory_chain_options`, `spilled_chain_options`), `project/spill.rs`,
-    `project/compact.rs` (`moved_to_copy`); ww_tape's `TapeMux::set_cut_policy`.
+    `project/compact.rs` (`moved_to_copy`); ww_tape's `TapeMux::set_cut_policy`, `set_near_policy`.
   - Tested: `eventfull_store/tests/it/spill_cuts.rs`, `src/spill.rs`; `eventfull_store_ops` cuts its memory store every 4 KiB.
-  - Open: a spilled file's writer still makes no second copy of a definition near its first, as one in memory. A lost sector
-    may cost the definitions of a whole piece, and pieces are longer now.
+  - From the spill on, the writer makes the second copy of each definition as in a project file, against a lost sector.
+    In the piece begun in memory its next block brings them: that piece may never be cut, and the spill writes nothing itself.
+  - As in a project file, a sector where both records of a long definition meet still costs it, and typed items have one record.
+  - Pieces ended in memory keep one copy, as readers hold places in them. A compact joins them, with the copies the next pieces
+    bring. Where `ProjectOptions::cut` has a size, it may keep one as it is: a second copy, 64 KB for eventfull_core's bundle,
+    could make the file larger (CORE-208).
+  - Such a piece is as long as `memory_cut_bytes` lets it get. A lost sector may cost it a track or a clock; a lost bundle is
+    read from the next piece.
+  - Tested: `eventfull_store/tests/it/near_copies.rs`, each sector of a long piece lost in turn, against a file store.
 - ✅ **CORE-199 refresh-extends-caches**
   - A refresh of a growing chain extends the reader's kept caches with what was added, not builds them again, so a
     live view's cost per frame stays flat as the track grows. `ChainReader::work` counts what each cache took.

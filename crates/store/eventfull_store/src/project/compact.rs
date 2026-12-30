@@ -1003,8 +1003,8 @@ impl Copies {
         Self { spaced, none, own: Definitions::new(), seen: BTreeSet::new() }
     }
 
-    /// The policy to start a piece with, where the old one has copies of its layout: the layout and the producer are the
-    /// writer's own, their copies spaced by the policy it starts with.
+    /// The policy to start a piece with, for what it carries, where the old one has copies of its layout. The layout and the
+    /// producer are the writer's own: it copies them whenever it writes by [Self::spaced].
     fn of_head(&self, has_copies: bool) -> NearPolicy {
         if has_copies { self.spaced } else { self.none }
     }

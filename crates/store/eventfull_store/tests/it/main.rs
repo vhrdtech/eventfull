@@ -65,6 +65,7 @@ mod memory_tracks;
 mod module_maps;
 mod module_mark;
 mod named_runs;
+mod near_copies;
 mod open_reads;
 mod opening_blocks;
 mod overlay;

@@ -11,7 +11,9 @@
 //! removed, and the writer never knew of it (CORE-271).
 //!
 //! From the move on the writer cuts as that of a project file does ([ProjectOptions::cut](crate::ProjectOptions::cut)); until
-//! then its pieces are small ([ProjectOptions::memory_cut_bytes](crate::ProjectOptions::memory_cut_bytes), CORE-198).
+//! then its pieces are small ([ProjectOptions::memory_cut_bytes](crate::ProjectOptions::memory_cut_bytes), CORE-198). It writes
+//! each definition twice from then on, as there. Those of the piece begun in memory get their second copy with the writer's next
+//! block, not with the move: a spill writes nothing of its own to the new file once the writer is in it.
 //!
 //! A spill of a project spilled before renames the file where both names are on one file system: its writer and its
 //! readers go on with the file they hold open. Elsewhere it copies the pieces into a new file and moves the writer there as a
@@ -127,8 +129,11 @@ impl ProjectInner {
         if cuts {
             self.end_history_at_cut(&mut self.lock());
         }
-        // the pieces from here on are those of a file
-        mux.set_cut_policy(self.options.cut).map_err(StoreError::Mux)
+        // the pieces from here on are those of a file, the one begun in memory too: the writer's next block brings the second
+        // copy of each definition it holds once
+        let of_file = super::spilled_chain_options(&self.options);
+        mux.set_near_policy(of_file.writer.near).map_err(StoreError::Mux)?;
+        mux.set_cut_policy(of_file.cut).map_err(StoreError::Mux)
     }
 }
 
