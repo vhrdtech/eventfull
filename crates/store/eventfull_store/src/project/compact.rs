@@ -3,7 +3,7 @@
 //! A compact removes every hidden run whose bytes are still there, but those a version of a path names (CORE-236), or the
 //! runs an app names ([super::runs_to_remove]), hidden by entries of the same copy where they are not hidden yet.
 //! The file's blocks are copied in file order into a new chain at a hidden name beside it
-//! ([compact_part](crate::layout::compact_part)), and the old pieces' cuts are kept. Left out are the data
+//! ([compact_part](crate::layout::compact_part)), its pieces joined ([super::old_cuts]). Left out are the data
 //! blocks of the removed runs' tracks, their track definitions, their clocks with the maps between them, and their own
 //! typed items (describe, hints, lineage-off). Their facts tracks stay, with the whole project track: the model reads the same. Track and clock
 //! numbers stay as they were: a chain never gives a number twice. Attachments nothing needs ([super::attachments]) are left out too, and
@@ -22,6 +22,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use eventfull_core::{
     Actor, BlobRef, CallOwned, CompactOwned, DropBlobsOwned, EntryOwned, EntryRef, EntryTrack, KeptClock, OpenedOwned, ProjectId,
@@ -29,14 +30,15 @@ use eventfull_core::{
 };
 use shrink_wrap::prelude::*;
 use ww_tape::{
-    Block, BlockKind, BlockWriter, CutPolicy, Definitions, DescribeOwned, FileBlocks, KeyedItem, OwnerId, PieceChain, PieceTapes,
-    RecordTrack,
+    Block, BlockKind, BlockWriter, CutPolicy, Definitions, DescribeOwned, FileBlocks, ItemHash, KeyedItem, NearPolicy, OwnerId, PieceChain,
+    PieceTapes, RecordTrack,
 };
 use ww_tape_fs::FilePieces;
 use ww_tape_mux::TapeMux;
 
 use super::attachments::NamedParts;
 use super::hook::HookVerdict;
+use super::old_cuts::{self, OldCuts, PiecePolicy};
 use super::runs_to_remove::{ToRemove, Which};
 use super::{EntryTracks, Home, ProjectInner, RunHole, chain_options, entry_block};
 use crate::check::{Check, LostItemsRule, StateRefused, Undecided, UnsureState, Verdict, check_open};
@@ -186,8 +188,9 @@ impl ProjectInner {
         let unsure = self.lets_go(path, &runs, (unsure, lost))?;
         let bytes_before = file_len(path)?;
         let (entries, made) = self.compact_entries(&mut model, tracks, calls)?;
-        self.write_copy(path, Removed::new(&runs).attachments_but(&model.state.blobs), &entries)?;
-        self.compact_committed(model);
+        let newest = mux.watch().get().piece;
+        let tail = self.write_copy(path, Removed::new(&runs).attachments_but(&model.state.blobs), &entries)?;
+        self.compact_committed(model, (newest, tail));
         // the old writer writes only into the file no name reaches now
         drop(writer.take());
         *writer = Some(self.go_on_in_copy(path, tracks, &made)?);
@@ -285,18 +288,20 @@ impl ProjectInner {
     }
 
     /// Write the copy of project file `path` without what `removed` names, ended by the blocks `entries`, and rename
-    /// it over `path`: the compact's commit.
-    fn write_copy(&self, path: &Path, removed: Removed, entries: &[Vec<u8>]) -> Result<(), StoreError> {
+    /// it over `path`: the compact's commit. The seq [copy] tells.
+    fn write_copy(&self, path: &Path, removed: Removed, entries: &[Vec<u8>]) -> Result<Option<u64>, StoreError> {
         let part = crate::layout::compact_part(path);
         remove_part(path)?;
-        if let Err(e) = copy(&FileSystem, path, &part, (self.id.to_tape(), self.options.index), removed, entries) {
+        let policy = PiecePolicy::of(&self.options);
+        let copied = copy(&FileSystem::shared(), path, &part, (self.id.to_tape(), policy), removed, entries);
+        let tail = copied.inspect_err(|_| {
             // the part file is never the project: a failed copy leaves the old file as it was, and a part file this
             // removal leaves is removed by the next open
             drop(std::fs::remove_file(&part));
-            return Err(e);
-        }
+        })?;
         sync_parent(&part)?;
-        std::fs::rename(&part, path).map_err(io("renaming a compact's copy over the project file", path))
+        std::fs::rename(&part, path).map_err(io("renaming a compact's copy over the project file", path))?;
+        Ok(tail)
     }
 
     /// The writer of the compacted file at `path`, its entry tracks those of the old one, `tracks`.
@@ -331,10 +336,11 @@ impl ProjectInner {
     }
 
     /// The compact is committed, its copy renamed over the project file: the file holds its entry, and so does the
-    /// model from here on, whatever fails after.
-    fn compact_committed(&self, model: ProjectModel) {
+    /// model from here on, whatever fails after. `newest` was its newest piece, and `tail` is where an opening starts now.
+    fn compact_committed(&self, model: ProjectModel, (newest, tail): (u64, Option<u64>)) {
         let mut w = self.lock();
         w.model = model;
+        w.tail = w.tail.after_copy(newest, tail);
         (w.opened, w.wrote) = (true, true);
         // the new writer defines a run's facts track again at its next entry, under the same number
         w.facts.clear();
@@ -430,7 +436,7 @@ impl ProjectInner {
         };
         mux.flush().map_err(StoreError::Mux)?;
         mux.sync().map_err(StoreError::Mux)?;
-        copy_without(&FileSystem, path, to, self.id, self.options.index, left)
+        copy_without(&FileSystem::shared(), path, to, (self.id, PiecePolicy::of(&self.options)), left)
     }
 
     /// Ask the host's hook of `call`, made by `actor`, against the state of `model`: a veto, or an adjust that changes the call
@@ -532,57 +538,89 @@ pub(crate) fn remove_stream_files(files: &Path, runs: &[RunId], forget: impl Fn(
     Ok(gone)
 }
 
-/// Copy the project file of `project` at `from` of `files` into a new file at `to` without the blocks of runs `left`: every entry
+/// Copy the project file of `project` at `from` of `files`, its pieces as `policy` says, into a new file at `to` without the blocks of runs `left`: every entry
 /// kept, the facts of the runs left among them ([Store::self_contain](crate::Store::self_contain)).
 pub(crate) fn copy_without(
-    files: &dyn StoreFiles,
+    files: &Arc<dyn StoreFiles>,
     from: &Path,
     to: &Path,
-    project: ProjectId,
-    index: ww_tape::IndexPolicy,
+    (project, policy): (ProjectId, PiecePolicy),
     left: &[RunId],
 ) -> Result<(), StoreError> {
-    copy(files, from, to, (project.to_tape(), index), Removed::new(left), &[])?;
+    copy(files, from, to, (project.to_tape(), policy), Removed::new(left), &[])?;
     sync_parent(to)
 }
 
 /// Copy the project file at `from` of `files` into a new chain at `to` without the blocks of the runs `removed` names, then
-/// `entries`; closed and synced. `owner` and `index` are the project's.
+/// `entries`; closed and synced. `owner` and `policy` are the project's. The seq of its newest piece where an opening
+/// starts from that, as from the old file's.
 fn copy(
-    files: &dyn StoreFiles,
+    files: &Arc<dyn StoreFiles>,
     from: &Path,
     to: &Path,
-    (owner, index): (OwnerId, ww_tape::IndexPolicy),
+    (owner, policy): (OwnerId, PiecePolicy),
     mut removed: Removed,
     entries: &[Vec<u8>],
-) -> Result<(), StoreError> {
+) -> Result<Option<u64>, StoreError> {
+    let cuts = OldCuts::read(files, from, policy)?;
     let file = files.reader(from).map_err(io("opening the project file to compact it", from))?;
     let mut blocks = FileBlocks::new(file);
-    // cut where the old file was cut, nowhere else
-    let cut = CutPolicy { bytes: exact_units::Bytes::new(0), ..CutPolicy::default() };
-    let mut chain = PieceChain::create_on(FilePieces::file(to), owner, 0, &[], chain_options(PieceTapes::One, cut, index))?;
+    // cut by the old cuts kept, never by the chain itself: the slots held back go into the piece first
+    let never = CutPolicy { bytes: exact_units::Bytes::new(0), ..CutPolicy::default() };
+    // no checkpoints: they shorten the scan after a crash, and the copy takes the file's place only once it is closed
+    let index = ww_tape::IndexPolicy {
+        bytes: exact_units::Bytes::new(0),
+        interval: None,
+        ..policy.index
+    };
+    let mut options = chain_options(PieceTapes::One, never, index);
+    let mut copies = Copies::new(options.writer.near);
+    options.writer.near = copies.of_head(cuts.has_copies(cuts.first()));
+    let mut chain = PieceChain::create_on(FilePieces::file(to), owner, 0, &[], options)?;
     let mut defs = Definitions::new();
-    let (mut heads, mut buf) = (0_u64, Vec::new());
+    let (mut heads, mut buf, mut tail) = (0_u64, Vec::new(), None);
     let mut slots = SlotPuts::default();
+    // whether the next block is of the carry of an old piece joined with the one before
+    let mut carried = false;
     while let Some(block) = blocks.next_block() {
         let block = block.map_err(StoreError::read)?;
         match block.kind {
             BlockKind::PieceHead => {
                 heads += 1;
-                if heads > 1 && chain.writer()?.data_bytes() > 0 {
+                let seq = old_cuts::seq_of(&block);
+                let w = chain.writer()?;
+                let piece = old_cuts::Piece {
+                    bytes: w.data_bytes(),
+                    chunks: w.chunks(),
+                    entries: old_cuts::Entries {
+                        state: (w.state_entries() + slots.len()) as u64,
+                        waiting: (w.pending_entries() + slots.len()) as u64,
+                    },
+                };
+                let is_cut = heads > 1 && (piece.bytes > 0 || slots.len() > 0) && cuts.keeps(seq, &piece);
+                carried = !is_cut && block.flags & ww_tape::FLAG_WITH_NEXT != 0;
+                if is_cut {
                     slots.write(&mut chain, &mut defs)?;
-                    chain.cut_now(&defs)?;
                 }
+                // the piece's own definitions among those held, all where they can't be told
+                let own = cuts.carried(seq, &defs)?.unwrap_or_else(|| defs.clone());
+                if is_cut {
+                    chain.writer()?.set_near_policy(copies.of_head(cuts.has_copies(seq)));
+                    chain.cut_now(&own)?;
+                }
+                copies.piece(own);
+                tail = seq.filter(|seq| cuts.is_tail(*seq)).map(|_| chain.seq());
             }
             // the writer's own: a piece's index, close, tail and append head, a close's summary; parity is never written
             BlockKind::Index | BlockKind::Close | BlockKind::Tail | BlockKind::AppendHead | BlockKind::CloseSummary | BlockKind::Parity => {
             }
             _ => {
                 if let Some(kept) = removed.kept(&block, &mut buf)?
-                    && !slots.held(&block, &defs, &kept)?
+                    && !slots.held(&block, &defs, &kept, carried)?
                 {
-                    relay(&mut chain, &mut defs, kept)?;
+                    copies.relay(&mut chain, &mut defs, kept, carried)?;
                 }
+                carried = carried && block.flags & ww_tape::FLAG_WITH_NEXT != 0;
             }
         }
     }
@@ -593,7 +631,7 @@ fn copy(
         chain.write_block(&defs, &entry)?;
     }
     chain.close()?;
-    Ok(())
+    Ok(tail)
 }
 
 /// Write the copied block `block` as the next of `chain`.
@@ -603,13 +641,16 @@ fn relay(chain: &mut PieceChain<FilePieces>, defs: &mut Definitions, mut block: 
     Ok(())
 }
 
+/// The keys a block puts (true) or deletes, in order.
+type Puts = Vec<(Vec<u8>, bool)>;
+
 /// The puts of the project's slots ([super::state]) a copy holds back until its next cut or its end: of each slot only
 /// the newest is written there. A project's history puts each slot many times, and every open pays for each put in the
 /// piece, while the state at a cut and at the end is all an open starts from.
 #[derive(Default)]
 struct SlotPuts {
-    /// The blocks held in file order, each with the keys it puts or deletes
-    blocks: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
+    /// The blocks held in file order, each with the keys it puts (true) or deletes
+    blocks: Vec<(Vec<u8>, Puts)>,
     /// Of each key put or deleted in them, the newest block's place in the list and whether it puts the key
     newest: BTreeMap<Vec<u8>, (usize, bool)>,
     /// The keys live in the copy as written so far
@@ -617,46 +658,158 @@ struct SlotPuts {
 }
 
 impl SlotPuts {
-    /// Hold `kept`, the bytes of `block` to copy, when it puts slots alone; false for any other block.
-    fn held(&mut self, block: &Block<'_>, defs: &Definitions, kept: &[u8]) -> Result<bool, StoreError> {
-        // blocks that belong together are copied as they are
-        let alone = block.flags & (ww_tape::FLAG_WITH_NEXT | ww_tape::FLAG_GROUP) == 0;
-        if block.kind != BlockKind::KeyedPuts || !alone {
+    /// The slots with a put held back.
+    fn len(&self) -> usize {
+        self.newest.len()
+    }
+
+    /// Hold `kept`, the bytes of `block` to copy, when it puts slots alone; false for any other block, which is to be written
+    /// now. `carried`: the block is of what an old piece carried, puts of its writer's own that no group holds together.
+    fn held(&mut self, block: &Block<'_>, defs: &Definitions, kept: &[u8], carried: bool) -> Result<bool, StoreError> {
+        if block.kind != BlockKind::KeyedPuts {
             return Ok(false);
         }
-        let mut puts = Vec::new();
+        // blocks that belong together are copied as they are
+        let bound = if carried {
+            ww_tape::FLAG_GROUP
+        } else {
+            ww_tape::FLAG_WITH_NEXT | ww_tape::FLAG_GROUP
+        };
+        let mut alone = block.flags & bound == 0;
+        let mut puts = Puts::new();
         for record in block.records() {
             let record = record.map_err(StoreError::Block)?;
-            let RecordTrack::Data(track) = record.track else { return Ok(false) };
-            if defs.track_identity(track).is_none_or(|(id, _)| id.get() != super::state::state_id().0) {
-                return Ok(false);
+            let slots = match record.track {
+                RecordTrack::Data(track) => defs.track_identity(track).is_some_and(|(id, _)| id.get() == super::state::state_id().0),
+                RecordTrack::Definitions => false,
+            };
+            match KeyedItem::read(record.item) {
+                Ok(put) if slots => puts.push((put.key.to_vec(), put.value.is_some())),
+                _ => alone = false,
             }
-            let Ok(put) = KeyedItem::read(record.item) else { return Ok(false) };
-            puts.push((put.key.to_vec(), put.value.is_some()));
+        }
+        if !alone {
+            // written now, so a put held back is older than it
+            for (key, live) in puts {
+                self.newest.remove(&key);
+                self.written(key, live);
+            }
+            return Ok(false);
         }
         let at = self.blocks.len();
-        self.blocks.push((kept.to_vec(), puts.iter().map(|(k, _)| k.clone()).collect()));
+        self.blocks.push((kept.to_vec(), puts.clone()));
         self.newest.extend(puts.into_iter().map(|(k, live)| (k, (at, live))));
         Ok(true)
     }
 
-    /// Write the blocks held that hold a slot's newest put into `chain`, in their order. A slot deleted that the copy
-    /// never put is left out.
+    /// Slot `key` is put (`live`) or deleted in the copy.
+    fn written(&mut self, key: Vec<u8>, live: bool) {
+        if live {
+            self.live.insert(key);
+        } else {
+            self.live.remove(&key);
+        }
+    }
+
+    /// Write the blocks held that hold a slot's newest put into `chain`, in their order.
     fn write(&mut self, chain: &mut PieceChain<FilePieces>, defs: &mut Definitions) -> Result<(), StoreError> {
+        for block in self.due() {
+            relay(chain, defs, block)?;
+        }
+        Ok(())
+    }
+
+    /// The blocks held that [Self::write] writes, none held after. A slot deleted that the copy never put is left out. A block
+    /// is written whole: with the newest put of one slot goes an older one of another, whose deletion is then due.
+    fn due(&mut self) -> Vec<Vec<u8>> {
         let newest = std::mem::take(&mut self.newest);
+        let mut due = Vec::new();
         for (at, (block, keys)) in std::mem::take(&mut self.blocks).into_iter().enumerate() {
-            let due = |k: &Vec<u8>| newest.get(k).is_some_and(|&(by, live)| by == at && (live || self.live.contains(k)));
-            if keys.iter().any(due) {
-                relay(chain, defs, block)?;
+            let is_due = |(k, _): &(Vec<u8>, bool)| newest.get(k).is_some_and(|&(by, live)| by == at && (live || self.live.contains(k)));
+            if keys.iter().any(is_due) {
+                for (key, live) in keys {
+                    self.written(key, live);
+                }
+                due.push(block);
             }
         }
-        for (key, (_, live)) in newest {
-            if live {
-                self.live.insert(key);
-            } else {
-                self.live.remove(&key);
-            }
+        due
+    }
+}
+
+/// How the copy keeps what a file holds more than once against damage around one place.
+///
+/// A writer makes such copies of each definition itself, in every piece. A piece of a project written in memory has none, so
+/// the copy would grow by them: its writer makes none, and an old file's record of what the copy's piece holds already is kept
+/// where half the usual spacing asks for a copy: what was removed or held back no longer lies between them. So a definition is
+/// never in the copy more often than in the old file.
+struct Copies {
+    /// How the copy's writer spaces copies when the old file has one, and the same without any
+    spaced: NearPolicy,
+    none: NearPolicy,
+    /// The definitions of the old piece being read, those before it that it never had left out: a writer copies any it is
+    /// given
+    own: Definitions,
+    /// The records of definitions and state this old piece had so far
+    seen: BTreeSet<ItemHash>,
+}
+
+impl Copies {
+    /// For a copy of a file whose writer's policy is `usual`.
+    fn new(usual: NearPolicy) -> Self {
+        let half = |b: exact_units::Bytes<u64>| exact_units::Bytes::new(b.get() / 2);
+        let spaced = NearPolicy {
+            copy_first: half(usual.copy_first),
+            copy_spacing: half(usual.copy_spacing),
+            ..usual
+        };
+        let never = exact_units::Bytes::new(u64::MAX);
+        let none = NearPolicy { copy_first: never, copy_spacing: never, ..usual };
+        Self { spaced, none, own: Definitions::new(), seen: BTreeSet::new() }
+    }
+
+    /// The policy to start a piece with, where the old one has copies of its layout: the layout and the producer are the
+    /// writer's own, their copies spaced by the policy it starts with.
+    fn of_head(&self, has_copies: bool) -> NearPolicy {
+        if has_copies { self.spaced } else { self.none }
+    }
+
+    /// An old piece starts, `own` its definitions held so far.
+    fn piece(&mut self, own: Definitions) {
+        self.own = own;
+        self.seen.clear();
+    }
+
+    /// Write the copied block `kept` as the next of `chain`; `carried`: it is of what an old piece joined with the one before
+    /// carried.
+    fn relay(
+        &mut self,
+        chain: &mut PieceChain<FilePieces>,
+        defs: &mut Definitions,
+        kept: Vec<u8>,
+        carried: bool,
+    ) -> Result<(), StoreError> {
+        let block = Block::read(&kept).map_err(StoreError::Block)?;
+        if !block.is_repeat() || block.kind == BlockKind::KeyedPuts {
+            relay(chain, defs, kept)?;
+            chain.writer()?.set_near_policy(self.none);
+            return Ok(());
         }
+        let mut buf = Vec::new();
+        let plain = block.decode(&mut buf).map_err(StoreError::Block)?;
+        let mut again = carried;
+        for record in plain.records() {
+            again |= !self.seen.insert(ItemHash::of(record.map_err(StoreError::Block)?.item));
+        }
+        if !again || block.flags & ww_tape::FLAG_GROUP != 0 {
+            self.own.take_block(&plain).map_err(StoreError::Describe)?;
+            relay(chain, defs, kept)?;
+        } else {
+            defs.take_block(&plain).map_err(StoreError::Describe)?;
+            chain.writer()?.set_near_policy(self.spaced);
+            relay(chain, &mut self.own, kept)?;
+        }
+        chain.writer()?.set_near_policy(self.none);
         Ok(())
     }
 }
@@ -798,5 +951,89 @@ impl Removed {
             // a record this build doesn't read is no removed run's it can tell
             Ok(_) | Err(_) => true,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::unit_projects::project_at;
+
+    /// A block of the copied file that makes `puts` of keys and values on the state track, as `model` put its slots, with `flags`
+    /// beside its own.
+    fn put(model: &[u8], flags: u16, puts: &[(&[u8], Option<&[u8]>)]) -> Vec<u8> {
+        let model = Block::read(model).expect("a block");
+        let clocks: Vec<_> = model.clocks().collect();
+        let record = model.records().next().expect("a put").expect("a record");
+        let (RecordTrack::Data(track), Some(at)) = (record.track, record.at) else {
+            panic!("a slot is put on a track, at a time");
+        };
+        let mut out = vec![0; BLOCK_BYTES_MAX];
+        let mut b = BlockWriter::new(&mut out, model.kind, ww_tape::BlockId::new(model.session, model.seq), &clocks).expect("a block");
+        for &(key, value) in puts {
+            let mut item = Vec::new();
+            KeyedItem { key, value }.encode_into(&mut item).expect("a short key");
+            b.push(track, at, &[&item]).expect("room");
+        }
+        b.set_flags(ww_tape::FLAG_REPEAT | flags);
+        let len = b.finish();
+        out.truncate(len);
+        out
+    }
+
+    /// The definitions of a new project's file, and a block of it that puts slots.
+    fn project_file() -> (Definitions, Vec<u8>) {
+        let root = tempfile::tempdir().expect("scratch");
+        let (path, project) = project_at(root.path());
+        project.close().expect("close");
+        let mut blocks = FileBlocks::new(std::fs::File::open(&path).expect("the file"));
+        let (mut defs, mut buf, mut model) = (Definitions::new(), Vec::new(), None);
+        while let Some(block) = blocks.next_block() {
+            let block = block.expect("a block");
+            if block.kind == BlockKind::KeyedPuts {
+                model = Some(block.bytes().to_vec());
+            } else if block.is_repeat() {
+                defs.take_block(&block.decode(&mut buf).expect("a body")).expect("definitions");
+            }
+        }
+        (defs, model.expect("the project puts its slots"))
+    }
+
+    /// Whether `slots` holds `block` back.
+    fn held(slots: &mut SlotPuts, defs: &Definitions, block: &[u8], carried: bool) -> bool {
+        slots.held(&Block::read(block).expect("a block"), defs, block, carried).expect("read")
+    }
+
+    /// A put that belongs with the block after it is copied at once: an older put of the slot held back is not written after it, and
+    /// a later removal of the slot is kept.
+    #[test]
+    fn a_put_copied_at_once_drops_the_older_one_held_back() {
+        let (defs, model) = project_file();
+        let mut slots = SlotPuts::default();
+        let mut take = |flags, value| {
+            let held = held(&mut slots, &defs, &put(&model, flags, &[(b"slot", value)]), false);
+            (held, slots.len(), slots.live.contains(b"slot".as_slice()))
+        };
+        assert_eq!(take(0, Some(b"1")), (true, 1, false));
+        assert_eq!(take(ww_tape::FLAG_WITH_NEXT, Some(b"2")), (false, 0, true));
+        assert_eq!(take(0, None), (true, 1, true), "a removal of a slot the copy put is due");
+        assert_eq!(take(ww_tape::FLAG_WITH_NEXT, None), (false, 0, false));
+    }
+
+    /// What an old piece carried puts many slots in a block. One of them removed later stays removed, though the block is written
+    /// for another.
+    #[test]
+    fn a_slot_removed_after_a_carried_block_stays_removed() {
+        let (defs, model) = project_file();
+        let both = put(&model, 0, &[(b"removed", Some(b"1")), (b"stays", Some(b"1"))]);
+        let removal = put(&model, 0, &[(b"removed", None)]);
+        let never_put = put(&model, 0, &[(b"never put", None)]);
+        let mut slots = SlotPuts::default();
+        for (block, carried) in [(&both, true), (&removal, false), (&never_put, false)] {
+            assert!(held(&mut slots, &defs, block, carried));
+        }
+        assert_eq!(slots.due(), [both, removal]);
+        assert_eq!(slots.live, BTreeSet::from([b"stays".to_vec()]));
+        assert_eq!((slots.len(), slots.due().len()), (0, 0));
     }
 }

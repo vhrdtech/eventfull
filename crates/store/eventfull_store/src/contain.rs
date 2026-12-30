@@ -19,6 +19,8 @@ use crate::check::Undecided;
 use crate::error::{Refused, StoreError, io};
 use crate::files::{FileSystem, StoreFiles};
 use crate::layout::{files_dir, parse_run_name, ref_file};
+use crate::project::ProjectOptions;
+use crate::project::old_cuts::PiecePolicy;
 use crate::read::{ReadMode, RunReader};
 use crate::references::{MissingReferences, ReferenceError, ReferenceInfo};
 use crate::store::{Follow, Store, StoreOptions};
@@ -62,7 +64,7 @@ impl Store {
             }
             runs.extend(before.unwrap_or_default());
             let source = self.source_of_copy(project, &refs)?;
-            lay_copy(&source, project, &runs, &ref_file(&files, project), self.inner.options.project.index)?;
+            lay_copy(&source, project, &runs, &ref_file(&files, project), &self.inner.options.project)?;
             self.absorb(project, &runs)?;
             out.copied.insert(project, runs);
         }
@@ -116,7 +118,7 @@ impl Store {
                 same_project(&source, &at, project, &runs)?;
                 out.found.insert(project, at);
             } else {
-                lay_copy(&source, project, &runs, &ref_file(&files_dir(to), project), options.project.index)?;
+                lay_copy(&source, project, &runs, &ref_file(&files_dir(to), project), &options.project)?;
                 target.absorb(project, &runs)?;
                 out.copied.insert(project, runs);
             }
@@ -145,10 +147,10 @@ impl Store {
     pub fn copy_runs(&self, project: ProjectId, runs: &BTreeSet<RunId>, to: &Path) -> Result<(), StoreError> {
         let _hushed = self.inner.marks().hush();
         if project == self.project().id() {
-            return lay_copy(self, project, runs, to, self.inner.options.project.index);
+            return lay_copy(self, project, runs, to, &self.inner.options.project);
         }
         let source = self.source_of_copy(project, &self.references())?;
-        lay_copy(&source, project, runs, to, self.inner.options.project.index)
+        lay_copy(&source, project, runs, to, &self.inner.options.project)
     }
 
     /// The path of this project's file, refused for a memory project, one in piece files or one open to read.
@@ -230,13 +232,7 @@ fn refuse_missing(refs: &[ReferenceInfo]) -> Result<(), StoreError> {
 
 /// Lay the copy of project `project`, read from `source`, holding `runs`, at `place`: staged beside it, checked, then
 /// renamed over the one there. A source that writes `project` holds its writer while the copy is read.
-fn lay_copy(
-    source: &Store,
-    project: ProjectId,
-    runs: &BTreeSet<RunId>,
-    place: &Path,
-    index: ww_tape::IndexPolicy,
-) -> Result<(), StoreError> {
+fn lay_copy(source: &Store, project: ProjectId, runs: &BTreeSet<RunId>, place: &Path, options: &ProjectOptions) -> Result<(), StoreError> {
     let from = source.project().inner().one_file("a copy of a referenced project")?;
     let files = source.files().through();
     let state = source.project().state();
@@ -261,7 +257,7 @@ fn lay_copy(
     if source.project().id() == project && !source.is_read_only() {
         source.project().inner().copy_without_to(&staged, &left)?;
     } else {
-        crate::project::compact::copy_without(&**files, from, &staged, project, index, &left)?;
+        crate::project::compact::copy_without(files, from, &staged, (project, PiecePolicy::of(options)), &left)?;
     }
     copy_stream_files(&**files, &files_dir(from), &files_dir(&staged), |run| runs.contains(&run))?;
     for run in runs {

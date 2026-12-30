@@ -115,6 +115,18 @@ pub(super) enum Tail {
     Never,
 }
 
+impl Tail {
+    /// How it stands once a copy of the file took its place, whose piece `tail` an opening starts from as it did from the old
+    /// file's newest one, `newest`; None where the copy joined that with others.
+    pub(super) fn after_copy(self, newest: u64, tail: Option<u64>) -> Self {
+        match (self, tail) {
+            (Self::Never, _) => Self::Never,
+            (Self::From { piece, place }, Some(tail)) if piece == newest => Self::From { piece: tail, place },
+            _ => Self::Whole,
+        }
+    }
+}
+
 /// What a gather would gain the next opening, as an open reads the file.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Gain {
@@ -233,7 +245,7 @@ impl InForce {
 
 /// The definitions `held` in units that are written whole, each after those it names: bundles and schemas, clocks with
 /// the maps from them and the clocks these lead to, tracks, typed items. What the writer puts itself is left out.
-fn units(mut held: BTreeMap<Slot, Vec<u8>>) -> Vec<Vec<Vec<u8>>> {
+pub(super) fn units(mut held: BTreeMap<Slot, Vec<u8>>) -> Vec<Vec<Vec<u8>>> {
     held.remove(&Slot::Producer);
     held.remove(&Slot::Layout);
     let is_item = |slot: &Slot| matches!(slot, Slot::Own { kind: DefinitionKind::Item, .. });
@@ -275,7 +287,7 @@ fn units(mut held: BTreeMap<Slot, Vec<u8>>) -> Vec<Vec<Vec<u8>>> {
 }
 
 /// `units` in blocks of [BLOCK_BYTES], a longer unit in one of its own.
-fn in_blocks(units: Vec<Vec<Vec<u8>>>) -> Vec<Vec<Vec<u8>>> {
+pub(super) fn in_blocks(units: Vec<Vec<Vec<u8>>>) -> Vec<Vec<Vec<u8>>> {
     let mut blocks: Vec<Vec<Vec<u8>>> = Vec::new();
     let mut bytes = 0_usize;
     for unit in units {

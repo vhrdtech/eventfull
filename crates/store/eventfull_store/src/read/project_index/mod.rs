@@ -64,9 +64,6 @@ pub const PROJECT_INDEXES_BYTES_MAX: usize = 64 << 20;
 /// About how many bytes a block of live log records takes beside its steps.
 const LOGGED_BLOCK_BYTES: usize = 32;
 
-/// Bytes of an index that lists the blocks since the one before, beside its rows, at most.
-const CHECKPOINT_AROUND_BYTES: u64 = 512;
-
 /// Indexes kept whatever their size: those of the projects open together.
 const PROJECT_INDEXES_KEPT: usize = 4;
 
@@ -787,16 +784,9 @@ impl Filed {
         let of_lists = lists.len().saturating_mul(ww_tape::index::LIST_LEN + ww_tape::index::STRETCH_LEN);
         let of_rows = rows.saturating_mul(ww_tape::index::ENTRY_LEN);
         let index = of_rows.saturating_add(of_lists).saturating_add(pages.saturating_mul(ww_tape::index::PAGE_LEN)) as u64;
-        // the copy lists its blocks once more as it goes, as this piece did, once it is long enough
         let span = info.end.saturating_sub(info.start);
-        let lists_on_the_way = span.checked_div(policy.bytes.get()).map_or(0, |n| n.saturating_mul(CHECKPOINT_AROUND_BYTES));
-        let on_the_way = if lists_on_the_way == 0 && policy.interval.is_none() {
-            0
-        } else {
-            lists_on_the_way.saturating_add(CHECKPOINT_AROUND_BYTES).saturating_add(of_rows as u64)
-        };
         let listed = blocks.values().fold(0, |sum: u64, len| sum.saturating_add(*len));
-        Ok(index.saturating_add(on_the_way).saturating_sub(span.saturating_sub(listed)))
+        Ok(index.saturating_sub(span.saturating_sub(listed)))
     }
 
     /// About how many bytes it holds: its definitions and its entries.

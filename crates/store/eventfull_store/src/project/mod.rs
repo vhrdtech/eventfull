@@ -2806,6 +2806,7 @@ mod together;
 pub use compact::COMPACT_ADJUSTED;
 pub(crate) mod memory;
 pub(crate) mod memory_tracks;
+pub(crate) mod old_cuts;
 mod pieces;
 pub(crate) mod state;
 pub use memory_tracks::MEMORY_TRACKS_BYTES_DEFAULT;

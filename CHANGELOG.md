@@ -559,7 +559,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
-- An undo or a redo that needs a run a compact removed is stepped over and named in `stepped_over`; it held up older steps (CORE-262).
+- A compact joins the small pieces of a file that began in memory and never makes a file larger (CORE-208).
+- An undo or redo that needs a removed run is stepped over, named in `stepped_over`; it blocked older steps (CORE-262).
 - The scenarios window marks passed and failed steps with signs its fonts have, not with boxes (SCN-2).
 - A module whose link the client let go is always told as `LinkLost`, never as ended by itself (MOD-28).
 - `Timeline::settled` is false while runs are still being opened: their lanes are to come (CORE-250).

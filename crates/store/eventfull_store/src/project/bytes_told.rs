@@ -4,8 +4,9 @@
 //! from the lengths of the runs' stream files and from the project file's index: no block of data is read.
 //!
 //! The bytes of the project file are a lower bound. The copy also lets go of what no index row names one by one: the runs'
-//! definitions in blocks shared with others, the rows and older indexes of the runs' blocks, slots put again. What the copy
-//! writes anew is taken off: its entries, the slots they change, and the index of a last piece that has none yet.
+//! definitions in blocks shared with others, the rows and older indexes of the runs' blocks, slots put again, and what the old
+//! pieces it joins repeat ([super::old_cuts]). What the copy writes anew is taken off: its entries, the slots they change, and
+//! the index of a last piece that has none yet.
 
 use std::collections::BTreeSet;
 

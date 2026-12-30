@@ -108,8 +108,8 @@ impl Store {
     /// it as it was, or hidden and removed. A run named twice counts once. With no run named nothing is done: nothing is
     /// written, and no attachment let go.
     ///
-    /// A run's late items lie in its backfill run ([RunWriter::backfill](crate::RunWriter::backfill)), which a timeline reads through that run alone. The two
-    /// are named together: one without the other is refused, so that no bytes stay behind unseen.
+    /// A run's late items lie in its backfill run, which a timeline reads through that run alone. The two are named
+    /// together: one without the other is refused, so that no bytes stay behind unseen.
     ///
     /// An undo or a redo that needs a removed run is stepped over from then on
     /// ([ProjectModel::undo_step](eventfull_core::ProjectModel::undo_step)).
@@ -131,8 +131,8 @@ impl Store {
     /// The bytes of stream files are exact. Those of the project file are a lower bound from its index, no block of data
     /// read: the chunks of the runs, the summaries over them and the attachments let go, less what the compact writes: its
     /// entries, the slots they change and the index of a last piece not closed yet. Not counted is what the index doesn't
-    /// list by run: definitions in blocks that other runs share, index rows, and slots of the state put more than once, of
-    /// which the copy keeps the newest. A run with little data beside its definitions may be told to free nothing in the
+    /// list by run: definitions in blocks that other runs share, index rows, slots of the state put more than once, of
+    /// which the copy keeps the newest, and what small pieces repeat, which the copy joins. A run with little data beside its definitions may be told to free nothing in the
     /// project file.
     ///
     /// # Errors

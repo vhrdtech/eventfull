@@ -1346,12 +1346,21 @@ checked against the code on 3 Dec 2026.
       the whole state at a `Create` or a `Reference`.
   - Where: `eventfull_core/src/model.rs`, `stretches.rs`, `refs.rs`.
   - Tested: `eventfull_core/tests/it/{model,kept_clocks}.rs`, `eventfull_core/src/stretches.rs`.
-- 🐛 **CORE-208 compact-carries-every-definition**
-  - A compact grows a file of several pieces once per piece boundary: 4.75 to 5.45 MB on one with 2000 track
-    definitions, 4 KB on each compact after. No call or item is lost.
-  - Cause: `copy` in `eventfull_store/src/project/compact.rs` cuts with every definition seen, the closed runs' too,
-    where the old piece carried 10. Then it relays the slots the old piece carried, after the ones the cut wrote.
-  - Open: ww_tape cuts a piece with a caller's choice of definitions, and leaves the slots to the relay. No ignored test.
+- ✅ **CORE-208 compact-carries-every-definition**
+  - A compact grew a file of several pieces at each piece boundary: the copy was cut wherever the old file was, and each cut
+    repeated every definition. A file that began in memory has such a cut every few megabytes, and a compact could free less
+    than it wrote.
+  - The copy joins the pieces, and so do a self-contain, a transfer and `Store::copy_runs`. It keeps a cut where its piece has
+    the size of `ProjectOptions::cut`, where the next piece may not fit or their index would need a checkpoint (some 9 000
+    blocks), and before the newest piece where an opening starts from it (CORE-248). The piece after a cut carries the definitions the old one held, no more.
+  - Copies of a definition against damage stay as the old file has them, none is added. Checkpoints of the index are not
+    written: they shorten the scan after a crash, and the copy is closed before it is renamed. A closed file whose index is
+    damaged is scanned whole.
+  - Nothing else needs an old cut: entries are told by place and items by number, and labels and trims are of piece files.
+  - 33.5 MB of noise that stays, cut at 1 MiB in memory, a run of 2^20 samples removed: 47.7 to 46.9 MB before, 47.7 to
+    40.5 MB now.
+  - Where: `eventfull_store/src/project/old_cuts.rs`, `project/compact.rs` (`copy`, `SlotPuts`, `Copies`).
+  - Tested: `eventfull_store/tests/it/joined_pieces.rs`, `src/project/compact.rs`.
 - ✅ **CORE-209 run-open-own-part**
   - Opening a run of a project file walks its own definitions, index entries and pages, however many runs the file holds.
   - A run of 16 tracks: 54 entries at 80 runs and at 640, about 80 µs; before, 95 µs and 270 µs.
@@ -1381,8 +1390,8 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_core/tests/it/wire.rs`; `eventfull_field/src/field/tests.rs`; `eventfull_view/src/decode/lacking/tests.rs`;
     two revisions of one crate in `eventfull_datagen/src/bundled.rs`, `revised.rs`.
 - ✅ **CORE-212 open-past-history**
-  - A compact keeps, of the puts of a slot of the project's state, each piece's newest: a run removed cost an open some 18
-    puts for good. A file compacted by an earlier version gets this at its next compact.
+  - A compact keeps, of the puts of a slot of the project's state, the newest of each piece it writes: a run removed
+    cost an open some 18 puts for good. A file compacted by an earlier version gets this at its next compact.
   - A closed run takes no shared definition while a project opens to read (`RunFollow::settle`), and every reader of a
     file shares one copy of each API bundle.
   - Bench (`eventfull_benchmarks history`, release, busy PC): 1600 runs removed and compacted: state read 277 to 121 ms,
