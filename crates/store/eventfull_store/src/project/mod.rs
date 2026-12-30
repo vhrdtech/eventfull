@@ -1054,7 +1054,7 @@ impl ProjectInner {
         );
         if torn_piece::is_torn(&resumed) {
             // before anything is written
-            torn_piece::hold_definitions(&mux, &resumed, None, &*open.get(&newest_piece_file(path)?)?);
+            torn_piece::hold_definitions(&mux, &resumed, &*open.get(&newest_piece_file(path)?)?);
         }
         let read = whole(read_entries(path, base, resolver.as_deref(), ReadFor::Writing, &open)?)?;
         drop(held);

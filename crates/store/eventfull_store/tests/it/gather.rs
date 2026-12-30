@@ -96,11 +96,6 @@ impl Counted {
         self.counts.lock().expect("no test thread panicked").clone()
     }
 
-    /// The bytes the reads so far took, a byte read twice counted twice.
-    pub fn bytes(&self) -> u64 {
-        self.reads.lock().expect("no test thread panicked").iter().map(|(_, len)| len).sum()
-    }
-
     /// Whether a read so far took the byte at `at`.
     pub fn has_read(&self, at: u64) -> bool {
         self.times_read(at) > 0

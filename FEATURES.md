@@ -1239,8 +1239,7 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_store/tests/it/catalogue.rs`, `eventfull_timeline/tests/ui/widget.rs`.
 - 🐛 **CORE-202 memory-close-last-summaries**
   - A run closed in a project in memory leaves its last samples without summaries at every level (199 276 samples in
-    chunks of 1 MiB: the last 620 with blocks of 2 KiB, 2 668 with those of 16), where a project file's covers them all. A
-    zoomed-out read takes them raw.
+    chunks of 1 MiB: the last 620), where a project file's covers them all. A zoomed-out read takes them raw.
   - Where: not found yet; a memory project's close of a series track (`eventfull_store/src/project/`).
   - Tested: ignored `tests/it/live_series.rs` `a_closed_run_in_memory_s_summaries_cover_its_last_samples`.
 
@@ -1931,19 +1930,6 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/project/spill.rs` (`Copying`), `piece_place.rs`, `sources.rs` (`follow_spill`).
   - Tested: `tests/it/spill_full_disk.rs` against twins that met no full disk; `src/spill.rs` (a second spill, a run written
     meanwhile).
-- ✅ **CORE-272 import-memory-grows**
-  - A project file is one piece as a rule, and its writer holds an index entry per block until the piece ends. Summary blocks
-    of 2 KiB made 280 000 entries for 1 GiB of samples: an import of 2 GiB of sound held 599 MB at its peak.
-  - Summary blocks of series in the project file and in memory now hold up to 16 KiB (`PROJECT_SUMMARY_BLOCK_BYTES_MAX`): 59, 69
-    and 83 MB at 256, 1024 and 2048 MiB. `RunOptions::summary_block_bytes` lowers it. A stream file keeps 64 KiB (TL-98).
-  - Grids keep 2 KiB and events tracks 4. A tree's last block waits for the end of its piece, and a reader folds that stretch
-    for series only (TL-290). At 16 KiB a whole view of a closed run of 900 000 items read 7.5 MB, not 0.9, until the next cut.
-  - Why not 64 KiB: it holds 20 MB less at 2 GiB, but a first look at an eighth of a run reads 77 KB instead of 32, and one at the
-    whole of a run being written 591 KB instead of 181. With 16 KiB each reads about what it did.
-  - Files with small blocks are read as before. A run in a piece that a crash left goes on in the size of the blocks it holds until
-    the next cut, so no sample is summarised twice.
-  - Where: `eventfull_store/src/write.rs` (`summary_blocks`), `project/run.rs`, `project/torn_piece.rs`; ww_tape's MUX-8.
-  - Tested: `tests/it/summary_sizes.rs`.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

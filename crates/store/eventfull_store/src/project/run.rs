@@ -11,7 +11,6 @@ use std::sync::Arc;
 
 use eventfull_core::{CallOwned, RunId, TrackId, TracksOwned};
 use eventfull_time::Clock;
-use exact_units::Bytes;
 use shrink_wrap::prelude::*;
 use ww_tape::{
     ChunkHead, ClockDefOwned, ClockNum, ClockSpec, ColumnSpec, Describe, ItemNum, OwnerId, Sample, SeriesGrid, TrackDefOwned, TrackNum,
@@ -33,9 +32,6 @@ pub(crate) struct ProjectRun {
     project: Arc<ProjectInner>,
     run: RunId,
     owner: OwnerId,
-    /// The most bytes of a summary block of the run's series, not of its grids
-    /// ([RunOptions::summary_block_bytes](crate::RunOptions))
-    summary_blocks: Bytes<u32>,
     /// The mux's number of each clock, by the run's own number
     clocks: BTreeMap<u32, ClockNum>,
     /// The mux's number of the clock without an owner that a track of an older build's run stays on, by the run's own
@@ -126,7 +122,7 @@ impl ProjectRun {
     /// ([ProjectInner::begin]). Readers in the process see it through `live`.
     pub(crate) fn begin<'b>(
         project: Arc<ProjectInner>,
-        (run, summary_blocks): (RunId, Bytes<u32>),
+        run: RunId,
         (bundles, items): (impl Iterator<Item = &'b [u8]>, &[Vec<u8>]),
         live: &Arc<LiveRun>,
     ) -> Result<Self, StoreError> {
@@ -135,7 +131,6 @@ impl ProjectRun {
         let mut r = Self {
             home,
             owner: run.to_tape(),
-            summary_blocks,
             records,
             project,
             run,
@@ -165,7 +160,7 @@ impl ProjectRun {
     /// written first when given, its describe items (`items`) put again as at [Self::begin].
     pub(crate) fn resume<'b>(
         project: Arc<ProjectInner>,
-        (run, summary_blocks, live): (RunId, Bytes<u32>, &Arc<LiveRun>),
+        (run, live): (RunId, &Arc<LiveRun>),
         (entry, bundles): (Option<CallOwned>, impl Iterator<Item = &'b [u8]>),
         items: &[Vec<u8>],
     ) -> Result<Self, StoreError> {
@@ -174,7 +169,6 @@ impl ProjectRun {
         let mut r = Self {
             home: home_of(&project, live),
             owner: run.to_tape(),
-            summary_blocks,
             records,
             project,
             run,
@@ -428,12 +422,7 @@ impl ProjectRun {
     /// Define track `def` in the mux, its definition not put into the file yet.
     fn define_only(&self, def: &TrackDefOwned) -> Result<TrackNum, StoreError> {
         let clock = LogOut::clock(self, def.number.get(), def.clock.get())?;
-        let mux = self.project.mux()?;
-        let number = super::stream_tracks::define_owned(&mux, def, clock, self.owner)?;
-        if matches!(&def.kind, ww_tape::TrackKindOwned::Series(s) if s.axes.is_empty()) {
-            mux.set_summary_block_bytes(number, self.summary_blocks).map_err(StoreError::Mux)?;
-        }
-        Ok(number)
+        super::stream_tracks::define_owned(&*self.project.mux()?, def, clock, self.owner)
     }
 
     /// Define state track `def`, kept by the store for the run ([Self::define_unnumbered]), and its handle.

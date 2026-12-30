@@ -99,19 +99,6 @@ pub const REPLACED_MAPS_BYTES_MAX_DEFAULT: u64 = 16 << 20;
 /// That is about 260 nodes of a three-channel series with every statistic. A run being written has up to a block's
 /// nodes of each level not in a block yet, read from the level below: larger blocks make that tail longer.
 pub const SUMMARY_BLOCK_BYTES_DEFAULT: u32 = 64 << 10;
-/// Most bytes of a summary block of a series in the project file or in memory, not of a grid, whatever [RunOptions::summary_block_bytes]
-/// says: 16 KiB.
-///
-/// A project file is one piece as a rule, and its writer holds an index entry per block until the piece ends: 2 KiB blocks
-/// made 280 000 entries for 1 GiB of samples. Larger blocks cost the reads that need few nodes. Read for the first time, a
-/// closed run of 6 000 000 samples and the same run being written, 300 columns each, by the size of a block:
-///
-/// | First read            | 2 KiB             | 16 KiB              | 64 KiB               |
-/// |-----------------------|-------------------|---------------------|----------------------|
-/// | an eighth of it       | 32 KB, 23 blocks  | 31 KB, 3 blocks     | 77 KB, 2 blocks      |
-/// | a 64th of it          | 62 KB, 47 blocks  | 59 KB, 6 blocks     | 77 KB, 2 blocks      |
-/// | all of it, while live | 181 KB, 576 nodes | 168 KB, 1 792 nodes | 591 KB, 12 800 nodes |
-pub const PROJECT_SUMMARY_BLOCK_BYTES_MAX: u32 = 16 << 10;
 /// Most bytes of [RunOptions::summary_block_bytes]: a summary block is decoded whole by every read of a node in it.
 pub const SUMMARY_BLOCK_BYTES_MAX: u32 = 16 << 20;
 
@@ -144,17 +131,9 @@ pub struct RunOptions {
     /// life ([RunWriter::add_map]); past it a map is refused ([Refused::MapsReplacedMax]). Memory holds one map per
     /// pair, but the files get each change.
     pub replaced_maps_bytes_max: u64,
-    /// Bytes a summary block holds at most, at most [SUMMARY_BLOCK_BYTES_MAX]. Each block is an entry of its piece's
-    /// index, which its writer holds and every open of the chain reads: larger blocks, fewer entries.
-    ///
-    /// - A series with a stream file of its own takes this size.
-    /// - A series in the project file or in memory takes it up to [PROJECT_SUMMARY_BLOCK_BYTES_MAX]; in memory it is
-    ///   also at most a sixteenth of a piece.
-    /// - Grids and events tracks keep ww_tape's sizes, 2 and 4 KiB. A tree's last block is written when its piece ends.
-    ///   Until then a reader folds the newest samples of a series into nodes itself, but reads the newest steps of a
-    ///   grid and items of an events track whole: larger blocks make that stretch longer.
-    ///
-    /// A piece a crash left goes on with the sizes of the blocks it holds until its next cut.
+    /// Bytes a series' summary block holds at most, at most [SUMMARY_BLOCK_BYTES_MAX]. Each block is an entry of
+    /// its piece's index, which every open of the chain reads: larger blocks, fewer entries. A run in memory takes at
+    /// most a sixteenth of its pieces.
     pub summary_block_bytes: u32,
     /// Keep the run's lineage: a checkpoint of each input in the store-owned track
     /// [LINEAGE_TRACK], see [input](crate::input). None writes no lineage track: what the
@@ -388,14 +367,6 @@ pub(crate) fn check_bundle(hash: &[u8], bytes: &[u8]) -> Result<(), StoreError> 
     } else {
         Err(StoreError::Refused(Refused::BundleHash))
     }
-}
-
-/// The most bytes of a summary block of a series in a project file, or in memory under `bound`, of a run that asks for `asked`.
-pub(crate) fn summary_blocks(asked: u32, bound: Option<crate::project::MemoryBound>) -> exact_units::Bytes<u32> {
-    let most = bound.map_or(PROJECT_SUMMARY_BLOCK_BYTES_MAX, |b| {
-        b.summary_block_bytes_max().min(PROJECT_SUMMARY_BLOCK_BYTES_MAX)
-    });
-    exact_units::Bytes::new(asked.min(most))
 }
 
 /// Refused for a reorder window above [REORDER_WINDOW_MAX], summary blocks above [SUMMARY_BLOCK_BYTES_MAX] or a bundle
@@ -1618,7 +1589,7 @@ impl RunWriter {
             // what a live log and checkpoint index blocks recover after a crash goes with the process
             options.live_log = None;
             options.index = IndexPolicy::NONE;
-            options.summary_block_bytes = summary_blocks(options.summary_block_bytes, Some(bound)).get();
+            options.summary_block_bytes = options.summary_block_bytes.min(bound.summary_block_bytes_max());
         }
         let id = run_id_of(run, options.nonce, note.as_ref())?;
         let unordered = matches!(note, Some(StoreNote::Backfill { .. }));
@@ -1626,12 +1597,7 @@ impl RunWriter {
         let log = options.live_log.is_some().then(|| describe.add_live_log()).transpose()?;
         let items = describe.whole_items(Scope::Shared)?;
         let live = LiveRun::new(id, verdicts, project.memory_bound().is_some(), crate::live::Shows::of(options.kept_back));
-        let mut p = crate::project::run::ProjectRun::begin(
-            Arc::clone(project),
-            (id, summary_blocks(options.summary_block_bytes, project.memory_bound())),
-            (describe.bundle_defs(), &items),
-            &live,
-        )?;
+        let mut p = crate::project::run::ProjectRun::begin(Arc::clone(project), id, (describe.bundle_defs(), &items), &live)?;
         if let Some((clock, track)) = &log {
             p.add_live_log((clock, track))?;
         }
