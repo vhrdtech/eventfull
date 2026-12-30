@@ -63,6 +63,7 @@ mod series;
 mod series_allocs;
 mod series_bits;
 mod series_layers;
+mod series_lengths;
 mod series_rows;
 mod series_runs;
 mod series_steady;

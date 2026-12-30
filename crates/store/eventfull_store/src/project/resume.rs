@@ -293,7 +293,8 @@ fn take(
     let items = resumed.describe.whole_items(Scope::Shared)?;
     let reopened = (how == Retake::Reopen).then_some(CallOwned::Reopened(RunOnly { run: id }));
     let live = LiveRun::new(id, verdicts, project.memory_bound().is_some(), crate::live::Shows::of(options.kept_back));
-    let mut p = ProjectRun::resume(Arc::clone(project), (id, &live), (reopened, resumed.describe.bundle_defs()), &items)?;
+    let summary_blocks = crate::write::summary_blocks(options.summary_block_bytes, project.memory_bound());
+    let mut p = ProjectRun::resume(Arc::clone(project), (id, summary_blocks, &live), (reopened, resumed.describe.bundle_defs()), &items)?;
     p.opened_with(d.clocks.values().cloned().collect());
     name_tracks(project, id, &resumed.tracks)?;
     for (i, clock) in resumed.clocks.iter().enumerate() {

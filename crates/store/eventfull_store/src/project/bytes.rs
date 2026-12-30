@@ -98,7 +98,7 @@ impl ProjectInner {
             TapeMux::resume(RunTapes::Memory(tapes.clone()), id.to_tape(), 0, chain, options.mux).map_err(StoreError::Mux)?;
         if let Some(Found::Memory(newest)) = tapes.find(mux.watch().get().piece)? {
             // before anything is written
-            super::torn_piece::hold_definitions(&mux, &resumed, &newest);
+            super::torn_piece::hold_definitions(&mux, &resumed, Some(bound), &newest);
         }
         // torn before its first entry: the bytes hold no project
         let read = read_tapes(&tapes, &*resolver)?.ok_or(StoreError::Refused(Refused::NotAProject))?;

@@ -398,7 +398,7 @@ fn levels(out: &mut LaneOverlay, lane: LaneFacts<'_>, len: f64) {
                 });
             }
             let mut line = match r.column_samples {
-                0 => format!("{what} \u{b7} {} samples read", group_digits(r.samples_read as u64)),
+                0 => format!("{what} \u{b7} {} samples read", group_digits((r.samples_read + r.samples_folded) as u64)),
                 w => format!(
                     "{what} \u{b7} {} samples a column \u{b7} {} columns \u{b7} {} nodes read",
                     group_digits(w),
@@ -588,7 +588,7 @@ fn timings(cost: LaneCost, lane: LaneFacts<'_>) -> String {
         (None, LaneFacts::Series(s)) => format!(
             "{time} \u{b7} {} nodes \u{b7} {} samples read",
             group_digits(s.nodes_read as u64),
-            group_digits(s.samples_read as u64)
+            group_digits((s.samples_read + s.samples_folded) as u64)
         ),
         (None, LaneFacts::Events(r)) => format!("{time} \u{b7} {} segments", group_digits(r.segments_read as u64)),
     }

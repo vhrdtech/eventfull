@@ -100,6 +100,11 @@ pub const NODES_PER_PX_DEFAULT: f64 = 16.0;
 /// The most bytes of raw samples a lane reads per point of its length, by default ([SeriesBudget::raw_bytes_per_px]):
 /// 64 samples of one `f64`.
 pub const RAW_BYTES_PER_PX_DEFAULT: f64 = 512.0;
+/// A lane shorter than this folds the newest samples of its track as one of this length does, in points.
+///
+/// The samples no stored summary block holds yet are folded into nodes once and kept ([ChainReader::fold_series_tail]).
+/// They are a block's at most, whatever the lane's length, so a short lane's own bound would stop it before the newest.
+pub const FOLD_LEN_MIN_PX: f64 = 256.0;
 /// The most stretches a lane draws per point of its length.
 pub const STRETCHES_PER_PX_MAX: f64 = 1.0;
 /// Channels from which a lane draws one lane per channel by default (S5, OQ5).
@@ -899,8 +904,11 @@ pub struct SeriesLane {
     pub level: Option<u8>,
     /// Summary nodes read.
     pub nodes_read: usize,
-    /// Raw samples read.
+    /// Raw samples read, within the raw bound ([SeriesBudget]).
     pub samples_read: usize,
+    /// Newest samples folded into nodes for this frame and the next ones, beside the raw bound: a lane's of at least
+    /// [FOLD_LEN_MIN_PX]. A reader folds each sample once.
+    pub samples_folded: usize,
     /// Samples a column of the envelope's grid holds; 0 for lines through samples.
     pub column_samples: u64,
     /// The store level that answered the envelope's columns ([Answered::Nodes]) or the lines ([Answered::Samples]).
@@ -1143,6 +1151,7 @@ impl SeriesLane {
             level,
             nodes_read,
             samples_read,
+            samples_folded,
             column_samples,
             answered,
             truncated_at,
@@ -1169,7 +1178,8 @@ impl SeriesLane {
         texts.clear();
         (*dropped, *dots, *digital, *axis, *samples_per_px, *level) = (None, false, false, None, 0.0, None);
         (*cursor, *hover, *pointed, *pan_anchor, *mean) = (None, None, None, 0.0, MeanLine::default());
-        (*nodes_read, *samples_read, *column_samples, *answered, *truncated_at) = (0, 0, 0, None, None);
+        (*nodes_read, *samples_read, *samples_folded, *column_samples) = (0, 0, 0, 0);
+        (*answered, *truncated_at) = (None, None);
         (*range_unread, *range_waits) = (false, None);
     }
 }
@@ -1449,7 +1459,12 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     // past the raw bound the newest samples come from the tail's nodes, folded first; under it they are read raw and
     // the tail folds after, with what the frame left
     let fold_first = envelope && past_raw;
-    let with_tail = if fold_first { fold_tails(chains, track, &mut reads)? } else { None };
+    let (with_tail, mut folded) = if fold_first {
+        // beside the frame's raw bound: what is folded once is not read again
+        fold_tails(chains, track, budget(len.max(FOLD_LEN_MIN_PX), raw_per_px))?
+    } else {
+        (None, 0)
+    };
     let track = with_tail.as_ref().unwrap_or(track);
     // a level whose nodes fit a column; where none does and the raw samples pass the bound, the finest level, its
     // nodes wider than a point
@@ -1495,10 +1510,11 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     out.axis = Some(value_axis);
     value_ticks(out, input);
     if !fold_first {
-        fold_tails(chains, track, &mut reads)?;
+        folded = fold_tails(chains, track, reads.raw_left)?.1;
     }
     out.nodes_read = reads.nodes;
     out.samples_read = reads.samples;
+    out.samples_folded = folded;
     cuts((&mut out.cuts, &mut out.seams), stretches, (&along, len), first_shown);
     if input.value.fitted.is_none() && input.wrap.is_none() && !follows {
         widenings((&mut out.widenings, &mut out.texts), track, input.value, (&along, len), input.unit);
@@ -1761,21 +1777,22 @@ fn fold_bits<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     Ok(())
 }
 
-/// Summarises the newest samples of `track` in each source's chain, a run being written's, within the raw samples
-/// `reads` has left (TL-290): each frame folds what came since the last, so a lane zoomed out past the raw bound
-/// finds them summarised. Returns the track with the levels of a source that had none and now has a tail's: the
-/// first take's, before a refresh lists them.
+/// Summarises the newest samples of `track` in each source's chain, a run being written's, reading at most `most` of
+/// them (TL-290): each frame folds what came since the last, so a lane zoomed out past the raw bound finds them
+/// summarised. Returns the track with the levels of a source that had none and now has a tail's: the
+/// first take's, before a refresh lists them; and the samples read.
 fn fold_tails<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     chains: &C,
     track: &SeriesTrack,
-    reads: &mut Reads,
-) -> Result<Option<SeriesTrack>, StoreError> {
+    most: usize,
+) -> Result<(Option<SeriesTrack>, usize), StoreError> {
     let mut with_tail: Option<SeriesTrack> = None;
+    let mut read = 0_usize;
     for source in 0..track.levels.len() {
         let Some(chain) = chains.chain(source) else { continue };
-        let most = u64::try_from(reads.raw_left).unwrap_or(u64::MAX);
-        let took = chain.fold_series_tail(track.track, most)?;
-        reads.took_raw(usize::try_from(took).unwrap_or(usize::MAX));
+        let left = u64::try_from(most.saturating_sub(read)).unwrap_or(u64::MAX);
+        let took = chain.fold_series_tail(track.track, left)?;
+        read = read.saturating_add(usize::try_from(took).unwrap_or(usize::MAX));
         if took > 0 && track.levels_of(source).is_empty() {
             let levels = chain.series_levels(track.track)?;
             let t = with_tail.get_or_insert_with(|| track.clone());
@@ -1784,7 +1801,7 @@ fn fold_tails<P: PieceSources, C: SeriesChains<P> + ?Sized>(
             }
         }
     }
-    Ok(with_tail)
+    Ok((with_tail, read))
 }
 
 /// What a frame may still read and what it read.
