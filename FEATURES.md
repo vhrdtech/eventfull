@@ -6007,7 +6007,7 @@ CAT-12). A drive is registered once, by writing its marker; every PC then shows 
 - ✅ **LOC-5 crash-safe-moves**
   - `ProjectMove`: a project (a folder, or `<name>.wwt` with `<name>.files`) moved to another location, renamed on one file system, else copied, read back by SHA-256, checked by its listing and `ProjectId`; a copy from another library under a new name; cancel before the copy is placed. A move file in the copy and the app's `MoveRecords` let `recover_moves` end or take back a crashed move; Zyablik 0.9.2's move files read unchanged.
   - Where: `eventfull_locations/src/moving/` (`mod.rs`, `record.rs`, `recover.rs`, `files.rs`, `lock.rs`, `watch.rs`); P2555#19dec-1255.
-  - Tested: `eventfull_locations/tests/it/moves/` (`crash.rs`: SIGKILL at every step, both shapes, rename and copy, then recovery to one whole project; cancel at every step, refused switch, refusals, differing bytes and id, copy under a new name, taken back, source offline, half-placed; `zyablik.rs`: 0.9.2 move files read and recovered).
+  - Tested: `eventfull_locations/tests/it/moves/` (`crash.rs`: SIGKILL at every step, both shapes, rename and copy, then recovery to one whole project; cancel at every step, refused switch, refusals, differing bytes and id, copy under a new name, taken back, source offline, half-placed; `zyablik.rs`: 0.9.2 move files read and recovered); `lock.rs` (a child not yet at its `exec` keeps no writer out).
 
 ## Audio input (`AUD`)
 

@@ -25,6 +25,7 @@ rustix = { workspace = true }
 tempfile = { workspace = true }
 
 [target.'cfg(unix)'.dev-dependencies]
+eventfull_testfork = { workspace = true }
 rustix = { workspace = true, features = ["process"] }
 
 [lints]
