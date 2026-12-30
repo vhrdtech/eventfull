@@ -204,9 +204,9 @@ cpal = { version = "0.18", default-features = false }
 alsa = { version = "0.11", default-features = false, features = ["std"] }
 # The device reservation (org.freedesktop.ReserveDevice1) for eventfull_audio_alsa: D-Bus in pure Rust on its own
 # runtime (default-rt), a proxy to ask a holder (proxy), an object to answer one (service)
-zbus = { version = "6", default-features = false, features = ["default-rt", "proxy", "service"] }
+zbus = { version = "6.11", default-features = false, features = ["default-rt", "proxy", "service"] }
 # The channel that ends a reservation's thread when the reservation drops: zbus's own runtime crate
-zruntime = { version = "0.2.5", default-features = false, features = ["mpmc"] }
+zruntime = { version = "0.3.1", default-features = false, features = ["mpmc"] }
 # WASAPI on Windows for eventfull_audio_wasapi: exclusive capture, format queries, driver data ranges
 wasapi = { version = "0.28", default-features = false }
 # Windows APIs wasapi does not wrap: endpoint volume, property stores, device nodes, MMCSS, the registry

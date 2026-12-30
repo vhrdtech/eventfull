@@ -19,7 +19,7 @@ use zbus::fdo::{DBusProxy, RequestNameFlags, RequestNameReply};
 use zbus::names::{BusName, WellKnownName};
 use zbus::proxy::{self, CacheProperties};
 use zbus::{Connection, ObjectPath, Proxy};
-use zruntime::mpmc::{self, Sender};
+use zruntime::sync::mpmc::{self, Sender};
 
 use crate::procfs::Proc;
 
