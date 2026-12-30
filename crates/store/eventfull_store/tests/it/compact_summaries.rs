@@ -376,17 +376,80 @@ fn a_copy_from_a_full_disk_is_made_without_the_cut() {
     drop(full);
     copied.expect("copied");
     assert_eq!(common::piece_spans(&path).len(), 1, "the cut found no room");
-    let samples = |path: &Path| {
-        let r = open(path).read_run(run).expect("read");
-        let chunks = r.chain_of(id(&volts())).chunks(id(&volts())).expect("chunks").iter().map(|c| c.count).sum::<u64>();
-        usize::try_from(chunks).expect("in memory")
-    };
-    assert_eq!(samples(&to), SAMPLES, "every sample is in the copy");
+    assert_eq!(samples_of(&open(&to), run), SAMPLES, "every sample is in the copy");
     let later = written(&store, 3);
     store.close().expect("close");
     let store = open(&path);
     for run in [run, left, later] {
         summaries(&store, run, 1);
         assert_covered(&store, run, "the project copied");
+    }
+}
+
+/// A copy beside a run being written has its last summary blocks, and the source is left as it is.
+#[test]
+fn a_copy_beside_an_open_run_keeps_the_last_summary_blocks() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = project_path(root.path());
+    let store = open(&path);
+    let (twin, of_twin) = twin(&[1]);
+    let run = written(&store, 1);
+    let mut w = begun(&store, 2);
+    more(&mut w, 2, 0);
+    w.seal_all().expect("sealed");
+    store.project().flush().expect("flush");
+    let before = std::fs::read(&path).expect("the file");
+    let to = root.path().join("to.wwt");
+    store.copy_runs(store.project().id(), &[run].into(), &to).expect("copied");
+    assert!(std::fs::read(&path).expect("the file") == before, "the source has no new piece");
+    let copy = Store::open_read(&to, StoreOptions::deterministic(), Follow::OnRefresh).expect("a copy");
+    assert_eq!(summaries(&copy, run, 1), summaries(&twin, of_twin[0], 1), "the copy");
+    assert_covered(&copy, run, "the copy");
+    assert_goes_on(w, &store, &path, run);
+}
+
+/// A copy beside a run being written on a full disk is made of what the file holds, and never stops that run.
+#[cfg(unix)]
+#[test]
+fn a_copy_from_a_full_disk_leaves_an_open_run_writing() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = project_path(root.path());
+    let store = open(&path);
+    let run = written(&store, 1);
+    let mut w = begun(&store, 2);
+    more(&mut w, 2, 0);
+    w.seal_all().expect("sealed");
+    store.project().flush().expect("flush");
+    let to = root.path().join("to.wwt");
+    let full = eventfull_testfork::FileSizeMax::set(std::fs::metadata(&path).expect("the file").len());
+    let copied = store.copy_runs(store.project().id(), &[run].into(), &to);
+    drop(full);
+    copied.expect("copied");
+    let copy = Store::open_read(&to, StoreOptions::deterministic(), Follow::OnRefresh).expect("a copy");
+    assert_eq!(samples_of(&copy, run), SAMPLES, "every sample is in the copy");
+    assert_goes_on(w, &store, &path, run);
+}
+
+/// The samples that the file holds of run `run`.
+fn samples_of(store: &Store, run: RunId) -> usize {
+    let r = store.read_run(run).expect("read");
+    let chunks = r.chain_of(id(&volts())).chunks(id(&volts())).expect("chunks").iter().map(|c| c.count).sum::<u64>();
+    usize::try_from(chunks).expect("in memory")
+}
+
+/// The run of `w`, of seed 2 with one part written, takes another and closes; it and `run` read whole at the next open.
+fn assert_goes_on(mut w: common::W<eventfull_store::StoreWriter>, store: &Store, path: &Path, run: RunId) {
+    let open_run = w.id();
+    more(&mut w, 2, 1);
+    w.close(CloseAs::Closed).expect("close");
+    store.close().expect("close");
+    let store = open(path);
+    for (run, parts) in [(run, 1), (open_run, 2)] {
+        assert_eq!(samples_of(&store, run), SAMPLES * parts, "every sample");
+        summaries(&store, run, parts);
+        assert_covered(&store, run, "the source");
+        let r = store.read_run(run).expect("read");
+        let notes_read = r.chain_of(id(&notes())).items(id(&notes()), None).expect("items").items.len();
+        assert_eq!(notes_read as u64, NOTES * parts as u64, "every note");
     }
 }

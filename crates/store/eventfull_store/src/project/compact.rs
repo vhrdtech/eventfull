@@ -18,7 +18,8 @@
 //! A disk too full for the cut fails the compact, and the writer goes on in the old file ([ProjectInner::end_to_copy]).
 //!
 //! A copy of the project to another place ([ProjectInner::copy_to]) makes the same cut, but only where the newest piece holds
-//! chunks written since its last end: a file copied twice is cut once.
+//! chunks written since its last end, and no run is being written: a file copied twice is cut once, and a full disk under a copy
+//! never stops a recording. Beside one, the piece is ended in a copy of the whole file ([copy_without]).
 //!
 //! The copy ends with the entries that hide runs and the [Compact](eventfull_core::Call::Compact) entry, is closed and synced, and is renamed over
 //! the project file: that rename is the commit. A kill before it leaves the old file whole and a part file the next
@@ -554,8 +555,10 @@ impl ProjectInner {
         mux.flush().map_err(StoreError::Mux)?;
         mux.sync().map_err(StoreError::Mux)?;
         let files = FileSystem::shared();
-        // a cut that fails here leaves the end to the copy, whose place may have the room
-        if torn_piece::lacks_end(&*newest_of(&files, path)?)?
+        // a cut that fails stops the writer, which a run being written can't outlive: a copy never risks a recording.
+        // Without a cut the end is left to the copy, whose place may have the room
+        if !self.has_open_writer()
+            && torn_piece::lacks_end(&*newest_of(&files, path)?)?
             && let Ok(source) = self.end_to_copy(&mut writer, path)
         {
             // the newest piece only repeats what is before it: the close gathers again what an opening needs
@@ -668,7 +671,7 @@ pub(crate) fn remove_stream_files(files: &Path, runs: &[RunId], forget: impl Fn(
 /// blocks of runs `left`: every entry kept, the facts of the runs left among them
 /// ([Store::self_contain](crate::Store::self_contain)).
 ///
-/// Where the newest piece lacks its end, as a writer elsewhere or a killed one leaves it, its last summary blocks are made in
+/// Where the newest piece lacks its end, as a killed writer, one elsewhere or one with an open run leaves it, its last summary blocks are made in
 /// a copy of the whole file beside `to`, never in the file itself. A file that can't be written on there is copied as it is.
 pub(crate) fn copy_without(
     files: &Arc<dyn StoreFiles>,

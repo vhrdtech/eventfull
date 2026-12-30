@@ -1888,7 +1888,8 @@ checked against the code on 3 Dec 2026.
   - Two other ways lost the blocks of CORE-265, so a drawing read the newest samples in place of their summary.
   - A copy (`Store::transfer`, `self_contain`, `copy_runs`) was made beside the writer, which still held them. The writer now ends
     its piece first, as for a compact, but only where chunks were written after the last end: a project copied twice is cut once.
-  - A referenced project is only read. Where its piece lacks its end, a copy of the whole file beside the target is ended and
+  - A referenced project is only read, and a project with a run being written (`copy_runs`) is not cut: on a full disk the cut
+    would stop the recording. Where such a piece lacks its end, a copy of the whole file beside the target is ended and
     copied from, then removed: twice the room while it lasts. Without that room the copy holds what the file holds.
   - A killed writer took them along. The next one reads the torn piece's chunks back before its first write anyway, but made
     trees only of tracks it held the definition of. An open to write now has it hold those of closed runs too.
@@ -1897,9 +1898,7 @@ checked against the code on 3 Dec 2026.
   - A project opened only to read after a kill still has none for that stretch, until a writer opens it, writes and closes.
   - A disk too full for the cut before a compact: the compact fails with the disk's error, nothing written is lost, and a new
     writer goes on in the file. A copy to another place is then made without the cut.
-  - Open: a memory project spilled to a file gets no new writer there: it takes no more writes until it is opened again. Likewise
-    a file project whose copy (`copy_runs`) finds no room for the cut while a run is being recorded; the recording's own next cut
-    would have found none either.
+  - Open: a memory project spilled to a file gets no new writer there: it takes no more writes until it is opened again.
   - Where: `eventfull_store/src/project/{torn_piece,compact}.rs`.
   - Tested: `tests/it/compact_summaries.rs`, `together.rs`.
 - 🐛 **CORE-270 tree-levels-of-another-run**
