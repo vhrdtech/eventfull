@@ -568,6 +568,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A compact on a disk too full for its first cut fails, and the store goes on writing (CORE-269).
 - So does a spilled store, and any one-file store after a failed `Store::cut` with no run open (CORE-269).
 - `Store::spill` to a disk without room fails and removes its file; the store and open runs write on (CORE-271).
+- ww_tape b06ff883: a cut after resuming a closed piece carries the newest state item, no longer an older one (CORE-19).
 - zbus 6.11 replaces 6.9: a D-Bus message could end the sound card reservation's connection or fill memory (AUD-10).
 - A compact joins the small pieces of a file that began in memory and never makes a file larger (CORE-208).
 - An undo or redo that needs a removed run is stepped over, named in `stepped_over`; it blocked older steps (CORE-262).
