@@ -403,14 +403,14 @@ fn import_child() {
 fn killed(path: &Path) {
     let mut child = Command::new(std::env::current_exe().unwrap());
     child.args(["--exact", "takes::stored::import_child", "--ignored", "--nocapture"]);
-    let piped = child.env(ROLE, path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let piped = child.env(ROLE, path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = piped.spawn().unwrap();
     let lines = std::io::BufRead::lines(std::io::BufReader::new(child.stdout.take().unwrap()));
     let ready = lines.map_while(Result::ok).any(|line| line.ends_with("ready"));
     // SIGKILL, which leaves no core
     child.kill().unwrap();
-    child.wait().unwrap();
-    assert!(ready, "the child ended before");
+    let said = child.wait_with_output().unwrap().stderr;
+    assert!(ready, "the child ended before it was ready, and said: {}", String::from_utf8_lossy(&said));
 }
 
 #[test]
