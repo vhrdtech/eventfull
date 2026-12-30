@@ -1572,6 +1572,9 @@ checked against the code on 3 Dec 2026.
     takes a closed run of it up again. It passes over the definitions of stream tracks in the project file.
   - A 1.08 GB project of 1,001 closed runs, 10 stream files: an opening touches 90 blocks of 256 KiB, 23 MB, in one file.
     Before it was 3,034 blocks, 795 MB, in 11 files. Every run opened: 264 blocks, 69 MB. The gather writes 14 MB in 2.5 s.
+  - The gathered piece holds each definition twice, and is to stay so: once carried by the cut, once put after it. No data follows in
+    that piece, so no later use writes the second copy against a lost sector that the other pieces of a project file have.
+    Eight imported sounds with 96 kB of type bundles: 214 kB of definitions there, 111 kB with one copy.
   - Open: a project with a run open is read whole.
   - Where: `eventfull_store/src/project/gather.rs`, `project/history.rs`, `project/stream_tracks.rs`,
     `project/told_logs.rs`, `read/project_index/tail.rs`, `follow.rs`;
