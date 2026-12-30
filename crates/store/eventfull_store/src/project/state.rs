@@ -176,6 +176,11 @@ impl SlotsWritten {
         })
     }
 
+    /// The file may lack slots put: the next write puts every slot.
+    pub(super) fn fall_behind(&mut self) {
+        self.behind = true;
+    }
+
     /// Bytes of the live slots: what a cut carries.
     pub(super) fn bytes(&self) -> u64 {
         self.bytes

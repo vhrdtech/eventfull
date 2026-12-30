@@ -1898,12 +1898,29 @@ checked against the code on 3 Dec 2026.
   - A project opened only to read after a kill still has none for that stretch, until a writer opens it, writes and closes.
   - A disk too full for the cut before a compact: the compact fails with the disk's error, nothing written is lost, and a new
     writer goes on in the file. A copy to another place is then made without the cut.
-  - Open: a memory project spilled to a file gets no new writer there: it takes no more writes until it is opened again.
-  - Where: `eventfull_store/src/project/{torn_piece,compact}.rs`.
-  - Tested: `tests/it/compact_summaries.rs`, `together.rs`.
+  - So does a memory store spilled to a file, at the size of `ProjectOptions::cut`, its readers reading on. `Store::cut` on a
+    full disk goes the same way in both, while no run is being written.
+  - Where the disk has room for the end of a piece and none for the head of the next, a spilled store refuses each call with the
+    disk's error and goes on at the first call that finds room.
+  - What still stops the writer on a full disk, until the project is opened again:
+    - any cut while a run is being written, those made by size or age among them: the run's writer can't outlive the project's;
+    - `Store::cut` where the next piece starts and the cut's own entry finds no room (`Refused::EntryUnwritten`);
+    - a store of a file where the head of the next piece finds no room: it lets go of the file's lock, so it doesn't try again;
+    - the cut of a spill, a first one or one to another file system (CORE-271). A spill by a rename makes no cut.
+  - A store in memory or spilled refuses `transfer` and `copy_runs` of its own runs (CORE-182), so they make no cut there.
+  - Where: `eventfull_store/src/project/{torn_piece,compact}.rs` (`go_on_after_cut`), `project/mod.rs` (`mux`).
+  - Tested: `tests/it/compact_summaries.rs`, `spill_cuts.rs`, `together.rs`.
 - 🐛 **CORE-270 tree-levels-of-another-run**
   - Bug: `ChainReader::event_tree_levels` can name levels that a run has no blocks of, after an open of a file where another run
     shares its index pages. Seen on a backfill run, which has no item tree. `event_tree` gives no wrong node, only `uncovered`.
+- 🐛 **CORE-271 spill-to-a-full-disk-stops-the-store**
+  - Bug: `Store::spill` to a disk too full for the pieces copied at its cut stops the store, and with it a run being written. The
+    data in memory still reads, but takes no more writes. A disk too full for the pieces copied before the cut is safe: the
+    new file is removed and the store stays as it was.
+  - Seen with two pieces in memory: none is copied before the cut, so any spill to a full disk stops the store.
+  - Way out: where the first piece in the new file can't be begun, `RunTapes::create` makes it where the pieces were, and the
+    spill fails without stopping the writer. A new writer after the cut is no way: a run being written can't outlive its own.
+  - Where: `eventfull_store/src/project/spill.rs` (`move_pieces`), `sink.rs` (`RunTapes::create`).
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

@@ -337,6 +337,8 @@ pub(crate) struct ProjectInner {
     open: OpenId,
     /// None once the project is closed
     mux: crate::sync::RwLock<Option<TapeMux<RunTapes>>>,
+    /// [Self::mux] is None for want of room on the disk, not for a close ([Self::go_on_after_cut]); changed with it held
+    waits_for_room: std::sync::atomic::AtomicBool,
     /// Open to read: another process writes the file, its entries come in through [Self::apply_followed]
     read_only: bool,
     /// The writers of runs written into the project in this open, for its close
@@ -890,8 +892,14 @@ impl ProjectFile {
     /// Undo and redo stay as they were, in a project in one file and in one in memory that never dropped a piece and keeps
     /// them all, as after a spill. In a folder of pieces, and in memory where old pieces are dropped, entries can be gone:
     /// there no entry before the cut is undone while this open lasts. [Self::end_undo] ends undo on purpose.
+    ///
+    /// # Errors
+    ///
+    /// A disk too full for the cut among them. A project in one file, or spilled to one, then goes on writing in it. It takes no
+    /// more writes until it is opened again where a run is being written, where the next piece was begun and its first entry
+    /// found no room, and, in a project never in memory, where the head of the next piece found none.
     pub fn cut(&self) -> Result<(), StoreError> {
-        self.inner.cut(|_| Ok(()))
+        self.inner.cut_and_go_on()
     }
 
     /// End undo: no entry made so far is undone, redone or reverted while this open lasts, and nothing is written. Later
@@ -1129,6 +1137,7 @@ impl ProjectInner {
             open,
             read_only: true,
             mux: RwLock::new(marks.lock("project.mux"), None),
+            waits_for_room: std::sync::atomic::AtomicBool::new(false),
             writers: Mutex::new(marks.lock("project.writers"), Vec::new()),
             tracks: None,
             options,
@@ -1320,6 +1329,7 @@ impl ProjectInner {
             open,
             read_only: false,
             mux: RwLock::new(marks.lock("project.mux"), Some(mux)),
+            waits_for_room: std::sync::atomic::AtomicBool::new(false),
             writers: Mutex::new(marks.lock("project.writers"), Vec::new()),
             tracks: Some(tracks),
             options,
@@ -1742,10 +1752,14 @@ impl ProjectInner {
     /// from the slots, as an open of the chain cut there does: an undo of an entry before the cut is refused from now on,
     /// as a file whose first pieces are gone could not be read with it.
     pub(crate) fn cut(&self, before: impl FnOnce(&TapeMux<RunTapes>) -> Result<(), StoreError>) -> Result<(), StoreError> {
-        let mux = self.mux()?;
+        self.cut_by(&*self.mux()?, before)
+    }
+
+    /// [Self::cut] by `mux`, the project's writer.
+    fn cut_by(&self, mux: &TapeMux<RunTapes>, before: impl FnOnce(&TapeMux<RunTapes>) -> Result<(), StoreError>) -> Result<(), StoreError> {
         let mut w = self.lock();
-        before(&mux)?;
-        self.cut_locked(&mux, &mut w, |_| Ok(()))?;
+        before(mux)?;
+        self.cut_locked(mux, &mut w, |_| Ok(()))?;
         if w.slots.is_some() && !self.keeps_entries() {
             w.end_history();
         }
@@ -1964,7 +1978,12 @@ impl ProjectInner {
     /// The project's writer; refused once the project is closed ([Refused::ProjectClosed]). A close waits until no
     /// [MuxRef] is held.
     pub(crate) fn mux(&self) -> Result<MuxRef<'_>, StoreError> {
-        let guard = self.mux.reading("no panic holds the project's writer");
+        let mut guard = self.mux.reading("no panic holds the project's writer");
+        if guard.is_none() && self.waits_for_room.load(std::sync::atomic::Ordering::Acquire) {
+            drop(guard);
+            self.go_on_with_room()?;
+            guard = self.mux.reading("no panic holds the project's writer");
+        }
         if guard.is_none() {
             return Err(StoreError::Refused(if self.read_only {
                 Refused::ReadOnly

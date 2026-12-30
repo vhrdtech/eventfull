@@ -312,35 +312,59 @@ fn a_kill_gives_a_backfill_run_no_tree() {
     assert_eq!(nodes(&store), (vec![], 0), "as its writer left it");
 }
 
-/// A disk too full for the cut before the copy, or for the copy: the compact fails, says why and changes nothing, and the store
-/// goes on once there is room.
+/// `why` says that a file could not grow.
 #[cfg(unix)]
-#[test]
-fn a_compact_on_a_full_disk_leaves_the_store_as_it_was() {
-    let root = tempfile::tempdir().expect("scratch");
-    let path = project_path(root.path());
-    let store = open(&path);
+fn assert_full(failed: &eventfull_store::StoreError, when: &str) {
+    let why: Vec<String> = std::iter::successors(Some(failed as &dyn std::error::Error), |e| e.source())
+        .map(ToString::to_string)
+        .collect();
+    assert!(why.iter().any(|w| w.contains("File too large")), "{when}: {why:?}");
+}
+
+/// Compact run `a` of `store` while its file at `path` may grow by `room` bytes: it fails, says why and removes nothing.
+#[cfg(unix)]
+fn compacted_without_room(store: &Store, path: &Path, a: RunId, room: u64) {
+    store.project().flush().expect("flush");
+    let before = store.project().state();
+    let len = std::fs::metadata(path).expect("the file").len();
+    let full = eventfull_testfork::FileSizeMax::set(len + room);
+    let failed = store.compact_runs(&[a]);
+    drop(full);
+    assert_full(&failed.expect_err("no room"), &format!("{room} bytes of room"));
+    assert_eq!(store.project().state(), before, "{room} bytes of room: nothing is removed");
+}
+
+/// A disk too full for the cut before the copy, or for the copy: the compact fails, says why and changes nothing, and the store
+/// at `path`, spilled there where `spill`, goes on once there is room.
+#[cfg(unix)]
+fn assert_goes_on_after_a_full_disk(store: &Store, spill: bool, path: &Path) {
     let (twin, of_twin) = twin(&[1, 2, 3]);
-    let a = written(&store, 1);
+    let whole = summaries(&twin, of_twin[1], 1);
+    let a = written(store, 1);
     store.cut().expect("cut");
-    let b = written(&store, 2);
+    if spill {
+        store.spill(path).expect("spill");
+    }
+    let b = written(store, 2);
+    store.project().flush().expect("flush");
+    let mut held = store.read_run(b).expect("a reader");
+    let read = |held: &eventfull_store::RunReader| {
+        let samples = held.chain_of(id(&volts())).samples::<i32>(id(&volts()), None).expect("samples");
+        assert_eq!(samples.stopped, None);
+        let notes = held.chain_of(id(&notes())).items(id(&notes()), None).expect("items").items;
+        (samples.runs.into_iter().flat_map(|r| r.values).collect::<Vec<_>>(), notes)
+    };
+    let of_held = read(&held);
+    assert_eq!((of_held.0.len(), of_held.1.len() as u64), (SAMPLES, NOTES));
     // from no room at all to more than the cut takes
     for room in [0, 1, 500, 5_000] {
-        store.project().flush().expect("flush");
-        let before = store.project().state();
-        let len = std::fs::metadata(&path).expect("the file").len();
-        let full = eventfull_testfork::FileSizeMax::set(len + room);
-        let failed = store.compact_runs(&[a]);
-        drop(full);
-        let failed = failed.expect_err("no room");
-        let why: Vec<String> = std::iter::successors(Some(&failed as &dyn std::error::Error), |e| e.source())
-            .map(ToString::to_string)
-            .collect();
-        assert!(why.iter().any(|w| w.contains("File too large")), "{room} bytes of room: {why:?}");
-        assert_eq!(store.project().state(), before, "{room} bytes of room: nothing is removed");
+        compacted_without_room(store, path, a, room);
+        // nothing kept: each read goes to the file
+        store.cache().set_budget(0);
+        assert!(read(&held) == of_held, "{room} bytes of room: a reader held over it");
         // it goes on in the same file, and what it writes is there after a kill
         store.put(b, &[id(&notes())], None, Aborted::Refuse).expect("it goes on");
-        let killed = killed(&store, &path, &format!("{room}.wwt"));
+        let killed = killed(store, path, &format!("{room}.wwt"));
         let after = open(&killed);
         assert_eq!(after.project().state().runs, store.project().state().runs, "{room} bytes of room");
         written(&after, 4);
@@ -349,13 +373,149 @@ fn a_compact_on_a_full_disk_leaves_the_store_as_it_was() {
         for (run, of_twin) in [a, b].into_iter().zip(&of_twin) {
             assert_eq!(summaries(&after, run, 1), summaries(&twin, *of_twin, 1), "{room} bytes of room");
         }
+        store.refresh_held(&mut held);
+        assert!(read(&held) == of_held, "{room} bytes of room: refreshed");
     }
-    let c = written(&store, 3);
+    let c = written(store, 3);
     store.compact_runs(&[a]).expect("compacted");
+    assert!(read(&held) == of_held, "over the compact with room");
+    assert_eq!(summaries(store, b, 1), whole);
+    if spill {
+        let in_memory = store.memory_held().expect("in memory").expect("held");
+        assert_eq!((in_memory.pieces, in_memory.full), (0, false), "all of it is in the file");
+    }
     store.close().expect("close");
-    let store = open(&path);
+    assert_state_whole(path);
+    let store = open(path);
     for (run, of_twin) in [b, c].into_iter().zip(&of_twin[1..]) {
         assert_eq!(summaries(&store, run, 1), summaries(&twin, *of_twin, 1), "with room again");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_compact_on_a_full_disk_leaves_the_store_as_it_was() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = project_path(root.path());
+    assert_goes_on_after_a_full_disk(&open(&path), false, &path);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_compact_on_a_full_disk_leaves_a_spilled_store_as_it_was() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = project_path(root.path());
+    let store = kept(1 << 30);
+    assert_goes_on_after_a_full_disk(&store, true, &path);
+}
+
+/// A disk with room for the end of the piece a compact cuts, and none for the start of the next: a spilled store has no writer
+/// until there is room, and says why. The next call then goes on in the same file, be it a put or the compact again.
+#[cfg(unix)]
+#[test]
+fn a_spilled_store_without_room_for_a_writer_goes_on_once_there_is() {
+    let laid = |path: &Path| {
+        let store = kept(1 << 30);
+        let a = written(&store, 1);
+        store.spill(path).expect("spill");
+        let b = written(&store, 2);
+        store.project().flush().expect("flush");
+        (store, a, b)
+    };
+    let root = tempfile::tempdir().expect("scratch");
+    let of_twin = root.path().join("twin.wwt");
+    let (twin, _, twin_b) = laid(&of_twin);
+    twin.cut().expect("cut");
+    let whole = summaries(&twin, twin_b, 1);
+    twin.project().flush().expect("flush");
+    let spans = common::piece_spans(&of_twin);
+    let end = spans[spans.len() - 2].end as u64;
+    for compacts_first in [false, true] {
+        let path = root.path().join(format!("{compacts_first}.wwt"));
+        let (store, a, b) = laid(&path);
+        // the piece's end is there, and a part of the next one's head
+        let full = eventfull_testfork::FileSizeMax::set(end + 100);
+        assert_full(&store.compact_runs(&[a]).expect_err("no room"), "the compact");
+        let before = store.project().state();
+        assert_full(&store.set_current(b).expect_err("no room"), "a call while the disk is full");
+        assert_full(&store.compact_runs(&[a]).expect_err("no room"), "a compact while the disk is full");
+        assert_eq!(store.project().state(), before, "a call refused changes nothing");
+        drop(full);
+        if compacts_first {
+            store.compact_runs(&[a]).expect("compacted");
+        }
+        store.set_current(b).expect("it goes on");
+        let c = written(&store, 3);
+        let killed = killed(&store, &path, "killed.wwt");
+        assert_eq!(open(&killed).project().state().runs, store.project().state().runs);
+        if !compacts_first {
+            store.compact_runs(&[a]).expect("compacted");
+        }
+        store.close().expect("close");
+        assert_state_whole(&path);
+        let store = open(&path);
+        assert_eq!(summaries(&store, b, 1), whole);
+        summaries(&store, c, 1);
+        drop(store);
+        // closed without room, it stays closed
+        let path = root.path().join(format!("{compacts_first}-closed.wwt"));
+        let (store, a, b) = laid(&path);
+        let full = eventfull_testfork::FileSizeMax::set(end + 100);
+        store.compact_runs(&[a]).expect_err("no room");
+        // the end of a project without a writer has nothing left to write
+        drop(store.close());
+        drop(full);
+        let refused = store.set_current(b);
+        let closed = eventfull_store::StoreError::Refused(eventfull_store::Refused::ProjectClosed);
+        assert_eq!(format!("{:?}", refused.expect_err("closed")), format!("{closed:?}"));
+        assert_eq!(samples_of(&open(&path), b), SAMPLES);
+    }
+}
+
+/// The state of the project at `path` is the one its entries make.
+#[cfg(unix)]
+fn assert_state_whole(path: &Path) {
+    let found = eventfull_store::check::check(path, &StoreOptions::deterministic()).expect("checked");
+    assert_eq!(found.verdict(), eventfull_store::check::Verdict::Whole, "{found:?}");
+}
+
+/// A cut asked for on a full disk fails, and a store in one file goes on writing in it.
+#[cfg(unix)]
+#[test]
+fn a_cut_on_a_full_disk_leaves_the_store_writing() {
+    let (twin, of_twin) = twin(&[1, 2]);
+    for spill in [false, true] {
+        let root = tempfile::tempdir().expect("scratch");
+        let path = project_path(root.path());
+        let store = if spill { kept(1 << 30) } else { open(&path) };
+        let mut runs = vec![written(&store, 1)];
+        if spill {
+            store.spill(&path).expect("spill");
+        }
+        runs.push(written(&store, 2));
+        for room in [0, 1, 500, 5_000] {
+            let when = format!("spilled {spill}, {room} bytes of room");
+            store.set_current(runs[0]).expect("shown");
+            let before = store.project().state();
+            store.project().flush().expect("flush");
+            let full = eventfull_testfork::FileSizeMax::set(std::fs::metadata(&path).expect("the file").len() + room);
+            let failed = store.cut();
+            drop(full);
+            assert_full(&failed.expect_err("no room"), &when);
+            assert_eq!(store.project().state(), before, "{when}");
+            store.set_current(runs[1]).expect("it goes on");
+            let killed = killed(&store, &path, &format!("{room}.wwt"));
+            assert_state_whole(&killed);
+            assert_eq!(open(&killed).project().state().runs, store.project().state().runs, "{when}");
+        }
+        store.cut().expect("cut");
+        store.undo().expect("undo stays over the cuts");
+        store.close().expect("close");
+        assert_state_whole(&path);
+        let store = open(&path);
+        for (run, of_twin) in runs.into_iter().zip(&of_twin) {
+            assert_eq!(summaries(&store, run, 1), summaries(&twin, *of_twin, 1), "spilled {spill}");
+        }
     }
 }
 

@@ -15,7 +15,7 @@
 //! Before the copy the writer makes a cut in the old file. Only that writer holds the summary trees of the runs closed since its
 //! last cut, and a cut places their last blocks. A writer resumed on the copy can't make them again as they were: the copy joins
 //! pieces, so a run in two of them would get a second tree over the first. A copy that fails leaves the old file with that cut.
-//! A disk too full for the cut fails the compact, and the writer goes on in the old file ([ProjectInner::end_to_copy]).
+//! A disk too full for the cut fails the compact, and a new writer goes on in the old file ([ProjectInner::go_on_after_cut]).
 //!
 //! A copy of the project to another place ([ProjectInner::copy_to]) makes the same cut, but only where the newest piece holds
 //! chunks written since its last end, and no run is being written: a file copied twice is cut once, and a full disk under a copy
@@ -187,11 +187,19 @@ fn mux_goes_on(writer: Option<&TapeMux<RunTapes>>) -> bool {
     writer.is_some_and(|mux| mux.flush().is_ok())
 }
 
-/// The writer of the file at `path`, of project `project`, that no other writes: it goes on after the last whole block and holds
-/// the definitions that the trees of the last piece need.
-fn writer_of_file(path: &Path, project: ProjectId, options: &ProjectOptions) -> Result<TapeMux<RunTapes>, StoreError> {
-    let tapes = RunTapes::file(path, options.marks);
-    let chain = options.chain(PieceTapes::One);
+/// What a writer of the project file at `path` writes to, and how.
+fn in_file(path: &Path, options: &ProjectOptions) -> (RunTapes, ChainOptions) {
+    (RunTapes::file(path, options.marks), options.chain(PieceTapes::One))
+}
+
+/// The writer of `tapes`, which lie in the file at `path`, of project `project`, that no other writes: it goes on after the last
+/// whole block and holds the definitions that the trees of the last piece need.
+fn writer_of(
+    (tapes, chain): (RunTapes, ChainOptions),
+    path: &Path,
+    project: ProjectId,
+    options: &ProjectOptions,
+) -> Result<TapeMux<RunTapes>, StoreError> {
     let (mux, resumed) = TapeMux::resume(tapes, project.to_tape(), 0, chain, options.mux).map_err(StoreError::Mux)?;
     torn_piece::hold_definitions(&mux, &resumed, &*newest_of(&FileSystem::shared(), path)?);
     Ok(mux)
@@ -220,6 +228,8 @@ impl ProjectInner {
             return Err(StoreError::Refused(Refused::ReadOnly));
         };
         self.hold_history()?;
+        // one that waits for room goes on first
+        drop(self.mux()?);
         let mut writer = self.mux.writing("no panic holds the project's writer");
         let Some(mux) = writer.as_ref() else {
             return Err(StoreError::Refused(Refused::ProjectClosed));
@@ -359,7 +369,7 @@ impl ProjectInner {
     fn resume_compacted(&self, file: &WholeFile<'_>, tracks: EntryTracks) -> Result<TapeMux<RunTapes>, StoreError> {
         sync_parent(&file.path)?;
         let (tapes, options) = match &file.spilled {
-            None => (RunTapes::file(&file.path, self.marks()), self.options.chain(PieceTapes::One)),
+            None => in_file(&file.path, &self.options),
             Some(old) => self.moved_to_copy(old, &file.path)?,
         };
         let (mux, _) = TapeMux::resume(tapes, self.id.to_tape(), 0, options, self.options.mux).map_err(StoreError::Mux)?;
@@ -371,26 +381,83 @@ impl ProjectInner {
         Ok(mux)
     }
 
-    /// [end_for_copy] by `writer`, the project's, of the project file at `path`. A cut that failed, as on a full disk, stops
-    /// the writer: a new one then goes on in the file, which holds all that was written before the cut, and the error is the
-    /// cut's. The writer stays stopped, until the next open, where that fails too, while a run is written through it, and in
-    /// a memory project spilled to a file.
+    /// [end_for_copy] by `writer`, the project's, of the project file at `path`; where the cut fails [Self::go_on_after_cut].
     fn end_to_copy(&self, writer: &mut Option<TapeMux<RunTapes>>, path: &Path) -> Result<Source, StoreError> {
         let mux = writer.as_ref().ok_or(StoreError::Refused(Refused::ProjectClosed))?;
-        end_for_copy(mux, path).inspect_err(|_| {
-            if mux_goes_on(writer.as_ref()) || self.has_open_writer() || !matches!(self.home, Home::File(_)) {
-                return;
-            }
-            // its lock on the file goes with it
-            drop(writer.take());
-            *writer = self.go_on_in_file(path).ok();
-        })
+        end_for_copy(mux, path).inspect_err(|_| self.go_on_after_cut(writer))
     }
 
-    /// A new writer of the project file at `path`, whose last one stopped. The slots it did not take are put by the next cut.
-    fn go_on_in_file(&self, path: &Path) -> Result<TapeMux<RunTapes>, StoreError> {
+    /// [Self::cut], after which a project in one file with no run being written goes on where the cut failed, as on a full disk
+    /// ([Self::go_on_after_cut]).
+    pub(super) fn cut_and_go_on(&self) -> Result<(), StoreError> {
+        // a run's writer can't outlive the project's, and is not to wait for this cut
+        if self.has_open_writer() {
+            return self.cut(|_| Ok(()));
+        }
+        drop(self.mux()?);
+        let mut writer = self.mux.writing("no panic holds the project's writer");
+        let mux = writer.as_ref().ok_or(StoreError::Refused(Refused::ProjectClosed))?;
+        let cut = self.cut_by(mux, |_| Ok(()));
+        if cut.is_err() {
+            if let Some(slots) = self.lock().slots.as_mut() {
+                // those put since the last entry may be lost with the writer
+                slots.fall_behind();
+            }
+            self.go_on_after_cut(&mut writer);
+        }
+        cut
+    }
+
+    /// A cut by `writer`, the project's, failed, as on a full disk, and stopped it: a new one goes on in the file, which holds
+    /// every entry. Where that needs room too, for the head of the next piece, a store spilled to its file goes on at the
+    /// next call that finds the room ([Self::mux]); a project of a file stays closed until it is opened again, for another
+    /// process may write the file meanwhile.
+    ///
+    /// The writer stays stopped while a run is written through it, after an entry it did not write, in a project in piece
+    /// files and in one with a piece in memory.
+    fn go_on_after_cut(&self, writer: &mut Option<TapeMux<RunTapes>>) {
+        if mux_goes_on(writer.as_ref()) || self.has_open_writer() || self.lock().unwritten {
+            return;
+        }
+        let is_spilled = match &self.home {
+            Home::File(_) => false,
+            Home::Pieces(_) => return,
+            Home::Memory { .. } => match self.ring().map(|r| r.tapes.whole_file()) {
+                Some(Ok(Some(_))) => true,
+                _ => return,
+            },
+        };
+        // the lock of a project of a file goes with it
+        drop(writer.take());
+        *writer = self.go_on_in_file().ok();
+        let waits = is_spilled && writer.is_none();
+        self.waits_for_room.store(waits, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Give a project that waits for room ([Self::go_on_after_cut]) its new writer; nothing where another call did, or closed it.
+    pub(super) fn go_on_with_room(&self) -> Result<(), StoreError> {
+        let mut writer = self.mux.writing("no panic holds the project's writer");
+        if writer.is_none() && self.waits_for_room.load(std::sync::atomic::Ordering::Acquire) {
+            *writer = Some(self.go_on_in_file()?);
+            self.waits_for_room.store(false, std::sync::atomic::Ordering::Release);
+        }
+        Ok(())
+    }
+
+    /// A new writer of the file the project lies in, whose last one stopped, by the same rules.
+    fn go_on_in_file(&self) -> Result<TapeMux<RunTapes>, StoreError> {
         let tracks = self.tracks.ok_or(StoreError::Refused(Refused::ReadOnly))?;
-        let mux = writer_of_file(path, self.id, &self.options)?;
+        let refused = || StoreError::Refused(Refused::Layout { what: "a new writer in the project's file" });
+        let (path, on) = match &self.home {
+            Home::File(path) => (path.clone(), in_file(path, &self.options)),
+            Home::Pieces(_) => return Err(refused()),
+            Home::Memory { .. } => {
+                let tapes = self.ring().map(|r| r.tapes.clone()).ok_or_else(refused)?;
+                let path = tapes.file().ok_or_else(refused)?.path();
+                (path, (RunTapes::Memory(tapes), super::spilled_chain_options(&self.options)))
+            }
+        };
+        let mux = writer_of(on, &path, self.id, &self.options)?;
         if EntryTracks::define(&mux, self.lock().wire)? != tracks {
             return Err(StoreError::Refused(Refused::NotAProject));
         }
@@ -687,7 +754,7 @@ pub(crate) fn copy_without(
     let made = files
         .fetch(from, &whole)
         .map_err(io("copying a project file to end its last piece", from))
-        .and_then(|_| end_for_copy(&writer_of_file(&whole, project, options)?, &whole));
+        .and_then(|_| end_for_copy(&writer_of(in_file(&whole, options), &whole, project, options)?, &whole));
     let copied = if let Ok(source) = made {
         copy_ended((&FileSystem::shared(), &whole), to, (project, options), left, Some(&source))
     } else {

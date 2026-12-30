@@ -505,7 +505,11 @@ impl ProjectRun {
     /// every item sealed. For an opening's sake alone: a caller lets an error go.
     pub(crate) fn put_ends(&mut self, record: Vec<u8>) -> Result<(), StoreError> {
         let hash = match Describe::from_ww_bytes(&record).map_err(StoreError::Encode)? {
-            Describe::Item(item) => self.project.held_items().put(&*self.project.mux()?, &item, self.owner)?,
+            Describe::Item(item) => {
+                // the writer first: one made anew takes the held items' lock
+                let mux = self.project.mux()?;
+                self.project.held_items().put(&mux, &item, self.owner)?
+            }
             _ => return Ok(()),
         };
         self.items.push((record, hash));

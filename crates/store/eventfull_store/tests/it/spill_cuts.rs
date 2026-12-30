@@ -177,6 +177,34 @@ fn the_size_of_the_file_stays_over_a_compact_and_a_later_spill() {
     }
 }
 
+/// The writer that goes on after a compact found the disk full cuts at the file's size, as the one before it.
+#[cfg(unix)]
+#[test]
+fn the_size_of_the_file_stays_over_a_compact_without_room() {
+    for file in [0, LARGE] {
+        let root = tempfile::tempdir().expect("scratch");
+        let path = project_path(root.path());
+        let store = store(file);
+        let mut runs = write(&store, 1..4);
+        store.spill(&path).expect("spill");
+        let before = sizes(&store, &path);
+        let full = eventfull_testfork::FileSizeMax::set(before.iter().sum());
+        store.compact_runs(&[runs[0].0]).expect_err("no room");
+        drop(full);
+        runs.extend(write(&store, 4..10));
+        let after = sizes(&store, &path);
+        if file == 0 {
+            assert_eq!(after.len(), before.len(), "{after:?}");
+        } else {
+            assert_large(&after[before.len() - 1..]);
+        }
+        assert_reads(&store, &runs);
+        store.close().expect("close");
+        assert_whole(&path);
+        assert_reads(&open(&path), &runs);
+    }
+}
+
 /// A store that drops its oldest pieces cuts by its bound until it spills, and as a file from then on.
 #[test]
 fn a_store_that_dropped_goes_on_in_one_piece() {

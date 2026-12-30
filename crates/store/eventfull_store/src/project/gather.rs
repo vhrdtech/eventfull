@@ -486,7 +486,10 @@ impl ProjectInner {
 
     /// Close the project's writer, a second time nothing.
     pub(super) fn end_mux(&self) -> Result<(), StoreError> {
-        let mux = self.mux.writing("no panic holds the project's writer").take();
+        let mut writer = self.mux.writing("no panic holds the project's writer");
+        self.waits_for_room.store(false, std::sync::atomic::Ordering::Release);
+        let mux = writer.take();
+        drop(writer);
         mux.map_or(Ok(()), |mux| mux.close().map(drop).map_err(StoreError::Mux))
     }
 }
