@@ -79,6 +79,13 @@ impl Store {
     /// ([crate::attachments]). So do parts of attachments no entry names, of a put that ended early.
     /// With none of these nothing is written.
     ///
+    /// A store made by [Store::memory](crate::Store::memory) and spilled ([Store::spill]) is compacted in the file it spilled to,
+    /// which opens as the project before and after ([Store::open]). Its unsaved runs and
+    /// memory-only tracks ([SeriesChain::Memory](crate::SeriesChain::Memory)) are not in that file and stay as they are. One that
+    /// dropped its oldest pieces before it spilled has lost its first entries, so its state can't be told whole:
+    /// [Compacted::unsure] says so, or it is refused with [UnsureState::Refuse](crate::check::UnsureState::Refuse). A spill
+    /// asked meanwhile waits for the compact.
+    ///
     /// The state decides what goes, so it is first held against every call the file holds ([check](crate::check)): the
     /// whole file is read once, with the project's writer held.
     ///
@@ -87,7 +94,8 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// [Refused::ReadOnly] in a store open to read, [Refused::InMemory] for a memory project, [Refused::Layout] for
+    /// [Refused::ReadOnly] in a store open to read; [Refused::InMemory] for a memory store not spilled, or with pieces left
+    /// in memory, or in the file before, by a spill that failed; [Refused::Layout] for
     /// one kept in piece files, whose oldest the caller trims ([ProjectFile::trim](crate::ProjectFile::trim));
     /// [RunRefused::Writing] while any run is written, and [RunRefused::Held] while a reader holds a run to remove (asked
     /// again once it lets go); [Refused::SlotsLeftOut] when the open left out slots of the state, which may name what would go;
@@ -195,8 +203,12 @@ impl Store {
         }
         // every run's bytes are at other places now: the kept readers read the old file
         inner.lock_readers().clear();
-        if let Some(path) = project.path() {
-            inner.files.forget(path);
+        if let Some(path) = self.home() {
+            inner.files.forget(&path);
+        }
+        // the chunks kept for a run's writer are named by their place alone
+        for run in project.with_model(|m| m.state.runs.keys().copied().collect::<Vec<_>>()) {
+            inner.cache.forget_run(run);
         }
         for run in &done.runs {
             inner.verdicts.forget(*run);

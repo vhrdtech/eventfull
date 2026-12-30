@@ -21,6 +21,8 @@ impl Store {
     /// it still holds and keeps every piece from then on; what it dropped before reads as evicted holes, in the store
     /// and in `to`. [MemoryHeld::dropped_bytes](crate::MemoryHeld::dropped_bytes) goes on counting it.
     ///
+    /// The file is compacted while the store writes it ([Store::compact], [Store::compact_runs]).
+    ///
     /// A store spilled before moves the file it spilled to last to `to`: renamed where both are on one file system,
     /// else copied, and then that file is the caller's to remove once this returns.
     ///
@@ -134,5 +136,64 @@ mod tests {
         let r = opened.read_run(run).expect("read");
         let starts: Vec<i64> = r.chain_of(id).items(id, None).expect("items").items.iter().map(|i| i.start).collect();
         assert_eq!(starts, (0..400).collect::<Vec<_>>(), "every item, from the copy");
+    }
+
+    /// A spill that failed after its writer switched leaves pieces in the file before: a compact is refused by name, and
+    /// both files stay as they are.
+    #[test]
+    fn a_compact_is_refused_while_a_spill_is_half_done() {
+        let root = tempfile::tempdir().expect("scratch");
+        let (first, second) = (root.path().join("first.wwt"), root.path().join("second.wwt"));
+        let store = Store::memory(StoreOptions::deterministic(), MemoryBound::keeping(1 << 30, 1 << 29)).expect("memory");
+        let (mut w, track) = crate::store::tests::live_writer(&store, RunOptions::deterministic());
+        track.borrow_mut().push(Tick(1), Tick(1), 0, &[7; 64]).expect("push");
+        drop(track);
+        let run = w.close(CloseAs::Closed).expect("close").id;
+        drop(w);
+        store.spill(&first).expect("spill");
+        store.project().flush().expect("flush");
+        let tapes = store.inner.project.inner().ring().expect("in memory").tapes.clone();
+        tapes.spill_to(crate::spill_file::SpillFile::create(&second, store.inner.marks()).expect("a new file"));
+        let before = std::fs::read(&first).expect("the file");
+        let in_memory = |r: Result<(), StoreError>| assert!(matches!(r, Err(StoreError::Refused(Refused::InMemory { .. }))), "{r:?}");
+        in_memory(store.compact().map(drop));
+        in_memory(store.compact_runs(&[run]).map(drop));
+        in_memory(store.bytes_of_compact_runs(&[run]).map(drop));
+        assert_eq!(std::fs::read(&first).expect("the file"), before);
+        assert_eq!(std::fs::metadata(&second).expect("the new file").len(), 0);
+    }
+
+    /// A compacted file spilled on to another file system is copied piece by piece, as one never compacted.
+    #[test]
+    fn a_compacted_file_is_copied_by_a_spill_whose_rename_fails() {
+        let root = tempfile::tempdir().expect("scratch");
+        let (first, second) = (root.path().join("first.wwt"), root.path().join("second.wwt"));
+        let store = Store::memory(StoreOptions::deterministic(), MemoryBound::keeping(1 << 30, 1 << 29)).expect("memory");
+        let written = |nonce| {
+            let (mut w, track) = crate::store::tests::live_writer(&store, RunOptions { nonce, ..RunOptions::deterministic() });
+            for i in 0..100 {
+                track.borrow_mut().push(Tick(i), Tick(i), 0, &[7; 64]).expect("push");
+            }
+            let id = track.borrow().id();
+            drop(track);
+            (w.close(CloseAs::Closed).expect("close").id, id)
+        };
+        let ((gone, _), (stays, id)) = (written(1), written(2));
+        store.spill(&first).expect("spill");
+        store.compact_runs(&[gone]).expect("compacted");
+        let (later, _) = written(3);
+        let fail = |_: &Path, _: &Path| Err(std::io::ErrorKind::CrossesDevices.into());
+        store.spill_by(&second, fail).expect("a copy");
+        std::fs::remove_file(&first).expect("the old file is the caller's to remove");
+        let starts = |store: &Store, run| {
+            let r = store.read_run(run).expect("read");
+            let read = r.chain_of(id).items(id, None).expect("items");
+            read.items.iter().map(|i| i.start).collect::<Vec<_>>()
+        };
+        let all: Vec<i64> = (0..100).collect();
+        assert_eq!([starts(&store, stays), starts(&store, later)], [all.clone(), all.clone()]);
+        store.close().expect("close the store");
+        let opened = Store::open(&second, StoreOptions::deterministic()).expect("the file opens as the project");
+        assert_eq!([starts(&opened, stays), starts(&opened, later)], [all.clone(), all]);
     }
 }

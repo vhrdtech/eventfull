@@ -17,6 +17,10 @@
 //! open removes; a kill after it leaves the new file whole, and the next open removes the removed runs' stream files
 //! still there. The old file is never written the entry.
 //!
+//! A memory project spilled to a file ([super::spill]) is compacted there as one of a file is. Its pieces get other seqs
+//! and other bytes, so the copy becomes a new set of pieces ([MemTapes](crate::sink::MemTapes)): a reader opened before
+//! holds the old set, whose file stays open, and never looks for a piece of it in the new one.
+//!
 //! Between the rename and the new writer's lock, another process may open the new file to write and take its lock
 //! first: the compact is committed then, and the project is left closed in this process with the lock's error.
 
@@ -30,8 +34,8 @@ use eventfull_core::{
 };
 use shrink_wrap::prelude::*;
 use ww_tape::{
-    Block, BlockKind, BlockWriter, CutPolicy, Definitions, DescribeOwned, FileBlocks, ItemHash, KeyedItem, NearPolicy, OwnerId, PieceChain,
-    PieceTapes, RecordTrack,
+    Block, BlockKind, BlockWriter, ChainOptions, CutPolicy, Definitions, DescribeOwned, FileBlocks, ItemHash, KeyedItem, NearPolicy,
+    OwnerId, PieceChain, PieceTapes, RecordTrack,
 };
 use ww_tape_fs::FilePieces;
 use ww_tape_mux::TapeMux;
@@ -40,6 +44,7 @@ use super::attachments::NamedParts;
 use super::hook::HookVerdict;
 use super::old_cuts::{self, OldCuts, PiecePolicy};
 use super::runs_to_remove::{ToRemove, Which};
+use super::spill::WholeFile;
 use super::{EntryTracks, Home, ProjectInner, RunHole, chain_options, entry_block};
 use crate::check::{Check, LostItemsRule, StateRefused, Undecided, UnsureState, Verdict, check_open};
 use crate::describe::{ItemOf, is_entry_key, item_of, track_def_id};
@@ -47,6 +52,7 @@ use crate::error::{Refused, StoreError, io};
 use crate::files::{FileSystem, StoreFiles};
 use crate::paths::of_writer::STORE_ACTOR;
 use crate::sink::RunTapes;
+use crate::spill_file::SpillFile;
 
 /// Why a compact is refused when the host's hook adjusts it: it removes every run it may or none.
 pub const COMPACT_ADJUSTED: &str = "a compact is made as asked or vetoed, never adjusted";
@@ -167,9 +173,8 @@ impl ProjectInner {
         (unsure, lost): (UnsureState, LostItemsRule),
         check: impl FnOnce(&[RunId]) -> Result<Vec<KeptClock>, StoreError>,
     ) -> Result<FileCompacted, StoreError> {
-        let Home::File(path) = &self.home else {
-            return Err(StoreError::Refused(Refused::InMemory { what: "a compact" }));
-        };
+        let file = self.whole_file("a compact")?;
+        let path = file.path.as_path();
         let Some(tracks) = self.tracks else {
             return Err(StoreError::Refused(Refused::ReadOnly));
         };
@@ -187,13 +192,17 @@ impl ProjectInner {
         mux.flush().and_then(|()| mux.sync()).map_err(StoreError::Mux)?;
         let unsure = self.lets_go(path, &runs, (unsure, lost))?;
         let bytes_before = file_len(path)?;
+        if let Some(spilled) = &file.spilled {
+            // its readers read on in it once the copy has its name
+            spilled.hold_open(&self.open_files())?;
+        }
         let (entries, made) = self.compact_entries(&mut model, tracks, calls)?;
         let newest = mux.watch().get().piece;
         let tail = self.write_copy(path, Removed::new(&runs).attachments_but(&model.state.blobs), &entries)?;
         self.compact_committed(model, (newest, tail));
         // the old writer writes only into the file no name reaches now
         drop(writer.take());
-        *writer = Some(self.go_on_in_copy(path, tracks, &made)?);
+        *writer = Some(self.go_on_in_copy(&file, tracks, &made)?);
         Ok(FileCompacted {
             runs,
             kept,
@@ -234,8 +243,8 @@ impl ProjectInner {
     }
 
     /// The writer of the copy at `path`, its slots with it: the copy ends with the entries `made`, which no slot took yet.
-    fn go_on_in_copy(&self, path: &Path, tracks: EntryTracks, made: &[EntryRef]) -> Result<TapeMux<RunTapes>, StoreError> {
-        let mux = self.resume_compacted(path, tracks)?;
+    fn go_on_in_copy(&self, file: &WholeFile<'_>, tracks: EntryTracks, made: &[EntryRef]) -> Result<TapeMux<RunTapes>, StoreError> {
+        let mux = self.resume_compacted(file, tracks)?;
         self.held_items().mux_renewed();
         let w = &mut *self.lock();
         if let Some(slots) = w.slots.as_mut() {
@@ -304,11 +313,13 @@ impl ProjectInner {
         Ok(tail)
     }
 
-    /// The writer of the compacted file at `path`, its entry tracks those of the old one, `tracks`.
-    fn resume_compacted(&self, path: &Path, tracks: EntryTracks) -> Result<TapeMux<RunTapes>, StoreError> {
-        sync_parent(path)?;
-        let tapes = RunTapes::file(path, self.marks());
-        let options = self.options.chain(PieceTapes::One);
+    /// The writer of the compacted file that took the place of `file`, its entry tracks those of the old one, `tracks`.
+    fn resume_compacted(&self, file: &WholeFile<'_>, tracks: EntryTracks) -> Result<TapeMux<RunTapes>, StoreError> {
+        sync_parent(&file.path)?;
+        let (tapes, options) = match &file.spilled {
+            None => (RunTapes::file(&file.path, self.marks()), self.options.chain(PieceTapes::One)),
+            Some(old) => self.moved_to_copy(old, &file.path)?,
+        };
         let (mux, _) = TapeMux::resume(tapes, self.id.to_tape(), 0, options, self.options.mux).map_err(StoreError::Mux)?;
         assert_eq!(
             EntryTracks::define(&mux, self.lock().wire)?,
@@ -316,6 +327,21 @@ impl ProjectInner {
             "a compact copies every definition under its number"
         );
         Ok(mux)
+    }
+
+    /// The pieces of a memory project are those of the copy at `path` from now on, and no longer of `old`, which it was renamed
+    /// over: what its writer writes to, and how.
+    fn moved_to_copy(&self, old: &SpillFile, path: &Path) -> Result<(RunTapes, ChainOptions), StoreError> {
+        let copy = SpillFile::adopt(path, &self.open_files(), self.marks())?;
+        let mut ring = self.ring().expect("only a memory project spills");
+        let tapes = ring.tapes.compacted(copy);
+        ring.compacted(tapes.clone())?;
+        drop(ring);
+        // no name reaches it: its readers hold it open
+        old.release()
+            .map_err(crate::spill_file::write_err("closing the file a project was compacted from"))?;
+        let bound = self.memory_bound().expect("only a memory project spills");
+        Ok((RunTapes::Memory(tapes), super::memory_chain_options(&self.options, bound)))
     }
 
     /// The model a compact making `calls` starts from, and whether the open's entry is written, once the host's hook let each

@@ -114,6 +114,32 @@ pub(crate) fn every_operation() -> Vec<Op> {
     ]
 }
 
+/// A memory store compacted in the file it spilled to, then written, moved and compacted again.
+#[test]
+fn a_spilled_store_is_compacted_written_and_moved() {
+    let run = |run: u8| {
+        let push = (0..12).map(move |i| Op::Push {
+            run,
+            track: 0,
+            start: 10 * i,
+            len: 3,
+            flags: 0,
+            payload: vec![run; 40],
+        });
+        [Op::Begin, Op::Track { run, spans: true }].into_iter().chain(push)
+    };
+    let mut ops: Vec<Op> = run(0).chain([Op::Close { run: 0 }]).chain(run(1)).collect();
+    ops.extend([
+        Op::Spill,
+        Op::Close { run: 1 },
+        Op::CompactRuns { run: 0, also: 0, both: false },
+        Op::Read,
+    ]);
+    ops.extend(run(2).chain([Op::Spill, Op::Seal { run: 2 }, Op::Read, Op::Close { run: 2 }]));
+    ops.extend([Op::CompactRuns { run: 1, also: 0, both: false }, Op::Read]);
+    check(&ops).expect("the stores read as the model");
+}
+
 #[test]
 fn every_operation_once() {
     check(&every_operation()).expect("the stores read as the model");

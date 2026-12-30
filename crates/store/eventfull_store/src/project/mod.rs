@@ -312,6 +312,8 @@ pub(crate) enum Home {
         bound: MemoryBound,
         ring: Box<Mutex<memory::Ring>>,
         full: Arc<std::sync::atomic::AtomicBool>,
+        /// Held by a spill and by a compact: each moves the pieces, one at a time. Taken before the writer and the ring
+        moving: Mutex<()>,
     },
 }
 
@@ -1003,6 +1005,7 @@ impl ProjectInner {
             bound,
             full: ring.full_flag(),
             ring: Box::new(Mutex::new(options.marks.lock("project.ring"), ring)),
+            moving: Mutex::new(options.marks.lock("project.moving"), ()),
         };
         let project = Self::start(home, id, options, mux, (ProjectModel::new(id), state::Known::default(), None))?;
         let create = CreateOwned {
@@ -1898,7 +1901,7 @@ impl ProjectInner {
     /// first, so a refused item is in no open chunk.
     pub(crate) fn check_room(&self) -> Result<(), StoreError> {
         match &self.home {
-            Home::Memory { bound, ring, full } if full.load(std::sync::atomic::Ordering::Acquire) => {
+            Home::Memory { bound, ring, full, .. } if full.load(std::sync::atomic::Ordering::Acquire) => {
                 let kept = ring.held("no panic holds the memory project's pieces").kept()?;
                 Err(match kept {
                     Some(memory::MemoryKept { run, path, over, bytes_max, .. }) => {

@@ -44,7 +44,7 @@ fn bytes(root: &Path, store: &Store) -> (Vec<u8>, BTreeMap<std::path::PathBuf, V
 }
 
 /// The bytes told of `runs`, then the compact: what is told holds.
-fn told_then_compacted(store: &Store, runs: &[RunId]) -> eventfull_store::Compacted {
+pub(crate) fn told_then_compacted(store: &Store, runs: &[RunId]) -> eventfull_store::Compacted {
     let told = store.bytes_of_compact_runs(runs).expect("told");
     let done = store.compact_runs(runs).expect("compacted");
     assert_eq!((&told.runs, &told.kept, &told.attachments), (&done.runs, &done.kept, &done.attachments));

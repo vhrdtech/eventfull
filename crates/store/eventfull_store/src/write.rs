@@ -1638,7 +1638,7 @@ impl RunWriter {
         let place = crate::sources::ChainPlace {
             run: self.id(),
             chain: EVENTS_CHAIN,
-            files: self.shared.live.verdicts().id(),
+            files: (self.shared.live.verdicts().id() << 20) ^ tapes.generation(),
         };
         MemoryChain::new(tapes, place, self.shared.project.open_files()).map(Some)
     }

@@ -16,6 +16,7 @@ mod common;
 mod common_paths;
 mod compact;
 mod compact_runs;
+mod compact_spilled;
 mod contain;
 mod coverage;
 mod covers_parts;

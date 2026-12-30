@@ -13,10 +13,10 @@ use std::collections::BTreeSet;
 use eventfull_core::{Actor, CallOwned, KeptClock, ProjectModel, RunId};
 use shrink_wrap::prelude::*;
 
+use super::ProjectInner;
 use super::attachments::Parts;
 use super::compact::{Asked, Placed, owners_of, stream_bytes};
 use super::runs_to_remove::Which;
-use super::{Home, ProjectInner};
 use crate::error::{Refused, StoreError};
 use crate::read::project_index::index_at;
 use crate::sources::{OpenFiles, PieceFiles, PieceSources as _};
@@ -51,9 +51,8 @@ impl ProjectInner {
         files: &std::sync::Arc<OpenFiles>,
         check: impl FnOnce(&[RunId]) -> Result<Vec<KeptClock>, StoreError>,
     ) -> Result<BytesTold, StoreError> {
-        let Home::File(path) = &self.home else {
-            return Err(StoreError::Refused(Refused::InMemory { what: "a compact" }));
-        };
+        let file = self.whole_file("a compact")?;
+        let path = file.path.as_path();
         if self.tracks.is_none() {
             return Err(StoreError::Refused(Refused::ReadOnly));
         }
@@ -76,7 +75,7 @@ impl ProjectInner {
         let (model, written) = self.bytes_written(model, opened, going.calls)?;
         let freed = match index_at(path, files, self.grows()) {
             Some(index) => {
-                let file = PieceFiles::pinned(path.clone(), std::sync::Arc::clone(files))?.open(0)?;
+                let file = PieceFiles::pinned(path.to_path_buf(), std::sync::Arc::clone(files))?.open(0)?;
                 let mut parts = Parts::default();
                 for (track, item, bytes) in index.chunks_of(&file, &parts.tracks())? {
                     parts.add(track, item, bytes);

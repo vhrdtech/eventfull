@@ -14,7 +14,7 @@ use ww_tape::ByteSource;
 use ww_tape::sink::{TapeSink, check_base};
 use ww_tape_fs::{FileSink, FsError};
 
-use crate::error::StoreError;
+use crate::error::{Refused, StoreError};
 use crate::marks::Marks;
 use crate::sink::SinkError;
 use crate::sources::{OpenFiles, PieceFile};
@@ -57,6 +57,8 @@ pub(crate) struct SpillFile {
     sink: Mutex<Option<FileSink>>,
     /// Where each piece copied or written here starts, by seq: consecutive seqs, the last one the piece being written
     starts: RwLock<BTreeMap<u64, u64>>,
+    /// The file opened to read, once its path may name another ([Self::hold_open])
+    held: RwLock<Option<Arc<PieceFile>>>,
 }
 
 impl core::fmt::Debug for SpillFile {
@@ -72,11 +74,54 @@ impl SpillFile {
     /// A new file at `path`, created exclusively: [FsError::Exists] when something is there.
     pub(crate) fn create(path: &Path, marks: Marks) -> Result<Arc<Self>, FsError> {
         let sink = FileSink::create_whole(path)?;
-        Ok(Arc::new(Self {
+        Ok(Arc::new(Self::of(path, sink, (BTreeMap::new(), None), marks)))
+    }
+
+    fn of(path: &Path, sink: FileSink, (starts, held): (BTreeMap<u64, u64>, Option<Arc<PieceFile>>), marks: Marks) -> Self {
+        Self {
             path: RwLock::new(marks.lock("spill.path"), path.to_path_buf()),
             sink: Mutex::new(marks.lock("spill.sink"), Some(sink)),
-            starts: RwLock::new(marks.lock("spill.starts"), Default::default()),
-        }))
+            starts: RwLock::new(marks.lock("spill.starts"), starts),
+            held: RwLock::new(marks.lock("spill.held"), held),
+        }
+    }
+
+    /// The project file at `path`, locked as its one writer's, its pieces there: its last one is written on
+    /// ([SpillSink::last]). Readers read it through a handle of its own, opened by `open`, never by its path.
+    pub(crate) fn adopt(path: &Path, open: &OpenFiles, marks: Marks) -> Result<Arc<Self>, StoreError> {
+        let gone = || FsError::Io {
+            what: "opening the file a project is written to",
+            path: path.to_path_buf(),
+            error: std::io::ErrorKind::NotFound.into(),
+        };
+        let sink = FileSink::open_whole(path).and_then(|s| s.ok_or_else(gone)).map_err(crate::error::fs_err)?;
+        let file = open.open_apart(path).map_err(crate::error::fs_err)?;
+        let tape = ww_tape::TapeReader::open(&*file).map_err(StoreError::read)?;
+        let mut starts = BTreeMap::new();
+        for (i, piece) in tape.pieces().iter().enumerate() {
+            let (head, _) = tape
+                .head(i)
+                .map_err(StoreError::read)?
+                .head
+                .as_ref()
+                .ok_or(StoreError::Refused(Refused::NotAProject))?;
+            let seq = head.ident.seq;
+            if starts.last_key_value().is_some_and(|(last, _)| last + 1 != seq) {
+                return Err(StoreError::Refused(Refused::PieceSeq { seq }));
+            }
+            starts.insert(seq, piece.start);
+        }
+        drop(tape);
+        Ok(Arc::new(Self::of(path, sink, (starts, Some(file)), marks)))
+    }
+
+    /// Open the file through `open` and read it by that handle from now on: another file is to take its path.
+    pub(crate) fn hold_open(&self, open: &OpenFiles) -> Result<(), StoreError> {
+        let mut held = self.held.writing("no panic holds a spill file's handle");
+        if held.is_none() {
+            *held = Some(open.open_apart(&self.path()).map_err(crate::error::fs_err)?);
+        }
+        Ok(())
     }
 
     /// Where the file is now.
@@ -208,6 +253,10 @@ impl SpillFile {
     /// path and the open is looked up once more. None when the file is gone.
     pub(crate) fn open_piece(self: &Arc<Self>, seq: u64, open: &OpenFiles) -> Result<Option<SpilledPiece>, StoreError> {
         let start = self.start_of(seq).expect("a piece found in a spill file stays there");
+        let held = self.held.reading("no panic holds a spill file's handle").clone();
+        if let Some(file) = held {
+            return Ok(Some(SpilledPiece { file, spill: Arc::clone(self), seq, start }));
+        }
         let mut tried = None;
         loop {
             let path = self.path();
@@ -236,6 +285,11 @@ impl SpillSink {
     pub(crate) fn closed(file: &Arc<SpillFile>, seq: u64) -> Option<Self> {
         let start = file.start_of(seq)?;
         Some(Self { file: Arc::clone(file), seq, start })
+    }
+
+    /// Piece `seq` of `file` to write on, when it is the last there; None for another, which is never written again.
+    pub(crate) fn last(file: &Arc<SpillFile>, seq: u64) -> Option<Self> {
+        Self::closed(file, seq).filter(|_| file.last() == Some(seq))
     }
 
     /// The file's path, for an error.

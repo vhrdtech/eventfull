@@ -68,6 +68,8 @@ pub(crate) struct MemTapes {
     spilled: Arc<RwLock<Spilled>>,
     /// The pieces before this seq hold bytes from outside the process ([Self::loaded])
     loaded_end: u64,
+    /// How often a compact wrote the pieces anew: a piece of another number holds other bytes under the same seq
+    compacts: u64,
 }
 
 /// The files a memory project spilled to.
@@ -101,7 +103,33 @@ impl MemTapes {
             memory,
             spilled: Arc::new(RwLock::new(marks.lock("memory.spilled"), Spilled::default())),
             loaded_end: end,
+            compacts: 0,
         }
+    }
+
+    /// The pieces of `file`, a compact's copy of these, none in memory. A clone of these finds the pieces it found before.
+    pub(crate) fn compacted(&self, file: Arc<SpillFile>) -> Self {
+        let marks = self.marks();
+        let spilled = Spilled { now: Some(file), before: None };
+        Self {
+            memory: MemPieces::default(),
+            spilled: Arc::new(RwLock::new(marks.lock("memory.spilled"), spilled)),
+            loaded_end: 0,
+            compacts: self.compacts + 1,
+        }
+    }
+
+    /// The generation of the pieces, which verdicts and kept chunks are of: another once a compact wrote them anew.
+    pub(crate) fn generation(&self) -> u64 {
+        self.compacts
+    }
+
+    /// The file that holds every piece, the project's writer flushed: None while one is in memory, or in the file spilled to
+    /// before the last.
+    pub(crate) fn whole_file(&self) -> Result<Option<Arc<SpillFile>>, StoreError> {
+        let Spilled { now, before } = self.spilled();
+        let in_memory = self.memory.keys().map_err(StoreError::read)?;
+        Ok(now.filter(|_| before.is_none() && in_memory.is_empty()))
     }
 
     /// Whether the store they are of marks its operations.
@@ -452,11 +480,14 @@ impl PieceStore for RunTapes {
         }
     }
 
-    /// A piece of the file a memory project spilled to is never written again: None.
+    /// Of the file a memory project spilled to the last piece alone: one before it is never written again, None.
     fn reopen(&mut self, key: &u64) -> Result<Option<RunSink>, SinkError> {
         match self {
             Self::Files(t) => t.files.reopen(key).and_then(|s| s.map(|s| t.written(s)).transpose()).map_err(SinkError::File),
-            Self::Memory(t) => PieceStore::reopen(&mut t.memory, key).map(|s| s.map(RunSink::Memory)).map_err(SinkError::Memory),
+            Self::Memory(t) => match t.file() {
+                Some(file) if file.holds(*key) => Ok(SpillSink::last(&file, *key).map(RunSink::Spilled)),
+                _ => PieceStore::reopen(&mut t.memory, key).map(|s| s.map(RunSink::Memory)).map_err(SinkError::Memory),
+            },
         }
     }
 

@@ -852,6 +852,21 @@ impl OpenFiles {
         };
         drop(evicted);
         self.marks().note(|| event!(Level::Debug, "store.files.miss"));
+        let file = self.open_apart(path)?;
+        let evicted = {
+            let mut open = self.lock();
+            // another thread may have filled the set meanwhile
+            let evicted = if open.len() >= self.max_open { open.pop_front() } else { None };
+            open.push_back((path.to_path_buf(), Arc::clone(&file)));
+            evicted
+        };
+        drop(evicted);
+        Ok(file)
+    }
+
+    /// The file at `path` opened anew and not kept in the set: it stays the file it is while its caller holds it, whatever
+    /// takes its path.
+    pub(crate) fn open_apart(&self, path: &Path) -> Result<Arc<PieceFile>, FsError> {
         let source = self.through.open(path)?;
         self.live.fetch_add(1, Ordering::Relaxed);
         let file = Arc::new(PieceFile {
@@ -863,14 +878,6 @@ impl OpenFiles {
             read_to: ReadEnd::new(path, self.marks()),
         });
         self.peak.fetch_max(self.live.load(Ordering::Relaxed), Ordering::Relaxed);
-        let evicted = {
-            let mut open = self.lock();
-            // another thread may have filled the set meanwhile
-            let evicted = if open.len() >= self.max_open { open.pop_front() } else { None };
-            open.push_back((path.to_path_buf(), Arc::clone(&file)));
-            evicted
-        };
-        drop(evicted);
         Ok(file)
     }
 

@@ -1821,6 +1821,22 @@ checked against the code on 3 Dec 2026.
     and has no undo, yet the pin before it counts as changed since. A withheld put withdrawn while its run is hidden does not come
     back by an undo: the put of a hidden run is refused.
   - The random calls of `eventfull_core/tests/it/lost_steps.rs` leave both out.
+- ✅ **CORE-264 compact-spilled-store**
+  - `Store::compact`, `compact_runs` and `bytes_of_compact_runs` take a memory store spilled to a file (CORE-180), by the rules of
+    CORE-134 and CORE-262. The store stays one in memory: it goes on writing, spilling and undoing, now in the copy.
+  - The rename over the file is the commit: a kill leaves the file before or done, and `Store::open` takes either. The copy
+    becomes a new set of pieces with places of its own. A reader opened before keeps the old set and the old file open.
+  - Refused as `Refused::InMemory`: a store never spilled, and one with a piece in memory or in the file before, left by a spill
+    that failed half way. Unsaved runs and memory-only tracks are not in the file and stay as they are.
+  - A store that dropped its oldest pieces before it spilled can't be told whole: `Compacted::unsure`, or refused by
+    `UnsureState::Refuse`. A spill and a compact asked at once take turns.
+  - Where: `eventfull_store/src/project/{compact,spill}.rs`, `spill_file.rs` (`adopt`, `hold_open`), `sink.rs` (`MemTapes`).
+  - Tested: `tests/it/compact_spilled.rs`, `spill.rs` unit tests; `eventfull_store_ops` (`Op::Spill` before `Op::CompactRuns`).
+- 🐛 **CORE-265 compact-leaves-last-summary-block-out**
+  - Bug: a series' last summary block, not full yet, is placed at a cut or the close. A compact before either copies the file without
+    it, and the close after does not place it: a series closed since the last cut has no summary over its last samples, up to
+    some 1 700 of 100 000 seen. The samples are whole and read the same; a drawing reads them in place of the summary.
+  - Any compact does it, of a project file too. A cut before the compact (`Store::cut`) avoids it.
 - 🐛 **CORE-266 undo-after-redos-out-of-order**
   - Bug: an undo that is offered can be refused, and every older step waits behind it. Redos that step over a lost edit
     (CORE-262) bring edits back in another order than they were made, and undos go by the order they were made in.

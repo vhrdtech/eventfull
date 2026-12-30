@@ -145,13 +145,20 @@ pub(crate) fn track_def(run: usize, track: usize, (number, clock): (u32, u32), s
 }
 
 impl Driver {
-    /// Close the store and hold its file's state against its entries.
+    /// Close the store and hold its file's state against its entries; nothing of a memory store never spilled.
     pub(crate) fn check_state(self) -> Result<(), Mismatch> {
         let Self { backing, store, runs, dir, .. } = self;
         let failed = |error| Mismatch::Open { backing, error: Box::new(error) };
         drop(runs);
+        let path = match backing {
+            Backing::File => dir.path().join("p.wwt"),
+            Backing::Memory => match store.spilled_to() {
+                Some(path) => path,
+                None => return Ok(()),
+            },
+        };
         store.close().map_err(failed)?;
-        let check = eventfull_store::check::check(&dir.path().join("p.wwt"), &StoreOptions::deterministic()).map_err(failed)?;
+        let check = eventfull_store::check::check(&path, &StoreOptions::deterministic()).map_err(failed)?;
         if check.verdict() == eventfull_store::check::Verdict::Whole {
             Ok(())
         } else {
@@ -209,6 +216,11 @@ impl Driver {
         }
     }
 
+    /// Whether the store lies in a file: a project file, or the one a memory store spilled to.
+    fn has_file(&self) -> bool {
+        self.backing == Backing::File || self.spills > 0
+    }
+
     /// Withhold run `run`, hide `also`, and compact those named; the one not named is restored.
     fn compact_runs(&mut self, run: usize, also: Option<usize>, both: bool) -> Result<(), Mismatch> {
         let backing = self.backing;
@@ -225,12 +237,7 @@ impl Driver {
         let also = also.map(|a| self.runs.get(a).expect("the model hides a run it closed").id);
         also.map_or(Ok(()), |id| self.store.delete_run(id).map(drop)).map_err(refused)?;
         let mut named: Vec<RunId> = std::iter::once(r.id).chain(also.filter(|_| both)).collect();
-        if backing == Backing::Memory {
-            let asked = self.store.compact_runs(&named);
-            if !matches!(asked, Err(StoreError::Refused(Refused::InMemory { .. }))) {
-                return Err(differs(format!("a memory store: {asked:?}")));
-            }
-        } else {
+        if self.has_file() {
             // a run with late items is refused by the name of its backfill run, which is then named too
             let told = loop {
                 match self.store.bytes_of_compact_runs(&named) {
@@ -256,6 +263,11 @@ impl Driver {
                     return Err(differs(format!("{id:?} restored: {again:?}")));
                 }
             }
+        } else {
+            let asked = self.store.compact_runs(&named);
+            if !matches!(asked, Err(StoreError::Refused(Refused::InMemory { .. }))) {
+                return Err(differs(format!("a memory store with no file: {asked:?}")));
+            }
         }
         let Some(r) = restored.and_then(|a| self.runs.get_mut(a)) else {
             return Ok(());
@@ -270,9 +282,10 @@ impl Driver {
     /// A compact of run `run` while a run is written: refused, and told so.
     fn compact_refused(&self, run: usize) -> Result<(), Mismatch> {
         let id = self.runs.get(run).expect("the model compacts a run it closed").id;
-        let is_refused = |e: &StoreError| match self.backing {
-            Backing::File => matches!(e, StoreError::Runs(_)),
-            Backing::Memory => matches!(e, StoreError::Refused(Refused::InMemory { .. })),
+        let is_refused = |e: &StoreError| match e {
+            StoreError::Runs(_) => self.has_file(),
+            StoreError::Refused(Refused::InMemory { .. }) => !self.has_file(),
+            _ => false,
         };
         let (told, done) = (self.store.bytes_of_compact_runs(&[id]), self.store.compact_runs(&[id]));
         if told.as_ref().is_err_and(is_refused) && done.as_ref().is_err_and(is_refused) {

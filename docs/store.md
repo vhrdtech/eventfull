@@ -66,7 +66,7 @@ Deleting takes two steps:
 2. `Store::compact` removes the bytes of every hidden run from the project file and deletes their stream files.
 
 A compact is refused while a run is written or a reader holds a hidden run. After a compact, `restore_run` refuses the
-run. Its entries stay.
+run. Its entries stay. A store in memory is compacted once it spilled to a file.
 
 ## The catalogue
 

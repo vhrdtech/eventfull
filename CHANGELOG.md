@@ -16,6 +16,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `Store::compact_runs` removes the bytes of the runs an app names; every other hidden run keeps its own (CORE-262).
 - `Store::bytes_of_compact_runs` tells beforehand what that removes and how many bytes it frees at least (CORE-262).
+- A memory store spilled to a file takes `compact`, `compact_runs` and `bytes_of_compact_runs`; one never spilled is refused as before (CORE-264).
 - `RunRefused::Needed` with `RunNeeded` says why a named run can't go; a `match` on `RunRefused` adds it (CORE-262).
 - `Store::end_undo` ends undo; a compact after it, no longer after a cut, frees deleted attachments (CORE-268).
 - `theme::compact` gives a `Ui` the timeline's compact spacing where the app leaves egui's defaults; popovers do it themselves (TL-10).

@@ -16,8 +16,8 @@
 //! evicted holes; a cut carries every live slot into the next piece, so the file opens without its first pieces.
 
 use std::fs::File;
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, MutexGuard};
 
 use super::{Home, ProjectInner};
 use crate::error::{Refused, StoreError, io};
@@ -63,6 +63,7 @@ impl ProjectInner {
 
     /// [ProjectInner::spill] whatever the project's bound: its ring is to keep every piece from now on.
     pub(crate) fn move_pieces(&self, to: &Path, rename: Rename) -> Result<(), StoreError> {
+        let _moving = self.moving();
         let tapes = self
             .ring()
             .map(|r| r.tapes.clone())
@@ -102,6 +103,37 @@ impl ProjectInner {
             tapes.memory.remove(&seq).map_err(super::memory::mem_err("letting go of a spilled piece"))?;
         }
         self.ring().map_or(Ok(()), |mut r| r.recount())
+    }
+}
+
+/// The one file a project lies in ([ProjectInner::whole_file]).
+pub(super) struct WholeFile<'a> {
+    pub path: PathBuf,
+    /// Of a memory project the file it spilled to
+    pub spilled: Option<Arc<SpillFile>>,
+    /// No spill moves it meanwhile
+    _moving: Option<MutexGuard<'a, ()>>,
+}
+
+impl ProjectInner {
+    /// The guard of who moves the pieces of a memory project; None for one of a file.
+    fn moving(&self) -> Option<MutexGuard<'_, ()>> {
+        match &self.home {
+            Home::File(_) | Home::Pieces(_) => None,
+            Home::Memory { moving, .. } => Some(moving.held("a move of the pieces that panicked leaves them in no state to trust")),
+        }
+    }
+
+    /// The one file the project lies in, for `what`: its own, or the one a memory project spilled to. Refused for a memory
+    /// project with a piece in memory (not spilled, or by a spill that failed half way), and for one in piece files.
+    pub(super) fn whole_file(&self, what: &'static str) -> Result<WholeFile<'_>, StoreError> {
+        if let Home::File(path) = &self.home {
+            return Ok(WholeFile { path: path.clone(), spilled: None, _moving: None });
+        }
+        let moving = self.moving();
+        let file = self.ring().map_or(Ok(None), |r| r.tapes.whole_file())?;
+        let file = file.ok_or(StoreError::Refused(Refused::InMemory { what }))?;
+        Ok(WholeFile { path: file.path(), spilled: Some(file), _moving: moving })
     }
 }
 

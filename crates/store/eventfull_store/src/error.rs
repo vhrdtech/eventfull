@@ -338,6 +338,7 @@ pub enum Refused {
     /// reaches.
     PieceSeq { seq: u64 },
     /// A project kept in memory doesn't take `what`: its ring frees its oldest bytes by its bound.
+    /// A compact takes one whose every piece lies in the file it spilled to ([Store::spill](crate::Store::spill)).
     InMemory { what: &'static str },
     /// A project kept in memory whole ([WhenFull::Keep](crate::WhenFull::Keep)) holds its bound, `bytes_max`: it takes
     /// no more data until it spills ([Store::spill](crate::Store::spill)). One that drops its oldest pieces and keeps too

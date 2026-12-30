@@ -3005,10 +3005,11 @@ impl RunReader {
         (open, cache): (&Arc<crate::sources::OpenFiles>, &Arc<ChunkCache>),
         verdicts: &Arc<VerdictTable>,
     ) -> Result<Self, StoreError> {
+        let generation = tapes.generation();
         let place = ChainPlace { run, chain: crate::write::EVENTS_CHAIN, files: verdicts.id() };
         let pieces = ProjectPieces::Memory(crate::sources::MemoryChain::new(tapes, place, Arc::clone(open))?);
         let events = ChainReader::open_as(pieces, mode, TrackOwner::Of(run.to_tape()))?
-            .with_verdicts(Arc::clone(verdicts), run, 0)
+            .with_verdicts(Arc::clone(verdicts), run, generation)
             .with_cache(cache, (run, crate::write::EVENTS_CHAIN));
         let mut manifest: BTreeMap<ChainRef, BTreeSet<TrackId>> = BTreeMap::new();
         for (c, tracks) in &events.described().manifest {

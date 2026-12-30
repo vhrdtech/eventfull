@@ -469,6 +469,16 @@ impl Ring {
         self.trim()
     }
 
+    /// The pieces are `tapes` from now on, a compact's copy of those before, in one file.
+    pub(crate) fn compacted(&mut self, tapes: MemTapes) -> Result<(), StoreError> {
+        assert_ne!(self.when_full, WhenFull::DropOldest, "a project spilled keeps every piece");
+        self.tapes = tapes;
+        // the pieces are numbered anew
+        self.starts.clear();
+        (self.newest, self.cut) = (None, false);
+        self.recount()
+    }
+
     /// Keep every piece from now on, with no bound: a project saved goes on whole.
     pub(crate) fn keep_all(&mut self) {
         self.bytes_max = u64::MAX;

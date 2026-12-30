@@ -104,6 +104,7 @@ impl ProjectInner {
             bound,
             full: ring.full_flag(),
             ring: Box::new(Mutex::new(options.marks.lock("project.ring"), ring)),
+            moving: Mutex::new(options.marks.lock("project.moving"), ()),
         };
         Self::opened(home, id, options, mux, read, (None, Some(resolver)))
     }
