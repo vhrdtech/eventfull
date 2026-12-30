@@ -1809,8 +1809,9 @@ checked against the code on 3 Dec 2026.
   - It is worked out from the entry: the calls that take it back, and which run each of them shows, hides, restores or names. An
     entry of several runs, items and paths is stepped over whole. What waits on such an entry is lost with it: an older change of the
     same, and an entry that needs an item, a path or a put as only the lost one leaves it.
-  - A step that still goes is offered: a cut of a removed run taken back, a withheld put of it withdrawn. An edit in force ends the
-    redo as before. Nothing is saved for it, so projects compacted by older builds, reopened ones and followers say the same.
+  - A step that still goes is offered: a cut of a removed run taken back, a withheld put of it withdrawn. An edit ends the
+    redo of what was undone before it, also once it is undone and its own redo is lost: a compact offers no redo that there was not
+    without it. Nothing is saved for it, so projects compacted by older builds, reopened ones and followers say the same.
   - The answer is kept until the next entry. 10 000 steps in a row, all lost, take 21 to 38 ms once; asked again it takes 50 ns.
   - Where: `eventfull_core/src/lost_steps.rs`; `eventfull_store/src/compact.rs`, `project/{compact,runs_to_remove,bytes_told}.rs`.
   - Tested: `lost_steps.rs` in `eventfull_core/tests/it/`, `compact_runs.rs` in `eventfull_store/tests/it/`; `eventfull_store_ops`

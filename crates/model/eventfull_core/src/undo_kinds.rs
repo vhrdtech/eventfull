@@ -250,7 +250,8 @@ impl ProjectModel {
     /// The redo `actor` makes next where entries of the kinds in `over` are stepped over: of its newest undo in force
     /// that is not, made after its last edit in force that is not. With an empty list it is [Self::redo_next].
     ///
-    /// A redo that can never be made again, as a compact removed a run it needs, is stepped over whatever `over` is.
+    /// A redo that can never be made again, as a compact removed a run it needs, is stepped over whatever `over` is. Its edit
+    /// still ended the redo of what was undone before it: a compact offers no redo that there was not without it.
     pub fn redo_step(&self, actor: ActorId, over: UndoKinds) -> Option<UndoStep> {
         self.step((actor, Way::Redo, over)).as_deref().cloned()
     }
@@ -280,20 +281,36 @@ impl ProjectModel {
         None
     }
 
+    /// The edit of `actor` that the undo at `at` took out of force; a revert is one. None for another's, or one not held.
+    fn undone_edit(&self, at: EntryRef, actor: ActorId) -> Option<EntryRef> {
+        let mut x = at;
+        while let CallOwned::Undo(Undo { of }) | CallOwned::Redo(Redo { of }) = self.call_of(x)? {
+            x = *of;
+        }
+        Some(x).filter(|x| self.actor_of(*x) == Some(actor))
+    }
+
     fn find_redo(&self, actor: ActorId, over: UndoKinds) -> Option<UndoStep> {
         let mut lost = LostSteps::of(self);
         let mut stepped_over = Vec::new();
+        // the place of the newest edit whose redo is lost: it ended the redo of what was undone before it
+        let mut ended = None;
         for at in self.edits_back(actor) {
             let is_undo = matches!(self.call_of(at), Some(CallOwned::Undo(_)));
             if !is_undo && !self.is_edit(at) {
                 continue;
             }
-            if self.undo_kinds(at).is_stepped_over_by(over) || (is_undo && lost.is_lost(at)) {
+            if self.undo_kinds(at).is_stepped_over_by(over) {
                 stepped_over.push(at);
                 continue;
             }
-            if !is_undo {
+            if !is_undo || self.place_of(at) < ended {
                 return None;
+            }
+            if lost.is_lost(at) {
+                stepped_over.push(at);
+                ended = ended.max(self.undone_edit(at, actor).and_then(|edit| self.place_of(edit)));
+                continue;
             }
             return Some(UndoStep {
                 call: CallOwned::Redo(Redo { of: at }),

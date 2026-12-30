@@ -189,6 +189,77 @@ fn a_redo_that_needs_a_removed_run_is_stepped_over() {
     assert_eq!(m.redo_step(ACTOR.id, NONE), None, "an edit in force ends the redo");
 }
 
+/// An edit ends the redo of what was undone before it, also once it is undone itself and its redo is lost. What was undone
+/// after it comes back.
+#[test]
+fn an_edit_whose_redo_is_lost_still_ends_the_redo_before_it() {
+    let mut m = closed();
+    let first = apply(&mut m, &marker(1000));
+    apply(&mut m, &undo(first));
+    let shown = apply(&mut m, &put(1, false));
+    let last = apply(&mut m, &marker(1001));
+    let undone = apply(&mut m, &undo(last));
+    let lost = apply(&mut m, &undo(shown));
+    assert_eq!(m.redo_step(ACTOR.id, NONE).map(|s| s.edit), Some(shown));
+    compact(&mut m, 1);
+    let step = m.redo_step(ACTOR.id, NONE).expect("undone after the put");
+    assert_eq!((step.edit, step.stepped_over), (last, vec![lost]));
+    apply(&mut m, &CallOwned::Redo(Redo { of: undone }));
+    assert_eq!(m.redo_step(ACTOR.id, NONE), None, "the first was ended by the put");
+}
+
+/// The smallest case: nothing is left to redo. Where the person steps over the kind of the lost edit, it ended nothing.
+#[test]
+fn a_compact_offers_no_redo_that_was_ended() {
+    let mut m = closed();
+    let first = apply(&mut m, &marker(1000));
+    apply(&mut m, &undo(first));
+    let shown = apply(&mut m, &put(1, false));
+    let lost = apply(&mut m, &undo(shown));
+    compact(&mut m, 1);
+    assert_eq!(m.redo_step(ACTOR.id, NONE), None);
+    let step = m.redo_step(ACTOR.id, UndoKind::Timeline.into()).expect("the marker");
+    assert_eq!((step.edit, step.stepped_over), (first, vec![lost]));
+}
+
+/// Two edits undone one after the other, one of them lost: the other comes back, whichever is the lost one.
+#[test]
+fn a_lost_redo_leaves_the_others_undone_with_it() {
+    for lost_first in [true, false] {
+        let mut m = closed();
+        let mut made = [put(1, false), marker(1000)];
+        if !lost_first {
+            made.reverse();
+        }
+        let edits = made.map(|call| apply(&mut m, &call));
+        let undos = [edits[1], edits[0]].map(|edit| apply(&mut m, &undo(edit)));
+        compact(&mut m, 1);
+        let step = m.redo_step(ACTOR.id, NONE).expect("the marker");
+        // the older edit was undone last, so its redo is next
+        let (goes, over) = if lost_first {
+            (edits[1], vec![undos[1]])
+        } else {
+            (edits[0], vec![])
+        };
+        assert_eq!((step.edit, step.stepped_over), (goes, over), "the lost one made first: {lost_first}");
+        apply(&mut m, &step.call);
+        assert_eq!(m.redo_step(ACTOR.id, NONE), None);
+    }
+}
+
+/// So does a revert, an edit itself: the edit it took back is older than what was undone.
+#[test]
+fn a_revert_whose_redo_is_lost_still_ends_the_redo_before_it() {
+    let mut m = closed();
+    let deleted = apply(&mut m, &delete(1));
+    let first = apply(&mut m, &marker(1000));
+    apply(&mut m, &undo(first));
+    let reverted = apply(&mut m, &CallOwned::Revert(Revert { of: deleted }));
+    apply(&mut m, &undo(reverted));
+    compact(&mut m, 1);
+    assert_eq!(m.redo_step(ACTOR.id, NONE), None);
+}
+
 /// What works is not stepped over: a withheld put is withdrawn, a cut of a removed run taken back, an item on it too.
 #[test]
 fn a_step_that_still_goes_is_offered() {
@@ -361,6 +432,42 @@ fn compact_one(m: &mut ProjectModel, which: u8) {
     }
 }
 
+/// The edit the undo or the redo at `at` turned; `at` itself where it is an edit.
+fn edit_of(m: &ProjectModel, mut at: EntryRef) -> EntryRef {
+    while let Some(CallOwned::Undo(Undo { of }) | CallOwned::Redo(Redo { of })) = m.call_of(at) {
+        at = *of;
+    }
+    at
+}
+
+/// The edits of one person undone since their last one, the last undone last: all that a redo may bring back. Kept beside
+/// the model by the calls alone, a compact unseen.
+#[derive(Default)]
+struct Undone(Vec<EntryRef>);
+
+impl Undone {
+    /// Whether what is undone is all a redo of `m` offers and steps over, the last undone first.
+    fn check(&self, m: &ProjectModel) {
+        let Some(step) = m.redo_step(ACTOR.id, NONE) else { return };
+        let over: Vec<EntryRef> = step.stepped_over.iter().map(|at| edit_of(m, *at)).collect();
+        let newest: Vec<EntryRef> = self.0.iter().rev().copied().take(over.len() + 1).collect();
+        assert_eq!([over, vec![step.edit]].concat(), newest, "of {:?}", self.0);
+    }
+
+    /// `call` was made by the person as the entry `at`.
+    fn made(&mut self, m: &ProjectModel, at: EntryRef, call: &CallOwned) {
+        match call {
+            CallOwned::Undo(Undo { of }) => self.0.push(edit_of(m, *of)),
+            CallOwned::Redo(Redo { of }) => {
+                let edit = edit_of(m, *of);
+                self.0.retain(|e| *e != edit);
+            }
+            _ if !m.undo_kinds(at).is_empty() => self.0.clear(),
+            _ => {}
+        }
+    }
+}
+
 /// Each entry `step` stepped over is refused when tried.
 fn check_lost(m: &ProjectModel, actor: Actor, step: &UndoStep) {
     for of in &step.stepped_over {
@@ -376,7 +483,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(2048))]
 
     /// One person's calls, with runs removed between them: every step offered goes, all the way back and forth, and each
-    /// stepped over is refused.
+    /// stepped over is refused. A redo brings back only what was undone since the last edit.
     #[test]
     fn a_step_offered_goes_and_one_stepped_over_does_not(
         calls in prop::collection::vec(any::<(u8, u8, u8, u8)>(), 1..60),
@@ -384,17 +491,23 @@ proptest! {
         undone in prop::collection::vec((0..60usize, 1..8u8), 0..6),
     ) {
         let mut m = closed();
+        let mut undone_edits = Undone::default();
         for (n, raw) in calls.iter().enumerate() {
-            _ = m.apply(Tick(0), ACTOR, &call_of(&m.clone(), *raw));
+            let call = call_of(&m, *raw);
+            if let Ok((at, _)) = m.apply(Tick(0), ACTOR, &call) {
+                undone_edits.made(&m, at, &call);
+            }
             // several in a row, often right before a compact
             for _ in undone.iter().chain(&removed).filter(|(at, _)| *at == n).flat_map(|(_, times)| 0..times % 8) {
                 if let Some(call) = m.undo_next(ACTOR.id) {
-                    apply(&mut m, &call);
+                    let at = apply(&mut m, &call);
+                    undone_edits.made(&m, at, &call);
                 }
             }
             for (_, which) in removed.iter().filter(|(at, _)| *at == n) {
                 compact_one(&mut m, *which);
             }
+            undone_edits.check(&m);
         }
         for way in [ProjectModel::undo_step, ProjectModel::redo_step, ProjectModel::undo_step] {
             while let Some(step) = way(&m, ACTOR.id, NONE) {
