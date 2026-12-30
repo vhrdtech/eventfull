@@ -559,7 +559,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
-- zbus 6.11 replaces 6.9: a D-Bus message could end the sound card reservation's connection or fill its memory (AUD-10).
+- zbus 6.11 replaces 6.9: a D-Bus message could end the sound card reservation's connection or fill memory (AUD-10).
 - A compact joins the small pieces of a file that began in memory and never makes a file larger (CORE-208).
 - An undo or redo that needs a removed run is stepped over, named in `stepped_over`; it blocked older steps (CORE-262).
 - The scenarios window marks passed and failed steps with signs its fonts have, not with boxes (SCN-2).
