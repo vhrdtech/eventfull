@@ -2621,7 +2621,18 @@ checked against the code on 3 Dec 2026.
   - The levels above have 2 KiB in a stream file too since CORE-272: a lane over a live run of 262,143 samples stopped at 1.6 of
     20 points. The price, 10 h of one `i32` channel at 48 kHz, closed: 82,731 summary blocks in the index, 28,282 before; a cold
     first look 122 ms, 50 before; a warm one 15 to 21 ms, 6 to 17 before.
-  - Open: level 1 at 4 KiB would halve the added entries. Its block fills with one of level 0, whose tail the reader folds.
+  - Level 1 keeps 2 KiB, not 4. In the project file, whose level 0 has 16 KiB, a level 1 of 4 KiB stopped a lane of 20 points over
+    32,769 samples at 12.5. In stream files no lane stopped shorter, of 1, 3 or 8 channels.
+  - Cold first look at 10 h of `i32` at 48 kHz in a stream file: summary blocks in the index, bytes read, time (best of three to six):
+
+    | Blocks                                   | 1 channel                | 8 channels                 |
+    |------------------------------------------|--------------------------|----------------------------|
+    | 64 KiB at every level                    | 28,285, 4.2 MB, 52 ms    | 225,243, 30.2 MB, 280 ms   |
+    | 64 KiB at level 0, 2 KiB above (chosen)  | 82,731, 10.9 MB, 111 ms  | 661,106, 83.4 MB, 520 ms   |
+    | the same with 4 KiB at level 1           | 56,364, 7.7 MB, 111 ms   | 450,195, 57.7 MB, 458 ms   |
+
+  - Open: a block of 2 KiB holds 32 nodes of one `i32` channel and 4 of eight. A size in nodes would keep the entries of many
+    channels near those of one.
   - `ChainReader::series_timeline` reads a head per grid: chunks inside a grid go on by their entries' marks
     (ww_tape `GridFollow`).
   - The one chunk check holds a series chunk's head to the grid the timeline took it on.
