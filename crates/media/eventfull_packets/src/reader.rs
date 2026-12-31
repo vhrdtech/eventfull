@@ -1,42 +1,33 @@
-//! [TapePackets]: a run's packet tracks as FFmpeg's [`PacketSource`](ff::PacketSource), each packet a slice of
-//! its mapped stream file.
+//! [PacketReader]: a run's packet tracks in decode order, each packet read where it lies.
 
 use std::collections::VecDeque;
-use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
-use eventfull_core::{RunId, StreamKind, TrackId};
-use eventfull_ffmpeg as ff;
+use eventfull_core::{RunId, StreamKind, StreamParamsOwned, TrackId};
 use eventfull_store::{Change, Store, Subscription};
 use eventfull_time::{Tick, TickSpan, Ticks};
 
+use crate::defs::TrackIds;
 use crate::error::PacketTrackError;
 use crate::key_tape::SeekKeys;
 use crate::keys::KeyAt;
-use crate::params::{from_tape, side_data};
-use crate::read::{HeldBytes, PacketItem, TrackFile};
+use crate::params::own_params;
+use crate::read::{PacketItem, TrackFile};
 
-/// A packet track of a run to read, and its keys track where it has one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TrackIds {
-    pub packets: TrackId,
-    pub keys: Option<TrackId>,
-}
-
-/// One packet track as a [TapePackets] reads it.
+/// One packet track as a [PacketReader] reads it.
 struct Lane {
     file: TrackFile,
     keys: Option<TrackId>,
     /// Its keys, those read that a seek needed; None until one first does, or after a project call, which may have cut some
     index: Option<SeekKeys>,
     /// Its stream's index, as its packets name it
-    stream: usize,
+    stream: u32,
     kind: StreamKind,
     /// The next item to give
     next: u64,
     /// Its stream's parameters as last given
-    given: ff::StreamParams,
+    given: StreamParamsOwned,
     /// The stretches the track recorded nothing over, as the store last said: in order, apart
     gaps: Vec<TickSpan>,
 }
@@ -87,57 +78,62 @@ impl Lane {
     }
 }
 
-/// A packet's bytes: a slice of the item that holds it, padding included.
-struct Slice {
-    bytes: HeldBytes,
-    range: Range<usize>,
+/// What a [PacketReader] gives next.
+pub enum NextPacket {
+    /// A packet.
+    Packet(ReadPacket),
+    /// A stream's parameters changed: they apply to its packets from here on.
+    Params(StreamParamsOwned),
+    /// No packet now; the run is still being written and more may come.
+    Pending,
+    /// Every track ended.
+    End,
 }
 
-impl core::ops::Deref for Slice {
-    type Target = [u8];
-
-    fn deref(&self) -> &[u8] {
-        self.bytes.get(self.range.clone()).expect("a range checked when the slice was made")
-    }
+/// A packet of a [PacketReader] and the stream it is of.
+pub struct ReadPacket {
+    /// Its stream: the `index` of one of the reader's [streams](PacketReader::streams).
+    pub stream: u32,
+    /// The packet where it lies.
+    pub item: PacketItem,
 }
 
 /// A run's packet tracks in decode order across them: what a demuxer of the source would give, read from the tape
 /// with no copy of a packet's bytes.
 ///
-/// Each packet goes to the decoder as a [`PacketBytes`](ff::PacketBytes) over the slice of the mapping that holds
-/// it, with the mapping's hold. A seek starts a video track at the IDR picture at or before the tick, through its
+/// A seek starts a video track at the IDR picture at or before the tick, through its
 /// keys track, and every other track at its packet at or before it. A track's gap ([PacketWriter::gap](crate::PacketWriter::gap))
 /// bounds it: a seek into a gap starts the track after it, and a seek after one never starts it before. While the run
-/// is written, a track at its last sealed packet is [Pending](ff::Next::Pending), and the others wait for it so the
+/// is written, a track at its last sealed packet is [Pending](NextPacket::Pending), and the others wait for it so the
 /// order holds.
 ///
 /// In a store in memory a read starts at a packet whose setup is still held: a writer that repeats it
 /// ([PacketWriter::repeat_setup](crate::PacketWriter::repeat_setup)) gives one at each keyframe. A track whose next packet the
 /// store dropped goes on with the first such packet it holds.
-pub struct TapePackets {
+pub struct PacketReader {
     store: Arc<Store>,
     run: RunId,
     lanes: Vec<Lane>,
-    streams: Vec<ff::StreamParams>,
+    streams: Vec<StreamParamsOwned>,
     // spirit-level: allow(C0033) exact_units stores no i128, and pts × time base in nanoseconds needs 128 bits
     origin_ns: i128,
     /// Parameters to give before the next packet
-    queued: VecDeque<ff::StreamParams>,
+    queued: VecDeque<StreamParamsOwned>,
     /// Changes were taken whose bytes were away: the next look reads every track
     unread: bool,
     subscription: Subscription,
 }
 
-impl core::fmt::Debug for TapePackets {
+impl core::fmt::Debug for PacketReader {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("TapePackets")
+        f.debug_struct("PacketReader")
             .field("run", &self.run)
             .field("streams", &self.streams.len())
             .finish_non_exhaustive()
     }
 }
 
-impl TapePackets {
+impl PacketReader {
     /// The packet tracks `tracks` of run `run` of `store`, from their first packets. Each track must hold a sealed
     /// packet, the first of which carries its stream's setup; one in memory a packet a read may start at.
     pub fn open(store: Arc<Store>, run: RunId, tracks: &[TrackIds]) -> Result<Self, PacketTrackError> {
@@ -151,7 +147,7 @@ impl TapePackets {
             let item = file.item(first)?.ok_or_else(no_setup)?;
             let setup = item.packet()?.setup.ok_or_else(no_setup)?;
             origin_ns.get_or_insert(i128::from(setup.origin_ns));
-            let given = from_tape(&setup.params)?;
+            let given = own_params(&setup.params)?;
             lanes.push(Lane {
                 file,
                 keys: ids.keys,
@@ -192,7 +188,7 @@ impl TapePackets {
     }
 
     /// The stretches each track recorded nothing over, by stream index, as the store said at the last refresh.
-    pub fn gaps(&self) -> Vec<(usize, TickSpan)> {
+    pub fn gaps(&self) -> Vec<(u32, TickSpan)> {
         self.lanes.iter().flat_map(|l| l.gaps.iter().map(|g| (l.stream, *g))).collect()
     }
 
@@ -246,7 +242,7 @@ impl TapePackets {
     }
 
     /// Lane `i`'s parameters in force at item `item`.
-    fn params_at(&mut self, i: usize, item: u64) -> Result<ff::StreamParams, PacketTrackError> {
+    fn params_at(&mut self, i: usize, item: u64) -> Result<StreamParamsOwned, PacketTrackError> {
         let lane = self.lanes.get_mut(i).expect("a lane of the source");
         let (run, track) = lane.file.place();
         let missing = || PacketTrackError::Track { run, track, not: "holding the setup its packets name" };
@@ -254,7 +250,7 @@ impl TapePackets {
         let setup_item = p.packet()?.setup_item;
         let s = lane.file.item(setup_item)?.ok_or_else(missing)?;
         let setup = s.packet()?.setup.ok_or_else(missing)?;
-        from_tape(&setup.params)
+        own_params(&setup.params)
     }
 
     /// The lane whose next packet decodes first; None when one that has not ended has no packet yet. Ended where every
@@ -321,6 +317,63 @@ impl TapePackets {
         }
     }
 
+    /// The streams' parameters as they were at the start, one per track in the order they were given.
+    pub fn streams(&self) -> &[StreamParamsOwned] {
+        &self.streams
+    }
+
+    /// Nanoseconds of the streams' timestamps (pts × time base) at tick 0 of the media clock.
+    // spirit-level: allow(C0033) exact_units stores no i128, and pts × time base in nanoseconds needs 128 bits
+    pub fn origin_ns(&self) -> i128 {
+        self.origin_ns
+    }
+
+    /// The run it reads.
+    pub fn run(&self) -> RunId {
+        self.run
+    }
+
+    /// How long the run is on the media clock, as far as it is sealed now.
+    pub fn length(&self) -> Option<Ticks> {
+        self.lanes.iter().filter_map(|l| l.file.latest_end()).max().map(|e| Ticks(e.max(0)))
+    }
+
+    /// Go to `at`: the next packets are those a decode from at or before `at` needs, in decode order. Where a stream's
+    /// parameters there differ from those given last, [Self::next] gives them again before its first packet.
+    pub fn seek(&mut self, at: Tick) -> Result<(), PacketTrackError> {
+        self.refresh()?;
+        self.over_drops(|reader| reader.go_to(at))
+    }
+
+    /// The next packet in decode order, a change of a stream's parameters before the packets it applies to, or whether
+    /// more may come.
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "a pending reader goes on later, which an iterator does not"
+    )]
+    pub fn next(&mut self) -> Result<NextPacket, PacketTrackError> {
+        self.over_drops(Self::give)
+    }
+
+    /// Wait until more packets may have come, at most `max`: after [NextPacket::Pending]. A run that no writer holds
+    /// returns at once.
+    pub fn wait(&mut self, max: Duration) -> Result<(), PacketTrackError> {
+        if self.refresh()? || self.lanes.iter().all(|l| !l.file.is_written()) {
+            return Ok(());
+        }
+        let mut changes = self.subscription.wait(max);
+        if self.store.is_read_only() {
+            if let Err(e) = self.store.refresh() {
+                // what was taken is not told twice
+                self.unread = true;
+                return Err(e.into());
+            }
+            changes.extend(self.subscription.take());
+        }
+        self.apply(&changes)?;
+        Ok(())
+    }
+
     /// Puts every lane at its start for a read from `at`.
     fn go_to(&mut self, at: Tick) -> Result<(), PacketTrackError> {
         for lane in &mut self.lanes {
@@ -342,35 +395,35 @@ impl TapePackets {
         Ok(())
     }
 
-    /// The next packet, or what comes in its place ([`next`](ff::PacketSource::next)).
-    fn give(&mut self) -> Result<ff::Next, PacketTrackError> {
+    /// The next packet, or what comes in its place ([Self::next]).
+    fn give(&mut self) -> Result<NextPacket, PacketTrackError> {
         if let Some(params) = self.queued.pop_front() {
             // given now, not when queued: a seek drops what is queued
             if let Some(lane) = self.lanes.iter_mut().find(|l| l.stream == params.index) {
                 lane.given = params.clone();
             }
-            return Ok(ff::Next::Params(params));
+            return Ok(NextPacket::Params(params));
         }
         let i = match self.first_lane()? {
             Head::Lane(i) => i,
             // chunks sealed since the last look, so a read that goes on never ends short of them
             Head::Pending if self.refresh()? => return self.give(),
-            Head::Pending => return Ok(ff::Next::Pending),
-            Head::End => return Ok(ff::Next::End),
+            Head::Pending => return Ok(NextPacket::Pending),
+            Head::End => return Ok(NextPacket::End),
         };
         let lane = self.lanes.get_mut(i).expect("a lane of the source");
         let p = lane.file.item(lane.next)?.expect("the head lane holds its next packet");
         lane.file.bring_ahead();
         let packet = p.packet()?;
         if let Some(setup) = packet.setup.as_ref().filter(|_| packet.setup_item == p.item) {
-            let params = from_tape(&setup.params)?;
+            let params = own_params(&setup.params)?;
             if params != lane.given {
                 lane.given = params.clone();
-                return Ok(ff::Next::Params(params));
+                return Ok(NextPacket::Params(params));
             }
         }
         lane.next += 1;
-        Ok(ff::Next::Packet(held(lane.stream, p)?))
+        Ok(NextPacket::Packet(ReadPacket { stream: lane.stream, item: p }))
     }
 
     /// Look at the store again where it changed for these tracks since the last look: the tracks' sealed chunks and
@@ -447,62 +500,4 @@ enum Head {
     Lane(usize),
     Pending,
     End,
-}
-
-/// The packet `p` of lane `stream` as a decoder takes it.
-fn held(stream: usize, p: PacketItem) -> Result<ff::HeldPacket, PacketTrackError> {
-    let packet = p.packet()?;
-    let padded = packet.padded.as_slice();
-    let at = (padded.as_ptr() as usize)
-        .checked_sub(p.bytes.as_ptr() as usize)
-        .expect("the packet's bytes lie in its item");
-    let range = at..at + padded.len();
-    let (pts, dts, duration, keyframe) = (packet.pts, packet.dts, packet.duration, packet.keyframe);
-    let side_data = side_data(&packet.side_data)?;
-    let bytes = ff::PacketBytes::new(Slice { bytes: p.bytes, range })?;
-    Ok(ff::HeldPacket { stream, bytes, pts, dts, duration, keyframe, side_data })
-}
-
-impl ff::PacketSource for TapePackets {
-    fn streams(&self) -> &[ff::StreamParams] {
-        &self.streams
-    }
-
-    fn origin_ns(&self) -> i128 {
-        self.origin_ns
-    }
-
-    fn length(&self) -> Option<Ticks> {
-        self.lanes.iter().filter_map(|l| l.file.latest_end()).max().map(|e| Ticks(e.max(0)))
-    }
-
-    fn seek(&mut self, at: Tick) -> Result<(), ff::SourceError> {
-        self.refresh()?;
-        Ok(self.over_drops(|source| source.go_to(at))?)
-    }
-
-    fn next(&mut self) -> Result<ff::Next, ff::SourceError> {
-        Ok(self.over_drops(Self::give)?)
-    }
-
-    fn wait(&mut self, max: Duration) -> Result<(), ff::SourceError> {
-        if self.refresh()? || self.lanes.iter().all(|l| !l.file.is_written()) {
-            return Ok(());
-        }
-        let mut changes = self.subscription.wait(max);
-        if self.store.is_read_only() {
-            if let Err(e) = self.store.refresh() {
-                // what was taken is not told twice
-                self.unread = true;
-                return Err(PacketTrackError::from(e).into());
-            }
-            changes.extend(self.subscription.take());
-        }
-        self.apply(&changes)?;
-        Ok(())
-    }
-
-    fn name(&self) -> String {
-        format!("the packet tracks of run {:?}", self.run)
-    }
 }

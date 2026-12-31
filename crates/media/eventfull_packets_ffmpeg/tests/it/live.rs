@@ -6,7 +6,8 @@ use std::sync::atomic::AtomicBool;
 
 use eventfull_ffmpeg::synth::{self, Recording, WriteOptions};
 use eventfull_ffmpeg::{MediaSource, SoundReader, VideoOptions, VideoReader};
-use eventfull_packets::{Arrived, LiveOptions, LiveReader, LiveTape};
+use eventfull_packets::{Arrived, LiveOptions};
+use eventfull_packets_ffmpeg::{LiveReader, LiveTape};
 use eventfull_picture::{FrameShape, HwDecode, Step, VideoFrame};
 use eventfull_time::{Tick, TickSpan, Ticks};
 use exact_units::{Bytes, Millis};

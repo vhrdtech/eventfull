@@ -89,6 +89,7 @@ eventfull_module_kit = { path = "crates/modules/eventfull_module_kit" }
 eventfull_module_trial = { path = "crates/fixtures/eventfull_module_trial" }
 eventfull_module_trial_api = { path = "crates/fixtures/eventfull_module_trial_api" }
 eventfull_packets = { path = "crates/media/eventfull_packets" }
+eventfull_packets_ffmpeg = { path = "crates/media/eventfull_packets_ffmpeg" }
 eventfull_picture = { path = "crates/model/eventfull_picture" }
 eventfull_pipeline = { path = "crates/modules/eventfull_pipeline" }
 eventfull_pipeline_api = { path = "crates/model/eventfull_pipeline_api" }

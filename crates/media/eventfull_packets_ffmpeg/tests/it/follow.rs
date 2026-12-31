@@ -8,7 +8,8 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 use eventfull_core::RunId;
 use eventfull_ffmpeg::{FfmpegError, Next, PacketKind, PacketSink, PacketSource, Pump, PumpOptions, SourcePacket, StreamParams};
-use eventfull_packets::{Keys, PacketTape, PacketTrackError, PacketWriter, TapePackets};
+use eventfull_packets::{Keys, PacketTrackError, PacketWriter};
+use eventfull_packets_ffmpeg::{PacketTape, TapePackets};
 use eventfull_store::{CloseAs, Follow, MovedFiles, Store, StoreOptions};
 use eventfull_time::Tick;
 

@@ -7,9 +7,10 @@ use std::sync::mpsc::sync_channel;
 use std::task::Poll;
 
 use eventfull_core::RunId;
-use eventfull_ffmpeg::{Next, PacketSource};
 use eventfull_packets::synth::{self, Stream};
-use eventfull_packets::{KEYS, PACKETS, PacketTrackDefs, PacketTrackError, PacketWriter, TapeFrames, TapePackets, TrackFile};
+use eventfull_packets::{
+    KEYS, NextPacket, PACKETS, PacketReader, PacketTrackDefs, PacketTrackError, PacketWriter, TapeFrames, TrackFile, packet_bytes,
+};
 use eventfull_picture::FrameIndex;
 use eventfull_remote_store::{Bell, FakeHome, LONG};
 use eventfull_store::{CloseAs, Follow, Missed, ReadView, ReadWait, Store, StoreError, StoreOptions};
@@ -183,10 +184,10 @@ fn a_player_reads_ahead_and_is_called_back() {
     let scratch = tempfile::tempdir().expect("scratch");
     let folder = scratch.path().join("home");
     let (written, run, video) = long_chunks(&folder);
-    let mut local = TapePackets::open(written, run, &[common::ids(&video)]).expect("the local source");
+    let mut local = PacketReader::open(written, run, &[common::ids(&video)]).expect("the local source");
     let home = FakeHome::of(&folder).expect("the folder reads");
     let (store, bell) = over(&home, &scratch.path().join("cache"));
-    let mut player = TapePackets::open(store, run, &[common::ids(&video)]).expect("the source");
+    let mut player = PacketReader::open(store, run, &[common::ids(&video)]).expect("the source");
 
     // in the second chunk of the packets' file, the only one so long
     let inside = 64 * LONG_PAYLOAD_BYTES as u64 * 3 / 2;
@@ -217,13 +218,16 @@ fn a_player_reads_ahead_and_is_called_back() {
 }
 
 /// The next packet of `source`: its dts and its bytes; None at the end.
-fn packet(source: &mut TapePackets) -> Option<(Option<i64>, Vec<u8>)> {
+fn packet(source: &mut PacketReader) -> Option<(Option<i64>, Vec<u8>)> {
     loop {
         match source.next().expect("the next packet") {
-            Next::Packet(p) => return Some((p.dts, p.bytes.to_vec())),
-            Next::Params(_) => {}
-            Next::Pending => panic!("a closed run has every packet"),
-            Next::End => return None,
+            NextPacket::Packet(p) => {
+                let packet = p.item.packet().expect("a packet");
+                return Some((packet.dts, packet_bytes(&packet).expect("padded").to_vec()));
+            }
+            NextPacket::Params(_) => {}
+            NextPacket::Pending => panic!("a closed run has every packet"),
+            NextPacket::End => return None,
         }
     }
 }
@@ -323,8 +327,8 @@ fn a_seek_needs_few_of_the_scattered_keys() {
     let home = FakeHome::of(&folder).expect("the folder reads");
     let (store, _) = over(&home, &scratch.path().join("cache"));
     let before = project_blocks(&home);
-    let mut player = TapePackets::open(store, run, &[common::ids(&video)]).expect("the source");
-    let mut local = TapePackets::open(written, run, &[common::ids(&video)]).expect("the local source");
+    let mut player = PacketReader::open(store, run, &[common::ids(&video)]).expect("the source");
+    let mut local = PacketReader::open(written, run, &[common::ids(&video)]).expect("the local source");
     let at = eventfull_time::Tick(3_600_000_000_000);
     player.seek(at).expect("the seek");
     local.seek(at).expect("the local seek");

@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use eventfull_core::{ProducerOwned, RunRecordOwned};
 use eventfull_ffmpeg::synth::{self, Recording};
 use eventfull_ffmpeg::{MediaSource, SoundReader, VideoOptions, VideoReader, devices};
-use eventfull_packets::{LiveOptions, LiveReader, LiveTape};
+use eventfull_packets_ffmpeg::{LiveOptions, LiveReader, LiveTape};
 use eventfull_picture::HwDecode;
 use eventfull_player::{AudioOut, DevicePace, Extent, PacedAudioOut, Player, PlayerInput, PlayerSettings, VideoInput};
 use eventfull_sound::SoundShape;

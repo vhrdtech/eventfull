@@ -9,8 +9,9 @@
 use std::time::{Duration, Instant};
 
 use eventfull_ffmpeg::PacketSource;
+use eventfull_packets::TrackIds;
 use eventfull_packets::synth::Stream;
-use eventfull_packets::{TapePackets, TrackIds};
+use eventfull_packets_ffmpeg::TapePackets;
 use eventfull_time::Tick;
 
 use crate::packet_index::{defs, written};

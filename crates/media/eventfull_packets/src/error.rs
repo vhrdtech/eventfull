@@ -14,13 +14,14 @@ pub enum PacketTrackError {
     /// this one, also when a read through the mapping met them: [StoreError::NotHere], [StoreError::Link].
     Store(StoreError),
     /// The track's stream file could not be mapped or read through the mapping.
+    #[cfg(any(unix, windows))]
     Mapped(ww_tape_fs::mapped::MapError),
     /// An item could not be encoded.
     Encode(shrink_wrap::Error),
     /// An item does not decode as a packet or a key: `track`'s item `item`.
     Decode(shrink_wrap::Error),
     /// A packet's bytes cannot be held for a decoder.
-    Bytes(eventfull_ffmpeg::PacketBytesError),
+    Bytes(Box<dyn core::error::Error + Send + Sync>),
     /// A chunk of the track's stream file does not read: its block at `offset`.
     Damaged {
         /// The stream file.
@@ -77,6 +78,7 @@ impl fmt::Display for PacketTrackError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Store(e) => write!(f, "the store: {e}"),
+            #[cfg(any(unix, windows))]
             Self::Mapped(e) => write!(f, "the packet track's file: {e}"),
             Self::Encode(e) => write!(f, "an item could not be encoded: {e:?}"),
             Self::Decode(e) => write!(f, "an item does not decode: {e:?}"),
@@ -96,8 +98,9 @@ impl core::error::Error for PacketTrackError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Store(e) => Some(e),
+            #[cfg(any(unix, windows))]
             Self::Mapped(e) => Some(e),
-            Self::Bytes(e) => Some(e),
+            Self::Bytes(e) => Some(&**e),
             Self::Damaged { source, .. } => Some(source),
             Self::Origin(e) | Self::StreamIndex { source: e, .. } => Some(e),
             Self::Encode(_) | Self::Decode(_) | Self::DecodeOrder { .. } | Self::NoTick | Self::Range | Self::Track { .. } => None,
@@ -111,23 +114,12 @@ impl From<StoreError> for PacketTrackError {
     }
 }
 
+#[cfg(any(unix, windows))]
 impl From<ww_tape_fs::mapped::MapError> for PacketTrackError {
     fn from(e: ww_tape_fs::mapped::MapError) -> Self {
         match StoreError::of_away(&e) {
             Some(away) => Self::Store(away),
             None => Self::Mapped(e),
         }
-    }
-}
-
-impl From<eventfull_ffmpeg::PacketBytesError> for PacketTrackError {
-    fn from(e: eventfull_ffmpeg::PacketBytesError) -> Self {
-        Self::Bytes(e)
-    }
-}
-
-impl From<PacketTrackError> for eventfull_ffmpeg::FfmpegError {
-    fn from(e: PacketTrackError) -> Self {
-        Self::Sink(Box::new(e))
     }
 }

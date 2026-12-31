@@ -299,6 +299,7 @@ eventfull_camera_v4l2 = { layer = "media", desc = "Video4Linux capture behind ev
     "eventfull_v4l2_sys",
 ] }
 eventfull_ffmpeg = { layer = "media", unsafe = true, desc = "FFmpeg for eventfull's media contracts: read by range, hardware decode, one read into encoders and files (native)", deps = [
+    "eventfull_packets",
     "eventfull_picture",
     "eventfull_sound",
     "eventfull_time",
@@ -307,9 +308,16 @@ eventfull_image = { layer = "media", wasm = true, desc = "Still pictures for eve
     "eventfull_picture",
     "eventfull_time",
 ] }
-eventfull_packets = { layer = "media", desc = "Media packets on tape: the packet track, its keyframe index, and FFmpeg's packet source over its mapped file", deps = [
+eventfull_packets = { layer = "media", wasm = true, desc = "Media packets on tape: the packet track, its writer, its reader, its keyframe index and its frame index", deps = [
+    "eventfull_core",
+    "eventfull_picture",
+    "eventfull_store",
+    "eventfull_time",
+] }
+eventfull_packets_ffmpeg = { layer = "media", desc = "FFmpeg over the packet track: a pump's and an encoder's packets onto it, and its mapped file as FFmpeg's packet source", deps = [
     "eventfull_core",
     "eventfull_ffmpeg",
+    "eventfull_packets",
     "eventfull_picture",
     "eventfull_store",
     "eventfull_time",
@@ -789,6 +797,7 @@ eventfull_benchmarks = { layer = "apps", unsafe = true, desc = "Benchmarks of ev
     "eventfull_module_trial",
     "eventfull_module_trial_api",
     "eventfull_packets",
+    "eventfull_packets_ffmpeg",
     "eventfull_picture",
     "eventfull_player",
     "eventfull_program_testkit",

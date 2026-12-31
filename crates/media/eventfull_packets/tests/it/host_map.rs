@@ -67,8 +67,8 @@ fn photodiode() -> TrackDefOwned {
 /// 1200 frames at 60000/1001 fps on a 60 kHz time base, two B-frames between references, an IDR picture a second.
 fn proxy() -> Stream {
     Stream {
-        rate: eventfull_ffmpeg::Ratio { num: 60_000, den: 1_001 },
-        time_base: eventfull_ffmpeg::Ratio { num: 1, den: 60_000 },
+        rate: eventfull_core::Ratio32 { num: 60_000, den: 1_001 },
+        time_base: eventfull_core::Ratio32 { num: 1, den: 60_000 },
         b_frames: 2,
         seed: 3,
         ..Stream::at_fps(1_200, 60, 60)

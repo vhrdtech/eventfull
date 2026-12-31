@@ -1937,6 +1937,7 @@ dependencies = [
  "eventfull_module_trial",
  "eventfull_module_trial_api",
  "eventfull_packets",
+ "eventfull_packets_ffmpeg",
  "eventfull_picture",
  "eventfull_player",
  "eventfull_program_testkit",
@@ -2718,6 +2719,7 @@ name = "eventfull_ffmpeg"
 version = "0.133.0"
 dependencies = [
  "eventfull_ffmpeg",
+ "eventfull_packets",
  "eventfull_picture",
  "eventfull_sound",
  "eventfull_testalloc",
@@ -3097,11 +3099,9 @@ name = "eventfull_packets"
 version = "0.133.0"
 dependencies = [
  "eventfull_core",
- "eventfull_ffmpeg",
  "eventfull_packets",
  "eventfull_picture",
  "eventfull_remote_store",
- "eventfull_sound",
  "eventfull_store",
  "eventfull_time",
  "exact_units",
@@ -3109,6 +3109,23 @@ dependencies = [
  "tempfile",
  "ww_tape",
  "ww_tape_fs",
+ "ww_version",
+]
+
+[[package]]
+name = "eventfull_packets_ffmpeg"
+version = "0.133.0"
+dependencies = [
+ "eventfull_core",
+ "eventfull_ffmpeg",
+ "eventfull_packets",
+ "eventfull_picture",
+ "eventfull_sound",
+ "eventfull_store",
+ "eventfull_time",
+ "exact_units",
+ "tempfile",
+ "ww_tape",
  "ww_version",
 ]
 
@@ -3282,7 +3299,7 @@ version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_ffmpeg",
- "eventfull_packets",
+ "eventfull_packets_ffmpeg",
  "eventfull_picture",
  "eventfull_player",
  "eventfull_remote_store",

@@ -42,7 +42,8 @@ checked against the code on 3 Dec 2026.
 | `eventfull_ffmpeg` | FFmpeg behind the media contracts (native, the one crate linking it): `VideoRead` and `SoundRead` over any file, frames and sound of any range, hardware decode on VA-API and CUDA, a probe. |
 | `eventfull_image` | Still pictures: PNG and JPEG decoded to pictures, a still or a folder of stills as a `VideoRead`, JPEG encoding. Pure Rust, builds for WASM. |
 | `eventfull_symphonia` | Sound files: WAV and FLAC read through symphonia as a `SoundRead` and as raw blocks; `Reshape` reads any `SoundRead` at any rate and channels. Pure Rust, builds for WASM. |
-| `eventfull_packets` | Media packets on tape: the packet track, its keyframe index, FFmpeg's packet source over its mapped file. |
+| `eventfull_packets` | Media packets on tape: the packet track, its writer, its reader, its keyframe index and its frame index. |
+| `eventfull_packets_ffmpeg` | FFmpeg over the packet track: a pump's and an encoder's packets onto it, and its mapped file as FFmpeg's packet source. |
 | `eventfull_player` | A media player: decode ahead on threads, the sound device as the clock, seek, scrub, J/K/L speeds, reverse. |
 | `eventfull_audio_in` | The audio input contract as wire_weaver types: formats as the device gives them, probes, device state, blocks with device position and flags, events, refusals; the capture ring; what a recording keeps of its source and blocks. No I/O. |
 | `eventfull_audio_record` | The audio input recorder: a capture stream's samples, block times and events onto a store run, as the device gave them, and read back. |
@@ -747,8 +748,8 @@ checked against the code on 3 Dec 2026.
   - A state track's gap lasts until its next write (`EventsWriter::gap_from`): a read inside says the state is unknown
     (`StateAt::unknown_since`).
   - Where: `eventfull_core/src/entry.rs` (`Call::Gap`, `Call::GapFrom`); `eventfull_store/src/timeline.rs`, `events.rs`,
-    `read/state_puts.rs`; `eventfull_packets/src/write.rs`, `source.rs`.
-  - Tested: `eventfull_store/tests/it/gaps.rs`, `state_gaps.rs`; `eventfull_packets/tests/it/gap.rs`.
+    `read/state_puts.rs`; `eventfull_packets/src/write.rs`, `reader.rs`.
+  - Tested: `eventfull_store/tests/it/gaps.rs`, `state_gaps.rs`; `eventfull_packets_ffmpeg/tests/it/gap.rs`.
 - ✅ **CORE-137 retaken-track-entry**
   - A recovery or reopen names a track defined before a kill without its `TracksAdded` entry, so a put over it is
     accepted.
@@ -810,7 +811,7 @@ checked against the code on 3 Dec 2026.
   - A run's describe items, its record among them, go into the project file before its `Began` entry.
   - Where: `eventfull_store/src/project/mod.rs` (`ProjectInner::begin`).
   - Tested: `eventfull_store/tests/it/recover.rs`
-    `a_project_of_many_runs_killed_at_every_block_keeps_every_whole_entry`; `eventfull_packets/tests/it/recover.rs`.
+    `a_project_of_many_runs_killed_at_every_block_keeps_every_whole_entry`; `eventfull_packets_ffmpeg/tests/it/recover.rs`.
 - ✅ **CORE-149 times-apart**
   - A read of item times takes no payload: chunks of 128 KiB or more give their head and time columns alone, from the
     times the `ChunkCache` keeps apart (32 MiB budget) or a checked prefix of the block (ww_tape READ-9).
@@ -1556,7 +1557,7 @@ checked against the code on 3 Dec 2026.
   - An implementation puts its own cause into the `io::Error` it gives (CORE-247).
   - Open: `eventfull_query` asks the file system for the sizes it shows.
   - Where: `eventfull_store/src/files/mod.rs`, `sources.rs`; `eventfull_packets/src/read.rs`.
-  - Tested: `eventfull_store/tests/it/store_files.rs`, `eventfull_packets/tests/it/follow.rs`.
+  - Tested: `eventfull_store/tests/it/store_files.rs`, `eventfull_packets_ffmpeg/tests/it/follow.rs`.
 - ✅ **CORE-247 remote-store**
   - `RemoteStoreFiles` gives a store the files of a folder on another PC, kept in a block cache: `Store::open_read` opens,
     follows and maps a project there, the projects it references in the folder included.
@@ -1704,6 +1705,7 @@ checked against the code on 3 Dec 2026.
     bound leaves: a run that keeps the last minutes of a stream. Whole pieces go; one with an item of another run stops it.
   - `SealedChunk` reads one sealed chunk of an events track whole and lends its items' bytes (`ItemBytes`): held apart from
     the piece, they outlive its drop. A chunk dropped before is `StoreError::NoLongerHeld`.
+  - `SealedChunk::of_chain` reads a chunk of a closed run so, where no file can be mapped (TL-124).
   - Where: `eventfull_store/src/spill.rs`, `project/memory.rs` (`Ring::drop_front`), `sealed_chunk.rs`.
   - Tested: `eventfull_store/tests/it/memory_bound.rs` (`what_is_before_a_tick_goes_on_request`,
     `a_chunk_taken_outlives_its_piece`).
@@ -3042,10 +3044,17 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_ffmpeg/src/sinks/packet_mux.rs`, `src/sinks/remux.rs`.
   - Tested: `eventfull_ffmpeg/tests/it/mux.rs`.
 - ✅ **TL-124 packet-track**
-  - `eventfull_packets` keeps a stream's packets on tape (`PacketWriter`, `TapePackets`, `Keys`, `Recovered`); no FFmpeg
-    in the store.
-  - Where: `eventfull_packets/src/`; `eventfull_core/src/media.rs`; `eventfull_view/src/decode/media.rs`.
-  - Tested: `eventfull_packets/tests/it/`; `eventfull_view/tests/it/media.rs`.
+  - `eventfull_packets` keeps a stream's packets on tape (`PacketWriter`, `PacketReader`, `Keys`, `Recovered`) over
+    `eventfull_core`'s stream parameters. It links no FFmpeg and builds for wasm32.
+  - `eventfull_packets_ffmpeg` joins it to FFmpeg: `PacketTape` and `EncodedTape` write a pump's and an encoder's packets,
+    `TapePackets` gives a decoder the tracks as a `PacketSource`, each packet a slice of the mapped file.
+  - `TrackFile` maps the stream file; on wasm32, and by `TrackFile::open_read`, it reads whole chunks instead.
+  - Projects written before the split read the same: a project of 0.133.0 is kept in `tests/fixtures/written_0_133/`.
+  - Open: a page does not decode packet tracks; no `VideoRead` without FFmpeg.
+  - Where: `eventfull_packets/src/`; `eventfull_packets_ffmpeg/src/`; `eventfull_ffmpeg/src/packets.rs`;
+    `eventfull_core/src/media.rs`; `eventfull_view/src/decode/media.rs`.
+  - Tested: `eventfull_packets/tests/it/`, `eventfull_packets_ffmpeg/tests/it/` (`older.rs` in both);
+    `eventfull_view/tests/it/media.rs`.
 - ✅ **TL-125 packet-frame-index**
   - `TapeFrames` reads a packet track's `FrameIndex` on demand from its keys, which carry ordinals (`Key::ordinal`).
   - The keys are read chunk by chunk: the opening reads the last ones, a frame those about it, the reader thread the rest.
@@ -3055,16 +3064,17 @@ checked against the code on 3 Dec 2026.
     680 MB. With 8 requests in flight they take 358 round trips: 1.8 s at 5 ms, 7.2 s at 20 ms, against 24.7 s measured.
     A picture needs a few blocks, about 10 ms each, so only the numbers of keys of a run not gathered would gain.
   - Where: `eventfull_packets/src/frames/`, `src/key_tape.rs`, `src/place.rs`.
-  - Tested: `eventfull_packets/tests/it/partial.rs`, `frames.rs`, `remote.rs`, `place.rs` unit tests; bench `packet-index`.
+  - Tested: `eventfull_packets/tests/it/partial.rs`, `frames.rs`, `remote.rs`, `place.rs` unit tests;
+    `eventfull_packets_ffmpeg/tests/it/frames.rs`; bench `packet-index`.
 - ✅ **TL-126 synth-closed-gop**
   - The synthetic recording closes every GOP by default (`synth::WriteOptions::closed_gop`), so keyframes are IDRs.
   - Where: `eventfull_ffmpeg/src/video/probe.rs`, `src/synth.rs`.
   - Tested: `eventfull_ffmpeg/tests/it/packets.rs` `closed_gop_keeps_an_idr_at_every_keyframe_of_an_mp4_file`;
-    `eventfull_packets/tests/it/round_trip.rs`.
+    `eventfull_packets_ffmpeg/tests/it/round_trip.rs`.
 - ✅ **TL-127 tape-seek-cost**
   - `TapePackets` reads the chunks of keys about a seek's tick, keeps them, and looks at the store again only on a change.
-  - Where: `eventfull_packets/src/source.rs`, `src/key_tape.rs`.
-  - Tested: `eventfull_packets/tests/it/follow.rs`, `remote.rs`; bench `packet-seek`.
+  - Where: `eventfull_packets/src/reader.rs`, `src/key_tape.rs`.
+  - Tested: `eventfull_packets/tests/it/remote.rs`, `eventfull_packets_ffmpeg/tests/it/follow.rs`; bench `packet-seek`.
 - ✅ **TL-128 series-look**
   - A host's `SeriesLook` (`Decoders::set_series_looks`) names a series track's channels, unit, sharing and value scale.
   - Where: `eventfull_view/src/series/mod.rs`, `src/decode/mod.rs`.
@@ -3394,9 +3404,11 @@ checked against the code on 3 Dec 2026.
   - Measured, 1080p50 H.264 and AAC at 7 Mbit/s (bench `live-stream`): the first picture 80 ms after a segment of 4 s came,
     36 ms of it to take the segment in. Taking in costs 0.9 % of a core, play on VA-API 8 %, in software 24 to 45 %.
     10 minutes held (512 MiB) take 551 MiB of memory after 6 h of stream (CORE-256).
-  - Where: `eventfull_packets/src/live/`, `src/read.rs` (`HeldBytes`), `src/source.rs`; `eventfull_player/src/player/mod.rs`,
+  - `LiveTape` of `eventfull_packets` takes packets of any source; that of `eventfull_packets_ffmpeg` demuxes the segments.
+  - Where: `eventfull_packets/src/live/`, `src/read.rs` (`HeldBytes`), `src/reader.rs`; `eventfull_packets_ffmpeg/src/live.rs`;
+    `eventfull_player/src/player/mod.rs`,
     `readers.rs`.
-  - Tested: `eventfull_packets/tests/it/live.rs`; `eventfull_player/tests/it/live_stream.rs`, on VA-API where a GPU opens.
+  - Tested: `eventfull_packets/tests/it/reader.rs`; `eventfull_packets_ffmpeg/tests/it/live.rs`; `eventfull_player/tests/it/live_stream.rs`, on VA-API where a GPU opens.
 - ✅ **TL-386 decoding-chip**
   - On a PC with several graphics chips each is tried for a video's codec, profile and size, then the fallback. What a chip
     refused is remembered for the process, so the next video of that profile starts on the chip that decodes.

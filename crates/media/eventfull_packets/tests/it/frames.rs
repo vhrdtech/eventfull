@@ -135,17 +135,6 @@ fn faulty_streams_give_the_scans_index() {
 }
 
 #[test]
-fn a_recording_on_tape_gives_the_scans_index() {
-    let dir = tempfile::tempdir().expect("scratch");
-    let path = common::write(dir.path(), "rec.ts", &common::recording());
-    let store = common::store(&dir.path().join("project"));
-    let run = common::taped(&store, &path, common::options(16, 4));
-    let (anchored, keys) = anchors(&store, run);
-    assert!(anchored + 1 >= keys && keys > 1, "keys with an ordinal: {anchored} of {keys}");
-    same(&on_demand(&store, run), &scanned(&store, run, true), "the recording");
-}
-
-#[test]
 fn a_followed_run_grows_its_index_to_the_scans() {
     let dir = tempfile::tempdir().expect("scratch");
     let store = common::store(dir.path());
