@@ -4,9 +4,10 @@
 
 use egui::{Color32, Stroke};
 use eventfull_timeline::frame::Frame;
-use eventfull_timeline::theme::{CATEGORIES, Colors, Theme};
+use eventfull_timeline::theme::{CATEGORIES, Colors, Theme, VerdictThemes};
 use eventfull_view::colour::LaneColour;
 use eventfull_view::events::{BIN_PX, Severity};
+use eventfull_view::filter::{Shading, Verdict};
 use eventfull_view::packets::{BARS_PX, Group, PacketLane, ROW_PX, Row, TICK_PX};
 use ve_gpu::Batch;
 
@@ -36,9 +37,16 @@ fn category(c: &Colors, k: u8) -> Color32 {
 
 /// Draws `lane`'s bodies over `f`'s body: the dropped stretch and the stretch past the read bound, the normal groups
 /// and rows, then the errors over them. A lane in a colour of its own (TL-161) takes it as its accent: the ticks of rows
-/// without a category, and its groups' bars and brackets.
-pub(crate) fn draw(b: &mut Batch, f: &Frame, theme: &Theme, (lane, colour): (&PacketLane, Option<LaneColour>), ppp: f32) {
-    let accent = colour.map_or(theme.colors.ink2, |c| theme.colors.lane(c));
+/// without a category, and its groups' bars and brackets. What its
+/// `filter` leaves out is dimmed (TL-387), the outline of the selected row never.
+pub(crate) fn draw(
+    b: &mut Batch,
+    f: &Frame,
+    theme: &Theme,
+    (lane, colour, filter): (&PacketLane, Option<LaneColour>, Option<&Shading>),
+    ppp: f32,
+) {
+    let accent = |t: &Theme| colour.map_or(t.colors.ink2, |c| t.colors.lane(c));
     let ev = lane.events();
     if let Some(d) = &ev.dropped {
         crate::events::dropped(b, f, theme, d, ppp);
@@ -48,19 +56,35 @@ pub(crate) fn draw(b: &mut Batch, f: &Frame, theme: &Theme, (lane, colour): (&Pa
         fill(b, r, 0.0, theme.colors.stripe);
         hatch(b, r, hatch_anchor(f, (at, f.len()), (0.0, f.thick()), ppp), Slant::Falling, theme.colors.ink4, ppp);
     }
+    let themes = filter.map(|_| VerdictThemes::new(theme));
+    let of = |v: Verdict| themes.as_ref().and_then(|t| t.of(v)).unwrap_or(theme);
     for error in [false, true] {
-        for g in lane.groups.iter().filter(|g| g.error == error) {
-            group(b, (f, ppp), (theme, accent), lane, g);
+        for (i, g) in lane.groups.iter().enumerate().filter(|(_, g)| g.error == error) {
+            let verdict = filter.map_or(Verdict::Match, |s| s.mark(i));
+            let bars = filter.map_or(&[][..], |s| s.bars(&g.bars));
+            let bar = |k: usize| {
+                let t = bars.get(k).map_or(theme, |v| of(*v));
+                if g.error { t.colors.error } else { accent(t) }
+            };
+            group(b, (f, ppp), (of(verdict), accent(of(verdict)), &bar), lane, g);
+            if verdict == Verdict::NotJudged {
+                crate::events::not_judged(b, f, theme, (g.along0, g.along1), (SIDE_PX, f.thick() - SIDE_PX));
+            }
         }
-        for r in lane.rows.iter().filter(|r| r.error == error) {
-            row(b, f, (theme, accent), r);
+        for (i, r) in lane.rows.iter().enumerate().filter(|(_, r)| r.error == error) {
+            let verdict = filter.map_or(Verdict::Match, |s| s.row(i));
+            row(b, f, (of(verdict), accent(of(verdict)), theme.colors.ink), r);
+            if verdict == Verdict::NotJudged {
+                let half = ROW_PX / 2.0;
+                crate::events::not_judged(b, f, theme, (r.line - half + 1.0, r.last_line() + half - 1.0), (SIDE_PX, f.thick() - SIDE_PX));
+            }
         }
     }
 }
 
 /// A row: its fill when it warns or errs, its tick at its exact time, its outline when selected; fill and outline over
 /// its wrapped lines too.
-fn row(b: &mut Batch, f: &Frame, (theme, accent): (&Theme, Color32), r: &Row) {
+fn row(b: &mut Batch, f: &Frame, (theme, accent, outlined): (&Theme, Color32, Color32), r: &Row) {
     let c = &theme.colors;
     let w = f.thick();
     let half = ROW_PX / 2.0;
@@ -85,13 +109,19 @@ fn row(b: &mut Batch, f: &Frame, (theme, accent): (&Theme, Color32), r: &Row) {
     line(b, [f.pt(at, 0.0), f.pt(at, TICK_PX as f32)], Stroke::new(TICK_STROKE_PX, fg));
     if r.selected {
         let outline = f.rect(r.line - half, last + half, SIDE_PX, w - SIDE_PX);
-        rect(b, outline, theme.sizes.corner_px, Color32::TRANSPARENT, Stroke::new(SELECTED_STROKE_PX, c.ink));
+        rect(b, outline, theme.sizes.corner_px, Color32::TRANSPARENT, Stroke::new(SELECTED_STROKE_PX, outlined));
     }
 }
 
 /// A group: its band over its extent, a bar across per bin whose length is its share, the bracket down its items'
 /// extent, a warning strip, and a hatch where its items were not all read.
-fn group(b: &mut Batch, (f, ppp): (&Frame, f32), (theme, accent): (&Theme, Color32), lane: &PacketLane, g: &Group) {
+fn group(
+    b: &mut Batch,
+    (f, ppp): (&Frame, f32),
+    (theme, accent, bar): (&Theme, Color32, &dyn Fn(usize) -> Color32),
+    lane: &PacketLane,
+    g: &Group,
+) {
     let c = &theme.colors;
     let w = f.thick();
     let (fg, band, edge) = if g.error {
@@ -104,13 +134,12 @@ fn group(b: &mut Batch, (f, ppp): (&Frame, f32), (theme, accent): (&Theme, Color
         fill(b, r, 0.0, c.bg);
     }
     rect(b, r, theme.sizes.corner_px, band, Stroke::new(theme.sizes.hairline_px, edge));
-    let bar = fg.gamma_multiply(BAR_ALPHA);
     let mut at = g.bars_from;
-    for share in lane.bars(g) {
+    for (k, share) in lane.bars(g).iter().enumerate() {
         let (a0, a1) = (at.max(g.at0), (at + g.bar_px).min(g.at1.max(g.at0 + BIN_PX)));
         if *share > 0.0 && a1 > a0 {
             let len = (share.max(BAR_MIN_SHARE) * BARS_PX) as f32;
-            fill(b, f.rect(a0, a1, BARS_FROM_PX, BARS_FROM_PX + len), 0.0, bar);
+            fill(b, f.rect(a0, a1, BARS_FROM_PX, BARS_FROM_PX + len), 0.0, bar(k).gamma_multiply(BAR_ALPHA));
         }
         at += g.bar_px;
     }

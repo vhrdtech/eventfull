@@ -24,6 +24,11 @@ pub struct View {
     /// The runs that came out, oldest first; the last one is written now. A job that goes on after its program died has
     /// several, and no item is in two of them.
     pub runs: Vec<RunId>,
+    /// Whether it is a source: it reads what comes once, so nothing takes the place of its runs.
+    pub is_source: bool,
+    /// What is open for a source, so that a person sees what is read while it runs.
+    #[cfg(feature = "program")]
+    pub opened: Vec<crate::OpenView>,
 }
 
 /// What a job does.

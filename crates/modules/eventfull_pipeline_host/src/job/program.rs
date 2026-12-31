@@ -22,7 +22,7 @@ use super::timer::Unanswered;
 use super::{Ended, Programs, why};
 use crate::ends::Earlier;
 use crate::remote::{Left, Remote, Terms, failed};
-use crate::{HostError, Policy, Recorded, State};
+use crate::{HostError, Openers, Policy, Recorded, State};
 
 /// How long a program that was stopped may take to end its job, and one that failed to say its last status.
 const STOP_MAX: Duration = Duration::from_secs(5);
@@ -30,6 +30,9 @@ const STOP_MAX: Duration = Duration::from_secs(5);
 /// A job, and what its programs left.
 pub struct ProgramJob<R, P> {
     programs: P,
+    openers: Openers,
+    /// Known once its program said so
+    is_source: bool,
     /// The switches in it are those of the next start
     request: RequestOwned,
     /// From the first item, or from the one the next start goes on at
@@ -83,9 +86,18 @@ fn stopped(program: &Arc<PipelineProgram>) -> BoxFuture<'static, ()> {
 }
 
 impl<R: Runs, P: Programs> ProgramJob<R, P> {
-    pub fn new(programs: P, request: RequestOwned, runs: R, policy: Policy, timer: Arc<dyn Timer>, desk: Arc<Desk>) -> Self {
+    pub fn new(
+        (programs, openers): (P, Openers),
+        request: RequestOwned,
+        runs: R,
+        policy: Policy,
+        timer: Arc<dyn Timer>,
+        desk: Arc<Desk>,
+    ) -> Self {
         Self {
             programs,
+            openers,
+            is_source: false,
             request,
             runs,
             deaths: Deaths::new(&policy),
@@ -143,7 +155,7 @@ impl<R: Runs, P: Programs> ProgramJob<R, P> {
     }
 
     fn is_live(&self) -> bool {
-        self.request.tracks.iter().any(|track| track.live)
+        self.is_source || self.request.tracks.iter().any(|track| track.live)
     }
 
     /// Starts a program, and the job in it.
@@ -155,6 +167,7 @@ impl<R: Runs, P: Programs> ProgramJob<R, P> {
             patience: self.policy.patience,
             timer: Arc::clone(&self.timer),
             earlier: self.earlier.clone(),
+            openers: self.openers.clone(),
         };
         let begun = Remote::begin_with(&program, &self.request, runs, terms).await;
         Ok((program, begun))
@@ -163,6 +176,9 @@ impl<R: Runs, P: Programs> ProgramJob<R, P> {
     /// Lets the program work to its end. How the job ended, or None for another start.
     async fn work(&mut self, program: PipelineProgram, mut remote: Remote<R>) -> Result<Option<HowOwned>, HostError> {
         let run = remote.run_id();
+        self.is_source = remote.is_source();
+        let is_source = self.is_source;
+        let has_opened = remote.has_opened();
         if !self.goes_on() {
             // the new one is made from the first item
             self.made.clear();
@@ -173,6 +189,8 @@ impl<R: Runs, P: Programs> ProgramJob<R, P> {
             view.state = State::Runs;
             view.status = StatusOwned::idle();
             view.runs = made;
+            view.is_source = is_source;
+            view.opened = remote.opened();
         });
         let program = Arc::new(program);
         let mut status = StatusOwned::idle();
@@ -183,6 +201,8 @@ impl<R: Runs, P: Programs> ProgramJob<R, P> {
         {
             turn = Turn::Fed(Err(error));
         }
+        let opened = remote.opened();
+        self.desk.tell(|view| view.opened = opened);
         let left = remote.into_left();
         // what waited for its answers is gone with the turn, so nothing else holds it
         let program = Arc::into_inner(program);
@@ -213,9 +233,14 @@ impl<R: Runs, P: Programs> ProgramJob<R, P> {
         };
         let inputs = left.runs.inputs()?;
         left.runs.end(left.writer, &HowOwned::Failed(fault.clone()))?;
-        let how = self.died(&Spot::of(&inputs, &status), &fault);
+        let spot = if is_source { Spot::Source } else { Spot::of(&inputs, &status) };
+        if has_opened {
+            return Ok(Some(self.ends(&spot, "nothing is opened again without the person", &fault)));
+        }
+        let how = self.died(&spot, &fault);
         if how.is_none() && self.goes_on() {
-            self.earlier = left.reached;
+            // what a source gives after a new start is always new
+            self.earlier = if is_source { Earlier::new() } else { left.reached };
             self.runs = left.runs.after(&known(&inputs, &status))?;
         } else if how.is_none() {
             self.broken.push(run);
@@ -248,20 +273,29 @@ impl<R: Runs, P: Programs> ProgramJob<R, P> {
 
     /// Counts a death of the program at `spot`. How the job ends, where it is not started again.
     fn died(&mut self, spot: &Spot, fault: &str) -> Option<HowOwned> {
-        let end = self.deaths.died(self.timer.now(), spot);
+        if let Some(end) = self.deaths.died(self.timer.now(), spot) {
+            return Some(self.ends(spot, &end, fault));
+        }
         self.desk.tell(|view| {
             view.last_fault = Some(fault.to_owned());
             view.status.working = None;
-            if let Some(end) = &end {
-                let error = PipelineErrorOwned::failed(format!("{end}: {fault}"));
-                let error = if let Some(at) = spot.at() { error.at(at) } else { error };
-                view.status.error = Some(error.shown());
-            } else {
-                view.state = State::Starts;
-                view.restarts = view.restarts.saturating_add(1);
-            }
+            view.state = State::Starts;
+            view.restarts = view.restarts.saturating_add(1);
         });
-        end.map(|end| HowOwned::Failed(format!("{end}: {fault}")))
+        None
+    }
+
+    /// The program died at `spot` and is not started again: `end` says why.
+    fn ends(&self, spot: &Spot, end: &str, fault: &str) -> HowOwned {
+        let said = format!("{end}: {fault}");
+        self.desk.tell(|view| {
+            view.last_fault = Some(fault.to_owned());
+            view.status.working = None;
+            let error = PipelineErrorOwned::failed(said.clone());
+            let error = if let Some(at) = spot.at() { error.at(at) } else { error };
+            view.status.error = Some(error.shown());
+        });
+        HowOwned::Failed(said)
     }
 
     /// Feeds the program and does what the person asks of it, until its end.
@@ -294,6 +328,8 @@ impl<R: Runs, P: Programs> ProgramJob<R, P> {
                 return Poll::Ready(Turn::Fed(Err(error)));
             }
             if self.desk.is_stopped() && beside.stopping.is_none() {
+                // first, so that the source hears the end of it and puts out all that it read
+                remote.stop_opened();
                 beside.stopping = Some((Some(stopped(&beside.program)), now.saturating_add(STOP_MAX)));
             }
             if let Some((call, _)) = &mut beside.stopping
@@ -358,9 +394,11 @@ impl<R: Runs, P: Programs> ProgramJob<R, P> {
         // a lag that cannot be read is not known
         let behind = crate::lag::lag(&self.runs, status).ok().flatten();
         let shown = status.clone();
+        let opened = remote.opened();
         self.desk.tell(|view| {
             view.status = shown;
             view.behind = behind;
+            view.opened = opened;
         });
         Ok(())
     }

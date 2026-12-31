@@ -22,6 +22,7 @@ mod event_layers;
 mod events;
 mod events_through;
 mod evolution;
+mod filter;
 mod folds;
 mod follow;
 mod frames;

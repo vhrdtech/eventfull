@@ -4,6 +4,7 @@
 //! - [can]: frame 2's CAN run of the UI design and a decoder that names its frames.
 //! - [series]: frame 4's phase currents and microphone level, and a long run of the currents for the bench.
 //! - [grid]: a microphone's spectrogram as a grid track, for the heat-map lane.
+//! - [matched]: what a search of the lanes of every kind found so far (TL-387).
 //! - [sound]: a long sound file's spectrogram being computed a batch at a time.
 //! - [store]: a store holding a closed run and runs being written, for the timeline over a store.
 //! - [pieces]: overlapping spans, a piece of a screen each, for lanes in rows (TL-199).
@@ -39,6 +40,7 @@ pub mod hosts;
 mod imported;
 pub mod kinds;
 pub mod live_sound;
+pub mod matched;
 pub mod media;
 pub mod pieces;
 pub mod references;
@@ -258,7 +260,8 @@ pub(crate) fn place_file(store: &eventfull_store::Store, at: Tick, slope: exact_
     Ok(())
 }
 
-pub(crate) fn record() -> RunRecordOwned {
+/// The record of a run that says nothing but a name.
+pub fn record() -> RunRecordOwned {
     RunRecordOwned {
         producer: ProducerOwned {
             id: "samples".into(),

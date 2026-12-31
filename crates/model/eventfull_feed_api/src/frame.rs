@@ -82,6 +82,10 @@ pub enum GapCause {
     Damaged,
     /// Each alone is larger than a block that the other side takes.
     TooLarge,
+    /// A live source lost them before anybody could keep them: they came faster than they were taken.
+    SourceLost,
+    /// A live source lost items and does not know how many. Each item of the gap stands for one such loss, of any size.
+    SourceLostUncounted,
 }
 
 /// Every item of the track that starts before `until` has come or is named by a [Gap]. It never goes back.

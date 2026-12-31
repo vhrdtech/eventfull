@@ -2,8 +2,10 @@
 #![forbid(unsafe_code)]
 
 use eventfull_step_module::api::{
-    FindingsOwned, InputInfoOwned, OutputColumnOwned, OutputOwned, PlanOwned, Relation, RequestOwned, RoleNeeded, Rows, StepInfoOwned,
+    CONTRACT, FindingsOwned, InputInfoOwned, OutputColumnOwned, OutputOwned, PlanOwned, Relation, RequestOwned, RoleNeeded, Rows,
+    StepInfoOwned,
 };
+use eventfull_step_module::module_api::{EntryOwned, PlaceOwned, RunsOwned};
 use eventfull_step_module::tables::{CellsOwned, ColumnAt, ColumnOwned, NoteLevel, NoteOwned, Place, Role, name};
 use eventfull_step_module::{Desk, Group, Module, Result as StepResult, Step, Work, column, need, settings, share};
 use exact_units::units::Item;
@@ -52,6 +54,7 @@ pub fn module() -> Module {
     Module::new("org.example.smoothing", "Smoothing", "1.0.0", "MIT OR Apache-2.0")
         .step(RunningMean)
         .group::<MeanSettings>()
+        .entry(menu_entry())
 }
 
 struct RunningMean;
@@ -129,4 +132,19 @@ fn mean_around(values: &[f64], row: usize, half: usize) -> f64 {
     let finite = around.iter().filter(|value| value.is_finite());
     let (sum, count) = finite.fold((0.0, 0_u32), |(sum, count), value| (sum + value, count + 1));
     if count == 0 { f64::NAN } else { sum / f64::from(count) }
+}
+
+/// The entry in the menu of a table and in that of the modules.
+fn menu_entry() -> EntryOwned {
+    EntryOwned {
+        id: "smooth".to_owned(),
+        label: "Smooth with a running mean".to_owned(),
+        help: "Averages the rows around each row of a column, and keeps what it took away.".to_owned(),
+        places: vec![PlaceOwned::Table { columns: vec![] }, PlaceOwned::Modules],
+        group: 0,
+        runs: RunsOwned::Work {
+            contract: CONTRACT.id.to_owned(),
+            name: "running-mean".to_owned(),
+        },
+    }
 }

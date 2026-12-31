@@ -22,6 +22,7 @@ use eventfull_timeline::widget::{
 use eventfull_timeline::window::Marker;
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::events::{Focus, Glyph};
+use eventfull_view::filter::Shading;
 use eventfull_view::lane_card::LaneValue;
 use eventfull_view::lanes::Entry;
 use eventfull_view::ruler::{PointerTag, Rung};
@@ -45,6 +46,9 @@ struct Recorder {
     /// Each body's focus, this frame and the last finished.
     focus: Vec<(TrackId, Option<Spotlight>)>,
     last_focus: Vec<(TrackId, Option<Spotlight>)>,
+    /// What each body's filter says of it (TL-387), this frame and the last finished.
+    filters: Vec<(TrackId, Shading)>,
+    last_filters: Vec<(TrackId, Shading)>,
     frames: usize,
 }
 
@@ -53,18 +57,21 @@ impl SurfaceProvider for Recorder {
         self.frame.clear();
         self.bodies.clear();
         self.focus.clear();
+        self.filters.clear();
     }
     fn surface(&mut self, _theme: &Theme, s: &Surface<'_>) {
         assert!(s.clip.min.x >= s.rect.min.x - 0.5, "the clip lies inside the body");
         self.frame.push(s.track.track);
         self.bodies.push((s.track.track, s.rect, s.layer));
         self.focus.push((s.track.track, s.focus));
+        self.filters.extend(s.filter.map(|f| (s.track.track, f.clone())));
     }
     fn finish(&mut self) -> Option<Shape> {
         self.frames += 1;
         self.last.clone_from(&self.frame);
         self.last_bodies.clone_from(&self.bodies);
         self.last_focus.clone_from(&self.focus);
+        self.last_filters.clone_from(&self.filters);
         None
     }
     fn moved(&mut self, _offset: egui::Vec2) -> Option<Shape> {
@@ -273,6 +280,11 @@ pub(crate) fn settle(h: &mut Harness<'_, State>, max: usize) {
 /// What `track`'s body lit in the last frame finished; None when it was drawn without a focus or not at all.
 pub(crate) fn last_spotlight(s: &State, track: TrackId) -> Option<Spotlight> {
     s.recorder.last_focus.iter().find(|(t, _)| *t == track).and_then(|(_, f)| *f)
+}
+
+/// What the filter of `track`'s lane said of its body in the last frame finished.
+pub(crate) fn last_filter(s: &State, track: TrackId) -> Option<&Shading> {
+    s.recorder.last_filters.iter().find(|(t, _)| *t == track).map(|(_, f)| f)
 }
 
 /// The focus `track`'s body was drawn with in the last frame finished, the rest of the lane dimmed in full.

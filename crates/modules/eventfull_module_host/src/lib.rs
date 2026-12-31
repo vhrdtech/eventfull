@@ -12,6 +12,8 @@
 //! [over] takes a process of the app's own program instead, which the app started and confined itself. It is never for a
 //! module of others.
 //!
+//! [menu_entries] gives the entries a module offers for the app's menus, each with why it is off.
+//!
 //! [GroupModel] merges the settings of a group over their layers, by the model the module gives.
 //!
 //! A browser starts no process: there only the shapes, the allow list and the settings are built.
@@ -22,6 +24,7 @@ mod allow;
 mod confine;
 #[cfg(not(target_family = "wasm"))]
 mod end;
+mod entries;
 #[cfg(not(target_family = "wasm"))]
 pub mod feed;
 mod find;
@@ -54,6 +57,7 @@ pub use confine::windows::{Contained, ContainedCommand, ContainedJob, Container}
 pub use confine::{ConfineError, Confined, Confinement, MemoryRoom, OpenPart, Relay, closes_files, confine_self, relay_main, stays_open};
 #[cfg(not(target_family = "wasm"))]
 pub use end::{EndReason, Ended, LongCallError, Running, SAID_MAX};
+pub use entries::{EntryOff, MenuEntry, menu_entries};
 pub use find::{Found, ModuleFolder, Place, find};
 #[cfg(not(target_family = "wasm"))]
 pub use folder::clear_work;

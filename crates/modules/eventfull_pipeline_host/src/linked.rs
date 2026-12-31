@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use eventfull_feed::{Runs, RunsError};
 use eventfull_feed_api::{HowOwned, RunId};
-use eventfull_pipeline::{Control, Engine, EngineError, Module, Now, Step};
+use eventfull_pipeline::{Control, Engine, EngineError, Module, Now, Opens, Step};
 use eventfull_pipeline_api::{PlanOwned, RequestOwned};
 
 use crate::begun::Begun;
@@ -20,6 +20,19 @@ struct Unpark(Thread);
 impl Wake for Unpark {
     fn wake(self: Arc<Self>) {
         self.0.unpark();
+    }
+}
+
+/// One clock for the job and its engine.
+struct Shared(Arc<dyn Now>);
+
+impl Now for Shared {
+    fn now(&self) -> Duration {
+        self.0.now()
+    }
+
+    fn utc(&self) -> Option<Duration> {
+        self.0.utc()
     }
 }
 
@@ -39,6 +52,7 @@ pub struct Linked<R: Runs> {
 
 impl<R: Runs> Linked<R> {
     /// Begins the job `request` of `module` over `runs`. `now` is the time since any moment, `Instant::elapsed` for example.
+    /// A source needs a [Now] that has the time of day too.
     ///
     /// # Errors
     ///
@@ -53,9 +67,18 @@ impl<R: Runs> Linked<R> {
         let (runs, writer) = begun.keep();
         let now: Arc<dyn Now> = Arc::new(now);
         let time = Arc::clone(&now);
-        let engine = Engine::new(job, &inputs, reader, writer, move || time.now());
+        let engine = Engine::new(job, &inputs, reader, writer, Shared(time));
         let control = engine.control().clone();
         Ok(Self { engine: Some(engine), runs, now, control, plan, run, over: None })
+    }
+
+    /// The same with what the app opened for a source, which the person agreed to before.
+    #[must_use]
+    pub fn with_opens(self, opens: impl Opens + 'static) -> Self {
+        Self {
+            engine: self.engine.map(|engine| engine.with_opens(opens)),
+            ..self
+        }
     }
 
     /// The same with batches of at most `events` items or `samples` samples, for [poll_for](Self::poll_for) on a thread that

@@ -4,9 +4,9 @@ use eventfull_feed_api::Position;
 use eventfull_time::Tick;
 use exact_units::{Micros, Permille};
 use shrink_wrap::prelude::*;
+use ww_tape::{ClockDef, ItemNum, TrackDef, TrackNum};
 #[cfg(feature = "std")]
-use ww_tape::TrackDefOwned;
-use ww_tape::{ItemNum, TrackDef, TrackNum};
+use ww_tape::{ClockDefOwned, TrackDefOwned};
 
 /// What comes out of a job.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, PartialEq))]
@@ -17,6 +17,21 @@ pub struct Plan<'i> {
     pub more: bool,
     /// What the person should know before the start, each a sentence.
     pub notes: RefVec<'i, &'i str>,
+    /// The clocks of the tracks of a [source](crate::SourceInfo), each once. A track that appears later is on one of them.
+    /// None for any other pipeline.
+    pub clocks: RefVec<'i, ClockDef<'i>>,
+    /// The options of what the app opens for a source, each place once. A place without options is not here.
+    pub options: RefVec<'i, OpenOptions<'i>>,
+}
+
+/// Options for an opener, such as a capture filter.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct OpenOptions<'i> {
+    /// The place in [SourceInfo::opens](crate::SourceInfo::opens).
+    pub opens: u16,
+    /// The bytes of a type that the opener defines. The opener checks them: they come from the module, and never become a
+    /// command line.
+    pub options: RefVec<'i, u8>,
 }
 
 /// A track that comes out.
@@ -24,7 +39,8 @@ pub struct Plan<'i> {
 pub struct Planned<'i> {
     /// Which output it is of: its place in the pipeline's list.
     pub output: u16,
-    /// Its definition, with its number in the feed that comes back. Its clock is one of the inputs' clocks.
+    /// Its definition, with its number in the feed that comes back. Its clock is one of the inputs' clocks, for a source one
+    /// of [Plan::clocks].
     pub def: TrackDef<'i>,
 }
 
@@ -51,8 +67,19 @@ pub struct Status<'i> {
     pub working: Option<Micros<u64>>,
     /// The items that came out of the order of time, after waiting too long for a silent input.
     pub out_of_order: u64,
+    /// What a source lost.
+    pub lost: Lost,
     /// Why the job ended before its input did. It does not go on.
     pub error: Option<PipelineError<'i>>,
+}
+
+/// What a source lost before it could put it out. Each loss is a gap of its outputs too.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Default))]
+pub struct Lost {
+    /// The items that were counted.
+    pub items: u64,
+    /// The losses of which nobody knows how many items they took.
+    pub uncounted: u64,
 }
 
 /// Why a pipeline cannot work, or stopped.

@@ -4,11 +4,11 @@ use std::future::poll_fn;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::task::Poll;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use eventfull_feed::{RunTrack, Runs, RunsError};
 use eventfull_feed_api::{HowOwned, Input, Position, RunId};
-use eventfull_pipeline::{Control, Module, Port};
+use eventfull_pipeline::{Control, Module, Now, Port};
 use eventfull_pipeline_api::{PipelineErrorOwned, RequestOwned, STATUS_EVERY_MIN, StatusOwned};
 use eventfull_time::Tick;
 use ww_tape::TrackNum;
@@ -17,7 +17,8 @@ use super::deaths::Spot;
 use super::desk::Desk;
 use super::{Ended, words};
 use crate::ends::{Earlier, Ends, Home, take_home};
-use crate::{HostError, Linked, State};
+use crate::openers::Shown;
+use crate::{HostError, Linked, Openers, State};
 use eventfull_feed::{Alarm, Timer, first_of};
 
 /// How long the pipeline works at one poll, one batch at least.
@@ -84,6 +85,7 @@ impl<R: Runs> Runs for Lent<R> {
 struct Teller<'a, R> {
     own: R,
     control: Control,
+    shown: Shown,
     desk: &'a Desk,
 }
 
@@ -96,8 +98,45 @@ impl<R: Runs> Teller<'_, R> {
         self.desk.tell(|view| {
             view.status = status;
             view.behind = behind;
+            view.opened = self.shown.view();
         });
     }
+}
+
+/// The clocks of the PC, and the time since the start by the timer of the job.
+struct Clocks(Arc<dyn Timer>);
+
+impl Now for Clocks {
+    fn now(&self) -> Duration {
+        self.0.now()
+    }
+
+    fn utc(&self) -> Option<Duration> {
+        SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).ok()
+    }
+}
+
+/// A job that is at work now.
+struct Begun<R: Runs> {
+    job: Linked<R>,
+    is_source: bool,
+    shown: Shown,
+}
+
+/// Begins the job, and opens for it what the person agreed to.
+fn begin<R: Runs>(module: &Module, request: &RequestOwned, runs: R, openers: &Openers, clocks: Clocks) -> Result<Begun<R>, HostError> {
+    let mut described = module.describe(&request.pipeline, &request.settings)?;
+    let info = described.pipelines.pop().ok_or(PipelineErrorOwned::NoEntry)?;
+    // the module is a part of the app, so nothing beside the person's word is asked for
+    let to_open = openers.check(&info, request, |_| true)?;
+    let job = Linked::begin(module, request, runs, clocks)?;
+    let opening = openers.open(to_open, job.plan());
+    let shown = opening.shown();
+    Ok(Begun {
+        job: job.with_opens(opening),
+        is_source: info.source.is_some(),
+        shown,
+    })
 }
 
 /// Runs the job on the task that polls this.
@@ -105,6 +144,7 @@ pub async fn run<R: Runs>(
     module: &Module,
     request: &RequestOwned,
     runs: R,
+    openers: &Openers,
     timer: Arc<dyn Timer>,
     desk: &Desk,
 ) -> Result<Ended, HostError> {
@@ -113,9 +153,9 @@ pub async fn run<R: Runs>(
     let inputs = own.inputs()?;
     let home = Home::default();
     let lent = Lent { runs, home: Arc::clone(&home) };
-    let clock = Arc::clone(&timer);
-    let begun = catch_unwind(AssertUnwindSafe(|| Linked::begin(module, request, lent, move || clock.now())));
-    let mut job = match begun {
+    let clocks = Clocks(Arc::clone(&timer));
+    let begun = catch_unwind(AssertUnwindSafe(|| begin(module, request, lent, openers, clocks)));
+    let Begun { mut job, is_source, shown } = match begun {
         Ok(begun) => begun?,
         Err(panic) => {
             let how = panicked(desk, &inputs, StatusOwned::idle(), words(panic.as_ref()));
@@ -127,9 +167,10 @@ pub async fn run<R: Runs>(
     desk.works_linked(&control);
     desk.tell(|view| {
         view.state = State::Runs;
+        view.is_source = is_source;
         view.runs = vec![run];
     });
-    let mut teller = Teller { own, control: control.clone(), desk };
+    let mut teller = Teller { own, control: control.clone(), shown, desk };
     let mut alarm = Alarm::new(timer);
     let mut told: Option<Duration> = None;
     let mut woken_at = None;
@@ -178,7 +219,7 @@ pub async fn run<R: Runs>(
             how
         }
     };
-    if how == HowOwned::Finished && !request.tracks.iter().any(|track| track.live) {
+    if how == HowOwned::Finished && !is_source && !request.tracks.iter().any(|track| track.live) {
         desk.tell(|view| view.done = Some(exact_units::Permille::new(1000)));
     }
     Ok(Ended { runs: vec![run], how })

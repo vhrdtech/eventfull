@@ -35,6 +35,8 @@ pub enum EntryPart {
     Signatures,
     /// What a chart is, and what it asks to be offered.
     Offered,
+    /// What a live source has the app open for it.
+    Source,
 }
 
 impl fmt::Display for EntryPart {
@@ -51,6 +53,7 @@ impl fmt::Display for EntryPart {
             Self::Extensions => "file extensions",
             Self::Signatures => "first bytes",
             Self::Offered => "kind or what it asks for",
+            Self::Source => "list of what the app opens",
         })
     }
 }

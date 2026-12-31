@@ -2,13 +2,15 @@
 //! there puts the cursor on the track's previous or next item (TL-297), and the view moves there, the zoom kept, when
 //! it does not show it. `[` and `]` (the host's input map rebinds them, IX-11) do the same for the lane under the
 //! pointer. A step counts from the cursor, or from the view's middle while the cursor is out of view; what an item is
-//! on each lane kind is [eventfull_view::jump]'s. A button with nowhere to go shows disabled and its tooltip says why.
+//! on each lane kind is [eventfull_view::jump]'s. A lane with a filter has a second pair of buttons beside them, which go
+//! to its matches (TL-387), by `Alt+[` and `Alt+]`. A button with nowhere to go shows disabled and its tooltip says why.
 
-use egui::{CursorIcon, Pos2, Rect, Role, Sense, Shape, Stroke, Ui, WidgetInfo, pos2, vec2};
+use egui::{CursorIcon, Pos2, Rect, Role, Sense, Shape, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2};
 use eventfull_store::{LaneTrack, TrackShape};
 use eventfull_time::{FloatSecs, Tick, TickSpan};
+use eventfull_view::filter::NoMatch;
 use eventfull_view::time_text::clock_time;
-use eventfull_view::{Orientation, ViewState, WindowError};
+use eventfull_view::{Direction, Orientation, ViewState, WindowError};
 
 use super::list::{Jump, JumpAsk};
 use crate::theme::Theme;
@@ -38,6 +40,17 @@ pub(super) struct JumpLane {
     pub body: Rect,
     /// What its jumps go between.
     pub stops: StopKind,
+    /// Whether it has a filter, whose matches its other buttons go to.
+    pub has_filter: bool,
+}
+
+/// What a button of a lane steps between.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Steps {
+    /// What the lane shows.
+    Stops,
+    /// The matches of its filter.
+    Matches,
 }
 
 /// What a lane's jumps go between, for their words.
@@ -104,29 +117,44 @@ pub(super) fn frame(
     let pointer = crate::window::hover_pos(ui);
     // a text field taking the keyboard keeps the keys
     let keys = keys && !ui.ctx().egui_wants_keyboard_input();
-    for end in [End::Before, End::After] {
-        let target = target(lane, answer, view, end);
-        if keys && keyed(ui, end) {
-            go = target.as_ref().ok().copied().or(go);
+    // egui takes a press of `Alt+]` for `]` too: the chords of the matches first, also where they go nowhere
+    let chords = [Steps::Matches, Steps::Stops].into_iter().flat_map(|s| [(s, End::Before), (s, End::After)]);
+    let pressed = if keys {
+        chords.into_iter().find(|(s, e)| crate::input::pressed(ui, key_id(*s, *e)))
+    } else {
+        None
+    };
+    let both = [Steps::Stops, Steps::Matches].into_iter().filter(|s| *s == Steps::Stops || lane.has_filter);
+    for (steps, end) in both.flat_map(|s| [(s, End::Before), (s, End::After)]) {
+        let target = match steps {
+            Steps::Stops => target(lane, answer, view, end),
+            Steps::Matches => match_target(lane, answer, view, end),
+        };
+        if pressed == Some((steps, end)) {
+            go = target.as_ref().ok().copied();
         }
         if !pointer.is_some_and(|p| near(lane.body, o, end, p)) {
             continue;
         }
-        let r = button_rect(lane.body, o, end);
-        let id = ui.scope_id().with(("eventfull-lane-jump", lane.track, end == End::After));
+        let r = button_rect(lane.body, o, (steps, end));
+        let id = ui.scope_id().with(("eventfull-lane-jump", lane.track, steps == Steps::Matches, end == End::After));
         let resp = ui.interact(r, id, Sense::click());
         let enabled = target.is_ok();
         let coarse = answer.and_then(|j| j.ends.as_ref().ok()).is_some_and(|n| n.coarse);
-        let what = lane.stops.press(end, coarse);
+        let what = match (steps, end) {
+            (Steps::Stops, _) => lane.stops.press(end, coarse),
+            (Steps::Matches, End::Before) => "Previous match".to_owned(),
+            (Steps::Matches, End::After) => "Next match".to_owned(),
+        };
         resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, format!("{what} on {name}")));
         if enabled && resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        paint(ui, theme, r, o, end, (enabled, resp.hovered()));
+        paint(ui, theme, (r, o), (steps, end), (enabled, resp.hovered()));
         let tip = match &target {
             Ok(t) => {
                 let at = clock_time(view.clock(), *t, Some(point));
-                match crate::input::key_label(ui.ctx(), key_id(end)) {
+                match crate::input::key_label(ui.ctx(), key_id(steps, end)) {
                     Some(key) => format!("{what} at {at} ({key})"),
                     None => format!("{what} at {at}"),
                 }
@@ -145,17 +173,32 @@ pub(super) fn frame(
     }
 }
 
-/// The widget key of the jump of `end` in the host's input map (IX-11).
-fn key_id(end: End) -> &'static str {
-    match end {
-        End::Before => "lanes.jump_before",
-        End::After => "lanes.jump_after",
+/// The widget key of the step of `end` in the host's input map (IX-11).
+fn key_id(steps: Steps, end: End) -> &'static str {
+    match (steps, end) {
+        (Steps::Stops, End::Before) => "lanes.jump_before",
+        (Steps::Stops, End::After) => "lanes.jump_after",
+        (Steps::Matches, End::Before) => "nav.previous_match",
+        (Steps::Matches, End::After) => "nav.next_match",
     }
 }
 
-/// Whether the jump key of `end` was pressed this frame; takes the press.
-fn keyed(ui: &Ui, end: End) -> bool {
-    crate::input::pressed(ui, key_id(end))
+/// Where the match of `lane`'s filter at `end` is, or why there is none.
+fn match_target(lane: &JumpLane, answer: Option<&Jump>, view: &ViewState, end: End) -> Result<Tick, String> {
+    let asked = JumpAsk::of(lane.track, view).map_err(|e| format!("No jumps: {e}"))?;
+    let Some(j) = answer.filter(|j| j.ask == asked) else {
+        return Err("Looking for this track's data around the view…".to_owned());
+    };
+    let dir = match end {
+        End::Before => Direction::Backward,
+        End::After => Direction::Forward,
+    };
+    let found = match &j.matches {
+        Some(Ok(ends)) => ends.found(dir).map(|(_, at)| at),
+        Some(Err(why)) => Err(why.clone()),
+        None => Err(NoMatch::NoFilter),
+    };
+    found.map_err(|why| why.to_string())
 }
 
 /// Where the jump of `end` on `lane` goes from [ViewState::step_from], or why it goes nowhere.
@@ -192,22 +235,24 @@ fn near(body: Rect, o: Orientation, end: End, p: Pos2) -> bool {
     }
 }
 
-/// The box of the jump button of `end` in a lane's `body`: inset from that end, centred across.
-pub(super) fn button_rect(body: Rect, o: Orientation, end: End) -> Rect {
+/// The box of the button of `end` in a lane's `body`: inset from that end, centred across; one of matches further in.
+pub(super) fn button_rect(body: Rect, o: Orientation, (steps, end): (Steps, End)) -> Rect {
     let c = body.center();
+    let further = if steps == Steps::Matches { BUTTON_PX + INSET_PX } else { 0.0 };
     let half = BUTTON_PX / 2.0;
+    let inset = INSET_PX + further + half;
     let centre = match (o, end) {
-        (Orientation::Horizontal, End::Before) => pos2(body.left() + INSET_PX + half, c.y),
-        (Orientation::Horizontal, End::After) => pos2(body.right() - INSET_PX - half, c.y),
-        (Orientation::Vertical, End::Before) => pos2(c.x, body.top() + INSET_PX + half),
-        (Orientation::Vertical, End::After) => pos2(c.x, body.bottom() - INSET_PX - half),
+        (Orientation::Horizontal, End::Before) => pos2(body.left() + inset, c.y),
+        (Orientation::Horizontal, End::After) => pos2(body.right() - inset, c.y),
+        (Orientation::Vertical, End::Before) => pos2(c.x, body.top() + inset),
+        (Orientation::Vertical, End::After) => pos2(c.x, body.bottom() - inset),
     };
     Rect::from_center_size(centre, vec2(BUTTON_PX, BUTTON_PX))
 }
 
-/// Paints a jump button in `r`: a raised square with a chevron towards its end, faint while it goes nowhere and dark
-/// while the pointer is over it.
-fn paint(ui: &Ui, theme: &Theme, r: Rect, o: Orientation, end: End, (enabled, hovered): (bool, bool)) {
+/// Paints a jump button in `r`: a raised square with a chevron towards its end, one of matches with a dot before the
+/// chevron, faint while it goes nowhere and dark while the pointer is over it.
+fn paint(ui: &Ui, theme: &Theme, (r, o): (Rect, Orientation), (steps, end): (Steps, End), (enabled, hovered): (bool, bool)) {
     let c = &theme.colors;
     let line = theme.sizes.hairline_px;
     let ink = match (enabled, hovered) {
@@ -223,7 +268,12 @@ fn paint(ui: &Ui, theme: &Theme, r: Rect, o: Orientation, end: End, (enabled, ho
         Orientation::Horizontal => (vec2(sign * s, 0.0), vec2(0.0, s * 1.6)),
         Orientation::Vertical => (vec2(0.0, sign * s), vec2(s * 1.6, 0.0)),
     };
-    let m = r.center();
+    let is_match = steps == Steps::Matches;
+    // the chevron makes room for the dot
+    let m = r.center() + if is_match { tip * 0.6 } else { Vec2::ZERO };
+    if is_match {
+        painter.circle_filled(m - tip * 2.4, 1.75, ink);
+    }
     let points = vec![m - tip - wing, m + tip, m - tip + wing];
     painter.add(Shape::line(points, Stroke::new(1.5, ink)));
 }

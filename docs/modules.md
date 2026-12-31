@@ -68,8 +68,10 @@ The source file starts with the names it uses, and with the limits of the step. 
 #![forbid(unsafe_code)]
 
 use eventfull_step_module::api::{
-    FindingsOwned, InputInfoOwned, OutputColumnOwned, OutputOwned, PlanOwned, Relation, RequestOwned, RoleNeeded, Rows, StepInfoOwned,
+    CONTRACT, FindingsOwned, InputInfoOwned, OutputColumnOwned, OutputOwned, PlanOwned, Relation, RequestOwned, RoleNeeded, Rows,
+    StepInfoOwned,
 };
+use eventfull_step_module::module_api::{EntryOwned, PlaceOwned, RunsOwned};
 use eventfull_step_module::tables::{CellsOwned, ColumnAt, ColumnOwned, NoteLevel, NoteOwned, Place, Role, name};
 use eventfull_step_module::{Desk, Group, Module, Result as StepResult, Step, Work, column, need, settings, share};
 use exact_units::units::Item;
@@ -139,6 +141,7 @@ pub fn module() -> Module {
     Module::new("org.example.smoothing", "Smoothing", "1.0.0", "MIT OR Apache-2.0")
         .step(RunningMean)
         .group::<MeanSettings>()
+        .entry(menu_entry())
 }
 
 struct RunningMean;
@@ -258,6 +261,50 @@ A step ends with its **findings**: bands, marks, single figures, limits, and not
 - For a fit by `eventfull_curve`, call `band_pairs(&fit, &places)` of the kit. `places` says where each band of the fit stands in `bands` of the findings.
 - For another fit, give the correlation of the areas and that of the heights, from -1 to 1. Name each pair once, the smaller place first.
 - Leave out a correlation you do not know. The app then knows that it is missing. A 0 says that the two errors have nothing to do with each other.
+
+## Offer it in the menus of the app
+
+The app lists every step by itself. A module can also name entries for the menus where a person looks for them. The shape file holds the entries, so the app shows them without starting the module.
+
+<!-- whole: crates/fixtures/eventfull_example_step/src/lib.rs -->
+```rust
+/// The entry in the menu of a table and in that of the modules.
+fn menu_entry() -> EntryOwned {
+    EntryOwned {
+        id: "smooth".to_owned(),
+        label: "Smooth with a running mean".to_owned(),
+        help: "Averages the rows around each row of a column, and keeps what it took away.".to_owned(),
+        places: vec![PlaceOwned::Table { columns: vec![] }, PlaceOwned::Modules],
+        group: 0,
+        runs: RunsOwned::Work {
+            contract: CONTRACT.id.to_owned(),
+            name: "running-mean".to_owned(),
+        },
+    }
+}
+```
+
+`places` says where the entry stands, in one place or in several:
+
+| Place | The entry stands in |
+|---|---|
+| `Modules` | the app's menu of modules |
+| `Lane { fits }` | the menu of a lane whose track fits |
+| `Selection { fits }` | the menu of what is selected in such a lane |
+| `Table { columns }` | the menu of a table that has all these columns, each with its name and unit |
+| `Device { api, wire }` | the menu of a device that serves this API, on the same wire line |
+
+An empty list fits everything. The entry above stands on every table, because the person picks the column later. A track fits by its kind, and then by the types of its items or by the elements of its samples. This is only a hint for the menu. The check of your step or pipeline still decides what it takes.
+
+`runs` says what happens when the person chooses the entry:
+
+- `Work` starts a step, a reader, an export, or a pipeline of this module. `name` is its id, and `contract` is a contract that the module serves.
+- `Host` asks the app for one of its own commands. The documentation of the app says which commands a module may name and what their arguments are. The app checks the arguments, and refuses a command that is not for modules.
+- `Panel` opens a panel of the module, and `Call` calls the module. No app has these two yet, so such an entry is listed as not available.
+
+A `Call` states an `effect`: it reads, edits, sends something out, or destroys something. This is your word, and the app cannot check it. So an app never allows anything because of it. It may only ask the person more often, for example before a call that destroys something.
+
+An older app leaves out a place it does not know, and keeps the entry in the other places. It turns the whole entry off, with the reason, if it knows none of the places or does not know what the entry runs. An entry has no icon, no shortcut, and no conditions of its own.
 
 ## Test it with the test kit
 
@@ -1666,6 +1713,30 @@ fn no_burst_goes_on_over_a_gap() {
 
 Here `linked` runs the job once, in the app. Every burst must have all the pulses that fit between its start and its end, so none of them reaches over a missing pulse.
 
+### Write a source
+
+A **source** is a pipeline without inputs. Its items come from outside while it runs, such as the packets of a network card. Write a type with the trait `Source`, and add it with `Module::source`.
+
+A module may not open a network card or a USB bus itself, and it may start no program that can. So the app opens it, after the person agreed, and hands the bytes to your source:
+
+- In `info`, call `.opens(opener, group, field)`. `opener` is the id of the part of the app that opens it. `group` and `field` name the setting that says what is opened, such as the name of a card. The setting is one text or a list of texts.
+- Ask for the same id in `Module::needs`, as a permission of the kind `Opener`. It is off until the person grants it.
+- The app shows the opener and the values of the setting at each start. It opens exactly what the person agreed to there.
+- `opened` gets the news: it is open, the next bytes, a loss, or the end with its reason. The bytes are cut anywhere, so keep the rest of a message until more comes.
+
+A source that needs nothing opened leaves `.opens` out. It works in `poll`, and says with `Turn::wake_at` when it wants to be called again.
+
+### How a source differs from a pipeline
+
+What a source reads cannot be read again, so some rules differ:
+
+- **Losses are told.** While the app has no room, it does not call the source, and it takes no more bytes. What is lost then comes as `Opened::Lost`. Give it on with `out.lost`, and the person sees a gap. Where nobody knows how many items were lost, give `None`.
+- **Times come from the source.** Plan its clocks in `plan`. Without one, the source gets a clock of the PC, whose time `Turn::tick` gives. That clock goes on steadily, also when the PC sets its time of day.
+- **An item that starts before the one before it is left out** and counted as late. This happens when you take the time of day and the PC sets it back.
+- **A quiet source says how far it is.** Call `out.reached` from time to time, or other modules that read its track wait.
+- **A stop is a normal end.** The source gets the last bytes first, then `finish`. The whole takes 5 s at most.
+- **A new setting starts a new run.** The runs before stay, because nobody can record them again.
+
 ### What a first pipeline gets wrong
 
 - **The wire version is `w0.0`.** Items are saved data. Set `w1.0` or later before the first person uses the module.
@@ -1682,14 +1753,14 @@ A module is code the person did not write, so the app confines its program as fa
 - It opens no file of the person. A reader gets bytes, a step or a chart gets rows, and a pipeline gets items and samples. Writing temporary files needs a permission.
 - It uses no network and listens for no connection, unless the person grants network access.
 - It draws nothing on the screen. It gives tables, notes, bands, marks, and tracks, and the app draws them.
-- It sends no pictures, fonts, colors, links, or commands. A click on a chart does one of the few things listed above.
-- It starts no other program.
+- It sends no pictures, fonts, colors, or links. A click on a chart does one of the few things listed above, and a menu entry can only name a command that the app offers to modules.
+- It starts no other program. What needs more rights is opened by the app, which hands over the bytes.
 
 Where a system cannot close the person's files to a program, the app starts the module only if the person accepts that for this module.
 
 ## Give the same bits every time
 
-The same input gives the same bits, however the app cuts the rows into blocks, or the items into batches. The test kit checks this. To keep it true:
+The same input gives the same bits, however the app cuts the rows into blocks, or the items into batches. The test kit checks this. A source has no input, so this does not hold for it. To keep it true:
 
 - Do not read the clock or random numbers.
 - Do not depend on the order of a hash map.
@@ -1711,10 +1782,16 @@ The app refuses a module that goes past a limit. The main ones are these.
 | Jobs of readers that read recordings at once in one module | 1 |
 | Steps, readers, charts, or pipelines in one module | 64 |
 | The text of `about` | 300 bytes |
+| Menu entries of one module | 32 |
+| Places of one menu entry | 8 |
+| The label and the help of a menu entry | 120 and 300 bytes |
+| The arguments of a command that a menu entry names | 4 KiB |
 | A name of a column, table, or condition | 255 bytes |
 | A sentence for the person | 1000 bytes |
 | A block of rows | 1 MiB, which the kit cuts for you |
 | Bands in the findings of a step | 1024 |
+| Things that the app opens for one source | 8 |
+| Clocks of one source | 64 |
 | Pairs of bands in the findings of a step | 32,768 |
 | Items in a batch | 256 |
 | Samples in a batch | 65,536 |

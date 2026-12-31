@@ -79,6 +79,9 @@ pub struct Icon {
     /// The items of an events lane it stands for besides its own: those starting too close after it for an icon of
     /// their own (TL-203). 0 on a series or a state lane.
     pub folded: u64,
+    /// The items it stands for, in the lane's numbering: an event and those of [Self::folded], or the state in force at
+    /// its tick and those that start before the next icon. Empty on a series.
+    pub ordinals: Range<u64>,
     /// The room after its square along the axis, in points, up to the gap before the next icon, at most
     /// [ICON_ROOM_MAX_PX]: where a text beside an event's icon goes (TL-203). 0 on a series or a state lane.
     pub room_px: f64,
@@ -269,6 +272,7 @@ impl IconLane {
                 along,
                 at_cursor: nearest == Some(k),
                 folded: 0,
+                ordinals: 0..0,
                 room_px: 0.0,
                 n,
                 read: None,
@@ -386,6 +390,12 @@ impl IconLane {
             if let Some(icon) = self.icons.get_mut(i) {
                 icon.read = read;
             }
+        }
+        // the state in force at each icon and those that start before the next one
+        let Some(first) = layers.first_ordinal() else { return Ok(()) };
+        for icon in &mut self.icons {
+            let held = layers.lower_bound(icon.tick.0.saturating_add(1))?.saturating_sub(1).max(first);
+            icon.ordinals = held..layers.lower_bound(icon.tick.0.saturating_add(self.step))?.max(held);
         }
         Ok(())
     }
@@ -522,6 +532,7 @@ impl IconLane {
                 along,
                 at_cursor: false,
                 folded: next - o - 1,
+                ordinals: o..next,
                 room_px: 0.0,
                 n,
                 read: Some(read),

@@ -1,0 +1,17 @@
+[package]
+name = "eventfull_matches"
+description = "Which items or stretches of a track match a filter: judged in pieces in any order, shared snapshots, verdict, count and next match of any range"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_time = { workspace = true }
+
+[lints]
+workspace = true

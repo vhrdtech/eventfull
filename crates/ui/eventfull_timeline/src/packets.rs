@@ -11,6 +11,7 @@ use eventfull_view::Orientation;
 use eventfull_view::colour::LaneColour;
 use eventfull_view::decode::Direction;
 use eventfull_view::events::Severity;
+use eventfull_view::filter::{Shading, Verdict};
 use eventfull_view::packets::{Card, DELTA_PX, GROUP_TEXT_FROM_PX, Group, PacketLane, Placed, ROW_PX, Row, TEXT_FROM_PX};
 
 use crate::frame::{Frame, PixelGrid};
@@ -29,9 +30,16 @@ fn category(c: &Colors, k: u8) -> (Color32, Color32) {
     (c.cat.get(k).copied().unwrap_or(c.ink2), c.cat_bg.get(k).copied().unwrap_or(c.stripe))
 }
 
-/// Paints `lane`'s texts over `body`, then the selected row's card over them. A lane in a colour of its own (TL-161)
-/// takes it as its accent: the ids of rows without a category, and its groups' ids.
-pub fn paint_texts(painter: &Painter, (body, o): (Rect, Orientation), theme: &Theme, (lane, colour): (&PacketLane, Option<LaneColour>)) {
+/// Paints `lane`'s texts over `body`, then the selected row's card over them.
+///
+/// A lane in a colour of its own (TL-161) takes it as its accent: the ids of rows without a category, and its groups'
+/// ids. What its `filter` leaves out is dimmed (TL-387), the card never.
+pub fn paint_texts(
+    painter: &Painter,
+    (body, o): (Rect, Orientation),
+    theme: &Theme,
+    (lane, colour, filter): (&PacketLane, Option<LaneColour>, Option<&Shading>),
+) {
     let accent = colour.map_or(theme.colors.ink2, |c| theme.colors.lane(c));
     let painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
     let f = Frame { rect: body, o, k: 1.0, pixels: PixelGrid::POINTS };
@@ -40,11 +48,11 @@ pub fn paint_texts(painter: &Painter, (body, o): (Rect, Orientation), theme: &Th
     }
     // normal groups and rows, then errors over them, as the bodies are drawn
     for error in [false, true] {
-        for g in lane.groups.iter().filter(|g| g.error == error) {
-            group(&painter, &f, (theme, accent), lane, g);
+        for (i, g) in lane.groups.iter().enumerate().filter(|(_, g)| g.error == error) {
+            group(&painter, &f, (theme, accent, filter.map_or(Verdict::Match, |s| s.mark(i))), lane, g);
         }
-        for r in lane.rows.iter().filter(|r| r.error == error && r.shown) {
-            row(&painter, &f, (theme, accent), lane, r);
+        for (i, r) in lane.rows.iter().enumerate().filter(|(_, r)| r.error == error && r.shown) {
+            row(&painter, &f, (theme, accent, filter.map_or(Verdict::Match, |s| s.row(i))), lane, r);
         }
     }
     if let Some(card) = lane.card() {
@@ -53,7 +61,7 @@ pub fn paint_texts(painter: &Painter, (body, o): (Rect, Orientation), theme: &Th
 }
 
 /// Paints the texts of row `r`, its decoded line's wrapped lines under its first.
-fn row(p: &Painter, f: &Frame, (theme, accent): (&Theme, Color32), lane: &PacketLane, r: &Row) {
+fn row(p: &Painter, f: &Frame, (theme, accent, verdict): (&Theme, Color32, Verdict), lane: &PacketLane, r: &Row) {
     let c = &theme.colors;
     let font = theme.label_font();
     let across = |a: f64| a as f32;
@@ -65,7 +73,7 @@ fn row(p: &Painter, f: &Frame, (theme, accent): (&Theme, Color32), lane: &Packet
     };
     let at = |a: f64, align: Align2, text: &str, font: FontId, colour: Color32| {
         if !text.is_empty() {
-            p.text(f.pt(r.line, across(a)), align, text, font, colour);
+            p.text(f.pt(r.line, across(a)), align, text, font, theme.text_by_verdict(colour, verdict));
         }
     };
     at(TEXT_FROM_PX + DELTA_PX, Align2::RIGHT_CENTER, lane.text(r.delta), theme.tick_font(), c.ink3);
@@ -82,18 +90,24 @@ fn row(p: &Painter, f: &Frame, (theme, accent): (&Theme, Color32), lane: &Packet
     let mut line = r.line;
     for text in lane.text_list(r.more) {
         line += ROW_PX;
-        p.text(f.pt(line, across(r.more_at)), Align2::LEFT_CENTER, text, font.clone(), ink);
+        p.text(
+            f.pt(line, across(r.more_at)),
+            Align2::LEFT_CENTER,
+            text,
+            font.clone(),
+            theme.text_by_verdict(ink, verdict),
+        );
     }
     at(lane.across_px - TEXT_FROM_PX, Align2::RIGHT_CENTER, lane.text(r.raw), theme.tick_font(), c.ink3);
 }
 
 /// Paints the texts of group `g`: its count, ids and warnings on its line, how long it lasts under it.
-fn group(p: &Painter, f: &Frame, (theme, accent): (&Theme, Color32), lane: &PacketLane, g: &Group) {
+fn group(p: &Painter, f: &Frame, (theme, accent, verdict): (&Theme, Color32, Verdict), lane: &PacketLane, g: &Group) {
     let c = &theme.colors;
     let (count, ids) = if g.error { (c.error, c.error) } else { (c.ink, accent) };
     let at = |line: f64, a: f64, align: Align2, text: &str, font: FontId, colour: Color32| {
         if !text.is_empty() {
-            p.text(f.pt(line, a as f32), align, text, font, colour);
+            p.text(f.pt(line, a as f32), align, text, font, theme.text_by_verdict(colour, verdict));
         }
     };
     at(

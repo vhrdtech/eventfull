@@ -3,7 +3,9 @@
 use eventfull_core::TrackHints;
 use eventfull_feed_api::BundleOwned;
 use eventfull_look::LookOwned;
-use eventfull_pipeline_api::{GivesOwned, InputPortOwned, OutputPortOwned, PipelineInfoOwned, SamplesTakenOwned, TakesOwned};
+use eventfull_pipeline_api::{
+    GivesOwned, InputPortOwned, OpensOwned, OutputPortOwned, PipelineInfoOwned, SamplesTakenOwned, SourceInfoOwned, TakesOwned,
+};
 use ww_tape::samples::Scalar;
 use ww_tape::{ElementDesc, TypeRefOwned};
 
@@ -30,6 +32,7 @@ impl Info {
                 inputs: Vec::new(),
                 outputs: Vec::new(),
                 ports_by_settings: false,
+                source: None,
             },
             bundles: Vec::new(),
         }
@@ -80,6 +83,28 @@ impl Info {
             (input.tracks_min, input.tracks_max) = (min, max);
         }
         self
+    }
+
+    /// A [source](crate::Source): it takes nothing in.
+    #[must_use]
+    pub fn source(mut self) -> Self {
+        self.info.source.get_or_insert_with(|| SourceInfoOwned { opens: Vec::new() });
+        self
+    }
+
+    /// A source for which the app opens what the person set in `field` of the settings group `group`. `opener` is the id of
+    /// the app's part that opens it; the module asks for it as a permission too, in [Module::needs](crate::Module::needs).
+    #[must_use]
+    pub fn opens(self, opener: &str, group: &str, field: &str) -> Self {
+        let mut info = self.source();
+        if let Some(source) = &mut info.info.source {
+            source.opens.push(OpensOwned {
+                opener: opener.to_owned(),
+                group: group.to_owned(),
+                field: field.to_owned(),
+            });
+        }
+        info
     }
 
     /// With an output of items `T`, shown by `look`.

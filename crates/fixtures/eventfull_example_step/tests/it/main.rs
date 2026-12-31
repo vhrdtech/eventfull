@@ -5,7 +5,8 @@
 use std::path::Path;
 
 use eventfull_example_step::{MeanSettings, module};
-use eventfull_step_module::api::{InputColumnOwned, InputOwned, RequestOwned};
+use eventfull_step_module::api::{CONTRACT, InputColumnOwned, InputOwned, RequestOwned};
+use eventfull_step_module::module_api::RunsOwned;
 use eventfull_step_module::tables::{CellsOwned, ColumnOwned, KindOwned, Role, Stored};
 use eventfull_step_module::value;
 use eventfull_table_testkit::{Made, check_steps, check_steps_program, run_step};
@@ -51,6 +52,16 @@ fn the_step_keeps_the_contract() {
 #[test]
 fn the_program_keeps_the_contract() {
     check_steps_program(Path::new(env!("CARGO_BIN_EXE_smoothing_step")), &[]);
+}
+
+#[test]
+fn the_menu_entry_starts_a_step_of_the_module() {
+    let shape = module().shape().unwrap();
+    let RunsOwned::Work { contract, name } = &shape.entries[0].runs else {
+        panic!("{:?} starts no work", shape.entries[0]);
+    };
+    assert_eq!(contract, CONTRACT.id);
+    assert!(module().steps().steps.iter().any(|step| step.id == *name), "no step {name}");
 }
 
 #[test]

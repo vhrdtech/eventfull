@@ -6,15 +6,15 @@ use eventfull_feed_api::{Position, RunId};
 use eventfull_module::feed::Feeds;
 use eventfull_module_api::GroupValueOwned;
 use eventfull_module_kit::Level;
-use eventfull_pipeline::{Error, Item as _, Module};
-use eventfull_pipeline_api::{PipelineModule, PipelinesOwned, PlanOwned, RequestOwned, StatusOwned, Switched};
+use eventfull_pipeline::{Error, Group as _, Item as _, Module};
+use eventfull_pipeline_api::{OpenedPartOwned, OpensOwned, PipelineModule, PipelinesOwned, PlanOwned, RequestOwned, StatusOwned, Switched};
 use futures_lite::stream::{StreamExt as _, iter, pending};
 use wire_weaver::CallContext;
-use wire_weaver::call::{CallError, Error as LinkError, ItemStream};
+use wire_weaver::call::{CallError, Error as LinkError, ItemSource, ItemStream};
 use ww_tape::{ItemNum, ItemsOwned, TrackNum};
 
-use super::Lie;
 use super::feed::HostileFeed;
+use super::{Lie, OpenedByLieOwned, UNASKED};
 use crate::Number;
 
 /// A track that no request offers.
@@ -115,6 +115,7 @@ fn told(lie: Lie, plan: &PlanOwned) -> PlanOwned {
             }
         }
         Lie::AnotherPlan => plan.notes.push("This is another plan.".to_owned()),
+        Lie::ClockTwice => plan.clocks.extend(plan.clocks.first().cloned()),
         _ => {}
     }
     plan
@@ -134,7 +135,20 @@ impl PipelineModule for Service {
     }
 
     async fn describe(&self, _: &CallContext, pipeline: String, settings: Vec<GroupValueOwned>) -> Answer<PipelinesOwned> {
-        answer(self.module.describe(&pipeline, &settings))
+        answer(self.module.describe(&pipeline, &settings).map(|mut described| {
+            for info in &mut described.pipelines {
+                if let Some(source) = &mut info.source
+                    && Lie::of(&info.id) == Some(Lie::OpensUnasked)
+                {
+                    source.opens.push(OpensOwned {
+                        opener: UNASKED.to_owned(),
+                        group: OpenedByLieOwned::ID.to_owned(),
+                        field: "what".to_owned(),
+                    });
+                }
+            }
+            described
+        }))
     }
 
     async fn check(&self, _: &CallContext, request: RequestOwned) -> Answer<PlanOwned> {
@@ -165,6 +179,12 @@ impl PipelineModule for Service {
             status.done.push(Position { track: UNKNOWN, run, next_item: ItemNum::new(1) });
         }
         Ok(Box::pin(iter([Ok(status)]).chain(pending())))
+    }
+
+    /// It takes none of them, so the app is never told that there is room.
+    async fn opened(&self, _: &CallContext, parts: ItemSource<OpenedPartOwned>) -> Result<(), LinkError> {
+        let _kept = parts;
+        std::future::pending().await
     }
 
     async fn stop(&self, _: &CallContext) -> Result<(), LinkError> {

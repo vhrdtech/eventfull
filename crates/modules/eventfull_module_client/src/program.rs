@@ -2,7 +2,7 @@
 
 use core::time::Duration;
 
-use eventfull_module_api::{Contract, GrantedOwned, Module, ReportOwned, ShapeOwned};
+use eventfull_module_api::{Contract, GrantedOwned, Module, PermissionKindOwned, ReportOwned, ShapeOwned};
 use eventfull_module_host::{
     AllowList, EndReason, Ended, ModuleClient, ModuleFile, OpenPart, OwnProcess, Running, StartError, Started, Starter, over, start,
 };
@@ -30,6 +30,7 @@ pub struct Program<C> {
     client: C,
     running: Running,
     open: Vec<OpenPart>,
+    granted: Option<Vec<PermissionKindOwned>>,
     answer_max: Duration,
     runtime: Handle,
     /// The number of the last attach of a feed, held by the feed that runs.
@@ -88,11 +89,12 @@ impl<C: ModuleClient + WwClient> Program<C> {
 
     /// The program `started`, whose calls have `answer_max` each.
     fn of(started: Started<C>, answer_max: Duration) -> Self {
-        let Started { client, running, open } = started;
+        let Started { client, running, open, granted } = started;
         Self {
             client,
             running,
             open,
+            granted,
             answer_max,
             runtime: Handle::current(),
             attaches: Mutex::new(0),
@@ -121,6 +123,13 @@ impl<C> Program<C> {
     /// What this system leaves open to the program. Empty for a process of the [app's own](Self::over): the app knows what it left open.
     pub fn open(&self) -> &[OpenPart] {
         &self.open
+    }
+
+    /// Whether the app may open what `opener` names for the program: the person granted it before the start, or the process is
+    /// of the [app's own](Self::over).
+    pub fn may_open(&self, opener: &str) -> bool {
+        let is_it = |kind: &PermissionKindOwned| matches!(kind, PermissionKindOwned::Opener(granted) if granted == opener);
+        self.granted.as_ref().is_none_or(|granted| granted.iter().any(is_it))
     }
 
     /// What the program wrote to standard error so far, as [Running::said].

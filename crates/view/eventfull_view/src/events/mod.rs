@@ -592,6 +592,8 @@ pub struct EventLane {
     pub rows_pending: bool,
     /// The histograms' bars, each group's at [GroupMark::bins].
     bins: Vec<f64>,
+    /// The items of each of [Self::bins]; none for a bar that only shares its neighbours' items.
+    bin_items: Vec<Range<u64>>,
     /// The labels' texts, each at [Label::text], and the texts they were chosen from.
     texts: Texts,
     /// What a layout fills anew, its room kept.
@@ -669,6 +671,12 @@ impl EventLane {
         self.bins.get(group.bins.clone()).unwrap_or_default()
     }
 
+    /// The items of each bar of the lane's histograms, by the bar's place in the lane ([GroupMark::bins]), in the lane's
+    /// numbering; no items for a bar that only shares those of the bars beside it.
+    pub(crate) fn bin_items(&self) -> &[Range<u64>] {
+        &self.bin_items
+    }
+
     /// Empties the lane for a layout `across_px` thick, keeping its room.
     fn clear(&mut self, across_px: f64) {
         self.band = band(across_px);
@@ -689,6 +697,7 @@ impl EventLane {
         self.overlaps = false;
         self.rows_pending = false;
         self.bins.clear();
+        self.bin_items.clear();
         self.texts.clear();
     }
 }
@@ -1047,6 +1056,7 @@ fn layout_held(
     let mut out = Out {
         marks: &mut lane.marks,
         bins: &mut lane.bins,
+        bin_items: &mut lane.bin_items,
         texts: &mut lane.texts,
         labels: &mut lane.labels,
     };
@@ -1098,6 +1108,7 @@ struct Marking<'i, 'a> {
 struct Out<'l> {
     marks: &'l mut Vec<Mark>,
     bins: &'l mut Vec<f64>,
+    bin_items: &'l mut Vec<Range<u64>>,
     texts: &'l mut Texts,
     labels: &'l mut Vec<Label>,
 }
@@ -1161,7 +1172,7 @@ fn mark_row(
         input.flags.masks(),
         (at.along, at.tpp),
         input.scale,
-        (&mut r.counts, out.bins),
+        (&mut r.counts, out.bins, out.bin_items),
     );
     if input.labels {
         r.mark_cells.clear();

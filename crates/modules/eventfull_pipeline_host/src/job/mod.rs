@@ -19,7 +19,7 @@ use eventfull_pipeline::private::said;
 use eventfull_pipeline_api::RequestOwned;
 use eventfull_pipeline_client::PipelineProgram;
 
-use crate::{HostError, Policy, State};
+use crate::{HostError, Openers, Policy, State};
 
 use desk::Desk;
 pub use desk::JobHandle;
@@ -52,6 +52,8 @@ pub enum Place<P> {
 /// - A program that dies, hangs, or does not answer as the job starts is started again. Recorded inputs are worked off again from the first item, into a new
 ///   run, and the broken run is taken back once the new one is whole. With a live input the job goes on after the last item
 ///   whose output arrived, in a new run: no item is in both.
+/// - A source goes on in a new run from now on: what its program had not sent is lost, and nothing comes twice. One for which
+///   something was opened is not started again by itself, as the person agrees to each start.
 /// - The second death at the same item, and one more than the [Policy] allows within its time, end the job.
 /// - A linked pipeline that panics ends the job as [HowOwned::Failed]. It is never started again: it would do the same.
 pub struct Job<R: Runs, P> {
@@ -59,6 +61,7 @@ pub struct Job<R: Runs, P> {
     request: RequestOwned,
     runs: R,
     policy: Policy,
+    openers: Openers,
     timer: Arc<dyn Timer>,
     desk: Arc<Desk>,
 }
@@ -84,10 +87,18 @@ impl<R: Runs, P: Programs> Job<R, P> {
             request,
             runs,
             policy,
+            openers: Openers::default(),
             timer: Arc::new(TokioTimer::start()),
             desk: Arc::new(desk),
         };
         (job, handle)
+    }
+
+    /// The same with what the app may open for a source, as the person agreed. Without it, a source that wants something
+    /// opened does not start.
+    #[must_use]
+    pub fn with_openers(self, openers: Openers) -> Self {
+        Self { openers, ..self }
     }
 
     /// The same by the clock `timer`.
@@ -110,10 +121,14 @@ impl<R: Runs, P: Programs> Job<R, P> {
     ///
     /// Outside a tokio runtime with its time on.
     pub async fn run(self) -> Result<Ended, HostError> {
-        let Self { place, request, runs, policy, timer, desk } = self;
+        let Self { place, request, runs, policy, openers, timer, desk } = self;
         let ended = match place {
-            Place::Linked(module) => linked::run(&module, &request, runs, timer, &desk).await,
-            Place::Program(programs) => program::ProgramJob::new(programs, request, runs, policy, timer, Arc::clone(&desk)).run().await,
+            Place::Linked(module) => linked::run(&module, &request, runs, &openers, timer, &desk).await,
+            Place::Program(programs) => {
+                program::ProgramJob::new((programs, openers), request, runs, policy, timer, Arc::clone(&desk))
+                    .run()
+                    .await
+            }
         };
         let how = match &ended {
             Ok(ended) => ended.how.clone(),
