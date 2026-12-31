@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use eventfull_ffmpeg as ff;
+use eventfull_core::{FrameType, Ratio32, StreamKind, StreamMediaOwned, StreamParamsOwned, VideoParamsOwned};
 use eventfull_picture::{FrameList, IndexedFrame};
 use eventfull_time::{Tick, Ticks};
 
@@ -17,13 +17,13 @@ use crate::read::TrackFile;
 use crate::write::{PacketIn, PacketWriter};
 
 /// The time base of a synthetic stream at a whole number of frames a second: 90 kHz.
-pub const TIME_BASE: ff::Ratio = ff::Ratio { num: 1, den: 90_000 };
+pub const TIME_BASE: Ratio32 = Ratio32 { num: 1, den: 90_000 };
 
 /// A video stream's parameters: H.264 at `rate` frames a second, its timestamps in `time_base`.
-pub fn video_params(rate: ff::Ratio, time_base: ff::Ratio) -> ff::StreamParams {
-    ff::StreamParams {
+pub fn video_params(rate: Ratio32, time_base: Ratio32) -> StreamParamsOwned {
+    StreamParamsOwned {
         index: 0,
-        kind: ff::PacketKind::Video,
+        kind: StreamKind::Video,
         codec: "h264".to_owned(),
         codec_tag: 0,
         time_base,
@@ -34,11 +34,11 @@ pub fn video_params(rate: ff::Ratio, time_base: ff::Ratio) -> ff::StreamParams {
         profile: -1,
         level: -1,
         side_data: Vec::new(),
-        media: ff::MediaParams::Video(ff::VideoParams {
+        media: StreamMediaOwned::Video(VideoParamsOwned {
             width: 320,
             height: 180,
             format: Some("yuv420p".to_owned()),
-            sample_aspect: ff::Ratio { num: 1, den: 1 },
+            sample_aspect: Ratio32 { num: 1, den: 1 },
             frame_rate: Some(rate),
             field_order: 1,
             color_range: 1,
@@ -75,10 +75,10 @@ pub struct Faults {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stream {
     pub frames: u64,
-    pub rate: ff::Ratio,
+    pub rate: Ratio32,
     /// The time base, in which a frame lasts a whole number of units: [TIME_BASE] for a whole number of frames a
     /// second, `1/60000` for 60000/1001.
-    pub time_base: ff::Ratio,
+    pub time_base: Ratio32,
     pub gop: u64,
     pub b_frames: u64,
     pub faults: Faults,
@@ -118,7 +118,7 @@ impl Stream {
     pub fn at_fps(frames: u64, fps: i32, gop: u64) -> Self {
         Self {
             frames,
-            rate: ff::Ratio { num: fps, den: 1 },
+            rate: Ratio32 { num: fps, den: 1 },
             time_base: TIME_BASE,
             gop,
             b_frames: 0,
@@ -198,19 +198,19 @@ impl Stream {
     }
 
     /// The stream's parameters.
-    pub fn params(&self) -> ff::StreamParams {
+    pub fn params(&self) -> StreamParamsOwned {
         video_params(self.rate, self.time_base)
     }
 }
 
 /// The nanoseconds of `ts` units of time base `tb`, rounded down.
-fn tick(ts: i64, tb: ff::Ratio) -> Tick {
+fn tick(ts: i64, tb: Ratio32) -> Tick {
     let ns = (i128::from(ts) * i128::from(tb.num) * 1_000_000_000).div_euclid(i128::from(tb.den).max(1));
     Tick(i64::try_from(ns).unwrap_or(i64::MAX))
 }
 
 /// `p` as a writer takes it, its bytes `data`.
-pub fn packet_in<'a>(params: &'a ff::StreamParams, p: &SynthPacket, data: &'a [u8]) -> PacketIn<'a> {
+pub fn packet_in<'a>(params: &'a StreamParamsOwned, p: &SynthPacket, data: &'a [u8]) -> PacketIn<'a> {
     PacketIn {
         params,
         origin_ns: 0,
@@ -220,7 +220,7 @@ pub fn packet_in<'a>(params: &'a ff::StreamParams, p: &SynthPacket, data: &'a [u
         decode_at: Some(tick(p.dts, params.time_base)),
         frame: p.pts.map(|ts| tick(ts, params.time_base)),
         keyframe: p.keyframe,
-        frame_type: if p.keyframe { ff::FrameType::Idr } else { ff::FrameType::Unknown },
+        frame_type: if p.keyframe { FrameType::Idr } else { FrameType::Picture },
         side_data: Vec::new(),
         data,
     }

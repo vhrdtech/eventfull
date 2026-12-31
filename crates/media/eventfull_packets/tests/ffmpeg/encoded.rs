@@ -9,7 +9,8 @@ use eventfull_ffmpeg::{
     EncodeSize, EncodedPacket, EncodedStream, FfmpegError, MediaSource, PacketOut, Pump, PumpOptions, VideoEncoder, VideoEncoderOptions,
     VideoOptions,
 };
-use eventfull_packets::{EncodedTape, KEYS, Keys, PACKETS, PacketWriter, TapePackets};
+use eventfull_packets::{KEYS, Keys, PACKETS, PacketWriter};
+use eventfull_packets_ffmpeg::{EncodedTape, TapePackets};
 use eventfull_picture::{HwDecode, Step};
 use eventfull_store::CloseAs;
 use eventfull_time::Tick;

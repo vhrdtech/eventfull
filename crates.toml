@@ -301,6 +301,9 @@ eventfull_packets = { layer = "media", desc = "Media packets on tape: the packet
     "eventfull_store",
     "eventfull_time",
 ] }
+eventfull_packets_ffmpeg = { layer = "media", desc = "FFmpeg over the packet track: a pump's and an encoder's packets onto it, and its mapped file as FFmpeg's packet source", deps = [
+    "eventfull_packets",
+] }
 eventfull_player = { layer = "media", desc = "A media player for eventfull: decode ahead on threads, the sound device as the clock, seek, scrub, J/K/L speeds, reverse", deps = [
     "eventfull_picture",
     "eventfull_sound",
@@ -770,6 +773,7 @@ eventfull_benchmarks = { layer = "apps", unsafe = true, desc = "Benchmarks of ev
     "eventfull_module_trial",
     "eventfull_module_trial_api",
     "eventfull_packets",
+    "eventfull_packets_ffmpeg",
     "eventfull_picture",
     "eventfull_player",
     "eventfull_program_testkit",

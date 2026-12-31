@@ -20,7 +20,7 @@ pub enum PacketTrackError {
     /// An item does not decode as a packet or a key: `track`'s item `item`.
     Decode(shrink_wrap::Error),
     /// A packet's bytes cannot be held for a decoder.
-    Bytes(eventfull_ffmpeg::PacketBytesError),
+    Bytes(Box<dyn core::error::Error + Send + Sync>),
     /// A chunk of the track's stream file does not read: its block at `offset`.
     Damaged {
         /// The stream file.
@@ -97,7 +97,7 @@ impl core::error::Error for PacketTrackError {
         match self {
             Self::Store(e) => Some(e),
             Self::Mapped(e) => Some(e),
-            Self::Bytes(e) => Some(e),
+            Self::Bytes(e) => Some(&**e),
             Self::Damaged { source, .. } => Some(source),
             Self::Origin(e) | Self::StreamIndex { source: e, .. } => Some(e),
             Self::Encode(_) | Self::Decode(_) | Self::DecodeOrder { .. } | Self::NoTick | Self::Range | Self::Track { .. } => None,
@@ -117,12 +117,6 @@ impl From<ww_tape_fs::mapped::MapError> for PacketTrackError {
             Some(away) => Self::Store(away),
             None => Self::Mapped(e),
         }
-    }
-}
-
-impl From<eventfull_ffmpeg::PacketBytesError> for PacketTrackError {
-    fn from(e: eventfull_ffmpeg::PacketBytesError) -> Self {
-        Self::Bytes(e)
     }
 }
 

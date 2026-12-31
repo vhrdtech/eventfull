@@ -1,0 +1,17 @@
+[package]
+name = "eventfull_packets_ffmpeg"
+description = "FFmpeg over the packet track: a pump's and an encoder's packets onto it, and its mapped file as FFmpeg's packet source"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_packets = { workspace = true }
+
+[lints]
+workspace = true

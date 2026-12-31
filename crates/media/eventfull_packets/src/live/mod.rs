@@ -4,11 +4,9 @@ mod frames;
 mod join;
 
 use std::collections::VecDeque;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, PoisonError, RwLock};
 
-use eventfull_core::{RunId, RunRecordOwned};
-use eventfull_ffmpeg as ff;
+use eventfull_core::{Ratio32, RunId, RunRecordOwned, StreamKind, StreamParamsOwned};
 use eventfull_picture::FrameIndex;
 use eventfull_store::{MemoryBound, RunOptions, Store, StoreOptions, StoreWriter};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan, Ticks};
@@ -17,11 +15,11 @@ use ww_tape::{Segment, SyncPolicy};
 
 pub use frames::LiveFrames;
 
-use crate::defs::{PacketTrackDefs, PacketTrackSpec};
+use crate::defs::{PacketTrackDefs, PacketTrackSpec, TrackIds};
 use crate::error::PacketTrackError;
 use crate::place::{FrameIn, Placed, Placement, frame_duration};
-use crate::reader::{TapePackets, TrackIds};
-use crate::write::{PacketIn, PacketWriter, ticks_of};
+use crate::reader::PacketReader;
+use crate::write::{PacketIn, PacketWriter, ToPacket, ticks_of};
 use join::{Joined, Joint};
 
 /// Default of [LiveOptions::kept]: 10 minutes.
@@ -86,8 +84,8 @@ struct Lane {
     writer: PacketWriter,
     /// Its parameters as the demuxer gave them last, and as written: one index and one bit rate from segment to segment, so
     /// that a decoder is not opened anew at each.
-    seen: ff::StreamParams,
-    params: ff::StreamParams,
+    seen: StreamParamsOwned,
+    params: StreamParamsOwned,
     /// What its timestamps are shifted by, nanoseconds
     // spirit-level: allow(C0033) exact_units stores no i128, and pts × time base in nanoseconds needs 128 bits
     shift: i128,
@@ -127,9 +125,8 @@ struct State {
 
 /// A stream of video and sound that comes in segments, kept in memory for its last minutes.
 ///
-/// Each segment is a whole piece of a container, as a playlist lists them: a slice of a transport stream, an initialisation
-/// segment followed by its fragment. [Self::segment] takes its packets apart from their container and puts them on one timeline
-/// that never goes back: where the stream's clock starts anew, jumps or wraps, the segment goes right after what is held, and a
+/// Each segment is what came together, a piece of a container taken apart or the frames of a second. [Self::segment] puts its
+/// packets on one timeline that never goes back: where the stream's clock starts anew, jumps or wraps, the segment goes right after what is held, and a
 /// packet sent again is left out. They can be read as soon as it returns. Then the oldest part past [LiveOptions::kept] or
 /// [LiveOptions::bytes_max] is dropped.
 ///
@@ -216,22 +213,24 @@ impl LiveTape {
         LiveReader { shared: Arc::clone(&self.shared) }
     }
 
-    /// Take the segment `source` in, read to its end on this thread. `at` is where its host has it on the timeline, by its date
-    /// for instance: it tells a segment sent again from a clock that started anew, and how long a hole before it is. Its first
-    /// video and its first sound are kept.
+    /// Take a segment in: the packets `read` gives. `at` is where its host has it on the timeline, by its date for instance: it
+    /// tells a segment sent again from a clock that started anew, and how long a hole before it is. Its video and its sound
+    /// are kept, one stream of each.
     ///
     /// # Errors
     ///
-    /// The segment does not read, the store refused, or `cancel` was set. The packets before the error are kept, and the next
-    /// segment goes on after them.
-    pub fn segment(&mut self, source: ff::MediaSource, at: Option<Tick>, cancel: &AtomicBool) -> Result<Arrived, ff::FfmpegError> {
+    /// `read` failed, or the store refused. The packets before the error are kept, and the next segment goes on after them.
+    pub fn segment<E: From<PacketTrackError>>(
+        &mut self,
+        at: Option<Tick>,
+        read: impl FnOnce(&mut LiveSegment<'_>) -> Result<(), E>,
+    ) -> Result<Arrived, E> {
         for lane in self.lanes.iter_mut().flatten() {
             lane.begun = false;
         }
-        let mut sink = Sink { tape: self, at, joined: None, arrived: Arrived::default() };
-        let pump = ff::Pump::open_source(source, ff::PumpOptions { video: None, sound: false });
-        let read = pump.and_then(|p| p.run(&mut [&mut sink], &mut [], cancel));
-        let arrived = sink.arrived;
+        let mut segment = LiveSegment { tape: self, at, joined: None, arrived: Arrived::default() };
+        let read = read(&mut segment);
+        let arrived = segment.arrived;
         self.publish(true)?;
         read?;
         Ok(arrived)
@@ -280,8 +279,9 @@ impl LiveTape {
     }
 
     /// Lane `at`, its parameters as `seen` by the demuxer: opened by its first packet.
-    fn lane(&mut self, at: usize, seen: &ff::StreamParams) -> Result<&mut Lane, PacketTrackError> {
+    fn lane(&mut self, at: usize, seen: &StreamParamsOwned) -> Result<&mut Lane, PacketTrackError> {
         let slot = self.lanes.get_mut(at).expect("a lane is the video or the sound");
+        let index = u32::from(at != VIDEO);
         let known = slot.is_some();
         if !known {
             let defs = defs(at);
@@ -289,7 +289,7 @@ impl LiveTape {
             *slot = Some(Lane {
                 writer: PacketWriter::new(self.writer.id(), track, None).repeat_setup(),
                 seen: seen.clone(),
-                params: ff::StreamParams { index: at, ..seen.clone() },
+                params: StreamParamsOwned { index, ..seen.clone() },
                 shift: 0,
                 last: None,
                 end: Tick(0),
@@ -300,17 +300,17 @@ impl LiveTape {
         if lane.seen != *seen {
             lane.seen = seen.clone();
             // a container that does not say a bit rate has it guessed from each segment
-            let params = ff::StreamParams { index: at, bit_rate: lane.params.bit_rate, ..seen.clone() };
+            let params = StreamParamsOwned { index, bit_rate: lane.params.bit_rate, ..seen.clone() };
             if params != lane.params {
-                lane.params = ff::StreamParams { bit_rate: seen.bit_rate, ..params };
+                lane.params = StreamParamsOwned { bit_rate: seen.bit_rate, ..params };
             }
         }
         Ok(lane)
     }
 }
 
-/// A segment's packets on their way onto the tape.
-struct Sink<'a> {
+/// A segment on its way onto a [LiveTape]: takes its packets in the order they came.
+pub struct LiveSegment<'a> {
     tape: &'a mut LiveTape,
     at: Option<Tick>,
     /// How the segment follows the one before it, once its first packet came
@@ -318,27 +318,42 @@ struct Sink<'a> {
     arrived: Arrived,
 }
 
+impl core::fmt::Debug for LiveSegment<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("LiveSegment")
+            .field("at", &self.at)
+            .field("arrived", &self.arrived)
+            .finish_non_exhaustive()
+    }
+}
+
 /// `ts` of time base `tb` in nanoseconds.
-fn ns_of(ts: i64, tb: ff::Ratio) -> i128 {
+fn ns_of(ts: i64, tb: Ratio32) -> i128 {
     i128::from(ts) * i128::from(tb.num) * 1_000_000_000 / i128::from(tb.den.max(1))
 }
 
 /// `ns` nanoseconds in units of `tb`, to the nearest.
 // spirit-level: allow(C0033) exact_units stores no i128, and sums of nanosecond timestamps need 128 bits
-fn units_of(ns: i128, tb: ff::Ratio) -> Option<i64> {
+fn units_of(ns: i128, tb: Ratio32) -> Option<i64> {
     let unit = i128::from(tb.num.max(1)) * 1_000_000_000;
     i64::try_from((ns * i128::from(tb.den) + unit / 2).div_euclid(unit)).ok()
 }
 
-impl Sink<'_> {
-    fn take(&mut self, p: &ff::SourcePacket<'_>) -> Result<(), PacketTrackError> {
-        let at = match p.kind() {
-            ff::PacketKind::Video => VIDEO,
-            ff::PacketKind::Sound => SOUND,
-            ff::PacketKind::Other(_) => return Ok(()),
+impl LiveSegment<'_> {
+    /// Take the segment's next packet in: its timestamps count, where it has none it is left out. A packet that is neither
+    /// video nor sound is passed over.
+    pub fn packet(&mut self, p: &impl ToPacket) -> Result<(), PacketTrackError> {
+        p.with_packet(|p| self.take(p))
+    }
+
+    fn take(&mut self, p: &PacketIn<'_>) -> Result<(), PacketTrackError> {
+        let at = match p.params.kind {
+            StreamKind::Video => VIDEO,
+            StreamKind::Sound => SOUND,
+            StreamKind::Other | StreamKind::Unknown(_) => return Ok(()),
         };
-        let tb = p.time_base();
-        let Some(decode) = p.dts().or(p.pts()) else {
+        let tb = p.params.time_base;
+        let Some(decode) = p.dts.or(p.pts) else {
             self.arrived.left_out += 1;
             return Ok(());
         };
@@ -347,12 +362,12 @@ impl Sink<'_> {
         let (shift, joined) = if let Some(joined) = self.joined {
             joined
         } else {
-            let joined = tape.joint.segment(p.origin_ns(), tape.end, self.at, hole_max);
-            self.arrived.at = i64::try_from(p.origin_ns() + joined.0).ok().map(Tick);
+            let joined = tape.joint.segment(p.origin_ns, tape.end, self.at, hole_max);
+            self.arrived.at = i64::try_from(p.origin_ns + joined.0).ok().map(Tick);
             *self.joined.insert(joined)
         };
         let (mut joint, end) = (tape.joint.clone(), tape.end);
-        let lane = tape.lane(at, p.params())?;
+        let lane = tape.lane(at, p.params)?;
         if !core::mem::replace(&mut lane.begun, true) {
             lane.shift = shift;
         } else if let Some(last) = lane.last {
@@ -361,11 +376,11 @@ impl Sink<'_> {
         let by = units_of(lane.shift, tb).ok_or(PacketTrackError::Range)?;
         let moved = |ts: i64| ts.checked_add(by).ok_or(PacketTrackError::Range);
         let tick = |ts: i64| ticks_of(ts, tb).map(|t| Tick(t.0)).ok_or(PacketTrackError::Range);
-        let (pts, dts) = (p.pts().map(moved).transpose()?, p.dts().map(moved).transpose()?);
+        let (pts, dts) = (p.pts.map(moved).transpose()?, p.dts.map(moved).transpose()?);
         let (decode, frame) = (tick(moved(decode)?)?, pts.map(tick).transpose()?);
         let sent_again = joined == Joined::Clock && lane.last.is_some_and(|l| decode <= l);
         // a decode starts at a keyframe: nothing before the first one shows
-        let too_early = at == VIDEO && lane.last.is_none() && !p.keyframe();
+        let too_early = at == VIDEO && lane.last.is_none() && !p.keyframe;
         if sent_again || too_early {
             tape.joint = joint;
             self.arrived.left_out += 1;
@@ -382,15 +397,15 @@ impl Sink<'_> {
             origin_ns: 0,
             pts,
             dts,
-            duration: p.duration(),
+            duration: p.duration,
             decode_at: Some(decode),
             frame,
-            keyframe: p.keyframe(),
-            frame_type: p.frame_type(),
-            side_data: p.side_data().collect(),
-            data: p.data(),
+            keyframe: p.keyframe,
+            frame_type: p.frame_type,
+            side_data: p.side_data.clone(),
+            data: p.data,
         })?;
-        let duration = frame_duration(p.duration(), i64::from(tb.num), i64::from(tb.den));
+        let duration = frame_duration(p.duration, i64::from(tb.num), i64::from(tb.den));
         let shown = frame.unwrap_or(decode);
         lane.last = Some(decode);
         lane.end = lane.end.max(Tick(shown.0.saturating_add(duration.0)));
@@ -398,28 +413,14 @@ impl Sink<'_> {
         tape.joint = joint;
         if at == VIDEO {
             let video = &mut tape.video;
-            if p.keyframe() {
+            if p.keyframe {
                 video.keys.push_back((item, shown));
             }
             let placed = &mut video.placed;
-            let frame = frame.map(|f| FrameIn { start: f.0, keyframe: p.keyframe(), duration });
+            let frame = frame.map(|f| FrameIn { start: f.0, keyframe: p.keyframe, duration });
             video.placement.packet(decode.0, frame, &mut |p| placed.push(p));
         }
         self.arrived.packets += 1;
-        Ok(())
-    }
-}
-
-impl ff::PacketSink for Sink<'_> {
-    fn stream(&mut self, _params: &ff::StreamParams) -> Result<(), ff::FfmpegError> {
-        Ok(())
-    }
-
-    fn packet(&mut self, packet: &ff::SourcePacket<'_>) -> Result<(), ff::FfmpegError> {
-        Ok(self.take(packet)?)
-    }
-
-    fn finish(&mut self) -> Result<(), ff::FfmpegError> {
         Ok(())
     }
 }
@@ -449,20 +450,19 @@ impl LiveReader {
         self.state().reach
     }
 
-    /// The video's packets, for a [`VideoReader`](ff::VideoReader); None while no video came.
-    pub fn video(&self) -> Result<Option<ff::MediaSource>, PacketTrackError> {
+    /// The video's packets, to decode; None while no video came.
+    pub fn video(&self) -> Result<Option<PacketReader>, PacketTrackError> {
         self.state().has_video.then(|| self.packets(VIDEO)).transpose()
     }
 
-    /// The sound's packets, for a [`SoundReader`](ff::SoundReader); None while no sound came.
-    pub fn sound(&self) -> Result<Option<ff::MediaSource>, PacketTrackError> {
+    /// The sound's packets, to decode; None while no sound came.
+    pub fn sound(&self) -> Result<Option<PacketReader>, PacketTrackError> {
         self.state().has_sound.then(|| self.packets(SOUND)).transpose()
     }
 
-    fn packets(&self, lane: usize) -> Result<ff::MediaSource, PacketTrackError> {
+    fn packets(&self, lane: usize) -> Result<PacketReader, PacketTrackError> {
         let ids = TrackIds { packets: defs(lane).packets_id(), keys: None };
-        let packets = TapePackets::open(Arc::clone(&self.shared.store), self.shared.run, &[ids])?;
-        Ok(ff::MediaSource::Packets(Box::new(packets)))
+        PacketReader::open(Arc::clone(&self.shared.store), self.shared.run, &[ids])
     }
 
     /// The video's frame index: empty without video.

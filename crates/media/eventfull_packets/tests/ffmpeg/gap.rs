@@ -13,7 +13,8 @@ use eventfull_core::{RunId, TrackId};
 use eventfull_ffmpeg::{
     FfmpegError, MediaSource, Next, PacketKind, PacketSink, PacketSource, Pump, PumpOptions, SourcePacket, StreamParams,
 };
-use eventfull_packets::{PacketTape, PacketTrackDefs, PacketTrackError, PacketWriter, Recovered, TrackFile};
+use eventfull_packets::{PacketTrackDefs, PacketTrackError, PacketWriter, Recovered, TrackFile};
+use eventfull_packets_ffmpeg::PacketTape;
 use eventfull_store::{Aborted, CloseAs, Covered, HoleWhy, Store};
 use eventfull_time::{Tick, TickSpan};
 

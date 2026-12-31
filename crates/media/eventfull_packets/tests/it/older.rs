@@ -7,8 +7,9 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use eventfull_core::{ItemsOwned, RunId};
-use eventfull_ffmpeg as ff;
+use eventfull_core::{
+    FrameType, ItemsOwned, Ratio32, RunId, SideDataOwned, SoundParamsOwned, StreamKind, StreamMediaOwned, StreamParamsOwned,
+};
 use eventfull_packets::synth::{self, Faults, Stream};
 use eventfull_packets::{KEYS, Keys, PACKETS, PacketIn, PacketTrackDefs, PacketWriter, Recovered, TapeFrames, TrackFile};
 use eventfull_picture::FrameIndex;
@@ -47,21 +48,21 @@ fn video() -> Stream {
     }
 }
 
-fn sound_params() -> ff::StreamParams {
-    ff::StreamParams {
+fn sound_params() -> StreamParamsOwned {
+    StreamParamsOwned {
         index: 1,
-        kind: ff::PacketKind::Sound,
+        kind: StreamKind::Sound,
         codec: "aac".to_owned(),
         codec_tag: 0x6134_706d,
-        time_base: ff::Ratio { num: 1, den: 48_000 },
+        time_base: Ratio32 { num: 1, den: 48_000 },
         extradata: vec![0x11, 0x90],
         bit_rate: 128_000,
         bits_per_coded_sample: 16,
         bits_per_raw_sample: 0,
         profile: 1,
         level: -1,
-        side_data: vec![(9, vec![1, 2, 3])],
-        media: ff::MediaParams::Sound(ff::SoundParams {
+        side_data: vec![SideDataOwned { kind: 9, bytes: vec![1, 2, 3] }],
+        media: StreamMediaOwned::Sound(SoundParamsOwned {
             rate: 48_000,
             channels: 2,
             layout_mask: 3,
@@ -120,7 +121,7 @@ fn push_sound(w: &mut PacketWriter) {
             decode_at: Some(at),
             frame: Some(at),
             keyframe: true,
-            frame_type: ff::FrameType::Sound,
+            frame_type: FrameType::Sound,
             side_data: Vec::new(),
             data: &data,
         };

@@ -5,7 +5,7 @@ use std::any::Any;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use eventfull_core::{Packet, RunId, TrackId};
+use eventfull_core::{PACKET_PADDING, Packet, RunId, TrackId};
 use eventfull_store::{
     ChunkCache, ChunkLoc, ItemBytes, MapChunk, MapTape, SealedChunk, Store, StoreError, StoreFiles, StreamChunks, layout,
 };
@@ -130,6 +130,12 @@ impl PacketItem {
     pub fn packet(&self) -> Result<Packet<'_>, PacketTrackError> {
         Packet::from_ww_bytes(&self.bytes).map_err(PacketTrackError::Decode)
     }
+}
+
+/// The bytes of `packet` without their padding; None where they do not end with [PACKET_PADDING] zero bytes.
+pub fn packet_bytes<'p>(packet: &'p Packet<'_>) -> Option<&'p [u8]> {
+    let (bytes, padding) = packet.padded.as_slice().split_last_chunk::<PACKET_PADDING>()?;
+    (*padding == [0; PACKET_PADDING]).then_some(bytes)
 }
 
 /// A run's packet track, read in place: from its stream file while it is written and after, or from a store in memory.

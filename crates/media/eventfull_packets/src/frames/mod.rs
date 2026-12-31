@@ -31,12 +31,12 @@ use eventfull_picture::{FrameIndex, FrameRef, KeyRef};
 use eventfull_store::{ReadView, ReadWait, Store};
 use eventfull_time::{Tick, TickSpan, Ticks};
 
+use crate::defs::TrackIds;
 use crate::error::PacketTrackError;
 use crate::key_tape::{KeyPart, KeyTape, PartKeys, Side};
 use crate::keys::KeyAt;
 use crate::place::{Placed, Placement};
 use crate::read::TrackFile;
-use crate::reader::TrackIds;
 use crate::replay::Replay;
 use kept::Kept;
 use key_map::{KeyMap, Rest};

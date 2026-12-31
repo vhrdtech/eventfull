@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use eventfull_core::{FrameType, RunId};
 use eventfull_ffmpeg::{FfmpegError, PacketSink, Pump, PumpOptions, SourcePacket, StreamParams};
-use eventfull_packets::{Keys, PacketTape, PacketTrackDefs, PacketTrackError, PacketWriter, Recovered, TrackFile};
+use eventfull_packets::{Keys, PacketTrackDefs, PacketTrackError, PacketWriter, Recovered, TrackFile};
+use eventfull_packets_ffmpeg::PacketTape;
 use eventfull_store::{CloseAs, Store, layout};
 use eventfull_time::Tick;
 
