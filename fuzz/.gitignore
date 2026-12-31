@@ -8,6 +8,8 @@
 /coverage
 /smoke
 /smoke-unsaved
+/corpus-calls
+/smoke-calls
 /smoke-shape
 /smoke-answers
 /corpus-frames

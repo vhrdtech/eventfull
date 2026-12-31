@@ -6525,7 +6525,8 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - `menu_entries` leaves out places of a newer kind; an entry with no place left, or that runs a newer kind, is off with its reason.
   - `Effect` of a call is the module's own word: a host never permits anything because of it. An unknown one counts as destructive.
   - Every kit has `Module::entry`; the example step has one, and the guide explains them.
-  - Open: `Runs::Panel` and `Runs::Call` are read and reported as not available yet; `ModuleApi` has no call for the second.
+  - `Runs::Call` calls the module by MOD-31. An app says with `AppRuns` that it has the host for it; without that such an entry is off.
+  - Open: `Runs::Panel` is read and reported as not available yet.
   - Where: `eventfull_module_api/src/{entry,check_entry}.rs`, `eventfull_module_host/src/entries.rs`; P2555#31dec-1756b.
   - Tested: `eventfull_module_api/tests/it/entries.rs`, `eventfull_module_trial/tests/it/entries.rs`, the fuzz target `module-shape`.
 
@@ -6545,6 +6546,20 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
     `eventfull_pipeline_host/src/{openers,hand}.rs`; `docs/modules.md`.
   - Tested: `eventfull_pipeline_trial/tests/it/source.rs` in the app and as a program, honest and hostile; `eventfull_pipeline_api/tests/it/`.
   - Open: no opener is here, each app brings its own; `check_pipeline` does not run sources.
+
+- ✅ **MOD-31 module-calls**
+  - A menu entry with `Runs::Call` calls its module: one act, answered with one sentence or an error. Its own contract, `eventfull_call_api`.
+  - Passed are kinds, spans on the project's reference clock, columns with units, the number of rows and a device's API. Never a name of a
+    track, a table, a file or a clock.
+  - `Ready::of` checks the entry, the module's list of calls and what was clicked before anything starts; `CallOff` says why not.
+  - `Outbound`, `Destructive` and an unknown effect need a `PersonsYes`, good for one call. The effect permits nothing.
+  - `Caller` starts the module for each call and ends it after. One call of a module at a time; 10 s without a report end it.
+  - A call is never sent again. After a crash, a timeout or a cancel the app says that nobody knows how far it got.
+  - `said` and `why` are cleaned to one line of 300 bytes. A shape with such an entry must serve the contract, else it is refused.
+  - Open: no app has the menus yet; a call has no devices.
+  - Where: `eventfull_call_{api,module,client,program,host}`, `eventfull_module_api/src/check_entry.rs`; `docs/modules.md`, "Write a call".
+  - Tested: `eventfull_call_trial/tests/it/` with confined programs, honest and hostile; `eventfull_call_{api,host}/tests/it/`,
+    `eventfull_call_testkit`, `eventfull_example_call`, the fuzz target `call-answers`.
 
 ## Block feed (`FEED`)
 

@@ -2013,6 +2013,119 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_call_api"
+version = "0.133.0"
+dependencies = [
+ "eventfull_call_api",
+ "eventfull_module_api",
+ "eventfull_table_api",
+ "eventfull_time",
+ "exact_units",
+ "shrink_wrap",
+ "wire_weaver",
+ "ww_api",
+ "ww_version",
+]
+
+[[package]]
+name = "eventfull_call_client"
+version = "0.133.0"
+dependencies = [
+ "eventfull_call_api",
+ "eventfull_module_api",
+ "eventfull_module_client",
+ "eventfull_module_host",
+ "wire_weaver",
+ "wire_weaver_client",
+]
+
+[[package]]
+name = "eventfull_call_host"
+version = "0.133.0"
+dependencies = [
+ "eventfull_call_api",
+ "eventfull_call_client",
+ "eventfull_module_api",
+ "eventfull_module_host",
+ "eventfull_table_api",
+ "eventfull_time",
+ "exact_units",
+ "futures-lite",
+ "shrink_wrap",
+ "wire_weaver",
+ "ww_version",
+]
+
+[[package]]
+name = "eventfull_call_module"
+version = "0.133.0"
+dependencies = [
+ "eventfull_call_api",
+ "eventfull_module_api",
+ "eventfull_module_kit",
+ "eventfull_table_api",
+ "eventfull_time",
+ "futures-lite",
+ "shrink_wrap",
+ "wire_weaver",
+]
+
+[[package]]
+name = "eventfull_call_program"
+version = "0.133.0"
+dependencies = [
+ "eventfull_call_api",
+ "eventfull_call_module",
+ "eventfull_module",
+ "eventfull_module_api",
+ "wire_weaver",
+ "wire_weaver_server",
+ "ww_client_server",
+]
+
+[[package]]
+name = "eventfull_call_testkit"
+version = "0.133.0"
+dependencies = [
+ "eventfull_call_api",
+ "eventfull_call_client",
+ "eventfull_call_module",
+ "eventfull_module_api",
+ "eventfull_module_host",
+ "eventfull_program_testkit",
+ "futures-lite",
+ "wire_weaver",
+]
+
+[[package]]
+name = "eventfull_call_trial"
+version = "0.133.0"
+dependencies = [
+ "eventfull_call_api",
+ "eventfull_call_client",
+ "eventfull_call_host",
+ "eventfull_call_module",
+ "eventfull_call_program",
+ "eventfull_call_testkit",
+ "eventfull_module",
+ "eventfull_module_api",
+ "eventfull_module_client",
+ "eventfull_module_host",
+ "eventfull_module_trial",
+ "eventfull_program_testkit",
+ "eventfull_time",
+ "exact_units",
+ "futures-lite",
+ "shrink_wrap",
+ "tokio",
+ "wire_weaver",
+ "wire_weaver_client",
+ "wire_weaver_server",
+ "ww_api",
+ "ww_client_server",
+]
+
+[[package]]
 name = "eventfull_camera_check"
 version = "0.133.0"
 dependencies = [
@@ -2322,6 +2435,16 @@ name = "eventfull_evolution"
 version = "0.133.0"
 dependencies = [
  "wire_weaver_evolution",
+]
+
+[[package]]
+name = "eventfull_example_call"
+version = "0.133.0"
+dependencies = [
+ "eventfull_call_module",
+ "eventfull_call_program",
+ "eventfull_call_testkit",
+ "exact_units",
 ]
 
 [[package]]

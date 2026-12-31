@@ -42,11 +42,18 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `SetKeepRule`, `KeptStretch` and `Dropped`: the contract of rules by which a track's old data goes; nothing is removed yet (CORE-277).
 - `RunState::keep` tells a run's rules, kept stretches, holes with their reasons, and what was not kept (CORE-277).
 - `Now::utc`, `Linked::with_opens`: a source built into the app gets the time of day and what was opened (MOD-30).
+- `eventfull_call_api`: a menu entry calls its module, which answers with one sentence or an error (MOD-31).
+- `eventfull_call_module` and `eventfull_call_program`: the author's kit for calls; the guide to modules has "Write a call" (MOD-31).
+- `eventfull_call_host`: `Ready`, `PersonsYes` and `Caller` check a call, ask the person and make it once (MOD-31).
+- `eventfull_call_testkit`: `check_calls`, `run_call` and `check_stops` test a module's calls (MOD-31).
+- `Program::long_call` in `eventfull_module_client`: a call with reports and a cancel (MOD-31).
 
 ### Changed
 
 - **Breaking:** `Call`, `SlotKey`, `Slot` and `UserRefusal` have variants for keep rules, `RunState` a field; exhaustive matches add them (CORE-277).
 - A project states core wire `w4.24` once a track had a keep rule; older builds refuse it (CORE-277).
+- **Breaking:** `menu_entries` takes `AppRuns`: pass `AppRuns::default().with_calls()` with a host for calls, else the default (MOD-31).
+- **Breaking:** a shape with `Runs::Call` is refused unless it serves `eventfull_call_api`: add it to `serves` (MOD-31).
 - A button that is on is turned round: its ink becomes the ground, in both themes (TL-321).
 - vhrd_egui moved to d517665e: an app pins the same; `SegmentLook` has `on` and `ink_on`, charts draw axes as arrows (TL-321).
 - **Breaking:** `Surface::filter` holds a lane's shading: a painter draws by it, a literal sets it to `None` (TL-387).

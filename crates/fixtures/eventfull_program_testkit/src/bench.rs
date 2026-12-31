@@ -4,36 +4,35 @@ use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
+use eventfull_module_api::{SHAPE_FILE_SUFFIX, ShapeOwned};
 use eventfull_module_host::{AllowList, Ended, Grants, ModuleFile, PersonsAct, Relay, StartError, Starter, read_module, relay_main};
 use exact_units::Bytes;
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
+use wire_weaver::shrink_wrap::prelude::*;
 
 /// The hidden subcommand of a relay.
 const COMMAND: &str = "relay";
 
-/// A started program `P` and all it needs. The program goes first, the runtime last.
-pub struct Bench<P> {
-    /// The started program.
-    pub program: P,
+/// A program installed as an app has it, with its shape file and what the person allowed. Nothing is started.
+pub struct Installed {
+    /// The person's list, with the program allowed in it.
+    pub list: AllowList,
+    /// The program and what its shape file says.
+    pub file: ModuleFile,
+    /// How it is started.
+    pub starter: Starter,
     folders: [TempDir; 2],
-    runtime: Runtime,
 }
 
-impl<P> Bench<P> {
-    /// `program` installed, its shape file written by itself, allowed, and started by `start`, such as the `start` of an
-    /// `ExportProgram`. `relay` is a program whose `main` is [relay].
+impl Installed {
+    /// `program` copied into a folder of its own, its shape file written by itself, and allowed, also where this system protects
+    /// nothing. `relay` is a program whose `main` is [relay].
     ///
     /// # Panics
     ///
-    /// When it does not start.
-    pub fn new<F: Future<Output = Result<P, StartError>>>(
-        program: &str,
-        relay: &str,
-        start: impl FnOnce(&AllowList, &ModuleFile, &Starter) -> F,
-    ) -> Self {
-        let threads = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build();
-        let runtime = threads.expect("a runtime");
+    /// When it does not run or its shape file is refused.
+    pub fn new(program: &str, relay: &str) -> Self {
         let folder = || tempfile::tempdir().expect("a temporary folder");
         let (modules, work) = (folder(), folder());
         let installed = modules.path().join(Path::new(program).file_name().expect("a program has a name"));
@@ -48,9 +47,60 @@ impl<P> Bench<P> {
             start_max: Starter::START_MAX,
         };
         let (list, file) = allowed(&installed);
+        Self { list, file, starter, folders: [modules, work] }
+    }
+
+    /// The same program with `shape` in its shape file, and allowed with it: a module whose file says something else than it does.
+    ///
+    /// # Panics
+    ///
+    /// When no app takes such a shape file.
+    #[must_use]
+    pub fn with_shape(self, shape: &ShapeOwned) -> Self {
+        let mut file = self.file.program.clone().into_os_string();
+        file.push(SHAPE_FILE_SUFFIX);
+        let bytes = shape.to_ww_bytes_owned().expect("the shape as bytes");
+        std::fs::write(file, bytes).expect("the shape file");
+        let (list, file) = allowed(&self.file.program);
+        Self { list, file, ..self }
+    }
+}
+
+/// The runtime a program's link runs on.
+///
+/// # Panics
+///
+/// When the system gives no thread.
+pub fn runtime() -> Runtime {
+    let threads = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build();
+    threads.expect("a runtime")
+}
+
+/// A started program `P` and all it needs. The program goes first, the runtime last.
+pub struct Bench<P> {
+    /// The started program.
+    pub program: P,
+    folders: [TempDir; 2],
+    runtime: Runtime,
+}
+
+impl<P> Bench<P> {
+    /// `program` [installed](Installed::new) and started by `start`, such as the `start` of an `ExportProgram`. `relay` is a program
+    /// whose `main` is [relay].
+    ///
+    /// # Panics
+    ///
+    /// When it does not start.
+    pub fn new<F: Future<Output = Result<P, StartError>>>(
+        program: &str,
+        relay: &str,
+        start: impl FnOnce(&AllowList, &ModuleFile, &Starter) -> F,
+    ) -> Self {
+        let runtime = runtime();
+        let Installed { list, file, starter, folders } = Installed::new(program, relay);
         let started = runtime.block_on(async { start(&list, &file, &starter).await });
         let program = started.unwrap_or_else(|e| panic!("the program does not start: {e}"));
-        Self { program, folders: [modules, work], runtime }
+        Self { program, folders, runtime }
     }
 
     /// The same with the program changed by `change`, such as another limit of a call.

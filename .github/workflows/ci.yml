@@ -76,11 +76,13 @@ jobs:
       # Their tests ran with `just test`
       - name: the shape files of the example modules
         run: |
-          cargo build -p eventfull_example_chart -p eventfull_example_pipeline -p eventfull_example_reader -p eventfull_example_step
+          cargo build -p eventfull_example_call -p eventfull_example_chart -p eventfull_example_pipeline -p eventfull_example_reader -p eventfull_example_step
+          cp crates/fixtures/eventfull_example_call/selection_call.shape target/debug/
           cp crates/fixtures/eventfull_example_chart/ladder_chart.shape target/debug/
           cp crates/fixtures/eventfull_example_pipeline/example_pipeline.shape target/debug/
           cp crates/fixtures/eventfull_example_reader/thermolog_reader.shape target/debug/
           cp crates/fixtures/eventfull_example_step/smoothing_step.shape target/debug/
+          target/debug/selection_call --check-shape
           target/debug/ladder_chart --check-shape
           target/debug/thermolog_reader --check-shape
           target/debug/smoothing_step --check-shape
@@ -119,7 +121,7 @@ jobs:
           tool: cargo-nextest@0.9.151
       - run: >-
           cargo nextest run -p eventfull_module_api -p eventfull_feed_api -p eventfull_feed -p eventfull_table_api
-          -p eventfull_step_api -p eventfull_reader_api -p eventfull_look -p eventfull_show_api -p eventfull_pipeline_api -p eventfull_export_api -p eventfull_export_module
+          -p eventfull_step_api -p eventfull_reader_api -p eventfull_look -p eventfull_show_api -p eventfull_call_api -p eventfull_pipeline_api -p eventfull_export_api -p eventfull_export_module
           -p eventfull_export_host -p eventfull_export_text -p eventfull_export_xlsx -p eventfull_export_testkit
 
   coverage:

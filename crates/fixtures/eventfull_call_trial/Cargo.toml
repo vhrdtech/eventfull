@@ -1,0 +1,51 @@
+[package]
+name = "eventfull_call_trial"
+description = "Tests only: modules of eventfull that are called from a menu, an honest one and one that breaks the contract, and the body of the fuzz target for their answers"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+# The settings are wire types: their models go into the module's shape
+[package.metadata.wire_weaver]
+wire = "w0.0"
+
+[dependencies]
+eventfull_call_api = { workspace = true, features = ["local"] }
+eventfull_call_client = { workspace = true }
+eventfull_call_host = { workspace = true }
+eventfull_call_module = { workspace = true }
+eventfull_call_program = { workspace = true }
+eventfull_module = { workspace = true }
+eventfull_module_api = { workspace = true, features = ["local"] }
+eventfull_module_client = { workspace = true }
+eventfull_module_host = { workspace = true }
+# the edits of what a module sends
+eventfull_module_trial = { workspace = true }
+eventfull_program_testkit = { workspace = true }
+futures-lite = { workspace = true }
+shrink_wrap = { workspace = true, features = ["std"] }
+# the pause between two reports
+tokio = { workspace = true, features = ["time"] }
+wire_weaver = { workspace = true, features = ["std"] }
+wire_weaver_client = { workspace = true, features = ["byte_stream"] }
+wire_weaver_server = { workspace = true }
+ww_api = { workspace = true, features = ["std"] }
+ww_client_server = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+eventfull_call_testkit = { workspace = true }
+eventfull_time = { workspace = true, features = ["std", "shrink_wrap"] }
+exact_units = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = ["sync"] }
+
+# only the code that `serve!` generates names them, and that code is not in the sources; without any of them it does not compile
+[package.metadata.cargo-machete]
+ignored = ["wire_weaver_server", "ww_client_server"]
+
+[lints]
+workspace = true

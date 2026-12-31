@@ -161,6 +161,7 @@ fn unfit() -> [(ShapeOwned, Unfit); 3] {
         ),
         (
             with(|shape| {
+                shape.serves.truncate(1);
                 for served in &mut shape.serves {
                     served.contract.crate_id = "another_api".into();
                 }
