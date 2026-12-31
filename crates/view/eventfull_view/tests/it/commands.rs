@@ -94,6 +94,8 @@ fn ids_are_unique_and_parse_back() {
         Command::PreviousItem,
         Command::NextError,
         Command::PreviousError,
+        Command::NextMatch,
+        Command::PreviousMatch,
         Command::UndoLayout,
         Command::RedoLayout,
         Command::ClearSelection,

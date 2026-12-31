@@ -34,6 +34,7 @@
 mod bits;
 mod items;
 mod lane;
+mod next;
 mod shading;
 mod spans;
 
@@ -43,6 +44,7 @@ use eventfull_core::RunId;
 
 pub use items::{BLOCKS_MAX, ItemMatches, ItemMatchesBuilder, PIECE_ITEMS_MAX};
 pub use lane::{FilterState, ItemPart, LaneParts, MATCH_MIN_PX, MatchCount, Numbering, Shade, TimePart};
+pub use next::{MatchEnds, NextMatch, NoMatch, Unjudged, item_matches, stretch_matches};
 pub use shading::{ROW_MATCHES_MAX, Shading};
 pub use spans::{SPANS_MAX, SpanMatches, SpanMatchesBuilder};
 
@@ -223,6 +225,8 @@ pub enum FilterRefused {
     /// The lane shows states, numbered by tick, and a run's result does not say where its items start
     /// ([ItemMatchesBuilder::judge_states]).
     NeedsStarts,
+    /// The lane shows a sampled value drawn over another lane in the same place: dimming it would dim that lane too.
+    DrawnOver,
     /// The lane takes no filter: it shows clips, or it could not be read.
     NotFilterable,
 }
@@ -230,10 +234,11 @@ pub enum FilterRefused {
 impl core::fmt::Display for FilterRefused {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
-            Self::NeedsItems => "this lane shows items: its filter names items, not stretches of time",
-            Self::NeedsSpans => "this lane shows a value over time: its filter names stretches of time, not items",
-            Self::NeedsStarts => "this lane shows states: its filter must say where the items it judged start",
-            Self::NotFilterable => "this lane takes no filter",
+            Self::NeedsItems => "This lane shows items: its filter names items, not stretches of time",
+            Self::NeedsSpans => "This lane shows a value over time: its filter names stretches of time, not items",
+            Self::NeedsStarts => "This lane shows states: its filter must say where the items it judged start",
+            Self::DrawnOver => "This lane is drawn over another: in a lane of its own it takes a filter",
+            Self::NotFilterable => "This lane takes no filter",
         })
     }
 }

@@ -80,7 +80,7 @@ impl StepClock<'_> {
     }
 
     /// Tick `t` of the lane's clock on the view's; None where the map does not reach.
-    fn on_view(&self, t: i64) -> Option<i64> {
+    pub(crate) fn on_view(&self, t: i64) -> Option<i64> {
         match self {
             Self::Same => Some(t),
             Self::Mapped(p) => p.start(t),
@@ -109,6 +109,26 @@ pub struct Step<'a> {
 }
 
 impl Step<'_> {
+    /// The first tick of the view's clock a step on may go to.
+    pub(crate) fn after(&self) -> Tick {
+        Tick(self.from.0.saturating_add(1))
+    }
+
+    /// The last tick of the view's clock a step back may go to.
+    pub(crate) fn before(&self) -> Tick {
+        Tick(self.from.0.saturating_sub(1))
+    }
+
+    /// The first tick of the lane's clock after [Self::from].
+    pub(crate) fn lane_after(&self) -> Option<i64> {
+        self.clock.lane_after(self.after().0)
+    }
+
+    /// The last tick of the lane's clock before [Self::from].
+    pub(crate) fn lane_before(&self) -> Option<i64> {
+        self.clock.lane_before(self.before().0)
+    }
+
     /// The stops of `stops`, on the lane's clock, before and after [Self::from].
     fn neighbours(&self, stops: &impl Stops) -> Result<Neighbours, StoreError> {
         let from = self.from.0;

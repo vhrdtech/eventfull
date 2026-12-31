@@ -257,14 +257,36 @@ impl LaneParts {
         all
     }
 
-    /// Whether each of the lane's items `ordinals` was judged.
-    pub fn is_judged(&self, filter: &LaneFilter, ordinals: &Range<u64>) -> bool {
-        let Self::Items(parts) = self else { return false };
+    /// How many of the lane's items `ordinals` are not judged yet; none for a lane of another form.
+    pub fn not_judged(&self, filter: &LaneFilter, ordinals: &Range<u64>) -> u64 {
+        let Self::Items(parts) = self else { return 0 };
         let first = parts.partition_point(|p| p.end() <= ordinals.start);
-        parts.iter().skip(first).take_while(|p| p.lane < ordinals.end).all(|p| {
+        let left = |p: &ItemPart| {
             let own = p.of_lane(ordinals);
-            p.matches(filter).is_some_and(|m| m.count(&own).judged == own.end - own.start)
+            own.end - own.start - p.matches(filter).map_or(0, |m| m.count(&own).judged)
+        };
+        parts.iter().skip(first).take_while(|p| p.lane < ordinals.end).map(left).sum()
+    }
+
+    /// Whether all the lane shows between `from` and `to`, ticks of the track's clock, is judged; true for a lane of another
+    /// form.
+    pub fn is_time_judged(&self, filter: &LaneFilter, from: Tick, to: Tick) -> bool {
+        let Self::Time(parts) = self else { return true };
+        parts.iter().filter(|p| p.shown.start() < to && from < p.shown.end()).all(|p| {
+            let (start, end) = p.own();
+            let (a, b) = (p.to_run(from.0).clamp(start, end), p.to_run(to.0).clamp(start, end));
+            let Some(span) = TickSpan::new(Tick(a), Tick(b)).filter(|_| a < b) else {
+                return true;
+            };
+            p.matches(filter).is_some_and(|m| m.not_judged_from(Tick(a), span).is_none())
         })
+    }
+
+    /// The run of the lane's item `ordinal` and its number there, as an [ItemRef](eventfull_core::ItemRef) names it.
+    pub fn item(&self, ordinal: u64) -> Option<(RunId, u64)> {
+        let Self::Items(parts) = self else { return None };
+        let p = parts.get(parts.partition_point(|p| p.end() <= ordinal)).filter(|p| p.lane <= ordinal)?;
+        Some((p.run, p.own.start + (ordinal - p.lane)))
     }
 
     /// The lane's first item at or after `from` that matches, in the lane's numbering.

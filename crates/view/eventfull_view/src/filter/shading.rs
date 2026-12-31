@@ -147,7 +147,7 @@ impl On<'_> {
         let mut from = ordinals.start;
         for _ in 0..ROW_MATCHES_MAX {
             let Some(o) = self.parts.match_from(self.filter, from).filter(|o| *o < ordinals.end) else {
-                return if self.parts.is_judged(self.filter, ordinals) {
+                return if self.parts.not_judged(self.filter, ordinals) == 0 {
                     Verdict::NoMatch
                 } else {
                     Verdict::NotJudged
