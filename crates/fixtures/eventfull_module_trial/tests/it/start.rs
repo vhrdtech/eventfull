@@ -140,7 +140,7 @@ async fn only_what_the_person_allows_now_is_started() {
     let mut allowed = bench.allowed();
     // what an app looked at before says nothing about now
     assert!(matches!(allowed.list.standing(&allowed.file), Standing::Allowed(_)));
-    allowed.list.take_back(&needs.module, Grant::TemporaryFiles);
+    allowed.list.take_back(&needs.module, &Grant::TemporaryFiles);
     let error = bench.refused(&allowed, &CONTRACT).await;
     assert!(
         matches!(&error, StartError::NotAllowed(standing) if matches!(**standing, Standing::Lacking { .. })),

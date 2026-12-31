@@ -12,7 +12,7 @@ pub struct Needs<'i> {
     /// The threads it runs at once. `None`: the host's default.
     pub threads: Option<Count<Item, u16>>,
     /// What it asks the person for. Each is off until the person grants it, a required one too. Each kind
-    /// but the devices is there once at most.
+    /// but the devices is there once at most, and so is each opener.
     pub permissions: RefVec<'i, Permission<'i>>,
 }
 
@@ -44,6 +44,11 @@ pub enum PermissionKind<'i> {
     Network,
     /// One device. Refused where the contract has no use for devices. No contract gives any yet.
     Device(Device<'i>),
+    /// What the app opens for the module and hands over as bytes, such as a capture of a network card. The module never opens
+    /// it itself. It holds the id of the app's opener, in the form of a module's id: `scopewright.network-capture`.
+    ///
+    /// The app says what such an opener can see. It never takes that text from the module. An app without this opener says so.
+    Opener(&'i str),
 }
 
 /// What the person granted of what a module asked for.

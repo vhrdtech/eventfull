@@ -1,5 +1,7 @@
 //! What the person granted a module.
 
+use std::collections::BTreeSet;
+
 use eventfull_module_api::{PermissionKindOwned, ShapeOwned};
 use exact_units::Bytes;
 
@@ -35,7 +37,7 @@ impl PersonsAct {
 /// What the person granted one module. The default is nothing.
 ///
 /// Devices are not here yet: the first contract that gives them adds them, by what a device is and not by its path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Grants {
     /// The most memory. `None`: what the host gives by itself.
     pub memory: Option<Bytes<u64>>,
@@ -45,6 +47,8 @@ pub struct Grants {
     pub gpu: bool,
     /// Network connections.
     pub network: bool,
+    /// What the app opens for it, by the ids of the openers.
+    pub openers: BTreeSet<String>,
     /// Running where this system can't keep it out of the person's files: macOS, Linux without Landlock. The dialog
     /// asks for it apart, with a clear warning: the module then reaches all the person can. [start](crate::start) refuses it
     /// without. It counts on the PC it was given on, so an app keeps its list per PC.
@@ -52,7 +56,7 @@ pub struct Grants {
 }
 
 /// One of the [Grants], to take it back.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Grant {
     /// [Grants::memory].
@@ -63,6 +67,8 @@ pub enum Grant {
     Gpu,
     /// [Grants::network].
     Network,
+    /// One of [Grants::openers].
+    Opener(String),
     /// [Grants::unprotected].
     Unprotected,
 }
@@ -79,6 +85,7 @@ impl Grants {
                 }
                 PermissionKindOwned::Gpu => within.gpu = self.gpu,
                 PermissionKindOwned::Network => within.network = self.network,
+                PermissionKindOwned::Opener(opener) => within.openers.extend(self.openers.get(opener).cloned()),
                 PermissionKindOwned::Device(_) | PermissionKindOwned::Newer(_) => {}
             }
         }
@@ -86,12 +93,15 @@ impl Grants {
     }
 
     /// Takes one back.
-    pub(crate) const fn take_back(&mut self, grant: Grant) {
+    pub(crate) fn take_back(&mut self, grant: &Grant) {
         match grant {
             Grant::Memory => self.memory = None,
             Grant::TemporaryFiles => self.temporary_files = None,
             Grant::Gpu => self.gpu = false,
             Grant::Network => self.network = false,
+            Grant::Opener(opener) => {
+                self.openers.remove(opener);
+            }
             Grant::Unprotected => self.unprotected = false,
         }
     }
@@ -104,6 +114,7 @@ impl Grants {
             PermissionKindOwned::TemporaryFiles(asked) => self.temporary_files.is_some_and(|granted| *asked <= granted),
             PermissionKindOwned::Gpu => self.gpu,
             PermissionKindOwned::Network => self.network,
+            PermissionKindOwned::Opener(opener) => self.openers.contains(opener),
             PermissionKindOwned::Device(_) | PermissionKindOwned::Newer(_) => false,
         }
     }

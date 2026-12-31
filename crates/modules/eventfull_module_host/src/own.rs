@@ -107,5 +107,5 @@ where
     };
     // the client's setup makes a future of 20 KB, kept out of the caller's
     let (client, running) = Box::pin(greet(running, output, input, contract, expected, connect)).await?;
-    Ok(Started { client, running, open: vec![] })
+    Ok(Started { client, running, open: vec![], granted: None })
 }

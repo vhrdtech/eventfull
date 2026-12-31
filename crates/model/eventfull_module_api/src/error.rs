@@ -38,6 +38,8 @@ pub enum Part {
     DeviceLabel,
     /// The reason for a permission.
     Reason,
+    /// The id of an opener.
+    Opener,
 }
 
 impl fmt::Display for Part {
@@ -59,6 +61,7 @@ impl fmt::Display for Part {
             Self::Permissions => "list of permissions",
             Self::DeviceLabel => "device label",
             Self::Reason => "reason for a permission",
+            Self::Opener => "opener id",
         })
     }
 }

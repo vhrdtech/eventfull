@@ -75,7 +75,7 @@ impl Needs<'_> {
     fn check(&self) -> Result<(), ShapeError> {
         at_most(Part::Permissions, self.permissions.len(), PERMISSIONS_MAX)?;
         let (mut memory, mut files, mut gpu, mut network) = (false, false, false, false);
-        for permission in self.permissions.iter() {
+        for (at, permission) in self.permissions.iter().enumerate() {
             let Permission { kind, required: _, reason } = permission?;
             let again = match kind {
                 PermissionKind::Memory(_) => core::mem::replace(&mut memory, true),
@@ -86,6 +86,10 @@ impl Needs<'_> {
                     device.check()?;
                     false
                 }
+                PermissionKind::Opener(opener) => {
+                    id(Part::Opener, opener)?;
+                    self.asks_for(opener, at)
+                }
                 PermissionKind::Newer(_) => return Err(ShapeError::Newer(Part::Permissions)),
             };
             if again {
@@ -94,6 +98,14 @@ impl Needs<'_> {
             text(Part::Reason, reason, REASON_MAX)?;
         }
         Ok(())
+    }
+}
+
+impl Needs<'_> {
+    /// Whether one of the first `count` permissions asks for `opener`.
+    fn asks_for(&self, opener: &str, count: usize) -> bool {
+        let mut before = self.permissions.iter().take(count);
+        before.any(|one| one.is_ok_and(|one| one.kind == PermissionKind::Opener(opener)))
     }
 }
 
