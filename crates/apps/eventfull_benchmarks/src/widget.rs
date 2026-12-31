@@ -91,7 +91,7 @@ impl SurfaceProvider for CpuLanes {
 }
 
 /// A headless host of one timeline.
-struct Host {
+pub(crate) struct Host {
     ctx: egui::Context,
     timeline: Timeline,
     view: ViewState,
@@ -139,7 +139,7 @@ impl std::fmt::Display for FirstBuild {
 
 impl Host {
     /// A timeline over `store` in a window of `size` points, its view on `span`.
-    fn new(store: &Arc<Store>, span: TickSpan, size: Vec2) -> Res<Self> {
+    pub(crate) fn new(store: &Arc<Store>, span: TickSpan, size: Vec2) -> Res<Self> {
         let ctx = egui::Context::default();
         // fonts bound before the layout measures its first label
         crate::painting::bind_fonts(&ctx, |_| {}, |_| ())?;
@@ -172,7 +172,7 @@ impl Host {
     }
 
     /// One frame, its layout in it, and its tessellation; its time.
-    fn frame(&mut self) -> Res<Duration> {
+    pub(crate) fn frame(&mut self) -> Res<Duration> {
         let input = self.input();
         let start = Instant::now();
         let Self { ctx, timeline, view, layout, lanes, theme, size, run, .. } = self;
@@ -196,6 +196,16 @@ impl Host {
             return Err(e.into());
         }
         Ok(start.elapsed())
+    }
+
+    /// The timeline it hosts.
+    pub(crate) fn timeline(&self) -> &Timeline {
+        &self.timeline
+    }
+
+    /// The glyphs and traces the last frame's lane bodies drew.
+    pub(crate) fn shapes(&self) -> usize {
+        self.lanes.shapes
     }
 
     /// The last frame's layout: part of that frame's time.
@@ -225,7 +235,7 @@ impl Host {
     }
 
     /// The view's window as `span` from `from` past the run's start.
-    fn zoom(&mut self, from: FloatSecs, span: FloatSecs) -> Res<()> {
+    pub(crate) fn zoom(&mut self, from: FloatSecs, span: FloatSecs) -> Res<()> {
         let clock = self.view.clock().clone();
         let w = Window::of_ticks(&clock, self.run)?;
         let w = Window::new(w.anchor(), w.start() + from, span)?;

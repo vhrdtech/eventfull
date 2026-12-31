@@ -1942,6 +1942,7 @@ dependencies = [
  "eventfull_program_testkit",
  "eventfull_reader_api",
  "eventfull_reader_module",
+ "eventfull_remote_store",
  "eventfull_sample_decoders",
  "eventfull_samples",
  "eventfull_selfperf",
@@ -1969,6 +1970,7 @@ dependencies = [
  "ww_self",
  "ww_tape",
  "ww_tape_fs",
+ "ww_tape_remote",
  "ww_tape_summary",
  "ww_version",
 ]
