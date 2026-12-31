@@ -71,7 +71,7 @@ fuzz_limits := "-rss_limit_mb=1024 -malloc_limit_mb=128 -timeout=10"
 # under the sanitizer, so only what takes far longer hangs
 fuzz_limits_feed_store := "-rss_limit_mb=1024 -malloc_limit_mb=128 -timeout=120"
 
-# Every fuzz target for 300 runs (the slow ones 30) from the seeds, new inputs in fuzz/smoke, emptied first: a smoke run, part of `just test` (eventfull_store_ops, eventfull_module_trial, eventfull_chart_trial, eventfull_film_trial and eventfull_pulse replay every seed)
+# Every fuzz target for 300 runs (the slow ones 30) from the seeds, new inputs in fuzz/smoke, emptied first: a smoke run, part of `just test` (eventfull_store_ops, eventfull_module_trial, eventfull_chart_trial, eventfull_film_trial, eventfull_pulse and eventfull_camera_v4l2 replay every seed)
 [working-directory('fuzz')]
 fuzz-smoke:
     rm -rf smoke && mkdir smoke
@@ -94,6 +94,8 @@ fuzz-smoke:
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-store smoke-store ../crates/fixtures/eventfull_module_trial/seeds-store -- -runs=30 -max_len=512 {{ fuzz_limits_feed_store }}
     rm -rf smoke-pulse && mkdir smoke-pulse
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} pulse-messages smoke-pulse ../crates/media/eventfull_pulse/seeds -- -runs=300 -max_len=1024 {{ fuzz_limits }}
+    rm -rf smoke-camera && mkdir smoke-camera
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} camera-replies smoke-camera ../crates/media/eventfull_camera_v4l2/seeds -- -runs=300 -max_len=4096 {{ fuzz_limits }}
     rm -rf smoke-drawing && mkdir smoke-drawing
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} chart-drawing smoke-drawing ../crates/fixtures/eventfull_chart_trial/seeds -- -runs=300 -max_len=1024 {{ fuzz_limits }}
     rm -rf smoke-film && mkdir smoke-film
@@ -187,6 +189,14 @@ fuzz-feed-store-deep *args:
 fuzz-pulse-messages *args:
     mkdir -p corpus-pulse
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} pulse-messages corpus-pulse ../crates/media/eventfull_pulse/seeds -- -max_len=4096 {{ fuzz_limits }} {{ args }}
+
+# Fuzz what a camera's driver answers: formats, controls and frames of Video4Linux from any bytes, no device opened
+# (CAM-2). The corpus grows in fuzz/corpus-camera, a crash lands in fuzz/artifacts, both out of git; a finding goes to
+# the seeds once fixed
+[working-directory('fuzz')]
+fuzz-camera-replies *args:
+    mkdir -p corpus-camera
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} camera-replies corpus-camera ../crates/media/eventfull_camera_v4l2/seeds -- -max_len=16384 {{ fuzz_limits }} {{ args }}
 
 # Fuzz a chart that a module sends: checked, drawn and clicked on (DATA-13). The corpus grows in fuzz/corpus-drawing,
 # a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed

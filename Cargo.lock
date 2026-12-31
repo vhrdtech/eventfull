@@ -2025,6 +2025,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_camera_v4l2"
+version = "0.133.0"
+dependencies = [
+ "eventfull_camera_in",
+ "eventfull_camera_v4l2",
+ "eventfull_sysfs",
+ "eventfull_v4l2_sys",
+ "exact_units",
+ "rustix 1.1.6",
+ "tempfile",
+]
+
+[[package]]
 name = "eventfull_chart_api"
 version = "0.133.0"
 dependencies = [
@@ -3955,6 +3968,13 @@ dependencies = [
  "ww_snapshots",
  "ww_tape",
  "ww_version",
+]
+
+[[package]]
+name = "eventfull_v4l2_sys"
+version = "0.133.0"
+dependencies = [
+ "rustix 1.1.6",
 ]
 
 [[package]]

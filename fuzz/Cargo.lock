@@ -511,6 +511,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_camera_in"
+version = "0.133.0"
+dependencies = [
+ "exact_units",
+ "shrink_wrap",
+ "ww_api",
+ "ww_usb_id",
+ "ww_version",
+]
+
+[[package]]
+name = "eventfull_camera_v4l2"
+version = "0.133.0"
+dependencies = [
+ "eventfull_camera_in",
+ "eventfull_sysfs",
+ "eventfull_v4l2_sys",
+ "exact_units",
+ "rustix",
+]
+
+[[package]]
 name = "eventfull_chart_api"
 version = "0.133.0"
 dependencies = [
@@ -634,6 +656,7 @@ dependencies = [
 name = "eventfull_fuzz_targets"
 version = "0.0.0"
 dependencies = [
+ "eventfull_camera_v4l2",
  "eventfull_chart_trial",
  "eventfull_film_trial",
  "eventfull_module_trial",
@@ -840,6 +863,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_sysfs"
+version = "0.133.0"
+dependencies = [
+ "exact_units",
+ "ww_usb_id",
+]
+
+[[package]]
 name = "eventfull_table_api"
 version = "0.133.0"
 dependencies = [
@@ -864,6 +895,13 @@ version = "0.133.0"
 dependencies = [
  "exact_units",
  "shrink_wrap",
+]
+
+[[package]]
+name = "eventfull_v4l2_sys"
+version = "0.133.0"
+dependencies = [
+ "rustix",
 ]
 
 [[package]]

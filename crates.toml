@@ -288,6 +288,11 @@ eventfull_audio_out = { layer = "media", desc = "Sound out for eventfull's playe
 eventfull_audio_wasapi = { layer = "media", unsafe = true, desc = "WASAPI capture behind eventfull's audio input contract, exclusive and shared: probes format by format, device state, an MMCSS capture thread (Windows)", deps = [
     "eventfull_audio_in",
 ] }
+eventfull_camera_v4l2 = { layer = "media", desc = "Video4Linux capture behind eventfull's camera input contract: cameras listed without opening one, every answer of a driver checked, frames as sent with the driver's time (Linux)", deps = [
+    "eventfull_camera_in",
+    "eventfull_sysfs",
+    "eventfull_v4l2_sys",
+] }
 eventfull_ffmpeg = { layer = "media", unsafe = true, desc = "FFmpeg for eventfull's media contracts: read by range, hardware decode, one read into encoders and files (native)", deps = [
     "eventfull_picture",
     "eventfull_sound",
@@ -318,6 +323,8 @@ eventfull_symphonia = { layer = "media", wasm = true, desc = "Sound files in pur
     "eventfull_time",
 ] }
 eventfull_sysfs = { layer = "media", desc = "What sysfs tells of a device, read with bounds for eventfull's Linux capture backends: its USB identity and the kernel module driving it", deps = [
+] }
+eventfull_v4l2_sys = { layer = "media", unsafe = true, desc = "The unsafe part of eventfull's Video4Linux backend: the driver's calls over plain bytes, and its frame buffers mapped and lent one at a time (Linux)", deps = [
 ] }
 
 # --- modules

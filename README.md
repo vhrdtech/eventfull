@@ -66,6 +66,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_audio_alsa`](crates/media/eventfull_audio_alsa) | media | ALSA hw: capture behind eventfull's audio input contract: the card's own formats only, xruns as gaps, the device reservation; shared capture through the desktop's sound server (Linux) |
 | [`eventfull_audio_out`](crates/media/eventfull_audio_out) | media | Sound out for eventfull's player through cpal: the device's play position as the player's clock, its rate and channels, a lost device |
 | [`eventfull_audio_wasapi`](crates/media/eventfull_audio_wasapi) | media | WASAPI capture behind eventfull's audio input contract, exclusive and shared: probes format by format, device state, an MMCSS capture thread (Windows) |
+| [`eventfull_camera_v4l2`](crates/media/eventfull_camera_v4l2) | media | Video4Linux capture behind eventfull's camera input contract: cameras listed without opening one, every answer of a driver checked, frames as sent with the driver's time (Linux) |
 | [`eventfull_ffmpeg`](crates/media/eventfull_ffmpeg) | media | FFmpeg for eventfull's media contracts: read by range, hardware decode, one read into encoders and files (native) |
 | [`eventfull_image`](crates/media/eventfull_image) | media | Still pictures for eventfull: PNG and JPEG decoded to pictures, a still or a folder of stills as a VideoRead, JPEG encoding |
 | [`eventfull_packets`](crates/media/eventfull_packets) | media | Media packets on tape: the packet track, its keyframe index, and FFmpeg's packet source over its mapped file |
@@ -73,6 +74,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_pulse`](crates/media/eventfull_pulse) | media | A small client of PulseAudio's native protocol, which PipeWire serves too: sources listed, one recorded shared, every length from the server bounded |
 | [`eventfull_symphonia`](crates/media/eventfull_symphonia) | media | Sound files in pure Rust for eventfull: WAV and FLAC through symphonia as a SoundRead, any SoundRead resampled to a player's shape |
 | [`eventfull_sysfs`](crates/media/eventfull_sysfs) | media | What sysfs tells of a device, read with bounds for eventfull's Linux capture backends: its USB identity and the kernel module driving it |
+| [`eventfull_v4l2_sys`](crates/media/eventfull_v4l2_sys) | media | The unsafe part of eventfull's Video4Linux backend: the driver's calls over plain bytes, and its frame buffers mapped and lent one at a time (Linux) |
 | [`eventfull_chart_client`](crates/modules/eventfull_chart_client) | modules | Chart modules of eventfull that are programs of their own, called by an app as those built in |
 | [`eventfull_chart_draw`](crates/modules/eventfull_chart_draw) | modules | The marks that a module of eventfull puts on scales, as a chart of ve_chart: a chart of its own, or layers over one of the app |
 | [`eventfull_chart_host`](crates/modules/eventfull_chart_host) | modules | The app's side of charts from modules of eventfull: drawn and checked beside the pointer's thread, the last good picture kept, clicks asked for their right |
