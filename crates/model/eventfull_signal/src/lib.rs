@@ -59,6 +59,7 @@ mod picked;
 mod planes;
 mod read;
 mod search;
+mod window;
 
 use eventfull_time::Tick;
 

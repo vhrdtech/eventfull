@@ -39,6 +39,11 @@ impl Next {
         Self { keys: alloc::vec![NOTHING; leaves * 2], leaves }
     }
 
+    /// The tick of the next of part `part`.
+    pub(crate) fn tick(&self, part: usize) -> i64 {
+        tick_of(self.keys.get(self.leaves + part).copied().unwrap_or(NOTHING))
+    }
+
     /// The least key.
     #[inline]
     pub(crate) fn least(&self) -> u128 {

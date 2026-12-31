@@ -5,6 +5,7 @@ use alloc::vec::Vec;
 use exact_units::Index;
 
 use crate::level::{Level, LevelSet};
+use crate::window::Turn;
 use crate::{Alphabet, Wire};
 
 /// The words a value of `width` wires takes on one plane.
@@ -333,6 +334,30 @@ impl ChangesBuf {
         } else {
             self.push(tick, Levels::of_bits(&[value]));
         }
+    }
+
+    /// Append a change for each tick of `turns`, which are in order: `word` with the bits of all until then turned over.
+    ///
+    /// Of a signal of at most 64 wires, none of them above level 1. A change at the tick of the last one held is written over
+    /// it where that is change `begun` or later. Gives the last word.
+    pub(crate) fn extend_turned(&mut self, begun: usize, turns: &[Turn], mut word: u64) -> u64 {
+        debug_assert!(self.is_clean() && self.words == 1, "a change is one word");
+        let held = self.len();
+        let mut before = self.last_tick().filter(|_| held > begun);
+        self.ticks.resize(held + turns.len(), 0);
+        self.value.resize(held + turns.len(), 0);
+        let mut len = held;
+        for turn in turns {
+            word ^= turn.bits;
+            // a change at the tick of the one before is written over it
+            len += usize::from(before != Some(turn.tick));
+            before = Some(turn.tick);
+            if let (Some(t), Some(v)) = (self.ticks.get_mut(len - 1), self.value.get_mut(len - 1)) {
+                (*t, *v) = (turn.tick, word);
+            }
+        }
+        self.truncate(len);
+        word
     }
 
     /// Append the changes `changes`.

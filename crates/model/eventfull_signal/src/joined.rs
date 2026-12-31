@@ -15,12 +15,13 @@ use crate::facts::known_part;
 use crate::mapped::Mapped;
 use crate::next::{self, NOTHING, Next};
 use crate::planes::ChangesBuf;
+use crate::window::{Turn, Window};
 use crate::{
     Alphabet, Edge, FIRST, Fact, FactBuf, Facts, GapCause, LevelsBuf, ReadError, Repeats, SIGNAL_WIDTH_MAX, SignalCursor, SignalInfo,
     SignalRead, Step, Steps, Wire, search,
 };
 
-/// The changes a fact of a joined signal holds at most, but for those of its last tick.
+/// The changes from which on a fact of a joined signal is full, but for those of its last tick.
 const BATCH: usize = 4096;
 
 /// Why signals can't be joined.
@@ -307,6 +308,9 @@ struct Merge<'s> {
     is_clean: bool,
     is_begun: bool,
     is_all: bool,
+    /// Whether changes are merged by windows: the levels are one word, and the order within a tick does not matter
+    is_windowed: bool,
+    window: Window,
 }
 
 impl<'s> Merge<'s> {
@@ -338,6 +342,8 @@ impl<'s> Merge<'s> {
             is_clean: true,
             is_begun: range.is_none(),
             is_all,
+            is_windowed: words == 1 && !is_all,
+            window: Window::default(),
             parts,
         })
     }
@@ -474,14 +480,67 @@ impl<'s> Merge<'s> {
         }
     }
 
+    /// Append the changes up to where the first part's batch ends or a gap begins, a bounded number; whether there are more
+    /// of them.
+    /// Those from `begun` on are of this fact.
+    fn merge_window(&mut self, begun: usize, into: &mut FactBuf) -> bool {
+        if !self.is_windowed || !self.is_clean || !into.changes.is_clean() {
+            return false;
+        }
+        let part_max = Window::part_max(self.parts.len());
+        let (mut to, mut is_cut) = (i64::MAX, false);
+        for (index, part) in self.parts.iter().enumerate() {
+            let (end, is_more) = match part.head {
+                Head::Change(_) if !part.batch.is_clean() => return false,
+                Head::Change(at) => {
+                    let ticks = part.batch.ticks();
+                    let cut = ticks.get(at + part_max);
+                    (cut.or(ticks.last()).copied().unwrap_or(i64::MIN), cut.is_some())
+                }
+                Head::Gap { .. } => (self.next.tick(index), false),
+                Head::End => continue,
+            };
+            if end < to {
+                (to, is_cut) = (end, is_more);
+            }
+        }
+        self.window.clear();
+        for (index, part) in self.parts.iter_mut().enumerate() {
+            let Head::Change(at) = part.head else { continue };
+            let ticks = part.batch.ticks().get(at..).unwrap_or_default();
+            let count = ticks.partition_point(|t| *t < to);
+            let mut word = self.level.first_word();
+            let turns = ticks.iter().take(count).zip(at..).map(|(tick, at)| {
+                let before = word;
+                word = part.place.in_word(part.batch.value(), at, before).unwrap_or(before);
+                Turn { tick: *tick, bits: before ^ word }
+            });
+            self.window.push_part(turns);
+            if let Some(next) = ticks.get(count).filter(|_| count > 0) {
+                part.head = Head::Change(at + count);
+                part.round = 1;
+                self.next.set(index, next::key(*next, 1, index));
+            }
+        }
+        let turns = self.window.merge();
+        let word = into.changes.extend_turned(begun, turns, self.level.first_word());
+        self.level.set_first_word(word);
+        is_cut && !turns.is_empty()
+    }
+
     /// Append changes until a gap, a full batch or a part whose data is away.
     fn merge(&mut self, into: &mut FactBuf) {
-        let full = into.changes.len() + BATCH;
+        let begun = into.changes.len();
+        let full = begun + BATCH;
         if !self.is_all {
             // the changes of a tick are settled later; those of a round are one only where they are put together here
             self.last = None;
         }
+        let mut is_refilled = true;
         loop {
+            while is_refilled && into.changes.len() < full {
+                is_refilled = self.merge_window(begun, into);
+            }
             let least = self.next.least();
             let index = next::part_of(least);
             let Some(part) = self.parts.get(index).filter(|_| least != NOTHING) else {
@@ -516,9 +575,12 @@ impl<'s> Merge<'s> {
                 }
             }
             self.advance(index, at, tick);
-            if self.due.is_some() && self.refill().is_err() {
-                // the error comes again at the next call, behind what was merged
-                return;
+            if self.due.is_some() {
+                if self.refill().is_err() {
+                    // the error comes again at the next call, behind what was merged
+                    return;
+                }
+                is_refilled = true;
             }
         }
     }
