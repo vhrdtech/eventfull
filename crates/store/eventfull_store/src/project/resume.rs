@@ -27,6 +27,7 @@ use ww_tape::piece::ChainEnd;
 use ww_tape::{CloseReason, TrackDefOwned, TrackKindOwned};
 use ww_tape_summary::EventFields;
 
+use super::next_item::Ends;
 use super::run::{ProjectRun, Sends};
 use super::{ProjectInner, RunHole};
 use crate::chain::Chain;
@@ -55,6 +56,8 @@ struct Taken {
     reader: RunReader,
     /// The producer's tracks, on the run's clock numbers
     tracks: Vec<TrackDefOwned>,
+    /// Where the tracks of a reopened run go on; nothing for a recovery, which adds no item
+    ends: Ends,
 }
 
 /// Recover run `id` of `project`, whose writer stopped without closing it, see the [module docs](self). What could
@@ -66,7 +69,7 @@ pub(crate) fn recover(project: &Arc<ProjectInner>, id: RunId) -> Result<Vec<Stor
         end_by_entries(project, id)?;
         return Ok(Vec::new());
     };
-    let Taken { shared, mut reader, tracks } = taken;
+    let Taken { shared, mut reader, tracks, .. } = taken;
     let mut holes: Vec<StoreError> = std::mem::take(&mut reader.failed).into_iter().map(|(_, why)| why).collect();
     // a stream file gone, or one in which no piece reads: its samples are lost
     let unread = reader.streams.values().filter(|c| c.pieces().is_empty() || !c.unread().is_empty()).count() + reader.missing.len();
@@ -154,7 +157,7 @@ pub(crate) fn reopen(
     }
     let options = RunOptions { nonce: id.nonce, ..options };
     let taken = take(project, id, options, verdicts, Retake::Reopen)?;
-    let Taken { shared, reader, tracks } = taken.ok_or(StoreError::Runs(RunRefused::Unreadable { run: id }))?;
+    let Taken { shared, reader, tracks, ends } = taken.ok_or(StoreError::Runs(RunRefused::Unreadable { run: id }))?;
     let files = project.files_dir();
     let home = shared.core().project.home().clone();
     for def in &tracks {
@@ -168,10 +171,14 @@ pub(crate) fn reopen(
                     let path = crate::layout::stream_file(files, id, track);
                     (chain, path)
                 });
-                let sealed = match &stream {
+                let mut sealed = match &stream {
                     Some((chain, path)) => sealed_list(&shared, (chain, track), (&PieceHome::File(path.clone()), track.0))?,
                     None => sealed_list(&shared, (&reader.events, track), (&home, crate::write::EVENTS_CHAIN))?,
                 };
+                // a state track's puts are counted as they are read, by no number of their own
+                if let Some(next) = ends.next_item(track) {
+                    sealed.pass_lost(next);
+                }
                 let rules = TrackRules {
                     window: shared.options.window,
                     ordered: !shared.unordered && !state,
@@ -222,10 +229,7 @@ pub(crate) fn reopen(
             TrackKindOwned::Series(ref s) if !s.axes.is_empty() => {}
             TrackKindOwned::Series(_) => {
                 let stream = reader.streams.get(&track);
-                let last = match stream {
-                    Some(chain) => series_last(chain, track)?,
-                    None => series_last(&reader.events, track)?,
-                };
+                let last = ends.last_stretch(track);
                 let place = if let (Some(read), Some(files)) = (stream, &files) {
                     let path = crate::layout::stream_file(files, id, track);
                     let scope = (Scope::Stream(number), number_in(read, track)?, shared.producer());
@@ -287,6 +291,10 @@ fn take(
         let clock = whole.clocks.get(&n).ok_or(StoreError::Refused(Refused::UnknownClockNumber { number: n }))?;
         producer.push((t, clock.clone()));
     }
+    let ends = match how {
+        Retake::Reopen => Ends::of(project, (id, &reader), producer.iter().map(|(t, _)| t))?,
+        Retake::Recover => Ends::default(),
+    };
     let bundles = (how == Retake::Reopen && options.embed_bundles).then_some(options.bundles.as_slice());
     let mut resumed = DescribeState::resumed(&record, id, d, &producer, bundles)?;
     let log = options.live_log.is_some().then(|| resumed.describe.add_live_log()).transpose()?;
@@ -347,7 +355,7 @@ fn take(
         project: p,
     };
     let shared = Shared::into_arc(Shared::new(id, options, record, unordered, core, live));
-    Ok(Some(Taken { shared, reader, tracks: resumed.tracks }))
+    Ok(Some(Taken { shared, reader, tracks: resumed.tracks, ends }))
 }
 
 /// Name in a [TracksAdded](CallOwned::TracksAdded) entry each track of `tracks` that run `id` of `project` lacks: one
@@ -454,7 +462,7 @@ fn sealed_list<P: crate::PieceSources>(
 }
 
 /// The last stretch of series `track`'s samples in `chain`: its grid and where it ends; None when it has no sample.
-fn series_last<P: crate::PieceSources>(
+pub(super) fn series_last<P: crate::PieceSources>(
     chain: &crate::ChainReader<P>,
     track: TrackId,
 ) -> Result<Option<ww_tape::series::SeriesStretch>, StoreError> {

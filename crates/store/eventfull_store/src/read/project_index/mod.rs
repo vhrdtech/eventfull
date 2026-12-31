@@ -43,7 +43,8 @@ use ww_tape_fs::follow::FollowFrom;
 
 use super::shared_pages::SharedPages;
 use super::{
-    Ahead, Damage, KeptPiece, PieceFound, SourceFound, kept_pieces, opened_blocks, piece_found, piece_owner, read_err, source_err,
+    Ahead, Damage, KeptPiece, LostStretch, PassedOver, PieceFound, SourceFound, kept_pieces, opened_blocks, piece_found, piece_owner,
+    read_err, source_err,
 };
 use crate::describe::{Defined, Described, ItemOf, Logged, Passed, TrackOwner, Wires, item_of, tracks_defined_by};
 use crate::error::StoreError;
@@ -74,6 +75,8 @@ pub(crate) struct ProjectIndex {
     len: u64,
     /// What finding the pieces passed over: every reader reports it
     damage: Vec<Damage>,
+    /// What none of the lists of its pieces covers ([LostStretch])
+    stretches: Vec<LostStretch>,
     /// Each piece's entries and definitions, None where its index doesn't read
     pieces: Vec<Option<Filed>>,
     /// Whether a reader takes every piece, in the order they lie in the file
@@ -275,14 +278,15 @@ impl ProjectIndex {
     where
         S::Error: core::fmt::Debug + Send + Sync + 'static,
     {
-        let mut damage = Vec::new();
+        let (mut damage, mut stretches) = (Vec::new(), Vec::new());
+        let mut passed = PassedOver { damage: &mut damage, stretches: &mut stretches };
         let mut t = TapeReader::open(src).map_err(read_err)?;
         let mut pieces = Vec::with_capacity(t.pieces().len());
         let mut known = super::known::KnownDefinitions::default();
         let mut numbers = Numbers::default();
         let mut found = Vec::with_capacity(t.pieces().len());
         for piece in 0..t.pieces().len() {
-            found.push(piece_found(&mut t, (piece, 0), true, ahead, (&mut known, &mut damage))?);
+            found.push(piece_found(&mut t, (piece, 0), true, ahead, (&mut known, &mut passed))?);
         }
         // the entries are filed in `pieces`: a reader keeps the pieces without them
         let infos = kept_pieces(&t)?;
@@ -301,6 +305,7 @@ impl ProjectIndex {
             infos,
             len: t.len(),
             damage,
+            stretches,
             pieces,
             in_order,
             from,
@@ -368,7 +373,7 @@ impl ProjectIndex {
     /// when the follower reads the file from its first block. `file` is the file the index is of, `read` the start that came with the index where it was
     /// [read for this follow](Self::read_to_follow).
     pub(crate) fn follow_from(&self, file: &PieceFile, read: WalkStart) -> Result<Option<FollowFrom>, StoreError> {
-        if !self.damage.is_empty() {
+        if !self.damage.is_empty() || !self.stretches.is_empty() {
             return Ok(None);
         }
         let from = match (read, &self.from) {
@@ -605,6 +610,11 @@ impl ProjectIndex {
     /// What finding the pieces passed over.
     pub(crate) fn damage(&self) -> &[Damage] {
         &self.damage
+    }
+
+    /// What none of the lists of its pieces covers.
+    pub(crate) fn stretches(&self) -> &[LostStretch] {
+        &self.stretches
     }
 
     /// Where the blocks of definitions and entries lie in the file, and those every reader takes.
@@ -1301,6 +1311,7 @@ mod tests {
                 entries: &mut entries,
                 log: &mut log,
                 damage: &mut damage,
+                stretches: &mut Vec::new(),
                 puts: (&mut puts, piece),
                 known: &known,
             };
@@ -1341,6 +1352,7 @@ mod tests {
             infos: Arc::new(vec![info.clone(); 3]),
             len: read.len,
             damage: Vec::new(),
+            stretches: Vec::new(),
             pieces: filed.into_iter().map(Some).collect(),
             from: WalkStart::LetGo,
             pages: Arc::default(),
@@ -1483,6 +1495,7 @@ mod tests {
                 entries: &mut entries,
                 log: &mut log,
                 damage: &mut damage,
+                stretches: &mut Vec::new(),
                 puts: (&mut puts, 0),
                 known: &known,
             };

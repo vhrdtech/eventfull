@@ -745,7 +745,7 @@ impl<P: PieceSources> ChainReader<P> {
         ) {
             Ok(e) => {
                 if !is_sound(src, info, page).map_err(source_err)? {
-                    self.page_failed(page_damage(pp.source, info, page));
+                    self.page_without_bytes(page_damage(pp.source, info, page));
                 }
                 Ok(Ok(e))
             }
@@ -771,6 +771,14 @@ impl<P: PieceSources> ChainReader<P> {
     /// Note `d`, a page whose entries don't read, among the damage the reader reports.
     pub(super) fn page_failed(&self, d: Damage) {
         let mut late = self.late_damage.held("no panic holds the pages' damage");
+        if !late.contains(&d) {
+            late.push(d);
+        }
+    }
+
+    /// Note `d`, a page whose entries were found without its bytes, among the indexes that don't read.
+    pub(super) fn page_without_bytes(&self, d: Damage) {
+        let mut late = self.late_indexes.held("no panic holds the indexes' damage");
         if !late.contains(&d) {
             late.push(d);
         }

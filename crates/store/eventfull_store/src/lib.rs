@@ -31,6 +31,7 @@ mod file_bytes;
 mod file_hold;
 pub mod files;
 mod follow;
+mod gaps;
 mod grid_tiles;
 mod grid_writer;
 pub mod head;

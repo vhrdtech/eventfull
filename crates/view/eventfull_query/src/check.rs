@@ -28,6 +28,8 @@ pub struct CheckAnswer {
     /// Places with damaged recorded data, where no call is missing: found in every track of the project file,
     /// read before or not, not in the stream files beside it. The verdict is about the calls alone.
     pub damaged_data: u64,
+    /// Indexes of the file that do not read, no data lost with them. A compact writes them again.
+    pub damaged_indexes: u64,
     /// Items that runs logged and no read shows, though their records are in the file: an eventfull of 0.80.0 or later,
     /// before the fix, recovered the run without them. Nothing repairs it, and the verdict is not about it. A file that no
     /// longer holds the log's records, after a trim say, tells nothing of them. The first of them.
@@ -138,6 +140,7 @@ impl From<&Check> for CheckAnswer {
             pieces: check.pieces as u64,
             calls_unlisted: check.unlisted,
             damaged_data: check.damaged_data,
+            damaged_indexes: check.damaged_indexes,
             lost_items: check.lost_items.iter().take(LISTED_MAX).map(LostTrackItems::of).collect(),
             lost_items_count: check.lost_items.len() as u64,
             clocks_redefined: redefined.map(eventfull_store::layout::run_name).collect(),

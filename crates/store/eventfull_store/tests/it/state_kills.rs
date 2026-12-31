@@ -9,8 +9,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use eventfull_core::PathValueOwned;
-use eventfull_store::{ProjectFile, ProjectLayout, ProjectOptions, Store, StoreOptions};
+use eventfull_store::{ProjectFile, ProjectLayout, ProjectOptions, Refused, Store, StoreError, StoreOptions};
 use proptest::prelude::*;
+use ww_tape::{BlockKind, FileBlocks, Recovery};
 
 use crate::common_paths::{put, remove, value};
 
@@ -29,6 +30,8 @@ enum Act {
     Several,
     Cut,
     Close,
+    /// Closed, and the close's record lost on disk, the tail after it whole
+    CloseLost,
     /// The writer killed, all it wrote on disk
     Kill,
     /// The writer killed and the newest piece torn, this share of 65536 of what may be lost kept
@@ -71,6 +74,23 @@ fn copy(pieces: &[PathBuf], to: &Path) {
     for p in pieces {
         std::fs::copy(p, to.join(p.file_name().expect("a name"))).expect("copied");
     }
+}
+
+/// The bytes of the last close in the piece file `piece` lost: zeros.
+fn lose_close(piece: &Path) {
+    let mut bytes = std::fs::read(piece).expect("the piece");
+    let mut close = None;
+    let mut blocks = FileBlocks::with_recovery(&bytes[..], Recovery::Resync);
+    while let Some(block) = blocks.next_block() {
+        let Ok(block) = block else { continue };
+        let (is_close, len) = (block.kind == BlockKind::Close, block.bytes().len());
+        if is_close {
+            let at = usize::try_from(blocks.offset()).expect("in memory");
+            close = Some(at..at + len);
+        }
+    }
+    bytes[close.expect("a close")].fill(0);
+    std::fs::write(piece, bytes).expect("written");
 }
 
 impl Killed {
@@ -171,6 +191,12 @@ impl Killed {
                 (self.kept, self.synced) = (self.states.len() - 1, self.newest_len());
                 self.open();
             }
+            Act::CloseLost => {
+                self.store.take().expect("open").close().expect("closed");
+                lose_close(&pieces(&self.folder()).pop().expect("a piece"));
+                (self.kept, self.synced) = (self.states.len() - 1, self.newest_len());
+                self.open();
+            }
             Act::Kill => self.kill(None),
             Act::Torn(share) => self.kill(Some(share)),
             Act::Trim => {
@@ -223,7 +249,7 @@ fn run(acts: &[Act]) {
 
 /// Every sequence of `STATE_KILLS_LEN` acts after an edit, 4 by default, the first of them `first`.
 fn every_sequence(first: Act) {
-    const ACTS: [Act; 5] = [Act::Edit, Act::Cut, Act::Kill, Act::Close, Act::Trim];
+    const ACTS: [Act; 6] = [Act::Edit, Act::Cut, Act::Kill, Act::Close, Act::CloseLost, Act::Trim];
     let len: u32 = std::env::var("STATE_KILLS_LEN").map_or(4, |n| n.parse().expect("a number of acts"));
     for n in 0..ACTS.len().pow(len - 1) {
         let mut acts = vec![Act::Edit, first];
@@ -256,6 +282,11 @@ fn every_short_sequence_after_a_close_keeps_the_state() {
     every_sequence(Act::Close);
 }
 
+#[test]
+fn every_short_sequence_after_a_lost_close_keeps_the_state() {
+    every_sequence(Act::CloseLost);
+}
+
 /// A kill in the first blocks of a piece, then a close with nothing written: the piece holds the state again before the
 /// others go. They were all that held it, and the project no longer opened.
 #[test]
@@ -281,12 +312,61 @@ fn an_edit_right_after_a_cut_and_a_kill_is_the_newest_state() {
     }
 }
 
+/// A close lost in the piece a trim left first: the pieces before it are gone, and the next piece holds the state again.
+#[test]
+fn a_close_lost_after_a_trim_keeps_the_state() {
+    use Act::{CloseLost, Cut, Trim};
+    run(&[CloseLost, Cut, Trim, CloseLost, Cut]);
+    run(&[Cut, Trim, CloseLost, Cut, Trim]);
+}
+
+/// A block of the state damaged in the piece written on: the next piece may lack a slot. A trim either leaves a piece that
+/// holds the state, or is refused with every piece kept.
+#[test]
+fn a_trim_after_a_damaged_slot_never_leaves_a_project_without_its_state() {
+    let mut project = Killed::new();
+    project.act(Act::Several);
+    project.act(Act::Edit);
+    let want = project.states.last().expect("a state").clone();
+    project.store.take().expect("open").close().expect("closed");
+    let whole = pieces(&project.folder());
+    let bytes = std::fs::read(&whole[0]).expect("the piece");
+    let mut slots = Vec::new();
+    let mut blocks = FileBlocks::new(&bytes[..]);
+    while let Some(block) = blocks.next_block() {
+        let block = block.expect("good");
+        let middle = (block.kind == BlockKind::KeyedPuts).then_some(block.bytes().len() / 2);
+        slots.extend(middle.map(|m| usize::try_from(blocks.offset()).expect("in memory") + m));
+    }
+    assert_ne!(slots, [], "the piece holds slots");
+    let mut refused = 0;
+    for (n, at) in slots.into_iter().enumerate() {
+        let folder = project.root.path().join(format!("hurt-{n}"));
+        std::fs::create_dir(&folder).expect("a folder");
+        let mut hurt = bytes.clone();
+        hurt[at] ^= 0x55;
+        std::fs::write(folder.join(whole[0].file_name().expect("a name")), hurt).expect("written");
+        let store = Store::open(&folder, options()).expect("the project opens to write");
+        store.cut().expect("cut");
+        let newest = store.project().pieces().expect("listed").last().expect("a piece").seq;
+        match store.project().trim(newest) {
+            Ok(_) => {}
+            Err(StoreError::Refused(Refused::StateNotHeld)) => refused += 1,
+            Err(e) => panic!("block at {at}: {e:?}"),
+        }
+        store.close().expect("closed");
+        assert_eq!(paths(&folder), want, "block at {at}");
+    }
+    assert!(refused > 0, "no piece lacked the state");
+}
+
 fn act() -> impl Strategy<Value = Act> {
     prop_oneof![
         3 => Just(Act::Edit),
         2 => Just(Act::Several),
         3 => Just(Act::Cut),
         1 => Just(Act::Close),
+        1 => Just(Act::CloseLost),
         1 => Just(Act::Kill),
         3 => any::<u16>().prop_map(Act::Torn),
         1 => Just(Act::Trim),

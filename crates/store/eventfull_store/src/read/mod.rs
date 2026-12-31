@@ -30,8 +30,8 @@ use eventfull_time::{Tick, TickSpan};
 use ww_tape::index::IndexEntry;
 use ww_tape::piece::{ChainEnd, ChainReport};
 use ww_tape::{
-    Block, BlockKind, ByteSource, CHUNK_HEAD_PREFIX, ChunkHead, FileBlocks, FileError, ItemHash, PieceInfo, Recovery, Sample, SampleShape,
-    Samples, SeriesGrid, SeriesTimeline, TapeReader, TrackKindOwned,
+    Block, BlockKind, ByteSource, CHUNK_HEAD_PREFIX, ChunkHead, FileBlocks, FileError, HEADER_LEN, ItemHash, PieceInfo, Recovery, Sample,
+    SampleShape, Samples, SeriesGrid, SeriesTimeline, TapeReader, TrackKindOwned,
 };
 use ww_tape::{EntrySpan, ItemNum, TrackHash};
 use ww_tape_codecs::samples::SampleError as SampleColumnError;
@@ -232,6 +232,21 @@ pub struct Damage {
 }
 
 impl Damage {
+    /// Whether `other` lies within it, both of one source.
+    pub(crate) fn holds(&self, other: &Self) -> bool {
+        self.source == other.source && self.offset <= other.offset && other.end() <= self.end()
+    }
+
+    /// Whether the two share bytes, both of one source.
+    pub(crate) fn meets(&self, other: &Self) -> bool {
+        self.source == other.source && self.offset < other.end() && other.offset < self.end()
+    }
+
+    /// Where its bytes end.
+    fn end(&self) -> u64 {
+        self.offset.saturating_add(self.len)
+    }
+
     /// `len` bytes at `offset` of source `source`, no ordinals known.
     pub fn new(source: usize, offset: u64, len: u64) -> Self {
         Self { source, offset, len, ordinals: None }
@@ -240,6 +255,46 @@ impl Damage {
     /// The damage of a chunk holding items `first..past`.
     pub fn with_ordinals(self, first: u64, past: u64) -> Self {
         Self { ordinals: Some(Ordinals { first, past }), ..self }
+    }
+}
+
+/// A stretch of a piece that none of its lists covers: bytes that don't read, or a piece whose index gave nothing.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LostStretch {
+    pub at: Damage,
+    /// How many blocks of data went with it, by the count each block carries: chunks, summaries, records, definitions.
+    /// None where that can't be told.
+    pub blocks: Option<u64>,
+    /// Whether indexes and closes fill it: puts lost there are in no count
+    pub is_structure: bool,
+}
+
+impl LostStretch {
+    /// Whether nothing but indexes and closes was there: the entries found by a scan are all.
+    pub(crate) fn is_index_alone(&self) -> bool {
+        self.blocks == Some(0) && self.is_structure
+    }
+}
+
+/// Where pass one puts what it can't read of a source.
+pub(crate) struct PassedOver<'a> {
+    pub damage: &'a mut Vec<Damage>,
+    pub stretches: &'a mut Vec<LostStretch>,
+}
+
+impl PassedOver<'_> {
+    /// Note `lost` of the piece starting at `start` of source `source`, once each: among the damage too unless it held
+    /// an index or a close alone.
+    fn note(&mut self, (source, start): (usize, u64), lost: impl IntoIterator<Item = LostStretch>) {
+        // pieces are taken in file order: those of this one noted before, if any, are the newest
+        let of_piece = self.stretches.iter().rev().take_while(|s| s.at.source == source && s.at.offset >= start);
+        let noted: BTreeSet<u64> = of_piece.map(|s| s.at.offset).collect();
+        for s in lost.into_iter().filter(|s| !noted.contains(&s.at.offset)) {
+            if !s.is_index_alone() {
+                self.damage.push(s.at);
+            }
+            self.stretches.push(s);
+        }
     }
 }
 
@@ -308,6 +363,8 @@ pub struct ChainReader<P: PieceSources> {
     range_scratch: Mutex<chunk_list::RangeScratch>,
     /// Pages whose entries didn't read when a read needed them
     late_damage: Mutex<Vec<Damage>>,
+    /// The pages of the indexes found damaged by a read, their entries found without them
+    late_indexes: Mutex<Vec<Damage>>,
     /// The first place of each chunk held whole that the file holds twice, by track id and first item: the second is
     /// read ([one_per_first_item]), this one where that fails
     twice: BTreeMap<(u64, u64), ChunkRef>,
@@ -331,6 +388,8 @@ pub struct ChainReader<P: PieceSources> {
     /// Items of the live log not in a chunk
     log: LogReader,
     damage: Vec<Damage>,
+    /// What none of the lists of the pieces covers, in file order: those that held data are in [Self::damage] too
+    stretches: Vec<LostStretch>,
     /// Places of [Self::damage] whose bytes are known to be a block: a head or an index named it
     attributed: BTreeSet<(usize, u64)>,
     /// Per events or series track id, the end of its items as chunk heads and index entries a salvaging walk read
@@ -632,6 +691,7 @@ impl<P: PieceSources> ChainReader<P> {
             shared_pages: BTreeMap::new(),
             range_scratch: Mutex::new(marks.lock("run.range_scratch"), Default::default()),
             late_damage: Mutex::new(marks.lock("run.late_damage"), Default::default()),
+            late_indexes: Mutex::new(marks.lock("run.late_indexes"), Default::default()),
             twice: BTreeMap::new(),
             bad_pages: Mutex::new(marks.lock("run.bad_pages"), Default::default()),
             records: BTreeMap::new(),
@@ -642,6 +702,7 @@ impl<P: PieceSources> ChainReader<P> {
             known: KnownDefinitions::default(),
             log: LogReader::default(),
             damage: Vec::new(),
+            stretches: Vec::new(),
             attributed: BTreeSet::new(),
             named_end: BTreeMap::new(),
             unread: Vec::new(),
@@ -682,7 +743,9 @@ impl<P: PieceSources> ChainReader<P> {
             let found = match index.and_then(|index| Some((index, index.taken_by(owner)?))) {
                 Some((index, (infos, len, mut found))) => {
                     r.shared_pages.insert(i, index.pages());
-                    r.damage.extend(index.damage().iter().map(|d| Damage { source: i, ..*d }));
+                    let here = |d: &Damage| Damage { source: i, ..*d };
+                    r.damage.extend(index.damage().iter().map(here));
+                    r.stretches.extend(index.stretches().iter().map(|s| LostStretch { at: here(&s.at), ..*s }));
                     found.iter_mut().flatten().for_each(|f| f.pass_known(&mut named));
                     Ok((infos, len, found))
                 }
@@ -801,7 +864,8 @@ impl<P: PieceSources> ChainReader<P> {
                 file.read_ahead(opened_blocks(info, entries, CopiesRead::First));
             }
         };
-        find_pieces(&*src, i, entries, &ahead, (&mut self.known, &mut self.damage))
+        let mut passed = PassedOver { damage: &mut self.damage, stretches: &mut self.stretches };
+        find_pieces(&*src, i, entries, &ahead, (&mut self.known, &mut passed))
     }
 
     /// The chunk and record blocks each piece's index lists, see [index_piece]; read ahead from a piece file when `holds`.
@@ -1160,8 +1224,23 @@ impl<P: PieceSources> ChainReader<P> {
     /// read passed over, pieces whose index doesn't read, and pages of a piece's index whose entries didn't read when
     /// a read needed them.
     pub fn damage(&self) -> Vec<Damage> {
+        [self.data_damage(), self.index_damage()].concat()
+    }
+
+    /// [Self::damage] but for [Self::index_damage]: where data may have been lost.
+    pub(crate) fn data_damage(&self) -> Vec<Damage> {
         let late = self.late_damage.held("no panic holds the pages' damage");
         self.damage.iter().chain(late.iter()).copied().collect()
+    }
+
+    /// The bytes of indexes and closes that don't read, no data among them, as far as a read met them: what they listed
+    /// was found without them, and nothing is missing for them. A compact writes the indexes again.
+    pub fn index_damage(&self) -> Vec<Damage> {
+        let mut found: Vec<Damage> = self.stretches.iter().filter(|s| s.is_index_alone()).map(|s| s.at).collect();
+        let late = self.late_indexes.held("no panic holds the indexes' damage");
+        let more: Vec<Damage> = late.iter().filter(|p| !found.iter().any(|f| f.holds(p))).copied().collect();
+        found.extend(more);
+        found
     }
 
     /// Sources that didn't open or hold no tape ww_tape reads, by index, with why.
@@ -1304,6 +1383,37 @@ impl<P: PieceSources> ChainReader<P> {
         let after = last.into_iter().chain(tree).filter_map(place).max();
         let (unknown, places) = unowned_after(&self.damage, &self.attributed, after);
         Ok((lost, unknown, places))
+    }
+
+    /// What the chain tells of where the items of `track`, an events or series track, end behind damage.
+    pub(crate) fn end_told(&self, track: TrackId) -> Result<EndTold, StoreError> {
+        let last = self.chunks(track)?.last();
+        // after the list, which finds the pages that don't read
+        let pages: Vec<chunk_list::PageKey> = self.bad_pages.held("no panic holds the bad pages").iter().copied().collect();
+        let cut = self.pieces.end().checked_sub(1).and_then(|p| self.piece_info(p)).is_some_and(|p| p.cut.is_some());
+        if pages.is_empty() && self.stretches.is_empty() && !cut {
+            return Ok(EndTold { named: None, is_lost: false });
+        }
+        let tree: Vec<&ChunkRef> = if self.is_series(track) {
+            Vec::new()
+        } else {
+            self.summary_levels(track)?.filter_map(|(_, v)| v.last()).collect()
+        };
+        let of_page = |(id, piece, k): chunk_list::PageKey| self.page_damage(id, piece, k)?.ordinals.map(|o| o.past);
+        let pages = pages.into_iter().filter(|(id, ..)| *id == track.0).filter_map(of_page);
+        let named = tree.iter().map(|c| c.end_item()).chain(self.named_end.get(&track.0).copied()).chain(pages).max();
+        let place = |c: &ChunkRef| self.pieces.get(c.piece).map(|p| (p.source, c.offset));
+        let after = last.into_iter().chain(tree).filter_map(place).max();
+        let is_after = |s: &&LostStretch| after.is_none_or(|a| (s.at.source, s.at.offset) > a);
+        Ok(EndTold {
+            named,
+            is_lost: cut || self.stretches.iter().filter(is_after).any(|s| !s.is_index_alone()),
+        })
+    }
+
+    /// How many blocks of data the chain lost in all; None where that can't be told.
+    pub(crate) fn blocks_lost(&self) -> Option<u64> {
+        self.stretches.iter().try_fold(0_u64, |sum, s| Some(sum.saturating_add(s.blocks?)))
     }
 
     /// The chunk directory of events track `track`, made at its first reads and kept, also when a chunk failed it:
@@ -2120,6 +2230,14 @@ pub(crate) fn unowned_after(damage: &[Damage], attributed: &BTreeSet<(usize, u64
 /// What [ChainReader::lost_tail] finds: the items lost, the damage nothing ties to a block, and its places.
 type LostTail = (Option<Range<u64>>, Vec<Damage>, u64);
 
+/// What a chain tells of a track's end ([ChainReader::end_told]).
+pub(crate) struct EndTold {
+    /// The furthest end a tree block, a page of an index or a chunk's head names, chunks lost or not
+    pub named: Option<u64>,
+    /// Data was lost after the last of the track's blocks that read: items of it may have been there
+    pub is_lost: bool,
+}
+
 /// Take `end` as the end of track `track`'s items in `ends` when it is further.
 fn named(ends: &mut BTreeMap<u64, u64>, track: u64, end: u64) {
     let e = ends.entry(track).or_insert(end);
@@ -2185,7 +2303,7 @@ pub(crate) fn find_pieces<S: ByteSource + ?Sized>(
     source: usize,
     which: Entries,
     ahead: Ahead<'_>,
-    (known, damage): (&mut KnownDefinitions, &mut Vec<Damage>),
+    (known, passed): (&mut KnownDefinitions, &mut PassedOver<'_>),
 ) -> Result<SourceFound, StoreError>
 where
     S::Error: core::fmt::Debug + Send + Sync + 'static,
@@ -2194,7 +2312,7 @@ where
     let mut entries = Vec::new();
     if which != Entries::None {
         for piece in 0..t.pieces().len() {
-            entries.push(piece_found(&mut t, (piece, source), which == Entries::Paged, ahead, (known, damage))?);
+            entries.push(piece_found(&mut t, (piece, source), which == Entries::Paged, ahead, (known, passed))?);
         }
     }
     // the entries go with each piece found: a reader keeps the pieces without them
@@ -2211,7 +2329,7 @@ pub(crate) fn piece_found<S: ByteSource + ?Sized>(
     (piece, source): (usize, usize),
     paged: bool,
     ahead: Ahead<'_>,
-    (known, damage): (&mut KnownDefinitions, &mut Vec<Damage>),
+    (known, passed): (&mut KnownDefinitions, &mut PassedOver<'_>),
 ) -> Result<Option<PieceFound>, StoreError>
 where
     S::Error: core::fmt::Debug + Send + Sync + 'static,
@@ -2231,10 +2349,12 @@ where
     };
     match found {
         Ok(found) => {
-            if let Some(info) = t.pieces().get(piece) {
-                damage.extend(index_damage(source, info));
-            }
-            Ok(Some(PieceFound::of(found)))
+            let mut found = PieceFound::of(found);
+            // after the entries: what a scan passed over for a damaged index is known then. A whole piece costs no read
+            let lost = lost_of(t, piece, source)?;
+            found.partial |= lost.iter().any(|l| !l.is_index_alone());
+            passed.note((source, t.pieces().get(piece).map_or(0, |p| p.start)), lost);
+            Ok(Some(found))
         }
         // the source failing is no fact of the piece: the read fails, and the next one reads it again
         Err(chunk_list::Found::Read(ww_tape::ReadError::Source(e))) => Err(source_err(e)),
@@ -2247,10 +2367,15 @@ where
             }
             let walked = t.pieces().get(piece).filter(|p| by_tail && p.found != ww_tape::reader::Found::Tail);
             let from = walked.map_or(start, |p| p.end);
-            damage.push(Damage::new(source, from, end.saturating_sub(from)));
+            let lost = LostStretch {
+                at: Damage::new(source, from, end.saturating_sub(from)),
+                blocks: None,
+                is_structure: false,
+            };
+            passed.note((source, start), [lost]);
             // found by a scan now: this goes one call deep
             if walked.is_some() {
-                piece_found(t, (piece, source), paged, ahead, (known, damage))
+                piece_found(t, (piece, source), paged, ahead, (known, passed))
             } else {
                 Ok(None)
             }
@@ -2258,13 +2383,66 @@ where
     }
 }
 
-/// What a piece `info` of source `source` whose blocks were found without its damaged index has lost: the bytes from that
-/// index to the piece's end, and those before it that were not looked at. Nothing for a piece whose index reads.
-fn index_damage(source: usize, info: &PieceInfo) -> Vec<Damage> {
-    let Some(loss) = info.index_loss() else { return Vec::new() };
-    let at = info.start.saturating_add(loss.index_at);
-    let gaps = loss.gaps.iter().map(|(from, len)| Damage::new(source, *from, *len));
-    gaps.chain([Damage::new(source, at, info.end.saturating_sub(at))]).collect()
+/// What none of the lists of piece `piece` of `t`, source `source`, covers, its damaged index among it, in file order.
+fn lost_of<S: ByteSource + ?Sized>(t: &TapeReader<&S>, piece: usize, source: usize) -> Result<Vec<LostStretch>, StoreError>
+where
+    S::Error: core::fmt::Debug + Send + Sync + 'static,
+{
+    let lost = t.lost_stretches(piece).map_err(read_err)?;
+    let at = |start, len| Damage::new(source, start, len);
+    let told = |l: ww_tape::reader::LostStretch| -> Result<LostStretch, StoreError> {
+        let is_structure = l.blocks == Some(0) && crate::gaps::is_structure(*t.source(), l.start..l.start.saturating_add(l.len))?;
+        Ok(LostStretch { at: at(l.start, l.len), blocks: l.blocks, is_structure })
+    };
+    let mut lost: Vec<LostStretch> = lost.into_iter().map(told).collect::<Result<_, _>>()?;
+    if let Some(info) = t.pieces().get(piece) {
+        lost.extend(index_lost(*t.source(), info, source)?.filter(|i| !lost.iter().any(|l| l.at.meets(&i.at))));
+    }
+    Ok(lost)
+}
+
+/// The final index of piece `info` of `src`, source `source`, a lookup so far did without: bytes in it don't read, with its
+/// head whole or not.
+fn index_lost<S: ByteSource + ?Sized>(src: &S, info: &PieceInfo, source: usize) -> Result<Option<LostStretch>, StoreError>
+where
+    S::Error: core::fmt::Debug + Send + Sync + 'static,
+{
+    let Some(loss) = info.index_loss() else { return Ok(None) };
+    let from = info.start.saturating_add(loss.index_at);
+    let mut head = vec![0; HEADER_LEN];
+    let room = info.end.saturating_sub(from);
+    if room < HEADER_LEN as u64 {
+        return Ok(None);
+    }
+    src.read_at(from, &mut head).map_err(source_err)?;
+    // a head that doesn't read states no length: it is damage by itself
+    let len = ww_tape::block_len(&head).map_or(HEADER_LEN as u64, |len| room.min(len as u64));
+    Ok(Some(LostStretch {
+        at: Damage::new(source, from, len),
+        blocks: Some(0),
+        is_structure: true,
+    }))
+}
+
+/// Note the pieces of `src`, the whole of source `source`, and its indexes that don't read in `into`: each index is read
+/// whole.
+pub(crate) fn structure_of<S: ByteSource + ?Sized>(src: &S, source: usize, into: &mut crate::gaps::Structure) -> Result<(), StoreError>
+where
+    S::Error: core::fmt::Debug + Send + Sync + 'static,
+{
+    let t = TapeReader::open(src).map_err(read_err)?;
+    for (piece, info) in t.pieces().iter().enumerate() {
+        into.pieces.push(Damage::new(source, info.start, info.end.saturating_sub(info.start)));
+        match t.entries(piece) {
+            Err(ww_tape::ReadError::Source(e)) => return Err(source_err(e)),
+            // a piece with no list at all: what it lost is more than its index
+            Err(_) => {}
+            Ok(_) => into
+                .indexes
+                .extend(lost_of(&t, piece, source)?.into_iter().filter(LostStretch::is_index_alone).map(|l| l.at)),
+        }
+    }
+    Ok(())
 }
 
 /// The index of every block of `file`, where the newest piece doesn't tell of the log of `owner`'s run. None: `index` does.
@@ -2299,6 +2477,7 @@ pub(crate) struct Taken<'a> {
     pub entries: &'a mut Vec<u32>,
     pub log: &'a mut LogReader,
     pub damage: &'a mut Vec<Damage>,
+    pub stretches: &'a mut Vec<LostStretch>,
     /// The state tracks' puts, and the piece's number among the reader's pieces
     pub puts: (&'a mut state_puts::StatePuts, usize),
     /// The hashes of the definitions taken from the piece before, ascending: a definition of one of them is in force
@@ -2532,7 +2711,9 @@ where
         let entries = match shared_pages::read_entries(src, info, page, Marks::On) {
             Ok(entries) => {
                 if !shared_pages::is_sound(src, info, page).map_err(source_err)? {
-                    into.damage.push(chunk_list::page_bytes_damage(source, info, page));
+                    let mut passed = PassedOver { damage: &mut *into.damage, stretches: &mut *into.stretches };
+                    let at = chunk_list::page_bytes_damage(source, info, page);
+                    passed.note((source, info.start), [LostStretch { at, blocks: Some(0), is_structure: true }]);
                 }
                 entries
             }

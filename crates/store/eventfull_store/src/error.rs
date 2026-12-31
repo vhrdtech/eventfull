@@ -486,6 +486,9 @@ pub enum RunRefused {
     /// The run's live log holds more items in no chunk than a reader keeps: they can't be taken back, and their records
     /// stay in the file.
     LoggedItemsLost { run: RunId, lost: crate::livelog::LostLog },
+    /// Damage lies after the last items of the track that read, and nothing tells how many were lost there: an item
+    /// written on could get the number of a lost one, or a sample a time too early. The run reads, and takes no more.
+    EndLost { run: RunId, track: TrackId },
     /// The run's last close was an abort or a recovery; [Aborted::Allow](crate::Aborted::Allow) lets a pointer name it.
     Aborted { run: RunId },
     /// The run holds no track with this id, so a pointer of the track can't name it.

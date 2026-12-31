@@ -44,8 +44,8 @@ use eventfull_core::{
 };
 use shrink_wrap::prelude::*;
 use ww_tape::{
-    Block, BlockKind, BlockWriter, ChainOptions, CutPolicy, Definitions, DescribeOwned, FileBlocks, ItemHash, KeyedItem, NearPolicy,
-    OwnerId, PieceChain, PieceTapes, RecordTrack,
+    Block, BlockKind, BlockWriter, ChainOptions, CutPolicy, Definitions, DescribeOwned, FileBlocks, FileError, ItemHash, KeyedItem,
+    NearPolicy, OwnerId, PieceChain, PieceTapes, RecordTrack, Recovery,
 };
 use ww_tape_fs::FilePieces;
 use ww_tape_mux::TapeMux;
@@ -56,11 +56,13 @@ use super::old_cuts::{self, OldCuts, PiecePolicy};
 use super::runs_to_remove::{ToRemove, Which};
 use super::spill::WholeFile;
 use super::{EntryTracks, Home, ProjectInner, ProjectOptions, RunHole, chain_options, entry_block, torn_piece};
-use crate::check::{Check, LostItemsRule, StateRefused, Undecided, UnsureState, Verdict, check_open};
+use crate::check::{Check, LostItemsRule, StateRefused, Undecided, UnsureState, check_open};
 use crate::describe::{ItemOf, is_entry_key, item_of, track_def_id};
 use crate::error::{Refused, StoreError, io};
 use crate::files::{FileSystem, StoreFiles};
+use crate::gaps::{Gaps, Structure};
 use crate::paths::of_writer::STORE_ACTOR;
+use crate::read::Damage;
 use crate::sink::RunTapes;
 use crate::sources::{OpenFiles, PieceFile};
 use crate::spill_file::SpillFile;
@@ -85,13 +87,15 @@ pub(crate) struct FileCompacted {
     /// The project file's length before and after.
     pub bytes_before: u64,
     pub bytes_after: u64,
+    /// The damaged indexes of the file before that the new one has whole.
+    pub repaired: Vec<Damage>,
     /// Why the project's state is not known to be whole.
     pub unsure: Vec<Undecided>,
 }
 
 /// What a compact is to do.
 pub(super) enum Asked {
-    /// Nothing: no run, no attachment and no part of one goes. The hidden runs `kept` stay.
+    /// Nothing: no run, no attachment and no part of one goes, and every index reads. The hidden runs `kept` stay.
     Nothing {
         kept: Vec<RunId>,
     },
@@ -102,6 +106,8 @@ pub(super) enum Asked {
 pub(super) struct Going {
     pub to: ToRemove,
     pub attachments: Vec<BlobRef>,
+    /// The file's pieces and its indexes that don't read, which the copy has whole
+    pub structure: Structure,
     /// The calls it makes, each with who makes it
     pub calls: Vec<(CallOwned, Actor)>,
 }
@@ -178,6 +184,7 @@ fn as_it_was(kept: Vec<RunId>, bytes: u64) -> FileCompacted {
         rewritten: false,
         bytes_before: bytes,
         bytes_after: bytes,
+        repaired: Vec::new(),
         unsure: Vec::new(),
     }
 }
@@ -234,7 +241,7 @@ impl ProjectInner {
         let Some(mux) = writer.as_ref() else {
             return Err(StoreError::Refused(Refused::ProjectClosed));
         };
-        let Going { to: ToRemove { runs, kept, .. }, attachments, calls } = match self.going(which, check)? {
+        let Going { to: ToRemove { runs, kept, .. }, attachments, structure, calls } = match self.going(path, which, check)? {
             Asked::Nothing { kept } => return Ok(as_it_was(kept, file_len(path)?)),
             Asked::Go(going) => going,
         };
@@ -248,7 +255,7 @@ impl ProjectInner {
         }
         let (entries, made) = self.compact_entries(&mut model, tracks, calls)?;
         let source = self.end_to_copy(&mut writer, path)?;
-        let copied = self.write_copy(path, &source, Removed::new(&runs).attachments_but(&model.state.blobs), &entries)?;
+        let copied = self.write_copy(path, (&source, &structure), Removed::new(&runs).attachments_but(&model.state.blobs), &entries)?;
         self.compact_committed(model, (source.newest, copied.tail));
         // the old writer writes only into the file no name reaches now
         drop(writer.take());
@@ -260,14 +267,16 @@ impl ProjectInner {
             rewritten: true,
             bytes_before: copied.source_bytes,
             bytes_after: file_len(path)?,
+            repaired: structure.indexes,
             unsure,
         })
     }
 
-    /// What a compact of the runs `which` tells removes, and the calls it makes; `check` as [Self::compact] says. Refused as
+    /// What a compact of the project file at `path` removes of the runs `which` tells, and the calls it makes; `check` as [Self::compact] says. Refused as
     /// it is but for what a read of the whole file tells.
     pub(super) fn going(
         &self,
+        path: &Path,
         which: &Which,
         check: impl FnOnce(&[RunId]) -> Result<Vec<KeptClock>, StoreError>,
     ) -> Result<Asked, StoreError> {
@@ -276,7 +285,8 @@ impl ProjectInner {
             return Ok(Asked::Nothing { kept: to.kept });
         }
         let attachments = self.attachments_unneeded();
-        if to.runs.is_empty() && attachments.is_empty() && self.unnamed_blob_bytes()? == 0 {
+        let structure = super::structure_of(&FileSystem::shared(), path)?;
+        if to.runs.is_empty() && attachments.is_empty() && structure.indexes.is_empty() && self.unnamed_blob_bytes()? == 0 {
             return Ok(Asked::Nothing { kept: to.kept });
         }
         self.no_slot_left_out("a compact")?;
@@ -289,7 +299,7 @@ impl ProjectInner {
         let hashes: Vec<_> = attachments.iter().map(|b| b.hash).collect();
         let drop_blobs = (!hashes.is_empty()).then_some(CallOwned::DropBlobs(DropBlobsOwned { hashes }));
         let calls = hide.chain(compact.into_iter().chain(drop_blobs).map(|call| (call, actor))).collect();
-        Ok(Asked::Go(Going { to, attachments, calls }))
+        Ok(Asked::Go(Going { to, attachments, structure, calls }))
     }
 
     /// The writer of the copy at `path`, its slots with it: the copy ends with the entries `made`, which no slot took yet.
@@ -317,11 +327,8 @@ impl ProjectInner {
     fn state_whole(&self, what: &'static str, path: &Path, unsure: UnsureState) -> Result<Check, StoreError> {
         let state = self.with_model(ProjectModel::clone);
         let check = check_open(path, state, self.resolver.as_deref())?;
-        let refused = match check.verdict() {
-            Verdict::Whole => false,
-            Verdict::Damaged { .. } => true,
-            Verdict::Undecidable => unsure == UnsureState::Refuse,
-        };
+        // a damaged index alone takes nothing from the state
+        let refused = check.is_state_poorer() || (!check.undecided.is_empty() && unsure == UnsureState::Refuse);
         if !refused {
             return Ok(check);
         }
@@ -348,13 +355,19 @@ impl ProjectInner {
 
     /// Write the copy of project file `path` without what `removed` names, ended by the blocks `entries`, and rename
     /// it over `path`: the compact's commit.
-    fn write_copy(&self, path: &Path, source: &Source, removed: Removed, entries: &[Vec<u8>]) -> Result<Copied, StoreError> {
+    fn write_copy(
+        &self,
+        path: &Path,
+        (source, structure): (&Source, &Structure),
+        removed: Removed,
+        entries: &[Vec<u8>],
+    ) -> Result<Copied, StoreError> {
         let part = crate::layout::compact_part(path);
         remove_part(path)?;
         let policy = PiecePolicy::of(&self.options);
         let files = FileSystem::shared();
         let cuts = OldCuts::read(&files, path, policy, Some(source));
-        let copied = cuts.and_then(|cuts| copy(&files, path, &part, (self.id.to_tape(), policy, cuts), removed, entries));
+        let copied = cuts.and_then(|cuts| copy(&files, (path, structure), &part, (self.id.to_tape(), policy, cuts), removed, entries));
         let copied = copied.inspect_err(|_| {
             // the part file is never the project: a failed copy leaves the old file as it was, and a part file this
             // removal leaves is removed by the next open
@@ -776,7 +789,7 @@ fn copy_ended(
 ) -> Result<(), StoreError> {
     let policy = PiecePolicy::of(options);
     let cuts = OldCuts::read(files, from, policy, source)?;
-    copy(files, from, to, (project.to_tape(), policy, cuts), Removed::new(left), &[])?;
+    copy(files, (from, &Structure::default()), to, (project.to_tape(), policy, cuts), Removed::new(left), &[])?;
     sync_parent(to)
 }
 
@@ -784,14 +797,14 @@ fn copy_ended(
 /// `entries`; closed and synced. `owner` and `policy` are the project's, `cuts` the cuts of the file.
 fn copy(
     files: &Arc<dyn StoreFiles>,
-    from: &Path,
+    (from, structure): (&Path, &Structure),
     to: &Path,
     (owner, policy, cuts): (OwnerId, PiecePolicy, OldCuts),
     mut removed: Removed,
     entries: &[Vec<u8>],
 ) -> Result<Copied, StoreError> {
     let file = files.reader(from).map_err(io("opening the project file to compact it", from))?;
-    let mut blocks = FileBlocks::new(file);
+    let mut blocks = FileBlocks::with_recovery(file, Recovery::Resync);
     // cut by the old cuts kept, never by the chain itself: the slots held back go into the piece first
     let never = CutPolicy { bytes: exact_units::Bytes::new(0), ..CutPolicy::default() };
     // no checkpoints: they shorten the scan after a crash, and the copy takes the file's place only once it is closed
@@ -811,8 +824,22 @@ fn copy(
     let mut carried = false;
     // where the blocks of the old writer's own that end the file so far start
     let mut ends = None;
+    let mut gaps = Gaps::default();
     while let Some(block) = blocks.next_block() {
-        let block = block.map_err(StoreError::read)?;
+        let block = match block {
+            Ok(block) => block,
+            Err(FileError::Io(e)) => return Err(io("reading the project file to compact it", from)(e)),
+            Err(e) => {
+                gaps.bad(e);
+                continue;
+            }
+        };
+        // the copy's writer makes its own indexes: where these alone are missing, no block to copy lay there
+        if let Some(gap) = gaps.good(&block)
+            && !structure.is_spare(0, &gap)?
+        {
+            return Err(StoreError::read(gap.why));
+        }
         let mut is_own = false;
         match block.kind {
             BlockKind::PieceHead => {
@@ -859,6 +886,9 @@ fn copy(
             }
         }
         ends = is_own.then(|| ends.unwrap_or(blocks.offset()));
+    }
+    if let Some(why) = gaps.end() {
+        return Err(StoreError::read(why));
     }
     slots.write(&mut chain, &mut defs)?;
     for entry in entries {

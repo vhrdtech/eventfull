@@ -139,7 +139,8 @@ impl ProjectFile {
     ///
     /// Refused, nothing removed, when the open left out slots of the state, which may name what the pieces hold
     /// ([Refused::SlotsLeftOut]), and when the project's state lacks calls the pieces still hold ([StoreError::State]): the
-    /// pieces after the trim carry the state alone. Only the entries are read for it, not the data. What pieces
+    /// pieces after the trim carry the state alone. So it is when those pieces don't hold it whole
+    /// ([Refused::StateNotHeld]). Only the entries are read for it, not the data. What pieces
     /// trimmed earlier held can't be told, and is no refusal. Refused too while an attachment still needed that lies in
     /// the pieces doesn't read, until its bytes are [put](crate::Store::put_attachment) again.
     pub fn trim(&self, seq: u64) -> Result<Trimmed, StoreError> {
@@ -175,6 +176,7 @@ impl ProjectFile {
         if !fresh.is_empty() {
             self.inner.no_slot_left_out("a trim")?;
             self.inner.trim_loses_no_call(&mux, folder)?;
+            self.inner.trim_keeps_the_state(&mux, folder, prepared.seq)?;
         }
         // a crash before the pieces are removed leaves an attachment stored twice, the newest read
         self.inner.attachments_before_trim(&mux, folder, prepared.seq)?;
@@ -375,6 +377,32 @@ impl ProjectInner {
             starts.extend(place.map(|place| (seq, place)));
         }
         Ok(starts)
+    }
+
+    /// Refused ([Refused::StateNotHeld]) when the pieces of `folder` from `seq` on don't hold the whole state: a project of them
+    /// alone would not open. So it is after damage that may have hidden a slot. What was sent before is flushed.
+    fn trim_keeps_the_state(
+        &self,
+        mux: &ww_tape_mux::TapeMux<crate::sink::RunTapes>,
+        folder: &FolderPieces,
+        seq: u64,
+    ) -> Result<(), StoreError> {
+        let holds = || -> Result<bool, StoreError> {
+            let left = FolderChain::within(folder.dir().to_path_buf(), self.open_files(), None, seq..=u64::MAX)?;
+            let r = entries_in(ProjectPieces::Folder(left))?;
+            Ok(super::state::start(&r, self.id)?.is_some())
+        };
+        if holds()? {
+            return Ok(());
+        }
+        // a crash tore the start of a piece, or damage lies in one: the next starts with every slot the writer knows
+        self.cut_by(mux, |_| Ok(()))?;
+        mux.flush().map_err(StoreError::Mux)?;
+        if holds()? {
+            Ok(())
+        } else {
+            Err(StoreError::Refused(Refused::StateNotHeld))
+        }
     }
 
     /// Refused when the state this open holds lacks calls the pieces in `folder` hold. Calls go on while the pieces are

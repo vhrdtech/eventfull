@@ -117,8 +117,16 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-19 save-load-file-format**
   - Runs are saved as ww_tape piece chains in a project file and stream files (CORE-121); `ChainReader` and `RunReader`
     read them, `ReadMode::Salvage` past damage.
-  - Where: `eventfull_store/src/write.rs`, `layout.rs`, `read/mod.rs`.
-  - Tested: `tests/it/cut.rs`, `salvage.rs`, `determinism.rs`, `round_trip.rs`.
+  - A sector lost anywhere but in the file's first closes no project. An index or a close that doesn't read loses nothing:
+    a scan finds its blocks, and `EntriesLost::indexes` tells of it. The first sector names the project, so without it an
+    open is refused (`NotAProject`).
+  - A reopened run goes on after the last item written, also when that one is damaged: a tree block, an index page or
+    the run's close names the end. Where none does, the reopen is refused (`RunRefused::EndLost`), and the run still
+    reads.
+  - Entries lost at the very end of the file look as after a crash: no damage is told, and their places are taken again.
+  - Where: `eventfull_store/src/write.rs`, `layout.rs`, `read/mod.rs`, `gaps.rs`, `project/next_item.rs`.
+  - Tested: `tests/it/cut.rs`, `salvage.rs`, `determinism.rs`, `round_trip.rs`, `lost_sector.rs` (each sector of a
+    project's files lost in turn).
 - 🚧 **CORE-20 track-compression**
   - A series track's sample codec is chosen per track (`RunWriter::add_series_track`); default delta or ALP, raw in a
     stream file.
@@ -702,6 +710,8 @@ checked against the code on 3 Dec 2026.
   - Tested: `tests/it/prune.rs`.
 - ✅ **CORE-134 project-compact**
   - `Store::compact` removes every hidden run's bytes by copying the project file over itself; reports `Compacted`.
+  - It also writes the indexes that don't read again (`Compacted::repaired`), with no run to remove too. Damage that
+    may have held data or a put refuses it.
   - Where: `eventfull_store/src/compact.rs`, `project/compact.rs`, `layout.rs` (`compact_part`).
   - Tested: `tests/it/compact.rs`.
 - ✅ **CORE-135 saved-format-w1**
@@ -943,6 +953,8 @@ checked against the code on 3 Dec 2026.
   - An open reads the newest slots before the newest piece holding entries and applies only the entries after them; a
     folder is read from that piece on. A piece opened alone shows the project as of its start. Pieces that carry no
     whole slots where the entries held start are refused (`Refused::StateNotHeld`).
+  - A trim first looks whether the pieces left hold the state whole, and cuts once more when they don't. Where that
+    doesn't help it is refused (`Refused::StateNotHeld`), nothing removed.
   - Undo stops at the snapshot in a folder: an undo, redo or revert of an entry before it is refused with
     `Missing::BeforeSnapshot`. A project in one file holds every entry and reads those before (CORE-248).
   - Entries state their place, so an open to write says which are missing (`EntriesLost::missing`), and takes the
@@ -1298,6 +1310,8 @@ checked against the code on 3 Dec 2026.
     time, each object that differs, calls made on the poorer state that a person must decide about.
   - Whole, damaged (repairable while the file holds every call), or not to be told: first pieces gone, entries damaged
     or of a newer eventfull, referenced projects not found. A compact is reported; a copy that leaves no note can't be.
+  - An index that doesn't read makes the project damaged and repairable by a compact, no call lacking. Only bytes that
+    the lengths of indexes and closes fill count as such, as puts lost beside them are in no count.
   - Counts damaged blocks of recorded data in the project file too, no one having read them; stream files are not read.
   - Takes no lock and writes nothing. 1.3 GB with 1000 runs: 2 s, 41 MB of memory.
   - Where: `eventfull_store/src/check/` (`scan.rs`, `replay.rs`), the command in `eventfull_project_cli`.

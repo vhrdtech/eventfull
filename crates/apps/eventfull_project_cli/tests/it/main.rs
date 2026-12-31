@@ -154,6 +154,36 @@ fn damaged_data_is_told_and_no_call_is_missing() {
     assert!(out.contains("recorded data is damaged in 1 place; no call is missing there"), "{out}");
 }
 
+/// Damage the first index in the project file at `path`.
+fn damage_index(path: &Path) {
+    let mut bytes = std::fs::read(path).expect("read");
+    let mut blocks = FileBlocks::new(&bytes[..]);
+    let at = loop {
+        if blocks.next_block().expect("an index in the file").expect("a good block").kind == BlockKind::Index {
+            break usize::try_from(blocks.offset()).expect("in memory");
+        }
+    };
+    bytes[at + 20] ^= 0xff;
+    std::fs::write(path, bytes).expect("write");
+}
+
+#[test]
+fn a_damaged_index_is_told_as_repairable_until_a_compact() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = project(root.path(), "p.wwt", 3);
+    damage_index(&path);
+    let (code, out, err) = check(&[], &[&path]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(out.contains("the file's index is damaged in 1 place; no data is lost there"), "{out}");
+    assert!(out.contains("repairable") && !out.contains("are refused"), "{out}");
+    let store = Store::open(&path, options()).expect("open");
+    store.compact().expect("compacted");
+    store.close().expect("close");
+    let (code, out, err) = check(&[], &[&path]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(!out.contains("index is damaged"), "{out}");
+}
+
 /// A file of the store's tests, recovered by a build that lost five items (CORE-249).
 #[test]
 fn lost_items_are_listed_with_their_run_track_and_numbers() {

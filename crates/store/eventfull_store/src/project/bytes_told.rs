@@ -58,7 +58,7 @@ impl ProjectInner {
         }
         self.hold_history()?;
         drop(self.mux()?);
-        let going = match self.going(which, check)? {
+        let going = match self.going(path, which, check)? {
             Asked::Nothing { kept } => {
                 return Ok(BytesTold {
                     runs: Vec::new(),

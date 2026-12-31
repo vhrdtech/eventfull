@@ -917,7 +917,7 @@ impl<P: PieceSources> ChainReader<P> {
         let entries = match read_entries(src, info, page, self.marks()) {
             Ok(entries) => {
                 if !is_sound(src, info, page).map_err(source_err)? {
-                    self.page_failed(page_bytes_damage(pp.source, info, page));
+                    self.page_without_bytes(page_bytes_damage(pp.source, info, page));
                 }
                 Arc::new(entries)
             }

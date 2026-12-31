@@ -57,6 +57,7 @@ mod livelog;
 mod lone;
 mod long_logs;
 mod lost_items;
+mod lost_sector;
 mod marks;
 mod marks_attacked;
 mod memory;

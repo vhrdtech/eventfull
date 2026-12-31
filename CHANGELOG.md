@@ -14,6 +14,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `ef check` and `Check::damaged_indexes` count a project's damaged indexes; no data is lost there (CORE-207).
+- `Store::compact` writes damaged indexes again and names them in `Compacted::repaired` (CORE-134).
+- `EntriesLost::indexes` and `ChainReader::index_damage` tell which indexes a scan stood in for (CORE-19).
 - `Store::compact_runs` removes the bytes of the runs an app names; every other hidden run keeps its own (CORE-262).
 - `Store::bytes_of_compact_runs` tells beforehand what that removes and how many bytes it frees at least (CORE-262).
 - A memory store spilled to a file takes `compact`, `compact_runs` and `bytes_of_compact_runs`; one never spilled is refused as before (CORE-264).
@@ -408,6 +411,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Takes wire_weaver 0.30.0 and ww_tape 5acdd169; files stay as before (CORE-63).
+- **Breaking:** `RunRefused::EndLost`, `EntriesLost::indexes` and `Compacted::repaired` are new; exhaustive matches and literals add them (CORE-19).
+- `Check::verdict` calls a project with a damaged index damaged and repairable, no longer whole (CORE-207).
 - An import of 2 GiB of sound into one project file peaks at 83 MB of memory, not 599 (CORE-272).
 - A zoomed-out lane over a live series in a stream file no longer stops short of the newest samples (CORE-272).
 - `SeriesLane::samples_folded` counts the newest samples a lane folds for later frames; `samples_read` leaves them out (CORE-272).
@@ -566,6 +572,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A run reopened behind damage gives no item a used number, or is refused with `EndLost` (CORE-19).
+- A project whose close was lost keeps its whole state over later cuts and trims (CORE-165).
+- A trim is refused with `StateNotHeld`, nothing removed, when the project could not open from the pieces left (CORE-165).
+- `Store::open_read` shows the runs that lie behind a damaged block of definitions, and tells of the damage (CORE-165).
 - A project moved or closed while the app starts a program is no longer refused as locked (LOC-5, CORE-121).
 - A spilled store's file is cut as `ProjectOptions::cut` says, no longer in small pieces, after a compact too (CORE-198).
 - A spilled store writes each definition twice from then on, against a lost sector, as a project file does (CORE-198).

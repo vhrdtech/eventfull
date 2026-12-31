@@ -33,6 +33,9 @@ pub struct Compacted {
     pub stream_bytes: u64,
     /// The stream files that failed to be removed, by run: the next open removes them.
     pub left: Vec<RunHole>,
+    /// The indexes of the project file that did not read, by their place in the file before: they are written anew, found by
+    /// a scan until now. No data was lost with them.
+    pub repaired: Vec<crate::read::Damage>,
     /// Why it can't be told that the project's state held every call ever made, as in a file whose first pieces were cut
     /// off; empty when it did, or nothing was removed.
     pub unsure: Vec<Undecided>,
@@ -78,6 +81,9 @@ impl Store {
     /// file it opened.
     /// The attachments nothing needs go the same way, named in a [DropBlobs](eventfull_core::Call::DropBlobs) entry
     /// ([crate::attachments]). So do parts of attachments no entry names, of a put that ended early.
+    /// An index of the file that doesn't read, no data lost with it, is repaired so: [Compacted::repaired] tells of it, and
+    /// [Check::damaged_indexes](crate::check::Check::damaged_indexes) counts it before. A file that lost data is refused, as a
+    /// read of it fails.
     /// With none of these nothing is written.
     ///
     /// A store made by [Store::memory](crate::Store::memory) and spilled ([Store::spill]) is compacted in the file it spilled to,
@@ -199,6 +205,7 @@ impl Store {
                 project_bytes: (done.bytes_before, done.bytes_after),
                 stream_bytes: 0,
                 left: Vec::new(),
+                repaired: Vec::new(),
                 unsure: Vec::new(),
             });
         }
@@ -232,6 +239,7 @@ impl Store {
             project_bytes: (done.bytes_before, done.bytes_after),
             stream_bytes: gone.bytes,
             left: gone.left,
+            repaired: done.repaired,
             unsure: done.unsure,
         })
     }

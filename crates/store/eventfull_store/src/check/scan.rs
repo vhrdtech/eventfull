@@ -15,6 +15,7 @@ use crate::check::shared::SharedDefinitions;
 use crate::describe::{is_entry_key, store_key};
 use crate::error::{Refused, StoreError, fs_err, io};
 use crate::files::StoreFiles;
+use crate::gaps::{Gaps, Structure};
 use crate::project::attachments::Parts;
 use crate::project::state::STATE_TRACK;
 use crate::read::is_state_block;
@@ -50,6 +51,10 @@ impl Found {
 #[derive(Debug, Clone)]
 pub(crate) struct Bad {
     pub what: String,
+    /// Whether it is of an index or a close, no data lost with it
+    pub is_spare: bool,
+    /// Whether it is of an index that readers do without
+    pub is_index: bool,
     /// How many entries were found before it
     pub after: usize,
 }
@@ -120,7 +125,7 @@ struct Walk {
 }
 
 /// Scan the project at `path` of `files`, opened to read alone: no lock is taken.
-pub(crate) fn scan(files: &dyn StoreFiles, path: &Path, told: &mut dyn FnMut(Step)) -> Result<Scan, StoreError> {
+pub(crate) fn scan(files: &dyn StoreFiles, path: &Path, structure: &Structure, told: &mut dyn FnMut(Step)) -> Result<Scan, StoreError> {
     let mut s = Scan::default();
     let mut w = Walk::default();
     let mut buf = Vec::new();
@@ -128,28 +133,37 @@ pub(crate) fn scan(files: &dyn StoreFiles, path: &Path, told: &mut dyn FnMut(Ste
     let len = |p: &PathBuf| files.stat(p).map_or(0, |s| s.len);
     let of = paths.iter().map(len).sum();
     let (mut read, mut say_at) = (0, 0);
-    for path in &paths {
+    for (i, path) in paths.iter().enumerate() {
         let file = files.reader(path).map_err(io("open a project file to check it", path))?;
         let mut blocks = FileBlocks::with_recovery(file, Recovery::Resync);
         // damage is a torn end until a good block comes after it
-        let mut bad = Vec::new();
+        let mut gaps = Gaps::default();
         while let Some(block) = blocks.next_block() {
             let block = match block {
                 Ok(b) => b,
                 Err(FileError::Io(e)) => return Err(io("read a project file to check it", path)(e)),
                 Err(e) => {
                     s.logged.gap();
-                    bad.push(Bad { what: e.to_string(), after: s.entries.len() });
+                    gaps.bad(e);
                     continue;
                 }
             };
-            s.damage.append(&mut bad);
+            let len = block.bytes().len() as u64;
+            if let Some(gap) = gaps.good(&block) {
+                let is_spare = structure.is_spare(i, &gap)?;
+                s.damage.push(Bad {
+                    what: gap.why.to_string(),
+                    is_spare,
+                    is_index: is_spare && structure.meets_index(i, &gap),
+                    after: s.entries.len(),
+                });
+            }
             if block.kind == BlockKind::PieceHead {
                 s.head(&block)?;
             }
             if let Some(chunk) = block.chunk() {
                 let head = chunk.head();
-                s.parts.add(head.track_id, head.first_item.get(), block.bytes().len() as u64);
+                s.parts.add(head.track_id, head.first_item.get(), len);
             }
             s.logged.chunk(&block, w.block);
             let (first, head) = (s.entries.len(), block.kind == BlockKind::PieceHead);
@@ -157,7 +171,12 @@ pub(crate) fn scan(files: &dyn StoreFiles, path: &Path, told: &mut dyn FnMut(Ste
             match block.kind {
                 BlockKind::Index => match IndexBlock::read(&block) {
                     Ok(ix) => s.index(&ix, &mut w),
-                    Err(e) => s.damage.push(Bad { what: e.to_string(), after: s.entries.len() }),
+                    Err(e) => s.damage.push(Bad {
+                        what: e.to_string(),
+                        is_spare: false,
+                        is_index: false,
+                        after: s.entries.len(),
+                    }),
                 },
                 k if k.holds_records() => {
                     let plain = block.decode(&mut buf).map_err(StoreError::Block)?;
@@ -224,7 +243,7 @@ impl Scan {
             };
             next.is_none() || place(b.after) != next
         };
-        self.damage.iter().filter(whole).collect()
+        self.damage.iter().filter(|b| !b.is_spare).filter(whole).collect()
     }
 
     fn head(&mut self, block: &Block<'_>) -> Result<(), StoreError> {

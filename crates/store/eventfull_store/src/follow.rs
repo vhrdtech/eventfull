@@ -885,7 +885,9 @@ impl ProjectFollower {
         if !self.look {
             return Ok(());
         }
-        let (changed, model) = self.project.read_lost(&self.path, seed.and_then(Seed::unchanged), self.reaches)?;
+        // a walk that stopped at damage knows nothing of what lies after it, which the file's index still lists
+        let is_short = self.reaches || !self.damage.is_empty();
+        let (changed, model) = self.project.read_lost(&self.path, seed.and_then(Seed::unchanged), is_short)?;
         self.look = false;
         self.reaches = false;
         self.looked_passed = self.passed;
@@ -1463,13 +1465,14 @@ fn stream_seed(through: &Arc<dyn StoreFiles>, path: &Path) -> Option<(FollowFrom
         return None;
     }
     let mut seed = Vec::new();
-    let mut damage = Vec::new();
+    let (mut damage, mut stretches) = (Vec::new(), Vec::new());
     let mut known = crate::read::known::KnownDefinitions::default();
     let mut records_at = None;
     let starts: Vec<u64> = t.pieces().iter().map(|p| p.start).take_while(|start| *start < at).collect();
     for (piece, start) in starts.into_iter().enumerate() {
-        let found = crate::read::piece_found(&mut t, (piece, 0), false, &crate::read::not_ahead, (&mut known, &mut damage)).ok()??;
-        if !damage.is_empty() {
+        let mut passed = crate::read::PassedOver { damage: &mut damage, stretches: &mut stretches };
+        let found = crate::read::piece_found(&mut t, (piece, 0), false, &crate::read::not_ahead, (&mut known, &mut passed)).ok()??;
+        if !stretches.is_empty() {
             return None;
         }
         let head = t.head(piece).ok()?.head.as_ref().map(|(h, _)| h.ident);

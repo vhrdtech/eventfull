@@ -1056,8 +1056,14 @@ impl ProjectInner {
             // before anything is written
             torn_piece::hold_definitions(&mux, &resumed, None, &*open.get(&newest_piece_file(path)?)?);
         }
-        let read = whole(read_entries(path, base, resolver.as_deref(), ReadFor::Writing, &open)?)?;
+        let mut read = whole(read_entries(path, base, resolver.as_deref(), ReadFor::Writing, &open)?)?;
         drop(held);
+        if resumed.lost_close.is_some()
+            && let Some(known) = read.as_mut().and_then(|r| r.known.as_mut())
+        {
+            // a reader finds the slots before a lost close by a scan, the mux doesn't: a cut would carry none of them
+            known.behind = true;
+        }
         let Some(read) = read else {
             // torn before its first entry was whole: the project was never made, its create is made now
             let mut project = Self::start(
@@ -1756,7 +1762,11 @@ impl ProjectInner {
     }
 
     /// [Self::cut] by `mux`, the project's writer.
-    fn cut_by(&self, mux: &TapeMux<RunTapes>, before: impl FnOnce(&TapeMux<RunTapes>) -> Result<(), StoreError>) -> Result<(), StoreError> {
+    pub(super) fn cut_by(
+        &self,
+        mux: &TapeMux<RunTapes>,
+        before: impl FnOnce(&TapeMux<RunTapes>) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
         let mut w = self.lock();
         before(mux)?;
         self.cut_locked(mux, &mut w, |_| Ok(()))?;
@@ -2408,7 +2418,8 @@ fn read_chain(
     }
     read.missed(state::applied_at_end(r)?);
     let mut lost = EntriesLost {
-        damage: r.damage(),
+        damage: r.data_damage(),
+        indexes: r.index_damage(),
         missing: read.missing,
         refused: read.refused,
         from_slots: false,
@@ -2699,6 +2710,23 @@ fn pieces_through(path: &Path, open: Arc<OpenFiles>) -> Result<crate::sources::P
     })
 }
 
+/// The pieces of the project at `path` of `files` and its indexes that don't read: every index is read whole, no data is.
+/// The source of each is its file's place among those held.
+pub(crate) fn structure_of(files: &Arc<dyn StoreFiles>, path: &Path) -> Result<crate::gaps::Structure, StoreError> {
+    let open = open_files_over(files);
+    let paths = if files.is_dir(path) {
+        files.pieces(path).map_err(crate::error::fs_err)?.into_iter().map(|f| f.path).collect()
+    } else {
+        vec![path.to_path_buf()]
+    };
+    let mut out = crate::gaps::Structure::default();
+    for (i, path) in paths.iter().enumerate() {
+        crate::read::structure_of(&*open.get(path)?, i, &mut out)?;
+    }
+    out.files = Some((open, paths));
+    Ok(out)
+}
+
 /// The label of the newest piece file in the project's folder at `dir`: the label in force, for the pieces a resume
 /// cuts next.
 fn last_label(dir: &Path) -> Result<Option<String>, StoreError> {
@@ -2832,6 +2860,10 @@ impl<E: std::error::Error + 'static> std::error::Error for CallMadeError<E> {
 pub struct EntriesLost {
     /// Blocks of the file that didn't read: the entries they held are lost.
     pub damage: Vec<crate::read::Damage>,
+    /// Indexes and closes of the file that didn't read, no data among them: a scan found what they listed, so nothing
+    /// is lost for them, and [Self::is_empty] counts them not. The project is damaged all the same, and a scan makes
+    /// its opens longer; a [compact](crate::Store::compact) writes the indexes again.
+    pub indexes: Vec<crate::read::Damage>,
     /// Places among the project's entries ([Entry::place](eventfull_core::Entry)) that no entry read has: calls made
     /// whose entries the file lacks, or that didn't read.
     pub missing: Vec<core::ops::Range<u64>>,
@@ -2893,6 +2925,7 @@ mod gather;
 mod held;
 mod history;
 pub mod hook;
+mod next_item;
 mod together;
 mod torn_piece;
 pub use compact::COMPACT_ADJUSTED;

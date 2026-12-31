@@ -404,6 +404,11 @@ impl ChunkList {
         Arc::make_mut(&mut self.dir).set_dropped(self.end_item, last_tick);
     }
 
+    /// Go on at item `end`, past items lost to damage after the last chunk.
+    pub(crate) fn pass_lost(&mut self, end: u64) {
+        self.end_item = self.end_item.max(end);
+    }
+
     /// The chunks, in order of sealing.
     pub fn iter(&self) -> impl Iterator<Item = &ChunkLoc> {
         self.segments.iter().flat_map(|s| s.iter()).map(|l| &l.loc)

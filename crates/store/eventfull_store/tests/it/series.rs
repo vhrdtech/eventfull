@@ -15,7 +15,7 @@ use ww_tape_summary::{SeriesStats, SeriesSummarySpec};
 use crate::common::{self, Written};
 
 /// Ticks of a 1 ns clock per sample at 48 kHz.
-fn period_48k() -> Ratio64 {
+pub fn period_48k() -> Ratio64 {
     Ratio64::new(62_500, 3).expect("positive")
 }
 

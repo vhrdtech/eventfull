@@ -65,6 +65,10 @@ pub struct Check {
     /// Places in the file with bytes that are no good block, where the entries around them show that none is missing:
     /// recorded data is damaged there
     pub damaged_data: u64,
+    /// Indexes and closes of the file that don't read, no data among them: an open finds by a scan what they listed, so
+    /// nothing is lost, but takes longer. The verdict is damaged and repairable: a [compact](crate::Store::compact) writes
+    /// them again
+    pub damaged_indexes: u64,
     /// Items that runs logged and no read shows, though their records are in the file: an eventfull before the fix of
     /// CORE-249 recovered the run. Nothing repairs it, and the verdict is not about it. A file without the log's records,
     /// after a trim say, tells nothing of them
@@ -101,8 +105,8 @@ pub struct Check {
 pub enum Verdict {
     /// The state holds every call the project ever took
     Whole,
-    /// The state lacks this many calls the file holds, or differs from what they make where none is lacking.
-    /// Repairable when the file still holds every entry
+    /// The state lacks this many calls the file holds, or differs from what they make where none is lacking, or an index
+    /// of the file doesn't read ([Check::damaged_indexes]). Repairable when the file still holds every entry
     Damaged { calls: u64, repairable: bool },
     /// Nothing lacking was found, but the file no longer holds or shows all it takes to say so
     Undecidable,
@@ -263,9 +267,14 @@ impl Check {
         self.lacks.iter().map(Lacks::calls).sum()
     }
 
+    /// Whether the state lacks calls or differs from what they make: a rewrite of the file would keep it so.
+    pub(crate) fn is_state_poorer(&self) -> bool {
+        self.calls_lacking() > 0 || !self.differs.is_empty()
+    }
+
     pub fn verdict(&self) -> Verdict {
         let calls = self.calls_lacking();
-        if calls > 0 || !self.differs.is_empty() {
+        if self.is_state_poorer() || self.damaged_indexes > 0 {
             Verdict::Damaged { calls, repairable: self.undecided.is_empty() }
         } else if self.undecided.is_empty() {
             Verdict::Whole
@@ -288,7 +297,7 @@ pub fn check(path: &Path, options: &StoreOptions) -> Result<Check, StoreError> {
 
 /// [check], telling how far it is.
 pub fn check_told(path: &Path, options: &StoreOptions, told: &mut dyn FnMut(Step)) -> Result<Check, StoreError> {
-    let mut scan = scan::scan(&*options.files, path, told)?;
+    let mut scan = scan::scan(&*options.files, path, &crate::project::structure_of(&options.files, path)?, told)?;
     let lost_items = std::mem::take(&mut scan.logged).into_lost();
     told(Step::Replay);
     let options = StoreOptions { missing_references: MissingReferences::Listed, ..options.clone() };
@@ -306,7 +315,7 @@ pub fn check_told(path: &Path, options: &StoreOptions, told: &mut dyn FnMut(Step
 /// [check] of the project at `path` that this process writes, against `state`, the one it holds, in place of the one
 /// an open would read. The project's writer is held and flushed, so the file holds what `state` was made of.
 pub(crate) fn check_open(path: &Path, state: ProjectModel, resolver: Option<&dyn Resolve>) -> Result<Check, StoreError> {
-    let mut scan = scan::scan(&FileSystem, path, &mut |_| {})?;
+    let mut scan = scan::scan(&FileSystem, path, &crate::project::structure_of(&FileSystem::shared(), path)?, &mut |_| {})?;
     let lost_items = std::mem::take(&mut scan.logged).into_lost();
     let mut check = compare(&scan, resolver, || Ok(Some(state)), Vec::new)?;
     check.lost_items = lost_items;
@@ -372,7 +381,8 @@ fn compare(
         since_piece: since_piece(scan),
         runs: scan.entries.iter().filter(|e| matches!(e.entry.call, CallOwned::Began(_))).count() as u64,
         runs_when_opened: opened.as_ref().map_or(0, |m| m.state.runs.len() as u64),
-        damaged_data: (scan.damage.len() - damaged.len()) as u64,
+        damaged_data: (scan.damage.iter().filter(|b| !b.is_index).count() - damaged.len()) as u64,
+        damaged_indexes: scan.damage.iter().filter(|b| b.is_index).count() as u64,
         lost_items: Vec::new(),
         unnamed_bytes: scan.parts.unnamed_bytes(replay.model.state.blobs.values()),
         clocks_redefined: scan.shared.redefined(),

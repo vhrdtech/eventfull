@@ -24,7 +24,7 @@ use crate::error::StoreError;
 use crate::livelog::Stepped;
 use crate::project::Start;
 use crate::read::known::KnownDefinitions;
-use crate::read::{KeptPiece, PieceFound, chunk_list, kept_pieces, opened_blocks, piece_found, piece_owner, read_err};
+use crate::read::{KeptPiece, PassedOver, PieceFound, chunk_list, kept_pieces, opened_blocks, piece_found, piece_owner, read_err};
 use crate::sources::{PieceFile, PieceSources};
 
 /// One open file as the source of a reader.
@@ -137,13 +137,14 @@ impl ProjectIndex {
         if !t.pieces().iter().take(last).all(is_closed) {
             return Ok(None);
         }
-        let (mut known, mut damage) = (KnownDefinitions::default(), Vec::new());
+        let (mut known, mut damage, mut stretches) = (KnownDefinitions::default(), Vec::new(), Vec::new());
+        let mut passed = PassedOver { damage: &mut damage, stretches: &mut stretches };
         let ahead = |info: &PieceInfo, entries: &[IndexEntry]| src.read_ahead(opened_blocks(info, entries, crate::read::CopiesRead::All));
         // the newest first: it holds the definitions the others name
-        let Some(newest) = piece_found(&mut t, (last, 0), true, &ahead, (&mut known, &mut damage))? else {
+        let Some(newest) = piece_found(&mut t, (last, 0), true, &ahead, (&mut known, &mut passed))? else {
             return Ok(None);
         };
-        if !damage.is_empty() {
+        if !damage.is_empty() || !stretches.is_empty() {
             return Ok(None);
         }
         let mut found = Vec::with_capacity(last + 1);
@@ -151,6 +152,10 @@ impl ProjectIndex {
             let Some(f) = older_piece(&t, piece, &mut known)? else {
                 return Ok(None);
             };
+            // an index a scan stood in for: the whole index tells of it
+            if !t.lost_stretches(piece).map_err(read_err)?.is_empty() {
+                return Ok(None);
+            }
             found.push(f);
         }
         found.push(newest);
@@ -173,6 +178,7 @@ impl ProjectIndex {
             infos,
             len: t.len(),
             damage,
+            stretches,
             pieces,
             in_order: true,
             from: WalkStart::Read(start_of(&t).map_err(read_err)?.map(Box::new)),

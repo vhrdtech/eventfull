@@ -41,6 +41,8 @@ pub(crate) fn report(path: &Path, check: &Check, all: bool, paint: Paint) -> Str
         Verdict::Damaged { calls, repairable } => {
             let what = if calls > 0 {
                 format!("the state lacks {}", count(calls, "call"))
+            } else if check.differs.is_empty() {
+                "the state holds every call, but an index of the file does not read".to_owned()
             } else {
                 "the state lacks no call but is not what the calls make".to_owned()
             };
@@ -54,7 +56,7 @@ pub(crate) fn report(path: &Path, check: &Check, all: bool, paint: Paint) -> Str
         Verdict::Undecidable => format!("{}: nothing lacking was found, but not all can be known", paint.warn("can't be told")),
     };
     out.line(format_args!("{}  {verdict}", path.display()));
-    if matches!(check.verdict(), Verdict::Damaged { .. }) {
+    if check.calls_lacking() > 0 || !check.differs.is_empty() {
         out.line(
             "  a compact, a self-contain and a transfer of it are refused, so that no data is lost; so is a trim when calls are lacking",
         );
@@ -122,6 +124,13 @@ fn notes(out: &mut Text, check: &Check, all: bool, paint: Paint) {
              with a newer one",
             paint.warn("careful:"),
             count(check.unlisted, "call")
+        ));
+    }
+    if check.damaged_indexes > 0 {
+        out.line(format_args!(
+            "  {} the file's index is damaged in {}; no data is lost there, and a compact writes it again",
+            paint.warn("careful:"),
+            count(check.damaged_indexes, "place")
         ));
     }
     if check.damaged_data > 0 {

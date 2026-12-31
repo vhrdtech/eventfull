@@ -121,6 +121,7 @@ pub(super) struct Saved {
     counts: Counts,
     log: crate::livelog::LogReader,
     damage_len: usize,
+    stretches_len: usize,
     /// Whether the chain had state records not known at all
     unknown: bool,
 }
@@ -184,6 +185,7 @@ impl<P: PieceSources> ChainReader<P> {
             entries: &mut self.entry_order,
             log: &mut self.log,
             damage: &mut self.damage,
+            stretches: &mut self.stretches,
             puts: (&mut self.puts, i),
             known: &self.definitions,
         };
@@ -383,6 +385,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             counts: self.record_counts(),
             log: self.log.clone(),
             damage_len: self.damage.len(),
+            stretches_len: self.stretches.len(),
             unknown: self.puts.unknown,
         }
     }
@@ -436,6 +439,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         self.records_changed();
         self.log = saved.log;
         self.damage.truncate(saved.damage_len);
+        self.stretches.truncate(saved.stretches_len);
     }
 
     /// Read what was added since the last refresh into `added` and the reader's records, definitions and pieces;
@@ -703,6 +707,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         // a piece found before whose head was not whole yet is not in the chain: it counts as new
         let from = self.pieces.iter().filter(|p| p.source == source).map(|p| p.piece + 1).max().unwrap_or(0);
         let mut found = Vec::new();
+        let mut passed = super::PassedOver { damage: &mut self.damage, stretches: &mut self.stretches };
         if t.pieces().len() > from {
             // only the new pieces' indexes are read: those before were taken
             for piece in from..t.pieces().len() {
@@ -711,7 +716,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
                     (piece, source),
                     true,
                     &super::not_ahead,
-                    (&mut self.known, &mut self.damage),
+                    (&mut self.known, &mut passed),
                 )?);
             }
         }
@@ -725,7 +730,10 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             *l = t.len();
         }
         let walked = match walked {
-            Some(piece) => super::piece_found(&mut t, (piece, source), true, &super::not_ahead, (&mut self.known, &mut self.damage))?,
+            Some(piece) => {
+                let mut passed = super::PassedOver { damage: &mut self.damage, stretches: &mut self.stretches };
+                super::piece_found(&mut t, (piece, source), true, &super::not_ahead, (&mut self.known, &mut passed))?
+            }
             None => None,
         };
         let again = if found.is_empty() {
@@ -858,6 +866,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         }
         self.unread.retain(|(s, _)| *s >= first);
         self.damage.retain(|d| d.source >= first);
+        self.stretches.retain(|s| s.at.source >= first);
         self.attributed.retain(|(s, _)| *s >= first);
         self.drop_records(piece, tracks);
         // each track's chunks are in chain order: those of the dropped pieces come first

@@ -23,6 +23,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         }
         let marks = self.marks();
         let bad_pages = self.bad_pages.held("no panic holds the pages found bad").clone();
+        let late_indexes = self.late_indexes.held("no panic holds the damage found late").clone();
         let late_damage = self.late_damage.held("no panic holds the damage found late").clone();
         Some(Self {
             sources: self.sources.clone(),
@@ -39,6 +40,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             shared_pages: self.shared_pages.clone(),
             range_scratch: Mutex::new(marks.lock("run.range_scratch"), chunk_list::RangeScratch::default()),
             late_damage: Mutex::new(marks.lock("run.late_damage"), late_damage),
+            late_indexes: Mutex::new(marks.lock("run.late_indexes"), late_indexes),
             twice: self.twice.clone(),
             bad_pages: Mutex::new(marks.lock("run.bad_pages"), bad_pages),
             records: self.records.clone(),
@@ -49,6 +51,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             known: self.known.clone(),
             log: self.log.clone(),
             damage: self.damage.clone(),
+            stretches: self.stretches.clone(),
             attributed: self.attributed.clone(),
             named_end: self.named_end.clone(),
             unread: Vec::new(),
