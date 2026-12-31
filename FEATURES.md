@@ -1582,6 +1582,7 @@ checked against the code on 3 Dec 2026.
   - The blocks after a read are asked for only when it goes on where the last one ended: an opening reads the head of a file
     without the 8 MiB behind it. Inside `ReadView::read` a missing byte is `StoreError::Link` while the link is down.
   - An attachment's part that is away is not called damaged, and the same `BlobReader` gives it once it came.
+  - Measured by the bench `remote-look`: bytes, requests and round trips of each step of a look at 1 GiB, eight tracks.
 - ✅ **CORE-248 open-from-a-few-blocks**
   - A project in one file opens from its newest piece where that carries the whole state with every run closed: the
     entries, live logs and definitions of the pieces before are not read. Of those, an opening reads the index alone.

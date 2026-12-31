@@ -2,11 +2,17 @@
 //!
 //! It writes a project of 1 GiB (`MIB=`) into SCRATCH and deletes it after: one hour of four series, three events tracks and
 //! a packet track, an eighth of the bytes each. The project is then read as one of another PC, through `RemoteStoreFiles`, a
-//! new block cache and a link that answers each request after `LATENCY_MS=` (default 20). The steps go on in one store:
+//! new block cache and a link that answers each request after `LATENCY_MS=` (default 20) and takes
+//! `RANGES=` ranges in one (default 1024; 1 is a link that knows single ranges alone). The project is closed, as an app leaves
+//! it; with `WRITING=1` it is only flushed, as one somebody still writes. `REFINE_KIB=` is what a view may fetch to make its
+//! coarse blocks exact (default 4096; 0 measures the pictures alone). The steps go on in one store:
 //!
 //! - `open`: the project, its run and its tracks.
-//! - `whole length`: the timeline widget over all eight tracks, frame by frame, until no lane lacks bytes.
-//! - `zoom`: eight windows from a tenth of the recording to a fifth of a second, each until no lane lacks bytes.
+//! - `whole length`: the timeline widget over all eight tracks, frame by frame, until no lane lacks bytes: the first picture.
+//! - `exact`: the same view until the times its coarse blocks lack came, as far as the view's budget goes.
+//! - `zoom`: eight windows from a tenth of the recording to a fifth of a second, each until no lane lacks bytes and none is
+//!   being made exact.
+//! - `pan`: eight windows of a hundredth of the recording, each half a window on, as `zoom`.
 //! - `play packets`: a seek into the packet track and 60 s of packets in order.
 //! - `copy`: the packet track's file read from its first byte to its last.
 //!
@@ -28,9 +34,12 @@ use eventfull_remote_store::RemoteStoreFiles;
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{Aborted, CloseAs, Follow, RunOptions, SeriesChain, Store, StoreFiles as _, StoreOptions};
 use eventfull_time::{FloatSecs, Tick, TickSpan};
+use eventfull_timeline::widget::TimelineOptions;
 use exact_units::{Bytes, Ratio64};
 use ww_tape::{Codec, Element, ElementDesc, Ends, EventsDef, SampleShape, TrackKindOwned};
-use ww_tape_remote::{BlockCache, ChangeMark, Generation, ListedFile, Listing, RemoteOptions, Transport, TransportError};
+use ww_tape_remote::{
+    BlockCache, ChangeMark, Generation, ListedFile, Listing, RANGES_MAX, RemoteOptions, Transport, TransportError, check_ranges,
+};
 
 use crate::series_ingest::{noise_i16, record};
 use crate::widget::Host;
@@ -53,15 +62,15 @@ const ZOOMS: [(f64, f64); 8] = [
     (0.4, 0.1),
     (0.43, 0.01),
     (0.434, 1e-3),
-    (0.4342, 5e-5),
+    (0.4352, 5e-5),
     (0.8, 0.1),
     (0.85, 0.01),
     (0.853, 1e-3),
     (0.8533, 5e-5),
 ];
 /// The packets played: from this second on, for this long.
-const PLAY_FROM_S: i64 = 2_000;
-const PLAY_S: i64 = 60;
+const PLAY_FROM: Duration = Duration::from_secs(2_000);
+const PLAY: Duration = Duration::from_mins(1);
 /// Where the project is shown.
 const SHOWN: &str = "/other-pc";
 const PROJECT: &str = "project.wwp";
@@ -85,6 +94,8 @@ struct Carried {
 struct Link {
     folder: PathBuf,
     latency: Duration,
+    /// The most ranges it takes in one request
+    ranges_max: usize,
     carried: Arc<Mutex<Carried>>,
 }
 
@@ -94,26 +105,27 @@ impl Link {
     }
 
     /// Answer one request of `ranges` of the file `name`.
-    fn answer(&self, name: &str, ranges: &[Range<u64>], out: &mut Vec<u8>) -> std::io::Result<()> {
+    fn answer(&self, name: &str, ranges: &[Range<u64>], out: &mut Vec<Vec<u8>>) -> std::io::Result<()> {
         let trip = {
             let mut c = self.carried();
             c.open += 1;
             c.trips + 1
         };
         std::thread::sleep(self.latency);
-        let before = out.len();
         let read = std::fs::File::open(self.folder.join(name)).and_then(|file| {
+            check_ranges(ranges, file.metadata()?.len()).map_err(std::io::Error::other)?;
             ranges.iter().try_for_each(|r| {
-                let at = out.len();
-                out.resize(at + usize::try_from(r.end - r.start).map_err(std::io::Error::other)?, 0);
-                file.read_exact_at(&mut out[at..], r.start)
+                let mut bytes = vec![0; usize::try_from(r.end - r.start).map_err(std::io::Error::other)?];
+                file.read_exact_at(&mut bytes, r.start)?;
+                out.push(bytes);
+                Ok(())
             })
         });
         let mut c = self.carried();
         c.open -= 1;
         c.requests += 1;
         c.ranges += ranges.len() as u64;
-        c.bytes += (out.len() - before) as u64;
+        c.bytes += out.iter().map(|b| b.len() as u64).sum::<u64>();
         c.trips = c.trips.max(trip);
         read
     }
@@ -159,7 +171,18 @@ impl Transport for Link {
     }
 
     fn fetch(&self, name: &str, _: &Generation, range: Range<u64>, out: &mut Vec<u8>) -> Result<(), TransportError> {
-        self.answer(name, std::slice::from_ref(&range), out).map_err(TransportError::refused)
+        let mut answer = Vec::new();
+        self.answer(name, std::slice::from_ref(&range), &mut answer).map_err(TransportError::refused)?;
+        out.extend(answer.into_iter().flatten());
+        Ok(())
+    }
+
+    fn ranges_max(&self) -> usize {
+        self.ranges_max
+    }
+
+    fn fetch_ranges(&self, name: &str, _: &Generation, ranges: &[Range<u64>], out: &mut Vec<Vec<u8>>) -> Result<(), TransportError> {
+        self.answer(name, ranges, out).map_err(TransportError::refused)
     }
 }
 
@@ -180,8 +203,8 @@ fn packet_defs() -> PacketTrackDefs {
     })
 }
 
-/// Write `bytes` of recording into a project in `folder`.
-fn write(folder: &Path, bytes: u64) -> Res<Made> {
+/// Write `bytes` of recording into a project in `folder`, closed or only flushed.
+fn write(folder: &Path, bytes: u64, closed: bool) -> Res<Made> {
     let each = bytes / TRACKS;
     let store = Store::open(&folder.join(PROJECT), StoreOptions::deterministic())?;
     let mut w = store.begin_run(&record(1), RunOptions::deterministic())?;
@@ -221,11 +244,11 @@ fn write(folder: &Path, bytes: u64) -> Res<Made> {
         let mut x = 0x2545_f491_4f6c_dd1d_u64 + u64::from(n);
         for i in 0..events {
             // as good as random: no codec makes the file shorter
-            for word in payload.chunks_exact_mut(8) {
+            for word in payload.as_chunks_mut::<8>().0 {
                 x ^= x << 13;
                 x ^= x >> 7;
                 x ^= x << 17;
-                word.copy_from_slice(&x.to_le_bytes());
+                *word = x.to_le_bytes();
             }
             h.push(Tick(i * step), Tick(i * step), 0, &payload)?;
         }
@@ -250,7 +273,11 @@ fn write(folder: &Path, bytes: u64) -> Res<Made> {
     tracks.push(defs.packets_id());
     tracks.extend(defs.keys_id());
     store.put(run, &tracks, None, Aborted::Refuse)?;
-    store.project().flush()?;
+    if closed {
+        store.close()?;
+    } else {
+        store.project().flush()?;
+    }
     Ok(Made {
         run,
         packets: TrackIds { packets: defs.packets_id(), keys: defs.keys_id() },
@@ -263,7 +290,7 @@ fn complete(host: &mut Host, store: &Store) -> Res<()> {
     let since = Instant::now();
     loop {
         host.frame()?;
-        if host.timeline().settled() && host.timeline().missed().is_none() {
+        if host.timeline().settled() && host.timeline().missed().is_none() && !host.timeline().refining() {
             let lanes = host.timeline().lane_times().len() as u64;
             if lanes < TRACKS || host.shapes() == 0 {
                 return Err(format!("{lanes} lanes of {TRACKS} tracks, {} shapes: nothing was looked at", host.shapes()).into());
@@ -273,10 +300,24 @@ fn complete(host: &mut Host, store: &Store) -> Res<()> {
         if since.elapsed() > WAIT {
             return Err("the lanes were not complete in time".into());
         }
-        if host.timeline().missed().is_some() {
+        if host.timeline().missed().is_some() || host.timeline().refining() {
             told.wait(Duration::from_millis(5));
         }
     }
+}
+
+/// The windows of the pan: where each starts and how long it is, as parts of the recording.
+fn pans() -> impl Iterator<Item = (f64, f64)> {
+    (0..8).map(|k| (0.6 + 0.005 * f64::from(k), 0.01))
+}
+
+/// The windows `views` one after another, each complete before the next.
+fn look_at(host: &mut Host, store: &Store, views: impl IntoIterator<Item = (f64, f64)>) -> Res<()> {
+    for (from, len) in views {
+        host.zoom(FloatSecs::of(from * SPAN.as_secs_f64()), FloatSecs::of(len * SPAN.as_secs_f64()))?;
+        complete(host, store)?;
+    }
+    Ok(())
 }
 
 /// An environment variable's number, else `default`.
@@ -291,16 +332,25 @@ pub(crate) fn run(scratch: &str) -> Res<()> {
     let folder = dir.path().join("project");
     std::fs::create_dir(&folder)?;
     let since = Instant::now();
-    let made = write(&folder, bytes)?;
-    let link = Link { folder: folder.clone(), latency, carried: Arc::default() };
+    let closed = number("WRITING", 0)? == 0;
+    let made = write(&folder, bytes, closed)?;
+    let ranges_max = usize::try_from(number("RANGES", RANGES_MAX as u64)?)?;
+    let link = Link {
+        folder: folder.clone(),
+        latency,
+        ranges_max,
+        carried: Arc::default(),
+    };
     let listed = link.list()?;
     println!(
-        "== remote-look: {} tracks, {:.0} MB in {} files (written in {:.1} s), a link of {} ms",
+        "== remote-look: {} tracks, {:.0} MB in {} files (written in {:.1} s), {}, a link of {} ms and {} ranges a request",
         TRACKS,
         listed.files.iter().map(|f| f.len).sum::<u64>() as f64 / 1e6,
         listed.files.len(),
         since.elapsed().as_secs_f64(),
-        latency.as_millis()
+        if closed { "closed" } else { "still written" },
+        latency.as_millis(),
+        ranges_max
     );
     println!("{:<14} {:>10} {:>9} {:>8} {:>12} {:>9}", "step", "MB", "requests", "ranges", "round trips", "ms");
     let mut since = Instant::now();
@@ -318,26 +368,49 @@ pub(crate) fn run(scratch: &str) -> Res<()> {
         since = Instant::now();
     };
 
-    let cache = BlockCache::open(&dir.path().join("cache"), Bytes::new(4 << 30))?;
-    let files = RemoteStoreFiles::open(link.clone(), &cache, RemoteOptions::default(), Path::new(SHOWN), WAIT)?;
-    let options = StoreOptions { files: files.clone(), ..StoreOptions::deterministic() };
-    let store = Arc::new(Store::open_read(&Path::new(SHOWN).join(PROJECT), options, Follow::OnRefresh)?);
+    let open = |cache: &str| -> Res<(Arc<RemoteStoreFiles>, Arc<Store>)> {
+        let cache = BlockCache::open(&dir.path().join(cache), Bytes::new(4 << 30))?;
+        let files = RemoteStoreFiles::open(link.clone(), &cache, RemoteOptions::default(), Path::new(SHOWN), WAIT)?;
+        let options = StoreOptions { files: files.clone(), ..StoreOptions::deterministic() };
+        let store = Store::open_read(&Path::new(SHOWN).join(PROJECT), options, Follow::OnRefresh)?;
+        Ok((files, Arc::new(store)))
+    };
+    let (_files, store) = open("cache")?;
     step("open");
 
     let whole = TickSpan::new(Tick(0), Tick(SPAN_TICKS)).ok_or("a span")?;
-    let mut host = Host::new(&store, whole, vec2(1600.0, 1200.0))?;
-    complete(&mut host, &store)?;
+    let size = vec2(1600.0, 1200.0);
+    let options = |refine_bytes: u64| TimelineOptions { refine_bytes, ..TimelineOptions::default() };
+    let refine = number("REFINE_KIB", 4096)? << 10;
+    complete(&mut Host::with_options((&store, options(0)), whole, size)?, &store)?;
     step("whole length");
+    let mut host = Host::with_options((&store, options(refine)), whole, size)?;
+    complete(&mut host, &store)?;
+    step("exact");
 
-    for (from, len) in ZOOMS {
-        host.zoom(FloatSecs::of(from * SPAN.as_secs_f64()), FloatSecs::of(len * SPAN.as_secs_f64()))?;
-        complete(&mut host, &store)?;
-    }
+    look_at(&mut host, &store, ZOOMS)?;
+    step("zoom after it");
+
+    // each of these with a cache of its own, open already: what was read before tells nothing of what it costs
+    let (_files, store) = open("cache of the zoom")?;
+    step("open again");
+    #[expect(clippy::cast_possible_truncation, reason = "ticks of a window inside the recording")]
+    let tick = |part: f64| Tick((part * SPAN_TICKS as f64) as i64);
+    let span = |(from, len): (f64, f64)| TickSpan::new(tick(from), tick(from + len)).ok_or("a span");
+    look_at(&mut Host::with_options((&store, options(refine)), span(ZOOMS[0])?, size)?, &store, ZOOMS)?;
     step("zoom");
 
-    let mut source = TapePackets::open(Arc::clone(&store), made.run, &[made.packets])?;
-    source.seek(Tick(PLAY_FROM_S * 1_000_000_000)).map_err(|e| -> Failed { e })?;
-    for _ in 0..PLAY_S * i64::from(FPS) {
+    let (_files, store) = open("cache of the pan")?;
+    step("open again");
+    let first = pans().next().ok_or("a window")?;
+    look_at(&mut Host::with_options((&store, options(refine)), span(first)?, size)?, &store, pans())?;
+    step("pan");
+
+    let (_files, store) = open("cache of the packets")?;
+    step("open again");
+    let mut source = TapePackets::open(store, made.run, &[made.packets])?;
+    source.seek(Tick(i64::try_from(PLAY_FROM.as_nanos())?)).map_err(|e| -> Failed { e })?;
+    for _ in 0..PLAY.as_secs() * u64::from(FPS) {
         if matches!(source.next().map_err(|e| -> Failed { e })?, Next::End) {
             return Err("the packets ended early".into());
         }
@@ -345,6 +418,8 @@ pub(crate) fn run(scratch: &str) -> Res<()> {
     drop(source);
     step("play packets");
 
+    let (files, _store) = open("cache of the copy")?;
+    step("open again");
     let project = Path::new(SHOWN).join(PROJECT);
     let path = eventfull_store::layout::stream_file(&eventfull_store::layout::files_dir(&project), made.run, made.packets.packets);
     let mut reader = files.reader(&path)?;

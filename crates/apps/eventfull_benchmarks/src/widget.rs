@@ -23,7 +23,7 @@ use eventfull_store::Store;
 use eventfull_time::{FloatSecs, Tick, TickSpan};
 use eventfull_timeline::surface::{Body, Surface, SurfaceProvider};
 use eventfull_timeline::theme::{Mode, Theme};
-use eventfull_timeline::widget::{Frame, Timeline};
+use eventfull_timeline::widget::{Frame, Timeline, TimelineOptions};
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::{LayoutOwned, Orientation, ViewState, Viewport, Window};
 
@@ -140,12 +140,17 @@ impl std::fmt::Display for FirstBuild {
 impl Host {
     /// A timeline over `store` in a window of `size` points, its view on `span`.
     pub(crate) fn new(store: &Arc<Store>, span: TickSpan, size: Vec2) -> Res<Self> {
+        Self::with_options((store, TimelineOptions::default()), span, size)
+    }
+
+    /// [Self::new], the timeline run with `options`.
+    pub(crate) fn with_options((store, options): (&Arc<Store>, TimelineOptions), span: TickSpan, size: Vec2) -> Res<Self> {
         let ctx = egui::Context::default();
         // fonts bound before the layout measures its first label
         crate::painting::bind_fonts(&ctx, |_| {}, |_| ())?;
         let clock = eventfull_samples::ns_clock()?;
         let view = ViewState::new(clock.clone(), Window::of_ticks(&clock, span)?)?;
-        let timeline = Timeline::new(Arc::clone(store), &ctx, &view);
+        let timeline = Timeline::with_options(Arc::clone(store), &ctx, &view, options);
         Ok(Self {
             ctx,
             timeline,
@@ -177,7 +182,7 @@ impl Host {
         let start = Instant::now();
         let Self { ctx, timeline, view, layout, lanes, theme, size, run, .. } = self;
         let mut failed = None;
-        let out = ctx.run_ui(input, |ui| {
+        let mut out = ctx.run_ui(input, |ui| {
             let frame = Frame {
                 title: "bench",
                 clock_name: "host · 1 ns",
@@ -190,6 +195,8 @@ impl Host {
                 failed = Some(e);
             }
         });
+        // nothing is uploaded here: textures left unapplied would panic
+        out.textures_delta.clear();
         let shapes = ctx.tessellate(out.shapes, out.pixels_per_point);
         std::hint::black_box(shapes);
         if let Some(e) = failed {
