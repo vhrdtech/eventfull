@@ -5,7 +5,8 @@ use eventfull_core::{Burst, ItemRef, RunId, TrackId};
 use eventfull_samples::ns_clock;
 use eventfull_samples::store::SampleStore;
 use eventfull_time::{Tick, TickSpan};
-use eventfull_view::decode::{CELLS_MAX, CellValue, Cells, Decoders};
+use eventfull_view::decode::{CELLS_MAX, CellValue, Cells, Decoders, RunAt};
+use eventfull_view::histogram::{Quantity, TrackValues};
 use eventfull_view::table::{Column, EventTable, EventTableBuilder, Sort, TableError, read_table};
 use exact_units::Fixed;
 
@@ -276,4 +277,34 @@ fn an_items_cells_past_the_most_are_counted_as_left_out() {
         many.int(&format!("f{k}"), 1);
     }
     assert_eq!(table_of(&[many]).fields_dropped(), 3);
+}
+
+/// A late item has its row where its time puts it, under the run and the number it has, and the histogram of the gaps
+/// between items counts it.
+#[test]
+fn a_late_item_has_its_row_and_its_value() {
+    let s = SampleStore::new(7).expect("a store");
+    let clock = ns_clock().expect("a clock");
+    let mut live = s.live("bus.live").expect("a live run");
+    live.push(150).expect("pushed");
+    live.push_at(Tick(5 * MS / 2)).expect("a late item");
+    let (run, track) = (live.run(), live.track);
+    live.close().expect("closed");
+    let t = read_table(&s.store, run, track, &Decoders::default(), &clock).expect("the table");
+    assert_eq!((t.len(), t.events(), t.late_left()), (151, 151, None));
+    let late = t.row(3).expect("a row");
+    assert_eq!((late.item.ordinal, late.span.start()), (0, Tick(5 * MS / 2)));
+    assert_ne!(late.item.run, run, "of the backfill run");
+    assert_eq!(t.row(4).expect("a row").item, ItemRef { run, track, ordinal: 3 });
+
+    let described = s.store.described(run).expect("described");
+    let joined = s.store.read_joined(run).expect("read");
+    let def = described.track_by_id(track).expect("its track");
+    let decoder = Decoders::default().for_run_def(def, RunAt::new(run, joined.run()));
+    let mut gaps = TrackValues::new((run, track), Quantity::Gap, decoder, &clock);
+    let reads = joined.events(track).expect("reads");
+    while !gaps.catch_up(&reads, 6).expect("read") {}
+    let values = gaps.distribution().values();
+    let halves = values.iter().filter(|gap| **gap < 0.0009).count();
+    assert_eq!((values.len(), halves), (150, 2), "the late item halves a gap");
 }

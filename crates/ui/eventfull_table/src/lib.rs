@@ -254,7 +254,8 @@ fn compact(ui: &mut Ui) {
     }
 }
 
-/// The count of rows above the table, and what it leaves out: events past [ROWS_MAX], fields past the most columns.
+/// The count of rows above the table, and what it leaves out: events past [ROWS_MAX], fields past the most columns, late
+/// items that are not joined.
 fn summary(ui: &mut Ui, table: &EventTable) {
     let rows = table.len();
     let events = table.events();
@@ -264,9 +265,12 @@ fn summary(ui: &mut Ui, table: &EventTable) {
     } else {
         format!("{rows} events of {label}")
     };
-    let text = match table.fields_dropped() {
+    let mut text = match table.fields_dropped() {
         0 => shown,
         n => format!("{shown}; {n} fields past the most columns left out"),
     };
+    if let Some(left) = table.late_left() {
+        text = format!("{text}; {left}");
+    }
     ui.weak(text);
 }

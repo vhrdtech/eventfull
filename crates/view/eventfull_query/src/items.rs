@@ -171,7 +171,7 @@ pub(crate) fn first_tick(view: &View<'_>, chosen: &Chosen) -> Option<eventfull_t
         (View::Project(p), None) => {
             return p.timeline.track(chosen.id).ok()?.extent().map(eventfull_time::TickSpan::start);
         }
-        (View::Project(p), Some(run)) => p.holds(run, chosen.id),
+        (View::Project(p), Some(run)) => p.holds_joined(run, chosen.id),
         (View::Tape(t), _) => holds(&t.chain, chosen.id, &chosen.def),
     };
     held?.ticks.map(|t| eventfull_time::Tick(t.0))

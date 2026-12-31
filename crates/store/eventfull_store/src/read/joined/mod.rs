@@ -67,6 +67,20 @@ impl JoinedRun {
         &self.held
     }
 
+    /// The run's id.
+    pub fn id(&self) -> RunId {
+        self.run
+    }
+
+    /// The late items of events track `track`: [Store::late].
+    ///
+    /// # Errors
+    ///
+    /// As [Store::late].
+    pub fn late(&self, track: TrackId, read: LateRead) -> Result<Option<Arc<Late>>, StoreError> {
+        self.store.late(self.run, track, read)
+    }
+
     /// Reads of events track `track` with its late items, all of them read now.
     ///
     /// # Errors

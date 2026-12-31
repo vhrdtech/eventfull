@@ -54,9 +54,9 @@ impl From<StoreError> for TableError {
 /// The table of events track `track` of run `run`, its ticks on `clock`, each item's fields as its decoder in
 /// `decoders` gives them ([Decoder::cells](crate::decode::Decoder::cells)), in time order.
 ///
-/// It reads the items the run holds and the late ones of its backfill runs in their place, every one once, up to [ROWS_MAX]; later ones and those dropped from the front of
-/// a growing run are counted in [EventTable::events]. A track that counts another clock is refused: its ticks would
-/// not be the view's.
+/// It reads the items the run holds and the late ones of its backfill runs in their place, every one once, up to
+/// [ROWS_MAX]; later ones and those dropped from the front of a growing run are counted in [EventTable::events]. A track
+/// that counts another clock is refused: its ticks would not be the view's.
 pub fn read_table(store: &Store, run: RunId, track: TrackId, decoders: &Decoders, clock: &Clock) -> Result<EventTable, TableError> {
     let described = store.described(run)?;
     let def = described.track_by_id(track).ok_or(TableError::NotEvents(track))?;

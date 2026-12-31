@@ -154,7 +154,8 @@ impl EventsProducer for Producer {
             0
         } else {
             let room = items_max.saturating_sub(self.next - from).max(1);
-            self.late.take(&self.run, reads, room, |item| self.out.write(&item))?
+            let late = self.late.late(&self.run)?;
+            self.late.take(late, reads, room, |_, item| self.out.write(&item))?
         };
         Ok(Progress { sealed: sealed.saturating_add(left), read: self.next })
     }

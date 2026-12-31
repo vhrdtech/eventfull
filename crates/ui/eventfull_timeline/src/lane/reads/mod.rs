@@ -1998,6 +1998,19 @@ mod tests {
         }
     }
 
+    /// The figures of an events track count its late items and reach to them.
+    #[test]
+    fn an_events_tracks_figures_count_its_late_items() {
+        let s = SampleStore::new(9).expect("sample store");
+        let mut live = s.live("bus.live").expect("a live run");
+        live.push_at(Tick(5_000_000)).expect("pushed");
+        live.push(9).expect("pushed");
+        live.push_at(Tick(1_000_000)).expect("a late item");
+        let figures = grid_figures(&s.store, live.track);
+        let [f] = figures.as_slice() else { panic!("one run: {figures:?}") };
+        assert_eq!((f.run, f.items, f.first), (live.run(), 11, Some(Tick(1_000_000))));
+    }
+
     /// A series has the chunks its run holds, sealed ones only while it is written (TL-349).
     #[test]
     fn a_series_figures_count_its_chunks() {

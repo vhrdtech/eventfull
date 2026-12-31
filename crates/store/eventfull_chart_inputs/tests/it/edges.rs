@@ -3,7 +3,7 @@
 use eventfull_chart_inputs::{Error, read_edges};
 use eventfull_core::{EventsDef, ItemsOwned};
 use eventfull_edges::{Direction, Edge, edge_type, events_def};
-use eventfull_store::{CloseAs, ReadMode, RunOptions, RunReader, Store, StoreOptions};
+use eventfull_store::{CloseAs, RunOptions, Store, StoreOptions};
 use eventfull_time::Tick;
 use exact_units::Fixed;
 use shrink_wrap::prelude::*;
@@ -47,15 +47,14 @@ fn a_jitter_under_a_tick_is_read_as_it_was_made() {
     drop(events);
     let id = run.id();
     run.close(CloseAs::Closed).expect("closed");
-    store.close().expect("store closed");
 
     let track = eventfull_store::describe::track_def_id(&def);
-    let reader = RunReader::open(&path, id, ReadMode::Prefix).expect("read");
-    let chain = reader.chain_of(track);
-    let all = read_edges(chain, track, (Direction::Both, None), &no_resolve).expect("edges");
+    let joined = store.read_joined(id).expect("read");
+    let all = read_edges(&joined, track, (Direction::Both, None), &no_resolve).expect("edges");
     assert_eq!((all.times.len(), all.left, all.unread), (200, 0, 0));
-    let falling = read_edges(chain, track, (Direction::Falling, None), &no_resolve).expect("edges");
-    assert_eq!(falling.ordinals, (0..100).map(|k| 2 * k + 1).collect::<Vec<u64>>());
+    let falling = read_edges(&joined, track, (Direction::Falling, None), &no_resolve).expect("edges");
+    let ordinals: Vec<u64> = falling.items.iter().map(|item| item.ordinal).collect();
+    assert_eq!(ordinals, (0..100).map(|k| 2 * k + 1).collect::<Vec<u64>>());
     for (edges, first, step) in [(&all, 0, 1), (&falling, 1, 2)] {
         for (k, time) in (0..).zip(&edges.times) {
             let want = (jittered(first + k * step) - jittered(first)) * 1e-6;
@@ -69,11 +68,11 @@ fn a_jitter_under_a_tick_is_read_as_it_was_made() {
 fn the_starts_of_any_events_are_edges_without_a_direction() {
     let items = [5, 9, 20].map(|at| ([at, at], vec![("n", number(1))])).to_vec();
     let made = Made::new(Ends::Instants, &[items]);
-    let reader = made.reader();
+    let joined = made.joined();
     let track = made.tracks[0];
-    let edges = read_edges(reader.chain_of(track), track, (Direction::Both, None), &no_resolve).expect("edges");
+    let edges = read_edges(&joined, track, (Direction::Both, None), &no_resolve).expect("edges");
     assert_eq!((edges.origin, edges.times[0]), (Tick(5), 0.0));
     near(edges.times[2], 15e-6);
-    let refused = read_edges(reader.chain_of(track), track, (Direction::Rising, None), &no_resolve);
+    let refused = read_edges(&joined, track, (Direction::Rising, None), &no_resolve);
     assert!(matches!(refused, Err(Error::NoDirection)));
 }

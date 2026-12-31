@@ -39,6 +39,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** event and packet lanes, icons and `TrackValues` of `eventfull_view` read `JoinedReads`; `JoinedReads::alone` wraps a run (TL-388).
 - **Breaking:** `Timeline::selected` and `set_selected` name the item by an `ItemRef`, its run with it (TL-388).
 - **Breaking:** `ItemPart::late`, `StoreFacts::late` and `HeadState::LateLeft` are new; literals and matches add them (TL-388).
+- **Breaking:** `eventfull_chart_inputs` reads a `JoinedRun` of `Store::read_joined`; `Edges::items` and `Frame::item` name each item by an `ItemAt` with its run (AX-44).
+- `EdgesRead::edges` gives the edges by value, late ones in order (AX-45).
+- `Counter::read_late` counts the late items of a run after its own; `Job` does it by itself (AX-37).
 - A button that is on is turned round: its ink becomes the ground, in both themes (TL-321).
 - vhrd_egui moved to d517665e: an app pins the same; `SegmentLook` has `on` and `ink_on`, charts draw axes as arrows (TL-321).
 - **Breaking:** `Surface::filter` holds a lane's shading: a painter draws by it, a literal sets it to `None` (TL-387).
@@ -53,6 +56,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - Filter, rate and histogram take the late items of a closed track; over a live one the filter copies them on (CORE-279).
+- The table's summary line, the counts of the inspector, charts and questions about a run have its late items (CORE-278).
 - Lanes draw, count, filter and jump to the items that came later than the reorder window (TL-388).
 
 ## [0.133.0] - 2026-12-31

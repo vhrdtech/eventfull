@@ -328,3 +328,30 @@ fn a_path_over_many_rows_names_the_first_and_counts_the_rest() {
         hit.rows_left_out
     );
 }
+
+/// A table that leaves late items out says how many and what shows them; one that has them says nothing.
+#[test]
+fn a_table_says_which_late_items_it_leaves_out() {
+    for has_room in [true, false] {
+        let s = if has_room {
+            SampleStore::new(7)
+        } else {
+            SampleStore::without_late_room(7)
+        }
+        .expect("a store");
+        let mut live = s.live("bus.live").expect("a live run");
+        live.push(150).expect("pushed");
+        live.push_at(Tick(MS / 2)).expect("a late item");
+        let (run, track) = (live.run(), live.track);
+        live.close().expect("closed");
+        let clock = eventfull_samples::ns_clock().expect("a clock");
+        let table = read_table(&s.store, run, track, &Decoders::default(), &clock).expect("the table");
+        let h = harness(table);
+        let said = if has_room {
+            "151 events of bus.live"
+        } else {
+            "150 events of bus.live; no room to sort 1 late item here; a straightened copy of the run shows it"
+        };
+        assert!(h.query_by_label(said).is_some(), "not said: {said}");
+    }
+}

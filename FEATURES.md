@@ -424,7 +424,9 @@ checked against the code on 3 Dec 2026.
   - Zoomed out, a late item joins the group of the run it falls into, or groups with its neighbours on a grid of ticks: no
     summary of the run is cut anew. A track without late items is read as before.
   - A state or keyed track keeps a late put in its run, read by tick. A series refuses a late stretch: its producer gets the
-    error, and nothing of it is stored or counted.
+    error, and nothing of it is stored or counted. A dataset's ticks are its rows, written in order: none comes late.
+  - Lanes (TL-388), the table (AX-1), counts (AX-37), charts (AX-44), questions about a run (QRY-1) and producers (CORE-279)
+    read this way; exports read the timeline (CORE-222), which has late items.
   - Where: `eventfull_store/src/read/joined/`.
   - Tested: `tests/it/joined.rs`; property test over `eventfull_store_ops` against the timeline's read; bench `late-items`.
 - ✅ **CORE-279 producers-take-late-items**
@@ -5566,6 +5568,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     (`Decoder::about`; a burst's by `burst_about`).
   - Where: `eventfull_view/src/table/` (`EventTable`, `read_table`, `Decoder::cells`); `eventfull_table` (egui_tabular).
   - Tested: `eventfull_view/tests/it/table.rs`; `eventfull_table/tests/it/table.rs` (sort, select, zoom, hover, snapshot).
+  - A late item has its row in order of time, under its own run and number; the line above the table says which it leaves out.
   - Open: TBL-1 (growing tables, filters, mixed tracks).
 - ✅ **AX-2 distribution-histogram**
   - A histogram of one number of any events track's items: a field a decoder lists (`TrackDecoder::numbers`, by
@@ -5873,6 +5876,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     grows: least, most, mean and rms of samples, items that start in each. Beside it: how long items are and how quiet
     it is between them, the largest sample with those around it, samples at the element's limits, and a grid's mean
     and most at each place of each axis (`PLACES_MAX`, 8192) with the axis against time.
+  - Late items (CORE-278) are counted after the run's own (`Counter::read_late`). Once the run is closed the quiet is that
+    between all items; while it is written it leaves the late ones out.
   - A bool field counts as 0 or 1, an optional one where it holds a value.
   - `eventfull_field::numbers_of` lists the fields to count, each with its unit. A number of `exact_units` that a file
     keeps by name alone is read by that name, so no item type needs a resolver.
@@ -5909,6 +5914,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - `read_bus`: the frames of a track of spans by address or message id.
   - Each read takes sealed items up to a named limit (`EDGES_MAX`, `MESSAGES_MAX`, `FRAMES_MAX`, `PARTNERS_MAX`,
     `OWNERS_MAX`) and says in `left` how many it left out. It blocks, so a view calls it on a worker thread.
+  - Each read takes a `JoinedRun`, so a late item lies where its time puts it; `ItemAt` names the run that holds it.
   - `Field::in_words` reads a field as words: a text, an enum's variant, a number.
   - Where: `eventfull_chart_inputs/src/exchange.rs`, `pairs.rs`, `words.rs`, `edges.rs`, `bus.rs`, `take.rs`;
     `eventfull_field/src/field/mod.rs`.
@@ -6108,7 +6114,7 @@ the same name was dropped (see below).
     runs, one run, made-from with the reason a result is stale, layers, clocks, storage, items, stats, check.
     `ef` prints the answers as tables or `--json`; `ef mcp PATH...` serves them to agents.
   - It only reads: no lock, no byte changed, also while another program writes. Reads, lists and texts are bounded; a cut
-    list gives a cursor. An agent reaches only the paths named at the start, and texts of a file are marked as data.
+    list gives a cursor. A run named is read with its late items in place, each under the run that holds it. An agent reaches only the paths named at the start, and texts of a file are marked as data.
   - Where: `eventfull_query/src/`, `eventfull_query_mcp/src/`, `eventfull_project_args/src/`, `eventfull_project_cli/src/`.
   - Tested: `eventfull_query/tests/it/`, `eventfull_query_mcp/tests/it/`, `eventfull_project_cli/tests/it/asks.rs`.
 - ✅ **QRY-2 range-analysis**
