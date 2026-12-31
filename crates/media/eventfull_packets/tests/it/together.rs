@@ -186,11 +186,14 @@ fn ten_openings(folder: &Path, at_close: AtClose) -> (Vec<RunId>, PacketTrackDef
 }
 
 /// Ten openings that each gather at their close leave the keys in two pieces each. All of them are read from the blocks
-/// the opening fetches, which are at most one more for each opening than where the keys stay as they lie.
+/// the opening fetches: for each piece more, at most those of what it says of itself, its bundle of types and the copy of it.
 #[test]
 fn keys_of_ten_openings_are_read_from_the_blocks_of_the_opening() {
     let scratch = tempfile::tempdir().expect("scratch");
     let every = (SEALS_OF_2_H * SEAL_SECONDS, SEALS_OF_2_H * SEAL_SECONDS / 2);
+
+    // what a piece says of itself is little but the bundle, and starts and ends within a block
+    let a_piece = 2 * eventfull_core::SNAPSHOT_BUNDLE.len() as u64 + BLOCK_BYTES;
 
     let folder = scratch.path().join("as-they-lie");
     let (runs, video, len) = ten_openings(&folder, AtClose::Gather);
@@ -208,8 +211,8 @@ fn keys_of_ten_openings_are_read_from_the_blocks_of_the_opening() {
     assert_eq!((frames, keys), every, "every frame and key");
     assert!(after <= opening + 2 * BLOCK_BYTES, "{after} bytes with the keys, {opening} for the opening alone");
     assert!(
-        opening <= opening_before + 10 * BLOCK_BYTES,
+        opening <= opening_before + 10 * a_piece,
         "{opening} bytes for the opening, {opening_before} without"
     );
-    assert!(after < 8 << 20, "{after} bytes fetched, {before} before");
+    assert!(after <= 21 * a_piece, "{after} bytes fetched of 21 pieces, {before} before");
 }

@@ -91,6 +91,12 @@ impl Counted {
         files
     }
 
+    /// The blocks the reads so far touched of the file at `path`.
+    pub fn blocks_of(&self, path: &Path) -> BTreeSet<u64> {
+        let read = self.by_file.lock().expect("no test thread panicked");
+        read.iter().filter(|(of, _)| of == path).map(|(_, block)| *block).collect()
+    }
+
     /// The files the reads so far touched, each with the count of its reads.
     pub fn reads_by_file(&self) -> BTreeMap<PathBuf, usize> {
         self.counts.lock().expect("no test thread panicked").clone()

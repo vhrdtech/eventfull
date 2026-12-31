@@ -1143,6 +1143,7 @@ checked against the code on 3 Dec 2026.
   - Each new core type grows every piece by twice its bundle bytes: CORE-184's `Evicted` added 1,414 per copy (325
     without docs), a closed piece's 4 KiB close padding (ww_tape `PIECE_ALIGN`) by 0 or 4,096. Its data costs a track
     slot one byte at most.
+  - 78,659 bytes a copy in 0.133.0, 15 KB more than in 0.132.0; 16,882 without docs.
   - Plan: embed the bundle without docs, which `own_snapshot!` of wire_weaver does not emit yet; the owner decides.
   - Tested: `eventfull_store/tests/it/piece_files.rs`
     (`each_piece_holds_the_core_bundle_twice_at_most_and_little_else`), `eventfull_core/tests/it/slots.rs`
@@ -1955,7 +1956,7 @@ checked against the code on 3 Dec 2026.
   - How: only the spill writes to the new file until it holds every byte, synced. The piece being written is copied too, and its
     writer moves into the file between two writes, which wait for the last bytes to be copied and synced.
   - A first spill cuts in memory once most is copied, so what came before lies in ended pieces. A spill that fails after that cut
-    leaves one piece more in memory, none lost.
+    leaves one piece more in memory, none lost. A store that drops its oldest pieces may drop one a cut earlier for it.
   - Why not begin the next piece in memory where the file can't take it: its head and definitions are written after it was
     begun, and a disk that fills up there would still stop the writer.
   - A disk that fills up after `spill` returned fails a write as in any store of a file: a push, a flush or an entry gives the

@@ -292,7 +292,7 @@ fn the_copies_do_not_grow_with_the_data() {
         (last.len(), held.iter().map(|(_, item, _)| item.len()).sum::<usize>())
     };
     let [short, long] = [8_000, 64_000].map(|items| bytes(items, true));
-    assert!(long.0 > 6 * short.0, "{short:?}, {long:?}");
+    assert!(long.0 - long.1 > 6 * (short.0 - short.1), "the data grew: {short:?}, {long:?}");
     let [of_file, of_long_file] = [8_000, 64_000].map(|items| bytes(items, false));
     assert_eq!((short.1, long.1), (of_file.1, of_long_file.1), "as a file store's");
     assert!(long.1 < short.1 * 2, "{short:?}, {long:?}");

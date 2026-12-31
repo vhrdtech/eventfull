@@ -2,6 +2,7 @@
 //! says of such a track is not read in its stream file, and a file that is not the one closed shows as it is.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -16,7 +17,7 @@ use exact_units::Ratio64;
 use ww_tape::{Element, ElementDesc, Magnitude, SampleShape, TrackDefOwned};
 
 use crate::common::{self, DEV, HOST, Layer, W};
-use crate::gather::{Counted, always, never, recovered_without_stream_tracks};
+use crate::gather::{BLOCK_BYTES, Counted, always, never, recovered_without_stream_tracks};
 use crate::series::{id, series_track, voltage};
 
 /// Samples of a short stream file and of the long one, 8 MB.
@@ -427,6 +428,8 @@ struct Definitions {
     again: BTreeSet<(u64, u32)>,
     replaced: BTreeSet<(u64, u32)>,
     in_force: BTreeSet<(u64, u32)>,
+    /// The file's end: its final index, its close and its tail
+    end: Range<u64>,
 }
 
 fn definitions(file: &Path) -> Definitions {
@@ -453,7 +456,8 @@ fn definitions(file: &Path) -> Definitions {
     }
     let in_force: BTreeSet<_> = first.into_values().map(|(_, at)| at).collect();
     let again = all.into_iter().filter(|at| !replaced.contains(at) && !in_force.contains(at)).collect();
-    Definitions { again, replaced, in_force }
+    let end = entries.iter().map(|e| start + e.offset + u64::from(e.len)).max().expect("blocks")..bytes.len() as u64;
+    Definitions { again, replaced, in_force, end }
 }
 
 /// Flips a byte in each of `blocks` of `file`.
@@ -572,8 +576,8 @@ fn an_open_reads_each_definition_that_replaced_another() {
     assert_opens(root.path(), run, count, &blocks.replaced);
 }
 
-/// An open of a stream file of 8 MB, with 5 blocks of copies of its definitions among its samples, reads 3 blocks of 256 KiB:
-/// reading each copy it read 5, and as many reading the last one alone.
+/// An open of a stream file of 8 MB, with 5 blocks of copies of its definitions among its samples, reads the blocks of
+/// 256 KiB of its head, of the definitions in force and of its end, wherever these lie, and none for a copy.
 #[test]
 fn an_open_of_a_long_stream_file_reads_no_copies() {
     let root = tempfile::tempdir().expect("scratch");
@@ -581,8 +585,15 @@ fn an_open_of_a_long_stream_file_reads_no_copies() {
     let path = common::project_path(root.path());
     let (store, files) = counted(&path);
     store.opened_run(run).expect("open");
-    assert!(definitions(&file).again.len() >= 5, "the file says its definitions again");
-    let (read, blocks) = streams_read(&files, &path);
-    assert_eq!(read, 1);
-    assert!(blocks <= 3, "{blocks} blocks");
+    let said = definitions(&file);
+    let blocks = |at: u64, end: u64| at / BLOCK_BYTES..=(end - 1) / BLOCK_BYTES;
+    let of = |places: &BTreeSet<(u64, u32)>| -> BTreeSet<u64> {
+        places.iter().flat_map(|(at, len)| blocks(*at, at + u64::from(*len))).collect()
+    };
+    let mut needed = of(&said.in_force);
+    needed.extend(blocks(0, 1).chain(blocks(said.end.start, said.end.end)));
+    assert!(of(&said.again).difference(&needed).count() >= 2, "copies lie apart from what an open needs");
+    assert_eq!(streams_read(&files, &path).0, 1);
+    let read = files.blocks_of(&file);
+    assert!(read.is_subset(&needed), "blocks {read:?} read, {needed:?} needed");
 }

@@ -18,8 +18,9 @@ use crate::recover::boundaries;
 const SMALL: u64 = 128 << 10;
 /// The cut size of a file here: three runs of [bulk] fill one piece and more.
 const LARGE: u64 = 768 << 10;
-/// What a piece holds past its cut size at most: the definitions it starts with, the chunk that fills it, its end.
-const OVER: u64 = 192 << 10;
+/// What a piece holds past its cut size at most: the definitions it starts with, the bundle of the core's types and its copy
+/// nearly all of them, the chunk that fills it, its end.
+const OVER: u64 = 2 * eventfull_core::SNAPSHOT_BUNDLE.len() as u64 + (64 << 10);
 
 /// Options cut at `memory` bytes in memory, where given, and at `file` in a file, 0 for never.
 fn options(memory: Option<u64>, file: u64) -> StoreOptions {
