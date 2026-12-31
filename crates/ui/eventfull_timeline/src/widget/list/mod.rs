@@ -1063,13 +1063,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         list.pending |= is_pending(body, bins.get(&ask.track));
         list.range_waits |= is_range_waiting(body);
     }
-    list.offered.clear();
-    for lane in &r.menus {
-        let turns = list.words.get(lane).and_then(|w| w.orientation.as_ref());
-        if let (Some(turns), Some(facts)) = (turns, tracks.stored(*lane)) {
-            list.offered.push((*lane, readers.numbers_offered(store, (tracks, facts), &r.decoders.0, turns)));
-        }
-    }
+    offer_numbers(store, readers, tracks, r, list);
     statuses(store, (readers, tracks), r, &mut list.statuses);
     let found = tape.find(store, (readers, tracks), routes, r.clock.key());
     list.tape = tape::laid(found, axis, &r.clock);
@@ -1150,6 +1144,17 @@ fn turn(reads: &ReadView, kept: &mut Remotes, (main, own): (&TimeAxis, &[OwnAxis
 fn counts<'a>(ask: &LaneAsk, r: &'a Request, own: &'a [OwnClock]) -> &'a Clock {
     let of_group = ask.clock.and_then(|k| own.iter().find(|c| c.clock.key() == k));
     of_group.map_or(&r.clock, |c| &c.clock)
+}
+
+/// Lists in `list` the numbers each open menu of `r` offers for an orientation.
+fn offer_numbers(store: &Store, readers: &mut Readers, tracks: &Tracks, r: &Request, list: &mut DrawList) {
+    list.offered.clear();
+    for lane in &r.menus {
+        let turns = list.words.get(lane).and_then(|w| w.orientation.as_ref());
+        if let (Some(turns), Some(facts)) = (turns, tracks.stored(*lane)) {
+            list.offered.push((*lane, readers.numbers_offered(store, (tracks, facts), &r.decoders.0, turns)));
+        }
+    }
 }
 
 /// Says in `list` what the track of `facts` is, once for each track and set of `decoders`.
