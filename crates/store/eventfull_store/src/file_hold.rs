@@ -4,7 +4,8 @@
 //! is, the entries. Without a hold each of these is a read of the file per block, scattered over it, and there are
 //! several blocks per run. While a [Hold] of the file lives ([PieceFile::hold]), the blocks a pass is about to visit
 //! are read first, in file order and neighbours together ([PieceFile::read_ahead]), and kept until the last hold is
-//! dropped; any other short read is served from windows of the file, the last [WINDOWS_MAX] of them kept.
+//! dropped; any other short read is served from windows of the file, the last [WINDOWS_MAX] of them kept. A read longer than
+//! a window, of the block of a bundle of types say, is kept like a block read ahead, up to [AHEAD_READ_MAX].
 //!
 //! The bytes are those of the file when they were read. A hold is kept only while what it read is the file as it is:
 //! a caller whose file changed since drops its hold and takes a new one.
@@ -71,6 +72,21 @@ impl HeldBytes {
             .is_some_and(|(w, bytes)| copy(bytes, offset - w, buf))
     }
 
+    /// Fill `buf` with the bytes at `offset` when the windows it lies in are all kept.
+    pub(crate) fn copy_windows(&self, offset: u64, buf: &mut [u8]) -> bool {
+        let mut done = 0;
+        while let Some(rest) = buf.get_mut(done..).filter(|r| !r.is_empty()) {
+            let at = offset + done as u64;
+            let window = at - at % WINDOW;
+            let len = usize::try_from(window + WINDOW - at).map_or(rest.len(), |n| n.min(rest.len()));
+            if !self.copy_window(window, at, rest.split_at_mut(len).0) {
+                return false;
+            }
+            done += len;
+        }
+        true
+    }
+
     /// Keep window `at`, in place of an older read of it.
     pub(crate) fn keep_window(&mut self, at: u64, bytes: Arc<[u8]>) {
         if !self.is_on() {
@@ -116,9 +132,23 @@ impl HeldBytes {
             let Some(bytes) = slice(read, b.start - from, b.end - b.start) else {
                 continue;
             };
-            if self.blocks.insert(b.start, Arc::from(bytes)).is_none() {
-                self.blocks_len += b.end - b.start;
-            }
+            self.keep(b.start, bytes);
+        }
+    }
+
+    /// Keep the bytes `read` at `place` of the file, unless more than may be kept are.
+    pub(crate) fn keep_read(&mut self, place: Range<u64>, read: &[u8]) {
+        if self.is_on() && self.blocks_len.saturating_add(read.len() as u64) <= AHEAD_KEPT_MAX {
+            self.keep(place.start, read);
+        }
+    }
+
+    /// Keep `bytes` from `at` of the file on, unless as many from there are kept.
+    fn keep(&mut self, at: u64, bytes: &[u8]) {
+        let kept = self.blocks.get(&at).map_or(0, |b| b.len());
+        if kept < bytes.len() {
+            self.blocks.insert(at, Arc::from(bytes));
+            self.blocks_len += (bytes.len() - kept) as u64;
         }
     }
 }
@@ -184,6 +214,30 @@ mod tests {
         let reads: Vec<usize> = reads_of(&blocks).map(<[_]>::len).collect();
         assert_eq!(reads, [2, 1, 1]);
         assert_eq!(reads_of(&[]).count(), 0);
+    }
+
+    /// A read longer than a window comes from the windows that hold it, and is kept where none do.
+    #[test]
+    fn a_long_read_is_kept() {
+        let mut held = HeldBytes::default();
+        held.add_hold();
+        let file: Vec<u8> = (0..4 * WINDOW).map(|n| (n / 7) as u8).collect();
+        let at = |r: Range<u64>| slice(&file, r.start, r.end - r.start).expect("in the file");
+        let long = WINDOW - 5..2 * WINDOW + 3;
+        let mut buf = vec![0; at(long.clone()).len()];
+        for w in 0..2 {
+            held.keep_window(w * WINDOW, Arc::from(at(w * WINDOW..(w + 1) * WINDOW)));
+        }
+        assert!(!held.copy_windows(long.start, &mut buf), "its last window is not kept");
+        held.keep_window(2 * WINDOW, Arc::from(at(2 * WINDOW..3 * WINDOW)));
+        assert!(held.copy_windows(long.start, &mut buf) && buf == at(long.clone()));
+
+        held.keep_blocks(long.start, at(long.clone()), std::slice::from_ref(&(long.start..long.start + 32)));
+        assert!(!held.copy_block(long.start, &mut buf), "its head alone");
+        held.keep_read(long.clone(), at(long.clone()));
+        buf.fill(0);
+        assert!(held.copy_block(long.start, &mut buf) && buf == at(long.clone()));
+        assert_eq!(held.blocks_len, buf.len() as u64, "counted once");
     }
 
     /// Blocks past the file's end, kept already or past the room left are not read ahead.

@@ -1526,7 +1526,8 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_store/tests/it/file_bytes.rs`.
 - ✅ **CORE-225 cheap-open**
   - An open, to read or to write, reads each place of a project file once and in file order: near ones together, at least
-    64 KiB at a time. The reads grow with the file's bytes, not with its closed runs: 9 for 100 runs, 45 for 800.
+    64 KiB at a time. The reads grow with the file's bytes, not with its closed runs: 9 for 100 runs, 50 for 800.
+  - A block longer than 64 KiB is kept too while the open goes on. The bundle of the core's types is one since 0.133.0.
   - A project file that ends at its close is not walked: the open starts after the close, from the index. A damaged data
     block is then told by the first read that touches it, by name and place; the check (CORE-207) finds it unread.
   - A file still written, cut short or with bytes after its close starts at its newest checkpoint, else at its first block.

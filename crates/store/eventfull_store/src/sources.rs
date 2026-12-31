@@ -700,7 +700,8 @@ impl PieceFile {
     }
 
     /// Fill `buf` from the bytes kept, reading the windows it lies in that are not; false when it is to be read as asked:
-    /// no hold, a longer read than a window, or a window that doesn't read.
+    /// no hold, a longer read than the hold keeps, or bytes that don't read. A read longer than a window that no windows kept
+    /// hold is one read of the file, and kept as it is.
     fn read_held(&self, offset: u64, buf: &mut [u8]) -> bool {
         {
             let held = self.held_bytes();
@@ -712,7 +713,7 @@ impl PieceFile {
             }
         }
         if buf.len() as u64 > file_hold::WINDOW {
-            return false;
+            return self.held_bytes().copy_windows(offset, buf) || self.read_long(offset, buf);
         }
         let mut done = 0;
         while let Some(rest) = buf.get_mut(done..).filter(|r| !r.is_empty()) {
@@ -726,6 +727,17 @@ impl PieceFile {
             }
             done += len;
         }
+        true
+    }
+
+    /// Fill `buf` by one read of the file at `offset` and keep the bytes for the reads to come; false when it is too long to
+    /// keep or doesn't read.
+    fn read_long(&self, offset: u64, buf: &mut [u8]) -> bool {
+        let place = offset..offset.saturating_add(buf.len() as u64);
+        if buf.len() as u64 > file_hold::AHEAD_READ_MAX || away::unsaid(|| self.read_file(offset, buf)).is_err() {
+            return false;
+        }
+        self.held_bytes().keep_read(place, buf);
         true
     }
 

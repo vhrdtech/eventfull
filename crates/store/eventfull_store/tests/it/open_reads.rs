@@ -324,3 +324,20 @@ fn a_torn_project_opened_to_write_goes_on_from_what_stays() {
         assert_eq!(count_items(&store, &[more]), OF_RUN, "{layout:?} cut {cut}");
     }
 }
+
+/// The bundle of the core's own types is a block longer than the windows an open reads by. An open of a file that holds
+/// little else takes it once by windows and once with the blocks around it, not once more for each pass over the
+/// definitions.
+#[test]
+fn an_open_reads_the_bundle_of_the_core_types_once() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(root.path());
+    let project = common::project(root.path());
+    add_run(&project, 1);
+    project.flush().expect("flush");
+    let len = std::fs::metadata(&path).expect("the file").len();
+    let bundle = eventfull_core::SNAPSHOT_BUNDLE.len() as u64;
+    assert!(len < 2 * bundle, "{len} bytes are little but the bundle of {bundle}");
+    let (_store, read) = read_by(|| Store::open_read(&path, StoreOptions::deterministic(), Follow::OnRefresh).expect("a store"));
+    assert!(read.read_bytes <= 3 * len, "{} bytes read of {len}, in {} reads", read.read_bytes, read.reads);
+}
