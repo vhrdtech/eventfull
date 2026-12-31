@@ -75,7 +75,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** ww_tape 0.37.0, wire `w2.2`; matches over `TrackKind` and `BlockKind` need an arm for `Levels` (CORE-63).
 - wire_weaver 0.33.2 (bd5c79be94), exact_units 0.3.4 and ww_base 818ca930: an app locks the same (CORE-63).
 - **Breaking:** `Call`, `SlotKey`, `Slot` and `UserRefusal` have variants for keep rules, `RunState` a field; exhaustive matches add them (CORE-277).
-- A project that had a bank of digital signals states core wire `w4.25`; older builds refuse it by name (CORE-284).
+- A project states core wire `w4.25` once it had a bank of digital signals; older builds refuse it (CORE-284).
 - `eventfull_orientation` is wire `w1.1`; its values state `WIRE_OF_CONVENTIONS`, so older builds read them (TL-389).
 - **Breaking:** `Refused::Bank`, `CodecError::Levels` and `CodecError::LevelsRead` are new; exhaustive matches add them (CORE-284).
 - A column of a signal may count changes within one tick, also where the tick ends as it began (CORE-274).
