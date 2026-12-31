@@ -263,6 +263,47 @@ fn told(sector: &Range<usize>, lost: &EntriesLost, checked: &Check) {
 #[test]
 fn a_lost_sector_closes_no_project() {
     let twice = Twice::new();
+/// A chunk whose head reads and whose data doesn't is data lost: a check counts it, with no read of its track.
+#[test]
+fn a_check_counts_a_chunk_with_damaged_data() {
+    let twice = Twice::new();
+    let events = blocks(&twice.bytes).into_iter().filter(|(_, kind)| *kind == BlockKind::Events);
+    let chunks: Vec<usize> = events.map(|(at, _)| at.start.midpoint(at.end)).collect();
+    assert!(chunks.len() > 8, "{} chunks", chunks.len());
+    for at in [chunks[0], chunks[chunks.len() / 2]] {
+        let mut hurt = twice.bytes.clone();
+        hurt[at] ^= 0x55;
+        let (_root, path) = twice.with(&twice.path, &hurt);
+        let checked = check(&path, &StoreOptions::deterministic()).unwrap_or_else(|e| panic!("{at}: {e:?}"));
+        assert_eq!((checked.damaged_data, checked.damaged_indexes), (1, 0), "{at}: {checked:?}");
+    }
+}
+
+/// Whether `sector` holds bytes of a close and of its tail, in a piece written on behind them.
+fn is_older_end(kinds: &[(Range<usize>, BlockKind)], sector: &Range<usize>) -> bool {
+    let meets = |k: &(Range<usize>, BlockKind)| k.0.start < sector.end && sector.start < k.0.end;
+    let end = |w: &[(Range<usize>, BlockKind)]| matches!(w, [close, tail, _] if close.1 == BlockKind::Close && tail.1 == BlockKind::Tail && meets(close) && meets(tail));
+    kinds.windows(3).any(end)
+}
+
+/// The close and the tail of an earlier writer lost in one sector: the project opens to write all the same.
+#[test]
+#[ignore = "CORE-273: a resume goes on behind a lost close only where its tail reads"]
+fn a_project_whose_older_end_is_lost_opens_to_write() {
+    for twice in (0..PADS).map(|n| Twice::padded(n * PAD_STEP)) {
+        let kinds = blocks(&twice.bytes);
+        for (sector, hurt) in sectors(&twice.bytes).filter(|(s, _)| is_older_end(&kinds, s)) {
+            let (_root, path) = twice.with(&twice.path, &hurt);
+            Store::open(&path, StoreOptions::deterministic()).unwrap_or_else(|e| panic!("{sector:?}: {e:?}"));
+        }
+    }
+}
+
+/// Bytes the blocks of the layouts tried lie apart by, and how many layouts: an index, a close and what follows it lie in
+/// sectors in every way.
+const PAD_STEP: usize = 251;
+const PADS: usize = 16;
+
     let kinds = blocks(&twice.bytes);
     let (mut indexes, mut whole) = (0, 0);
     for (sector, hurt) in sectors(&twice.bytes) {

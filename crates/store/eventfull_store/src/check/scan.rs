@@ -161,6 +161,15 @@ pub(crate) fn scan(files: &dyn StoreFiles, path: &Path, structure: &Structure, t
             if block.kind == BlockKind::PieceHead {
                 s.head(&block)?;
             }
+            // a chunk whose head alone reads: its place is known, so no entry is missing there
+            if !block.is_intact() {
+                s.damage.push(Bad {
+                    what: format!("a chunk of {len} bytes whose data fails its check"),
+                    is_spare: false,
+                    is_index: false,
+                    after: s.entries.len(),
+                });
+            }
             if let Some(chunk) = block.chunk() {
                 let head = chunk.head();
                 s.parts.add(head.track_id, head.first_item.get(), len);
