@@ -83,6 +83,7 @@ eventfull_module_host = { path = "crates/modules/eventfull_module_host" }
 eventfull_module_kit = { path = "crates/modules/eventfull_module_kit" }
 eventfull_module_trial = { path = "crates/fixtures/eventfull_module_trial" }
 eventfull_module_trial_api = { path = "crates/fixtures/eventfull_module_trial_api" }
+eventfull_orientation = { path = "crates/model/eventfull_orientation" }
 eventfull_packets = { path = "crates/media/eventfull_packets" }
 eventfull_picture = { path = "crates/model/eventfull_picture" }
 eventfull_pipeline = { path = "crates/modules/eventfull_pipeline" }

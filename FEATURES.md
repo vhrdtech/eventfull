@@ -3951,6 +3951,12 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/icons/mod.rs`; `eventfull_timeline/src/lane/layout.rs` (`icons_fit`), `applies.rs`,
     `head.rs`, `lane_menu/mod.rs`.
   - Tested: `eventfull_view/tests/it/icons.rs`; `eventfull_timeline/tests/ui/applies.rs`.
+- 🚧 **TL-389 orientation**
+  - A track's convention says how its numbers are an orientation: a quaternion, three angles or a matrix, which way it turns, the world's up axis, the frame and the mounting. The project keeps it at `settings/orientation/TRACK`; one edit puts it and an undo takes it back.
+  - Any convention becomes one unit quaternion (`Turn`). A wrong length is told and drawn normalised; a zero length, a mirrored matrix or a missing number draws nothing. A convention of a newer version is told, never guessed and never replaced.
+  - Names and units say a convention by themselves; four numbers without names never do.
+  - Where: `eventfull_orientation`.
+  - Tested: `eventfull_orientation/tests/it/`.
 - ✅ **TL-203 event-icons**
   - An events track of no states draws as icons (TL-162) and as icons and data (TL-186): an icon at each item's start, a span's or an instant's, drawn by the renderer registered for its label or item type, else the state's swatch. A donation's coin sits at the donation.
   - Icons never overlap: an item starting within an icon's side and gap after the icon before it takes none of its own; that icon counts it (`Icon::folded`) and shows a faint second frame behind it. The lane reads one item per icon, at most `ICONS_MAX`, however many the window holds.

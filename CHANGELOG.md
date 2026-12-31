@@ -42,6 +42,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Grants` is no longer `Copy`, as it holds the ids of openers (MOD-30).
 - `Change` of `eventfull_pipeline_host` has `openers`; an app without sources sets `Openers::default()` (MOD-30).
 - `PipelineModule` has the method `opened`, and `PlanOwned` and `StatusOwned` have fields for sources (MOD-30).
+- `eventfull_orientation`: how a track's numbers say an orientation, saved at `settings/orientation/TRACK`, and its turn (TL-389).
 
 ## [0.133.0] - 2026-12-31
 

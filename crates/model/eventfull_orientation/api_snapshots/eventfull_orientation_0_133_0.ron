@@ -1,0 +1,173 @@
+// eventfull_orientation 0.133.0 traits and types, saved by `ww api save`.
+// Do not edit, bump the crate version and save a new snapshot instead.
+// shrink_wrap sha256: 068be9eb7952ab70816cfbce738de9ce1703018fe53d7f350bda156188b9adb3
+(magic: 2837124336, ww_self_version: (major: 0, minor: 19, patch: 0), root: (docs: [
+    "How the numbers of a track say an orientation, and the one form every such convention is turned into.",
+    "",
+    "The thing\'s nose points along its X axis, its left side along Y and its top along Z. The inner form is a unit",
+    "quaternion from the thing\'s axes to the world\'s, with the world\'s Z up ([Turn]).",
+    "",
+    "A project keeps the convention of a track as a typed value at a path of its own ([TrackOrientations]). It is a",
+    "setting a person makes: it outlives its track, and the project keeps every version. A tool that searches for a",
+    "convention writes it once, when the person confirms it.",
+], crate_idx: 0, trait_name: "eventfull_orientation", items: [], compact_id: None, meta: None), types: [
+    SkippedFullVersion(crate_idx: 1, type_name: "TrackId", signature: [
+        201,
+        236,
+        231,
+        67,
+        16,
+        236,
+        239,
+        37,
+        205,
+        247,
+        38,
+        222,
+        65,
+        2,
+        113,
+        162,
+    ]),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Whether the axes of angles turn along.",
+    ], ident: "About", generics: [], variants: [
+        (docs: [
+            "Each angle turns about an axis that stays.",
+        ], ident: "Fixed", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "Each angle turns about an axis the ones before have turned.",
+        ], ident: "Turning", fields: Unit, discriminant: 1, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "The unit of angles.",
+    ], ident: "AngleUnit", generics: [], variants: [
+        (docs: [], ident: "Radians", fields: Unit, discriminant: 0, since: None),
+        (docs: [], ident: "Degrees", fields: Unit, discriminant: 1, since: None),
+        (docs: [], ident: "Turns", fields: Unit, discriminant: 2, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "An axis.",
+    ], ident: "Axis", generics: [], variants: [
+        (docs: [], ident: "X", fields: Unit, discriminant: 0, since: None),
+        (docs: [], ident: "Y", fields: Unit, discriminant: 1, since: None),
+        (docs: [], ident: "Z", fields: Unit, discriminant: 2, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "One of the six ways along the axes.",
+    ], ident: "AxisDirection", generics: [], variants: [
+        (docs: [], ident: "PlusX", fields: Unit, discriminant: 0, since: None),
+        (docs: [], ident: "MinusX", fields: Unit, discriminant: 1, since: None),
+        (docs: [], ident: "PlusY", fields: Unit, discriminant: 2, since: None),
+        (docs: [], ident: "MinusY", fields: Unit, discriminant: 3, since: None),
+        (docs: [], ident: "PlusZ", fields: Unit, discriminant: 4, since: None),
+        (docs: [], ident: "MinusZ", fields: Unit, discriminant: 5, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Which way the numbers turn.",
+    ], ident: "Direction", generics: [], variants: [
+        (docs: [
+            "They take a direction in the thing\'s axes to the world\'s.",
+        ], ident: "BodyToWorld", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "They take a direction in the world\'s axes to the thing\'s.",
+        ], ident: "WorldToBody", fields: Unit, discriminant: 1, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "What the numbers are.",
+    ], ident: "Form", generics: [], variants: [
+        (docs: [
+            "A quaternion. Its order, `wxyz` or `xyzw`, follows from where each part lies.",
+        ], ident: "Quaternion", fields: Named([
+            (ident: Some("w"), default: None, since: None, ty: OutOfLine(type_idx: 7), docs: [], slot: None, series_opaque: false),
+            (ident: Some("x"), default: None, since: None, ty: OutOfLine(type_idx: 7), docs: [], slot: None, series_opaque: false),
+            (ident: Some("y"), default: None, since: None, ty: OutOfLine(type_idx: 7), docs: [], slot: None, series_opaque: false),
+            (ident: Some("z"), default: None, since: None, ty: OutOfLine(type_idx: 7), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [
+            "Three angles, one about each axis named, in the order they are turned.",
+        ], ident: "Angles", fields: Named([
+            (ident: Some("first"), default: None, since: None, ty: OutOfLine(type_idx: 3), docs: [
+                "No two in a row are the same.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("second"), default: None, since: None, ty: OutOfLine(type_idx: 3), docs: [], slot: None, series_opaque: false),
+            (ident: Some("third"), default: None, since: None, ty: OutOfLine(type_idx: 3), docs: [], slot: None, series_opaque: false),
+            (ident: Some("about"), default: None, since: None, ty: OutOfLine(type_idx: 1), docs: [], slot: None, series_opaque: false),
+            (ident: Some("unit"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 2)), docs: [
+                "None: the unit the track or the field states, else radians.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("values"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 7)), docs: [
+                "Three, in the order of the axes.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+        (docs: [
+            "A rotation matrix: nine numbers by rows, whose columns are the axes turned.",
+        ], ident: "Matrix", fields: Named([
+            (ident: Some("values"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 7)), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 2, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Where one number is read.",
+    ], ident: "Source", generics: [], fields: Named([
+        (ident: Some("track"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 0)), docs: [
+            "Another track, read at the same time; none for the track itself.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("at"), default: None, since: None, ty: OutOfLine(type_idx: 8), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Which number of a track\'s value.",
+    ], ident: "PartAt", generics: [], variants: [
+        (docs: [
+            "A channel of a series, from 0.",
+        ], ident: "Channel", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: NumericAny(Base(U32)), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [
+            "A field of an item, its names joined by dots: `imu.attitude.w`, `q.0`.",
+        ], ident: "Field", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: String, docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "How numbers say one orientation.",
+    ], ident: "Orientation", generics: [], fields: Named([
+        (ident: Some("name"), default: None, since: None, ty: String, docs: [
+            "What tells it from the others of its track, `gripper`; empty where it is the only one.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("frame"), default: None, since: None, ty: String, docs: [
+            "The frame it is given in, `odom`; empty where nobody named it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("form"), default: None, since: None, ty: OutOfLine(type_idx: 6), docs: [], slot: None, series_opaque: false),
+        (ident: Some("direction"), default: None, since: None, ty: OutOfLine(type_idx: 5), docs: [], slot: None, series_opaque: false),
+        (ident: Some("up"), default: None, since: None, ty: OutOfLine(type_idx: 4), docs: [
+            "The axis of the world that points up. The heading stays open: a turn about it is not judged.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("mounting"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 10)), docs: [
+            "How the sensor sits on the thing: the turn from the sensor\'s axes to the thing\'s, of length 1. None: they are the",
+            "same. The thing\'s nose is its X axis, its left side Y, its top Z.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A turn as a quaternion, w first. It takes a direction from the axes it turns to those it turns them into.",
+        "",
+        "`q` and `-q` are the same turn. Of length 1, but for one read from a file, which is checked before use.",
+    ], ident: "Turn", generics: [], fields: Named([
+        (ident: Some("w"), default: None, since: None, ty: NumericAny(Base(F64)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("x"), default: None, since: None, ty: NumericAny(Base(F64)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("y"), default: None, since: None, ty: NumericAny(Base(F64)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("z"), default: None, since: None, ty: NumericAny(Base(F64)), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The orientations the values of one track say, as a project keeps them at `settings/orientation/TRACK`.",
+    ], ident: "TrackOrientations", generics: [], fields: Named([
+        (ident: Some("orientations"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 9)), docs: [
+            "At least one. A struct may hold several: a base and a gripper.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+], traits: [], ext_crates: [
+    (crate_id: "eventfull_orientation", version: (major: 0, minor: 133, patch: 0, pre: None, build: None)),
+    (crate_id: "eventfull_core", version: (major: 0, minor: 133, patch: 0, pre: None, build: None)),
+], root_omitted: None, wire: Some((line: 1, revision: 0)), ext_wire: Some([
+    Some((line: 1, revision: 0)),
+    Some((line: 4, revision: 23)),
+]), settings: None, moved_types: None, detail: None, short_name: None, bus: None)

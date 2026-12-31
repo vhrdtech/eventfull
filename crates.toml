@@ -82,6 +82,10 @@ eventfull_matches = { layer = "model", no_std = true, wasm = true, desc = "Which
 ] }
 eventfull_module_api = { layer = "model", no_std = true, wasm = true, desc = "What a module of eventfull says about itself: its shape, the contracts it serves, its settings groups and needs, checked before use", deps = [
 ] }
+eventfull_orientation = { layer = "model", no_std = true, wasm = true, deterministic = true, desc = "Orientations for eventfull: how a track's numbers say one, saved with the project, and any such convention turned into one unit quaternion", deps = [
+    "eventfull_core",
+    "eventfull_module_api",
+] }
 eventfull_picture = { layer = "model", no_std = true, wasm = true, desc = "Pictures for eventfull: pixel formats, YUV colour, checked planes and a video's frame index", deps = [
     "eventfull_time",
 ] }
