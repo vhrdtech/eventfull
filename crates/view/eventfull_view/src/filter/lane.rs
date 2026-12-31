@@ -13,6 +13,17 @@ use super::{FilterRefused, ItemMatches, LaneFilter, Matches, SpanMatches, Tally,
 use crate::axis::TimeAxis;
 use crate::lane_map::{LaneMap, Place};
 
+/// Whether a run's items still have the numbers its result names them by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Numbering {
+    /// They do: they are no states, or there is no result, or its items start where they did.
+    Kept,
+    /// They are states numbered anew since they were judged: the run counts as not judged.
+    Moved,
+    /// They are states, and the result does not say where they start.
+    Unknown,
+}
+
 /// Items a lane shows of one run: those a newer layer covers are not among them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ItemPart {
@@ -22,6 +33,8 @@ pub struct ItemPart {
     pub own: Range<u64>,
     /// The lane's number of the first of them.
     pub lane: u64,
+    /// Whether its items have the numbers the result names.
+    pub numbering: Numbering,
     /// Whether the run is still being written.
     pub is_live: bool,
 }
@@ -63,6 +76,9 @@ pub enum MatchCount {
         tally: Tally,
         /// Items the lane shows.
         shown: u64,
+        /// Whether a run's states were numbered anew since they were judged: they count as not judged, and the host
+        /// judges the run again.
+        is_renumbered: bool,
         /// Whether it can no longer change: all judged, and no run of the lane still being written.
         is_final: bool,
     },
@@ -129,6 +145,9 @@ impl ItemPart {
     }
 
     fn matches<'f>(&self, filter: &'f LaneFilter) -> Option<&'f ItemMatches> {
+        if self.numbering != Numbering::Kept {
+            return None;
+        }
         match filter.run(self.run)? {
             Matches::Items(m) => Some(m),
             Matches::Spans(_) => None,
@@ -183,6 +202,7 @@ impl LaneParts {
         match self {
             Self::None => Err(FilterRefused::NotFilterable),
             Self::Items(_) if of(|m| matches!(m, Matches::Spans(_))) => Err(FilterRefused::NeedsItems),
+            Self::Items(parts) if parts.iter().any(|p| p.numbering == Numbering::Unknown) => Err(FilterRefused::NeedsStarts),
             Self::Time(_) if of(|m| matches!(m, Matches::Items(_))) => Err(FilterRefused::NeedsSpans),
             Self::Items(_) | Self::Time(_) => Ok(()),
         }
@@ -203,7 +223,8 @@ impl LaneParts {
                     tally.add(p.matches(filter).map_or_else(Tally::default, |m| m.count(&p.own)));
                 }
                 let is_final = tally.judged == shown && !parts.iter().any(|p| p.is_live);
-                MatchCount::Items { tally, shown, is_final }
+                let is_renumbered = parts.iter().any(|p| p.numbering == Numbering::Moved);
+                MatchCount::Items { tally, shown, is_renumbered, is_final }
             }
             Self::Time(parts) => {
                 let (mut matches, mut judged) = (0, Duration::ZERO);
@@ -234,6 +255,16 @@ impl LaneParts {
             }
         }
         all
+    }
+
+    /// Whether each of the lane's items `ordinals` was judged.
+    pub fn is_judged(&self, filter: &LaneFilter, ordinals: &Range<u64>) -> bool {
+        let Self::Items(parts) = self else { return false };
+        let first = parts.partition_point(|p| p.end() <= ordinals.start);
+        parts.iter().skip(first).take_while(|p| p.lane < ordinals.end).all(|p| {
+            let own = p.of_lane(ordinals);
+            p.matches(filter).is_some_and(|m| m.count(&own).judged == own.end - own.start)
+        })
     }
 
     /// The lane's first item at or after `from` that matches, in the lane's numbering.

@@ -22,8 +22,11 @@
 //! - An open item keeps its ordinal once it is final ([stable_items](eventfull_store::TrackSnapshot::stable_items)): a
 //!   judge stops there.
 //! - Another run, also one that replaces an older one, has a result of its own; without one it is not judged yet.
-//! - A state track's items are numbered by tick. A put at an earlier tick than the newest, or a trim, moves the later
-//!   numbers, so the host judges the run again after one.
+//! - A state track's items are numbered by tick: a put at an earlier tick than the newest, or a trim, moves the later
+//!   numbers. So its result keeps where its first and last item start ([ItemMatchesBuilder::judge_states]). Where they no
+//!   longer do, the lane draws the run as not judged and says so ([MatchCount::Items]): the host judges it again. A result
+//!   without them is refused ([FilterRefused::NeedsStarts]). A put at the tick of an item judged replaces nothing: it is
+//!   an item after it, not judged yet, and moves the later ones.
 //! - Clips and other items a person edits belong to no run and take no filter ([FilterRefused::NotFilterable]).
 //!
 //! A filter is not saved in the [Layout](crate::Layout): the app keeps its text and judges again.
@@ -31,6 +34,7 @@
 mod bits;
 mod items;
 mod lane;
+mod shading;
 mod spans;
 
 use std::sync::Arc;
@@ -38,7 +42,8 @@ use std::sync::Arc;
 use eventfull_core::RunId;
 
 pub use items::{BLOCKS_MAX, ItemMatches, ItemMatchesBuilder, PIECE_ITEMS_MAX};
-pub use lane::{FilterState, ItemPart, LaneParts, MATCH_MIN_PX, MatchCount, Shade, TimePart};
+pub use lane::{FilterState, ItemPart, LaneParts, MATCH_MIN_PX, MatchCount, Numbering, Shade, TimePart};
+pub use shading::{ROW_MATCHES_MAX, Shading};
 pub use spans::{SPANS_MAX, SpanMatches, SpanMatchesBuilder};
 
 /// The most runs a [LaneFilter] holds a result for.
@@ -101,6 +106,8 @@ pub enum JudgeError {
     TooManyItems,
     /// The result would hold more than [SPANS_MAX] stretches.
     TooManySpans,
+    /// A state track numbers the items judged before otherwise now: judge it again with a new builder.
+    Renumbered,
 }
 
 impl core::fmt::Display for JudgeError {
@@ -110,6 +117,7 @@ impl core::fmt::Display for JudgeError {
             Self::PieceTooLong { items } => write!(f, "a piece of {items} items, at most {PIECE_ITEMS_MAX}"),
             Self::TooManyItems => write!(f, "judged items in more than {BLOCKS_MAX} blocks"),
             Self::TooManySpans => write!(f, "more than {SPANS_MAX} stretches"),
+            Self::Renumbered => f.write_str("the track's items were numbered anew: judge it again"),
         }
     }
 }
@@ -212,6 +220,9 @@ pub enum FilterRefused {
     NeedsItems,
     /// The lane shows a sampled value: it takes [SpanMatches], and a run's result names items.
     NeedsSpans,
+    /// The lane shows states, numbered by tick, and a run's result does not say where its items start
+    /// ([ItemMatchesBuilder::judge_states]).
+    NeedsStarts,
     /// The lane takes no filter: it shows clips, or it could not be read.
     NotFilterable,
 }
@@ -221,6 +232,7 @@ impl core::fmt::Display for FilterRefused {
         f.write_str(match self {
             Self::NeedsItems => "this lane shows items: its filter names items, not stretches of time",
             Self::NeedsSpans => "this lane shows a value over time: its filter names stretches of time, not items",
+            Self::NeedsStarts => "this lane shows states: its filter must say where the items it judged start",
             Self::NotFilterable => "this lane takes no filter",
         })
     }

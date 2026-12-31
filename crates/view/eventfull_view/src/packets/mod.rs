@@ -268,6 +268,8 @@ pub struct PacketLane {
     has_card: bool,
     /// The groups' density bars.
     pub bars: Vec<f64>,
+    /// The items of each of [Self::bars], as [EventLane] names its bars'.
+    bar_items: Vec<Range<u64>>,
     events: EventLane,
     texts: Texts,
     scratch: Scratch,
@@ -299,6 +301,12 @@ impl PacketLane {
     /// The texts of list `l` of a row of this lane: its wrapped lines ([Row::more]).
     pub fn text_list(&self, l: TextList) -> impl ExactSizeIterator<Item = &str> + '_ {
         self.texts.list(l)
+    }
+
+    /// The items of each of [Self::bars], in the lane's numbering; no items for a bar that only shares those of the bars
+    /// beside it.
+    pub(crate) fn bar_items(&self) -> &[Range<u64>] {
+        &self.bar_items
     }
 
     /// The bars of `group`, a group of this lane.
@@ -339,6 +347,7 @@ impl PacketLane {
         self.groups.clear();
         self.has_card = false;
         self.bars.clear();
+        self.bar_items.clear();
         self.texts.clear();
         self.scratch.taken.clear();
     }
@@ -476,7 +485,7 @@ impl Placing<'_, '_> {
     /// Places the rows and groups of `lane`'s merged marks: the errors' lines taken first, then each normal mark in
     /// order, then the errors over them.
     fn place(&self, lane: &mut PacketLane) -> Result<(), EventLaneError> {
-        let PacketLane { rows, groups, bars, events, texts, scratch, .. } = lane;
+        let PacketLane { rows, groups, bars, bar_items, events, texts, scratch, .. } = lane;
         let (normal, errors) = events.marks.split_at(events.errors_from.min(events.marks.len()));
         for m in errors {
             scratch.taken.push(self.inside(start_along(m)));
@@ -494,7 +503,7 @@ impl Placing<'_, '_> {
                 }
                 rows.push(self.row(m, (line, shown, false), more, texts, &mut scratch.packet)?);
             } else {
-                groups.push(self.group(m, (events, next), false, (texts, scratch, bars))?);
+                groups.push(self.group(m, (events, next), false, (texts, scratch, (bars, bar_items)))?);
             }
         }
         for (k, m) in errors.iter().enumerate() {
@@ -507,7 +516,7 @@ impl Placing<'_, '_> {
                 let more = self.free_lines(line, next_error.min(next_normal), &scratch.taken);
                 rows.push(self.row(m, (line, true, true), more, texts, &mut scratch.packet)?);
             } else {
-                groups.push(self.group(m, (events, f64::INFINITY), true, (texts, scratch, bars))?);
+                groups.push(self.group(m, (events, f64::INFINITY), true, (texts, scratch, (bars, bar_items)))?);
             }
         }
         Ok(())
@@ -637,7 +646,7 @@ impl Placing<'_, '_> {
         m: &Mark,
         (events, next): (&EventLane, f64),
         error: bool,
-        (texts, scratch, bars): (&mut Texts, &mut Scratch, &mut Vec<f64>),
+        (texts, scratch, (bars, bar_items)): (&mut Texts, &mut Scratch, (&mut Vec<f64>, &mut Vec<Range<u64>>)),
     ) -> Result<Group, EventLaneError> {
         let half = ROW_PX / 2.0;
         let taken = &mut scratch.taken;
@@ -668,6 +677,7 @@ impl Placing<'_, '_> {
             Glyph::Group(g) => {
                 let from = bars.len();
                 bars.extend_from_slice(events.bins(g));
+                bar_items.extend_from_slice(events.bin_items().get(g.bins.clone()).unwrap_or_default());
                 (from..bars.len(), (g.bins_from, g.bin_px))
             }
             Glyph::Instant { .. } | Glyph::Span | Glyph::State { .. } => (0..0, (a0, crate::events::BIN_PX)),

@@ -8,6 +8,8 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use eventfull_time::Tick;
+
 use super::bits::{self, BLOCK, BLOCK_SHIFT, BlockSet};
 use super::{JudgeError, Tally, Verdict};
 
@@ -272,6 +274,9 @@ fn bits_between(from: usize, to: usize) -> u64 {
 struct Tree {
     root: Part,
     level: u32,
+    /// Of a state track, three items and where each starts: the first judged, the first of those at the last tick judged,
+    /// and the last judged.
+    starts: Option<[(u64, Tick); 3]>,
 }
 
 impl Tree {
@@ -347,6 +352,17 @@ impl ItemMatches {
         self.tree.root.before(held.end - 1, (0, self.tree.level))
     }
 
+    /// Whether a state track still numbers its items as when they were judged: `start_of` gives where an item starts
+    /// now, on the run's own clock.
+    ///
+    /// A put at an earlier tick moves the first of the items that start with the last one judged, a trim the first item,
+    /// so three reads tell. A put at the tick of an item is an item of its own after it. None for a result
+    /// judged without starts ([ItemMatchesBuilder::judge_states]).
+    pub fn is_numbered_as(&self, start_of: impl Fn(u64) -> Option<Tick>) -> Option<bool> {
+        let starts = self.tree.starts?;
+        Some(starts.iter().all(|(o, t)| start_of(*o) == Some(*t)))
+    }
+
     /// The bytes it takes, what it shares with other snapshots included.
     pub fn heap_bytes(&self) -> usize {
         size_of::<Tree>() + self.tree.root.heap_bytes()
@@ -418,6 +434,59 @@ impl ItemMatchesBuilder {
         }
         let piece = Piece { judged, matches: &matches, unread: &unread };
         self.blocks += put(&mut self.tree.root, &piece, (0, self.tree.level));
+        Ok(())
+    }
+
+    /// As [Self::judge_unread], for a state track, whose items are numbered by tick: `start_of` gives where an item
+    /// starts on the run's own clock, by the reads this piece was judged from.
+    ///
+    /// # Errors
+    ///
+    /// As [Self::judge], and [JudgeError::Renumbered] where the items judged before no longer have the numbers they
+    /// had, or an end of the piece has no start: judge the track again with a new builder.
+    pub fn judge_states(
+        &mut self,
+        judged: Range<u64>,
+        (matches, unread): (impl IntoIterator<Item = u64>, impl IntoIterator<Item = u64>),
+        start_of: impl Fn(u64) -> Option<Tick>,
+    ) -> Result<(), JudgeError> {
+        if judged.is_empty() {
+            return Ok(());
+        }
+        let at = |o: u64| start_of(o).map(|t| (o, t)).ok_or(JudgeError::Renumbered);
+        let (mut first, mut last) = (at(judged.start)?, at(judged.end - 1)?);
+        let mut newest = None;
+        if let Some(held) = self.tree.starts {
+            if held.iter().any(|(o, t)| start_of(*o) != Some(*t)) {
+                return Err(JudgeError::Renumbered);
+            }
+            let [a, b, c] = held;
+            if a.0 < first.0 {
+                first = a;
+            }
+            if c.0 >= last.0 {
+                (newest, last) = (Some(b), c);
+            }
+        }
+        // the first of the items that start with the last one: a put at any earlier tick moves it, though the last keeps
+        // its start where another with the same start moves into its place
+        let newest = match newest {
+            Some(b) => b,
+            None => {
+                let (mut below, mut o) = (0, last.0);
+                while below < o {
+                    let mid = below + (o - below) / 2;
+                    if start_of(mid) >= Some(last.1) {
+                        o = mid;
+                    } else {
+                        below = mid + 1;
+                    }
+                }
+                (o, last.1)
+            }
+        };
+        self.judge_unread(judged, matches, unread)?;
+        self.tree.starts = Some([first, newest, last]);
         Ok(())
     }
 
