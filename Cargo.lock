@@ -1946,6 +1946,8 @@ dependencies = [
  "eventfull_sample_decoders",
  "eventfull_samples",
  "eventfull_selfperf",
+ "eventfull_signal",
+ "eventfull_signal_store",
  "eventfull_sound",
  "eventfull_spectrogram",
  "eventfull_store",
@@ -3774,6 +3776,40 @@ dependencies = [
  "ww_api",
  "ww_tape",
  "ww_version",
+]
+
+[[package]]
+name = "eventfull_signal"
+version = "0.133.0"
+dependencies = [
+ "eventfull_time",
+ "exact_units",
+]
+
+[[package]]
+name = "eventfull_signal_store"
+version = "0.133.0"
+dependencies = [
+ "eventfull_core",
+ "eventfull_remote_store",
+ "eventfull_signal",
+ "eventfull_signal_testkit",
+ "eventfull_store",
+ "eventfull_time",
+ "exact_units",
+ "shrink_wrap",
+ "tempfile",
+ "ww_tape",
+ "ww_version",
+]
+
+[[package]]
+name = "eventfull_signal_testkit"
+version = "0.133.0"
+dependencies = [
+ "eventfull_signal",
+ "eventfull_time",
+ "exact_units",
 ]
 
 [[package]]

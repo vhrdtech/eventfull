@@ -78,6 +78,7 @@ mod residency;
 mod sealed;
 mod segmented;
 mod segments;
+mod series_bits;
 mod series_columns;
 mod series_flags;
 mod series_reads;
@@ -122,6 +123,7 @@ pub use relations::{
 pub use residency::{Residency, ResidencyColumn, ResidencyRead, ResidencyVersion};
 pub use sealed::SealedEnd;
 pub use segments::{Segment, Segments};
+pub use series_bits::BitsPart;
 pub use series_columns::{ColumnStats, SeriesColumns};
 pub use series_reads::SeriesReads;
 pub use series_summaries::{GROUP_SHIFT_MAX, NodeView, SERIES_BLOCKS_KEPT, SummaryNode, SummaryRead};

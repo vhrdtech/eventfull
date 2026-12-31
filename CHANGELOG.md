@@ -22,6 +22,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_packets` builds for wasm32 (TL-124).
 - `ToPacket`: `PacketWriter::push` takes the `PacketIn` of either crate (TL-124).
 - `own_params`, `own_side_data`, `packet_bytes`, `ticks_of` and `REORDER_FRAMES_MAX` in `eventfull_packets` (TL-124).
+- `eventfull_signal`: digital signals read as level changes with gaps, wires picked, signals joined over clocks (CORE-274).
+- `eventfull_signal_store`: a series of bits of a run, live or closed, read as a digital signal (CORE-274).
+- `ChainReader::visit_bits` gives a series' packed bits in place; `Store::may_grow` says whether a run may get more data (CORE-274).
 - `eventfull_camera_in`: a camera input contract with cameras, formats, controls, marked frames, typed refusals and a fake camera (CAM-1).
 - `eventfull_camera_v4l2`: cameras on 64-bit Linux through Video4Linux, not yet run on a real camera (CAM-2).
 - `eventfull-camera-check` lists cameras, shows formats, sets controls and measures a stream; a real camera needs `--open-camera` (CAM-3).

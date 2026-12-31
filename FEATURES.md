@@ -1993,6 +1993,28 @@ checked against the code on 3 Dec 2026.
     sector that takes both lets the project be read, all of it, but an open to write is refused (`GoodBlockAfterCut`).
   - Cause: ww_tape's resume goes on behind a lost close only where its tail reads. The fix belongs there.
   - Tested: `eventfull_store/tests/it/lost_sector.rs` (`a_project_whose_older_end_is_lost_opens_to_write`, ignored).
+- ✅ **CORE-274 signal-read**
+  - One interface to read digital signals of 1 to 65535 wires, `SignalRead`: level changes in batches of columns, the level at
+    a tick, the next and the last change, columns for drawing. Levels of 2, 4 or 9 kinds; the clean case is one bit a wire.
+  - A gap is a step of its own. The level behind it is stated anew and is no change, so no edge is told that a gap may hide.
+  - `pick` takes wires of a signal, `joined` and `joined_mapped` put signals together, on one clock or through two-way clock
+    maps. `MemorySignal` holds a signal in memory.
+  - An implementer tells plain facts in time order (`Facts`); `Steps` settles ticks, joins gaps and cuts batches for all of them.
+  - `RunSignals` opens a run of the store and gives the channels of a series of bits as a signal, samples not sealed yet
+    included. Samples lost, damaged or dropped by a memory bound and those on a new grid leave a gap with its cause.
+  - A read looks at 64 samples at once in the chunks (`ChainReader::visit_bits`). A signal stays as it was taken; a reader that
+    follows a run takes a new one and goes on from its cursor's position.
+  - Data on another PC: a read inside a `ReadView` does not wait and says `Away`; asked again it goes on where it was. Any other
+    read waits, as every read of the store does.
+  - Where: `eventfull_signal`, `eventfull_signal_store`, `eventfull_store/src/read/series_bits.rs`; the promises as tests for any
+    implementer: `eventfull_signal_testkit` (`signal_promises!`). Speed: `eventfull_benchmarks signals`.
+  - Tested: `tests/it/` of `eventfull_signal_testkit` and `eventfull_signal_store`, each answer against a naive model over random
+    signals, joins and maps.
+- 📋 **CORE-275 signal-over-layers**
+  - A signal over what the timeline shows of a track, its layers merged, beside the signal of one run (CORE-274).
+- 📋 **CORE-276 signal-summaries**
+  - `columns`, `next_change` and `prev_change` of a series of bits answered from its stored bit summaries (CORE-274), so a
+    picture of a whole recording reads nodes instead of every sample.
 - 🚧 **CORE-277 keep-rules**
   - A track can have a rule by which its old data goes while the run is written, and stretches kept all the same. Setting the rule
     is the permission to remove; no track has one by default. So far the contract: entries, state and refusals. Nothing is removed yet.

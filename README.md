@@ -36,6 +36,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_pipeline_api`](crates/model/eventfull_pipeline_api) | model | The contract of the pipeline modules of eventfull: tracks and settings in, tracks out, recorded or live, over a block feed |
 | [`eventfull_reader_api`](crates/model/eventfull_reader_api) | model | The contract of the reader modules of eventfull: the bytes of a foreign file at the offsets a module asks for, tables, grids and recordings given back |
 | [`eventfull_show_api`](crates/model/eventfull_show_api) | model | The contract for showing the items of a track in eventfull: a batch of items with their type in, a label, a colour, a row, a value and details for each out, and the summary of a group |
+| [`eventfull_signal`](crates/model/eventfull_signal) | model | Digital signals for eventfull: levels, changes in batches, gaps, and the interface every reader of logic goes through, with wires picked and signals joined |
 | [`eventfull_sound`](crates/model/eventfull_sound) | model | Sound for eventfull: interleaved sound buffers, their shape, audio stream info and the SoundRead contract |
 | [`eventfull_step_api`](crates/model/eventfull_step_api) | model | The contract of the step modules of eventfull: a table and settings in, tables, bands, marks and notes out, each output column with its relation to the input |
 | [`eventfull_table_api`](crates/model/eventfull_table_api) | model | What the contracts of steps and readers of eventfull share: tables in blocks of typed cells, conditions, notes, settings drawn on an axis, errors, limits |
@@ -57,6 +58,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_remote_store`](crates/store/eventfull_remote_store) | store | A project on another PC opened to read: the files of a ww_tape_remote folder as the files of a store |
 | [`eventfull_selfperf`](crates/store/eventfull_selfperf) | store | eventfull's own frame times, store read times, memory and ingest rate recorded as ordinary tracks of a run |
 | [`eventfull_series_op`](crates/store/eventfull_series_op) | store | The series operator: a new series track made from series tracks, the samples copied in their own type; first one channel of several |
+| [`eventfull_signal_store`](crates/store/eventfull_signal_store) | store | Digital signals of an eventfull store: the channels of a series of bits read as level changes, its gaps, damage and live tail as they are |
 | [`eventfull_spectrogram`](crates/store/eventfull_spectrogram) | store | The spectrogram producer: power spectra of a real or complex series as a grid track over frequency |
 | [`eventfull_spread`](crates/store/eventfull_spread) | store | The spread of a whole track: its fields, samples or cells counted into bins, with least, middle, 95 %, most and mean, in bounded pieces on a thread of its own |
 | [`eventfull_store`](crates/store/eventfull_store) | store | eventfull runs on disk: folders of ww_tape piece chains, written, read back and recovered |
@@ -142,6 +144,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_program_testkit`](crates/fixtures/eventfull_program_testkit) | fixtures | Tests only: a module of eventfull that is a program, installed, allowed and started as an app does, and the checks of such a program for any contract |
 | [`eventfull_sample_decoders`](crates/fixtures/eventfull_sample_decoders) | fixtures | Decoders of eventfull_samples' tracks for eventfull_view: CAN frames as labels, colour categories and packets; generated video as a frame source |
 | [`eventfull_samples`](crates/fixtures/eventfull_samples) | fixtures | Seeded sample runs of eventfull written to a store in a scratch folder, for the gallery, tests and benches |
+| [`eventfull_signal_testkit`](crates/fixtures/eventfull_signal_testkit) | fixtures | What signals of eventfull are tested with: a naive model of a signal, the promises of SignalRead as tests, a comparison of every answer over random signals |
 | [`eventfull_store_ops`](crates/fixtures/eventfull_store_ops) | fixtures | Tests only: operations on a store as data, a naive model of what they leave, and a check of a memory store and a file store against it |
 | [`eventfull_table_testkit`](crates/fixtures/eventfull_table_testkit) | fixtures | What step and reader modules of eventfull are tested with: made curves cut in every way, files cut short and damaged, runs stopped at every call |
 | [`eventfull_table_trial`](crates/fixtures/eventfull_table_trial) | fixtures | Tests only: step and reader modules of eventfull, honest ones and ones that break the contract, in the app and as programs of their own |

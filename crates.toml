@@ -139,6 +139,9 @@ eventfull_show_api = { layer = "model", no_std = true, wasm = true, desc = "The 
     "eventfull_look",
     "eventfull_module_api",
 ] }
+eventfull_signal = { layer = "model", no_std = true, wasm = true, desc = "Digital signals for eventfull: levels, changes in batches, gaps, and the interface every reader of logic goes through, with wires picked and signals joined", deps = [
+    "eventfull_time",
+] }
 eventfull_sound = { layer = "model", no_std = true, wasm = true, desc = "Sound for eventfull: interleaved sound buffers, their shape, audio stream info and the SoundRead contract", deps = [
     "eventfull_time",
 ] }
@@ -253,6 +256,12 @@ eventfull_selfperf = { layer = "store", desc = "eventfull's own frame times, sto
 eventfull_series_op = { layer = "store", deterministic = true, desc = "The series operator: a new series track made from series tracks, the samples copied in their own type; first one channel of several", deps = [
     "eventfull_core",
     "eventfull_follow",
+    "eventfull_store",
+    "eventfull_time",
+] }
+eventfull_signal_store = { layer = "store", desc = "Digital signals of an eventfull store: the channels of a series of bits read as level changes, its gaps, damage and live tail as they are", deps = [
+    "eventfull_core",
+    "eventfull_signal",
     "eventfull_store",
     "eventfull_time",
 ] }
@@ -775,6 +784,10 @@ eventfull_pipeline_trial = { layer = "fixtures", desc = "Tests only: a pipeline 
     "eventfull_store",
     "eventfull_time",
 ] }
+eventfull_signal_testkit = { layer = "fixtures", desc = "What signals of eventfull are tested with: a naive model of a signal, the promises of SignalRead as tests, a comparison of every answer over random signals", deps = [
+    "eventfull_signal",
+    "eventfull_time",
+] }
 eventfull_table_testkit = { layer = "fixtures", wasm = true, desc = "What step and reader modules of eventfull are tested with: made curves cut in every way, files cut short and damaged, runs stopped at every call", deps = [
     "eventfull_feed",
     "eventfull_feed_api",
@@ -866,6 +879,8 @@ eventfull_benchmarks = { layer = "apps", unsafe = true, desc = "Benchmarks of ev
     "eventfull_sample_decoders",
     "eventfull_samples",
     "eventfull_selfperf",
+    "eventfull_signal",
+    "eventfull_signal_store",
     "eventfull_sound",
     "eventfull_spectrogram",
     "eventfull_store",
