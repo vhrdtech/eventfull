@@ -33,9 +33,9 @@ inventory::submit! {
             problem: "A search over a recording finds a few items among many. A list of them loses what happened around \
                       each, and a lane of the matches alone loses the lane. The matches have to stand out in place, \
                       also zoomed out to thousands of items a point, and before the search is done.",
-            setup: "A lane of each kind: events (can0, dev0), CAN packets (can1, rows with time down), a state, spans, \
-                    series, a heat map. A search judged each up to 1.5 s. can0 frames is still written: a judge reads \
-                    its ID field and keeps 0x100 to 0x10f.",
+            setup: "A lane of each kind: events (can0), CAN packets (can1, rows with time down), a state, spans, \
+                    series, a heat map. A search judged each up to 1.5 s. live frames is still written: a judge reads \
+                    its ID field and keeps 0x100 to 0x10f. cam0 and dev0 have no filter.",
             try_it: "Zoom in on a bright group until its match stands alone. Point at a lane and press Alt+] and Alt+[, \
                      or the chevrons with a dot, to go from match to match. Tick Write and the live lane grows with what \
                      is not judged yet; tick Judge and the search follows. Untick Filter to see the lanes as they are.",
@@ -75,7 +75,7 @@ struct Live {
 
 impl Live {
     fn new(sample: &SampleStore) -> Result<Self, String> {
-        let (run, events, input) = eventfull_samples::frames::begin(&sample.store).map_err(|e| e.to_string())?;
+        let (run, events, input) = eventfull_samples::frames::begin_beside(&sample.store, "live").map_err(|e| e.to_string())?;
         let filter = FilterOwned {
             field: "id.Standard".into(),
             above: Some(IDS.0),
@@ -166,10 +166,10 @@ impl FiltersPage {
 
     fn controls(&mut self, ui: &mut Ui, g: &Globals) {
         let hint = format!(
-            "each lane judged up to {} · Alt+] Alt+[ : next and previous match",
+            "each lane judged up to {} s · Alt+] next match · Alt+[ previous match",
             FloatSecs::of(JUDGED.0 as f64 / 1e9).get()
         );
-        ui.label(RichText::new(hint + " s").font(g.theme.ui_font()).color(g.theme.colors.ink2));
+        ui.label(RichText::new(hint).font(g.theme.ui_font()).color(g.theme.colors.ink2));
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.is_filtered, "Filter").on_hover_text("Off, every lane is drawn as it is");
             ui.checkbox(&mut self.is_writing, "Write")
@@ -224,7 +224,8 @@ impl Page for FiltersPage {
         }
         self.controls(ui, g);
         let (Ok((sample, filters, live)), Some(view)) = (&mut self.data, self.view.as_mut()) else {
-            ui.label("No sample store.");
+            let why = self.data.as_ref().err().map_or("", String::as_str);
+            ui.label(format!("No sample store. {why}"));
             return;
         };
         if self.is_writing {
@@ -255,5 +256,13 @@ impl Page for FiltersPage {
         if let Err(e) = shown {
             self.error = Some(e.to_string());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_page_has_its_data() {
+        assert_eq!(super::data().err(), None);
     }
 }

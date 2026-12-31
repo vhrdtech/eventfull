@@ -9,6 +9,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
+use eventfull_store::Aborted;
 use eventfull_time::{Tick, TickSpan};
 use eventfull_timeline::lane::LaneReader;
 use eventfull_timeline::small::{LaneSource, SmallLane, Span};
@@ -288,6 +289,47 @@ fn a_result_behind_a_live_track_says_what_is_not_judged() {
     h.state().sample.store.put(run, &[track], None, Aborted::Refuse).expect("put");
     live.close().expect("close");
     until(&mut h, "final once closed", |s| shown(s) == Some((2, 150, 150, true)));
+}
+
+/// An item that comes past the reorder window goes to the backfill run, which the lane does not show: a result of that run
+/// is taken and changes nothing.
+#[test]
+fn a_result_of_a_backfill_run_is_taken_beside_the_runs_own() {
+    let mut h = harness(SampleStore::new(7).expect("sample store"), 0.0, 0.2);
+    let mut live = h.state().sample.live("bus.live").expect("live run");
+    live.push(150).expect("push");
+    let (track, run) = (live.track, live.run());
+    live.push_at(Tick(MS / 2)).expect("a late item");
+    let store = Arc::clone(&h.state().sample.store);
+    let backfill = store.snapshot().expect("a snapshot").runs[&run].backfill.as_ref().expect("a backfill run").run;
+    let (mut own, mut late) = (ItemMatchesBuilder::new(), ItemMatchesBuilder::new());
+    own.judge(0..150, [40]).expect("a piece");
+    late.judge(0..1, [0]).expect("a piece");
+    let filter = LaneFilter::new([(run, own.snapshot().into()), (backfill, late.snapshot().into())]).expect("two runs");
+    timeline(&mut h).set_filter(track, Some(filter));
+    let shown = |s: &State| match s.timeline.as_ref()?.filter_state(track)? {
+        FilterState::Shown(MatchCount::Items { tally, shown, .. }) => Some((tally.matches, *shown)),
+        _ => None,
+    };
+    until(&mut h, "the run's own items counted", |s| shown(s).is_some());
+    assert_eq!(shown(h.state()), Some((1, 150)));
+}
+
+/// A lane draws the items that came past the reorder window too.
+#[test]
+#[ignore = "TL-388: a lane reads its layer's run alone, never the backfill run its late items went to"]
+fn a_lane_draws_its_late_items() {
+    let mut h = harness(SampleStore::new(7).expect("sample store"), 0.0, 0.2);
+    let mut live = h.state().sample.live("bus.live").expect("live run");
+    live.push(150).expect("push");
+    live.push_at(Tick(MS / 2)).expect("a late item");
+    let drawn = |s: &State| match s.timeline.as_ref()?.body(live.track)? {
+        Body::Events(l) => Some(l.marks.iter().take(l.errors_from).map(|m| m.count).sum::<u64>()),
+        _ => None,
+    };
+    until(&mut h, "the lane laid out", |s| drawn(s).is_some());
+    settle(&mut h, 8);
+    assert_eq!(drawn(h.state()), Some(151));
 }
 
 /// A series drawn over another in one lane takes no filter: a veil over it would dim the other too. The lane under it

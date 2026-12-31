@@ -2164,8 +2164,18 @@ checked against the code on 3 Dec 2026.
     `lane/shade.rs`, `widget/filtered.rs`, `widget/list/filters.rs`; `eventfull_gpu/src/events.rs`, `packets.rs`;
     `eventfull_filter/src/judge.rs`. Small lanes: `SmallLane::filter`. Gallery: Filters on every lane kind.
   - Tested: `eventfull_matches/tests/it/`, `eventfull_view/tests/it/filter.rs`, `eventfull_timeline/tests/ui/filter.rs`,
-    `eventfull_gpu/tests/it/filter.rs`, `eventfull_filter/tests/it/judge.rs`. Cost: the benchmark `gpu-lanes`.
+    `eventfull_gpu/tests/it/filter.rs`, `eventfull_filter/tests/it/judge.rs`.
+  - Measured (`gpu-lanes 60 --any`, llvmpipe, a busy PC): ten dense lanes of 1000 instances take 0.38 ms of UI time a frame
+    with a filter and 0.36 ms without, with the same draws and bytes. A new layout or result costs 0.27 ms more a lane of
+    1000 instances over 2 M items of which half match, and 0.04 ms a lane of 200.
+  - A backfill run has numbers and a judge of its own. Its items count only once lanes draw them (TL-388).
   - Open: a judge of series by a condition on their numbers, whole summary nodes at a time.
+- 🐛 **TL-388 late-items-not-drawn**
+  - An item that comes past the reorder window goes to the run's backfill run (CORE-48). A timeline lane reads its layer's
+    run alone, so it neither draws nor counts such an item, nor says that one is missing.
+  - The instance table reads one run too. The store's timeline and what `ef` reads through it merge both.
+  - Where: `eventfull_timeline/src/lane/reads.rs` (`Readers::reads`); `eventfull_view/src/table/read.rs`.
+  - Tested: `eventfull_timeline/tests/ui/filter.rs` (`a_lane_draws_its_late_items`, ignored).
 - 📋 **TL-29 rollback-slider**
   - A handle will set a virtual capture end that hides later data, with pause, resume and a switch back to real time.
   - Open: the data processing behind it.

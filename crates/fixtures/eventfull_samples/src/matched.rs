@@ -40,10 +40,10 @@ impl SampleStore {
     ///
     /// The store refused.
     pub fn matched(&self) -> Result<Vec<(TrackId, Matches)>, SampleError> {
-        let reader = self.store.read_run(self.run)?;
         let described = self.store.described(self.run)?;
         let mut out = Vec::new();
-        for (track, def) in reader.chain_of(self.tracks[0]).tracks() {
+        for track in self.tracks.iter().chain(&self.more).copied() {
+            let def = described.track_by_id(track);
             let clock = def.and_then(|d| described.clocks.get(&d.clock.get()));
             let Some(def) = def.filter(|_| clock.is_some_and(|c| c.key() == HOST)) else {
                 continue;
@@ -74,5 +74,20 @@ impl SampleStore {
             b.judge(0..end, matches)
         });
         Ok(b.snapshot().into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every track on the host's clock has a result, those with a stream file of their own too.
+    #[test]
+    fn every_track_on_the_hosts_clock_is_searched() {
+        let sample = SampleStore::with_every_kind_and_packets(17).expect("sample store");
+        let found: Vec<TrackId> = sample.matched().expect("the store reads").into_iter().map(|(t, _)| t).collect();
+        for track in sample.tracks.iter().chain(&sample.more) {
+            assert!(found.contains(track), "{track:?} is not among {found:?}");
+        }
     }
 }

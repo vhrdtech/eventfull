@@ -19,9 +19,11 @@ use eventfull_view::{LayoutOwned, Orientation, ViewState, Window};
 
 use crate::gpu_harness;
 
-const SIZE: egui::Vec2 = vec2(1000.0, 640.0);
+const SIZE: egui::Vec2 = vec2(1000.0, 860.0);
 /// Frames the timeline may take to settle.
 const SETTLE_MAX: usize = 96;
+/// The window zoomed in on where the search stands: matches, items without one and items not judged.
+const ZOOMED: (f64, f64) = (JUDGED.0 as f64 / 1e9 - 0.06, 0.1);
 /// The seed of the sample store.
 const SEED: u64 = 17;
 
@@ -109,13 +111,13 @@ fn groups_behind_a_filter_dark() {
 /// Where the search stands, zoomed in: single marks, with their labels.
 #[test]
 fn single_items_behind_a_filter() {
-    board("filter_items_light", &Theme::LIGHT, Orientation::Horizontal, (JUDGED.0 as f64 / 1e9 - 0.03, 0.04));
+    board("filter_items_light", &Theme::LIGHT, Orientation::Horizontal, ZOOMED);
 }
 
 /// Time down: packet rows, some dimmed.
 #[test]
 fn packet_rows_behind_a_filter() {
-    board("filter_packets_dark", &Theme::DARK, Orientation::Vertical, (JUDGED.0 as f64 / 1e9 - 0.03, 0.04));
+    board("filter_packets_dark", &Theme::DARK, Orientation::Vertical, ZOOMED);
 }
 
 /// The most a pixel of `rect` differs from the background, summed over its rows, for each column.
