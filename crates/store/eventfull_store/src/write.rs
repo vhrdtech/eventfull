@@ -96,8 +96,17 @@ pub const OWN_CHAINS_MAX_DEFAULT: u32 = 128;
 pub const REPLACED_MAPS_BYTES_MAX_DEFAULT: u64 = 16 << 20;
 /// Default of [RunOptions::summary_block_bytes]: 64 KiB.
 ///
-/// That is about 260 nodes of a three-channel series with every statistic. A run being written has up to a block's
-/// nodes of each level not in a block yet, read from the level below: larger blocks make that tail longer.
+/// The size of level 0 in a stream file: 1,024 nodes of one `i32` channel with every statistic, 512 of three. The levels above
+/// keep ww_tape's 2 KiB, as in the project file ([PROJECT_SUMMARY_BLOCK_BYTES_MAX]). A reader folds the newest samples that no
+/// block of level 0 holds yet, so larger blocks make that stretch longer.
+///
+/// The index of a stream file lists each block. 10 hours of one `i32` channel at 48 kHz, closed, 1,600 columns:
+///
+/// | A stream file                  | 64 KiB at every level | 64 KiB at level 0, 2 KiB above |
+/// |--------------------------------|-----------------------|--------------------------------|
+/// | summary blocks in its index    | 28 282                | 82 731                         |
+/// | first look at all of it        | 4.5 MB                | 11.2 MB                        |
+/// | the same, page cache dropped   | 50 ms                 | 122 ms                         |
 pub const SUMMARY_BLOCK_BYTES_DEFAULT: u32 = 64 << 10;
 /// Most bytes of a summary block of level 0 of a series in the project file or in memory, not of a grid, whatever
 /// [RunOptions::summary_block_bytes] says: 16 KiB. The levels above keep ww_tape's 2 KiB.
@@ -149,9 +158,10 @@ pub struct RunOptions {
     /// Bytes a summary block holds at most, at most [SUMMARY_BLOCK_BYTES_MAX]. Each block is an entry of its piece's
     /// index, which its writer holds and every open of the chain reads: larger blocks, fewer entries.
     ///
-    /// - A series with a stream file of its own takes this size.
-    /// - A series in the project file or in memory takes it at level 0, up to [PROJECT_SUMMARY_BLOCK_BYTES_MAX]; in memory it
-    ///   is also at most a sixteenth of a piece. The levels above hold 2 KiB at most.
+    /// - A series takes it at level 0. The levels above hold 2 KiB at most: a reader has a level only once its first block is
+    ///   full.
+    /// - In the project file or in memory level 0 holds [PROJECT_SUMMARY_BLOCK_BYTES_MAX] at most, in memory also at most a
+    ///   sixteenth of a piece. A stream file has no such bound.
     /// - Grids and events tracks keep ww_tape's sizes, 2 and 4 KiB. A tree's last block is written when its piece ends.
     ///   Until then a reader folds the newest samples of a series into nodes itself, but reads the newest steps of a
     ///   grid and items of an events track whole: larger blocks make that stretch longer.

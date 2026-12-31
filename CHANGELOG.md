@@ -409,6 +409,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - An import of 2 GiB of sound into one project file peaks at 83 MB of memory, not 599 (CORE-272).
+- A zoomed-out lane over a live series in a stream file no longer stops short of the newest samples (CORE-272).
 - `SeriesLane::samples_folded` counts the newest samples a lane folds for later frames; `samples_read` leaves them out (CORE-272).
 - **Breaking:** apps move to egui 0.38.1 with eventfull: `egui_app_skill/references/egui-0.38.md` in vhrd_egui (TL-10).
 - **Breaking:** signatures carry the types of egui 0.38; `WidgetInfo` takes an `egui::Role`, not a `WidgetType` (TL-10).

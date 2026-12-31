@@ -18,7 +18,7 @@ use ww_tape::samples::Scalar as SampleScalar;
 use ww_tape::{BlockKind, ChunkHead, Codec, ElementDesc, EndMode, Sample, SampleShape, SeriesGrid};
 use ww_tape_summary::{BuildError, Scalar, SeriesStart, SeriesSummaries, SeriesSummarySpec};
 
-use ww_tape_mux::Leaves;
+use ww_tape_mux::{Leaves, SummaryBlockBytes};
 
 use crate::marks::Marks;
 use crate::project::run::TrackOut;
@@ -27,6 +27,7 @@ use crate::sink::Out;
 use crate::error::{CodecError, StoreError};
 use crate::open_series::{AnyFrames, FlagEnds, Frames};
 use crate::sync::Mutex;
+use crate::write::by_level;
 
 /// A summary builder of one stretch of a series.
 trait Summarizer<T>: Send {
@@ -34,7 +35,7 @@ trait Summarizer<T>: Send {
     fn set_grid(&mut self, g: SeriesGrid) -> Result<(), BuildError>;
     fn finish(&mut self) -> Result<(), BuildError>;
     fn take_blocks(&mut self) -> Vec<Vec<u8>>;
-    fn set_max_block_bytes(&mut self, bytes: u32);
+    fn set_max_block_bytes(&mut self, bytes: SummaryBlockBytes) -> Result<(), BuildError>;
 }
 
 impl<T: Scalar + Send> Summarizer<T> for SeriesSummaries<T> {
@@ -50,8 +51,8 @@ impl<T: Scalar + Send> Summarizer<T> for SeriesSummaries<T> {
     fn take_blocks(&mut self) -> Vec<Vec<u8>> {
         Self::take_blocks(self)
     }
-    fn set_max_block_bytes(&mut self, bytes: u32) {
-        Self::set_max_block_bytes(self, exact_units::Bytes::new(bytes));
+    fn set_max_block_bytes(&mut self, bytes: SummaryBlockBytes) -> Result<(), BuildError> {
+        self.set_max_block_bytes_by_level(bytes)
     }
 }
 
@@ -321,14 +322,15 @@ struct SeriesSums<T> {
 }
 
 impl<T> SeriesSums<T> {
-    /// The summary builder of a stretch from `start`, its blocks within [Self::block_bytes].
+    /// The summary builder of a stretch from `start`, its blocks of level 0 within [Self::block_bytes] ([by_level]).
     #[expect(
         clippy::large_types_passed_by_value,
         reason = "moved into ww_tape's SeriesSummaries::new, which takes it by value"
     )]
     fn made(&self, start: SeriesStart, spec: SeriesSummarySpec) -> Result<Box<dyn Summarizer<T>>, StoreError> {
         let mut s = (self.make)(start, spec).map_err(|e| StoreError::Codec(CodecError::Summary(e)))?;
-        s.set_max_block_bytes(self.block_bytes);
+        let bytes = by_level(exact_units::Bytes::new(self.block_bytes));
+        s.set_max_block_bytes(bytes).map_err(|e| StoreError::Codec(CodecError::Summary(e)))?;
         Ok(s)
     }
 }
@@ -381,7 +383,7 @@ impl<T: Sample + Send + Sync + 'static> AnySummaries for SeriesSums<T> {
     }
 }
 
-/// The open frames and the summaries of a series of `shape` with summaries `spec`, in blocks of at most `block_bytes`;
+/// The open frames and the summaries of a series of `shape` with summaries `spec`, its blocks of level 0 of at most `block_bytes`;
 /// None for an element this writer doesn't know or a shape with no lanes.
 pub(crate) fn series_buf(
     shape: SampleShape,

@@ -1945,19 +1945,19 @@ checked against the code on 3 Dec 2026.
   - A project file is one piece as a rule, and its writer holds an index entry per block until the piece ends. Summary blocks
     of 2 KiB made 280 000 entries for 1 GiB of samples: an import of 2 GiB of sound held 599 MB at its peak.
   - Blocks of level 0 of series in the project file and in memory now hold up to 16 KiB (`PROJECT_SUMMARY_BLOCK_BYTES_MAX`):
-    59, 69 and 83 MB at 256, 1024 and 2048 MiB. `RunOptions::summary_block_bytes` lowers it. A stream file keeps 64 KiB (TL-98).
-  - The levels above keep 2 KiB. A reader has a level only once its first block is full: with 16 KiB at every level a lane zoomed
+    59, 69 and 83 MB at 256, 1024 and 2048 MiB. `RunOptions::summary_block_bytes` lowers it. A stream file has 64 KiB there (TL-98).
+  - The levels above keep 2 KiB, in stream files too. A reader has a level only once its first block is full: with 16 KiB at every level a lane zoomed
     out over a run being written ended at 4 of 20 points. First reads take the bytes they took with 2 KiB, or fewer.
   - The newest samples, up to a block of level 0, are folded by the reader (TL-290), beside the raw bound of the lane: at most what
-    a lane of 256 points reads raw (`FOLD_LEN_MIN_PX`), each sample once. `SeriesLane::samples_folded` counts them.
+    a lane of 1,024 points reads raw (`FOLD_LEN_MIN_PX`), 512 KiB, each sample once: a block of 64 KiB covers as many. `SeriesLane::samples_folded` counts them.
   - Grids keep 2 KiB and events tracks 4: a reader folds that stretch for series only. At 16 KiB a whole view of a closed run of
     900 000 items read 7.5 MB, not 0.9, until the next cut.
   - Files with small blocks are read as before. A run in a piece that a crash left goes on in the size of the blocks it holds until
     the next cut, so no sample is summarised twice.
   - Where: `eventfull_store/src/write.rs` (`summary_blocks`, `by_level`), `project/run.rs`, `project/torn_piece.rs`;
     `eventfull_view/src/series/mod.rs` (`fold_tails`); ww_tape's MUX-8.
-  - Tested: store `tests/it/summary_sizes.rs`; view `tests/it/series_lengths.rs`, runs just before and after each level's first
-    block.
+  - Tested: store `tests/it/summary_sizes.rs`; view `tests/it/series_lengths.rs`, runs in the project file and in stream files just
+    before and after each level's first block.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.
@@ -2616,7 +2616,11 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_timeline` `tests/ui/widget.rs`; `eventfull_gpu` `lib.rs`.
   - Open: layers pinned to another run (TRK-19).
 - 🚧 **TL-98 series-first-list**
-  - The widget's first list over a 10 h series at full zoom-out; 64 KiB summary blocks, kept definitions cut it.
+  - The widget's first list over a 10 h series at full zoom-out; 64 KiB summary blocks of level 0, kept definitions cut it.
+  - The levels above have 2 KiB in a stream file too since CORE-272: a lane over a live run of 262,143 samples stopped at 1.6 of
+    20 points. The price, 10 h of one `i32` channel at 48 kHz, closed: 82,731 summary blocks in the index, 28,282 before; a cold
+    first look 122 ms, 50 before; a warm one 15 to 21 ms, 6 to 17 before.
+  - Open: level 1 at 4 KiB would halve the added entries. Its block fills with one of level 0, whose tail the reader folds.
   - `ChainReader::series_timeline` reads a head per grid: chunks inside a grid go on by their entries' marks
     (ww_tape `GridFollow`).
   - The one chunk check holds a series chunk's head to the grid the timeline took it on.

@@ -69,13 +69,13 @@ struct Run {
 }
 
 impl Run {
-    fn new(options: RunOptions, (samples, kind): (usize, Kind), closed: bool) -> Self {
+    fn new(options: RunOptions, (samples, kind): (usize, Kind), (chain, closed): (SeriesChain, bool)) -> Self {
         let dir = tempfile::tempdir().expect("scratch");
         let store = Store::open(&dir.path().join("lengths.wwt"), StoreOptions::deterministic()).expect("a store");
         let mut w = store.begin_run(&crate::heatmap_levels::record("adc"), options).expect("a run");
         let clock = w.add_clock(&ns_clock().expect("a clock")).expect("added");
         let d = def(clock, kind);
-        let mut s = w.add_series_track(&d, Tick(0), None, SeriesChain::Shared).expect("a series");
+        let mut s = w.add_series_track(&d, Tick(0), None, chain).expect("a series");
         let value = |i: usize| i32::try_from((i * 37) % 20_011).expect("small") - 10_000;
         let values: Vec<i32> = (0..samples * kind.channels()).map(value).collect();
         // chunks of no common size with a node or a block
@@ -132,32 +132,34 @@ impl Run {
 }
 
 /// The first frame of a run of any length draws as far as it does with 2 KiB summary blocks, whether the newest samples
-/// are in a block of level 0 or not yet: while the run is written and after its close, before its piece ends.
+/// are in a block of level 0 or not yet, in the project file and in a stream file: while the run is written and after its close, before its piece ends.
 #[test]
 fn a_run_of_any_length_draws_as_far_as_with_small_blocks() {
+    let runs = [Kind::One, Kind::Three, Kind::Bits]
+        .into_iter()
+        .flat_map(|kind| [SeriesChain::Shared, SeriesChain::Own].map(|chain| (kind, chain)))
+        .flat_map(|(kind, chain)| [false, true].map(|closed| (kind, chain, closed)));
     std::thread::scope(|scope| {
-        for kind in [Kind::One, Kind::Three, Kind::Bits] {
-            for closed in [false, true] {
-                scope.spawn(move || {
-                    for samples in lengths() {
-                        let of = |options| Run::new(options, (samples, kind), closed);
-                        let small = of(RunOptions { summary_block_bytes: 2 << 10, ..RunOptions::deterministic() });
-                        let run = of(RunOptions::deterministic());
-                        for len in LENS {
-                            let what = format!("{kind:?}, closed {closed}, {samples} samples, {len} points");
-                            let (lane, raw) = run.first_frame(samples, len);
-                            let (of_small, _) = small.first_frame(samples, len);
-                            let to = |lane: &SeriesLane| lane.truncated_at.unwrap_or(f64::INFINITY);
-                            assert!(to(&lane) >= to(&of_small), "{what}: {:?}, else {:?}", lane.truncated_at, of_small.truncated_at);
-                            #[expect(clippy::cast_precision_loss, reason = "a few thousand")]
-                            let (read, folded) = (lane.samples_read as f64, lane.samples_folded as f64);
-                            // a bound may end within a node or a sample at each end of a stretch
-                            assert!(read <= raw * len + 6.0, "{what}: {read} samples read");
-                            assert!(folded <= raw * len.max(FOLD_LEN_MIN_PX), "{what}: {folded} samples folded");
-                        }
+        for (kind, chain, closed) in runs {
+            scope.spawn(move || {
+                for samples in lengths() {
+                    let of = |options| Run::new(options, (samples, kind), (chain, closed));
+                    let small = of(RunOptions { summary_block_bytes: 2 << 10, ..RunOptions::deterministic() });
+                    let run = of(RunOptions::deterministic());
+                    for len in LENS {
+                        let what = format!("{kind:?}, {chain:?}, closed {closed}, {samples} samples, {len} points");
+                        let (lane, raw) = run.first_frame(samples, len);
+                        let (of_small, _) = small.first_frame(samples, len);
+                        let to = |lane: &SeriesLane| lane.truncated_at.unwrap_or(f64::INFINITY);
+                        assert!(to(&lane) >= to(&of_small), "{what}: {:?}, else {:?}", lane.truncated_at, of_small.truncated_at);
+                        #[expect(clippy::cast_precision_loss, reason = "a few thousand")]
+                        let (read, folded) = (lane.samples_read as f64, lane.samples_folded as f64);
+                        // a bound may end within a node or a sample at each end of a stretch
+                        assert!(read <= raw * len + 6.0, "{what}: {read} samples read");
+                        assert!(folded <= (raw * len.max(FOLD_LEN_MIN_PX)).ceil(), "{what}: {folded} samples folded");
                     }
-                });
-            }
+                }
+            });
         }
     });
 }
@@ -165,10 +167,13 @@ fn a_run_of_any_length_draws_as_far_as_with_small_blocks() {
 /// Points of a lane, from a thumbnail's to a narrow window's.
 const LENS: [f64; 6] = [20.0, 40.0, 60.0, 100.0, 200.0, 400.0];
 
-/// Lengths of a run in samples: just before and after a level gets its first block, of 16 to 128 nodes, and between.
+/// Lengths of a run in samples: just before and after a level gets its first block, of 16 to 1,024 nodes, and between.
 fn lengths() -> Vec<usize> {
-    let level0 = [16, 32, 64, 128].map(|nodes| nodes * NODE);
-    let above = [16 * NODE * FANOUT, 16 * NODE * FANOUT * FANOUT];
+    let level0 = [16, 32, 64, 128, 256, 512, 1024].map(|nodes| nodes * NODE);
+    let above = [16, 32, 64, 128]
+        .map(|nodes| nodes * NODE * FANOUT)
+        .into_iter()
+        .chain([16, 32, 64].map(|nodes| nodes * NODE * FANOUT * FANOUT));
     let around = level0
         .into_iter()
         .chain(above)

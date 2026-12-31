@@ -1510,7 +1510,7 @@ fn summary_nodes_are_what_ww_tape_decodes() {
 }
 
 /// A cold read of a level's summary blocks reads each run of neighbouring blocks in a piece at once. Fails when each
-/// block is read alone.
+/// block is read alone. Two blocks of level 1 follow each one of level 0.
 #[test]
 fn neighbouring_summary_blocks_are_read_at_once() {
     let root = tempfile::tempdir().expect("scratch");
@@ -1532,7 +1532,7 @@ fn neighbouring_summary_blocks_are_read_at_once() {
         .series_blocks_in(id(&volts()), &all)
         .unwrap()
         .into_iter()
-        .filter(|(l, _)| *l == 0)
+        .filter(|(l, _)| *l == 1)
         .map(|(_, b)| b)
         .collect();
     blocks.sort_by_key(|b| (b.piece, b.offset));
@@ -1542,7 +1542,7 @@ fn neighbouring_summary_blocks_are_read_at_once() {
         .windows(2)
         .filter(|p| p[0].piece != p[1].piece || p[0].offset + u64::from(p[0].len) != p[1].offset)
         .count();
-    let read = reader.series_reads(id(&volts())).expect("a series").summaries(0, all).expect("summaries");
+    let read = reader.series_reads(id(&volts())).expect("a series").summaries(1, all).expect("summaries");
     assert_eq!(read.blocks, blocks.len());
     assert!(runs < blocks.len(), "{runs} runs of {} blocks", blocks.len());
     assert_eq!(reads.load(Ordering::Relaxed), runs, "a read per run of {} blocks", blocks.len());

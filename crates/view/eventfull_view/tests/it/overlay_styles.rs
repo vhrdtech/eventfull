@@ -185,7 +185,7 @@ fn a_series_lane_marks_the_blocks_this_frame_read() {
         assert!(l0.boxes.iter().all(|b| b.read), "{frame}: every level-0 block read this frame");
         assert_eq!(l0.answered, [(0.0, 1320.0)], "{frame}");
         let l1 = o.lane.pyramid.iter().find(|l| l.rung == Rung::Series(1)).expect("level 1");
-        assert_eq!((l1.total, l1.held), (4, 1), "{frame}");
+        assert_eq!((l1.total, l1.held), (111, 2), "{frame}");
         assert!(l1.boxes.iter().all(|b| !b.read) && l1.answered.is_empty(), "{frame}");
     }
 }

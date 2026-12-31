@@ -103,8 +103,10 @@ pub const RAW_BYTES_PER_PX_DEFAULT: f64 = 512.0;
 /// A lane shorter than this folds the newest samples of its track as one of this length does, in points.
 ///
 /// The samples no stored summary block holds yet are folded into nodes once and kept ([ChainReader::fold_series_tail]).
-/// They are a block's at most, whatever the lane's length, so a short lane's own bound would stop it before the newest.
-pub const FOLD_LEN_MIN_PX: f64 = 256.0;
+/// They are a block's of level 0 at most, whatever the lane's length, so a short lane's own bound would stop it before the
+/// newest. At this length the default bound is 512 KiB of samples, as many as a block of 64 KiB with every statistic covers: the
+/// largest block by default, a stream file's (`eventfull_store::write::SUMMARY_BLOCK_BYTES_DEFAULT`).
+pub const FOLD_LEN_MIN_PX: f64 = 1024.0;
 /// The most stretches a lane draws per point of its length.
 pub const STRETCHES_PER_PX_MAX: f64 = 1.0;
 /// Channels from which a lane draws one lane per channel by default (S5, OQ5).

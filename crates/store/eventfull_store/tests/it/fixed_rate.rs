@@ -296,7 +296,8 @@ fn a_zoomed_out_read_costs_the_same_at_1_min_and_at_10_h() {
     let (minute, hours) = (cost[0], cost[1]);
     // same order of nodes and blocks: within the fan-out of one level
     assert!(hours.0 <= 16 * minute.0 && minute.0 <= 16 * hours.0, "{cost:?}");
-    assert!(hours.1 <= 4 * minute.1.max(1) + 2, "{cost:?}");
+    // a whole block above level 0 holds 16 nodes at least, so the nodes bound the blocks, whatever the length
+    assert!(hours.1 <= hours.0 / 16 + 2 && minute.1 <= minute.0 / 16 + 2, "{cost:?}");
 }
 
 #[test]
