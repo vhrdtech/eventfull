@@ -7,5 +7,6 @@ mod frames;
 mod host_map;
 mod older;
 mod partial;
+mod reader;
 mod remote;
 mod together;

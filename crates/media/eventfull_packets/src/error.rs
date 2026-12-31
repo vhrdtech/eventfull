@@ -14,6 +14,7 @@ pub enum PacketTrackError {
     /// this one, also when a read through the mapping met them: [StoreError::NotHere], [StoreError::Link].
     Store(StoreError),
     /// The track's stream file could not be mapped or read through the mapping.
+    #[cfg(any(unix, windows))]
     Mapped(ww_tape_fs::mapped::MapError),
     /// An item could not be encoded.
     Encode(shrink_wrap::Error),
@@ -77,6 +78,7 @@ impl fmt::Display for PacketTrackError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Store(e) => write!(f, "the store: {e}"),
+            #[cfg(any(unix, windows))]
             Self::Mapped(e) => write!(f, "the packet track's file: {e}"),
             Self::Encode(e) => write!(f, "an item could not be encoded: {e:?}"),
             Self::Decode(e) => write!(f, "an item does not decode: {e:?}"),
@@ -96,6 +98,7 @@ impl core::error::Error for PacketTrackError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Store(e) => Some(e),
+            #[cfg(any(unix, windows))]
             Self::Mapped(e) => Some(e),
             Self::Bytes(e) => Some(&**e),
             Self::Damaged { source, .. } => Some(source),
@@ -111,6 +114,7 @@ impl From<StoreError> for PacketTrackError {
     }
 }
 
+#[cfg(any(unix, windows))]
 impl From<ww_tape_fs::mapped::MapError> for PacketTrackError {
     fn from(e: ww_tape_fs::mapped::MapError) -> Self {
         match StoreError::of_away(&e) {

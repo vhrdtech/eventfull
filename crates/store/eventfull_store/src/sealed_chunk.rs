@@ -11,6 +11,8 @@ use crate::error::StoreError;
 use crate::live::{ChunkCache, ChunkLoc};
 use crate::read::check::{Copy, Fetched, Keep};
 use crate::read::chunk::ParsedChunk;
+use crate::read::{ChainReader, ChunkRef};
+use crate::sources::PieceSources;
 
 /// A sealed chunk of an events track, checked, its bytes held apart from its piece: a piece dropped later changes nothing.
 #[derive(Clone)]
@@ -48,9 +50,25 @@ impl SealedChunk {
         let Fetched::Parsed(chunk) = cache.copy((track, c), Copy::Backing, Keep::No)? else {
             return Err(damaged());
         };
-        let items = usize::try_from(c.count).ok();
+        Self::checked(chunk, c.count).ok_or_else(damaged)
+    }
+
+    /// The chunk `c` of track `track` that `chain` lists ([ChainReader::chunks]), read whole and not kept in the chain's cache:
+    /// what a closed run's reader takes where no file can be mapped.
+    ///
+    /// # Errors
+    ///
+    /// [StoreError::NotHere] while its bytes are away, [StoreError::Damaged] for bytes that are no chunk of items.
+    pub fn of_chain<P: PieceSources>(chain: &ChainReader<P>, track: TrackId, c: &ChunkRef) -> Result<Self, StoreError> {
+        let chunk = chain.chunk_apart(track, c)?;
+        Self::checked(chunk, c.count).ok_or_else(|| StoreError::Damaged(chain.chunk_damage(c)))
+    }
+
+    /// `chunk` where its times and payloads read and it holds `count` items.
+    pub(crate) fn checked(chunk: Arc<ParsedChunk>, count: u64) -> Option<Self> {
+        let items = usize::try_from(count).ok();
         let reads = chunk.times().and_then(Result::ok).map(|t| t.len()) == items && chunk.payloads().is_some_and(|p| p.is_ok());
-        if reads { Ok(Self { chunk }) } else { Err(damaged()) }
+        reads.then_some(Self { chunk })
     }
 
     /// The items' starts, in order.

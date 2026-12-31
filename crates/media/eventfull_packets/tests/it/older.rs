@@ -26,11 +26,11 @@ fn data() -> PathBuf {
 /// Nanoseconds of the streams' timestamps at tick 0.
 const ORIGIN_NS: i128 = 1_400_000_000;
 /// Packets of the video, and those the stopped run kept.
-const FRAMES: usize = 90;
+pub const FRAMES: usize = 90;
 const STOPPED_AT: usize = 50;
 
 /// The video's packets: B-frames, faults of the frame index, a setup that changes, side data.
-fn video() -> Stream {
+pub fn video() -> Stream {
     let faults = Faults {
         frameless: 30,
         late: 30,
@@ -77,7 +77,7 @@ fn sound_params() -> StreamParamsOwned {
 }
 
 /// Push the video's packets `range`, a gap before the 31st.
-fn push_video(w: &mut PacketWriter, range: core::ops::Range<usize>) {
+pub fn push_video(w: &mut PacketWriter, range: core::ops::Range<usize>) {
     let packets = video().packets();
     for (i, p) in packets.iter().enumerate().take(range.end).skip(range.start) {
         let mut params = video().params();
@@ -129,14 +129,14 @@ fn push_sound(w: &mut PacketWriter) {
     }
 }
 
-fn writer(w: &mut StoreWriter, defs: &PacketTrackDefs) -> PacketWriter {
+pub fn writer(w: &mut StoreWriter, defs: &PacketTrackDefs) -> PacketWriter {
     let packets = w.add_events_track_with(&defs.packets, PACKETS).expect("the packet track");
     let keys = defs.keys.as_ref().map(|k| w.add_events_track_with(k, KEYS).expect("the keys track"));
     PacketWriter::new(w.id(), packets, keys)
 }
 
 /// A closed run of the video and the sound, and one of the video alone, its writer stopped partway.
-fn write(root: &Path) -> (RunId, RunId) {
+pub fn write(root: &Path) -> (RunId, RunId) {
     let store = common::store(root);
     let (v, s) = common::defs();
     let mut w = store.begin_run(&common::run_record(1), common::options(32, 100)).expect("begin");
@@ -208,7 +208,7 @@ fn all_seen(store: &Arc<Store>, (whole, stopped): (RunId, RunId)) -> String {
 }
 
 /// The project of 0.133.0 copied to `to`, to be read and written there.
-fn copy(to: &Path) {
+pub fn copy(to: &Path) {
     let files = "project.files";
     std::fs::create_dir_all(to.join(files)).expect("the project's folder");
     std::fs::copy(data().join("project.wwp"), to.join("project.wwp")).expect("the project file");

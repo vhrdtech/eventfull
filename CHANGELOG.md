@@ -17,6 +17,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_packets_ffmpeg`: FFmpeg's demuxers, encoders and decoders over packet tracks, in a crate of its own (TL-124).
 - `PacketReader` reads a run's packet tracks in decode order without FFmpeg: seek, gaps, a run still written (TL-124).
 - `LiveTape::segment` of `eventfull_packets` takes packets that any source gives, through `LiveSegment::packet` (TL-384).
+- `TrackFile::open_read` reads a packet track by whole chunks, without a mapping; a page reads every track so (TL-124).
+- `SealedChunk::of_chain` reads one sealed chunk of a closed run whole (CORE-255).
+- `eventfull_packets` builds for wasm32 (TL-124).
 - `ToPacket`: `PacketWriter::push` takes the `PacketIn` of either crate (TL-124).
 - `own_params`, `own_side_data`, `packet_bytes`, `ticks_of` and `REORDER_FRAMES_MAX` in `eventfull_packets` (TL-124).
 
@@ -28,6 +31,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `eventfull_packets::TapePackets` is now `eventfull_packets_ffmpeg::TapePackets` (TL-124).
 - **Breaking:** `eventfull_packets::PacketIn` is now `eventfull_packets_ffmpeg::PacketIn`; the old name holds `eventfull_core`'s stream parameters (TL-124).
 - **Breaking:** `eventfull_packets::LiveTape` and `LiveReader` are now in `eventfull_packets_ffmpeg`; the old names take and give packets without FFmpeg (TL-384).
+- **Breaking:** `From<PacketTrackError>` for `FfmpegError` is in `eventfull_ffmpeg`, feature `packets`; `eventfull_packets_ffmpeg` turns it on (TL-124).
 - **Breaking:** `eventfull_packets::synth` stays, but takes `Ratio32` and gives `StreamParamsOwned` of `eventfull_core` (TL-125).
 - **Breaking:** `eventfull_packets::to_tape`, `from_tape` and `frame_type` are now in `eventfull_packets_ffmpeg` (TL-124).
 - **Breaking:** `PacketTrackError::Bytes` holds a boxed error in place of FFmpeg's `PacketBytesError` (TL-124).

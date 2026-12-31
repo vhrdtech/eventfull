@@ -1,18 +1,23 @@
 //! A run's packet track read in place: its sealed chunks as the store lists them, their items through a mapping of
-//! the track's stream file, or of a store in memory from the chunk itself.
+//! the track's stream file, or from the chunk itself, read whole: of a store in memory, and where no file can be mapped.
 
 use std::any::Any;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use eventfull_core::{PACKET_PADDING, Packet, RunId, TrackId};
+#[cfg(any(unix, windows))]
+use eventfull_store::MapChunk;
 use eventfull_store::{
-    ChunkCache, ChunkLoc, ItemBytes, MapChunk, MapTape, SealedChunk, Store, StoreError, StoreFiles, StreamChunks, layout,
+    ChunkCache, ChunkLoc, ChunkRef, HeldRun, ItemBytes, SealedChunk, Store, StoreError, StoreFiles, StreamChunks, layout,
 };
 use shrink_wrap::prelude::*;
-use ww_tape_fs::mapped::{MapError, MappedBytes};
+#[cfg(any(unix, windows))]
+use ww_tape_fs::mapped::MappedBytes;
 
 use crate::error::PacketTrackError;
+#[cfg(any(unix, windows))]
+use crate::mapped::Mapping;
 
 /// How far past the open chunk packets are brought before their use, in ticks of the media clock: 2 s.
 const AHEAD_TICKS: i64 = 2_000_000_000;
@@ -63,20 +68,18 @@ struct Opened {
 
 /// A chunk's items, wherever they lie.
 enum OpenChunk {
+    #[cfg(any(unix, windows))]
     Mapped(Box<dyn MapChunk>),
     Held(SealedChunk),
 }
 
 /// Where the track's chunks lie.
 enum Home {
-    /// A stream file of its own.
-    File {
-        /// What the file is mapped through: the files of the store that holds the run
-        files: Arc<dyn StoreFiles>,
-        path: PathBuf,
-        /// None until the stream file exists
-        tape: Option<Box<dyn MapTape>>,
-    },
+    /// A stream file of its own, mapped.
+    #[cfg(any(unix, windows))]
+    File(Mapping),
+    /// A stream file of its own, its chunks read whole.
+    Read(Box<Pieces>),
     /// The pieces of a store in memory, the oldest of which its bound drops.
     Memory {
         cache: Arc<ChunkCache>,
@@ -85,12 +88,55 @@ enum Home {
     },
 }
 
+/// A stream file whose chunks are read whole: how a page reads it, which maps no file.
+struct Pieces {
+    files: Arc<dyn StoreFiles>,
+    path: PathBuf,
+    cache: Arc<ChunkCache>,
+    /// The run once it is closed, which holds what reads its chunks
+    closed: Option<HeldRun>,
+    /// Each of [TrackFile::chunks] where it lies
+    places: Places,
+}
+
+/// Where the chunks of a [Pieces] lie.
+enum Places {
+    /// In the pieces of the run's writer or of its follower.
+    Written(Vec<ChunkLoc>),
+    /// In the chain of [Pieces::closed].
+    Closed(Vec<ChunkRef>),
+}
+
+impl Pieces {
+    /// Chunk `at` of the track `track`; None where the store lists none there.
+    fn chunk(&self, track: TrackId, at: usize) -> Result<Option<SealedChunk>, StoreError> {
+        match (&self.places, &self.closed) {
+            (Places::Written(places), _) => places.get(at).map(|c| SealedChunk::read(&self.cache, track, c)).transpose(),
+            (Places::Closed(places), Some(run)) => {
+                let chain = run.chain_of(track);
+                places.get(at).map(|c| SealedChunk::of_chain(chain, track, c)).transpose()
+            }
+            (Places::Closed(_), None) => Ok(None),
+        }
+    }
+
+    /// Where the last chunk ends in the stream file.
+    fn sealed(&self) -> Option<u64> {
+        let (offset, len) = match &self.places {
+            Places::Written(places) => places.last().map(|c| (c.offset, c.len)),
+            Places::Closed(places) => places.last().map(|c| (c.offset, c.len)),
+        }?;
+        offset.checked_add(u64::from(len))
+    }
+}
+
 /// The bytes of an item where they lie: a slice of a mapped stream file, or of a chunk in memory.
 #[derive(Debug, Clone)]
 pub enum HeldBytes {
     /// In the mapping of a stream file.
+    #[cfg(any(unix, windows))]
     Mapped(MappedBytes),
-    /// In a chunk of a store in memory, held apart from the store's pieces.
+    /// In a chunk read whole, held apart from the store's pieces.
     Memory(ItemBytes),
 }
 
@@ -99,6 +145,7 @@ impl core::ops::Deref for HeldBytes {
 
     fn deref(&self) -> &[u8] {
         match self {
+            #[cfg(any(unix, windows))]
             Self::Mapped(b) => b,
             Self::Memory(b) => b,
         }
@@ -167,15 +214,26 @@ impl core::fmt::Debug for TrackFile {
 impl TrackFile {
     /// Track `track` of run `run` of `store`, which keeps it in a stream file of its own, or in memory.
     pub fn open(store: &Store, run: RunId, track: TrackId) -> Result<Self, PacketTrackError> {
+        Self::open_by(store, run, track, cfg!(any(unix, windows)))
+    }
+
+    /// [Self::open] that maps no file, on any system: each chunk is read whole before its items are given. It is how a page
+    /// reads a track; elsewhere it serves where a mapping is not wanted.
+    pub fn open_read(store: &Store, run: RunId, track: TrackId) -> Result<Self, PacketTrackError> {
+        Self::open_by(store, run, track, false)
+    }
+
+    fn open_by(store: &Store, run: RunId, track: TrackId, maps: bool) -> Result<Self, PacketTrackError> {
         // a run of a referenced project is in that project's files ([Store::source])
         let source = store.source(run).map_err(PacketTrackError::Store)?;
+        let cache = Arc::clone(source.cache());
         let home = match source.path() {
-            Some(project) => Home::File {
-                files: Arc::clone(source.files().through()),
-                path: layout::stream_file(&layout::files_dir(project), run, track),
-                tape: None,
-            },
-            None => Home::Memory { cache: Arc::clone(source.cache()), places: Vec::new() },
+            Some(project) => {
+                let files = Arc::clone(source.files().through());
+                let path = layout::stream_file(&layout::files_dir(project), run, track);
+                Self::home_of(files, path, cache, maps)
+            }
+            None => Home::Memory { cache, places: Vec::new() },
         };
         let mut t = Self {
             run,
@@ -188,6 +246,22 @@ impl TrackFile {
         };
         t.refresh(store)?;
         Ok(t)
+    }
+
+    /// The stream file at `path` of `files`: mapped where `maps`, on a system that maps files.
+    #[cfg_attr(not(any(unix, windows)), expect(unused_variables, reason = "a page maps no file"))]
+    fn home_of(files: Arc<dyn StoreFiles>, path: PathBuf, cache: Arc<ChunkCache>, maps: bool) -> Home {
+        #[cfg(any(unix, windows))]
+        if maps {
+            return Home::File(Mapping::new(files, path));
+        }
+        Home::Read(Box::new(Pieces {
+            files,
+            path,
+            cache,
+            closed: None,
+            places: Places::Written(Vec::new()),
+        }))
     }
 
     /// The run and the track.
@@ -208,12 +282,37 @@ impl TrackFile {
         }
         let (chunks, writing) = self.listed(store)?;
         self.writing = writing;
-        if chunks.len() == self.chunks.len() {
-            return Ok(false);
+        let more = chunks.len() != self.chunks.len();
+        self.look_on(store, more)?;
+        if more {
+            self.chunks = chunks;
         }
-        self.chunks = chunks;
-        self.map_on()?;
-        Ok(true)
+        Ok(more)
+    }
+
+    /// Look at the stream file again where the store lists `more` chunks, or where a run read by its chunks was closed.
+    fn look_on(&mut self, store: &Store, more: bool) -> Result<(), PacketTrackError> {
+        let (run, track, writing) = (self.run, self.track, self.writing);
+        match &mut self.home {
+            #[cfg(any(unix, windows))]
+            Home::File(mapping) if more => mapping.map_on(),
+            Home::Read(pieces) => {
+                if writing {
+                    if more {
+                        let snap = store.snapshot()?;
+                        let sealed = snap.runs.get(&run).and_then(|r| r.tracks.get(&track));
+                        pieces.places = Places::Written(sealed.map(|t| t.sealed.iter().cloned().collect()).unwrap_or_default());
+                        pieces.closed = None;
+                    }
+                } else if more || pieces.closed.is_none() {
+                    let held = store.read_run(run)?;
+                    pieces.places = Places::Closed(held.chain_of(track).chunks(track)?.iter().copied().collect());
+                    pieces.closed = Some(held);
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
     }
 
     /// [Self::refresh] of a track in memory. Of a run closed since the last look the chunks seen then stay.
@@ -276,27 +375,6 @@ impl TrackFile {
         Ok((chunks, false))
     }
 
-    /// Map the stream file, or look at it again: a file rewritten in place by a seal of its pieces is mapped anew. Nothing
-    /// for a track in memory.
-    fn map_on(&mut self) -> Result<(), PacketTrackError> {
-        let Home::File { files, path, tape } = &mut self.home else {
-            return Ok(());
-        };
-        let Some(mapped) = tape.as_mut() else {
-            let looked = files.try_exists(path);
-            if looked.map_err(|error| StoreError::looking("looking at the packet track's file", path, error))? {
-                *tape = Some(files.map(path)?);
-            }
-            return Ok(());
-        };
-        match mapped.refresh() {
-            Ok(_) => {}
-            Err(MapError::Rewritten { .. }) => *tape = Some(files.map(path)?),
-            Err(e) => return Err(e.into()),
-        }
-        Ok(())
-    }
-
     /// Items sealed: the next item's number.
     pub fn items(&self) -> u64 {
         self.chunks.last().map_or(0, ChunkAt::end_item)
@@ -330,6 +408,7 @@ impl TrackFile {
         let opened = self.opened(at)?;
         let i = usize::try_from(item - c.first_item).expect("an item of a chunk is in memory's range");
         let bytes = match &opened.chunk {
+            #[cfg(any(unix, windows))]
             OpenChunk::Mapped(chunk) => HeldBytes::Mapped(chunk.item(i)?),
             OpenChunk::Held(chunk) => HeldBytes::Memory(chunk.item(i).expect("a chunk read whole holds the items it lists")),
         };
@@ -354,7 +433,12 @@ impl TrackFile {
     /// Bring the chunks after the open one before a read needs them, about 2 s of packets: what a player gives next.
     /// Nothing for files of this PC.
     pub(crate) fn bring_ahead(&mut self) {
-        let Home::File { files, path, tape } = &self.home else { return };
+        let (files, path, sealed) = match &self.home {
+            #[cfg(any(unix, windows))]
+            Home::File(m) => (&m.files, &m.path, m.sealed()),
+            Home::Read(p) => (&p.files, &p.path, p.sealed()),
+            Home::Memory { .. } => return,
+        };
         let Some(of) = self.open.as_ref().map(|o| o.at) else { return };
         let listed = self.chunks.len();
         if self.ahead.as_ref().is_some_and(|a| (a.of, a.listed) == (of, listed)) {
@@ -367,7 +451,7 @@ impl TrackFile {
         // the first chunk past them, the next one brought however long it is
         let after = self.chunks.partition_point(|c| c.first_tick <= until).max(of + 2);
         let max = next.offset.saturating_add(AHEAD_BYTES_MAX);
-        let sealed = tape.as_ref().map_or(next.offset, |t| t.sealed());
+        let sealed = sealed.unwrap_or(next.offset);
         let end = self.chunks.get(after).map_or(sealed, |c| c.offset).min(max);
         // asked for before the asks for the chunk before are let go: what both want stays wanted
         let asked = (end > next.offset).then(|| files.bring_soon(path, next.offset..end)).flatten();
@@ -383,49 +467,25 @@ impl TrackFile {
     fn opened(&mut self, at: usize) -> Result<&Opened, PacketTrackError> {
         if self.open.as_ref().is_none_or(|o| o.at != at) {
             let c = *self.chunks.get(at).expect("a listed chunk");
-            let (chunk, starts) = if let Home::Memory { cache, places } = &self.home {
-                let place = places.get(at).expect("a place per listed chunk");
-                let chunk = SealedChunk::read(cache, self.track, place)?;
-                let starts = chunk.starts();
-                (OpenChunk::Held(chunk), starts)
-            } else {
-                let chunk = self.chunk_at(c.offset)?;
-                let times = chunk.chunk()?;
-                let times = ww_tape::times::EventTimes::read(&times).map_err(|source| self.damaged(c.offset, source))?;
-                let starts = (0..times.len()).map(|i| times.start(i)).collect();
-                (OpenChunk::Mapped(chunk), starts)
+            let (run, track) = (self.run, self.track);
+            let missing = PacketTrackError::Track { run, track, not: "in its stream file" };
+            let (chunk, starts) = match &mut self.home {
+                #[cfg(any(unix, windows))]
+                Home::File(mapping) => {
+                    let (chunk, starts) = mapping.chunk_at(c.offset)?.ok_or(missing)?;
+                    (OpenChunk::Mapped(chunk), starts)
+                }
+                Home::Read(pieces) => held(pieces.chunk(track, at)?.ok_or(missing)?),
+                Home::Memory { cache, places } => held(SealedChunk::read(cache, track, places.get(at).expect("a place per listed chunk"))?),
             };
             self.open = Some(Opened { at, first_item: c.first_item, chunk, starts });
         }
         Ok(self.open.as_ref().expect("opened above"))
     }
+}
 
-    /// The chunk at `offset` of the stream file, mapping it on where the store listed it before the mapping saw it.
-    fn chunk_at(&mut self, offset: u64) -> Result<Box<dyn MapChunk>, PacketTrackError> {
-        if self.tape().is_none_or(|t| t.sealed() <= offset) {
-            self.map_on()?;
-        }
-        let (run, track) = (self.run, self.track);
-        let missing = PacketTrackError::Track { run, track, not: "in its stream file" };
-        let Home::File { tape: Some(tape), .. } = &mut self.home else {
-            return Err(missing);
-        };
-        Ok(tape.chunk_at(offset)?)
-    }
-
-    /// The stream file's mapping, once it is made.
-    fn tape(&self) -> Option<&dyn MapTape> {
-        match &self.home {
-            Home::File { tape, .. } => tape.as_deref(),
-            Home::Memory { .. } => None,
-        }
-    }
-
-    fn damaged(&self, offset: u64, source: ww_tape::times::TimesError) -> PacketTrackError {
-        let path = match &self.home {
-            Home::File { path, .. } => path.clone(),
-            Home::Memory { .. } => PathBuf::new(),
-        };
-        PacketTrackError::Damaged { path, offset, source }
-    }
+/// A chunk read whole, with its items' starts.
+fn held(chunk: SealedChunk) -> (OpenChunk, Vec<i64>) {
+    let starts = chunk.starts();
+    (OpenChunk::Held(chunk), starts)
 }

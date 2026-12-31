@@ -24,6 +24,8 @@ mod frames;
 mod key_tape;
 mod keys;
 mod live;
+#[cfg(any(unix, windows))]
+mod mapped;
 mod params;
 mod place;
 mod read;
