@@ -8,7 +8,7 @@ use eventfull_store::describe::track_def_id;
 use eventfull_store::{Pressure, Store};
 use eventfull_table_testkit::Recorded;
 use exact_units::Micros;
-use ww_tape::ItemNum;
+use ww_tape::{ItemNum, ItemsOwned};
 use ww_version::{FullVersionOwned, VersionOwned};
 
 use crate::{Piece, Take};
@@ -17,7 +17,7 @@ use crate::{Piece, Take};
 ///
 /// A page and a program are both held to it, so their runs
 /// are equal bit for bit. It changes with the takes, or with the types that define a clock or a track.
-pub const DIGEST: &str = "a05e1f5c84d047429fd70a451283839c467c1763d87a7a79294e26094b50e15c";
+pub const DIGEST: &str = "0bf2173c011185d6fe8d2930a6aeb82c53f89388e4f3a520f1917e19d0f50312";
 
 /// The levels of the made file.
 pub const LEVELS: [u16; 3] = [3, 1, 2];
@@ -85,8 +85,15 @@ pub fn digest(store: &Arc<Store>, stored: &[StoredRecording]) -> Result<String, 
     for recording in stored {
         let described = store.described(recording.run).map_err(|error| format!("{error:?}"))?;
         let held = (&recording.run, &described.clocks, &described.maps, &described.tracks, &described.track_origins);
-        // the types of items name the version of this crate, which changes with each release
-        hasher.update(format!("{held:?}").replace(env!("CARGO_PKG_VERSION"), "").as_bytes());
+        // the types of items name the version of this crate, and the hash of a bundle that says it: both change with each
+        // release
+        let mut text = format!("{held:?}").replace(env!("CARGO_PKG_VERSION"), "");
+        for def in described.tracks.values() {
+            if let ItemsOwned::ShrinkWrap(of) = &def.items {
+                text = text.replace(&format!("bundle: {:?}", of.bundle), "");
+            }
+        }
+        hasher.update(text.as_bytes());
         let wanted = described.tracks.values().filter(|def| recording.tracks.contains(&track_def_id(def)));
         let tracks: Vec<StoreTrack> = wanted
             .map(|def| StoreTrack {
