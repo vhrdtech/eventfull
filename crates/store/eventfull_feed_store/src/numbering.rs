@@ -426,6 +426,8 @@ fn cause_of(kept: LeftOutCause) -> Option<GapCause> {
         LeftOutCause::Removed => GapCause::Removed,
         LeftOutCause::Damaged => GapCause::Damaged,
         LeftOutCause::TooLarge => GapCause::TooLarge,
+        LeftOutCause::SourceLost => GapCause::SourceLost,
+        LeftOutCause::SourceLostUncounted => GapCause::SourceLostUncounted,
         LeftOutCause::Unknown(_) => return None,
     })
 }

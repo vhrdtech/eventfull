@@ -6,10 +6,14 @@ mod begun;
 mod ends;
 mod error;
 #[cfg(feature = "program")]
+mod hand;
+#[cfg(feature = "program")]
 mod job;
 mod lag;
 mod linked;
 mod looks;
+#[cfg(feature = "program")]
+mod openers;
 mod policy;
 #[cfg(feature = "program")]
 mod remote;
@@ -22,6 +26,8 @@ pub use error::HostError;
 pub use job::{Ended, Job, JobHandle, Place, Programs, Sleeping, Timer};
 pub use lag::lag;
 pub use linked::Linked;
+#[cfg(feature = "program")]
+pub use openers::{OpenRefused, OpenState, OpenView, OpenedStream, Opener, Openers, ToOpen};
 pub use policy::{Policy, Recorded};
 #[cfg(feature = "program")]
 pub use remote::Remote;

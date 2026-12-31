@@ -1713,6 +1713,30 @@ fn no_burst_goes_on_over_a_gap() {
 
 Here `linked` runs the job once, in the app. Every burst must have all the pulses that fit between its start and its end, so none of them reaches over a missing pulse.
 
+### Write a source
+
+A **source** is a pipeline without inputs. Its items come from outside while it runs, such as the packets of a network card. Write a type with the trait `Source`, and add it with `Module::source`.
+
+A module may not open a network card or a USB bus itself, and it may start no program that can. So the app opens it, after the person agreed, and hands the bytes to your source:
+
+- In `info`, call `.opens(opener, group, field)`. `opener` is the id of the part of the app that opens it. `group` and `field` name the setting that says what is opened, such as the name of a card. The setting is one text or a list of texts.
+- Ask for the same id in `Module::needs`, as a permission of the kind `Opener`. It is off until the person grants it.
+- The app shows the opener and the values of the setting at each start. It opens exactly what the person agreed to there.
+- `opened` gets the news: it is open, the next bytes, a loss, or the end with its reason. The bytes are cut anywhere, so keep the rest of a message until more comes.
+
+A source that needs nothing opened leaves `.opens` out. It works in `poll`, and says with `Turn::wake_at` when it wants to be called again.
+
+### How a source differs from a pipeline
+
+What a source reads cannot be read again, so some rules differ:
+
+- **Losses are told.** While the app has no room, it does not call the source, and it takes no more bytes. What is lost then comes as `Opened::Lost`. Give it on with `out.lost`, and the person sees a gap. Where nobody knows how many items were lost, give `None`.
+- **Times come from the source.** Plan its clocks in `plan`. Without one, the source gets a clock of the PC, whose time `Turn::tick` gives. That clock goes on steadily, also when the PC sets its time of day.
+- **An item that starts before the one before it is left out** and counted as late. This happens when you take the time of day and the PC sets it back.
+- **A quiet source says how far it is.** Call `out.reached` from time to time, or other modules that read its track wait.
+- **A stop is a normal end.** The source gets the last bytes first, then `finish`. The whole takes 5 s at most.
+- **A new setting starts a new run.** The runs before stay, because nobody can record them again.
+
 ### What a first pipeline gets wrong
 
 - **The wire version is `w0.0`.** Items are saved data. Set `w1.0` or later before the first person uses the module.
@@ -1730,13 +1754,13 @@ A module is code the person did not write, so the app confines its program as fa
 - It uses no network and listens for no connection, unless the person grants network access.
 - It draws nothing on the screen. It gives tables, notes, bands, marks, and tracks, and the app draws them.
 - It sends no pictures, fonts, colors, or links. A click on a chart does one of the few things listed above, and a menu entry can only name a command that the app offers to modules.
-- It starts no other program.
+- It starts no other program. What needs more rights is opened by the app, which hands over the bytes.
 
 Where a system cannot close the person's files to a program, the app starts the module only if the person accepts that for this module.
 
 ## Give the same bits every time
 
-The same input gives the same bits, however the app cuts the rows into blocks, or the items into batches. The test kit checks this. To keep it true:
+The same input gives the same bits, however the app cuts the rows into blocks, or the items into batches. The test kit checks this. A source has no input, so this does not hold for it. To keep it true:
 
 - Do not read the clock or random numbers.
 - Do not depend on the order of a hash map.
@@ -1766,6 +1790,8 @@ The app refuses a module that goes past a limit. The main ones are these.
 | A sentence for the person | 1000 bytes |
 | A block of rows | 1 MiB, which the kit cuts for you |
 | Bands in the findings of a step | 1024 |
+| Things that the app opens for one source | 8 |
+| Clocks of one source | 64 |
 | Pairs of bands in the findings of a step | 32,768 |
 | Items in a batch | 256 |
 | Samples in a batch | 65,536 |

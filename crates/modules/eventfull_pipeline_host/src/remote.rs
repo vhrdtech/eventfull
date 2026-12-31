@@ -18,13 +18,14 @@ use eventfull_pipeline_client::PipelineProgram;
 use exact_units::Millis;
 use wire_weaver::CallContext;
 use wire_weaver::call::CallError;
-use ww_tape::{ItemNum, Segment, TrackDefOwned, TrackNum, api_root_id, track_key};
+use ww_tape::{ClockDefOwned, DescribeOwned, ItemNum, Segment, TrackDefOwned, TrackNum, api_root_id, track_key};
 
 use crate::begun::Begun;
 use crate::ends::{Earlier, Ends};
+use crate::hand::Hand;
 use crate::job::timer::within;
 use crate::job::why;
-use crate::{HostError, Policy, same_tracks};
+use crate::{HostError, OpenView, Openers, Policy, same_tracks};
 
 /// How long the output is still read after the link takes no more input: the program may have said its last already.
 const REST_MAX: Duration = Duration::from_secs(5);
@@ -35,6 +36,9 @@ pub struct Remote<R: Runs> {
     sender: Sender<Counted<R::Source>>,
     reader: FeedReader<HostCarrier>,
     pump: Pump,
+    /// What is open for a source
+    hand: Option<Hand>,
+    is_source: bool,
     writer: Ends<R::Writer>,
     plan: PlanOwned,
     run: RunId,
@@ -56,6 +60,8 @@ pub(crate) struct Terms {
     pub timer: Arc<dyn Timer>,
     /// What the runs before hold already
     pub earlier: Earlier,
+    /// What a source may have opened for it
+    pub openers: Openers,
 }
 
 /// The inputs, and how far they were supplied: a pipeline can have worked off no more.
@@ -118,17 +124,41 @@ pub(crate) struct Allowed {
     request: RequestOwned,
     /// More than those planned may come
     more: bool,
+    /// The clocks of a source; None for a pipeline, which has those of its inputs
+    clocks: Option<Vec<ClockDefOwned>>,
     known: BTreeMap<TrackNum, TrackDefOwned>,
 }
 
 impl Allowed {
     fn new(info: PipelineInfoOwned, request: RequestOwned, plan: &PlanOwned) -> Self {
         let known = plan.tracks.iter().map(|track| (track.def.number, once(&track.def))).collect();
-        Self { info, request, more: plan.more, known }
+        let clocks = info.source.is_some().then(|| plan.clocks.clone());
+        Self { info, request, more: plan.more, clocks, known }
+    }
+
+    /// Whether `definition` may come: of a source only the clocks it planned, and maps between them.
+    pub fn check(&mut self, definition: &DescribeOwned) -> Result<(), Breach> {
+        match (definition, &self.clocks) {
+            (DescribeOwned::Track(def), _) => self.check_track(def),
+            (DescribeOwned::Clock(def), Some(clocks)) => match clocks.iter().find(|clock| clock.number == def.number) {
+                Some(planned) if planned == def => Ok(()),
+                Some(_) => Err(Breach::Unfit(What::Clock)),
+                None => Err(Breach::NoPlace(What::Clock)),
+            },
+            (DescribeOwned::Map(map), Some(clocks)) => {
+                let is_planned = |number| clocks.iter().any(|clock| clock.number == number);
+                if is_planned(map.from) && is_planned(map.to) {
+                    Ok(())
+                } else {
+                    Err(Breach::NoPlace(What::Clock))
+                }
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Whether the track `def` may come.
-    pub fn check(&mut self, def: &TrackDefOwned) -> Result<(), Breach> {
+    pub fn check_track(&mut self, def: &TrackDefOwned) -> Result<(), Breach> {
         let def = once(def);
         if let Some(known) = self.known.get(&def.number) {
             return if *known == def { Ok(()) } else { Err(Breach::Unfit(What::Track)) };
@@ -197,7 +227,8 @@ impl<R: Runs> Remote<R> {
     ///
     /// # Errors
     ///
-    /// The pipeline refuses the tracks or the settings, the program does not answer, or the runs cannot be used.
+    /// The pipeline refuses the tracks or the settings, the program does not answer, or the runs cannot be used. Also a source
+    /// for which something is opened: [Job::with_openers](crate::Job::with_openers) is for that.
     ///
     /// # Panics
     ///
@@ -208,6 +239,7 @@ impl<R: Runs> Remote<R> {
             patience: Policy::default().patience,
             timer: Arc::new(TokioTimer::start()),
             earlier: Earlier::new(),
+            openers: Openers::default(),
         };
         Self::begin_with(program, request, runs, terms).await
     }
@@ -223,6 +255,13 @@ impl<R: Runs> Remote<R> {
         let started = async { program.start(&cx, request.clone()).await.map_err(failed) };
         let plan = within(timer, patience, started).await?;
         plan.check(&info, request).map_err(HostError::Module)?;
+        let to_open = terms.openers.check(&info, request, |opener| program.program().may_open(opener))?;
+        let sink = if to_open.is_empty() {
+            None
+        } else {
+            let opened = async { program.hand_over().await.map_err(|e| HostError::Program(Box::new(e))) };
+            Some(within(timer, patience, opened).await?)
+        };
         let inputs = runs.inputs()?;
         let source = Counted::new(runs.source()?, &inputs);
         let begun = Begun::new(runs, (&info, &plan))?;
@@ -237,8 +276,12 @@ impl<R: Runs> Remote<R> {
         let mut receiver = Receiver::new(Limits::DEFAULT);
         let input_runs: Vec<RunId> = inputs.iter().map(|input| input.run).collect();
         receiver.begin_output(run, &input_runs);
+        // last: all else is ready, so nobody is asked for a password in vain
+        let hand = sink.map(|sink| Hand::new(terms.openers.open(to_open, &plan), sink));
         Ok(Self {
             runs,
+            hand,
+            is_source: info.source.is_some(),
             sender,
             reader: FeedReader::new(carrier, receiver),
             pump: Pump::default(),
@@ -260,6 +303,28 @@ impl<R: Runs> Remote<R> {
     /// The run that comes out.
     pub fn run_id(&self) -> RunId {
         self.run
+    }
+
+    /// Whether it is a source.
+    pub(crate) fn is_source(&self) -> bool {
+        self.is_source
+    }
+
+    /// Whether something is open for it, or was.
+    pub(crate) fn has_opened(&self) -> bool {
+        self.hand.is_some()
+    }
+
+    /// What is open for it.
+    pub(crate) fn opened(&self) -> Vec<OpenView> {
+        self.hand.as_ref().map(|hand| hand.shown().view()).unwrap_or_default()
+    }
+
+    /// Ends what is open for it: the source gets the rest and ends too, once its program is told to stop.
+    pub(crate) fn stop_opened(&mut self) {
+        if let Some(hand) = &mut self.hand {
+            hand.stop();
+        }
     }
 
     /// Runs the job to its end. The program answers status, switch and stop meanwhile.
@@ -302,6 +367,9 @@ impl<R: Runs> Remote<R> {
     pub(crate) fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), HostError>> {
         loop {
             let now = self.alarm.now();
+            if let Some(hand) = &mut self.hand {
+                hand.poll(cx);
+            }
             if !self.sent
                 && let Poll::Ready(sent) = self.sender.poll_send(cx, now, self.reader.carrier_mut())
             {
@@ -430,29 +498,29 @@ mod tests {
         };
 
         let mut allowed = Allowed::new(info.clone(), request.clone(), &plan);
-        assert_eq!(allowed.check(&planned), Ok(()));
-        assert_eq!(allowed.check(&further(8, "0x68")), Ok(()), "the plan leaves it open");
-        assert_eq!(allowed.check(&further(8, "0x68")), Ok(()), "the same again");
-        assert_eq!(allowed.check(&further(9, "0x69")), Ok(()));
+        assert_eq!(allowed.check_track(&planned), Ok(()));
+        assert_eq!(allowed.check_track(&further(8, "0x68")), Ok(()), "the plan leaves it open");
+        assert_eq!(allowed.check_track(&further(8, "0x68")), Ok(()), "the same again");
+        assert_eq!(allowed.check_track(&further(9, "0x69")), Ok(()));
 
         let unfit = Err(Breach::Unfit(What::Track));
         let renamed = TrackDefOwned { label: "Other".to_owned(), ..planned.clone() };
-        assert_eq!(allowed.check(&renamed), unfit, "it was planned otherwise");
-        assert_eq!(allowed.check(&further(9, "0x70")), unfit, "it came otherwise");
+        assert_eq!(allowed.check_track(&renamed), unfit, "it was planned otherwise");
+        assert_eq!(allowed.check_track(&further(9, "0x70")), unfit, "it came otherwise");
         let owned = TrackDefOwned { owner: [1; 32], ..further(10, "0x71") };
-        assert_eq!(allowed.check(&owned), unfit, "a further one is checked as a planned one is");
-        assert_eq!(allowed.check(&further(10, "0x68")), Err(Breach::Twice(What::Track)));
+        assert_eq!(allowed.check_track(&owned), unfit, "a further one is checked as a planned one is");
+        assert_eq!(allowed.check_track(&further(10, "0x68")), Err(Breach::Twice(What::Track)));
         let nameless = TrackDefOwned { dimensions: Vec::new(), ..further(10, "") };
-        assert_eq!(allowed.check(&nameless), Err(Breach::Twice(What::Track)), "nothing tells it apart");
+        assert_eq!(allowed.check_track(&nameless), Err(Breach::Twice(What::Track)), "nothing tells it apart");
         let nowhere = Err(Breach::NoPlace(What::Track));
         let foreign = TrackDefOwned {
             key: track_key(1, &[Segment::Name("opened")]),
             ..further(10, "0x71")
         };
-        assert_eq!(allowed.check(&foreign), nowhere, "of no output");
+        assert_eq!(allowed.check_track(&foreign), nowhere, "of no output");
 
         let closed = PlanOwned { more: false, ..plan };
-        assert_eq!(Allowed::new(info.clone(), request.clone(), &closed).check(&further(8, "0x68")), nowhere);
+        assert_eq!(Allowed::new(info.clone(), request.clone(), &closed).check_track(&further(8, "0x68")), nowhere);
     }
 
     #[test]

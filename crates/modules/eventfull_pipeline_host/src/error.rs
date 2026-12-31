@@ -20,6 +20,9 @@ pub enum HostError {
     Items(Box<dyn Error + Send + Sync>),
     /// The module broke the contract.
     Module(Breach),
+    /// What the source needs is not opened.
+    #[cfg(feature = "program")]
+    Open(crate::OpenRefused),
     /// The module's program did not answer, or its feed broke.
     Program(Box<dyn Error + Send + Sync>),
 }
@@ -32,6 +35,8 @@ impl fmt::Display for HostError {
             Self::Runs(e) => e.fmt(f),
             Self::Items(_) => f.write_str("the items of the job do not go through"),
             Self::Module(e) => write!(f, "the module broke the contract: {e}"),
+            #[cfg(feature = "program")]
+            Self::Open(e) => write!(f, "the source does not start: {e}"),
             Self::Program(_) => f.write_str("the program of the module does not work"),
         }
     }
@@ -45,6 +50,8 @@ impl Error for HostError {
             Self::Runs(e) => Some(e),
             Self::Items(e) | Self::Program(e) => Some(e.as_ref()),
             Self::Module(e) => Some(e),
+            #[cfg(feature = "program")]
+            Self::Open(e) => Some(e),
         }
     }
 }

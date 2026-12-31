@@ -380,6 +380,12 @@ pub enum LeftOutCause {
     Damaged,
     /// Each alone was larger than a block that the reader took.
     TooLarge,
+    /// A live source lost them before anybody could keep them.
+    #[since = "w4.23"]
+    SourceLost,
+    /// A live source lost items and did not know how many. Each item left out stands for one such loss, of any size.
+    #[since = "w4.23"]
+    SourceLostUncounted,
 }
 
 /// What a read found of one chunk's stored bytes: a store keeps verdicts in memory only and never writes them, and an

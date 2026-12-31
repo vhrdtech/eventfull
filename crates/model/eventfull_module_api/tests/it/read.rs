@@ -176,13 +176,22 @@ fn a_permission_is_asked_once_and_known() {
         PermissionKindOwned::Memory(Bytes::new(1)),
         PermissionKindOwned::Gpu,
         PermissionKindOwned::Network,
+        PermissionKindOwned::Opener("test.capture".to_owned()),
     ] {
-        let twice = refused(|s| s.needs.permissions.push(permission(once)));
+        let mut one = shape();
+        one.needs.permissions = vec![permission(once.clone())];
+        Shape::read(&bytes(&one)).expect("once");
+        let twice = refused(|s| s.needs.permissions = vec![permission(once.clone()), permission(once)]);
         assert_eq!(twice, ShapeError::Twice(Part::Permissions));
     }
     let mut two = shape();
     two.needs.permissions.push(device("a second radio"));
     Shape::read(&bytes(&two)).expect("devices may repeat");
+    let opener = |id: &str| permission(PermissionKindOwned::Opener(id.to_owned()));
+    two.needs.permissions = vec![opener("test.capture"), opener("test.usb")];
+    Shape::read(&bytes(&two)).expect("several openers");
+    let no_id = refused(|s| s.needs.permissions.push(opener("../capture")));
+    assert_eq!(no_id, ShapeError::Id(Part::Opener));
 }
 
 #[test]

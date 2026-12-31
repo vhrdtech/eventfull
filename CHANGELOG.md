@@ -24,6 +24,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Shape::entries`: a module names menu entries for lanes, selections, tables and devices in its shape file (MOD-29).
 - `menu_entries` in `eventfull_module_host` lists them, each with its known places or why it is off (MOD-29).
 - `Module::entry` in every author's kit adds a menu entry; the guide to modules explains them (MOD-29).
+- `Source` in `eventfull_pipeline`: a pipeline without inputs, whose items come from outside as they happen (MOD-30).
+- `Openers`, `Opener` and `Job::with_openers`: the app opens what a source names, once the person agreed to its values (MOD-30).
+- `PermissionKind::Opener` and `Grants::openers`: a module asks for what the app opens; off until granted (MOD-30).
+- `GapCause::SourceLost` and `SourceLostUncounted`: what a live source lost, kept in the run as `LeftOutCause` (MOD-30).
+- `Now::utc`, `Linked::with_opens`: a source built into the app gets the time of day and what was opened (MOD-30).
 
 ### Changed
 
@@ -34,6 +39,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `packets::paint_texts` takes the lane's shading as a third part, `None` without a filter (TL-387).
 - **Breaking:** `eventfull_filter::Error::Judge` is new; an exhaustive match adds it (TL-387).
 - `ShapeOwned` has the field `entries`: a caller that builds one by hand adds it (MOD-29).
+- `Grants` is no longer `Copy`, as it holds the ids of openers (MOD-30).
+- `Change` of `eventfull_pipeline_host` has `openers`; an app without sources sets `Openers::default()` (MOD-30).
+- `PipelineModule` has the method `opened`, and `PlanOwned` and `StatusOwned` have fields for sources (MOD-30).
 
 ## [0.133.0] - 2026-12-31
 

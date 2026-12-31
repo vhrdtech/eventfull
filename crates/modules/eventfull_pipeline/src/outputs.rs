@@ -4,12 +4,16 @@ use std::fmt::Display;
 use std::sync::Arc;
 
 use eventfull_feed::{EventItems, FeedSample, SampleValues};
+use eventfull_feed_api::GapCause;
 use eventfull_look::{FLAG_ERROR, FLAG_WARNING, Severity, Shower, find_stored};
-use eventfull_pipeline_api::{GivesOwned, OutputPortOwned, PlanOwned, TRACKS_OUT_MAX};
+use eventfull_pipeline_api::{GivesOwned, Lost, OutputPortOwned, PlanOwned, TRACKS_OUT_MAX};
 use eventfull_time::Tick;
 use shrink_wrap::UNib32;
 use ww_self::TypeOwned;
-use ww_tape::{ClockNum, DimensionOwned, ItemNum, ItemsOwned, Magnitude, Ratio64, SeriesGrid, TrackDefOwned, TrackKindOwned, TrackNum};
+use ww_tape::{
+    ClockMapOwned, ClockNum, DescribeOwned, DimensionOwned, ItemNum, ItemsOwned, Magnitude, Ratio64, SeriesGrid, TrackDefOwned,
+    TrackKindOwned, TrackNum,
+};
 
 use crate::control::Control;
 use crate::plan::{definition, events};
@@ -51,6 +55,13 @@ pub struct Outputs {
     rules: Rules,
     pub(crate) tracks: Vec<OutputTrack>,
     control: Control,
+    /// The clocks of a source and the maps between them, for the writer
+    pub(crate) definitions: Vec<DescribeOwned>,
+    clocks: Vec<ClockNum>,
+    /// It has no inputs: what comes too late is counted, and the rest is put out also after a stop
+    pub(crate) is_source: bool,
+    /// What a source lost: the items that were counted, and the times they were not
+    lost: (u64, u64),
     /// The bytes put in this batch
     bytes: usize,
     /// The items in work are older than some before them, so what comes of them may be too late
@@ -117,6 +128,10 @@ pub(crate) struct OutputTrack {
     /// The items that came too late, and how many of them the writer was told of
     pub late: (u64, u64),
     next_item: u64,
+    /// The numbers that losses took
+    lost: u64,
+    /// Up to where the source said that it is complete
+    pub(crate) reached: Option<Tick>,
     last_start: Option<Tick>,
     /// The earliest item still to come
     hold: Option<Tick>,
@@ -132,10 +147,15 @@ pub(crate) enum Piece {
     Events(EventItems),
     Grid(SeriesGrid),
     Samples(SampleValues),
+    /// Items that the source lost here
+    Lost(GapCause, u64),
 }
 
 impl Outputs {
     pub(crate) fn new((info, rules): (Info, Rules), plan: PlanOwned, clock: ClockNum, on: Vec<bool>, control: Control) -> Self {
+        let is_source = info.info.source.is_some();
+        let clocks = plan.clocks.iter().map(|clock| clock.number).collect();
+        let definitions = plan.clocks.into_iter().map(DescribeOwned::Clock).collect();
         let tracks = plan.tracks.into_iter().map(|planned| OutputTrack::new(Port(planned.output), planned.def));
         Self {
             info,
@@ -144,8 +164,12 @@ impl Outputs {
             rules,
             tracks: tracks.collect(),
             control,
+            definitions,
+            clocks,
+            is_source,
+            lost: (0, 0),
             bytes: 0,
-            out_of_order: false,
+            out_of_order: is_source,
         }
     }
 
@@ -300,6 +324,75 @@ impl Outputs {
         Ok(())
     }
 
+    /// The source lost `items` here, None where nobody knows how many: a gap in this output and a number in the status. For
+    /// an output that is off it is only counted.
+    ///
+    /// # Errors
+    ///
+    /// There is no such track, or it is no source. So many that the items would have no numbers left.
+    pub fn lost(&mut self, target: impl Target, items: Option<u64>) -> Result<()> {
+        let index = self.target(target)?;
+        if !self.is_source {
+            return Err(failed("The module is faulty: only a source loses items of its own."));
+        }
+        let (cause, count) = match items {
+            Some(0) => return Ok(()),
+            Some(items) => (GapCause::SourceLost, items),
+            None => (GapCause::SourceLostUncounted, 1),
+        };
+        let track = self.track_mut(index)?;
+        let taken = track.lost.checked_add(count);
+        let next = taken.and_then(|taken| taken.checked_add(track.next_item)).filter(|next| *next < u64::MAX);
+        let (Some(taken), Some(_)) = (taken, next) else {
+            return Err(failed(format!("The source says that it lost {count} items, more than can be counted.")));
+        };
+        let is_on = self.is_wanted(index);
+        if is_on {
+            let track = self.track_mut(index)?;
+            track.lost = taken;
+            // the samples after it are a new stretch
+            track.grid = None;
+            match track.pieces.last_mut() {
+                Some(Piece::Lost(same, before)) if *same == cause => *before = before.saturating_add(count),
+                _ => track.pieces.push(Piece::Lost(cause, count)),
+            }
+        }
+        let sum = if items.is_some() { &mut self.lost.0 } else { &mut self.lost.1 };
+        *sum = sum.saturating_add(count);
+        let (items, uncounted) = self.lost;
+        self.control.tell(None, |status| status.lost = Lost { items, uncounted });
+        Ok(())
+    }
+
+    /// Says that nothing of this output follows that starts before `until`: a source says it also while nothing happens, so
+    /// that what waits for it goes on. Of a pipeline with inputs they say it.
+    ///
+    /// # Errors
+    ///
+    /// There is no such track, or it is no source.
+    pub fn reached(&mut self, target: impl Target, until: Tick) -> Result<()> {
+        let index = self.target(target)?;
+        if !self.is_source {
+            return Err(failed("The module is faulty: its inputs say up to where it is complete."));
+        }
+        let track = self.track_mut(index)?;
+        track.reached = track.reached.max(Some(until));
+        Ok(())
+    }
+
+    /// How two clocks of a source relate. A map between the same two takes the place of the one before.
+    ///
+    /// # Errors
+    ///
+    /// A clock that the source did not plan.
+    pub fn map(&mut self, map: ClockMapOwned) -> Result<()> {
+        if !(self.clocks.contains(&map.from) && self.clocks.contains(&map.to)) {
+            return Err(failed("The module is faulty: it relates a clock that it did not plan."));
+        }
+        self.definitions.push(DescribeOwned::Map(map));
+        Ok(())
+    }
+
     /// Whether an output is on. Work for one that is off can be saved.
     pub fn on(&self, output: Port) -> bool {
         self.on.get(output.index()).copied().unwrap_or(false)
@@ -325,6 +418,11 @@ impl Outputs {
         self.tracks.iter_mut().for_each(|track| track.grid = None);
     }
 
+    /// Whether anything waits to be written, beside how far it is complete.
+    pub(crate) fn has_news(&self) -> bool {
+        self.tracks.iter().any(|track| !track.pieces.is_empty() || track.late.0 != track.late.1)
+    }
+
     /// What was put in this batch goes out now.
     pub(crate) fn flushed(&mut self) {
         self.bytes = 0;
@@ -337,7 +435,7 @@ impl Outputs {
     }
 
     fn target(&self, target: impl Target) -> Result<usize> {
-        if self.stopped() {
+        if self.stopped() && !self.is_source {
             return Err(failed("The job was stopped."));
         }
         target
@@ -420,6 +518,8 @@ impl OutputTrack {
             until: None,
             late: (0, 0),
             next_item: 0,
+            lost: 0,
+            reached: None,
             last_start: None,
             hold: None,
             grid: None,
@@ -461,6 +561,11 @@ impl OutputTrack {
         self.grid = Some(grid);
         self.pieces.push(Piece::Grid(grid));
         Ok(())
+    }
+
+    /// Up to where a source is through with it: as it said, or up to its last item, as none before that follows.
+    pub(crate) fn passed(&self) -> Option<Tick> {
+        self.reached.max(self.last_start)
     }
 
     /// Up to where it is complete once the inputs are worked off up to `inputs`, where that is news.

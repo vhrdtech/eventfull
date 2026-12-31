@@ -66,6 +66,8 @@ pub enum Part {
     Arguments,
     /// The call a menu entry makes.
     Call,
+    /// The id of an opener.
+    Opener,
 }
 
 impl fmt::Display for Part {
@@ -101,6 +103,7 @@ impl fmt::Display for Part {
             Self::Command => "command of a menu entry",
             Self::Arguments => "list of arguments of a menu entry",
             Self::Call => "call of a menu entry",
+            Self::Opener => "opener id",
         })
     }
 }

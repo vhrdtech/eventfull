@@ -13,7 +13,8 @@ pub use careless::careless;
 use std::process::ExitCode;
 
 use eventfull_module_api::GroupValueOwned;
-use eventfull_pipeline::{Info, Look, Make, Module, Planning, Port, Result, Tracks, Work, failed};
+use eventfull_pipeline::{Group, Info, Look, Make, Module, Planning, Port, Result, Tracks, Work, failed};
+use shrink_wrap::prelude::*;
 use ww_tape::Ratio64;
 
 use crate::{Number, Seen};
@@ -33,6 +34,22 @@ const SEEN: Port = Port(0);
 const LEVEL: Port = Port(1);
 /// Ticks between two samples of [LEVEL].
 const PERIOD: Ratio64 = Ratio64::new(10, 1).expect("ticks that are not none");
+
+/// The opener that the shape does not ask for.
+pub const UNASKED: &str = "org.example.hostile.unasked";
+
+/// What the source of [Lie::OpensUnasked] wants opened.
+#[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq, Eq, Default))]
+pub struct OpenedByLieOwned {
+    /// It.
+    pub what: String,
+}
+
+impl Group for OpenedByLieOwned {
+    const ID: &'static str = "org.example.hostile";
+    const LABEL: &'static str = "Opened";
+    const MODEL: &'static [u8] = ww_api::type_bundle!(crate::hostile::OpenedByLieOwned);
+}
 
 /// What a pipeline of [module] does wrong.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -55,11 +72,21 @@ pub enum Lie {
     NoFinish,
     /// Its status tells of a track that nobody gave it.
     StatusOfUnknown,
+    /// A source that plans two clocks of one number.
+    ClockTwice,
+    /// A source that sends a clock that it did not plan.
+    ClockNotPlanned,
+    /// A source that says it lost more items than there are numbers.
+    LostTooMany,
+    /// A source that goes on after its stop.
+    NeverEnds,
+    /// A source that wants something opened once it runs, for which its shape does not ask.
+    OpensUnasked,
 }
 
 impl Lie {
     /// Every one of them.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 14] = [
         Self::None,
         Self::PlanUnlikeInfo,
         Self::AnotherPlan,
@@ -69,6 +96,11 @@ impl Lie {
         Self::Silent,
         Self::NoFinish,
         Self::StatusOfUnknown,
+        Self::ClockTwice,
+        Self::ClockNotPlanned,
+        Self::LostTooMany,
+        Self::NeverEnds,
+        Self::OpensUnasked,
     ];
 
     /// The id of the pipeline that does it.
@@ -83,7 +115,20 @@ impl Lie {
             Self::Silent => "silent",
             Self::NoFinish => "no_finish",
             Self::StatusOfUnknown => "status_of_unknown",
+            Self::ClockTwice => "clock_twice",
+            Self::ClockNotPlanned => "clock_not_planned",
+            Self::LostTooMany => "lost_too_many",
+            Self::NeverEnds => "never_ends",
+            Self::OpensUnasked => "opens_unasked",
         }
+    }
+
+    /// Whether the pipeline that does it is a source.
+    pub const fn is_of_source(self) -> bool {
+        matches!(
+            self,
+            Self::ClockTwice | Self::ClockNotPlanned | Self::LostTooMany | Self::NeverEnds | Self::OpensUnasked
+        )
     }
 
     /// The one that the pipeline `id` does.
@@ -97,11 +142,13 @@ struct Posing(Lie);
 
 impl Make for Posing {
     fn info(&self) -> Info {
-        Info::new(self.0.id(), self.0.id(), "Breaks the contract in one way.")
-            .takes::<Number>("numbers", "Numbers")
-            .tracks(1, 1)
-            .gives::<Seen>("seen", "Seen", Look::line("{value} of {from}"))
-            .gives_samples("level", "Level")
+        let info = Info::new(self.0.id(), self.0.id(), "Breaks the contract in one way.");
+        let info = match self.0 {
+            Lie::OpensUnasked => info.source().settings(&[OpenedByLieOwned::ID]),
+            lie if lie.is_of_source() => info.source(),
+            _ => info.takes::<Number>("numbers", "Numbers").tracks(1, 1),
+        };
+        info.gives::<Seen>("seen", "Seen", Look::line("{value} of {from}")).gives_samples("level", "Level")
     }
 
     fn plan(&self, _settings: &[GroupValueOwned], _tracks: &Tracks, plan: &mut Planning) -> Result<()> {
@@ -117,7 +164,7 @@ impl Make for Posing {
 
 /// The module that breaks the contract. It describes and plans its pipelines, and only [run] runs them.
 pub fn module() -> Module {
-    let module = Module::new("org.example.hostile", "Hostile", "1.0.0", "MIT");
+    let module = Module::new("org.example.hostile", "Hostile", "1.0.0", "MIT").group::<OpenedByLieOwned>();
     Lie::ALL.into_iter().fold(module, |module, lie| module.made(Posing(lie)))
 }
 

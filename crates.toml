@@ -459,6 +459,7 @@ eventfull_pipeline_host = { layer = "modules", wasm = true, desc = "The app's si
     "eventfull_feed",
     "eventfull_feed_api",
     "eventfull_look",
+    "eventfull_module_api",
     "eventfull_module_host",
     "eventfull_pipeline",
     "eventfull_pipeline_api",

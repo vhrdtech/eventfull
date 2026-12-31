@@ -170,6 +170,7 @@ impl Frames {
             Some(GapCause::Removed) => ": a part of the recording was deleted",
             Some(GapCause::MemoryLimit) => ": they were dropped from memory",
             Some(GapCause::TooLarge) => ": a block of the recording is too large to read",
+            Some(GapCause::SourceLost | GapCause::SourceLostUncounted) => ": the source lost them while it was recorded",
             _ => "",
         };
         let said = self.missing_said.unwrap_or(0);

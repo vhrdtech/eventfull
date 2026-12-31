@@ -423,7 +423,7 @@ async fn a_module_on_windows_reaches_no_file_no_network_no_handle_and_no_more_me
     let host = Host::new();
     let (folder, _) = install_serving();
     let grants = Grants { unprotected: false, ..granted() };
-    let started = host.start_with(folder.path(), &CONTRACT, HANG_MAX, grants).await.expect("it starts confined");
+    let started = host.start_with(folder.path(), &CONTRACT, HANG_MAX, grants.clone()).await.expect("it starts confined");
     assert_closed(&started.open);
     for order in &orders {
         assert!(!act(&started, order).await, "{order} worked");

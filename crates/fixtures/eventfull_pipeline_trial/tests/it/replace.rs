@@ -19,7 +19,7 @@ use eventfull_module_host::{AllowList, Grants, ModuleFile, PersonsAct, Relay, St
 use eventfull_pipeline::Module;
 use eventfull_pipeline_client::PipelineProgram;
 use eventfull_pipeline_host::{
-    CHANGE_WAIT, Change, Ended, HostError, Place, Policy, Programs, Recorded, Replacing, ReplacingHandle, Sleeping, Timer, Waits,
+    CHANGE_WAIT, Change, Ended, HostError, Openers, Place, Policy, Programs, Recorded, Replacing, ReplacingHandle, Sleeping, Timer, Waits,
 };
 use eventfull_pipeline_testkit::{Recording, Tape, job, linked};
 use eventfull_store::{CallHook, HookVerdict, MemoryBound, Store, StoreOptions};
@@ -435,6 +435,7 @@ impl Bench {
     /// The change `name` in the app.
     fn change(&self, name: u8, settings: &TrialSettings) -> TestChange {
         Change {
+            openers: Openers::default(),
             place: Place::Linked(Arc::new(module())),
             request: job("trial", settings, (&self.tape, &[1, 0]), &[true, false]),
             runs: self.runs(name),
@@ -926,6 +927,7 @@ fn in_a_store_the_old_result_is_shown_until_the_new_one_is() {
         let change = || {
             let of_book = bench.change(1, &TrialSettings::default());
             Change {
+                openers: Openers::default(),
                 place: of_book.place,
                 request: of_book.request,
                 runs: bench.tape.runs(&store),

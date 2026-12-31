@@ -1,13 +1,16 @@
 //! The pipelines of a module nobody vouches for.
 
 use eventfull_feed_api::{BUNDLES_BYTES_MAX, BUNDLES_MAX, Bundle};
-use eventfull_module_api::{LABEL_MAX, Shape};
+use eventfull_module_api::{LABEL_MAX, PermissionKind, Shape, is_id};
 use eventfull_table_api::entry::{self, Entry, EntryPart, ensure, is_entry_id};
 use eventfull_table_api::{EntriesError, is_text};
 use shrink_wrap::prelude::*;
 use ww_tape::TypeRef;
 
-use crate::{CONTRACT, Gives, InputPort, OutputPort, PORTS_MAX, PipelineInfo, Pipelines, SamplesTaken, TAKES_MAX, TRACKS_IN_MAX, Takes};
+use crate::{
+    CONTRACT, FIELD_MAX, Gives, InputPort, OPENS_MAX, OutputPort, PORTS_MAX, PipelineInfo, Pipelines, SamplesTaken, TAKES_MAX,
+    TRACKS_IN_MAX, Takes,
+};
 
 impl<'i> Pipelines<'i> {
     /// The pipelines a module's checked shape names, checked too. Every settings group they name is in the shape.
@@ -18,7 +21,14 @@ impl<'i> Pipelines<'i> {
     pub fn of(shape: &Shape<'i>) -> Result<Self, EntriesError> {
         let pipelines = Self::read(entry::about(shape, &CONTRACT)?)?;
         for (at, pipeline) in pipelines.pipelines.iter().enumerate() {
-            pipeline?.entry().check_groups(at, shape)?;
+            let pipeline = pipeline?;
+            pipeline.entry().check_groups(at, shape)?;
+            for opens in pipeline.source.iter().flat_map(|source| source.opens.iter()) {
+                let opener = opens?.opener;
+                let mut asked = shape.needs.permissions.iter();
+                let asks = asked.any(|one| one.is_ok_and(|one| one.kind == PermissionKind::Opener(opener)));
+                ensure(asks, at, EntryPart::Source)?;
+            }
         }
         Ok(pipelines)
     }
@@ -92,6 +102,16 @@ impl<'i> PipelineInfo<'i> {
             let output = output?;
             let new = !self.outputs.iter().take(n).any(|o| o.is_ok_and(|o| o.name == output.name));
             ensure(new && output.is_right(all), at, EntryPart::Outputs)?;
+        }
+        if let Some(source) = &self.source {
+            ensure(self.inputs.is_empty(), at, EntryPart::Inputs)?;
+            ensure(source.opens.len() <= OPENS_MAX, at, EntryPart::Source)?;
+            for (n, opens) in source.opens.iter().enumerate() {
+                let opens = opens?;
+                let new = !source.opens.iter().take(n).any(|o| o == Ok(opens.clone()));
+                let named = is_id(opens.opener) && self.settings.iter().any(|group| group == Ok(opens.group));
+                ensure(new && named && is_text(opens.field, FIELD_MAX), at, EntryPart::Source)?;
+            }
         }
         Ok(())
     }

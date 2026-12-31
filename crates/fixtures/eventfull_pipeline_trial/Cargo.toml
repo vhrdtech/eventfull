@@ -25,6 +25,10 @@ path = "src/bin/trial_pipeline_relay.rs"
 name = "hostile_pipeline"
 path = "src/bin/hostile_pipeline.rs"
 
+[[bin]]
+name = "trial_source"
+path = "src/bin/trial_source.rs"
+
 [dependencies]
 eventfull_feed = { workspace = true }
 eventfull_feed_api = { workspace = true, features = ["local"] }

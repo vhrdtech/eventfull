@@ -10,12 +10,20 @@
 //! 3. `status` tells how it goes. `switch` turns an optional output on or off.
 //! 4. The end of the input is the end of the feed, at an exact item. `stop` ends the work at the next batch.
 //!
+//! A pipeline with [PipelineInfo::source] is a live source: it has no inputs, and its items come as they happen, such as
+//! packets of a network card. What needs rights is opened by the app and handed over in `opened`, never by the module. The
+//! person grants each kind of it, the value of a setting says what exactly, and the app shows both at the start.
+//!
 //! What the types cannot say:
 //!
 //! - **One program runs one job.** A second `start` is refused with [PipelineError::Busy].
 //! - **The same input, settings and version give the same output,** bit for bit, however the items are cut into batches.
-//!   So a pipeline takes no time of day, no random numbers and no order of threads into account.
-//! - **An output has a clock of its inputs.** Its items come in order of their start.
+//!   So a pipeline takes no time of day, no random numbers and no order of threads into account. A source has no input: each
+//!   run of it is another one, and is never made again from its settings.
+//! - **An output has a clock of its inputs,** that of a source one of [Plan::clocks]. Its items come in order of their start.
+//! - **`describe` and `check` open nothing,** no device, no file and no network. A source begins with `start` and the feed,
+//!   which the person asked for.
+//! - **A source never waits for its reader.** What cannot be kept is lost, counted in [Status::lost] and told as a gap.
 //! - **A pipeline never draws.** How its items are shown is data, a [Look](eventfull_look::Look).
 //! - **The limits** are constants of this crate, and both sides check them.
 //!
@@ -28,6 +36,7 @@ mod info;
 mod limits;
 #[cfg(feature = "std")]
 mod messages;
+mod opened;
 mod request;
 
 use core::time::Duration;
@@ -35,17 +44,25 @@ use core::time::Duration;
 use eventfull_module_api::{Contract, GroupValue, SafeStop};
 use ww_api::prelude::*;
 
-pub use answer::{At, PipelineError, Plan, Planned, Script, Spot, Status, Switched};
+pub use answer::{At, Lost, OpenOptions, PipelineError, Plan, Planned, Script, Spot, Status, Switched};
 #[cfg(feature = "std")]
-pub use answer::{PipelineErrorOwned, PlanOwned, PlannedOwned, ScriptOwned, StatusOwned};
-pub use info::{Gives, InputPort, OutputPort, PipelineInfo, Pipelines, SamplesTaken, Takes};
+pub use answer::{OpenOptionsOwned, PipelineErrorOwned, PlanOwned, PlannedOwned, ScriptOwned, StatusOwned};
+pub use info::{Gives, InputPort, Opens, OutputPort, PipelineInfo, Pipelines, SamplesTaken, SourceInfo, Takes};
 #[cfg(feature = "std")]
-pub use info::{GivesOwned, InputPortOwned, OutputPortOwned, PipelineInfoOwned, PipelinesOwned, SamplesTakenOwned, TakesOwned};
-pub use limits::{FIELD_MAX, NOTES_MAX, PORTS_MAX, TAKES_MAX, TRACKS_IN_MAX, TRACKS_OUT_MAX};
+pub use info::{
+    GivesOwned, InputPortOwned, OpensOwned, OutputPortOwned, PipelineInfoOwned, PipelinesOwned, SamplesTakenOwned, SourceInfoOwned,
+    TakesOwned,
+};
+pub use limits::{
+    CLOCKS_MAX, FIELD_MAX, NOTES_MAX, OPEN_OPTIONS_MAX, OPENED_BYTES_MAX, OPENS_MAX, PORTS_MAX, TAKES_MAX, TRACKS_IN_MAX, TRACKS_OUT_MAX,
+};
 #[cfg(feature = "local")]
 pub use local::{PipelineModule, PipelineModuleDyn};
 #[cfg(feature = "std")]
 pub use messages::{Breach, What};
+pub use opened::{Opened, OpenedPart};
+#[cfg(feature = "std")]
+pub use opened::{OpenedOwned, OpenedPartOwned};
 pub use request::{Offered, Request};
 #[cfg(feature = "std")]
 pub use request::{OfferedOwned, RequestOwned};
@@ -81,6 +98,11 @@ pub trait PipelineModuleApi {
     /// Makes a job ready. Checks the request again; the plan is the same. The feed is attached next.
     #[effect(edit)]
     fn start(request: Request<'i>) -> Result<Plan<'i>, PipelineError<'i>>;
+    /// What the app opened for a source, once the job has started. The app sends nothing before the person granted it and
+    /// started the source.
+    #[credit]
+    #[effect(edit)]
+    sink!(opened: OpenedPart<'i>);
     /// Turns an optional output on or off.
     #[effect(edit)]
     fn switch(output: u16, on: bool) -> Result<Switched, PipelineError<'i>>;

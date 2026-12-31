@@ -3121,6 +3121,7 @@ dependencies = [
  "eventfull_feed",
  "eventfull_feed_api",
  "eventfull_look",
+ "eventfull_module_api",
  "eventfull_module_host",
  "eventfull_pipeline",
  "eventfull_pipeline_api",
@@ -3131,6 +3132,8 @@ dependencies = [
  "shrink_wrap",
  "tokio",
  "wire_weaver",
+ "wire_weaver_client",
+ "ww_self",
  "ww_tape",
 ]
 
