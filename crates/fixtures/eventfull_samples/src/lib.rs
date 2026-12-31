@@ -46,6 +46,7 @@ pub mod media;
 pub mod pieces;
 pub mod references;
 pub mod series;
+pub mod singles;
 pub mod sound;
 pub mod status;
 pub mod store;
