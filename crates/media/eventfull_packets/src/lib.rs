@@ -18,12 +18,8 @@
 //!
 //! The crate links no FFmpeg. `eventfull_packets_ffmpeg` gives FFmpeg's demuxers, encoders and decoders these tracks.
 
-// the FFmpeg side names this crate as another one does
-extern crate self as eventfull_packets;
-
 mod defs;
 mod error;
-pub mod ffmpeg;
 mod frames;
 mod key_tape;
 mod keys;

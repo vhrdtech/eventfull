@@ -119,9 +119,3 @@ impl From<ww_tape_fs::mapped::MapError> for PacketTrackError {
         }
     }
 }
-
-impl From<PacketTrackError> for eventfull_ffmpeg::FfmpegError {
-    fn from(e: PacketTrackError) -> Self {
-        Self::Sink(Box::new(e))
-    }
-}

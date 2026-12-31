@@ -2662,6 +2662,7 @@ name = "eventfull_ffmpeg"
 version = "0.133.0"
 dependencies = [
  "eventfull_ffmpeg",
+ "eventfull_packets",
  "eventfull_picture",
  "eventfull_sound",
  "eventfull_testalloc",
@@ -3032,12 +3033,9 @@ name = "eventfull_packets"
 version = "0.133.0"
 dependencies = [
  "eventfull_core",
- "eventfull_ffmpeg",
  "eventfull_packets",
- "eventfull_packets_ffmpeg",
  "eventfull_picture",
  "eventfull_remote_store",
- "eventfull_sound",
  "eventfull_store",
  "eventfull_time",
  "exact_units",
@@ -3052,7 +3050,17 @@ dependencies = [
 name = "eventfull_packets_ffmpeg"
 version = "0.133.0"
 dependencies = [
+ "eventfull_core",
+ "eventfull_ffmpeg",
  "eventfull_packets",
+ "eventfull_picture",
+ "eventfull_sound",
+ "eventfull_store",
+ "eventfull_time",
+ "exact_units",
+ "tempfile",
+ "ww_tape",
+ "ww_version",
 ]
 
 [[package]]
