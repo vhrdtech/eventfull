@@ -68,8 +68,8 @@ pub struct Buffer {
     pub bytes_used: u32,
     pub flags: u32,
     pub field: u32,
-    pub seconds: i64,
-    pub micros: i64,
+    pub seconds: i64, // spirit-level: allow(C0033) the kernel's structure, for its place alone
+    pub micros: i64,  // spirit-level: allow(C0033) the kernel's structure, for its place alone
     pub timecode: [u32; 4],
     pub sequence: u32,
     pub memory: u32,
@@ -87,7 +87,7 @@ pub struct StreamParm {
     pub capability: u32,
     pub capture_mode: u32,
     pub interval_num: u32,
-    pub interval_den: u32,
+    pub interval_den: u32, // spirit-level: allow(C0033) the kernel's structure, for its place alone
     pub rest: [u32; 46],
 }
 
@@ -165,8 +165,8 @@ pub struct Event {
     pub rest: [u32; 7],
     pub pending: u32,
     pub sequence: u32,
-    pub seconds: i64,
-    pub nanos: i64,
+    pub seconds: i64, // spirit-level: allow(C0033) the kernel's structure, for its place alone
+    pub nanos: i64,   // spirit-level: allow(C0033) the kernel's structure, for its place alone
     pub id: u32,
     pub reserved: [u32; 8],
 }

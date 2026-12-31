@@ -1,14 +1,21 @@
 //! A line through the times of a stream's frames: its rate, and how far each frame lies from it.
 
+use exact_units::Fixed;
+use exact_units::prefix::Nano;
+use exact_units::units::Second;
+
+/// Nanoseconds with a fraction.
+pub type FloatNanos = Fixed<Second, Nano, f64>;
+
 /// A line of times over frame numbers, by least squares.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Fit {
-    /// Nanoseconds from one frame to the next.
-    pub interval: f64,
-    /// The root mean square of the frames' distances from the line, in nanoseconds.
-    pub jitter: f64,
+    /// From one frame to the next.
+    pub interval: FloatNanos,
+    /// The root mean square of the frames' distances from the line.
+    pub jitter: FloatNanos,
     /// The largest of them.
-    pub farthest: f64,
+    pub farthest: FloatNanos,
 }
 
 impl Fit {
@@ -38,12 +45,16 @@ impl Fit {
             squares += off * off;
             farthest = farthest.max(off.abs());
         }
-        Some(Self { interval, jitter: (squares / count).sqrt(), farthest })
+        Some(Self {
+            interval: FloatNanos::try_new(interval).ok()?,
+            jitter: FloatNanos::try_new((squares / count).sqrt()).ok()?,
+            farthest: FloatNanos::try_new(farthest).ok()?,
+        })
     }
 
     /// Frames a second.
     pub fn rate(&self) -> f64 {
-        1e9 / self.interval
+        1e9 / self.interval.get()
     }
 }
 
@@ -59,14 +70,14 @@ mod tests {
             .collect();
         let fit = Fit::of(&points).expect("a line");
         assert!((fit.rate() - 50.0).abs() < 1e-6, "{fit:?}");
-        assert!(fit.farthest < 1.0, "{fit:?}");
+        assert!(fit.farthest.get() < 1.0, "{fit:?}");
     }
 
     #[test]
     fn frames_early_and_late_are_jitter() {
         let points: Vec<_> = (0..1000_u64).map(|i| (i, 1_000_000_000 + i * 10_000_000 + (i % 2) * 2_000_000)).collect();
         let fit = Fit::of(&points).expect("a line");
-        assert!((fit.jitter - 1e6).abs() < 1e4, "{fit:?}");
+        assert!((fit.jitter.get() - 1e6).abs() < 1e4, "{fit:?}");
         assert!((fit.rate() - 100.0).abs() < 1e-3, "{fit:?}");
     }
 

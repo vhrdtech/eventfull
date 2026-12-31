@@ -153,7 +153,8 @@ pub fn replies(input: &[u8]) -> Seen {
         assert!(probe.offers.len() <= OFFERS_MAX.get() as usize, "{} sizes", probe.offers.len());
         assert!(probe.controls.len() <= CONTROLS_MAX.get() as usize, "{} controls", probe.controls.len());
         for offer in &probe.offers {
-            assert!(offer.width.max <= SIDE_MAX && offer.height.max <= SIDE_MAX, "{offer:?}");
+            assert!(offer.width.max <= SIDE_MAX, "{offer:?}");
+            assert!(offer.height.max <= SIDE_MAX, "{offer:?}");
         }
         if let Some(offer) = probe.offers.first() {
             let interval = offer.intervals.first().map(|first| first.min);

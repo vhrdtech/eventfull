@@ -6,8 +6,9 @@ use eventfull_camera_in::{
     Access, ControlOwned, ControlRangeOwned, EventOwned, IntervalRange, ListedOwned, OfferOwned, ProbeOwned, Side, StampClock, StampPoint,
     StopCauseOwned,
 };
+use exact_units::Nanos;
 
-use crate::fit::Fit;
+use crate::fit::{Fit, FloatNanos};
 use crate::measure::Report;
 
 /// What a piece of text says, for its colour.
@@ -90,7 +91,7 @@ fn control(control: &ControlOwned, paint: Paint<'_>) -> String {
         ControlRangeOwned::Choice { items } => {
             items.iter().map(|item| format!("{} ({})", item.name, item.index)).collect::<Vec<_>>().join(", ")
         }
-        ControlRangeOwned::Time { min, max, .. } => format!("{} to {} ms", ms(min.get() as f64), ms(max.get() as f64)),
+        ControlRangeOwned::Time { min, max, .. } => format!("{} to {}", whole_millis(*min), whole_millis(*max)),
         ControlRangeOwned::Unknown(_) => "settings of a newer version".to_owned(),
     };
     let lock = control.locked.map(|lock| format!("; {}", paint(Tone::Dim, &lock.to_string()))).unwrap_or_default();
@@ -123,15 +124,20 @@ pub fn probe(probe: &ProbeOwned, paint: Paint<'_>) -> String {
     out
 }
 
-/// Nanoseconds as milliseconds, to the microsecond.
-fn ms(nanos: f64) -> f64 {
-    (nanos / 1e3).round() / 1e3
+/// `time` in milliseconds, to the microsecond.
+fn millis(time: FloatNanos) -> String {
+    format!("{} ms", (time.get() / 1e3).round() / 1e3)
+}
+
+/// The same of whole nanoseconds.
+fn whole_millis(time: Nanos<u64>) -> String {
+    format!("{} ms", (time.get() as f64 / 1e3).round() / 1e3)
 }
 
 fn fit(fit: Option<&Fit>) -> String {
     match fit {
         None => "none".to_owned(),
-        Some(fit) => format!("{:.4} a second, jitter {} ms rms, {} ms at most", fit.rate(), ms(fit.jitter), ms(fit.farthest)),
+        Some(fit) => format!("{:.4} a second, jitter {} rms, {} at most", fit.rate(), millis(fit.jitter), millis(fit.farthest)),
     }
 }
 
@@ -142,7 +148,7 @@ fn event(event: &EventOwned) -> String {
             let why = if *dark { ": it is dark, and the camera may slow down" } else { "" };
             format!("the rate is {measured}, asked {asked}{why}")
         }
-        EventOwned::Stalled { waited } => format!("no frame for {} ms", ms(waited.get() as f64)),
+        EventOwned::Stalled { waited } => format!("no frame for {}", whole_millis(*waited)),
         EventOwned::ControlChanged { value } => format!("{} is now {}", value.name, value.setting),
         EventOwned::EventsLost { count } => format!("{} events found no room", count.get()),
         other => format!("{other:?}"),
@@ -170,8 +176,8 @@ pub fn report(report: &Report, paint: Paint<'_>) -> String {
     _ = writeln!(out, "rate       {}", fit(report.driver.as_ref()));
     _ = writeln!(out, "arrivals   {}", fit(report.arrival.as_ref()));
     if let Some([least, median, most]) = report.transfer {
-        let [least, median, most] = [least, median, most].map(|time| ms(time.get() as f64));
-        _ = writeln!(out, "transfer   {median} ms from the driver's time to the arrival, {least} to {most} ms");
+        let [least, median, most] = [least, median, most].map(whole_millis);
+        _ = writeln!(out, "transfer   {median} from the driver's time to the arrival, {least} to {most}");
     }
     let mut counted = |name: &str, count: u64| {
         let tone = if count == 0 { Tone::Dim } else { Tone::Bad };

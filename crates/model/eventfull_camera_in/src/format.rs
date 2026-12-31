@@ -9,8 +9,8 @@ use shrink_wrap::prelude::*;
 /// Most pixels a picture's side has: a driver that answers more is refused.
 pub const SIDE_MAX: Count<Pixel, u32> = Count::new(8192);
 
-/// Nanoseconds in a second.
-const SECOND_NS: u64 = 1_000_000_000;
+/// One second.
+const SECOND: Nanos<u64> = Nanos::new(1_000_000_000);
 
 /// Two intervals closer than one part in so many are the same.
 const SAME_PARTS: u128 = 5_000;
@@ -122,7 +122,7 @@ impl Interval {
 
     /// The interval in nanoseconds, rounded down.
     pub fn nanos(self) -> Nanos<u64> {
-        Nanos::new(u64::from(self.num) * SECOND_NS / u64::from(self.den))
+        Nanos::new(u64::from(self.num) * SECOND.get() / u64::from(self.den))
     }
 
     /// Frames a second.

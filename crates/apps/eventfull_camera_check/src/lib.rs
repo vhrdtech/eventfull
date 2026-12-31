@@ -7,5 +7,5 @@ mod fit;
 mod measure;
 pub mod show;
 
-pub use fit::Fit;
+pub use fit::{Fit, FloatNanos};
 pub use measure::{Measured, Report, measure};

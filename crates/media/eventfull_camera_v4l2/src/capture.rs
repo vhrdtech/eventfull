@@ -68,11 +68,11 @@ pub fn listen(driver: &impl Calls, controls: &[ControlOwned]) -> Result<(), Errn
 
 /// The time of a buffer; `None` for the zero time of a frame not stamped, and for one that cannot be.
 fn stamp(buffer: &BufferReply) -> Option<Nanos<u64>> {
-    if buffer.flags & CLOCK_BITS != MONOTONIC || !(0..1_000_000).contains(&buffer.micros) {
+    if buffer.flags & CLOCK_BITS != MONOTONIC || !(0..1_000_000).contains(&buffer.micros.get()) {
         return None;
     }
-    let seconds = u64::try_from(buffer.seconds).ok()?.checked_mul(1_000_000_000)?;
-    let nanos = seconds.checked_add(u64::try_from(buffer.micros).ok()? * 1000)?;
+    let seconds = u64::try_from(buffer.seconds.get()).ok()?.checked_mul(1_000_000_000)?;
+    let nanos = seconds.checked_add(u64::try_from(buffer.micros.get()).ok()? * 1000)?;
     (nanos > 0).then_some(Nanos::new(nanos))
 }
 

@@ -84,8 +84,7 @@ pub fn set(driver: &impl Calls, ask: Ask) -> Result<Set, RefusalOwned> {
         Err(Errno::INVAL) => return Err(refused(None, offers)),
         Err(errno) => return Err(errno.refusal("VIDIOC_S_FMT")),
     };
-    let asked = ask.interval.map(|asked| [asked.num(), asked.den()]);
-    let interval = interval(driver, asked).map_err(|errno| errno.refusal("VIDIOC_S_PARM"))?;
+    let interval = interval(driver, ask.interval).map_err(|errno| errno.refusal("VIDIOC_S_PARM"))?;
     let format = checked(&reply, interval, &offers)?;
     if !ask.met_by(&format) {
         return Err(refused(Some(format), offers));
@@ -97,7 +96,7 @@ pub fn set(driver: &impl Calls, ask: Ask) -> Result<Set, RefusalOwned> {
 }
 
 /// The format of `reply`, its numbers checked.
-fn checked(reply: &FormatReply, interval: Option<[u32; 2]>, offers: &[OfferOwned]) -> Result<Format, RefusalOwned> {
+fn checked(reply: &FormatReply, interval: Option<Interval>, offers: &[OfferOwned]) -> Result<Format, RefusalOwned> {
     let bad = |what: String| Err(RefusalOwned::BadReply { call: "VIDIOC_S_FMT".to_owned(), what });
     let (width, height) = (reply.width, reply.height);
     let sides = 1..=SIDE_MAX.get();
@@ -122,7 +121,7 @@ fn checked(reply: &FormatReply, interval: Option<[u32; 2]>, offers: &[OfferOwned
         pixels,
         width: Count::new(width),
         height,
-        interval: interval.and_then(|[num, den]| Interval::new(num, den)),
+        interval,
         stride,
         colour: colour(reply.space, reply.more),
     })

@@ -29,7 +29,7 @@ fn a_camera_that_loses_nothing_is_clean() {
     assert_eq!(told.len(), 5, "{told:?}");
     assert!(!input.is_open(FakeCamera::WEBCAM_ID), "closed after it");
     let fit = report.driver.expect("a rate");
-    assert!((fit.rate() - 30.0).abs() < 1e-3 && fit.farthest < 1.0, "{fit:?}");
+    assert!((fit.rate() - 30.0).abs() < 1e-3 && fit.farthest.get() < 1.0, "{fit:?}");
     assert_eq!(report.transfer, Some([Nanos::new(5_000_000); 3]));
 }
 

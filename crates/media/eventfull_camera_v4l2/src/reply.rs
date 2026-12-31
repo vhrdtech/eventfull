@@ -2,10 +2,12 @@
 
 use std::mem::offset_of;
 
+use eventfull_camera_in::Interval;
 use eventfull_v4l2_sys::Call;
 use eventfull_v4l2_sys::layout::{
     Buffer, Capability, Control, Event, EventSubscription, Format, FormatDesc, IntervalEnum, QueryControl, QueryMenu, SizeEnum, StreamParm,
 };
+use exact_units::{Micros, Secs};
 
 use crate::driver::{Calls, Errno};
 
@@ -189,16 +191,16 @@ impl FormatReply {
 }
 
 /// `V4L2_CAP_TIMEPERFRAME`: the interval can be set.
-const CAN_SET_INTERVAL: u32 = 0x1000;
+const CAP_TIMEPERFRAME: u32 = 0x1000;
 
-/// `VIDIOC_G_PARM`, or `VIDIOC_S_PARM` for `interval`: the interval set, as a fraction; `None` where the driver has
-/// none to set.
-pub(crate) fn interval(driver: &impl Calls, interval: Option<[u32; 2]>) -> Result<Option<[u32; 2]>, Errno> {
+/// `VIDIOC_G_PARM`, or `VIDIOC_S_PARM` for `interval`: the interval set; `None` where the driver has none to set or
+/// tells one that cannot be.
+pub(crate) fn interval(driver: &impl Calls, interval: Option<Interval>) -> Result<Option<Interval>, Errno> {
     let asked = match interval {
         None => Asked::new(Call::GetParm),
-        Some([num, den]) => Asked::new(Call::SetParm)
-            .with(offset_of!(StreamParm, interval_num), num)
-            .with(offset_of!(StreamParm, interval_den), den),
+        Some(interval) => Asked::new(Call::SetParm)
+            .with(offset_of!(StreamParm, interval_num), interval.num())
+            .with(offset_of!(StreamParm, interval_den), interval.den()),
     };
     let reply = match asked.ask(driver) {
         Ok(reply) => reply,
@@ -209,7 +211,9 @@ pub(crate) fn interval(driver: &impl Calls, interval: Option<[u32; 2]>) -> Resul
         u32_at(&reply, offset_of!(StreamParm, interval_num)),
         u32_at(&reply, offset_of!(StreamParm, interval_den)),
     ];
-    Ok((u32_at(&reply, offset_of!(StreamParm, capability)) & CAN_SET_INTERVAL != 0).then_some(set))
+    Ok((u32_at(&reply, offset_of!(StreamParm, capability)) & CAP_TIMEPERFRAME != 0)
+        .then_some(set)
+        .and_then(|[num, den]| Interval::new(num, den)))
 }
 
 /// `struct v4l2_query_ext_ctrl`.
@@ -334,8 +338,8 @@ pub(crate) struct BufferReply {
     pub(crate) used: u32,
     pub(crate) flags: u32,
     pub(crate) sequence: u32,
-    pub(crate) seconds: i64,
-    pub(crate) micros: i64,
+    pub(crate) seconds: Secs<i64>,
+    pub(crate) micros: Micros<i64>,
 }
 
 impl BufferReply {
@@ -344,8 +348,8 @@ impl BufferReply {
             used: u32_at(reply, offset_of!(Buffer, bytes_used)),
             flags: u32_at(reply, offset_of!(Buffer, flags)),
             sequence: u32_at(reply, offset_of!(Buffer, sequence)),
-            seconds: i64_at(reply, offset_of!(Buffer, seconds)),
-            micros: i64_at(reply, offset_of!(Buffer, micros)),
+            seconds: Secs::new(i64_at(reply, offset_of!(Buffer, seconds))),
+            micros: Micros::new(i64_at(reply, offset_of!(Buffer, micros))),
         }
     }
 }
