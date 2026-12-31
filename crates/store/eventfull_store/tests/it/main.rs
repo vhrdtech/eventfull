@@ -110,6 +110,7 @@ mod spill_cuts;
 mod spill_full_disk;
 mod stale_reads;
 mod state_gaps;
+mod state_kills;
 mod state_ordinals;
 mod store;
 mod store_files;

@@ -1,0 +1,297 @@
+//! The project's state over kills, cuts, closes and trims (CORE-165): sequences of store calls beside a list of the states they
+//! made. A project killed at any byte opens with one of them, never an older one than its pieces before held, and its newest
+//! piece alone says the same as all of them.
+//!
+//! A bounded run goes with the tests; `STATE_KILLS_LEN` sets how many acts each sequence of the exhaustive one has, and
+//! `PROPTEST_CASES` how many random ones run.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use eventfull_core::PathValueOwned;
+use eventfull_store::{ProjectFile, ProjectLayout, ProjectOptions, Store, StoreOptions};
+use proptest::prelude::*;
+
+use crate::common_paths::{put, remove, value};
+
+type Paths = BTreeMap<String, PathValueOwned>;
+
+/// The path every edit changes, so that no two states are alike.
+const COUNT: &str = "data/count";
+const GAIN: &str = "data/gain";
+const PLOT: &str = "settings/plot";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Act {
+    /// One edit of one path
+    Edit,
+    /// One edit that changes several paths and removes one
+    Several,
+    Cut,
+    Close,
+    /// The writer killed, all it wrote on disk
+    Kill,
+    /// The writer killed and the newest piece torn, this share of 65536 of what may be lost kept
+    Torn(u16),
+    /// Every piece before the newest removed
+    Trim,
+}
+
+/// A project in piece files and what its state must be.
+struct Killed {
+    root: tempfile::TempDir,
+    store: Option<Store>,
+    /// How often the project went on in a new folder
+    folders: u32,
+    /// The paths after each edit held, the oldest first
+    states: Vec<Paths>,
+    /// The first of [Self::states] a tear may leave: those before are in older pieces, or were when these went
+    kept: usize,
+    /// The bytes of the newest piece no tear takes: they were synced
+    synced: u64,
+    /// Edits made in all
+    edits: u8,
+}
+
+fn options() -> StoreOptions {
+    StoreOptions::new(ProjectOptions { layout: ProjectLayout::Pieces, ..ProjectOptions::deterministic() })
+}
+
+fn paths(folder: &Path) -> Paths {
+    ProjectFile::read_state(folder).expect("the state reads").paths.into_iter().collect()
+}
+
+fn pieces(folder: &Path) -> Vec<PathBuf> {
+    ww_tape_fs::chain::piece_files(folder).expect("listed").into_iter().map(|f| f.path).collect()
+}
+
+/// The files of `pieces` copied into the new folder `to`.
+fn copy(pieces: &[PathBuf], to: &Path) {
+    std::fs::create_dir(to).expect("a folder");
+    for p in pieces {
+        std::fs::copy(p, to.join(p.file_name().expect("a name"))).expect("copied");
+    }
+}
+
+impl Killed {
+    fn new() -> Self {
+        let root = tempfile::tempdir().expect("scratch");
+        let mut new = Self {
+            root,
+            store: None,
+            folders: 0,
+            states: vec![Paths::new()],
+            kept: 0,
+            synced: 0,
+            edits: 0,
+        };
+        new.open();
+        new.store().project().sync().expect("synced");
+        new.synced = new.newest_len();
+        new
+    }
+
+    fn folder(&self) -> PathBuf {
+        self.root.path().join(self.folders.to_string())
+    }
+
+    fn store(&self) -> &Store {
+        self.store.as_ref().expect("open")
+    }
+
+    fn open(&mut self) {
+        self.store = Some(Store::open(&self.folder(), options()).expect("the project opens to write"));
+    }
+
+    fn edit(&mut self, several: bool) {
+        self.edits += 1;
+        let v = value(self.edits);
+        let mut next = self.states.last().expect("a state").clone();
+        let mut edits = vec![put(COUNT, v.clone())];
+        next.insert(COUNT.into(), v.clone());
+        if several {
+            edits.push(put(GAIN, v.clone()));
+            next.insert(GAIN.into(), v);
+            if next.remove(PLOT).is_some() {
+                edits.push(remove(PLOT));
+            }
+        } else {
+            edits.push(put(PLOT, v.clone()));
+            next.insert(PLOT.into(), v);
+        }
+        self.store().edit_paths(edits).expect("edited");
+        self.states.push(next);
+    }
+
+    fn newest_len(&self) -> u64 {
+        let newest = pieces(&self.folder()).pop().expect("a piece");
+        std::fs::metadata(newest).expect("the piece").len()
+    }
+
+    /// The writer killed, the newest piece torn at `torn` of 65536 of what no sync kept; opened again to write.
+    fn kill(&mut self, torn: Option<u16>) {
+        self.store().project().flush().expect("flushed");
+        let before = pieces(&self.folder());
+        self.folders += 1;
+        copy(&before, &self.folder());
+        self.store = None;
+        if let Some(share) = torn {
+            let newest = pieces(&self.folder()).pop().expect("a piece");
+            let len = self.newest_len();
+            let left = self.synced + (len - self.synced) * u64::from(share) / 65536;
+            let file = std::fs::OpenOptions::new().write(true).open(newest).expect("the piece");
+            file.set_len(left).expect("torn");
+        }
+        self.open();
+        self.store().project().flush().expect("flushed");
+        // what the tear left is what the project goes on from
+        let read = paths(&self.folder());
+        let at = self.states.iter().rposition(|s| *s == read).expect("a state the project had");
+        assert!(at >= self.kept, "state {at} is older than {}, which the pieces before held", self.kept);
+        self.states.truncate(at + 1);
+        self.synced = self.synced.min(self.newest_len());
+    }
+
+    fn act(&mut self, act: Act) {
+        match act {
+            Act::Edit => self.edit(false),
+            Act::Several => self.edit(true),
+            Act::Cut => {
+                self.store().cut().expect("cut");
+                (self.kept, self.synced) = (self.states.len() - 1, 0);
+            }
+            Act::Close => {
+                self.store.take().expect("open").close().expect("closed");
+                (self.kept, self.synced) = (self.states.len() - 1, self.newest_len());
+                self.open();
+            }
+            Act::Kill => self.kill(None),
+            Act::Torn(share) => self.kill(Some(share)),
+            Act::Trim => {
+                let project = self.store().project();
+                let newest = project.pieces().expect("listed").last().expect("a piece").seq;
+                assert!(project.trim(newest).expect("trimmed").left.is_none(), "every file before the newest goes");
+                project.sync().expect("synced");
+                (self.kept, self.synced) = (self.states.len() - 1, self.newest_len());
+            }
+        }
+        // after a kill the next call puts what the cut carried again, and no piece goes before it
+        self.check(!matches!(act, Act::Kill | Act::Torn(_)));
+    }
+
+    /// The open store, a reader of every piece and, when `alone`, one of the newest alone have the last state.
+    fn check(&self, alone: bool) {
+        self.store().project().flush().expect("flushed");
+        let want = self.states.last().expect("a state");
+        let held: Paths = self.store().project().state().paths.into_iter().collect();
+        assert_eq!(held, *want, "the open store");
+        assert_eq!(paths(&self.folder()), *want, "every piece");
+        if !alone {
+            return;
+        }
+        let newest = pieces(&self.folder()).pop().expect("a piece");
+        let alone = tempfile::tempdir_in(self.root.path()).expect("scratch");
+        let folder = alone.path().join("p");
+        copy(&[newest], &folder);
+        assert_eq!(paths(&folder), *want, "the newest piece alone");
+    }
+}
+
+/// `acts` run on a new project, each checked; a failure names them.
+fn run(acts: &[Act]) {
+    struct Told<'a>(&'a [Act], usize);
+    impl Drop for Told<'_> {
+        #[expect(clippy::print_stderr, reason = "the acts of a failed run, shown by the test harness")]
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                eprintln!("act {} of {:?}", self.1, self.0);
+            }
+        }
+    }
+    let mut told = Told(acts, 0);
+    let mut project = Killed::new();
+    for (i, act) in acts.iter().enumerate() {
+        told.1 = i;
+        project.act(*act);
+    }
+}
+
+/// Every sequence of `STATE_KILLS_LEN` acts after an edit, 4 by default, the first of them `first`.
+fn every_sequence(first: Act) {
+    const ACTS: [Act; 5] = [Act::Edit, Act::Cut, Act::Kill, Act::Close, Act::Trim];
+    let len: u32 = std::env::var("STATE_KILLS_LEN").map_or(4, |n| n.parse().expect("a number of acts"));
+    for n in 0..ACTS.len().pow(len - 1) {
+        let mut acts = vec![Act::Edit, first];
+        let mut rest = n;
+        for _ in 1..len {
+            acts.push(ACTS[rest % ACTS.len()]);
+            rest /= ACTS.len();
+        }
+        run(&acts);
+    }
+}
+
+#[test]
+fn every_short_sequence_after_an_edit_keeps_the_state() {
+    every_sequence(Act::Edit);
+}
+
+#[test]
+fn every_short_sequence_after_a_cut_keeps_the_state() {
+    every_sequence(Act::Cut);
+}
+
+#[test]
+fn every_short_sequence_after_a_kill_keeps_the_state() {
+    every_sequence(Act::Kill);
+}
+
+#[test]
+fn every_short_sequence_after_a_close_keeps_the_state() {
+    every_sequence(Act::Close);
+}
+
+/// A kill in the first blocks of a piece, then a close with nothing written: the piece holds the state again before the
+/// others go. They were all that held it, and the project no longer opened.
+#[test]
+fn a_piece_closed_after_a_kill_in_its_first_blocks_holds_the_state() {
+    use Act::{Close, Cut, Edit, Torn, Trim};
+    run(&[Edit, Cut, Torn(0), Close, Trim, Close, Edit]);
+    run(&[Edit, Cut, Torn(0), Trim, Close, Edit]);
+}
+
+/// The orders that lost or aged keys of a tape written in groups of puts: a kill right after a cut, an edit of several
+/// slots, a close, a cut, the older pieces gone.
+#[test]
+fn an_edit_right_after_a_cut_and_a_kill_is_the_newest_state() {
+    use Act::{Close, Cut, Kill, Several, Torn, Trim};
+    for acts in [
+        &[Several, Cut, Kill, Several, Close, Cut, Trim, Kill][..],
+        &[Close, Several, Kill, Cut, Several, Close, Cut, Trim, Close],
+        &[Several, Close, Cut, Kill, Close, Several, Kill, Cut, Trim, Several, Kill],
+        &[Several, Cut, Trim, Kill, Several, Cut, Trim, Kill, Several],
+        &[Several, Cut, Torn(0), Several, Cut, Trim, Torn(0), Several, Close],
+    ] {
+        run(acts);
+    }
+}
+
+fn act() -> impl Strategy<Value = Act> {
+    prop_oneof![
+        3 => Just(Act::Edit),
+        2 => Just(Act::Several),
+        3 => Just(Act::Cut),
+        1 => Just(Act::Close),
+        1 => Just(Act::Kill),
+        3 => any::<u16>().prop_map(Act::Torn),
+        1 => Just(Act::Trim),
+    ]
+}
+
+proptest! {
+    /// Torn at any byte: the state is one the project had, no older than what the pieces before held.
+    #[test]
+    fn a_project_torn_at_any_byte_goes_on_from_a_state_it_had(acts in prop::collection::vec(act(), 1..24)) {
+        run(&acts);
+    }
+}

@@ -960,6 +960,7 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_core/src/slots.rs`, `carry.rs`; `eventfull_store/src/project/state.rs`, `project/mod.rs`
     (`newest_entries`, `read_model`, `read_lost`), `follow.rs` (`look_for_lost`).
   - Tested: `eventfull_core/tests/it/slots.rs`, `eventfull_store/tests/it/piece_files.rs`,
+    `eventfull_store/tests/it/state_kills.rs` (kills at any byte, cuts, closes and trims beside a list of the states),
     `eventfull_store/tests/it/unlisted_blocks.rs`, `eventfull_store/src/project/tests.rs`,
     `eventfull_store/tests/it/follow.rs` (`a_run_whose_first_entry_is_lost_is_followed_with_every_item`).
 - 🐛 **CORE-166 reopened-hidden-run-undo**
