@@ -25,6 +25,19 @@ fn shown(s: &ProjectState) -> BTreeSet<(RunId, TrackId, String)> {
     out
 }
 
+/// `r` with what is in force of its keep rules only: an undo leaves the rules data may be under, and stretches let go.
+fn with_keep_in_force(r: &RunState) -> RunState {
+    let mut r = r.clone();
+    for rules in r.keep.rules.values_mut() {
+        rules.drain(..rules.len().saturating_sub(1));
+        for rule in rules {
+            (rule.by, rule.actor, rule.wall, rule.next) = (FactRef { run: run(1), ordinal: 0 }, ActorId(0), Tick(0), None);
+        }
+    }
+    r.keep.kept.retain(|_, k| k.held);
+    r
+}
+
 /// What two states must agree on: every field, puts by what they show, cuts by what they remove of each probed
 /// item.
 pub(crate) fn assert_same(before: &ProjectState, after: &ProjectState, what: &str) {
@@ -32,6 +45,7 @@ pub(crate) fn assert_same(before: &ProjectState, after: &ProjectState, what: &st
         cuts: Default::default(),
         puts: Default::default(),
         withheld: Default::default(),
+        runs: s.runs.iter().map(|(run, r)| (*run, with_keep_in_force(r))).collect(),
         ..s.clone()
     };
     assert_eq!(rest(after), rest(before), "{what}");

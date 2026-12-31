@@ -1,6 +1,6 @@
 // eventfull_orientation 0.133.0 traits and types, saved by `ww api save`.
 // Do not edit, bump the crate version and save a new snapshot instead.
-// shrink_wrap sha256: 068be9eb7952ab70816cfbce738de9ce1703018fe53d7f350bda156188b9adb3
+// shrink_wrap sha256: 1dfbe9bacb6ffe28f03e0bd7c291209e42dd980cb76fca93713c3562527a5e80
 (magic: 2837124336, ww_self_version: (major: 0, minor: 19, patch: 0), root: (docs: [
     "How the numbers of a track say an orientation, and the one form every such convention is turned into.",
     "",
@@ -169,5 +169,5 @@
     (crate_id: "eventfull_core", version: (major: 0, minor: 133, patch: 0, pre: None, build: None)),
 ], root_omitted: None, wire: Some((line: 1, revision: 0)), ext_wire: Some([
     Some((line: 1, revision: 0)),
-    Some((line: 4, revision: 23)),
+    Some((line: 4, revision: 24)),
 ]), settings: None, moved_types: None, detail: None, short_name: None, bus: None)

@@ -197,6 +197,9 @@ fn kind(kind: ObjectKind) -> &'static str {
         ObjectKind::Copy => "copy",
         ObjectKind::Attachment => "attachment",
         ObjectKind::Path => "path",
+        ObjectKind::KeepRule => "keep-rule",
+        ObjectKind::KeptStretch => "kept-stretch",
+        ObjectKind::Hole => "dropped",
         _ => "other",
     }
 }

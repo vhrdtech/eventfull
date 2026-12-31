@@ -71,7 +71,7 @@ fuzz_limits := "-rss_limit_mb=1024 -malloc_limit_mb=128 -timeout=10"
 # under the sanitizer, so only what takes far longer hangs
 fuzz_limits_feed_store := "-rss_limit_mb=1024 -malloc_limit_mb=128 -timeout=120"
 
-# Every fuzz target for 300 runs (the slow ones 30) from the seeds, new inputs in fuzz/smoke, emptied first: a smoke run, part of `just test` (eventfull_store_ops, eventfull_module_trial, eventfull_chart_trial, eventfull_film_trial, eventfull_pulse and eventfull_camera_v4l2 replay every seed)
+# Every fuzz target for 300 runs (the slow ones 30) from the seeds, new inputs in fuzz/smoke, emptied first: a smoke run, part of `just test` (eventfull_store_ops, eventfull_module_trial, eventfull_call_trial, eventfull_chart_trial, eventfull_film_trial, eventfull_pulse and eventfull_camera_v4l2 replay every seed)
 [working-directory('fuzz')]
 fuzz-smoke:
     rm -rf smoke && mkdir smoke
@@ -86,6 +86,8 @@ fuzz-smoke:
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} module-shape smoke-shape ../crates/fixtures/eventfull_module_trial/seeds-shape -- -runs=300 -max_len=1024 {{ fuzz_limits }}
     rm -rf smoke-answers && mkdir smoke-answers
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} module-answers smoke-answers ../crates/fixtures/eventfull_module_trial/seeds-answers -- -runs=300 -max_len=1024 {{ fuzz_limits }}
+    rm -rf smoke-calls && mkdir smoke-calls
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} call-answers smoke-calls ../crates/fixtures/eventfull_call_trial/seeds -- -runs=300 -max_len=1024 {{ fuzz_limits }}
     rm -rf smoke-frames && mkdir smoke-frames
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} feed-frames smoke-frames ../crates/fixtures/eventfull_module_trial/seeds-frames -- -runs=300 -max_len=512 {{ fuzz_limits }}
     rm -rf smoke-blocks && mkdir smoke-blocks
@@ -142,6 +144,13 @@ fuzz-film-damage *args:
 fuzz-module-shape *args:
     mkdir -p corpus-shape
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} module-shape corpus-shape ../crates/fixtures/eventfull_module_trial/seeds-shape -- -max_len=4096 {{ fuzz_limits }} {{ args }}
+
+# Fuzz what a module answers to a call from a menu: the client and the cleaning of the answer, never a hang (MOD-31). The corpus
+# grows in fuzz/corpus-calls, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
+[working-directory('fuzz')]
+fuzz-call-answers *args:
+    mkdir -p corpus-calls
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} call-answers corpus-calls ../crates/fixtures/eventfull_call_trial/seeds -- -max_len=4096 {{ fuzz_limits }} {{ args }}
 
 # Fuzz what a module sends to the host: the client over untrusted bytes, an answer or an error and never a hang
 # (MOD-7). The corpus grows in fuzz/corpus-answers, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
@@ -255,11 +264,13 @@ release-files: && example-shapes
 # A shape file holds the version of the kit, so each version bump makes these stale.
 # Write the shape files of the example modules of docs/modules.md (then commit them)
 example-shapes:
-    cargo build -q -p eventfull_example_chart -p eventfull_example_pipeline -p eventfull_example_reader -p eventfull_example_step
+    cargo build -q -p eventfull_example_call -p eventfull_example_chart -p eventfull_example_pipeline -p eventfull_example_reader -p eventfull_example_step
+    target/debug/selection_call --shape
     target/debug/ladder_chart --shape
     target/debug/example_pipeline --shape
     target/debug/thermolog_reader --shape
     target/debug/smoothing_step --shape
+    cp target/debug/selection_call.shape crates/fixtures/eventfull_example_call/
     cp target/debug/ladder_chart.shape crates/fixtures/eventfull_example_chart/
     cp target/debug/thermolog_reader.shape crates/fixtures/eventfull_example_reader/
     cp target/debug/smoothing_step.shape crates/fixtures/eventfull_example_step/

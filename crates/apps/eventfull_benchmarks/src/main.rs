@@ -30,6 +30,8 @@
 //!   with a reader that stops following (`--writer`: the writer alone).
 //! - `summary-kernel`: a single-pass summary kernel for complex i16 nodes against ww_tape's `SeriesSummaries::push`.
 //! - `repeating`: the store's repeat finder on 10 M items at depth 4 and 64, against the time budgets its tests had.
+//! - `signals [SCRATCH]`: 100 M changes read through eight signals joined, in memory and as series of bits, ns and
+//!   allocations each against a budget of 25 ns (`CHANGES=` sets the count).
 //! - `gpu-lanes [FRAMES] [--software | --any] [--save DIR]`: series and event lanes drawn by `eventfull_gpu` in a paint
 //!   callback, headless: CPU, tessellation, prepare and GPU time, bytes uploaded, draw calls, instances; on the GPU, a
 //!   CPU adapter (`--software`; `LIBGL_ALWAYS_SOFTWARE=1` for llvmpipe), or the tests' pick.
@@ -129,6 +131,7 @@ mod series_lane;
 mod series_open;
 mod series_read;
 mod series_sweep;
+mod signals;
 mod simd;
 mod simd_avx2;
 mod simd_avx512;
@@ -502,6 +505,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some("render") => render::run(),
         Some("repeating") => repeating::run()?,
+        Some("signals") => signals::run(args.get(2).map_or(".", String::as_str))?,
         Some("gpu-lanes") => {
             let pick = match (args.iter().any(|a| a == "--software"), args.iter().any(|a| a == "--any")) {
                 (true, _) => gpu_lanes::Pick::Software,

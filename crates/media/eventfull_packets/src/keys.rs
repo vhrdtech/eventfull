@@ -1,13 +1,13 @@
 //! A packet track's keyframe index: its keys track read, and a frame id resolved to its item through it.
 
 use eventfull_core::{FrameType, Key, RunId, TrackId};
-use eventfull_ffmpeg::REORDER_FRAMES_MAX;
 use eventfull_store::{EventItem, Store};
 use eventfull_time::{Tick, TickSpan};
 use shrink_wrap::prelude::*;
 
 use crate::error::PacketTrackError;
 use crate::key_tape::{KeySource, Side};
+use crate::place::REORDER_FRAMES_MAX;
 use crate::read::TrackFile;
 
 /// A key of the index: where its keyframe shows, and which packet it is.

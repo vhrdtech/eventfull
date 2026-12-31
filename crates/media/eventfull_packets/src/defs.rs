@@ -29,6 +29,13 @@ pub struct PacketTrackSpec {
     pub dimensions: Vec<DimensionOwned>,
 }
 
+/// A packet track of a run to read, and its keys track where it has one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrackIds {
+    pub packets: TrackId,
+    pub keys: Option<TrackId>,
+}
+
 /// A packet track's definition and its keys track's.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PacketTrackDefs {

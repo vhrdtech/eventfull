@@ -14,10 +14,14 @@ use ww_version::FullVersionOwned;
 
 use crate::blobs::{DropBlobs, StoredBlob};
 use crate::ids::{ClockRef, RunId, TrackId};
+use crate::keep::{Dropped, HoldKept, KeepRuleFrom, KeptStretch, NotKept, SetKeepRule};
 use crate::paths::{EditPaths, PathEdit};
 use crate::user::{ActorDef, ActorId, UserItem};
 #[cfg(feature = "std")]
-use crate::{blobs::DropBlobsOwned, paths::EditPathsOwned, paths::PathEditOwned, user::ActorDefOwned, user::UserItemOwned};
+use crate::{
+    blobs::DropBlobsOwned, keep::DroppedOwned, keep::KeptStretchOwned, keep::NotKeptOwned, paths::EditPathsOwned, paths::PathEditOwned,
+    user::ActorDefOwned, user::UserItemOwned,
+};
 use eventfull_time::{ClockKey, ClockOrigin, ClockSpan, MapSegment, Rate, Tick, TickSpan};
 
 /// One project: 16 random bytes given when it is created, new for a project saved under another name.
@@ -290,6 +294,26 @@ pub enum Call<'i> {
     /// Puts shown and hidden, user items and paths changed by one entry, all or none, so one undo takes them all back.
     #[since = "w4.22"]
     ShowPuts(ShowPuts<'i>),
+
+    // Calls about one run, on its facts track
+    /// A track's keep rule set or turned off: its old data goes from now on, but for what is kept.
+    #[since = "w4.24"]
+    SetKeepRule(SetKeepRule),
+    /// Where a track's newest keep rule starts to cover its data.
+    #[since = "w4.24"]
+    KeepRuleFrom(KeepRuleFrom),
+    /// Stretches of a run's tracks kept past the window of their rules.
+    #[since = "w4.24"]
+    KeptStretch(KeptStretch<'i>),
+    /// A kept stretch let go, or held again.
+    #[since = "w4.24"]
+    HoldKept(HoldKept),
+    /// Stretches asked for and not kept, counted.
+    #[since = "w4.24"]
+    NotKept(NotKept<'i>),
+    /// Data of a track gone by its rule: it reads as a hole the run owns.
+    #[since = "w4.24"]
+    Dropped(Dropped<'i>),
 }
 
 /// Puts shown, puts hidden, user items and paths changed by one entry, in this order and all or none.
@@ -854,6 +878,12 @@ macro_rules! call_targets {
                     Self::Gap(g) => Some(g.run),
                     Self::GapFrom(g) => Some(g.run),
                     Self::Evicted(e) => Some(e.run),
+                    Self::SetKeepRule(s) => Some(s.run),
+                    Self::KeepRuleFrom(f) => Some(f.run),
+                    Self::KeptStretch(k) => Some(k.run),
+                    Self::HoldKept(h) => Some(h.of.run),
+                    Self::NotKept(n) => Some(n.run),
+                    Self::Dropped(d) => Some(d.run),
                     _ => None,
                 }
             }

@@ -20,6 +20,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | Crate | Layer | Description |
 |---|---|---|
 | [`eventfull_audio_in`](crates/model/eventfull_audio_in) | model | The audio input contract of eventfull: formats, probes, device state, blocks and events as wire_weaver types, the source traits |
+| [`eventfull_call_api`](crates/model/eventfull_call_api) | model | The contract by which a menu entry of eventfull calls its module: what was clicked goes in, one sentence or an error comes out |
 | [`eventfull_camera_in`](crates/model/eventfull_camera_in) | model | The camera input contract of eventfull: cameras, their formats and controls, frames with the driver's time and number, typed refusals, as wire_weaver types, and the source traits |
 | [`eventfull_chart_api`](crates/model/eventfull_chart_api) | model | The contract by which a module of eventfull puts marks on scales: panes, axes, layers and marks that the app draws, cards and one click a layer, all checked |
 | [`eventfull_core`](crates/model/eventfull_core) | model | The contract of eventfull: track identity and definitions, runs, run records, user items and ops as wire_weaver types |
@@ -36,6 +37,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_pipeline_api`](crates/model/eventfull_pipeline_api) | model | The contract of the pipeline modules of eventfull: tracks and settings in, tracks out, recorded or live, over a block feed |
 | [`eventfull_reader_api`](crates/model/eventfull_reader_api) | model | The contract of the reader modules of eventfull: the bytes of a foreign file at the offsets a module asks for, tables, grids and recordings given back |
 | [`eventfull_show_api`](crates/model/eventfull_show_api) | model | The contract for showing the items of a track in eventfull: a batch of items with their type in, a label, a colour, a row, a value and details for each out, and the summary of a group |
+| [`eventfull_signal`](crates/model/eventfull_signal) | model | Digital signals for eventfull: levels, changes in batches, gaps, and the interface every reader of logic goes through, with wires picked and signals joined |
 | [`eventfull_sound`](crates/model/eventfull_sound) | model | Sound for eventfull: interleaved sound buffers, their shape, audio stream info and the SoundRead contract |
 | [`eventfull_step_api`](crates/model/eventfull_step_api) | model | The contract of the step modules of eventfull: a table and settings in, tables, bands, marks and notes out, each output column with its relation to the input |
 | [`eventfull_table_api`](crates/model/eventfull_table_api) | model | What the contracts of steps and readers of eventfull share: tables in blocks of typed cells, conditions, notes, settings drawn on an axis, errors, limits |
@@ -57,6 +59,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_remote_store`](crates/store/eventfull_remote_store) | store | A project on another PC opened to read: the files of a ww_tape_remote folder as the files of a store |
 | [`eventfull_selfperf`](crates/store/eventfull_selfperf) | store | eventfull's own frame times, store read times, memory and ingest rate recorded as ordinary tracks of a run |
 | [`eventfull_series_op`](crates/store/eventfull_series_op) | store | The series operator: a new series track made from series tracks, the samples copied in their own type; first one channel of several |
+| [`eventfull_signal_store`](crates/store/eventfull_signal_store) | store | Digital signals of an eventfull store: the channels of a series of bits read as level changes, its gaps, damage and live tail as they are |
 | [`eventfull_spectrogram`](crates/store/eventfull_spectrogram) | store | The spectrogram producer: power spectra of a real or complex series as a grid track over frequency |
 | [`eventfull_spread`](crates/store/eventfull_spread) | store | The spread of a whole track: its fields, samples or cells counted into bins, with least, middle, 95 %, most and mean, in bounded pieces on a thread of its own |
 | [`eventfull_store`](crates/store/eventfull_store) | store | eventfull runs on disk: folders of ww_tape piece chains, written, read back and recovered |
@@ -71,12 +74,17 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_camera_v4l2`](crates/media/eventfull_camera_v4l2) | media | Video4Linux capture behind eventfull's camera input contract: cameras listed without opening one, every answer of a driver checked, frames as sent with the driver's time (Linux) |
 | [`eventfull_ffmpeg`](crates/media/eventfull_ffmpeg) | media | FFmpeg for eventfull's media contracts: read by range, hardware decode, one read into encoders and files (native) |
 | [`eventfull_image`](crates/media/eventfull_image) | media | Still pictures for eventfull: PNG and JPEG decoded to pictures, a still or a folder of stills as a VideoRead, JPEG encoding |
-| [`eventfull_packets`](crates/media/eventfull_packets) | media | Media packets on tape: the packet track, its keyframe index, and FFmpeg's packet source over its mapped file |
+| [`eventfull_packets`](crates/media/eventfull_packets) | media | Media packets on tape: the packet track, its writer, its reader, its keyframe index and its frame index |
+| [`eventfull_packets_ffmpeg`](crates/media/eventfull_packets_ffmpeg) | media | FFmpeg over the packet track: a pump's and an encoder's packets onto it, and its mapped file as FFmpeg's packet source |
 | [`eventfull_player`](crates/media/eventfull_player) | media | A media player for eventfull: decode ahead on threads, the sound device as the clock, seek, scrub, J/K/L speeds, reverse |
 | [`eventfull_pulse`](crates/media/eventfull_pulse) | media | A small client of PulseAudio's native protocol, which PipeWire serves too: sources listed, one recorded shared, every length from the server bounded |
 | [`eventfull_symphonia`](crates/media/eventfull_symphonia) | media | Sound files in pure Rust for eventfull: WAV and FLAC through symphonia as a SoundRead, any SoundRead resampled to a player's shape |
 | [`eventfull_sysfs`](crates/media/eventfull_sysfs) | media | What sysfs tells of a device, read with bounds for eventfull's Linux capture backends: its USB identity and the kernel module driving it |
 | [`eventfull_v4l2_sys`](crates/media/eventfull_v4l2_sys) | media | The unsafe part of eventfull's Video4Linux backend: the driver's calls over plain bytes, and its frame buffers mapped and lent one at a time (Linux) |
+| [`eventfull_call_client`](crates/modules/eventfull_call_client) | modules | Modules of eventfull that are programs of their own, called from a menu: one long call with its reports and its cancel |
+| [`eventfull_call_host`](crates/modules/eventfull_call_host) | modules | The app's side of a call of a module of eventfull from a menu: what may be called, what the person is asked, one call sent once, the answer cleaned |
+| [`eventfull_call_module`](crates/modules/eventfull_call_module) | modules | The author's kit for the calls of a module of eventfull from a menu: each call as one async function that takes what was clicked |
+| [`eventfull_call_program`](crates/modules/eventfull_call_program) | modules | The main of a module of eventfull that is called from a menu and is a program of its own: serves its calls to an app, and writes its shape file |
 | [`eventfull_chart_client`](crates/modules/eventfull_chart_client) | modules | Chart modules of eventfull that are programs of their own, called by an app as those built in |
 | [`eventfull_chart_draw`](crates/modules/eventfull_chart_draw) | modules | The marks that a module of eventfull puts on scales, as a chart of ve_chart: a chart of its own, or layers over one of the app |
 | [`eventfull_chart_host`](crates/modules/eventfull_chart_host) | modules | The app's side of charts from modules of eventfull: drawn and checked beside the pointer's thread, the last good picture kept, clicks asked for their right |
@@ -115,10 +123,13 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_locations_ui`](crates/ui/eventfull_locations_ui) | ui | The storage locations widget of eventfull: drives online or why not, free space, projects per location, moves with progress and cancel |
 | [`eventfull_table`](crates/ui/eventfull_table) | ui | The instance table of eventfull: an events track's rows and their fields, shown by egui_tabular and linked to the timeline |
 | [`eventfull_timeline`](crates/ui/eventfull_timeline) | ui | egui painters of the eventfull timeline: ruler, event and series rows, and the theme |
+| [`eventfull_call_testkit`](crates/fixtures/eventfull_call_testkit) | fixtures | What modules of eventfull that are called from a menu are tested with: every refusal, one call run whole and stopped at every wait |
+| [`eventfull_call_trial`](crates/fixtures/eventfull_call_trial) | fixtures | Tests only: modules of eventfull that are called from a menu, an honest one and one that breaks the contract, and the body of the fuzz target for their answers |
 | [`eventfull_chart_module_trial`](crates/fixtures/eventfull_chart_module_trial) | fixtures | Tests only: chart modules of eventfull, honest ones and ones that break the contract, in the app and as programs of their own |
 | [`eventfull_chart_testkit`](crates/fixtures/eventfull_chart_testkit) | fixtures | What chart modules of eventfull are tested with: made tables of every kind cut in every way, charts of the app to draw over, runs stopped at every call |
 | [`eventfull_chart_trial`](crates/fixtures/eventfull_chart_trial) | fixtures | Tests only: charts written by hand in the chart contract, hostile ones, and the body of its fuzz target |
 | [`eventfull_datagen`](crates/fixtures/eventfull_datagen) | fixtures | Seeded synthetic event workloads (bursty traffic, jittered and exact periods, sparse events, spans) for tests, demos and benches |
+| [`eventfull_example_call`](crates/fixtures/eventfull_example_call) | fixtures | The example call of the guide to modules: the length of a selection, from a menu entry |
 | [`eventfull_example_chart`](crates/fixtures/eventfull_example_chart) | fixtures | The example chart of the guide to modules: a protocol ladder, in the app and as a program |
 | [`eventfull_example_pipeline`](crates/fixtures/eventfull_example_pipeline) | fixtures | The example pipelines of the guide to modules: pulses joined into bursts, and the level of IQ, in the app and as a program |
 | [`eventfull_example_reader`](crates/fixtures/eventfull_example_reader) | fixtures | The example reader of the guide to modules: temperature logs in a made format, in the app and as a program |
@@ -134,6 +145,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_program_testkit`](crates/fixtures/eventfull_program_testkit) | fixtures | Tests only: a module of eventfull that is a program, installed, allowed and started as an app does, and the checks of such a program for any contract |
 | [`eventfull_sample_decoders`](crates/fixtures/eventfull_sample_decoders) | fixtures | Decoders of eventfull_samples' tracks for eventfull_view: CAN frames as labels, colour categories and packets; generated video as a frame source |
 | [`eventfull_samples`](crates/fixtures/eventfull_samples) | fixtures | Seeded sample runs of eventfull written to a store in a scratch folder, for the gallery, tests and benches |
+| [`eventfull_signal_testkit`](crates/fixtures/eventfull_signal_testkit) | fixtures | What signals of eventfull are tested with: a naive model of a signal, the promises of SignalRead as tests, a comparison of every answer over random signals |
 | [`eventfull_store_ops`](crates/fixtures/eventfull_store_ops) | fixtures | Tests only: operations on a store as data, a naive model of what they leave, and a check of a memory store and a file store against it |
 | [`eventfull_table_testkit`](crates/fixtures/eventfull_table_testkit) | fixtures | What step and reader modules of eventfull are tested with: made curves cut in every way, files cut short and damaged, runs stopped at every call |
 | [`eventfull_table_trial`](crates/fixtures/eventfull_table_trial) | fixtures | Tests only: step and reader modules of eventfull, honest ones and ones that break the contract, in the app and as programs of their own |

@@ -1,0 +1,18 @@
+[package]
+name = "eventfull_signal"
+description = "Digital signals for eventfull: levels, changes in batches, gaps, and the interface every reader of logic goes through, with wires picked and signals joined"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_time = { workspace = true }
+exact_units = { workspace = true }
+
+[lints]
+workspace = true

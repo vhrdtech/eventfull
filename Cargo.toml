@@ -22,6 +22,12 @@ eventfull_audio_in = { path = "crates/model/eventfull_audio_in" }
 eventfull_audio_record = { path = "crates/store/eventfull_audio_record" }
 eventfull_audio_wasapi = { path = "crates/media/eventfull_audio_wasapi" }
 eventfull_audio_alsa = { path = "crates/media/eventfull_audio_alsa" }
+eventfull_call_api = { path = "crates/model/eventfull_call_api" }
+eventfull_call_client = { path = "crates/modules/eventfull_call_client" }
+eventfull_call_host = { path = "crates/modules/eventfull_call_host" }
+eventfull_call_module = { path = "crates/modules/eventfull_call_module" }
+eventfull_call_program = { path = "crates/modules/eventfull_call_program" }
+eventfull_call_testkit = { path = "crates/fixtures/eventfull_call_testkit" }
 eventfull_export_video = { path = "crates/modules/eventfull_export_video" }
 eventfull_pulse = { path = "crates/media/eventfull_pulse" }
 eventfull_audio_check = { path = "crates/apps/eventfull_audio_check" }
@@ -90,6 +96,7 @@ eventfull_module_trial = { path = "crates/fixtures/eventfull_module_trial" }
 eventfull_module_trial_api = { path = "crates/fixtures/eventfull_module_trial_api" }
 eventfull_orientation = { path = "crates/model/eventfull_orientation" }
 eventfull_packets = { path = "crates/media/eventfull_packets" }
+eventfull_packets_ffmpeg = { path = "crates/media/eventfull_packets_ffmpeg" }
 eventfull_picture = { path = "crates/model/eventfull_picture" }
 eventfull_pipeline = { path = "crates/modules/eventfull_pipeline" }
 eventfull_pipeline_api = { path = "crates/model/eventfull_pipeline_api" }
@@ -110,6 +117,9 @@ eventfull_samples = { path = "crates/fixtures/eventfull_samples" }
 eventfull_series_op = { path = "crates/store/eventfull_series_op" }
 eventfull_selfperf = { path = "crates/store/eventfull_selfperf" }
 eventfull_show_api = { path = "crates/model/eventfull_show_api" }
+eventfull_signal = { path = "crates/model/eventfull_signal" }
+eventfull_signal_store = { path = "crates/store/eventfull_signal_store" }
+eventfull_signal_testkit = { path = "crates/fixtures/eventfull_signal_testkit" }
 eventfull_sound = { path = "crates/model/eventfull_sound" }
 eventfull_spread = { path = "crates/store/eventfull_spread" }
 eventfull_step_api = { path = "crates/model/eventfull_step_api" }

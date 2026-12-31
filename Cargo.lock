@@ -1937,6 +1937,7 @@ dependencies = [
  "eventfull_module_trial",
  "eventfull_module_trial_api",
  "eventfull_packets",
+ "eventfull_packets_ffmpeg",
  "eventfull_picture",
  "eventfull_player",
  "eventfull_program_testkit",
@@ -1945,6 +1946,8 @@ dependencies = [
  "eventfull_sample_decoders",
  "eventfull_samples",
  "eventfull_selfperf",
+ "eventfull_signal",
+ "eventfull_signal_store",
  "eventfull_sound",
  "eventfull_spectrogram",
  "eventfull_store",
@@ -2009,6 +2012,119 @@ dependencies = [
  "ww_api",
  "ww_tape",
  "ww_version",
+]
+
+[[package]]
+name = "eventfull_call_api"
+version = "0.133.0"
+dependencies = [
+ "eventfull_call_api",
+ "eventfull_module_api",
+ "eventfull_table_api",
+ "eventfull_time",
+ "exact_units",
+ "shrink_wrap",
+ "wire_weaver",
+ "ww_api",
+ "ww_version",
+]
+
+[[package]]
+name = "eventfull_call_client"
+version = "0.133.0"
+dependencies = [
+ "eventfull_call_api",
+ "eventfull_module_api",
+ "eventfull_module_client",
+ "eventfull_module_host",
+ "wire_weaver",
+ "wire_weaver_client",
+]
+
+[[package]]
+name = "eventfull_call_host"
+version = "0.133.0"
+dependencies = [
+ "eventfull_call_api",
+ "eventfull_call_client",
+ "eventfull_module_api",
+ "eventfull_module_host",
+ "eventfull_table_api",
+ "eventfull_time",
+ "exact_units",
+ "futures-lite",
+ "shrink_wrap",
+ "wire_weaver",
+ "ww_version",
+]
+
+[[package]]
+name = "eventfull_call_module"
+version = "0.133.0"
+dependencies = [
+ "eventfull_call_api",
+ "eventfull_module_api",
+ "eventfull_module_kit",
+ "eventfull_table_api",
+ "eventfull_time",
+ "futures-lite",
+ "shrink_wrap",
+ "wire_weaver",
+]
+
+[[package]]
+name = "eventfull_call_program"
+version = "0.133.0"
+dependencies = [
+ "eventfull_call_api",
+ "eventfull_call_module",
+ "eventfull_module",
+ "eventfull_module_api",
+ "wire_weaver",
+ "wire_weaver_server",
+ "ww_client_server",
+]
+
+[[package]]
+name = "eventfull_call_testkit"
+version = "0.133.0"
+dependencies = [
+ "eventfull_call_api",
+ "eventfull_call_client",
+ "eventfull_call_module",
+ "eventfull_module_api",
+ "eventfull_module_host",
+ "eventfull_program_testkit",
+ "futures-lite",
+ "wire_weaver",
+]
+
+[[package]]
+name = "eventfull_call_trial"
+version = "0.133.0"
+dependencies = [
+ "eventfull_call_api",
+ "eventfull_call_client",
+ "eventfull_call_host",
+ "eventfull_call_module",
+ "eventfull_call_program",
+ "eventfull_call_testkit",
+ "eventfull_module",
+ "eventfull_module_api",
+ "eventfull_module_client",
+ "eventfull_module_host",
+ "eventfull_module_trial",
+ "eventfull_program_testkit",
+ "eventfull_time",
+ "exact_units",
+ "futures-lite",
+ "shrink_wrap",
+ "tokio",
+ "wire_weaver",
+ "wire_weaver_client",
+ "wire_weaver_server",
+ "ww_api",
+ "ww_client_server",
 ]
 
 [[package]]
@@ -2321,6 +2437,16 @@ name = "eventfull_evolution"
 version = "0.133.0"
 dependencies = [
  "wire_weaver_evolution",
+]
+
+[[package]]
+name = "eventfull_example_call"
+version = "0.133.0"
+dependencies = [
+ "eventfull_call_module",
+ "eventfull_call_program",
+ "eventfull_call_testkit",
+ "exact_units",
 ]
 
 [[package]]
@@ -2718,6 +2844,7 @@ name = "eventfull_ffmpeg"
 version = "0.133.0"
 dependencies = [
  "eventfull_ffmpeg",
+ "eventfull_packets",
  "eventfull_picture",
  "eventfull_sound",
  "eventfull_testalloc",
@@ -3113,11 +3240,9 @@ name = "eventfull_packets"
 version = "0.133.0"
 dependencies = [
  "eventfull_core",
- "eventfull_ffmpeg",
  "eventfull_packets",
  "eventfull_picture",
  "eventfull_remote_store",
- "eventfull_sound",
  "eventfull_store",
  "eventfull_time",
  "exact_units",
@@ -3125,6 +3250,23 @@ dependencies = [
  "tempfile",
  "ww_tape",
  "ww_tape_fs",
+ "ww_version",
+]
+
+[[package]]
+name = "eventfull_packets_ffmpeg"
+version = "0.133.0"
+dependencies = [
+ "eventfull_core",
+ "eventfull_ffmpeg",
+ "eventfull_packets",
+ "eventfull_picture",
+ "eventfull_sound",
+ "eventfull_store",
+ "eventfull_time",
+ "exact_units",
+ "tempfile",
+ "ww_tape",
  "ww_version",
 ]
 
@@ -3298,7 +3440,7 @@ version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_ffmpeg",
- "eventfull_packets",
+ "eventfull_packets_ffmpeg",
  "eventfull_picture",
  "eventfull_player",
  "eventfull_remote_store",
@@ -3650,6 +3792,40 @@ dependencies = [
  "ww_api",
  "ww_tape",
  "ww_version",
+]
+
+[[package]]
+name = "eventfull_signal"
+version = "0.133.0"
+dependencies = [
+ "eventfull_time",
+ "exact_units",
+]
+
+[[package]]
+name = "eventfull_signal_store"
+version = "0.133.0"
+dependencies = [
+ "eventfull_core",
+ "eventfull_remote_store",
+ "eventfull_signal",
+ "eventfull_signal_testkit",
+ "eventfull_store",
+ "eventfull_time",
+ "exact_units",
+ "shrink_wrap",
+ "tempfile",
+ "ww_tape",
+ "ww_version",
+]
+
+[[package]]
+name = "eventfull_signal_testkit"
+version = "0.133.0"
+dependencies = [
+ "eventfull_signal",
+ "eventfull_time",
+ "exact_units",
 ]
 
 [[package]]

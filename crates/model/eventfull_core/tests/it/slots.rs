@@ -9,6 +9,7 @@ use shrink_wrap::prelude::*;
 use shrink_wrap::{DeserializeShrinkWrap, DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
 
 use crate::entries::ACTOR;
+use crate::keeps::keep_call_of;
 use crate::model::{assert_same, begun, call_of};
 use crate::thread::comment;
 
@@ -100,7 +101,7 @@ proptest! {
         for raw in calls {
             // and the run's own calls the shared ones lack
             let run = || crate::round_trip::run(raw.1 % 3 + 1);
-            let call = match raw.0 % 30 {
+            let call = match raw.0 % 38 {
                 27 => CallOwned::Recovered(RunOnly { run: run() }),
                 28 => CallOwned::Reopened(RunOnly { run: run() }),
                 29 => CallOwned::Prune(PruneOwned {
@@ -108,6 +109,7 @@ proptest! {
                     runs: Some(vec![run()]),
                     forgets: w.m.kept_unneeded(&[run()]),
                 }),
+                30.. => keep_call_of(&w.m, raw),
                 _ => call_of(raw),
             };
             let clocks = if raw.2 % 4 == 0 { vec![kept_clock(run())] } else { Vec::new() };

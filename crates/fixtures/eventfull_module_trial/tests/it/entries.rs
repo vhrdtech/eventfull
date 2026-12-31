@@ -1,7 +1,7 @@
 //! The menu entries of a module as an app gets them.
 
 use eventfull_module_api::{Effect, Element, EntryOwned, FitsOwned, PlaceOwned, RunsOwned, Shape, ShapeOwned};
-use eventfull_module_host::{EntryOff, MenuEntry, menu_entries};
+use eventfull_module_host::{AppRuns, EntryOff, MenuEntry, menu_entries};
 use eventfull_module_trial::shape;
 use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
 
@@ -28,25 +28,31 @@ fn command() -> RunsOwned {
 /// How many places are left, and why the entry is off.
 fn shown(places: Vec<PlaceOwned>, runs: RunsOwned) -> (usize, Option<EntryOff>) {
     let shape = read(places, runs);
-    let mut entries = menu_entries(&shape);
+    let mut entries = menu_entries(&shape, AppRuns::default());
     let MenuEntry { places, off, .. } = entries.next().expect("one entry");
     assert_eq!(entries.next(), None);
     (places.len(), off)
 }
 
-#[test]
-fn panels_and_calls_are_listed_and_not_available_yet() {
+/// Each entry of the trial module, and why it is off in an app that has what `app` says.
+fn off(app: AppRuns) -> Vec<(String, Option<EntryOff>)> {
     let shape = shape();
-    let off: Vec<_> = menu_entries(&shape).map(|shown| (shown.entry.id.as_str(), shown.off)).collect();
-    assert_eq!(
-        off,
+    menu_entries(&shape, app).map(|shown| (shown.entry.id.clone(), shown.off)).collect()
+}
+
+#[test]
+fn a_panel_is_never_available_and_a_call_where_the_app_has_a_host_for_it() {
+    let all = |call| {
+        let of = |id: &str, off| (id.to_owned(), off);
         [
-            ("count", None),
-            ("open-table", None),
-            ("panel", Some(EntryOff::NoPanels)),
-            ("forget", Some(EntryOff::NoCalls)),
+            of("count", None),
+            of("open-table", None),
+            of("panel", Some(EntryOff::NoPanels)),
+            of("forget", call),
         ]
-    );
+    };
+    assert_eq!(off(AppRuns::default()), all(Some(EntryOff::NoCalls)));
+    assert_eq!(off(AppRuns::default().with_calls()), all(None));
 }
 
 #[test]

@@ -10,7 +10,7 @@ mod check;
 mod shape;
 
 #[cfg(not(target_family = "wasm"))]
-pub use bench::{Bench, relay};
+pub use bench::{Bench, Installed, relay, runtime};
 #[cfg(not(target_family = "wasm"))]
 pub use check::check_program;
 pub use shape::check_shape;

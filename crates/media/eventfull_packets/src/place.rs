@@ -8,8 +8,11 @@
 
 use std::collections::BTreeMap;
 
-use eventfull_ffmpeg::REORDER_FRAMES_MAX;
 use eventfull_time::Ticks;
+
+/// Frames held back for their presentation order: past this many, the earliest is taken as final. H.264 and HEVC
+/// reorder at most 16 frames.
+pub const REORDER_FRAMES_MAX: usize = 32;
 
 /// The duration of a frame whose packet gives none: a thirtieth of a second.
 pub(crate) const DEFAULT_PERIOD: Ticks = Ticks(1_000_000_000 / 30);

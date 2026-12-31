@@ -9,11 +9,12 @@ publish = false
 cargo-fuzz = true
 
 # Built by cargo-fuzz on a nightly toolchain with its own flags: not a member of the root workspace.
-# The target bodies live in eventfull_store_ops, eventfull_module_trial, eventfull_chart_trial, eventfull_film_trial, eventfull_pulse and eventfull_camera_v4l2, where seed replay runs them in `just test`.
+# The target bodies live in eventfull_store_ops, eventfull_module_trial, eventfull_call_trial, eventfull_chart_trial, eventfull_film_trial, eventfull_pulse and eventfull_camera_v4l2, where seed replay runs them in `just test`.
 [workspace]
 
 [dependencies]
 libfuzzer-sys = "0.4"
+eventfull_call_trial = { path = "../crates/fixtures/eventfull_call_trial" }
 eventfull_camera_v4l2 = { path = "../crates/media/eventfull_camera_v4l2", features = ["fakes"] }
 eventfull_chart_trial = { path = "../crates/fixtures/eventfull_chart_trial" }
 eventfull_film_trial = { path = "../crates/fixtures/eventfull_film_trial" }
@@ -59,6 +60,13 @@ bench = false
 [[bin]]
 name = "module-answers"
 path = "src/module_answers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "call-answers"
+path = "src/call_answers.rs"
 test = false
 doc = false
 bench = false

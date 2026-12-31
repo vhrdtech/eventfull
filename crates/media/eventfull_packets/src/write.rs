@@ -1,27 +1,24 @@
-//! Writing packets onto a packet track: [PacketWriter] for one stream, [PacketTape] for a pump's streams, and
-//! [EncodedTape] for an encoder's.
+//! Writing packets onto a packet track: [PacketWriter] for one stream.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 
-use eventfull_core::{FrameType, Key, PACKET_PADDING, PacketOwned, RunId, SideDataOwned, StreamSetupOwned};
-use eventfull_ffmpeg as ff;
+use eventfull_core::{
+    FrameType, Key, PACKET_PADDING, PacketOwned, Ratio32, RunId, SideDataOwned, StreamKind, StreamParamsOwned, StreamSetupOwned,
+};
 use eventfull_store::EventsWriter;
 use eventfull_time::{Tick, TickSpan, Ticks};
 use shrink_wrap::prelude::*;
 
 use crate::defs::{FLAG_IDR, FLAG_KEYFRAME, FLAG_SETUP};
 use crate::error::PacketTrackError;
-use crate::params::{frame_type, to_tape};
 use crate::place::{FrameIn, Placed, Placement, Probe, Verdict, frame_duration};
 use crate::recover::Recovered;
 
-const _: () = assert!(PACKET_PADDING == ff::PACKET_PADDING, "the tape pads packets as FFmpeg reads them");
-
-/// A packet to write, from a demuxer ([`PacketIn::source`]) or an encoder ([`PacketIn::encoded`]).
+/// A packet to write: a camera's, a demuxer's or an encoder's.
 #[derive(Debug, Clone)]
 pub struct PacketIn<'a> {
     /// Its stream's parameters as they are for this packet.
-    pub params: &'a ff::StreamParams,
+    pub params: &'a StreamParamsOwned,
     /// Nanoseconds of the stream's timestamps at tick 0 of the media clock.
     // spirit-level: allow(C0033) exact_units stores no i128, and pts × time base in nanoseconds needs 128 bits
     pub origin_ns: i128,
@@ -37,57 +34,28 @@ pub struct PacketIn<'a> {
     pub frame: Option<Tick>,
     /// Whether the container marks it as a keyframe.
     pub keyframe: bool,
-    pub frame_type: ff::FrameType,
+    /// What it holds; a picture whose kind is not known is [FrameType::Picture].
+    pub frame_type: FrameType,
     /// Its side data, by FFmpeg's `AVPacketSideDataType` number.
     pub side_data: Vec<(u32, &'a [u8])>,
     /// Its bytes.
     pub data: &'a [u8],
 }
 
-impl<'a> PacketIn<'a> {
-    /// A packet as a pump's demuxer gave it.
-    pub fn source(p: &'a ff::SourcePacket<'a>) -> Self {
-        Self {
-            params: p.params(),
-            origin_ns: p.origin_ns(),
-            pts: p.pts(),
-            dts: p.dts(),
-            duration: p.duration(),
-            decode_at: p.decode_at(),
-            frame: p.start(),
-            keyframe: p.keyframe(),
-            frame_type: p.frame_type(),
-            side_data: p.side_data().collect(),
-            data: p.data(),
-        }
-    }
+/// What [PacketWriter::push] takes: a [PacketIn], or a packet of another crate's that is one once its fields are converted.
+pub trait ToPacket {
+    /// Give `f` the packet.
+    fn with_packet<R>(&self, f: impl FnOnce(&PacketIn<'_>) -> Result<R, PacketTrackError>) -> Result<R, PacketTrackError>;
+}
 
-    /// A packet an encoder of the stream of `params` gave. An encoder's timestamps count the media clock in its time
-    /// base, so its origin is 0 and its frame's id is its pts on the media clock, as a decoder of the track gives the
-    /// frame's start; its frame's start where it has no pts. A keyframe is an IDR picture: an encoder's groups are
-    /// closed.
-    pub fn encoded(p: &'a ff::EncodedPacket<'a>, params: &'a ff::StreamParams) -> Result<Self, PacketTrackError> {
-        let tb = p.time_base();
-        let tick = |ts: Option<i64>| ts.map(|t| ticks_of(t, tb).map(|d| Tick(d.0)).ok_or(PacketTrackError::Range)).transpose();
-        let frame = tick(p.pts())?.unwrap_or(p.start());
-        Ok(Self {
-            params,
-            origin_ns: 0,
-            pts: p.pts(),
-            dts: p.dts(),
-            duration: p.duration(),
-            decode_at: Some(tick(p.dts())?.unwrap_or(frame)),
-            frame: Some(frame),
-            keyframe: p.keyframe(),
-            frame_type: if p.keyframe() { ff::FrameType::Idr } else { ff::FrameType::Unknown },
-            side_data: Vec::new(),
-            data: p.data(),
-        })
+impl ToPacket for PacketIn<'_> {
+    fn with_packet<R>(&self, f: impl FnOnce(&PacketIn<'_>) -> Result<R, PacketTrackError>) -> Result<R, PacketTrackError> {
+        f(self)
     }
 }
 
 /// The media clock's ticks (ns) of `ts` units of time base `tb`; None past an i64 or for a time base that is not positive.
-pub(crate) fn ticks_of(ts: i64, tb: ff::Ratio) -> Option<Ticks> {
+pub fn ticks_of(ts: i64, tb: Ratio32) -> Option<Ticks> {
     if tb.num <= 0 || tb.den <= 0 {
         return None;
     }
@@ -299,7 +267,7 @@ impl PacketWriter {
     /// The stream was lost after the packets written: a capture stopped while the stream went on, a stream that
     /// dropped and came back. The next packet [Self::push] writes ends a gap that starts where the sealed packets end,
     /// on the packet track and on its keys track ([EventsWriter::gap](eventfull_store::EventsWriter::gap)): reads give
-    /// it as a hole, a layer of the run does not own it, a [TapePackets](crate::TapePackets) seek into it lands after
+    /// it as a hole, a layer of the run does not own it, a [PacketReader](crate::PacketReader) seek into it lands after
     /// it. Packets a resumed writer drops as sealed leave it waiting; a writer that writes no packet after it says
     /// nothing, and neither does a next packet within one unit of its time base of the sealed end: no packet was lost.
     pub fn gap(&mut self) {
@@ -309,7 +277,7 @@ impl PacketWriter {
     /// Say the gap from the sealed packets' end to `at`, on both tracks: the packets sealed first, then their keys. A
     /// stretch no longer than one unit of time base `tb` says nothing: an item's end and the next item's tick round
     /// to nanoseconds apart, so a packet that goes on from the last one can start up to a nanosecond past its end.
-    fn put_gap(&mut self, at: Tick, tb: ff::Ratio) -> Result<(), PacketTrackError> {
+    fn put_gap(&mut self, at: Tick, tb: Ratio32) -> Result<(), PacketTrackError> {
         let unit = ticks_of(1, tb).ok_or(PacketTrackError::Range)?.0.max(1);
         let lost = |s: &TickSpan| s.end().0 - s.start().0 > unit;
         self.packets.seal()?;
@@ -337,7 +305,11 @@ impl PacketWriter {
     }
 
     /// Write `p` as the track's next item, or drop it where a resumed writer's track holds it already.
-    pub fn push(&mut self, p: &PacketIn<'_>) -> Result<Pushed, PacketTrackError> {
+    pub fn push(&mut self, p: &impl ToPacket) -> Result<Pushed, PacketTrackError> {
+        p.with_packet(|p| self.put(p))
+    }
+
+    fn put(&mut self, p: &PacketIn<'_>) -> Result<Pushed, PacketTrackError> {
         let at = p.decode_at.or(p.frame).or(self.last).ok_or(PacketTrackError::NoTick)?;
         if self.sealed_until.is_some_and(|s| at <= s) {
             return Ok(Pushed::Sealed);
@@ -351,16 +323,15 @@ impl PacketWriter {
             self.gap = false;
         }
         let item = self.next;
-        let setup = StreamSetupOwned {
-            origin_ns: i64::try_from(p.origin_ns).map_err(PacketTrackError::Origin)?,
-            params: to_tape(p.params)?,
-        };
-        let video = matches!(p.params.kind, ff::PacketKind::Video);
-        let carried = self.setup.as_ref() != Some(&setup) || (self.repeats && (p.keyframe || !video));
+        let origin_ns = i64::try_from(p.origin_ns).map_err(PacketTrackError::Origin)?;
+        let video = p.params.kind == StreamKind::Video;
+        let in_force = self.setup.as_ref().is_some_and(|s| s.origin_ns == origin_ns && s.params == *p.params);
+        let carried = !in_force || (self.repeats && (p.keyframe || !video));
         if carried {
             self.setup_item = item;
         }
-        let ty = frame_type(p.frame_type);
+        let setup = carried.then(|| StreamSetupOwned { origin_ns, params: p.params.clone() });
+        let ty = p.frame_type;
         if ty == FrameType::Idr {
             self.group = Some(item);
         }
@@ -376,7 +347,7 @@ impl PacketWriter {
             keyframe: p.keyframe,
             group: if video { self.group } else { None },
             setup_item: self.setup_item,
-            setup: carried.then(|| setup.clone()),
+            setup: setup.clone(),
             side_data: p.side_data.iter().map(|(kind, d)| SideDataOwned { kind: *kind, bytes: d.to_vec() }).collect(),
             padded: core::mem::take(&mut self.padded),
         };
@@ -389,8 +360,8 @@ impl PacketWriter {
         let flags =
             (u32::from(p.keyframe) * FLAG_KEYFRAME) | (u32::from(ty == FrameType::Idr) * FLAG_IDR) | (u32::from(carried) * FLAG_SETUP);
         self.packets.push(at, Tick(end), flags, &payload)?;
-        if carried {
-            self.setup = Some(setup);
+        if setup.is_some() {
+            self.setup = setup;
         }
         self.next += 1;
         self.last = Some(at);
@@ -450,107 +421,4 @@ fn push_key(keys: &mut EventsWriter, run: RunId, k: &PendingKey) -> Result<(), P
     let bytes = key.to_ww_bytes(&mut buf).map_err(PacketTrackError::Encode)?;
     keys.push(k.at, k.at, 0, bytes)?;
     Ok(())
-}
-
-/// A pump's packets onto packet tracks: each stream to the writer `open` gives for it, or nowhere.
-///
-/// `open` is asked once per stream, before its first packet, with the stream's parameters.
-pub struct PacketTape<F> {
-    open: F,
-    writers: BTreeMap<usize, Option<PacketWriter>>,
-}
-
-impl<F> PacketTape<F>
-where
-    F: FnMut(&ff::StreamParams) -> Result<Option<PacketWriter>, PacketTrackError>,
-{
-    /// No stream yet; `open` gives each stream's writer.
-    pub fn new(open: F) -> Self {
-        Self { open, writers: BTreeMap::new() }
-    }
-
-    /// The writers, by stream index.
-    pub fn writers(&mut self) -> impl Iterator<Item = (usize, &mut PacketWriter)> {
-        self.writers.iter_mut().filter_map(|(i, w)| Some((*i, w.as_mut()?)))
-    }
-
-    /// Every writer's stream was lost after its packets written ([PacketWriter::gap]): each one's next packet ends a gap.
-    pub fn gap(&mut self) {
-        for (_, w) in self.writers() {
-            w.gap();
-        }
-    }
-
-    /// The writers, by stream index, for a caller that goes on with them.
-    pub fn into_writers(self) -> BTreeMap<usize, PacketWriter> {
-        self.writers.into_iter().filter_map(|(i, w)| Some((i, w?))).collect()
-    }
-
-    fn writer(&mut self, params: &ff::StreamParams) -> Result<Option<&mut PacketWriter>, PacketTrackError> {
-        if !self.writers.contains_key(&params.index) {
-            let w = (self.open)(params)?;
-            self.writers.insert(params.index, w);
-        }
-        Ok(self.writers.get_mut(&params.index).and_then(Option::as_mut))
-    }
-}
-
-impl<F> ff::PacketSink for PacketTape<F>
-where
-    F: FnMut(&ff::StreamParams) -> Result<Option<PacketWriter>, PacketTrackError>,
-{
-    fn stream(&mut self, params: &ff::StreamParams) -> Result<(), ff::FfmpegError> {
-        self.writer(params)?;
-        Ok(())
-    }
-
-    fn packet(&mut self, packet: &ff::SourcePacket<'_>) -> Result<(), ff::FfmpegError> {
-        if let Some(w) = self.writer(packet.params())? {
-            w.push(&PacketIn::source(packet))?;
-        }
-        Ok(())
-    }
-
-    fn finish(&mut self) -> Result<(), ff::FfmpegError> {
-        for (_, w) in self.writers() {
-            w.finish()?;
-        }
-        Ok(())
-    }
-}
-
-/// An encoder's packets onto a packet track: an encoder's [`PacketOut`](ff::PacketOut).
-pub struct EncodedTape {
-    writer: PacketWriter,
-    params: Option<ff::StreamParams>,
-}
-
-impl EncodedTape {
-    /// The encoder's packets to `writer`.
-    pub fn new(writer: PacketWriter) -> Self {
-        Self { writer, params: None }
-    }
-
-    /// The writer, for a caller that goes on with it.
-    pub fn into_writer(self) -> PacketWriter {
-        self.writer
-    }
-}
-
-impl ff::PacketOut for EncodedTape {
-    fn stream(&mut self, stream: &ff::EncodedStream<'_>) -> Result<(), ff::FfmpegError> {
-        self.params = Some(stream.params().clone());
-        Ok(())
-    }
-
-    fn packet(&mut self, packet: &ff::EncodedPacket<'_>) -> Result<(), ff::FfmpegError> {
-        let params = self.params.as_ref().expect("an encoder gives its stream before its packets");
-        self.writer.push(&PacketIn::encoded(packet, params)?)?;
-        Ok(())
-    }
-
-    fn finish(&mut self) -> Result<(), ff::FfmpegError> {
-        self.writer.finish()?;
-        Ok(())
-    }
 }

@@ -72,6 +72,8 @@ mod memory;
 mod nal;
 mod nodes;
 mod packet_source;
+#[cfg(feature = "packets")]
+mod packets;
 #[expect(
     unsafe_code,
     reason = "ffmpeg-next reads few fields of a stream's codec parameters, and none of its extradata"

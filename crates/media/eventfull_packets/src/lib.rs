@@ -6,17 +6,17 @@
 //! each packet where they change. A frame's id is its stream and its presentation tick.
 //!
 //! - [PacketTrackDefs]: a packet track's definition and its keys track's, from a [PacketTrackSpec].
-//! - [PacketWriter]: one stream's packets onto its track, its keyframes onto the keys track once sealed;
-//!   [PacketTape] routes a pump's streams ([`PacketSink`](eventfull_ffmpeg::PacketSink)), [EncodedTape] an encoder's
-//!   ([`PacketOut`](eventfull_ffmpeg::PacketOut)).
-//! - [TapePackets]: a run's packet tracks as a [`PacketSource`](eventfull_ffmpeg::PacketSource): the pump, the
-//!   video and sound readers and the player decode from the mapped stream file with no copy, seek through the keys,
-//!   and follow a run while it is written.
+//! - [PacketWriter]: one stream's packets onto its track, its keyframes onto the keys track once sealed. A packet is a
+//!   [PacketIn], its stream's parameters [`eventfull_core::StreamParamsOwned`].
+//! - [PacketReader]: a run's packet tracks in decode order, each packet read where it lies; it seeks through the keys and
+//!   follows a run while it is written. [TrackFile] reads one track by item.
 //! - [Keys] and [find_frame]: the keyframe index, and a frame id resolved to its item.
 //! - [TapeFrames]: a video track's frame index for a player, read on demand from the keys that carry an ordinal.
 //! - [LiveTape]: a stream that comes in segments, kept in memory for its last minutes on one timeline whatever its clock does,
 //!   and [LiveReader], what a player plays it by.
 //! - [Recovered]: after a stop, the keys track made to agree with the packets the stream file kept.
+//!
+//! The crate links no FFmpeg. `eventfull_packets_ffmpeg` gives FFmpeg's demuxers, encoders and decoders these tracks.
 
 mod defs;
 mod error;
@@ -24,26 +24,29 @@ mod frames;
 mod key_tape;
 mod keys;
 mod live;
+#[cfg(any(unix, windows))]
+mod mapped;
 mod params;
 mod place;
 mod read;
+mod reader;
 mod recover;
 mod replay;
-mod source;
 #[cfg(feature = "synth")]
 pub mod synth;
 mod write;
 
-pub use defs::{FLAG_IDR, FLAG_KEYFRAME, FLAG_SETUP, PacketTrackDefs, PacketTrackSpec, is_item_type, item_type};
+pub use defs::{FLAG_IDR, FLAG_KEYFRAME, FLAG_SETUP, PacketTrackDefs, PacketTrackSpec, TrackIds, is_item_type, item_type};
 pub use error::PacketTrackError;
 pub use frames::{Following, GroupReads, Grown, Ready, TapeFrames};
 pub use keys::{KeyAt, Keys, find_frame};
-pub use live::{Arrived, LIVE_BYTES_MAX, LIVE_HOLE_MAX, LIVE_KEPT, LiveFrames, LiveOptions, LiveReach, LiveReader, LiveTape};
-pub use params::{frame_type, from_tape, to_tape};
-pub use read::{HeldBytes, PacketItem, TrackFile};
+pub use live::{Arrived, LIVE_BYTES_MAX, LIVE_HOLE_MAX, LIVE_KEPT, LiveFrames, LiveOptions, LiveReach, LiveReader, LiveSegment, LiveTape};
+pub use params::{own_params, own_side_data};
+pub use place::REORDER_FRAMES_MAX;
+pub use read::{HeldBytes, PacketItem, TrackFile, packet_bytes};
+pub use reader::{NextPacket, PacketReader, ReadPacket};
 pub use recover::{MissingKey, Recovered};
-pub use source::{TapePackets, TrackIds};
-pub use write::{EncodedTape, PacketIn, PacketTape, PacketWriter, Pushed};
+pub use write::{PacketIn, PacketWriter, Pushed, ToPacket, ticks_of};
 
 use eventfull_store::{EventsChain, EventsOptions};
 
