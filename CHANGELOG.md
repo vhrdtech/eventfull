@@ -40,8 +40,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
-- `menu_entries` takes `AppRuns`, which says whether the app can call modules (MOD-31).
-- A shape whose menu entry calls the module is refused unless it serves `eventfull_call_api` (MOD-31).
+- **Breaking:** `menu_entries` takes `AppRuns`: pass `AppRuns::default().with_calls()` with a host for calls, else the default (MOD-31).
+- **Breaking:** a shape with `Runs::Call` is refused unless it serves `eventfull_call_api`: add it to `serves` (MOD-31).
 - A button that is on is turned round: its ink becomes the ground, in both themes (TL-321).
 - vhrd_egui moved to d517665e: an app pins the same; `SegmentLook` has `on` and `ink_on`, charts draw axes as arrows (TL-321).
 - **Breaking:** `Surface::filter` holds a lane's shading: a painter draws by it, a literal sets it to `None` (TL-387).
