@@ -95,6 +95,20 @@ fn a_gap_and_an_end_are_checked() {
     assert_eq!(over_the_wire(&gap(1, 0)), Err(Bad::Empty(Part::Gap)));
     assert_eq!(over_the_wire(&gap(u64::MAX, 1)), Err(Bad::ItemsOverflow(track(1))));
     assert_eq!(over_the_wire(&gap(u64::MAX - 1, 1)), Ok(()), "up to the last number");
+    let lost = |first: u64, cause| {
+        let gap = Gap {
+            track: track(1),
+            first_item: ItemNum::new(first),
+            items: 1,
+            cause,
+        };
+        over_the_wire(&FrameOwned::Gap(gap))
+    };
+    for cause in [GapCause::SourceLost, GapCause::SourceLostUncounted] {
+        assert_eq!(lost(u64::MAX - 2, cause), Ok(()));
+        let full = Err(Bad::ItemsOverflow(track(1)));
+        assert_eq!(lost(u64::MAX - 1, cause), full, "the next item of the source needs a number");
+    }
     let end = EndOwned {
         track: track(1),
         items: ItemNum::new(8),
