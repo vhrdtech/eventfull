@@ -11,6 +11,7 @@ mod beams;
 mod colours;
 mod dropped;
 mod events;
+mod filter;
 mod holes;
 mod hover;
 mod live;
@@ -117,7 +118,7 @@ pub(crate) fn paint_coloured(
             Vec::new()
         }
         Body::Packets(lane) => {
-            eventfull_timeline::packets::paint_texts(p, (body, o), theme, (lane, colour));
+            eventfull_timeline::packets::paint_texts(p, (body, o), theme, (lane, colour, None));
             Vec::new()
         }
         Body::Icons(lane) => {
@@ -164,6 +165,7 @@ pub(crate) fn body_shape(
             },
             focus: None,
             highlight: None,
+            filter: None,
             kept: &eventfull_timeline::kept::Kept::default(),
         };
         let before = allocations();
