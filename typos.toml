@@ -18,6 +18,12 @@ seeked = "seeked"
 Inh = "Inh"
 # the extension of a Windows Explorer command file
 shs = "shs"
+# the kernel's error EACCES, as rustix names it
+ACCES = "ACCES"
+# Video4Linux's calls VIDIOC_G_PARM and VIDIOC_S_PARM and their structure
+PARM = "PARM"
+parm = "parm"
+Parm = "Parm"
 
 [files]
 # generated data: heat map cells packed as letters, no words
