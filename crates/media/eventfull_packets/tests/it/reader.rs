@@ -30,8 +30,11 @@ fn items(file: &mut TrackFile) -> Vec<(i64, Vec<u8>)> {
         .collect()
 }
 
+/// A packet given: its stream, its tick and its bytes.
+type Given = (u32, i64, Vec<u8>);
+
 /// What `reader` gives until it has no more now: each packet's stream, tick and bytes; how often parameters changed.
-fn given(reader: &mut PacketReader) -> (Vec<(u32, i64, Vec<u8>)>, usize, bool) {
+fn given(reader: &mut PacketReader) -> (Vec<Given>, usize, bool) {
     let (mut packets, mut changes) = (Vec::new(), 0);
     loop {
         match reader.next().expect("the next packet") {

@@ -9,6 +9,9 @@ use ww_tape_fs::mapped::MapError;
 
 use crate::error::PacketTrackError;
 
+/// A chunk of a mapped stream file, with its items' starts.
+pub(crate) type MappedItems = (Box<dyn MapChunk>, Vec<i64>);
+
 /// A stream file mapped, once it exists.
 pub(crate) struct Mapping {
     /// What the file is mapped through: the files of the store that holds the run
@@ -49,7 +52,7 @@ impl Mapping {
 
     /// The chunk at `offset` and its items' starts, mapping the file on where the store listed the chunk before the mapping
     /// saw it; None while there is no file.
-    pub fn chunk_at(&mut self, offset: u64) -> Result<Option<(Box<dyn MapChunk>, Vec<i64>)>, PacketTrackError> {
+    pub fn chunk_at(&mut self, offset: u64) -> Result<Option<MappedItems>, PacketTrackError> {
         if self.sealed().is_none_or(|sealed| sealed <= offset) {
             self.map_on()?;
         }
