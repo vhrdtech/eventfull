@@ -17,6 +17,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Store::read_joined` and `Store::late`: an events track of a run read with its late items in place (CORE-278).
 - `StoreOptions::late_index_bytes_max`: most memory for the times of late items, 256 MiB by default; literals set it (CORE-278).
 - `LaneState::LateLeft` and a lane's light say which late items are not shown and why; matches add it (TL-388).
+- `EventsProducer::late_left`: late items a rate or histogram leaves out, also noted in its run; another producer adds it (CORE-279).
 - `Timeline::set_filter` dims what does not match in a lane of any kind; the layout stays (TL-387).
 - `eventfull_view::filter`: which items or stretches of a lane match a filter, judged in pieces on a worker (TL-387).
 - `eventfull_matches`: those results without the view, for a judge of its own; no_std (TL-387).
@@ -51,6 +52,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- Filter, rate and histogram take the late items of a closed track; over a live one the filter copies them on (CORE-279).
 - Lanes draw, count, filter and jump to the items that came later than the reorder window (TL-388).
 
 ## [0.133.0] - 2026-12-31

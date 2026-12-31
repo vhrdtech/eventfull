@@ -222,6 +222,14 @@ impl Late {
         s.open_items().is_none_or(|(first, _)| i.ordinal < first).then(|| (s.run(), i.ordinal))
     }
 
+    /// The late items of ranks `r` in chunks, whose numbers stay: the rank, the run and the ordinal there of each.
+    pub fn sealed(&self, r: Range<u64>) -> impl Iterator<Item = (u64, RunId, u64)> + '_ {
+        let at = |n: u64| usize::try_from(n).unwrap_or(usize::MAX).min(self.items.len());
+        let (from, to) = (at(r.start), at(r.end));
+        let settled = move |(n, i)| self.settled(i).map(|(run, ordinal)| ((from + n) as u64, run, ordinal));
+        self.items.iter(from..to).enumerate().filter_map(settled)
+    }
+
     /// Late item `i` with its payload, its ordinal `place`.
     pub(super) fn item(&self, place: u64, i: LateItem) -> Result<EventItem, StoreError> {
         let open = |payload: &[u8]| EventItem {

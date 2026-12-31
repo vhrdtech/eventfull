@@ -427,6 +427,18 @@ checked against the code on 3 Dec 2026.
     error, and nothing of it is stored or counted.
   - Where: `eventfull_store/src/read/joined/`.
   - Tested: `tests/it/joined.rs`; property test over `eventfull_store_ops` against the timeline's read; bench `late-items`.
+- ✅ **CORE-279 producers-take-late-items**
+  - A producer over an events track that is closed reads its late items in place: rate, histogram and filter are exact.
+  - Over a track still written, the filter copies a late item on as it comes; past the result's own window it is a late item
+    there. Rate and histogram do not go back: they count what they leave out (`EventsProducer::late_left`) and note it on the
+    result's track. Made again over the closed track, they are whole.
+  - The run cursor and the feed count late items and do not send them, as before (FEED-4, FEED-5).
+  - Where: `eventfull_follow/src/late.rs` (`LateInput`).
+  - Tested: `eventfull_filter/tests/it/main.rs`, `eventfull_rate/tests/it/producer.rs`, `eventfull_histogram/tests/it/main.rs`.
+- 📋 **CORE-280 late-items-amend-a-result**
+  - A result made while its input was written will be amended by a run of its own over the windows late items fall into, put
+    over the result there. The first result stays as it was written.
+  - Until then a result that leaves late items out says how many (CORE-279), and a run over the closed input is exact.
 - ✅ **CORE-72 store-on-ww-tape-writer**
   - eventfull_store writes through ww_tape: the project file by one `TapeMux` (CORE-121), each stream file as a
     `PieceChain`.

@@ -29,7 +29,7 @@ use ww_tape_summary::EventNode;
 
 use crate::error::StoreError;
 use crate::read::{DamagedChunk, EventCount, EventItem, EventReads, EventSummary, ItemTimes, Ordinals, TimesBatch};
-use crate::store::{HeldRun, Inner, Store};
+use crate::store::{HeldRun, Inner, Store, StoreWriter};
 
 mod fill;
 mod index;
@@ -101,6 +101,18 @@ impl Store {
     }
 }
 
+impl StoreWriter {
+    /// The late items of events track `track` of another run of its store, `run`: [Store::late] for a producer that
+    /// writes this run from that one.
+    ///
+    /// # Errors
+    ///
+    /// As [Store::late].
+    pub fn late(&self, run: RunId, track: TrackId, read: LateRead) -> Result<Option<Arc<Late>>, StoreError> {
+        self.inner.late(run, track, read)
+    }
+}
+
 /// Reads of an events track of a run with its late items in place, see the [module docs](self).
 #[derive(Debug)]
 pub struct JoinedReads<'a> {
@@ -165,6 +177,11 @@ impl<'a> JoinedReads<'a> {
     pub fn first(&self) -> Option<u64> {
         // late items before the run's first lie after the numbers of those it dropped
         self.own.first_ordinal().or_else(|| self.joins().map(|_| self.own.end_ordinal()))
+    }
+
+    /// The run's own reads, the late items let go.
+    pub fn into_own(self) -> EventReads<'a> {
+        self.own
     }
 
     /// Whether late items are joined into them.
