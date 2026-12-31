@@ -32,7 +32,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
-- Buttons that are on are turned round: a light picture on a dark ground, and the other way in the dark theme (TL-321).
+- A button that is on is turned round: its ink becomes the ground, in both themes (TL-321).
 - vhrd_egui moved to d517665e: an app pins the same; `SegmentLook` has `on` and `ink_on`, charts draw axes as arrows (TL-321).
 - **Breaking:** `Surface::filter` holds a lane's shading: a painter draws by it, a literal sets it to `None` (TL-387).
 - **Breaking:** `Theme::filter`, `Colors::lane_alpha`, `Icon::ordinals` and `CommandError::NoMatch` are new; literals and matches add them (TL-387).
