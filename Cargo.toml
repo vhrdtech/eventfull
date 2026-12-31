@@ -108,6 +108,7 @@ eventfull_spread = { path = "crates/store/eventfull_spread" }
 eventfull_step_api = { path = "crates/model/eventfull_step_api" }
 eventfull_step_module = { path = "crates/modules/eventfull_step_module" }
 eventfull_store = { path = "crates/store/eventfull_store" }
+eventfull_sysfs = { path = "crates/media/eventfull_sysfs" }
 eventfull_symphonia = { path = "crates/media/eventfull_symphonia" }
 eventfull_table_api = { path = "crates/model/eventfull_table_api" }
 eventfull_table_client = { path = "crates/modules/eventfull_table_client" }

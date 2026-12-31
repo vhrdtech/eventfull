@@ -71,6 +71,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_player`](crates/media/eventfull_player) | media | A media player for eventfull: decode ahead on threads, the sound device as the clock, seek, scrub, J/K/L speeds, reverse |
 | [`eventfull_pulse`](crates/media/eventfull_pulse) | media | A small client of PulseAudio's native protocol, which PipeWire serves too: sources listed, one recorded shared, every length from the server bounded |
 | [`eventfull_symphonia`](crates/media/eventfull_symphonia) | media | Sound files in pure Rust for eventfull: WAV and FLAC through symphonia as a SoundRead, any SoundRead resampled to a player's shape |
+| [`eventfull_sysfs`](crates/media/eventfull_sysfs) | media | What sysfs tells of a device, read with bounds for eventfull's Linux capture backends: its USB identity and the kernel module driving it |
 | [`eventfull_chart_client`](crates/modules/eventfull_chart_client) | modules | Chart modules of eventfull that are programs of their own, called by an app as those built in |
 | [`eventfull_chart_draw`](crates/modules/eventfull_chart_draw) | modules | The marks that a module of eventfull puts on scales, as a chart of ve_chart: a chart of its own, or layers over one of the app |
 | [`eventfull_chart_host`](crates/modules/eventfull_chart_host) | modules | The app's side of charts from modules of eventfull: drawn and checked beside the pointer's thread, the last good picture kept, clicks asked for their right |

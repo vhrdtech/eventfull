@@ -1800,10 +1800,10 @@ dependencies = [
  "alsa",
  "eventfull_audio_in",
  "eventfull_pulse",
+ "eventfull_sysfs",
  "exact_units",
  "rustix 1.1.6",
  "tempfile",
- "ww_usb_id",
  "zbus",
  "zruntime",
 ]
@@ -3703,6 +3703,15 @@ dependencies = [
  "rubato",
  "symphonia",
  "tempfile",
+]
+
+[[package]]
+name = "eventfull_sysfs"
+version = "0.133.0"
+dependencies = [
+ "exact_units",
+ "tempfile",
+ "ww_usb_id",
 ]
 
 [[package]]

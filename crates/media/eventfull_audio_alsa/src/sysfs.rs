@@ -3,15 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use eventfull_audio_in::{UsbDevice, UsbId};
-use exact_units::Bytes;
-use ww_usb_id::{UsbPath, UsbSerial};
-
-/// Most bytes read of one sysfs attribute: each is a line.
-const READ_MAX: Bytes<u64> = Bytes::new(4096);
-
-/// Most parents walked up from a card's device to its USB device: an interface sits right under it.
-const PARENTS_MAX: usize = 4;
+use eventfull_audio_in::UsbDevice;
 
 /// `/sys`, or a copy of its files under another root in tests.
 #[derive(Debug, Clone)]
@@ -37,34 +29,13 @@ impl Sys {
 
     /// The USB device of card `card`: its ids, serial and port; `None` for a card on no USB device.
     pub(crate) fn usb(&self, card: u32) -> Option<UsbDevice> {
-        let device = self.card_device(card)?;
-        let usb = device.ancestors().take(PARENTS_MAX).find(|dir| dir.join("idVendor").is_file())?;
-        let hex = |name: &str| u16::from_str_radix(read(&usb.join(name))?.trim(), 16).ok();
-        let id = UsbId::new(hex("idVendor")?, hex("idProduct")?);
-        let serial = read(&usb.join("serial")).and_then(|serial| UsbSerial::new(serial.trim()).ok());
-        Some(UsbDevice { id, serial, path: usb_path(usb) })
+        eventfull_sysfs::usb(&self.card_device(card)?)
     }
 
     /// The kernel module driving card `card` (`snd_usb_audio`, `snd_hda_intel`), else its driver's name.
     pub(crate) fn module(&self, card: u32) -> Option<String> {
-        let driver = fs::canonicalize(self.card_device(card)?.join("driver")).ok()?;
-        let module = fs::canonicalize(driver.join("module")).ok();
-        let named = module.as_deref().unwrap_or(&driver);
-        named.file_name()?.to_str().map(str::to_owned)
+        eventfull_sysfs::module(&self.card_device(card)?)
     }
-}
-
-/// The port path of the USB device at `usb`: its bus number and its `devpath`'s ports (`1.2`).
-fn usb_path(usb: &Path) -> Option<UsbPath> {
-    let bus: u32 = read(&usb.join("busnum"))?.trim().parse().ok()?;
-    let devpath = read(&usb.join("devpath"))?;
-    let ports: Option<Vec<u8>> = devpath.trim().split('.').map(|port| port.parse().ok()).collect();
-    UsbPath::new(&format!("{bus:03}"), &ports?).ok()
-}
-
-/// A file's text, at most [READ_MAX] bytes of it.
-fn read(path: &Path) -> Option<String> {
-    crate::file::text(path, READ_MAX)
 }
 
 #[cfg(test)]

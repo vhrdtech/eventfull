@@ -276,6 +276,7 @@ eventfull_view = { layer = "view", desc = "The view model of eventfull without e
 eventfull_audio_alsa = { layer = "media", desc = "ALSA hw: capture behind eventfull's audio input contract: the card's own formats only, xruns as gaps, the device reservation; shared capture through the desktop's sound server (Linux)", deps = [
     "eventfull_audio_in",
     "eventfull_pulse",
+    "eventfull_sysfs",
 ] }
 eventfull_audio_out = { layer = "media", desc = "Sound out for eventfull's player through cpal: the device's play position as the player's clock, its rate and channels, a lost device", deps = [
     "eventfull_player",
@@ -313,6 +314,8 @@ eventfull_pulse = { layer = "media", desc = "A small client of PulseAudio's nati
 eventfull_symphonia = { layer = "media", wasm = true, desc = "Sound files in pure Rust for eventfull: WAV and FLAC through symphonia as a SoundRead, any SoundRead resampled to a player's shape", deps = [
     "eventfull_sound",
     "eventfull_time",
+] }
+eventfull_sysfs = { layer = "media", desc = "What sysfs tells of a device, read with bounds for eventfull's Linux capture backends: its USB identity and the kernel module driving it", deps = [
 ] }
 
 # --- modules
