@@ -53,6 +53,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** ww_tape 0.37.0, wire `w2.2`; matches over `TrackKind` and `BlockKind` need an arm for `Levels` (CORE-63).
 - **Breaking:** `Call`, `SlotKey`, `Slot` and `UserRefusal` have variants for keep rules, `RunState` a field; exhaustive matches add them (CORE-277).
 - A project states core wire `w4.24` once a track had a keep rule; older builds refuse it (CORE-277).
 - **Breaking:** `menu_entries` takes `AppRuns`: pass `AppRuns::default().with_calls()` with a host for calls, else the default (MOD-31).
@@ -80,6 +81,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- ww_tape 0.37.0: a file whose close or index a crash or a lost sector damaged reads and resumes further (CORE-63).
 - A clip without a colour has its track's, not the accent, so it looks selected only when it is (TL-163).
 
 ## [0.133.0] - 2026-12-31
