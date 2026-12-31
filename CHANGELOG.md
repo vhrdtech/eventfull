@@ -92,6 +92,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A module's report that arrives together with the answer of its call is shown, not dropped (MOD-10).
 - ww_tape 0.37.0: a file whose close or index a crash or lost sector damaged reads and resumes (CORE-63).
 - A clip without a colour has its track's, not the accent, so it looks selected only when it is (TL-163).
 
