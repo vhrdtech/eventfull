@@ -153,6 +153,12 @@ impl Killed {
     }
 
     fn act(&mut self, act: Act) {
+        // after a kill the next call puts what the cut carried again, and no piece goes before it
+        self.act_checked(act, !matches!(act, Act::Kill | Act::Torn(_)));
+    }
+
+    /// [Self::act], the newest piece checked alone too when `alone`.
+    fn act_checked(&mut self, act: Act, alone: bool) {
         match act {
             Act::Edit => self.edit(false),
             Act::Several => self.edit(true),
@@ -175,8 +181,7 @@ impl Killed {
                 (self.kept, self.synced) = (self.states.len() - 1, self.newest_len());
             }
         }
-        // after a kill the next call puts what the cut carried again, and no piece goes before it
-        self.check(!matches!(act, Act::Kill | Act::Torn(_)));
+        self.check(alone);
     }
 
     /// The open store, a reader of every piece and, when `alone`, one of the newest alone have the last state.
@@ -293,5 +298,44 @@ proptest! {
     #[test]
     fn a_project_torn_at_any_byte_goes_on_from_a_state_it_had(acts in prop::collection::vec(act(), 1..24)) {
         run(&acts);
+    }
+}
+
+/// Projects ww_tape 0.35.0 left after a kill right behind a cut: it closed the newest piece without the state, which only the
+/// piece before holds. Every way to a trim keeps the state, a trim right after the open too.
+#[test]
+fn a_trim_keeps_the_state_an_older_writer_left_in_the_pieces_before() {
+    use Act::{Close, Cut, Edit, Kill, Trim};
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/state_not_carried");
+    let root = tempfile::tempdir().expect("scratch");
+    for name in ["closed", "edited", "edited_twice", "closed_again"] {
+        let from = pieces(&fixtures.join(name));
+        let alone = root.path().join(format!("{name}-alone"));
+        copy(&from[from.len() - 1..], &alone);
+        assert!(ProjectFile::read_state(&alone).is_err(), "{name}: the newest piece lacks the state");
+        for (n, acts) in [
+            &[Trim][..],
+            &[Close, Trim],
+            &[Edit, Trim],
+            &[Edit, Close, Trim],
+            &[Cut, Trim],
+            &[Kill, Trim],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut p = Killed::new();
+            p.store = None;
+            p.folders = 1;
+            copy(&from, &p.folder());
+            p.states = vec![paths(&p.folder())];
+            (p.kept, p.synced, p.edits) = (0, p.newest_len(), 200);
+            p.open();
+            for act in acts.iter().chain(&[Kill, Edit, Close]) {
+                // the trim gives the newest piece the state: before it only every piece together has it
+                p.act_checked(*act, *act == Trim);
+            }
+            assert_eq!(paths(&p.folder()), *p.states.last().expect("a state"), "{name}, way {n}");
+        }
     }
 }
