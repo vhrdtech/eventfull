@@ -1,0 +1,18 @@
+[package]
+name = "eventfull_camera_check_args"
+description = "The command line of eventfull-camera-check: backend, camera, the leave to open it, the format asked, a control's setting"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+clap = { workspace = true }
+eventfull_camera_in = { workspace = true }
+
+[lints]
+workspace = true

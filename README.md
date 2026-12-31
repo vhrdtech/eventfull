@@ -20,6 +20,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | Crate | Layer | Description |
 |---|---|---|
 | [`eventfull_audio_in`](crates/model/eventfull_audio_in) | model | The audio input contract of eventfull: formats, probes, device state, blocks and events as wire_weaver types, the source traits |
+| [`eventfull_camera_in`](crates/model/eventfull_camera_in) | model | The camera input contract of eventfull: cameras, their formats and controls, frames with the driver's time and number, typed refusals, as wire_weaver types, and the source traits |
 | [`eventfull_chart_api`](crates/model/eventfull_chart_api) | model | The contract by which a module of eventfull puts marks on scales: panes, axes, layers and marks that the app draws, cards and one click a layer, all checked |
 | [`eventfull_core`](crates/model/eventfull_core) | model | The contract of eventfull: track identity and definitions, runs, run records, user items and ops as wire_weaver types |
 | [`eventfull_curve`](crates/model/eventfull_curve) | model | Steps on curves for eventfull: spikes, baseline, smoothing, ripple, normalising, cutting, resampling, and a fit of bands with errors |
@@ -68,12 +69,15 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_audio_alsa`](crates/media/eventfull_audio_alsa) | media | ALSA hw: capture behind eventfull's audio input contract: the card's own formats only, xruns as gaps, the device reservation; shared capture through the desktop's sound server (Linux) |
 | [`eventfull_audio_out`](crates/media/eventfull_audio_out) | media | Sound out for eventfull's player through cpal: the device's play position as the player's clock, its rate and channels, a lost device |
 | [`eventfull_audio_wasapi`](crates/media/eventfull_audio_wasapi) | media | WASAPI capture behind eventfull's audio input contract, exclusive and shared: probes format by format, device state, an MMCSS capture thread (Windows) |
+| [`eventfull_camera_v4l2`](crates/media/eventfull_camera_v4l2) | media | Video4Linux capture behind eventfull's camera input contract: cameras listed without opening one, every answer of a driver checked, frames as sent with the driver's time (Linux) |
 | [`eventfull_ffmpeg`](crates/media/eventfull_ffmpeg) | media | FFmpeg for eventfull's media contracts: read by range, hardware decode, one read into encoders and files (native) |
 | [`eventfull_image`](crates/media/eventfull_image) | media | Still pictures for eventfull: PNG and JPEG decoded to pictures, a still or a folder of stills as a VideoRead, JPEG encoding |
 | [`eventfull_packets`](crates/media/eventfull_packets) | media | Media packets on tape: the packet track, its keyframe index, and FFmpeg's packet source over its mapped file |
 | [`eventfull_player`](crates/media/eventfull_player) | media | A media player for eventfull: decode ahead on threads, the sound device as the clock, seek, scrub, J/K/L speeds, reverse |
 | [`eventfull_pulse`](crates/media/eventfull_pulse) | media | A small client of PulseAudio's native protocol, which PipeWire serves too: sources listed, one recorded shared, every length from the server bounded |
 | [`eventfull_symphonia`](crates/media/eventfull_symphonia) | media | Sound files in pure Rust for eventfull: WAV and FLAC through symphonia as a SoundRead, any SoundRead resampled to a player's shape |
+| [`eventfull_sysfs`](crates/media/eventfull_sysfs) | media | What sysfs tells of a device, read with bounds for eventfull's Linux capture backends: its USB identity and the kernel module driving it |
+| [`eventfull_v4l2_sys`](crates/media/eventfull_v4l2_sys) | media | The unsafe part of eventfull's Video4Linux backend: the driver's calls over plain bytes, and its frame buffers mapped and lent one at a time (Linux) |
 | [`eventfull_chart_client`](crates/modules/eventfull_chart_client) | modules | Chart modules of eventfull that are programs of their own, called by an app as those built in |
 | [`eventfull_chart_draw`](crates/modules/eventfull_chart_draw) | modules | The marks that a module of eventfull puts on scales, as a chart of ve_chart: a chart of its own, or layers over one of the app |
 | [`eventfull_chart_host`](crates/modules/eventfull_chart_host) | modules | The app's side of charts from modules of eventfull: drawn and checked beside the pointer's thread, the last good picture kept, clicks asked for their right |
@@ -143,6 +147,9 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_audio_check_cli`](crates/apps/eventfull_audio_check_cli) | apps | eventfull-audio-check: an audio input backend's endpoints, probes, state and recordings bit for bit, from the command line |
 | [`eventfull_benchmarks`](crates/apps/eventfull_benchmarks) | apps | Benchmarks of event time representations, chunk codecs and lane rendering on generated and real workloads |
 | [`eventfull_book_shots`](crates/apps/eventfull_book_shots) | apps | The ww_tape book's data figures: eventfull views rendered headless from the ww_tape examples' tapes |
+| [`eventfull_camera_check`](crates/apps/eventfull_camera_check) | apps | Checks of a camera input backend over its contract: cameras, formats and controls as text, and a stream's rate, jitter, delay and lost frames measured without keeping a picture |
+| [`eventfull_camera_check_args`](crates/apps/eventfull_camera_check_args) | apps | The command line of eventfull-camera-check: backend, camera, the leave to open it, the format asked, a control's setting |
+| [`eventfull_camera_check_cli`](crates/apps/eventfull_camera_check_cli) | apps | eventfull-camera-check: a camera input backend's cameras, formats and controls, and a stream measured, from the command line |
 | [`eventfull_coverage`](crates/apps/eventfull_coverage) | apps | The line coverage of an lcov file per workspace crate, as a Markdown table for `just coverage` and CI |
 | [`eventfull_evolution`](crates/apps/eventfull_evolution) | apps | The wire_weaver evolution check of eventfull's saved data, and the save of its snapshots at a release |
 | [`eventfull_gallery`](crates/apps/eventfull_gallery) | apps | The gallery's frame: eventfull's UI elements live, a page each under global switches, in eventfull-scenarios' window |

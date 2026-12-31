@@ -1800,10 +1800,10 @@ dependencies = [
  "alsa",
  "eventfull_audio_in",
  "eventfull_pulse",
+ "eventfull_sysfs",
  "exact_units",
  "rustix 1.1.6",
  "tempfile",
- "ww_usb_id",
  "zbus",
  "zruntime",
 ]
@@ -2011,6 +2011,63 @@ dependencies = [
  "ww_api",
  "ww_tape",
  "ww_version",
+]
+
+[[package]]
+name = "eventfull_camera_check"
+version = "0.133.0"
+dependencies = [
+ "eventfull_camera_in",
+ "exact_units",
+]
+
+[[package]]
+name = "eventfull_camera_check_args"
+version = "0.133.0"
+dependencies = [
+ "clap",
+ "eventfull_camera_in",
+]
+
+[[package]]
+name = "eventfull_camera_check_cli"
+version = "0.133.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "eventfull_camera_check",
+ "eventfull_camera_check_args",
+ "eventfull_camera_in",
+ "eventfull_camera_v4l2",
+ "vc_build",
+ "vc_complete",
+ "vc_ui",
+]
+
+[[package]]
+name = "eventfull_camera_in"
+version = "0.133.0"
+dependencies = [
+ "eventfull_camera_in",
+ "eventfull_image",
+ "exact_units",
+ "shrink_wrap",
+ "ww_api",
+ "ww_usb_id",
+ "ww_version",
+]
+
+[[package]]
+name = "eventfull_camera_v4l2"
+version = "0.133.0"
+dependencies = [
+ "eventfull_camera_in",
+ "eventfull_camera_v4l2",
+ "eventfull_sysfs",
+ "eventfull_v4l2_sys",
+ "exact_units",
+ "rustix 1.1.6",
+ "tempfile",
 ]
 
 [[package]]
@@ -3755,6 +3812,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_sysfs"
+version = "0.133.0"
+dependencies = [
+ "exact_units",
+ "tempfile",
+ "ww_usb_id",
+]
+
+[[package]]
 name = "eventfull_table"
 version = "0.133.0"
 dependencies = [
@@ -3982,6 +4048,13 @@ dependencies = [
  "ww_snapshots",
  "ww_tape",
  "ww_version",
+]
+
+[[package]]
+name = "eventfull_v4l2_sys"
+version = "0.133.0"
+dependencies = [
+ "rustix 1.1.6",
 ]
 
 [[package]]
