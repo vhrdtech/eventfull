@@ -38,6 +38,8 @@
 //! - [InputMap]: the host's one input mapping for all its views (IX-11, IX-23): which keys zoom, scroll or hurry the
 //!   wheel, by [WheelPreset] or by hand, and the chords of the keys the widgets take themselves ([WIDGET_KEYS]).
 //! - [jump]: the stops of each lane kind and where a step from the cursor goes (TL-27, TL-297), for its jump buttons.
+//! - [filter]: a lane's filter (TL-387): which items or stretches of time match, as a worker judged them so far, and what
+//!   a lane dims, counts and jumps to by it.
 //! - [comments]: comment threads (MRK-5) read from the store, filtered, placed in rows on the commentary lane, one
 //!   focused with its anchors lit on their lanes, jumps between threads and anchors, and the composer's draft posted
 //!   through the [Editor](edit::Editor).
@@ -81,6 +83,7 @@ mod dropped;
 pub mod edit;
 pub mod events;
 mod exact;
+pub mod filter;
 pub mod frames;
 mod glide;
 pub mod heatmap;

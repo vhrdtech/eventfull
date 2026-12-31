@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `eventfull_view::filter`: which items or stretches of time of a lane match a filter, judged in pieces on a worker (TL-387).
 - `ef check` and `Check::damaged_indexes` count a project's damaged indexes; no data is lost there (CORE-207).
 - `Store::compact` writes damaged indexes again and names them in `Compacted::repaired` (CORE-134).
 - `EntriesLost::indexes` and `ChainReader::index_damage` tell which indexes a scan stood in for (CORE-19).

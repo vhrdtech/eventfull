@@ -23,7 +23,7 @@ const B_GAP: i64 = 8_390_000;
 const B_STEP: i64 = 8_400_000;
 const B_STEPPED_NS: i64 = 10_450_000_000;
 
-fn ns(key: ClockKey, label: &str) -> Clock {
+pub(crate) fn ns(key: ClockKey, label: &str) -> Clock {
     eventfull_samples::clock(key, Magnitude::pow10(9), label).expect("a clock")
 }
 
