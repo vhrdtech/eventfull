@@ -24,6 +24,7 @@ use std::time::Duration;
 use egui::{Color32, CursorIcon, Response, Role, Sense, Ui, Vec2, WidgetInfo, vec2};
 use eventfull_store::LaneTrack;
 use eventfull_time::Tick;
+use eventfull_view::filter::LaneFilter;
 
 use crate::lane::LaneReader;
 use crate::surface::SurfaceProvider;
@@ -59,6 +60,7 @@ pub struct SmallLane<'a> {
     about: Option<&'a str>,
     size: Vec2,
     colour: Option<Color32>,
+    filter: Option<&'a LaneFilter>,
     offer: Offer<'a>,
     refused: Option<&'a str>,
 }
@@ -77,6 +79,7 @@ impl<'a> SmallLane<'a> {
             about: None,
             size: SIZE_DEFAULT,
             colour: None,
+            filter: None,
             offer: Offer::default(),
             refused: None,
         }
@@ -132,6 +135,13 @@ impl<'a> SmallLane<'a> {
         self
     }
 
+    /// Draws it by `filter` (TL-387): what matches as it is, the rest dimmed, what is not judged yet apart from both. The
+    /// lane of a number takes stretches of time. [SmallLaneAnswer::filter] says what became of it.
+    pub fn filter(mut self, filter: Option<&'a LaneFilter>) -> Self {
+        self.filter = filter;
+        self
+    }
+
     /// What its button group and its menu offer.
     pub fn offer(mut self, offer: Offer<'a>) -> Self {
         self.offer = offer;
@@ -163,6 +173,7 @@ impl<'a> SmallLane<'a> {
             newest: memory.newest.clone(),
             extremes: memory.extremes.clone(),
             state: memory.state.clone(),
+            filter: memory.filtered.as_ref().map(|f| f.state),
             chosen,
         };
         *slot.lock() = Some(memory);

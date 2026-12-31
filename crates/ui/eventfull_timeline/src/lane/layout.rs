@@ -962,7 +962,7 @@ pub(crate) struct LayerBins {
     /// What shows them had failed then, and they are those of the plain fields (TL-375).
     pub(crate) failed: bool,
     /// Each item's row where the lane's items overlap (TL-199).
-    rows: RowIndex,
+    pub(crate) rows: RowIndex,
     /// The numbers read of a lane that graphs one (TRK-9).
     pub(crate) number: NumberBlocks,
 }

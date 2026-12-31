@@ -324,6 +324,7 @@ impl Pass<'_> {
                 layer: crate::surface::Layer::default(),
                 focus,
                 highlight: None,
+                filter: None,
                 kept,
             };
             if let Some(provider) = provider {
