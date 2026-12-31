@@ -2397,8 +2397,38 @@ where
     let mut lost: Vec<LostStretch> = lost.into_iter().map(told).collect::<Result<_, _>>()?;
     if let Some(info) = t.pieces().get(piece) {
         lost.extend(index_lost(*t.source(), info, source)?.filter(|i| !lost.iter().any(|l| l.at.meets(&i.at))));
+        lost.extend(end_lost(t, piece, info, source)?);
     }
     Ok(lost)
+}
+
+/// The index and the close that end piece `piece` of `t`, the last of source `source`, where they don't read and their tail
+/// does ([crate::gaps::lost_end]).
+fn end_lost<S: ByteSource + ?Sized>(
+    t: &TapeReader<&S>,
+    piece: usize,
+    info: &PieceInfo,
+    source: usize,
+) -> Result<Option<LostStretch>, StoreError>
+where
+    S::Error: core::fmt::Debug + Send + Sync + 'static,
+{
+    if info.cut.is_none() || piece + 1 != t.pieces().len() {
+        return Ok(None);
+    }
+    let entries = t.entries(piece).map_err(read_err)?;
+    let blocks = entries
+        .iter()
+        .map(|e| info.start.saturating_add(e.offset)..info.start.saturating_add(e.offset).saturating_add(u64::from(e.len)));
+    let Some(last) = blocks.filter(|b| b.end == info.end).max_by_key(|b| b.start) else {
+        return Ok(None);
+    };
+    let gap = crate::gaps::lost_end(*t.source(), last, info.end)?;
+    Ok(gap.map(|g| LostStretch {
+        at: Damage::new(source, g.start, g.end - g.start),
+        blocks: Some(0),
+        is_structure: true,
+    }))
 }
 
 /// The final index of piece `info` of `src`, source `source`, a lookup so far did without: bytes in it don't read, with its
@@ -2437,12 +2467,40 @@ where
             Err(ww_tape::ReadError::Source(e)) => return Err(source_err(e)),
             // a piece with no list at all: what it lost is more than its index
             Err(_) => {}
-            Ok(_) => into
-                .indexes
-                .extend(lost_of(&t, piece, source)?.into_iter().filter(LostStretch::is_index_alone).map(|l| l.at)),
+            Ok(entries) => {
+                let lost = lost_of(&t, piece, source)?;
+                // the bytes of an end that doesn't read are the piece's, though its blocks stop before them
+                let past = lost.iter().map(|l| l.at.offset.saturating_add(l.at.len)).max().unwrap_or(0).max(info.end);
+                if let Some(at) = into.pieces.last_mut() {
+                    at.len = past.saturating_sub(info.start);
+                }
+                into.unlisted.extend(unlisted_of(info, &entries, &lost, source));
+                into.indexes.extend(lost.into_iter().filter(LostStretch::is_index_alone).map(|l| l.at));
+            }
         }
     }
     Ok(())
+}
+
+/// The stretches of closed piece `info` of source `source` up to its close that none of `entries`, all its lists name, lies
+/// in: indexes and closes alone. Not those that meet one of `lost` that may have held more. None of a piece found by a
+/// scan, which lists what it finds.
+fn unlisted_of(info: &PieceInfo, entries: &[IndexEntry], lost: &[LostStretch], source: usize) -> Vec<Damage> {
+    let Some(close) = info.close_offset.filter(|_| info.found == ww_tape::reader::Found::Tail) else {
+        return Vec::new();
+    };
+    let mut listed: Vec<(u64, u64)> = entries.iter().map(|e| (e.offset, e.offset.saturating_add(u64::from(e.len)))).collect();
+    listed.sort_unstable();
+    let mut out = Vec::new();
+    let mut at = 0;
+    for (from, end) in listed.into_iter().filter(|(from, _)| *from < close).chain([(close, close)]) {
+        if from > at {
+            out.push(Damage::new(source, info.start.saturating_add(at), from - at));
+        }
+        at = end.max(at);
+    }
+    out.retain(|u| !lost.iter().any(|l| !l.is_index_alone() && l.at.meets(u)));
+    out
 }
 
 /// The index of every block of `file`, where the newest piece doesn't tell of the log of `owner`'s run. None: `index` does.

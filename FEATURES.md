@@ -117,9 +117,10 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-19 save-load-file-format**
   - Runs are saved as ww_tape piece chains in a project file and stream files (CORE-121); `ChainReader` and `RunReader`
     read them, `ReadMode::Salvage` past damage.
-  - A sector lost anywhere but in the file's first closes no project. An index or a close that doesn't read loses nothing:
-    a scan finds its blocks, and `EntriesLost::indexes` tells of it. The first sector names the project, so without it an
-    open is refused (`NotAProject`).
+  - A sector lost anywhere but in the file's first lets the project be read. An index or a close that doesn't read loses
+    nothing: a scan finds its blocks, and `EntriesLost::indexes` tells of it. The first sector names the project, so
+    without it an open is refused (`NotAProject`). An open to write is refused where a sector took the end of an older
+    writer (CORE-273).
   - A reopened run goes on after the last item written, also when that one is damaged: a tree block, an index page or
     the run's close names the end. Where none does, the reopen is refused (`RunRefused::EndLost`), and the run still
     reads.
@@ -1314,9 +1315,11 @@ checked against the code on 3 Dec 2026.
     time, each object that differs, calls made on the poorer state that a person must decide about.
   - Whole, damaged (repairable while the file holds every call), or not to be told: first pieces gone, entries damaged
     or of a newer eventfull, referenced projects not found. A compact is reported; a copy that leaves no note can't be.
-  - An index that doesn't read makes the project damaged and repairable by a compact, no call lacking. Only bytes that
-    the lengths of indexes and closes fill count as such, as puts lost beside them are in no count.
-  - Counts damaged blocks of recorded data in the project file too, no one having read them; stream files are not read.
+  - An index that doesn't read makes the project damaged and repairable by a compact, no call lacking. Only bytes count as
+    such that the lengths of indexes and closes fill, or where a later index lists no block, as puts lost beside them are
+    in no count. The open tells of the same indexes.
+  - Counts damaged blocks of recorded data in the project file too, no one having read them, also those whose head reads;
+    stream files are not read. A close lost alone counts among them, though no data went with it.
   - Takes no lock and writes nothing. 1.3 GB with 1000 runs: 2 s, 41 MB of memory.
   - Where: `eventfull_store/src/check/` (`scan.rs`, `replay.rs`), the command in `eventfull_project_cli`.
   - Tested: `eventfull_store/tests/it/check.rs`, `eventfull_project_cli/tests/it/`; `eventfull_store_ops` checks each
@@ -1977,6 +1980,11 @@ checked against the code on 3 Dec 2026.
     `eventfull_view/src/series/mod.rs` (`fold_tails`); ww_tape's MUX-8.
   - Tested: store `tests/it/summary_sizes.rs`; view `tests/it/series_lengths.rs`, runs in the project file and in stream files just
     before and after each level's first block.
+- 🐛 **CORE-273 older-end-lost**
+  - Bug: a project file closed, opened to write and closed again keeps the first close and its tail in the middle. One lost
+    sector that takes both lets the project be read, all of it, but an open to write is refused (`GoodBlockAfterCut`).
+  - Cause: ww_tape's resume goes on behind a lost close only where its tail reads. The fix belongs there.
+  - Tested: `eventfull_store/tests/it/lost_sector.rs` (`a_project_whose_older_end_is_lost_opens_to_write`, ignored).
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

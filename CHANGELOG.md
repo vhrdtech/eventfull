@@ -574,7 +574,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A check, a compact and an open now agree on an index lost with the close behind it (CORE-207).
 - `Check::damaged_data` also counts a chunk whose head reads and whose data is damaged (CORE-207).
+- Known: where a lost sector took the end of an older writer, a project opens to read only (CORE-273).
 - `state_at` is not `whole` while a file ends in blank bytes, where a newer value may be lost (CORE-19).
 - `Store::prune_track` refuses a stream file with a damaged index (`NotWhole`) and keeps the file (CORE-133).
 - A run reopened behind damage gives no item a used number, or is refused with `EndLost` (CORE-19).

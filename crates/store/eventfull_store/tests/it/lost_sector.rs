@@ -55,8 +55,8 @@ fn samples(seed: u64) -> Vec<i32> {
     wave_i32(SAMPLES as usize, seed as i32)
 }
 
-fn begin(store: &Store, seed: u64) -> RunId {
-    let mut w = common::W::new(store.begin_run(&common::run_record(seed), options()).expect("begin"));
+fn begin(store: &Store, seed: u64, pad: usize) -> RunId {
+    let mut w = common::W::new(store.begin_run(&common::padded_record(seed, pad), options()).expect("begin"));
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
     w.add_events_track(&notes()).expect("notes");
     let codec = || eventfull_store::default_codec(ElementDesc::of(ww_tape::Element::I32));
@@ -85,12 +85,17 @@ struct Twice {
 
 impl Twice {
     fn new() -> Self {
+        Self::padded(0)
+    }
+
+    /// With `pad` bytes more in each run's record, so that the blocks behind lie elsewhere.
+    fn padded(pad: usize) -> Self {
         let root = tempfile::tempdir().expect("scratch");
         let path = project_path(root.path());
         let mut runs = Vec::new();
         for round in 0..2 {
             let store = Store::open(&path, StoreOptions::deterministic()).expect("open");
-            runs.extend((1..3).map(|n| round * 10 + n).map(|seed| (begin(&store, seed), seed)));
+            runs.extend((1..3).map(|n| round * 10 + n).map(|seed| (begin(&store, seed, pad), seed)));
             store.close().expect("close");
         }
         let bytes = std::fs::read(&path).expect("read");
@@ -258,11 +263,6 @@ fn told(sector: &Range<usize>, lost: &EntriesLost, checked: &Check) {
     assert!(checked.damaged_indexes > 0, "{sector:?}: {checked:?}");
 }
 
-/// A sector lost at any place but the first of the project file, which names the project: it opens. With only an index or a
-/// close there, all reads, the open tells of it, and a check calls the project damaged and repairable.
-#[test]
-fn a_lost_sector_closes_no_project() {
-    let twice = Twice::new();
 /// A chunk whose head reads and whose data doesn't is data lost: a check counts it, with no read of its track.
 #[test]
 fn a_check_counts_a_chunk_with_damaged_data() {
@@ -304,40 +304,80 @@ fn a_project_whose_older_end_is_lost_opens_to_write() {
 const PAD_STEP: usize = 251;
 const PADS: usize = 16;
 
+/// A sector lost at any place but the first of the project file, which names the project: it opens. With only an index or a
+/// close there, all reads, the open tells of it, and a check calls the project damaged and repairable. Not to write where CORE-273 says.
+#[test]
+fn a_lost_sector_closes_no_project() {
+    lose_each_sector(&Twice::new(), |_| true);
+}
+
+/// As [a_lost_sector_closes_no_project] of the sectors that hold part of an index or of a piece's end, wherever these lie.
+#[test]
+fn a_sector_of_an_index_is_told_alike_in_every_layout() {
+    for pad in (1..PADS).map(|n| n * PAD_STEP) {
+        lose_each_sector(&Twice::padded(pad), |hit| hit.iter().any(|k| is_structure(*k)));
+    }
+}
+
+/// Lose each sector of the file of `twice` that holds blocks of kinds that `which` takes.
+fn lose_each_sector(twice: &Twice, which: impl Fn(&[BlockKind]) -> bool) {
     let kinds = blocks(&twice.bytes);
     let (mut indexes, mut whole) = (0, 0);
     for (sector, hurt) in sectors(&twice.bytes) {
-        let (_root, path) = twice.with(&twice.path, &hurt);
-        let checked = check(&path, &StoreOptions::deterministic());
-        let store = match Store::open_read(&path, StoreOptions::deterministic(), Follow::OnRefresh) {
-            Err(e) if sector.start == 0 => {
-                assert!(matches!(e, StoreError::Refused(Refused::NotAProject)), "{e:?}");
-                continue;
-            }
-            store => store.unwrap_or_else(|e| panic!("{sector:?}: {e:?}")),
-        };
-        let checked = checked.unwrap_or_else(|e| panic!("{sector:?}: {e:?}"));
-        let lost = store.project().lost();
-        let got: Vec<_> = twice.runs.iter().map(|r| reads(&store, *r)).collect();
-        let hit = || kinds.iter().filter(|(r, _)| r.start < sector.end && sector.start < r.end).map(|k| k.1);
-        // what lies behind the damage is found by an open to read as by one to write
-        let writes = Store::open(&path, StoreOptions::deterministic()).unwrap_or_else(|e| panic!("{sector:?}: {e:?}"));
-        assert_eq!(writes.project().state().runs.len(), store.project().state().runs.len(), "{sector:?}");
-        assert_eq!(got, twice.runs.iter().map(|r| reads(&writes, *r)).collect::<Vec<_>>(), "{sector:?}");
-        drop(store);
-        if hit().all(is_structure) {
-            indexes += 1;
-            assert!(got.iter().all(|g| g.as_ref() == Some(&WHOLE)), "{sector:?}: {got:?}");
-            // the file's end lost is what a crash leaves: no damage, and the next writer ends the piece
-            if sector.end < twice.bytes.len() && hit().any(|k| k == BlockKind::Index) {
-                told(&sector, &lost, &checked);
-                repaired(&twice, &path, &writes);
-            }
+        let meets = |r: &Range<usize>| r.start < sector.end && sector.start < r.end;
+        let hit: Vec<BlockKind> = kinds.iter().filter(|(r, _)| meets(r)).map(|k| k.1).collect();
+        // zeros already: nothing is lost
+        if hurt == twice.bytes || !which(&hit) {
+            continue;
         }
-        whole += got.iter().filter(|g| g.as_ref() == Some(&WHOLE)).count();
+        indexes += usize::from(hit.iter().all(|k| is_structure(*k)));
+        whole += lose(twice, &sector, &hurt, &hit, is_older_end(&kinds, &sector));
     }
     assert!(indexes > 0, "no sector holds an index alone");
-    assert!(whole > 0);
+    assert!(whole > 0, "no run reads whole");
+}
+
+/// The project of `twice` with `sector` of its file lost, as `hurt`: it opens and tells what the blocks `hit` held. With
+/// `older_end` lost it opens to read alone (CORE-273). How many runs read whole.
+fn lose(twice: &Twice, sector: &Range<usize>, hurt: &[u8], hit: &[BlockKind], older_end: bool) -> usize {
+    let (_root, path) = twice.with(&twice.path, hurt);
+    let checked = check(&path, &StoreOptions::deterministic());
+    let store = Store::open_read(&path, StoreOptions::deterministic(), Follow::OnRefresh);
+    if sector.start == 0 {
+        assert!(matches!(store, Err(StoreError::Refused(Refused::NotAProject))), "{sector:?}: {store:?}");
+        return 0;
+    }
+    let store = store.unwrap_or_else(|e| panic!("{sector:?}: {e:?}"));
+    let checked = checked.unwrap_or_else(|e| panic!("{sector:?}: {e:?}"));
+    let got: Vec<_> = twice.runs.iter().map(|r| reads(&store, *r)).collect();
+    let whole = got.iter().filter(|g| g.as_ref() == Some(&WHOLE)).count();
+    let writes = Store::open(&path, StoreOptions::deterministic());
+    if older_end && let Err(e) = &writes {
+        assert!(format!("{e:?}").contains("GoodBlockAfterCut"), "{sector:?}: {e:?}");
+        assert_eq!(whole, got.len(), "{sector:?}: {got:?}");
+        return whole;
+    }
+    // what lies behind the damage is found by an open to read as by one to write
+    let writes = writes.unwrap_or_else(|e| panic!("{sector:?}: {e:?}"));
+    assert_eq!(writes.project().state().runs.len(), store.project().state().runs.len(), "{sector:?}");
+    assert_eq!(got, twice.runs.iter().map(|r| reads(&writes, *r)).collect::<Vec<_>>(), "{sector:?}");
+    let lost = store.project().lost();
+    drop(store);
+    // the file's end lost is what a crash leaves: no damage, and the next writer ends the piece
+    let (at_end, has_index) = (sector.end >= twice.bytes.len(), hit.contains(&BlockKind::Index));
+    if hit.iter().all(|k| is_structure(*k)) {
+        assert_eq!(whole, got.len(), "{sector:?}: {got:?}");
+        if has_index && !at_end {
+            told(sector, &lost, &checked);
+            repaired(twice, &path, &writes);
+        }
+    } else if !at_end {
+        // a put or a block of data lost beside an index is never passed over as part of it
+        let is_told = checked.damaged_data > 0 || !checked.undecided.is_empty();
+        assert!(is_told, "{sector:?}: {hit:?} {checked:?}");
+        assert!(!has_index || writes.compact().is_err(), "{sector:?}: a compact leaves nothing out unsaid");
+    }
+    whole
 }
 
 /// Definitions, items and slots are puts, which no block counts: one that doesn't read is no damaged index, and a compact

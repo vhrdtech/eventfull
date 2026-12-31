@@ -33,6 +33,19 @@ pub fn run_record(seed: u64) -> RunRecordOwned {
     }
 }
 
+/// As [run_record], with `pad` bytes more that no codec makes small: the blocks behind the record lie elsewhere.
+pub fn padded_record(seed: u64, pad: usize) -> RunRecordOwned {
+    let mut record = run_record(seed);
+    let mut x = 0x9e37_79b9_u32;
+    record.producer.git_sha.extend((0..pad).map(|_| {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        char::from(b'!' + (x % 90) as u8)
+    }));
+    record
+}
+
 /// A 1 GHz clock.
 pub fn clock(key: ClockKey, label: &str) -> Clock {
     let rate = Rate::new(Magnitude::pow10(9));
