@@ -114,8 +114,8 @@ fn a_recorded_stream_decodes_by_its_runs_bundle() {
     assert_eq!(decoders.for_track(items).kind(), DecoderKind::Bytes, "without the run");
     assert_eq!(label(&decoders.for_described_track(items, &described), &level()), "level 300");
     let d = decoders.for_run_track(items, RunAt::new(run, &held));
-    let reads = held.chain_of(track).event_reads(track).expect("events");
-    let labels: Vec<String> = reads.iter_items(0..3).map(|i| label(&d, &i.expect("an item").payload)).collect();
+    let reads = eventfull_store::JoinedReads::alone(&held, track).expect("events");
+    let labels: Vec<String> = reads.own().iter_items(0..3).map(|i| label(&d, &i.expect("an item").payload)).collect();
     assert_eq!(labels, ["level 300", "level 301", "level 65\u{2009}535"]);
 }
 
@@ -160,8 +160,8 @@ fn the_values_of_a_recorded_property_decode_by_its_runs_bundle() {
     let held = s.store.read_run(run).expect("opens");
     let described = s.store.described(run).expect("described");
     let d = Decoders::default().for_run_track(&described.track_by_id(track).expect("the track").items, RunAt::new(run, &held));
-    let reads = held.chain_of(track).event_reads(track).expect("events");
-    let volts: Vec<_> = reads.iter_items(0..3).map(|i| d.number(&i.expect("an item").payload, 0, "")).collect();
+    let reads = eventfull_store::JoinedReads::alone(&held, track).expect("events");
+    let volts: Vec<_> = reads.own().iter_items(0..3).map(|i| d.number(&i.expect("an item").payload, 0, "")).collect();
     assert_eq!(volts, [Some(3.3), Some(3.25), Some(-1.5)]);
 }
 
@@ -179,7 +179,7 @@ fn a_number_that_counts_items_is_told_apart_and_reads() {
         (vec!["level".to_owned()], vec!["level".to_owned(), "number".to_owned()])
     );
     assert!(!graphs.rest && graphs.rest_beside(false) && !graphs.rest_beside(true), "{graphs:?}");
-    let reads = held.chain_of(track).event_reads(track).expect("events");
-    let numbers: Vec<_> = reads.iter_items(0..3).map(|i| d.number(&i.expect("an item").payload, 0, "number")).collect();
+    let reads = eventfull_store::JoinedReads::alone(&held, track).expect("events");
+    let numbers: Vec<_> = reads.own().iter_items(0..3).map(|i| d.number(&i.expect("an item").payload, 0, "number")).collect();
     assert_eq!(numbers, SAMPLES.map(|s| Some(f64::from(s.number))));
 }

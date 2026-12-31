@@ -3,7 +3,8 @@
 
 use eventfull_core::{Ends, EventsDef, RunId, TrackId};
 use eventfull_store::{
-    CloseAs, EventsChain, EventsOptions, JoinedReads, LateRead, RunOptions, Store, StoreError, StoreOptions, StoreWriter,
+    CloseAs, EventsChain, EventsOptions, JoinedReads, LATE_ITEMS_FRAME_MAX, LateRead, LateSeen, RunOptions, Store, StoreError,
+    StoreOptions, StoreWriter,
 };
 use eventfull_time::{Tick, TickSpan};
 
@@ -302,4 +303,90 @@ fn a_late_put_of_a_key_stays_in_its_run() {
             e.put_key(Tick(t), b"k", v).expect("put");
         }
     });
+}
+
+/// The places, ranks and names of a run's joined reads say the same of each item, and what is still open is not settled.
+#[test]
+fn places_ranks_and_settled_names_agree() {
+    let root = common::At::file();
+    let store = root.store(StoreOptions::deterministic());
+    // two items of the run and one late one are open at the end
+    let mut w = with_late(&store, 42, 2);
+    push(&mut w, [3950]);
+    let run = w.id();
+    let late = store.late(run, track_id(), LateRead::Whole).expect("late items").expect("some");
+    let own = store.snapshot().expect("a snapshot").runs[&run].tracks[&track_id()].clone();
+    let reads = JoinedReads::new(run, own.reads(std::sync::Arc::clone(store.cache())).expect("reads"), Some(late.clone()));
+    let all = names(&reads);
+    for (k, (of, ordinal, start)) in all.iter().enumerate() {
+        let p = k as u64;
+        let (own, ranks) = reads.split(&(p..p + 1)).expect("split");
+        if *of == run {
+            assert_eq!((own, ranks.is_empty()), (*ordinal..*ordinal + 1, true));
+        } else {
+            assert_eq!((own.is_empty(), late.named(ranks.start)), (true, Some((*of, *ordinal))));
+            assert_eq!(reads.place_of_late(ranks.start).expect("a place"), Some(p));
+            assert_eq!(late.start_of(*of, *ordinal).expect("a start"), Some(*start));
+            assert_eq!(ranks.start, late.rank_from(*start), "no two start together");
+        }
+    }
+    let open: Vec<i64> = (0..reads.end())
+        .filter(|p| reads.settled_item(*p).expect("reads").is_none())
+        .map(|p| reads.start(p).expect("reads").expect("held"))
+        .collect();
+    assert_eq!(open, [3950, 4000, 4100]);
+    assert_eq!(reads.settled_end().expect("reads"), reads.place_of(run, 39).expect("reads").expect("held") + 1);
+    assert_eq!(reads.place_of_late(late.len()).expect("reads"), None);
+}
+
+#[test]
+fn a_reader_by_place_is_told_the_first_that_moved() {
+    let root = common::At::file();
+    let store = root.store(StoreOptions::deterministic());
+    let mut w = with_late(&store, 40, 0);
+    let run = w.id();
+    let mut seen = LateSeen::default();
+    let mut moved = |store: &Store| {
+        let late = store.late(run, track_id(), LateRead::Whole).expect("late items");
+        let own = store.snapshot().expect("a snapshot").runs[&run].tracks[&track_id()].clone();
+        let own = own.reads(std::sync::Arc::clone(store.cache())).expect("reads");
+        seen.changed_place(&JoinedReads::new(run, own, late)).expect("reads")
+    };
+    assert_eq!(moved(&store), None);
+    push(&mut w, [1050]);
+    assert_eq!(moved(&store), Some(0), "the first late item of a track");
+    push(&mut w, [2050]);
+    assert_eq!(moved(&store), Some(22), "21 of the run and one late item before it");
+    push(&mut w, [9000]);
+    assert_eq!(moved(&store), None, "one in order moves none");
+}
+
+/// More late items than a frame sorts: the frame is given what is joined and how many are left, a thread of the store
+/// reads them and raises the subscriptions, and closing the store ends it.
+#[test]
+fn a_frame_leaves_many_late_items_to_a_thread() {
+    let root = common::At::file();
+    let store = root.store(StoreOptions::deterministic());
+    let count = i64::try_from(LATE_ITEMS_FRAME_MAX).expect("small") + 5000;
+    let mut w = begin(&store, options(4096, 0));
+    push(&mut w, [0, count * 10]);
+    push(&mut w, (0..count).map(|i| i * 10 + 1));
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("closed");
+    let mut changes = store.subscribe();
+    let frame = || store.late(run, track_id(), LateRead::Frame(span(0, 1000))).expect("late items").expect("some");
+    let first = frame();
+    assert_eq!(first.count(), count.cast_unsigned(), "counted before they are read");
+    assert!(!first.is_whole());
+    let whole = loop {
+        let late = frame();
+        assert_eq!(late.count(), count.cast_unsigned());
+        if late.is_whole() {
+            break late;
+        }
+        changes.wait(std::time::Duration::from_secs(60));
+    };
+    assert_eq!(whole.len(), count.cast_unsigned());
+    drop((first, whole));
+    store.close().expect("closed");
 }

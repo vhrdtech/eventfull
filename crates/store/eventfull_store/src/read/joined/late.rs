@@ -6,7 +6,7 @@
 //! files and snapshots the payloads come from are held by the reads alone, so nothing kept here keeps a run open.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
@@ -28,6 +28,9 @@ use crate::timeline::{Missing, Timeline, TrackState};
 /// ([Late::too_many]). A straightened run ([Store::straighten](crate::Store::straighten)) holds them in order.
 pub const LATE_ITEMS_MAX: u64 = 4 << 20;
 
+/// Most late items of a track read and sorted in the frame that asks for them ([LateRead::Frame]): about two milliseconds.
+pub const LATE_ITEMS_FRAME_MAX: u64 = 1 << 16;
+
 /// Default of [StoreOptions::late_index_bytes_max](crate::StoreOptions::late_index_bytes_max): 256 MiB, some 9 million
 /// late items.
 pub const LATE_INDEX_BYTES_DEFAULT: usize = 256 << 20;
@@ -47,9 +50,12 @@ const RECENT_SHARE: usize = 64;
 pub enum LateRead {
     /// All of them.
     Whole,
-    /// At most `max` chunks, those with items over `first` before the others: what a frame asks. [Late::unread] says
-    /// what is left.
+    /// At most `max` chunks, those with items over `first` before the others. [Late::unread] says what is left.
     Chunks { max: usize, first: TickSpan },
+    /// What a frame asks, which never waits: up to [LATE_ITEMS_FRAME_MAX] late items are read now. More are read by a thread of
+    /// the store, those over the range given first, and the subscriptions of the store are raised when there is something to
+    /// look at; what was joined before is given until then.
+    Frame(TickSpan),
 }
 
 /// The late items of an events track of a run, those its backfill runs hold.
@@ -120,6 +126,12 @@ impl Late {
         self.known.unreadable
     }
 
+    /// Late items of the track, joined or not, as their chunks count them; those of a backfill run that is
+    /// [missing](Self::missing) are not known.
+    pub fn count(&self) -> u64 {
+        self.known.too_many.unwrap_or(self.len() + self.known.unread + self.known.unreadable)
+    }
+
     /// The first chunks of late items that don't read, each with the backfill run it lies in, its items numbered as there.
     pub fn damaged(&self) -> &[(RunId, DamagedChunk)] {
         &self.known.damaged
@@ -174,6 +186,40 @@ impl Late {
             Some(at) => self.changes.get(at + 1..)?.iter().map(|(_, from)| *from).min(),
             None => Some(i64::MIN),
         }
+    }
+
+    /// The run and the ordinal there of the late item of rank `rank`, their number in order of time from 0; None past the
+    /// last.
+    pub fn named(&self, rank: u64) -> Option<(RunId, u64)> {
+        let i = self.items.get(usize::try_from(rank).ok()?)?;
+        Some((self.sources.get(i.source)?.run(), i.ordinal))
+    }
+
+    /// The rank of the first late item starting at or after `t`; [Self::len] when none does.
+    pub fn rank_from(&self, t: i64) -> u64 {
+        self.items.below(t) as u64
+    }
+
+    /// Where item `ordinal` of backfill run `run` starts; None when it is not among the late items joined.
+    ///
+    /// # Errors
+    ///
+    /// The run's index does not read.
+    pub fn start_of(&self, run: RunId, ordinal: u64) -> Result<Option<i64>, StoreError> {
+        Ok(self.find(run, ordinal)?.and_then(|r| self.items.get(r)).map(|i| i.start))
+    }
+
+    /// The run and the ordinals there of the late items of ranks `r`, in order.
+    pub fn names(&self, r: Range<u64>) -> impl Iterator<Item = (RunId, u64)> + '_ {
+        let at = |n: u64| usize::try_from(n).unwrap_or(usize::MAX).min(self.items.len());
+        let items = self.items.iter(at(r.start)..at(r.end));
+        items.filter_map(|i| Some((self.sources.get(i.source)?.run(), i.ordinal)))
+    }
+
+    /// The run and the ordinal there of late item `i`, when it is sealed: an open one may be numbered anew.
+    pub(super) fn settled(&self, i: LateItem) -> Option<(RunId, u64)> {
+        let s = self.sources.get(i.source)?;
+        s.open_items().is_none_or(|(first, _)| i.ordinal < first).then(|| (s.run(), i.ordinal))
     }
 
     /// Late item `i` with its payload, its ordinal `place`.
@@ -387,6 +433,7 @@ impl Fill {
         let (max, first) = match read {
             LateRead::Whole => (usize::MAX, None),
             LateRead::Chunks { max, first } => (max, Some(first)),
+            LateRead::Frame(first) => (usize::MAX, Some(first)),
         };
         let mut pending = Vec::new();
         for (slot, s) in sources.iter().enumerate() {
@@ -575,6 +622,12 @@ impl Fill {
         self.changes.push((NEXT.fetch_add(1, Ordering::Relaxed), from));
     }
 
+    /// Items in the indexes and on their way there.
+    fn held(&self) -> u64 {
+        let batch: usize = self.batch.iter().map(LateIndex::len).sum();
+        (self.sealed.len() + self.recent.len() + batch) as u64 + self.unreadable
+    }
+
     fn bytes(&self) -> usize {
         let batch: usize = self.batch.iter().map(LateIndex::bytes).sum();
         self.sealed.bytes() + self.joined.open.bytes() + batch
@@ -591,6 +644,14 @@ impl Fill {
             changes: self.changes.as_slice().into(),
         })
     }
+}
+
+/// Who reads a track's late items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum By {
+    Reader,
+    /// The store's thread, for the readers ([super::fill])
+    Filler,
 }
 
 /// How far a call read.
@@ -667,6 +728,15 @@ impl Inner {
     ///
     /// The run or the project file does not read. A backfill run that does not is said in what is given.
     pub(crate) fn late(self: &Arc<Self>, run: RunId, track: TrackId, read: LateRead) -> Result<Option<Arc<Late>>, StoreError> {
+        self.late_for((run, track), read, By::Reader)
+    }
+
+    pub(super) fn late_for(
+        self: &Arc<Self>,
+        (run, track): (RunId, TrackId),
+        read: LateRead,
+        by: By,
+    ) -> Result<Option<Arc<Late>>, StoreError> {
         let ids = self.backfill_ids(run);
         let Some(first) = ids.first() else { return Ok(None) };
         if !self.holds(*first) && self.run_state(*first).is_none() {
@@ -716,9 +786,12 @@ impl Inner {
         let fill = self.late_kept().slot((run, track)).fill(self.marks());
         let mut fill = match read {
             LateRead::Whole => fill.held("no panic holds a track's late items"),
-            LateRead::Chunks { .. } => {
+            LateRead::Chunks { .. } | LateRead::Frame(_) => {
                 let Ok(fill) = fill.try_lock() else {
                     // another thread reads them: those given last stay until the next call
+                    if let LateRead::Frame(first) = read {
+                        self.late_fills.put_first((run, track), first);
+                    }
                     let last = self.late_kept().slot((run, track)).given.upgrade();
                     let joined = last.as_ref().map_or(0, |l| l.len());
                     let known = Known { unread: total.saturating_sub(joined), ..known };
@@ -730,7 +803,15 @@ impl Inner {
                 fill
             }
         };
-        let reached = fill.advance(track, &sources, read)?;
+        // what is left to read after the items joined and those read ahead
+        let handed = match read {
+            LateRead::Frame(first) if total > fill.held().saturating_add(LATE_ITEMS_FRAME_MAX) => Some(first),
+            _ => None,
+        };
+        let reached = match handed {
+            Some(first) => fill.advance(track, &sources, LateRead::Chunks { max: 0, first })?,
+            None => fill.advance(track, &sources, read)?,
+        };
         (known.unread, known.away) = (reached.unread, reached.away);
         (known.unreadable, known.bytes_read) = (fill.unreadable, fill.bytes_read);
         known.damaged.clone_from(&fill.damaged);
@@ -738,9 +819,16 @@ impl Inner {
         let late = fill.late(track, sources, known);
         let bytes = fill.bytes();
         drop(fill);
+        if let Some(first) = handed.filter(|_| !is_done) {
+            self.late_fills.ask(self, (run, track), first);
+        }
         let mut kept = self.late_kept();
         let slot = kept.slot((run, track));
         slot.bytes = bytes;
+        if by == By::Filler {
+            // what the readers hold still says that they read the track
+            return Ok(Some(late));
+        }
         slot.given = Arc::downgrade(&late);
         slot.stamps = (settled && is_done).then_some(stamps);
         Ok(Some(late))

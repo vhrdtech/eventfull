@@ -5,7 +5,7 @@
 use std::sync::OnceLock;
 
 use eventfull_samples::{EventsRun, Item, events_run, ns_clock};
-use eventfull_store::EventReads;
+use eventfull_store::JoinedReads;
 use eventfull_time::Tick;
 use eventfull_view::Texts;
 use eventfull_view::events::EventLayers;
@@ -44,7 +44,7 @@ fn alerts() -> &'static EventsRun {
 }
 
 /// Each item's label, its payload as text.
-fn look<'a>(reads: &'a EventReads<'a>) -> impl Fn(u64, u32, &mut Texts) + 'a {
+fn look<'a>(reads: &'a JoinedReads<'a>) -> impl Fn(u64, u32, &mut Texts) + 'a {
     move |o, _, out| {
         reads.with_payload(o, |p| out.list_str(&String::from_utf8_lossy(p))).expect("a payload");
     }

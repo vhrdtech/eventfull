@@ -92,31 +92,39 @@ impl Timeline {
         TickSpan::new(m.start, m.end.max(m.start))
     }
 
-    /// The selection after a click on the items `under` names, Shift or Ctrl held as `(shift, add)`.
+    /// The selection after a click on the items `under` names, Shift or Ctrl held as `(shift, add)`: each by the run that
+    /// holds it.
     fn items_click(&mut self, (shift, add): (bool, bool), current: &Selection, under: &HoverAsk) -> Selection {
-        let Some(run) = self.shown.tracks.get(under.track).map(|f| f.run) else {
+        let by = (&self.request, &*self.shown.tracks);
+        let lane = under.track;
+        let clicked = self.list_layout.named(&self.store, by, (lane, &under.ordinals));
+        let first = under.ordinals.start..under.ordinals.start.saturating_add(1);
+        let Some(first) = self.list_layout.named(&self.store, by, (lane, &first)).pop() else {
             return current.clone();
         };
-        let track = under.track.track;
-        let item = |ordinal| ItemRef { run, track, ordinal };
-        let clicked = under.ordinals.clone().map(item);
-        let first = item(under.ordinals.start);
         if add {
             self.anchor_item = Some(first);
-            let all = clicked.clone().all(|i| current.items().binary_search(&i).is_ok());
+            let all = clicked.iter().all(|i| current.items().binary_search(i).is_ok());
             if !all {
                 return current.with_items(clicked);
             }
+            let gone: std::collections::BTreeSet<ItemRef> = clicked.into_iter().collect();
             let mut out = current.clone();
-            out.retain(|i| !(i.run == run && i.track == track && under.ordinals.contains(&i.ordinal)));
+            out.retain(|i| !gone.contains(i));
             return out;
         }
         if shift {
             let anchor = *self.anchor_item.get_or_insert(first);
-            let reach = (anchor.run == run && anchor.track == track)
-                .then(|| anchor.ordinal.min(under.ordinals.start)..(anchor.ordinal + 1).max(under.ordinals.end))
+            let reach = self
+                .list_layout
+                .ordinal_of(&self.store, by, lane, &anchor)
+                .map(|o| o.min(under.ordinals.start)..(o + 1).max(under.ordinals.end))
                 .filter(|r| usize::try_from(r.end - r.start).is_ok_and(|n| n <= SELECTION_ITEMS_MAX));
-            return current.with_items(reach.unwrap_or(under.ordinals.clone()).map(item));
+            let items = match reach {
+                Some(r) => self.list_layout.named(&self.store, by, (lane, &r)),
+                None => clicked,
+            };
+            return current.with_items(items);
         }
         self.anchor_item = Some(first);
         Selection::new(clicked, None)

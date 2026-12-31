@@ -62,7 +62,7 @@ pub(super) fn cached(
     (out, spare): (&mut Vec<Segment>, &mut Vec<Segment>),
 ) -> Result<bool, StoreError> {
     out.clear();
-    if reads.first_ordinal().is_some_and(|f| f < at.held) {
+    if reads.first().is_some_and(|f| f < at.held) {
         for s in reads.segments(range, at.window)? {
             let s = s?;
             if s.ordinals().end > at.held {
@@ -84,7 +84,7 @@ pub(super) fn cached(
 /// Holds the bins of `out` from `from` on to `cells`, in order: a bin is cut by ticks, so one may hold items of two
 /// cells, or items past the last cell, where the layer shows no further. Such a bin is cut at the cell lines, each part
 /// summed from the store, so a group from bins holds the items the store's segments give it. `spare` is the room.
-fn held_to_cells(
+pub(super) fn held_to_cells(
     reads: LayerReads<'_, '_>,
     cells: &[Cell],
     (out, from): (&mut Vec<Segment>, usize),
@@ -168,7 +168,7 @@ fn unread(s: &Segment) -> u32 {
 
 /// The errors among the items of layer `part` from the lane's ordinal `from` on that start by tick `hi`, the part of
 /// the window past the lane's bound: the items in blocks of 2^k ordinals, aligned so a pan keeps them, at most
-/// [ERROR_COLUMNS_MAX] and one, each summarised by [EventReads::node] from the stored tree; a block whose flags hold
+/// [ERROR_COLUMNS_MAX] and one, each summarised by [JoinedReads::node](eventfull_store::JoinedReads::node) from the stored tree; a block whose flags hold
 /// an error is a group of it, its count of errors unknown. Added to `out`, in the lane's ordinals.
 pub(super) fn errors_past(part: &Part<'_, '_>, from: u64, hi: i64, masks: FlagMasks, out: &mut Vec<Segment>) -> Result<(), StoreError> {
     let reads = part.reads;

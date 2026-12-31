@@ -3,8 +3,10 @@
 //! A track's timeline is made of layers, a run each, and the newest layer reaching a tick owns it: an item shows
 //! when its run owns its start ([eventfull_store::TimelineTrack::coverage]). A pass that writes a run per chunk of a
 //! broadcast gives a track one layer per chunk; a rerun of one range gives a layer over an older run. An
-//! [EventLayers] holds each owned stretch as a run's [EventReads] and the ordinals of its items starting there. A
-//! run's items are sorted by start, so the items starting in a stretch are a range of its ordinals.
+//! [EventLayers] holds each owned stretch as a run's [JoinedReads] and the places of its items starting there. A run's
+//! items lie in order of start, those that came late among them (TL-388), so the items starting in a stretch are a range
+//! of places. A place names an item in one state of the track alone: what keeps an item keeps its run and its ordinal
+//! there ([EventLayers::item], [EventLayers::ordinal_of]).
 //!
 //! The stretches follow each other in time, so the lane numbers their items on from one stretch to the next: the
 //! first stretch keeps its run's ordinals, each next one goes on from where the one before ended. A lane, its
@@ -24,17 +26,19 @@
 
 use std::ops::Range;
 
-use eventfull_store::{DamagedChunk, Dropped, EventReads, EventSummary, ItemTimes, LayerPlace, StoreError};
+use eventfull_core::RunId;
+use eventfull_store::{DamagedChunk, Dropped, EventSummary, ItemTimes, JoinedReads, LayerPlace, StoreError};
 
 use super::layer_reads::LayerReads;
+use crate::filter::LatePart;
 
 /// A stretch of a track's ticks one run owns: its reads of the track and the ordinals of the items it shows.
 pub struct EventLayer<'r> {
     /// The run's reads of the track, in its ticks: read through [Self::reads].
-    reads: EventReads<'r>,
+    reads: JoinedReads<'r>,
     /// Where the run lies on the track's clock; none for a run on the track's own.
     place: Option<LayerPlace>,
-    /// The ordinals of the items starting in the stretch, in the run's numbering.
+    /// The places of the items starting in the stretch, in the run's joined order.
     pub own: Range<u64>,
     /// The tick where the stretch ends, excluded; None for a stretch reaching the track's end.
     to: Option<i64>,
@@ -52,7 +56,7 @@ impl<'r> EventLayer<'r> {
     /// # Errors
     ///
     /// The store failed to find the items starting at either end.
-    pub fn new(reads: EventReads<'r>, from: i64, to: Option<i64>) -> Result<Self, StoreError> {
+    pub fn new(reads: JoinedReads<'r>, from: i64, to: Option<i64>) -> Result<Self, StoreError> {
         Self::placed(reads, None, from, to)
     }
 
@@ -62,8 +66,8 @@ impl<'r> EventLayer<'r> {
     /// # Errors
     ///
     /// The store failed to find the items starting at either end.
-    pub fn placed(reads: EventReads<'r>, place: Option<LayerPlace>, from: i64, to: Option<i64>) -> Result<Self, StoreError> {
-        let all = reads.first_ordinal().unwrap_or(0)..reads.end_ordinal();
+    pub fn placed(reads: JoinedReads<'r>, place: Option<LayerPlace>, from: i64, to: Option<i64>) -> Result<Self, StoreError> {
+        let all = reads.first().unwrap_or(0)..reads.end();
         let found = reads.found_damaged(all, DAMAGED_CHUNKS_MAX)?;
         let mut damaged: Vec<DamagedChunk> = match &place {
             // a chunk no segment holds any start of shows nowhere already
@@ -82,7 +86,7 @@ impl<'r> EventLayer<'r> {
                 Some(items) => items.first,
                 None => on.lower_bound(t)?,
             },
-            None => reads.end_ordinal(),
+            None => reads.end(),
         };
         let own = start..end.max(start);
         damaged.retain(|d| d.items.first < own.end && d.items.past > own.start);
@@ -106,8 +110,8 @@ impl<'r> EventLayer<'r> {
 }
 
 /// Whether `own` holds every item of `reads`.
-fn whole(reads: &EventReads<'_>, own: &Range<u64>) -> bool {
-    reads.first_ordinal().is_none_or(|f| own.start <= f) && own.end >= reads.end_ordinal()
+fn whole(reads: &JoinedReads<'_>, own: &Range<u64>) -> bool {
+    reads.first().is_none_or(|f| own.start <= f) && own.end >= reads.end()
 }
 
 /// An events track's items over its layers: one run's reads, or the stretches of several runs.
@@ -117,13 +121,13 @@ fn whole(reads: &EventReads<'_>, own: &Range<u64>) -> bool {
 #[derive(Clone, Copy)]
 pub enum EventLayers<'a, 'r> {
     /// One run, every item it holds.
-    One(&'a EventReads<'r>),
+    One(&'a JoinedReads<'r>),
     /// The stretches of runs, in order of time, apart.
     Many(&'a [EventLayer<'r>]),
 }
 
-impl<'a, 'r> From<&'a EventReads<'r>> for EventLayers<'a, 'r> {
-    fn from(reads: &'a EventReads<'r>) -> Self {
+impl<'a, 'r> From<&'a JoinedReads<'r>> for EventLayers<'a, 'r> {
+    fn from(reads: &'a JoinedReads<'r>) -> Self {
         Self::One(reads)
     }
 }
@@ -140,8 +144,8 @@ impl<'a, 'r> From<&'a Vec<EventLayer<'r>>> for EventLayers<'a, 'r> {
     }
 }
 
-/// One layer, or the part of one between its damaged chunks, as a lane reads it: its run's reads, the ordinals it
-/// shows in the run's numbering, and the lane's ordinal of the first of them.
+/// One layer, or the part of one between its damaged chunks, as a lane reads it: its run's reads, the places it
+/// shows in the run's joined order, and the lane's ordinal of the first of them.
 #[derive(Clone)]
 pub(crate) struct Part<'a, 'r> {
     /// Its layer's index in the layers.
@@ -157,7 +161,7 @@ pub(crate) struct Part<'a, 'r> {
 }
 
 impl Part<'_, '_> {
-    /// The run's ordinal of the first of its items starting at or after `t`, held to [Self::own]; reads no damaged
+    /// The run's place of the first of its items starting at or after `t`, held to [Self::own]; reads no damaged
     /// chunk around it.
     ///
     /// # Errors
@@ -181,20 +185,20 @@ impl Part<'_, '_> {
         self.base..self.base + (self.own.end - self.own.start)
     }
 
-    /// The lane's ordinal of the run's ordinal `o`, one of [Self::own] or its end.
+    /// The lane's ordinal of the run's place `o`, one of [Self::own] or its end.
     pub(crate) fn lane(&self, o: u64) -> u64 {
         debug_assert!(self.own.start <= o, "an ordinal of the layer, not before it");
         debug_assert!(o <= self.own.end, "an ordinal of the layer, not past its end");
         o - self.own.start + self.base
     }
 
-    /// The run's ordinal of the lane's ordinal `o`, one of [Self::ordinals] or its end.
+    /// The run's place of the lane's ordinal `o`, one of [Self::ordinals] or its end.
     pub(crate) fn run(&self, o: u64) -> u64 {
         debug_assert!(self.base <= o, "an ordinal of the layer");
         o - self.base + self.own.start
     }
 
-    /// The run's ordinals of the lane's ordinals `o`, held to the layer's.
+    /// The run's places of the lane's ordinals `o`, held to the layer's.
     pub(crate) fn run_range(&self, o: &Range<u64>) -> Range<u64> {
         let r = self.ordinals();
         let (a, b) = (o.start.clamp(r.start, r.end), o.end.clamp(r.start, r.end));
@@ -202,21 +206,117 @@ impl Part<'_, '_> {
     }
 }
 
+/// What the lane's numbers of a layer's items stand on: equal ones, equal numbers of the items they both hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LayerNumbering {
+    run: RunId,
+    /// Its first item of those shown, by its place in the run.
+    first: u64,
+    /// The lane's number of it.
+    base: u64,
+    /// The version of its late items, and the run's first ordinal under them.
+    late: Option<(u64, Option<u64>)>,
+}
+
 impl EventLayers<'_, '_> {
-    /// What the lane shows of each run, for its filter: `runs` names each layer's run, in the layers' order, and
-    /// whether it is still being written. A layer without a name is left out.
-    pub fn item_parts(&self, runs: &[(eventfull_core::RunId, bool)]) -> Vec<crate::filter::ItemPart> {
-        let named = |p: Part<'_, '_>| {
-            let &(run, is_live) = runs.get(p.index)?;
-            Some(crate::filter::ItemPart {
-                run,
-                own: p.own.clone(),
+    /// What the lane's numbers of its items stand on, by layer: a view that keeps some asks again once it changed.
+    pub fn numbering(self) -> Vec<LayerNumbering> {
+        let of = |p: Part<'_, '_>| {
+            let reads = p.reads.run_reads();
+            LayerNumbering {
+                run: reads.run(),
+                first: p.own.start,
+                base: p.base,
+                late: reads.late().map(|l| (l.version(), reads.own().first_ordinal())),
+            }
+        };
+        self.parts().map(of).collect()
+    }
+
+    /// What the lane shows of each run, for its filter: `is_live` says of each layer, in their order, whether its run is
+    /// still being written. A layer it says nothing of is left out.
+    ///
+    /// # Errors
+    ///
+    /// The store failed a read.
+    pub fn item_parts(self, is_live: &[bool]) -> Result<Vec<crate::filter::ItemPart>, StoreError> {
+        let mut out = Vec::new();
+        for p in self.parts() {
+            let Some(&is_live) = is_live.get(p.index) else { continue };
+            let reads = p.reads.run_reads();
+            let (own, ranks) = reads.split(&p.own)?;
+            let late = reads
+                .late()
+                .filter(|_| !ranks.is_empty())
+                .map(|l| LatePart::new(l, ranks, (p.index, p.own.clone())));
+            out.push(crate::filter::ItemPart {
+                run: reads.run(),
+                own,
+                late,
                 lane: p.base,
                 numbering: crate::filter::Numbering::Kept,
                 is_live,
-            })
+            });
+        }
+        Ok(out)
+    }
+
+    /// The run and the ordinal there of the item at the lane's ordinal `o`: what names it for good. None for an ordinal no
+    /// layer has.
+    ///
+    /// # Errors
+    ///
+    /// The store failed a read.
+    pub fn item(self, o: u64) -> Result<Option<(RunId, u64)>, StoreError> {
+        let Some((reads, at)) = self.locate(o) else { return Ok(None) };
+        reads.run_reads().item(at)
+    }
+
+    /// The run and the ordinal there of each item at the lane's `ordinals`, in no order.
+    ///
+    /// # Errors
+    ///
+    /// The store failed a read.
+    pub fn items(self, ordinals: &Range<u64>) -> Result<Vec<(RunId, u64)>, StoreError> {
+        let mut out = Vec::new();
+        for p in self.parts().filter(|p| p.base < ordinals.end && ordinals.start < p.ordinals().end) {
+            let reads = p.reads.run_reads();
+            let (own, ranks) = reads.split(&p.run_range(ordinals))?;
+            out.extend(own.map(|o| (reads.run(), o)));
+            out.extend(reads.late().into_iter().flat_map(|l| l.names(ranks.clone())));
+        }
+        Ok(out)
+    }
+
+    /// The lane's ordinal of item `ordinal` of run `run`; None where no layer shows it.
+    ///
+    /// # Errors
+    ///
+    /// The store failed a read.
+    pub fn ordinal_of(self, run: RunId, ordinal: u64) -> Result<Option<u64>, StoreError> {
+        let mut asked: Option<(usize, Option<u64>)> = None;
+        for p in self.parts() {
+            // the parts of a layer around its damaged chunks read alike
+            let at = match asked {
+                Some((index, at)) if index == p.index => at,
+                _ => p.reads.run_reads().place_of(run, ordinal)?,
+            };
+            asked = Some((p.index, at));
+            if let Some(at) = at.filter(|at| p.own.contains(at)) {
+                return Ok(Some(p.lane(at)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// What of the lane's items came late and is not among them: read on, not readable, or too many to sort in; each layer's
+    /// in their order, those without any left out.
+    pub fn late(&self) -> impl Iterator<Item = &std::sync::Arc<eventfull_store::Late>> {
+        let (one, many) = match self {
+            Self::One(reads) => (reads.late(), &[][..]),
+            Self::Many(layers) => (None, *layers),
         };
-        self.parts().filter_map(named).collect()
+        one.into_iter().chain(many.iter().filter_map(|l| l.reads.late()))
     }
 }
 
@@ -239,7 +339,7 @@ impl<'a, 'r> Iterator for Parts<'a, 'r> {
                     if self.next > 0 {
                         return None;
                     }
-                    (LayerReads::new(reads, None), reads.first_ordinal()?..reads.end_ordinal(), None, &[][..])
+                    (LayerReads::new(reads, None), reads.first()?..reads.end(), None, &[][..])
                 }
                 EventLayers::Many(layers) => {
                     let l = layers.get(self.next)?;
@@ -281,24 +381,33 @@ impl<'a, 'r> EventLayers<'a, 'r> {
         self.parts().next().is_none()
     }
 
+    /// The run's reads of layer `index`.
+    pub(crate) fn joined(self, index: usize) -> Option<&'a JoinedReads<'r>> {
+        match self {
+            Self::One(reads) => (index == 0).then_some(reads),
+            Self::Many(layers) => layers.get(index).map(|l| &l.reads),
+        }
+    }
+
     /// The layer holding the lane's ordinal `o`.
     fn part_of(self, o: u64) -> Option<Part<'a, 'r>> {
         self.parts().take_while(|p| p.base <= o).find(|p| p.ordinals().contains(&o))
     }
 
-    /// The reads of the run holding the lane's ordinal `o`, and its ordinal there; None for an ordinal no layer has.
-    pub fn locate(self, o: u64) -> Option<(LayerReads<'a, 'r>, u64)> {
+    /// The reads of the layer holding the lane's ordinal `o`, and its place there; None for an ordinal no layer has.
+    pub(crate) fn locate(self, o: u64) -> Option<(LayerReads<'a, 'r>, u64)> {
         let p = self.part_of(o)?;
         Some((p.reads, p.run(o)))
     }
 
-    /// The layer holding the lane's ordinal `o` and the item's ordinal in its run, when the item is sealed: a place
-    /// that names the same item while the layer keeps its run. None for an open item, whose ordinal a later read may
-    /// change, and for an ordinal no layer has.
-    pub fn sealed_at(self, o: u64) -> Option<(usize, u64)> {
+    /// The layer holding the lane's ordinal `o`, the run holding the item where that is not the layer's own, and its
+    /// ordinal there, when the item is sealed: they name the same item while the layer keeps its run. None for an open
+    /// item, whose ordinal a later read may change, for an ordinal no layer has, and one that does not read.
+    pub(crate) fn sealed_at(self, o: u64) -> Option<(usize, Option<RunId>, u64)> {
         let p = self.part_of(o)?;
-        let at = p.run(o);
-        (at < p.reads.open_first()).then_some((p.index, at))
+        let reads = p.reads.run_reads();
+        let (run, at) = reads.settled_item(p.run(o)).ok()??;
+        Some((p.index, (run != reads.run()).then_some(run), at))
     }
 
     /// The tick where the item at the lane's ordinal `o` holds no more, excluded: the end of the stretch its run owns.
@@ -315,7 +424,7 @@ impl<'a, 'r> EventLayers<'a, 'r> {
     /// The lane's ordinal past the last item shown.
     pub fn end_ordinal(self) -> u64 {
         match self {
-            Self::One(reads) => reads.end_ordinal(),
+            Self::One(reads) => reads.end(),
             Self::Many(_) => self.parts().last().map_or(0, |p| p.ordinals().end),
         }
     }
@@ -415,10 +524,10 @@ impl<'a, 'r> EventLayers<'a, 'r> {
         }
     }
 
-    /// What a run kept in memory dropped of the newest layer's items; see [EventReads::dropped].
+    /// What a run kept in memory dropped of the newest layer's items; see [EventReads::dropped](eventfull_store::EventReads::dropped).
     pub fn dropped(self) -> Option<Dropped> {
         match self {
-            Self::One(reads) => reads.dropped(),
+            Self::One(reads) => reads.own().dropped(),
             Self::Many(layers) => layers.last()?.reads().dropped(),
         }
     }

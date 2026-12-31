@@ -47,7 +47,7 @@ fn graph(readings: &[Reading], ask: &Ask<'_>) -> (SeriesLane, usize) {
     let held = s.store.read_run(run).expect("opens");
     let described = s.store.described(run).expect("described");
     let decoder = Decoders::default().for_run_track(&described.track_by_id(track).expect("the track").items, RunAt::new(run, &held));
-    let reads = held.chain_of(track).event_reads(track).expect("events");
+    let reads = eventfull_store::JoinedReads::alone(&held, track).expect("events");
     let clock = eventfull_samples::ns_clock().expect("a clock");
     let a = axis(&clock, 0.0, ask.span_s, 160.0);
     let value = ValueAxisState { with_zero: ask.with_zero, ..ValueAxisState::default() };
@@ -116,8 +116,8 @@ fn every_number_of_a_struct_has_a_graph_and_the_rest_is_told() {
     assert_eq!(graphs.left_out, 0);
     assert!(!graphs.is_number());
     assert!(graphs.paths.len() < GRAPH_FIELDS_MAX);
-    let reads = held.chain_of(track).event_reads(track).expect("events");
-    let first = reads.iter_items(0..1).next().expect("an item").expect("reads").payload;
+    let reads = eventfull_store::JoinedReads::alone(&held, track).expect("events");
+    let first = reads.own().iter_items(0..1).next().expect("an item").expect("reads").payload;
     let values: Vec<_> = graphs.paths.iter().map(|p| d.number(&first, 0, p)).collect();
     assert_eq!(values, [Some(5.0), Some(0.5), Some(1.0), Some(-1.0), Some(3.0), Some(4.0)]);
 }

@@ -18,7 +18,8 @@ use std::sync::Arc;
 use eventfull_core::{ClockSpan, RunId, RunRecordOwned, TrackId, TrackReadOwned};
 use eventfull_store::layout::run_name;
 use eventfull_store::{
-    Claim, Described, LaneTrack, Missing, Refused, RunRefused, Stale, Store, StoreError, StoreSnapshot, Timeline, TrackShape, Tracks,
+    Claim, Described, LaneTrack, LateRead, Missing, Refused, RunRefused, Stale, Store, StoreError, StoreSnapshot, Timeline, TrackShape,
+    Tracks,
 };
 use eventfull_time::{Tick, TickSpan};
 use ww_tape::{TrackDefOwned, TrackKindOwned};
@@ -324,11 +325,14 @@ impl<'a> Runs<'a> {
     fn amount(&self, id: RunId, track: TrackId, def: &TrackDefOwned) -> Option<Amount> {
         match &def.kind {
             TrackKindOwned::Events(_) => {
+                // counted from their chunks: none is read
+                let heads = LateRead::Chunks { max: 0, first: TickSpan::instant(Tick(0)) };
+                let late = self.store.late(id, track, heads).ok().flatten().map_or(0, |l| l.count());
                 if let Some(live) = self.snapshot.runs.get(&id).and_then(|r| r.tracks.get(&track)) {
-                    return Some(Amount::Items(live.len()));
+                    return Some(Amount::Items(live.len() + late));
                 }
                 let run = self.store.read_run(id).ok()?;
-                Some(Amount::Items(run.chain_of(track).event_reads(track).ok()?.len()))
+                Some(Amount::Items(run.chain_of(track).event_reads(track).ok()?.len() + late))
             }
             TrackKindOwned::Series(g) if g.axes.is_empty() => {
                 let run = self.store.read_run(id).ok()?;

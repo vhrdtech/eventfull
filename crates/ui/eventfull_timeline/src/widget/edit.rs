@@ -638,10 +638,10 @@ impl Editing {
 }
 
 /// Where a key's edit lands this frame: the selection's range, the hovered item, the cursor.
-pub(super) fn target(view: &ViewState, hovered: Option<(LaneTrack, eventfull_core::RunId, &eventfull_store::ItemTimes)>) -> Target {
-    let item = hovered.and_then(|(track, run, i)| {
+pub(super) fn target(view: &ViewState, hovered: Option<(ItemRef, &eventfull_store::ItemTimes)>) -> Target {
+    let item = hovered.and_then(|(item, i)| {
         let span = TickSpan::new(Tick(i.start), Tick(i.end.max(i.start)))?;
-        Some((ItemRef { run, track: track.track, ordinal: i.ordinal }, span))
+        Some((item, span))
     });
     Target { cursor: view.cursor(), range: view.selection().range(), item }
 }

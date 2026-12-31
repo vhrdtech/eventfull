@@ -81,7 +81,7 @@ fn a_track_s_items_in_a_span_and_an_item_s_span_read_from_the_store() {
     let s = SampleStore::new(5).expect("sample store");
     let frames = s.tracks[0];
     let run = s.store.read_run(s.run).expect("the run reads");
-    let reads = run.chain_of(frames).event_reads(frames).expect("event reads");
+    let reads = eventfull_store::JoinedReads::alone(&run, frames).expect("event reads");
     let layers = EventLayers::from(&reads);
     let first = eventfull_view::span_of(layers, 10).expect("reads").expect("item 10");
     let last = eventfull_view::span_of(layers, 20).expect("reads").expect("item 20");

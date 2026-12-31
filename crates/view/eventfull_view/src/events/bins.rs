@@ -14,7 +14,7 @@
 //!   not hold is filled from the store;
 //! - else the store: where a tile holds fewer than [WALK_BELOW_ITEMS_PER_BIN] items a bin, its items are walked and
 //!   counted; where more, each bin's items are found by a lower bound at its end and summarised by
-//!   [EventReads::node] from the stored item tree, a cost per bin that holds items, not per item. Such a search still
+//!   [JoinedReads::node] from the stored item tree, a cost per bin that holds items, not per item. Such a search still
 //!   decodes the items of a bin's two end leaf blocks, so it pays only where bins hold several leaf blocks.
 //!
 //! Either way a bin is exact: its count, flags and extent are those of its items, whatever was read.
@@ -26,14 +26,15 @@
 //! Tiles a frame has not used for the cache's timeout are dropped at [BinCache::set_now], the time the host gives,
 //! never the wall clock; [TILES_MAX] bounds the tiles kept. A tile whose items a later read may change is dropped
 //! when the track changes: new items sorted in after the last sealed one drop the tiles reaching past its start
-//! ([EventReads::open_first]), dropped first items the tiles holding them. A cache serves one track on one clock:
+//! ([EventReads::open_first](eventfull_store::EventReads::open_first)), dropped first items the tiles holding them, and
+//! an item that came late those that end after it (TL-388): the items after it are numbered one on. A cache serves one track on one clock:
 //! another track or clock empties it, and [BinCache::clear] does when the host changes what it cannot see.
 
 use std::ops::Range;
 use std::time::Duration;
 
 use eventfull_core::TrackId;
-use eventfull_store::{EventReads, EventSummary, Segment, StoreError};
+use eventfull_store::{EventSummary, JoinedReads, LateSeen, Segment, StoreError};
 use eventfull_time::ClockKey;
 
 /// The shift of the bins of a tile: a tile holds `1 << TILE_SHIFT` bins.
@@ -225,6 +226,8 @@ pub struct BinCache {
     now: Duration,
     track: Option<(TrackId, ClockKey)>,
     stamp: Option<Stamp>,
+    /// The late items its tiles count.
+    late: LateSeen,
     /// Tiles reaching past this tick may hold items a later read renumbers.
     unsure_from: i64,
     /// By shift, ascending.
@@ -255,6 +258,7 @@ impl BinCache {
             now: Duration::ZERO,
             track: None,
             stamp: None,
+            late: LateSeen::default(),
             unsure_from: i64::MIN,
             levels: Vec::new(),
             tiles: 0,
@@ -303,6 +307,7 @@ impl BinCache {
     pub fn clear(&mut self) {
         self.drop_tiles(|_, _| true);
         self.stamp = None;
+        self.late = LateSeen::default();
     }
 
     /// Tiles kept.
@@ -329,7 +334,7 @@ impl BinCache {
     /// A store read failed; the bins built before it are kept.
     pub fn bins(
         &mut self,
-        reads: &EventReads<'_>,
+        reads: &JoinedReads<'_>,
         clock: ClockKey,
         shift: u32,
         ticks: Range<i64>,
@@ -362,7 +367,7 @@ impl BinCache {
     /// before every tile was built.
     pub(super) fn columns(
         &mut self,
-        reads: &EventReads<'_>,
+        reads: &JoinedReads<'_>,
         clock: ClockKey,
         ticks: Range<i64>,
         ticks_per_px: f64,
@@ -384,7 +389,7 @@ impl BinCache {
 
     /// Makes sure the tiles of level `shift` over `ticks` are kept, built where not, after dropping what the track's
     /// changes made stale; the level's shift, None for empty ticks and when the budget ran out before every tile was.
-    fn ensure(&mut self, reads: &EventReads<'_>, clock: ClockKey, shift: u32, ticks: &Range<i64>) -> Result<Option<u32>, StoreError> {
+    fn ensure(&mut self, reads: &JoinedReads<'_>, clock: ClockKey, shift: u32, ticks: &Range<i64>) -> Result<Option<u32>, StoreError> {
         if ticks.is_empty() {
             return Ok(None);
         }
@@ -433,7 +438,7 @@ impl BinCache {
 
     /// Builds tile `ti` of level `li` into `out`: from the nearest finer level kept, where it holds any of the tile,
     /// the rest from the store.
-    fn build(&mut self, reads: &EventReads<'_>, li: usize, ti: i64, out: &mut Vec<Bin>) -> Result<(), StoreError> {
+    fn build(&mut self, reads: &JoinedReads<'_>, li: usize, ti: i64, out: &mut Vec<Bin>) -> Result<(), StoreError> {
         let shift = self.levels.get(li).map_or(0, |l| l.shift);
         let finer = self
             .levels
@@ -480,7 +485,7 @@ impl BinCache {
     }
 
     /// Builds the bins of level `shift` over ticks `[a, b)` from the store into `out`, counted as a tile built.
-    fn store_tile(&mut self, reads: &EventReads<'_>, shift: u32, ticks: (i128, i128), out: &mut Vec<Bin>) -> Result<(), StoreError> {
+    fn store_tile(&mut self, reads: &JoinedReads<'_>, shift: u32, ticks: (i128, i128), out: &mut Vec<Bin>) -> Result<(), StoreError> {
         let mut stats = BinStats::default();
         let cost = Self::read_store(reads, (shift, self.walk_below), ticks, out, &mut stats)?;
         self.spent = self.spent.saturating_add(cost);
@@ -492,7 +497,7 @@ impl BinCache {
     /// The bins of level `shift` over ticks `[a, b)` from the store, appended to `out`: the items walked where they are
     /// few a bin, else a search per bin. Answers the cost: the items walked, or the bins found at [SEARCH_BIN_COST].
     fn read_store(
-        reads: &EventReads<'_>,
+        reads: &JoinedReads<'_>,
         (shift, walk_below): (u32, u64),
         (a, b): (i128, i128),
         out: &mut Vec<Bin>,
@@ -518,17 +523,20 @@ impl BinCache {
     }
 
     /// Drops the tiles the track's changes since the last look may have changed, and notes what it holds now.
-    fn sync(&mut self, reads: &EventReads<'_>, clock: ClockKey) -> Result<(), StoreError> {
-        let key = (reads.track(), clock);
+    fn sync(&mut self, reads: &JoinedReads<'_>, clock: ClockKey) -> Result<(), StoreError> {
+        let key = (reads.own().track(), clock);
         if self.track != Some(key) {
             self.clear();
             self.track = Some(key);
         }
         let now = Stamp {
-            first: reads.first_ordinal(),
-            end: reads.end_ordinal(),
-            open_first: reads.open_first(),
+            first: reads.own().first_ordinal(),
+            end: reads.own().end_ordinal(),
+            open_first: reads.own().open_first(),
         };
+        if let Some(from) = self.late.changed_tick(reads) {
+            self.drop_tiles(|shift, t| tile_ticks(shift, t.index).1 > i128::from(from));
+        }
         if let Some(was) = self.stamp
             && was != now
         {
@@ -544,7 +552,7 @@ impl BinCache {
         }
         if self.stamp != Some(now) {
             self.unsure_from = match now.open_first.checked_sub(1) {
-                Some(last_sealed) => reads.start(last_sealed)?.unwrap_or(i64::MIN),
+                Some(last_sealed) => reads.own().start(last_sealed)?.unwrap_or(i64::MIN),
                 None => i64::MIN,
             };
             self.stamp = Some(now);
@@ -605,16 +613,16 @@ impl BinCache {
 }
 
 /// The ordinal of the first item starting at or after tick `t`.
-fn bound(reads: &EventReads<'_>, t: i128) -> Result<u64, StoreError> {
+fn bound(reads: &JoinedReads<'_>, t: i128) -> Result<u64, StoreError> {
     match i64::try_from(t) {
         Ok(t) => reads.lower_bound(t),
-        Err(_) if t > 0 => Ok(reads.end_ordinal()),
+        Err(_) if t > 0 => Ok(reads.end()),
         Err(_) => reads.lower_bound(i64::MIN),
     }
 }
 
 /// The bins of level `shift` over items `ordinals`, each item walked, appended to `out`.
-fn walk(reads: &EventReads<'_>, shift: u32, ordinals: Range<u64>, out: &mut Vec<Bin>) -> Result<(), StoreError> {
+fn walk(reads: &JoinedReads<'_>, shift: u32, ordinals: Range<u64>, out: &mut Vec<Bin>) -> Result<(), StoreError> {
     reads.scan(ordinals, false, |batch| {
         let items = batch.starts.iter().zip(batch.ends).zip(batch.flags);
         for (o, ((&start, &end), &flags)) in (batch.first..).zip(items) {
@@ -646,8 +654,8 @@ fn walk(reads: &EventReads<'_>, shift: u32, ordinals: Range<u64>, out: &mut Vec<
 }
 
 /// The bins of level `shift` over items `ordinals`, appended to `out`: each bin's end by a lower bound, its items
-/// summarised by [EventReads::node].
-fn search(reads: &EventReads<'_>, shift: u32, ordinals: Range<u64>, out: &mut Vec<Bin>) -> Result<(), StoreError> {
+/// summarised by [JoinedReads::node].
+fn search(reads: &JoinedReads<'_>, shift: u32, ordinals: Range<u64>, out: &mut Vec<Bin>) -> Result<(), StoreError> {
     let mut o = ordinals.start;
     while o < ordinals.end {
         let start = match reads.start(o)? {

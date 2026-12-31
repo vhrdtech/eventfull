@@ -161,11 +161,11 @@ fn panel(p: &Painter, theme: &Theme, (o, style): (Orientation, OverlayStyle), or
                 explain: true,
                 rows: None,
             };
-            let before = reads.counters();
+            let before = reads.own().counters();
             let drawn = eventfull_view::events::layout(&reads, &input).expect("a lane");
-            let c = cost(Some(reads.counters().since(&before)), None);
+            let c = cost(Some(reads.own().counters().since(&before)), None);
             crate::paint_events(p, body, o, theme, &drawn);
-            let ov = eventfull_view::overlay::events(&reads, &drawn, (&a, run.clock()), on(style), c);
+            let ov = eventfull_view::overlay::events(reads.own(), &drawn, (&a, run.clock()), on(style), c);
             lane(&ov);
             ov
         }
@@ -317,10 +317,10 @@ fn off_draws_nothing_and_reads_nothing() {
     let reads = run.reads().expect("reads");
     let a = axis(run.clock(), (0.0, 120.0), f64::from(BODY_H_PX));
     let lane = eventfull_view::events::EventLane::default();
-    let before = reads.counters();
-    let ov = eventfull_view::overlay::events(&reads, &lane, (&a, run.clock()), OverlaySettings::default(), LaneCost::default());
+    let before = reads.own().counters();
+    let ov = eventfull_view::overlay::events(reads.own(), &lane, (&a, run.clock()), OverlaySettings::default(), LaneCost::default());
     assert_eq!(ov, LaneOverlay::default());
-    assert_eq!(reads.counters(), before);
+    assert_eq!(reads.own().counters(), before);
 }
 
 /// Frame 2's whole run in the layout style on a lane `len` long: its overlay, the lane laid out without a painter.
@@ -347,7 +347,7 @@ fn layout_overlay(o: Orientation, len: f64, across: f64) -> LaneOverlay {
         rows: None,
     };
     let lane = eventfull_view::events::layout(&reads, &input).expect("a lane");
-    eventfull_view::overlay::events(&reads, &lane, (&a, run.clock()), on(OverlayStyle::Layout), LaneCost::default())
+    eventfull_view::overlay::events(reads.own(), &lane, (&a, run.clock()), on(OverlayStyle::Layout), LaneCost::default())
 }
 
 /// In both orientations the hover readout under the lane is that of the box under the pointer: a piece's, a chunk's,

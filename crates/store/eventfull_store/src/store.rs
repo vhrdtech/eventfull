@@ -278,6 +278,8 @@ pub(crate) struct Inner {
     origin_cache: Mutex<crate::origin::OriginCache>,
     /// The times of late items, by run and track ([crate::read::joined])
     pub(crate) late: Mutex<crate::read::joined::LateKept>,
+    /// The thread that reads them for frames
+    pub(crate) late_fills: crate::read::joined::LateFills,
     /// Run records as read or begun: a run id is its record's hash, so one id never names two records
     records: Mutex<BTreeMap<RunId, RunRecordOwned>>,
     /// Backfill runs and the run each is the backfill run of, as read or begun
@@ -647,6 +649,7 @@ impl Inner {
             holds: Mutex::new(marks.lock("store.holds"), Default::default()),
             origin_cache: Mutex::new(marks.lock("store.origin_cache"), Default::default()),
             late: Mutex::new(marks.lock("store.late"), Default::default()),
+            late_fills: crate::read::joined::LateFills::new(marks),
             records: Mutex::new(marks.lock("store.records"), Default::default()),
             backfills: Mutex::new(marks.lock("store.backfills"), Default::default()),
             run_clocks: Mutex::new(marks.lock("store.run_clocks"), Default::default()),
@@ -1648,6 +1651,7 @@ impl Store {
     pub fn close_told(&self) -> Result<crate::ProjectClosed, StoreError> {
         self.stop_watcher();
         self.inner.opens.stop();
+        self.inner.late_fills.stop();
         let unsaved = self.inner.close_unsaved();
         let closed = self.inner.project.inner().close_told()?;
         unsaved.map(|()| closed)
@@ -1669,6 +1673,7 @@ impl Drop for Store {
     fn drop(&mut self) {
         self.stop_watcher();
         self.inner.opens.stop();
+        self.inner.late_fills.stop();
     }
 }
 
@@ -2404,6 +2409,13 @@ impl HeldRelations {
     /// its backfill run.
     pub fn relations(&self, track: TrackId) -> Result<crate::read::Relations<'_>, StoreError> {
         crate::read::Relations::of_chain(&self.run.events, self.backfill.as_ref().map(|b| &b.events), track)
+    }
+}
+
+impl HeldRun {
+    /// The run it reads.
+    pub fn run_id(&self) -> RunId {
+        self.run
     }
 }
 

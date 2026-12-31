@@ -7,7 +7,7 @@ use std::time::Duration;
 use egui::{Rect, Shape, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
-use eventfull_core::TrackId;
+use eventfull_core::{ItemRef, TrackId};
 use eventfull_samples::SampleError;
 use eventfull_samples::store::{CHUNK, LiveSeries, SampleStore, StateRun};
 use eventfull_store::{LaneTrack, SeriesChain};
@@ -1440,7 +1440,10 @@ fn a_click_on_a_packet_row_selects_it() {
     let row = lane.rows.iter().find(|r| r.shown && !r.error).expect("a row");
     let (at, ordinal) = (egui::pos2(rect.center().x, rect.min.y + row.line as f32), row.ordinal);
     drag(&mut h, at, egui::Vec2::ZERO, egui::PointerButton::Primary);
-    assert_eq!(h.state().timeline.as_ref().expect("timeline").selected(), Some((LaneTrack::of(frames), ordinal)));
+    assert_eq!(
+        h.state().timeline.as_ref().expect("timeline").selected(),
+        Some((LaneTrack::of(frames), ItemRef { run: h.state().sample.run, track: frames, ordinal }))
+    );
     until(&mut h, "the card", |s| {
         s.timeline
             .as_ref()
@@ -1460,11 +1463,8 @@ fn a_warm_pan_over_packet_rows_allocates_nothing() {
         panic!("frames as packets")
     };
     let ordinal = lane.rows.first().map(|r| r.ordinal).expect("a row");
-    h.state_mut()
-        .timeline
-        .as_mut()
-        .expect("timeline")
-        .set_selected(Some((LaneTrack::of(frames), ordinal)));
+    let item = ItemRef { run: h.state().sample.run, track: frames, ordinal };
+    h.state_mut().timeline.as_mut().expect("timeline").set_selected(Some((LaneTrack::of(frames), item)));
     let pan = |h: &mut Harness<'_, State>, px: f64| {
         h.state_mut().view.pan_px(px, eventfull_view::Viewport::new(600.0).expect("viewport")).expect("pan");
         settle(h, 8);

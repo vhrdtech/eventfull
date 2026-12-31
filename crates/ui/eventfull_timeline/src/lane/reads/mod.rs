@@ -31,12 +31,13 @@ use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{
-    Apart, ChainReader, Change, ClockNames, Damage, DamagedChunk, Described, EventReads, EventSummary, GridIndex, HeldRun, Hole, HoleWhy,
-    LaneTrack, LayerPlace, Missed, Missing, OpenedRun, ProjectPieces, REFIT_TICKS_MAX, RouteRefused, RunReader, SeriesMerge, Store,
-    StoreError, StoreSnapshot, StretchKind, Timeline, TimelineTrack, TrackBytes, TrackFacts, TrackShape, TrackState, Tracks,
+    Apart, ChainReader, Change, ClockNames, Damage, DamagedChunk, Described, EventSummary, GridIndex, HeldRun, Hole, HoleWhy, JoinedReads,
+    LaneTrack, LateRead, LayerPlace, Missed, Missing, OpenedRun, ProjectPieces, REFIT_TICKS_MAX, RouteRefused, RunReader, SeriesMerge,
+    Store, StoreError, StoreSnapshot, StretchKind, Timeline, TimelineTrack, TrackBytes, TrackFacts, TrackShape, TrackState, Tracks,
 };
 use eventfull_time::{Clock, ClockKey, ClockMap, Refit, Tick, TickSpan};
 use eventfull_view::LaneMap;
+use eventfull_view::LateLeft;
 use eventfull_view::decode::{Decoders, RunAt, TrackDecoder};
 use eventfull_view::events::{EventLaneError, EventLayer, EventLayers};
 use eventfull_view::frames::FramesError;
@@ -228,7 +229,7 @@ fn layer_reach(layer: &EventLayer<'_>) -> Option<LayerReach> {
 /// not show the whole run.
 fn run_end(layer: &EventLayer<'_>) -> Option<i64> {
     let reads = layer.reads().run_reads();
-    if reads.first_ordinal().is_some_and(|first| layer.own.start > first) || layer.own.end < reads.end_ordinal() {
+    if reads.first().is_some_and(|first| layer.own.start > first) || layer.own.end < reads.end() {
         return None;
     }
     let (first_start, last_start) = reads.extent()?;
@@ -431,6 +432,17 @@ impl Runs {
                     });
                 }
             }
+            // late items that don't read, over the ticks they start in
+            for (run, d) in layer.reads().run_reads().late().map_or(&[][..], |l| l.damaged()) {
+                let Some(d) = st.place.as_ref().map_or(Some(*d), |p| p.damaged(*d)) else {
+                    continue;
+                };
+                let (from, end) = (d.first_tick.max(st.from), d.last_tick.saturating_add(1).min(to));
+                let Some(span) = TickSpan::new(Tick(from), Tick(end)).filter(|s| !s.is_instant()) else {
+                    continue;
+                };
+                holes.push(Hole { layer: st.run, run: *run, span, why: HoleWhy::Damaged(d.damage) });
+            }
         }
         holes.sort_by_key(|h| h.span.start());
         holes
@@ -550,6 +562,17 @@ impl Runs {
             Change::Covered { .. } => false,
         })
     }
+}
+
+/// The layers of `layers` but those of `live` whose late items are still being read.
+fn filling(layers: &[EventLayer<'_>], live: &[usize]) -> Vec<usize> {
+    let is_read = |l: &EventLayer<'_>| l.reads().run_reads().late().is_none_or(|l| l.unread() == 0 && !l.is_away());
+    layers
+        .iter()
+        .enumerate()
+        .filter(|(k, l)| !live.contains(k) && !is_read(l))
+        .map(|(k, _)| k)
+        .collect()
 }
 
 /// The gaps among `holes`, in order of start, joined where they meet.
@@ -795,6 +818,8 @@ pub(crate) struct Readers<'r> {
     snapshot: Option<StoreSnapshot>,
     /// What the store says of each track for its light, taken on first use (TL-243).
     lights: BTreeMap<LaneTrack, StoreFacts>,
+    /// What the view shows, on its clock: late items there are read first (TL-388).
+    in_view: Option<(ClockKey, TickSpan)>,
 }
 
 /// A state track's layers with what cuts its states.
@@ -815,7 +840,9 @@ struct TrackLayers<'r> {
     full: Vec<u64>,
     /// The pin its layers of runs being written are held to; None when they were taken since.
     pinned: Option<u64>,
-    /// A change came since the layers of runs being written were taken.
+    /// The layers of closed runs whose late items are still being read, by index.
+    filling: Vec<usize>,
+    /// A change came since the layers of runs being written, and those filling, were taken.
     stale: bool,
     /// The track's holes as its layers show them, in order of start: those known as the epoch began and the damaged
     /// chunks the layers read around (TL-232).
@@ -840,7 +867,31 @@ impl<'r> Readers<'r> {
             chosen_from: None,
             snapshot: None,
             lights: BTreeMap::new(),
+            in_view: None,
         }
+    }
+
+    /// Has the late items in `span` of the clock `view` read before the others.
+    pub(crate) fn look_at(&mut self, view: ClockKey, span: Option<TickSpan>) {
+        self.in_view = span.map(|s| (view, s));
+    }
+
+    /// The reads of `facts`' events track in run `run` with its late items: what the run being written holds now, or the
+    /// closed one the epoch opened. Late items still being read are taken in at a later change.
+    fn joined(&mut self, store: &Store, facts: &TrackFacts, run: RunId) -> Result<JoinedReads<'r>, LaneError> {
+        let own = if self.runs.live.contains(&run) {
+            let snap = match &mut self.snapshot {
+                Some(s) => s,
+                None => self.snapshot.insert(store.snapshot()?),
+            };
+            let t = snap.runs.get(&run).and_then(|r| r.tracks.get(&facts.id)).ok_or(LaneError::NotReadable)?;
+            t.reads(Arc::clone(store.cache()))?
+        } else {
+            self.run(run)?.chain_of(facts.id).event_reads(facts.id)?
+        };
+        let every = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).expect("the whole tick line is ordered");
+        let first = self.in_view.filter(|(clock, _)| *clock == facts.clock).map_or(every, |(_, s)| s);
+        Ok(JoinedReads::new(run, own, store.late(run, facts.id, LateRead::Frame(first))?))
     }
 
     /// As [Self::new], the runs being written `followed` read on where [Self::take_followed] left them.
@@ -883,6 +934,8 @@ impl<'r> Readers<'r> {
             p.edge = store.covered(facts.run, p.reads.clock);
         }
         f.unsaved = unsaved;
+        let layers = self.events.get(&lane).map(|t| t.layers.as_slice()).unwrap_or_default();
+        f.late = EventLayers::Many(layers).late().filter_map(|l| LateLeft::of(l)).min_by_key(|l| l.is_passing());
         f
     }
 
@@ -920,7 +973,7 @@ impl<'r> Readers<'r> {
     pub(crate) fn changed(&mut self, store: &Store) {
         self.snapshot = None;
         for t in self.events.values_mut() {
-            t.stale |= !t.live.is_empty();
+            t.stale |= !t.live.is_empty() || !t.filling.is_empty();
         }
         let mut gone = Vec::new();
         let mut stale = Vec::new();
@@ -1069,24 +1122,14 @@ impl<'r> Readers<'r> {
         let stretches = if stretches.is_empty() { &alone[..] } else { stretches };
         let fresh = match self.events.get(&facts.lane()) {
             Some(t) if !t.stale => None,
-            Some(t) => Some(t.live.clone()),
+            Some(t) => Some(t.live.iter().chain(&t.filling).copied().collect::<Vec<usize>>()),
             None => Some((0..stretches.len()).collect()),
         };
         if let Some(slots) = fresh {
             let mut made = Vec::with_capacity(slots.len());
             for &k in &slots {
                 let st = stretches.get(k).ok_or(LaneError::NotReadable)?;
-                let reads = if runs.live.contains(&st.run) {
-                    let snap = match &mut self.snapshot {
-                        Some(s) => s,
-                        None => self.snapshot.insert(store.snapshot()?),
-                    };
-                    let t = snap.runs.get(&st.run).and_then(|r| r.tracks.get(&facts.id)).ok_or(LaneError::NotReadable)?;
-                    t.reads(Arc::clone(store.cache()))?
-                } else {
-                    let run = self.run(st.run)?;
-                    run.chain_of(facts.id).event_reads(facts.id)?
-                };
+                let reads = self.joined(store, facts, st.run)?;
                 made.push((k, EventLayer::placed(reads, st.place.clone(), st.from, runs.held_to(st, facts.clock))?));
             }
             match self.events.entry(facts.lane()) {
@@ -1102,17 +1145,20 @@ impl<'r> Readers<'r> {
                     }
                     t.stale = false;
                     t.pinned = None;
+                    t.filling = filling(&t.layers, &t.live);
                     t.holes = runs.layer_holes(stretches, &t.layers, facts);
                     t.unknown = unknown(&t.holes);
                 }
                 Entry::Vacant(v) => {
-                    let live = stretches.iter().enumerate().filter(|(_, s)| runs.live.contains(&s.run)).map(|(k, _)| k).collect();
+                    let live: Vec<usize> =
+                        stretches.iter().enumerate().filter(|(_, s)| runs.live.contains(&s.run)).map(|(k, _)| k).collect();
                     let layers: Vec<EventLayer<'r>> = made.into_iter().map(|(_, l)| l).collect();
                     let holes = runs.layer_holes(stretches, &layers, facts);
                     v.insert(TrackLayers {
                         full: layers.iter().map(|l| l.own.end).collect(),
                         unknown: unknown(&holes),
                         holes,
+                        filling: filling(&layers, &live),
                         layers,
                         live,
                         stale: false,
@@ -1142,18 +1188,8 @@ impl<'r> Readers<'r> {
 
     /// The reads of `facts`' events track in run `run` alone, not merged with its other layers: a hidden layer
     /// peeked from the sources opener (TRK-23). `run` must be open: a pin the epoch's [Runs] did not open fails.
-    pub(crate) fn pinned_reads(&mut self, store: &Store, facts: &TrackFacts, run: RunId) -> Result<EventReads<'r>, LaneError> {
-        if self.runs.live.contains(&run) {
-            let snap = match &mut self.snapshot {
-                Some(s) => s,
-                None => self.snapshot.insert(store.snapshot()?),
-            };
-            let t = snap.runs.get(&run).and_then(|r| r.tracks.get(&facts.id)).ok_or(LaneError::NotReadable)?;
-            Ok(t.reads(Arc::clone(store.cache()))?)
-        } else {
-            let held = self.run(run)?;
-            Ok(held.chain_of(facts.id).event_reads(facts.id)?)
-        }
+    pub(crate) fn pinned_reads(&mut self, store: &Store, facts: &TrackFacts, run: RunId) -> Result<JoinedReads<'r>, LaneError> {
+        self.joined(store, facts, run)
     }
 
     /// The layers of events lane `lane` as the last [Self::reads] of it left them; None before one.

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use eventfull_core::{RunId, TrackId};
+use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_store::{LaneTrack, Store, StoreError, TrackFacts, TrackShape, Tracks};
 use eventfull_time::{Clock, ClockKey, ClockMap, Tick};
 use eventfull_view::decode::{Decoders, ItemLooks, LaneDecoder, LayerDecoders};
@@ -184,7 +184,7 @@ pub(crate) struct LaneFrame<'a> {
     /// What decodes the items of event lanes.
     pub decoders: &'a DecodersRef,
     /// The selected item: its packet row is outlined.
-    pub selected: Option<(LaneTrack, u64)>,
+    pub selected: Option<(LaneTrack, ItemRef)>,
     /// The most points a frame of the last few moved a time on screen; 0 at rest (TL-197).
     pub moved_px: f64,
     /// A lane shown as its hidden layer of one run, by host (TRK-23).
@@ -702,7 +702,10 @@ fn lay_out_packets(
         scale: ask.scale,
         rows,
         width: c.width,
-        selected: c.frame.selected.filter(|(t, _)| *t == facts.lane()).map(|(_, o)| o),
+        selected: match c.frame.selected.filter(|(t, _)| *t == facts.lane()) {
+            Some((_, i)) => EventLayers::Many(reads).ordinal_of(i.run, i.ordinal)?,
+            None => None,
+        },
     };
     let caches = bins.entry(facts.lane()).or_default().caches(runs, *budget);
     let laid = eventfull_view::packets::layout_layers_into(reads, &input, &*decoders, caches, lane);

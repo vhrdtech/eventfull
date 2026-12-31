@@ -12,14 +12,15 @@
 //! its own marks overlap ([super::EventLane::overlaps]), so a track without overlaps costs nothing more.
 //!
 //! Items of a track being written may be renumbered from its first open item on: the index keeps what it had at the
-//! last sealed item and walks the open ones again from there. Another track, other layers or dropped first items
-//! empty it.
+//! last sealed item and walks the open ones again from there. Where items came late (TL-388) it keeps where it stood every
+//! [MARK_ITEMS] items too, and walks again from the last such place before the first item a new one moved. Another track,
+//! other layers or dropped first items empty it.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::ops::Range;
 
-use eventfull_store::StoreError;
+use eventfull_store::{LateSeen, StoreError};
 
 use super::EventLayers;
 
@@ -35,6 +36,8 @@ pub const ROWS_MAX: u16 = 4096;
 pub const KEY_BYTES_MAX: usize = 256;
 /// Items of one block of the row table, whose least and greatest row are kept.
 const BLOCK: u64 = 64;
+/// Items between the places an index on a track with late items can walk again from.
+const MARK_ITEMS: u64 = 1 << 16;
 /// Items of one super block.
 const SUPER: u64 = BLOCK * 64;
 
@@ -65,6 +68,10 @@ pub struct RowIndex {
     walk: Walk,
     /// The walk at the last sealed item walked.
     sealed: Option<Walk>,
+    /// The walk every [MARK_ITEMS] items, in order, on a track with late items.
+    marks: Vec<Walk>,
+    /// The late items walked, by layer.
+    late: Vec<LateSeen>,
     /// Each walked item's row, from `base`; empty while every row is 0.
     rows: Vec<u16>,
     /// The least and the greatest row of each [BLOCK] of `rows`.
@@ -98,6 +105,8 @@ impl Default for RowIndex {
             base: None,
             walk: Walk::default(),
             sealed: None,
+            marks: Vec::new(),
+            late: Vec::new(),
             rows: Vec::new(),
             blocks: Vec::new(),
             supers: Vec::new(),
@@ -193,7 +202,12 @@ impl RowIndex {
         }
         self.base = Some(first);
         let end = layers.end_ordinal();
-        let sealed_end = sealed_end(layers);
+        let moved = self.late_from(layers)?;
+        if let Some(from) = moved {
+            self.back_to(from);
+        }
+        let has_late = !self.late.is_empty();
+        let sealed_end = sealed_end(layers)?;
         // items past the last sealed one may be renumbered: walked again from there
         if self.past_sealed || self.walk.next > end {
             self.rewind();
@@ -214,11 +228,14 @@ impl RowIndex {
             }
             let from = self.walk.next.max(r.start);
             let to = r.end.min(from.saturating_add(left));
-            for item in part.reads.iter_times(part.run(from)..part.run(to)) {
+            for item in part.reads.iter_times(part.run(from)..part.run(to))? {
                 let (run_ordinal, t) = item?;
                 let o = part.lane(run_ordinal);
                 if o == sealed_end {
                     self.sealed = Some(self.walk.clone());
+                }
+                if has_late && o <= sealed_end && self.marks.last().is_none_or(|m| o >= m.next + MARK_ITEMS) {
+                    self.marks.push(self.walk.clone());
                 }
                 let row = match (t, key) {
                     // an item its layer's route places nowhere shows nowhere: row 0 keeps the walk going
@@ -353,6 +370,37 @@ impl RowIndex {
     /// The index in `rows` of the lane's ordinal `o`.
     fn at(&self, o: u64) -> Option<usize> {
         usize::try_from(o.checked_sub(self.base?)?).ok()
+    }
+
+    /// The lane's first ordinal whose item may be another one since the last walk because items came late; None where no
+    /// layer has any, and where none came.
+    fn late_from(&mut self, layers: EventLayers<'_, '_>) -> Result<Option<u64>, StoreError> {
+        if self.late.is_empty() && layers.late().next().is_none() {
+            return Ok(None);
+        }
+        let mut from: Option<u64> = None;
+        for p in layers.parts() {
+            if self.late.len() <= p.index {
+                self.late.resize(p.index + 1, LateSeen::default());
+            }
+            let Some(seen) = self.late.get_mut(p.index) else { continue };
+            if let Some(at) = seen.changed_place(p.reads.run_reads())? {
+                let at = p.lane(at.clamp(p.own.start, p.own.end));
+                from = Some(from.map_or(at, |f| f.min(at)));
+            }
+        }
+        Ok(from)
+    }
+
+    /// The walk back before the lane's ordinal `o`, where it went past it.
+    fn back_to(&mut self, o: u64) {
+        if self.sealed.as_ref().is_some_and(|s| s.next > o) {
+            self.marks.retain(|m| m.next <= o);
+            self.sealed = self.marks.last().cloned();
+        }
+        if self.walk.next > o {
+            self.rewind();
+        }
     }
 
     /// The walk back at the last sealed item, the rows after it let go.
@@ -504,14 +552,19 @@ fn cut(s: &mut String, max: usize) {
     }
 }
 
-/// The lane's ordinal of the first open item of `layers`: the items before it never change.
-fn sealed_end(layers: EventLayers<'_, '_>) -> u64 {
+/// The lane's ordinal past the last item of `layers` that keeps its number: the items before it change only where one comes
+/// late.
+///
+/// # Errors
+///
+/// The store failed a read.
+fn sealed_end(layers: EventLayers<'_, '_>) -> Result<u64, StoreError> {
     let mut end = layers.end_ordinal();
     for p in layers.parts() {
-        let open = p.reads.open_first().clamp(p.own.start, p.own.end);
+        let open = p.reads.settled_end()?.clamp(p.own.start, p.own.end);
         if open < p.own.end {
             end = end.min(p.lane(open));
         }
     }
-    end
+    Ok(end)
 }

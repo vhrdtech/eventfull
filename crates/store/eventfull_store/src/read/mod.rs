@@ -109,7 +109,8 @@ pub use grid::{GridBlocks, GridCells, GridIndex, GridNode, GridShape, GridStretc
 pub use group_sums::{GROUP_SUMS_BYTES_MAX, GroupSumsStats};
 pub use held::{Held, Numbered};
 pub use joined::{
-    JoinedItems, JoinedReads, JoinedRun, JoinedSegments, JoinedTimes, LATE_INDEX_BYTES_DEFAULT, LATE_ITEMS_MAX, Late, LateRead,
+    JoinedItems, JoinedReads, JoinedRun, JoinedSegments, JoinedTimes, LATE_INDEX_BYTES_DEFAULT, LATE_ITEMS_FRAME_MAX, LATE_ITEMS_MAX, Late,
+    LateRead, LateSeen,
 };
 pub use keyed::{KeyAt, KeyValue, KeysAt};
 pub use layout_report::{

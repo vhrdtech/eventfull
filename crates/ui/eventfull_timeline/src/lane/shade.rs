@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use eventfull_store::Store;
 use eventfull_time::{Clock, ClockMap};
-use eventfull_view::events::RowIndex;
-use eventfull_view::filter::{FilterRefused, FilterState, LaneFilter, LaneParts, Shading};
+use eventfull_view::events::{EventLayers, RowIndex};
+use eventfull_view::filter::{FilterRefused, FilterState, FilteredItems, LATE_ITEMS_A_FRAME, LaneFilter, LaneParts, LateVerdicts, Shading};
 use eventfull_view::icons::IconSource;
 use eventfull_view::{LaneMap, TimeAxis};
 
@@ -20,6 +20,10 @@ pub(crate) struct Filtered {
     filter: LaneFilter,
     /// What the lane shows, by run.
     parts: LaneParts,
+    /// What the filter says of its late items (TL-388).
+    late: LateVerdicts,
+    /// Whether it looked at all of those.
+    is_late_done: bool,
     /// The lane's clock of the track.
     clock: Option<Clock>,
     /// What became of the filter.
@@ -51,6 +55,8 @@ impl Filtered {
         let mut out = Self {
             filter,
             parts: LaneParts::None,
+            late: LateVerdicts::default(),
+            is_late_done: true,
             clock: None,
             state: FilterState::Refused(FilterRefused::Unread),
             body: Shading::default(),
@@ -87,7 +93,41 @@ impl Filtered {
         {
             self.clock = described.clocks.values().find(|k| k.key() == facts.clock).cloned();
         }
-        self.state = self.parts.state(&self.filter);
+        self.look();
+    }
+
+    /// Looks at some more of the late items, and counts.
+    fn look(&mut self) {
+        self.is_late_done = self.late.advance(&self.parts, &self.filter, LATE_ITEMS_A_FRAME);
+        self.state = self.parts.state(&self.filter, &self.late);
+    }
+
+    /// Looks at some more of the late items where some are left; whether there are more yet: the next frame goes on.
+    pub(crate) fn go_on(&mut self) -> bool {
+        if !self.is_late_done && self.taken().is_ok() {
+            self.look();
+        }
+        !self.is_late_done
+    }
+
+    /// Whether late items are left to look at.
+    pub(crate) fn is_looking(&self) -> bool {
+        !self.is_late_done
+    }
+
+    /// Whether the lane shows items.
+    pub(crate) fn is_of_items(&self) -> bool {
+        matches!(self.parts, LaneParts::Items(_))
+    }
+
+    /// The filter over the items of `layers`, those the lane was laid out from.
+    pub(crate) fn items<'a, 'r>(&'a self, layers: EventLayers<'a, 'r>) -> FilteredItems<'a, 'r> {
+        FilteredItems {
+            layers,
+            parts: &self.parts,
+            filter: &self.filter,
+            late: &self.late,
+        }
     }
 
     /// The lane's parts and the filter, where the lane takes it.
@@ -98,16 +138,16 @@ impl Filtered {
         }
     }
 
-    /// Reads the verdicts of `body`, drawn on `on`, into `out`.
-    pub(crate) fn shade(&self, body: &LaneBody, on: ShadeOn<'_>, out: &mut Shading) {
+    /// Reads the verdicts of `body`, drawn on `on` from `layers`, into `out`.
+    pub(crate) fn shade(&self, body: &LaneBody, layers: EventLayers<'_, '_>, on: ShadeOn<'_>, out: &mut Shading) {
         let Ok(by) = self.taken() else {
             *out = Shading::default();
             return;
         };
         match body {
-            LaneBody::Events(lane) => out.events(by, lane, on.rows),
-            LaneBody::Packets(lane) => out.packets(by, lane),
-            LaneBody::Icons(lane) if !matches!(lane.track.source, IconSource::Series { .. }) => out.icons(by, lane),
+            LaneBody::Events(lane) => out.events(self.items(layers), lane, on.rows),
+            LaneBody::Packets(lane) => out.packets(self.items(layers), lane),
+            LaneBody::Icons(lane) if !matches!(lane.track.source, IconSource::Series { .. }) => out.icons(self.items(layers), lane),
             LaneBody::Icons(_) | LaneBody::Series(_) | LaneBody::Heatmap(_) | LaneBody::Pictures(_) => {
                 let Some(clock) = &self.clock else {
                     *out = Shading::default();

@@ -26,6 +26,7 @@ mod head_extras;
 mod head_facts;
 mod heads;
 mod hidden;
+mod highlight;
 mod hover;
 mod hovered;
 mod info;
@@ -302,6 +303,8 @@ pub struct Timeline {
     /// The card under the pointer (TL-182).
     popup: hover::HoverPopup,
     things: thing::ThingPopup,
+    /// The items another view marked, as the lanes number them.
+    highlights: highlight::Highlights,
     /// The cards pinned (TL-352).
     pinned: pinned::Pinned,
     /// How long an item alone must be drawn for the pointer to pick it alone, in points, as the layout said this frame
@@ -347,7 +350,7 @@ pub struct Timeline {
     /// A chip's value, kept for its room.
     readout: String,
     /// The selected item: its packet row grows its card.
-    selected: Option<(LaneTrack, u64)>,
+    selected: Option<(LaneTrack, ItemRef)>,
     /// What a plain drag on the lanes does (IX-2).
     lane_drag: LaneDrag,
     /// The shape tools, the selection menu's host entries and a play of the selection (TL-207).
@@ -462,6 +465,7 @@ impl Timeline {
             kept: Kept::default(),
             popup: hover::HoverPopup::default(),
             things: thing::ThingPopup::default(),
+            highlights: highlight::Highlights::default(),
             pinned: pinned::Pinned::default(),
             pick_min_px: f64::from(eventfull_view::events::PICK_MIN_PX_DEFAULT),
             torch_px: f64::from(crate::theme::Sizes::DEFAULT.torch_px),
@@ -934,8 +938,8 @@ impl Timeline {
         self.request.decoders = DecodersRef(decoders);
     }
 
-    /// The selected item, its track and ordinal: its packet row is outlined and grows its card (E14).
-    pub fn selected(&self) -> Option<(LaneTrack, u64)> {
+    /// The selected item and its lane: its packet row is outlined and grows its card (E14).
+    pub fn selected(&self) -> Option<(LaneTrack, ItemRef)> {
         self.selected
     }
 
@@ -966,8 +970,8 @@ impl Timeline {
         self.scroll_by += points;
     }
 
-    /// Selects item `ordinal` of `track`, or nothing, from the next frame on; a click on a packet row does the same.
-    pub fn set_selected(&mut self, selected: Option<(LaneTrack, u64)>) {
+    /// Selects an item on its lane, or nothing, from the next frame on; a click on a packet row does the same.
+    pub fn set_selected(&mut self, selected: Option<(LaneTrack, ItemRef)>) {
         self.selected = selected;
     }
 
@@ -1294,6 +1298,7 @@ impl Timeline {
             ui.ctx().request_repaint();
         }
         self.request.pixels_per_point = ui.ctx().pixels_per_point();
+        self.number_highlight(view.highlight());
         self.ask((&a, &axis), (view, frame.run, layout), (theme, dt), pointer.as_ref());
         if !self.still {
             // what a new list holds may move the next frame: a lane's size by its kind, the mark under the pointer
@@ -1384,7 +1389,7 @@ impl Timeline {
             cursor: cursor.filter(|_| view.transport().playing().is_none()),
             calm: &self.calm,
             pace,
-            highlight: view.highlight().cloned(),
+            highlights: &self.highlights.lanes,
             expected: &self.expected,
             pictures: &mut self.pictures,
             tiling: pictures::Tiling {
@@ -1847,8 +1852,7 @@ impl Timeline {
         c.refresh(&self.store, view, &self.shown.tracks);
         let asked = self.editing.as_mut().is_some_and(|e| core::mem::take(&mut e.compose_asked));
         if c.take_compose_asked() || asked {
-            let hovered =
-                hovered_item(&self.shown, &self.request).map(|(lane, run, i)| ItemRef { run, track: lane.track, ordinal: i.ordinal });
+            let hovered = hovered_item(&self.shown, &self.request).map(|(item, _)| item);
             c.compose(view, hovered);
         }
         c.take_spans(view, &self.shown.tracks, &self.shown.spans);
@@ -1890,7 +1894,11 @@ impl Timeline {
         let Some(items) = lane.at(along).filter(|o| o.end - o.start == 1) else {
             return;
         };
-        let item = (track, items.start);
+        let by = (&self.request, &*self.shown.tracks);
+        let Some(item) = self.list_layout.named(&self.store, by, (track, &items)).pop() else {
+            return;
+        };
+        let item = (track, item);
         self.selected = (self.selected != Some(item)).then_some(item);
     }
 
@@ -2451,8 +2459,8 @@ struct Content<'a, 'p> {
     calm: &'a calm::Calm<LaneTrack>,
     /// What a host's lane takes to calm its own.
     pace: calm::Pace,
-    /// The items another view marked (AX-2): their track's lane outlines their marks.
-    highlight: Option<Highlight>,
+    /// The items another view marked (AX-2) by lane, as the lane numbers them: it outlines their marks.
+    highlights: &'a BTreeMap<LaneTrack, Highlight>,
     /// The lanes the host expects before their tracks are in the store (TL-171).
     expected: &'a expected::Expected,
     /// The picture lanes, tiled as they are drawn (TL-38).
@@ -2596,13 +2604,14 @@ fn pointed_values<'a>(shown: &'a DrawList, request: &Request) -> Option<(LaneTra
     Some((track, v.tick, lane.list(v.texts)))
 }
 
-/// The item under the pointer as the layout read it, of a group the one at the pointer: its track, its run and its
-/// times; none while the read answers for another mark than the pointer is on.
-fn hovered_item<'a>(shown: &'a DrawList, request: &Request) -> Option<(LaneTrack, eventfull_core::RunId, &'a ItemTimes)> {
+/// The item under the pointer as the layout read it, of a group the one at the pointer, and its times; none while the read
+/// answers for another mark than the pointer is on.
+fn hovered_item<'a>(shown: &'a DrawList, request: &Request) -> Option<(ItemRef, &'a ItemTimes)> {
     let h = &shown.hovered;
     let ask = h.read_for(request.hover.as_ref())?;
-    let item = h.items.iter().find(|i| i.ordinal == h.near).or(h.items.first())?;
-    Some((ask.track, shown.tracks.get(ask.track)?.run, item))
+    let times = h.items.iter().find(|i| i.ordinal == h.near).or(h.items.first())?;
+    let (run, ordinal) = h.item?;
+    Some((ItemRef { run, track: ask.track.track, ordinal }, times))
 }
 
 impl LaneContent for Content<'_, '_> {
@@ -2802,10 +2811,7 @@ impl Content<'_, '_> {
             LaneBody::Empty => return,
         };
         let clip = rect.intersect(painter.clip_rect());
-        let highlight = self
-            .highlight
-            .as_ref()
-            .filter(|h| h.track == track.track && self.list.tracks.get(track).is_some_and(|f| f.run == h.run));
+        let highlight = self.highlights.get(&track);
         let mut surface = Surface {
             track,
             rect,

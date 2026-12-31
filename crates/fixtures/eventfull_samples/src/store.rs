@@ -375,6 +375,8 @@ pub(crate) struct Extras {
     pub(crate) kinds: bool,
     /// The store marks none of its work.
     pub(crate) unmarked: bool,
+    /// The store has no room to sort late items in.
+    pub(crate) no_late_room: bool,
 }
 
 impl Extras {
@@ -383,6 +385,9 @@ impl Extras {
         let mut options = StoreOptions::deterministic();
         if self.unmarked {
             options.project.marks = Marks::Off;
+        }
+        if self.no_late_room {
+            options.late_index_bytes_max = 0;
         }
         options
     }
@@ -612,6 +617,15 @@ impl SampleStore {
         Self::build(seed, Extras { bursts: true, ..Extras::default() }, None)
     }
 
+    /// [Self::new] in a store without room to sort late items in: a lane of a track with some says that it leaves them out.
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder or the store refused.
+    pub fn without_late_room(seed: u64) -> Result<Self, SampleError> {
+        Self::build(seed, Extras { no_late_room: true, ..Extras::default() }, None)
+    }
+
     /// [Self::with_video] in a folder in `scratch`, deleted with the store.
     ///
     /// # Errors
@@ -830,12 +844,28 @@ impl SampleStore {
     ///
     /// The store refused.
     pub fn live(&self, label: &str) -> Result<LiveSample, SampleError> {
+        self.live_of(label, None)
+    }
+
+    /// [Self::live] with items of [frame_type], CAN frames as typed packets.
+    ///
+    /// # Errors
+    ///
+    /// The store refused.
+    pub fn live_packets(&self, label: &str) -> Result<LiveSample, SampleError> {
+        self.live_of(label, Some(frame_type()))
+    }
+
+    fn live_of(&self, label: &str, ty: Option<ww_tape::TypeRefOwned>) -> Result<LiveSample, SampleError> {
         let clock = ns_clock()?;
         let mut r = record();
         r.producer.git_sha = label.to_owned();
         let mut writer = self.store.begin_run(&r, eventfull_store::RunOptions::deterministic())?;
         let number = writer.add_clock(&clock)?;
-        let d = def(label, number);
+        let mut d = def(label, number);
+        if let ww_tape::ItemsOwned::WireWeaver { item, .. } = &mut d.items {
+            *item = ty;
+        }
         let events = writer.add_events_track(&d)?;
         Ok(LiveSample { events, writer, clock, track: track_def_id(&d), next: 0 })
     }
@@ -1572,7 +1602,7 @@ impl LiveSample {
         Ok(())
     }
 
-    /// Pushes an item at `at`, no earlier than the last one.
+    /// Pushes an item at `at`; the next ones of [Self::push] go on from there.
     ///
     /// # Errors
     ///
@@ -1580,6 +1610,17 @@ impl LiveSample {
     pub fn push_at(&mut self, at: Tick) -> Result<(), SampleError> {
         self.events.push(at, at, 0, b"live")?;
         self.next = at.0.saturating_add(1);
+        Ok(())
+    }
+
+    /// Pushes `item` where it says, before the last one too: past the reorder window it is a late item.
+    ///
+    /// # Errors
+    ///
+    /// The store refused.
+    pub fn push_item(&mut self, item: &crate::Item) -> Result<(), SampleError> {
+        self.events.push(item.start, item.end, item.flags, &item.payload)?;
+        self.next = self.next.max(item.start.0.saturating_add(1));
         Ok(())
     }
 

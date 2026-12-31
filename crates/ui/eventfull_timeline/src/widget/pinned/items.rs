@@ -56,6 +56,12 @@ impl ItemList {
         Self { ordinals, pages: BTreeMap::new(), open_at: Some(near), wide: 0.0 }
     }
 
+    /// Takes `ordinals` for its items, whose numbers moved: they are read again.
+    pub(super) fn number_again(&mut self, ordinals: Range<u64>) {
+        self.ordinals = ordinals;
+        self.pages.clear();
+    }
+
     fn count(&self) -> u64 {
         self.ordinals.end.saturating_sub(self.ordinals.start)
     }

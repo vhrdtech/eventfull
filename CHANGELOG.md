@@ -16,6 +16,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `Store::read_joined` and `Store::late`: an events track of a run read with its late items in place (CORE-278).
 - `StoreOptions::late_index_bytes_max`: most memory for the times of late items, 256 MiB by default; literals set it (CORE-278).
+- `LaneState::LateLeft` and a lane's light say which late items are not shown and why; matches add it (TL-388).
 - `Timeline::set_filter` dims what does not match in a lane of any kind; the layout stays (TL-387).
 - `eventfull_view::filter`: which items or stretches of a lane match a filter, judged in pieces on a worker (TL-387).
 - `eventfull_matches`: those results without the view, for a judge of its own; no_std (TL-387).
@@ -34,6 +35,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** event and packet lanes, icons and `TrackValues` of `eventfull_view` read `JoinedReads`; `JoinedReads::alone` wraps a run (TL-388).
+- **Breaking:** `Timeline::selected` and `set_selected` name the item by an `ItemRef`, its run with it (TL-388).
+- **Breaking:** `ItemPart::late`, `StoreFacts::late` and `HeadState::LateLeft` are new; literals and matches add them (TL-388).
 - A button that is on is turned round: its ink becomes the ground, in both themes (TL-321).
 - vhrd_egui moved to d517665e: an app pins the same; `SegmentLook` has `on` and `ink_on`, charts draw axes as arrows (TL-321).
 - **Breaking:** `Surface::filter` holds a lane's shading: a painter draws by it, a literal sets it to `None` (TL-387).
@@ -44,6 +48,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Grants` is no longer `Copy`, as it holds the ids of openers (MOD-30).
 - `Change` of `eventfull_pipeline_host` has `openers`; an app without sources sets `Openers::default()` (MOD-30).
 - `PipelineModule` has the method `opened`, and `PlanOwned` and `StatusOwned` have fields for sources (MOD-30).
+
+### Fixed
+
+- Lanes draw, count, filter and jump to the items that came later than the reorder window (TL-388).
 
 ## [0.133.0] - 2026-12-31
 

@@ -4,7 +4,7 @@
 
 use eventfull_samples::EventsRun;
 use eventfull_samples::series::{SeriesRun, frame4_phase_run};
-use eventfull_store::{EventReads, Residency, Rung};
+use eventfull_store::{JoinedReads, Residency, Rung};
 use eventfull_view::events::{self, CountScale, EventLane, EventLaneInput, GroupGlyph};
 use eventfull_view::overlay::{self, LaneCost, LaneOverlay, OverlaySettings, OverlayStyle};
 use eventfull_view::series::{Channels, SeriesLaneInput, SeriesTrack};
@@ -18,7 +18,7 @@ fn style(s: OverlayStyle) -> OverlaySettings {
     OverlaySettings { on: true, style: s, ..OverlaySettings::default() }
 }
 
-fn event_lane(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis) -> EventLane {
+fn event_lane(reads: &JoinedReads<'_>, run: &EventsRun, a: &TimeAxis) -> EventLane {
     let none = |_: u64, _: u32, _: &mut eventfull_view::Texts| {};
     let flags = can();
     let input = EventLaneInput {
@@ -85,18 +85,18 @@ fn the_layout_and_memory_styles_of_the_whole_run() {
     let reads = run.reads().expect("reads");
     let a = axis(run.clock(), 0.0, 120.0, LEN_PX);
     let r = event_lane(&reads, run, &a);
-    let o = overlay::events(&reads, &r, (&a, run.clock()), style(OverlayStyle::Layout), LaneCost::default());
+    let o = overlay::events(reads.own(), &r, (&a, run.clock()), style(OverlayStyle::Layout), LaneCost::default());
     let all = eventfull_time::TickSpan::new(eventfull_time::Tick(0), eventfull_time::Tick(120_000_000_000)).expect("a span");
-    let e = reads.explain(all, LEN_PX as usize);
+    let e = reads.own().explain(all, LEN_PX as usize);
     whole_run_chunk_band(&o, e.bytes);
     whole_run_pyramid(&o);
     assert!(o.lane.memory.is_none(), "the layout style draws no memory total");
     assert!(o.lines.is_empty() && o.bands.is_empty() && !o.texts.is_empty(), "the facts go to the readout only");
 
-    let m = overlay::events(&reads, &r, (&a, run.clock()), style(OverlayStyle::Memory), LaneCost::default());
+    let m = overlay::events(reads.own(), &r, (&a, run.clock()), style(OverlayStyle::Memory), LaneCost::default());
     let mem = m.lane.memory.as_ref().expect("the memory total");
     // each byte once: the chunks the reader's cache keeps, the sums kept apart, the item tree's 85 blocks of 48 bytes
-    let k = reads.counters();
+    let k = reads.own().counters();
     assert_eq!(mem.total, (k.kept_bytes + k.sums_bytes) as u64 + 85 * 48, "counted apart from the explain");
     assert_eq!((mem.total, mem.track, mem.scale), (e.held_bytes, e.held_bytes, 2_000_000));
     assert_eq!(mem.steps.last().map(|s| s.1), Some(mem.total));
@@ -105,14 +105,14 @@ fn the_layout_and_memory_styles_of_the_whole_run() {
     assert_eq!(mem.at(-1.0), 0);
     assert!(m.lane.chunks.is_some() && m.lane.pieces.is_empty() && m.lane.pyramid.is_empty());
 
-    let f = overlay::events(&reads, &r, (&a, run.clock()), style(OverlayStyle::Facts), LaneCost::default());
+    let f = overlay::events(reads.own(), &r, (&a, run.clock()), style(OverlayStyle::Facts), LaneCost::default());
     assert!(f.lane.is_empty() && !f.lines.is_empty());
     // each part switches alone
     let no_pyramid = OverlaySettings { pyramid: false, ..style(OverlayStyle::Layout) };
-    let n = overlay::events(&reads, &r, (&a, run.clock()), no_pyramid, LaneCost::default());
+    let n = overlay::events(reads.own(), &r, (&a, run.clock()), no_pyramid, LaneCost::default());
     assert!(n.lane.pyramid.is_empty() && n.lane.chunks.is_some() && !n.lane.pieces.is_empty());
     let no_chunks = OverlaySettings { chunks: false, ..style(OverlayStyle::Memory) };
-    let n = overlay::events(&reads, &r, (&a, run.clock()), no_chunks, LaneCost::default());
+    let n = overlay::events(reads.own(), &r, (&a, run.clock()), no_chunks, LaneCost::default());
     assert!(n.lane.chunks.is_none() && n.lane.memory.is_some());
 }
 
@@ -202,9 +202,9 @@ fn no_style_reads_anything() {
             let a = axis(run.clock(), start, span, LEN_PX);
             for _ in 0..2 {
                 let r = event_lane(&reads, run, &a);
-                let before = reads.counters();
-                let o = overlay::events(&reads, &r, (&a, run.clock()), style(st), LaneCost::default());
-                assert_eq!(reads.counters(), before, "{st:?} {start}: the overlay read");
+                let before = reads.own().counters();
+                let o = overlay::events(reads.own(), &r, (&a, run.clock()), style(st), LaneCost::default());
+                assert_eq!(reads.own().counters(), before, "{st:?} {start}: the overlay read");
                 assert_eq!(o.lane.is_empty(), st == OverlayStyle::Facts);
             }
         }
@@ -260,7 +260,7 @@ fn a_one_point_pan_moves_the_bands_one_point() {
     for k in 0..20 {
         let a = axis(run.clock(), 75.0 + f64::from(k) * span / LEN_PX, span, LEN_PX);
         let r = event_lane(&reads, run, &a);
-        let o = overlay::events(&reads, &r, (&a, run.clock()), style(OverlayStyle::Layout), LaneCost::default());
+        let o = overlay::events(reads.own(), &r, (&a, run.clock()), style(OverlayStyle::Layout), LaneCost::default());
         if let Some(p) = &prev {
             let (then, now) = (boxes(p, -1.0), boxes(&o, 0.0));
             assert_eq!(then, now, "step {k}");
@@ -278,7 +278,7 @@ fn long() -> &'static EventsRun {
 }
 
 /// The whole of [long] on a lane `len` points long.
-fn whole(reads: &EventReads<'_>, run: &EventsRun, len: f64) -> (TimeAxis, EventLane) {
+fn whole(reads: &JoinedReads<'_>, run: &EventsRun, len: f64) -> (TimeAxis, EventLane) {
     let (_, last) = reads.extent().expect("items");
     let a = axis(run.clock(), 0.0, (last + 1) as f64 / 1e9, len);
     let r = event_lane(reads, run, &a);
@@ -293,7 +293,7 @@ fn a_long_run_is_covered_whole_and_merged_boxes_count_their_chunks() {
     for len in [200.0, LEN_PX] {
         let reads = run.reads().expect("reads");
         let (a, r) = whole(&reads, run, len);
-        let o = overlay::events(&reads, &r, (&a, run.clock()), style(OverlayStyle::Layout), LaneCost::default());
+        let o = overlay::events(reads.own(), &r, (&a, run.clock()), style(OverlayStyle::Layout), LaneCost::default());
         let c = o.lane.chunks.as_ref().expect("the chunk band");
         assert!(c.total > 256, "{}", c.total);
         assert_eq!(c.boxes.iter().map(|b| b.chunks).sum::<usize>(), c.total, "{len}");
@@ -320,7 +320,7 @@ fn the_tree_level_that_answered_is_marked_on_its_own_lane() {
     let blocks: std::collections::BTreeSet<u64> =
         r.read.iter().filter(|s| s.answered == eventfull_store::Answered::Tree).map(|s| s.block).collect();
     assert!(!blocks.is_empty(), "the tree answered: {:?}", r.answered);
-    let o = overlay::events(&reads, &r, (&a, run.clock()), style(OverlayStyle::Layout), LaneCost::default());
+    let o = overlay::events(reads.own(), &r, (&a, run.clock()), style(OverlayStyle::Layout), LaneCost::default());
     let mut checked = 0;
     for l in o.lane.pyramid.iter().filter(|l| matches!(l.rung, Rung::Tree(_)) && l.answers()) {
         // the lane's first box, merged or not, covers whole blocks from ordinal 0: its width over its count is its size
@@ -340,7 +340,7 @@ fn a_chunks_fill_does_not_move_with_the_zoom() {
     let fills = |start: f64, span: f64| -> Vec<((usize, u64), f64)> {
         let a = axis(run.clock(), start, span, LEN_PX);
         let r = event_lane(&reads, run, &a);
-        let o = overlay::events(&reads, &r, (&a, run.clock()), style(OverlayStyle::Layout), LaneCost::default());
+        let o = overlay::events(reads.own(), &r, (&a, run.clock()), style(OverlayStyle::Layout), LaneCost::default());
         let c = o.lane.chunks.expect("the chunk band");
         c.boxes.iter().filter_map(|b| Some((b.place?, b.fill))).collect()
     };

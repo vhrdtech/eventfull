@@ -19,7 +19,7 @@ mod text;
 
 use std::ops::Range;
 
-use eventfull_store::EventReads;
+use eventfull_store::JoinedReads;
 use eventfull_time::Clock;
 use shrink_wrap::prelude::*;
 
@@ -362,7 +362,7 @@ impl PacketLane {
 /// Given the track's `bins`, a dense window reads from them, as an event lane does. On an error the lane is left
 /// empty.
 pub fn layout_into(
-    reads: &EventReads<'_>,
+    reads: &JoinedReads<'_>,
     input: &PacketLaneInput<'_>,
     decoder: &TrackDecoder,
     bins: Option<&mut BinCache>,

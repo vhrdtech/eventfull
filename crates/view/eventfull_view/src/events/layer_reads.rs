@@ -1,5 +1,7 @@
-//! A layer's reads as its lane reads them: its run's [EventReads] through the layer's place on the track's clock
-//! (TL-263).
+//! A layer's reads as its lane reads them: its run's [JoinedReads], late items in place (TL-388), through the layer's
+//! place on the track's clock (TL-263).
+//!
+//! An item is asked for by its place in the joined order, which is the run's ordinal while no item came late.
 //!
 //! A run that counts the track on another clock than the track's is a layer placed by the route of the clock graph.
 //! Its reads count the run's ticks; through its [LayerPlace] times come out in the track's, and a tick of the track's
@@ -12,7 +14,7 @@
 
 use std::ops::Range;
 
-use eventfull_store::{ChunksExplain, Dropped, EventReads, EventSummary, ItemTimes, LayerPlace, Segment, StoreError, TrackBytes};
+use eventfull_store::{ChunksExplain, Dropped, EventSummary, ItemTimes, JoinedReads, LayerPlace, Segment, StoreError, TrackBytes};
 use eventfull_time::{ClockKey, Tick, TickSpan};
 
 use super::bins::BinCache;
@@ -20,19 +22,19 @@ use super::bins::BinCache;
 /// A layer's run's reads, with its place on the track's clock: every time in the track's ticks.
 #[derive(Clone, Copy)]
 pub struct LayerReads<'a, 'r> {
-    reads: &'a EventReads<'r>,
+    reads: &'a JoinedReads<'r>,
     /// None for a layer on the track's own clock.
     place: Option<&'a LayerPlace>,
 }
 
 impl<'a, 'r> LayerReads<'a, 'r> {
     /// `reads` of a run placed by `place` on the track's clock; none for a run on the track's own.
-    pub fn new(reads: &'a EventReads<'r>, place: Option<&'a LayerPlace>) -> Self {
+    pub fn new(reads: &'a JoinedReads<'r>, place: Option<&'a LayerPlace>) -> Self {
         Self { reads, place }
     }
 
     /// The run's own reads, in its ticks.
-    pub fn run_reads(self) -> &'a EventReads<'r> {
+    pub fn run_reads(self) -> &'a JoinedReads<'r> {
         self.reads
     }
 
@@ -41,7 +43,7 @@ impl<'a, 'r> LayerReads<'a, 'r> {
         self.place
     }
 
-    /// The times of the item at the run's ordinal `o` on the track's clock; None for one it lacks and one that maps
+    /// The times of the item at the run's place `o` on the track's clock; None for one it lacks and one that maps
     /// nowhere.
     ///
     /// # Errors
@@ -55,7 +57,7 @@ impl<'a, 'r> LayerReads<'a, 'r> {
         })
     }
 
-    /// The start of the item at the run's ordinal `o` on the track's clock; None for one it lacks and one that maps
+    /// The start of the item at the run's place `o` on the track's clock; None for one it lacks and one that maps
     /// nowhere.
     ///
     /// # Errors
@@ -69,7 +71,7 @@ impl<'a, 'r> LayerReads<'a, 'r> {
         })
     }
 
-    /// The run's ordinal of the first item starting at or after `t` of the track's clock.
+    /// The run's place of the first item starting at or after `t` of the track's clock.
     ///
     /// # Errors
     ///
@@ -81,19 +83,26 @@ impl<'a, 'r> LayerReads<'a, 'r> {
         }
     }
 
-    /// Each item at the run's `ordinals`, in order: its run's ordinal and its times on the track's clock, None for one
+    /// Each item at the run's places `ordinals`, in order: its place and its times on the track's clock, None for one
     /// that maps nowhere.
-    pub fn iter_times(self, ordinals: Range<u64>) -> impl DoubleEndedIterator<Item = Result<(u64, Option<ItemTimes>), StoreError>> + 'a {
+    ///
+    /// # Errors
+    ///
+    /// The store failed a read at an end of `ordinals`.
+    pub fn iter_times(
+        self,
+        ordinals: Range<u64>,
+    ) -> Result<impl DoubleEndedIterator<Item = Result<(u64, Option<ItemTimes>), StoreError>> + 'a, StoreError> {
         let place = self.place;
-        self.reads.iter_times(ordinals).map(move |t| {
+        Ok(self.reads.iter_times(ordinals)?.map(move |t| {
             t.map(|t| match place {
                 Some(p) => (t.ordinal, p.times(t)),
                 None => (t.ordinal, Some(t)),
             })
-        })
+        }))
     }
 
-    /// The summary of the items at the run's `ordinals` on the track's clock; None where it has none or it maps
+    /// The summary of the items at the run's places `ordinals` on the track's clock; None where it has none or it maps
     /// nowhere.
     ///
     /// # Errors
@@ -107,8 +116,8 @@ impl<'a, 'r> LayerReads<'a, 'r> {
         })
     }
 
-    /// Where the items at the run's `ordinals` start and end on the track's clock, their flags not read
-    /// ([EventReads::node_extent]); None where it has none or it maps nowhere.
+    /// Where the items at the run's places `ordinals` start and end on the track's clock, their flags not read
+    /// ([JoinedReads::node_extent]); None where it has none or it maps nowhere.
     ///
     /// # Errors
     ///
@@ -121,17 +130,17 @@ impl<'a, 'r> LayerReads<'a, 'r> {
         })
     }
 
-    /// The chunks whose starts reach `range` of the track's clock, at the resolution of `columns` columns of the
-    /// run's ticks it maps back to ([EventReads::explain]); none where it maps back to none.
+    /// The run's own chunks whose starts reach `range` of the track's clock, at the resolution of `columns` columns of the
+    /// run's ticks it maps back to ([EventReads::explain](eventfull_store::EventReads::explain)); none where it maps back to none.
     pub fn explain(self, range: TickSpan, columns: usize) -> ChunksExplain {
         match self.place {
-            Some(p) => p.source(range).map(|r| self.reads.explain(r, columns)).unwrap_or_default(),
-            None => self.reads.explain(range, columns),
+            Some(p) => p.source(range).map(|r| self.reads.own().explain(r, columns)).unwrap_or_default(),
+            None => self.reads.own().explain(range, columns),
         }
     }
 
     /// The store's segments of the items starting in `range` of the track's clock, at `window` of its ticks
-    /// ([EventReads::segments]), each on the track's clock; one that maps nowhere is left out.
+    /// ([JoinedReads::segments]), each on the track's clock; one that maps nowhere is left out.
     ///
     /// # Errors
     ///
@@ -180,22 +189,26 @@ impl<'a, 'r> LayerReads<'a, 'r> {
         Ok(built)
     }
 
-    /// [EventReads::first_ordinal].
-    pub fn first_ordinal(self) -> Option<u64> {
-        self.reads.first_ordinal()
+    /// [JoinedReads::first].
+    pub fn first(self) -> Option<u64> {
+        self.reads.first()
     }
 
-    /// [EventReads::end_ordinal].
-    pub fn end_ordinal(self) -> u64 {
-        self.reads.end_ordinal()
+    /// [JoinedReads::end].
+    pub fn end(self) -> u64 {
+        self.reads.end()
     }
 
-    /// [EventReads::open_first].
-    pub fn open_first(self) -> u64 {
-        self.reads.open_first()
+    /// [JoinedReads::settled_end].
+    ///
+    /// # Errors
+    ///
+    /// The store failed a read.
+    pub fn settled_end(self) -> Result<u64, StoreError> {
+        self.reads.settled_end()
     }
 
-    /// [EventReads::with_payload].
+    /// [JoinedReads::with_payload].
     ///
     /// # Errors
     ///
@@ -204,9 +217,9 @@ impl<'a, 'r> LayerReads<'a, 'r> {
         self.reads.with_payload(o, f)
     }
 
-    /// What a run kept in memory dropped ([EventReads::dropped]), its ticks on the track's clock.
+    /// What a run kept in memory dropped ([EventReads::dropped](eventfull_store::EventReads::dropped)), its ticks on the track's clock.
     pub fn dropped(self) -> Option<Dropped> {
-        let d = self.reads.dropped()?;
+        let d = self.reads.own().dropped()?;
         let Some(p) = self.place else { return Some(d) };
         Some(Dropped {
             // the last dropped may lie before every segment: the first tick past it bounds what was dropped
@@ -216,9 +229,9 @@ impl<'a, 'r> LayerReads<'a, 'r> {
         })
     }
 
-    /// [EventReads::bytes].
+    /// [EventReads::bytes](eventfull_store::EventReads::bytes).
     pub fn bytes(self) -> TrackBytes {
-        self.reads.bytes()
+        self.reads.own().bytes()
     }
 }
 

@@ -191,10 +191,10 @@ fn a_damaged_chunk_is_marked_once_read() {
     assert!(shown(&before).boxes.iter().any(unread), "nothing has read them all");
 
     let held = sample.store.read_run(run).expect("the run");
-    let reads = held.chain_of(track).event_reads(track).expect("reads");
+    let reads = eventfull_store::JoinedReads::alone(&held, track).expect("reads");
     for item in 0..80 {
         // the damaged chunk refuses; the others give their payload
-        assert_eq!(reads.payload(item).is_ok_and(|p| p.is_some()), item / 8 != 3, "item {item}");
+        assert_eq!(reads.own().payload(item).is_ok_and(|p| p.is_some()), item / 8 != 3, "item {item}");
     }
     let after = read_on(&mut reader, &sample.store, (track, run), false);
     let boxes = &shown(&after).boxes;

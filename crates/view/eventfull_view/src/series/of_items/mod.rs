@@ -223,7 +223,7 @@ fn draw(
     let along = |t: i64| along_ext(input.axis, s.drawn.aff.x(Tick(t)));
     let at = |o: u64, start: i64| placed(reads, start).map(|tick| At { along: along(tick), index: part.lane(o), tick });
     let cut = |pen: &mut Pen<'_>, to: i64| numbers.cut(pen, (to, &s.drawn), along);
-    let sealed = reads.open_first();
+    let sealed = kept.settled_end(part.index, reads)?;
     let mut o = s.ordinals.start;
     while o < s.ordinals.end {
         let k = o / BLOCK_ITEMS;

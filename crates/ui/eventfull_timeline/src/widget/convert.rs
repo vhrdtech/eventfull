@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use eventfull_core::{ItemRef, TrackId};
 
-use eventfull_store::{Missed, Store, TrackShape, Tracks};
+use eventfull_store::{Missed, Store, StoreError, TrackShape, Tracks};
 use eventfull_time::{ClockKey, TickSpan};
 use eventfull_view::events::EventLayers;
 use eventfull_view::{Selection, SelectionError};
@@ -49,6 +49,14 @@ fn read(track: TrackId) -> impl FnOnce(LaneError) -> SelectionError {
     move |e| SelectionError::Read(track, Arc::new(e))
 }
 
+/// The span of `item` as `layers` show it; none where they do not.
+fn span_of(layers: EventLayers<'_, '_>, item: &ItemRef) -> Result<Option<TickSpan>, StoreError> {
+    match layers.ordinal_of(item.run, item.ordinal)? {
+        Some(o) => eventfull_view::span_of(layers, o),
+        None => Ok(None),
+    }
+}
+
 /// Does what `ask` asks over `tracks` on the reference clock `main`, unless `done` already answers it.
 pub(crate) fn convert(
     store: &Store,
@@ -72,8 +80,8 @@ pub(crate) fn convert(
             if !matches!(facts.kind, TrackShape::Events { .. }) {
                 return Err(SelectionError::Unknown(*item));
             }
-            let layers = readers.reads(store, facts).map_err(read(item.track))?;
-            eventfull_view::span_of(EventLayers::Many(layers), item.ordinal)
+            let layers = EventLayers::Many(readers.reads(store, facts).map_err(read(item.track))?);
+            span_of(layers, item)
                 .map_err(|e| read(item.track)(LaneError::Store(e)))?
                 .ok_or(SelectionError::Unknown(*item))
         }),
@@ -93,11 +101,13 @@ pub(crate) fn convert(
                     };
                 }
                 let layers = readers.reads(store, facts).map_err(read(track))?;
-                let run = facts.run;
-                let ordinals = eventfull_view::items_in(EventLayers::Many(layers), span, room)
-                    .map_err(|e| read(track)(LaneError::Store(e)))?
+                let layers = EventLayers::Many(layers);
+                let failed = |e| read(track)(LaneError::Store(e));
+                let ordinals = eventfull_view::items_in(layers, span, room)
+                    .map_err(failed)?
                     .ok_or(SelectionError::TooManyItems { max: eventfull_view::SELECTION_ITEMS_MAX })?;
-                Ok(ordinals.map(|ordinal| ItemRef { run, track, ordinal }).collect())
+                let items = layers.items(&ordinals).map_err(failed)?;
+                Ok(items.into_iter().map(|(run, ordinal)| ItemRef { run, track, ordinal }).collect())
             })
         }
     };
@@ -127,7 +137,7 @@ pub(crate) fn item_spans(
             .stored(item.track)
             .filter(|f| matches!(f.kind, TrackShape::Events { .. }))
             .and_then(|facts| readers.reads(store, facts).ok())
-            .and_then(|layers| eventfull_view::span_of(EventLayers::Many(layers), item.ordinal).ok().flatten());
+            .and_then(|layers| span_of(EventLayers::Many(layers), item).ok().flatten());
         done.push((*item, span));
     }
 }

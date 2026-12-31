@@ -34,8 +34,8 @@ fn events_step_to_the_nearest_starts() {
     let s = SampleStore::new(5).expect("sample store");
     let frames = s.tracks[0];
     let run = s.store.read_run(s.run).expect("the run reads");
-    let reads = run.chain_of(frames).event_reads(frames).expect("event reads");
-    let starts: Vec<i64> = reads.iter_times(0..reads.end_ordinal()).map(|t| t.expect("an item reads").start).collect();
+    let reads = eventfull_store::JoinedReads::alone(&run, frames).expect("event reads");
+    let starts: Vec<i64> = reads.own().iter_times(0..reads.end()).map(|t| t.expect("an item reads").start).collect();
     let (first, last) = (*starts.first().expect("items"), *starts.last().expect("items"));
     let mid = *starts.get(starts.len() / 2).expect("items");
     for from in [first - 10, first, mid - 1, mid, mid + 1, last, last + 10] {
@@ -53,8 +53,8 @@ fn items_drawn_as_one_mark_take_one_step() {
     let s = SampleStore::new(5).expect("sample store");
     let frames = s.tracks[0];
     let run = s.store.read_run(s.run).expect("the run reads");
-    let reads = run.chain_of(frames).event_reads(frames).expect("event reads");
-    let starts: Vec<i64> = reads.iter_times(0..reads.end_ordinal()).map(|t| t.expect("an item reads").start).collect();
+    let reads = eventfull_store::JoinedReads::alone(&run, frames).expect("event reads");
+    let starts: Vec<i64> = reads.own().iter_times(0..reads.end()).map(|t| t.expect("an item reads").start).collect();
     let (first, last) = (*starts.first().expect("items"), *starts.last().expect("items"));
     let px = 100_000.0;
     let gap = 300_000;
@@ -77,7 +77,7 @@ fn spans_step_by_their_starts_and_ends() {
     let s = SampleStore::with_every_kind(5).expect("sample store");
     let steps = *s.more.iter().rev().nth(1).expect("job.steps");
     let run = s.store.read_run(s.run).expect("the run reads");
-    let reads = run.chain_of(steps).event_reads(steps).expect("event reads");
+    let reads = eventfull_store::JoinedReads::alone(&run, steps).expect("event reads");
     let mut stops: Vec<i64> = SPANS.iter().flat_map(|(a, b)| [a.0, b.0]).collect();
     stops.sort_unstable();
     let at = |from: i64| ends(event_neighbours(EventLayers::One(&reads), true, &step(from, 1.0)).expect("reads"));

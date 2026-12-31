@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 
+use eventfull_core::RunId;
 use eventfull_time::Tick;
 
 use crate::texts::{TextList, Texts};
@@ -19,8 +20,8 @@ use crate::texts::{TextList, Texts};
 /// Items kept in each of the two generations of an [ItemLooks].
 pub const LOOKS_ITEMS_MAX: usize = 4096;
 
-/// Where an item is: its layer, and its ordinal in that layer's run.
-pub(crate) type LookKey = (usize, u64);
+/// Where an item is: its layer, the run that holds it where it came late for the layer's own, and its ordinal in its run.
+pub(crate) type LookKey = (usize, Option<RunId>, u64);
 
 /// What one read of an item's payload gave.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,7 +107,7 @@ mod tests {
     /// Fills item `k` with label `k` and category `k % 7`, counting the fills.
     fn get(looks: &mut ItemLooks, k: u64, fills: &mut usize) -> (String, Option<u8>) {
         let (look, texts) = looks
-            .get_or_fill((0, k), |t| {
+            .get_or_fill((0, None, k), |t| {
                 *fills += 1;
                 t.list_fmt(format_args!("{k}"));
                 Some((u8::try_from(k % 7).ok(), None))
@@ -143,7 +144,7 @@ mod tests {
     #[test]
     fn an_item_that_does_not_read_is_not_kept() {
         let mut looks = ItemLooks::default();
-        assert!(looks.get_or_fill((1, 3), |_| None).is_none());
+        assert!(looks.get_or_fill((1, None, 3), |_| None).is_none());
         assert!(looks.is_empty());
     }
 }

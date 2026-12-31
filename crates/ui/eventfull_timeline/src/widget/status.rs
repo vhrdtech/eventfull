@@ -205,6 +205,8 @@ pub(super) fn state_mark(state: &LaneState) -> Option<StateMark> {
     Some(match state {
         LaneState::Waiting { .. } => return None,
         LaneState::Failed { .. } => StateMark::Failed,
+        // the colour of what is not current
+        LaneState::LateLeft(_) => StateMark::Stale,
         LaneState::Computing { progress } => StateMark::Computing(progress.as_ref().map(|p| p.fraction() as f32)),
         LaneState::Live => StateMark::Live,
         LaneState::Stale { .. } => StateMark::Stale,

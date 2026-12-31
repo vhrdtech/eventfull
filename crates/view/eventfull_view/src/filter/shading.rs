@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use eventfull_time::Clock;
 
-use super::{LaneFilter, LaneParts, Shade, Verdict};
+use super::{FilteredItems, LaneFilter, LaneParts, Shade, Verdict};
 use crate::axis::TimeAxis;
 use crate::events::{EventLane, Glyph, RowIndex};
 use crate::icons::IconLane;
@@ -40,10 +40,10 @@ impl Shading {
         self.stretches.clear();
     }
 
-    /// Of `lane`, an event lane of `parts`; `rows` the index a lane in rows was laid out by.
-    pub fn events(&mut self, (parts, filter): (&LaneParts, &LaneFilter), lane: &EventLane, rows: Option<&RowIndex>) {
+    /// Of `lane`, an event lane of the items of `by`; `rows` the index a lane in rows was laid out by.
+    pub fn events(&mut self, by: FilteredItems<'_, '_>, lane: &EventLane, rows: Option<&RowIndex>) {
         self.clear();
-        let on = On { parts, filter };
+        let on = On { by };
         let rows = rows.filter(|_| !lane.rows.is_empty());
         self.marks.extend(lane.marks.iter().map(|m| {
             let held = rows.zip(lane.rows.get(usize::from(m.row))).map(|(index, r)| (index, &r.rows));
@@ -66,19 +66,19 @@ impl Shading {
         }
     }
 
-    /// Of `lane`, a packet lane of `parts`.
-    pub fn packets(&mut self, (parts, filter): (&LaneParts, &LaneFilter), lane: &PacketLane) {
+    /// Of `lane`, a packet lane of the items of `by`.
+    pub fn packets(&mut self, by: FilteredItems<'_, '_>, lane: &PacketLane) {
         self.clear();
-        let on = On { parts, filter };
+        let on = On { by };
         self.marks.extend(lane.groups.iter().map(|g| on.verdict(&g.ordinals)));
         self.rows.extend(lane.rows.iter().map(|r| on.verdict(&(r.ordinal..r.ordinal.saturating_add(1)))));
         on.bars(lane.bar_items(), &mut self.bars);
     }
 
-    /// Of `lane`, an icon lane of the events of `parts`.
-    pub fn icons(&mut self, (parts, filter): (&LaneParts, &LaneFilter), lane: &IconLane) {
+    /// Of `lane`, an icon lane of the events of `by`.
+    pub fn icons(&mut self, by: FilteredItems<'_, '_>, lane: &IconLane) {
         self.clear();
-        let on = On { parts, filter };
+        let on = On { by };
         self.marks.extend(lane.icons.iter().map(|i| on.verdict(&i.ordinals)));
     }
 
@@ -125,15 +125,14 @@ fn of(verdicts: &[Verdict], i: usize) -> Verdict {
     verdicts.get(i).copied().unwrap_or(Verdict::NotJudged)
 }
 
-/// A filter on a lane's parts.
-struct On<'a> {
-    parts: &'a LaneParts,
-    filter: &'a LaneFilter,
+/// A filter on a lane's items.
+struct On<'a, 'r> {
+    by: FilteredItems<'a, 'r>,
 }
 
-impl On<'_> {
+impl On<'_, '_> {
     fn verdict(&self, ordinals: &Range<u64>) -> Verdict {
-        self.parts.verdict(self.filter, ordinals)
+        self.by.verdict(ordinals)
     }
 
     /// The verdict of the items `ordinals` that lie in the rows `rows` of the index: numbers in between belong to other
@@ -146,12 +145,12 @@ impl On<'_> {
         }
         let mut from = ordinals.start;
         for _ in 0..ROW_MATCHES_MAX {
-            let Some(o) = self.parts.match_from(self.filter, from).filter(|o| *o < ordinals.end) else {
-                return if self.parts.not_judged(self.filter, ordinals) == 0 {
-                    Verdict::NoMatch
-                } else {
-                    Verdict::NotJudged
-                };
+            let Ok(found) = self.by.match_from(from) else {
+                return Verdict::NotJudged;
+            };
+            let Some(o) = found.filter(|o| *o < ordinals.end) else {
+                let is_judged = self.by.not_judged(ordinals).is_ok_and(|n| n == 0);
+                return if is_judged { Verdict::NoMatch } else { Verdict::NotJudged };
             };
             if rows.contains(&index.row(o)) {
                 return Verdict::Match;

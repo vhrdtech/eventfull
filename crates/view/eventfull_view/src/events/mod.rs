@@ -1,7 +1,7 @@
 //! The event lane's layout (E3, frame 2): an events track's items along the axis as diamonds, bars and merged
 //! groups, errors in a pass of their own on top, labels by fitting.
 //!
-//! The store gives segments of about a pixel ([EventReads::segments]); the layout merges neighbours whose gap is
+//! The store gives segments of about a pixel ([JoinedReads::segments]); the layout merges neighbours whose gap is
 //! under [MERGE_GAP_PX] when one of them is under [MERGE_NARROW_PX] wide. Errors never merge into normal items
 //! (TL-42): a segment whose flags hold an error goes to the errors' pass, which merges only errors and is drawn on
 //! top. The store's flags say only that a group holds an error, so such a group, a point wide at most, is an error
@@ -18,8 +18,8 @@
 //! are laid out whole and held to the lane after, cut by its edge; labels are placed within their cell, from the
 //! glyphs and labels of the cell alone.
 //!
-//! What a frame asks the store: the cells meeting the window from the item tree ([EventReads::node]), one
-//! [EventReads::segments] call over them at the ticks of a point, and the payload of each item drawn alone whose
+//! What a frame asks the store: the cells meeting the window from the item tree ([JoinedReads::node]), one
+//! [JoinedReads::segments] call over them at the ticks of a point, and the payload of each item drawn alone whose
 //! label is asked for. The segments count against [SEGMENTS_PER_PX_MAX] per point of the lane and
 //! [EDGE_SEGMENTS_MAX] for the two edge cells, so the cost follows the pixels, never the track's length; past it the
 //! lane says where it stopped ([EventLane::truncated_at]).
@@ -42,7 +42,7 @@ mod states;
 
 use std::ops::Range;
 
-use eventfull_store::{Answered, EventReads, Hole, Segment, StoreError};
+use eventfull_store::{Answered, Hole, JoinedReads, Segment, StoreError};
 use eventfull_time::{Clock, ClockKey, Tick, TickSpan};
 use shrink_wrap::prelude::*;
 
@@ -58,7 +58,7 @@ pub use bins::{Bin, BinCache, BinStats, SHIFT_MAX, TILE_BINS, TILES_MAX, TIMEOUT
 pub use host::{HOST_BYTES_MAX, HostEvents, HostItem, HostLaneInput, HostRows};
 pub use labels::{count_texts, error_texts, group_texts};
 pub use layer_reads::LayerReads;
-pub use layers::{DAMAGED_CHUNKS_MAX, EventLayer, EventLayers};
+pub use layers::{DAMAGED_CHUNKS_MAX, EventLayer, EventLayers, LayerNumbering};
 pub use pointed::{Focus, HOVER_REACH_PX, PICK_MIN_PX_DEFAULT, TORCH_RANGE_PX};
 pub use rows::{KEY_BYTES_MAX, KEYS_MAX, KeyOf, Keyed, ROWS_MAX, ROWS_WALK_DEFAULT, RowIndex};
 pub(crate) use states::known_from;
@@ -912,7 +912,7 @@ fn level_of(count: f64, scale: CountScale) -> f64 {
 }
 
 /// Lays out the lane of the events track `reads` over `input.axis`, what a run kept in memory dropped marked.
-pub fn layout(reads: &EventReads<'_>, input: &EventLaneInput<'_>) -> Result<EventLane, EventLaneError> {
+pub fn layout(reads: &JoinedReads<'_>, input: &EventLaneInput<'_>) -> Result<EventLane, EventLaneError> {
     let mut lane = EventLane::default();
     layout_into(reads, input, None, &mut lane)?;
     Ok(lane)
@@ -925,7 +925,7 @@ pub fn layout(reads: &EventReads<'_>, input: &EventLaneInput<'_>) -> Result<Even
 /// either. Where the bins fail a store read the lane reads the store's segments, as without them. On an error the lane
 /// is left empty.
 pub fn layout_into(
-    reads: &EventReads<'_>,
+    reads: &JoinedReads<'_>,
     input: &EventLaneInput<'_>,
     bins: Option<&mut BinCache>,
     lane: &mut EventLane,
@@ -1347,6 +1347,12 @@ fn read_layers(
         let Some(range) = TickSpan::new(Tick(c0.first_start), Tick(c1.last_start.saturating_add(1))) else {
             continue;
         };
+        // the bins and the segments number items as the run does
+        s.run_cells.clear();
+        s.run_cells.extend(cells.iter().map(|c| cells::Cell {
+            ordinals: part.run(c.ordinals.start)..part.run(c.ordinals.end),
+            ..c.clone()
+        }));
         let cached = match bins.get_mut(part.index).filter(|_| at.dense && !part.is_cut()) {
             Some(cache) => {
                 if let Some(left) = carry {
@@ -1362,12 +1368,6 @@ fn read_layers(
                     tpp: at.tpp,
                     error: at.error,
                 };
-                // the bins number items as the run does
-                s.run_cells.clear();
-                s.run_cells.extend(cells.iter().map(|c| cells::Cell {
-                    ordinals: part.run(c.ordinals.start)..part.run(c.ordinals.end),
-                    ..c.clone()
-                }));
                 let built = read::cached(part.reads, (cache, &s.run_cells), range, &cached, (&mut s.read, &mut s.spare));
                 carry = Some(cache.left());
                 *pending |= matches!(built, Ok(false));
@@ -1378,7 +1378,13 @@ fn read_layers(
         let stop = if cached {
             None
         } else {
-            read::lane(part.reads, range, at.window, at.budget.saturating_sub(s.joined.len()), &mut s.read)?
+            let stop = read::lane(part.reads, range, at.window, at.budget.saturating_sub(s.joined.len()), &mut s.read)?;
+            if part.reads.run_reads().has_late() {
+                // a segment of late items is cut on a grid of ticks: it may reach over a cell line
+                let reaching = s.read.partition_point(|x| x.ordinals().start < part.run(c0.ordinals.start));
+                read::held_to_cells(part.reads, &s.run_cells, (&mut s.read, reaching), &mut s.spare)?;
+            }
+            stop
         };
         for seg in s.read.drain(..) {
             if let Some(seg) = held_to_part(seg, &part)? {

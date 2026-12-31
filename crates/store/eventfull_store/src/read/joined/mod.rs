@@ -31,17 +31,21 @@ use crate::error::StoreError;
 use crate::read::{DamagedChunk, EventCount, EventItem, EventReads, EventSummary, ItemTimes, Ordinals, TimesBatch};
 use crate::store::{HeldRun, Inner, Store};
 
+mod fill;
 mod index;
 mod late;
 mod merged;
+mod seen;
 mod segments;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use fill::LateFills;
 use index::{LateItem, joined};
 pub(crate) use late::LateKept;
-pub use late::{LATE_INDEX_BYTES_DEFAULT, LATE_ITEMS_MAX, Late, LateRead};
+pub use late::{LATE_INDEX_BYTES_DEFAULT, LATE_ITEMS_FRAME_MAX, LATE_ITEMS_MAX, Late, LateRead};
 pub use merged::{JoinedItems, JoinedTimes};
+pub use seen::LateSeen;
 pub use segments::JoinedSegments;
 
 /// A run opened to read its events tracks with their late items in place ([Store::read_joined]).
@@ -122,6 +126,15 @@ impl<'a> JoinedReads<'a> {
         Self { run, own, late }
     }
 
+    /// The reads of `track` of `held` alone: its late items are left out, for a caller that asks about the run by itself.
+    ///
+    /// # Errors
+    ///
+    /// The track is not an events track of the run, or its chunks do not read.
+    pub fn alone(held: &'a HeldRun, track: TrackId) -> Result<Self, StoreError> {
+        Ok(Self::new(held.run_id(), held.chain_of(track).event_reads(track)?, None))
+    }
+
     /// The run.
     pub fn run(&self) -> RunId {
         self.run
@@ -149,12 +162,70 @@ impl<'a> JoinedReads<'a> {
     }
 
     /// The first place that holds an item; None when none does.
+    pub fn first(&self) -> Option<u64> {
+        // late items before the run's first lie after the numbers of those it dropped
+        self.own.first_ordinal().or_else(|| self.joins().map(|_| self.own.end_ordinal()))
+    }
+
+    /// Whether late items are joined into them.
+    pub fn has_late(&self) -> bool {
+        self.joins().is_some()
+    }
+
+    /// The place past the last sealed item of the run: the run gives no item a place before it any more. A late item
+    /// that comes still does: [LateSeen] tells.
     ///
     /// # Errors
     ///
-    /// The run's index does not read.
-    pub fn first(&self) -> Result<Option<u64>, StoreError> {
-        self.next_held(0)
+    /// The run's last sealed chunk does not read.
+    pub fn settled_end(&self) -> Result<u64, StoreError> {
+        let open = self.own.open_first();
+        match (self.joins(), open.checked_sub(1)) {
+            (None, _) => Ok(open),
+            (Some(_), None) => Ok(0),
+            // late items after the last sealed one move when the run's next item comes before them
+            (Some(late), Some(last)) => Ok(self.own.start(last)?.map_or(0, |s| open + late.items.below(s) as u64)),
+        }
+    }
+
+    /// The run's ordinals at places `r`, and the ranks of the late items there: their numbers in order of time from 0
+    /// ([Late::named]).
+    ///
+    /// # Errors
+    ///
+    /// The run's index, or a chunk at the ends of `r`, does not read.
+    pub fn split(&self, r: &Range<u64>) -> Result<(Range<u64>, Range<u64>), StoreError> {
+        let (own, late) = self.parts(r)?;
+        Ok((own, late.start as u64..late.end as u64))
+    }
+
+    /// The place of the late item of rank `rank` ([Self::split]); None past the last.
+    ///
+    /// # Errors
+    ///
+    /// The run's chunk around it does not read.
+    pub fn place_of_late(&self, rank: u64) -> Result<Option<u64>, StoreError> {
+        let Some(late) = self.joins() else { return Ok(None) };
+        let Ok(r) = usize::try_from(rank) else { return Ok(None) };
+        late.items.get(r).map(|i| self.late_place(i.start, r)).transpose()
+    }
+
+    /// The run and the ordinal there of the item at place `p` when no later read numbers it otherwise; None for an open
+    /// item and where none is.
+    ///
+    /// # Errors
+    ///
+    /// As [Self::item].
+    pub fn settled_item(&self, p: u64) -> Result<Option<(RunId, u64)>, StoreError> {
+        let settled = |o: u64| (o < self.own.open_first()).then_some((self.run, o));
+        if self.joins().is_none() {
+            return Ok(settled(p));
+        }
+        Ok(match self.at(p)? {
+            Some(At::Own(o)) => settled(o),
+            Some(At::Late(i)) => self.late.as_ref().and_then(|l| l.settled(i)),
+            None => None,
+        })
     }
 
     /// Items held.
@@ -320,19 +391,6 @@ impl<'a> JoinedReads<'a> {
     /// The run's index, or a chunk at the ends of `r`, does not read.
     pub fn own_ordinals(&self, r: Range<u64>) -> Result<Range<u64>, StoreError> {
         Ok(self.parts(&r)?.0)
-    }
-
-    /// The first place at or after `p` that holds an item.
-    pub(super) fn next_held(&self, p: u64) -> Result<Option<u64>, StoreError> {
-        let Some(late) = self.joins() else { return self.own.next_held(p) };
-        let (o, r) = self.cut(p)?;
-        let own = self.own.next_held(o)?.map(|h| h + r as u64);
-        let next = late.items.get(r).map(|i| self.late_place(i.start, r)).transpose()?;
-        // an own item before the next late one has as many late ones before it as `p`
-        Ok(match (own, next) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        })
     }
 
     /// The place of the first item starting at or after `t`; [Self::end] when none does.

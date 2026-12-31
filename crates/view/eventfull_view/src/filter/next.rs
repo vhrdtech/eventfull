@@ -4,10 +4,9 @@ use eventfull_core::RunId;
 use eventfull_store::StoreError;
 use eventfull_time::Tick;
 
-use super::{FilterRefused, LaneFilter, LaneParts};
+use super::{FilterRefused, FilteredItems, LaneFilter, LaneParts};
 use crate::Direction;
 use crate::digits::Grouped;
-use crate::events::EventLayers;
 use crate::jump::Step;
 
 /// What a search for a match passed over that is not judged yet: a match may still come up there.
@@ -113,17 +112,14 @@ impl MatchEnds {
     }
 }
 
-/// The matches among the items of `layers` on both sides of `step`: every match is a stop, however near the next one is
+/// The matches among the items of `by` on both sides of `step`: every match is a stop, however near the next one is
 /// drawn, and an item a newer layer covers is none.
 ///
 /// # Errors
 ///
 /// The store failed a read.
-pub fn item_matches(
-    layers: EventLayers<'_, '_>,
-    (parts, filter): (&LaneParts, &LaneFilter),
-    step: &Step<'_>,
-) -> Result<MatchEnds, StoreError> {
+pub fn item_matches(by: FilteredItems<'_, '_>, step: &Step<'_>) -> Result<MatchEnds, StoreError> {
+    let layers = by.layers;
     let (first, end) = (layers.first_ordinal().unwrap_or_default(), layers.end_ordinal());
     let on_view = |o: Option<u64>| -> Result<Option<Tick>, StoreError> {
         let start = o.map(|o| layers.start(o)).transpose()?.flatten();
@@ -133,21 +129,23 @@ pub fn item_matches(
         Some(t) => layers.lower_bound(t)?.max(first),
         None => end,
     };
-    let next = parts.match_from(filter, from);
+    let next = by.match_from(from)?;
     let to = match step.lane_before() {
         Some(t) => layers.lower_bound(t.saturating_add(1))?.max(first),
         None => first,
     };
-    let back = parts.match_before(filter, to);
-    let ends = |o: Option<u64>, at: Option<Tick>, passed: core::ops::Range<u64>| NextMatch {
-        at,
-        item: o.and_then(|o| parts.item(o)),
-        unjudged: Unjudged::items(parts.not_judged(filter, &passed)),
+    let back = by.match_before(to)?;
+    let ends = |o: Option<u64>, at: Option<Tick>, passed: core::ops::Range<u64>| -> Result<NextMatch, StoreError> {
+        Ok(NextMatch {
+            at,
+            item: o.map(|o| by.item(o)).transpose()?.flatten(),
+            unjudged: Unjudged::items(by.not_judged(&passed)?),
+        })
     };
     Ok(MatchEnds {
         // a place on the view's clock is rounded: it stays on its side of the tick asked for
-        before: ends(back, on_view(back)?.map(|t| t.min(step.before())), back.map_or(first, |o| o + 1)..to),
-        after: ends(next, on_view(next)?.map(|t| t.max(step.after())), from..next.unwrap_or(end)),
+        before: ends(back, on_view(back)?.map(|t| t.min(step.before())), back.map_or(first, |o| o + 1)..to)?,
+        after: ends(next, on_view(next)?.map(|t| t.max(step.after())), from..next.unwrap_or(end))?,
     })
 }
 

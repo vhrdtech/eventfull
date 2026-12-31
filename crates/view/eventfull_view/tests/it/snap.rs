@@ -60,8 +60,8 @@ fn an_events_track_snaps_to_its_nearest_item_start() {
     let s = SampleStore::new(5).expect("sample store");
     let frames = s.tracks[0];
     let run = s.store.read_run(s.run).expect("the run reads");
-    let reads = run.chain_of(frames).event_reads(frames).expect("event reads");
-    let starts: Vec<i64> = reads.iter_times(0..reads.end_ordinal()).map(|t| t.expect("an item reads").start).collect();
+    let reads = eventfull_store::JoinedReads::alone(&run, frames).expect("event reads");
+    let starts: Vec<i64> = reads.own().iter_times(0..reads.end()).map(|t| t.expect("an item reads").start).collect();
     let points = around(&starts);
     for t in points.iter().copied().step_by((points.len() / 600).max(1)) {
         assert_eq!(event_nearest(EventLayers::One(&reads), t).expect("reads"), walk(&starts, t), "at {t}");

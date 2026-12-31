@@ -21,7 +21,7 @@
 use eventfull_core::RunId;
 use eventfull_core::{Ends, EventsDef, ProducerOwned, RunRecordOwned, TrackId};
 use eventfull_store::{
-    ChainReader, ChunkCache, CloseAs, EventReads, OPEN_FILES_MAX, OpenFiles, ProjectOptions, ProjectPieces, ReadMode, RunFile, RunOptions,
+    ChainReader, ChunkCache, CloseAs, JoinedReads, OPEN_FILES_MAX, OpenFiles, ProjectOptions, ProjectPieces, ReadMode, RunFile, RunOptions,
     RunReader, StoreError, VerdictTable,
 };
 use eventfull_time::{Clock, ClockError, ClockKey, ClockOrigin, FloatSecs, Rate, Tick};
@@ -178,9 +178,14 @@ pub struct EventsRun {
 }
 
 impl EventsRun {
-    /// The track's reads.
-    pub fn reads(&self) -> Result<EventReads<'_>, StoreError> {
-        self.reader.event_reads(self.track)
+    /// The run.
+    pub fn run(&self) -> RunId {
+        self.run
+    }
+
+    /// The track's reads; it has no late items.
+    pub fn reads(&self) -> Result<JoinedReads<'_>, StoreError> {
+        Ok(JoinedReads::new(self.run, self.reader.event_reads(self.track)?, None))
     }
 
     /// The run copied into a folder of the [cache] beside the run's, made once and atomically and shared by every
@@ -395,7 +400,7 @@ pub fn events_run_in_chunks(
 pub struct LiveEvents {
     events: eventfull_store::EventsWriter,
     /// The run being written, kept open while the track grows.
-    _run: RunFile,
+    run: RunFile,
     live: std::sync::Arc<eventfull_store::LiveRun>,
     cache: std::sync::Arc<eventfull_store::ChunkCache>,
     clock: Clock,
@@ -419,7 +424,7 @@ impl LiveEvents {
         let live = run.live();
         let open = std::num::NonZeroUsize::new(LIVE_OPEN_FILES).ok_or(SampleError::Empty)?;
         let cache = eventfull_store::ChunkCache::new(LIVE_CACHE_BYTES, eventfull_store::OpenFiles::new(open));
-        Ok(Self { events, _run: run, live, cache, clock, _dir: dir })
+        Ok(Self { events, run, live, cache, clock, _dir: dir })
     }
 
     /// Pushes `item`, after every item pushed before it.
@@ -428,10 +433,10 @@ impl LiveEvents {
     }
 
     /// The track's reads as of now: its sealed chunks and its open items.
-    pub fn reads(&self) -> Result<EventReads<'static>, SampleError> {
+    pub fn reads(&self) -> Result<JoinedReads<'static>, SampleError> {
         let snap = self.live.snapshot();
         let track = snap.tracks.values().next().ok_or(SampleError::Empty)?;
-        Ok(track.reads(std::sync::Arc::clone(&self.cache))?)
+        Ok(JoinedReads::new(self.run.id(), track.reads(std::sync::Arc::clone(&self.cache))?, None))
     }
 
     /// The track's clock.
@@ -489,8 +494,8 @@ impl StoredEvents {
     }
 
     /// The track's reads; chunks a read checks stay checked for the store's other reads.
-    pub fn reads(&self) -> Result<EventReads<'_>, StoreError> {
-        self.run.events.event_reads(self.track)
+    pub fn reads(&self) -> Result<JoinedReads<'_>, StoreError> {
+        JoinedReads::alone(&self.run, self.track)
     }
 
     /// The track's clock.

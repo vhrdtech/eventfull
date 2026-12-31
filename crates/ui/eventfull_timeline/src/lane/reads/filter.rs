@@ -62,6 +62,19 @@ impl<'r> Readers<'r> {
         Ok(Some(EventLayer::placed(reads, self.peek_place(facts, run), i64::MIN, None)?))
     }
 
+    /// What `f` makes of the layers a lane of `facts` reads: run `alone` in place of its track's, where it shows one.
+    pub(crate) fn with_layers<R>(
+        &mut self,
+        store: &Store,
+        (facts, alone): (&TrackFacts, Option<RunId>),
+        f: impl FnOnce(EventLayers<'_, 'r>) -> R,
+    ) -> Result<R, LaneError> {
+        Ok(match self.lone_layer(store, facts, alone)? {
+            Some(layer) => f(EventLayers::Many(core::slice::from_ref(&layer))),
+            None => f(EventLayers::Many(self.reads(store, facts)?)),
+        })
+    }
+
     /// Whether run `run` still writes `facts`' track.
     fn is_written(&self, facts: &TrackFacts, run: RunId) -> bool {
         self.runs.live.contains(&run) && !self.runs.stopped.contains(&facts.lane())
@@ -95,7 +108,8 @@ impl<'r> Readers<'r> {
         };
         let runs: Vec<(RunId, bool)> = runs.into_iter().map(|r| (r, self.is_written(facts, r))).collect();
         if of == PartsOf::Items {
-            let mut parts = EventLayers::Many(layers).item_parts(&runs);
+            let is_live: Vec<bool> = runs.iter().map(|(_, live)| *live).collect();
+            let mut parts = EventLayers::Many(layers).item_parts(&is_live)?;
             number(&mut parts, layers, (&runs, is_state), filter);
             return Ok(LaneParts::Items(parts));
         }
@@ -166,14 +180,14 @@ impl<'r> Readers<'r> {
 }
 
 /// Says of each of `parts` whether the result of its run in `filter` still names them, for states
-/// and open items: three reads a layer.
+/// and open items: three reads a layer. [LateVerdicts](eventfull_view::filter::LateVerdicts) asks it of those of backfill runs.
 fn number(parts: &mut [ItemPart], layers: &[EventLayer<'_>], (runs, is_state): (&[(RunId, bool)], bool), filter: &LaneFilter) {
     for part in parts {
         let Some(Matches::Items(m)) = filter.run(part.run) else { continue };
         let Some(layer) = layers.iter().zip(runs).find(|(_, (r, _))| *r == part.run).map(|(l, _)| l) else {
             continue;
         };
-        let reads = layer.reads().run_reads();
+        let reads = layer.reads().run_reads().own();
         part.numbering = match m.is_numbered_as(|o| reads.start(o).ok().flatten().map(Tick)) {
             Some(false) => Numbering::Moved,
             None if is_state => Numbering::Unknown,

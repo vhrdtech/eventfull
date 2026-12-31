@@ -6,10 +6,11 @@ use std::sync::Arc;
 use eventfull_core::RunId;
 use eventfull_samples::store::SampleStore;
 use eventfull_time::{Tick, TickSpan};
-use eventfull_view::events::{CountScale, EventLane, EventLaneInput, FlagMasks, FlagTable, Glyph, GroupGlyph};
+use eventfull_view::events::{CountScale, EventLane, EventLaneInput, EventLayers, FlagMasks, FlagTable, Glyph, GroupGlyph};
 use eventfull_view::filter::{
-    FilterRefused, FilterState, ItemMatches, ItemMatchesBuilder, ItemPart, JudgeError, LaneFilter, LaneFilterError, LaneParts, MatchCount,
-    Matches, NoMatch, Numbering, Shading, SpanMatches, SpanMatchesBuilder, Tally, TimePart, Unjudged, Verdict,
+    FilterRefused, FilterState, FilteredItems, ItemMatches, ItemMatchesBuilder, ItemPart, JudgeError, LaneFilter, LaneFilterError,
+    LaneParts, LateVerdicts, MatchCount, Matches, NoMatch, Numbering, Shading, SpanMatches, SpanMatchesBuilder, Tally, TimePart, Unjudged,
+    Verdict,
 };
 use exact_units::Ratio64;
 
@@ -25,7 +26,14 @@ fn span(a: i64, b: i64) -> TickSpan {
 
 /// A lane of items of runs `run(1)` and `run(2)`: 100 items of the first, a newer layer covering its last 20, then 50.
 fn two_runs(is_live: bool) -> LaneParts {
-    let part = |n, own: Range<u64>, lane, is_live| ItemPart { run: run(n), own, lane, numbering: Numbering::Kept, is_live };
+    let part = |n, own: Range<u64>, lane, is_live| ItemPart {
+        run: run(n),
+        own,
+        late: None,
+        lane,
+        numbering: Numbering::Kept,
+        is_live,
+    };
     LaneParts::Items(vec![part(1, 10..80, 10, false), part(2, 1000..1050, 80, is_live)])
 }
 
@@ -35,6 +43,23 @@ fn items(judged: Range<u64>, matches: impl IntoIterator<Item = u64>) -> Matches 
     b.snapshot().into()
 }
 
+/// `filter` over the items of `parts`, none of which came late.
+fn on<'a>(parts: &'a LaneParts, filter: &'a LaneFilter, late: &'a LateVerdicts) -> FilteredItems<'a, 'a> {
+    FilteredItems { layers: EventLayers::Many(&[]), parts, filter, late }
+}
+
+fn verdict(parts: &LaneParts, filter: &LaneFilter, items: &Range<u64>) -> Verdict {
+    on(parts, filter, &LateVerdicts::default()).verdict(items)
+}
+
+fn match_from(parts: &LaneParts, filter: &LaneFilter, from: u64) -> Option<u64> {
+    on(parts, filter, &LateVerdicts::default()).match_from(from).expect("no read")
+}
+
+fn match_before(parts: &LaneParts, filter: &LaneFilter, to: u64) -> Option<u64> {
+    on(parts, filter, &LateVerdicts::default()).match_before(to).expect("no read")
+}
+
 /// A lane counts and stops at what it shows alone: not at a match a newer layer covers.
 #[test]
 fn covered_items_are_not_counted_and_never_a_stop() {
@@ -42,25 +67,25 @@ fn covered_items_are_not_counted_and_never_a_stop() {
     let f = LaneFilter::new([(run(1), items(0..100, [5, 20, 90])), (run(2), items(1000..1100, [1003, 1070]))]).expect("two runs");
     let tally = Tally { matches: 2, judged: 120, unread: 0 };
     assert_eq!(
-        parts.state(&f),
+        parts.state(&f, &LateVerdicts::default()),
         FilterState::Shown(MatchCount::Items { tally, shown: 120, is_renumbered: false, is_final: true })
     );
-    assert_eq!([0, 20, 21, 84].map(|o| parts.match_from(&f, o)), [Some(20), Some(20), Some(83), None]);
-    assert_eq!([200, 83, 20].map(|o| parts.match_before(&f, o)), [Some(83), Some(20), None]);
-    assert_eq!(parts.verdict(&f, &(21..83)), Verdict::NoMatch);
-    assert_eq!(parts.verdict(&f, &(70..90)), Verdict::Match);
+    assert_eq!([0, 20, 21, 84].map(|o| match_from(&parts, &f, o)), [Some(20), Some(20), Some(83), None]);
+    assert_eq!([200, 83, 20].map(|o| match_before(&parts, &f, o)), [Some(83), Some(20), None]);
+    assert_eq!(verdict(&parts, &f, &(21..83)), Verdict::NoMatch);
+    assert_eq!(verdict(&parts, &f, &(70..90)), Verdict::Match);
 }
 
 /// A run without a result is not judged; a run still written keeps the count from being final, all judged or not.
 #[test]
 fn a_count_is_final_only_when_all_is_judged_and_closed() {
     let first = LaneFilter::of(run(1), items(0..100, [20]).clone());
-    let is_final = |parts: &LaneParts, f: &LaneFilter| match parts.state(f) {
+    let is_final = |parts: &LaneParts, f: &LaneFilter| match parts.state(f, &LateVerdicts::default()) {
         FilterState::Shown(c) => c.is_final(),
         FilterState::Refused(why) => panic!("{why}"),
     };
     assert!(!is_final(&two_runs(false), &first));
-    assert_eq!(two_runs(false).verdict(&first, &(21..81)), Verdict::NotJudged);
+    assert_eq!(verdict(&two_runs(false), &first, &(21..81)), Verdict::NotJudged);
     let both = LaneFilter::new([(run(1), items(0..100, [20])), (run(2), items(1000..1050, []))]).expect("two runs");
     assert!(is_final(&two_runs(false), &both));
     assert!(!is_final(&two_runs(true), &both), "a live track is never final");
@@ -71,9 +96,18 @@ fn a_count_is_final_only_when_all_is_judged_and_closed() {
 fn a_wrong_form_is_refused() {
     let spans = LaneFilter::of(run(1), SpanMatches::default());
     let named = LaneFilter::of(run(1), ItemMatches::default());
-    assert_eq!(two_runs(false).state(&spans), FilterState::Refused(FilterRefused::NeedsItems));
-    assert_eq!(LaneParts::Time(Vec::new()).state(&named), FilterState::Refused(FilterRefused::NeedsSpans));
-    assert_eq!(LaneParts::None.state(&named), FilterState::Refused(FilterRefused::NotFilterable));
+    assert_eq!(
+        two_runs(false).state(&spans, &LateVerdicts::default()),
+        FilterState::Refused(FilterRefused::NeedsItems)
+    );
+    assert_eq!(
+        LaneParts::Time(Vec::new()).state(&named, &LateVerdicts::default()),
+        FilterState::Refused(FilterRefused::NeedsSpans)
+    );
+    assert_eq!(
+        LaneParts::None.state(&named, &LateVerdicts::default()),
+        FilterState::Refused(FilterRefused::NotFilterable)
+    );
     let twice = LaneFilter::new([(run(1), items(0..1, [])), (run(1), items(0..1, []))]);
     assert_eq!(twice, Err(LaneFilterError::Twice(run(1))));
 }
@@ -97,7 +131,10 @@ fn adjoining_pieces_make_one_stretch() {
     let f = LaneFilter::of(run(1), b.snapshot());
     let parts = LaneParts::Time(vec![time_part(span(0, 1000))]);
     let judged = std::time::Duration::from_secs(1);
-    assert_eq!(parts.state(&f), FilterState::Shown(MatchCount::Stretches { matches: 2, judged, is_final: true }));
+    assert_eq!(
+        parts.state(&f, &LateVerdicts::default()),
+        FilterState::Shown(MatchCount::Stretches { matches: 2, judged, is_final: true })
+    );
     let after = [0, 399, 400, 550, 800].map(|t| parts.stretch_after(&f, Tick(t)).map(|t| t.0));
     assert_eq!(after, [Some(400), Some(400), Some(800), Some(800), None]);
     let before = [1000, 800, 450, 400].map(|t| parts.stretch_before(&f, Tick(t)).map(|t| t.0));
@@ -210,14 +247,26 @@ fn a_put_at_the_tick_of_a_judged_state_replaces_nothing() {
 /// A run of states numbered anew counts as not judged and the count says so; a result without starts is refused.
 #[test]
 fn a_lane_of_moved_states_is_not_judged() {
-    let lane = |numbering| LaneParts::Items(vec![ItemPart { run: run(1), own: 0..10, lane: 0, numbering, is_live: false }]);
+    let lane = |numbering| {
+        LaneParts::Items(vec![ItemPart {
+            run: run(1),
+            own: 0..10,
+            late: None,
+            lane: 0,
+            numbering,
+            is_live: false,
+        }])
+    };
     let f = LaneFilter::of(run(1), items(0..10, [4]));
     let tally = Tally::default();
     let count = MatchCount::Items { tally, shown: 10, is_renumbered: true, is_final: false };
-    assert_eq!(lane(Numbering::Moved).state(&f), FilterState::Shown(count));
-    assert_eq!(lane(Numbering::Moved).verdict(&f, &(4..5)), Verdict::NotJudged);
-    assert_eq!(lane(Numbering::Moved).match_from(&f, 0), None);
-    assert_eq!(lane(Numbering::Unknown).state(&f), FilterState::Refused(FilterRefused::NeedsStarts));
+    assert_eq!(lane(Numbering::Moved).state(&f, &LateVerdicts::default()), FilterState::Shown(count));
+    assert_eq!(verdict(&lane(Numbering::Moved), &f, &(4..5)), Verdict::NotJudged);
+    assert_eq!(match_from(&lane(Numbering::Moved), &f, 0), None);
+    assert_eq!(
+        lane(Numbering::Unknown).state(&f, &LateVerdicts::default()),
+        FilterState::Refused(FilterRefused::NeedsStarts)
+    );
 }
 
 /// Open items numbered anew are not judged; what was final before them stands.
@@ -228,19 +277,32 @@ fn open_items_that_moved_leave_the_final_ones_judged() {
     let start_of = |o: u64| i64::try_from(o).ok().map(Tick);
     b.judge_open(6..10, ([8], []), start_of).expect("open items");
     let f = LaneFilter::of(run(1), b.snapshot());
-    let lane = |numbering| LaneParts::Items(vec![ItemPart { run: run(1), own: 0..10, lane: 0, numbering, is_live: true }]);
+    let lane = |numbering| {
+        LaneParts::Items(vec![ItemPart {
+            run: run(1),
+            own: 0..10,
+            late: None,
+            lane: 0,
+            numbering,
+            is_live: true,
+        }])
+    };
     assert_eq!(
-        [4..5, 6..8, 8..9].map(|o| lane(Numbering::Kept).verdict(&f, &o)),
+        [4..5, 6..8, 8..9].map(|o| verdict(&lane(Numbering::Kept), &f, &o)),
         [Verdict::Match, Verdict::NoMatch, Verdict::Match]
     );
     let moved = lane(Numbering::Moved);
     assert_eq!(
-        [4..5, 6..8, 8..9].map(|o| moved.verdict(&f, &o)),
+        [4..5, 6..8, 8..9].map(|o| verdict(&moved, &f, &o)),
         [Verdict::Match, Verdict::NotJudged, Verdict::NotJudged]
     );
     let tally = Tally { matches: 1, judged: 6, unread: 0 };
     let count = MatchCount::Items { tally, shown: 10, is_renumbered: false, is_final: false };
-    assert_eq!(moved.state(&f), FilterState::Shown(count), "the run need not be judged again");
+    assert_eq!(
+        moved.state(&f, &LateVerdicts::default()),
+        FilterState::Shown(count),
+        "the run need not be judged again"
+    );
 }
 
 /// The reason of a step that goes nowhere says how much is not judged yet: what a disabled button and a host are told.
@@ -298,13 +360,14 @@ fn one_match_among_ten_million_items_shows_zoomed_out() {
     let parts = LaneParts::Items(vec![ItemPart {
         run: run(1),
         own: 0..MANY,
+        late: None,
         lane: 0,
         numbering: Numbering::Kept,
         is_live: false,
     }]);
     let filter = LaneFilter::of(run(1), b.snapshot());
     let mut shading = Shading::default();
-    shading.events((&parts, &filter), &lane, None);
+    shading.events(on(&parts, &filter, &LateVerdicts::default()), &lane, None);
     let held: u64 = lane.marks.iter().map(|m| m.ordinals.end - m.ordinals.start).sum();
     assert_eq!(held, MANY, "every item is in a mark");
     for (i, m) in lane.marks.iter().enumerate() {
@@ -322,6 +385,6 @@ fn one_match_among_ten_million_items_shows_zoomed_out() {
     let bars = shading.bars(&(0..ends.max().expect("groups")));
     let bright = bars.iter().filter(|v| **v == Verdict::Match).count();
     assert!((1..=2).contains(&bright) && bars.len() > 100, "{bright} of {} bars", bars.len());
-    assert_eq!(parts.match_from(&filter, 0), Some(RARE));
-    assert_eq!(parts.match_from(&filter, RARE + 1), None);
+    assert_eq!(match_from(&parts, &filter, 0), Some(RARE));
+    assert_eq!(match_from(&parts, &filter, RARE + 1), None);
 }

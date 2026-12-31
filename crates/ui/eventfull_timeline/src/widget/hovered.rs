@@ -3,6 +3,7 @@
 use core::ops::Range;
 use std::sync::Arc;
 
+use eventfull_core::RunId;
 use eventfull_store::{ItemTimes, LaneTrack, LayerPlace, Store, Tracks};
 use eventfull_time::{Clock, Rounding, Tick, TickSpan};
 use eventfull_view::card::GroupCard;
@@ -94,6 +95,8 @@ pub(crate) struct Hovered {
     pub items: Vec<ItemTimes>,
     /// The item nearest the pointer; the first where none is pointed at.
     pub near: u64,
+    /// The run of that item, of the first listed where it did not read, and its ordinal there: what names it for good.
+    pub item: Option<(RunId, u64)>,
     /// Where each shows when its decoder says that is not its start: a packet's presentation tick (TL-142).
     pub shown: Vec<Option<Tick>>,
     /// Their decoded lines.
@@ -215,7 +218,7 @@ pub(super) fn hover(
     out.items.clear();
     out.shown.clear();
     out.tooltip.clear();
-    out.group = None;
+    (out.group, out.item) = (None, None);
     out.ask = ask.cloned();
     let (Some(ask), Some(at)) = (ask, at) else { return };
     let Some(facts) = tracks.stored(ask.track) else { return };
@@ -250,6 +253,8 @@ pub(super) fn hover(
     // an item that does not read is left out of the list
     out.items
         .extend(listed_near(&out.lit, out.near).filter_map(|o| placed(place, reads.times(o).ok().flatten()?)));
+    let near = out.items.iter().find(|i| i.ordinal == out.near).or(out.items.first());
+    out.item = near.and_then(|i| reads.item(i.ordinal).ok().flatten());
     let lane = LaneDecoder::new(&*decoders, reads);
     let on_axis = |t: Tick| place.map_or(Some(t), |p| p.start(t.0).map(Tick));
     if lane.moves() {

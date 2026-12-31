@@ -6,6 +6,7 @@ use eventfull_time::{Clock, ClockKey, Tick};
 use ww_tape::TrackKindOwned;
 
 use super::{EventTable, EventTableBuilder, ROWS_MAX};
+use crate::LateLeft;
 use crate::decode::{Cells, Decoders, RunAt};
 
 /// Why a table could not be read.
@@ -53,7 +54,7 @@ impl From<StoreError> for TableError {
 /// The table of events track `track` of run `run`, its ticks on `clock`, each item's fields as its decoder in
 /// `decoders` gives them ([Decoder::cells](crate::decode::Decoder::cells)), in time order.
 ///
-/// It reads the items the run holds, every one once, up to [ROWS_MAX]; later ones and those dropped from the front of
+/// It reads the items the run holds and the late ones of its backfill runs in their place, every one once, up to [ROWS_MAX]; later ones and those dropped from the front of
 /// a growing run are counted in [EventTable::events]. A track that counts another clock is refused: its ticks would
 /// not be the view's.
 pub fn read_table(store: &Store, run: RunId, track: TrackId, decoders: &Decoders, clock: &Clock) -> Result<EventTable, TableError> {
@@ -66,21 +67,24 @@ pub fn read_table(store: &Store, run: RunId, track: TrackId, decoders: &Decoders
     if counts != Some(clock.key()) {
         return Err(TableError::OtherClock { track, clock: counts });
     }
-    let reader = store.read_run(run)?;
-    let decoder = decoders.for_run_def(def, RunAt::new(run, &reader));
-    let reads = reader.chain_of(track).event_reads(track)?;
+    let joined = store.read_joined(run)?;
+    let reader = joined.run();
+    let decoder = decoders.for_run_def(def, RunAt::new(run, reader));
+    let reads = joined.events(track)?;
     let mut b = EventTableBuilder::new(run, track, &def.label, clock.clone());
-    let end = reads.end_ordinal();
-    let first = reads.first_ordinal().unwrap_or(end);
+    let end = reads.end();
+    let first = reads.first().unwrap_or(end);
     b.skipped(first);
     let last = first.saturating_add(ROWS_MAX as u64).min(end);
     let mut cells = Cells::default();
-    for item in reads.iter_items(first..last) {
+    for item in reads.iter_items(first..last)? {
         let item = item?;
         decoder.cells(&item.payload, item.flags, &mut cells);
-        b.push(item.ordinal, (Tick(item.start), Tick(item.end)), &cells);
+        let named = if reads.has_late() { reads.item(item.ordinal)? } else { None };
+        b.push_item(named.unwrap_or((run, item.ordinal)), (Tick(item.start), Tick(item.end)), &cells);
     }
     b.skipped(end - last);
+    b.late_left(LateLeft::of_reads(&reads));
     b.describe(|name| decoder.about(name));
     Ok(b.finish())
 }
