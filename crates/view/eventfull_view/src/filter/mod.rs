@@ -19,8 +19,10 @@
 //! - A sealed item never changes and keeps its ordinal while its run exists: after a trim, a prune, an undo or redo of
 //!   the run's put, and when the run is resumed. Items a trim dropped are no longer shown, so a lane neither counts
 //!   them nor stops at them.
-//! - An open item keeps its ordinal once it is final ([stable_items](eventfull_store::TrackSnapshot::stable_items)): a
-//!   judge stops there.
+//! - An open item of a run being written keeps its ordinal once it is final
+//!   ([stable_items](eventfull_store::TrackSnapshot::stable_items)). The newer ones move when an item comes late: a judge
+//!   hands them in apart ([ItemMatchesBuilder::judge_open]), and where they moved the lane draws them as not judged, the
+//!   final ones as they are.
 //! - Another run, also one that replaces an older one, has a result of its own; without one it is not judged yet.
 //! - A state track's items are numbered by tick: a put at an earlier tick than the newest, or a trim, moves the later
 //!   numbers. So its result keeps where its first and last item start ([ItemMatchesBuilder::judge_states]). Where they no
@@ -31,121 +33,24 @@
 //!
 //! A filter is not saved in the [Layout](crate::Layout): the app keeps its text and judges again.
 
-mod bits;
-mod items;
 mod lane;
 mod next;
 mod shading;
-mod spans;
 
 use std::sync::Arc;
 
 use eventfull_core::RunId;
 
-pub use items::{BLOCKS_MAX, ItemMatches, ItemMatchesBuilder, PIECE_ITEMS_MAX};
+pub use eventfull_matches::{
+    BLOCKS_MAX, ItemMatches, ItemMatchesBuilder, JudgeError, Matches, PIECE_ITEMS_MAX, SPANS_MAX, SpanMatches, SpanMatchesBuilder, Tally,
+    Verdict,
+};
 pub use lane::{FilterState, ItemPart, LaneParts, MATCH_MIN_PX, MatchCount, Numbering, Shade, TimePart};
 pub use next::{MatchEnds, NextMatch, NoMatch, Unjudged, item_matches, stretch_matches};
 pub use shading::{ROW_MATCHES_MAX, Shading};
-pub use spans::{SPANS_MAX, SpanMatches, SpanMatchesBuilder};
 
 /// The most runs a [LaneFilter] holds a result for.
 pub const RUNS_MAX: usize = 4096;
-
-/// What a filter says of a mark, a group, a bar, a column or any range of items or time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Verdict {
-    /// Something in it matches.
-    Match,
-    /// All of it was judged, and nothing matches.
-    NoMatch,
-    /// Nothing in it matches so far, and some of it is not judged yet.
-    NotJudged,
-}
-
-impl Verdict {
-    /// The verdict of two ranges together.
-    #[must_use]
-    pub fn and(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Match, _) | (_, Self::Match) => Self::Match,
-            (Self::NotJudged, _) | (_, Self::NotJudged) => Self::NotJudged,
-            (Self::NoMatch, Self::NoMatch) => Self::NoMatch,
-        }
-    }
-}
-
-/// How many items of a range match, were judged, and did not read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Tally {
-    /// Items that match.
-    pub matches: u64,
-    /// Items judged, those that match and those that did not read among them.
-    pub judged: u64,
-    /// Items whose field did not read: judged, and no match.
-    pub unread: u64,
-}
-
-impl Tally {
-    /// Takes in the items of `other`.
-    pub fn add(&mut self, other: Self) {
-        self.matches += other.matches;
-        self.judged += other.judged;
-        self.unread += other.unread;
-    }
-}
-
-/// Why a builder refused a piece; it took in nothing of it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum JudgeError {
-    /// A match, or an item that did not read, lies outside what the piece judges.
-    Outside,
-    /// The piece is longer than [PIECE_ITEMS_MAX]: cut it.
-    PieceTooLong {
-        /// Its items.
-        items: u64,
-    },
-    /// The result would hold judged items in more than [BLOCKS_MAX] blocks.
-    TooManyItems,
-    /// The result would hold more than [SPANS_MAX] stretches.
-    TooManySpans,
-    /// A state track numbers the items judged before otherwise now: judge it again with a new builder.
-    Renumbered,
-}
-
-impl core::fmt::Display for JudgeError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::Outside => f.write_str("a match lies outside what the piece judges"),
-            Self::PieceTooLong { items } => write!(f, "a piece of {items} items, at most {PIECE_ITEMS_MAX}"),
-            Self::TooManyItems => write!(f, "judged items in more than {BLOCKS_MAX} blocks"),
-            Self::TooManySpans => write!(f, "more than {SPANS_MAX} stretches"),
-            Self::Renumbered => f.write_str("the track's items were numbered anew: judge it again"),
-        }
-    }
-}
-
-impl std::error::Error for JudgeError {}
-
-/// A run's result, in one of the two forms.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Matches {
-    /// Which items match.
-    Items(ItemMatches),
-    /// Which stretches of time match.
-    Spans(SpanMatches),
-}
-
-impl From<ItemMatches> for Matches {
-    fn from(m: ItemMatches) -> Self {
-        Self::Items(m)
-    }
-}
-
-impl From<SpanMatches> for Matches {
-    fn from(m: SpanMatches) -> Self {
-        Self::Spans(m)
-    }
-}
 
 /// Why a [LaneFilter] is not made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -227,8 +132,10 @@ pub enum FilterRefused {
     NeedsStarts,
     /// The lane shows a sampled value drawn over another lane in the same place: dimming it would dim that lane too.
     DrawnOver,
-    /// The lane takes no filter: it shows clips, or it could not be read.
+    /// The lane takes no filter: it shows clips.
     NotFilterable,
+    /// The lane's track does not read, or is not in the store yet.
+    Unread,
 }
 
 impl core::fmt::Display for FilterRefused {
@@ -239,6 +146,7 @@ impl core::fmt::Display for FilterRefused {
             Self::NeedsStarts => "This lane shows states: its filter must say where the items it judged start",
             Self::DrawnOver => "This lane is drawn over another: in a lane of its own it takes a filter",
             Self::NotFilterable => "This lane takes no filter",
+            Self::Unread => "This lane's track does not read",
         })
     }
 }

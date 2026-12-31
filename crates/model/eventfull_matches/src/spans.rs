@@ -1,10 +1,12 @@
 //! A result that names stretches of time: where a run's track was judged and where in it a filter matches.
 
-use std::sync::Arc;
+use alloc::boxed::Box;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 
 use eventfull_time::{Tick, TickSpan};
 
-use super::{JudgeError, Verdict};
+use crate::{JudgeError, Verdict};
 
 /// The most stretches a result holds, of the judged and of the matching each: a piece past it is refused.
 pub const SPANS_MAX: usize = 1 << 20;
@@ -28,7 +30,7 @@ impl Leaf {
     }
 }
 
-impl std::ops::Deref for Leaf {
+impl core::ops::Deref for Leaf {
     type Target = [(i64, i64)];
     fn deref(&self) -> &Self::Target {
         &self.spans
@@ -122,7 +124,7 @@ impl SpanSet {
 
 /// Leaves of a [SpanSet] and the stretches that take their place.
 struct Edit {
-    leaves: std::ops::Range<usize>,
+    leaves: core::ops::Range<usize>,
     len: usize,
     spans: Vec<(i64, i64)>,
 }

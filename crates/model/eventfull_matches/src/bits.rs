@@ -1,16 +1,19 @@
 //! A set of the ordinals of one block, in the smallest of four forms.
 
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+
 /// The shift of a block's ordinals: a block holds `1 << BLOCK_SHIFT` of them.
-pub(super) const BLOCK_SHIFT: u32 = 12;
+pub(crate) const BLOCK_SHIFT: u32 = 12;
 /// The ordinals of a block.
-pub(super) const BLOCK: u32 = 1 << BLOCK_SHIFT;
+pub(crate) const BLOCK: u32 = 1 << BLOCK_SHIFT;
 /// The words of a block's bits.
 const WORDS: usize = (BLOCK / u64::BITS) as usize;
 /// Up to this many ordinals are kept as a list, past it as bits: where the two take the same bytes.
 const FEW_MAX: usize = WORDS * size_of::<u64>() / size_of::<u16>();
 
 /// The bits of a block, one an ordinal.
-pub(super) type Words = [u64; WORDS];
+pub(crate) type Words = [u64; WORDS];
 
 /// The bits of `from..to`, ordinals of a block.
 fn mask(word: usize, (from, to): (u32, u32)) -> u64 {
@@ -24,7 +27,7 @@ fn mask(word: usize, (from, to): (u32, u32)) -> u64 {
 }
 
 /// Puts `on` at each ordinal of `from..to` of `words`.
-pub(super) fn put(words: &mut Words, range: (u32, u32), on: bool) {
+pub(crate) fn put(words: &mut Words, range: (u32, u32), on: bool) {
     for (i, w) in words.iter_mut().enumerate() {
         let m = mask(i, range);
         if on { *w |= m } else { *w &= !m }
@@ -32,7 +35,7 @@ pub(super) fn put(words: &mut Words, range: (u32, u32), on: bool) {
 }
 
 /// Puts ordinal `o` of a block into `words`.
-pub(super) fn put_one(words: &mut Words, o: u32) {
+pub(crate) fn put_one(words: &mut Words, o: u32) {
     if let Some(w) = words.get_mut((o / u64::BITS) as usize) {
         *w |= 1 << (o % u64::BITS);
     }
@@ -40,7 +43,7 @@ pub(super) fn put_one(words: &mut Words, o: u32) {
 
 /// Some ordinals of a block.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(super) enum BlockSet {
+pub(crate) enum BlockSet {
     /// None of them.
     #[default]
     None,
@@ -58,7 +61,7 @@ impl BlockSet {
         clippy::cast_possible_truncation,
         reason = "ordinals of a block and their count, at most 4095 here"
     )]
-    pub(super) fn of(words: &Words) -> Self {
+    pub(crate) fn of(words: &Words) -> Self {
         let n: u32 = words.iter().map(|w| w.count_ones()).sum();
         if n == 0 {
             return Self::None;
@@ -81,7 +84,7 @@ impl BlockSet {
     }
 
     /// Its bits.
-    pub(super) fn words(&self) -> Words {
+    pub(crate) fn words(&self) -> Words {
         let mut out = [0; WORDS];
         match self {
             Self::None => {}
@@ -94,7 +97,7 @@ impl BlockSet {
 
     /// How many it holds.
     #[expect(clippy::cast_possible_truncation, reason = "at most the ordinals of a block")]
-    pub(super) fn count(&self) -> u32 {
+    pub(crate) fn count(&self) -> u32 {
         match self {
             Self::None => 0,
             Self::All => BLOCK,
@@ -105,7 +108,7 @@ impl BlockSet {
 
     /// How many of `from..to` it holds.
     #[expect(clippy::cast_possible_truncation, reason = "at most the ordinals of a block")]
-    pub(super) fn count_in(&self, (from, to): (u32, u32)) -> u32 {
+    pub(crate) fn count_in(&self, (from, to): (u32, u32)) -> u32 {
         match self {
             Self::None => 0,
             Self::All => to.saturating_sub(from),
@@ -118,7 +121,7 @@ impl BlockSet {
     }
 
     /// The first it holds at or after `from`.
-    pub(super) fn at_or_after(&self, from: u32) -> Option<u32> {
+    pub(crate) fn at_or_after(&self, from: u32) -> Option<u32> {
         match self {
             Self::None => None,
             Self::All => (from < BLOCK).then_some(from),
@@ -134,7 +137,7 @@ impl BlockSet {
     }
 
     /// The last it holds before `to`.
-    pub(super) fn before(&self, to: u32) -> Option<u32> {
+    pub(crate) fn before(&self, to: u32) -> Option<u32> {
         match self {
             Self::None => None,
             Self::All => to.min(BLOCK).checked_sub(1),
@@ -152,7 +155,7 @@ impl BlockSet {
     }
 
     /// Its bytes on the heap.
-    pub(super) fn heap_bytes(&self) -> usize {
+    pub(crate) fn heap_bytes(&self) -> usize {
         match self {
             Self::None | Self::All => 0,
             Self::Few(few) => size_of_val(&**few),

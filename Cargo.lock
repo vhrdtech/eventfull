@@ -2702,6 +2702,7 @@ dependencies = [
  "eventfull_datagen",
  "eventfull_field",
  "eventfull_follow",
+ "eventfull_matches",
  "eventfull_samples",
  "eventfull_store",
  "eventfull_time",
@@ -2743,6 +2744,7 @@ dependencies = [
  "eventfull_core",
  "eventfull_datagen",
  "eventfull_ffmpeg",
+ "eventfull_filter",
  "eventfull_gpu",
  "eventfull_headless",
  "eventfull_picture",
@@ -2877,6 +2879,13 @@ dependencies = [
  "ww_quantity",
  "ww_self",
  "ww_version",
+]
+
+[[package]]
+name = "eventfull_matches"
+version = "0.132.0"
+dependencies = [
+ "eventfull_time",
 ]
 
 [[package]]
@@ -3414,6 +3423,7 @@ version = "0.132.0"
 dependencies = [
  "eventfull_core",
  "eventfull_datagen",
+ "eventfull_matches",
  "eventfull_spectrogram",
  "eventfull_store",
  "eventfull_time",
@@ -3946,6 +3956,7 @@ dependencies = [
  "eventfull_filter",
  "eventfull_histogram",
  "eventfull_look",
+ "eventfull_matches",
  "eventfull_picture",
  "eventfull_rate",
  "eventfull_samples",

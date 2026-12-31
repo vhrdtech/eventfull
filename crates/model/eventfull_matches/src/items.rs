@@ -5,13 +5,14 @@
 //! four levels for a thousand million items. A snapshot shares the tree: what the builder changes later it copies along
 //! one path, so a new piece costs by its own length.
 
-use std::ops::Range;
-use std::sync::Arc;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::ops::Range;
 
 use eventfull_time::Tick;
 
-use super::bits::{self, BLOCK, BLOCK_SHIFT, BlockSet};
-use super::{JudgeError, Tally, Verdict};
+use crate::bits::{self, BLOCK, BLOCK_SHIFT, BlockSet};
+use crate::{JudgeError, Tally, Verdict};
 
 /// The shift of a node's children: `1 << FAN_SHIFT` of them.
 const FAN_SHIFT: u32 = 6;
@@ -66,7 +67,7 @@ impl Node {
             tally: Tally::default(),
             any: 0,
             whole: 0,
-            parts: std::array::from_fn(|_| Part::Empty),
+            parts: core::array::from_fn(|_| Part::Empty),
         }
     }
 
@@ -274,9 +275,11 @@ fn bits_between(from: usize, to: usize) -> u64 {
 struct Tree {
     root: Part,
     level: u32,
-    /// Of a state track, three items and where each starts: the first judged, the first of those at the last tick judged,
-    /// and the last judged.
+    /// Of a state track, or of [Self::settled]'s open items, three items and where each starts: the first judged, the first
+    /// of those at the last tick judged, and the last judged.
     starts: Option<[(u64, Tick); 3]>,
+    /// Without the open items judged last, whose numbers may still change
+    settled: Option<ItemMatches>,
 }
 
 impl Tree {
@@ -352,15 +355,22 @@ impl ItemMatches {
         self.tree.root.before(held.end - 1, (0, self.tree.level))
     }
 
-    /// Whether a state track still numbers its items as when they were judged: `start_of` gives where an item starts
-    /// now, on the run's own clock.
+    /// Whether the states of a state track, or the open items of another, still have the numbers they were judged by:
+    /// `start_of` gives where an item starts now, on the run's own clock. A judge without a lane asks this of its last
+    /// snapshot, and judges the open items again where it says false or where there are more of them.
     ///
     /// A put at an earlier tick moves the first of the items that start with the last one judged, a trim the first item,
     /// so three reads tell. A put at the tick of an item is an item of its own after it. None for a result
-    /// judged without starts ([ItemMatchesBuilder::judge_states]).
+    /// judged without starts ([ItemMatchesBuilder::judge_states], [ItemMatchesBuilder::judge_open]).
     pub fn is_numbered_as(&self, start_of: impl Fn(u64) -> Option<Tick>) -> Option<bool> {
         let starts = self.tree.starts?;
         Some(starts.iter().all(|(o, t)| start_of(*o) == Some(*t)))
+    }
+
+    /// The result without the open items it was judged with last ([ItemMatchesBuilder::judge_open]); None without any.
+    /// What it says stands where the open items are numbered anew ([Self::is_numbered_as]).
+    pub fn settled(&self) -> Option<&Self> {
+        self.tree.settled.as_ref()
     }
 
     /// The bytes it takes, what it shares with other snapshots included.
@@ -428,6 +438,7 @@ impl ItemMatchesBuilder {
         if self.blocks.saturating_add(blocks) > BLOCKS_MAX && self.blocks.saturating_add(self.new_blocks(&judged)) > BLOCKS_MAX {
             return Err(JudgeError::TooManyItems);
         }
+        self.settle();
         self.last = None;
         while levels_for(judged.end - 1) > self.tree.level || matches!(self.tree.root, Part::Empty) {
             self.grow();
@@ -490,6 +501,43 @@ impl ItemMatchesBuilder {
         Ok(())
     }
 
+    /// Judges the open items `judged` of a run being written, whose numbers may still change: an item that comes late takes
+    /// its place among them. They are all those after the ones that are final, and take the place of the open items of
+    /// the call before. Any other piece leaves them out again until the next call.
+    ///
+    /// The result keeps where they start, by `start_of` as in [Self::judge_states], so a lane tells at once that they
+    /// were numbered anew and draws them as not judged, the others as they are.
+    ///
+    /// # Errors
+    ///
+    /// As [Self::judge_states]; the open items of the call before are left out then.
+    pub fn judge_open(
+        &mut self,
+        judged: Range<u64>,
+        named: (impl IntoIterator<Item = u64>, impl IntoIterator<Item = u64>),
+        start_of: impl Fn(u64) -> Option<Tick>,
+    ) -> Result<(), JudgeError> {
+        self.settle();
+        let (settled, blocks) = (self.snapshot(), self.blocks);
+        let taken = self.judge_states(judged, named, start_of);
+        if taken.is_ok() {
+            self.tree.settled = Some(settled);
+            self.last = None;
+        } else {
+            self.tree = Tree::clone(&settled.tree);
+        }
+        self.blocks = blocks;
+        taken
+    }
+
+    /// Leaves out the open items judged last.
+    fn settle(&mut self) {
+        if let Some(settled) = self.tree.settled.take() {
+            self.tree = Tree::clone(&settled.tree);
+            self.last = Some(settled);
+        }
+    }
+
     /// The blocks of `judged` nothing was judged in yet.
     fn new_blocks(&self, judged: &Range<u64>) -> usize {
         let mut n = 0;
@@ -511,7 +559,7 @@ impl ItemMatchesBuilder {
         if !matches!(self.tree.root, Part::Empty) {
             self.tree.level += 1;
             if let Some(first) = node.parts.first_mut() {
-                *first = std::mem::take(&mut self.tree.root);
+                *first = core::mem::take(&mut self.tree.root);
             }
             node.sum(1 << child_shift(self.tree.level));
         }

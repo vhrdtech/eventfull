@@ -18,7 +18,8 @@ use crate::lane_map::{LaneMap, Place};
 pub enum Numbering {
     /// They do: they are no states, or there is no result, or its items start where they did.
     Kept,
-    /// They are states numbered anew since they were judged: the run counts as not judged.
+    /// Some were numbered anew since they were judged: the run's states, which count as not judged then, or its open items
+    /// ([ItemMatches::settled]), which alone do.
     Moved,
     /// They are states, and the result does not say where they start.
     Unknown,
@@ -145,12 +146,10 @@ impl ItemPart {
     }
 
     fn matches<'f>(&self, filter: &'f LaneFilter) -> Option<&'f ItemMatches> {
-        if self.numbering != Numbering::Kept {
-            return None;
-        }
-        match filter.run(self.run)? {
-            Matches::Items(m) => Some(m),
-            Matches::Spans(_) => None,
+        match (filter.run(self.run)?, self.numbering) {
+            (Matches::Items(m), Numbering::Kept) => Some(m),
+            (Matches::Items(m), Numbering::Moved) => m.settled(),
+            (Matches::Items(_), Numbering::Unknown) | (Matches::Spans(_), _) => None,
         }
     }
 }
@@ -223,7 +222,7 @@ impl LaneParts {
                     tally.add(p.matches(filter).map_or_else(Tally::default, |m| m.count(&p.own)));
                 }
                 let is_final = tally.judged == shown && !parts.iter().any(|p| p.is_live);
-                let is_renumbered = parts.iter().any(|p| p.numbering == Numbering::Moved);
+                let is_renumbered = parts.iter().any(|p| p.numbering == Numbering::Moved && p.matches(filter).is_none());
                 MatchCount::Items { tally, shown, is_renumbered, is_final }
             }
             Self::Time(parts) => {
