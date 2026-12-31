@@ -1319,7 +1319,8 @@ checked against the code on 3 Dec 2026.
     or of a newer eventfull, referenced projects not found. A compact is reported; a copy that leaves no note can't be.
   - An index that doesn't read makes the project damaged and repairable by a compact, no call lacking. Only bytes count as
     such that the lengths of indexes and closes fill, or where a later index lists no block, as puts lost beside them are
-    in no count. The open tells of the same indexes.
+    in no count. The open tells of the same indexes, except where only pages are damaged that it leaves unread: lists of
+    chunks, summaries and puts of states.
   - Counts damaged blocks of recorded data in the project file too, no one having read them, also those whose head reads;
     stream files are not read. A close lost alone counts among them, though no data went with it.
   - Takes no lock and writes nothing. 1.3 GB with 1000 runs: 2 s, 41 MB of memory.

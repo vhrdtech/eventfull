@@ -10,7 +10,7 @@ use eventfull_store::check::{Check, Verdict, check};
 use eventfull_store::{CloseAs, EntriesLost, Follow, Refused, RunOptions, RunRefused, SeriesChain, Store, StoreError, StoreOptions};
 use eventfull_time::Tick;
 use exact_units::Magnitude;
-use ww_tape::{BlockKind, ElementDesc, FileBlocks, SampleShape, TrackDefOwned};
+use ww_tape::{BlockKind, ElementDesc, FileBlocks, SampleShape, TapeReader, TrackDefOwned};
 
 use crate::common::{self, project_path};
 use crate::prune::notes;
@@ -256,11 +256,55 @@ fn is_structure(k: BlockKind) -> bool {
     )
 }
 
-/// An index lost with `sector` is told by the open (`lost`) and by the check, and nothing else is.
-fn told(sector: &Range<usize>, lost: &EntriesLost, checked: &Check) {
-    assert!(lost.is_empty() && !lost.indexes.is_empty(), "{sector:?}: {lost:?}");
-    assert_eq!(checked.verdict(), Verdict::Damaged { calls: 0, repairable: true }, "{sector:?}: {checked:?}");
-    assert!(checked.damaged_indexes > 0, "{sector:?}: {checked:?}");
+/// Whether the bytes `at` of the file of `twice` hold only pages of indexes that an open leaves unread: those that list chunks,
+/// summaries and puts of states. The heads of indexes and the pages of records are read.
+fn is_left_unread(twice: &Twice, at: &Range<usize>) -> bool {
+    let t = TapeReader::open(&twice.bytes[..]).expect("a tape");
+    let meets = |r: &Range<usize>| r.start < at.end && at.start < r.end;
+    let span = |p: &ww_tape::reader::IndexPage| {
+        let (from, len) = p.span().expect("in a final index");
+        let from = usize::try_from(from).expect("fits");
+        from..from + usize::try_from(len).expect("fits")
+    };
+    let pages: Vec<_> = t.piece_pages(0).expect("pages").iter().map(|p| (span(p), p.key.kind)).collect();
+    blocks(&twice.bytes)
+        .iter()
+        .filter(|(index, kind)| *kind == BlockKind::Index && meets(index))
+        .all(|(index, _)| {
+            let of_index = || pages.iter().filter(|(p, _)| index.start <= p.start && p.end <= index.end);
+            let first = of_index().map(|(p, _)| p.start).min().unwrap_or(index.end);
+            at.start >= first && of_index().filter(|(p, _)| meets(p)).all(|(_, kind)| *kind != BlockKind::Records)
+        })
+}
+
+/// An index lost with the bytes `at` is told by the check, and by the open (`lost`) but where only pages it leaves unread are lost;
+/// nothing else is told.
+fn told(twice: &Twice, at: &Range<usize>, lost: &EntriesLost, checked: &Check) {
+    assert!(lost.is_empty(), "{at:?}: {lost:?}");
+    assert!(
+        !lost.indexes.is_empty() || is_left_unread(twice, at),
+        "{at:?}: the open read the index and says nothing"
+    );
+    assert_eq!(checked.verdict(), Verdict::Damaged { calls: 0, repairable: true }, "{at:?}: {checked:?}");
+    assert!(checked.damaged_indexes > 0, "{at:?}: {checked:?}");
+}
+
+/// The last page of an older index alone lost, which lists puts of a state: the open leaves it unread and says nothing of it, a check
+/// tells of it, and a compact writes it again.
+#[test]
+fn a_page_an_open_leaves_unread_is_told_by_a_check() {
+    let twice = Twice::new();
+    let index = blocks(&twice.bytes).into_iter().find(|(_, k)| *k == BlockKind::Index).expect("an index").0;
+    let page = index.end - 26..index.end;
+    assert!(is_left_unread(&twice, &page) && !is_left_unread(&twice, &index), "{index:?}");
+    let mut hurt = twice.bytes.clone();
+    hurt[page.clone()].fill(0);
+    let (_root, path) = twice.with(&twice.path, &hurt);
+    let checked = check(&path, &StoreOptions::deterministic()).expect("checked");
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("opened");
+    assert!(twice.runs.iter().all(|r| reads(&store, *r) == Some(WHOLE)));
+    told(&twice, &page, &store.project().lost(), &checked);
+    repaired(&twice, &path, &store);
 }
 
 /// A chunk whose head reads and whose data doesn't is data lost: a check counts it, with no read of its track.
@@ -368,7 +412,7 @@ fn lose(twice: &Twice, sector: &Range<usize>, hurt: &[u8], hit: &[BlockKind], ol
     if hit.iter().all(|k| is_structure(*k)) {
         assert_eq!(whole, got.len(), "{sector:?}: {got:?}");
         if has_index && !at_end {
-            told(sector, &lost, &checked);
+            told(twice, sector, &lost, &checked);
             repaired(twice, &path, &writes);
         }
     } else if !at_end {

@@ -2862,7 +2862,9 @@ pub struct EntriesLost {
     pub damage: Vec<crate::read::Damage>,
     /// Indexes and closes of the file that didn't read, no data among them: a scan found what they listed, so nothing
     /// is lost for them, and [Self::is_empty] counts them not. The project is damaged all the same, and a scan makes
-    /// its opens longer; a [compact](crate::Store::compact) writes the indexes again.
+    /// its opens longer; a [compact](crate::Store::compact) writes the indexes again. An open leaves pages unread that
+    /// list chunks, summaries or puts of states: damage in these alone is not told here, but by a
+    /// [check](crate::check::check).
     pub indexes: Vec<crate::read::Damage>,
     /// Places among the project's entries ([Entry::place](eventfull_core::Entry)) that no entry read has: calls made
     /// whose entries the file lacks, or that didn't read.
