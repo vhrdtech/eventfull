@@ -1154,6 +1154,10 @@ impl Timeline {
             {
                 // a series track: from its chain, its open frames after its chunks (Inner::run_index)
                 Self::add_source(&mut at, run, track, &index);
+                // a bank's open changes too, up to where its writer said that every change is in
+                if let Some(open) = self.inner.live_of(run).and_then(|l| l.bank_ticks(track)) {
+                    at.apart = Some(at.apart.map_or(open, |sealed| sealed.hull(open)));
+                }
             }
         } else {
             let index = match self.run_index_for(run, Need::Track(track)) {
@@ -1604,8 +1608,11 @@ impl Inner {
     /// Run `id` read from its files, one written here with its series' open frames.
     pub(crate) fn open_run_with_series(&self, id: RunId, which: OpenStreams) -> Result<RunReader, StoreError> {
         // taken before its chain, so a seal between leaves no frame out
-        let open = self.live_of(id).map(|l| l.series_snapshot());
+        let live = self.live_of(id);
+        let open = live.as_ref().map(|l| l.series_snapshot());
+        let banks = live.map(|l| l.banks_open());
         let mut reader = self.open_run(id, which)?;
+        reader.set_open_banks(banks.unwrap_or_default());
         if let Some(open) = open {
             reader.set_open_series(open)?;
         }

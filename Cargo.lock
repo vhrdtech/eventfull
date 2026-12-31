@@ -3528,8 +3528,10 @@ dependencies = [
  "exact_units",
  "serde",
  "serde_json",
+ "shrink_wrap",
  "tempfile",
  "ww_tape",
+ "ww_version",
 ]
 
 [[package]]

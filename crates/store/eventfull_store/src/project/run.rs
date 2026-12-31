@@ -83,6 +83,8 @@ pub(crate) enum Sends {
     State,
     /// Chunks of samples, with the leaves of its summaries when it keeps them
     Series { summaries: bool },
+    /// Chunks of a bank of digital signals, which has no summaries here
+    Levels,
 }
 
 /// What a track's writer sends through: chunks, or the puts of a state track.
@@ -350,7 +352,7 @@ impl ProjectRun {
                 handle: mux.state(number).map_err(StoreError::Mux)?,
                 current: None,
             },
-            Sends::Unordered | Sends::Series { summaries: false } => {
+            Sends::Unordered | Sends::Levels | Sends::Series { summaries: false } => {
                 To::Chunks { sender: mux.chunks(number).map_err(StoreError::Mux)?, runs: None }
             }
             Sends::Series { summaries: true } => To::Chunks {

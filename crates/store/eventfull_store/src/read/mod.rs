@@ -1993,6 +1993,15 @@ impl<P: PieceSources> ChainReader<P> {
         self.parsed_chunk_in(track, c, Some(&*self.directory_kept(track)?), Keep::Yes)
     }
 
+    /// Chunk `c` of bank `track` read and checked; None where it does not read. Damage in it that a reader can tell by
+    /// signal is no reason to leave it out.
+    pub(crate) fn levels_chunk(&self, track: TrackId, c: &ChunkRef) -> Result<Option<Arc<ParsedChunk>>, StoreError> {
+        Ok(match self.parsed_chunk(track, c)? {
+            ChunkParsed::Read(chunk) if chunk.has_levels() => Some(chunk),
+            ChunkParsed::Read(_) | ChunkParsed::Skip | ChunkParsed::Stop(_) => None,
+        })
+    }
+
     /// Chunk `c` of track `track` checked from its backing, an intact one too, keeping nothing and leaving a kept copy
     /// as it is: what a verify and a strict check read. What was found moves its verdict for every reader.
     pub(crate) fn check_chunk(&self, track: TrackId, c: &ChunkRef) -> Result<(), StoreError> {
@@ -2027,8 +2036,8 @@ impl<P: PieceSources> ChainReader<P> {
         def.is_some_and(|d| matches!(d.kind, TrackKindOwned::Series(_) | TrackKindOwned::Levels(_)))
     }
 
-    /// The verdict cell of chunk `c` of a series or a bank, given now when it has none: by its first item, so a copy of one first
-    /// item shares it. A pruned track's chunk is pruned, its payload gone, never read.
+    /// The verdict cell of chunk `c` of a series or a bank, given now when it has none: by its first item, so a copy of
+    /// one first item shares it. A pruned track's chunk is pruned, its payload gone, never read.
     fn series_cell(&self, track: TrackId, c: &ChunkRef) -> crate::verdicts::Cell {
         let cell = self.verdicts.track_in(self.run, self.generation, track).cell(c.first_item);
         if self.pruned {
@@ -3039,6 +3048,8 @@ pub struct RunReader {
     pub(crate) beside: Option<Box<Described>>,
     /// The project file's numbers of the run's stream tracks, those that have one.
     pub(crate) numbers: crate::parts::StreamNumbers,
+    /// The open changes of its banks of digital signals, from the writer in this process, and their chunks read so far
+    pub(crate) banks: crate::bank::Banks,
 }
 
 /// Which stream files of a run an open reads.
@@ -3234,6 +3245,7 @@ impl RunReader {
             unopened: BTreeSet::new(),
             beside: beside.map(Box::new),
             numbers,
+            banks: crate::bank::Banks::default(),
         };
         reader.open_streams(files, which, chains.into_iter())?;
         Ok(reader)
@@ -3347,6 +3359,7 @@ impl RunReader {
             unopened: BTreeSet::new(),
             beside: None,
             numbers: crate::parts::StreamNumbers::new(),
+            banks: crate::bank::Banks::default(),
         })
     }
 

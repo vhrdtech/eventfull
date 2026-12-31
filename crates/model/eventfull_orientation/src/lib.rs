@@ -33,6 +33,10 @@ pub use turn::{AngleOrder, Turn};
 /// The wire version of the types, from `Cargo.toml`.
 pub const VERSION: ww_version::WireVersion = ww_api::wire_version!();
 
+/// The oldest wire version that reads a convention, which its value states: `w1.1` only follows `eventfull_core`'s
+/// `w4.25`, and nothing of a convention changed.
+pub const WIRE_OF_CONVENTIONS: ww_version::WireVersion = ww_version::WireVersion::new(1, 0);
+
 /// The bundle of the types here, made from the source when the crate compiles.
 #[cfg(feature = "std")]
 pub mod bundle {

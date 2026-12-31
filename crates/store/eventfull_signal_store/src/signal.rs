@@ -5,13 +5,14 @@ use std::fmt;
 use std::ops::{ControlFlow, Range};
 use std::sync::Arc;
 
-use eventfull_core::{Eviction, RunId, TrackId, TrackKindOwned};
+use eventfull_core::{ClockKey, Eviction, RunId, TrackId, TrackKindOwned};
 use eventfull_signal::{Alphabet, GapCause, ReadError, Repeats, SIGNAL_WIDTH_MAX, SignalCursor, SignalInfo, SignalRead, Steps, Wire};
 use eventfull_store::{BitsPart, HeldRun, Store, StoreError};
 use eventfull_time::{Tick, TickSpan, Ticks};
 use exact_units::{Count, Index};
 use ww_tape::{Element, ElementDesc, ItemsOwned};
 
+use crate::bank::{BankSignal, HeldBank, alphabet_of};
 use crate::samples::{SampleFacts, read_error};
 use crate::stretches::Stretches;
 use crate::words::Channels;
@@ -24,6 +25,13 @@ pub enum OpenError {
     NoTrack,
     /// The track is no series of bits.
     NotBits,
+    /// The track is no bank of signals.
+    NotBank,
+    /// The bank has no signal of this number.
+    NoSignal {
+        /// The number asked for.
+        signal: u32,
+    },
     /// The series has no channel, or more than a signal has wires.
     Channels {
         /// How many.
@@ -42,6 +50,8 @@ impl fmt::Display for OpenError {
         match self {
             Self::NoTrack => f.write_str("the run has no such track"),
             Self::NotBits => f.write_str("the track is no series of bits"),
+            Self::NotBank => f.write_str("the track is no bank of signals"),
+            Self::NoSignal { signal } => write!(f, "the bank has no signal {signal}"),
             Self::Channels { channels } => {
                 write!(f, "a series of {} channels, where a signal has 1 to {}", channels.get(), SIGNAL_WIDTH_MAX.get())
             }
@@ -139,6 +149,55 @@ impl RunSignals {
                 is_ended: self.is_ended,
             }),
         })
+    }
+
+    /// Bank `track` of digital signals, whose signals [BankSignals::signal] gives.
+    ///
+    /// `store` is the one the run was opened from. It says which data a memory bound dropped, and where the source
+    /// recorded nothing.
+    pub fn bank(&self, store: &Store, track: TrackId) -> Result<BankSignals, OpenError> {
+        let described = self.run.chain_of(track).described();
+        let def = described.track_by_id(track).ok_or(OpenError::NoTrack)?;
+        if !matches!(def.kind, TrackKindOwned::Levels(_)) {
+            return Err(OpenError::NotBank);
+        }
+        let clock = described.clocks.get(&def.clock.get()).ok_or(OpenError::Clock)?.key();
+        let held = HeldBank {
+            bank: self.run.bank(track)?,
+            dropped: store.evicted(self.id, track).into_iter().map(|e| e.span).collect(),
+            paused: store.gaps(self.id, track),
+            run: Arc::clone(&self.run),
+            is_ended: self.is_ended,
+        };
+        Ok(BankSignals { clock, held: Arc::new(held) })
+    }
+}
+
+/// A bank of digital signals of a run ([RunSignals::bank]).
+#[derive(Debug, Clone)]
+pub struct BankSignals {
+    clock: ClockKey,
+    held: Arc<HeldBank>,
+}
+
+impl BankSignals {
+    /// How many signals it has.
+    pub fn count(&self) -> Count<BankSignal, u32> {
+        Count::new(u32::try_from(self.held.bank.shape().signals().len()).unwrap_or(u32::MAX))
+    }
+
+    /// Signal `signal` of the bank; it costs no read.
+    pub fn signal(&self, signal: Index<BankSignal, u32>) -> Result<BankSignal, OpenError> {
+        let signal = signal.get();
+        let of = self.held.bank.shape().signal(signal).ok_or(OpenError::NoSignal { signal })?;
+        let width = Count::new(u32::try_from(of.width.wires()).unwrap_or(u32::MAX));
+        let info = SignalInfo {
+            width,
+            alphabet: alphabet_of(of.alphabet),
+            clock: self.clock,
+            early: Ticks(0),
+        };
+        Ok(BankSignal { info, signal, held: Arc::clone(&self.held) })
     }
 }
 

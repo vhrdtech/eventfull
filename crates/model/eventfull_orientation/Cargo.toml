@@ -13,7 +13,7 @@ publish = false
 # Wire version of the types: saved data, a project keeps a track's convention at a path. A change follows wire_weaver's
 # evolution rules and bumps it (AGENTS.md); `just lint` checks it against api_snapshots/
 [package.metadata.wire_weaver]
-wire = "w1.0"
+wire = "w1.1"
 
 [features]
 # The owned types, their check, the words for a person and the value at a path

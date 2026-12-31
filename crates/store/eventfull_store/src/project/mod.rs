@@ -1685,6 +1685,15 @@ impl ProjectInner {
         self.state_wire(mux, &mut self.lock(), eventfull_core::WIRE_OF_OWNED_CLOCKS)
     }
 
+    /// State the wire version of banks on the project track, and bring it to the file, before a bank is defined: an older
+    /// build would leave the bank out without a word. The project states it for good, also once the bank is gone.
+    pub(crate) fn state_banks(&self) -> Result<(), StoreError> {
+        let mux = self.mux()?;
+        self.state_wire(&mux, &mut self.lock(), eventfull_core::WIRE_OF_BANKS)?;
+        // the bank's chunks may go to another file, which must not be ahead of this one
+        mux.flush().map_err(StoreError::Mux)
+    }
+
     /// Whether the file states that wire already, so that definitions of owned clocks shut no build out that reads it now.
     pub(crate) fn states_owned_clocks(&self) -> bool {
         self.lock().wire >= eventfull_core::WIRE_OF_OWNED_CLOCKS

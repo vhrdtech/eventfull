@@ -3,6 +3,7 @@
 
 mod attach;
 mod attachments;
+mod banks;
 mod blob_parts;
 mod bytes;
 mod catalogue;
