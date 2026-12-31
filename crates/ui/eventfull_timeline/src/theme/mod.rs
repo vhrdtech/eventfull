@@ -13,9 +13,11 @@
 
 pub mod board;
 mod controls;
+mod filter;
 mod fonts;
 mod look;
 
+pub use filter::{DIMMED_TEXT_CONTRAST_MIN, FilterDim, VerdictThemes};
 pub use fonts::{FAMILY_MONO, FAMILY_MONO_BOLD, FAMILY_SANS, FAMILY_SANS_SEMIBOLD, install_fonts};
 pub(crate) use look::within;
 pub use look::{compact, field};
@@ -117,6 +119,8 @@ pub struct Colors {
     pub palette: [Color32; PALETTE],
     /// Opacity of items outside a highlight or a search.
     pub dim: f32,
+    /// Opacity of a lane's own colour: below 1 in the colours of what a lane's filter dims (TL-387).
+    pub lane_alpha: f32,
     /// The colour map of heat-map lanes (TL-225): its low end near [Colors::bg], so a quiet stretch reads as
     /// background; a host may set another.
     pub heat_map: ColourMap,
@@ -223,6 +227,7 @@ impl Colors {
             rgb(0x6e1728),
         ],
         dim: 0.28,
+        lane_alpha: 1.0,
         heat_map: ColourMap::RedPurple,
     };
 
@@ -288,6 +293,7 @@ impl Colors {
             rgb(0xfec4b5),
         ],
         dim: 0.30,
+        lane_alpha: 1.0,
         heat_map: ColourMap::Magma,
     };
 
@@ -305,7 +311,7 @@ impl Colors {
         match c {
             LaneColour::Custom { rgb } => {
                 let [_, r, g, b] = rgb.to_be_bytes();
-                Color32::from_rgb(r, g, b)
+                self.own(Color32::from_rgb(r, g, b))
             }
             LaneColour::Palette { index } => self.hue(usize::from(index)),
             LaneColour::Unknown(_) => self.ink2,
@@ -517,6 +523,8 @@ pub struct Theme {
     pub sizes: Sizes,
     /// How long things take to move.
     pub motion: Motion,
+    /// How far a lane's filter dims what does not match (TL-387).
+    pub filter: FilterDim,
 }
 
 /// How things move, in seconds of wall time.
@@ -623,6 +631,7 @@ impl Theme {
         colors: Colors::LIGHT,
         sizes: Sizes::DEFAULT,
         motion: Motion::DEFAULT,
+        filter: FilterDim::DEFAULT,
     };
 
     /// The dark theme.
@@ -631,6 +640,7 @@ impl Theme {
         colors: Colors::DARK,
         sizes: Sizes::DEFAULT,
         motion: Motion::DEFAULT,
+        filter: FilterDim::DEFAULT,
     };
 
     /// The theme of `mode`.

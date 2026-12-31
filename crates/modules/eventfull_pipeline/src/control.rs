@@ -14,6 +14,11 @@ use crate::{Error, Port, Result};
 pub trait Now: Send + Sync + 'static {
     /// The time now. It never goes back.
     fn now(&self) -> Duration;
+
+    /// The time of day since 1970 (UTC), for a source. None where the caller has none.
+    fn utc(&self) -> Option<Duration> {
+        None
+    }
 }
 
 impl<F: Fn() -> Duration + Send + Sync + 'static> Now for F {
@@ -120,6 +125,11 @@ impl Control {
     /// The time now.
     pub(crate) fn now(&self) -> Duration {
         self.0.now.now()
+    }
+
+    /// The time of day.
+    pub(crate) fn utc(&self) -> Option<Duration> {
+        self.0.now.utc()
     }
 
     /// Runs `work` as one batch.

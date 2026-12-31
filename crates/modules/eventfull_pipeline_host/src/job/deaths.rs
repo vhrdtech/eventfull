@@ -12,7 +12,12 @@ use crate::Policy;
 /// Where a program died: the first item that was not worked off, of each input where the program did not say which one it
 /// worked on.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Spot(Vec<At>);
+pub enum Spot {
+    /// At these items.
+    Items(Vec<At>),
+    /// In a source, which has no items to count by: two deaths may be at different ones.
+    Source,
+}
 
 impl Spot {
     /// The place that `status` tells of a job over `inputs`.
@@ -20,7 +25,7 @@ impl Spot {
         if let Some(PipelineErrorOwned::Failed { at: Some(at), .. }) = &status.error
             && inputs.iter().any(|input| input.track == at.track)
         {
-            return Self(vec![*at]);
+            return Self::Items(vec![*at]);
         }
         let first = |input: &Input| {
             let done = status.done.iter().find(|done| done.track == input.track && done.run == input.run);
@@ -29,13 +34,13 @@ impl Spot {
                 item: done.map_or(input.first_item, |done| done.next_item),
             }
         };
-        Self(inputs.iter().map(first).collect())
+        Self::Items(inputs.iter().map(first).collect())
     }
 
     /// The item, where there is one only.
     pub fn at(&self) -> Option<At> {
-        match self.0.as_slice() {
-            [at] => Some(*at),
+        match self {
+            Self::Items(items) if items.len() == 1 => items.first().copied(),
             _ => None,
         }
     }
@@ -43,10 +48,12 @@ impl Spot {
 
 impl fmt::Display for Spot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.0.is_empty() {
-            return f.write_str("its start");
-        }
-        for (n, at) in self.0.iter().enumerate() {
+        let items = match self {
+            Self::Source => return f.write_str("its source"),
+            Self::Items(items) if items.is_empty() => return f.write_str("its start"),
+            Self::Items(items) => items,
+        };
+        for (n, at) in items.iter().enumerate() {
             let or = if n == 0 { "" } else { " or " };
             write!(f, "{or}item {} of track {}", at.item.get(), at.track.get())?;
         }
@@ -80,7 +87,7 @@ impl Deaths {
             self.times.pop_front();
         }
         self.times.push_back(now);
-        if self.last.as_ref() == Some(spot) {
+        if self.last.as_ref() == Some(spot) && *spot != Spot::Source {
             return Some(format!("the program died a second time at {spot}"));
         }
         self.last = Some(spot.clone());
@@ -96,7 +103,7 @@ mod tests {
     use super::*;
 
     fn spot(item: u64) -> Spot {
-        Spot(vec![At { track: TrackNum::new(11), item: ItemNum::new(item) }])
+        Spot::Items(vec![At { track: TrackNum::new(11), item: ItemNum::new(item) }])
     }
 
     #[test]
@@ -108,6 +115,15 @@ mod tests {
         }
         let end = deaths.died(minutes(17), &spot(6)).expect("the fourth");
         assert!(end.contains("4 times") && end.contains("item 6 of track 11"), "{end}");
+    }
+
+    #[test]
+    fn deaths_of_a_source_count_by_time_alone() {
+        let mut deaths = Deaths::new(&Policy::default());
+        for _ in 0..3 {
+            assert_eq!(deaths.died(Duration::ZERO, &Spot::Source), None);
+        }
+        assert!(deaths.died(Duration::ZERO, &Spot::Source).is_some(), "the fourth");
     }
 
     #[test]

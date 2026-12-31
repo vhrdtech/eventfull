@@ -211,7 +211,7 @@ pub(super) fn histograms(
     masks: FlagMasks,
     (along, tpp): (&dyn Fn(i64) -> f64, f64),
     scale: CountScale,
-    (counts, bins): (&mut Vec<f64>, &mut Vec<f64>),
+    (counts, bins, items): (&mut Vec<f64>, &mut Vec<f64>, &mut Vec<Range<u64>>),
 ) {
     let grid = BarGrid::new(tpp);
     for (m, merged) in marks.iter_mut().zip(normal) {
@@ -248,6 +248,9 @@ pub(super) fn histograms(
             bins.extend([b, c].map(|own| own + (next - own) * grid.blend));
         }
         g.bins = at..bins.len();
+        items.resize(at, 0..0);
+        items.resize(bins.len(), 0..0);
+        grid.name_items(ours.iter().filter(|s| merge::normal(s, masks)), (k0, items.get_mut(at..).unwrap_or_default()));
         let bars = bins.get_mut(at..).unwrap_or_default();
         grid.clear_pauses(ours.iter().filter(|s| merge::normal(s, masks)), tpp, (k0, bars));
         for b in bars.iter_mut().filter(|b| **b > 0.0) {
@@ -292,6 +295,24 @@ impl BarGrid {
     /// The first tick of bar `k`.
     fn start(&self, k: i64) -> i64 {
         k.saturating_mul(1 << self.shift)
+    }
+
+    /// Puts the ordinals of the segments of `own` into the ranges of the bars their items start in, `items` from bar `k0`
+    /// on: a bar holds every item that starts in it, and those of its segments that start beside it.
+    fn name_items<'s>(&self, own: impl Iterator<Item = &'s Segment>, (k0, items): (i64, &mut [Range<u64>])) {
+        let bar = |t: i64| usize::try_from(self.bar_of(t).saturating_sub(k0)).unwrap_or(0);
+        for s in own {
+            let (from, o) = (bar(s.start()), s.ordinals());
+            // a segment reaches at most a bar on, which its items' ends may pass
+            let to = bar(s.end()).clamp(from, from + 1);
+            for held in items.iter_mut().take(to + 1).skip(from) {
+                *held = if held.is_empty() {
+                    o.clone()
+                } else {
+                    held.start.min(o.start)..held.end.max(o.end)
+                };
+            }
+        }
     }
 
     /// Empties the bars of `bars`, from bar `k0` on, that lie whole in a pause between the items of `own`: a gap that

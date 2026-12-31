@@ -7,6 +7,7 @@ mod live;
 mod looks;
 mod order;
 mod replace;
+mod source;
 
 use eventfull_pipeline_testkit::Program;
 

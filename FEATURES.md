@@ -625,7 +625,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-116 series-layers-merge**
   - `TimelineTrack::series_merge` merges a series track's layers on read (`LayerStretch`, seams, holes); the view and
     widget draw over it.
-  - Where: `eventfull_store/src/timeline_series.rs`; eventfull_view `SeriesTrack::open_merged`; `lane/reads.rs`.
+  - Where: `eventfull_store/src/timeline_series.rs`; eventfull_view `SeriesTrack::open_merged`; `lane/reads/mod.rs`.
   - Tested: `tests/it/timeline_series.rs`, eventfull_view `tests/it/series_layers.rs`, eventfull_timeline
     `a_rerun_layer_draws_over_its_ticks`.
 - ✅ **CORE-117 core-project**
@@ -1457,7 +1457,7 @@ checked against the code on 3 Dec 2026.
     `ChainReader::explain_grid` tells its blocks per column and level over its time steps. The lane's figures have one
     entry per run a grid is shown from, with its chunks.
   - Where: `eventfull_store/src/read/bytes.rs`, `read/grid/mod.rs` (`GridBytes`), `read/grid/explain.rs`;
-    `eventfull_timeline/src/lane/reads.rs` (`run_figures`).
+    `eventfull_timeline/src/lane/reads/mod.rs` (`run_figures`).
   - A grid read keeps what it found of each block, per tile, as its verdict: a bad block stays bad for every reader. The
     explain gives a chunk's state by it and the steps under damaged blocks, an overview's and a summary's too.
   - Tested: `eventfull_store/tests/it/bytes.rs` (one and two axes, a rerun, live, damage found by a read); unit tests in
@@ -1658,7 +1658,7 @@ checked against the code on 3 Dec 2026.
   - Open: a track known only from runs that do not open has no lane, so nothing says why (`Catalogue::failed` lists the runs).
   - Open: each run's reader still clones and hashes the typed items of the whole file, about 0.7 us an item and run, on the thread.
     Decoding them once in the index, as bundles are, would share them, but `Described::items` would then become a method.
-  - Where: `eventfull_store/src/opener.rs`, `describe/mod.rs`; `eventfull_timeline/src/lane/reads.rs`, `widget/list/{mod,away}.rs`.
+  - Where: `eventfull_store/src/opener.rs`, `describe/mod.rs`; `eventfull_timeline/src/lane/reads/mod.rs`, `widget/list/{mod,away}.rs`.
   - Tested: `eventfull_remote_store/tests/it/opener.rs`, kittests `eventfull_timeline/tests/ui/remote.rs`.
 - ✅ **CORE-251 first-lanes-from-few-blocks**
   - An event lane cuts its cells by where ranges of items start and end. `EventReads::node_extent` gives that: a chunk whose
@@ -2143,12 +2143,53 @@ checked against the code on 3 Dec 2026.
   - Commands `nav.next_item`, `nav.previous_item`, `nav.next_error`, `nav.previous_error` select the item and show it;
     `view.go_to` moves the cursor. Buttons near a lane's ends and `[` / `]` over a lane step to the track's previous
     or next item, on every lane kind (TL-297); disabled ones say why.
+  - A lane with a filter has a second pair of buttons, Alt+`[` / Alt+`]` and `nav.previous_match`, `nav.next_match`: from
+    match to match, however near the next one is drawn. A host calls `Timeline::jump_to_match` (TL-387).
   - Where: `eventfull_view::command` (IX-12), `eventfull_view/src/jump.rs`, `eventfull_timeline/src/widget/jump.rs`.
   - Tested: `eventfull_view/tests/it/jump.rs`, `eventfull_timeline/tests/ui/jump.rs`.
-  - Open: first / last, a distance toast, jumps from a list or search, jumps by kind, id, length.
-- 📋 **TL-28 highlight-and-dim**
-  - Will dim tracks or parts and highlight events, groups and ranges from search or decoder results; blink on a hit.
-  - Open: only hover dimming exists (TL-92, `Surface::focus`).
+  - Open: first / last, a distance toast, jumps from a list, jumps by kind, id, length.
+- 🚧 **TL-28 highlight-and-dim**
+  - A lane's filter dims what does not match (TL-387); hovering dims what is not pointed at (TL-92, `Surface::focus`).
+  - Open: whole tracks dimmed; a blink on a hit; one search over all lanes.
+- ✅ **TL-387 lane-filter**
+  - A lane takes a result made outside eventfull: what matches is drawn as it is, the rest dimmed. Only the paint
+    changes: height, rows, value scale, merging and grouping stay, and dimmed items are hovered and selected as before.
+  - A result has one of two forms, one per run of the lane (`LaneFilter`). `ItemMatches` names items by run, track and
+    ordinal, for events, spans, states, packets and their icons. `SpanMatches` holds stretches of the run's own clock,
+    for series, a number of each item, heat maps and pictures.
+  - A mark, group, bar or packet row is bright when any item in it matches, read from counts over all of them, never from
+    a sample. Else it is "not judged" when any item is not judged: fainter, with a dashed line along its foot. Else dimmed.
+  - Errors and warnings keep two thirds of their colour, dimmed texts a contrast of 4.5 to 1. The selection's and the
+    highlight's outline and the hovered item stay at full strength; hover dimming (TL-92) lies over the filter's.
+    The shares are `Theme::filter` (`FilterDim`).
+  - `filter_state` counts the matches (`MatchCount`: items, or stretches and the time judged) of what the lane shows:
+    items a newer layer covers are left out, and are no stop of a jump. A count is final once all is judged and the run closed.
+  - A lane that cannot take a result says why and is drawn without it (`FilterRefused`): the wrong form, states without the
+    starts they were judged by, a series drawn over another, clips, a track that does not read.
+  - The builder takes pieces in any order; a snapshot is shared, and taking a newer one costs by the blocks changed.
+    Memory: under 0.03 bytes an item when matches are rare, under 0.17 when half match. Limits: `PIECE_ITEMS_MAX`,
+    `BLOCKS_MAX`, `SPANS_MAX`, `RUNS_MAX`.
+  - Ordinals of sealed items stay over trims, prunes, undo and a resumed run. States, and the open items of a live run, are
+    numbered by tick: a result keeps where they start, and where that moved they count as not judged.
+  - `eventfull_filter::Judge` makes such a result from a `Filter` over any events track with fields, without a run of its
+    own: a bounded step at a time, the window in sight first, following a live track. Items that do not read are counted.
+  - A filter is not saved in the layout: the app keeps its text and judges again.
+  - Where: `eventfull_matches`; `eventfull_view/src/filter/`; `eventfull_timeline/src/filter.rs`, `theme/filter.rs`,
+    `lane/shade.rs`, `widget/filtered.rs`, `widget/list/filters.rs`; `eventfull_gpu/src/events.rs`, `packets.rs`;
+    `eventfull_filter/src/judge.rs`. Small lanes: `SmallLane::filter`. Gallery: Filters on every lane kind.
+  - Tested: `eventfull_matches/tests/it/`, `eventfull_view/tests/it/filter.rs`, `eventfull_timeline/tests/ui/filter.rs`,
+    `eventfull_gpu/tests/it/filter.rs`, `eventfull_filter/tests/it/judge.rs`.
+  - Measured (`gpu-lanes 60 --any`, llvmpipe, a busy PC): ten dense lanes of 1000 instances take 0.38 ms of UI time a frame
+    with a filter and 0.36 ms without, with the same draws and bytes. A new layout or result costs 0.27 ms more a lane of
+    1000 instances over 2 M items of which half match, and 0.04 ms a lane of 200.
+  - A backfill run has numbers and a judge of its own. Its items count only once lanes draw them (TL-388).
+  - Open: a judge of series by a condition on their numbers, whole summary nodes at a time.
+- 🐛 **TL-388 late-items-not-drawn**
+  - An item that comes past the reorder window goes to the run's backfill run (CORE-48). A timeline lane reads its layer's
+    run alone, so it neither draws nor counts such an item, nor says that one is missing.
+  - The instance table reads one run too. The store's timeline and what `ef` reads through it merge both.
+  - Where: `eventfull_timeline/src/lane/reads/mod.rs` (`Readers::reads`); `eventfull_view/src/table/read.rs`.
+  - Tested: `eventfull_timeline/tests/ui/filter.rs` (`a_lane_draws_its_late_items`, ignored).
 - 📋 **TL-29 rollback-slider**
   - A handle will set a virtual capture end that hides later data, with pause, resume and a switch back to real time.
   - Open: the data processing behind it.
@@ -2254,7 +2295,7 @@ checked against the code on 3 Dec 2026.
     range hold the first bounds one of them defines; the person's own autoscale still wins, and a wrapping angle keeps
     its turn.
   - Where: `eventfull_view/src/series/` (`mod.rs`, `scale.rs`, `lane_digits.rs`, `units.rs`, `range.rs`, `cursor.rs`), `src/decode/fields.rs`,
-    `eventfull_timeline/src/series.rs`, `src/widget/lane_menu/numbers.rs`, `src/lane/reads.rs` (`Readers::follow`); CHANGELOG
+    `eventfull_timeline/src/series.rs`, `src/widget/lane_menu/numbers.rs`, `src/lane/reads/mod.rs` (`Readers::follow`); CHANGELOG
     TL-45; data CORE-50.
   - Tested: `eventfull_view/tests/it/series.rs` (`a_lanes_digits_set_what_its_cursor_writes`), `tests/it/layout.rs`
     (`lane_digits_read_across_their_version`, `lane_digits_from_and_readout_read_across_their_version`),
@@ -2307,7 +2348,7 @@ checked against the code on 3 Dec 2026.
     others, a pinned run's lane and a lane on a clock with no map to the view's mark nothing. The band lies on the lane's background; the lane's glyphs and
     texts, the cursor and the live edge draw over it. Its word is drawn after them, at the band's top or else its
     foot, clear of the icon row and of the lane's texts, whole or not at all (TL-337). A band under one point is left out.
-  - Where: `eventfull_view/src/unrecorded.rs` (`spans`, `marks`), `eventfull_timeline/src/lane/reads.rs`
+  - Where: `eventfull_view/src/unrecorded.rs` (`spans`, `marks`), `eventfull_timeline/src/lane/reads/mod.rs`
     (`Runs::held_to`, `Runs::recorded`), `widget/list/mod.rs` (`unrecorded`), `src/unrecorded.rs` (the painter),
     `widget/unrecorded.rs` (`set_now`, `unrecorded`).
   - Tested: view `tests/it/unrecorded.rs`; timeline `tests/ui/run_end.rs`
@@ -2603,7 +2644,7 @@ checked against the code on 3 Dec 2026.
     need other items of their run. A lane of several runs decodes each layer with its run's decoder (`LayerDecoders`);
     the widget makes them once per run and track, a warm frame reuses them.
   - Where: `eventfull_view/src/decode/` (`lane.rs`, `run.rs`, `fields.rs`, `fallback.rs`, `media.rs`);
-    `eventfull_timeline/src/lane/reads.rs` (`Readers::decoders`).
+    `eventfull_timeline/src/lane/reads/mod.rs` (`Readers::decoders`).
   - Tested: `eventfull_view` `tests/it/decode.rs`, `src/decode/tests.rs` (`registered_decoders_get_the_lanes_digits`);
     `eventfull_sample_decoders` `signals_follow_the_lanes_digits`, `callsites.rs` (two runs, the same ids named
     apart); `eventfull_timeline` `tests/ui/run_decoders.rs`.
@@ -2624,7 +2665,7 @@ checked against the code on 3 Dec 2026.
   - The inspector's Type section, the query and a field (`eventfull_field::Field`) find the type by the path too.
   - A run's bundle is decoded once and shared by the `Decoders`' clones, told apart by its bytes, not its hash alone.
   - Where: `eventfull_field/src/stream.rs` (`stream_item`, `known_stream`); `eventfull_view/src/decode/mod.rs`,
-    `run_bundles.rs`; `SavedType::of_items` in `inspect/type_tree/mod.rs`; `eventfull_timeline/src/lane/reads.rs`; sample `eventfull_samples/src/streams.rs`.
+    `run_bundles.rs`; `SavedType::of_items` in `inspect/type_tree/mod.rs`; `eventfull_timeline/src/lane/reads/mod.rs`; sample `eventfull_samples/src/streams.rs`.
   - Tested: `eventfull_view/src/decode/stream_tests.rs`; `eventfull_timeline/tests/ui/run_decoders.rs`
     (`a_recorded_streams_values_show_by_its_runs_bundle`, `the_values_of_a_recorded_property_show_with_their_unit`),
     `inspector.rs` (`the_type_of_a_property_is_told_by_its_path_on_both_tabs`).
@@ -3994,10 +4035,10 @@ checked against the code on 3 Dec 2026.
     per track; the chunk blocks come from the directory, the summary blocks are summed once per refresh. A run being
     written grows as it seals.
   - Where: `eventfull_store/src/read/bytes.rs` (`TrackBytes`, `ChainReader::track_bytes`, `RunReader::bytes`),
-    `src/read/events/explain.rs` (`EventReads::bytes`), `eventfull_timeline/src/lane/reads.rs` (`figures`),
+    `src/read/events/explain.rs` (`EventReads::bytes`), `eventfull_timeline/src/lane/reads/mod.rs` (`figures`),
     `eventfull_view/src/inspect/overview.rs`.
   - Tested: `eventfull_store/tests/it/bytes.rs` (memory run, file run, live run); `tests/ui/widget.rs`
-    `the_i_button_opens_the_track_s_overview`; `lane/reads.rs` `a_run_being_written_has_its_bytes`.
+    `the_i_button_opens_the_track_s_overview`; `lane/reads/mod.rs` `a_run_being_written_has_its_bytes`.
   - Open: chunks a reader with neither a cache nor pieces in memory holds are not counted.
 - ✅ **TL-171 expected-lanes**
   - A host lists the lanes it expects before their tracks are in the store (`Timeline::set_expected_lanes`): each an
@@ -4173,7 +4214,7 @@ checked against the code on 3 Dec 2026.
   - Why: spectrograms of ice-crackle recordings (P2654) over time and frequency (P2555#6dec-1723b).
   - Where: `eventfull_view/src/heatmap/` (`layout_into`, `HeatmapLane`, `LevelRange`, `ColourMap`, `grid_neighbours`,
     `grid_nearest`); `eventfull_timeline/src/heatmap.rs` (texture, head axis), `widget/heat.rs` (head axis, hover),
-    `lane/reads.rs` (`Readers::heatmap`); `eventfull_store/src/catalogue/mod.rs` (`TrackShape::Grid`).
+    `lane/reads/mod.rs` (`Readers::heatmap`); `eventfull_store/src/catalogue/mod.rs` (`TrackShape::Grid`).
   - Tested: `eventfull_view/tests/it/heatmap.rs` over `eventfull_samples::grid::chirp_run`; `heatmap_levels.rs`
     `a_short_spectrogram_takes_its_range_from_its_levels` (live and closed, both precisions);
     `eventfull_timeline/tests/ui/heatmap.rs` over `SampleStore::with_spectrogram` (snapshots `heatmap_lane`,
@@ -4207,7 +4248,7 @@ checked against the code on 3 Dec 2026.
     ranges, and the composed picture stands while no layer's version changes.
   - Why: a sound track of two files drew only the newest file's spectrogram (P2482#18dec-2345c).
   - Where: `eventfull_view/src/heatmap/layers.rs` (`layout_layers_into`, `HeatmapLayer`), `heatmap/colour.rs`
-    (`LevelRange::hull`); `eventfull_timeline/src/lane/reads.rs` (`grid_layers`, `Readers::heatmap`).
+    (`LevelRange::hull`); `eventfull_timeline/src/lane/reads/mod.rs` (`grid_layers`, `Readers::heatmap`).
   - Tested: `eventfull_view/tests/it/heatmap.rs` `a_lane_over_layers_draws_each_over_its_own_ticks`;
     `eventfull_timeline/tests/ui/grid_follow.rs` `a_grid_of_two_layers_draws_both_on_one_lane`, both over
     `eventfull_samples::grid::LayeredGrid`.
@@ -4243,7 +4284,7 @@ checked against the code on 3 Dec 2026.
     from its time steps; before, the store took it for unreadable.
   - Where: `eventfull_store/src/placed.rs` (`LayerPlace`), `timeline.rs` (`TimelineTrack::place`, `Timeline::place`,
     `RunAt::grid`); `eventfull_view/src/events/layer_reads.rs` (`LayerReads`), `events/layers.rs`
-    (`EventLayer::placed`), `heatmap/layers.rs` (`LayerClock`); `eventfull_timeline/src/lane/reads.rs`
+    (`EventLayer::placed`), `heatmap/layers.rs` (`LayerClock`); `eventfull_timeline/src/lane/reads/mod.rs`
     (`layer_clock`, `peek_place`), `lane/layout.rs` (`lay_out_peek`); `eventfull_samples` (`placed_events`,
     `placed_series`, `LayeredGrid::placed`).
   - Tested: `eventfull_store/tests/it/layer_clocks.rs` `a_grid_on_another_clock_is_placed_by_its_route`;
@@ -4285,7 +4326,7 @@ checked against the code on 3 Dec 2026.
     hole's card. Damaged holes come from the chunks a lane's layers read around (TL-232).
   - A state track's gap is titled "Value unknown" (`EventLane::mark_state_holes`), of a run no put shows too.
   - Where: `eventfull_store/src/timeline.rs` (`TimelineTrack::holes`); `eventfull_view/src/holes.rs`;
-    `eventfull_timeline/src/holes.rs`, `lane/reads.rs`, `widget/mod.rs` (`hole_hit`); `eventfull_gpu/src/events.rs`
+    `eventfull_timeline/src/holes.rs`, `lane/reads/mod.rs`, `widget/mod.rs` (`hole_hit`); `eventfull_gpu/src/events.rs`
     (`holes`).
   - Tested: `eventfull_store/tests/it/evicted.rs`; `eventfull_view/tests/it/holes.rs`; `eventfull_gpu/tests/it/holes.rs`;
     `eventfull_timeline/tests/ui/hover.rs` (`a_pruned_track_s_hole_has_its_card`, `an_events_gap_has_its_card`,
@@ -4298,7 +4339,7 @@ checked against the code on 3 Dec 2026.
     and lays it out once more, at most `DAMAGE_FOUND_MAX` times a layout. Packet and state lanes read around it too;
     a state lane marks no hole, as with every hole kind, and a peeked hidden layer still fails on it.
   - Where: `eventfull_store/src/read/events/damaged.rs`; `eventfull_view/src/events/layers.rs` (`Part::cut`);
-    `eventfull_timeline/src/lane/reads.rs` (`layer_holes`, `forget_damaged`), `lane/layout.rs` (`around_damage`).
+    `eventfull_timeline/src/lane/reads/mod.rs` (`layer_holes`, `forget_damaged`), `lane/layout.rs` (`around_damage`).
   - Tested: `eventfull_store/tests/it/verdicts.rs` (`found_damaged_gives_the_chunks_a_read_found`);
     `eventfull_timeline/tests/ui/hover.rs` (`a_damaged_chunk_is_a_hole_and_the_lane_goes_on`).
 - ✅ **TL-235 head-cell-title**
@@ -4474,7 +4515,7 @@ checked against the code on 3 Dec 2026.
     where it fits. The spectrogram producer moves its run's edge on each `seal`.
   - A stale mark says which input or setting changed, and offers to compute again (TL-338).
   - Where: `eventfull_view/src/status.rs`; `eventfull_timeline/src/widget/status.rs`, `widget/list/mod.rs` (`statuses`),
-    `lane/reads.rs` (`store_facts`); `eventfull_store/src/lineage.rs` (`progress`); `eventfull_spectrogram/src/producer.rs`.
+    `lane/reads/mod.rs` (`store_facts`); `eventfull_store/src/lineage.rs` (`progress`); `eventfull_spectrogram/src/producer.rs`.
   - Tested: `eventfull_timeline/tests/ui/status.rs` (snapshots `status_*.png`), `eventfull_view/tests/it/status.rs`,
     `eventfull_store/tests/it/timeline.rs`, `eventfull_spectrogram/tests/it/main.rs`; sample `eventfull_samples::status`.
 
@@ -4490,7 +4531,7 @@ checked against the code on 3 Dec 2026.
     put ends has stopped, though its run is written on: no light, "closed" in its window, and its card says so too. An
     open put lights it again. A computed run fills the span its put names, so it says "computing" until it closes.
   - The window reads its track's state from the store as the lane does, also for a track in no lane in sight.
-  - Where: `eventfull_timeline/src/lane/reads.rs` (`stopped`, `Readers::light_facts`), `widget/list/mod.rs`
+  - Where: `eventfull_timeline/src/lane/reads/mod.rs` (`stopped`, `Readers::light_facts`), `widget/list/mod.rs`
     (`statuses`), `widget/inspect.rs`.
   - Tested: `eventfull_timeline/tests/ui/status.rs` `a_track_that_stopped_before_its_run_is_not_live`,
     `a_run_computed_over_a_span_still_says_computing`; `inspector.rs` `the_head_says_live_until_the_track_stops`;
@@ -4757,8 +4798,9 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_timeline/tests/ui/transport.rs` `the_jumps_go_to_the_recordings_ends`, `settings.rs`, `ruler.rs`,
     `host_bar.rs`; `eventfull_view/tests/it/transport.rs` (`a_rewind_*`), `arrange.rs`.
 - ✅ **TL-321 neutral-picks**
-  - What is picked or on stands on the neutral `Colors::wash`. These are the tools, the gear, scroll and follow,
-    the time selection, a selected lane's head and the cursor's icon. The accent is its thin edge or underline, and the cursor.
+  - A button that is on is turned round: the ink is its ground. These are the tools, the gear, scroll and follow.
+  - What is picked stands on the neutral `Colors::wash`: the time selection, a selected lane's head and the cursor's icon. The
+    accent is its thin edge, and the cursor.
   - The histogram's picked bars keep their grey over a thin red edge, the others fade.
   - Neutral texts: the histogram's picked range, the vernier ruler's span, an open thread with its tags,
     the count of anchors past a lane's end.
@@ -5219,7 +5261,7 @@ that model; the new viewer starts here.
   - The values keep one side of the cursor, sample, held or missing alike: after it, before it only near the lanes'
     far end, back after with hysteresis.
   - Where: `eventfull_view/src/series/cursor.rs`, `eventfull_timeline/src/series.rs`, `src/widget/layers.rs`,
-    `src/widget/lane_menu/numbers.rs`, `src/lane/reads.rs` (`Pin`), `src/widget/list/mod.rs` (`Request::edges`).
+    `src/widget/lane_menu/numbers.rs`, `src/lane/reads/mod.rs` (`Pin`), `src/widget/list/mod.rs` (`Request::edges`).
   - Tested: `eventfull_view/tests/it/series.rs` (`the_value_at_the_cursor_is_a_sample_or_between_two`,
     `the_cursor_between_samples_reads_as_the_lane_says`, `the_cursor_past_the_last_sample_holds_it_up_to_the_run_s_end`,
     `the_cursor_on_a_sample_s_tick_takes_that_sample`, `a_track_held_to_an_edge_shows_nothing_past_it`,
@@ -5344,7 +5386,7 @@ that model; the new viewer starts here.
     under it, from `Timeline::peek`; `Timeline::peek_top` goes back. Both are ephemeral, not saved in the layout.
   - `LaneTrack::pinned` reads a track's one run alone; `Tracks::get` and `LayerRef::lane` (TRK-19) carry it through.
     `Readers::pinned_reads` and `Runs::open`'s `pinned` set open a hidden run the epoch would not open otherwise.
-  - Where: `eventfull_store/src/apart.rs`, `catalogue.rs`; `eventfull_timeline/src/lane/reads.rs` (`pinned_reads`,
+  - Where: `eventfull_store/src/apart.rs`, `catalogue.rs`; `eventfull_timeline/src/lane/reads/mod.rs` (`pinned_reads`,
     `Runs::open`), `list.rs` (`lay_out_peek`, `ListLayout::set_pinned`), `mod.rs` (`Timeline::peek*`, `apply_peek`),
     `sources.rs` (the opener's peek buttons).
   - Tested: `eventfull_timeline/tests/ui/sources.rs`.
@@ -5715,6 +5757,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     `track_of` names a result's track from the store. Each adds its track as it begins, also for an input without
     items, so a producer over the result begins at once. `cause` sorts a producer's error
     into a `Cause` (settings, input, field, unresolved field, fault), so a host answers each refusal alike.
+  - `Judge` finds the same items without a run, to dim the others in the lane itself (TL-387).
   - Where: `eventfull_filter/src/producer.rs`, `settings.rs`, `track.rs`; `eventfull_field/src/field/mod.rs`
     (`Field::read`, `Reading`), `filter.rs` (`passes_reading`); `eventfull_follow/src/input.rs` (`EventsInput`),
     `producer.rs` (`EventsProducer`).
@@ -6435,6 +6478,34 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - Where: `eventfull_module/src/run.rs` (`serve_over`), `eventfull_table_program/src/lib.rs`, `eventfull_module_host/src/own.rs`, `eventfull_module_client/src/program.rs`, `eventfull_table_client/src/reader.rs`.
   - Tested: `eventfull_table_client/tests/it/` (silence, a long first message, an end at the start, a dropped start),
     `eventfull_table_trial/tests/it/own.rs` (real processes), `takes/own.rs` (recordings equal to those of a started module, also served over streams in one process).
+- 🚧 **MOD-29 module-menu**
+  - `Shape::entries`: a module names entries for the app's menus in its shape file: id, label, help, places, group, what it runs.
+  - Places: the menu of modules, a lane or a selection by kind of track, a table by its columns, a device by its API.
+  - Runs a work of a contract it serves, or a command of the app with at most 4 KiB of arguments, which the app checks.
+  - Read as untrusted: 32 entries, 8 places each, ids once, texts as every other text of a shape. An older shape has none.
+  - `menu_entries` leaves out places of a newer kind; an entry with no place left, or that runs a newer kind, is off with its reason.
+  - `Effect` of a call is the module's own word: a host never permits anything because of it. An unknown one counts as destructive.
+  - Every kit has `Module::entry`; the example step has one, and the guide explains them.
+  - Open: `Runs::Panel` and `Runs::Call` are read and reported as not available yet; `ModuleApi` has no call for the second.
+  - Where: `eventfull_module_api/src/{entry,check_entry}.rs`, `eventfull_module_host/src/entries.rs`; P2555#31dec-1756b.
+  - Tested: `eventfull_module_api/tests/it/entries.rs`, `eventfull_module_trial/tests/it/entries.rs`, the fuzz target `module-shape`.
+
+- ✅ **MOD-30 live-source**
+  - A source is a pipeline without inputs: `Source` in the kit, `PipelineInfo::source` in the contract. Its items come from outside once.
+  - What needs rights is opened by the app, never by the module: an `Opener` of the app gets the value of a setting, and `opened` hands the
+    bytes over. One source has 8 of them at most. Options from the module are read by the opener as a type of its own and widen nothing.
+  - `PermissionKind::Opener` names an opener and is off until granted. A job starts only where the opener, the setting and its values are
+    those the person agreed to for this start; the view shows each with its state.
+  - A loss is a gap of cause `SourceLost`, or `SourceLostUncounted` where nobody knows how many: each item left out stands for one such loss.
+    The run keeps both causes, and `Status::lost` counts them.
+  - Its clocks are in the plan, and no other may come. Without one it gets a clock of the PC, steady also when the time of day is set back.
+  - A full store stops the source from being asked, not the stop of the job. A stop ends what is open first, takes the rest, and ends as finished.
+  - A source whose program dies goes on in a new run from now on. Where something was open it does not: the person agrees to each start.
+  - `Replacing` never replaces a run of a source: a change is a new run, and all runs before stay in view.
+  - Where: `eventfull_pipeline_api/src/{info,opened,answer}.rs`, `eventfull_pipeline/src/source.rs`, `eventfull_pipeline_program/src/job.rs`,
+    `eventfull_pipeline_host/src/{openers,hand}.rs`; `docs/modules.md`.
+  - Tested: `eventfull_pipeline_trial/tests/it/source.rs` in the app and as a program, honest and hostile; `eventfull_pipeline_api/tests/it/`.
+  - Open: no opener is here, each app brings its own; `check_pipeline` does not run sources.
 
 ## Block feed (`FEED`)
 

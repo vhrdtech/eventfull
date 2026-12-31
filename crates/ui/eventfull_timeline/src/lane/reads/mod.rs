@@ -23,6 +23,8 @@
 //! A run being written may have gained items and samples since the frame being laid out was built. The frame pins
 //! its reads to its edges ([Readers::pin]): a track of a run being written shows nothing past its run's edge (TRK-2).
 
+pub(crate) mod filter;
+
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;

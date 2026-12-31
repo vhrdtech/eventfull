@@ -8,12 +8,12 @@ use eventfull_module_api::GroupValueOwned;
 use eventfull_module_kit::Level;
 use eventfull_pipeline::{Error, Module, Port};
 use eventfull_pipeline_api::{
-    PipelineModule, PipelinesOwned, PlanOwned, RequestOwned, STATUS_EVERY_MAX, STATUS_EVERY_MIN, StatusOwned, Switched,
+    OpenedPartOwned, PipelineModule, PipelinesOwned, PlanOwned, RequestOwned, STATUS_EVERY_MAX, STATUS_EVERY_MIN, StatusOwned, Switched,
 };
 use futures_lite::stream::unfold;
 use tokio::time::{Instant, sleep, sleep_until};
 use wire_weaver::CallContext;
-use wire_weaver::call::{CallError, Error as LinkError, ItemStream};
+use wire_weaver::call::{CallError, Error as LinkError, ItemSource, ItemStream, next_item};
 
 use crate::job::{JobFeed, Work};
 
@@ -79,6 +79,19 @@ impl PipelineModule for Service {
             let status = told.next().await?;
             Some((Ok(status), told))
         })))
+    }
+
+    async fn opened(&self, _: &CallContext, mut parts: ItemSource<OpenedPartOwned>) -> Result<(), LinkError> {
+        let way = self
+            .work
+            .way_in()
+            .ok_or_else(|| LinkError::unavailable("no source waits for what the app opened"))?;
+        loop {
+            // the next one is taken once there is a place for it, so the app hears by its credit how far the job is
+            let Ok(place) = way.reserve().await else { return Ok(()) };
+            let Some(part) = next_item(&mut parts).await else { return Ok(()) };
+            place.send(part);
+        }
     }
 
     async fn stop(&self, _: &CallContext) -> Result<(), LinkError> {

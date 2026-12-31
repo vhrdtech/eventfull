@@ -120,7 +120,7 @@ fn neutral(theme: &Theme) -> SegmentLook {
         Mode::Dark => c.raised,
         Mode::Light => c.surface,
     };
-    SegmentLook { well, edge: well, accent: c.ink2, ..theme.segment_look() }
+    SegmentLook { well, edge: well, ..theme.segment_look() }
 }
 
 /// The row in `form`.

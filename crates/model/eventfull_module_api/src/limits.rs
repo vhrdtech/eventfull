@@ -28,3 +28,19 @@ pub const ABOUT_MAX: usize = 1 << 20;
 pub const MODEL_MAX: usize = 256 << 10;
 /// The bytes of a settings group's values.
 pub const INITIAL_MAX: usize = 64 << 10;
+/// The menu entries of a module.
+pub const MENU_ENTRIES_MAX: usize = 32;
+/// What a menu entry says it does.
+pub const HELP_MAX: usize = 300;
+/// The places of one menu entry.
+pub const PLACES_MAX: usize = 8;
+/// The kinds of track one place names.
+pub const FITS_MAX: usize = 16;
+/// The item types or the elements one kind of track names.
+pub const FIT_TYPES_MAX: usize = 64;
+/// The columns one place asks of a table.
+pub const ENTRY_COLUMNS_MAX: usize = 64;
+/// The name of a column, a unit or an item type, also in the contracts of tables.
+pub const NAME_MAX: usize = 255;
+/// The arguments of a command that a menu entry asks the app for.
+pub const ARGUMENTS_MAX: usize = 4 << 10;

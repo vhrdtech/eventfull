@@ -18,13 +18,14 @@ use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::{events, series};
 use eventfull_view::Orientation;
+use eventfull_view::filter::Shading;
 use ve_gpu::headless::{FrameTimes, Headless, HeadlessOptions};
 
 pub(crate) use ve_gpu::headless::AdapterPick as Pick;
 
 use crate::allocs::{self, Allocs};
 use crate::painting::bind_fonts;
-use scene::{Kind, Laid, Layouts, Scene};
+use scene::{Dense, Kind, Laid, Layouts, Scene};
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -32,6 +33,8 @@ type Res<T> = Result<T, Box<dyn std::error::Error>>;
 const FRAMES_DEFAULT: usize = 60;
 /// Frames run before timing, once the theme's fonts are bound: the atlas filled, buffers grown.
 const WARM_FRAMES: usize = 5;
+/// Times the filter of each dense lane is read.
+const SHADE_ROUNDS: usize = 200;
 /// Frames egui needs to bind the theme's fonts, at most.
 const FONT_FRAMES_MAX: usize = 4;
 /// Lanes a case draws.
@@ -85,14 +88,14 @@ impl Case {
             let p = ui.ctx().layer_painter(LayerId::background());
             p.rect_filled(ui.ctx().content_rect(), 0.0, theme.colors.bg);
             lanes.begin();
-            for (body, laid) in &scene.lanes {
-                lanes.surface(theme, &surface(*body, laid, &eventfull_timeline::kept::Kept::default()));
+            for (body, laid, filter) in &scene.lanes {
+                lanes.surface(theme, &surface(*body, (laid, filter.as_ref()), &eventfull_timeline::kept::Kept::default()));
             }
             if let Some(shape) = lanes.finish() {
                 p.add(shape);
             }
-            for (body, laid) in &scene.lanes {
-                texts(&p, *body, theme, laid);
+            for (body, laid, filter) in &scene.lanes {
+                texts(&p, *body, theme, (laid, filter.as_ref()));
             }
         })?;
         let stats = ve_gpu::frame_stats(headless.render_state()).unwrap_or_default();
@@ -106,7 +109,7 @@ impl Case {
     }
 }
 
-fn surface<'a>(body: Rect, laid: &'a Laid, kept: &'a eventfull_timeline::kept::Kept) -> Surface<'a> {
+fn surface<'a>(body: Rect, (laid, filter): (&'a Laid, Option<&'a Shading>), kept: &'a eventfull_timeline::kept::Kept) -> Surface<'a> {
     let lane = match laid {
         Laid::Series(lane) => Body::Series(lane),
         Laid::Events(lane) => Body::Events(lane),
@@ -120,16 +123,17 @@ fn surface<'a>(body: Rect, laid: &'a Laid, kept: &'a eventfull_timeline::kept::K
         layer: Layer::default(),
         focus: None,
         highlight: None,
+        filter,
         kept,
     }
 }
 
-fn texts(p: &egui::Painter, body: Rect, theme: &Theme, laid: &Laid) {
+fn texts(p: &egui::Painter, body: Rect, theme: &Theme, (laid, filter): (&Laid, Option<&Shading>)) {
     match laid {
         Laid::Series(lane) => series::paint_over(p, body, Orientation::Horizontal, theme, lane),
         // the bench draws no cuts
         Laid::Events(lane) => {
-            events::paint_texts(p, (body, Orientation::Horizontal), theme, lane, None);
+            events::paint_texts_filtered(p, (body, Orientation::Horizontal), theme, lane, (None, filter));
         }
     }
 }
@@ -178,6 +182,22 @@ fn median(costs: &[Cost]) -> Cost {
     }
 }
 
+/// The median time to read the filter for each of the lanes `d`, as a frame with a new layout does.
+fn shade_time(layouts: &Layouts, d: &Dense) -> Duration {
+    let mut out = Shading::default();
+    let mut took: Vec<Duration> = (0..SHADE_ROUNDS)
+        .flat_map(|_| &d.lanes)
+        .map(|lane| {
+            let from = std::time::Instant::now();
+            layouts.filter.shade_into(lane, &mut out);
+            std::hint::black_box(&out);
+            from.elapsed()
+        })
+        .collect();
+    took.sort_unstable();
+    took.get(took.len() / 2).copied().unwrap_or_default()
+}
+
 fn ms(d: Duration) -> String {
     format!("{:>7.3}", d.as_secs_f64() * 1e3)
 }
@@ -205,12 +225,21 @@ pub(crate) fn run(pick: Pick, frames: Option<usize>, save: Option<&std::path::Pa
     for d in &layouts.dense {
         println!("dense event lanes of about {} instances: {}", d.shapes, d.mix);
     }
-    println!("median of {frames} frames after {WARM_FRAMES}, ms; bytes written to the GPU, draw calls and instances a frame");
+    for d in &layouts.dense {
+        println!(
+            "their filter read for a new layout: {:.1} us a lane of {}",
+            shade_time(&layouts, d).as_secs_f64() * 1e6,
+            d.shapes
+        );
+    }
+    println!(
+        "Ev1000/f: behind a filter every other item passes; median of {frames} frames after {WARM_FRAMES}, ms; bytes written to the GPU, draw calls and instances a frame"
+    );
     println!("kind    lanes      ui  tessel.  prepare   encode      gpu     wall       bytes  draws  shapes  allocs  alloc KiB");
     let cases = [Kind::Series, Kind::Events]
         .into_iter()
         .flat_map(|k| LANES.map(|n| (k, n)))
-        .chain(DENSE_CASES.map(|(n, m)| (Kind::Dense(m), n)));
+        .chain(DENSE_CASES.into_iter().flat_map(|(n, m)| [(Kind::Dense(m), n), (Kind::Filtered(m), n)]));
     for (kind, n) in cases {
         let scene = layouts.scene(kind, n);
         let c = case(pick, &scene, &theme, frames)?;
@@ -218,6 +247,7 @@ pub(crate) fn run(pick: Pick, frames: Option<usize>, save: Option<&std::path::Pa
         let gpu = t.gpu.map_or_else(|| "      -".to_owned(), ms);
         let name = match kind {
             Kind::Dense(m) => format!("Ev{m}"),
+            Kind::Filtered(m) => format!("Ev{m}/f"),
             k => format!("{k:?}"),
         };
         println!(
@@ -269,7 +299,7 @@ mod tests {
         let layouts = bind_fonts(&egui::Context::default(), |_| {}, |p| Layouts::new(p, &theme))
             .expect("fonts")
             .expect("layouts");
-        for kind in [Kind::Series, Kind::Events, Kind::Dense(200)] {
+        for kind in [Kind::Series, Kind::Events, Kind::Dense(200), Kind::Filtered(200)] {
             let scene = layouts.scene(kind, 3);
             let mut c = Case::new(Pick::Any, &scene).expect("a device");
             c.frame(&scene, &theme).expect("a frame");

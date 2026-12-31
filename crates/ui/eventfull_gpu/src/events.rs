@@ -5,13 +5,15 @@
 
 use egui::{Color32, Rect, Stroke};
 use eventfull_timeline::events::{dropped_solid_end, over_at};
+use eventfull_timeline::filter::not_judged_line;
 use eventfull_timeline::frame::Frame;
 use eventfull_timeline::holes::Lean;
 use eventfull_timeline::series::layer_colour;
 use eventfull_timeline::surface::{Layer, Spotlight, dimmed, highlighted};
-use eventfull_timeline::theme::{CATEGORIES, Colors, Theme};
+use eventfull_timeline::theme::{CATEGORIES, Colors, Theme, VerdictThemes};
 use eventfull_view::colour::LaneColour;
 use eventfull_view::events::{EventLane, Glyph, GroupMark, GroupShape, Mark, Severity};
+use eventfull_view::filter::{Shading, Verdict};
 use eventfull_view::holes::HoleMark;
 use eventfull_view::{DroppedMark, Highlight, Orientation};
 use ve_gpu::Batch;
@@ -60,15 +62,19 @@ fn colours(c: &Colors, m: &Mark, colour: Option<LaneColour>) -> (Color32, Color3
     }
 }
 
+/// What marks items of an event lane: the item lit, the items highlighted in every linked view, the lane's filter.
+pub(crate) type Marked<'a> = (Option<Spotlight>, Option<&'a Highlight>, Option<&'a Shading>);
+
 /// Draws `lane`'s glyphs over `f`'s body: the dropped stretch, the normal marks, the hatch past the read bound, then
 /// the errors over it, as past the read bound only errors are known. A mark holding an item of `highlight` is outlined
 /// in the accent (AX-2). With a `focus`, a veil of the background dims the lane outside the focused mark. A lane in a colour of its own draws its marks without a category in it (TL-161). A
-/// lane in rows (TL-199) draws every other row on a stripe, each mark in its own band.
+/// lane in rows (TL-199) draws every other row on a stripe, each mark in its own band. What the lane's filter leaves
+/// out is dimmed (TL-387), outline and veil the same as without one.
 pub(crate) fn draw(
     b: &mut Batch,
     f: &Frame,
     theme: &Theme,
-    (lane, (focus, highlight), colour): (&EventLane, (Option<Spotlight>, Option<&Highlight>), Option<LaneColour>),
+    (lane, (focus, highlight, filter), colour): (&EventLane, Marked<'_>, Option<LaneColour>),
     ppp: f32,
 ) {
     let band = (lane.band.0 as f32, lane.band.1 as f32);
@@ -85,16 +91,26 @@ pub(crate) fn draw(
             theme.colors.stripe.gamma_multiply(ROW_STRIPE_ALPHA),
         );
     }
-    for m in normal {
-        mark(b, (f, ppp), (theme, colour), (lane, m), (m.band.0 as f32, m.band.1 as f32));
+    let by = filter.map(|shading| Dimmed { shading, themes: VerdictThemes::new(theme) });
+    let paint = |b: &mut Batch, i: usize, m: &Mark| {
+        let band = (m.band.0 as f32, m.band.1 as f32);
+        let verdict = by.as_ref().map_or(Verdict::Match, |d| d.shading.mark(i));
+        let of = by.as_ref().and_then(|d| d.themes.of(verdict)).unwrap_or(theme);
+        mark(b, (f, ppp), (of, colour), (lane, m), band, by.as_ref().map(|d| (d, theme)));
+        if verdict == Verdict::NotJudged {
+            not_judged(b, f, theme, drawn(f, theme, m).along, band);
+        }
+    };
+    for (i, m) in normal.iter().enumerate() {
+        paint(b, i, m);
     }
     if let Some(at) = lane.truncated_at {
         let r = f.rect(at, f.len(), band.0, band.1);
         fill(b, r, 0.0, theme.colors.stripe);
         hatch(b, r, hatch_anchor(f, (at, f.len()), band, ppp), Slant::Falling, theme.colors.ink4, ppp);
     }
-    for m in errors {
-        mark(b, (f, ppp), (theme, colour), (lane, m), (m.band.0 as f32, m.band.1 as f32));
+    for (i, m) in errors.iter().enumerate() {
+        paint(b, normal.len() + i, m);
     }
     if highlight.is_some() {
         outline(b, f, theme, lane, highlight);
@@ -102,6 +118,18 @@ pub(crate) fn draw(
     if focus.is_some() {
         veil(b, f, theme, lane, focus);
     }
+}
+
+/// A lane's filter with the colours of each of its verdicts.
+struct Dimmed<'a> {
+    shading: &'a Shading,
+    themes: VerdictThemes,
+}
+
+/// The dashed line along the foot of what is not judged yet: the stretch `along` of `band` across.
+pub(crate) fn not_judged(b: &mut Batch, f: &Frame, theme: &Theme, along: (f64, f64), band: (f32, f32)) {
+    let stroke = Stroke::new(theme.sizes.hairline_px, theme.colors.ink3);
+    draw::dashed(b, not_judged_line(f, along, band), stroke);
 }
 
 /// The veil over `lane` outside what `focus` lights, across the whole lane: the stretches before and after the lit
@@ -232,11 +260,14 @@ const LAYER_BAND_MIN_PX: f64 = 1.0;
 /// Draws `lane`'s marks as bands across the whole of `f`'s body in the first colour of `layer`: an event track drawn
 /// as a layer over a series (TRK-18), a limits track over its signal. Errors are bands of the error colour; the
 /// stretch past the read bound is the stripe.
-pub(crate) fn bands(b: &mut Batch, f: &Frame, theme: &Theme, lane: &EventLane, layer: Layer) {
+pub(crate) fn bands(b: &mut Batch, f: &Frame, theme: &Theme, lane: &EventLane, (layer, filter): (Layer, Option<&Shading>)) {
     let c = &theme.colors;
+    let themes = filter.map(|f| (f, VerdictThemes::new(theme)));
     let normal = layer_colour(theme, layer, 0, &[]);
     let thick = f.thick();
-    for m in &lane.marks {
+    for (i, m) in lane.marks.iter().enumerate() {
+        let of = themes.as_ref().and_then(|(f, t)| t.of(f.mark(i)));
+        let (c, normal) = of.map_or((c, normal), |t| (&t.colors, layer_colour(t, layer, 0, &[])));
         let (along0, along1) = (m.along0, m.along1.max(m.along0 + LAYER_BAND_MIN_PX));
         let fill_colour = match m.severity {
             Severity::Error => c.error.gamma_multiply(LAYER_ERROR_BAND_ALPHA),
@@ -294,6 +325,7 @@ fn mark(
     (theme, own): (&Theme, Option<LaneColour>),
     (lane, m): (&EventLane, &Mark),
     band: (f32, f32),
+    filter: Option<(&Dimmed<'_>, &Theme)>,
 ) {
     let (fg, bg) = colours(&theme.colors, m, own);
     let hair = Stroke::new(theme.sizes.hairline_px, fg);
@@ -310,7 +342,7 @@ fn mark(
                 fill(b, f.rect(m.along0, m.along1, band.0, band.0 + WARN_STRIP_PX), 0.0, theme.colors.warn);
             }
         }
-        Glyph::Group(g) => group(b, (f, ppp), (theme, own), m, (g, lane.bins(g)), band),
+        Glyph::Group(g) => group(b, (f, ppp), (theme, own), m, (g, lane.bins(g)), band, filter),
         Glyph::State { mixed } => state(b, f, theme, (m, *mixed), (fg, bg), band),
     }
 }
@@ -355,6 +387,7 @@ fn group(
     m: &Mark,
     (g, bins): (&GroupMark, &[f64]),
     band: (f32, f32),
+    filter: Option<(&Dimmed<'_>, &Theme)>,
 ) {
     let (fg, bg) = colours(&theme.colors, m, own);
     let r = f.rect(m.along0, m.along1, band.0, band.1);
@@ -364,7 +397,17 @@ fn group(
     let hair = Stroke::new(theme.sizes.hairline_px, fg);
     match g.shape {
         GroupShape::Solid => fill(b, from_foot(f, (m.along0, m.along1), band, g.level as f32), 0.0, fg),
-        GroupShape::Histogram => histogram(b, f, (fg, bg), m, (g, bins), band),
+        GroupShape::Histogram => {
+            // each bar by its own items; the colours of a lane without a filter are the group's
+            let bars = filter.map(|(d, _)| d.shading.bars(&g.bins)).unwrap_or_default();
+            let of = |i: usize| {
+                let (Some((d, plain)), Some(v)) = (filter, bars.get(i)) else {
+                    return fg;
+                };
+                colours(&d.themes.of(*v).unwrap_or(plain).colors, m, own).0
+            };
+            histogram(b, f, (fg, bg, &of), m, (g, bins), band);
+        }
         GroupShape::Block => {
             fill(b, r, corner, fg.gamma_multiply(g.level as f32 * BLOCK_ALPHA_MAX));
             rect(b, r, corner, Color32::TRANSPARENT, hair);
@@ -390,21 +433,27 @@ fn group(
 }
 
 /// A density histogram: a bar per `bin_px` from the band's foot, its height the log of the bin's count, over a
-/// faint fill, with the group's extent marked on its foot and at both ends.
-fn histogram(b: &mut Batch, f: &Frame, (fg, bg): (Color32, Color32), m: &Mark, (g, bins): (&GroupMark, &[f64]), band: (f32, f32)) {
+/// faint fill, in the colour `of` gives it, with the group's extent marked on its foot and at both ends.
+fn histogram(
+    b: &mut Batch,
+    f: &Frame,
+    (fg, bg, of): (Color32, Color32, &dyn Fn(usize) -> Color32),
+    m: &Mark,
+    (g, bins): (&GroupMark, &[f64]),
+    band: (f32, f32),
+) {
     fill(b, f.rect(m.along0, m.along1, band.0, band.1), 0.0, bg.gamma_multiply(HISTOGRAM_FILL_ALPHA));
     let alpha = if m.severity == Severity::Error {
         ERROR_BAR_ALPHA
     } else {
         BAR_ALPHA
     };
-    let bar = fg.gamma_multiply(alpha);
     // bars on the scale's grid of time, held to the glyph
     let mut at = g.bins_from;
-    for share in bins {
+    for (i, share) in bins.iter().enumerate() {
         let (a0, a1) = (at.max(m.along0), (at + g.bin_px).min(m.along1));
         if *share > 0.0 && a1 > a0 {
-            fill(b, from_foot(f, (a0, a1), band, *share as f32), 0.0, bar);
+            fill(b, from_foot(f, (a0, a1), band, *share as f32), 0.0, of(i).gamma_multiply(alpha));
         }
         at += g.bin_px;
     }

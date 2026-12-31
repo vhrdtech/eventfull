@@ -22,6 +22,7 @@ use super::window::{self, Shown, SpanError};
 use super::{Extremes, LanePoint, LaneSource, LaneState, SmallLane, points, range};
 use crate::kept::Kept;
 use crate::lane::layout::{DecodersRef, LaneAsk, LaneBody, LaneFrame};
+use crate::lane::shade::Filtered;
 use crate::lane::{Found, Laid, LaneReader, Turn};
 use crate::theme::Theme;
 
@@ -71,6 +72,8 @@ pub(super) struct Memory {
     values: Option<(f64, f64)>,
     /// Them as it writes them.
     pub extremes: Option<Extremes>,
+    /// What its filter says of the body.
+    pub filtered: Option<Filtered>,
     /// Its menu.
     pub menu: MenuMemory,
 }
@@ -108,6 +111,7 @@ impl Memory {
             names: Vec::new(),
             values: None,
             extremes: None,
+            filtered: None,
             menu: MenuMemory::default(),
         }
     }
@@ -122,6 +126,7 @@ impl Memory {
         (self.newest, self.pointed, self.pointer) = (None, None, None);
         (self.values, self.extremes) = (None, None);
         self.lacking = None;
+        self.filtered = None;
         self.state = state;
     }
 
@@ -246,8 +251,10 @@ impl Memory {
         if let (Laid::Later, Some(was)) = (laid, self.shown) {
             // the pointer and the ages are read on the time the body shows
             self.renew_axis(&was).map_err(|e| e.to_string())?;
+            self.filter(lane, reader, (track, false));
             return Ok(was);
         }
+        let is_anew = laid == Laid::Anew;
         self.shown = Some(shown);
         self.lacking = reader.lacking().cloned();
         if laid == Laid::Anew {
@@ -260,7 +267,18 @@ impl Memory {
         if let (LaneBody::Series(series), Some(values)) = (&mut self.body, self.values) {
             range::rescale(series, range::drawn(values, lane.scale, (lane.limit, lane.reach)));
         }
+        self.filter(lane, reader, (track, is_anew));
         Ok(shown)
+    }
+
+    /// Reads the filter of `lane` against the body along the axis it is drawn on; what the lane shows only where it was
+    /// laid out anew.
+    fn filter(&mut self, lane: &SmallLane<'_>, reader: &mut LaneReader, (track, is_anew): (LaneTrack, bool)) {
+        let (Some(filter), Some(axis)) = (lane.filter, &self.axis) else {
+            self.filtered = None;
+            return;
+        };
+        reader.filter((track, filter, is_anew), (axis, &self.body), &mut self.filtered);
     }
 
     fn renew_axis(&mut self, shown: &Shown) -> Result<(), SpanError> {

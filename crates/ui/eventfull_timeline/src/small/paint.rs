@@ -13,6 +13,7 @@ use super::{LaneState, SmallLane, points, range};
 use crate::card;
 use crate::cut;
 use crate::lane::layout::LaneBody;
+use crate::lane::shade::Filtered;
 use crate::surface::{Body, Layer, Surface, SurfaceProvider, paint_lane};
 use crate::theme::Theme;
 
@@ -69,6 +70,7 @@ pub(super) fn graph(
             layer: Layer { colour: picked.or(memory.hue), ..Layer::default() },
             focus: None,
             highlight: None,
+            filter: memory.filtered.as_ref().and_then(Filtered::of_body),
             kept: &memory.painted,
         };
         cut::show(ui, &paint_lane(&inside, provider, theme, &surface));

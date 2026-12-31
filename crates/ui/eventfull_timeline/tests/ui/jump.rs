@@ -24,12 +24,12 @@ fn zoomed(sample: SampleStore, start_s: f64, span_s: f64) -> State {
 }
 
 /// The body of `track`'s lane on screen.
-fn lane(h: &Harness<'_, State>, track: TrackId) -> Rect {
+pub(crate) fn lane(h: &Harness<'_, State>, track: TrackId) -> Rect {
     h.state().timeline.as_ref().and_then(|t| t.lane_rect(track)).expect("lane on screen")
 }
 
 /// Steps with the pointer at `at` until the button whose label starts with `what` shows `enabled`; its box.
-fn button(h: &mut Harness<'_, State>, at: Pos2, what: &str, enabled: bool) -> Rect {
+pub(crate) fn button(h: &mut Harness<'_, State>, at: Pos2, what: &str, enabled: bool) -> Rect {
     h.hover_at(at);
     for _ in 0..100 {
         h.step();
@@ -44,7 +44,7 @@ fn button(h: &mut Harness<'_, State>, at: Pos2, what: &str, enabled: bool) -> Re
 
 /// Steps with the pointer near `at` until the button whose label starts with `what` shows, then over it until its
 /// tooltip says `why`; its box.
-fn disabled(h: &mut Harness<'_, State>, at: Pos2, what: &str, why: &str) -> Rect {
+pub(crate) fn disabled(h: &mut Harness<'_, State>, at: Pos2, what: &str, why: &str) -> Rect {
     let r = button(h, at, what, false);
     h.hover_at(r.center());
     for _ in 0..100 {
@@ -59,14 +59,14 @@ fn disabled(h: &mut Harness<'_, State>, at: Pos2, what: &str, why: &str) -> Rect
 }
 
 /// The item starts of `track` in the sample's run.
-fn starts(s: &SampleStore, track: TrackId) -> Vec<i64> {
+pub(crate) fn starts(s: &SampleStore, track: TrackId) -> Vec<i64> {
     let run = s.store.read_run(s.run).expect("the run reads");
     let reads = run.chain_of(track).event_reads(track).expect("event reads");
     reads.iter_times(0..reads.end_ordinal()).map(|t| t.expect("an item reads").start).collect()
 }
 
 /// The harness over a sample store, the window `span_s` from `start_s`, tooltips at once.
-fn harness(sample: SampleStore, start_s: f64, span_s: f64) -> Harness<'static, State> {
+pub(crate) fn harness(sample: SampleStore, start_s: f64, span_s: f64) -> Harness<'static, State> {
     let mut h = harness_of(zoomed(sample, start_s, span_s));
     h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
     settle(&mut h, 8);
@@ -74,7 +74,7 @@ fn harness(sample: SampleStore, start_s: f64, span_s: f64) -> Harness<'static, S
 }
 
 /// Points at `at`, waits for the enabled button `what`, presses `key`; the cursor's tick then.
-fn press(h: &mut Harness<'_, State>, at: Pos2, what: &str, key: egui::Key) -> i64 {
+pub(crate) fn press(h: &mut Harness<'_, State>, at: Pos2, what: &str, key: egui::Key) -> i64 {
     button(h, at, what, true);
     h.key_press(key);
     h.step();
@@ -112,7 +112,7 @@ fn steps(h: &mut Harness<'_, State>, track: TrackId, on: &[i64], back: &[i64]) {
 }
 
 /// Nanoseconds in a millisecond.
-const MS: i64 = 1_000_000;
+pub(crate) const MS: i64 = 1_000_000;
 
 /// The store of a lane of every kind, and its track `label`'s id.
 pub(crate) fn every_kind(label: &str) -> (SampleStore, TrackId) {

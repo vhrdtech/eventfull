@@ -4,7 +4,7 @@
 //! [MESSAGE_MAX](eventfull_module_api::MESSAGE_MAX).
 
 /// The name of a table, a column, a condition, an axis, a band or a mark, and a unit.
-pub const NAME_MAX: usize = 255;
+pub const NAME_MAX: usize = eventfull_module_api::NAME_MAX;
 /// A sentence for the person: a note, a reason, the text of a condition.
 pub const SENTENCE_MAX: usize = 1000;
 /// What a module says about one of its steps or readers.

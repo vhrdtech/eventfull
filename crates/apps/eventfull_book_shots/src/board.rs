@@ -199,6 +199,7 @@ fn surface<'a>(body: Rect, lane: Body<'a>, kept: &'a eventfull_timeline::kept::K
         layer: Layer::default(),
         focus: None,
         highlight: None,
+        filter: None,
         kept,
     }
 }
