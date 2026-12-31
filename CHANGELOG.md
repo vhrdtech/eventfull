@@ -574,6 +574,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The chunks and puts of a damaged index page now read, by a scan; the damage is still told (CORE-254).
 - A compact keeps the last summary blocks of runs closed since the last cut; their newest samples had none (CORE-265).
 - A transfer, `self_contain`, `copy_runs` and a killed writer no longer lose those summary blocks either (CORE-269).
+- A project trimmed after a kill behind a cut opens again; its state went with the removed pieces (CORE-165).
 - A compact on a disk too full for its first cut fails, and the store goes on writing (CORE-269).
 - So does a spilled store, and any one-file store after a failed `Store::cut` with no run open (CORE-269).
 - `Store::spill` to a disk without room fails and removes its file; the store and open runs write on (CORE-271).
