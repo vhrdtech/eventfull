@@ -104,6 +104,7 @@ mod gpu_lanes;
 mod heatmap_lane;
 mod history;
 mod inputs;
+mod late_items;
 mod lineage;
 mod live;
 mod live_stream;
@@ -597,6 +598,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("lineage") => lineage::run(args.get(2).map_or(".", String::as_str))?,
         Some("relations") => relations::run(args.get(2).map_or(".", String::as_str))?,
         Some("state-at") => state_at::run(args.get(2).map_or(".", String::as_str))?,
+        Some("late-items") => late_items::run(args.get(2).map_or(".", String::as_str))?,
         Some("store-overlap") => store_overlap::run(args.get(2).map_or(".", String::as_str))?,
         Some("live") => live::run(args.get(2).map(|s| s.parse()).transpose()?.unwrap_or(64)),
         Some("run") => {
