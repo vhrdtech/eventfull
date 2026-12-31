@@ -1779,7 +1779,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_async"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_store",
@@ -1795,7 +1795,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_audio_alsa"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "alsa",
  "eventfull_audio_in",
@@ -1810,7 +1810,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_audio_check"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_audio_in",
  "eventfull_audio_record",
@@ -1825,7 +1825,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_audio_check_args"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "clap",
  "eventfull_audio_check",
@@ -1835,7 +1835,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_audio_check_cli"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1857,7 +1857,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_audio_in"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_audio_in",
  "eventfull_testalloc",
@@ -1873,7 +1873,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_audio_out"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "cpal",
  "eventfull_ffmpeg",
@@ -1888,7 +1888,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_audio_record"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_audio_in",
  "eventfull_core",
@@ -1902,7 +1902,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_audio_wasapi"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_audio_in",
  "exact_units",
@@ -1914,7 +1914,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_benchmarks"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "dhat",
  "egui",
@@ -1975,7 +1975,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_book_shots"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "egui",
  "eventfull_core",
@@ -1994,7 +1994,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_bursts"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_dsp",
@@ -2013,7 +2013,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_chart_api"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_module_api",
  "eventfull_table_api",
@@ -2026,7 +2026,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_chart_client"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_chart_api",
  "eventfull_module_api",
@@ -2039,7 +2039,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_chart_draw"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_chart_api",
  "eventfull_table_api",
@@ -2048,7 +2048,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_chart_host"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_chart_api",
  "eventfull_chart_draw",
@@ -2062,7 +2062,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_chart_inputs"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_datagen",
@@ -2081,7 +2081,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_chart_module"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_chart_api",
  "eventfull_module_api",
@@ -2093,7 +2093,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_chart_module_trial"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_chart_api",
  "eventfull_chart_client",
@@ -2114,7 +2114,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_chart_program"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_chart_api",
  "eventfull_chart_module",
@@ -2128,7 +2128,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_chart_testkit"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_chart_api",
  "eventfull_chart_client",
@@ -2147,7 +2147,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_chart_trial"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_chart_api",
  "eventfull_chart_draw",
@@ -2161,7 +2161,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_core"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_time",
  "exact_units",
@@ -2176,11 +2176,11 @@ dependencies = [
 
 [[package]]
 name = "eventfull_coverage"
-version = "0.132.0"
+version = "0.133.0"
 
 [[package]]
 name = "eventfull_curve"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "libm",
  "proptest",
@@ -2188,7 +2188,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_datagen"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_time",
  "libm",
@@ -2201,7 +2201,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_dataset"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_dataset",
@@ -2218,7 +2218,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_dataset_blocks"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_dataset",
@@ -2228,7 +2228,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_dataset_view"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_dataset",
  "eventfull_view",
@@ -2237,14 +2237,14 @@ dependencies = [
 
 [[package]]
 name = "eventfull_dsp"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "eventfull_edges"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_dsp",
@@ -2261,14 +2261,14 @@ dependencies = [
 
 [[package]]
 name = "eventfull_evolution"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "wire_weaver_evolution",
 ]
 
 [[package]]
 name = "eventfull_example_chart"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_chart_host",
  "eventfull_chart_module",
@@ -2279,7 +2279,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_example_pipeline"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_feed",
  "eventfull_feed_api",
@@ -2300,7 +2300,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_example_reader"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_reader_module",
  "eventfull_table_program",
@@ -2311,7 +2311,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_example_step"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_step_module",
  "eventfull_table_program",
@@ -2323,7 +2323,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_export"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "csv",
  "eventfull_core",
@@ -2342,7 +2342,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_export_api"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_export_api",
  "eventfull_feed_api",
@@ -2355,7 +2355,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_export_arrow"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "arrow-array",
  "arrow-ipc",
@@ -2368,7 +2368,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_export_can"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_export_host",
  "eventfull_export_module",
@@ -2381,7 +2381,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_export_client"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_export_api",
  "eventfull_export_host",
@@ -2398,7 +2398,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_export_host"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_export_api",
  "eventfull_export_module",
@@ -2412,7 +2412,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_export_iq"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_export_host",
  "eventfull_export_module",
@@ -2426,7 +2426,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_export_json"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_export_host",
  "eventfull_export_module",
@@ -2436,7 +2436,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_export_mf4"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_export_host",
  "eventfull_export_module",
@@ -2450,7 +2450,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_export_module"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_export_api",
  "eventfull_feed",
@@ -2467,7 +2467,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_export_npy"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_export_module",
  "eventfull_export_testkit",
@@ -2478,7 +2478,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_export_picture"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "egui",
  "egui-wgpu",
@@ -2492,7 +2492,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_export_program"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_export_api",
  "eventfull_export_module",
@@ -2509,7 +2509,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_export_sound"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_export_module",
  "eventfull_export_testkit",
@@ -2520,7 +2520,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_export_testkit"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_export_client",
@@ -2540,7 +2540,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_export_text"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "csv",
  "eventfull_export_host",
@@ -2554,7 +2554,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_export_trial"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_export_client",
  "eventfull_export_host",
@@ -2575,7 +2575,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_export_vcd"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_export_module",
  "eventfull_export_testkit",
@@ -2584,7 +2584,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_export_video"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_testalloc",
  "rusty_aac",
@@ -2595,7 +2595,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_export_xlsx"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "calamine",
  "eventfull_export_host",
@@ -2610,7 +2610,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_feed"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_feed",
  "eventfull_feed_api",
@@ -2624,7 +2624,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_feed_api"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_feed_api",
  "eventfull_module_api",
@@ -2639,7 +2639,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_feed_store"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_feed",
@@ -2658,7 +2658,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_ffmpeg"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_ffmpeg",
  "eventfull_picture",
@@ -2673,7 +2673,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_field"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_datagen",
@@ -2688,7 +2688,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_film_trial"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_export_video",
  "tempfile",
@@ -2696,7 +2696,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_filter"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_datagen",
@@ -2715,7 +2715,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_follow"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_dsp",
@@ -2733,7 +2733,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_gallery"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eframe",
  "egui",
@@ -2772,7 +2772,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_gpu"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "egui",
  "egui-wgpu",
@@ -2798,7 +2798,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_headless"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "egui-wgpu",
  "egui_kittest",
@@ -2806,7 +2806,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_histogram"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_datagen",
@@ -2827,7 +2827,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_image"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_picture",
  "eventfull_time",
@@ -2837,7 +2837,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_locations"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_store",
@@ -2852,7 +2852,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_locations_ui"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "egui",
  "egui_kittest",
@@ -2865,7 +2865,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_look"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_look",
  "eventfull_module_api",
@@ -2881,7 +2881,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_module"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_feed",
  "eventfull_feed_api",
@@ -2902,7 +2902,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_module_api"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_module_api",
  "exact_units",
@@ -2915,7 +2915,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_module_client"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_module_api",
  "eventfull_module_host",
@@ -2927,7 +2927,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_module_host"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "close_fds",
  "eventfull_feed",
@@ -2956,7 +2956,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_module_kit"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_module_api",
  "eventfull_table_api",
@@ -2972,7 +2972,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_module_trial"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "drm",
  "eventfull_core",
@@ -3015,7 +3015,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_module_trial_api"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_feed_api",
  "eventfull_module_api",
@@ -3028,7 +3028,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_packets"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_ffmpeg",
@@ -3048,7 +3048,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_picture"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_time",
  "exact_units",
@@ -3056,7 +3056,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_pipeline"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_feed",
@@ -3075,7 +3075,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_pipeline_api"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_feed_api",
@@ -3094,7 +3094,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_pipeline_client"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_feed_api",
  "eventfull_module_api",
@@ -3107,7 +3107,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_pipeline_host"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_feed",
  "eventfull_feed_api",
@@ -3127,7 +3127,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_pipeline_program"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_feed",
  "eventfull_feed_api",
@@ -3148,7 +3148,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_pipeline_testkit"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_feed",
@@ -3174,7 +3174,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_pipeline_trial"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_feed",
@@ -3209,7 +3209,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_player"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_ffmpeg",
@@ -3230,7 +3230,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_program_testkit"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_module_api",
  "eventfull_module_client",
@@ -3244,7 +3244,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_project_args"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "clap",
  "clap_complete",
@@ -3254,7 +3254,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_project_cli"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "clap",
  "eventfull_core",
@@ -3278,7 +3278,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_pulse"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_pulse",
  "exact_units",
@@ -3287,7 +3287,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_query"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_dataset",
@@ -3307,7 +3307,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_query_mcp"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_query",
  "eventfull_samples",
@@ -3319,7 +3319,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_rate"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_bursts",
  "eventfull_core",
@@ -3339,7 +3339,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_reader_api"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_feed",
  "eventfull_feed_api",
@@ -3360,7 +3360,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_reader_module"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_feed",
  "eventfull_feed_api",
@@ -3377,7 +3377,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_remote_store"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "blake3",
  "eventfull_core",
@@ -3397,7 +3397,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_sample_decoders"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_datagen",
@@ -3410,7 +3410,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_samples"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_datagen",
@@ -3429,7 +3429,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_scenario"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_store",
  "eventfull_time",
@@ -3441,7 +3441,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_scenarios"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_datagen",
@@ -3457,7 +3457,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_scenarios_app"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3475,7 +3475,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_scenarios_args"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "clap",
  "clap_complete",
@@ -3485,7 +3485,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_scenarios_run"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3504,7 +3504,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_scenarios_ui"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "egui",
  "egui_kittest",
@@ -3522,7 +3522,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_selfperf"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_store",
@@ -3538,7 +3538,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_series_op"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_follow",
@@ -3554,7 +3554,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_show_api"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_look",
  "eventfull_module_api",
@@ -3568,14 +3568,14 @@ dependencies = [
 
 [[package]]
 name = "eventfull_sound"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_time",
 ]
 
 [[package]]
 name = "eventfull_spectrogram"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_dsp",
@@ -3598,7 +3598,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_spread"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_datagen",
@@ -3619,7 +3619,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_step_api"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_curve",
  "eventfull_module_api",
@@ -3635,7 +3635,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_step_module"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_curve",
  "eventfull_module_api",
@@ -3648,7 +3648,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_store"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "blake3",
  "eventfull_core",
@@ -3681,7 +3681,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_store_ops"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_store",
@@ -3696,7 +3696,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_symphonia"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_sound",
  "eventfull_time",
@@ -3707,7 +3707,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_table"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "egui",
  "egui_kittest",
@@ -3724,7 +3724,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_table_api"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_module_api",
  "eventfull_table_api",
@@ -3736,7 +3736,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_table_client"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_feed_api",
  "eventfull_module_api",
@@ -3753,7 +3753,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_table_host"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_feed",
  "eventfull_feed_api",
@@ -3769,7 +3769,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_table_program"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_feed_api",
  "eventfull_module",
@@ -3789,7 +3789,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_table_testkit"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_feed",
  "eventfull_feed_api",
@@ -3812,7 +3812,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_table_trial"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_curve",
@@ -3854,7 +3854,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_takes_trial"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "blake3",
  "eventfull_core",
@@ -3878,11 +3878,11 @@ dependencies = [
 
 [[package]]
 name = "eventfull_testalloc"
-version = "0.132.0"
+version = "0.133.0"
 
 [[package]]
 name = "eventfull_testfork"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "libc",
  "windows",
@@ -3890,7 +3890,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_time"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "exact_units",
  "proptest",
@@ -3899,7 +3899,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_timeline"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "egui",
  "egui_kittest",
@@ -3937,7 +3937,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_view"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_bursts",
  "eventfull_core",

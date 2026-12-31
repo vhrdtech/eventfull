@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.133.0] - 2026-12-31
+
 ### Added
 
 - `ef check` and `Check::damaged_indexes` count a project's damaged indexes; no data is lost there (CORE-207).

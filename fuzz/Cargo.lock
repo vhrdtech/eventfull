@@ -512,7 +512,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_chart_api"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_module_api",
  "eventfull_table_api",
@@ -525,7 +525,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_chart_draw"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_chart_api",
  "eventfull_table_api",
@@ -534,7 +534,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_chart_module"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_chart_api",
  "eventfull_module_api",
@@ -546,7 +546,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_chart_trial"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_chart_api",
  "eventfull_chart_draw",
@@ -559,7 +559,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_core"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_time",
  "exact_units",
@@ -571,7 +571,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_export_video"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "rusty_aac",
  "rusty_h264",
@@ -580,7 +580,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_feed"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_feed_api",
  "eventfull_module_api",
@@ -593,7 +593,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_feed_api"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_module_api",
  "eventfull_time",
@@ -607,7 +607,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_feed_store"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_feed",
@@ -624,7 +624,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_film_trial"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_export_video",
  "tempfile",
@@ -644,7 +644,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_look"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_module_api",
  "exact_units",
@@ -657,7 +657,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_module"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_feed",
  "eventfull_feed_api",
@@ -675,7 +675,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_module_api"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "exact_units",
  "shrink_wrap",
@@ -687,7 +687,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_module_host"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "close_fds",
  "eventfull_feed",
@@ -714,7 +714,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_module_kit"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_module_api",
  "eventfull_table_api",
@@ -730,7 +730,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_module_trial"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "drm",
  "eventfull_core",
@@ -766,7 +766,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_module_trial_api"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_feed_api",
  "eventfull_module_api",
@@ -779,14 +779,14 @@ dependencies = [
 
 [[package]]
 name = "eventfull_pulse"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "exact_units",
 ]
 
 [[package]]
 name = "eventfull_reader_api"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_feed",
  "eventfull_feed_api",
@@ -804,7 +804,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_store"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "blake3",
  "eventfull_core",
@@ -827,7 +827,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_store_ops"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_store",
@@ -841,7 +841,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_table_api"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "eventfull_module_api",
  "exact_units",
@@ -852,7 +852,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_testfork"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "libc",
  "windows",
@@ -860,7 +860,7 @@ dependencies = [
 
 [[package]]
 name = "eventfull_time"
-version = "0.132.0"
+version = "0.133.0"
 dependencies = [
  "exact_units",
  "shrink_wrap",
