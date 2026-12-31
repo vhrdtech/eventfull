@@ -2012,6 +2012,9 @@ checked against the code on 3 Dec 2026.
   - Saved, core wire `w4.24`, with slots `KeepRules`, `KeptStretch`, `Hole` and `NotKept`. A project without a rule is written as before.
     An older build refuses one that had a rule (`Refused::WireLine`): it would record on without it and take holes for lost data.
   - Open: a rule is not applied by a writer, holes are not read as such, and no lane shows any of it.
+  - Open: the writer has to hold to `DROP_BATCH_PIECES` and `DROP_BATCH_TIME`, which the model does not enforce. A test of the writer
+    proves it.
+  - Open: whether a kept stretch holds data to drop is a search over all of the run's, up to 4096. The writer asks once a batch.
   - Where: `eventfull_core/src/keep.rs`, `keep_state.rs`; `eventfull_store/src/check/`.
   - Tested: `eventfull_core/tests/it/keeps.rs`; `eventfull_store_ops` `KeepOp` against a model (CORE-129).
 - 🚧 **CORE-236 dataset-paths**
