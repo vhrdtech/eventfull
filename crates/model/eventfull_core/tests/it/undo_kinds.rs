@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eventfull_core::*;
+use exact_units::Bytes;
 use exact_units::Ratio64;
 use shrink_wrap::prelude::*;
 
@@ -396,7 +397,10 @@ fn each_call_has_its_kinds() {
             | CallOwned::EndMirror(_)
             | CallOwned::Reference(_)
             | CallOwned::Dereference(_)
-            | CallOwned::Absorb(_) => kinds(&[UndoKind::Timeline]),
+            | CallOwned::Absorb(_)
+            | CallOwned::SetKeepRule(_)
+            | CallOwned::KeptStretch(_)
+            | CallOwned::HoldKept(_) => kinds(&[UndoKind::Timeline]),
             _ => UndoKinds::NONE,
         };
         assert_eq!(call.undo_kinds(), want, "{call:?}");
@@ -490,7 +494,7 @@ fn a_list_never_reaches_the_entries_of_another_actor() {
 const BASE: Actor = Actor { id: ActorId(9), session: 9 };
 /// The items the random edits change.
 const ITEMS: core::ops::Range<u64> = 1000..1004;
-const SEEDS: u64 = 40;
+const SEEDS: u64 = 60;
 const STEPS: usize = 100;
 
 /// Numbers that look random, the same for a seed (splitmix64).
@@ -576,7 +580,7 @@ impl Random {
 
     /// An edit that the model may refuse; none where what it would change is not there.
     fn edit(&mut self) -> Option<CallOwned> {
-        match self.rng.below(14) {
+        match self.rng.below(16) {
             0 => self.edit_of_runs(),
             1 => self.edit_of_cuts(),
             2 => Some(self.edit_of_files()),
@@ -584,6 +588,7 @@ impl Random {
             4 => Some(self.edit_of_mirrors_and_references()),
             5..=7 => self.edit_of_items(),
             8 | 9 => self.edit_of_puts_shown(),
+            10 | 11 => self.edit_of_keep_rules(),
             _ => self.edit_of_paths(),
         }
     }
@@ -637,6 +642,35 @@ impl Random {
         let track = self.m.state.cuts.get(&of)?.stretches.first()?.track;
         let frontier = (self.rng.below(4) == 0).then(|| Frontier { next: self.rng.below(60), backfill: None });
         Some(CallOwned::Keep(KeepOwned { of, stretches: vec![Stretch { track, reach, frontier }] }))
+    }
+
+    /// A rule of a track, a stretch kept, or one let go or held again.
+    fn edit_of_keep_rules(&mut self) -> Option<CallOwned> {
+        let (run, track) = (run(3), TrackId(5 + self.rng.below(2)));
+        match self.rng.below(3) {
+            0 => {
+                let window = KeepWindow { age: None, bytes: Some(Bytes::new(1 + self.rng.below(3))) };
+                let rule = KeepRule::new(window, Bytes::new(1), Bytes::new(0));
+                let rule = (self.rng.below(4) > 0).then_some(rule);
+                Some(CallOwned::SetKeepRule(SetKeepRule { run, track, rule }))
+            }
+            1 => {
+                let start = self.rng.tick(50);
+                let spans = vec![KeptSpan { track, span: span(start, start + 5) }];
+                let by = NamedByOwned::Hand;
+                Some(CallOwned::KeptStretch(KeptStretchOwned { run, spans, by, item: None, why: None }))
+            }
+            _ => {
+                let kept = &self.m.state.runs.get(&run)?.keep.kept;
+                let there: Vec<_> = kept
+                    .iter()
+                    .map(|(of, k)| (*of, k.held))
+                    .filter(|(of, _)| self.m.in_force(EntryRef::Fact(*of)))
+                    .collect();
+                let (of, held) = self.rng.one_of(&there)?;
+                Some(CallOwned::HoldKept(HoldKept { of, held: !held }))
+            }
+        }
     }
 
     fn edit_of_files(&mut self) -> CallOwned {

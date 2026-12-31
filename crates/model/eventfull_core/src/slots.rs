@@ -15,11 +15,13 @@ use shrink_wrap::prelude::*;
 use crate::blobs::StoredBlob;
 use crate::entry::{Attach, EntryRef, Eviction, FactRef, FileId, HeadRef, KeptClock, ProjectId, Reference, SetMirror, Stretch};
 use crate::ids::{ClockRef, ContentHash, RunId, TrackId};
+use crate::keep::{Hole, KeptNow, NotKeptCount, RuleSince};
 use crate::paths::{PathKey, PathValue};
 use crate::user::{ActorDef, ActorId, UserItem};
 #[cfg(feature = "std")]
 use crate::{
-    entry::AttachOwned, entry::ReferenceOwned, entry::SetMirrorOwned, paths::PathValueOwned, user::ActorDefOwned, user::UserItemOwned,
+    entry::AttachOwned, entry::ReferenceOwned, entry::SetMirrorOwned, keep::HoleOwned, keep::KeptNowOwned, keep::NotKeptCountOwned,
+    paths::PathValueOwned, user::ActorDefOwned, user::UserItemOwned,
 };
 use eventfull_time::{ClockKey, ClockSpan, MapSegment, Tick, TickSpan};
 
@@ -77,6 +79,18 @@ pub enum SlotKey {
     /// written as before there were withheld ones, and one whose slot is lost is missing, never shown.
     #[since = "w4.22"]
     Withheld(FactRef),
+    /// The keep rules of a track that has one ([KeepRulesSlot]).
+    #[since = "w4.24"]
+    KeepRules(RunTrackKey),
+    /// A kept stretch, by its entry ([KeptNow]).
+    #[since = "w4.24"]
+    KeptStretch(FactRef),
+    /// A stretch of a track gone by its rule ([Hole]): each its own slot, so the newest alone is written as it grows.
+    #[since = "w4.24"]
+    Hole(HoleKey),
+    /// What was asked for and not kept of a track ([NotKeptSlot]).
+    #[since = "w4.24"]
+    NotKept(RunTrackKey),
 }
 
 impl SlotKey {
@@ -85,8 +99,9 @@ impl SlotKey {
         match self {
             Self::Next(run) | Self::Run(run) => Some(*run),
             Self::Tracks(p) => Some(p.run),
-            Self::Track(k) => Some(k.run),
-            Self::Put(f) | Self::Cut(f) | Self::Withheld(f) => Some(f.run),
+            Self::Track(k) | Self::KeepRules(k) | Self::NotKept(k) => Some(k.run),
+            Self::Hole(k) => Some(k.run),
+            Self::Put(f) | Self::Cut(f) | Self::Withheld(f) | Self::KeptStretch(f) => Some(f.run),
             Self::Pin(k) => Some(k.run),
             _ => None,
         }
@@ -112,6 +127,14 @@ impl TrackPage {
 pub struct RunTrackKey {
     pub run: RunId,
     pub track: TrackId,
+}
+
+/// The hole of track `track` of run `run` whose first item is `first`.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
+pub struct HoleKey {
+    pub run: RunId,
+    pub track: TrackId,
+    pub first: u64,
 }
 
 /// The manual map segment of clocks `from` to `to` starting at `a0`.
@@ -163,6 +186,26 @@ pub enum Slot<'i> {
     PathVersion(PathVersionSlot<'i>),
     #[since = "w4.22"]
     Withheld(WithheldSlot<'i>),
+    #[since = "w4.24"]
+    KeepRules(KeepRulesSlot<'i>),
+    #[since = "w4.24"]
+    KeptStretch(KeptNow<'i>),
+    #[since = "w4.24"]
+    Hole(Hole<'i>),
+    #[since = "w4.24"]
+    NotKept(NotKeptSlot<'i>),
+}
+
+/// The keep rules that data of a track may be under, oldest first: the last is in force. Never empty.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct KeepRulesSlot<'i> {
+    pub rules: RefVec<'i, RuleSince>,
+}
+
+/// What was asked for and not kept of a track, by name and reason.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct NotKeptSlot<'i> {
+    pub counts: RefVec<'i, NotKeptCount<'i>>,
 }
 
 /// The version entry `by` made of path `path`.

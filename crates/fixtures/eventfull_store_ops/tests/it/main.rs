@@ -2,6 +2,7 @@
 //! against the model.
 
 mod dropping;
+mod keeps;
 mod marks;
 mod model;
 mod seeds;

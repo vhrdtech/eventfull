@@ -4,6 +4,7 @@ use shrink_wrap::prelude::*;
 
 use crate::entry::{EntryRef, FactRef, FileId, ProjectId};
 use crate::ids::{RunId, TrackId};
+use crate::keep::KeepRefusal;
 use crate::paths::PathRefusal;
 use eventfull_time::Tick;
 
@@ -46,7 +47,7 @@ pub enum Refusal {
     User(UserRefusal),
 }
 
-/// Why a user item or an actor's definition is refused.
+/// Why a user item or an actor's definition is refused, and a call of a kind added since [Refusal] was full.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
 pub enum UserRefusal {
     /// The parent named is not a user item the project holds: never put, or deleted.
@@ -74,6 +75,9 @@ pub enum UserRefusal {
     /// A [ShowPuts](crate::ShowPuts) names a put it can't show or hide.
     #[since = "w4.22"]
     Puts(PutsRefusal),
+    /// A call of keep rules breaks one of theirs.
+    #[since = "w4.24"]
+    Keep(KeepRefusal),
 }
 
 /// Why a [ShowPuts](crate::ShowPuts) is refused for the puts it names.

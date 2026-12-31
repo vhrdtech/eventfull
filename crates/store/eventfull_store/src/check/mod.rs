@@ -147,6 +147,12 @@ pub enum ObjectKind {
     Attachment,
     /// A name of a file, a table, a script or a setting
     Path,
+    /// The rules that let a track's old data go
+    KeepRule,
+    /// A stretch kept past its track's rule
+    KeptStretch,
+    /// A stretch of a track gone by its rule
+    Hole,
 }
 
 impl ObjectKind {
@@ -165,6 +171,9 @@ impl ObjectKind {
             SlotKey::Absorbed(_) => Some(Self::Copy),
             SlotKey::Blob(_) => Some(Self::Attachment),
             SlotKey::PathVersion(_) => Some(Self::Path),
+            SlotKey::KeepRules(_) => Some(Self::KeepRule),
+            SlotKey::KeptStretch(_) => Some(Self::KeptStretch),
+            SlotKey::Hole(_) => Some(Self::Hole),
             _ => None,
         }
     }

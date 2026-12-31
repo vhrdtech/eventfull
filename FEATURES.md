@@ -1993,6 +1993,32 @@ checked against the code on 3 Dec 2026.
     sector that takes both lets the project be read, all of it, but an open to write is refused (`GoodBlockAfterCut`).
   - Cause: ww_tape's resume goes on behind a lost close only where its tail reads. The fix belongs there.
   - Tested: `eventfull_store/tests/it/lost_sector.rs` (`a_project_whose_older_end_is_lost_opens_to_write`, ignored).
+- 🚧 **CORE-277 keep-rules**
+  - A track can have a rule by which its old data goes while the run is written, and stretches kept all the same. Setting the rule
+    is the permission to remove; no track has one by default. So far the contract: entries, state and refusals. Nothing is removed yet.
+  - `SetKeepRule` has the window (an age, bytes, or both: the first reached), the most bytes that wait for a judge and the most that
+    are kept. Its four settings: a judge that hangs (drop and tell, or stop recording), a full budget (keep the first, or the
+    newest), a thin overview of what went, and what is written to disk (kept stretches while the session is recorded, nothing, the window).
+  - A rule never covers data recorded before it. Its writer says with `KeepRuleFrom` from which item it holds. An undo or a redo of a
+    rule needs that anew. An item goes only when every rule since it was recorded lets it go (`KeepState::rules_over`).
+  - `KeptStretch` names spans, their margins applied, and who asked: a person, a trigger or a judge, for which item and why.
+    `HoldKept` lets it go or holds it again; undo makes one. What is asked for and not kept is counted by `NotKept`.
+  - `Dropped` names the rule, the items, ticks and bytes, and the reason with its limit: past the window, unjudged (with the judges
+    that were behind), the budget full, or let go for newer stretches. It is refused for data the rule does not cover, a reason the
+    rule does not give, a held stretch and data gone already.
+  - `Dropped` is written and safe before the bytes go. From then on those bytes are never read again, also where a kill left them in
+    the file: each open shows the same hole.
+  - Bounded: the state joins neighbouring holes of one rule and one reason, so a million drops are one hole; it has at most 4096
+    reasons told apart a track, 4096 kept stretches a run and 64 counts a track. The model lets go of all but the newest `Dropped`.
+    A writer makes one entry a track for 8 pieces or 10 s at most (`DROP_BATCH_PIECES`, `DROP_BATCH_TIME`).
+  - Saved, core wire `w4.24`, with slots `KeepRules`, `KeptStretch`, `Hole` and `NotKept`. A project without a rule is written as before.
+    An older build refuses one that had a rule (`Refused::WireLine`): it would record on without it and take holes for lost data.
+  - Open: a rule is not applied by a writer, holes are not read as such, and no lane shows any of it.
+  - Open: the writer has to hold to `DROP_BATCH_PIECES` and `DROP_BATCH_TIME`, which the model does not enforce. A test of the writer
+    proves it.
+  - Open: whether a kept stretch holds data to drop is a search over all of the run's, up to 4096. The writer asks once a batch.
+  - Where: `eventfull_core/src/keep.rs`, `keep_state.rs`; `eventfull_store/src/check/`.
+  - Tested: `eventfull_core/tests/it/keeps.rs`; `eventfull_store_ops` `KeepOp` against a model (CORE-129).
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.
