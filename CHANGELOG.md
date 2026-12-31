@@ -29,6 +29,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `PermissionKind::Opener` and `Grants::openers`: a module asks for what the app opens; off until granted (MOD-30).
 - `GapCause::SourceLost` and `SourceLostUncounted`: what a live source lost, kept in the run as `LeftOutCause` (MOD-30).
 - `Now::utc`, `Linked::with_opens`: a source built into the app gets the time of day and what was opened (MOD-30).
+- A project on another PC fetches exact ranges, many in one request: its first look needs far fewer bytes (CORE-247).
+- `StoreFile::bring_exact` asks for named ranges in one request; `StoreFile::is_here` says whether bytes are here (CORE-247).
+- `EventReads::lacking_times` and `bring_times`: the item times that are still on another PC, and a request for them (CORE-247).
+- `EventReads::bounds`, `segments_by_leaf` and `may_be_away`: reads that settle for summaries of 2048 items (CORE-247).
 
 ### Changed
 

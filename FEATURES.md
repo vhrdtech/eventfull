@@ -1569,14 +1569,19 @@ checked against the code on 3 Dec 2026.
   - A file replaced at the other PC has another `FileId`, one that grows keeps its own.
   - `StoreFiles::arrivals` changes when bytes came; `StoreFiles::link_error` says why the other PC is not reached.
   - A crate of its own: the seam (CORE-246) needs nothing more, and `eventfull_store` takes no new dependency.
-  - Where: `eventfull_remote_store`; `eventfull_store/src/files/away.rs`, `view.rs`, `wait.rs`, `grown.rs`; `eventfull_packets/src/read.rs`.
+  - Where: `eventfull_remote_store`; `eventfull_store/src/read/together.rs`, `files/away.rs`, `view.rs`, `wait.rs`, `grown.rs`; `eventfull_packets/src/read.rs`.
   - Tested: `eventfull_remote_store/tests/it/`, `eventfull_packets/tests/it/remote.rs`, over another PC in memory.
-  - Open: a read at once of a series or an index page asks for the blocks it lacks one after another, a round trip each.
+  - The reader names the places of the index, summaries and chunk heads it needs in one request (`StoreFile::bring_exact`),
+    and fetches those bytes alone. A copy or a player that reads on in order keeps the blocks of 256 KiB.
+  - A read inside `ReadView::read` notes every place it lacks and asks for all of them together when it ends.
+  - A link that takes one range a request gets near places joined: no more round trips than with blocks.
+  - `StoreFile::is_here` says whether bytes are here and asks for nothing.
+  - Open: the checkpoints of a run still written each name the one before alone, so an opening walks them one by one:
+    about 100 round trips for 1 GiB. Fewer need a checkpoint that names several older ones, an addition to the format.
   - Open: the follower of a reopened run waits for its earlier blocks on its own thread, up to the files' wait.
   - The blocks after a read are asked for only when it goes on where the last one ended: an opening reads the head of a file
     without the 8 MiB behind it. Inside `ReadView::read` a missing byte is `StoreError::Link` while the link is down.
   - An attachment's part that is away is not called damaged, and the same `BlobReader` gives it once it came.
-  - Open: how many bytes an opening fetches was not measured; its test allows 12 blocks of 256 KiB for one closed run.
 - ✅ **CORE-248 open-from-a-few-blocks**
   - A project in one file opens from its newest piece where that carries the whole state with every run closed: the
     entries, live logs and definitions of the pieces before are not read. Of those, an opening reads the index alone.

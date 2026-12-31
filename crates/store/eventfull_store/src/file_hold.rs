@@ -153,12 +153,12 @@ impl HeldBytes {
     }
 }
 
-/// `blocks`, ascending, as the reads that take them: neighbours less than a window apart together, up to
+/// `blocks`, ascending, as the reads that take them: neighbours less than `within` bytes apart together, up to
 /// [AHEAD_READ_MAX].
-pub(crate) fn reads_of(blocks: &[Range<u64>]) -> impl Iterator<Item = &[Range<u64>]> {
+pub(crate) fn reads_of(blocks: &[Range<u64>], within: u64) -> impl Iterator<Item = &[Range<u64>]> {
     let mut start = blocks.first().map_or(0, |b| b.start);
     blocks.chunk_by(move |a, b| {
-        let together = b.start.saturating_sub(a.end) < WINDOW && b.end.saturating_sub(start) <= AHEAD_READ_MAX;
+        let together = b.start.saturating_sub(a.end) < within && b.end.saturating_sub(start) <= AHEAD_READ_MAX;
         if !together {
             start = b.start;
         }
@@ -211,9 +211,9 @@ mod tests {
             10 + 2 * WINDOW..11 + 2 * WINDOW,
             11 + 2 * WINDOW..far + 2 * WINDOW,
         ];
-        let reads: Vec<usize> = reads_of(&blocks).map(<[_]>::len).collect();
+        let reads: Vec<usize> = reads_of(&blocks, WINDOW).map(<[_]>::len).collect();
         assert_eq!(reads, [2, 1, 1]);
-        assert_eq!(reads_of(&[]).count(), 0);
+        assert_eq!(reads_of(&[], WINDOW).count(), 0);
     }
 
     /// A read longer than a window comes from the windows that hold it, and is kept where none do.

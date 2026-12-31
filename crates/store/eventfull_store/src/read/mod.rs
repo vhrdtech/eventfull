@@ -87,18 +87,20 @@ mod series_timeline;
 mod shared_pages;
 mod state_ordinals;
 mod state_puts;
+mod together;
 mod work;
 use crate::sources::{ChainPlace, OpenFiles, PieceBytes, PieceFiles, PieceSources, ProjectPieces};
 pub use bytes::TrackBytes;
 pub(crate) use check::{Copy, Fetched, Keep};
 pub(crate) use chunk::{ChunkTimes, ItemColumns, ParsedChunk, decode_items, read_items};
 pub use chunk_list::INDEX_PAGES_BYTES_DEFAULT;
+pub(crate) use chunk_list::Lists;
 pub(crate) use directory::{Directory, Entry};
 pub use event_tree::{TreeNode, TreeRead, tree_node_items};
 pub(crate) use events::{Access, EventDir, Fetch, FetchPrefix, HeldBy, OpenItems, Paged, Ram};
 pub use events::{
     ChunkChecks, DamagedChunk, EventCount, EventReads, EventSummary, ITEMS_BATCH, ITEMS_BATCH_FIRST, ItemTimes, LEAF_ITEMS, LOST_SPANS_MAX,
-    LeafNode, TimesBatch, TimesIter, Verified,
+    LackingTimes, LeafNode, TimesBatch, TimesIter, Verified,
 };
 pub use explain::{
     Answered, BlockFacts, ChunkCodec, ChunkFacts, ChunkGroup, ChunksExplain, EXPLAIN_COLUMNS_MAX, EXPLAIN_STRETCHES_MAX, LevelBlocks,
@@ -1338,6 +1340,10 @@ impl<P: PieceSources> ChainReader<P> {
         });
         let prefix: events::FetchPrefix<'_, ChunkRef> = Box::new(move |c, n, buf| self.chunk_prefix(&c, n, buf));
         let mut access = Access::new(fetch).with_prefix(prefix);
+        if self.may_be_away() {
+            let (ask, lacking) = (Box::new(|refs: &[ChunkRef]| self.ask_times(refs)), Box::new(|r| self.times_lacking(&r)));
+            access = access.with_away(events::AwayTimes { ask, lacking });
+        }
         // the chunks parsed are kept in the reader's cache, shared with its other reads of the run
         if self.cache.is_some() {
             access = access.with_key(Box::new(move |c| self.cached(&c).map(|(_, key)| key)));
@@ -1362,6 +1368,7 @@ impl<P: PieceSources> ChainReader<P> {
         };
         let reads = EventReads::new(track, EventDir::Paged(paged), open, self.mode == ReadMode::Salvage)?
             .with_pruned(self.pruned)
+            .with_away(self.may_be_away())
             .with_flags(flagged)
             .with_ram(ram)
             .with_lost_tail(lost, unknown, places);
@@ -1857,6 +1864,13 @@ impl<P: PieceSources> ChainReader<P> {
         let at = self.pieces.get(c.piece).expect("chunk refs name pieces of this reader");
         let src = self.sources.open(at.source)?;
         let have = buf.len().min(n);
+        // the first bytes asked for tell how many there are: over another PC they bring the times with them
+        let to = if have == 0 {
+            (n as u64).max(u64::from(together::times_len(c)))
+        } else {
+            n as u64
+        };
+        let _asked = self.ask_inside(c, have as u64..to);
         buf.resize(n, 0);
         let rest = buf.get_mut(have..).expect("resized to n");
         src.read_at(c.offset + have as u64, rest).map_err(source_err)
@@ -3208,6 +3222,21 @@ impl RunReader {
         let run = self.events.run;
         let folder = crate::layout::files_dir(files.path);
         let mut away = None;
+        // left where its length is the one stated and the project file tells the rest of it
+        let is_left = |d: &Described, id: TrackId| {
+            let is_untold = match which {
+                OpenStreams::All => false,
+                OpenStreams::Untold => true,
+                OpenStreams::With(track) => track != id,
+            };
+            is_untold && self.beside.as_ref().is_some_and(|told| tells_whole(d, told, id))
+        };
+        let chains: Vec<ChainRef> = chains.collect();
+        let to_open = chains.iter().filter_map(|c| match c {
+            ChainRef::Stream(id) if !is_left(self.events.described(), *id) => Some(crate::layout::stream_file(&folder, run, *id)),
+            _ => None,
+        });
+        let _asked = files.open.ask_ends(to_open);
         for c in chains {
             let ChainRef::Stream(id) = c else { continue };
             let file = crate::layout::stream_file(&folder, run, id);
@@ -3230,12 +3259,7 @@ impl RunReader {
             let stated = d.stated_end(id, c).and_then(|end| end.files.last()).map(|f| f.bytes);
             if stated.is_some() && stated == len {
                 self.as_stated.insert(id);
-                let is_left = match which {
-                    OpenStreams::All => false,
-                    OpenStreams::Untold => true,
-                    OpenStreams::With(track) => track != id,
-                };
-                if is_left && self.beside.as_ref().is_some_and(|told| tells_whole(d, told, id)) {
+                if is_left(d, id) {
                     self.unopened.insert(id);
                     continue;
                 }

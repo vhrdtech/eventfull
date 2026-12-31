@@ -1103,6 +1103,28 @@ impl SampleStore {
         Ok(id)
     }
 
+    /// Writes events track `label` as one closed run of an instant with its flags at each of `items`, in order, each of 32
+    /// bytes from `seed` that no codec makes smaller. The run is put from tick 0 past its last item.
+    ///
+    /// # Errors
+    ///
+    /// Items out of order, or the store refused.
+    pub fn noise_events(&self, label: &str, items: impl IntoIterator<Item = (Tick, u32)>, seed: u64) -> Result<TrackId, SampleError> {
+        let (mut w, number) = self.chunk_run(label, 0)?;
+        let d = def(label, number);
+        let mut e = w.add_events_track(&d)?;
+        let mut rng = eventfull_datagen::Rng::new(seed);
+        let mut end = 1;
+        for (at, flags) in items {
+            end = at.0 + 1;
+            let mut bytes = [0; 32];
+            bytes.as_chunks_mut::<8>().0.iter_mut().for_each(|b| *b = rng.next_u64().to_le_bytes());
+            e.push(at, at, flags, &bytes)?;
+        }
+        drop(e);
+        self.put_closed(w, &d, (0, end), CloseAs::Closed)
+    }
+
     /// Writes series track `label` as one closed run of `n` samples at 10 kHz from tick 0, noise from `seed` over the
     /// whole range of an i16: what no codec makes smaller, so its stream file holds two bytes a sample and more. The run is
     /// put over its ticks.

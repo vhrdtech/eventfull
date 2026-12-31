@@ -4,7 +4,8 @@
 
 use eventfull_core::{Ends, EventsDef};
 use eventfull_store::describe::track_def_id;
-use eventfull_store::{ChunkChecks, CloseAs, EventReads, RunOptions, Segment};
+use eventfull_store::files::MovedFiles;
+use eventfull_store::{ChunkChecks, CloseAs, EventReads, Follow, RunOptions, Segment, Store, StoreOptions};
 use eventfull_time::{Tick, TickSpan};
 use proptest::prelude::*;
 
@@ -956,4 +957,85 @@ fn entries_of_a_track_without_flags_have_them_known() {
         .expect("segments");
     assert!(got.iter().any(|s| matches!(s, Segment::Entries { .. })), "read from entries: {got:?}");
     assert!(got.iter().all(|s| s.flags() == Some(0)), "{got:?}");
+}
+
+/// Leaf blocks narrower than the leaf window are given whole while their times are on another PC, no chunk read; once the
+/// times are here, and over files of this PC, the segments are those without it. Counts, times and flags stay exact.
+#[test]
+fn a_leaf_window_spares_the_chunks_of_the_leaf_blocks_under_it() {
+    let n = 300_000;
+    let (root, near) = bursts(n, 4096);
+    let near = near.event_reads(track_def_id(&def())).expect("reads");
+    let (first, last) = near.extent().expect("items");
+    let range = span(first, last + 1);
+    let leaf = (last - first) as u64 * LEAF as u64 / n as u64;
+    let window = leaf / 4;
+    let cut = |reads: &EventReads<'_>, leaf_window| -> Vec<Segment> {
+        let segments = reads.segments_by_leaf(range, window, leaf_window).and_then(Iterator::collect);
+        segments.expect("segments")
+    };
+    let fine: Vec<Segment> = near.segments(range, window).and_then(Iterator::collect).expect("segments");
+    assert_eq!(cut(&near, 2 * leaf), fine, "files of this PC");
+
+    let shown = std::path::Path::new("/moved");
+    let files = MovedFiles::new(shown, root.path(), 1);
+    let options = StoreOptions { files: files.clone(), ..StoreOptions::deterministic() };
+    let path = shown.join(common::project_path(root.path()).file_name().expect("a name"));
+    let store = Store::open_read(&path, options, Follow::OnRefresh).expect("a store");
+    let run = *store.project().state().runs.keys().next().expect("the run");
+    let opened = store.opened_run(run).expect("the run opens");
+    let track = track_def_id(&def());
+    let far = opened.chain_of(track).event_reads(track).expect("reads");
+    files.set_far(true);
+    let whole = cut(&far, 2 * leaf);
+    assert_eq!(far.parses(), 0, "no chunk is read");
+    assert_eq!(whole.iter().map(Segment::count).sum::<u64>(), n as u64);
+    assert!(whole.iter().all(|s| s.ordinals().start % LEAF as u64 == 0), "each is a leaf block");
+    assert!(fine.len() > whole.len());
+    let lacking = far.lacking_times(0..n as u64).expect("the chunks");
+    assert_eq!(
+        lacking.iter().map(|c| c.items.end - c.items.start).sum::<u64>(),
+        n as u64,
+        "every chunk lacks its times"
+    );
+    assert!(lacking.iter().all(|c| c.bytes > 0), "{lacking:?}");
+    are_sums_of(&whole, &fine);
+    assert_eq!(cut(&far, window), fine, "no leaf window");
+
+    files.set_far(false);
+    assert_eq!(far.lacking_times(0..n as u64).expect("the chunks"), []);
+    assert_eq!(cut(&far, 2 * leaf), fine, "the times are here");
+}
+
+/// Each of `whole` has the count, the times and the flags of those of `fine` inside it.
+fn are_sums_of(whole: &[Segment], fine: &[Segment]) {
+    for s in whole {
+        let inside: Vec<&Segment> = fine.iter().filter(|f| s.ordinals().contains(&f.ordinals().start)).collect();
+        assert_eq!(inside.iter().map(|f| f.count()).sum::<u64>(), s.count());
+        assert_eq!(inside.first().map(|f| f.start()), Some(s.start()));
+        assert_eq!(inside.iter().map(|f| f.end()).max(), Some(s.end()));
+        assert_eq!(inside.iter().filter_map(|f| f.flags()).fold(0, |a, f| a | f), s.flags().expect("known"));
+    }
+}
+
+/// The bounds of a tick from the item tree hold its lower bound between them; under a leaf window they read no chunk, else they
+/// are the lower bound itself.
+#[test]
+fn bounds_hold_the_lower_bound() {
+    let n = 50_000;
+    let (_root, r) = bursts(n, 1000);
+    let reads = r.event_reads(track_def_id(&def())).expect("reads");
+    let (first, last) = reads.extent().expect("items");
+    let ticks: Vec<i64> = (0..200)
+        .map(|k| first - 5 + (last - first + 10) / 199 * k)
+        .chain([i64::MIN, i64::MAX, last, last + 1])
+        .collect();
+    let near: Vec<_> = ticks.iter().map(|t| reads.bounds(*t, u64::MAX).expect("bounds")).collect();
+    assert_eq!(reads.parses(), 0, "the item tree alone answers");
+    for (t, near) in ticks.iter().zip(near) {
+        let exact = reads.lower_bound(*t).expect("a lower bound");
+        assert!(near.start <= exact && exact <= near.end, "{exact} of {t} in {near:?}");
+        assert!(near.end - near.start <= LEAF as u64, "{near:?}");
+        assert_eq!(reads.bounds(*t, 0).expect("bounds"), exact..exact);
+    }
 }
