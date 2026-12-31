@@ -4,7 +4,7 @@
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
-use eventfull_core::TrackId;
+use eventfull_core::{PathEditOwned, PutPathOwned, TrackId};
 use eventfull_orientation::{FormOwned, OrientationOwned, SourceOwned, TrackOrientationsOwned, Turn, path_of};
 use eventfull_samples::attitude::{AttitudeTracks, turn_at, write_attitude};
 use eventfull_samples::store::SampleStore;
@@ -176,6 +176,44 @@ fn a_convention_that_does_not_read_is_told_and_not_guessed() {
     open_menu(&mut h, tracks.quaternion);
     assert!(h.query_by_label("Convention").is_some(), "and the menu");
     assert!(h.query_by_label("xyzw").is_none(), "with nothing to change in it");
+}
+
+/// The lane of the four numbers with a convention kept that reads its last one from the track `z` gives.
+fn with_z_of(z: impl FnOnce(&AttitudeTracks) -> TrackId) -> (Harness<'static, State>, TrackId) {
+    let (h, tracks) = tumble(|s, t| {
+        s.layout.lane_mut(t.quaternion).form = LaneForm::Icons;
+        let [w, x, y, last] = [0, 1, 2, 3].map(SourceOwned::channel);
+        let of = TrackOrientationsOwned::one(OrientationOwned::of(FormOwned::Quaternion { w, x, y, z: last.of(z(t)) }));
+        // made for another track, as an edit refuses a track's own: a file may hold anything
+        let Ok(PathEditOwned::Put(put)) = of.put(t.items, None) else {
+            panic!("an edit")
+        };
+        let put = PutPathOwned { path: path_of(t.quaternion), ..put };
+        s.sample.store.edit_paths(vec![PathEditOwned::Put(put)]).expect("kept");
+    });
+    (h, tracks.quaternion)
+}
+
+/// The head of the lane of `track` says `why`, and its menu too.
+fn says_why(h: &mut Harness<'_, State>, track: TrackId, why: &str) {
+    let on_head = h.query_all_by_label_contains(why).count();
+    assert!(on_head > 0, "the head says why");
+    open_menu(h, track);
+    assert!(h.query_all_by_label_contains(why).count() > on_head, "and the menu");
+}
+
+#[test]
+fn a_convention_that_names_its_own_track_says_so() {
+    let (mut h, track) = with_z_of(|t| t.quaternion);
+    assert!(icons(&h, track).is_none(), "nothing is drawn");
+    says_why(&mut h, track, "its own track");
+}
+
+#[test]
+fn a_convention_that_names_a_track_not_there_says_so() {
+    let (mut h, track) = with_z_of(|_| TrackId(1));
+    assert!(icons(&h, track).is_none(), "nothing is drawn");
+    says_why(&mut h, track, "not in the project");
 }
 
 #[test]

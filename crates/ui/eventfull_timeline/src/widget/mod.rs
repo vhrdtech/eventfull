@@ -1486,7 +1486,7 @@ impl Timeline {
             (rect.min, &a, body),
             (theme, &self.shown.tracks, host, &moves),
             (&self.gears, &self.head_rows),
-            (&self.shown.words, &self.expected, &self.views),
+            ((&self.shown.words, &self.shown.offered), &self.expected, &self.views),
             layout,
         );
         let lane_action = picked.action;
@@ -2131,6 +2131,8 @@ impl Timeline {
         );
         r.inspected.clear();
         r.inspected.extend(self.inspector.opened().map(|(t, _)| t));
+        r.menus.clear();
+        r.menus.extend(self.heads.held().iter().filter_map(LaneId::track));
         for (_, s) in a.visible_slots() {
             let Some(host) = s.track() else { continue };
             let thick = match a.orientation {

@@ -131,6 +131,19 @@ fn a_channel_the_series_lacks_is_refused() {
 }
 
 #[test]
+fn its_own_track_named_as_another_and_one_not_there_are_refused() {
+    let of = |track: TrackId| {
+        let [w, x, y, z] = [0, 1, 2, 3].map(SourceOwned::channel);
+        TrackOrientationsOwned::one(OrientationOwned::of(FormOwned::Quaternion { w, x, y, z: z.of(track) }))
+    };
+    assert_eq!(of(TRACK).put(TRACK, None), Err(ConventionError::Itself), "at the edit");
+    assert_eq!(of(TRACK).check_tracks(TRACK, |_| true), Err(ConventionError::Itself), "at the read");
+    let other = TrackId(TRACK.0 ^ 1);
+    assert_eq!(of(other).check_tracks(TRACK, |t| t == other), Ok(()));
+    assert_eq!(of(other).check_tracks(TRACK, |_| false), Err(ConventionError::NoTrack));
+}
+
+#[test]
 fn a_part_of_a_newer_version_is_told_and_never_dropped() {
     let newer = |change: fn(&mut OrientationOwned)| {
         let mut of = wxyz();

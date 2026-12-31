@@ -27,7 +27,7 @@ use eventfull_core::{ColourFamily, ColourHint, Element};
 use eventfull_store::{LaneTrack, TrackFacts, TrackShape};
 use eventfull_view::colour::LaneColour;
 use eventfull_view::heatmap::{ColourMap, LevelsShown};
-use eventfull_view::icons::LaneForm;
+use eventfull_view::icons::{LaneForm, OrientationPart};
 use eventfull_view::numbers::LaneNumbers;
 use eventfull_view::status::LaneStatus;
 use eventfull_view::{LaneDef, LayoutOwned, Orientation};
@@ -113,6 +113,8 @@ pub(super) enum Of<'a> {
         laid: Laid,
         /// What its numbers say of an orientation; none before its first layout.
         turns: Option<&'a Arc<LaneOrientation>>,
+        /// The numbers one can be made of; none before the first layout with the menu open.
+        offered: Option<&'a [OrientationPart]>,
         writes_lock: bool,
     },
     /// A view lane, as measured this frame.
@@ -146,9 +148,9 @@ pub(super) fn show(
             Of::View(m) => (m.pinned, m.rows.0 > 0),
         };
         let track = match (&of, lane.track()) {
-            (Of::Track { facts, laid, turns, .. }, Some(track)) => {
-                let (facts, laid, turns) = (*facts, *laid, *turns);
-                Some(TrackMenu { theme, lane, track, facts, laid, turns })
+            (Of::Track { facts, laid, turns, offered, .. }, Some(track)) => {
+                let (facts, laid, turns, offered) = (*facts, *laid, *turns, *offered);
+                Some(TrackMenu { theme, lane, track, facts, laid, turns, offered })
             }
             _ => None,
         };
@@ -290,6 +292,7 @@ struct TrackMenu<'a> {
     facts: Option<&'a TrackFacts>,
     laid: Laid,
     turns: Option<&'a Arc<LaneOrientation>>,
+    offered: Option<&'a [OrientationPart]>,
 }
 
 impl TrackMenu<'_> {

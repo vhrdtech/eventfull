@@ -26,7 +26,7 @@ use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, Tick, Tic
 use eventfull_view::decode::{Decoders, LayerDecoders};
 use eventfull_view::events::{BinCache, CountScale, EventLaneInput, EventLayer, FlagTable, GroupGlyph};
 use eventfull_view::filter::{MatchEnds, NoMatch};
-use eventfull_view::icons::{IconTrack, LaneForm};
+use eventfull_view::icons::{IconTrack, LaneForm, OrientationPart};
 use eventfull_view::jump::{Neighbours, Step, StepClock};
 use eventfull_view::packets::{PacketLaneInput, RowRule};
 use eventfull_view::series::{Digits, Extents, SeriesBudget, ValueAxisState};
@@ -111,6 +111,8 @@ pub(crate) struct Request {
     pub folded: Vec<LaneTrack>,
     /// The tracks an inspector window is open for, in sight or not, for the state it shows (TL-370).
     pub inspected: Vec<LaneTrack>,
+    /// The tracks whose menu is open, or its button focused, for the numbers it offers (TL-389).
+    pub menus: Vec<LaneTrack>,
     /// The items under the pointer, to read for a tooltip.
     pub hover: Option<HoverAsk>,
     /// The series lane under the pointer and the tick of the view's clock there, for its channels' values in a
@@ -199,6 +201,7 @@ impl Request {
         self.lanes.clone_from(&other.lanes);
         self.folded.clone_from(&other.folded);
         self.inspected.clone_from(&other.inspected);
+        self.menus.clone_from(&other.menus);
         self.hover.clone_from(&other.hover);
         self.pointed = other.pointed;
         self.pointed_beside.clone_from(&other.pointed_beside);
@@ -278,6 +281,8 @@ pub(crate) struct DrawList {
     pub words: BTreeMap<LaneTrack, TrackWords>,
     /// The decoders the words were written with, whose icons they name.
     words_of: DecodersRef,
+    /// The numbers each menu the request named offers for an orientation (TL-389).
+    pub offered: Vec<(LaneTrack, Arc<[OrientationPart]>)>,
     /// What each laid out track's lane draws, which its menu's settings follow (TL-298); kept like [Self::words].
     pub lane_kinds: BTreeMap<LaneTrack, LaneKind>,
     /// Why the items of a laid out lane are shown by their plain fields only, where what shows them failed (TL-375).
@@ -377,6 +382,7 @@ impl DrawList {
             lane_times: Vec::new(),
             words: BTreeMap::new(),
             words_of: DecodersRef::default(),
+            offered: Vec::new(),
             lane_kinds: BTreeMap::new(),
             show_faults: BTreeMap::new(),
             jump: None,
@@ -1056,6 +1062,13 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         list.easing |= ease_range(body, (ask, value), ease);
         list.pending |= is_pending(body, bins.get(&ask.track));
         list.range_waits |= is_range_waiting(body);
+    }
+    list.offered.clear();
+    for lane in &r.menus {
+        let turns = list.words.get(lane).and_then(|w| w.orientation.as_ref());
+        if let (Some(turns), Some(facts)) = (turns, tracks.stored(*lane)) {
+            list.offered.push((*lane, readers.numbers_offered(store, (tracks, facts), &r.decoders.0, turns)));
+        }
     }
     statuses(store, (readers, tracks), r, &mut list.statuses);
     let found = tape.find(store, (readers, tracks), routes, r.clock.key());

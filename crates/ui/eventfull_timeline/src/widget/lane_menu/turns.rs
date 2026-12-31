@@ -22,6 +22,8 @@ pub(super) const ORIENTATION: &str = "Orientation";
 /// Why a track of too few numbers is no orientation.
 const TOO_FEW: &str = "An orientation takes three angles, the four numbers of a quaternion or the nine of a matrix: this track, with those \
                        beside it, holds fewer.";
+/// Why a track of few numbers waits: those beside it are looked for once its menu is open.
+const LOOKING: &str = "Looking for more numbers in the tracks beside this one.";
 /// Why what a newer version made stays.
 const NEWER: &str = "Its convention was made by a newer version, which this one leaves as it is.";
 /// Why the numbers' names cannot be taken back.
@@ -170,7 +172,13 @@ impl TrackMenu<'_> {
         if turns.in_force().iter().any(OrientationOwned::is_newer) {
             return Some(NEWER);
         }
-        turns.guess().is_none().then_some(TOO_FEW)
+        let why = if self.offered.is_some() { TOO_FEW } else { LOOKING };
+        LaneOrientation::guess(self.parts()).is_none().then_some(why)
+    }
+
+    /// The numbers an orientation can be made of: until those beside the track are found, its own.
+    fn parts(&self) -> &[OrientationPart] {
+        self.offered.or_else(|| self.turns.map(|t| t.parts.as_slice())).unwrap_or_default()
     }
 
     /// Whether the track draws as an orientation.
@@ -207,7 +215,7 @@ impl TrackMenu<'_> {
         if lane.form == LaneForm::Auto {
             lane.form = LaneForm::Icons;
         }
-        turns?.guess().map(|of| ConventionAsked::Keep(TrackOrientationsOwned::one(of)))
+        LaneOrientation::guess(self.parts()).map(|of| ConventionAsked::Keep(TrackOrientationsOwned::one(of)))
     }
 
     /// The group that says the convention of a track drawn as an orientation, and changes it. The first of several is changed;
@@ -227,8 +235,8 @@ impl TrackMenu<'_> {
         }
         group.show(ui, |ui| {
             Row::new("Convention").show(ui, |ui| words(ui, &turns.words().unwrap_or_default()));
-            form(ui, off, turns, &mut of);
-            numbers(ui, off, turns, &mut of);
+            form(ui, off, self.parts(), &mut of);
+            numbers(ui, off, self.parts(), &mut of);
             angles(ui, off, &mut of);
             turned(ui, off, &mut of);
             sits(ui, off, &mut of);
@@ -250,8 +258,8 @@ fn words(ui: &mut Ui, text: &str) {
 }
 
 /// The row of what the numbers are, and of their order.
-fn form(ui: &mut Ui, off: Option<&'static str>, turns: &LaneOrientation, of: &mut OrientationOwned) {
-    let sources: Vec<SourceOwned> = turns.parts.iter().map(|p| p.part.source.clone()).collect();
+fn form(ui: &mut Ui, off: Option<&'static str>, parts: &[OrientationPart], of: &mut OrientationOwned) {
+    let sources: Vec<SourceOwned> = parts.iter().map(|p| p.part.source.clone()).collect();
     let Some(kind) = FormKind::of(&of.form) else { return };
     let picks = FormKind::ALL.map(|k| {
         let (label, about) = match k {
@@ -268,9 +276,9 @@ fn form(ui: &mut Ui, off: Option<&'static str>, turns: &LaneOrientation, of: &mu
 }
 
 /// The rows of the numbers' order, and of which number is which part.
-fn numbers(ui: &mut Ui, off: Option<&'static str>, turns: &LaneOrientation, of: &mut OrientationOwned) {
+fn numbers(ui: &mut Ui, off: Option<&'static str>, parts: &[OrientationPart], of: &mut OrientationOwned) {
     let now: Vec<SourceOwned> = of.form.sources().into_iter().cloned().collect();
-    let place = |s: &SourceOwned| turns.parts.iter().position(|p| p.part.source == *s).unwrap_or(usize::MAX);
+    let place = |s: &SourceOwned| parts.iter().position(|p| p.part.source == *s).unwrap_or(usize::MAX);
     let mut sorted = now.clone();
     sorted.sort_by_key(place);
     let ordered = |order: &[usize]| -> Vec<SourceOwned> { order.iter().filter_map(|k| sorted.get(*k).cloned()).collect() };
@@ -302,7 +310,7 @@ fn numbers(ui: &mut Ui, off: Option<&'static str>, turns: &LaneOrientation, of: 
             return;
         }
     }
-    let names: Vec<String> = now.iter().map(|s| source_name(&turns.parts, s)).collect();
+    let names: Vec<String> = now.iter().map(|s| source_name(parts, s)).collect();
     let mut picked = None;
     Row::new("Numbers").disabled_because(off).show(ui, |ui| {
         let size = vec2(ui.available_width(), CONTROL_PX);
@@ -313,9 +321,9 @@ fn numbers(ui: &mut Ui, off: Option<&'static str>, turns: &LaneOrientation, of: 
                     ui.menu_button(format!("{}: {name}", part_name(&of.form, k)), |ui| {
                         crate::theme::compact(ui);
                         ScrollArea::vertical().max_height(LIST_PX).show(ui, |ui| {
-                            for part in &turns.parts {
+                            for part in parts {
                                 let is_it = now.get(k) == Some(&part.part.source);
-                                if ui.selectable_label(is_it, source_name(&turns.parts, &part.part.source)).clicked() {
+                                if ui.selectable_label(is_it, source_name(parts, &part.part.source)).clicked() {
                                     picked = Some((k, part.part.source.clone()));
                                 }
                             }

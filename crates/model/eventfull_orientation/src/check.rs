@@ -64,6 +64,10 @@ pub enum ConventionError {
     Field,
     /// The series has no such channel.
     Channel,
+    /// It names its own track as another one.
+    Itself,
+    /// A track it names is not there.
+    NoTrack,
 }
 
 impl fmt::Display for ConventionError {
@@ -79,6 +83,8 @@ impl fmt::Display for ConventionError {
             Self::Parts => "its numbers are not as many as its form has",
             Self::Field => "a field's path is empty, too long or too deep",
             Self::Channel => "the track has no such channel",
+            Self::Itself => "it names its own track as another one",
+            Self::NoTrack => "a track its numbers come from is not in the project",
         })
     }
 }
@@ -209,6 +215,20 @@ impl TrackOrientationsOwned {
         Ok(())
     }
 
+    /// Whether each other track it names is one: `is_there` tells whether a track is known. `own` is the track it is of, whose
+    /// numbers name no track.
+    ///
+    /// # Errors
+    ///
+    /// [ConventionError::Itself] or [ConventionError::NoTrack].
+    pub fn check_tracks(&self, own: TrackId, is_there: impl Fn(TrackId) -> bool) -> Result<(), ConventionError> {
+        for id in self.orientations.iter().flat_map(|o| o.form.sources()).filter_map(|s| s.track) {
+            ensure(id != own, ConventionError::Itself)?;
+            ensure(is_there(id), ConventionError::NoTrack)?;
+        }
+        Ok(())
+    }
+
     /// Whether each channel it names is there: `channels` gives how many the track itself has, `None`, or another one,
     /// and none for a track that is no series or not known.
     ///
@@ -260,10 +280,11 @@ impl TrackOrientationsOwned {
     ///
     /// # Errors
     ///
-    /// It fails its [check](Self::check), or what is there now is not this version's to replace: a newer version's
+    /// It fails its [check](Self::check), names `track` as another one, or what is there now is not this version's to replace: a newer version's
     /// convention stays as it is.
     pub fn put(&self, track: TrackId, now: Option<&PathValueOwned>) -> Result<PathEditOwned, ConventionError> {
         self.check()?;
+        self.check_tracks(track, |_| true)?;
         ensure_replaceable(now)?;
         let value = self.to_ww_bytes_owned()?;
         Ok(PathEditOwned::Put(PutPathOwned {

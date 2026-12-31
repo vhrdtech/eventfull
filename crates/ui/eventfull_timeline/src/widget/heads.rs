@@ -3,11 +3,13 @@
 //! track (TL-176), and a drag on a lane's lower edge, which sets its size in the layout (TL-135). A drag past either end of the lanes' area scrolls the lanes, faster the further past it goes.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use egui::{CursorIcon, Popup, Pos2, Rect, Response, Role, Sense, SetOpenCommand, Ui, WidgetInfo};
 use eventfull_store::LaneTrack;
 use eventfull_store::{TrackFacts, Tracks};
 use eventfull_view::arrange::{Arrangement, Hit, RaisedOf, Slot};
+use eventfull_view::icons::OrientationPart;
 use eventfull_view::status::StoreFacts;
 use eventfull_view::{LayoutOwned, Orientation};
 use ve_theme::Tip;
@@ -309,6 +311,9 @@ pub(super) struct ViewActionChosen {
 /// The gears of the lanes, track lanes' and view lanes', and where the host's widgets went on the heads (TL-215).
 type Gears<'a> = (&'a [(LaneId, Rect)], &'a [HeadRow]);
 
+/// What each laid out track is in words, and the numbers the open menus offer.
+type Said<'a> = (&'a BTreeMap<LaneTrack, TrackWords>, &'a [(LaneTrack, Arc<[OrientationPart]>)]);
+
 impl Heads {
     /// Lets go of a drag of the window the heads were drawn in.
     pub(super) fn moved(&mut self) {
@@ -345,7 +350,7 @@ impl Heads {
         (origin, a, body): (Pos2, &Arrangement, Option<LaneTrack>),
         (theme, tracks, host, moves): (&Theme, &Tracks, Host<'_>, &dyn Fn(LaneTrack) -> lane_menu::Laid),
         gears: Gears<'_>,
-        (kinds, expected, views): (&BTreeMap<LaneTrack, TrackWords>, &Expected, &Views),
+        ((kinds, offered), expected, views): (Said<'_>, &Expected, &Views),
         layout: &mut LayoutOwned,
     ) -> Picked {
         let (gears, rows) = gears;
@@ -380,6 +385,7 @@ impl Heads {
                         facts,
                         laid: moves(*track),
                         turns: said.and_then(|w| w.orientation.as_ref()),
+                        offered: offered.iter().find(|(t, _)| t == track).map(|(_, parts)| &**parts),
                         writes_lock,
                     };
                     // the host knows the track, not a lane of one of its numbers
