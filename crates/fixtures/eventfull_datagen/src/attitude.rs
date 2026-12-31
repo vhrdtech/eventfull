@@ -1,5 +1,6 @@
-//! A tumbling body's orientation as an item, of a type the store knows only from an API bundle the run carries: the same
-//! turn as named fields, as an array, as a tuple and as angles, for readers that take any of them.
+//! A tumbling body's orientation as an item of a type the store knows only from the run's API bundle.
+//!
+//! It holds the same turn as named fields and as an array, and a part of it as a tuple, for readers that take any.
 
 use core::f64::consts::TAU;
 
@@ -34,13 +35,17 @@ pub struct Attitude {
 }
 
 /// The API hash [type_ref] names.
-pub const HASH: [u8; 8] = *b"attitud1";
+pub const HASH: [u8; 8] = [0x57, 0x4b, 0x88, 0x71, 0x54, 0x19, 0x05, 0x0f];
 
-/// The turn, w first, of a body that rolls once and pitches twice as `share` goes from 0 to 1, tilted by a yaw that
-/// swings to 60 degrees and back. Of length 1.
+/// The roll, pitch and yaw, in radians, of a body that rolls once and pitches twice as `share` goes from 0 to 1, tilted by a
+/// yaw that swings to 60 degrees and back.
+pub fn tumble_angles(share: f64) -> [f64; 3] {
+    [TAU * share, 2.0 * TAU * share, TAU / 6.0 * libm::sin(TAU * share)]
+}
+
+/// The turn, w first, of [tumble_angles]: about X, then Y, then Z, axes that stay. Of length 1.
 pub fn tumble(share: f64) -> [f64; 4] {
-    let half = |angle: f64| libm::sincos(angle / 2.0);
-    let ((sr, cr), (sp, cp), (sy, cy)) = (half(TAU * share), half(2.0 * TAU * share), half(TAU / 6.0 * libm::sin(TAU * share)));
+    let [(sr, cr), (sp, cp), (sy, cy)] = tumble_angles(share).map(|angle| libm::sincos(angle / 2.0));
     [
         cr * cp * cy + sr * sp * sy,
         sr * cp * cy - cr * sp * sy,
@@ -105,5 +110,15 @@ pub fn type_ref() -> TypeRefOwned {
         bundle: HASH.to_vec(),
         path: "Attitude".into(),
         ..bundled::type_ref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_hash_is_that_of_the_bundle() {
+        assert_eq!(ww_self::signature::api_hash(&bundle()), HASH);
     }
 }
