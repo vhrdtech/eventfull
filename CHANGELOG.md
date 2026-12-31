@@ -46,6 +46,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Change` of `eventfull_pipeline_host` has `openers`; an app without sources sets `Openers::default()` (MOD-30).
 - `PipelineModule` has the method `opened`, and `PlanOwned` and `StatusOwned` have fields for sources (MOD-30).
 
+### Fixed
+
+- A clip without a colour has its track's, not the accent, so it looks selected only when it is (TL-163).
+
 ## [0.133.0] - 2026-12-31
 
 ### Added

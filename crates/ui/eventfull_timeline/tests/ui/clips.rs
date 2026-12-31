@@ -9,7 +9,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use egui::{Key, Modifiers, PointerButton, Pos2, Rect, Vec2, vec2};
+use egui::{Color32, Key, Modifiers, PointerButton, Pos2, Rect, Vec2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use eventfull_core::{Actor, ActorId, AnchorOwned, ClipOwned, ClipSource, EntryRef, OnOwned, Place, Tick, TickSpan, TrackId};
@@ -22,6 +22,7 @@ use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{EditEvent, Frame, Timeline, TimelineOptions};
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::clips::clips_on;
+use eventfull_view::colour::LaneColour;
 use eventfull_view::comments::Written;
 use eventfull_view::edit::{ClipWrite, ClipWriter, EditCommand, EditError, Editor};
 use eventfull_view::{LayoutOwned, ViewState, Window};
@@ -289,6 +290,35 @@ fn a_drag_moves_both_halves_and_delete_removes_both() {
     assert_eq!(spans(&h), moved, "the remove undone");
     key(&mut h, Modifiers::COMMAND, Key::Z);
     assert_eq!(spans(&h), before, "the move undone");
+}
+
+/// The colours of the outlines of the clip that lies at `rect`: its own frame, then the selection's.
+fn outlines(h: &Harness<'_, State>, rect: Rect) -> Vec<Color32> {
+    let around = |r: Rect| (r.left() - rect.left()).abs() < 3.0 && (r.right() - rect.right()).abs() < 3.0;
+    let shapes = h.output().shapes.iter().filter_map(|s| match &s.shape {
+        egui::Shape::Rect(r) if r.stroke.width > 0.0 && around(r.rect) && r.rect.intersects(rect) => Some(r.stroke.color),
+        _ => None,
+    });
+    shapes.collect()
+}
+
+/// A clip without a colour of its own has its track's, so it looks selected only once it is.
+#[test]
+fn a_clip_has_its_tracks_colour_and_the_accent_only_when_selected() {
+    let mut h = harness();
+    place(&mut h);
+    let [v1, a1] = edit(&h);
+    let theme = Theme::of(eventfull_timeline::theme::Mode::Light);
+    let own = LaneColour::Custom { rgb: 0x0060_7080 };
+    h.state_mut().layout.lane_mut(v1).colour = Some(own);
+    settle(&mut h);
+    let rect = clip_rect(&h, v1).expect("on screen");
+    let sound = clip_rect(&h, a1).expect("on screen");
+    assert_eq!(outlines(&h, rect), [theme.colors.lane(own)], "the track's colour alone");
+    assert!(!outlines(&h, sound).contains(&theme.colors.accent), "the other track's clip is not selected either");
+
+    click(&mut h, rect.center());
+    assert_eq!(outlines(&h, rect), [theme.colors.lane(own), theme.colors.accent], "outlined once selected");
 }
 
 fn click(h: &mut Harness<'_, State>, at: Pos2) {

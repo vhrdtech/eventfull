@@ -3970,6 +3970,7 @@ checked against the code on 3 Dec 2026.
     another of its track (`IntentError::Overlap`); a drag moves every half alike. A picture source draws its frames
     (TL-38), a series its waveform (`Timeline::set_waveform` names one for a sound source), each through the map of its
     range onto the clip's span.
+  - A clip without a colour of its own is framed and tinted in its track's; the accent marks the selected one.
   - Where: `eventfull_core/src/user.rs` (`Clip`), `eventfull_view/src/clips.rs`, `intent.rs`;
     `eventfull_timeline/src/widget/clips.rs`, `widget/edit.rs`; gallery page Clips; `SampleStore::with_clips`.
   - Tested: core `tests/it/clip.rs`; store `tests/it/user_layer.rs` (a clip with the most effects); view

@@ -1750,6 +1750,7 @@ impl Timeline {
                 bodies: &self.bodies,
                 area: window::rect(origin, a.body),
                 lanes: &self.shown.lanes,
+                colours: &self.colours,
                 focused: self.comments.as_ref().and_then(|c| c.view.focused()),
             };
             edit = e.frame(ui, &scene);
