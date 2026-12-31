@@ -30,8 +30,10 @@ fn category(c: &Colors, k: u8) -> (Color32, Color32) {
     (c.cat.get(k).copied().unwrap_or(c.ink2), c.cat_bg.get(k).copied().unwrap_or(c.stripe))
 }
 
-/// Paints `lane`'s texts over `body`, then the selected row's card over them. A lane in a colour of its own (TL-161)
-/// takes it as its accent: the ids of rows without a category, and its groups' ids. What its `filter` leaves out is dimmed (TL-387), the card never.
+/// Paints `lane`'s texts over `body`, then the selected row's card over them.
+///
+/// A lane in a colour of its own (TL-161) takes it as its accent: the ids of rows without a category, and its groups'
+/// ids. What its `filter` leaves out is dimmed (TL-387), the card never.
 pub fn paint_texts(
     painter: &Painter,
     (body, o): (Rect, Orientation),

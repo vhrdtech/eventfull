@@ -15,7 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `Timeline::set_filter` dims what does not match in a lane of any kind; the layout stays (TL-387).
-- `eventfull_view::filter`: which items or stretches of time of a lane match a filter, judged in pieces on a worker (TL-387).
+- `eventfull_view::filter`: which items or stretches of a lane match a filter, judged in pieces on a worker (TL-387).
 - `eventfull_matches`: those results without the view, for a judge of its own; no_std (TL-387).
 - `eventfull_filter::Judge` makes such a result of an events track by a field, also live, without writing a run (TL-387).
 - `Timeline::jump_to_match`, `find_match` and `filter_state`: the next match, or why there is none, and the count (TL-387).

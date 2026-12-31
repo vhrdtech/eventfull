@@ -174,14 +174,14 @@ fn a_span_looked_at_first_is_judged_first() {
     let store = Store::open(&root.path().join("p.wwt"), StoreOptions::deterministic()).expect("store");
     let (mut w, mut e, input) = begin(&store).expect("the input");
     let payload = Msg { id: Id::Standard(0x100), level: 0.0 }.to_ww_bytes_owned().expect("bytes");
-    for i in 0..ITEMS as i64 {
+    for i in 0..i64::try_from(ITEMS).expect("few") {
         e.push(Tick(i * 10), Tick(i * 10), 0, &payload).expect("pushed");
     }
     drop(e);
     w.close(CloseAs::Closed).expect("closed");
     let mut j = judge(&store, (input.id, input.track));
     let window = 100_000..100_500u64;
-    j.look_first(TickSpan::new(Tick(window.start as i64 * 10), Tick(window.end as i64 * 10)).expect("a span"));
+    j.look_first(TickSpan::new(Tick(window.start.cast_signed() * 10), Tick(window.end.cast_signed() * 10)).expect("a span"));
     let step = j.step(&store).expect("a step");
     assert_eq!((step.judged, step.left), (500, ITEMS as u64 - 500));
     let m = j.snapshot();

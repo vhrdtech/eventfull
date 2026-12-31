@@ -178,7 +178,8 @@ fn a_put_at_the_tick_of_a_judged_state_replaces_nothing() {
     }
     let now = || {
         let snap = s.store.snapshot().expect("a snapshot");
-        let live = &snap.runs[&run].tracks[&eventfull_store::describe::track_def_id(&d)];
+        let track = eventfull_store::describe::track_def_id(&d);
+        let live = snap.runs.get(&run).and_then(|r| r.tracks.get(&track)).expect("the live track");
         let reads = live.reads(Arc::clone(s.store.cache())).expect("reads");
         (0..reads.end_ordinal())
             .map(|o| {
@@ -195,14 +196,14 @@ fn a_put_at_the_tick_of_a_judged_state_replaces_nothing() {
 
     e.push(Tick(30), Tick(30), 0, b"d").expect("a put at the newest tick");
     let newest = now();
-    assert_eq!(newest[..3], was, "the items judged are as they were");
-    assert_eq!(newest[3], (30, b"d".to_vec()));
+    assert_eq!(newest.get(..3), Some(&was[..]), "the items judged are as they were");
+    assert_eq!(newest.get(3), Some(&(30, b"d".to_vec())));
     assert_eq!(m.is_numbered_as(|o| start(&newest, o)), Some(true));
     assert_eq!(m.verdict(&(3..4)), Verdict::NotJudged, "the put is an item of its own");
 
     e.push(Tick(20), Tick(20), 0, b"e").expect("a put at an earlier tick");
     let earlier = now();
-    assert_eq!(earlier[2], (20, b"e".to_vec()));
+    assert_eq!(earlier.get(2), Some(&(20, b"e".to_vec())));
     assert_eq!(m.is_numbered_as(|o| start(&earlier, o)), Some(false), "the later items moved");
 }
 
@@ -262,7 +263,7 @@ const RARE: u64 = 7_654_321;
 #[test]
 fn one_match_among_ten_million_items_shows_zoomed_out() {
     let mut live = eventfull_samples::LiveEvents::new(eventfull_samples::ns_clock().expect("clock"), "many").expect("a track");
-    for i in 0..MANY as i64 {
+    for i in 0..MANY.cast_signed() {
         let at = Tick(i * 1000);
         live.push(&eventfull_samples::Item { start: at, end: at, flags: 0, payload: Vec::new() })
             .expect("pushed");

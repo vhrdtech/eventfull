@@ -251,6 +251,9 @@ pub struct PacketLaneInput<'a> {
     pub selected: Option<u64>,
 }
 
+/// The bars of the groups laid out so far, and the items of each.
+type Bars<'a> = (&'a mut Vec<f64>, &'a mut Vec<Range<u64>>);
+
 /// A packet lane laid out. Laid out again into the same value ([layout_into]), it keeps its room: a warm frame
 /// allocates nothing.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -646,7 +649,7 @@ impl Placing<'_, '_> {
         m: &Mark,
         (events, next): (&EventLane, f64),
         error: bool,
-        (texts, scratch, (bars, bar_items)): (&mut Texts, &mut Scratch, (&mut Vec<f64>, &mut Vec<Range<u64>>)),
+        (texts, scratch, (bars, bar_items)): (&mut Texts, &mut Scratch, Bars<'_>),
     ) -> Result<Group, EventLaneError> {
         let half = ROW_PX / 2.0;
         let taken = &mut scratch.taken;

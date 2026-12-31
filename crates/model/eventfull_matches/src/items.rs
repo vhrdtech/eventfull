@@ -292,7 +292,7 @@ impl Tree {
 }
 
 /// Which items of one run's track match, as a filter judged them so far; ordinals as an
-/// [ItemRef](eventfull_core::ItemRef) names them.
+/// `ItemRef` of `eventfull_core` names them.
 ///
 /// It never changes: a clone shares it, and a newer one comes from the [builder](ItemMatchesBuilder::snapshot). Two are
 /// equal when they are the same snapshot.
@@ -481,20 +481,19 @@ impl ItemMatchesBuilder {
         }
         // the first of the items that start with the last one: a put at any earlier tick moves it, though the last keeps
         // its start where another with the same start moves into its place
-        let newest = match newest {
-            Some(b) => b,
-            None => {
-                let (mut below, mut o) = (0, last.0);
-                while below < o {
-                    let mid = below + (o - below) / 2;
-                    if start_of(mid) >= Some(last.1) {
-                        o = mid;
-                    } else {
-                        below = mid + 1;
-                    }
+        let newest = if let Some(b) = newest {
+            b
+        } else {
+            let (mut below, mut o) = (0, last.0);
+            while below < o {
+                let mid = below + (o - below) / 2;
+                if start_of(mid) >= Some(last.1) {
+                    o = mid;
+                } else {
+                    below = mid + 1;
                 }
-                (o, last.1)
             }
+            (o, last.1)
         };
         self.judge_unread(judged, matches, unread)?;
         self.tree.starts = Some([first, newest, last]);

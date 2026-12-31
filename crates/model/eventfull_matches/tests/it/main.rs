@@ -146,7 +146,7 @@ fn a_piece_out_of_its_limits_is_refused_whole() {
 
     let mut s = SpanMatchesBuilder::new();
     assert_eq!(s.judge(span(0, 10), [span(5, 11)]), Err(JudgeError::Outside));
-    let many = (0..=SPANS_MAX as i64).map(|i| span(3 * i, 3 * i + 1));
+    let many = (0..=i64::try_from(SPANS_MAX).expect("a small limit")).map(|i| span(3 * i, 3 * i + 1));
     assert_eq!(s.judge(span(0, i64::MAX), many), Err(JudgeError::TooManySpans));
     assert_eq!(s.snapshot().verdict(span(0, 1)), Verdict::NotJudged);
 }

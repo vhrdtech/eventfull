@@ -115,8 +115,11 @@ impl Live {
     }
 }
 
+/// The store, the filters of its closed lanes, and the lane still written.
+type Data = (SampleStore, Vec<(TrackId, LaneFilter)>, Live);
+
 struct FiltersPage {
-    data: Result<(SampleStore, Vec<(TrackId, LaneFilter)>, Live), String>,
+    data: Result<Data, String>,
     timeline: Option<Timeline>,
     view: Option<ViewState>,
     layout: LayoutOwned,
@@ -128,8 +131,8 @@ struct FiltersPage {
     error: Option<String>,
 }
 
-/// The store, the filters of its closed lanes, and the lane still written.
-fn data() -> Result<(SampleStore, Vec<(TrackId, LaneFilter)>, Live), String> {
+/// What the page shows.
+fn data() -> Result<Data, String> {
     let sample = SampleStore::with_every_kind_and_packets(SEED).map_err(|e| e.to_string())?;
     let found = sample.matched().map_err(|e| e.to_string())?;
     let filters = found.into_iter().map(|(track, m)| (track, LaneFilter::of(sample.run, m))).collect();
@@ -230,7 +233,6 @@ impl Page for FiltersPage {
         };
         if self.is_writing {
             self.error = live.write(1).err();
-            // spirit-level: allow(egui-repaint-every-frame) the live lane is written every frame while Write is on
             ui.ctx().request_repaint();
         }
         if self.is_judging {

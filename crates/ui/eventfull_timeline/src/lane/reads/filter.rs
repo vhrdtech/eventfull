@@ -87,12 +87,11 @@ impl<'r> Readers<'r> {
         }
         let is_state = def.is_some_and(|d| d.repeat.state().is_some());
         let peeked = self.lone_layer(store, facts, alone)?;
-        let (runs, layers): (Vec<RunId>, &[EventLayer<'_>]) = match &peeked {
-            Some(layer) => (alone.into_iter().collect(), core::slice::from_ref(layer)),
-            None => {
-                self.reads(store, facts)?;
-                (self.layer_runs(facts).collect(), self.layers(facts.lane()).unwrap_or_default())
-            }
+        let (runs, layers): (Vec<RunId>, &[EventLayer<'_>]) = if let Some(layer) = &peeked {
+            (alone.into_iter().collect(), core::slice::from_ref(layer))
+        } else {
+            self.reads(store, facts)?;
+            (self.layer_runs(facts).collect(), self.layers(facts.lane()).unwrap_or_default())
         };
         let runs: Vec<(RunId, bool)> = runs.into_iter().map(|r| (r, self.is_written(facts, r))).collect();
         if of == PartsOf::Items {
@@ -176,10 +175,9 @@ fn number(parts: &mut [ItemPart], layers: &[EventLayer<'_>], (runs, is_state): (
         };
         let reads = layer.reads().run_reads();
         part.numbering = match m.is_numbered_as(|o| reads.start(o).ok().flatten().map(Tick)) {
-            Some(true) => Numbering::Kept,
             Some(false) => Numbering::Moved,
             None if is_state => Numbering::Unknown,
-            None => Numbering::Kept,
+            Some(true) | None => Numbering::Kept,
         };
     }
 }

@@ -1,5 +1,7 @@
-//! What a search of the lanes of every kind found so far, for the page and the pictures of a lane's filter (TL-387): a
-//! few items of each events track, two stretches of each sampled one, all judged up to [JUDGED].
+//! What a search of the lanes of every kind found so far (TL-387).
+//!
+//! For the page and the pictures of a lane's filter: a few items of each events track, two stretches of each sampled
+//! one, all judged up to [JUDGED].
 
 use eventfull_core::TrackId;
 use eventfull_matches::{ItemMatchesBuilder, JudgeError, Matches, SpanMatchesBuilder};
