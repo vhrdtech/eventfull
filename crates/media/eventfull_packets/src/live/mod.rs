@@ -20,7 +20,7 @@ pub use frames::LiveFrames;
 use crate::defs::{PacketTrackDefs, PacketTrackSpec};
 use crate::error::PacketTrackError;
 use crate::place::{FrameIn, Placed, Placement, frame_duration};
-use crate::source::{TapePackets, TrackIds};
+use crate::reader::{TapePackets, TrackIds};
 use crate::write::{PacketIn, PacketWriter, ticks_of};
 use join::{Joined, Joint};
 

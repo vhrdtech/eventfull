@@ -27,9 +27,9 @@ mod live;
 mod params;
 mod place;
 mod read;
+mod reader;
 mod recover;
 mod replay;
-mod source;
 #[cfg(feature = "synth")]
 pub mod synth;
 mod write;
@@ -41,8 +41,8 @@ pub use keys::{KeyAt, Keys, find_frame};
 pub use live::{Arrived, LIVE_BYTES_MAX, LIVE_HOLE_MAX, LIVE_KEPT, LiveFrames, LiveOptions, LiveReach, LiveReader, LiveTape};
 pub use params::{frame_type, from_tape, to_tape};
 pub use read::{HeldBytes, PacketItem, TrackFile};
+pub use reader::{TapePackets, TrackIds};
 pub use recover::{MissingKey, Recovered};
-pub use source::{TapePackets, TrackIds};
 pub use write::{EncodedTape, PacketIn, PacketTape, PacketWriter, Pushed};
 
 use eventfull_store::{EventsChain, EventsOptions};
