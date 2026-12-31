@@ -820,6 +820,8 @@ pub(crate) struct Readers<'r> {
     lights: BTreeMap<LaneTrack, StoreFacts>,
     /// What the view shows, on its clock: late items there are read first (TL-388).
     in_view: Option<(ClockKey, TickSpan)>,
+    /// What tracks say of orientations (TL-389).
+    pub(super) orientations: super::orientation::Kept,
 }
 
 /// A state track's layers with what cuts its states.
@@ -868,6 +870,7 @@ impl<'r> Readers<'r> {
             snapshot: None,
             lights: BTreeMap::new(),
             in_view: None,
+            orientations: super::orientation::Kept::default(),
         }
     }
 
@@ -934,9 +937,14 @@ impl<'r> Readers<'r> {
             p.edge = store.covered(facts.run, p.reads.clock);
         }
         f.unsaved = unsaved;
-        let layers = self.events.get(&lane).map(|t| t.layers.as_slice()).unwrap_or_default();
-        f.late = EventLayers::Many(layers).late().filter_map(|l| LateLeft::of(l)).min_by_key(|l| l.is_passing());
+        f.late = self.late_left(lane);
         f
+    }
+
+    /// The late items the layers of `lane` read so far leave out, the most pressing reason of all of them.
+    pub(super) fn late_left(&self, lane: LaneTrack) -> Option<LateLeft> {
+        let layers = self.events.get(&lane).map(|t| t.layers.as_slice()).unwrap_or_default();
+        EventLayers::Many(layers).late().filter_map(|l| LateLeft::of(l)).min_by_key(|l| l.is_passing())
     }
 
     /// What the store says of `facts`' track as the epoch's timeline has it: whether its run is computed from tracks
@@ -1702,13 +1710,12 @@ impl<'r> Readers<'r> {
         Ok(())
     }
 
-    /// Reads `facts`' series track as input `k` of the icon lane `lane` at each icon's tick, the cursor's at `cursor`,
-    /// held to `end` (TL-162).
+    /// Reads `facts`' series track as input `k` of the icon lane `lane` at each icon's tick, as `at` says (TL-162).
     pub(crate) fn icon_input(
         &mut self,
         store: &Store,
         facts: &TrackFacts,
-        (k, at): (usize, (Option<Tick>, Option<Tick>)),
+        (k, at): (usize, super::layout::InputAt<'_>),
         lane: &mut IconLane,
     ) -> Result<(), LaneError> {
         self.series_of(store, facts)?;

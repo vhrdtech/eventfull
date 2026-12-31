@@ -15,6 +15,7 @@ use core::time::Duration;
 
 use eventfull_time::Ticks;
 
+pub mod attitude;
 pub mod bundled;
 pub mod can;
 pub mod named;

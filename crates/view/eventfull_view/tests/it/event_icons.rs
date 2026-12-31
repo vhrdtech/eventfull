@@ -60,11 +60,17 @@ fn lane_of(run: &EventsRun, track: &IconTrack, cursor: Option<i64>) -> IconLane 
         across_px: ACROSS_PX,
         cursor: cursor.map(Tick),
         end: None,
+        smooth: false,
         track,
     };
     let mut lane = IconLane::default();
     let look = look(&reads);
-    let states = IconStates { look: &look, category: &|_| None, unknown: &[] };
+    let states = IconStates {
+        look: &look,
+        category: &|_| None,
+        numbers: &|_, _, _| {},
+        unknown: &[],
+    };
     lane.layout_events(EventLayers::One(&reads), &input, states).expect("an icon lane of events");
     lane
 }
@@ -137,8 +143,13 @@ fn an_event_icon_reads_another_events_track_at_its_tick() {
     let mut lane = lane_of(alerts(), &track, Some(5 * S / 2));
     let reads = texts.reads().expect("reads");
     let look = look(&reads);
-    let states = IconStates { look: &look, category: &|_| None, unknown: &[] };
-    lane.read_input_events(0, EventLayers::One(&reads), (Some(Tick(5 * S / 2)), None), states)
+    let states = IconStates {
+        look: &look,
+        category: &|_| None,
+        numbers: &|_, _, _| {},
+        unknown: &[],
+    };
+    lane.read_input_events(0, EventLayers::One(&reads), (Some(Tick(5 * S / 2)), None, None), states)
         .expect("the texts");
     let read: Vec<(i64, Option<String>)> = lane
         .icons

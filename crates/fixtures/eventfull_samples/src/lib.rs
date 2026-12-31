@@ -30,6 +30,7 @@ use shrink_wrap::prelude::UNib32;
 use ww_tape::{DimensionOwned, TrackDefOwned, TrackKindOwned};
 use ww_version::{FullVersionOwned, VersionOwned};
 
+pub mod attitude;
 pub mod bursts;
 pub mod cache;
 pub mod callsites;
@@ -45,6 +46,7 @@ pub mod media;
 pub mod pieces;
 pub mod references;
 pub mod series;
+pub mod singles;
 pub mod sound;
 pub mod status;
 pub mod store;

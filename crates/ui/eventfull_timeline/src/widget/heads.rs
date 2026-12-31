@@ -3,11 +3,13 @@
 //! track (TL-176), and a drag on a lane's lower edge, which sets its size in the layout (TL-135). A drag past either end of the lanes' area scrolls the lanes, faster the further past it goes.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use egui::{CursorIcon, Popup, Pos2, Rect, Response, Role, Sense, SetOpenCommand, Ui, WidgetInfo};
 use eventfull_store::LaneTrack;
 use eventfull_store::{TrackFacts, Tracks};
 use eventfull_view::arrange::{Arrangement, Hit, RaisedOf, Slot};
+use eventfull_view::icons::OrientationPart;
 use eventfull_view::status::StoreFacts;
 use eventfull_view::{LayoutOwned, Orientation};
 use ve_theme::Tip;
@@ -15,7 +17,7 @@ use ve_theme::Tip;
 use super::expected::{Expected, ExpectedLane, NO_DATA};
 use super::hidden::Hidden;
 use super::lane_id::LaneId;
-use super::lane_menu::{self, LaneActionControl, LaneActionGroup, LanePicture};
+use super::lane_menu::{self, ConventionAsked, LaneActionControl, LaneActionGroup, LanePicture};
 use super::list::TrackWords;
 use super::status::Lights;
 use super::views::Views;
@@ -251,6 +253,19 @@ pub(super) struct SyncLockAsked {
     pub(super) on: bool,
 }
 
+/// What the lanes' menus picked in a frame that the widget acts on.
+#[derive(Debug, Default)]
+pub(super) struct Picked {
+    /// The host's entry chosen on a track's lane.
+    pub(super) action: Option<LaneActionChosen>,
+    /// The sync lock asked for, where a clip writer takes it.
+    pub(super) lock: Option<SyncLockAsked>,
+    /// A view lane's own entry chosen.
+    pub(super) view: Option<ViewActionChosen>,
+    /// What a track's numbers mean as an orientation, asked for (TL-389).
+    pub(super) convention: Option<(LaneTrack, ConventionAsked)>,
+}
+
 /// The heads of the track lanes on screen, kept between frames.
 #[derive(Default)]
 pub(super) struct Heads {
@@ -296,6 +311,9 @@ pub(super) struct ViewActionChosen {
 /// The gears of the lanes, track lanes' and view lanes', and where the host's widgets went on the heads (TL-215).
 type Gears<'a> = (&'a [(LaneId, Rect)], &'a [HeadRow]);
 
+/// What each laid out track is in words, and the numbers the open menus offer.
+type Said<'a> = (&'a BTreeMap<LaneTrack, TrackWords>, &'a [(LaneTrack, Arc<[OrientationPart]>)]);
+
 impl Heads {
     /// Lets go of a drag of the window the heads were drawn in.
     pub(super) fn moved(&mut self) {
@@ -325,22 +343,19 @@ impl Heads {
     /// for assistive tools: an expected lane by `expected` while its track is not in `tracks`; the lane's one menu under
     /// its track's kind from `kinds` with the host's entries from
     /// `actions` or the view's own, opened on its head, its gear or as `body` says on its body, told by `moves` whether
-    /// a lane's items move and its colour; the menu writes into `layout`. Gives the host's entry
-    /// chosen, the sync lock asked for where a clip writer takes it, and a view lane's own entry chosen.
+    /// a lane's items move and its colour; the menu writes into `layout`. Gives what else was picked.
     pub(super) fn frame(
         &mut self,
         ui: &Ui,
         (origin, a, body): (Pos2, &Arrangement, Option<LaneTrack>),
         (theme, tracks, host, moves): (&Theme, &Tracks, Host<'_>, &dyn Fn(LaneTrack) -> lane_menu::Laid),
         gears: Gears<'_>,
-        (kinds, expected, views): (&BTreeMap<LaneTrack, TrackWords>, &Expected, &Views),
+        ((kinds, offered), expected, views): (Said<'_>, &Expected, &Views),
         layout: &mut LayoutOwned,
-    ) -> (Option<LaneActionChosen>, Option<SyncLockAsked>, Option<ViewActionChosen>) {
+    ) -> Picked {
         let (gears, rows) = gears;
         let Host { notes, actions, lights, statuses, writes_lock, hidden } = host;
-        let mut chosen = None;
-        let mut asked = None;
-        let mut view_action = None;
+        let mut out = Picked::default();
         self.rects.clear();
         self.holding.clear();
         self.view_px = a.scroll.view;
@@ -366,7 +381,13 @@ impl Heads {
                     if let Some(row) = row {
                         cut::name(ui, &row.cuts);
                     }
-                    let of = lane_menu::Of::Track { facts, laid: moves(*track), writes_lock };
+                    let of = lane_menu::Of::Track {
+                        facts,
+                        laid: moves(*track),
+                        turns: said.and_then(|w| w.orientation.as_ref()),
+                        offered: offered.iter().find(|(t, _)| t == track).map(|(_, parts)| &**parts),
+                        writes_lock,
+                    };
                     // the host knows the track, not a lane of one of its numbers
                     let entries = actions.map(|f| f(tracks.track_of(*track))).unwrap_or_default();
                     (resp, of, entries, name.unwrap_or_default(), kind)
@@ -420,15 +441,18 @@ impl Heads {
             }
             let picked = picked.map(|r| r.inner).unwrap_or_default();
             match (&lane, picked.host) {
-                (LaneId::Track(track), Some(id)) => chosen = Some(LaneActionChosen { track: *track, id }),
-                (LaneId::View(view), Some(action)) => view_action = Some(ViewActionChosen { view: view.clone(), action }),
+                (LaneId::Track(track), Some(id)) => out.action = Some(LaneActionChosen { track: *track, id }),
+                (LaneId::View(view), Some(action)) => out.view = Some(ViewActionChosen { view: view.clone(), action }),
                 (_, None) => {}
             }
             if let (Some(track), Some(on)) = (lane.track(), picked.sync_lock) {
-                asked = Some(SyncLockAsked { track, on });
+                out.lock = Some(SyncLockAsked { track, on });
+            }
+            if let (Some(track), Some(asked)) = (lane.track(), picked.convention) {
+                out.convention = Some((tracks.track_of(track), asked));
             }
         }
-        (chosen, asked, view_action)
+        out
     }
 
     /// Takes the pointer on the edges of the lanes of `a` drawn at `origin` (TL-135): a drag or a double-click on one

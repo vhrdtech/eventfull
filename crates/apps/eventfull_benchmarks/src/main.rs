@@ -40,7 +40,7 @@
 //! - `view-bins [EVENTS [LANES]]`: a frame of 100 event lanes over a 10 M event track at full zoom-out from the view
 //!   cache of bins (TL-91): first build, warm, against the store's segments, a pan and a zoom.
 //! - `widget [SCRATCH [EVENTS [HOURS]]]`: the timeline widget over a store (TL-92), headless: a 10 M event track and a
-//!   10 h series panned, 100 visible tracks at full zoom-out; first build, the frame and its layout, allocations (`CASE=` names one case).
+//!   10 h series panned, 100 visible tracks at full zoom-out, 5000 plain series in a live run; first build, the frame and its layout, allocations (`CASE=` names one case).
 //! - `dataset-plot`: a plot of a table of a million rows and a map of a grid of 4096 by 4096 cells (DATA-3, DATA-4):
 //!   the whole read, zooms, and the layout alone.
 //! - `paths-open [SCRATCH]`: a project of up to a million paths, opened, listed, edited (CORE-236).

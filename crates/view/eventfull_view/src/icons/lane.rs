@@ -5,12 +5,12 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use eventfull_store::{NumberBufs, PieceSources, StoreError};
-use eventfull_time::{Clock, FloatSecs, Rounding, Tick, TickSpan};
+use eventfull_time::{Clock, ClockMap, FloatSecs, Rounding, Tick, TickSpan};
 
 use super::{IconRenderer, IconSource, IconTrack, IconValue};
 use crate::events::{EventLayers, known_from, value_category};
 use crate::frames::along_of;
-use crate::series::{RangeRule, SeriesChains, SeriesLaneError, SeriesTrack, ValueScale, held_values};
+use crate::series::{RangeRule, SeriesChains, SeriesLaneError, SeriesTrack, ValueScale, held_values, next_values};
 use crate::{AxisMove, Text, Texts, TimeAxis};
 
 /// The smallest side of an icon, in points, however thin the lane.
@@ -38,10 +38,16 @@ pub struct IconLaneInput<'a> {
     /// Where the run ends on the track's clock, a live run's newest tick: the last sample or state holds up to it.
     /// None holds a series' last sample one period and a state to the window's end.
     pub end: Option<Tick>,
+    /// The icon at the cursor shows the way between two samples there ([IconValue::next]), as the lane's readout does where
+    /// it is set to interpolate ([CursorReadout](crate::series::CursorReadout)). Else, and everywhere else, the held one.
+    pub smooth: bool,
     /// What the renderers know of the track: its label, names, unit and type. A series lane fills in its source and,
     /// where none is given, its range.
     pub track: &'a IconTrack,
 }
+
+/// Reads the numbers of an item's fields: the index of its layer, its payload, and the list to add them to.
+pub type FieldNumbers<'a> = dyn Fn(usize, &[u8], &mut Vec<f64>) + 'a;
 
 /// An events track's decoder, for the label and colour of each state or event an icon shows.
 #[derive(Clone, Copy)]
@@ -50,6 +56,9 @@ pub struct IconStates<'a> {
     pub look: &'a dyn Fn(u64, u32, &mut Texts),
     /// The decoder's colour category of an item by its ordinal; none colours a state by its bytes.
     pub category: &'a dyn Fn(u64) -> Option<u8>,
+    /// Adds the numbers of the fields the renderer reads ([IconRenderer::fields]) in an item, by the index of its layer and
+    /// its payload, to the list given.
+    pub numbers: &'a FieldNumbers<'a>,
     /// Where a state track's state is unknown, on its clock, in order and apart: its gaps, where an icon shows none.
     pub unknown: &'a [TickSpan],
 }
@@ -60,6 +69,8 @@ pub(super) struct Read {
     at: Tick,
     held: Tick,
     values: Range<usize>,
+    /// The next sample's values and how far the tick is towards it.
+    next: Option<(Range<usize>, f64)>,
     label: Option<Text>,
     category: Option<u8>,
     payload: Range<usize>,
@@ -108,6 +119,9 @@ pub struct IconLane {
     pub range_unread: bool,
     /// Why no sample of [Self::range_unread] is read before bytes of another PC come: set by whoever reads the range on.
     pub range_waits: Option<eventfull_store::Missed>,
+    /// What the renderer tells of the value at the cursor, else of the first icon it tells something of
+    /// ([IconRenderer::note]); filled by [Self::take_note].
+    pub note: Option<String>,
     values: Vec<f64>,
     payloads: Vec<u8>,
     texts: Texts,
@@ -202,6 +216,14 @@ impl IconLane {
         }
     }
 
+    /// Asks the renderer what is wrong with the values shown: the cursor's first, then the others' in order.
+    pub fn take_note(&mut self) {
+        let Some(renderer) = self.renderer.clone() else { return };
+        let told = |icon: &Icon| renderer.note(&self.track, &self.value(icon)?);
+        let note = self.at_cursor().and_then(told).or_else(|| self.icons.iter().find_map(told));
+        self.note = note;
+    }
+
     /// The value `icon` shows, with its inputs'; none where its track has no data there.
     pub fn value(&self, icon: &Icon) -> Option<IconValue<'_>> {
         let r = icon.read.as_ref()?;
@@ -216,6 +238,7 @@ impl IconLane {
             tick: r.at,
             held: r.held,
             values: self.values.get(r.values.clone()).unwrap_or_default(),
+            next: r.next.as_ref().and_then(|(at, share)| Some((self.values.get(at.clone())?, *share))),
             label: r.label.map(|t| self.texts.get(t)),
             category: r.category,
             payload: self.payloads.get(r.payload.clone()).unwrap_or_default(),
@@ -235,6 +258,7 @@ impl IconLane {
         self.payloads.clear();
         self.texts.clear();
         self.input_reads.clear();
+        self.note = None;
         (self.range_unread, self.range_waits) = (false, None);
         self.track.clone_from(input.track);
         self.side_px = (input.across_px - 2.0 * ICON_GAP_PX).clamp(ICON_MIN_PX, ICON_MAX_PX);
@@ -309,7 +333,13 @@ impl IconLane {
         }
         for i in 0..self.icons.len() {
             let Some(t) = self.read_at(i, input.cursor) else { continue };
-            let read = self.read_series(chains, track, t, input.end)?;
+            let mut read = self.read_series(chains, track, t, input.end)?;
+            if input.smooth
+                && let Some(read) = &mut read
+                && self.icons.get(i).is_some_and(|icon| icon.at_cursor)
+            {
+                read.next = self.read_next(chains, track, t, input.end)?;
+            }
             if let Some(icon) = self.icons.get_mut(i) {
                 icon.read = read;
             }
@@ -318,7 +348,8 @@ impl IconLane {
     }
 
     /// Reads input `k` of the lane ([IconTrack::inputs]) from series `track`, read from `chains`, at each icon's tick,
-    /// the cursor's at the cursor: each holds the last sample at or before it, up to `end`, the track's live edge.
+    /// the cursor's at the cursor: each holds the last sample at or before it, up to `end`, the track's live edge. A track
+    /// on another clock is read `through` the map from the lane's clock to its own, and `end` and its ticks are its own.
     /// Call it after the lane's own layout, which places the icons.
     ///
     /// # Errors
@@ -328,14 +359,16 @@ impl IconLane {
         &mut self,
         k: usize,
         (chains, track): (&C, &SeriesTrack),
-        (cursor, end): (Option<Tick>, Option<Tick>),
+        (cursor, end, through): (Option<Tick>, Option<Tick>, Option<&ClockMap>),
     ) -> Result<(), SeriesLaneError> {
         let n = self.track.inputs.len();
         let Some(it) = self.track.inputs.get_mut(k) else { return Ok(()) };
         series_facts(it, track);
         self.range_unread |= !track.is_range_whole();
         for i in 0..self.icons.len() {
-            let Some(t) = self.read_at(i, cursor) else { continue };
+            let Some(t) = self.read_at(i, cursor).and_then(|t| onto(through, t)) else {
+                continue;
+            };
             let read = self.read_series(chains, track, t, end)?;
             if let Some(r) = self.input_reads.get_mut(i * n + k) {
                 *r = read;
@@ -359,10 +392,26 @@ impl IconLane {
             at: t,
             held,
             values: from..self.values.len(),
+            next: None,
             label: None,
             category: None,
             payload: 0..0,
         }))
+    }
+
+    /// The sample of `track` after the one held at `t`, where `t` lies between the two in one stretch, into the lane's
+    /// buffers, and how far `t` is towards it.
+    fn read_next<P: PieceSources, C: SeriesChains<P> + ?Sized>(
+        &mut self,
+        chains: &C,
+        track: &SeriesTrack,
+        t: Tick,
+        end: Option<Tick>,
+    ) -> Result<Option<(Range<usize>, f64)>, StoreError> {
+        let share = next_values(chains, track, (t.0, end.map(|e| e.0)), (&mut self.scratch, &mut self.raw))?;
+        let from = self.values.len();
+        self.values.extend_from_slice(&self.scratch);
+        Ok(share.map(|share| (from..self.values.len(), share)))
     }
 
     /// Lays the lane out over `input`'s window from the state events track over `layers`: each icon shows the state
@@ -401,7 +450,8 @@ impl IconLane {
     }
 
     /// Reads input `k` of the lane ([IconTrack::inputs]) from the state events track over `layers` at each icon's
-    /// tick, the cursor's at the cursor, up to `end`, the track's live edge; `states` as [Self::layout_states] takes
+    /// tick, the cursor's at the cursor, up to `end`, the track's live edge, `through` as for [Self::read_input_series];
+    /// `states` as [Self::layout_states] takes
     /// it. Call it after the lane's own layout, which places the icons.
     ///
     /// # Errors
@@ -411,14 +461,16 @@ impl IconLane {
         &mut self,
         k: usize,
         layers: EventLayers<'_, '_>,
-        (cursor, end): (Option<Tick>, Option<Tick>),
+        (cursor, end, through): (Option<Tick>, Option<Tick>, Option<&ClockMap>),
         states: IconStates<'_>,
     ) -> Result<(), StoreError> {
         let n = self.track.inputs.len();
         let Some(it) = self.track.inputs.get_mut(k) else { return Ok(()) };
         it.source = IconSource::States;
         for i in 0..self.icons.len() {
-            let Some(t) = self.read_at(i, cursor) else { continue };
+            let Some(t) = self.read_at(i, cursor).and_then(|t| onto(through, t)) else {
+                continue;
+            };
             let read = self.read_state(layers, t, end, states)?;
             if let Some(r) = self.input_reads.get_mut(i * n + k) {
                 *r = read;
@@ -471,10 +523,22 @@ impl IconLane {
         let shortest = self.labels.list_texts(self.labels.list_since(start)).next_back();
         let label = shortest.map(|s| self.texts.push(self.labels.get(s)));
         let from = self.payloads.len();
-        layers.with_payload(o, |p| self.payloads.extend_from_slice(p))?;
+        let numbers = self.values.len();
+        layers.with_layer_payload(o, |layer, p| {
+            self.payloads.extend_from_slice(p);
+            (states.numbers)(layer, p, &mut self.values);
+        })?;
         let payload = from..self.payloads.len();
         let category = (states.category)(o).or_else(|| self.payloads.get(payload.clone()).map(value_category));
-        Ok(Read { at, held, values: 0..0, label, category, payload })
+        Ok(Read {
+            at,
+            held,
+            values: numbers..self.values.len(),
+            next: None,
+            label,
+            category,
+            payload,
+        })
     }
 
     /// Lays the lane out over `input`'s window from the events track of no states over `layers` (TL-203): an icon at
@@ -558,7 +622,8 @@ impl IconLane {
 
     /// Reads input `k` of the lane ([IconTrack::inputs]) from the events track of no states over `layers` at each
     /// icon's tick (TL-203): the item starting last at or before it that still holds there, a span up to its end,
-    /// an instant at its own tick, within the stretch its run owns and up to `end`, the track's live edge; `states`
+    /// an instant at its own tick, within the stretch its run owns and up to `end`, the track's live edge, `through` as
+    /// for [Self::read_input_series]; `states`
     /// as [Self::layout_events] takes it. Call it after the lane's own layout, which places the icons.
     ///
     /// # Errors
@@ -568,14 +633,16 @@ impl IconLane {
         &mut self,
         k: usize,
         layers: EventLayers<'_, '_>,
-        (cursor, end): (Option<Tick>, Option<Tick>),
+        (cursor, end, through): (Option<Tick>, Option<Tick>, Option<&ClockMap>),
         states: IconStates<'_>,
     ) -> Result<(), StoreError> {
         let n = self.track.inputs.len();
         let Some(it) = self.track.inputs.get_mut(k) else { return Ok(()) };
         it.source = IconSource::Events;
         for i in 0..self.icons.len() {
-            let Some(t) = self.read_at(i, cursor) else { continue };
+            let Some(t) = self.read_at(i, cursor).and_then(|t| onto(through, t)) else {
+                continue;
+            };
             let read = self.read_event(layers, t, end, states)?;
             if let Some(r) = self.input_reads.get_mut(i * n + k) {
                 *r = read;
@@ -604,6 +671,11 @@ impl IconLane {
         };
         self.read_item(layers, (o, times.flags), (t, Tick(times.start)), states).map(Some)
     }
+}
+
+/// Tick `t` of the lane's clock on an input's: the input's last tick not after it.
+fn onto(through: Option<&ClockMap>, t: Tick) -> Option<Tick> {
+    through.map_or(Some(t), |map| map.segment_at(t)?.map(t, Rounding::Floor))
 }
 
 /// The time from the axis' anchor at `along`, past the window's ends at its scale.

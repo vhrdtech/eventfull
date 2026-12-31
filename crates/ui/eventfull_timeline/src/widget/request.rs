@@ -30,6 +30,7 @@ impl Request {
             lanes: Vec::new(),
             folded: Vec::new(),
             inspected: Vec::new(),
+            menus: Vec::new(),
             hover: None,
             pointed: None,
             pointed_beside: Vec::new(),

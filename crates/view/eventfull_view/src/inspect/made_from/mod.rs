@@ -349,7 +349,7 @@ impl<'a> Runs<'a> {
                     across: g.axes.iter().map(|a| a.extent.0).collect(),
                 })
             }
-            TrackKindOwned::Bytes | TrackKindOwned::Unknown(_) => None,
+            TrackKindOwned::Bytes | TrackKindOwned::Levels(_) | TrackKindOwned::Unknown(_) => None,
         }
     }
 

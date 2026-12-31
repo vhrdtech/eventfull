@@ -791,7 +791,7 @@ impl<P: PieceSources> ChainReader<P> {
                     groups: Default::default(),
                 }));
             }
-            Layout::Events(_) => return Err(bad),
+            Layout::Events(_) | Layout::Levels { .. } => return Err(bad),
         };
         // column by column: each statistic's column found once, its values read in a run
         let ch = usize::from(channels);
