@@ -2028,6 +2028,9 @@ checked against the code on 3 Dec 2026.
   - `Dropped` names the rule, the items, ticks and bytes, and the reason with its limit: past the window, unjudged (with the judges
     that were behind), the budget full, or let go for newer stretches. It is refused for data the rule does not cover, a reason the
     rule does not give, a held stretch and data gone already.
+  - Holes are in order and apart by item number alone; in ticks they may overlap, as late items go in any order of tick. A tick
+    in several holes is answered by the one that starts last. Holes join only where no ticks lie between them.
+  - A track's holes are found by item and by tick (`Holes`) without a pass over all of them: `eventfull_benchmarks keep-rules holes`.
   - `Dropped` is written and safe before the bytes go. From then on those bytes are never read again, also where a kill left them in
     the file: each open shows the same hole.
   - Bounded: the state joins neighbouring holes of one rule and one reason, so a million drops are one hole; it has at most 4096
@@ -2039,7 +2042,9 @@ checked against the code on 3 Dec 2026.
   - Open: the writer has to hold to `DROP_BATCH_PIECES` and `DROP_BATCH_TIME`, which the model does not enforce. A test of the writer
     proves it.
   - Open: whether a kept stretch holds data to drop is a search over all of the run's, up to 4096. The writer asks once a batch.
-  - Where: `eventfull_core/src/keep.rs`, `keep_state.rs`; `eventfull_store/src/check/`.
+  - Open: at 4096 kept stretches a new one takes the place of the oldest whose ticks are all in holes. In a track of late items one
+    may still be there at such a tick, and nothing keeps it any more.
+  - Where: `eventfull_core/src/keep.rs`, `keep_state.rs`, `keep_holes.rs`; `eventfull_store/src/check/`.
   - Tested: `eventfull_core/tests/it/keeps.rs`; `eventfull_store_ops` `KeepOp` against a model (CORE-129).
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and

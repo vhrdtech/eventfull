@@ -419,7 +419,7 @@ impl Project {
         let keep = state.runs.get(&self.run).map_or(&empty, |r| &r.keep);
         let rules = keep.rules.get(&self.track).into_iter().flatten();
         let spans = |k: &[KeptSpan]| k.first().map_or((0, 0), |s| (s.span.start().0, s.span.end().0));
-        let holes = keep.holes.get(&self.track).into_iter().flat_map(|h| h.values());
+        let holes = keep.holes.get(&self.track).into_iter().flat_map(|h| h.iter());
         KeepLook {
             rules: rules.map(|r| (window_of(&r.rule), r.next)).collect(),
             kept: keep.kept.values().map(|k| (spans(&k.spans), k.held)).map(|((a, b), held)| (a, b, held)).collect(),

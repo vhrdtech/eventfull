@@ -37,7 +37,8 @@ pub const KEEP_NAME_BYTES_MAX: usize = 256;
 pub const KEEP_WHY_BYTES_MAX: usize = 1024;
 /// Judges one reason names.
 pub const JUDGES_MAX: usize = 16;
-/// Holes of one track told apart by rule and reason. Past it a hole joins the one it touches, whose [Hole::also] says so.
+/// Holes of one track told apart by rule and reason. Past it a hole joins the one it touches by item number and tick, whose
+/// [Hole::also] says so.
 pub const HOLES_MAX: usize = 4096;
 /// Counts of one track's [NotKept]s; what more names ask for is counted under [NamedBy::Others].
 pub const NOT_KEPT_COUNTS_MAX: usize = 64;
@@ -201,7 +202,8 @@ pub struct Dropped<'i> {
     pub track: TrackId,
     /// The entry that put the rule in force: its [SetKeepRule], or the undo or redo of one.
     pub rule: FactRef,
-    /// In order and apart, at most [DROPPED_SPANS_MAX](crate::DROPPED_SPANS_MAX).
+    /// In order and apart by item number, at most [DROPPED_SPANS_MAX](crate::DROPPED_SPANS_MAX). Those of late items may
+    /// overlap in ticks and come in any order of them; those of an ordered track are in order of both.
     pub spans: RefVec<'i, DroppedSpan>,
     pub why: DropWhy<'i>,
 }
@@ -209,7 +211,8 @@ pub struct Dropped<'i> {
 /// One stretch gone: the items or samples numbered `first` up to `end`, not with it.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
 pub struct DroppedSpan {
-    /// Where they started: from the first up to the next one still there, or to past the last.
+    /// Where they started: from the first up to the next one still there, or to past the last. Of late items from the
+    /// earliest start to past the latest: an item still there may start in between.
     pub span: TickSpan,
     pub first: u64,
     pub end: u64,
@@ -264,7 +267,8 @@ pub struct KeptNow<'i> {
     pub why: Option<&'i str>,
 }
 
-/// A stretch gone, as a run's state keeps it: neighbouring [Dropped]s of one rule and one reason joined.
+/// A stretch gone, as a run's state keeps it: neighbouring [Dropped]s of one rule and one reason joined, where
+/// no ticks lie between them.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct Hole<'i> {
     /// All of it: its numbers, ticks and bytes.
@@ -312,9 +316,9 @@ pub enum KeepRefusal {
     NotByRule { rule: FactRef },
     /// Stretch `by` keeps data of it.
     Held { by: FactRef },
-    /// The data from item `first` on is gone already, or lies across a hole.
+    /// An item from `first` on is gone already.
     AlreadyGone { first: u64 },
-    /// The spans of the call are not in order and apart, or one of them holds nothing.
+    /// The spans of the call are not in order and apart by item number, or one of them holds nothing.
     BadSpans,
     /// The run has [KEPT_STRETCHES_MAX](crate::KEPT_STRETCHES_MAX) kept stretches, each with data.
     TooManyKept,
