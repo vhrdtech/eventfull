@@ -706,6 +706,8 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_timeline/tests/ui/grid_follow.rs` (`a_growing_grid_draws_each_batch_in_a_store_reading_its_file`, ignored).
 - ✅ **CORE-133 prune-track**
   - `Store::prune_track` removes one closed track's stream file and keeps its head; items read as a named hole.
+  - A stream file with a damaged index is refused (`RunRefused::NotWhole`) and stays: only a scan of the payloads, which
+    a head doesn't have, finds its chunks.
   - Where: `eventfull_store/src/head.rs` (`TrackHead`), `sources.rs` (`ProjectPieces::Head`).
   - Tested: `tests/it/prune.rs`.
 - ✅ **CORE-134 project-compact**

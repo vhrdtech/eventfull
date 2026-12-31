@@ -50,7 +50,8 @@ fn heads_id() -> ww_tape::TrackId {
 }
 
 /// The head of track `track` of run `run`, taken from its stream file at `path` of `files`: every byte but its chunks' payloads,
-/// runs of zeros left out. Refused for a file with a piece not closed ([RunRefused::Unclosed]) and for a head above
+/// runs of zeros left out. Refused for a file with a piece not closed ([RunRefused::Unclosed]), for one with a damaged
+/// index, whose chunks a scan of the payloads finds and a head has none ([RunRefused::NotWhole]), and for a head above
 /// [HEAD_BYTES_MAX] ([RunRefused::HeadAboveMax]).
 pub(crate) fn make(files: &dyn StoreFiles, run: RunId, track: TrackId, path: &Path) -> Result<TrackHeadOwned, StoreError> {
     let file = files.open(path).map_err(fs_err)?;
@@ -62,7 +63,11 @@ pub(crate) fn make(files: &dyn StoreFiles, run: RunId, track: TrackId, path: &Pa
         if !piece.is_closed() {
             return Err(StoreError::Runs(RunRefused::Unclosed { run }));
         }
-        for e in reader.entries(i).map_err(read_err)? {
+        let entries = reader.entries(i).map_err(read_err)?;
+        if !piece.gaps.is_empty() || reader.index_loss(i).map_err(read_err)?.is_some() {
+            return Err(StoreError::Runs(RunRefused::NotWhole { run, path: path.to_path_buf() }));
+        }
+        for e in entries {
             if !matches!(e.kind, BlockKind::Events | BlockKind::Series) {
                 continue;
             }

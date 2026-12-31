@@ -1089,7 +1089,8 @@ impl Store {
     /// [RunRefused::Writing](crate::RunRefused::Writing) while a writer holds the run,
     /// [RunRefused::NotFound](crate::RunRefused::NotFound) for a run this store doesn't know, and
     /// [RunRefused::NoStreamFile](crate::RunRefused::NoStreamFile) for a track in the project file or a memory
-    /// project; [RunRefused::NamedByPath](crate::RunRefused::NamedByPath) for a run that a path or an older version of
+    /// project; [RunRefused::NotWhole](crate::RunRefused::NotWhole) for a stream file with a damaged index, which stays;
+    /// [RunRefused::NamedByPath](crate::RunRefused::NamedByPath) for a run that a path or an older version of
     /// one names. [Refused::SlotsLeftOut] where the open left out slots, which may name it too. [Refused::ReadOnly] in a store
     /// open to read.
     pub fn prune_track(&self, run: RunId, track: TrackId) -> Result<EntryRef, StoreError> {

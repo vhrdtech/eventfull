@@ -291,6 +291,43 @@ fn a_prune_is_refused_while_the_run_is_written_and_for_a_track_of_the_project_fi
     assert!(matches!(read.prune_track(run, id(&volts())), Err(StoreError::Refused(Refused::ReadOnly))));
 }
 
+/// A head keeps no payloads, and only a scan of them finds the chunks of a damaged index: the file stays.
+#[test]
+fn a_stream_file_with_a_damaged_index_is_not_pruned() {
+    let root = tempfile::tempdir().expect("scratch");
+    let project = common::project_path(root.path());
+    let store = Store::open(&project, StoreOptions::deterministic()).expect("open");
+    let run = write(&store, 1);
+    store.close().expect("close");
+    for def in [volts(), packets()] {
+        let file = stream_file(root.path(), run, id(&def));
+        let whole = std::fs::read(&file).expect("the file");
+        let mut indexes = Vec::new();
+        let mut blocks = ww_tape::FileBlocks::new(&whole[..]);
+        while let Some(block) = blocks.next_block() {
+            let block = block.expect("good");
+            let middle = (block.kind == ww_tape::BlockKind::Index).then_some(block.bytes().len() / 2);
+            indexes.extend(middle.map(|m| usize::try_from(blocks.offset()).expect("in memory") + m));
+        }
+        assert_ne!(indexes, [], "the file has an index");
+        for at in indexes {
+            let mut hurt = whole.clone();
+            hurt[at] ^= 0x55;
+            std::fs::write(&file, &hurt).expect("damaged");
+            let store = Store::open(&project, StoreOptions::deterministic()).expect("open");
+            match store.prune_track(run, id(&def)) {
+                Err(StoreError::Runs(RunRefused::NotWhole { run: r, path })) => assert_eq!((r, &path), (run, &file)),
+                other => panic!("index at {at}: {other:?}"),
+            }
+            store.close().expect("close");
+            assert_eq!(std::fs::read(&file).expect("the file stays"), hurt);
+        }
+        std::fs::write(&file, &whole).expect("mended");
+    }
+    let store = Store::open(&project, StoreOptions::deterministic()).expect("open");
+    store.prune_track(run, id(&volts())).expect("a whole file is pruned");
+}
+
 #[test]
 fn a_store_open_to_read_sees_a_prune() {
     let root = tempfile::tempdir().expect("scratch");
