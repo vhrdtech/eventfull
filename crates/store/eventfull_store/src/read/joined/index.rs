@@ -8,8 +8,14 @@ use std::ops::Range;
 
 use ww_tape_summary::EventNode;
 
+use crate::timeline::NESTED_BACKFILL_DEPTH_MAX;
+
 /// Bits of a name below its source: ordinals of a run's track stay under this many.
 const ORDINAL_BITS: u32 = 61;
+/// Most sources a name tells apart. The sources are the backfill runs of one run: one of a run written now, which a reopened
+/// run takes again, and at most [NESTED_BACKFILL_DEPTH_MAX] of a run of an older build, as deep as any read follows them.
+const SOURCES_MAX: usize = 1 << (u64::BITS - ORDINAL_BITS);
+const _: () = assert!(NESTED_BACKFILL_DEPTH_MAX as usize <= SOURCES_MAX, "every backfill run read has a name");
 /// Items in a block of the finer summaries.
 const FINE: usize = 64;
 /// Finer blocks in a coarse one.
@@ -34,9 +40,10 @@ impl LateItem {
     }
 }
 
-/// Whether item `ordinal` of source `source` has a name in an index.
+/// Whether item `ordinal` of source `source` has a name in an index: every source read has, so only an ordinal no track
+/// reaches has none.
 pub(crate) fn has_name(source: usize, ordinal: u64) -> bool {
-    source < 1 << (u64::BITS - ORDINAL_BITS) && ordinal < 1 << ORDINAL_BITS
+    source < SOURCES_MAX && ordinal < 1 << ORDINAL_BITS
 }
 
 /// The latest end and the flags of the items of a block.
