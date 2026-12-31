@@ -13,17 +13,17 @@ use super::layers::Part;
 use super::merge::{self, Merged};
 use super::{BIN_PX, CountScale, ERROR_COLUMNS_MAX, FlagMasks, Glyph, GroupShape, MERGE_GAP_PX, Mark};
 
-/// The segments of `range` at `window`, at most `budget` of them, in order, into `out`, cleared; and the first segment
-/// the budget left out.
+/// The segments of `range` at `window`, leaf blocks narrower than `leaf_window` whole, at most `budget` of them, in order,
+/// into `out`, cleared; and the first segment the budget left out.
 pub(super) fn lane(
     reads: LayerReads<'_, '_>,
     range: TickSpan,
-    window: u64,
+    (window, leaf_window): (u64, u64),
     budget: usize,
     out: &mut Vec<Segment>,
 ) -> Result<Option<Segment>, StoreError> {
     out.clear();
-    for s in reads.segments(range, window)? {
+    for s in reads.segments_by_leaf(range, window, leaf_window)? {
         let s = s?;
         if out.len() >= budget {
             return Ok(Some(s));
@@ -225,7 +225,7 @@ pub(super) fn histograms(
         let last = own.next_back().unwrap_or(first);
         // a bar more at each end for what its items share there, from an even bar on: a bar of the next level is two
         let k0 = (grid.bar_of(first.start()) - 1) & !1;
-        let k1 = grid.bar_of(last.start()).saturating_add(1);
+        let k1 = grid.bar_of(reaches(last)).saturating_add(1);
         let pairs = usize::try_from(k1.saturating_sub(k0)).map_or(1, |d| d / 2 + 1).min(BINS_MAX / 2);
         // and a bar past both ends, which the next level's bars take from
         let from = k0 - 1;
@@ -233,7 +233,7 @@ pub(super) fn histograms(
         counts.resize(2 * pairs + 2, 0.0);
         let to = from.saturating_add(i64::try_from(counts.len()).unwrap_or(i64::MAX));
         let (before, rest) = leaves.split_at(merged.leaves.start.min(leaves.len()));
-        let near = before.iter().rev().take_while(|s| grid.bar_of(s.start()) >= from - 2);
+        let near = before.iter().rev().take_while(|s| grid.bar_of(reaches(s)) >= from - 2);
         let on = rest.iter().take_while(|s| grid.bar_of(s.start()) <= to);
         for s in near.chain(on).filter(|s| merge::normal(s, masks)) {
             grid.count(s, from, counts);
@@ -303,8 +303,8 @@ impl BarGrid {
         let bar = |t: i64| usize::try_from(self.bar_of(t).saturating_sub(k0)).unwrap_or(0);
         for s in own {
             let (from, o) = (bar(s.start()), s.ordinals());
-            // a segment reaches at most a bar on, which its items' ends may pass
-            let to = bar(s.end()).clamp(from, from + 1);
+            // an item alone reaches at most a bar on, which its end may pass
+            let to = bar(reaches(s)).max(bar(s.end()).clamp(from, from + 1));
             for held in items.iter_mut().take(to + 1).skip(from) {
                 *held = if held.is_empty() {
                     o.clone()
@@ -345,8 +345,9 @@ impl BarGrid {
 
     /// Adds the items of `s` to `counts`, the bars from bar `from` on.
     ///
-    /// A segment tells its first start, its end and its count: its items are taken as evenly spread over them, at most
-    /// a bar. Two points stand for them, placed so that their mean and variance are those of the even items.
+    /// A segment tells its first start, its end and its count: its items are taken as evenly spread over them. One longer
+    /// than a bar, a leaf block drawn whole ([AWAY_LEAF_PX](super::AWAY_LEAF_PX)), is counted by parts of a bar at most.
+    /// Two points stand for them, placed so that their mean and variance are those of the even items.
     #[expect(clippy::cast_precision_loss, reason = "a drawn height")]
     fn count(&self, s: &Segment, from: i64, counts: &mut [f64]) {
         let (n, k) = (s.count(), self.bar_of(s.start()));
@@ -364,13 +365,31 @@ impl BarGrid {
             share(at, k - from, n as f64, counts);
             return;
         }
-        let long = (s.end().saturating_sub(s.start()) as f64 / bar_t).min(1.0);
-        let apart = long / 2.0 * ((n as f64 + 1.0) / (3.0 * (n as f64 - 1.0))).sqrt();
-        let mid = at + long / 2.0;
-        for at in [mid - apart, mid + apart] {
-            share(at, k - from, n as f64 / 2.0, counts);
+        let long = s.end().saturating_sub(s.start()) as f64 / bar_t;
+        let parts = long.ceil().max(1.0);
+        let (each, long) = (n as f64 / parts, long / parts);
+        let apart = long / 2.0 * ((each + 1.0) / (3.0 * (each - 1.0).max(1.0))).sqrt();
+        // only the bars of `counts` are taken from: the parts before them and past them are passed over
+        #[expect(clippy::cast_possible_truncation, reason = "bars of a drawn lane, saturated")]
+        let whole = |bars: f64| bars as i64;
+        let mut part = (((from - k) as f64 - at) / long.max(f64::MIN_POSITIVE)).floor().clamp(1.0, parts) - 1.0;
+        while part < parts {
+            let mid = at + (part + 0.5) * long;
+            let bar = whole((mid - apart).floor().max(0.0));
+            if k - from + bar > i64::try_from(counts.len()).unwrap_or(i64::MAX) {
+                break;
+            }
+            for at in [mid - apart, mid + apart] {
+                share(at - bar as f64, k - from + bar, each / 2.0, counts);
+            }
+            part += 1.0;
         }
     }
+}
+
+/// How far along its items' starts `s` may reach: to its end for several, which start at most there.
+fn reaches(s: &Segment) -> i64 {
+    if s.count() > 1 { s.end().max(s.start()) } else { s.start() }
 }
 
 /// Adds `n` items at `at` bars, 0 to 2, past the start of bar `k` to `counts`: to its bar and to the two beside it by
@@ -390,3 +409,36 @@ const BLEND_OCTAVES: f64 = 0.5;
 
 /// The most bars a group's histogram has: a group is a cell's at most, a few hundred points wide.
 const BINS_MAX: usize = 1 << 16;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A block of the item tree drawn whole is wider than a bar: its items lie evenly over the bars it reaches, none lost.
+    #[test]
+    fn a_long_groups_items_are_even_over_its_bars() {
+        let grid = BarGrid::new(8.0);
+        let bar = 1i64 << grid.shift;
+        let long = |from: i64, bars: i64| Segment::Group {
+            first: 0,
+            past: 2048,
+            count: 2048,
+            start: from,
+            end: from + bars * bar,
+            flags: 0,
+            unread: 0,
+        };
+        let mut counts = vec![0.0; 40];
+        grid.count(&long(8 * bar, 16), 0, &mut counts);
+        assert!((counts.iter().sum::<f64>() - 2048.0).abs() < 1e-6, "every item is counted: {counts:?}");
+        for c in counts.get(10..22).expect("bars inside") {
+            assert!((c - 128.0).abs() < 1.0, "an even bar: {counts:?}");
+        }
+        // bars in view of a block that starts long before them hold what they hold when all of it is counted
+        let mut part = vec![0.0; 6];
+        grid.count(&long(8 * bar, 16), 12, &mut part);
+        for (a, b) in part.iter().zip(counts.iter().skip(12)) {
+            assert!((a - b).abs() < 1e-6, "{part:?} of {counts:?}");
+        }
+    }
+}

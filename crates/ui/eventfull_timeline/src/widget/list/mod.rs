@@ -24,7 +24,7 @@ use eventfull_store::{
 };
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, Tick, TickSpan};
 use eventfull_view::decode::{Decoders, LayerDecoders};
-use eventfull_view::events::{BinCache, CountScale, EventLaneInput, EventLayer, FlagTable, GroupGlyph};
+use eventfull_view::events::{BinCache, CountScale, EventLaneInput, EventLayer, EventLayers, FlagTable, GroupGlyph};
 use eventfull_view::filter::{MatchEnds, NoMatch};
 use eventfull_view::icons::{IconTrack, LaneForm, OrientationPart};
 use eventfull_view::jump::{Neighbours, Step, StepClock};
@@ -56,6 +56,7 @@ use crate::lane::layout::{
 };
 use crate::lane::orientation::LaneOrientation;
 use crate::lane::reads::{Edge, LaneError, Readers, Runs};
+use crate::lane::refine::Refine;
 use crate::lane::routes::Routes;
 use crate::lane::shade::Filtered;
 use crate::lane::{is_pending, is_range_waiting};
@@ -458,6 +459,9 @@ pub(crate) struct ListLayout {
     bin_build_cost: u64,
     /// What a series lane may read per point.
     series_budget: SeriesBudget,
+    /// What makes coarse blocks of another PC exact, and the bytes a view may spend on it.
+    refine: Refine,
+    refine_bytes: u64,
     /// Called before and after each list laid out.
     around: Option<super::AroundLayout>,
     /// The layout leaves no marks, on the pool's threads too ([super::TimelineOptions::untraced]).
@@ -543,6 +547,8 @@ impl ListLayout {
             tape: TapeFinder::default(),
             bin_build_cost: options.bin_build_cost,
             series_budget: options.series_budget,
+            refine: Refine::default(),
+            refine_bytes: options.refine_bytes,
             around: options.around_layout,
             untraced: options.untraced,
             lists: 0,
@@ -723,6 +729,9 @@ impl ListLayout {
         // the frame read its edges after the last look: a writer on another thread may have moved the store since
         self.follow(store, list);
         if !self.stale && !list.pending && !list.easing && self.laid.as_ref() == Some(r) {
+            if self.refine.is_due() {
+                self.refine(list);
+            }
             return false;
         }
         let _marked = logweaver_marks::span!("timeline.list.layout", lanes: u64 = r.lanes.len());
@@ -730,6 +739,9 @@ impl ListLayout {
         if !self.stale && !list.pending && !list.easing && self.only_hover_moved(r) {
             self.read_hovered(store, r, list);
             self.filter_again(store, r, list);
+            if self.refine.is_due() {
+                self.refine(list);
+            }
             list.took = started.elapsed();
             return true;
         }
@@ -784,10 +796,43 @@ impl ListLayout {
             None => self.laid = Some(r.clone()),
         }
         self.stale = false;
+        if is_away {
+            self.refine(list);
+        } else {
+            self.refine.stop();
+        }
         if let Some(around) = self.around {
             (around.after)();
         }
         true
+    }
+
+    /// Whether the times of coarse blocks are on their way or still to be asked for.
+    pub(crate) fn refining(&self) -> bool {
+        self.refine.is_refining()
+    }
+
+    /// Asks for the times the coarse blocks of `list` lack, once its lanes are drawn and the view stands still.
+    fn refine(&mut self, list: &DrawList) {
+        let Self { ctx, epoch, axis, refine, laid, refine_bytes, .. } = self;
+        let Some(axis) = axis.as_ref() else { return };
+        refine.follow(ctx.cumulative_frame_nr(), axis);
+        // first the lanes, whose bytes they would come beside
+        if list.missed.is_some() {
+            return;
+        }
+        let pointer = laid.as_ref().and_then(|r| r.hover.as_ref()).map(|h| h.along).filter(|along| *along > 0.0);
+        epoch.with_dependent(|_, readers| {
+            let lanes = list.lanes.iter().map(|(t, body)| (*t, body));
+            refine.look((ctx.cumulative_frame_nr(), axis, pointer, *refine_bytes), lanes, |lane, f| {
+                if let Some(layers) = readers.layers(lane) {
+                    f(EventLayers::Many(layers));
+                }
+            });
+        });
+        if refine.is_due() {
+            self.waker.wake();
+        }
     }
 
     /// Whether `r` asks for what was laid out last but for the items under the pointer, or beside it where none is, and

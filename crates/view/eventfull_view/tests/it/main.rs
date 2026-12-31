@@ -6,6 +6,7 @@ mod bars;
 mod bins;
 mod clips;
 mod clock_names;
+mod coarse;
 mod colour;
 mod commands;
 mod comments;

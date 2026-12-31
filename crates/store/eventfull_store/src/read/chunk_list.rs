@@ -25,6 +25,7 @@ use ww_tape::{BlockKind, ByteSource, IndexPage, ItemNum, PageRow, PieceInfo, Rea
 use ww_tape_summary::LEVEL_MAX;
 
 use super::known::{KnownDefinitions, PieceDefinitions};
+use super::together::Together;
 use super::{ChainReader, ChunkRef, Damage, Held, chunk_ref, series_summaries::keep_fullest, source_err};
 use crate::error::StoreError;
 use crate::kinds::is_chunk;
@@ -240,6 +241,15 @@ pub(crate) struct ChunkList {
     /// The pages as (the end of the items their row names, paged piece, page), greatest end first: where the last
     /// chunk is looked for ([ChainReader::last_chunk]), made on first ask
     ends: OnceLock<Vec<(u64, usize, usize)>>,
+}
+
+/// Which of a track's lists are asked for ([ChainReader::ask_lists]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lists {
+    /// Those of its summary blocks of every level
+    Summaries,
+    /// Those and the ones of its chunks
+    All,
 }
 
 /// Summary levels a track may have.
@@ -790,6 +800,7 @@ impl<P: PieceSources> ChainReader<P> {
             return Ok(f);
         }
         let mut chunks: Vec<ChunkRef> = self.chunks.get(&track).map(Held::to_vec).unwrap_or_default();
+        let _asked = self.ask_pages(list.pieces.iter().flat_map(|pp| pp.pages.iter().map(move |page| (pp, page))));
         for pp in &list.pieces {
             let src = self.sources.open(pp.source)?;
             for k in 0..pp.pages.len() {
@@ -827,6 +838,9 @@ impl<P: PieceSources> ChainReader<P> {
             return Ok(held);
         }
         let mut all: Vec<ChunkRef> = self.summaries.get(&(track.0, level)).map(Held::to_vec).unwrap_or_default();
+        let unread = list.pieces.iter().filter_map(|pp| Some((pp, pp.summaries.get(&level)?)));
+        let unread = unread.filter(|(_, lp)| lp.blocks.get().is_none());
+        let _asked = self.ask_pages(unread.flat_map(|(pp, lp)| lp.pages.iter().map(move |page| (pp, page))));
         for pp in &list.pieces {
             if let Some(lp) = pp.summaries.get(&level) {
                 all.extend(self.level_blocks(pp, lp)?);
@@ -846,6 +860,7 @@ impl<P: PieceSources> ChainReader<P> {
         if let Some(b) = lp.blocks.get() {
             return Ok(b);
         }
+        let _asked = self.ask_pages(lp.pages.iter().map(|page| (pp, page)));
         let src = self.sources.open(pp.source)?;
         let mut blocks = Vec::new();
         for page in &lp.pages {
@@ -863,9 +878,11 @@ impl<P: PieceSources> ChainReader<P> {
 
     /// The summary blocks of track `track` by level, each by first item, levels without blocks left out; a series
     /// track's paged ones listed per level on first ask ([Self::summary_refs]), all at once.
-    pub(super) fn summary_levels(&self, track: TrackId) -> Result<impl Iterator<Item = (u8, &Held<ChunkRef>)>, StoreError> {
+    pub(crate) fn summary_levels(&self, track: TrackId) -> Result<impl Iterator<Item = (u8, &Held<ChunkRef>)>, StoreError> {
         let list = self.paged.get(&track.0);
         if let Some(list) = list {
+            let is_listed = |l: u8| list.summaries.get(usize::from(l)).is_none_or(|s| s.get().is_some());
+            let _asked = (!(0..=LEVEL_MAX).all(is_listed)).then(|| self.ask_lists([track], Lists::Summaries));
             for l in 0..=LEVEL_MAX {
                 self.paged_summaries(track, list, l)?;
             }
@@ -874,6 +891,16 @@ impl<P: PieceSources> ChainReader<P> {
             .is_none()
             .then(|| self.summaries.range((track.0, 0)..=(track.0, u8::MAX)).map(|((_, l), v)| (*l, v)));
         Ok(list.into_iter().flat_map(ChunkList::listed_levels).chain(held.into_iter().flatten()))
+    }
+
+    /// Ask another PC at once for the index pages of `tracks` that list `which`.
+    pub(crate) fn ask_lists(&self, tracks: impl IntoIterator<Item = TrackId>, which: Lists) -> Together {
+        let pieces = tracks.into_iter().filter_map(|t| self.paged.get(&t.0)).flat_map(|list| &list.pieces);
+        self.ask_pages(pieces.flat_map(|pp| {
+            let chunks = pp.pages.iter().filter(move |_| which == Lists::All);
+            let unread = pp.summaries.values().filter(|lp| lp.blocks.get().is_none());
+            chunks.chain(unread.flat_map(|lp| &lp.pages)).map(move |page| (pp, page))
+        }))
     }
 
     /// The levels track `track` has summary blocks of, ascending: those held, and those a paged piece has pages of. No
@@ -903,6 +930,10 @@ impl<P: PieceSources> ChainReader<P> {
         let reaches = |first: u64, end: u64| first < items.end && end > items.start;
         let held = self.summaries.get(&(track.0, level)).into_iter().flat_map(|h| h.iter());
         let mut all: Vec<ChunkRef> = held.filter(|c| reaches(c.first_item, c.end_item())).copied().collect();
+        let unread = list.pieces.iter().filter_map(|pp| Some((pp, pp.summaries.get(&level)?)));
+        let unread = unread.filter(|(_, lp)| lp.blocks.get().is_none());
+        let unread = unread.flat_map(|(pp, lp)| lp.pages.iter().map(move |page| (pp, page)));
+        let _asked = self.ask_pages(unread.filter(|(_, p)| reaches(p.row.first_item.get(), p.row.end_item.get())));
         for pp in &list.pieces {
             let Some(lp) = pp.summaries.get(&level) else { continue };
             if let Some(blocks) = lp.blocks.get() {
@@ -1117,13 +1148,30 @@ impl<P: PieceSources> ChainReader<P> {
         chunks: &mut Vec<ChunkRef>,
     ) -> Result<(), StoreError> {
         chunks.extend(self.chunks.get(&track).into_iter().flat_map(|held| held.iter_in(0..held.len())).filter(|c| keep(c)));
+        let page_at = |n: usize, k: usize| {
+            let page = list.pieces.get(n).and_then(|pp| Some((pp, pp.pages.get(k)?)));
+            page.expect("the index names pages of the list")
+        };
+        if !self.may_be_away() {
+            return list.index(kind).each(query, |n, k| {
+                if holds((n, k), &page_at(n, k).1.row) {
+                    self.page_chunks_to(track, list, (n, k), &keep, chunks)?;
+                }
+                Ok(())
+            });
+        }
+        let mut pages = Vec::new();
         list.index(kind).each(query, |n, k| {
-            let row = &list.pieces.get(n).and_then(|p| p.pages.get(k)).expect("the index names pages of the list").row;
-            if holds((n, k), row) {
-                self.page_chunks_to(track, list, (n, k), &keep, chunks)?;
+            if holds((n, k), &page_at(n, k).1.row) {
+                pages.push((n, k));
             }
-            Ok(())
-        })
+            Ok::<(), StoreError>(())
+        })?;
+        let _asked = self.ask_pages(pages.iter().map(|(n, k)| page_at(*n, *k)));
+        for at in pages {
+            self.page_chunks_to(track, list, at, &keep, chunks)?;
+        }
+        Ok(())
     }
 
     /// The chunks of paged piece `n` of `list`, of track `track`, by first item, the first in file order of one first
@@ -1131,6 +1179,7 @@ impl<P: PieceSources> ChainReader<P> {
     pub(super) fn piece_chunks(&self, track: u64, list: &ChunkList, n: usize) -> Result<Vec<ChunkRef>, StoreError> {
         let pp = list.pieces.get(n).expect("n names a paged piece of the list");
         let mut chunks = Vec::new();
+        let _asked = self.ask_pages(pp.pages.iter().map(|page| (pp, page)));
         for k in 0..pp.pages.len() {
             chunks.extend(self.page_chunks(track, list, n, k)?);
         }

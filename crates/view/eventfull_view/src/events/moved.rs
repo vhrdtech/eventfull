@@ -33,6 +33,9 @@ impl EventLane {
                 *at += moved;
             }
         }
+        for c in &mut self.coarse {
+            by.stretch(&mut c.along);
+        }
         if let Some(at) = &mut self.truncated_at {
             by.point(at);
         }

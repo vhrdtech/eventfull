@@ -248,6 +248,7 @@ impl ProjectIndex {
     /// [Self::read_file] for a follow that starts now, with where it starts: the index of a file of this PC doesn't keep it.
     pub(crate) fn read_to_follow(file: &Arc<PieceFile>) -> Result<(Self, WalkStart), StoreError> {
         let _hold = file.hold();
+        let _asked = file.ask_ends(crate::sources::PROJECT_TAIL_LEN);
         let mut index = match Self::read_tail(file)? {
             Some(index) => index,
             None => Self::read_whole(file)?,

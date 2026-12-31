@@ -136,6 +136,21 @@ pub trait StoreFile: ByteSource<Error = FsError> + core::fmt::Debug + Send + Syn
         let _ = ranges;
         None
     }
+
+    /// Whether the bytes `range` are here, asking for none of them: a read of them meets no [NotHere]. Always, for a file
+    /// that is never away.
+    fn is_here(&self, range: Range<u64>) -> bool {
+        let _ = range;
+        true
+    }
+
+    /// Bring exactly the bytes `ranges` in the background, no byte around them: this thread reads just these next, places
+    /// an index named. All of them are asked for at once, so the reads that follow wait one way there and back together.
+    /// What is not brought once the answer is dropped is not wanted any more, unless the thread reads inside a [ReadView],
+    /// which wants it as it wants what its reads lack. None for a file that is never away.
+    fn bring_exact(&self, ranges: &[Range<u64>]) -> Option<Box<dyn Any + Send + Sync>> {
+        self.bring_soon(ranges)
+    }
 }
 
 impl StoreFile for FileSource {

@@ -169,6 +169,7 @@ impl<'a> SmallLane<'a> {
         self.name(ui, &response, &memory);
         let answer = SmallLaneAnswer {
             response,
+            coarse: !crate::lane::refine::coarse_of(&memory.body).is_empty(),
             pointer: memory.pointer.clone(),
             newest: memory.newest.clone(),
             extremes: memory.extremes.clone(),

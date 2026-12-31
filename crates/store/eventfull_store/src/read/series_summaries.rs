@@ -734,6 +734,7 @@ impl<P: PieceSources> ChainReader<P> {
                 }
             }
         }
+        let _asked = self.ask_blocks(&runs);
         let mut out = Prefetch::default();
         for run in runs.into_iter().filter(|run| run.len > 0) {
             let mut buf = Vec::new();
@@ -871,6 +872,7 @@ impl<P: PieceSources> ChainReader<P> {
             };
             let mut found = Vec::new();
             picks(refs, &gaps, &mut picked);
+            let _asked = self.ask_blocks(picked.iter().filter_map(|i| refs.get(*i)));
             for r in picked.iter().filter_map(|i| refs.get(*i)) {
                 let Err(d) = self.take_nodes(r, l, shift(l), &gaps, &mut buf, &node, &mut found)? else {
                     read.blocks += 1;

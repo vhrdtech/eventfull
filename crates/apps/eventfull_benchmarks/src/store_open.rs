@@ -271,7 +271,9 @@ pub fn file(path: &str) -> Result<(), Box<dyn std::error::Error>> {
                     bytes += f.block.block().bytes().len() as u64;
                 }
                 Ok(None) => break,
-                Err(_) => failed += 1,
+                // the block is handed out next; any other error comes again at every call
+                Err(ww_tape_fs::follow::FollowError::Definitions { .. }) => failed += 1,
+                Err(e) => return Err(e.into()),
             }
         }
         println!(
