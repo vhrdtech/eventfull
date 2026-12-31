@@ -25,6 +25,8 @@ mod windows;
 pub use control::{Control, Now};
 pub use engine::{Engine, EngineError, HELD_MAX, Step};
 pub use eventfull_look::{LookOwned as Look, Severity};
+/// What a module says about itself.
+pub use eventfull_module_api as module_api;
 pub use eventfull_module_kit::{Group, Item, ItemType, Refused, When, items};
 pub use eventfull_pipeline_api::{PipelineErrorOwned as Error, Spot};
 pub use info::{Info, iq, samples_of};

@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use eventfull_module_api::{GroupValueOwned, NeedsOwned, PermissionKindOwned, ShapeOwned};
+use eventfull_module_api::{EntryOwned, GroupValueOwned, NeedsOwned, PermissionKindOwned, ShapeOwned};
 use eventfull_module_kit::{About, Describes, Group, Refused, read};
 use eventfull_pipeline_api::{CONTRACT, PipelineInfoOwned, PipelinesOwned, PlanOwned, RequestOwned};
 use eventfull_table_api::sentence;
@@ -125,6 +125,13 @@ impl Module {
     #[must_use]
     pub fn needs(mut self, needs: NeedsOwned) -> Self {
         self.about = self.about.needs(needs);
+        self
+    }
+
+    /// The module with `entry` in the menus of the app. Its id must be unique in the module.
+    #[must_use]
+    pub fn entry(mut self, entry: EntryOwned) -> Self {
+        self.about = self.about.entry(entry);
         self
     }
 

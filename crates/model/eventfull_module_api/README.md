@@ -3,7 +3,7 @@
 What a module says about itself, as wire_weaver types. A module is a separate program that serves a contract to an app:
 an export format, a decoder, a machine.
 
-- `Shape`: the module's id, label, version and licence, the contracts it serves, its settings groups, its needs.
+- `Shape`: the module's id, label, version and licence, the contracts it serves, its settings groups, its needs, its menu entries.
 - `Shape::read` reads a shape from bytes nobody vouches for and checks every length, count, id and text.
 - `ModuleApi` is the trait a contract mounts in its API root, so that a started module gives its shape again.
 - `Contract` holds what differs per contract and never crosses the wire: time limits, the safe stop, devices.

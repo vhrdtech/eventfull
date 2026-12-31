@@ -2,6 +2,7 @@
 
 mod confine;
 mod end;
+mod entries;
 mod feed;
 mod feed_hostile;
 mod feed_lies;

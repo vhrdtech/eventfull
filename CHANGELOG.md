@@ -12,6 +12,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Shape::entries`: a module names menu entries for lanes, selections, tables and devices in its shape file (MOD-29).
+- `menu_entries` in `eventfull_module_host` lists them, each with its known places or why it is off (MOD-29).
+- `Module::entry` in every author's kit adds a menu entry; the guide to modules explains them (MOD-29).
+
+### Changed
+
+- `ShapeOwned` has the field `entries`: a caller that builds one by hand adds it (MOD-29).
+
 ## [0.133.0] - 2026-12-31
 
 ### Added

@@ -1,7 +1,7 @@
 //! Charts served as the contract.
 
 use eventfull_chart_api::{AnswerOwned, CONTRACT, ChartModule, ChartsOwned, RequestOwned};
-use eventfull_module_api::{NeedsOwned, PermissionKindOwned, ShapeOwned};
+use eventfull_module_api::{EntryOwned, NeedsOwned, PermissionKindOwned, ShapeOwned};
 use eventfull_module_kit::{About, Answer, Describes, Group, Jobs, Level, Result};
 use eventfull_table_api::{BlockOwned, JobErrorOwned, JobId};
 use wire_weaver::CallContext;
@@ -47,6 +47,13 @@ impl Module {
     #[must_use]
     pub fn needs(mut self, needs: NeedsOwned) -> Self {
         self.about = self.about.needs(needs);
+        self
+    }
+
+    /// The module with `entry` in the menus of the app. Its id must be unique in the module.
+    #[must_use]
+    pub fn entry(mut self, entry: EntryOwned) -> Self {
+        self.about = self.about.entry(entry);
         self
     }
 

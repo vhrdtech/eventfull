@@ -52,6 +52,7 @@ fn shape() -> ShapeOwned {
                 device("ADALM-Pluto radio"),
             ],
         },
+        entries: vec![],
     }
 }
 

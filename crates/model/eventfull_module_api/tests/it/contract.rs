@@ -73,6 +73,7 @@ fn a_contract_says_which_shapes_no_host_starts() {
         }],
         groups: vec![],
         needs: NeedsOwned::default(),
+        entries: vec![],
     };
     let changed = |change: fn(&mut ShapeOwned)| {
         let mut shape = good.clone();

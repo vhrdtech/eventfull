@@ -148,6 +148,7 @@ mod tests {
                 serves: vec![],
                 groups: vec![],
                 needs: NeedsOwned::default(),
+                entries: vec![],
             });
             let cx = CallContext::local();
             assert!(module.grants().is_empty(), "before the host said it");
