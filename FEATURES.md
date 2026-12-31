@@ -797,6 +797,15 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/store.rs`, `follow.rs` (refresh).
   - Tested: `store::tests::a_followed_state_shows_only_runs_the_store_holds`;
     `compact::a_follower_in_another_process_follows_a_compact` (CORE-144).
+- ✅ **CORE-281 replaced-while-read**
+  - A project file or stream file replaced while a follower or a `Measure` reads it (a compact) is read anew from the new
+    file, in the same call at most `ANEW_MAX` times. A refresh always ends: an error that comes again without the walk
+    having moved ends it.
+  - No block is taken before its path is seen to name still the file that the follow began with.
+  - After a read that failed (a drive pulled out for a moment) the next refresh reads anew: ww_tape_fs drops a block held
+    back that it can't read again. Bytes that may still come (`WouldBlock`, `TimedOut`, `NotConnected`) are read on.
+  - Where: `eventfull_store/src/walk.rs` (`ChainWalk`), `follow.rs`, `measure.rs`, `store.rs` (`let_replaced_go`).
+  - Tested: `tests/it/swapped.rs` (the file replaced at every ask of a read, every ask failing once), `walk.rs`.
 - ✅ **CORE-146 refresh-growth**
   - What a store open to read keeps stays flat as a writer appends runs; the process keeps only the newest file index.
   - Where: `eventfull_store/src/read/project_index/`, `follow.rs`.

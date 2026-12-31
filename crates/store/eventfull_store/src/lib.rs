@@ -84,6 +84,7 @@ pub mod timeline_series;
 mod undo_by;
 mod unsaved;
 pub mod verdicts;
+mod walk;
 pub mod write;
 
 pub use apart::{Apart, LaneTrack};

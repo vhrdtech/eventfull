@@ -1245,12 +1245,13 @@ impl ProjectInner {
     /// The project file read as an open to write reads it, nothing written: what it passes over is
     /// [ProjectFile::lost] from now on. Whether that changed, and the model the read made when anything is lost.
     /// The entries are taken from `held`, the project file and its index, when it is given: read just now. The model is
-    /// given too when it is `wanted`.
+    /// given too when it is `wanted`. Nothing is taken unless `stands` says after the read that `path` names the file it did.
     pub(crate) fn read_lost(
         &self,
         path: &Path,
         held: Option<(&PieceFiles, &Arc<ProjectIndex>)>,
         wanted: bool,
+        stands: impl FnOnce() -> Result<bool, StoreError>,
     ) -> Result<(bool, Option<ProjectModel>), StoreError> {
         // a project the entries name and that isn't found is the walk's to say
         let resolver = self.resolver.as_deref();
@@ -1270,6 +1271,9 @@ impl ProjectInner {
             }
             None => read_entries(path, None, resolver, ReadFor::State, &self.open_files())?,
         };
+        if !stands()? {
+            return Ok((false, None));
+        }
         let (model, lost) = read.map_or((None, EntriesLost::default()), |(r, _)| (Some(r.model), r.lost));
         let any = wanted || !lost.is_empty();
         let mut held = self.lost.held("no panic holds what the read passed over");
