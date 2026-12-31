@@ -341,7 +341,8 @@ impl ChangesBuf {
     /// Of a signal of at most 64 wires, none of them above level 1. A change at the tick of the last one held is written over
     /// it where that is change `begun` or later. Gives the last word.
     pub(crate) fn extend_turned(&mut self, begun: usize, turns: &[Turn], mut word: u64) -> u64 {
-        debug_assert!(self.is_clean() && self.words == 1, "a change is one word");
+        debug_assert!(self.is_clean(), "only the plane `value` is used");
+        debug_assert_eq!(self.words, 1, "a change is one word");
         let held = self.len();
         let mut before = self.last_tick().filter(|_| held > begun);
         self.ticks.resize(held + turns.len(), 0);

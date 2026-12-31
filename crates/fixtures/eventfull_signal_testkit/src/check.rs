@@ -161,7 +161,8 @@ fn check_columns(signal: &dyn SignalRead, model: &Model, bounds: &[Tick]) {
         let context = InColumn(i, bounds);
         if from >= model.known_to() {
             assert_eq!(*column, Column::default(), "{context}: not known yet");
-            assert!(out.first(i).is_none() && out.last(i).is_none(), "{context}: no levels");
+            assert!(out.first(i).is_none(), "{context}: no first level");
+            assert!(out.last(i).is_none(), "{context}: no last level");
             continue;
         }
         let is_gap = (from - 1..to).any(|t| !model.is_known(t));

@@ -1,4 +1,4 @@
-//! Changes read through a joined signal (CORE-274), against a budget of [BUDGET_NS] each.
+//! Changes read through a joined signal (CORE-274), against a budget of [BUDGET] each.
 //!
 //! Eight signals of one wire each are joined and all their changes read once: 100 million in the default size
 //! (`CHANGES=` sets it). They are held in memory as changes, or as series of bits in a project file. In the case
@@ -15,7 +15,7 @@ use eventfull_signal::{Alphabet, Levels, MemorySignal, Repeats, SignalInfo, Sign
 use eventfull_signal_store::RunSignals;
 use eventfull_store::{CloseAs, RunOptions, SeriesChain, Store, StoreOptions};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan, Ticks};
-use exact_units::{Count, Magnitude};
+use exact_units::{Count, Magnitude, Nanos};
 use ww_tape::{Element, ElementDesc, SampleShape, TrackNum};
 
 use crate::allocs;
@@ -24,7 +24,7 @@ use crate::series_ingest::{def, record};
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
 /// The most a change may cost.
-const BUDGET_NS: f64 = 25.0;
+const BUDGET: Nanos<u32> = Nanos::new(25);
 /// Signals joined.
 const PARTS: usize = 8;
 /// Samples written at once.
@@ -58,15 +58,14 @@ impl Case {
         }
     }
 
-    fn start(self, part: usize) -> i64 {
-        match self {
-            Self::Apart => part as i64,
+    /// The tick of sample `i` of part `part`: a tick between samples for each part, so those of [Self::Apart] take turns.
+    fn tick(self, part: usize, i: usize) -> Res<Tick> {
+        let first = match self {
+            Self::Apart => part,
             Self::Together => 0,
-        }
+        };
+        Ok(Tick(i64::try_from(first + i * PARTS)?))
     }
-
-    /// Ticks between samples: those of [def], so the parts of [Self::Apart] take turns.
-    const PERIOD: i64 = PARTS as i64;
 }
 
 fn in_memory(case: Case, samples: usize) -> Res<Vec<Arc<dyn SignalRead>>> {
@@ -80,17 +79,17 @@ fn in_memory(case: Case, samples: usize) -> Res<Vec<Arc<dyn SignalRead>>> {
             };
             let mut signal = MemorySignal::new(info)?;
             let mut bits = Bits(part as u64 + 1);
-            let at = |i: usize| Tick(case.start(part) + i as i64 * Case::PERIOD);
+            let at = |i| case.tick(part, i);
             let mut level = bits.next();
-            signal.start(at(0), Levels::of_bits(&[u64::from(level)]))?;
+            signal.start(at(0)?, Levels::of_bits(&[u64::from(level)]))?;
             for i in 1..samples {
                 let next = bits.next();
                 if next != level {
                     level = next;
-                    signal.change(at(i), Levels::of_bits(&[u64::from(level)]))?;
+                    signal.change(at(i)?, Levels::of_bits(&[u64::from(level)]))?;
                 }
             }
-            signal.end(Tick(at(samples - 1).0 + 1))?;
+            signal.end(Tick(at(samples - 1)?.0 + 1))?;
             Ok(Arc::new(signal) as Arc<dyn SignalRead>)
         })
         .collect()
@@ -99,7 +98,7 @@ fn in_memory(case: Case, samples: usize) -> Res<Vec<Arc<dyn SignalRead>>> {
 /// Writes a run of series of bits, `fill` giving the samples of each, and opens them as signals.
 fn in_store(
     (store, seed): (&Store, u64),
-    starts: &[i64],
+    starts: &[Tick],
     samples: usize,
     fill: impl Fn(usize) -> Box<dyn FnMut() -> bool>,
 ) -> Res<Vec<Arc<dyn SignalRead>>> {
@@ -112,7 +111,7 @@ fn in_store(
         track.number = TrackNum::new(part as u32 + 1);
         track.key = ww_tape::TrackKey(part as u64 + 1);
         track.clock = ww_tape::ClockNum::new(clock);
-        let mut series = run.add_series_track(&track, Tick(*start), None, SeriesChain::Own)?;
+        let mut series = run.add_series_track(&track, *start, None, SeriesChain::Own)?;
         let mut next = fill(part);
         let mut left = samples;
         while left > 0 {
@@ -177,14 +176,17 @@ fn line(name: &str, parts: &[Arc<dyn SignalRead>]) -> Res<bool> {
     println!(
         "{name:>16}: {changes:>11} changes, {each:>5.1} ns and {allocated:.6} allocations each, {told:>11} joined; alone {alone:>5.1} ns"
     );
-    Ok(each > BUDGET_NS)
+    Ok(each > f64::from(BUDGET.get()))
 }
 
 pub(crate) fn run(scratch: &str) -> Res<()> {
     let changes: usize = std::env::var("CHANGES").ok().and_then(|n| n.parse().ok()).unwrap_or(100_000_000);
     // half the samples of a part change
     let samples = (changes / PARTS * 2).max(2);
-    println!("== {PARTS} signals of one wire joined, about {changes} changes of theirs, at most {BUDGET_NS} ns each");
+    println!(
+        "== {PARTS} signals of one wire joined, about {changes} changes of theirs, at most {} ns each",
+        BUDGET.get()
+    );
     let dir = tempfile::tempdir_in(scratch)?;
     let store = Store::open(&dir.path().join("p.wwt"), StoreOptions::deterministic())?;
     let mut over = 0;
@@ -192,7 +194,7 @@ pub(crate) fn run(scratch: &str) -> Res<()> {
         let parts = in_memory(case, samples)?;
         over += usize::from(line(&format!("memory, {}", case.name()), &parts)?);
         drop(parts);
-        let starts: Vec<i64> = (0..PARTS).map(|p| case.start(p)).collect();
+        let starts = (0..PARTS).map(|p| case.tick(p, 0)).collect::<Res<Vec<Tick>>>()?;
         let random = |part: usize| -> Box<dyn FnMut() -> bool> {
             let mut bits = Bits(part as u64 + 1);
             Box::new(move || bits.next())
@@ -200,7 +202,7 @@ pub(crate) fn run(scratch: &str) -> Res<()> {
         let parts = in_store((&store, seed), &starts, samples, random)?;
         over += usize::from(line(&format!("series, {}", case.name()), &parts)?);
     }
-    let quiet = in_store((&store, 3), &[0], changes, |_| Box::new(|| false))?;
+    let quiet = in_store((&store, 3), &[Tick(0)], changes, |_| Box::new(|| false))?;
     let each = read(&*quiet[0])?.1 / changes as f64;
     println!("{:>16}: {changes:>11} samples without a change, {each:.4} ns each", "series, quiet");
     if over > 0 {
