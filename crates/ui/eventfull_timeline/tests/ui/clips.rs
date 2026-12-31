@@ -294,9 +294,10 @@ fn a_drag_moves_both_halves_and_delete_removes_both() {
 
 /// The colours of the outlines of the clip that lies at `rect`: its own frame, then the selection's.
 fn outlines(h: &Harness<'_, State>, rect: Rect) -> Vec<Color32> {
-    let around = |r: Rect| (r.left() - rect.left()).abs() < 3.0 && (r.right() - rect.right()).abs() < 3.0;
+    let near = |a: Pos2, b: Pos2| (a - b).abs().max_elem() < 3.0;
+    let around = |r: Rect| near(r.min, rect.min) && near(r.max, rect.max);
     let shapes = h.output().shapes.iter().filter_map(|s| match &s.shape {
-        egui::Shape::Rect(r) if r.stroke.width > 0.0 && around(r.rect) && r.rect.intersects(rect) => Some(r.stroke.color),
+        egui::Shape::Rect(r) if r.stroke.width > 0.0 && around(r.rect) => Some(r.stroke.color),
         _ => None,
     });
     shapes.collect()
@@ -311,11 +312,18 @@ fn a_clip_has_its_tracks_colour_and_the_accent_only_when_selected() {
     let theme = Theme::of(eventfull_timeline::theme::Mode::Light);
     let own = LaneColour::Custom { rgb: 0x0060_7080 };
     h.state_mut().layout.lane_mut(v1).colour = Some(own);
+    // a clip just placed is selected
+    let timeline = h.state_mut().timeline.as_mut().expect("shown");
+    timeline.editor_mut().expect("editing").select(None);
     settle(&mut h);
     let rect = clip_rect(&h, v1).expect("on screen");
     let sound = clip_rect(&h, a1).expect("on screen");
     assert_eq!(outlines(&h, rect), [theme.colors.lane(own)], "the track's colour alone");
-    assert!(!outlines(&h, sound).contains(&theme.colors.accent), "the other track's clip is not selected either");
+    let of_sound = outlines(&h, sound);
+    assert!(
+        of_sound.len() == 1 && !of_sound.contains(&theme.colors.accent),
+        "one frame, not the accent: {of_sound:?}"
+    );
 
     click(&mut h, rect.center());
     assert_eq!(outlines(&h, rect), [theme.colors.lane(own), theme.colors.accent], "outlined once selected");
