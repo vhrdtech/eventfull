@@ -3,7 +3,7 @@
 use std::sync::OnceLock;
 
 use eventfull_module_api::{
-    Contract, GrantedOwned, Module, NeedsOwned, PermissionKindOwned, ReportOwned, ServedOwned, SettingsGroupOwned, ShapeOwned,
+    Contract, EntryOwned, GrantedOwned, Module, NeedsOwned, PermissionKindOwned, ReportOwned, ServedOwned, SettingsGroupOwned, ShapeOwned,
 };
 use shrink_wrap::Error as WireError;
 use shrink_wrap::prelude::*;
@@ -36,6 +36,7 @@ impl About {
                 serves: Vec::new(),
                 groups: Vec::new(),
                 needs: NeedsOwned::default(),
+                entries: Vec::new(),
             },
             groups: Vec::new(),
             granted: OnceLock::new(),
@@ -53,6 +54,13 @@ impl About {
     #[must_use]
     pub fn needs(mut self, needs: NeedsOwned) -> Self {
         self.shape.needs = needs;
+        self
+    }
+
+    /// With `entry` in the menus of the app. Its id must be unique in the module.
+    #[must_use]
+    pub fn entry(mut self, entry: EntryOwned) -> Self {
+        self.shape.entries.push(entry);
         self
     }
 

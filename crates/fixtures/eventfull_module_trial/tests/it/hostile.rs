@@ -1327,7 +1327,14 @@ fn assert_edited(seed: &str, edits: usize) {
 /// The last bytes of the honest module that are of its long calls alone, and up to 16 past the end.
 const LONG_BYTES: u16 = 64;
 /// What comes of the honest shape.
-const HONEST_SETTINGS: Settings = Settings { shape: true, models: 1, merged: 2, written: 6, edits: 0 };
+const HONEST_SETTINGS: Settings = Settings {
+    shape: true,
+    models: 1,
+    merged: 2,
+    entries: 4,
+    written: 6,
+    edits: 0,
+};
 /// What comes of the honest module.
 const HONEST_ANSWERS: Answers = Answers { linked: true, honest: true, answered: 8, right: 8, edits: 0 };
 

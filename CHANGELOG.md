@@ -21,6 +21,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Timeline::jump_to_match`, `find_match` and `filter_state`: the next match, or why there is none, and the count (TL-387).
 - Alt+`[` and Alt+`]`, `nav.previous_match` and `nav.next_match`, and buttons near a lane's ends step between matches (TL-387).
 - `SmallLane::filter` and `SmallLaneAnswer::filter`: a small lane behind a filter (TL-387).
+- `Shape::entries`: a module names menu entries for lanes, selections, tables and devices in its shape file (MOD-29).
+- `menu_entries` in `eventfull_module_host` lists them, each with its known places or why it is off (MOD-29).
+- `Module::entry` in every author's kit adds a menu entry; the guide to modules explains them (MOD-29).
 
 ### Changed
 
@@ -30,6 +33,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `Theme::filter`, `Colors::lane_alpha`, `Icon::ordinals` and `CommandError::NoMatch` are new; literals and matches add them (TL-387).
 - **Breaking:** `packets::paint_texts` takes the lane's shading as a third part, `None` without a filter (TL-387).
 - **Breaking:** `eventfull_filter::Error::Judge` is new; an exhaustive match adds it (TL-387).
+- `ShapeOwned` has the field `entries`: a caller that builds one by hand adds it (MOD-29).
 
 ## [0.133.0] - 2026-12-31
 

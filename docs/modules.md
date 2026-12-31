@@ -68,8 +68,10 @@ The source file starts with the names it uses, and with the limits of the step. 
 #![forbid(unsafe_code)]
 
 use eventfull_step_module::api::{
-    FindingsOwned, InputInfoOwned, OutputColumnOwned, OutputOwned, PlanOwned, Relation, RequestOwned, RoleNeeded, Rows, StepInfoOwned,
+    CONTRACT, FindingsOwned, InputInfoOwned, OutputColumnOwned, OutputOwned, PlanOwned, Relation, RequestOwned, RoleNeeded, Rows,
+    StepInfoOwned,
 };
+use eventfull_step_module::module_api::{EntryOwned, PlaceOwned, RunsOwned};
 use eventfull_step_module::tables::{CellsOwned, ColumnAt, ColumnOwned, NoteLevel, NoteOwned, Place, Role, name};
 use eventfull_step_module::{Desk, Group, Module, Result as StepResult, Step, Work, column, need, settings, share};
 use exact_units::units::Item;
@@ -139,6 +141,7 @@ pub fn module() -> Module {
     Module::new("org.example.smoothing", "Smoothing", "1.0.0", "MIT OR Apache-2.0")
         .step(RunningMean)
         .group::<MeanSettings>()
+        .entry(menu_entry())
 }
 
 struct RunningMean;
@@ -258,6 +261,50 @@ A step ends with its **findings**: bands, marks, single figures, limits, and not
 - For a fit by `eventfull_curve`, call `band_pairs(&fit, &places)` of the kit. `places` says where each band of the fit stands in `bands` of the findings.
 - For another fit, give the correlation of the areas and that of the heights, from -1 to 1. Name each pair once, the smaller place first.
 - Leave out a correlation you do not know. The app then knows that it is missing. A 0 says that the two errors have nothing to do with each other.
+
+## Offer it in the menus of the app
+
+The app lists every step by itself. A module can also name entries for the menus where a person looks for them. The shape file holds the entries, so the app shows them without starting the module.
+
+<!-- whole: crates/fixtures/eventfull_example_step/src/lib.rs -->
+```rust
+/// The entry in the menu of a table and in that of the modules.
+fn menu_entry() -> EntryOwned {
+    EntryOwned {
+        id: "smooth".to_owned(),
+        label: "Smooth with a running mean".to_owned(),
+        help: "Averages the rows around each row of a column, and keeps what it took away.".to_owned(),
+        places: vec![PlaceOwned::Table { columns: vec![] }, PlaceOwned::Modules],
+        group: 0,
+        runs: RunsOwned::Work {
+            contract: CONTRACT.id.to_owned(),
+            name: "running-mean".to_owned(),
+        },
+    }
+}
+```
+
+`places` says where the entry stands, in one place or in several:
+
+| Place | The entry stands in |
+|---|---|
+| `Modules` | the app's menu of modules |
+| `Lane { fits }` | the menu of a lane whose track fits |
+| `Selection { fits }` | the menu of what is selected in such a lane |
+| `Table { columns }` | the menu of a table that has all these columns, each with its name and unit |
+| `Device { api, wire }` | the menu of a device that serves this API, on the same wire line |
+
+An empty list fits everything. The entry above stands on every table, because the person picks the column later. A track fits by its kind, and then by the types of its items or by the elements of its samples. This is only a hint for the menu. The check of your step or pipeline still decides what it takes.
+
+`runs` says what happens when the person chooses the entry:
+
+- `Work` starts a step, a reader, an export, or a pipeline of this module. `name` is its id, and `contract` is a contract that the module serves.
+- `Host` asks the app for one of its own commands. The documentation of the app says which commands a module may name and what their arguments are. The app checks the arguments, and refuses a command that is not for modules.
+- `Panel` opens a panel of the module, and `Call` calls the module. No app has these two yet, so such an entry is listed as not available.
+
+A `Call` states an `effect`: it reads, edits, sends something out, or destroys something. This is your word, and the app cannot check it. So an app never allows anything because of it. It may only ask the person more often, for example before a call that destroys something.
+
+An older app leaves out a place it does not know, and keeps the entry in the other places. It turns the whole entry off, with the reason, if it knows none of the places or does not know what the entry runs. An entry has no icon, no shortcut, and no conditions of its own.
 
 ## Test it with the test kit
 
@@ -1682,7 +1729,7 @@ A module is code the person did not write, so the app confines its program as fa
 - It opens no file of the person. A reader gets bytes, a step or a chart gets rows, and a pipeline gets items and samples. Writing temporary files needs a permission.
 - It uses no network and listens for no connection, unless the person grants network access.
 - It draws nothing on the screen. It gives tables, notes, bands, marks, and tracks, and the app draws them.
-- It sends no pictures, fonts, colors, links, or commands. A click on a chart does one of the few things listed above.
+- It sends no pictures, fonts, colors, or links. A click on a chart does one of the few things listed above, and a menu entry can only name a command that the app offers to modules.
 - It starts no other program.
 
 Where a system cannot close the person's files to a program, the app starts the module only if the person accepts that for this module.
@@ -1711,6 +1758,10 @@ The app refuses a module that goes past a limit. The main ones are these.
 | Jobs of readers that read recordings at once in one module | 1 |
 | Steps, readers, charts, or pipelines in one module | 64 |
 | The text of `about` | 300 bytes |
+| Menu entries of one module | 32 |
+| Places of one menu entry | 8 |
+| The label and the help of a menu entry | 120 and 300 bytes |
+| The arguments of a command that a menu entry names | 4 KiB |
 | A name of a column, table, or condition | 255 bytes |
 | A sentence for the person | 1000 bytes |
 | A block of rows | 1 MiB, which the kit cuts for you |

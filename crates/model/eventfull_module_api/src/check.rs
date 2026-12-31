@@ -12,8 +12,8 @@ use crate::shape::{Served, SettingsGroup, Shape};
 
 impl<'i> Shape<'i> {
     /// The shape in `bytes`, checked: every entry decodes, lengths and counts are within the limits, ids have the form
-    /// of ids and are there once, and texts are safe to show. The bytes of descriptions, models and defaults are only
-    /// measured: who uses them checks them.
+    /// of ids and are there once, and texts are safe to show. The bytes of descriptions, models, defaults and
+    /// arguments are only measured: who uses them checks them. A menu entry of a newer kind is taken as it is.
     pub fn read(bytes: &'i [u8]) -> Result<Self, ShapeError> {
         at_most(Part::Shape, bytes.len(), SHAPE_MAX)?;
         let shape = Shape::from_ww_bytes(bytes)?;
@@ -45,7 +45,8 @@ impl<'i> Shape<'i> {
             group.check()?;
             once(Part::GroupId, self.groups.iter().take(n).map(|g| Ok(g?.id)), group.id)?;
         }
-        self.needs.check()
+        self.needs.check()?;
+        self.check_entries()
     }
 }
 
@@ -118,12 +119,13 @@ pub fn is_own_group(module: &str, group: &str) -> bool {
     group.strip_prefix(module).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
-fn is_label(part: &str) -> bool {
+/// Whether `part` is one part of an id: lower-case letters, digits, `-` and `_` with a letter first.
+pub(crate) fn is_label(part: &str) -> bool {
     part.starts_with(|c: char| c.is_ascii_lowercase())
         && part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
 }
 
-fn at_most(part: Part, len: usize, max: usize) -> Result<(), ShapeError> {
+pub(crate) fn at_most(part: Part, len: usize, max: usize) -> Result<(), ShapeError> {
     if len > max {
         Err(ShapeError::TooLong { part, len, max })
     } else {
@@ -136,7 +138,7 @@ fn id(part: Part, id: &str) -> Result<(), ShapeError> {
     if is_id(id) { Ok(()) } else { Err(ShapeError::Id(part)) }
 }
 
-fn text(part: Part, text: &str, max: usize) -> Result<(), ShapeError> {
+pub(crate) fn text(part: Part, text: &str, max: usize) -> Result<(), ShapeError> {
     at_most(part, text.len(), max)?;
     if text.trim().is_empty() {
         return Err(ShapeError::Empty(part));
@@ -148,7 +150,7 @@ fn text(part: Part, text: &str, max: usize) -> Result<(), ShapeError> {
     }
 }
 
-fn once<'a>(part: Part, mut before: impl Iterator<Item = Result<&'a str, ShapeError>>, id: &str) -> Result<(), ShapeError> {
+pub(crate) fn once<'a>(part: Part, mut before: impl Iterator<Item = Result<&'a str, ShapeError>>, id: &str) -> Result<(), ShapeError> {
     match before.find(|earlier| earlier.as_ref().map_or(true, |e| *e == id)) {
         Some(Err(cause)) => Err(cause),
         Some(Ok(_)) => Err(ShapeError::Twice(part)),

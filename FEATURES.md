@@ -6456,6 +6456,17 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - Where: `eventfull_module/src/run.rs` (`serve_over`), `eventfull_table_program/src/lib.rs`, `eventfull_module_host/src/own.rs`, `eventfull_module_client/src/program.rs`, `eventfull_table_client/src/reader.rs`.
   - Tested: `eventfull_table_client/tests/it/` (silence, a long first message, an end at the start, a dropped start),
     `eventfull_table_trial/tests/it/own.rs` (real processes), `takes/own.rs` (recordings equal to those of a started module, also served over streams in one process).
+- 🚧 **MOD-29 module-menu**
+  - `Shape::entries`: a module names entries for the app's menus in its shape file: id, label, help, places, group, what it runs.
+  - Places: the menu of modules, a lane or a selection by kind of track, a table by its columns, a device by its API.
+  - Runs a work of a contract it serves, or a command of the app with at most 4 KiB of arguments, which the app checks.
+  - Read as untrusted: 32 entries, 8 places each, ids once, texts as every other text of a shape. An older shape has none.
+  - `menu_entries` leaves out places of a newer kind; an entry with no place left, or that runs a newer kind, is off with its reason.
+  - `Effect` of a call is the module's own word: a host never permits anything because of it. An unknown one counts as destructive.
+  - Every kit has `Module::entry`; the example step has one, and the guide explains them.
+  - Open: `Runs::Panel` and `Runs::Call` are read and reported as not available yet; `ModuleApi` has no call for the second.
+  - Where: `eventfull_module_api/src/{entry,check_entry}.rs`, `eventfull_module_host/src/entries.rs`; P2555#31dec-1756b.
+  - Tested: `eventfull_module_api/tests/it/entries.rs`, `eventfull_module_trial/tests/it/entries.rs`, the fuzz target `module-shape`.
 
 ## Block feed (`FEED`)
 

@@ -21,5 +21,6 @@ pub fn feed_shape() -> ShapeOwned {
         }],
         groups: vec![],
         needs: NeedsOwned::default(),
+        entries: vec![],
     }
 }
