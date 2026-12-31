@@ -33,6 +33,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `StoreFile::bring_exact` asks for named ranges in one request; `StoreFile::is_here` says whether bytes are here (CORE-247).
 - `EventReads::lacking_times` and `bring_times`: the item times that are still on another PC, and a request for them (CORE-247).
 - `EventReads::bounds`, `segments_by_leaf` and `may_be_away`: reads that settle for summaries of 2048 items (CORE-247).
+- Dense event lanes of another PC draw first from summaries, marked `coarse`, then become exact by themselves (TL-378).
+- `TimelineOptions::refine_bytes` limits what a view fetches for that, 4 MiB by default; `LaneReader::set_refine_bytes` too (TL-378).
+- `EventLane::coarse`, `Timeline::lane_coarse`, `Timeline::refining` and `SmallLaneAnswer::coarse` say what is not exact yet (TL-378).
 
 ### Changed
 

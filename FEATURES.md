@@ -4619,17 +4619,24 @@ checked against the code on 3 Dec 2026.
     come. `SeriesLane::range_waits` and `IconLane::range_waits` say why, and `Timeline::settled` is false.
   - The range goes on where it was when bytes come. A failed read keeps what its call read before.
   - An info window reads the whole range on its own thread. Where: `eventfull_view/src/series/range.rs`.
-- 🚧 **TL-378 lanes-over-another-pc**
+- ✅ **TL-378 lanes-over-another-pc**
   - No read of a frame waits for another PC: lanes, cards, the overview, the ruler, search marks and jumps read inside a `ReadView`.
   - A lane whose bytes are away draws what it has, moved with the view. A quiet band says `loading` over each stretch it lacks.
   - A new layout takes the lane's place once it is whole. The stretches beside the old one are laid out alone where they are here.
   - `the other PC is not reached` stands there while the link is down. What was read stays, and neither answer is kept as a fault.
   - Bytes that come ask for one frame; waiting asks for none. After a jump or a zoom, what is on screen is fetched first.
   - Bins built on the thread pool read inside their lane's view. Over files of this PC nothing changes.
+  - The first picture of dense events comes from the summaries: a block of 2048 items up to 32 points wide is drawn evenly
+    over its length while its times are not here. It is coarse: a quiet wash and the word `coarse` lie over it, an error
+    mark spans all of it, and `EventLane::coarse`, `Timeline::lane_coarse` and `SmallLaneAnswer::coarse` name it.
+  - Jumps, snaps, the card and exports read the exact chunk, never a place inside a coarse block.
+  - Once the view stands still its coarse blocks become exact by themselves, up to `TimelineOptions::refine_bytes` a view
+    (4 MiB; 0 for none): errors first, then unknown flags, warnings, and the nearest to the pointer.
+  - A pan or zoom drops what was asked for that. What the budget does not reach stays coarse and marked;
+    `Timeline::refining` is true while times are on their way. A view that follows a live run is not refined.
   - A small lane (TL-377) keeps its values and says the same; before its first value the words stand in place of its graph.
-  - Missing: the first compile and test run.
-  - Where: `eventfull_timeline/src/widget/list/away.rs`, `src/away.rs`, `src/lane/reader.rs`; `eventfull_view/src/away.rs`, `axis_move.rs`.
-  - Tested: kittests `eventfull_timeline/tests/ui/remote.rs`, over another PC in memory.
+  - Where: `eventfull_timeline/src/widget/list/away.rs`, `src/away.rs`, `src/lane/reader.rs`, `src/lane/refine.rs`; `eventfull_view/src/away.rs`, `axis_move.rs`.
+  - Tested: kittests `eventfull_timeline/tests/ui/remote.rs`, over another PC in memory; `eventfull_view/tests/it/coarse.rs`.
 - 🚧 **TL-377 small-lane**
   - One lane as a widget outside the timeline, for a panel (`SmallLane`): a measured value over time, drawn as the timeline draws it.
   - It starts at zero; fitted to the values and fixed bounds are the other scales. The last stretch up to now, or from tick to tick.
