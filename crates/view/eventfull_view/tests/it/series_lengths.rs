@@ -25,12 +25,17 @@ const FANOUT: usize = 16;
 enum Kind {
     One,
     Three,
+    Eight,
     Bits,
 }
 
 impl Kind {
     fn channels(self) -> usize {
-        if self == Self::Three { 3 } else { 1 }
+        match self {
+            Self::Three => 3,
+            Self::Eight => 8,
+            Self::One | Self::Bits => 1,
+        }
     }
 }
 
@@ -135,7 +140,7 @@ impl Run {
 /// are in a block of level 0 or not yet, in the project file and in a stream file: while the run is written and after its close, before its piece ends.
 #[test]
 fn a_run_of_any_length_draws_as_far_as_with_small_blocks() {
-    let runs = [Kind::One, Kind::Three, Kind::Bits]
+    let runs = [Kind::One, Kind::Three, Kind::Eight, Kind::Bits]
         .into_iter()
         .flat_map(|kind| [SeriesChain::Shared, SeriesChain::Own].map(|chain| (kind, chain)))
         .flat_map(|(kind, chain)| [false, true].map(|closed| (kind, chain, closed)));
