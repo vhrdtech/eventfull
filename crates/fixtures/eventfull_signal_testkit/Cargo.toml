@@ -1,0 +1,19 @@
+[package]
+name = "eventfull_signal_testkit"
+description = "What signals of eventfull are tested with: a naive model of a signal, the promises of SignalRead as tests, a comparison of every answer over random signals"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_signal = { workspace = true }
+eventfull_time = { workspace = true }
+exact_units = { workspace = true }
+
+[lints]
+workspace = true

@@ -1989,6 +1989,18 @@ checked against the code on 3 Dec 2026.
     sector that takes both lets the project be read, all of it, but an open to write is refused (`GoodBlockAfterCut`).
   - Cause: ww_tape's resume goes on behind a lost close only where its tail reads. The fix belongs there.
   - Tested: `eventfull_store/tests/it/lost_sector.rs` (`a_project_whose_older_end_is_lost_opens_to_write`, ignored).
+- 🚧 **CORE-274 signal-read**
+  - One interface to read digital signals of 1 to 65535 wires, `SignalRead`: level changes in batches of columns, the level at
+    a tick, the next and the last change, columns for drawing. Levels of 2, 4 or 9 kinds; the clean case is one bit a wire.
+  - A gap is a step of its own. The level behind it is stated anew and is no change, so no edge is told that a gap may hide.
+  - `pick` takes wires of a signal, `joined` and `joined_mapped` put signals together, on one clock or through two-way clock
+    maps. `MemorySignal` holds a signal in memory.
+  - An implementer tells plain facts in time order (`Facts`); `Steps` settles ticks, joins gaps and cuts batches for all of them.
+  - Open: a bool series of the store read through it.
+  - Where: `eventfull_signal`; the promises as tests for any implementer: `eventfull_signal_testkit` (`signal_promises!`).
+  - Tested: `eventfull_signal_testkit/tests/it/`, each answer against a naive model over random signals, joins and maps.
+- 📋 **CORE-275 signal-over-layers**
+  - A signal over what the timeline shows of a track, its layers merged, beside the signal of one run (CORE-274).
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

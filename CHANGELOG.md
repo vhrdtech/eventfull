@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_signal`: digital signals read as level changes with gaps, wires picked, signals joined over clocks (CORE-274).
+
 ## [0.133.0] - 2026-12-31
 
 ### Added

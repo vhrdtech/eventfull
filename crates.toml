@@ -102,6 +102,9 @@ eventfull_show_api = { layer = "model", no_std = true, wasm = true, desc = "The 
     "eventfull_look",
     "eventfull_module_api",
 ] }
+eventfull_signal = { layer = "model", no_std = true, wasm = true, desc = "Digital signals for eventfull: levels, changes in batches, gaps, and the interface every reader of logic goes through, with wires picked and signals joined", deps = [
+    "eventfull_time",
+] }
 eventfull_sound = { layer = "model", no_std = true, wasm = true, desc = "Sound for eventfull: interleaved sound buffers, their shape, audio stream info and the SoundRead contract", deps = [
     "eventfull_time",
 ] }
@@ -686,6 +689,10 @@ eventfull_pipeline_trial = { layer = "fixtures", desc = "Tests only: a pipeline 
     "eventfull_pipeline_testkit",
     "eventfull_program_testkit",
     "eventfull_store",
+    "eventfull_time",
+] }
+eventfull_signal_testkit = { layer = "fixtures", desc = "What signals of eventfull are tested with: a naive model of a signal, the promises of SignalRead as tests, a comparison of every answer over random signals", deps = [
+    "eventfull_signal",
     "eventfull_time",
 ] }
 eventfull_table_testkit = { layer = "fixtures", wasm = true, desc = "What step and reader modules of eventfull are tested with: made curves cut in every way, files cut short and damaged, runs stopped at every call", deps = [

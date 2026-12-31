@@ -3567,6 +3567,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_signal"
+version = "0.133.0"
+dependencies = [
+ "eventfull_time",
+ "exact_units",
+]
+
+[[package]]
+name = "eventfull_signal_testkit"
+version = "0.133.0"
+dependencies = [
+ "eventfull_signal",
+ "eventfull_time",
+ "exact_units",
+]
+
+[[package]]
 name = "eventfull_sound"
 version = "0.133.0"
 dependencies = [
