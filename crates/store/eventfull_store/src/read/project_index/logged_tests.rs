@@ -131,7 +131,8 @@ fn a_run_opened_from_the_index_says_what_its_blocks_say() {
     assert!(told > 20, "changed bytes are told: {told}");
 }
 
-/// A page of the index is read once for the readers of all runs; one that doesn't read is told by each of them.
+/// A page of the index is read once for the readers of all runs; one whose bytes don't read is never kept, so that each of
+/// them tells it, and its entries are those found without it.
 #[test]
 fn a_page_that_does_not_read_is_told_by_each_reader() {
     let dir = tempfile::tempdir().expect("scratch");
@@ -148,9 +149,15 @@ fn a_page_that_does_not_read_is_told_by_each_reader() {
     let again = index.pages.read(&bytes[..], &info, &page, crate::Marks::On).expect("kept");
     assert!(Arc::ptr_eq(&first, &again), "read once");
     let other = SharedPages::default();
-    for _ in 0..2 {
-        other.read(&bytes[..], &info, &page, crate::Marks::On).expect_err("damage is never kept");
-    }
+    let reads = [(), ()].map(|()| {
+        let found = other.read(&bytes[..], &info, &page, crate::Marks::On).expect("found without the page");
+        // a scan states no unit hash
+        let stated = |entries: &[IndexEntry]| entries.iter().map(|e| IndexEntry { unit: Default::default(), ..*e }).collect::<Vec<_>>();
+        assert_eq!(stated(&found), stated(&first));
+        assert!(!crate::read::shared_pages::is_sound(&bytes[..], &info, &page).expect("in memory"), "told");
+        found
+    });
+    assert!(!Arc::ptr_eq(&reads[0], &reads[1]), "damage is never kept");
 }
 
 /// An index kept of a gathered file counts the index of the whole file once a reader asked for it: the bound on the bytes

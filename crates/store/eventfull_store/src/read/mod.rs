@@ -798,7 +798,7 @@ impl<P: PieceSources> ChainReader<P> {
         };
         let ahead = |info: &PieceInfo, entries: &[IndexEntry]| {
             if let Some(file) = file {
-                file.read_ahead(opened_blocks(info, entries));
+                file.read_ahead(opened_blocks(info, entries, CopiesRead::First));
             }
         };
         find_pieces(&*src, i, entries, &ahead, (&mut self.known, &mut self.damage))
@@ -842,7 +842,7 @@ impl<P: PieceSources> ChainReader<P> {
             {
                 let state = |e: &&IndexEntry| e.track_id == ww_tape::index::STATE_TRACK_ID;
                 let listed = found.entries.iter().filter(|e| !state(e) || found.check.binary_search(&e.offset).is_ok());
-                file.read_ahead(opened_blocks(info, listed));
+                file.read_ahead(opened_blocks(info, listed, CopiesRead::First));
             }
             self.index_found(i, found, &mut added)?;
             drop(held);
@@ -2144,13 +2144,31 @@ pub(crate) type Ahead<'a> = &'a dyn Fn(&PieceInfo, &[IndexEntry]);
 /// Reads nothing ahead.
 pub(crate) fn not_ahead(_: &PieceInfo, _: &[IndexEntry]) {}
 
+/// The records of a definition said again and again that an open reads ahead.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum CopiesRead {
+    /// The first alone, all that a reader takes ([known])
+    First,
+    /// Each: ww_tape's follower and its resumed writer take the last ones
+    All,
+}
+
 /// Where the blocks an open reads of piece `info` lie in its source, by the piece's index entries `entries`: those of
-/// records, and of state records those holding a definition or a record the index doesn't name. Blocks of puts are not read.
-pub(crate) fn opened_blocks<'a>(info: &PieceInfo, entries: impl IntoIterator<Item = &'a IndexEntry>) -> Vec<Range<u64>> {
+/// records, and of state records those holding a definition or a record the index doesn't name, the copies of a definition as
+/// `copies` says. Blocks of puts are not read.
+pub(crate) fn opened_blocks<'a>(
+    info: &PieceInfo,
+    entries: impl IntoIterator<Item = &'a IndexEntry>,
+    copies: CopiesRead,
+) -> Vec<Range<u64>> {
     let mut out: Vec<Range<u64>> = Vec::new();
+    let mut said = BTreeMap::new();
     for e in entries {
-        let read = matches!(e.kind, BlockKind::Records | BlockKind::KeyedPuts)
-            && (e.track_id != ww_tape::index::STATE_TRACK_ID || e.state().is_none_or(|s| s.slot.is_definition()));
+        let is_state = e.track_id == ww_tape::index::STATE_TRACK_ID;
+        let mut first = |s: ww_tape::StateEntry| {
+            s.slot.is_definition() && (said.insert(s.slot, s.hash) != Some(s.hash) || matches!(copies, CopiesRead::All))
+        };
+        let read = matches!(e.kind, BlockKind::Records | BlockKind::KeyedPuts) && (!is_state || e.state().is_none_or(&mut first));
         let start = info.start.saturating_add(e.offset);
         // a block of state records has an entry per record
         if read && out.last().is_none_or(|b| b.start != start) {
@@ -2212,7 +2230,12 @@ where
         })
     };
     match found {
-        Ok(found) => Ok(Some(PieceFound::of(found))),
+        Ok(found) => {
+            if let Some(info) = t.pieces().get(piece) {
+                damage.extend(index_damage(source, info));
+            }
+            Ok(Some(PieceFound::of(found)))
+        }
         // the source failing is no fact of the piece: the read fails, and the next one reads it again
         Err(chunk_list::Found::Read(ww_tape::ReadError::Source(e))) => Err(source_err(e)),
         Err(chunk_list::Found::Definitions(e)) => Err(read_err(e)),
@@ -2233,6 +2256,15 @@ where
             }
         }
     }
+}
+
+/// What a piece `info` of source `source` whose blocks were found without its damaged index has lost: the bytes from that
+/// index to the piece's end, and those before it that were not looked at. Nothing for a piece whose index reads.
+fn index_damage(source: usize, info: &PieceInfo) -> Vec<Damage> {
+    let Some(loss) = info.index_loss() else { return Vec::new() };
+    let at = info.start.saturating_add(loss.index_at);
+    let gaps = loss.gaps.iter().map(|(from, len)| Damage::new(source, *from, *len));
+    gaps.chain([Damage::new(source, at, info.end.saturating_sub(at))]).collect()
 }
 
 /// The index of every block of `file`, where the newest piece doesn't tell of the log of `owner`'s run. None: `index` does.
@@ -2498,7 +2530,12 @@ where
     let mut damaged: BTreeSet<u64> = bad.iter().copied().collect();
     for page in found.pages.puts.iter().filter(|p| described.reads(p.key.state_track)) {
         let entries = match shared_pages::read_entries(src, info, page, Marks::On) {
-            Ok(entries) => entries,
+            Ok(entries) => {
+                if !shared_pages::is_sound(src, info, page).map_err(source_err)? {
+                    into.damage.push(chunk_list::page_bytes_damage(source, info, page));
+                }
+                entries
+            }
             Err(ww_tape::ReadError::Source(e)) => return Err(source_err(e)),
             Err(_) => {
                 into.damage.push(chunk_list::page_bytes_damage(source, info, page));

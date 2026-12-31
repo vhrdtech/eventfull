@@ -76,14 +76,6 @@ fn records(bytes: &[u8]) -> Vec<(Slot, Vec<u8>, Range<usize>)> {
     out
 }
 
-/// The definitions of two records and more that lie in one sector lost all the same: the first copy of a long one, a bundle, starts right
-/// after it, so the end of the one and the start of the other may share a sector (a file store's too).
-fn share(held: &[(Slot, Vec<u8>, Range<usize>)], sector: &Range<usize>) -> BTreeSet<Slot> {
-    let of = |slot: Slot| held.iter().filter(move |(s, ..)| *s == slot).map(|(.., at)| at);
-    let is_shared = |slot: &Slot| of(*slot).count() > 1 && of(*slot).all(|at| at.start < sector.end && sector.start < at.end);
-    held.iter().map(|(slot, ..)| *slot).filter(is_shared).collect()
-}
-
 /// The definitions that one sector lost costs a long piece of the closed file at `path`, by the place of the piece in it.
 fn lost_by_a_sector(path: &Path) -> BTreeMap<usize, BTreeSet<Slot>> {
     let file = std::fs::read(path).expect("the file");
@@ -104,8 +96,7 @@ fn lost_by_a_sector(path: &Path) -> BTreeMap<usize, BTreeSet<Slot>> {
             let mut hurt = file.clone();
             hurt[sector.clone()].fill(0);
             let left = definitions(&hurt[piece.clone()]);
-            let shared = share(&held, &sector);
-            let gone: BTreeSet<Slot> = whole.difference(&left).filter(|s| !shared.contains(s)).copied().collect();
+            let gone: BTreeSet<Slot> = whole.difference(&left).copied().collect();
             if !gone.is_empty() {
                 lost.entry(n).or_insert_with(BTreeSet::new).extend(gone);
             }
@@ -182,7 +173,7 @@ fn lost_after_compact(path: &Path, store: &Store, at_spill: impl FnOnce(&Store),
 }
 
 /// A compact of a spilled store joins its pieces into long ones that lose to a sector what those of a file store lose, right after it
-/// and written on: nothing, but where the writer went on in the copy. That sector ends what a reader sees of the piece.
+/// and written on: nothing.
 #[test]
 fn a_compact_of_a_spilled_store_loses_no_more_to_a_sector_than_a_file_store() {
     for (file, more) in [(0, 0..0), (0, 5..7), (600 << 10, 0..0), (600 << 10, 5..7)] {
@@ -192,8 +183,7 @@ fn a_compact_of_a_spilled_store_loses_no_more_to_a_sector_than_a_file_store() {
         project.cut.bytes = Bytes::new(file);
         let store = Store::open(&path, StoreOptions { project, ..StoreOptions::deterministic() }).expect("a file store");
         let twin = lost_after_compact(&path, &store, |s| s.cut().expect("cut"), more.clone());
-        let is_joined_on = file == 0 && !more.is_empty();
-        assert_eq!(twin.is_empty(), !is_joined_on, "{twin:?}");
+        assert!(twin.is_empty(), "cut at {file}, then runs {more:?}: {twin:?}");
         for cut in [64 << 20, 96 << 10] {
             let path = root.path().join(format!("spilled-{cut}.wwt"));
             let lost = lost_after_compact(&path, &memory_of(cut, file), |s| s.spill(&path).expect("spill"), more.clone());

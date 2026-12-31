@@ -422,7 +422,7 @@ fn grown_map(root: &Path, count: i32) -> (RunId, PathBuf) {
 }
 
 /// The blocks of `file` that hold definitions, as (offset in the file, length): those that hold only copies of definitions said
-/// again after them, those with the last copy of a definition replaced later, and those with one in force at the end.
+/// right before them, those that first say a definition replaced later, and those that first say one in force at the end.
 struct Definitions {
     again: BTreeSet<(u64, u32)>,
     replaced: BTreeSet<(u64, u32)>,
@@ -438,17 +438,20 @@ fn definitions(file: &Path) -> Definitions {
     let said = entries
         .iter()
         .filter_map(|e| e.state().filter(|s| s.slot.is_definition()).map(|s| (s.slot, s.hash, (start + e.offset, e.len))));
-    let mut last = BTreeMap::new();
+    let mut first = BTreeMap::new();
     let (mut all, mut replaced) = (BTreeSet::new(), BTreeSet::new());
     for (slot, hash, at) in said {
         all.insert(at);
-        if let Some((was, before)) = last.insert(slot, (hash, at))
-            && was != hash
-        {
-            replaced.insert(before);
+        match first.get(&slot) {
+            Some((was, _)) if *was == hash => {}
+            Some((_, before)) => {
+                replaced.insert(*before);
+                first.insert(slot, (hash, at));
+            }
+            None => _ = first.insert(slot, (hash, at)),
         }
     }
-    let in_force: BTreeSet<_> = last.into_values().map(|(_, at)| at).collect();
+    let in_force: BTreeSet<_> = first.into_values().map(|(_, at)| at).collect();
     let again = all.into_iter().filter(|at| !replaced.contains(at) && !in_force.contains(at)).collect();
     Definitions { again, replaced, in_force }
 }
@@ -475,10 +478,10 @@ fn assert_opens(root: &Path, run: RunId, count: i32, blocks: &BTreeSet<(u64, u32
     assert_eq!(maps, [2], "the map grown");
 }
 
-/// Damage in a copy of a definition that the file says again later is not looked for by an open; a verify finds it. The
-/// last copy is read: where it does not read, an open says so and takes the one before.
+/// Damage in a copy of a definition is not looked for by an open; a verify finds it. The first record is read: where it does
+/// not read, an open says so and takes the next equal one.
 #[test]
-fn an_open_reads_the_last_copy_of_a_definition() {
+fn an_open_reads_the_first_copy_of_a_definition() {
     let root = tempfile::tempdir().expect("scratch");
     let count = 200_000;
     let (run, file) = grown_map(root.path(), count);
@@ -498,6 +501,65 @@ fn an_open_reads_the_last_copy_of_a_definition() {
     assert_opens(root.path(), run, count, &blocks.in_force);
 }
 
+/// The sectors a drive loses at once.
+const SECTOR: usize = 4096;
+
+/// A stream file of one long chunk, any sector of it lost: its samples read whole, but where the sector was the chunk's, which is
+/// named as damage. With each definition in it once, one sector took all 200,000 samples without a word.
+#[test]
+fn a_sector_of_a_file_of_one_chunk_takes_no_more_than_it_held() {
+    let root = tempfile::tempdir().expect("scratch");
+    let count = 200_000;
+    let project = common::project_with(root.path(), never());
+    let options = RunOptions {
+        chunk_items: 1 << 20,
+        chunk_bytes: 4 << 20,
+        ..RunOptions::deterministic()
+    };
+    let mut w = W::begin_in(&project, &common::run_record(1), options).expect("begun");
+    w.chain = eventfull_store::SeriesChain::Own;
+    common::add_clocks(&mut w);
+    let def = on_dev(11, "adc.w");
+    w.add_series_track(&def, Tick(0), default_codec(ElementDesc::of(Element::I32))).expect("a track");
+    let samples = noise(1, count);
+    w.push_samples(11, &samples).expect("samples");
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("closed");
+    project.close().expect("closed");
+    let track = id(&def);
+    let file = common::stream_path(root.path(), run, track);
+    let whole = std::fs::read(&file).expect("the file");
+    let chunks = common::run_reader(root.path(), run).streams[&track].chunks(track).expect("chunks").to_vec();
+    let [chunk] = chunks[..] else { panic!("{} chunks", chunks.len()) };
+    let held = chunk.offset..chunk.offset + u64::from(chunk.len);
+    let mut lost = 0;
+    for at in (0..whole.len()).step_by(SECTOR) {
+        let end = whole.len().min(at + SECTOR);
+        let mut bytes = whole.clone();
+        bytes[at..end].fill(0);
+        std::fs::write(&file, bytes).expect("written");
+        let r = common::run_reader(root.path(), run);
+        let chain = r
+            .streams
+            .get(&track)
+            .unwrap_or_else(|| panic!("the file without the sector at {at} opens: {:?}", r.failed));
+        let read = chain.samples::<i32>(track, None).expect("read");
+        let is_named = read.stopped.is_some() || !chain.damage().is_empty();
+        let values: Vec<i32> = read.runs.into_iter().flat_map(|r| r.values).collect();
+        if values != samples {
+            assert!(
+                (at as u64) < held.end && end as u64 > held.start,
+                "{} samples without the sector at {at}",
+                values.len()
+            );
+            assert!(is_named, "the sector at {at} is lost without a word");
+            lost += 1;
+        }
+    }
+    assert!(lost * SECTOR < 2 * usize::try_from(chunk.len).expect("in memory"), "{lost} sectors");
+    assert!(lost > 0, "the chunk's own sectors");
+}
+
 /// A definition that took the place of another is no copy of it: both are read, and damage in either is said by the open.
 #[test]
 fn an_open_reads_each_definition_that_replaced_another() {
@@ -511,7 +573,7 @@ fn an_open_reads_each_definition_that_replaced_another() {
 }
 
 /// An open of a stream file of 8 MB, with 5 blocks of copies of its definitions among its samples, reads 3 blocks of 256 KiB:
-/// reading each copy it read 5.
+/// reading each copy it read 5, and as many reading the last one alone.
 #[test]
 fn an_open_of_a_long_stream_file_reads_no_copies() {
     let root = tempfile::tempdir().expect("scratch");

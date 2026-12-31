@@ -113,8 +113,8 @@ fn puts_out_of_order_read_in_order_of_start() {
     assert!(items.windows(2).all(|w| w[0].start <= w[1].start), "in order of start");
 }
 
-/// A page of puts that doesn't read is damage for the lane's reads that reach its items, and for them alone: the
-/// items before it read. Fails with a bad page read as no items.
+/// A page of puts that doesn't read is damage once a lane's read reaches its items, which are found without it. Fails with a
+/// bad page read as no items, or read as a sound one.
 #[test]
 fn a_bad_page_is_damage_for_the_lane_reads_reaching_it() {
     let root = tempfile::tempdir().expect("scratch");
@@ -133,11 +133,9 @@ fn a_bad_page_is_damage_for_the_lane_reads_reaching_it() {
     let lane = r.event_reads(common::state_id()).expect("reads");
     assert_eq!(lane.len(), walked.len() as u64, "counted by the rows");
     assert_eq!(lane.get(0).expect("the first page reads").as_ref(), walked.first());
-    let damaged = (0..lane.len()).find_map(|o| lane.times(o).err());
-    assert!(
-        matches!(damaged, Some(eventfull_store::StoreError::Damaged(_))),
-        "a read reaching the page: {damaged:?}"
-    );
+    assert!(r.damage().is_empty(), "no read reached the page: {:?}", r.damage());
+    let items: Vec<_> = (0..lane.len()).filter_map(|o| lane.get(o).expect("found without the page")).collect();
+    assert_eq!(items, walked, "each item");
     assert!(
         r.damage().iter().any(|d| d.source == source && d.offset == bad.start),
         "the page is damage: {:?}",

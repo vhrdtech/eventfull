@@ -20,7 +20,7 @@
 //! puts a refresh adds after the last in chain order, in shared segments ([PutList], [Placed]): a refresh costs the
 //! puts it added and the items whose place they changed. Any other change of the puts makes them again.
 
-use super::shared_pages::read_entries;
+use super::shared_pages::{is_sound, read_entries};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::{Arc, MutexGuard};
@@ -900,7 +900,7 @@ impl<P: PieceSources> ChainReader<P> {
     }
 
     /// The entries of page `k` of `pp`, state track `number`'s, read from `src` on first ask and kept when `keep`;
-    /// None when it doesn't read, found lost now or before.
+    /// None when it doesn't read, found lost now or before. One whose entries were found without its bytes is noted as damage.
     pub(super) fn puts_page(&self, src: &P::Source, number: u32, (pp, k): (&PagedPuts, usize), keep: bool) -> PageRead {
         let at = PageAt { source: pp.source, start: pp.start, number, page: k };
         {
@@ -915,7 +915,12 @@ impl<P: PieceSources> ChainReader<P> {
         let page = pp.pages.get(k).expect("k names a page of the piece");
         let info = self.piece_info(pp.piece).expect("a paged piece is a piece of this reader");
         let entries = match read_entries(src, info, page, self.marks()) {
-            Ok(entries) => Arc::new(entries),
+            Ok(entries) => {
+                if !is_sound(src, info, page).map_err(source_err)? {
+                    self.page_failed(page_bytes_damage(pp.source, info, page));
+                }
+                Arc::new(entries)
+            }
             // the source failing is no fact of the page: the next read reads it again
             Err(ReadError::Source(e)) => return Err(source_err(e)),
             Err(_) => {
@@ -980,7 +985,7 @@ impl<P: PieceSources> ChainReader<P> {
     }
 
     /// The puts of state track `number` whose blocks read, as (tick, item), in the order found: every block of its
-    /// puts read.
+    /// puts read. A put the file holds more than once against damage is given as often.
     ///
     /// # Errors
     ///

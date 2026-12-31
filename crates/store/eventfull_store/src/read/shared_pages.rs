@@ -3,13 +3,14 @@
 //! The runs of one producer have tracks of one identity, so a project file lists their chunks in pages of several runs:
 //! each run's reader needs them all. A run's reader also needs a page more than once: for its live log, its chunk
 //! directory and its first read of items. A page is read and checked against its row once, and kept while there is
-//! room. One that doesn't read is not kept: each reader reads it itself and tells the damage.
+//! room. One whose own bytes don't read is not kept, also where its entries were found without it: each reader reads it
+//! itself and tells the damage.
 
 use logweaver_marks::span;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 
-use ww_tape::index::IndexEntry;
+use ww_tape::index::{ENTRY_LEN, IndexEntry, PageRow};
 use ww_tape::{ByteSource, IndexPage, PieceInfo, ReadError};
 
 use super::chunk_list::PageCache;
@@ -42,6 +43,19 @@ pub(crate) fn read_entries<S: ByteSource + ?Sized>(
     let entries = page.read_entries(src, info)?;
     marked.set("entries", entries.len());
     Ok(entries)
+}
+
+/// Whether the entries [read_entries] gave of `page` are its own bytes, not those found without them because they are
+/// damaged. It reads them again where something of the piece's index was found damaged, else nothing.
+pub(crate) fn is_sound<S: ByteSource + ?Sized>(src: &S, info: &PieceInfo, page: &IndexPage) -> Result<bool, S::Error> {
+    let (Some(_), Some((at, len))) = (info.index_loss(), page.span()) else {
+        return Ok(true);
+    };
+    // no longer than the page just read
+    let Ok(len) = usize::try_from(len) else { return Ok(false) };
+    let mut bytes = vec![0; len];
+    src.read_at(info.start.saturating_add(at), &mut bytes)?;
+    Ok(PageRow::of_entries(&bytes, ENTRY_LEN).crc == page.row.crc)
 }
 
 /// The index pages kept of one file as its index was read: let go with it.
@@ -80,7 +94,9 @@ impl SharedPages {
         }
         // read with no lock held: other files' readers go on meanwhile
         let entries: Arc<[IndexEntry]> = read_entries(src, info, page, marks)?.into();
-        PAGES.held_for(marks, "no panic holds the shared pages").put(key, Arc::clone(&entries));
+        if is_sound(src, info, page).map_err(ReadError::Source)? {
+            PAGES.held_for(marks, "no panic holds the shared pages").put(key, Arc::clone(&entries));
+        }
         Ok(entries)
     }
 }

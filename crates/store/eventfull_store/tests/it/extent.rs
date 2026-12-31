@@ -175,7 +175,7 @@ fn window(items: u64) -> Range<u64> {
 /// block of the item tree holds them.
 #[test]
 fn an_extent_reads_the_blocks_of_the_chunks_its_range_cuts() {
-    const FEW: u64 = 24;
+    const FEW: u64 = 32;
     const MANY: u64 = 4 * FEW;
     let blocks = |items: u64| {
         let root = tempfile::tempdir().expect("scratch");

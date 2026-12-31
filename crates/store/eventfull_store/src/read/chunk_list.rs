@@ -14,7 +14,7 @@
 //! of its piece are. The entries of pieces a scan read, a piece being written and those a salvage walks are held as
 //! an open took them.
 
-use super::shared_pages::read_entries;
+use super::shared_pages::{is_sound, read_entries};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
@@ -88,8 +88,7 @@ pub(crate) fn paged_entries<S: ByteSource + ?Sized>(
     entries_by_pages(t, piece, known, Some(ahead))
 }
 
-/// [paged_entries] of a piece before the newest, whose definitions `known` mostly holds: a few it lacks are looked up one
-/// by one, nothing is read ahead. Its blocks of records with a track, entries and live logs, are left out, the index pages that
+/// [paged_entries] of a piece before the newest, whose definitions `known` mostly holds: nothing is read ahead. Its blocks of records with a track, entries and live logs, are left out, the index pages that
 /// list them unread.
 pub(crate) fn older_entries<S: ByteSource + ?Sized>(
     t: &TapeReader<&S>,
@@ -121,10 +120,8 @@ fn entries_by_pages<S: ByteSource + ?Sized>(
         }
     }
     entries.sort_by_key(|e| e.offset);
-    match (ahead, t.pieces().get(piece)) {
-        (Some(ahead), Some(info)) => ahead(info, &entries),
-        (None, _) => known.look_up_few(t, piece, &entries).map_err(Found::Definitions)?,
-        (Some(_), None) => {}
+    if let (Some(ahead), Some(info)) = (ahead, t.pieces().get(piece)) {
+        ahead(info, &entries);
     }
     let definitions = known.at_end(t, piece, &entries).map_err(Found::Definitions)?;
     // each track id defined: whether any definition makes it a series, and the numbers it goes by
@@ -736,7 +733,8 @@ impl<P: PieceSources> ChainReader<P> {
         self.read_index_page(src, pp, pp.pages.get(k).expect("k names a page of the piece"))
     }
 
-    /// The entries of `page` of `pp`, read from `src`; the damage it is where its bytes don't read. Of a source whose index
+    /// The entries of `page` of `pp`, read from `src`; the damage it is where its bytes don't read. One whose entries were found
+    /// without them is noted as damage, and its entries given. Of a source whose index
     /// the process shares ([super::project_index]), a page read and checked once is taken as it was read.
     fn read_index_page(&self, src: &P::Source, pp: &PagedPiece, page: &IndexPage) -> Result<Result<Arc<[IndexEntry]>, Damage>, StoreError> {
         let info = self.piece_info(pp.piece).expect("a paged piece is a piece of this reader");
@@ -745,7 +743,12 @@ impl<P: PieceSources> ChainReader<P> {
             || read_entries(src, info, page, self.marks()).map(Arc::from),
             |s| s.read(src, info, page, self.marks()),
         ) {
-            Ok(e) => Ok(Ok(e)),
+            Ok(e) => {
+                if !is_sound(src, info, page).map_err(source_err)? {
+                    self.page_failed(page_damage(pp.source, info, page));
+                }
+                Ok(Ok(e))
+            }
             // the source failing is no fact of the page: the read fails, and the next one reads it again
             Err(ReadError::Source(e)) => Err(source_err(e)),
             Err(_) => Ok(Err(page_damage(pp.source, info, page))),

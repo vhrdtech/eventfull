@@ -1202,7 +1202,7 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_store/tests/it/spill_cuts.rs`, `src/spill.rs`; `eventfull_store_ops` cuts its memory store every 4 KiB.
   - From the spill on, the writer makes the second copy of each definition as in a project file, against a lost sector.
     In the piece begun in memory its next block brings them: that piece may never be cut, and the spill writes nothing itself.
-  - As in a project file, a sector where both records of a long definition meet still costs it, and typed items have one record.
+  - As in a project file, no sector holds both records of a definition, however long it is. Typed items have one record.
   - Pieces ended in memory keep one copy, as readers hold places in them. A compact joins them, with the copies the next pieces
     bring. Where `ProjectOptions::cut` has a size, it may keep one as it is: a second copy, 64 KB for eventfull_core's bundle,
     could make the file larger (CORE-208).
@@ -1739,10 +1739,12 @@ checked against the code on 3 Dec 2026.
     Damage in such a page shows once the whole index is read. A made log of 60 000 blocks: an opening reads at most 4 blocks, before 30.
   - A gather that is due writes the clock map tracks of all runs it looks at together, where an opening saves 4 blocks or more by it.
     None runs for them alone. Both places of a chunk are read when one fails (CORE-252).
-  - A long file says each definition again and again. By the index an open reads the last of equal copies alone, and every definition that
-    took the place of another. A made stream file of 8 MB opens with 3 blocks, before 5.
+  - A long file says each definition again and again. By the index an open reads the first of equal copies alone, beside the head of the piece,
+    and every definition that took the place of another. A made stream file of 8 MB opens with 3 blocks, before 5.
   - Damage in another copy is no longer told by an open. A verify of the run's chains (`ChainReader::verify_pieces`) finds it, and
-    `ef check` in the project file, whose every block it reads; it reads no stream file. Where the last copy does not read, the open says so and takes the one before.
+    `ef check` in the project file, whose every block it reads; it reads no stream file. Where the first copy does not read,
+    the open says so and takes the next equal one, else the definition before.
+  - A stream file of one long chunk holds each definition twice: any one lost sector takes no samples but those of its own chunk.
   - A gather states the end and file lengths of a stream track where no close did, as of an aborted run: from its stream file, which must
     be closed and whole. One at a close looks at 16 runs and about 64 stream files, one asked for at all; it writes nothing where it gains nothing. On the made project the catalogue then opens no stream file.
   - Where: `eventfull_store/src/read/mod.rs` (`OpenStreams`), `read/further.rs`, `read/known.rs`, `parts.rs` (`Need`), `opener.rs`,
@@ -2666,7 +2668,7 @@ checked against the code on 3 Dec 2026.
     a level unlisted; `event_tree_levels` reads no page.
   - Event reads search the chunk directory per group of index pages, one `PagedDir` with series: a group opens on
     first lookup and claims its chunks' verdict cells (an entry other than the one judged is `EntriesDiffer`); a page
-    that doesn't read is damage where a read reaches it. The live writer's whole directory sits behind the same
+    that doesn't read is damage where a read reaches it, and its chunks are found without it by a scan of the piece. The live writer's whole directory sits behind the same
     `EventDir`. Searches give the chunk found with its group; walks hold it; leaf nodes are kept apart. Cells given
     out of order fill segments of their own, so counts stay per segment. Relations go through page rows, `state_at`
     through the pages of the state track's puts (below).
@@ -3367,7 +3369,8 @@ checked against the code on 3 Dec 2026.
   - `state_at` reads the pages whose rows reach its tick, newest first, then the block of the put in force. Pages are
     kept up to 1 MiB (`STATE_PAGES_BYTES_MAX`), blocks decoded up to 4 MiB (`STATE_BLOCKS_BYTES_MAX`), the least
     recently used let go. Where a put is lost or not known, or the track's order is built, it searches the order.
-  - A page of puts that doesn't read is damage; no state of the chain is whole from then on.
+  - A page of puts that doesn't read is damage. Its puts are found without it by a scan of the piece; where a block of the piece
+    is lost beside it they are not, and no state of the chain is whole from then on.
   - A block that doesn't read, or lacks the record its entry names, is damage from then on: its puts are lost, `whole`
     and `suspect` as an open that read every block. `state_records` and `items` without a range read every block of
     the track's puts.

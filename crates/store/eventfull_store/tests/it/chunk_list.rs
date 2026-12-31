@@ -9,8 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use eventfull_store::{
-    ChainReader, ChunkRef, CloseAs, EventsChain, EventsOptions, ProjectPieces, ReadMode, RunClosed, RunOptions, RunReader, StoreError,
-    TrackOwner,
+    ChainReader, ChunkRef, CloseAs, EventsChain, EventsOptions, ProjectPieces, ReadMode, RunClosed, RunOptions, RunReader, TrackOwner,
 };
 use eventfull_time::{Tick, TickSpan};
 use exact_units::{Count, Magnitude, Ratio64};
@@ -179,9 +178,8 @@ fn rot_entry_in(path: &Path, c: &ChunkRef) -> usize {
 }
 
 /// A fresh reader's zoomed-out summaries take the directory's counts from the page rows: a page of bad entries away
-/// from the read's ends is not read. A read that reaches it finds it, and the next reads' directory lists the track
-/// without its chunks, as the whole list does. Fails with a directory that reads every page to count its chunks, or
-/// that keeps counting a bad page's chunks after it was found.
+/// from the read's ends is not read. A read that reaches it finds it, and its chunks without it: the directory lists the
+/// track whole, as the whole list does. Fails with a directory that reads every page to count its chunks.
 #[test]
 fn a_summaries_read_reads_no_chunk_page_between_its_ends() {
     let root = tempfile::tempdir().expect("scratch");
@@ -201,21 +199,39 @@ fn a_summaries_read_reads_no_chunk_page_between_its_ends() {
     reads.verify(hit.first_item..end(&hit)).expect("verify");
     assert_eq!(c.damage().len(), 1, "the bad page found where a read reached it: {:?}", c.damage());
     let listed = c.chunks(id(&volts())).expect("chunks").len();
-    assert!(listed < all.len(), "the whole list lacks the bad page's chunks");
+    assert_eq!(listed, all.len(), "the bad page's chunks found without it");
     let again = c.series_reads(id(&volts())).expect("a series");
     assert_eq!(again.verify(0..SAMPLES as u64).expect("verify").checked, listed, "the directory as the whole list");
 }
 
-/// A page whose entries are bad is damage of that page, found when a read reaches it, and its chunks are not listed;
-/// the other pages read. Fails with a page read without its check, or its failure lost.
+/// Zeros over the heads of chunk `c` in the stream file of `done`: a scan passes it over.
+fn lose_head(root: &Path, done: &RunClosed, c: &ChunkRef) {
+    let path = common::stream_path(root, done.id, id(&volts()));
+    let mut bytes = std::fs::read(&path).expect("the stream file");
+    let at = usize::try_from(c.offset).expect("in memory");
+    bytes[at..at + 64].fill(0);
+    std::fs::write(&path, bytes).expect("written");
+}
+
+/// A page whose entries are bad is damage of that page, found when a read reaches it. Its chunks are found without it;
+/// where a block of the piece is lost beside it they are not listed. The other pages read. Fails with a page read without
+/// its check, or its failure lost.
 #[test]
 fn a_bad_page_is_damage_where_a_read_reaches_it() {
+    [false, true].into_iter().for_each(a_bad_page);
+}
+
+/// [a_bad_page_is_damage_where_a_read_reaches_it], with another block of the piece lost or not.
+fn a_bad_page(beside_a_lost_block: bool) {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path());
     let whole = open(root.path(), &done, ReadMode::Prefix);
     let all = chain(&whole).chunks(id(&volts())).expect("chunks").to_vec();
     let hit = all[all.len() / 2];
     let at = rot_entry(root.path(), &done, &hit);
+    if beside_a_lost_block {
+        lose_head(root.path(), &done, &all[all.len() / 2 - 1]);
+    }
 
     let r = open(root.path(), &done, ReadMode::Prefix);
     let c = chain(&r);
@@ -224,15 +240,21 @@ fn a_bad_page_is_damage_where_a_read_reaches_it() {
     assert_eq!(blocks(&far), blocks(&all[..1]), "a page away from the damage reads");
     assert!(c.damage().is_empty(), "{:?}", c.damage());
     let near = c.chunks_in(id(&volts()), hit.first_item..end(&hit)).expect("range");
-    assert!(near.is_empty(), "the bad page's chunks are not listed: {near:?}");
+    if beside_a_lost_block {
+        assert!(near.is_empty(), "the bad page's chunks are not listed: {near:?}");
+    } else {
+        assert_eq!(blocks(&near), blocks(&[hit]), "found without the page");
+    }
     let damage = c.damage();
     assert_eq!(damage.len(), 1, "{damage:?}");
     let d = &damage[0];
     assert!(d.offset <= at as u64 && (at as u64) < d.offset + d.len, "the page's bytes: {d:?} at {at}");
     let listed = c.chunks(id(&volts())).expect("chunks");
-    assert!(
-        listed.len() < all.len() && !listed.iter().any(|k| k.first_item == hit.first_item),
-        "the whole list lacks the page"
+    let has_hit = listed.iter().any(|k| k.first_item == hit.first_item);
+    assert_eq!(
+        (listed.len() < all.len(), has_hit),
+        (beside_a_lost_block, !beside_a_lost_block),
+        "the whole list lacks the page where its chunks are not found"
     );
     assert_eq!(c.damage().len(), 1, "found once: {:?}", c.damage());
 }
@@ -508,8 +530,8 @@ fn an_events_open_reads_no_chunk_entries() {
     }
 }
 
-/// A page of an events track's entries that doesn't read is damage of a read that reaches its chunks, found then; the
-/// other pages' chunks read on, and a salvage, which walks the blocks, reads the items. Fails with an events page read
+/// A page of an events track's entries that doesn't read is damage of a read that reaches its chunks, found then, and
+/// its chunks are found without it; the other pages' chunks read on, and a salvage, which walks the blocks, reads the items. Fails with an events page read
 /// without its check, or an open or a read that reads every page.
 #[test]
 fn an_events_bad_page_is_damage_where_a_read_reaches_it() {
@@ -527,7 +549,7 @@ fn an_events_bad_page_is_damage_where_a_read_reaches_it() {
     let reads = c.event_reads(id(&ticks())).expect("the last page reads");
     assert!(c.damage().is_empty(), "an open reads no page's entries: {:?}", c.damage());
     assert!(reads.get(0).expect("a page away from the damage").is_some(), "the first item");
-    assert!(matches!(reads.get(hit.first_item), Err(StoreError::Damaged(_))), "the bad page's chunk");
+    assert!(reads.get(hit.first_item).expect("found without the page").is_some(), "the bad page's chunk");
     assert_eq!(c.damage().len(), 1, "found: {:?}", c.damage());
     assert!(reads.get(EVENTS - 1).expect("the last page").is_some(), "the last item");
     let walked = open(root.path(), &done, ReadMode::Salvage);
@@ -863,8 +885,8 @@ fn a_state_at_reads_only_the_pages_reaching_its_tick() {
     assert_eq!(reads.load(Ordering::Relaxed), before, "no page reaches a tick before every put");
 }
 
-/// A page of puts that doesn't read when a read needs it is damage, and no state of the chain is whole from then on:
-/// its puts are not known. The items of the other pages stay.
+/// A page of puts that doesn't read when a read needs it is damage. Its puts are found without it, all of them: every item
+/// is given, and the states of the chain stay whole.
 #[test]
 fn a_page_of_puts_that_does_not_read_is_damage() {
     let root = tempfile::tempdir().expect("scratch");
@@ -884,7 +906,7 @@ fn a_page_of_puts_that_does_not_read_is_damage() {
     let items = r.items(id, None).expect("items").items;
     let walked = open(root.path(), &done, ReadMode::Salvage);
     let all = walked.events.items(id, None).expect("items").items;
-    assert!(items.len() < all.len() && items.len() + 4 >= all.len(), "{} items of {}", items.len(), all.len());
+    assert_eq!(items, all, "each item found without the page");
     let len = bad.end - bad.start;
     assert!(
         r.damage().iter().any(|d| d.source == source && d.offset == bad.start && d.len == len),
@@ -892,8 +914,8 @@ fn a_page_of_puts_that_does_not_read_is_damage() {
         r.damage()
     );
     assert!(
-        !r.state_at(id, Tick(59)).expect("the state reads").expect("a state track").whole,
-        "a put may be missing"
+        r.state_at(id, Tick(59)).expect("the state reads").expect("a state track").whole,
+        "no put is missing"
     );
 }
 

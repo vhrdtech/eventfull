@@ -838,8 +838,9 @@ fn copy(
                 // the piece's own definitions among those held, all where they can't be told
                 let own = cuts.carried(seq, &defs)?.unwrap_or_else(|| defs.clone());
                 if is_cut {
-                    chain.writer()?.set_near_policy(copies.of_head(cuts.has_copies(seq)));
+                    // by the policy without copies: a cut makes those due in the piece it ends, which the old one may not hold
                     chain.cut_now(&own)?;
+                    chain.writer()?.set_near_policy(copies.of_head(cuts.has_copies(seq)));
                 }
                 copies.piece(own);
                 tail = seq.filter(|seq| cuts.is_tail(*seq)).map(|_| chain.seq());

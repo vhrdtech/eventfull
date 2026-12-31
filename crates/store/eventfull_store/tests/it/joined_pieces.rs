@@ -310,7 +310,7 @@ fn a_compact_of_many_small_blocks_never_grows() {
     store.spill(&path).expect("spill");
     store.close().expect("close");
     let store = Store::open(&path, StoreOptions::deterministic()).expect("opens");
-    for seed in [7, 8] {
+    for seed in 7..11 {
         let run = dense(&store, seed, 100);
         store.delete_run(run).expect("hidden");
         let (told, freed) = told_and_freed(&store, run);

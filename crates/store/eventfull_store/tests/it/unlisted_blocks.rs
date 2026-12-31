@@ -247,7 +247,7 @@ fn a_stream_file_with_a_chunk_no_index_lists_reads_and_follows_whole() {
     /// Items before the checkpoint fills, and the first of them, of two pages each: the writer puts the definitions
     /// again some 65 MiB in, with the chunk that fills the checkpoint.
     const ITEMS: i64 = 8_800;
-    const LARGE: i64 = 7_925;
+    const LARGE: i64 = 7_926;
     let dir = tempfile::tempdir().expect("a folder");
     let mut o = RunOptions::deterministic();
     (o.chunk_items, o.window) = (1, 0);

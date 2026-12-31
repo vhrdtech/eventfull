@@ -73,6 +73,9 @@ fn each_run_of_many_reads_through_the_shared_index_as_it_reads_alone() {
             .get();
         let read = shared.state_records(state).expect("the puts read");
         assert_eq!(read, alone.state_records(state).expect("the puts read"));
+        // the copy a piece keeps of a put it holds once is a record too
+        let mut read = read;
+        read.dedup();
         assert_eq!(&read, puts, "the run's own puts, no other run's");
     }
 }

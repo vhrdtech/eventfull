@@ -265,7 +265,7 @@ impl ProjectIndex {
     /// Read the index of every block of `file`, in file order, each once.
     fn read_whole(file: &Arc<PieceFile>) -> Result<Self, StoreError> {
         let _hold = file.hold();
-        let ahead = |info: &PieceInfo, entries: &[IndexEntry]| file.read_ahead(opened_blocks(info, entries));
+        let ahead = |info: &PieceInfo, entries: &[IndexEntry]| file.read_ahead(opened_blocks(info, entries, crate::read::CopiesRead::All));
         Self::read_with(&**file, &ahead)
     }
 
@@ -610,7 +610,9 @@ impl ProjectIndex {
     /// Where the blocks of definitions and entries lie in the file, and those every reader takes.
     pub(crate) fn shared_blocks(&self) -> Vec<Range<u64>> {
         let pieces = self.infos.iter().zip(&self.pieces).filter_map(|(info, f)| Some((info, f.as_ref()?)));
-        pieces.flat_map(|(info, f)| opened_blocks(info, f.shared_entries())).collect()
+        pieces
+            .flat_map(|(info, f)| opened_blocks(info, f.shared_entries(), crate::read::CopiesRead::All))
+            .collect()
     }
 
     /// The pieces as [find_pieces] finds them, each with only the entries a reader of the tracks `owner` names takes. None

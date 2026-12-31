@@ -138,7 +138,7 @@ impl ProjectIndex {
             return Ok(None);
         }
         let (mut known, mut damage) = (KnownDefinitions::default(), Vec::new());
-        let ahead = |info: &PieceInfo, entries: &[IndexEntry]| src.read_ahead(opened_blocks(info, entries));
+        let ahead = |info: &PieceInfo, entries: &[IndexEntry]| src.read_ahead(opened_blocks(info, entries, crate::read::CopiesRead::All));
         // the newest first: it holds the definitions the others name
         let Some(newest) = piece_found(&mut t, (last, 0), true, &ahead, (&mut known, &mut damage))? else {
             return Ok(None);

@@ -568,6 +568,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A project moved or closed while the app starts a program is no longer refused as locked (LOC-5, CORE-121).
 - A spilled store's file is cut as `ProjectOptions::cut` says, no longer in small pieces, after a compact too (CORE-198).
 - A spilled store writes each definition twice from then on, against a lost sector, as a project file does (CORE-198).
+- One lost sector no longer costs both records of a long definition, such as a bundle, in new files (CORE-198).
+- One lost sector no longer costs all samples of a new stream file of one long chunk (CORE-254).
+- The chunks and puts of a damaged index page now read, by a scan; the damage is still told (CORE-254).
 - A compact keeps the last summary blocks of runs closed since the last cut; their newest samples had none (CORE-265).
 - A transfer, `self_contain`, `copy_runs` and a killed writer no longer lose those summary blocks either (CORE-269).
 - A compact on a disk too full for its first cut fails, and the store goes on writing (CORE-269).
