@@ -6,6 +6,7 @@ use eventfull_core::{ItemRef, TrackId};
 use eventfull_time::{Tick, TickSpan};
 
 use crate::colour::LaneColour;
+use crate::filter::NoMatch;
 use crate::icons::LaneForm;
 use crate::input::{WIDGET, default_chord};
 use crate::lanes::TrackInfo;
@@ -213,6 +214,10 @@ commands! {
     NextError => "nav.next_error", "Next error", "Selects the next item with an error after the cursor and brings it into view.", Some("E");
     /// Selects the previous item with an error before the cursor.
     PreviousError => "nav.previous_error", "Previous error", "Selects the previous item with an error before the cursor and brings it into view.", Some("Shift+E");
+    /// Goes to the next match of a lane's filter (TL-387).
+    NextMatch => "nav.next_match", "Next match", "Puts the cursor on the next match of the lane's filter and brings it into view.", WIDGET;
+    /// Goes to the previous match of a lane's filter (TL-387).
+    PreviousMatch => "nav.previous_match", "Previous match", "Puts the cursor on the previous match of the lane's filter and brings it into view.", WIDGET;
     /// Clears the selection.
     ClearSelection => "select.clear", "Clear selection", "Clears the selected items and range.", WIDGET;
     /// Pins the card under the pointer, else the selected item's (TL-352).
@@ -324,6 +329,17 @@ pub trait CommandEnv {
     fn step(&self, from: Tick, dir: Direction, current: Option<&ItemRef>) -> Option<(ItemRef, TickSpan)>;
     /// The nearest item with an error from `from` in `dir`, skipping `current`, with its span.
     fn step_error(&self, from: Tick, dir: Direction, current: Option<&ItemRef>) -> Option<(ItemRef, TickSpan)>;
+    /// The nearest match from `from` in `dir` of the filter of the lane the host means, its item where the lane shows
+    /// items: [Timeline::step_match](../eventfull_timeline/struct.Timeline.html#method.step_match) finds it. A host without
+    /// filters leaves it out.
+    ///
+    /// # Errors
+    ///
+    /// Why the step goes nowhere.
+    fn step_match(&self, from: Tick, dir: Direction) -> Result<(Option<ItemRef>, Tick), NoMatch> {
+        let _ = (from, dir);
+        Err(NoMatch::NoFilter)
+    }
     /// The tracks the view shows.
     fn tracks(&self) -> &[TrackInfo];
 }
@@ -360,6 +376,8 @@ pub enum CommandError {
     NoItem,
     /// No item with an error that way.
     NoError,
+    /// No match that way, or no filter.
+    NoMatch(NoMatch),
     /// No layout change to undo.
     NothingToUndo,
     /// No undone layout change to do again.
@@ -379,6 +397,7 @@ impl fmt::Display for CommandError {
             Self::NoSelection => write!(f, "nothing selected"),
             Self::NoItem => write!(f, "no item that way"),
             Self::NoError => write!(f, "no error that way"),
+            Self::NoMatch(why) => write!(f, "{why}"),
             Self::NothingToUndo => write!(f, "no layout change to undo"),
             Self::NothingToRedo => write!(f, "no layout change to do again"),
             Self::EmptyPattern => write!(f, "an empty pattern matches every lane"),
@@ -391,6 +410,7 @@ impl core::error::Error for CommandError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Window(e) => Some(e),
+            Self::NoMatch(why) => Some(why),
             _ => None,
         }
     }
@@ -493,6 +513,8 @@ fn run(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env: &dyn 
         Command::PreviousItem => step(view, Direction::Backward, CommandError::NoItem, |a, b, c| env.step(a, b, c))?,
         Command::NextError => step(view, Direction::Forward, CommandError::NoError, |a, b, c| env.step_error(a, b, c))?,
         Command::PreviousError => step(view, Direction::Backward, CommandError::NoError, |a, b, c| env.step_error(a, b, c))?,
+        Command::NextMatch => step_match(view, Direction::Forward, env)?,
+        Command::PreviousMatch => step_match(view, Direction::Backward, env)?,
         Command::ClearSelection => view.select(Selection::default()),
         Command::PinCard => view.ask_card(CardAct::Pin),
         Command::CloseCard => view.ask_card(CardAct::CloseLast),
@@ -582,6 +604,18 @@ fn step(
     };
     let (item, span) = find(from, dir, current.as_ref()).ok_or(none)?;
     view.focus(item, span)?;
+    Ok(())
+}
+
+/// Goes to the match `env` finds from the cursor (else the window's middle) in `dir`: its item is selected, and the
+/// cursor stands on its start.
+fn step_match(view: &mut ViewState, dir: Direction, env: &dyn CommandEnv) -> Result<(), CommandError> {
+    let (item, at) = env.step_match(view.step_from()?, dir).map_err(CommandError::NoMatch)?;
+    let span = TickSpan::instant(at);
+    match item {
+        Some(item) => view.focus(item, span)?,
+        None => view.reveal(span)?,
+    }
     Ok(())
 }
 

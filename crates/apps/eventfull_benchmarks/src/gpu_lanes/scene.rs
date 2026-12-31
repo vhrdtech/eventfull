@@ -4,7 +4,7 @@
 //! the target, time across.
 
 use egui::{Pos2, Rect, vec2};
-use eventfull_core::TrackId;
+use eventfull_core::{RunId, TrackId};
 use eventfull_samples::EventsRun;
 use eventfull_samples::can::{
     BOARD_SPAN, CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, busy_run, frame2_run, frame2_zooms, glyph_board, run,
@@ -16,6 +16,7 @@ use eventfull_timeline::events;
 use eventfull_timeline::surface::{Body, Layer, Surface};
 use eventfull_timeline::theme::Theme;
 use eventfull_view::events::{CategoryBits, CountScale, EventLane, EventLaneInput, FlagMasks, FlagTable, Glyph, GroupGlyph, GroupShape};
+use eventfull_view::filter::{ItemMatchesBuilder, ItemPart, LaneFilter, LaneParts, Numbering, Shading};
 use eventfull_view::series::{Channels, SeriesLane, SeriesLaneInput, SeriesTrack};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
@@ -36,6 +37,8 @@ pub(crate) const DENSE_SHAPES: [usize; 2] = [1000, 200];
 const DENSE_TOLERANCE: f64 = 0.1;
 /// Frames of the busy bus the dense lanes are cut from: about 1 000 s of it.
 const DENSE_FRAMES: usize = 2_000_000;
+/// Items judged at once.
+const PIECE: usize = 1 << 16;
 /// Window spans tried for a dense lane: from this, growing by [DENSE_SPAN_STEP], at most [DENSE_SPAN_STEPS_MAX] times.
 const DENSE_SPAN_MIN: FloatSecs = FloatSecs::of(0.01);
 const DENSE_SPAN_STEP: f64 = 1.25;
@@ -50,6 +53,8 @@ pub(crate) enum Kind {
     Events,
     /// Dense event lanes of about this many shape instances each.
     Dense(usize),
+    /// Those behind a filter that every other item passes.
+    Filtered(usize),
 }
 
 /// One laid-out lane.
@@ -65,7 +70,7 @@ pub(crate) enum Laid {
 
 /// The lanes of a frame, each with its body on the target.
 pub(crate) struct Scene {
-    pub(crate) lanes: Vec<(Rect, Laid)>,
+    pub(crate) lanes: Vec<(Rect, Laid, Option<Shading>)>,
     /// The target's size, in points (and pixels: one pixel a point).
     pub(crate) w: u32,
     pub(crate) h: u32,
@@ -77,6 +82,49 @@ pub(crate) struct Layouts {
     pub(crate) events: Vec<EventLane>,
     /// Per [DENSE_SHAPES] target, its lanes.
     pub(crate) dense: Vec<Dense>,
+    /// The filter of the dense lanes' items.
+    pub(crate) filter: HalfPass,
+}
+
+/// A filter over the dense lanes' run that every other item passes: the result with the most changes, so the dearest.
+pub(crate) struct HalfPass {
+    parts: LaneParts,
+    filter: LaneFilter,
+}
+
+impl HalfPass {
+    fn new() -> Res<Self> {
+        let run = RunId { record: [0; 16], nonce: 1 };
+        let items = DENSE_FRAMES as u64;
+        let mut judge = ItemMatchesBuilder::new();
+        for at in (0..items).step_by(PIECE) {
+            let piece = at..items.min(at + PIECE as u64);
+            judge.judge(piece.clone(), piece.filter(|o| o % 2 == 1))?;
+        }
+        let part = ItemPart {
+            run,
+            own: 0..items,
+            lane: 0,
+            numbering: Numbering::Kept,
+            is_live: false,
+        };
+        Ok(Self {
+            parts: LaneParts::Items(vec![part]),
+            filter: LaneFilter::of(run, judge.snapshot()),
+        })
+    }
+
+    /// What `lane` draws bright and dimmed.
+    pub(crate) fn shade(&self, lane: &EventLane) -> Shading {
+        let mut out = Shading::default();
+        self.shade_into(lane, &mut out);
+        out
+    }
+
+    /// As [Self::shade], into `out`, its room kept: what a frame with a new layout pays.
+    pub(crate) fn shade_into(&self, lane: &EventLane, out: &mut Shading) {
+        out.events((&self.parts, &self.filter), lane, None);
+    }
 }
 
 impl Layouts {
@@ -87,6 +135,7 @@ impl Layouts {
             series: series_lanes()?,
             events: event_lanes(painter, theme)?,
             dense,
+            filter: HalfPass::new()?,
         })
     }
 
@@ -94,21 +143,25 @@ impl Layouts {
     pub(crate) fn scene(&self, kind: Kind, n: usize) -> Scene {
         let across = match kind {
             Kind::Series => SERIES_ACROSS_PX,
-            Kind::Events | Kind::Dense(_) => EVENTS_ACROSS_PX,
+            Kind::Events | Kind::Dense(_) | Kind::Filtered(_) => EVENTS_ACROSS_PX,
         };
         let dense: &[EventLane] = match kind {
-            Kind::Dense(n) => self.dense.iter().find(|d| d.shapes == n).map_or(&[], |d| d.lanes.as_slice()),
-            _ => &[],
+            Kind::Dense(n) | Kind::Filtered(n) => self.dense.iter().find(|d| d.shapes == n).map_or(&[], |d| d.lanes.as_slice()),
+            Kind::Series | Kind::Events => &[],
         };
+        let shade = |lane: &EventLane| matches!(kind, Kind::Filtered(_)).then(|| self.filter.shade(lane));
         let lanes = (0..n)
             .map(|k| {
                 let body = Rect::from_min_size(Pos2::new(0.0, k as f32 * across), vec2(LANE_PX, across));
-                let laid = match kind {
-                    Kind::Series => Laid::Series(Box::new(self.series[k % self.series.len()].clone())),
-                    Kind::Events => Laid::Events(self.events[k % self.events.len()].clone()),
-                    Kind::Dense(_) => Laid::Events(dense[k % dense.len()].clone()),
+                let (laid, filter) = match kind {
+                    Kind::Series => (Laid::Series(Box::new(self.series[k % self.series.len()].clone())), None),
+                    Kind::Events => (Laid::Events(self.events[k % self.events.len()].clone()), None),
+                    Kind::Dense(_) | Kind::Filtered(_) => {
+                        let lane = &dense[k % dense.len()];
+                        (Laid::Events(lane.clone()), shade(lane))
+                    }
                 };
-                (body, laid)
+                (body, laid, filter)
             })
             .collect();
         Scene { lanes, w: LANE_PX as u32, h: (n as f32 * across).ceil() as u32 }
@@ -236,6 +289,7 @@ fn painted(theme: &Theme, lane: &EventLane) -> usize {
         layer: Layer::default(),
         focus: None,
         highlight: None,
+        filter: None,
         kept: &eventfull_timeline::kept::Kept::default(),
     };
     eventfull_gpu::instances(theme, &surface, 1.0)

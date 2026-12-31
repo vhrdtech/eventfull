@@ -47,6 +47,7 @@ impl Request {
             moved_px: 0.0,
             instead: Vec::new(),
             computed: Vec::new(),
+            filters: Vec::new(),
         }
     }
 

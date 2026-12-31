@@ -3,6 +3,8 @@
 
 #![expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
 
+mod judge;
+
 use eventfull_core::{EventsDef, TrackId};
 use eventfull_datagen::bundled::{HASH, Id, Msg, type_ref};
 use eventfull_filter::{

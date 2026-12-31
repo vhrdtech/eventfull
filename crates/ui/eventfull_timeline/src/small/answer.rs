@@ -18,6 +18,8 @@ pub struct SmallLaneAnswer {
     pub extremes: Option<Extremes>,
     /// How it stands.
     pub state: LaneState,
+    /// What became of its [filter](super::SmallLane::filter): its count of matches, or why it takes none; None without one.
+    pub filter: Option<eventfull_view::filter::FilterState>,
     /// What a person chose: by its buttons, its menu, a click or a key.
     pub chosen: Option<Chosen>,
 }

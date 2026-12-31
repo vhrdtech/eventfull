@@ -12,6 +12,7 @@ use egui::{Painter, Rect, Shape, Vec2};
 use eventfull_store::LaneTrack;
 use eventfull_view::colour::LaneHue;
 use eventfull_view::events::{EventLane, Focus};
+use eventfull_view::filter::Shading;
 use eventfull_view::frames::PictureLane;
 use eventfull_view::heatmap::{ColourMap, HeatmapLane};
 use eventfull_view::icons::IconLane;
@@ -101,6 +102,9 @@ pub struct Surface<'a> {
     /// Items of its track marked in every linked view, such as a histogram's selected bins (AX-2): an event lane
     /// outlines the marks holding any of them. The widget passes it only to the lane of the highlight's track.
     pub highlight: Option<&'a Highlight>,
+    /// What its filter says of the body as it is laid out (TL-387): what does not match is dimmed, whatever is lit,
+    /// highlighted or selected. None draws all as it is.
+    pub filter: Option<&'a Shading>,
     /// What the timeline drawing it keeps between frames for its lanes' painters: one per timeline.
     pub kept: &'a Kept,
 }
@@ -205,9 +209,10 @@ pub(crate) fn paint_texts_in(
         Body::Events(_) if surface.layer.bands => Vec::new(),
         Body::Events(lane) => {
             beside.taken.extend(events::label_rects((rect, o), lane));
-            events::paint_texts_in(painter, (rect, o), theme, lane, (surface.focus, ends))
+            events::paint_texts_in(painter, (rect, o), theme, lane, (surface.focus, ends, surface.filter))
         }
         Body::Series(lane) => {
+            crate::filter::veil(painter, surface, theme);
             series::paint_layer_beside(painter, (rect, o), theme, lane, (surface.layer, surface.kept, beside));
             if surface.layer.index == 0 {
                 crate::zero::paint(painter, (rect, o), theme, lane, ends);
@@ -215,20 +220,24 @@ pub(crate) fn paint_texts_in(
             Vec::new()
         }
         Body::Packets(lane) => {
-            crate::packets::paint_texts(painter, (rect, o), theme, (lane, surface.layer.colour.map(|h| h.colour)));
+            crate::packets::paint_texts(painter, (rect, o), theme, (lane, surface.layer.colour.map(|h| h.colour), surface.filter));
             Vec::new()
         }
         Body::Icons(lane) => {
             crate::icons::paint(painter, (rect, o), theme, lane, surface.layer);
+            crate::filter::veil(painter, surface, theme);
+            crate::filter::veil_icons(painter, surface, theme, lane);
             Vec::new()
         }
         Body::Pictures(lane) => {
             crate::pictures::paint_marks(&painter.with_clip_rect(surface.clip), (rect, o), theme, lane);
+            crate::filter::veil(painter, surface, theme);
             Vec::new()
         }
         Body::Heatmap(lane) => {
             let map = surface.layer.heat_map.unwrap_or(theme.colors.heat_map);
             crate::heatmap::paint(&painter.with_clip_rect(surface.clip), (rect, o), (theme, map), lane, (surface.kept, surface.track));
+            crate::filter::veil(painter, surface, theme);
             Vec::new()
         }
     }

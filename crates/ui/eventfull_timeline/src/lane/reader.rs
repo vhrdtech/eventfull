@@ -21,13 +21,16 @@ use eventfull_time::{AxisAnchor, Clock, FloatSecs, Rounding, Tick};
 use eventfull_view::away::Lacking;
 use eventfull_view::decode::{Decoders, GraphFields};
 use eventfull_view::events::FlagTable;
+use eventfull_view::filter::LaneFilter;
 use eventfull_view::inspect::type_tree::{PartRole, Shape, TypeNode};
 use eventfull_view::series::{DisplayUnit, RangeRule, SeriesBudget, SeriesLook, ValueAxisState};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
 use super::layout::{Common, DecodersRef, LaneAsk, LaneBody, LaneFrame, LayerBins, lay_out_lane};
+use super::reads::filter::FilteredLane;
 use super::reads::{Edge, LaneError, Readers, Runs};
 use super::routes::Routes;
+use super::shade::{Filtered, ShadeOn};
 use crate::small::LaneSource;
 use crate::wake::Waker;
 use crate::widget::clips::Shows;
@@ -735,6 +738,47 @@ impl LaneReader {
             self.stamps.insert(at, stamp);
         }
         Ok(Laid::Anew)
+    }
+
+    /// Reads `filter` against lane `track` as `body` shows it on `axis`, into `out` (TL-387); what the lane shows is read
+    /// again where the body `is_anew`.
+    pub(crate) fn filter(
+        &mut self,
+        (track, filter, is_anew): (LaneTrack, &LaneFilter, bool),
+        (axis, body): (&TimeAxis, &LaneBody),
+        out: &mut Option<Filtered>,
+    ) {
+        let reads = self.reads.clone();
+        let Self { store, clock, tracks, epoch, routes, bins, .. } = self;
+        let tracks = &Arc::clone(tracks);
+        let Some(facts) = tracks.stored(track) else {
+            *out = None;
+            return;
+        };
+        let lane = (&FilteredLane { tracks, track, pictures: false, instead: None }, false);
+        let filtered = reads.read(|| {
+            epoch.with_dependent_mut(|_, readers| match out.take() {
+                Some(mut f) => {
+                    let is_same = f.is_of(filter);
+                    f.set(filter);
+                    if is_anew || !is_same {
+                        f.renew(store, readers, lane);
+                    }
+                    f
+                }
+                None => Filtered::read(store, readers, lane, filter.clone()),
+            })
+        });
+        let filtered = out.insert(filtered);
+        let on = ShadeOn {
+            axis,
+            axis_clock: clock,
+            map: routes.get(tracks.clock_graph(), facts.run, facts.clock, clock.key()).ok().flatten(),
+            rows: bins.get(&track).map(|b| &b.rows),
+        };
+        let mut shading = core::mem::take(&mut filtered.body);
+        filtered.shade(body, on, &mut shading);
+        filtered.body = shading;
     }
 
     /// The stretches of lane `lane` on `axis` whose runs are not open yet: they are opened before the others.

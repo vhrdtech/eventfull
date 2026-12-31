@@ -202,6 +202,24 @@ impl Part<'_, '_> {
     }
 }
 
+impl EventLayers<'_, '_> {
+    /// What the lane shows of each run, for its filter: `runs` names each layer's run, in the layers' order, and
+    /// whether it is still being written. A layer without a name is left out.
+    pub fn item_parts(&self, runs: &[(eventfull_core::RunId, bool)]) -> Vec<crate::filter::ItemPart> {
+        let named = |p: Part<'_, '_>| {
+            let &(run, is_live) = runs.get(p.index)?;
+            Some(crate::filter::ItemPart {
+                run,
+                own: p.own.clone(),
+                lane: p.base,
+                numbering: crate::filter::Numbering::Kept,
+                is_live,
+            })
+        };
+        self.parts().filter_map(named).collect()
+    }
+}
+
 /// The parts of an [EventLayers] that hold items, in order: each layer, cut at its damaged chunks.
 pub(crate) struct Parts<'a, 'r> {
     layers: EventLayers<'a, 'r>,

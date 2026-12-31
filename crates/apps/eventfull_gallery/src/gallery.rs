@@ -346,6 +346,7 @@ impl Globals {
             layer: Layer::default(),
             focus: focus.map(Spotlight::full),
             highlight: None,
+            filter: None,
             kept: &eventfull_timeline::kept::Kept::default(),
         };
         let mut none = NoBodies;
