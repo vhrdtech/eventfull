@@ -1,0 +1,334 @@
+//! Keep rules (CORE-277): what a person sets on one track so that its old data goes, what is kept of it all the same, and
+//! what went. Every stretch gone names its rule and its reason, for good.
+//!
+//! - A rule covers no data recorded before it. An undo can't tell how far the track had got, so a rule set, undone or
+//!   redone covers nothing until its writer says from where ([KeepRuleFrom]). A rule turned off ends its cover for good.
+//! - An item goes only when every rule set since it was recorded lets it go: a looser rule holds for all that is still
+//!   there, a tighter one for what is recorded after it.
+//! - A [Dropped] entry is written and safe before the bytes go. From then on they are never read again, also where a kill
+//!   left them in the file: a hole is the same at every open. The next writer frees them.
+//! - A writer gathers what is due: at most one [Dropped] of a track for each [DROP_BATCH_PIECES] pieces or
+//!   [DROP_BATCH_TIME], whichever comes first. The same for [NotKept].
+//!
+//! Names and texts come from modules and files: a reader cleans them before it shows them, as any other text.
+
+use exact_units::{Bytes, Nanos};
+use shrink_wrap::prelude::*;
+
+use crate::entry::FactRef;
+use crate::ids::{ItemRef, RunId, TrackId};
+use crate::user::ActorId;
+use eventfull_time::{Tick, TickSpan};
+
+/// Pieces due that a writer names in one [Dropped] at most before their bytes go: they add to the memory a rule bounds.
+pub const DROP_BATCH_PIECES: usize = 8;
+/// The longest a writer waits for more after the first piece came due, or the first stretch was not kept.
+pub const DROP_BATCH_TIME: Nanos<u64> = Nanos::new(10_000_000_000);
+/// Spans of one [Dropped].
+pub const DROPPED_SPANS_MAX: usize = 256;
+/// Spans of one [KeptStretch].
+pub const KEPT_SPANS_MAX: usize = 256;
+/// Kept stretches of one run. One more takes the place of the oldest whose data is all gone; else it is refused, and
+/// counted by a [NotKept].
+pub const KEPT_STRETCHES_MAX: usize = 4096;
+/// Bytes of the name of a judge or a trigger.
+pub const KEEP_NAME_BYTES_MAX: usize = 256;
+/// Bytes of why a stretch is kept.
+pub const KEEP_WHY_BYTES_MAX: usize = 1024;
+/// Judges one reason names.
+pub const JUDGES_MAX: usize = 16;
+/// Holes of one track told apart by rule and reason. Past it a hole joins the one it touches, whose [Hole::also] says so.
+pub const HOLES_MAX: usize = 4096;
+/// Counts of one track's [NotKept]s; what more names ask for is counted under [NamedBy::Others].
+pub const NOT_KEPT_COUNTS_MAX: usize = 64;
+/// Rules of one track that data still there may be under. Past it the oldest is forgotten: what only it covered stays.
+pub const KEEP_RULES_MAX: usize = 256;
+
+/// What is held of a track: its newest part always, older data only where it is kept.
+///
+/// The bytes a track takes never pass the window, [Self::wait_max] and [Self::kept_max] together, the piece being written
+/// and one batch of pieces due.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct KeepRule {
+    pub window: KeepWindow,
+    /// Most bytes past the window that wait for a judge; never 0.
+    pub wait_max: Bytes<u64>,
+    /// Most bytes of kept stretches; 0 keeps none.
+    pub kept_max: Bytes<u64>,
+    pub hung: OnHungJudge,
+    pub full: OnKeptFull,
+    /// A thin overview of what goes stays: a few values for each stretch.
+    pub overview: bool,
+    pub disk: KeepOnDisk,
+}
+
+impl KeepRule {
+    /// The rule of these bounds with every setting at its default.
+    pub const fn new(window: KeepWindow, wait_max: Bytes<u64>, kept_max: Bytes<u64>) -> Self {
+        Self {
+            window,
+            wait_max,
+            kept_max,
+            hung: OnHungJudge::DropAndTell,
+            full: OnKeptFull::KeepFirst,
+            overview: true,
+            disk: KeepOnDisk::KeptWhileRecording,
+        }
+    }
+}
+
+/// The newest part of a track, always held: as long and as large as both bounds allow. One of them at least, none of them 0.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct KeepWindow {
+    pub age: Option<Nanos<u64>>,
+    pub bytes: Option<Bytes<u64>>,
+}
+
+/// What happens when a judge hangs and [KeepRule::wait_max] is reached. A judge is a reader that names what to keep.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
+pub enum OnHungJudge {
+    /// The oldest waiting data goes unjudged, and its hole says so ([DropWhy::Unjudged]).
+    DropAndTell,
+    /// The run stops recording, and its [Abort](crate::Abort) says why.
+    StopRecording,
+}
+
+/// What happens when [KeepRule::kept_max] is reached.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
+pub enum OnKeptFull {
+    /// What is kept stays, new stretches are not kept ([DropWhy::KeptFull]).
+    KeepFirst,
+    /// The oldest kept stretches go for the new ones ([DropWhy::LetGo]).
+    KeepNewest,
+}
+
+/// What of a track under a rule is written to disk.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
+pub enum KeepOnDisk {
+    /// Kept stretches, while the session itself is recorded to disk; else they stay in memory.
+    KeptWhileRecording,
+    /// Nothing.
+    Nothing,
+    /// The window too: all of the track is written once.
+    Window,
+}
+
+/// The rule of track `track` of run `run` from now on; none turns it off. The rule before undoes it. It covers nothing until
+/// a [KeepRuleFrom], and an undo of it brings no data back.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct SetKeepRule {
+    pub run: RunId,
+    pub track: TrackId,
+    pub rule: Option<KeepRule>,
+}
+
+/// The newest rule of track `track` covers the items or samples numbered from `next` on. Its writer says so once it has cut a
+/// piece there, the first one written under the rule. Nothing undoes it.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct KeepRuleFrom {
+    pub run: RunId,
+    pub track: TrackId,
+    pub next: u64,
+}
+
+/// Stretches of a run's tracks kept past the window. Its [FactRef] names it; a [HoldKept] undoes it.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct KeptStretch<'i> {
+    pub run: RunId,
+    /// One at least, at most [KEPT_SPANS_MAX](crate::KEPT_SPANS_MAX).
+    pub spans: RefVec<'i, KeptSpan>,
+    pub by: NamedBy<'i>,
+    /// The item it is kept for.
+    pub item: Option<ItemRef>,
+    /// Why, for people.
+    pub why: Option<&'i str>,
+}
+
+/// Ticks of a track to keep, on its own clock. Margins before and after are in it already: a reader adds none.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct KeptSpan {
+    pub track: TrackId,
+    pub span: TickSpan,
+}
+
+/// What asked to keep a stretch; the entry's actor says for whom.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq, Hash), ww_repr = u4)]
+pub enum NamedBy<'i> {
+    /// A person.
+    Hand,
+    /// A trigger, by its name.
+    Trigger(&'i str),
+    /// A judge, by its name.
+    Judge(&'i str),
+    /// Any, once a track counts [NOT_KEPT_COUNTS_MAX](crate::NOT_KEPT_COUNTS_MAX) names.
+    Others,
+}
+
+/// Kept stretch `of` let go, or held again: the other undoes it. One let go stays for one more window.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct HoldKept {
+    pub of: FactRef,
+    pub held: bool,
+}
+
+/// `count` more stretches of a track that were asked for and not kept, all between the ends of `span`. The state adds them
+/// up. Nothing undoes it.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct NotKept<'i> {
+    pub run: RunId,
+    pub track: TrackId,
+    pub by: NamedBy<'i>,
+    pub why: NotKeptWhy,
+    pub count: u64,
+    pub span: TickSpan,
+}
+
+/// Why a stretch asked for is not kept.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
+pub enum NotKeptWhy {
+    /// [KeepRule::kept_max] was reached.
+    BudgetFull,
+    /// The run has [KEPT_STRETCHES_MAX](crate::KEPT_STRETCHES_MAX) of them.
+    TooMany,
+    /// The data was gone before it was asked for.
+    Gone,
+}
+
+/// Data of track `track` of run `run` that goes by rule `rule`, for the reason `why`. Nothing undoes it.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct Dropped<'i> {
+    pub run: RunId,
+    pub track: TrackId,
+    /// The entry that put the rule in force: its [SetKeepRule], or the undo or redo of one.
+    pub rule: FactRef,
+    /// In order and apart, at most [DROPPED_SPANS_MAX](crate::DROPPED_SPANS_MAX).
+    pub spans: RefVec<'i, DroppedSpan>,
+    pub why: DropWhy<'i>,
+}
+
+/// One stretch gone: the items or samples numbered `first` up to `end`, not with it.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct DroppedSpan {
+    /// Where they started: from the first up to the next one still there, or to past the last.
+    pub span: TickSpan,
+    pub first: u64,
+    pub end: u64,
+    /// What they took.
+    pub bytes: Bytes<u64>,
+}
+
+/// Why data went, with the limit that decided: a card tells it without the rule.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq, Hash), ww_repr = u4)]
+pub enum DropWhy<'i> {
+    /// Past the window, every judge had passed it, and nothing kept it.
+    PastWindow(KeepWindow),
+    /// Past the window and [KeepRule::wait_max], before every judge had looked at it.
+    Unjudged(Unjudged<'i>),
+    /// It was asked for while [KeepRule::kept_max], given here, was reached.
+    KeptFull(Bytes<u64>),
+    /// It was kept, and went for newer stretches at [KeepRule::kept_max], given here.
+    LetGo(Bytes<u64>),
+}
+
+/// The judges that were behind.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq, Hash))]
+pub struct Unjudged<'i> {
+    pub wait_max: Bytes<u64>,
+    /// Their names, each once: one at least, at most [JUDGES_MAX](crate::JUDGES_MAX).
+    pub judges: RefVec<'i, &'i str>,
+}
+
+/// A rule data still there may be under, as a run's state keeps it.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct RuleSince {
+    /// The entry that put it in force, and who made it, when.
+    pub by: FactRef,
+    pub actor: ActorId,
+    pub wall: Tick,
+    pub rule: KeepRule,
+    /// The first item it covers; none until its writer said so.
+    pub next: Option<u64>,
+}
+
+/// A [KeptStretch] as a run's state keeps it.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct KeptNow<'i> {
+    /// Who made the entry, and when.
+    pub actor: ActorId,
+    pub wall: Tick,
+    /// False once let go.
+    pub held: bool,
+    pub spans: RefVec<'i, KeptSpan>,
+    pub by: NamedBy<'i>,
+    pub item: Option<ItemRef>,
+    pub why: Option<&'i str>,
+}
+
+/// A stretch gone, as a run's state keeps it: neighbouring [Dropped]s of one rule and one reason joined.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct Hole<'i> {
+    /// All of it: its numbers, ticks and bytes.
+    pub gone: DroppedSpan,
+    /// [Dropped::rule].
+    pub rule: FactRef,
+    /// Why; of several [Unjudged] joined, every judge that was behind in some of it.
+    pub why: DropWhy<'i>,
+    /// Other reasons in it, one of a kind: only where the track had too many holes to tell them apart.
+    pub also: RefVec<'i, DropWhy<'i>>,
+    /// The wall times of the first and the last entry of it.
+    pub from: Tick,
+    pub to: Tick,
+}
+
+/// The [NotKept]s of one name and one reason added up.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct NotKeptCount<'i> {
+    pub by: NamedBy<'i>,
+    pub why: NotKeptWhy,
+    pub count: u64,
+    /// From the first to the last.
+    pub span: TickSpan,
+    /// The wall times of the first and the last entry.
+    pub from: Tick,
+    pub to: Tick,
+}
+
+/// Why a call of keep rules is refused.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
+pub enum KeepRefusal {
+    /// The rule has neither an age nor bytes for its window.
+    NoWindow,
+    /// The setting is 0.
+    Zero(KeepSetting),
+    /// A setting, a name or a reason of a kind a newer revision writes.
+    UnknownKind,
+    /// The run is closed: only its writer says this, while it writes.
+    Closed { run: RunId },
+    /// The track has no rule that waits for its start, or it starts before what an earlier rule covers or a hole.
+    NoStart { track: TrackId },
+    /// The rule named does not cover item `first`: it was recorded before the rule, or since it was turned off.
+    NotCovered { first: u64 },
+    /// The reason is not one the rule named gives.
+    NotByRule { rule: FactRef },
+    /// Stretch `by` keeps data of it.
+    Held { by: FactRef },
+    /// The data from item `first` on is gone already, or lies across a hole.
+    AlreadyGone { first: u64 },
+    /// The spans of the call are not in order and apart, or one of them holds nothing.
+    BadSpans,
+    /// The run has [KEPT_STRETCHES_MAX](crate::KEPT_STRETCHES_MAX) kept stretches, each with data.
+    TooManyKept,
+    /// A name or a text is empty or too long, or a list is.
+    BadText,
+}
+
+/// A setting of a [KeepRule] that may not be 0.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
+pub enum KeepSetting {
+    /// [KeepWindow::age].
+    WindowAge,
+    /// [KeepWindow::bytes].
+    WindowBytes,
+    /// [KeepRule::wait_max].
+    WaitMax,
+}

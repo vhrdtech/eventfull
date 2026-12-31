@@ -26,6 +26,7 @@ eventfull_dataset_view = { workspace = true }
 eventfull_ffmpeg = { workspace = true, features = ["synth"] }
 # packet-index: the packet track's frame index on demand, the synthetic stream and the scan
 eventfull_packets = { workspace = true, features = ["synth"] }
+eventfull_packets_ffmpeg = { workspace = true }
 # live-stream: the player on a sound device that keeps real time
 eventfull_player = { workspace = true, features = ["fakes"] }
 eventfull_sound = { workspace = true }
@@ -56,6 +57,9 @@ eventfull_sample_decoders = { workspace = true }
 eventfull_samples = { workspace = true }
 eventfull_spectrogram = { workspace = true }
 eventfull_selfperf = { workspace = true }
+# signals: eight signals joined, in memory and as series of bits
+eventfull_signal = { workspace = true }
+eventfull_signal_store = { workspace = true }
 eventfull_store = { workspace = true }
 eventfull_time = { workspace = true, features = ["std", "shrink_wrap"] }
 eventfull_view = { workspace = true }

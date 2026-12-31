@@ -18,6 +18,20 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `StoreOptions::late_index_bytes_max`: most memory for the times of late items, 256 MiB by default; literals set it (CORE-278).
 - `LaneState::LateLeft` and a lane's light say which late items are not shown and why; matches add it (TL-388).
 - `EventsProducer::late_left`: late items a rate or histogram leaves out, also noted in its run; another producer adds it (CORE-279).
+- `eventfull_packets_ffmpeg`: FFmpeg's demuxers, encoders and decoders over packet tracks, in a crate of its own (TL-124).
+- `PacketReader` reads a run's packet tracks in decode order without FFmpeg: seek, gaps, a run still written (TL-124).
+- `LiveTape::segment` of `eventfull_packets` takes packets that any source gives, through `LiveSegment::packet` (TL-384).
+- `TrackFile::open_read` reads a packet track by whole chunks, without a mapping; a page reads every track so (TL-124).
+- `SealedChunk::of_chain` reads one sealed chunk of a closed run whole (CORE-255).
+- `eventfull_packets` builds for wasm32 (TL-124).
+- `ToPacket`: `PacketWriter::push` takes the `PacketIn` of either crate (TL-124).
+- `own_params`, `own_side_data`, `packet_bytes`, `ticks_of` and `REORDER_FRAMES_MAX` in `eventfull_packets` (TL-124).
+- `eventfull_signal`: digital signals read as level changes with gaps, wires picked, signals joined over clocks (CORE-274).
+- `eventfull_signal_store`: a series of bits of a run, live or closed, read as a digital signal (CORE-274).
+- `ChainReader::visit_bits` gives a series' packed bits in place; `Store::may_grow` says whether a run may get more data (CORE-274).
+- `eventfull_camera_in`: a camera input contract with cameras, formats, controls, marked frames, typed refusals and a fake camera (CAM-1).
+- `eventfull_camera_v4l2`: cameras on 64-bit Linux through Video4Linux, not yet run on a real camera (CAM-2).
+- `eventfull-camera-check` lists cameras, shows formats, sets controls and measures a stream; a real camera needs `--open-camera` (CAM-3).
 - `Timeline::set_filter` dims what does not match in a lane of any kind; the layout stays (TL-387).
 - `eventfull_view::filter`: which items or stretches of a lane match a filter, judged in pieces on a worker (TL-387).
 - `eventfull_matches`: those results without the view, for a judge of its own; no_std (TL-387).
@@ -32,7 +46,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Openers`, `Opener` and `Job::with_openers`: the app opens what a source names, once the person agreed to its values (MOD-30).
 - `PermissionKind::Opener` and `Grants::openers`: a module asks for what the app opens; off until granted (MOD-30).
 - `GapCause::SourceLost` and `SourceLostUncounted`: what a live source lost, kept in the run as `LeftOutCause` (MOD-30).
+- `SetKeepRule`, `KeptStretch` and `Dropped`: the contract of rules by which a track's old data goes; nothing is removed yet (CORE-277).
+- `RunState::keep` tells a run's rules, kept stretches, holes with their reasons, and what was not kept (CORE-277).
 - `Now::utc`, `Linked::with_opens`: a source built into the app gets the time of day and what was opened (MOD-30).
+- `eventfull_call_api`: a menu entry calls its module, which answers with one sentence or an error (MOD-31).
+- `eventfull_call_module` and `eventfull_call_program`: the author's kit for calls; the guide to modules has "Write a call" (MOD-31).
+- `eventfull_call_host`: `Ready`, `PersonsYes` and `Caller` check a call, ask the person and make it once (MOD-31).
+- `eventfull_call_testkit`: `check_calls`, `run_call` and `check_stops` test a module's calls (MOD-31).
+- `Program::long_call` in `eventfull_module_client`: a call with reports and a cancel (MOD-31).
 
 ### Changed
 
@@ -42,6 +63,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `eventfull_chart_inputs` reads a `JoinedRun` of `Store::read_joined`; `Edges::items` and `Frame::item` name each item by an `ItemAt` with its run (AX-44).
 - `EdgesRead::edges` gives the edges by value, late ones in order (AX-45).
 - `Counter::read_late` counts the late items of a run after its own; `Job` does it by itself (AX-37).
+- **Breaking:** `Call`, `SlotKey`, `Slot` and `UserRefusal` have variants for keep rules, `RunState` a field; exhaustive matches add them (CORE-277).
+- A project states core wire `w4.24` once a track had a keep rule; older builds refuse it (CORE-277).
+- **Breaking:** `menu_entries` takes `AppRuns`: pass `AppRuns::default().with_calls()` with a host for calls, else the default (MOD-31).
+- **Breaking:** a shape with `Runs::Call` is refused unless it serves `eventfull_call_api`: add it to `serves` (MOD-31).
 - A button that is on is turned round: its ink becomes the ground, in both themes (TL-321).
 - vhrd_egui moved to d517665e: an app pins the same; `SegmentLook` has `on` and `ink_on`, charts draw axes as arrows (TL-321).
 - **Breaking:** `Surface::filter` holds a lane's shading: a painter draws by it, a literal sets it to `None` (TL-387).
@@ -52,6 +77,20 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Grants` is no longer `Copy`, as it holds the ids of openers (MOD-30).
 - `Change` of `eventfull_pipeline_host` has `openers`; an app without sources sets `Openers::default()` (MOD-30).
 - `PipelineModule` has the method `opened`, and `PlanOwned` and `StatusOwned` have fields for sources (MOD-30).
+- **Breaking:** `eventfull_packets` links no FFmpeg; an app that uses FFmpeg adds `eventfull_packets_ffmpeg`. Stored tracks are unchanged (TL-124).
+- **Breaking:** `eventfull_packets::PacketTape` is now `eventfull_packets_ffmpeg::PacketTape` (TL-124).
+- **Breaking:** `eventfull_packets::EncodedTape` is now `eventfull_packets_ffmpeg::EncodedTape` (TL-124).
+- **Breaking:** `eventfull_packets::TapePackets` is now `eventfull_packets_ffmpeg::TapePackets` (TL-124).
+- **Breaking:** `eventfull_packets::PacketIn` is now `eventfull_packets_ffmpeg::PacketIn`; the old name holds `eventfull_core`'s stream parameters (TL-124).
+- **Breaking:** `eventfull_packets::LiveTape` and `LiveReader` are now in `eventfull_packets_ffmpeg`; the old names take and give packets without FFmpeg (TL-384).
+- **Breaking:** `From<PacketTrackError>` for `FfmpegError` is in `eventfull_ffmpeg`, feature `packets`; `eventfull_packets_ffmpeg` turns it on (TL-124).
+- **Breaking:** `eventfull_packets::synth` stays, but takes `Ratio32` and gives `StreamParamsOwned` of `eventfull_core` (TL-125).
+- **Breaking:** `eventfull_packets::to_tape`, `from_tape` and `frame_type` are now in `eventfull_packets_ffmpeg` (TL-124).
+- **Breaking:** `PacketTrackError::Bytes` holds a boxed error in place of FFmpeg's `PacketBytesError` (TL-124).
+
+### Fixed
+
+- A clip without a colour has its track's, not the accent, so it looks selected only when it is (TL-163).
 
 ### Fixed
 

@@ -1,0 +1,27 @@
+[package]
+name = "eventfull_call_module"
+description = "The author's kit for the calls of a module of eventfull from a menu: each call as one async function that takes what was clicked"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_call_api = { workspace = true, features = ["local"] }
+eventfull_module_api = { workspace = true, features = ["local"] }
+# settings, the module's own description and works, as every kit has them
+eventfull_module_kit = { workspace = true }
+# whether the settings sent are those a call names
+eventfull_table_api = { workspace = true, features = ["std"] }
+# the spans and the clock of a selection
+eventfull_time = { workspace = true, features = ["std"] }
+futures-lite = { workspace = true }
+shrink_wrap = { workspace = true, features = ["std"] }
+wire_weaver = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

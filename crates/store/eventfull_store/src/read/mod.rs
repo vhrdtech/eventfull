@@ -79,6 +79,7 @@ mod residency;
 mod sealed;
 mod segmented;
 mod segments;
+mod series_bits;
 mod series_columns;
 mod series_flags;
 mod series_reads;
@@ -127,6 +128,7 @@ pub use relations::{
 pub use residency::{Residency, ResidencyColumn, ResidencyRead, ResidencyVersion};
 pub use sealed::SealedEnd;
 pub use segments::{Segment, Segments};
+pub use series_bits::BitsPart;
 pub use series_columns::{ColumnStats, SeriesColumns};
 pub use series_reads::SeriesReads;
 pub use series_summaries::{GROUP_SHIFT_MAX, NodeView, SERIES_BLOCKS_KEPT, SummaryNode, SummaryRead};
@@ -1718,7 +1720,7 @@ impl<P: PieceSources> ChainReader<P> {
     }
 
     /// Where chunk `c` lies, as damage names it.
-    fn chunk_damage(&self, c: &ChunkRef) -> Damage {
+    pub(crate) fn chunk_damage(&self, c: &ChunkRef) -> Damage {
         let at = self.pieces.get(c.piece).expect("chunk refs name pieces of this reader");
         Damage::new(at.source, c.offset, u64::from(c.len)).with_ordinals(c.first_item, c.end_item())
     }
@@ -2013,6 +2015,20 @@ impl<P: PieceSources> ChainReader<P> {
             return self.parsed_chunk_in(track, c, None, Keep::No).map(drop);
         }
         self.parsed_chunk_in(track, c, Some(&*self.directory_kept(track)?), Keep::No).map(drop)
+    }
+
+    /// Chunk `c` of track `track` read and checked as [Self::check_chunk] reads it, for a reader that holds it itself.
+    pub(crate) fn chunk_apart(&self, track: TrackId, c: &ChunkRef) -> Result<Arc<ParsedChunk>, StoreError> {
+        let kept = if self.is_series(track) {
+            None
+        } else {
+            Some(self.directory_kept(track)?)
+        };
+        match self.parsed_chunk_in(track, c, kept.as_deref(), Keep::No)? {
+            ChunkParsed::Read(chunk) if chunk.is_intact() => Ok(chunk),
+            ChunkParsed::Stop(damage) => Err(StoreError::Damaged(damage)),
+            ChunkParsed::Read(_) | ChunkParsed::Skip => Err(StoreError::Damaged(self.chunk_damage(c))),
+        }
     }
 
     /// Whether track `track` is a series by its definition.

@@ -16,8 +16,6 @@
 //! offers exclusive use alone.
 
 #[cfg_attr(not(target_os = "linux"), expect(dead_code, reason = "the Linux modules use it"))]
-mod file;
-#[cfg_attr(not(target_os = "linux"), expect(dead_code, reason = "the Linux modules use it"))]
 mod id;
 #[cfg(target_os = "linux")]
 mod linux;

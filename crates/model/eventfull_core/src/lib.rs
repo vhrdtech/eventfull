@@ -14,6 +14,9 @@ mod entry;
 mod head;
 mod hints;
 mod ids;
+mod keep;
+#[cfg(feature = "std")]
+mod keep_state;
 #[cfg(feature = "std")]
 mod layers;
 #[cfg(feature = "std")]
@@ -61,6 +64,12 @@ pub use hints::{
     TRACK_ORIGIN_VALUE_MAX, TrackHints, TrackNote, TrackOrigin,
 };
 pub use ids::{BlobRef, ClockRef, ContentHash, ItemRef, RunId, TrackId, TrackIdentity};
+pub use keep::{
+    DROP_BATCH_PIECES, DROP_BATCH_TIME, DROPPED_SPANS_MAX, DropWhy, Dropped, DroppedSpan, HOLES_MAX, HoldKept, Hole, JUDGES_MAX,
+    KEEP_NAME_BYTES_MAX, KEEP_RULES_MAX, KEEP_WHY_BYTES_MAX, KEPT_SPANS_MAX, KEPT_STRETCHES_MAX, KeepOnDisk, KeepRefusal, KeepRule,
+    KeepRuleFrom, KeepSetting, KeepWindow, KeptNow, KeptSpan, KeptStretch, NOT_KEPT_COUNTS_MAX, NamedBy, NotKept, NotKeptCount, NotKeptWhy,
+    OnHungJudge, OnKeptFull, RuleSince, SetKeepRule, Unjudged,
+};
 pub use map_track::{
     MAP_FROM_DIMENSION, MAP_ITEM_PATH, MAP_TO_DIMENSION, MAP_TRACK_NAME, MAP_TRACK_ROOT, MapItem, map_track_key, map_track_pair,
 };
@@ -81,9 +90,9 @@ pub use run::{
     RepeatedSequence, RunDescribe, RunRecord, StoreNote, TrackRead, Unfolded,
 };
 pub use slots::{
-    AbsorbedSlot, ClocksSlot, CutSlot, EntryMark, HeadSlot, ItemSlot, ItemVersion, Kept, MirrorsSlot, NextSlot, PathVersionKey,
-    PathVersionSlot, PinKey, PinSlot, PutHold, PutShows, PutSlot, ReferenceSlot, RunSegmentKey, RunSlot, RunTrackKey, SLOT_PATH,
-    SegmentKey, SegmentSlot, Slot, SlotKey, TrackPage, TrackSlot, TracksSlot, WithheldSlot,
+    AbsorbedSlot, ClocksSlot, CutSlot, EntryMark, HeadSlot, HoleKey, ItemSlot, ItemVersion, KeepRulesSlot, Kept, MirrorsSlot, NextSlot,
+    NotKeptSlot, PathVersionKey, PathVersionSlot, PinKey, PinSlot, PutHold, PutShows, PutSlot, ReferenceSlot, RunSegmentKey, RunSlot,
+    RunTrackKey, SLOT_PATH, SegmentKey, SegmentSlot, Slot, SlotKey, TrackPage, TrackSlot, TracksSlot, WithheldSlot,
 };
 pub use user::{
     ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDef, ActorId, ActorKind, Anchor, CLIP_EFFECTS_MAX, CLIP_NAME_BYTES_MAX, CLIP_PATH,
@@ -115,6 +124,12 @@ pub use hints::{TrackNoteOwned, TrackOriginOwned};
 #[cfg(feature = "std")]
 pub use ids::TrackIdentityOwned;
 #[cfg(feature = "std")]
+pub use keep::{
+    DropWhyOwned, DroppedOwned, HoleOwned, KeptNowOwned, KeptStretchOwned, NamedByOwned, NotKeptCountOwned, NotKeptOwned, UnjudgedOwned,
+};
+#[cfg(feature = "std")]
+pub use keep_state::KeepState;
+#[cfg(feature = "std")]
 pub use layers::{Hider, Layer, Shows, Source};
 #[cfg(feature = "std")]
 pub use media::{
@@ -138,8 +153,9 @@ pub use run::{
 };
 #[cfg(feature = "std")]
 pub use slots::{
-    AbsorbedSlotOwned, ClocksSlotOwned, CutSlotOwned, ItemSlotOwned, ItemVersionOwned, KeptOwned, MirrorsSlotOwned, PathVersionSlotOwned,
-    PutShowsOwned, PutSlotOwned, ReferenceSlotOwned, RunSlotOwned, SlotOwned, TrackSlotOwned, TracksSlotOwned, WithheldSlotOwned,
+    AbsorbedSlotOwned, ClocksSlotOwned, CutSlotOwned, ItemSlotOwned, ItemVersionOwned, KeepRulesSlotOwned, KeptOwned, MirrorsSlotOwned,
+    NotKeptSlotOwned, PathVersionSlotOwned, PutShowsOwned, PutSlotOwned, ReferenceSlotOwned, RunSlotOwned, SlotOwned, TrackSlotOwned,
+    TracksSlotOwned, WithheldSlotOwned,
 };
 #[cfg(feature = "std")]
 pub use undo_kinds::{UndoKind, UndoKinds, UndoStep};
@@ -167,7 +183,8 @@ pub const VERSION: WireVersion = ww_api::wire_version!();
 /// The wire version a [type_ref] states: the oldest that reads whatever these types hold but a blob.
 ///
 /// A project that holds blobs ([Call::PutBlob]) states [WIRE_OF_OWNED_CLOCKS] on its project track, one with paths
-/// ([Call::EditPaths]) [WIRE_OF_PATHS], one with a withheld put or a [Call::ShowPuts] [WIRE_OF_WITHHELD_PUTS]. One that
+/// ([Call::EditPaths]) [WIRE_OF_PATHS], one with a withheld put or a [Call::ShowPuts] [WIRE_OF_WITHHELD_PUTS], one with a
+/// keep rule or what one left [WIRE_OF_KEEP_RULES]. One that
 /// never did stays readable by a build of this version. A later revision that older readers can't take moves this up, or is stated as blobs are.
 pub const WIRE_WITHOUT_BLOBS: WireVersion = WireVersion::new(4, 16);
 
@@ -196,6 +213,12 @@ pub const WIRE_OF_PATHS: WireVersion = WireVersion::new(4, 21);
 ///
 /// A build before it would show what is withheld, beside what it replaces.
 pub const WIRE_OF_WITHHELD_PUTS: WireVersion = WireVersion::new(4, 22);
+
+/// The wire version a project states once a track of it had a keep rule ([Call::SetKeepRule]), a kept stretch or data
+/// dropped by a rule.
+///
+/// A build before it would take what a rule dropped for lost, and record on without the rule.
+pub const WIRE_OF_KEEP_RULES: WireVersion = WireVersion::new(4, 24);
 
 // SNAPSHOT_BUNDLE, this crate's API bundle from its saved snapshot (what a file's describe carries so a reader knows
 // eventfull's types without this crate), and SNAPSHOT_API_HASH, its ApiHash, as `ww_tape`'s `Describe::Bundle` and
@@ -377,4 +400,25 @@ pub trait Project {
     /// [Self::edit_items] and [Self::edit_paths] refuse; then nothing is changed.
     #[since = "w4.22"]
     fn show_puts(show: ShowPuts<'i>) -> Result<EntryRef, Refusal>;
+    /// A track's keep rule set or turned off. Refused for a rule without a window, or a window or a wait of 0
+    /// ([KeepRefusal]); setting it is the permission to remove data recorded from its [KeepRuleFrom] on.
+    #[since = "w4.24"]
+    fn set_keep_rule(set: SetKeepRule) -> Result<EntryRef, Refusal>;
+    /// Where the newest rule of a track starts to cover it. Refused before what is covered or gone already. Only the store
+    /// writes it.
+    #[since = "w4.24"]
+    fn keep_rule_from(from: KeepRuleFrom) -> Result<EntryRef, Refusal>;
+    /// Stretches kept. Refused past [KEPT_SPANS_MAX], and past [KEPT_STRETCHES_MAX] of a run that each have data.
+    #[since = "w4.24"]
+    fn kept_stretch(kept: KeptStretch<'i>) -> Result<EntryRef, Refusal>;
+    /// A kept stretch let go, or held again.
+    #[since = "w4.24"]
+    fn hold_kept(hold: HoldKept) -> Result<EntryRef, Refusal>;
+    /// Stretches asked for and not kept. Only the store writes it.
+    #[since = "w4.24"]
+    fn not_kept(not_kept: NotKept<'i>) -> Result<EntryRef, Refusal>;
+    /// Data of a track gone by its rule. Refused for data the rule named does not cover, a reason it does not give, data a
+    /// stretch holds unless the budget is full, data gone already, and a closed run. Only the store writes it.
+    #[since = "w4.24"]
+    fn dropped(dropped: Dropped<'i>) -> Result<EntryRef, Refusal>;
 }

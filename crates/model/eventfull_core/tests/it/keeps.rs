@@ -1,0 +1,593 @@
+//! Keep rules (CORE-277): what a rule covers, stretches kept, data gone and why, and what of it an older build reads.
+
+#![expect(clippy::indexing_slicing, reason = "runs, tracks and entries the test made itself")]
+
+use eventfull_core::*;
+use exact_units::{Bytes, Nanos};
+use proptest::prelude::*;
+use shrink_wrap::prelude::*;
+
+use crate::entries::ACTOR;
+use crate::model::{assert_same, begun, call_of};
+use crate::round_trip::{run, span};
+
+const T: TrackId = TrackId(5);
+const U: TrackId = TrackId(6);
+/// The run of [begun] still written.
+const R: u8 = 3;
+const KEPT_MAX: u64 = 1000;
+
+/// A window of `seconds`.
+fn rule(seconds: u64) -> KeepRule {
+    let window = KeepWindow { age: Some(Nanos::new(seconds * 1_000_000_000)), bytes: None };
+    KeepRule::new(window, Bytes::new(500), Bytes::new(KEPT_MAX))
+}
+
+fn newest(seconds: u64) -> KeepRule {
+    KeepRule { full: OnKeptFull::KeepNewest, ..rule(seconds) }
+}
+
+fn try_apply(m: &mut ProjectModel, wall: i64, call: &CallOwned) -> Result<FactRef, Refusal> {
+    m.apply(Tick(wall), ACTOR, call).map(|(at, _)| match at {
+        EntryRef::Fact(at) => at,
+        EntryRef::Project(_) => panic!("{call:?} goes on its run's facts track"),
+    })
+}
+
+fn apply(m: &mut ProjectModel, call: &CallOwned) -> FactRef {
+    try_apply(m, 0, call).unwrap_or_else(|r| panic!("{call:?} refused: {r:?}"))
+}
+
+fn refusal(m: &ProjectModel, call: &CallOwned) -> KeepRefusal {
+    match try_apply(&mut m.clone(), 0, call) {
+        Err(Refusal::User(UserRefusal::Keep(why))) => why,
+        other => panic!("{call:?}: {other:?}"),
+    }
+}
+
+fn set_on(track: TrackId, rule: Option<KeepRule>) -> CallOwned {
+    CallOwned::SetKeepRule(SetKeepRule { run: run(R), track, rule })
+}
+
+fn set(rule: KeepRule) -> CallOwned {
+    set_on(T, Some(rule))
+}
+
+fn from(next: u64) -> CallOwned {
+    CallOwned::KeepRuleFrom(KeepRuleFrom { run: run(R), track: T, next })
+}
+
+fn undo(of: FactRef) -> CallOwned {
+    CallOwned::Undo(Undo { of: EntryRef::Fact(of) })
+}
+
+fn redo(of: FactRef) -> CallOwned {
+    CallOwned::Redo(Redo { of: EntryRef::Fact(of) })
+}
+
+/// Items `first` up to `end`, one per tick, a byte each.
+fn gone(first: u64, end: u64) -> DroppedSpan {
+    let at = |n| i64::try_from(n).expect("small");
+    DroppedSpan {
+        span: span(at(first), at(end)),
+        first,
+        end,
+        bytes: Bytes::new(end - first),
+    }
+}
+
+fn dropped(rule: FactRef, spans: Vec<DroppedSpan>, why: DropWhyOwned) -> CallOwned {
+    CallOwned::Dropped(DroppedOwned { run: run(R), track: T, rule, spans, why })
+}
+
+fn past(rule: KeepRule) -> DropWhyOwned {
+    DropWhyOwned::PastWindow(rule.window)
+}
+
+fn unjudged(judges: &[&str]) -> DropWhyOwned {
+    DropWhyOwned::Unjudged(UnjudgedOwned {
+        wait_max: Bytes::new(500),
+        judges: judges.iter().map(|j| (*j).to_owned()).collect(),
+    })
+}
+
+fn keep_by(by: NamedByOwned, spans: &[(TrackId, i64, i64)]) -> CallOwned {
+    CallOwned::KeptStretch(KeptStretchOwned {
+        run: run(R),
+        spans: spans.iter().map(|(track, a, b)| KeptSpan { track: *track, span: span(*a, *b) }).collect(),
+        by,
+        item: Some(ItemRef { run: run(R), track: U, ordinal: 7 }),
+        why: Some("a missed reply".into()),
+    })
+}
+
+fn keep(a: i64, b: i64) -> CallOwned {
+    keep_by(NamedByOwned::Judge("uds".into()), &[(T, a, b)])
+}
+
+fn hold(of: FactRef, held: bool) -> CallOwned {
+    CallOwned::HoldKept(HoldKept { of, held })
+}
+
+fn state(m: &ProjectModel) -> &KeepState {
+    &m.state.runs[&run(R)].keep
+}
+
+fn holes(m: &ProjectModel) -> Vec<HoleOwned> {
+    state(m).holes.get(&T).map(|h| h.values().cloned().collect()).unwrap_or_default()
+}
+
+fn next_of(m: &ProjectModel) -> Vec<Option<u64>> {
+    state(m).rules.get(&T).map(|r| r.iter().map(|r| r.next).collect()).unwrap_or_default()
+}
+
+/// [begun] with `rule` on track [T] of run [R] from item `next` on; the rule's entry.
+fn ruled(rule: KeepRule, next: u64) -> (ProjectModel, FactRef) {
+    let mut m = begun();
+    let by = apply(&mut m, &set(rule));
+    apply(&mut m, &from(next));
+    (m, by)
+}
+
+/// The model a reader makes of the slots alone, through their bytes, is of the same state.
+fn assert_carried(m: &ProjectModel) {
+    let read = |(k, s): (SlotKey, SlotOwned)| {
+        let bytes = s.to_ww_bytes_owned().expect("encodes");
+        (k, SlotOwned::from_ww_bytes_owned(&bytes).expect("reads"))
+    };
+    let carried = ProjectModel::from_slots(m.project, m.slots().into_iter().map(read)).expect("own slots read");
+    assert_eq!(carried.state, m.state);
+    assert_eq!(carried.slots(), m.slots());
+}
+
+#[test]
+fn a_rule_without_a_bound_is_refused_by_name() {
+    let m = begun();
+    let of = |age: Option<u64>, bytes: Option<u64>| KeepWindow { age: age.map(Nanos::new), bytes: bytes.map(Bytes::new) };
+    let zero = |s| KeepRefusal::Zero(s);
+    let cases = [
+        (KeepRule { window: of(None, None), ..rule(1) }, KeepRefusal::NoWindow),
+        (KeepRule { window: of(Some(0), Some(5)), ..rule(1) }, zero(KeepSetting::WindowAge)),
+        (KeepRule { window: of(Some(5), Some(0)), ..rule(1) }, zero(KeepSetting::WindowBytes)),
+        (KeepRule { wait_max: Bytes::new(0), ..rule(1) }, zero(KeepSetting::WaitMax)),
+        (KeepRule { hung: OnHungJudge::Unknown(9), ..rule(1) }, KeepRefusal::UnknownKind),
+        (KeepRule { full: OnKeptFull::Unknown(9), ..rule(1) }, KeepRefusal::UnknownKind),
+        (KeepRule { disk: KeepOnDisk::Unknown(9), ..rule(1) }, KeepRefusal::UnknownKind),
+    ];
+    for (rule, why) in cases {
+        assert_eq!(refusal(&m, &set(rule)), why, "{rule:?}");
+    }
+    let nothing_kept = KeepRule { kept_max: Bytes::new(0), window: of(None, Some(5)), ..rule(1) };
+    apply(&mut m.clone(), &set(nothing_kept));
+}
+
+/// The four settings start as decided: tell and drop, keep the first, an overview, kept stretches on disk while recording.
+#[test]
+fn the_settings_have_their_defaults() {
+    let r = rule(1);
+    assert_eq!((r.hung, r.full), (OnHungJudge::DropAndTell, OnKeptFull::KeepFirst));
+    assert_eq!((r.overview, r.disk), (true, KeepOnDisk::KeptWhileRecording));
+}
+
+#[test]
+fn data_written_before_a_rule_never_falls_under_it() {
+    let mut m = begun();
+    let by = apply(&mut m, &set(rule(1)));
+    let not_covered = |first| KeepRefusal::NotCovered { first };
+    assert_eq!(refusal(&m, &dropped(by, vec![gone(0, 5)], past(rule(1)))), not_covered(0), "no start yet");
+    assert_eq!(state(&m).rules_over(T, u64::MAX), []);
+    apply(&mut m, &from(100));
+    assert_eq!(refusal(&m, &dropped(by, vec![gone(99, 101)], past(rule(1)))), not_covered(99));
+    assert_eq!(state(&m).rules_over(T, 99), []);
+    apply(&mut m, &dropped(by, vec![gone(100, 110)], past(rule(1))));
+    // off and on again: what was recorded meanwhile, and before, is not covered
+    let off = apply(&mut m, &set_on(T, None));
+    assert_eq!(refusal(&m, &dropped(by, vec![gone(110, 111)], past(rule(1)))), not_covered(110));
+    let on = apply(&mut m, &undo(off));
+    assert_eq!(next_of(&m), [None]);
+    assert_eq!(refusal(&m, &dropped(on, vec![gone(110, 111)], past(rule(1)))), not_covered(110));
+    assert_eq!(refusal(&m, &from(109)), KeepRefusal::NoStart { track: T }, "inside a hole");
+    apply(&mut m, &from(200));
+    assert_eq!(refusal(&m, &from(300)), KeepRefusal::NoStart { track: T }, "said once");
+    assert_eq!(refusal(&m, &dropped(on, vec![gone(110, 111)], past(rule(1)))), not_covered(110));
+    apply(&mut m, &dropped(on, vec![gone(200, 210)], past(rule(1))));
+    assert_eq!(holes(&m).len(), 2, "the hole made before stays");
+    assert_carried(&m);
+}
+
+#[test]
+fn a_rule_changed_while_a_run_is_written_covers_what_comes_after() {
+    let (mut m, first) = ruled(rule(10), 0);
+    let second = apply(&mut m, &set(rule(1)));
+    apply(&mut m, &from(50));
+    assert_eq!(next_of(&m), [Some(0), Some(50)]);
+    let over = |m: &ProjectModel, n| state(m).rules_over(T, n).iter().map(|r| r.by).collect::<Vec<_>>();
+    assert_eq!(over(&m, 49), [first, second], "both must let it go");
+    assert_eq!(over(&m, 50), [second]);
+    assert_eq!(state(&m).rule(T).map(|r| r.rule), Some(rule(1)));
+    apply(&mut m, &dropped(first, vec![gone(0, 50)], past(rule(10))));
+    let why = dropped(first, vec![gone(50, 60)], past(rule(10)));
+    assert_eq!(refusal(&m, &why), KeepRefusal::NotCovered { first: 50 });
+    let why = dropped(second, vec![gone(50, 60)], past(rule(10)));
+    assert_eq!(refusal(&m, &why), KeepRefusal::NotByRule { rule: second }, "the window of the other");
+    apply(&mut m, &dropped(second, vec![gone(50, 60)], past(rule(1))));
+    let rules: Vec<_> = holes(&m).iter().map(|h| (h.rule, h.gone)).collect();
+    assert_eq!(rules, [(first, gone(0, 50)), (second, gone(50, 60))], "each names its rule");
+    assert_carried(&m);
+}
+
+#[test]
+fn a_rule_is_undone_and_redone() {
+    let mut m = begun();
+    let first = apply(&mut m, &set(rule(1)));
+    let at = |m: &ProjectModel| state(m).rule(T).map(|r| r.rule);
+    let again = apply(&mut m, &set(rule(1)));
+    assert_eq!(next_of(&m).len(), 1, "the same rule is no change");
+    assert!(m.apply(Tick(0), ACTOR, &undo(again)).is_err(), "nothing to undo");
+    let second = apply(&mut m, &set(newest(2)));
+    let undone = apply(&mut m, &undo(second));
+    assert_eq!(at(&m), Some(rule(1)));
+    apply(&mut m, &redo(undone));
+    assert_eq!(at(&m), Some(newest(2)));
+    assert!(m.apply(Tick(0), ACTOR, &undo(first)).is_err(), "changed since");
+    let mut m = begun();
+    let first = apply(&mut m, &set(rule(1)));
+    apply(&mut m, &undo(first));
+    assert_eq!((at(&m), state(&m).is_empty()), (None, true), "as if never set");
+}
+
+#[test]
+fn a_kept_stretch_holds_its_data_until_let_go() {
+    let (mut m, by) = ruled(rule(1), 0);
+    let kept = apply(&mut m, &keep(10, 20));
+    apply(&mut m, &dropped(by, vec![gone(0, 10), gone(20, 30)], past(rule(1))));
+    let middle = dropped(by, vec![gone(10, 20)], past(rule(1)));
+    assert_eq!(refusal(&m, &middle), KeepRefusal::Held { by: kept });
+    assert_eq!(refusal(&m, &dropped(by, vec![gone(10, 20)], unjudged(&["uds"]))), KeepRefusal::Held { by: kept });
+    let let_go = apply(&mut m, &undo(kept));
+    assert_eq!(state(&m).held(T), []);
+    apply(&mut m, &redo(let_go));
+    assert_eq!(state(&m).held(T), [span(10, 20)], "held again, under the same name");
+    assert_eq!(refusal(&m, &middle), KeepRefusal::Held { by: kept });
+    apply(&mut m, &hold(kept, false));
+    apply(&mut m, &middle);
+    let one = holes(&m);
+    assert_eq!(one.iter().map(|h| h.gone).collect::<Vec<_>>(), [gone(0, 30)], "one hole of three");
+    let k = &state(&m).kept[&kept];
+    assert_eq!((k.actor, k.held, &k.by), (ACTOR.id, false, &NamedByOwned::Judge("uds".into())), "who and why stay");
+    assert_eq!((k.why.as_deref(), k.item.map(|i| i.ordinal)), (Some("a missed reply"), Some(7)));
+    assert_carried(&m);
+}
+
+/// Stretches that touch or overlap read as one; each keeps its own entry, so letting one go leaves what the others hold.
+#[test]
+fn kept_stretches_join_when_read() {
+    let mut m = begun();
+    let hand = |spans: &[_]| keep_by(NamedByOwned::Hand, spans);
+    let a = apply(&mut m, &hand(&[(T, 0, 10), (U, 5, 6)]));
+    let b = apply(&mut m, &hand(&[(T, 8, 15)]));
+    apply(&mut m, &hand(&[(T, 15, 20), (T, 30, 40)]));
+    assert_eq!(state(&m).held(T), [span(0, 20), span(30, 40)]);
+    assert_eq!(state(&m).held(U), [span(5, 6)]);
+    apply(&mut m, &hold(b, false));
+    assert_eq!(state(&m).held(T), [span(0, 10), span(15, 20), span(30, 40)]);
+    apply(&mut m, &hold(a, false));
+    assert_eq!(state(&m).held(T), [span(15, 20), span(30, 40)]);
+    assert_eq!(state(&m).held(U), []);
+    assert_carried(&m);
+}
+
+#[test]
+fn a_reason_is_one_its_rule_gives() {
+    let (m, first) = ruled(rule(1), 0);
+    let (n, new) = ruled(newest(1), 0);
+    let max = Bytes::new(KEPT_MAX);
+    let ok = |m: &ProjectModel, by, why| _ = apply(&mut m.clone(), &dropped(by, vec![gone(0, 5)], why));
+    let no = |m: &ProjectModel, by, why| {
+        assert_eq!(refusal(m, &dropped(by, vec![gone(0, 5)], why)), KeepRefusal::NotByRule { rule: by });
+    };
+    ok(&m, first, DropWhyOwned::KeptFull(max));
+    no(&m, first, DropWhyOwned::LetGo(max));
+    no(&m, first, DropWhyOwned::KeptFull(Bytes::new(1)));
+    ok(&n, new, DropWhyOwned::LetGo(max));
+    no(&n, new, DropWhyOwned::KeptFull(max));
+    ok(&m, first, unjudged(&["uds", "nrc"]));
+    let (stops, by) = ruled(KeepRule { hung: OnHungJudge::StopRecording, ..rule(1) }, 0);
+    no(&stops, by, unjudged(&["uds"]));
+    // a full budget lets go of what a stretch names, nothing else does
+    let mut held = m.clone();
+    apply(&mut held, &keep(0, 5));
+    ok(&held, first, DropWhyOwned::KeptFull(max));
+}
+
+#[test]
+fn what_breaks_a_limit_is_refused() {
+    let (mut m, by) = ruled(rule(1), 0);
+    let long = "x".repeat(KEEP_NAME_BYTES_MAX + 1);
+    let many: Vec<String> = (0..=JUDGES_MAX).map(|i| format!("judge {i}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    for judges in [&[][..], &[""], &[&long], &["a", "a"], &many] {
+        assert_eq!(refusal(&m, &dropped(by, vec![gone(0, 5)], unjudged(judges))), KeepRefusal::BadText);
+    }
+    for name in [String::new(), long] {
+        assert_eq!(refusal(&m, &keep_by(NamedByOwned::Trigger(name), &[(T, 0, 1)])), KeepRefusal::BadText);
+    }
+    let spans = |n: usize| (0..n as u64).map(|i| gone(i * 2, i * 2 + 1)).collect::<Vec<_>>();
+    let bad = [
+        vec![],
+        vec![gone(5, 5)],
+        vec![gone(5, 9), gone(8, 12)],
+        vec![gone(8, 9), gone(1, 2)],
+        spans(DROPPED_SPANS_MAX + 1),
+    ];
+    for spans in bad {
+        assert_eq!(refusal(&m, &dropped(by, spans, past(rule(1)))), KeepRefusal::BadSpans);
+    }
+    assert_eq!(refusal(&m, &keep_by(NamedByOwned::Hand, &[])), KeepRefusal::BadSpans);
+    assert_eq!(
+        refusal(&m, &keep_by(NamedByOwned::Hand, &vec![(T, 0, 1); KEPT_SPANS_MAX + 1])),
+        KeepRefusal::BadSpans
+    );
+    apply(&mut m, &dropped(by, vec![gone(10, 20)], past(rule(1))));
+    for (a, b) in [(10, 20), (15, 16), (5, 11), (0, 30)] {
+        assert_eq!(refusal(&m, &dropped(by, vec![gone(a, b)], past(rule(1)))), KeepRefusal::AlreadyGone { first: a });
+    }
+}
+
+#[test]
+fn a_closed_run_drops_nothing_and_still_takes_edits() {
+    let (mut m, by) = ruled(rule(1), 0);
+    apply(&mut m, &CallOwned::Closed(RunOnly { run: run(R) }));
+    let closed = KeepRefusal::Closed { run: run(R) };
+    assert_eq!(refusal(&m, &dropped(by, vec![gone(0, 5)], past(rule(1)))), closed);
+    assert_eq!(refusal(&m, &from(9)), closed);
+    let kept = apply(&mut m, &keep(0, 5));
+    apply(&mut m, &undo(kept));
+    apply(&mut m, &set_on(T, None));
+}
+
+/// Holes of one rule and one reason join on both sides, and tell when; another reason or a gap between keeps them apart.
+#[test]
+fn holes_join_by_rule_and_reason() {
+    let (mut m, by) = ruled(rule(1), 0);
+    let mut at = |wall, a, b, why| _ = try_apply(&mut m, wall, &dropped(by, vec![gone(a, b)], why)).expect("dropped");
+    at(1, 0, 10, past(rule(1)));
+    at(2, 20, 30, past(rule(1)));
+    at(3, 10, 20, past(rule(1)));
+    at(4, 30, 40, unjudged(&["uds"]));
+    at(5, 40, 50, unjudged(&["nrc", "uds"]));
+    at(6, 60, 70, past(rule(1)));
+    let got = holes(&m);
+    let seen: Vec<_> = got.iter().map(|h| (h.gone, h.from, h.to)).collect();
+    let want = [
+        (gone(0, 30), Tick(1), Tick(3)),
+        (gone(30, 50), Tick(4), Tick(5)),
+        (gone(60, 70), Tick(6), Tick(6)),
+    ];
+    assert_eq!(seen, want);
+    assert_eq!(got[1].why, unjudged(&["uds", "nrc"]), "every judge that was behind");
+    assert_eq!(state(&m).hole_at(T, 49).map(|h| h.gone.first), Some(30));
+    assert_eq!(state(&m).hole_at(T, 50), None);
+    assert_eq!(state(&m).gone(T), [span(0, 50), span(60, 70)]);
+    assert_carried(&m);
+}
+
+/// Past [HOLES_MAX] a hole joins the one it touches whatever the reason, and says which others are in it.
+#[test]
+fn too_many_holes_join_and_say_so() {
+    let (mut m, by) = ruled(rule(1), 0);
+    let n = HOLES_MAX as u64;
+    for i in 0..n + 10 {
+        let why = if i % 2 == 0 { past(rule(1)) } else { unjudged(&["uds"]) };
+        apply(&mut m, &dropped(by, vec![gone(i, i + 1)], why));
+    }
+    let got = holes(&m);
+    assert_eq!(got.len(), HOLES_MAX);
+    let last = got.last().expect("holes");
+    assert_eq!((last.gone, last.also.len()), (gone(n - 1, n + 10), 1), "{last:?}");
+    assert!(got.iter().rev().skip(1).all(|h| h.also.is_empty()));
+    assert_carried(&m);
+}
+
+/// A run that drops for weeks: neither the state nor the model grows with the drops, and each entry changes one slot.
+#[test]
+fn a_million_drops_are_one_hole() {
+    let (mut m, by) = ruled(rule(1), 0);
+    let size = |m: &ProjectModel| format!("{m:?}").len();
+    let mut early = 0;
+    for i in 0..1_000_000_u64 {
+        let at = apply(&mut m, &dropped(by, vec![gone(i, i + 1)], past(rule(1))));
+        if i % 100_000 == 1000 {
+            assert_eq!(m.changed_slots(EntryRef::Fact(at)).len(), 3, "the head, the next entry and the hole");
+        }
+        if i == 1000 {
+            early = size(&m);
+        }
+    }
+    assert_eq!(holes(&m).iter().map(|h| h.gone).collect::<Vec<_>>(), [gone(0, 1_000_000)]);
+    assert!(size(&m) < early + 200, "{} bytes after {early}", size(&m));
+}
+
+/// What a broken bus asks for past the limits is counted in records that grow, a bounded number of them.
+#[test]
+fn what_is_not_kept_is_counted() {
+    let mut m = begun();
+    let not_kept =
+        |by: NamedByOwned, why, count, a, b| CallOwned::NotKept(NotKeptOwned { run: run(R), track: T, by, why, count, span: span(a, b) });
+    let judge = |n: usize| NamedByOwned::Judge(format!("judge {n}"));
+    for i in 0..1000 {
+        try_apply(&mut m, i, &not_kept(judge(0), NotKeptWhy::BudgetFull, 3, i, i + 1)).expect("counted");
+    }
+    let counts = |m: &ProjectModel| state(m).not_kept[&T].clone();
+    let got = counts(&m);
+    let [one] = got.as_slice() else { panic!("one record: {got:?}") };
+    assert_eq!((one.count, one.span, one.from, one.to), (3000, span(0, 1000), Tick(0), Tick(999)));
+    for i in 0..1000 {
+        for why in [NotKeptWhy::BudgetFull, NotKeptWhy::TooMany, NotKeptWhy::Gone] {
+            apply(&mut m, &not_kept(judge(i), why, 1, 0, 1));
+        }
+    }
+    let got = counts(&m);
+    assert!(got.len() <= NOT_KEPT_COUNTS_MAX, "{}", got.len());
+    assert_eq!(got.iter().map(|c| c.count).sum::<u64>(), 6000, "none is lost");
+    assert!(got.iter().any(|c| c.by == NamedByOwned::Others));
+    assert_carried(&m);
+}
+
+/// At the limit a new stretch takes the place of the oldest whose data is gone; with none it is refused.
+#[test]
+fn kept_stretches_have_a_limit() {
+    let (mut m, by) = ruled(newest(1), 0);
+    let n = i64::try_from(KEPT_STRETCHES_MAX).expect("small");
+    let first = apply(&mut m, &keep(0, 10));
+    let second = apply(&mut m, &keep(20, 30));
+    for i in 2..n {
+        apply(&mut m, &keep(i * 20, i * 20 + 10));
+    }
+    let more = keep(n * 20, n * 20 + 10);
+    assert_eq!(refusal(&m, &more), KeepRefusal::TooManyKept);
+    let let_go = DropWhyOwned::LetGo(Bytes::new(KEPT_MAX));
+    // the second's data goes by two reasons, the first keeps an item
+    apply(&mut m, &dropped(by, vec![gone(0, 9), gone(20, 25)], let_go));
+    apply(&mut m, &hold(second, false));
+    apply(&mut m, &dropped(by, vec![gone(25, 40)], past(newest(1))));
+    let at = apply(&mut m, &more);
+    let kept = &state(&m).kept;
+    assert_eq!(kept.len(), KEPT_STRETCHES_MAX);
+    assert!(kept.contains_key(&first) && kept.contains_key(&at) && !kept.contains_key(&second));
+    assert!(m.changed_slots(EntryRef::Fact(at)).contains(&SlotKey::KeptStretch(second)), "its slot goes");
+    assert_eq!(refusal(&m, &keep(1, 2)), KeepRefusal::TooManyKept);
+}
+
+/// A damaged slot of keep rules is left out: a value under another's key, holes over each other, a hole of nothing.
+#[test]
+fn a_bad_slot_of_keep_rules_is_left_out() {
+    let (mut m, by) = ruled(rule(1), 0);
+    apply(&mut m, &dropped(by, vec![gone(0, 5), gone(10, 20)], past(rule(1))));
+    let [first, second] = holes(&m).try_into().expect("two holes");
+    let key = |track, first| SlotKey::Hole(HoleKey { run: run(R), track, first });
+    let rules = SlotKey::KeepRules(RunTrackKey { run: run(R), track: T });
+    let nothing = HoleOwned { gone: gone(30, 30), ..first.clone() };
+    let bad = [
+        (key(T, 3), SlotOwned::Hole(first.clone())),
+        (key(T, 30), SlotOwned::Hole(nothing)),
+        (key(T, 15), SlotOwned::Hole(HoleOwned { gone: gone(15, 25), ..second })),
+        (rules, SlotOwned::Hole(first)),
+        (rules, SlotOwned::KeepRules(KeepRulesSlotOwned { rules: vec![] })),
+    ];
+    for (k, v) in bad {
+        let slots = m.slots().into_iter().filter(|(have, _)| *have != k).chain([(k, v)]);
+        let read = ProjectModel::from_held_slots(m.project, slots);
+        assert!(read.is_slot_left_out(k), "{k:?}");
+        assert_eq!(holes(&read), holes(&m), "{k:?}");
+    }
+}
+
+/// A project without a rule states the wire it did; one with a rule or what one left is refused by an older build, which
+/// would record on without the rule and take what is gone for lost.
+#[test]
+fn an_older_reader_refuses_a_project_with_a_keep_rule() {
+    let older = WireVersion::new(4, 23);
+    assert!(!reads_wire(older, Some(WIRE_OF_KEEP_RULES)));
+    assert!(reads_wire(VERSION, Some(WIRE_OF_KEEP_RULES)));
+    let mut m = begun();
+    assert_eq!(m.wire(), WIRE_WITHOUT_BLOBS, "none had a rule");
+    let by = apply(&mut m, &set(rule(1)));
+    assert_eq!((set(rule(1)).wire(), m.wire()), (WIRE_OF_KEEP_RULES, WIRE_OF_KEEP_RULES));
+    apply(&mut m, &from(0));
+    apply(&mut m, &dropped(by, vec![gone(0, 5)], past(rule(1))));
+    apply(&mut m, &set_on(T, None));
+    assert_eq!(m.compacted().wire(), WIRE_OF_KEEP_RULES, "the hole is still told");
+    for call in [from(0), keep(0, 1), hold(by, false), dropped(by, vec![gone(0, 1)], past(rule(1)))] {
+        assert_eq!(call.wire(), WIRE_OF_KEEP_RULES, "{call:?}");
+    }
+}
+
+/// A call of keep rules, or one that meets them, over a small universe. Names of entries come from `m`, so most are of one
+/// that exists.
+pub(crate) fn keep_call_of(m: &ProjectModel, (kind, a, b, c, x, y): (u8, u8, u8, u8, i8, i8)) -> CallOwned {
+    // mostly the run still written
+    let r = if a % 4 == 0 { run(a / 4 % 3 + 1) } else { run(R) };
+    let track = TrackId(u64::from(b % 3) + 5);
+    let empty = KeepState::default();
+    let keep = m.state.runs.get(&r).map_or(&empty, |r| &r.keep);
+    let rules = [
+        rule(1),
+        rule(2),
+        newest(1),
+        KeepRule { hung: OnHungJudge::StopRecording, ..newest(2) },
+    ];
+    let one = rules[usize::from(c % 4)];
+    let end = keep.holes.get(&track).and_then(|h| h.last_key_value()).map_or(0, |(_, h)| h.gone.end);
+    let first = end + u64::from(x.unsigned_abs() % 3);
+    let name = if c % 2 == 0 { "uds" } else { "nrc" };
+    let by = match y % 3 {
+        0 => NamedByOwned::Hand,
+        1 => NamedByOwned::Judge(name.into()),
+        _ => NamedByOwned::Trigger(name.into()),
+    };
+    let spans = vec![gone(first, first + 1 + u64::from(c % 3))];
+    match kind % 8 {
+        0 => CallOwned::SetKeepRule(SetKeepRule { run: r, track, rule: (y % 4 != 0).then_some(one) }),
+        1 | 2 => CallOwned::KeepRuleFrom(KeepRuleFrom { run: r, track, next: first }),
+        3 => {
+            let start = i64::from(x.unsigned_abs() % 40);
+            let spans = vec![KeptSpan { track, span: span(start, start + i64::from(c % 5)) }];
+            CallOwned::KeptStretch(KeptStretchOwned { run: r, spans, by, item: None, why: None })
+        }
+        4 => {
+            let of = keep.kept.keys().nth(usize::from(c) % keep.kept.len().max(1));
+            hold(of.copied().unwrap_or(FactRef { run: r, ordinal: 1 }), y % 2 == 0)
+        }
+        5 => {
+            let why = if x % 2 == 0 { NotKeptWhy::BudgetFull } else { NotKeptWhy::TooMany };
+            CallOwned::NotKept(NotKeptOwned { run: r, track, by, why, count: c.into(), span: span(0, 5) })
+        }
+        _ => {
+            let over = keep.rules_over(track, first).first();
+            let (rule, window) = over.map_or((FactRef { run: r, ordinal: 1 }, one.window), |r| (r.by, r.rule.window));
+            let why = match y % 4 {
+                0 => unjudged(&[name]),
+                1 => DropWhyOwned::LetGo(Bytes::new(KEPT_MAX)),
+                _ => DropWhyOwned::PastWindow(window),
+            };
+            CallOwned::Dropped(DroppedOwned { run: r, track, rule, spans, why })
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// After any calls: each edit is undone and redone, no hole lies in another or in a held stretch gone for its age, and
+    /// the slots carry all of it.
+    #[test]
+    fn keep_rules_hold_after_any_calls(
+        calls in prop::collection::vec(any::<(u8, u8, u8, u8, i8, i8)>(), 1..80),
+    ) {
+        let mut m = begun();
+        for raw in calls {
+            let call = if raw.0 < 200 { keep_call_of(&m, raw) } else { call_of(raw) };
+            let before = m.clone();
+            let Ok((at, inverse)) = m.apply(Tick(0), ACTOR, &call) else {
+                prop_assert_eq!(format!("{m:?}"), format!("{before:?}"), "{:?} refused", call);
+                continue;
+            };
+            for r in m.state.runs.values() {
+                for holes in r.keep.holes.values() {
+                    let ends: Vec<_> = holes.values().map(|h| (h.gone.first, h.gone.end)).collect();
+                    prop_assert!(ends.windows(2).all(|w| w[0].1 <= w[1].0), "{:?}", ends);
+                }
+            }
+            if inverse.is_empty() {
+                continue;
+            }
+            let mut undone = m.clone();
+            let (undo_at, _) = undone.apply(Tick(0), ACTOR, &CallOwned::Undo(Undo { of: at })).expect("undone");
+            assert_same(&before.state, &undone.state, &format!("{call:?} undone"));
+            undone.apply(Tick(0), ACTOR, &CallOwned::Redo(Redo { of: undo_at })).expect("redone");
+            assert_same(&m.state, &undone.state, &format!("{call:?} redone"));
+        }
+        assert_carried(&m);
+    }
+}

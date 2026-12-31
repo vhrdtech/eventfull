@@ -8,6 +8,8 @@
 /coverage
 /smoke
 /smoke-unsaved
+/corpus-calls
+/smoke-calls
 /smoke-shape
 /smoke-answers
 /corpus-frames
@@ -20,6 +22,8 @@
 /corpus-marks
 /smoke-marks
 /smoke-pulse
+/corpus-camera
+/smoke-camera
 /corpus-drawing
 /smoke-drawing
 /corpus-film

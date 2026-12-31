@@ -11,12 +11,15 @@ include.workspace = true
 publish = false
 
 [features]
+# an error of a packet track is an FfmpegError: a pump writes to one with `?`
+packets = ["dep:eventfull_packets"]
 # a synthetic recording for tests and benches: grey scenes with cuts, stamped frame indices, a tone, a jump
 synth = ["dep:exact_units"]
 
 [dependencies]
 # spans and gauges of decode, seeks and the frame index scan
 logweaver_marks = { workspace = true }
+eventfull_packets = { workspace = true, optional = true }
 eventfull_picture = { workspace = true }
 eventfull_sound = { workspace = true }
 eventfull_time = { workspace = true }

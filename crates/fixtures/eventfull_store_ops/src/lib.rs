@@ -16,10 +16,14 @@
 //!
 //! A memory store that drops its oldest pieces and is then saved by a spill has [DroppingOp] and [check_dropping],
 //! and the property test `tests/it/dropping.rs`.
+//!
+//! Keep rules of a track being written (CORE-277) have [KeepOp] and [check_keeps], and the property test
+//! `tests/it/keeps.rs`.
 
 mod drive;
 mod dropping;
 mod joined;
+mod keeps;
 mod marks;
 mod model;
 mod ops;
@@ -30,6 +34,7 @@ pub use drive::{Backing, Mismatch};
 pub use dropping::{
     DROPPING_OPS_MAX, DROPPING_TRACKS, DroppingMismatch, DroppingOp, DroppingSeen, check_dropping, decode_dropping, encode_dropping,
 };
+pub use keeps::{HoleLook, KEEP_ITEMS, KEEP_OPS_MAX, KeepLook, KeepOp, KeepsMismatch, KeepsSeen, check_keeps, decode_keeps, encode_keeps};
 pub use marks::{MARK_OPS_MAX, MARK_RUNS, MarkMoved, MarkOp, MarksMismatch, MarksSeen, Written, check_marks, decode_marks, encode_marks};
 pub use model::{Applied, Item, Model, RunModel};
 pub use ops::{OPS_MAX, Op, PAYLOAD_BYTES_MAX, RUNS_MAX, TRACKS_MAX, decode, encode};

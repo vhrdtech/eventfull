@@ -47,6 +47,7 @@ mod input;
 mod join;
 mod joined;
 mod joined_pieces;
+mod keeps;
 mod keyed;
 mod last_tick;
 mod late_items;

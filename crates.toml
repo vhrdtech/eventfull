@@ -48,6 +48,13 @@ allow = ["model", "store", "view", "media", "modules", "ui", "fixtures", "apps"]
 # --- model
 eventfull_audio_in = { layer = "model", desc = "The audio input contract of eventfull: formats, probes, device state, blocks and events as wire_weaver types, the source traits", deps = [
 ] }
+eventfull_call_api = { layer = "model", no_std = true, wasm = true, desc = "The contract by which a menu entry of eventfull calls its module: what was clicked goes in, one sentence or an error comes out", deps = [
+    "eventfull_module_api",
+    "eventfull_table_api",
+    "eventfull_time",
+] }
+eventfull_camera_in = { layer = "model", desc = "The camera input contract of eventfull: cameras, their formats and controls, frames with the driver's time and number, typed refusals, as wire_weaver types, and the source traits", deps = [
+] }
 eventfull_chart_api = { layer = "model", no_std = true, wasm = true, desc = "The contract by which a module of eventfull puts marks on scales: panes, axes, layers and marks that the app draws, cards and one click a layer, all checked", deps = [
     "eventfull_module_api",
     "eventfull_table_api",
@@ -61,6 +68,33 @@ eventfull_dsp = { layer = "model", no_std = true, wasm = true, desc = "Signal pr
 ] }
 eventfull_export_api = { layer = "model", no_std = true, wasm = true, desc = "The contract of the export modules of eventfull: formats, requests, blocks of tables, samples, CAN frames and levels, the bytes given back", deps = [
     "eventfull_feed_api",
+    "eventfull_module_api",
+] }
+eventfull_call_client = { layer = "modules", desc = "Modules of eventfull that are programs of their own, called from a menu: one long call with its reports and its cancel", deps = [
+    "eventfull_call_api",
+    "eventfull_module_api",
+    "eventfull_module_client",
+    "eventfull_module_host",
+] }
+eventfull_call_host = { layer = "modules", wasm = true, desc = "The app's side of a call of a module of eventfull from a menu: what may be called, what the person is asked, one call sent once, the answer cleaned", deps = [
+    "eventfull_call_api",
+    "eventfull_call_client",
+    "eventfull_module_api",
+    "eventfull_module_host",
+    "eventfull_table_api",
+    "eventfull_time",
+] }
+eventfull_call_module = { layer = "modules", wasm = true, desc = "The author's kit for the calls of a module of eventfull from a menu: each call as one async function that takes what was clicked", deps = [
+    "eventfull_call_api",
+    "eventfull_module_api",
+    "eventfull_module_kit",
+    "eventfull_table_api",
+    "eventfull_time",
+] }
+eventfull_call_program = { layer = "modules", desc = "The main of a module of eventfull that is called from a menu and is a program of its own: serves its calls to an app, and writes its shape file", deps = [
+    "eventfull_call_api",
+    "eventfull_call_module",
+    "eventfull_module",
     "eventfull_module_api",
 ] }
 eventfull_export_video = { layer = "modules", wasm = true, desc = "Frames and sound as an MP4 film that plays anywhere, written as it grows, and single frames read back from it", deps = [
@@ -104,6 +138,9 @@ eventfull_reader_api = { layer = "model", no_std = true, wasm = true, desc = "Th
 eventfull_show_api = { layer = "model", no_std = true, wasm = true, desc = "The contract for showing the items of a track in eventfull: a batch of items with their type in, a label, a colour, a row, a value and details for each out, and the summary of a group", deps = [
     "eventfull_look",
     "eventfull_module_api",
+] }
+eventfull_signal = { layer = "model", no_std = true, wasm = true, desc = "Digital signals for eventfull: levels, changes in batches, gaps, and the interface every reader of logic goes through, with wires picked and signals joined", deps = [
+    "eventfull_time",
 ] }
 eventfull_sound = { layer = "model", no_std = true, wasm = true, desc = "Sound for eventfull: interleaved sound buffers, their shape, audio stream info and the SoundRead contract", deps = [
     "eventfull_time",
@@ -222,6 +259,12 @@ eventfull_series_op = { layer = "store", deterministic = true, desc = "The serie
     "eventfull_store",
     "eventfull_time",
 ] }
+eventfull_signal_store = { layer = "store", desc = "Digital signals of an eventfull store: the channels of a series of bits read as level changes, its gaps, damage and live tail as they are", deps = [
+    "eventfull_core",
+    "eventfull_signal",
+    "eventfull_store",
+    "eventfull_time",
+] }
 eventfull_spectrogram = { layer = "store", desc = "The spectrogram producer: power spectra of a real or complex series as a grid track over frequency", deps = [
     "eventfull_core",
     "eventfull_dsp",
@@ -281,6 +324,7 @@ eventfull_view = { layer = "view", desc = "The view model of eventfull without e
 eventfull_audio_alsa = { layer = "media", desc = "ALSA hw: capture behind eventfull's audio input contract: the card's own formats only, xruns as gaps, the device reservation; shared capture through the desktop's sound server (Linux)", deps = [
     "eventfull_audio_in",
     "eventfull_pulse",
+    "eventfull_sysfs",
 ] }
 eventfull_audio_out = { layer = "media", desc = "Sound out for eventfull's player through cpal: the device's play position as the player's clock, its rate and channels, a lost device", deps = [
     "eventfull_player",
@@ -290,7 +334,13 @@ eventfull_audio_out = { layer = "media", desc = "Sound out for eventfull's playe
 eventfull_audio_wasapi = { layer = "media", unsafe = true, desc = "WASAPI capture behind eventfull's audio input contract, exclusive and shared: probes format by format, device state, an MMCSS capture thread (Windows)", deps = [
     "eventfull_audio_in",
 ] }
+eventfull_camera_v4l2 = { layer = "media", desc = "Video4Linux capture behind eventfull's camera input contract: cameras listed without opening one, every answer of a driver checked, frames as sent with the driver's time (Linux)", deps = [
+    "eventfull_camera_in",
+    "eventfull_sysfs",
+    "eventfull_v4l2_sys",
+] }
 eventfull_ffmpeg = { layer = "media", unsafe = true, desc = "FFmpeg for eventfull's media contracts: read by range, hardware decode, one read into encoders and files (native)", deps = [
+    "eventfull_packets",
     "eventfull_picture",
     "eventfull_sound",
     "eventfull_time",
@@ -299,9 +349,16 @@ eventfull_image = { layer = "media", wasm = true, desc = "Still pictures for eve
     "eventfull_picture",
     "eventfull_time",
 ] }
-eventfull_packets = { layer = "media", desc = "Media packets on tape: the packet track, its keyframe index, and FFmpeg's packet source over its mapped file", deps = [
+eventfull_packets = { layer = "media", wasm = true, desc = "Media packets on tape: the packet track, its writer, its reader, its keyframe index and its frame index", deps = [
+    "eventfull_core",
+    "eventfull_picture",
+    "eventfull_store",
+    "eventfull_time",
+] }
+eventfull_packets_ffmpeg = { layer = "media", desc = "FFmpeg over the packet track: a pump's and an encoder's packets onto it, and its mapped file as FFmpeg's packet source", deps = [
     "eventfull_core",
     "eventfull_ffmpeg",
+    "eventfull_packets",
     "eventfull_picture",
     "eventfull_store",
     "eventfull_time",
@@ -318,6 +375,10 @@ eventfull_pulse = { layer = "media", desc = "A small client of PulseAudio's nati
 eventfull_symphonia = { layer = "media", wasm = true, desc = "Sound files in pure Rust for eventfull: WAV and FLAC through symphonia as a SoundRead, any SoundRead resampled to a player's shape", deps = [
     "eventfull_sound",
     "eventfull_time",
+] }
+eventfull_sysfs = { layer = "media", desc = "What sysfs tells of a device, read with bounds for eventfull's Linux capture backends: its USB identity and the kernel module driving it", deps = [
+] }
+eventfull_v4l2_sys = { layer = "media", unsafe = true, desc = "The unsafe part of eventfull's Video4Linux backend: the driver's calls over plain bytes, and its frame buffers mapped and lent one at a time (Linux)", deps = [
 ] }
 
 # --- modules
@@ -545,6 +606,29 @@ eventfull_timeline = { layer = "ui", desc = "egui painters of the eventfull time
 ] }
 
 # --- fixtures
+eventfull_call_testkit = { layer = "fixtures", desc = "What modules of eventfull that are called from a menu are tested with: every refusal, one call run whole and stopped at every wait", deps = [
+    "eventfull_call_api",
+    "eventfull_call_client",
+    "eventfull_call_module",
+    "eventfull_module_api",
+    "eventfull_module_host",
+    "eventfull_program_testkit",
+] }
+eventfull_call_trial = { layer = "fixtures", desc = "Tests only: modules of eventfull that are called from a menu, an honest one and one that breaks the contract, and the body of the fuzz target for their answers", deps = [
+    "eventfull_call_api",
+    "eventfull_call_client",
+    "eventfull_call_host",
+    "eventfull_call_module",
+    "eventfull_call_program",
+    "eventfull_call_testkit",
+    "eventfull_module",
+    "eventfull_module_api",
+    "eventfull_module_client",
+    "eventfull_module_host",
+    "eventfull_module_trial",
+    "eventfull_program_testkit",
+    "eventfull_time",
+] }
 eventfull_chart_module_trial = { layer = "fixtures", desc = "Tests only: chart modules of eventfull, honest ones and ones that break the contract, in the app and as programs of their own", deps = [
     "eventfull_chart_api",
     "eventfull_chart_module",
@@ -571,6 +655,11 @@ eventfull_chart_trial = { layer = "fixtures", desc = "Tests only: charts written
 ] }
 eventfull_datagen = { layer = "fixtures", deterministic = true, desc = "Seeded synthetic event workloads (bursty traffic, jittered and exact periods, sparse events, spans) for tests, demos and benches", deps = [
     "eventfull_time",
+] }
+eventfull_example_call = { layer = "fixtures", desc = "The example call of the guide to modules: the length of a selection, from a menu entry", deps = [
+    "eventfull_call_module",
+    "eventfull_call_program",
+    "eventfull_call_testkit",
 ] }
 eventfull_example_chart = { layer = "fixtures", desc = "The example chart of the guide to modules: a protocol ladder, in the app and as a program", deps = [
     "eventfull_chart_module",
@@ -695,6 +784,10 @@ eventfull_pipeline_trial = { layer = "fixtures", desc = "Tests only: a pipeline 
     "eventfull_store",
     "eventfull_time",
 ] }
+eventfull_signal_testkit = { layer = "fixtures", desc = "What signals of eventfull are tested with: a naive model of a signal, the promises of SignalRead as tests, a comparison of every answer over random signals", deps = [
+    "eventfull_signal",
+    "eventfull_time",
+] }
 eventfull_table_testkit = { layer = "fixtures", wasm = true, desc = "What step and reader modules of eventfull are tested with: made curves cut in every way, files cut short and damaged, runs stopped at every call", deps = [
     "eventfull_feed",
     "eventfull_feed_api",
@@ -777,6 +870,7 @@ eventfull_benchmarks = { layer = "apps", unsafe = true, desc = "Benchmarks of ev
     "eventfull_module_trial",
     "eventfull_module_trial_api",
     "eventfull_packets",
+    "eventfull_packets_ffmpeg",
     "eventfull_picture",
     "eventfull_player",
     "eventfull_program_testkit",
@@ -785,6 +879,8 @@ eventfull_benchmarks = { layer = "apps", unsafe = true, desc = "Benchmarks of ev
     "eventfull_sample_decoders",
     "eventfull_samples",
     "eventfull_selfperf",
+    "eventfull_signal",
+    "eventfull_signal_store",
     "eventfull_sound",
     "eventfull_spectrogram",
     "eventfull_store",
@@ -804,6 +900,18 @@ eventfull_book_shots = { layer = "apps", desc = "The ww_tape book's data figures
     "eventfull_time",
     "eventfull_timeline",
     "eventfull_view",
+] }
+eventfull_camera_check = { layer = "apps", desc = "Checks of a camera input backend over its contract: cameras, formats and controls as text, and a stream's rate, jitter, delay and lost frames measured without keeping a picture", deps = [
+    "eventfull_camera_in",
+] }
+eventfull_camera_check_args = { layer = "apps", desc = "The command line of eventfull-camera-check: backend, camera, the leave to open it, the format asked, a control's setting", deps = [
+    "eventfull_camera_in",
+] }
+eventfull_camera_check_cli = { layer = "apps", desc = "eventfull-camera-check: a camera input backend's cameras, formats and controls, and a stream measured, from the command line", deps = [
+    "eventfull_camera_check",
+    "eventfull_camera_check_args",
+    "eventfull_camera_in",
+    "eventfull_camera_v4l2",
 ] }
 eventfull_coverage = { layer = "apps", desc = "The line coverage of an lcov file per workspace crate, as a Markdown table for `just coverage` and CI", deps = [
 ] }

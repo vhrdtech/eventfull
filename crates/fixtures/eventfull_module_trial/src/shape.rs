@@ -1,8 +1,8 @@
 //! What the trial module says about itself.
 
 use eventfull_module_api::{
-    ColumnOwned, Effect, Element, EntryOwned, FitsOwned, ItemTypeOwned, NeedsOwned, PermissionKindOwned, PermissionOwned, PlaceOwned,
-    RunsOwned, ServedOwned, SettingsGroupOwned, ShapeOwned,
+    CALL_CONTRACT, ColumnOwned, Effect, Element, EntryOwned, FitsOwned, ItemTypeOwned, NeedsOwned, PermissionKindOwned, PermissionOwned,
+    PlaceOwned, RunsOwned, ServedOwned, SettingsGroupOwned, ShapeOwned,
 };
 use eventfull_module_trial_api::{CONTRACT, Ending, SETTINGS_MODEL, TrialSettingsOwned, VERSION};
 use exact_units::Bytes;
@@ -37,14 +37,17 @@ pub fn shape() -> ShapeOwned {
         label: "Trial".into(),
         version: "1.0.0".into(),
         licence: "MIT OR Apache-2.0".into(),
-        serves: vec![ServedOwned {
-            contract: FullVersionOwned {
-                crate_id: CONTRACT.id.into(),
-                version: VersionOwned::new(0, 0, 0),
+        serves: vec![
+            ServedOwned {
+                contract: FullVersionOwned {
+                    crate_id: CONTRACT.id.into(),
+                    version: VersionOwned::new(0, 0, 0),
+                },
+                wire: VERSION,
+                about: vec![],
             },
-            wire: VERSION,
-            about: vec![],
-        }],
+            calls(),
+        ],
         groups: vec![group()],
         needs: NeedsOwned {
             permissions: vec![
@@ -62,6 +65,18 @@ pub fn shape() -> ShapeOwned {
             ..NeedsOwned::default()
         },
         entries: entries(),
+    }
+}
+
+/// The contract of the call that a menu entry makes. The trial module answers no call: only what it says is read.
+fn calls() -> ServedOwned {
+    ServedOwned {
+        contract: FullVersionOwned {
+            crate_id: CALL_CONTRACT.into(),
+            version: VersionOwned::new(0, 0, 0),
+        },
+        wire: VERSION,
+        about: vec![],
     }
 }
 

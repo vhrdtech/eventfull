@@ -1,6 +1,6 @@
 # Writing a module
 
-A module is a separate program that adds one ability to an app built on eventfull. This guide shows how to write four kinds. Three of them work on tables:
+A module is a separate program that adds one ability to an app built on eventfull. This guide shows how to write five kinds. Three of them work on tables:
 
 - A **step** takes a table and settings, and gives better tables.
 - A **reader** reads the file of another program, and gives tables and grids.
@@ -10,7 +10,11 @@ The fourth kind works on the timeline:
 
 - A **pipeline** takes tracks, such as the pulses of a wire, and gives new tracks, such as decoded messages.
 
-The guide is for a programmer who knows Rust and does not know eventfull. It builds a small step first, then a small reader, a small chart, and a small pipeline. If you came for a pipeline, read the step up to "Say what the step is", and then go to "Write a pipeline". All examples are in this repository, in `crates/fixtures/eventfull_example_step`, `crates/fixtures/eventfull_example_reader`, `crates/fixtures/eventfull_example_chart`, and `crates/fixtures/eventfull_example_pipeline`. A test compares the code on this page with them.
+The fifth kind does something at once:
+
+- A **call** is one act behind a menu entry, such as "Measure the selection". It takes what the person clicked, and gives one sentence.
+
+The guide is for a programmer who knows Rust and does not know eventfull. It builds a small step first, then a small reader, a small chart, a small pipeline, and a small call. If you came for a pipeline, read the step up to "Say what the step is", and then go to "Write a pipeline" or "Write a call". All examples are in this repository, in `crates/fixtures/eventfull_example_step`, `crates/fixtures/eventfull_example_reader`, `crates/fixtures/eventfull_example_chart`, `crates/fixtures/eventfull_example_pipeline`, and `crates/fixtures/eventfull_example_call`. A test compares the code on this page with them.
 
 ## What you get at the end
 
@@ -31,7 +35,7 @@ The person picks the step in a menu of the app, picks the column, and sets the w
 - The **app** is the program the person uses. It owns the tables, the files, and the screen.
 - The **kit** is a library that serves your code to the app, and checks both sides.
 - The **contract** is the set of calls between the app and a module of one kind.
-- The **shape** is what a module says about itself: its name, its steps, readers, charts, or pipelines, and its settings. The **shape file** holds it, so that the app can read it without starting the module.
+- The **shape** is what a module says about itself: its name, its steps, readers, charts, pipelines, or calls, and its settings. The **shape file** holds it, so that the app can read it without starting the module.
 - A **settings group** is one Rust struct whose fields the person can set.
 
 ## Start a new crate
@@ -300,9 +304,10 @@ An empty list fits everything. The entry above stands on every table, because th
 
 - `Work` starts a step, a reader, an export, or a pipeline of this module. `name` is its id, and `contract` is a contract that the module serves.
 - `Host` asks the app for one of its own commands. The documentation of the app says which commands a module may name and what their arguments are. The app checks the arguments, and refuses a command that is not for modules.
-- `Panel` opens a panel of the module, and `Call` calls the module. No app has these two yet, so such an entry is listed as not available.
+- `Call` calls the module, which does one thing and answers with a sentence. "Write a call" shows how.
+- `Panel` opens a panel of the module. No app has panels yet, so such an entry is listed as not available.
 
-A `Call` states an `effect`: it reads, edits, sends something out, or destroys something. This is your word, and the app cannot check it. So an app never allows anything because of it. It may only ask the person more often, for example before a call that destroys something.
+A `Call` states an `effect`: it reads, edits, sends something out, or destroys something. This is your word, and the app cannot check it. So an app never allows anything because of it. It only asks the person more often: before each call that sends something out, destroys something, or has an effect that the app does not know.
 
 An older app leaves out a place it does not know, and keeps the entry in the other places. It turns the whole entry off, with the reason, if it knows none of the places or does not know what the entry runs. An entry has no icon, no shortcut, and no conditions of its own.
 
@@ -1746,14 +1751,171 @@ What a source reads cannot be read again, so some rules differ:
 - **A gap is ignored.** Without a function `gap`, a burst or a message goes on over the missing part.
 - **A long loop never asks for a stop.** One batch should take well under a second. Where it cannot, ask `out.stopped()` in the loop, and return when it is true. An app may end a program that works on one batch for too long.
 
+## Write a call
+
+A call is one act behind a menu entry, such as "Measure the selection" or "Set the counters back". The app starts the module, calls it once, shows its sentence, and ends it.
+
+A call gets no rows, items, or samples. If your work needs them, write a step, a chart, or a pipeline, and let the menu entry start that with `Work`.
+
+The example says how long a selection is in all. If the person selected 20 ms and 5 ms in a lane, the answer is "2 spans, 25 ms in all."
+
+A call's crate has the same form as a step's, with `eventfull_call_module` and `eventfull_call_program` in place of `eventfull_step_module` and `eventfull_table_program`. This example has no settings, so it needs no other crate.
+
+<!-- whole: crates/fixtures/eventfull_example_call/src/lib.rs -->
+```rust
+//! The example call of the guide to modules (MOD-31): how long a selection is in all.
+#![forbid(unsafe_code)]
+
+use eventfull_call_module::api::{CallInfoOwned, CalledOwned, ClickedOwned};
+use eventfull_call_module::module_api::{Effect, EntryOwned, PlaceOwned, RunsOwned};
+use eventfull_call_module::time::{Clock, Rounding, Tick, TickSpan};
+use eventfull_call_module::{Answer, Desk, Module, done, failed, unfit};
+
+/// The name of the call, and the id of its menu entry.
+const MEASURE: &str = "measure";
+/// The spans added up between two reports.
+const SPANS_PER_REPORT: usize = 256;
+
+/// The module: its one call and the menu entry that makes it.
+pub fn module() -> Module {
+    Module::new("org.example.selection", "Selection", "1.0.0", "MIT OR Apache-2.0")
+        .call(CallInfoOwned { name: MEASURE.to_owned(), settings: vec![] }, measure)
+        .entry(menu_entry())
+}
+```
+
+### Name the call and its menu entry
+
+`CallInfoOwned` names the call and the settings groups it reads. The entry names the call in `runs`. The kit writes no shape file for a module whose entry names a call that does not exist.
+
+<!-- whole: crates/fixtures/eventfull_example_call/src/lib.rs -->
+```rust
+/// The entry in the menu of what is selected in a lane, whatever its track holds.
+fn menu_entry() -> EntryOwned {
+    EntryOwned {
+        id: MEASURE.to_owned(),
+        label: "Measure the selection".to_owned(),
+        help: "Says how long the selected spans are in all.".to_owned(),
+        places: vec![PlaceOwned::Selection { fits: vec![] }],
+        group: 0,
+        runs: RunsOwned::Call { name: MEASURE.to_owned(), effect: Effect::Read },
+    }
+}
+```
+
+### Do the act
+
+A call is one asynchronous function. It takes what the person clicked and a **desk**, through which it reports.
+
+<!-- whole: crates/fixtures/eventfull_example_call/src/lib.rs -->
+```rust
+async fn measure(called: CalledOwned, desk: Desk) -> Answer {
+    let ClickedOwned::Selection { clock, spans, .. } = called.clicked else {
+        return unfit("Select a part of a lane first.");
+    };
+    let clock = Clock::try_from(&clock).map_err(failed)?;
+    let mut total = 0;
+    for (at, part) in spans.chunks(SPANS_PER_REPORT).enumerate() {
+        let share = (at * SPANS_PER_REPORT) as f64 / spans.len() as f64;
+        desk.report("Adding up the spans", share).await;
+        total = part
+            .iter()
+            .try_fold(total, |total, span| length(*span)?.checked_add(total))
+            .ok_or_else(|| failed("The selection is too long."))?;
+    }
+    match clock.display(Tick(total), Rounding::NearestEven) {
+        Some(length) => done(format!("{} spans, {length} in all.", spans.len())),
+        None => unfit("The clock of this lane does not count time."),
+    }
+}
+
+/// The ticks from the start of `span` to its end.
+fn length(span: TickSpan) -> Option<i64> {
+    span.len().map(|ticks| ticks.0)
+}
+```
+
+The function ends in one of three ways:
+
+- `done` says what was done, in one sentence. An empty text means that there is nothing to say.
+- `unfit` says why the call can't be done with this click or these settings. Nothing was done.
+- `failed` says what went wrong. A part may be done.
+
+The app shows the sentence on one line and cuts it after 300 bytes.
+
+`report` says what the call does now, and how much of it is done. The app ends a module that gives neither a report nor an answer for 10 s, so report in every step of a long work. The app can also cancel the call at each report, and at every other `.await`.
+
+### Know what the app passes
+
+`clicked` says what the person clicked, and nothing about where it comes from:
+
+| Clicked | What the call gets |
+|---|---|
+| `Nothing` | nothing, from the menu of modules |
+| `Lane` | the type of the items, or the element of the samples |
+| `Selection` | the same, the selected spans, and the clock they are on |
+| `Table` | the name and the unit of each column, and the number of rows where it is known |
+| `Device` | the name and the wire version of its API |
+
+The names of columns are data of the person, and the call gets them because an entry can ask for certain columns. It never gets the name of a track, a table, a file, or a clock. The spans are on the reference clock of the project. Where the clock of a lane has no known relation to it, the app does not make the call.
+
+### Expect to be cut off
+
+The app starts the module for each call and ends it afterward. So the module keeps nothing between two calls, neither in memory nor in files.
+
+A call can stop at any point. The person can cancel it, and the program or the PC can fail. The app never makes a call again by itself, because it does not know how far the call got. So put the step that counts last, and make a call that the person repeats do no harm.
+
+The effect of the entry permits nothing. A call that sends something out needs network access from the person, as any other module does.
+
+### Test a call
+
+`check_calls` checks what an app needs before any call: a shape that it takes, and a refusal of each call that makes no sense. It never runs your function, so it is safe for a call that destroys something.
+
+<!-- from: crates/fixtures/eventfull_example_call/tests/it/main.rs -->
+```rust
+#[test]
+fn the_call_keeps_the_contract() {
+    check_calls(&module());
+}
+
+#[test]
+fn the_program_keeps_the_contract() {
+    check_calls_program(Path::new(env!("CARGO_BIN_EXE_selection_call")));
+}
+```
+
+`run_call` makes one call, and gives its answer and its reports. `check_stops` makes the call again and again, and cancels it one wait later each time. Both do what the call does, so use them only for calls that harm nothing.
+
+<!-- from: crates/fixtures/eventfull_example_call/tests/it/main.rs -->
+```rust
+#[test]
+fn a_selection_is_measured() {
+    let module = module();
+    let call = call_of(&module, "measure", selection(&[(0, 20), (50, 55)]));
+    let ran = run_call(&module, call.clone());
+    assert_eq!(ran.answer.unwrap().said, "2 spans, 25 ms in all.");
+    assert_eq!(ran.reports.len(), 1);
+    check_stops(&module, &call);
+}
+```
+
+The binary of a call hands the module to `run_calls`:
+
+<!-- from: crates/fixtures/eventfull_example_call/src/bin/selection_call.rs -->
+```rust
+fn main() -> ExitCode {
+    eventfull_call_program::run_calls(eventfull_example_call::module())
+}
+```
+
 ## What a module cannot do
 
 A module is code the person did not write, so the app confines its program as far as the system can.
 
-- It opens no file of the person. A reader gets bytes, a step or a chart gets rows, and a pipeline gets items and samples. Writing temporary files needs a permission.
+- It opens no file of the person. A reader gets bytes, a step or a chart gets rows, a pipeline gets items and samples, and a call gets what was clicked. Writing temporary files needs a permission.
 - It uses no network and listens for no connection, unless the person grants network access.
 - It draws nothing on the screen. It gives tables, notes, bands, marks, and tracks, and the app draws them.
-- It sends no pictures, fonts, colors, or links. A click on a chart does one of the few things listed above, and a menu entry can only name a command that the app offers to modules.
+- It sends no pictures, fonts, colors, or links. A click on a chart does one of the few things listed above, and a menu entry can only call its own module or name a command that the app offers to modules.
 - It starts no other program. What needs more rights is opened by the app, which hands over the bytes.
 
 Where a system cannot close the person's files to a program, the app starts the module only if the person accepts that for this module.
@@ -1774,6 +1936,8 @@ The app refuses a module that goes past a limit. The main ones are these.
 | What | Limit |
 |---|---|
 | One call of the module | 10 s, or 5 s for a chart, then the app ends it |
+| A call from a menu without a report | 10 s, then the app ends it |
+| Calls that run at once in one module | 1 |
 | A picture of a chart in all | 30 s |
 | Marks in a chart | 100,000 |
 | Circles in a chart | 4,000 |
@@ -1783,6 +1947,9 @@ The app refuses a module that goes past a limit. The main ones are these.
 | Steps, readers, charts, or pipelines in one module | 64 |
 | The text of `about` | 300 bytes |
 | Menu entries of one module | 32 |
+| Calls of one module | 32 |
+| Spans in the selection of a call | 1024 |
+| The sentence of a call | 300 bytes |
 | Places of one menu entry | 8 |
 | The label and the help of a menu entry | 120 and 300 bytes |
 | The arguments of a command that a menu entry names | 4 KiB |

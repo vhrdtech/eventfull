@@ -589,6 +589,12 @@ impl Store {
         self.inner.writes(id)
     }
 
+    /// Whether run `id` may still get data: written by this process ([Self::is_written]) or by the one whose project this
+    /// store follows. What a reader taken after a false here holds is all there is, until the run is reopened.
+    pub fn may_grow(&self, id: RunId) -> bool {
+        self.inner.is_changing(id)
+    }
+
     /// The unsaved runs, by id.
     pub fn unsaved_runs(&self) -> BTreeSet<RunId> {
         self.inner.unsaved.unsaved().iter().map(|u| u.run()).collect()

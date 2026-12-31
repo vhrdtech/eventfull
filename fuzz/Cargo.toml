@@ -2,18 +2,20 @@
 name = "eventfull_fuzz_targets"
 version = "0.0.0"
 edition = "2024"
-description = "cargo-fuzz targets of eventfull: the store, what a module sends and draws, damaged films, and what a sound server sends"
+description = "cargo-fuzz targets of eventfull: the store, what a module sends and draws, damaged films, what a sound server sends, and what a camera's driver answers"
 publish = false
 
 [package.metadata]
 cargo-fuzz = true
 
 # Built by cargo-fuzz on a nightly toolchain with its own flags: not a member of the root workspace.
-# The target bodies live in eventfull_store_ops, eventfull_module_trial, eventfull_chart_trial, eventfull_film_trial and eventfull_pulse, where seed replay runs them in `just test`.
+# The target bodies live in eventfull_store_ops, eventfull_module_trial, eventfull_call_trial, eventfull_chart_trial, eventfull_film_trial, eventfull_pulse and eventfull_camera_v4l2, where seed replay runs them in `just test`.
 [workspace]
 
 [dependencies]
 libfuzzer-sys = "0.4"
+eventfull_call_trial = { path = "../crates/fixtures/eventfull_call_trial" }
+eventfull_camera_v4l2 = { path = "../crates/media/eventfull_camera_v4l2", features = ["fakes"] }
 eventfull_chart_trial = { path = "../crates/fixtures/eventfull_chart_trial" }
 eventfull_film_trial = { path = "../crates/fixtures/eventfull_film_trial" }
 eventfull_module_trial = { path = "../crates/fixtures/eventfull_module_trial" }
@@ -63,6 +65,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "call-answers"
+path = "src/call_answers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "feed-frames"
 path = "src/feed_frames.rs"
 test = false
@@ -100,6 +109,13 @@ bench = false
 [[bin]]
 name = "film-damage"
 path = "src/film_damage.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "camera-replies"
+path = "src/camera_replies.rs"
 test = false
 doc = false
 bench = false

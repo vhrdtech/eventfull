@@ -33,12 +33,13 @@ use crate::entry::{
     PutMapSegment, PutOwned, Reach, RelinkOwned, RunOnly, SetMirrorOwned, Stretch, Unpin, WithdrawOwned,
 };
 use crate::ids::{ClockRef, ContentHash, RunId, TrackId};
+use crate::keep_state::KeepState;
 use crate::layers::Made;
 use crate::lost_steps::{KeptSteps, Way};
 use crate::paths::{EditPathsOwned, KnownPaths, PathFault, PathKey, PathValueOwned};
 use crate::project::{Limit, Missing, PutsRefusal, Refusal, UserRefusal};
 use crate::refs::{AbsorbedState, Contributed, Foreign, ReferenceState};
-use crate::slots::EntryMark;
+use crate::slots::{EntryMark, SlotKey};
 use crate::stretches::cut_again;
 use crate::undo_kinds::{Turns, UndoKinds};
 use crate::user::{
@@ -127,6 +128,8 @@ pub struct RunState {
     /// The clocks a compact that removed it kept of it ([Compact::clocks](crate::Compact::clocks)), at most
     /// [KEPT_CLOCKS_MAX].
     pub clocks: Vec<KeptClock>,
+    /// Its tracks' keep rules, and what they kept and dropped.
+    pub keep: KeepState,
 }
 
 impl RunState {
@@ -264,6 +267,8 @@ pub(crate) enum Subject {
     Mirror(String),
     Reference(ProjectId),
     Path(PathKey),
+    KeepRule(RunId, TrackId),
+    KeptStretch(FactRef),
 }
 
 /// One entry applied.
@@ -338,15 +343,19 @@ pub struct ProjectModel {
     /// Clocks not kept for want of room ([Self::kept_clocks_over]).
     pub(crate) clocks_over: u64,
     /// The keys of slots the model was made without ([Self::is_slot_left_out]).
-    pub(crate) left_out: BTreeSet<crate::slots::SlotKey>,
+    pub(crate) left_out: BTreeSet<SlotKey>,
     /// Slots the model was made without whose bytes did not decode ([Self::leave_out_slots]).
     pub(crate) slots_unread: u64,
     /// The keys of slots the model was made without that name an entry not made yet.
-    pub(crate) ahead: BTreeSet<crate::slots::SlotKey>,
+    pub(crate) ahead: BTreeSet<SlotKey>,
     /// Bytes of what undoes the entries applied beyond what their file says of them ([UNSTATED_INVERSE_BYTES_MAX]).
     unstated: usize,
     /// The entries applied whose inverse had no room there.
     unheld: BTreeSet<EntryRef>,
+    /// The slots of holes and kept stretches that the newest entry changed or took away.
+    pub(crate) keep_slots: Vec<SlotKey>,
+    /// The newest entry whose call the state tells whole ([CallOwned::is_told_by_state]): the one before it is let go.
+    told: Option<EntryRef>,
     /// The next undos and redos asked for since the model last changed.
     pub(crate) steps: KeptSteps,
 }
@@ -415,6 +424,8 @@ impl ProjectModel {
             ahead: BTreeSet::new(),
             unstated: 0,
             unheld: BTreeSet::new(),
+            keep_slots: Vec::new(),
+            told: None,
             steps: KeptSteps::default(),
         }
     }
@@ -501,10 +512,14 @@ impl ProjectModel {
         // every call checks before it changes anything: a refused call leaves the model as it was
         let wall_before = core::mem::replace(&mut self.wall, wall);
         let actor_before = core::mem::replace(&mut self.actor, actor.id);
-        let inverse = self.take(at, call).inspect_err(|_| {
-            self.wall = wall_before;
-            self.actor = actor_before;
-        })?;
+        let slots_before = core::mem::take(&mut self.keep_slots);
+        let inverse = match self.take(at, call) {
+            Ok(inverse) => inverse,
+            Err(refused) => {
+                (self.wall, self.actor, self.keep_slots) = (wall_before, actor_before, slots_before);
+                return Err(refused);
+            }
+        };
         self.steps.forget();
         if call.of().is_none() {
             for s in subjects(at, call, &inverse) {
@@ -534,7 +549,14 @@ impl ProjectModel {
         let place = self.applied;
         self.applied += 1;
         self.next.insert(track, ordinal + 1);
-        self.order.push(at);
+        if call.is_told_by_state() {
+            // a run may drop data every few seconds for weeks: the file has each entry, the model the newest
+            if let Some(before) = self.told.replace(at) {
+                self.entries.remove(&before);
+            }
+        } else {
+            self.order.push(at);
+        }
         self.entries
             .insert(at, EntryApplied { call: call.clone(), inverse: held, actor: actor.id, wall, place });
         Ok((at, inverse))
@@ -746,6 +768,9 @@ impl ProjectModel {
         if let Some(r) = self.run_call(at, call) {
             return r;
         }
+        if let Some(r) = self.keep_call(at, call) {
+            return r;
+        }
         if let Some(r) = self.file_call(call) {
             return r;
         }
@@ -778,6 +803,11 @@ impl ProjectModel {
         }
         // create, opened, saved as, store transactions, restore points, combine: recorded, nothing undoes them
         Ok(Vec::new())
+    }
+
+    /// Who makes the entry being applied, and when.
+    pub(crate) fn turned_by_now(&self) -> (ActorId, Tick) {
+        (self.actor, self.wall)
     }
 
     fn run(&mut self, run: RunId) -> Result<&mut RunState, Refusal> {
@@ -1694,6 +1724,9 @@ pub(crate) fn subjects(at: EntryRef, call: &CallOwned, inverse: &[CallOwned]) ->
         CallOwned::Reference(r) => vec![Subject::Reference(r.project)],
         CallOwned::Dereference(d) => vec![Subject::Reference(d.project)],
         CallOwned::EditPaths(_) => paths_edited(call),
+        CallOwned::SetKeepRule(s) => vec![Subject::KeepRule(s.run, s.track)],
+        CallOwned::KeptStretch(_) => fact(at).map(Subject::KeptStretch).into_iter().collect(),
+        CallOwned::HoldKept(h) => vec![Subject::KeptStretch(h.of)],
         _ => Vec::new(),
     }
 }

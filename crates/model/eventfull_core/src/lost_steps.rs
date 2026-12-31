@@ -242,6 +242,8 @@ impl<'a> LostSteps<'a> {
             CallOwned::DeleteRun(r) | CallOwned::RestoreRun(r) => self.is_removed(r.run),
             CallOwned::ShowPuts(s) => s.show.iter().chain(&s.hide).any(|put| self.is_removed(put.run)) || self.names_removed(&s.paths),
             CallOwned::EditPaths(e) => self.names_removed(&e.edits),
+            CallOwned::SetKeepRule(s) => self.is_removed(s.run),
+            CallOwned::HoldKept(h) => self.is_removed(h.of.run),
             // a withheld put of a removed run is still withdrawn; one that is gone is never put again
             CallOwned::Withdraw(w) => self.is_removed(w.put.run) && !has_tracks(self.model, w.put, &w.tracks),
             _ => false,

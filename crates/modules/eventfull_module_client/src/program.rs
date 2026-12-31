@@ -4,7 +4,8 @@ use core::time::Duration;
 
 use eventfull_module_api::{Contract, GrantedOwned, Module, PermissionKindOwned, ReportOwned, ShapeOwned};
 use eventfull_module_host::{
-    AllowList, EndReason, Ended, ModuleClient, ModuleFile, OpenPart, OwnProcess, Running, StartError, Started, Starter, over, start,
+    AllowList, EndReason, Ended, LongCallError, ModuleClient, ModuleFile, OpenPart, OwnProcess, Running, ShownReport, StartError, Started,
+    Starter, over, start,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::runtime::Handle;
@@ -180,6 +181,25 @@ impl<C> Program<C> {
             Ok(answer) => answer,
             Err(ended) => Err(E::from(lost(*ended))),
         }
+    }
+}
+
+impl<C: ModuleClient> Program<C> {
+    /// Waits for `call`, named `name` in messages, for as long as the module reports, as [Running::long_call] says. The limit
+    /// from one report to the next is that of [with_answer_max](Self::with_answer_max).
+    ///
+    /// # Errors
+    ///
+    /// See [LongCallError]. The inner error is that of the call.
+    pub async fn long_call<T, E>(
+        &self,
+        name: &'static str,
+        call: impl Future<Output = Result<T, E>>,
+        cancel: impl Future<Output = ()>,
+        on_report: impl FnMut(ShownReport),
+    ) -> Result<Result<T, E>, LongCallError> {
+        let long = self.running.long_call(name, self.answer_max, &self.client, call, cancel, on_report);
+        TokioContext::new(long, self.runtime.clone()).await
     }
 }
 

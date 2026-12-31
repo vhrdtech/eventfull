@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 use egui::{Align2, Color32, Key, Modifiers, Pos2, Rect, Sense, Shape, Stroke, Ui, vec2};
-use eventfull_core::{ActorId, DrawingOwned, EntryRef, ItemRef, MarkerKind, Place, ShapeOwned, TrackId};
+use eventfull_core::{ActorId, ClipOwned, DrawingOwned, EntryRef, ItemRef, MarkerKind, Place, ShapeOwned, TrackId};
 use eventfull_store::LaneTrack;
 use eventfull_store::Store;
 use eventfull_time::{Rounding, Tick, TickSpan};
@@ -89,6 +89,8 @@ pub(super) struct Scene<'a> {
     /// The lanes' area on screen: a clip on a lane scrolled part way out is cut to it.
     pub(super) area: Rect,
     pub(super) lanes: &'a BTreeMap<LaneTrack, LaneBody>,
+    /// The colour of each lane.
+    pub(super) colours: &'a super::layers::Colours,
     /// The root of the focused comment thread, whose drawings are drawn (MRK-5).
     pub(super) focused: Option<EntryRef>,
 }
@@ -239,7 +241,12 @@ impl Editing {
                 let selected = self.editor.selected() == Some(shown.item.id);
                 let warn = conflicted.contains(&shown.item.id);
                 let room = drawing_room(s, shown, anchor).unwrap_or(DrawingRoom { along: (a, b), across: None });
-                paint_item(&painter, s.theme, &frame, (a, b), shown, (selected, warn, room));
+                let colour = if warn {
+                    s.theme.colors.error
+                } else {
+                    colour_on(s, &shown.payload, anchor.on.track())
+                };
+                paint_item(&painter, s.theme, &frame, (a, b), shown, (selected, colour, room));
                 let hit = if b - a < f64::from(2.0 * HANDLE_PX) {
                     frame.rect(a - f64::from(HANDLE_PX), b + f64::from(HANDLE_PX), 0.0, frame.thick())
                 } else {
@@ -776,6 +783,17 @@ fn version_text(item: &eventfull_core::UserItemOwned) -> String {
     }
 }
 
+/// The colour of an item drawn on the lane of `track`: its own, else a clip has its lane's, so that none looks selected
+/// before it is, and any other item its kind's.
+fn colour_on(s: &Scene<'_>, payload: &UserPayload, track: Option<TrackId>) -> Color32 {
+    if let (UserPayload::Clip(ClipOwned { colour: None, .. }), Some(track)) = (payload, track)
+        && let Some((_, hue)) = s.colours.range(LaneTrack::of(track)..).next().filter(|(lane, _)| lane.track == track)
+    {
+        return s.theme.colors.lane(hue.colour);
+    }
+    colour_of(s.theme, payload)
+}
+
 /// The colour of an item: its own, else its kind's.
 fn colour_of(theme: &Theme, payload: &UserPayload) -> Color32 {
     let own = |c: Option<eventfull_core::Colour>| c.map(|c| Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a));
@@ -792,26 +810,21 @@ fn colour_of(theme: &Theme, payload: &UserPayload) -> Color32 {
         UserPayload::Grade(g) if g.score < 0 => c.error,
         UserPayload::Drawing(d) => own(d.colour).unwrap_or(c.accent),
         UserPayload::Comment(_) => c.accent,
-        UserPayload::Clip(clip) => own(clip.colour).unwrap_or(c.accent),
+        UserPayload::Clip(clip) => own(clip.colour).unwrap_or(c.ink2),
         UserPayload::Grade(_) | UserPayload::Other => c.ink3,
     }
 }
 
 /// Paints one item on `frame` from `a` to `b` along: a line or a band, its text, a pennant for a flag, a badge for a
-/// grade, a drawing's shape; outlined when selected, in the error colour when it is in a conflict.
+/// grade, a drawing's shape, all in `colour`; outlined when selected.
 fn paint_item(
     painter: &egui::Painter,
     theme: &Theme,
     frame: &Frame,
     (a, b): (f64, f64),
     shown: &ShownItem,
-    (selected, warn, room): (bool, bool, DrawingRoom),
+    (selected, colour, room): (bool, Color32, DrawingRoom),
 ) {
-    let colour = if warn {
-        theme.colors.error
-    } else {
-        colour_of(theme, &shown.payload)
-    };
     let thick = frame.thick();
     let font = theme.caption_font();
     if let UserPayload::Drawing(d) = &shown.payload {

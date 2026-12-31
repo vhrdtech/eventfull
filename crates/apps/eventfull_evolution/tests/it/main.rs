@@ -168,6 +168,7 @@ fn each_crate_of_saved_data_holds_the_snapshot_of_its_version() {
         [
             "eventfull_audio_in",
             "eventfull_bursts",
+            "eventfull_camera_in",
             "eventfull_core",
             "eventfull_dataset",
             "eventfull_edges",
