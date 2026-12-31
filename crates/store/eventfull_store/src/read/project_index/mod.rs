@@ -982,7 +982,7 @@ where
     let mut n = 0;
     while let Some(e) = entries.get(n) {
         match e.kind {
-            BlockKind::Events | BlockKind::Series | BlockKind::Summary => {
+            BlockKind::Events | BlockKind::Series | BlockKind::Levels | BlockKind::Summary => {
                 put(n, &[of_track(e.number)]);
                 n += 1;
             }
@@ -1020,7 +1020,15 @@ where
                 n += 1;
             }
             // definitions are taken from the lookup, a piece head or close from the piece: no reader reads it here
-            _ => n += 1,
+            BlockKind::Parity
+            | BlockKind::Index
+            | BlockKind::Close
+            | BlockKind::Tail
+            | BlockKind::PieceHead
+            | BlockKind::AppendHead
+            | BlockKind::CloseSummary
+            | BlockKind::TileSummary
+            | BlockKind::Other(_) => n += 1,
         }
     }
     found.logged = Arc::new(logged);

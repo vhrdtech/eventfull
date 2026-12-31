@@ -2015,6 +2015,13 @@ checked against the code on 3 Dec 2026.
 - 📋 **CORE-276 signal-summaries**
   - `columns`, `next_change` and `prev_change` of a series of bits answered from its stored bit summaries (CORE-274), so a
     picture of a whole recording reads nodes instead of every sample.
+- 🚧 **CORE-284 signal-banks**
+  - A track holds a bank of digital signals: ww_tape's levels chunks (its TRACK-20), each with the changes of every signal over a
+    stretch of time and a directory of them.
+  - ✅ Every place that lists, copies, counts, drops or checks a track's chunks takes them (`kinds/mod.rs`): open, recovery, follow,
+    gather, compact, spill, copies of referenced projects, straighten, prune, memory bounds, `check` and `ef`. A chunk in which no
+    signal changed has the first item of the one after it and is told apart by its start. No code writes such a track yet.
+  - 📋 The writer, its open chunk read live, and a bank's signals through `SignalRead` (CORE-274).
 - 🚧 **CORE-277 keep-rules**
   - A track can have a rule by which its old data goes while the run is written, and stretches kept all the same. Setting the rule
     is the permission to remove; no track has one by default. So far the contract: entries, state and refusals. Nothing is removed yet.

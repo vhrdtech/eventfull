@@ -426,10 +426,14 @@ impl Placed for Pick {
 }
 
 /// Keep one summary block of each first item: the one covering the most samples, so a block a resumed piece wrote
-/// in full wins over the partial one written before the resume.
+/// in full wins over the partial one written before the resume. One of quiet chunks of a bank holds no item: it is told
+/// apart by its start ([ChunkRef::is_same]).
 pub(super) fn keep_fullest(list: &mut Vec<ChunkRef>) {
     list.sort_by_key(|c| (c.first_item, Reverse(c.count)));
-    list.dedup_by_key(|c| c.first_item);
+    list.dedup_by(|later, kept| later.is_same(kept));
+    if list.iter().any(|c| c.count == 0) {
+        list.sort_by_key(|c| (c.first_item, c.first_tick));
+    }
 }
 
 impl<P: PieceSources> ChainReader<P> {

@@ -1582,6 +1582,12 @@ pub struct RunWriter {
 }
 
 impl RunWriter {
+    /// What the run's handles share, for tests that write chunks of their own.
+    #[cfg(test)]
+    pub(crate) fn shared(&self) -> &Arc<Shared> {
+        &self.shared
+    }
+
     /// Say the gaps of `source`, a copied run's track, of this run's track `id`.
     pub(crate) fn copy_gaps(&self, id: TrackId, source: &crate::timeline::RunAt) -> Result<(), StoreError> {
         let core = self.shared.core();

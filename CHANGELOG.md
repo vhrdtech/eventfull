@@ -24,6 +24,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `own_params`, `own_side_data`, `packet_bytes`, `ticks_of` and `REORDER_FRAMES_MAX` in `eventfull_packets` (TL-124).
 - `eventfull_signal`: digital signals read as level changes with gaps, wires picked, signals joined over clocks (CORE-274).
 - `eventfull_signal_store`: a series of bits of a run, live or closed, read as a digital signal (CORE-274).
+- Tracks of ww_tape's levels chunks survive every read, recovery, compact, spill, copy and prune; nothing writes them yet (CORE-284).
 - `ChainReader::visit_bits` gives a series' packed bits in place; `Store::may_grow` says whether a run may get more data (CORE-274).
 - `eventfull_camera_in`: a camera input contract with cameras, formats, controls, marked frames, typed refusals and a fake camera (CAM-1).
 - `eventfull_camera_v4l2`: cameras on 64-bit Linux through Video4Linux, not yet run on a real camera (CAM-2).

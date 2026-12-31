@@ -1,4 +1,4 @@
-//! The one check of a chunk, events or series, used by every read that takes a chunk's items or samples: the block's
+//! The one check of a chunk, of events, a series or a bank, used by every read that takes a chunk's items, samples or levels: the block's
 //! CRCs (or a salvage), its head against the chunk's entry, its columns. What it finds moves the chunk's verdict forward
 //! ([verdicts](crate::verdicts)), and the verdict decides what the read answers ([Verdict::answer]).
 //!
@@ -65,7 +65,8 @@ pub(crate) struct Good {
 }
 
 /// Whether parsed chunk `p` is chunk `e` of track `track`: its head says what the entry says and its columns read,
-/// an events chunk's times and payloads, a series chunk's samples column and flag runs. A salvage takes the samples
+/// an events chunk's times and payloads, a series chunk's samples column and flag runs, a levels chunk's directory, by
+/// which its signals are found. A salvage takes the samples
 /// alone, and flags in a codec this build doesn't know leave the samples readable. A series chunk's head carries `grid`
 /// when given: the grid its track's timeline took it on from the index entries alone, its head unread
 /// ([ww_tape::GridFollow]).
@@ -80,7 +81,20 @@ pub(crate) fn matches(p: &ParsedChunk, track: TrackId, e: &Entry, grid: Option<S
             let flags = || matches!(p.flag_runs(), Some(Ok(_) | Err(ww_tape::FlagRunsError::Codec(_))));
             p.samples().is_some() && (!p.is_intact() || flags())
         }
-        _ => false,
+        BlockKind::Levels => p.has_levels(),
+        BlockKind::Records
+        | BlockKind::Summary
+        | BlockKind::Parity
+        | BlockKind::Index
+        | BlockKind::Close
+        | BlockKind::Tail
+        | BlockKind::PieceHead
+        | BlockKind::AppendHead
+        | BlockKind::CloseSummary
+        | BlockKind::CodedRecords
+        | BlockKind::KeyedPuts
+        | BlockKind::TileSummary
+        | BlockKind::Other(_) => false,
     };
     same && readable()
 }
