@@ -147,6 +147,7 @@ impl Call {
 
     /// Whether the call's bytes start, or go on after an index, with the kind of queue: for another kind than
     /// [VIDEO_CAPTURE] the same bytes can hold pointers, so the crate writes it itself.
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     pub(crate) const fn queue_kind_at(self) -> Option<usize> {
         match self {
             Self::GetFormat | Self::SetFormat | Self::GetParm | Self::SetParm => Some(0),

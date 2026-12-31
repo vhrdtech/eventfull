@@ -20,7 +20,6 @@ clap = { workspace = true }
 eventfull_camera_check = { workspace = true }
 eventfull_camera_check_args = { workspace = true }
 eventfull_camera_in = { workspace = true, features = ["fakes"] }
-exact_units = { workspace = true, features = ["std"] }
 vc_build = { workspace = true }
 vc_complete = { workspace = true }
 vc_ui = { workspace = true }

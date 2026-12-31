@@ -2037,7 +2037,6 @@ dependencies = [
  "eventfull_camera_check_args",
  "eventfull_camera_in",
  "eventfull_camera_v4l2",
- "exact_units",
  "vc_build",
  "vc_complete",
  "vc_ui",
