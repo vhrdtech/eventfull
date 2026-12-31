@@ -5,7 +5,7 @@
 //! under every chunk of late items.
 
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eventfull_store::{JoinedReads, LateRead};
 use eventfull_time::{Tick, TickSpan};
@@ -19,8 +19,8 @@ const CHUNKS: [usize; 5] = [0, 1, 10, 100, 1000];
 const COLUMNS: u64 = 2000;
 /// Lookups timed at once.
 const LOOKUPS: u64 = 1000;
-/// Chunks a frame reads while the times are read in.
-const CHUNKS_A_FRAME: usize = 8;
+/// From one frame to the next while the times are read in.
+const FRAME: Duration = Duration::from_millis(4);
 
 pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     println!("== a run of {ON_TIME} items with late ones over all of it, {COLUMNS} columns; median ms, lookups in ns");
@@ -40,14 +40,15 @@ fn case(root: &Path, chunks: usize) -> Result<(), Box<dyn std::error::Error>> {
     let id = eventfull_store::describe::track_def_id(&track());
     let all = TickSpan::new(Tick(0), Tick(ON_TIME * 100)).ok_or("range")?;
     let part = TickSpan::new(Tick(ON_TIME * 50), Tick(ON_TIME * 50 + ON_TIME / 10)).ok_or("range")?;
-    let (first, mut slowest) = (Instant::now(), std::time::Duration::ZERO);
+    let (first, mut slowest) = (Instant::now(), Duration::ZERO);
     let late = loop {
         let frame = Instant::now();
-        let late = store.late(run, id, LateRead::Chunks { max: CHUNKS_A_FRAME, first: part })?;
+        let late = store.late(run, id, LateRead::Frame(part))?;
         slowest = slowest.max(frame.elapsed());
         if late.as_ref().is_none_or(|l| l.unread() == 0) {
             break late;
         }
+        std::thread::sleep(FRAME);
     };
     let filled = first.elapsed();
     let bytes = late.as_ref().map_or(0, |l| l.bytes_read());
