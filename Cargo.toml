@@ -26,6 +26,7 @@ eventfull_export_video = { path = "crates/modules/eventfull_export_video" }
 eventfull_pulse = { path = "crates/media/eventfull_pulse" }
 eventfull_audio_check = { path = "crates/apps/eventfull_audio_check" }
 eventfull_audio_check_args = { path = "crates/apps/eventfull_audio_check_args" }
+eventfull_camera_in = { path = "crates/model/eventfull_camera_in" }
 eventfull_audio_out = { path = "crates/media/eventfull_audio_out" }
 eventfull_bursts = { path = "crates/store/eventfull_bursts" }
 eventfull_edges = { path = "crates/store/eventfull_edges" }

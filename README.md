@@ -20,6 +20,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | Crate | Layer | Description |
 |---|---|---|
 | [`eventfull_audio_in`](crates/model/eventfull_audio_in) | model | The audio input contract of eventfull: formats, probes, device state, blocks and events as wire_weaver types, the source traits |
+| [`eventfull_camera_in`](crates/model/eventfull_camera_in) | model | The camera input contract of eventfull: cameras, their formats and controls, frames with the driver's time and number, typed refusals, as wire_weaver types, and the source traits |
 | [`eventfull_chart_api`](crates/model/eventfull_chart_api) | model | The contract by which a module of eventfull puts marks on scales: panes, axes, layers and marks that the app draws, cards and one click a layer, all checked |
 | [`eventfull_core`](crates/model/eventfull_core) | model | The contract of eventfull: track identity and definitions, runs, run records, user items and ops as wire_weaver types |
 | [`eventfull_curve`](crates/model/eventfull_curve) | model | Steps on curves for eventfull: spikes, baseline, smoothing, ripple, normalising, cutting, resampling, and a fit of bands with errors |

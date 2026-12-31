@@ -2012,6 +2012,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_camera_in"
+version = "0.133.0"
+dependencies = [
+ "eventfull_camera_in",
+ "eventfull_image",
+ "exact_units",
+ "shrink_wrap",
+ "ww_api",
+ "ww_usb_id",
+ "ww_version",
+]
+
+[[package]]
 name = "eventfull_chart_api"
 version = "0.133.0"
 dependencies = [

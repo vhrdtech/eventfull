@@ -48,6 +48,8 @@ allow = ["model", "store", "view", "media", "modules", "ui", "fixtures", "apps"]
 # --- model
 eventfull_audio_in = { layer = "model", desc = "The audio input contract of eventfull: formats, probes, device state, blocks and events as wire_weaver types, the source traits", deps = [
 ] }
+eventfull_camera_in = { layer = "model", desc = "The camera input contract of eventfull: cameras, their formats and controls, frames with the driver's time and number, typed refusals, as wire_weaver types, and the source traits", deps = [
+] }
 eventfull_chart_api = { layer = "model", no_std = true, wasm = true, desc = "The contract by which a module of eventfull puts marks on scales: panes, axes, layers and marks that the app draws, cards and one click a layer, all checked", deps = [
     "eventfull_module_api",
     "eventfull_table_api",
