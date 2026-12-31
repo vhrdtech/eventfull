@@ -46,6 +46,8 @@ checked against the code on 3 Dec 2026.
 | `eventfull_player` | A media player: decode ahead on threads, the sound device as the clock, seek, scrub, J/K/L speeds, reverse. |
 | `eventfull_audio_in` | The audio input contract as wire_weaver types: formats as the device gives them, probes, device state, blocks with device position and flags, events, refusals; the capture ring; what a recording keeps of its source and blocks. No I/O. |
 | `eventfull_audio_record` | The audio input recorder: a capture stream's samples, block times and events onto a store run, as the device gave them, and read back. |
+| `eventfull_camera_in` | The camera input contract: cameras, formats, controls, frames with their times, events, refusals; a fake camera. No I/O. |
+| `eventfull_camera_v4l2` | Cameras on Linux through Video4Linux behind that contract; `eventfull_v4l2_sys` its `unsafe` calls, `eventfull_sysfs` its reads of sysfs. |
 | `eventfull_audio_wasapi` | WASAPI exclusive capture on Windows behind the audio input contract: probes format by format, device state, an MMCSS capture thread. |
 | `eventfull_audio_out` | Sound out for the player through cpal: the device's play position as the player's clock, a lost device. |
 | `eventfull_store` | Runs in one project file (or in memory) through ww_tape, high-rate tracks in stream files of their own: written deterministically, read back by range, followed by another process, recovered after a crash, salvaged after damage. |
@@ -3979,6 +3981,7 @@ checked against the code on 3 Dec 2026.
     another of its track (`IntentError::Overlap`); a drag moves every half alike. A picture source draws its frames
     (TL-38), a series its waveform (`Timeline::set_waveform` names one for a sound source), each through the map of its
     range onto the clip's span.
+  - A clip without a colour of its own is framed and tinted in its track's; the accent marks the selected one.
   - Where: `eventfull_core/src/user.rs` (`Clip`), `eventfull_view/src/clips.rs`, `intent.rs`;
     `eventfull_timeline/src/widget/clips.rs`, `widget/edit.rs`; gallery page Clips; `SampleStore::with_clips`.
   - Tested: core `tests/it/clip.rs`; store `tests/it/user_layer.rs` (a clip with the most effects); view
@@ -6229,6 +6232,26 @@ Sound cards as capture sources: data as the hardware gives it, nothing converted
   - A first probe while only this program listens puts its listeners aside, and on Linux has the sound server let go of the card for it; a card somebody uses is not touched.
   - Real run 1 (25 Dec 2026, PipeWire 1.6.12, protocol 35): the example `sources` lists seven sources as `pactl` does; it opens no stream.
   - Open: a shared stream on a real sound server; the Windows part is compiled and its pure parts tested, never run.
+
+## Camera input (`CAM`)
+
+Cameras as capture sources: frames as the camera gives them, nothing converted, nothing lost without a mark.
+
+- ✅ **CAM-1 camera-in-contract**
+  - `eventfull_camera_in`: cameras listed without opening them, formats, controls, frames with the driver's time, arrival, number and flags, events and refusals; `Follow` judges numbers, times, lengths and rate once for every backend; a recording's `Source`, marks and events are saved data, wire `w1.0`, one format a recording. `FakeInput` behind `fakes`: pictures with a counter, a known delay, and everything that goes wrong.
+  - Where: `eventfull_camera_in/src/`; P2555#31dec-2040b.
+  - Tested: `eventfull_camera_in/tests/it/` (`fake.rs`, `follow.rs`, `format.rs`, `ring.rs`, `wire.rs`); its types are in the evolution check.
+- 🚧 **CAM-2 v4l2-camera**
+  - `eventfull_camera_v4l2`, 64-bit Linux: lists from sysfs, udev and `/proc`; formats, controls and capture through the driver, whose every answer is checked and bounded. `eventfull_v4l2_sys` holds its `unsafe` calls on `rustix`: a frame borrows its mapped buffer until it goes back. `eventfull_sysfs`: bounded reads of sysfs, shared with `eventfull_audio_alsa`.
+  - Where: `eventfull_camera_v4l2/src/`, `eventfull_v4l2_sys/src/`, `eventfull_sysfs/src/`; P2555#31dec-2040b.
+  - Tested: `eventfull_camera_v4l2/tests/it/` on replies written by hand from the V4L2 documentation; `eventfull_v4l2_sys/tests/it/` on `/dev/null` and pipes; the fuzz target `camera-replies` (`just fuzz-camera-replies`), its seeds replayed as a test.
+  - Open: never run on a real camera (CAM-4); buffers are mapped memory only, one plane a frame.
+- ✅ **CAM-3 camera-check-cli**
+  - `eventfull-camera-check`: `list`, `formats`, `set` and `measure` (rate and jitter by a least squares fit, the time to the arrival, size an hour, frames lost, dropped, refused, cut or damaged); `--backend v4l2|fake`. All but `list` open the camera, a real one only with `--open-camera`; no picture is kept.
+  - Where: `eventfull_camera_check/src/`, `eventfull_camera_check_args`, `eventfull_camera_check_cli`; P2555#31dec-2040b.
+  - Tested: `eventfull_camera_check/tests/it/` and `eventfull_camera_check_cli/tests/it/` (the binary), both on the fake alone.
+- 📋 **CAM-4 real-camera-run**
+  - The first run of CAM-2 on a real camera with `eventfull-camera-check`: the formats and controls it tells, ten minutes measured, unplugged while it runs, busy in another program.
 
 ## Modules (`MOD`)
 

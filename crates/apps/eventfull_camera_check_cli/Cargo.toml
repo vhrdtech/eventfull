@@ -1,0 +1,34 @@
+[package]
+name = "eventfull_camera_check_cli"
+description = "eventfull-camera-check: a camera input backend's cameras, formats and controls, and a stream measured, from the command line"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[[bin]]
+name = "eventfull-camera-check"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+eventfull_camera_check = { workspace = true }
+eventfull_camera_check_args = { workspace = true }
+eventfull_camera_in = { workspace = true, features = ["fakes"] }
+vc_build = { workspace = true }
+vc_complete = { workspace = true }
+vc_ui = { workspace = true }
+
+[target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dependencies]
+eventfull_camera_v4l2 = { workspace = true }
+
+[build-dependencies]
+vc_build = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,68 @@
+# A webcam as the kernel's documentation of Video4Linux describes one, written by hand: no recording of a real device.
+# How to read it: src/recorded.rs.
+
+# driver, card, bus_info, version 6.12.7, capabilities (all, with a second node's), device_caps (capture, streaming)
+VIDIOC_QUERYCAP -> @0="uvcvideo" @16="Example Webcam: Example" @48="usb-0000:00:14.0-1" @80=0x060c07 @84=0x84a00001 @88=0x04200001
+
+VIDIOC_ENUM_FMT @0=0 -> @8=1 @12="Motion-JPEG" @44=MJPG
+VIDIOC_ENUM_FMT @0=1 -> @8=0 @12="YUYV 4:2:2" @44=YUYV
+VIDIOC_ENUM_FMT @0=2 -> @8=0 @12="Greyscale" @44=GREY
+VIDIOC_ENUM_FMT -> error 22
+
+VIDIOC_ENUM_FRAMESIZES @0=0 @4=MJPG -> @8=1 @12=1920 @16=1080
+VIDIOC_ENUM_FRAMESIZES @0=1 @4=MJPG -> @8=1 @12=1280 @16=720
+VIDIOC_ENUM_FRAMESIZES @0=0 @4=YUYV -> @8=1 @12=640 @16=480
+# steps of 16 by 8, from 160x120 to 640x480
+VIDIOC_ENUM_FRAMESIZES @0=0 @4=GREY -> @8=3 @12=160 @16=640 @20=16 @24=120 @28=480 @32=8
+VIDIOC_ENUM_FRAMESIZES -> error 22
+
+VIDIOC_ENUM_FRAMEINTERVALS @0=0 @4=MJPG @8=1920 -> @16=1 @20=1 @24=30
+VIDIOC_ENUM_FRAMEINTERVALS @0=0 @4=MJPG @8=1280 -> @16=1 @20=1 @24=60
+VIDIOC_ENUM_FRAMEINTERVALS @0=1 @4=MJPG @8=1280 -> @16=1 @20=1 @24=30
+VIDIOC_ENUM_FRAMEINTERVALS @0=0 @4=YUYV -> @16=1 @20=333333 @24=10000000
+# any interval from 1/60 to 1/5
+VIDIOC_ENUM_FRAMEINTERVALS @0=0 @4=GREY -> @16=2 @20=1 @24=60 @28=1 @32=5 @36=1 @40=1
+VIDIOC_ENUM_FRAMEINTERVALS -> error 22
+
+# type and field stay as asked; stride, size, sRGB, then priv's mark, BT.601, full range, sRGB
+VIDIOC_S_FMT @8=1920 @12=1080 @16=MJPG -> @24=0 @28=4147200 @32=8 @36=0xfeedcafe @44=1 @48=1 @52=2
+VIDIOC_S_FMT @8=640 @12=480 @16=YUYV -> @24=1280 @28=614400 @32=8 @36=0xfeedcafe @44=1 @48=2 @52=2
+VIDIOC_S_FMT @8=320 @12=240 @16=GREY -> @24=320 @28=76800 @32=8 @36=0
+# the nearest it has
+VIDIOC_S_FMT @16=MJPG -> @8=1920 @12=1080 @24=0 @28=4147200 @32=8
+VIDIOC_S_FMT -> error 22
+# capability: the interval can be set; it stays as asked but at 30 a second, the most at these sizes
+VIDIOC_S_PARM @16=60 -> @4=0x1000 @12=1 @16=30
+VIDIOC_S_PARM -> @4=0x1000
+VIDIOC_G_PARM -> @4=0x1000 @12=1 @16=30
+
+# a heading, then controls by their numbers: type, name, minimum, maximum, step, default, flags
+VIDIOC_QUERY_EXT_CTRL @0=0x80000000 -> @0=0x00980001 @4=6 @8="User Controls" @72=0x44
+VIDIOC_QUERY_EXT_CTRL @0=0x80980001 -> @0=0x00980913 @4=1 @8="Gain" @40=0q @48=255q @56=1q @64=16q
+VIDIOC_QUERY_EXT_CTRL @0=0x80980913 -> @0=0x00980918 @4=3 @8="Power Line Frequency" @40=0q @48=2q @56=1q @64=1q
+VIDIOC_QUERY_EXT_CTRL @0=0x80980918 -> @0=0x0098091b @4=4 @8="A Button" @72=0x40
+VIDIOC_QUERY_EXT_CTRL @0=0x8098091b -> @0=0x009a0901 @4=3 @8="Auto Exposure" @40=0q @48=3q @56=1q @64=3q
+VIDIOC_QUERY_EXT_CTRL @0=0x809a0901 -> @0=0x009a0902 @4=1 @8="Exposure Time, Absolute" @40=1q @48=5000q @56=1q @64=157q @72=0x10
+VIDIOC_QUERY_EXT_CTRL @0=0x809a0902 -> @0=0x009a0903 @4=2 @8="Exposure, Dynamic Framerate" @40=0q @48=1q @56=1q @64=0q
+# its default lies outside its range
+VIDIOC_QUERY_EXT_CTRL @0=0x809a0903 -> @0=0x009a090a @4=1 @8="Focus, Absolute" @40=-20q @48=20q @56=5q @64=99q
+VIDIOC_QUERY_EXT_CTRL @0=0x00980913 -> @4=1 @8="Gain" @40=0q @48=255q @56=1q @64=16q
+VIDIOC_QUERY_EXT_CTRL @0=0x009a0902 -> @4=1 @8="Exposure Time, Absolute" @40=1q @48=5000q @56=1q @64=157q @72=0x10
+VIDIOC_QUERY_EXT_CTRL -> error 22
+
+VIDIOC_QUERYMENU @0=0x00980918 @4=0 -> @8="Disabled"
+VIDIOC_QUERYMENU @0=0x00980918 @4=1 -> @8="50 Hz"
+VIDIOC_QUERYMENU @0=0x00980918 @4=2 -> @8="60 Hz"
+VIDIOC_QUERYMENU @0=0x009a0901 @4=1 -> @8="Manual Mode"
+VIDIOC_QUERYMENU @0=0x009a0901 @4=3 -> @8="Aperture Priority Mode"
+VIDIOC_QUERYMENU -> error 22
+
+VIDIOC_G_CTRL @0=0x00980913 -> @4=20
+VIDIOC_G_CTRL @0=0x00980918 -> @4=1
+VIDIOC_G_CTRL @0=0x009a0901 -> @4=3
+VIDIOC_G_CTRL @0=0x009a0902 -> @4=100
+VIDIOC_G_CTRL @0=0x009a0903 -> @4=1
+VIDIOC_G_CTRL @0=0x009a090a -> @4=-5
+VIDIOC_S_CTRL @0=0x00980913 ->
+
+VIDIOC_SUBSCRIBE_EVENT ->

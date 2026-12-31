@@ -14,6 +14,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `eventfull_camera_in`: a camera input contract with cameras, formats, controls, marked frames, typed refusals and a fake camera (CAM-1).
+- `eventfull_camera_v4l2`: cameras on 64-bit Linux through Video4Linux, not yet run on a real camera (CAM-2).
+- `eventfull-camera-check` lists cameras, shows formats, sets controls and measures a stream; a real camera needs `--open-camera` (CAM-3).
 - `Timeline::set_filter` dims what does not match in a lane of any kind; the layout stays (TL-387).
 - `eventfull_view::filter`: which items or stretches of a lane match a filter, judged in pieces on a worker (TL-387).
 - `eventfull_matches`: those results without the view, for a judge of its own; no_std (TL-387).
@@ -53,6 +56,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `IconKey::Track` and `IconShape::Model` are new variants for a `match` (TL-389).
 - **Breaking:** `IconLane::read_input_series`, `_states` and `_events` take a clock map after the cursor and end (TL-389).
 - An app that limits `settings/` with `StoreOptions::with_path_types` allows `TrackOrientations` at `settings/orientation` (TL-389).
+
+### Fixed
+
+- A clip without a colour has its track's, not the accent, so it looks selected only when it is (TL-163).
 
 ## [0.133.0] - 2026-12-31
 
