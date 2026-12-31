@@ -3955,6 +3955,7 @@ checked against the code on 3 Dec 2026.
   - A track's convention says how its numbers are an orientation: a quaternion, three angles or a matrix, which way it turns, the world's up axis, the frame and the mounting. The project keeps it at `settings/orientation/TRACK`; one edit puts it and an undo takes it back.
   - Any convention becomes one unit quaternion (`Turn`). A wrong length is told and drawn normalised; a zero length, a mirrored matrix or a missing number draws nothing. A convention of a newer version is told, never guessed and never replaced.
   - Names and units say a convention by themselves; four numbers without names never do.
+  - A field's path names a place in an array, a tuple or a struct of unnamed fields (`q.0`), as filters and analyses take it too. Arrays of at most `ELEMENTS_LISTED_MAX` elements are listed (`eventfull_field/src/field/mod.rs`).
   - Where: `eventfull_orientation`.
   - Tested: `eventfull_orientation/tests/it/`.
 - ✅ **TL-203 event-icons**
