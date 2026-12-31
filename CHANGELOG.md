@@ -92,7 +92,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
-- ww_tape 0.37.0: a file whose close or index a crash or a lost sector damaged reads and resumes further (CORE-63).
+- ww_tape 0.37.0: a file whose close or index a crash or lost sector damaged reads and resumes (CORE-63).
 - A clip without a colour has its track's, not the accent, so it looks selected only when it is (TL-163).
 
 ## [0.133.0] - 2026-12-31
