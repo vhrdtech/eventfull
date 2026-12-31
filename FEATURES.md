@@ -413,6 +413,20 @@ checked against the code on 3 Dec 2026.
   - `Store::straighten` writes a closed run and its backfill run as one ordered run; origin tracks map ordinals.
   - Where: `eventfull_store/src/merge.rs`, `parts.rs`, `straighten.rs`, `origin.rs`, `events.rs`.
   - Tested: `tests/it/timeline.rs`, `tests/it/straighten.rs`; bench `store-overlap`.
+- ✅ **CORE-278 late-items-read-in-place**
+  - `Store::read_joined` reads an events track of a run with its late items in place, in the timeline's order: by start, the run's
+    own item before a late one of the same start. An item keeps the run and number it has.
+  - Late items lie in the order they came, so their times are read once into an index of at most 28 bytes an item, its sums
+    aside. No payload is read. `Store::late` reads a few chunks a call, those in view first, and counts the rest.
+  - `Late` says what is not joined: items still to be read, chunks that do not read, a backfill run that is gone, too many.
+  - Limits: `LATE_ITEMS_MAX` (4 Mi) a track; `StoreOptions::late_index_bytes_max` (256 MiB) for all tracks read together.
+    Tracks no reader holds go first. Past a limit no late item is joined; `Store::straighten` writes the run in order.
+  - Zoomed out, a late item joins the group of the run it falls into, or groups with its neighbours on a grid of ticks: no
+    summary of the run is cut anew. A track without late items is read as before.
+  - A state or keyed track keeps a late put in its run, read by tick. A series refuses a late stretch: its producer gets the
+    error, and nothing of it is stored or counted.
+  - Where: `eventfull_store/src/read/joined/`.
+  - Tested: `tests/it/joined.rs`; property test over `eventfull_store_ops` against the timeline's read; bench `late-items`.
 - ✅ **CORE-72 store-on-ww-tape-writer**
   - eventfull_store writes through ww_tape: the project file by one `TapeMux` (CORE-121), each stream file as a
     `PieceChain`.

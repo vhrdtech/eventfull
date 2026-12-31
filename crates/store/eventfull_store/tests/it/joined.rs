@@ -1,0 +1,305 @@
+//! A run and its late items read as one track ([JoinedReads]): how far a call reads, what is said of late items that do not
+//! read or are too many, and names that stay over a close and a reopen (CORE-278).
+
+use eventfull_core::{Ends, EventsDef, RunId, TrackId};
+use eventfull_store::{
+    CloseAs, EventsChain, EventsOptions, JoinedReads, LateRead, RunOptions, Store, StoreError, StoreOptions, StoreWriter,
+};
+use eventfull_time::{Tick, TickSpan};
+
+use crate::common::{self, W, keyed_id, keyed_track, on_both, state_id, state_track};
+use crate::live::{options, track_id};
+
+const DEF: EventsDef = EventsDef { ends: Ends::Instants, flags: true };
+
+/// (run, ordinal, start) of each item in the order given.
+type Names = Vec<(RunId, u64, i64)>;
+
+fn span(a: i64, b: i64) -> TickSpan {
+    TickSpan::new(Tick(a), Tick(b)).expect("ordered")
+}
+
+fn begin(store: &Store, o: RunOptions) -> W<StoreWriter> {
+    let mut w = W::new(store.begin_run(&common::run_record(1), o).expect("begin"));
+    w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
+    w.add_events_track(&common::track(1, 1, "rx", "a", DEF)).expect("track");
+    w
+}
+
+fn push(w: &mut W<StoreWriter>, starts: impl IntoIterator<Item = i64>) {
+    for s in starts {
+        w.push(1, Tick(s), Tick(s), 1, &s.to_le_bytes()).expect("push");
+    }
+}
+
+/// `n` items every 100 ticks, then the late ones: chunks of 4 that lie one after another, a thousand ticks each.
+fn with_late(store: &Store, n: i64, late_chunks: i64) -> W<StoreWriter> {
+    let mut w = begin(store, options(4, 0));
+    push(&mut w, (0..n).map(|i| i * 100));
+    for c in 0..late_chunks {
+        push(&mut w, [10, 210, 410, 610].map(|t| c * 1000 + t));
+    }
+    w
+}
+
+fn names(reads: &JoinedReads<'_>) -> Names {
+    let named = |t: Result<eventfull_store::ItemTimes, StoreError>| {
+        let t = t.expect("times");
+        let (run, ordinal) = reads.item(t.ordinal).expect("a name").expect("an item");
+        assert_eq!(reads.place_of(run, ordinal).expect("a place"), Some(t.ordinal));
+        (run, ordinal, t.start)
+    };
+    reads.iter_times(0..reads.end()).expect("times").map(named).collect()
+}
+
+/// The names of the run's items as they read now: from its snapshot while it is written, else from its files.
+fn read(store: &Store, run: RunId) -> Names {
+    let snapshot = store.snapshot().expect("a snapshot");
+    if let Some(r) = snapshot.runs.get(&run) {
+        let own = r.tracks[&track_id()].reads(std::sync::Arc::clone(store.cache())).expect("reads");
+        let late = store.late(run, track_id(), LateRead::Whole).expect("late items");
+        return names(&JoinedReads::new(run, own, late));
+    }
+    names(&store.read_joined(run).expect("the run").events(track_id()).expect("reads"))
+}
+
+on_both! {
+fn names_and_order_stay_over_a_close_and_a_reopen(b) {
+    let root = common::At::new(b);
+    let store = root.store(StoreOptions::deterministic());
+    let mut w = with_late(&store, 40, 3);
+    // equal starts: the run's own first, then the late ones as they came
+    push(&mut w, [500, 500]);
+    let run = w.id();
+    w.seal_all().expect("sealed");
+    let live = read(&store, run);
+    assert_eq!(live.len(), 54);
+    assert!(live.is_sorted_by_key(|n| n.2), "in order of time: {live:?}");
+    let at_500: Vec<bool> = live.iter().filter(|n| n.2 == 500).map(|n| n.0 == run).collect();
+    assert_eq!(at_500, [true, false, false]);
+    w.close(CloseAs::Closed).expect("closed");
+    assert_eq!(read(&store, run), live, "closed");
+
+    let mut w = store.reopen(run, options(4, 0)).expect("reopened");
+    assert_eq!(read(&store, run), live, "reopened");
+    let number = w.track_number(track_id()).expect("the track");
+    let mut h = w.events(number).expect("its handle");
+    for s in [5000, 25, 5100] {
+        h.push(Tick(s), Tick(s), 1, b"again").expect("push");
+    }
+    drop(h);
+    let kept = |all: Names| all.into_iter().filter(|n| live.contains(n)).collect::<Vec<_>>();
+    let more = read(&store, run);
+    assert_eq!((more.len(), kept(more)), (57, live.clone()), "written on");
+    w.close(CloseAs::Closed).expect("closed");
+    let last = read(&store, run);
+    assert_eq!((last.len(), kept(last)), (57, live), "closed again");
+}
+}
+
+on_both! {
+fn a_call_reads_the_chunks_in_view_first_and_counts_the_rest(b) {
+    let root = common::At::new(b);
+    let store = root.store(StoreOptions::deterministic());
+    let w = with_late(&store, 101, 10);
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("closed");
+    let some = |max, a, b| {
+        store.late(run, track_id(), LateRead::Chunks { max, first: span(a, b) }).expect("late items").expect("some")
+    };
+    // the chunks from 5000 and 6000 on are in view: one read is not both of them
+    let one = some(1, 5000, 6900);
+    assert_eq!((one.len(), one.unread(), one.is_whole()), (0, 36, false));
+    let both = some(1, 5000, 6900);
+    assert_eq!((both.len(), both.unread(), both.is_whole()), (8, 32, false));
+    assert_eq!(both.changed_since(one.version()), Some(5010), "from the first of them");
+    // joined ones stay while others are read, also when the view moves
+    let moved = some(1, 0, 1900);
+    assert_eq!((moved.len(), moved.unread()), (8, 28));
+    assert_eq!(moved.changed_since(both.version()), None);
+    let more = some(1, 0, 1900);
+    assert_eq!((more.len(), more.unread()), (16, 24));
+    assert_eq!(more.changed_since(both.version()), Some(10), "from the first of the items that came");
+    let all = some(100, 0, 1900);
+    assert_eq!((all.len(), all.unread(), all.is_whole()), (40, 0, true));
+    let again = some(100, 0, 1900);
+    assert_eq!((again.version(), again.bytes_read()), (all.version(), all.bytes_read()), "each chunk once");
+}
+}
+
+on_both! {
+fn a_late_item_of_a_run_being_written_changes_what_is_joined_from_its_tick_on(b) {
+    let root = common::At::new(b);
+    let store = root.store(StoreOptions::deterministic());
+    let mut w = with_late(&store, 60, 2);
+    let run = w.id();
+    let late = || store.late(run, track_id(), LateRead::Whole).expect("late items").expect("some");
+    let before = late();
+    push(&mut w, [3333]);
+    let after = late();
+    assert_eq!((before.len(), after.len()), (8, 9));
+    assert_eq!(after.changed_since(before.version()), Some(3333));
+    // an item in order changes none of them
+    push(&mut w, [9000]);
+    assert_eq!(late().changed_since(after.version()), None);
+}
+}
+
+#[test]
+fn a_run_without_late_items_has_none() {
+    let root = common::At::file();
+    let store = root.store(StoreOptions::deterministic());
+    let w = with_late(&store, 40, 0);
+    let run = w.id();
+    let late = || store.late(run, track_id(), LateRead::Whole).expect("read");
+    assert!(late().is_none(), "while written");
+    w.close(CloseAs::Closed).expect("closed");
+    assert!(late().is_none(), "closed");
+}
+
+/// The bytes the indexes of late items may take: too few for one track are said with the count of its late items; a track
+/// no reader holds makes room for another.
+#[test]
+fn late_items_past_the_bytes_of_a_store_are_counted_and_not_joined() {
+    let root = common::At::file();
+    let store = root.store(StoreOptions { late_index_bytes_max: 100, ..StoreOptions::deterministic() });
+    let w = with_late(&store, 60, 3);
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("closed");
+    let late = store.late(run, track_id(), LateRead::Whole).expect("read").expect("some");
+    assert_eq!((late.too_many(), late.len(), late.is_whole()), (Some(12), 0, false));
+    drop(late);
+    store.close().expect("closed");
+
+    let store = root.store(StoreOptions { late_index_bytes_max: 1000, ..StoreOptions::deterministic() });
+    let second = {
+        let mut o = options(4, 0);
+        o.nonce = 1;
+        let mut w = begin(&store, o);
+        push(&mut w, (0..60).map(|i| i * 100));
+        push(&mut w, (0..24).map(|i| i * 90 + 1));
+        let id = w.id();
+        w.close(CloseAs::Closed).expect("closed");
+        id
+    };
+    let of = |run| store.late(run, track_id(), LateRead::Whole).expect("read").expect("some");
+    let held = of(run);
+    assert_eq!(held.len(), 12);
+    assert_eq!(of(second).too_many(), Some(24), "no room beside one a reader holds");
+    drop(held);
+    assert_eq!((of(second).too_many(), of(second).len()), (None, 24), "one no reader holds goes");
+    assert_eq!(of(run).len(), 12, "and is read again");
+}
+
+#[test]
+fn late_items_in_a_damaged_chunk_are_said() {
+    let root = common::At::file();
+    let store = root.store(StoreOptions::deterministic());
+    let w = with_late(&store, 60, 3);
+    let run = w.id();
+    let backfill = w.close(CloseAs::Closed).expect("closed").backfill.expect("late items").id;
+    let r = store.read_run(backfill).expect("read");
+    let c = r.events.chunks(track_id()).expect("its chunks")[1];
+    drop(r);
+    store.close().expect("closed");
+    let path = common::project_path(root.path());
+    let mut bytes = std::fs::read(&path).expect("read");
+    bytes[usize::try_from(c.offset + u64::from(c.len)).expect("small") - 8] ^= 0x20;
+    std::fs::write(&path, bytes).expect("written");
+
+    let store = root.store(StoreOptions::deterministic());
+    let joined = store.read_joined(run).expect("the run");
+    let reads = joined.events(track_id()).expect("reads");
+    let late = reads.late().expect("late items");
+    assert_eq!((late.len(), late.unreadable(), late.unread(), late.is_whole()), (8, 4, 0, false));
+    let [(at, chunk)] = late.damaged() else {
+        panic!("one chunk: {:?}", late.damaged())
+    };
+    assert_eq!((*at, chunk.items.first, chunk.items.past), (backfill, 4, 8));
+    assert_eq!((chunk.first_tick, chunk.last_tick), (1010, 1610));
+    assert_eq!(names(&reads).len(), 68, "the others are joined");
+}
+
+#[test]
+fn a_backfill_run_that_does_not_read_is_named() {
+    let root = common::At::file();
+    let store = root.store(StoreOptions::deterministic());
+    let mut w = W::new(store.begin_run(&common::run_record(1), options(4, 0)).expect("begin"));
+    w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
+    let own = EventsOptions { chain: EventsChain::Own, ..EventsOptions::default() };
+    let mut h = w.add_events_track_with(&common::track(1, 1, "rx", "a", DEF), own).expect("track");
+    for s in (0..20).map(|i| i * 100).chain([10, 20, 30]) {
+        h.push(Tick(s), Tick(s), 0, b"x").expect("push");
+    }
+    drop(h);
+    let run = w.id();
+    let backfill = w.close(CloseAs::Closed).expect("closed").backfill.expect("late items").id;
+    store.close().expect("closed");
+    std::fs::remove_file(common::stream_path(root.path(), backfill, track_id())).expect("removed");
+
+    let store = root.store(StoreOptions::deterministic());
+    let joined = store.read_joined(run).expect("the run");
+    let reads = joined.events(track_id()).expect("reads");
+    let late = reads.late().expect("they are not passed over");
+    assert_eq!(late.missing().map(|(run, _)| run), Some(backfill));
+    assert_eq!((late.len(), late.is_whole(), reads.len()), (0, false, 20));
+    store.set_current(run).expect("shown");
+    let read = store.timeline().expect("timeline").track(track_id()).expect("track").items(None).expect("items");
+    assert_eq!(read.items.len(), 20, "the timeline gives the run's own items too");
+}
+
+/// Which backfill run a run of tracks `defs` has after `puts`, and the late items the store finds for `track`.
+fn late_of_states(track: TrackId, puts: impl Fn(&mut W<StoreWriter>)) -> RunId {
+    let root = common::At::file();
+    let store = root.store(StoreOptions::deterministic());
+    let mut w = W::new(store.begin_run(&common::run_record(1), options(4, 0)).expect("begin"));
+    w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
+    w.add_events_track(&common::track(1, 1, "rx", "a", DEF)).expect("track");
+    w.add_events_track(&state_track()).expect("state");
+    w.add_events_track(&keyed_track()).expect("keyed");
+    // the events track has a late item, so the run has a backfill run beside the late puts
+    push(&mut w, [100, 200, 300, 50]);
+    puts(&mut w);
+    let run = w.id();
+    let late = |store: &Store, of| store.late(run, of, LateRead::Whole).expect("read").map(|l| l.len());
+    assert_eq!((late(&store, track), late(&store, track_id())), (None, Some(1)), "while written");
+    let done = w.close(CloseAs::Closed).expect("closed");
+    assert_eq!((late(&store, track), late(&store, track_id())), (None, Some(1)), "closed");
+    let backfill = store.read_run(done.backfill.expect("of the events track").id).expect("read");
+    let held = backfill.events.items(track, None).map(|i| i.items.len()).unwrap_or(0);
+    assert_eq!(held, 0, "no put in the backfill run");
+    let r = store.read_run(run).expect("read");
+    if track == state_id() {
+        let at = |t| {
+            r.events
+                .state_at(track, Tick(t))
+                .expect("the state reads")
+                .and_then(common::whole)
+                .map(|i| i.payload)
+        };
+        assert_eq!([at(70), at(200)], [Some(b"b".to_vec()), Some(b"c".to_vec())]);
+    } else {
+        let at = |t| r.events.key_at(track, b"k", Tick(t)).expect("the key reads").expect("a keyed track");
+        assert_ne!(format!("{:?}", at(20)), format!("{:?}", at(70)), "the late put is in force from its tick on");
+    }
+    run
+}
+
+#[test]
+fn a_late_put_of_a_state_stays_in_its_run() {
+    late_of_states(state_id(), |w| {
+        for (t, p) in [(10, b"a"), (100, b"a"), (50, b"b"), (150, b"c")] {
+            w.push(2, Tick(t), Tick(t), 0, p).expect("put");
+        }
+    });
+}
+
+#[test]
+fn a_late_put_of_a_key_stays_in_its_run() {
+    late_of_states(keyed_id(), |w| {
+        let e = w.events.get_mut(&3).expect("the keyed track");
+        for (t, v) in [(10, b"1"), (100, b"2"), (50, b"3"), (150, b"4")] {
+            e.put_key(Tick(t), b"k", v).expect("put");
+        }
+    });
+}

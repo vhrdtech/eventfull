@@ -45,6 +45,7 @@ mod grid_tracks;
 mod handles;
 mod input;
 mod join;
+mod joined;
 mod joined_pieces;
 mod keyed;
 mod last_tick;

@@ -14,6 +14,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Store::read_joined` and `Store::late`: an events track of a run read with its late items in place (CORE-278).
+- `StoreOptions::late_index_bytes_max`: most memory for the times of late items, 256 MiB by default; literals set it (CORE-278).
 - `Timeline::set_filter` dims what does not match in a lane of any kind; the layout stays (TL-387).
 - `eventfull_view::filter`: which items or stretches of a lane match a filter, judged in pieces on a worker (TL-387).
 - `eventfull_matches`: those results without the view, for a judge of its own; no_std (TL-387).
@@ -605,6 +607,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A backfill run whose stream file is gone no longer hides its run's own items in the timeline (CORE-278).
 - A check, a compact and an open now agree on an index lost with the close behind it (CORE-207).
 - `Check::damaged_data` also counts a chunk whose head reads and whose data is damaged (CORE-207).
 - A compact keeps both copies of a definition 4 KiB apart; one lost sector could take both (CORE-134).

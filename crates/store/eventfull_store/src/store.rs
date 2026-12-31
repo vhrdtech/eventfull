@@ -75,6 +75,9 @@ pub struct StoreOptions {
     /// [Store::item_straightened]: past it, the least recently used chunk is let go. One chunk larger than this is
     /// kept alone.
     pub origin_cache_bytes_max: usize,
+    /// Most bytes the times of late items take, of all tracks read together ([Store::late](crate::Store::late)): those of
+    /// tracks no reader holds are let go first. A track they leave no room for is read without its late items, which says so.
+    pub late_index_bytes_max: usize,
     /// Most bytes of the sums of 128-item blocks kept apart from the chunk bodies (`read/group_sums.rs`), at
     /// most [GROUP_SUMS_BYTES_MAX](crate::GROUP_SUMS_BYTES_MAX).
     pub group_sums_bytes_max: usize,
@@ -112,6 +115,7 @@ impl StoreOptions {
             open_files_max: OPEN_FILES_MAX,
             read_alloc_bytes_max: crate::merge::READ_ALLOC_BYTES_MAX_DEFAULT,
             origin_cache_bytes_max: crate::origin::ORIGIN_CACHE_BYTES_DEFAULT,
+            late_index_bytes_max: crate::read::LATE_INDEX_BYTES_DEFAULT,
             group_sums_bytes_max: crate::GROUP_SUMS_BYTES_MAX,
             index_pages_bytes_max: crate::INDEX_PAGES_BYTES_DEFAULT,
             references_max: crate::references::REFERENCES_MAX_DEFAULT,
@@ -272,6 +276,8 @@ pub(crate) struct Inner {
     holds: Mutex<crate::parts::RunHolds>,
     /// Decoded chunks of origin tracks, at most [StoreOptions::origin_cache_bytes_max] bytes
     origin_cache: Mutex<crate::origin::OriginCache>,
+    /// The times of late items, by run and track ([crate::read::joined])
+    pub(crate) late: Mutex<crate::read::joined::LateKept>,
     /// Run records as read or begun: a run id is its record's hash, so one id never names two records
     records: Mutex<BTreeMap<RunId, RunRecordOwned>>,
     /// Backfill runs and the run each is the backfill run of, as read or begun
@@ -640,6 +646,7 @@ impl Inner {
             cursors: crate::readers::Cursors::new(marks),
             holds: Mutex::new(marks.lock("store.holds"), Default::default()),
             origin_cache: Mutex::new(marks.lock("store.origin_cache"), Default::default()),
+            late: Mutex::new(marks.lock("store.late"), Default::default()),
             records: Mutex::new(marks.lock("store.records"), Default::default()),
             backfills: Mutex::new(marks.lock("store.backfills"), Default::default()),
             run_clocks: Mutex::new(marks.lock("store.run_clocks"), Default::default()),

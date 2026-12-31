@@ -570,6 +570,16 @@ impl ChunkList {
         first.chain(rest).map(|l| &l.loc).take_while(move |_| held)
     }
 
+    /// The chunks holding items from `item` on, in order of sealing: found by binary search.
+    pub(crate) fn holding_from(&self, item: u64) -> impl Iterator<Item = &ChunkLoc> {
+        let before = |l: &Listed| l.loc.end_item() <= item;
+        let seg = self.segments.partition_point(|s| s.last().is_some_and(before));
+        let at = self.segments.get(seg).map_or(0, |s| s.partition_point(before));
+        let first = self.segments.get(seg).into_iter().flat_map(move |s| s.get(at..).unwrap_or_default());
+        let rest = self.segments.get(seg + 1..).unwrap_or_default().iter().flat_map(|s| s.iter());
+        first.chain(rest).map(|l| &l.loc)
+    }
+
     pub fn len(&self) -> usize {
         self.segments.iter().map(|s| s.len()).sum()
     }
@@ -1652,6 +1662,23 @@ impl TrackSnapshot {
             .with_ram(ram)
             .with_kept(cache_for_kept)
             .with_lost_tail(None, tail.0, tail.1))
+    }
+
+    /// Reads of sealed chunk `c` alone, as [Self::reads] reads each: for a track whose chunks overlap in time.
+    pub(crate) fn chunk_reads(&self, c: &ChunkLoc, cache: &Arc<ChunkCache>) -> Result<EventReads<'static>, StoreError> {
+        let (id, key) = (self.id, ChunkCache::key(c));
+        let (by_fetch, by_prefix) = ((Arc::clone(cache), c.clone()), (Arc::clone(cache), c.clone()));
+        let fetch: crate::read::Fetch<'static, usize> = Box::new(move |_, copy, keep| {
+            let (cache, c) = &by_fetch;
+            cache.copy((id, c), copy, if keep == Keep::Yes { Keep::No } else { keep })
+        });
+        let prefix: crate::read::FetchPrefix<'static, usize> = Box::new(move |_, n, buf| by_prefix.0.read_prefix(&by_prefix.1, n, buf));
+        let dir = Directory::build(Arc::clone(self.sealed.dir.verdicts()), vec![c.entry()]);
+        dir.checked(id)?;
+        let access = crate::read::Access::new(fetch).with_prefix(prefix).with_key(Box::new(move |_| Some(key)));
+        let open = OpenItems { chunk: Arc::default(), first: 0, suspect: Vec::new() };
+        let dir = crate::read::EventDir::Whole { dir: Arc::new(dir), access };
+        Ok(EventReads::new(id, dir, open, false)?.with_kept(Arc::clone(cache)))
     }
 
     /// Items overlapping `range` (all of them for None), in order of start, then ordinal: the sealed chunks', read

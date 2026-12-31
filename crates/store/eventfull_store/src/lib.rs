@@ -165,6 +165,9 @@ pub use read::{
 };
 pub use read::{GROUP_SUMS_BYTES_MAX, GroupSumsStats, INDEX_PAGES_BYTES_DEFAULT, KeyAt, KeyValue, KeysAt, NumberBufs, zero_of};
 pub use read::{GridBlocks, GridCells, GridIndex, GridNode, GridShape, GridStretch, GridValues, GridVisit};
+pub use read::{
+    JoinedItems, JoinedReads, JoinedRun, JoinedSegments, JoinedTimes, LATE_INDEX_BYTES_DEFAULT, LATE_ITEMS_MAX, Late, LateRead,
+};
 pub use read_times::{Counting, OtherClock, ReadTimes, count_read_times, counts_read_times};
 pub use readers::{Behind, Pressure, ReaderStats, TrackLag};
 pub use references::{Finder, Found, Held, Looked, MissingReferences, ReferenceError, ReferenceInfo, SourceStore};
