@@ -422,8 +422,11 @@ fn a_rate_of_an_input_without_items_leaves_its_empty_track() {
     assert_eq!(reader.chain_of(track).sealed_end(track).expect("its end").items, 0);
 }
 
+/// Items by their start and value.
+type Timed = Vec<(i64, f32)>;
+
 /// The items every seventh of which comes last, past the reorder window: those in time, then the late ones.
-fn with_late(items: &[(i64, f32)]) -> (Vec<(i64, f32)>, Vec<(i64, f32)>) {
+fn with_late(items: &[(i64, f32)]) -> (Timed, Timed) {
     let late = |k: usize| k % 7 == 3;
     let part = |of: bool| items.iter().enumerate().filter(|(k, _)| late(*k) == of).map(|(_, i)| *i).collect();
     (part(false), part(true))

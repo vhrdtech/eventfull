@@ -28,7 +28,7 @@ pub(crate) fn held(s: &SampleStore, owned: &[(RunId, TickSpan)]) -> Vec<HeldRun>
 
 /// The reads of track `t` in `run`.
 pub(crate) fn reads_of<'r>(run: &'r HeldRun, t: &TimelineTrack) -> JoinedReads<'r> {
-    eventfull_store::JoinedReads::alone(&run, t.id).expect("event reads")
+    eventfull_store::JoinedReads::alone(run, t.id).expect("event reads")
 }
 
 /// The lane of `layers` over `a`, its glyphs' items counted; and what a warm frame allocates.

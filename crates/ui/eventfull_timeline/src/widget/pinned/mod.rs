@@ -411,13 +411,12 @@ impl Timeline {
     /// The selected item as what is hovered, while a pin waits and nothing is under the pointer.
     pub(super) fn pin_ask(&mut self, view: &ViewState) -> Option<HoverAsk> {
         self.pinned.wanted?;
-        let (track, ordinal) = match view.selection().items() {
-            [item] => self.list_layout.lane_of(&self.store, (&self.request, &self.shown.tracks), item)?,
-            _ => {
-                let (lane, item) = self.selected?;
-                let by = (&self.request, &*self.shown.tracks);
-                (lane, self.list_layout.ordinal_of(&self.store, by, lane, &item)?)
-            }
+        let by = (&self.request, &*self.shown.tracks);
+        let (track, ordinal) = if let [item] = view.selection().items() {
+            self.list_layout.lane_of(&self.store, by, item)?
+        } else {
+            let (lane, item) = self.selected?;
+            (lane, self.list_layout.ordinal_of(&self.store, by, lane, &item)?)
         };
         Some(HoverAsk::new(track, (ordinal..ordinal.saturating_add(1), true), 0.0))
     }

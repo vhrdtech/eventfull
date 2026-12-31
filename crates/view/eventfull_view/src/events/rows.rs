@@ -186,10 +186,7 @@ impl RowIndex {
     ///
     /// The store failed a read; the index keeps what it walked before it.
     pub fn walk(&mut self, layers: EventLayers<'_, '_>, key: Option<KeyOf<'_>>) -> Result<bool, StoreError> {
-        if key.is_some() != self.keyed {
-            self.keyed = key.is_some();
-            self.clear();
-        }
+        self.set_keyed(key.is_some());
         if !self.wanted() {
             return Ok(false);
         }
@@ -263,13 +260,26 @@ impl RowIndex {
                 break;
             }
         }
+        self.stand(sealed_end, end);
+        Ok(self.done)
+    }
+
+    /// Rows by key or packed from here on; an index of the other kind starts again.
+    fn set_keyed(&mut self, keyed: bool) {
+        if keyed != self.keyed {
+            self.keyed = keyed;
+            self.clear();
+        }
+    }
+
+    /// Notes where a walk stopped among items sealed up to `sealed_end` and ending at `end`.
+    fn stand(&mut self, sealed_end: u64, end: u64) {
         if self.walk.next == sealed_end {
             self.sealed = Some(self.walk.clone());
         }
         self.past_sealed = self.walk.next > sealed_end;
         self.done = self.walk.next >= end;
         self.reached |= self.done;
-        Ok(self.done)
     }
 
     /// The rows a host gives its items itself (TL-213): `rows` holds the row of each item in ordinals from 0, `heads`

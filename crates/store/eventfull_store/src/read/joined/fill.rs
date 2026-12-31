@@ -31,7 +31,8 @@ struct Fills {
     /// The tracks to read, each with the range that comes first
     asks: BTreeMap<Key, TickSpan>,
     wait: Option<ReadWait>,
-    thread: Option<JoinHandle<()>>,
+    /// The thread that works, and those before it that have not ended yet
+    threads: Vec<JoinHandle<()>>,
     is_working: bool,
     is_stopped: bool,
 }
@@ -47,22 +48,33 @@ impl LateFills {
 
     /// Have the late items of `key` read, those over `first` before the others.
     pub(super) fn ask(&self, store: &Arc<Inner>, key: Key, first: TickSpan) {
-        let mut f = self.lock();
-        if f.is_stopped {
-            return;
-        }
-        f.asks.insert(key, first);
-        if f.is_working {
-            return;
+        {
+            let mut f = self.lock();
+            if f.is_stopped {
+                return;
+            }
+            f.asks.insert(key, first);
+            if f.is_working {
+                return;
+            }
+            f.is_working = true;
         }
         let of = Arc::downgrade(store);
         // no thread to be had: the next frame asks again
         let Ok(thread) = std::thread::Builder::new().name("eventfull-late".to_owned()).spawn(move || work(&of)) else {
+            self.lock().is_working = false;
             return;
         };
-        f.is_working = true;
-        // the one before found nothing asked for and has ended or is about to
-        f.thread = Some(thread);
+        let mut f = self.lock();
+        if f.is_stopped {
+            // stopped since: the thread finds nothing asked for and ends
+            drop(f);
+            join(thread);
+            return;
+        }
+        // one before it found nothing asked for and has ended or is about to
+        f.threads.retain(|t| !t.is_finished());
+        f.threads.push(thread);
     }
 
     /// Read what lies over `first` before the rest of `key`, where it is asked for already.
@@ -91,20 +103,24 @@ impl LateFills {
 
     /// Reads nothing more, calls back the read that waits and waits for the thread.
     pub(crate) fn stop(&self) {
-        let thread = {
+        let threads = {
             let mut f = self.lock();
             f.is_stopped = true;
             f.asks.clear();
             if let Some(w) = &f.wait {
                 w.end();
             }
-            f.thread.take()
+            std::mem::take(&mut f.threads)
         };
-        // the last holder of a store may be its own thread
-        if let Some(t) = thread.filter(|t| t.thread().id() != std::thread::current().id()) {
-            // a thread that panicked has nothing left to stop
-            _ = t.join();
-        }
+        threads.into_iter().for_each(join);
+    }
+}
+
+/// Waits for `thread`, unless it is the caller: the last holder of a store may be its own thread.
+fn join(thread: JoinHandle<()>) {
+    if thread.thread().id() != std::thread::current().id() {
+        // a thread that panicked has nothing left to stop
+        _ = thread.join();
     }
 }
 

@@ -127,7 +127,7 @@ impl StoreWriter {
     }
 }
 
-/// Reads of an events track of a run with its late items in place, see the [module docs](self).
+/// Reads of an events track of a run with its late items in place.
 #[derive(Debug)]
 pub struct JoinedReads<'a> {
     run: RunId,

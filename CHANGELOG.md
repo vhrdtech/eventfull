@@ -60,7 +60,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** event and packet lanes, icons and `TrackValues` of `eventfull_view` read `JoinedReads`; `JoinedReads::alone` wraps a run (TL-388).
 - **Breaking:** `Timeline::selected` and `set_selected` name the item by an `ItemRef`, its run with it (TL-388).
 - **Breaking:** `ItemPart::late`, `StoreFacts::late` and `HeadState::LateLeft` are new; literals and matches add them (TL-388).
-- **Breaking:** `eventfull_chart_inputs` reads a `JoinedRun` of `Store::read_joined`; `Edges::items` and `Frame::item` name each item by an `ItemAt` with its run (AX-44).
+- **Breaking:** `eventfull_chart_inputs` reads a `JoinedRun`; `Edges::items` and `Frame::item` are `ItemAt`s with their run (AX-44).
 - `EdgesRead::edges` gives the edges by value, late ones in order (AX-45).
 - `Counter::read_late` counts the late items of a run after its own; `Job` does it by itself (AX-37).
 - **Breaking:** `Call`, `SlotKey`, `Slot` and `UserRefusal` have variants for keep rules, `RunState` a field; exhaustive matches add them (CORE-277).
@@ -94,7 +94,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
-- Filter, rate and histogram take the late items of a closed track; over a live one the filter copies them on (CORE-279).
+- Filter, rate and histogram take a closed track's late items; the filter a live one's too (CORE-279).
 - The table's summary line, the counts of the inspector, charts and questions about a run have its late items (CORE-278).
 - Lanes draw, count, filter and jump to the items that came later than the reorder window (TL-388).
 
