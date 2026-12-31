@@ -19,21 +19,21 @@ fn channels(names: &[&str], is_angle: bool) -> Option<Vec<SourceOwned>> {
     Some(only.form.sources().into_iter().cloned().collect())
 }
 
-fn of(channels: &[u32]) -> Option<Vec<SourceOwned>> {
-    Some(channels.iter().copied().map(SourceOwned::channel).collect())
+fn of(channels: &[u32]) -> Vec<SourceOwned> {
+    channels.iter().copied().map(SourceOwned::channel).collect()
 }
 
 #[test]
 fn the_names_of_a_quaternion_say_its_order() {
-    assert_eq!(channels(&["w", "x", "y", "z"], false), of(&[0, 1, 2, 3]));
-    assert_eq!(channels(&["x", "y", "z", "w"], false), of(&[3, 0, 1, 2]));
-    assert_eq!(channels(&["q.X", "q.Y", "q.Z", "q.W"], false), of(&[3, 0, 1, 2]));
-    assert_eq!(channels(&["i", "j", "k", "real"], false), of(&[3, 0, 1, 2]));
+    assert_eq!(channels(&["w", "x", "y", "z"], false), Some(of(&[0, 1, 2, 3])));
+    assert_eq!(channels(&["x", "y", "z", "w"], false), Some(of(&[3, 0, 1, 2])));
+    assert_eq!(channels(&["q.X", "q.Y", "q.Z", "q.W"], false), Some(of(&[3, 0, 1, 2])));
+    assert_eq!(channels(&["i", "j", "k", "real"], false), Some(of(&[3, 0, 1, 2])));
 }
 
 #[test]
 fn roll_pitch_and_yaw_need_a_unit_of_angle() {
-    assert_eq!(channels(&["yaw", "pitch", "roll"], true), of(&[2, 1, 0]));
+    assert_eq!(channels(&["yaw", "pitch", "roll"], true), Some(of(&[2, 1, 0])));
     assert_eq!(channels(&["yaw", "pitch", "roll"], false), None);
     let found = recognise(&parts(&["roll", "pitch", "yaw"], true));
     assert!(matches!(found.first().map(|o| &o.form), Some(FormOwned::Angles { unit: None, .. })));

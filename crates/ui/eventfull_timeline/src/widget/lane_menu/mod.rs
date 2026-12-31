@@ -5,6 +5,7 @@
 //! - The host's entries for the lane's track (TL-176) or the view's own ([host]): the settings of the analysis that
 //!   computed the lane, then the analyses as tiles and any other entry as a plain line.
 //! - Look ([look]): how the lane draws its track.
+//! - Orientation ([turns]): what the numbers of its track mean as one (TL-389), where they are.
 //! - Numbers ([numbers]): how it writes its values.
 //! - One greyed line naming what a lane of its kind can never use, each name with its reason on hover.
 //! - The bottom line: the hidden lanes (TRK-25), Reset size and an edit track's sync lock (TL-165).
@@ -17,6 +18,9 @@ mod host;
 mod look;
 mod numbers;
 mod pictures;
+mod turns;
+
+use std::sync::Arc;
 
 use egui::{Color32, Ui};
 use eventfull_core::{ColourFamily, ColourHint, Element};
@@ -37,11 +41,13 @@ use super::hidden::Hidden;
 use super::lane_id::LaneId;
 use super::splits::{HeldNumbers, NumberShape};
 use super::status::state_mark;
+use crate::lane::orientation::LaneOrientation;
 use crate::theme::Theme;
 use host::Holds;
 pub(super) use host::entries;
 pub use host::{LaneActionControl, LaneActionGroup, LaneInput};
 pub use pictures::{LanePicture, PicturePart, PicturePoint};
+pub(super) use turns::ConventionAsked;
 
 /// Colours a heat map's strip is drawn through.
 const MAP_STOPS: u8 = 16;
@@ -62,6 +68,8 @@ pub(super) struct Laid {
     pub packets: bool,
     /// Whether no icon says anything of its values: it has no form but its kind's.
     pub no_icon: bool,
+    /// Whether the project is open to read only: nothing about its tracks can be put.
+    pub read_only: bool,
     /// The numbers its track's items hold and that track, whose graphs they draw as (TRK-9); None before its first layout.
     pub numbers: Option<(HeldNumbers, LaneTrack)>,
     /// Graphs of its items' numbers stand beside it.
@@ -87,12 +95,14 @@ pub(super) struct Laid {
 }
 
 /// What a lane's menu chose that the widget acts on.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct Chosen {
     /// The id of the host's entry chosen.
     pub host: Option<String>,
     /// The sync lock asked for, where a clip writer takes it: on or off.
     pub sync_lock: Option<bool>,
+    /// What the track's numbers mean as an orientation (TL-389), asked for.
+    pub convention: Option<ConventionAsked>,
 }
 
 /// What a lane's menu holds besides the settings every lane has: a track lane's own, or a view lane's (TL-202).
@@ -101,6 +111,8 @@ pub(super) enum Of<'a> {
     Track {
         facts: Option<&'a TrackFacts>,
         laid: Laid,
+        /// What its numbers say of an orientation; none before its first layout.
+        turns: Option<&'a Arc<LaneOrientation>>,
         writes_lock: bool,
     },
     /// A view lane, as measured this frame.
@@ -134,16 +146,20 @@ pub(super) fn show(
             Of::View(m) => (m.pinned, m.rows.0 > 0),
         };
         let track = match (&of, lane.track()) {
-            (Of::Track { facts, laid, .. }, Some(track)) => Some(TrackMenu { theme, lane, track, facts: *facts, laid: *laid }),
+            (Of::Track { facts, laid, turns, .. }, Some(track)) => {
+                let (facts, laid, turns) = (*facts, *laid, *turns);
+                Some(TrackMenu { theme, lane, track, facts, laid, turns })
+            }
             _ => None,
         };
         header(ui, theme, (lane, head, track.as_ref()), pinned_default, layout);
         let host = host::groups(ui, theme, entries, (track.as_ref().map_or(Holds::View, TrackMenu::holds), head.status));
-        if let Some(menu) = &track {
-            menu.show(ui, layout);
+        let convention = if let Some(menu) = &track {
+            menu.show(ui, layout)
         } else {
             look::view_rows(ui, lane, view_rows, layout);
-        }
+            None
+        };
         let mut sync_lock = None;
         let sync = track.as_ref().map_or(Err(SYNC_LOCK_OFF), |menu| match menu.off(Setting::SyncLock, layout) {
             Some(why) => Err(why),
@@ -155,7 +171,7 @@ pub(super) fn show(
                 _ => sync_lock = Some(on),
             }
         }
-        Chosen { host, sync_lock }
+        Chosen { host, sync_lock, convention }
     })
     .inner
 }
@@ -273,16 +289,18 @@ struct TrackMenu<'a> {
     track: LaneTrack,
     facts: Option<&'a TrackFacts>,
     laid: Laid,
+    turns: Option<&'a Arc<LaneOrientation>>,
 }
 
 impl TrackMenu<'_> {
-    /// Look, Numbers and the line of what a lane of this kind can never use.
-    fn show(&self, ui: &mut Ui, layout: &mut LayoutOwned) {
+    /// Look, Orientation, Numbers and the line of what a lane of this kind can never use. Gives the convention asked for.
+    fn show(&self, ui: &mut Ui, layout: &mut LayoutOwned) -> Option<ConventionAsked> {
         let never = |setting: &Setting| self.laid.kind.and_then(|kind| setting.why_never(kind));
         let shown = |settings: &[Setting]| -> Vec<Setting> { settings.iter().copied().filter(|s| never(s).is_none()).collect() };
-        self.look(ui, &shown(&Setting::LOOK), layout);
+        let asked = self.look(ui, &shown(&Setting::LOOK), layout);
+        let asked = self.orientation(ui).or(asked);
         self.numbers(ui, &shown(&Setting::NUMBERS), layout);
-        let Some(kind) = self.laid.kind else { return };
+        let Some(kind) = self.laid.kind else { return asked };
         let mut line = NotFor::new(format!("Not for {}:", kind.name()));
         for setting in Setting::LOOK.iter().chain(&Setting::NUMBERS) {
             if let Some(why) = never(setting) {
@@ -290,6 +308,7 @@ impl TrackMenu<'_> {
             }
         }
         line.show(ui);
+        asked
     }
 
     /// What the track holds, as an analysis takes it.
@@ -316,7 +335,8 @@ impl TrackMenu<'_> {
         let form = self.form_drawn(layout);
         setting
             .why_never(kind)
-            .or_else(|| setting.off_as_icons(form))
+            // an orientation turns smoothly at the cursor where the readout is interpolated
+            .or_else(|| setting.off_as_icons(form).filter(|_| !(setting == Setting::Readout && self.is_orientation())))
             .or_else(|| self.off_by_state(setting, layout))
     }
 
@@ -331,6 +351,8 @@ impl TrackMenu<'_> {
         let laid = &self.laid;
         match setting {
             Setting::ShownAs => self.numbers_off(layout),
+            // its button makes an orientation of plain numbers
+            Setting::DrawAs if laid.no_icon && self.may_be_orientation() => None,
             Setting::DrawAs | Setting::IconRows if laid.no_icon => Some(NO_ICON_WHY),
             Setting::IconRows if laid.thick.is_none() => Some(NOT_LAID_OUT),
             Setting::IconRows => laid

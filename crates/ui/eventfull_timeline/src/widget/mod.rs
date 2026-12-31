@@ -1452,6 +1452,7 @@ impl Timeline {
             kind: LaneKind::shown(t, &self.shown.lane_kinds, &self.pictures),
             packets: matches!(lanes.get(&t), Some(LaneBody::Packets(_))),
             no_icon: self.shown.words.get(&t).is_some_and(|w| w.no_icon),
+            read_only: self.store.is_read_only(),
             numbers: self.shown.words.get(&t).map(|w| (w.numbers, self.shown.tracks.track_of(t))),
             split: self.shown.tracks.split(t) == Some(true),
             colour: colours.get(&t).map(|h| h.colour),
@@ -1480,7 +1481,7 @@ impl Timeline {
         };
         let on_selection = |p| shape::over_selection((view, &tracks), (rect.min, &a, &axis), p);
         let body = heads::body_click(ui, (w.hover.as_ref(), &a), on_selection);
-        let (lane_action, lock, view_action) = self.heads.frame(
+        let picked = self.heads.frame(
             ui,
             (rect.min, &a, body),
             (theme, &self.shown.tracks, host, &moves),
@@ -1488,10 +1489,9 @@ impl Timeline {
             (&self.shown.words, &self.expected, &self.views),
             layout,
         );
-        self.view_act(view_action, view);
-        if let Some(lock) = lock {
-            edit = self.write_sync_lock(lock).or(edit);
-        }
+        let lane_action = picked.action;
+        self.view_act(picked.view, view);
+        edit = self.edit_picked(picked.lock, picked.convention).or(edit);
         let mut organize = core::mem::take(&mut self.organize);
         if let Some(r) = &w.raised {
             organize.raised(ui, (rect.min, &a), &r.response, (&self.lanes, layout));
@@ -1677,6 +1677,17 @@ impl Timeline {
         }
         self.organize.escape(ui, view, layout);
         self.shape_keys(ui, view)
+    }
+
+    /// Writes what a lane's menu asked of its track: the sync lock, or what its numbers mean as an orientation (TL-389).
+    fn edit_picked(
+        &mut self,
+        lock: Option<heads::SyncLockAsked>,
+        convention: Option<(LaneTrack, lane_menu::ConventionAsked)>,
+    ) -> Option<EditEvent> {
+        let locked = lock.and_then(|lock| self.write_sync_lock(lock));
+        let kept = convention.map(|(track, asked)| EditEvent::of_convention(&self.store, track.track, asked));
+        kept.or(locked)
     }
 
     /// Sends the sync lock `lock` asked for in a lane's menu to the clip writer (TL-165, TL-192): the host lays the lane

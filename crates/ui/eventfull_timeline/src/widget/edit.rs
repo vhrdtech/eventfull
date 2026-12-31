@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 
 use egui::{Align2, Color32, Key, Modifiers, Pos2, Rect, Sense, Shape, Stroke, Ui, vec2};
 use eventfull_core::{ActorId, DrawingOwned, EntryRef, ItemRef, MarkerKind, Place, ShapeOwned, TrackId};
+use eventfull_orientation::TrackOrientationsOwned;
 use eventfull_store::LaneTrack;
 use eventfull_store::Store;
 use eventfull_time::{Rounding, Tick, TickSpan};
@@ -23,6 +24,7 @@ use eventfull_view::edit::{
 };
 use eventfull_view::{Orientation, TimeAxis, ViewState};
 
+use super::lane_menu::ConventionAsked;
 use crate::frame::{Frame, PixelGrid};
 use crate::lane::layout::LaneBody;
 use crate::theme::Theme;
@@ -55,6 +57,23 @@ impl EditEvent {
             Ok(made) => made.map(Self::Made),
             Err(EditError::Conflict) => Some(Self::Conflict),
             Err(e) => Some(Self::Refused(e.to_string())),
+        }
+    }
+
+    /// Puts what `asked` says of the numbers of `track` into the project of `store`, in one entry an undo takes back (TL-389).
+    pub(super) fn of_convention(store: &Store, track: TrackId, asked: ConventionAsked) -> Self {
+        let now = store.path_value(&eventfull_orientation::path_of(track));
+        let edit = match asked {
+            ConventionAsked::Keep(convention) => convention.put(track, now.as_ref()).map(Some),
+            ConventionAsked::Drop => TrackOrientationsOwned::remove(track, now.as_ref()),
+        };
+        match edit {
+            Ok(Some(edit)) => match store.edit_paths(vec![edit]) {
+                Ok(at) => Self::Made(at),
+                Err(e) => Self::Refused(e.to_string()),
+            },
+            Ok(None) => Self::Refused("the track has no convention to take away".to_owned()),
+            Err(e) => Self::Refused(e.to_string()),
         }
     }
 }

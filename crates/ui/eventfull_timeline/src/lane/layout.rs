@@ -14,7 +14,7 @@ use eventfull_view::events::{
     LaneRows, RowIndex, Severity, StateLaneInput,
 };
 use eventfull_view::heatmap::{AxisDirection, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput};
-use eventfull_view::icons::{IconKey, IconLane, IconLaneInput, IconSource, IconStates, IconTrack, LaneForm};
+use eventfull_view::icons::{IconKey, IconLane, IconLaneInput, IconRenderer, IconSource, IconStates, IconTrack, LaneForm};
 use eventfull_view::packets::{LaneLook, PacketLane, PacketLaneInput, RowRule};
 use eventfull_view::series::{
     AutoRange, Channels, CursorReadout, Digits, DigitsFrom, DisplayUnit, NumberBlocks, NumberWidth, RangeRule, SeriesBudget, SeriesLane,
@@ -345,9 +345,13 @@ pub(crate) fn lay_out_lane(
     }
     let states = def.is_some_and(|d| d.repeat.state().is_some());
     if ask.form == LaneForm::Icons
-        && def.is_some_and(|d| IconTrack::drawable(d) && icons_fit(&c.frame.decoders.0, facts, IconTrack::of_def(d)))
+        && let Some(def) = def.filter(|d| IconTrack::drawable(d))
     {
-        return lay_out_icons(store, readers, (c, axis, clock), (facts, across_px, value), body);
+        let decoders = &c.frame.decoders.0;
+        let turns = readers.orientation(store, (c.tracks, facts), decoders, None)?;
+        if turns.icon.is_some() || icons_fit(decoders, facts, IconTrack::of_def(def)) {
+            return lay_out_icons(store, readers, (c, axis, clock), (facts, across_px, value, ask.readout), body);
+        }
     }
     match facts.kind {
         TrackShape::Events { .. } if c.frame.orientation == Orientation::Vertical && packets(store, readers, (c, facts), ask.look)? => {
@@ -505,13 +509,21 @@ fn lay_out_pictures(
     Ok(())
 }
 
+/// An icon lane or row asked for: its track, its thickness across the axis in points, the shared value range, and what it
+/// shows at the cursor between two samples.
+pub(crate) type IconAsk<'a> = (&'a TrackFacts, f64, Option<&'a ValueAxisState>, CursorReadout);
+
+/// Where an icon lane's input is read: the cursor on the lane's clock, the input's live edge on its own clock, and the map
+/// from the lane's clock to that one where they differ.
+pub(crate) type InputAt<'a> = (Option<Tick>, Option<Tick>, Option<&'a ClockMap>);
+
 /// Lays out the icon row of `facts`' lane drawn as icons and data, `across_px` thick, into `row` (TL-186): an icon lane
 /// where the track draws as icons, else nothing.
 pub(crate) fn lay_out_icon_row(
     store: &Store,
     readers: &mut Readers,
     (c, axis): (&Common<'_>, &TimeAxis),
-    lane: (&TrackFacts, f64, Option<&ValueAxisState>),
+    lane: IconAsk<'_>,
     row: &mut LaneBody,
 ) -> Result<(), LaneError> {
     let facts = lane.0;
@@ -530,7 +542,7 @@ fn lay_out_icons(
     store: &Store,
     readers: &mut Readers,
     (c, axis, clock): (&Common<'_>, &TimeAxis, &Clock),
-    (facts, across_px, value): (&TrackFacts, f64, Option<&ValueAxisState>),
+    (facts, across_px, value, readout): IconAsk<'_>,
     body: &mut LaneBody,
 ) -> Result<(), LaneError> {
     if !matches!(body, LaneBody::Icons(_)) {
@@ -549,7 +561,11 @@ fn lay_out_icons(
     if let Some(v) = value.filter(|v| !v.auto.follows()).and_then(|v| v.fitted.as_ref()).and_then(|e| e.whole()) {
         track.range = Some(v);
     }
-    let renderer = Arc::clone(decoders.icon_renderer(&track));
+    let turns = readers.orientation(store, (c.tracks, facts), decoders, None)?.icon.clone();
+    let renderer: Arc<dyn IconRenderer> = match turns {
+        Some(turns) => turns,
+        None => Arc::clone(decoders.icon_renderer(&track)),
+    };
     let inputs = bind_inputs(store, readers, (c.tracks, decoders), facts, renderer.inputs());
     track.inputs = inputs.iter().map(|(t, _)| t.clone()).collect();
     let cursor = c.frame.cursor.filter(|_| main);
@@ -559,30 +575,52 @@ fn lay_out_icons(
         across_px,
         cursor,
         end: run_end(readers, c, (facts, main)),
+        smooth: readout == CursorReadout::Interpolated,
         track: &track,
     };
+    let own = (facts, decoders, renderer.fields(None));
     match (facts.kind, track.source) {
         (TrackShape::Series { .. }, _) => readers.icons(store, facts, &input, lane)?,
         (_, IconSource::Events) => {
-            read_states(store, readers, (facts, decoders), |layers, states| lane.layout_events(layers, &input, states))?;
+            read_states(store, readers, own, |layers, states| lane.layout_events(layers, &input, states))?;
         }
-        _ => read_states(store, readers, (facts, decoders), |layers, states| lane.layout_states(layers, &input, states))?,
+        _ => read_states(store, readers, own, |layers, states| lane.layout_states(layers, &input, states))?,
     }
+    let mut lost = None;
     for (k, (input_track, bound)) in inputs.iter().enumerate() {
         let Some(f) = bound.and_then(|id| c.tracks.stored(id)) else {
+            if matches!(renderer.inputs().get(k), Some(IconKey::Track(_))) {
+                lost = lost.or_else(|| Some("a track of its numbers is not here".to_owned()));
+            }
             continue;
         };
-        let at = (cursor, run_end(readers, c, (f, main)));
+        let through = if f.clock == facts.clock {
+            None
+        } else {
+            let map = readers.orientations.map(c.tracks.clock_graph(), f.run, (facts.clock, f.clock));
+            // the clocks have no map: nothing says which of its values belongs to a tick here
+            let Some(map) = map else {
+                lost = lost.or_else(|| Some(format!("no map to the clock of {}", f.label)));
+                continue;
+            };
+            Some(map)
+        };
+        let at = (cursor, run_end(readers, c, (f, main)), through.as_deref());
+        let of = (f, decoders, renderer.fields(Some(k)));
         match (f.kind, input_track.source) {
             (TrackShape::Series { .. }, _) => readers.icon_input(store, f, (k, at), lane)?,
             (_, IconSource::Events) => {
-                read_states(store, readers, (f, decoders), |layers, states| lane.read_input_events(k, layers, at, states))?;
+                read_states(store, readers, of, |layers, states| lane.read_input_events(k, layers, at, states))?;
             }
-            _ => read_states(store, readers, (f, decoders), |layers, states| lane.read_input_states(k, layers, at, states))?,
+            _ => read_states(store, readers, of, |layers, states| lane.read_input_states(k, layers, at, states))?,
         }
     }
     if !lane.renderer.as_ref().is_some_and(|r| Arc::ptr_eq(r, &renderer)) {
         lane.renderer = Some(renderer);
+    }
+    lane.take_note();
+    if lost.is_some() {
+        lane.note = lost;
     }
     Ok(())
 }
@@ -595,7 +633,7 @@ pub(crate) fn icons_fit(decoders: &Decoders, facts: &TrackFacts, base: IconTrack
 
 /// What renderers know of `facts`' track: `base`, from its definition, with its label and its look's names, unit
 /// and wrap.
-fn icon_track(decoders: &Decoders, facts: &TrackFacts, base: IconTrack) -> IconTrack {
+pub(super) fn icon_track(decoders: &Decoders, facts: &TrackFacts, base: IconTrack) -> IconTrack {
     let mut track = IconTrack { label: facts.label.clone(), ..base };
     if let Some(look) = decoders.series_look(&facts.label) {
         track.names.clone_from(&look.names);
@@ -605,8 +643,9 @@ fn icon_track(decoders: &Decoders, facts: &TrackFacts, base: IconTrack) -> IconT
     track
 }
 
-/// Binds each of `keys`, a renderer's inputs, to a track that draws as icons on `facts`' clock, by label or by type,
-/// one of `facts`' run first: what renderers know of it, and its id; an input with no such track is empty.
+/// Binds each of `keys`, a renderer's inputs, to a track that draws as icons, by label or by type on `facts`' clock, one of
+/// `facts`' run first, or that very track on any clock: what renderers know of it, and its id; an input with no such track
+/// is empty.
 fn bind_inputs(
     store: &Store,
     readers: &mut Readers,
@@ -621,7 +660,8 @@ fn bind_inputs(
     // a lane kept apart binds its own project's tracks (TRK-21)
     let mut candidates: Vec<&TrackFacts> = tracks
         .stored_tracks()
-        .filter(|f| f.id != facts.id && f.clock == facts.clock && f.project == facts.project)
+        .filter(|f| f.id != facts.id && f.project == facts.project)
+        .filter(|f| f.clock == facts.clock || keys.contains(&IconKey::Track(f.id)))
         .collect();
     // a track of the lane's own run before one of another
     candidates.sort_by_key(|f| f.run != facts.run);
@@ -632,7 +672,7 @@ fn bind_inputs(
         };
         let track = icon_track(decoders, f, IconTrack::of_def(def));
         for (key, slot) in keys.iter().zip(found.iter_mut()) {
-            if slot.1.is_none() && track.is(key) {
+            if slot.1.is_none() && track.is(key) && (f.clock == facts.clock || matches!(key, IconKey::Track(_))) {
                 *slot = (track.clone(), Some(f.lane()));
             }
         }
@@ -640,20 +680,31 @@ fn bind_inputs(
     found
 }
 
-/// Reads the events track of `facts`, of states or not, through `read`, its labels and categories from its decoder in `decoders`.
+/// Reads the events track of `facts`, of states or not, through `read`, its labels and categories from its decoder in
+/// `decoders`, its numbers from the fields at `paths`.
 fn read_states(
     store: &Store,
     readers: &mut Readers,
-    (facts, decoders): (&TrackFacts, &Arc<Decoders>),
+    (facts, decoders, paths): (&TrackFacts, &Arc<Decoders>, &[String]),
     read: impl FnOnce(EventLayers<'_, '_>, IconStates<'_>) -> Result<(), eventfull_store::StoreError>,
 ) -> Result<(), LaneError> {
+    let fields = readers.field_reads(store, facts, (paths, decoders))?;
+    let numbers = |layer: usize, payload: &[u8], out: &mut Vec<f64>| {
+        if let Some(fields) = fields.get(layer) {
+            fields.read(payload, out);
+        }
+    };
     let decoders = readers.decoders(store, facts, (decoders, Digits::DEFAULT))?;
     let StateReads { layers: reads, unknown, .. } = readers.state_reads(store, facts)?;
     let lane_decoder = LaneDecoder::new(&*decoders, reads);
     let look = |o: u64, f: u32, out: &mut eventfull_view::Texts| lane_decoder.look(o, f, out);
     let registered = LayerDecoders::Each(&decoders).registered();
     let category = |o: u64| lane_decoder.category(o).ok().flatten().filter(|_| registered);
-    read(EventLayers::Many(reads), IconStates { look: &look, category: &category, unknown }).map_err(LaneError::from)
+    read(
+        EventLayers::Many(reads),
+        IconStates { look: &look, category: &category, numbers: &numbers, unknown },
+    )
+    .map_err(LaneError::from)
 }
 
 /// Whether the events track `facts` draws packet rows: as `look` says, by its decoder when automatic.

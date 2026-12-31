@@ -336,6 +336,32 @@ pub(crate) fn held_values<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     Ok(read::tick(&ls.stretch, ls.period, i).map(Tick).filter(|_| !out.is_empty()))
 }
 
+/// The values of the sample after the one held at tick `t`, as [held_values] reads that, into `out`, where `t` lies between
+/// the two in one stretch. Answers how far `t` is towards it, 0 to 1; none, `out` left empty, anywhere else: on a sample, in
+/// a gap, past the last one.
+pub(crate) fn next_values<P: PieceSources, C: SeriesChains<P> + ?Sized>(
+    chains: &C,
+    track: &SeriesTrack,
+    (t, end): (i64, Option<i64>),
+    (out, raw): (&mut Vec<f64>, &mut NumberBufs),
+) -> Result<Option<f64>, StoreError> {
+    out.clear();
+    let (CursorSample::Between(i, next), Some(ls)) = locate(track, t, end) else {
+        return Ok(None);
+    };
+    let (Some(from), Some(to)) = (read::tick(&ls.stretch, ls.period, i), read::tick(&ls.stretch, ls.period, next)) else {
+        return Ok(None);
+    };
+    let Some(chain) = chains.chain(ls.source) else { return Ok(None) };
+    let k = ls.stretch.grid.scale.to_f64();
+    chain.visit_numbers(track.track, next..next + 1, raw, &mut |_, part| {
+        out.extend(part.iter().map(|v| v * k));
+    })?;
+    #[expect(clippy::cast_precision_loss, reason = "a share of the way between two samples")]
+    let share = (t - from) as f64 / (to - from).max(1) as f64;
+    Ok((!out.is_empty()).then_some(share))
+}
+
 /// How long `age` ago was: "12.0 ms ago", "4.2 s ago", its digits and unit in place as it grows. `held` is what the
 /// readout kept from its last age.
 pub(super) fn age_shown(held: &mut HeldLength, age: FloatSecs) -> impl fmt::Display + use<> {

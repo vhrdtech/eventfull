@@ -10,7 +10,7 @@ use eventfull_core::TrackId;
 use eventfull_store::{Damage, Hole, HoleWhy, LaneTrack, Store, StoreError, TrackFacts, TrackShape, Tracks};
 use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
 use eventfull_view::events::EventLayer;
-use eventfull_view::inspect::overview::{MeanLength, Measured, Overview, OverviewInput, Picture, RunFigures, overview};
+use eventfull_view::inspect::overview::{Line, MeanLength, Measured, Overview, OverviewInput, Picture, RunFigures, overview};
 use eventfull_view::inspect::section::Section;
 use eventfull_view::inspect::time::TimeFacts;
 use eventfull_view::inspect::type_tree::{SavedType, TypeTree};
@@ -21,6 +21,7 @@ use ww_tape::{ItemsOwned, TrackDefOwned};
 use crate::inspector::read::{Reader, Reading};
 use crate::lane::glyphs::Glyphs;
 use crate::lane::layout::{DecodersRef, LaneBody, LaneFrame, lay_out_alone};
+use crate::lane::orientation::LaneOrientation;
 use crate::lane::reads::{Edge, LaneError, Readers, Runs};
 
 /// The size of the picture in an info window, in points.
@@ -205,7 +206,7 @@ fn read(store: &Store, tracks: &Tracks, shown: &TrackFacts, lineage: &Lineage, l
     let names = |ids: Vec<TrackId>| -> Vec<String> { ids.into_iter().map(|t| name(tracks, t)).collect() };
     // after the reads above, which find the damage it counts
     let time = TimeFacts::read(store, (tracks, facts.lane())).ok();
-    let overview = overview(&OverviewInput {
+    let mut overview = overview(&OverviewInput {
         facts,
         def,
         clock,
@@ -220,7 +221,30 @@ fn read(store: &Store, tracks: &Tracks, shown: &TrackFacts, lineage: &Lineage, l
         readers: &names(lineage.derived(facts.id)),
         measured,
     });
+    let turns = readers.orientation(store, (tracks, facts), &decoders.0, None)?;
+    if let Some(line) = orientation_line(&turns) {
+        let after = overview
+            .lines
+            .iter()
+            .rposition(|l| matches!(l.section, Section::Overview | Section::Contents))
+            .map_or(0, |k| k + 1);
+        overview.lines.insert(after, line);
+    }
     Ok(TrackInfo { overview, picture, size, time: time.map(|t| t.fact()) })
+}
+
+/// The line that says how the track's numbers are read as an orientation (TL-389); none where they are not.
+fn orientation_line(turns: &LaneOrientation) -> Option<Line> {
+    let line = Line {
+        section: Section::Contents,
+        name: "Orientation",
+        ..Line::default()
+    };
+    if let Some(fault) = turns.fault() {
+        return Some(Line { trouble: fault.to_owned(), ..line });
+    }
+    let note = if turns.stored.is_some() { "" } else { "by its names" };
+    Some(Line { value: turns.words()?, note: note.to_owned(), ..line })
 }
 
 /// Lays the lane of `facts` out over the axis of `picture`.

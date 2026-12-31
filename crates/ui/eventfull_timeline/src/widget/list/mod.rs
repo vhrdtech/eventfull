@@ -51,8 +51,10 @@ use super::tape::{self, TapeFinder};
 use super::unrecorded::{UnrecordedScratch, unrecorded};
 use crate::lane::glyphs::Glyphs;
 use crate::lane::layout::{
-    Built, Common, DecodersRef, LaneAsk, LaneBody, LayerBins, RangeKey, ease_range, icons_fit, lay_out_icon_row, lay_out_lane, packets,
+    Built, Common, DecodersRef, IconAsk, LaneAsk, LaneBody, LayerBins, RangeKey, ease_range, icons_fit, lay_out_icon_row, lay_out_lane,
+    packets,
 };
+use crate::lane::orientation::LaneOrientation;
 use crate::lane::reads::{Edge, LaneError, Readers, Runs};
 use crate::lane::routes::Routes;
 use crate::lane::shade::Filtered;
@@ -229,7 +231,7 @@ impl Request {
 }
 
 /// What a track is, for its lane's head.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct TrackWords {
     /// Its kind and item type: `packets · eventfull_core Packet`.
     pub kind: String,
@@ -241,6 +243,8 @@ pub(crate) struct TrackWords {
     pub no_icon: bool,
     /// The numbers its items hold, which can draw as graphs (TRK-9); those of its track for the lane of one.
     pub numbers: HeldNumbers,
+    /// What its numbers say of an orientation (TL-389); none for the lane of one number and before its run reads.
+    pub orientation: Option<Arc<LaneOrientation>>,
 }
 
 /// The lanes of one request, laid out.
@@ -994,7 +998,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
             match on {
                 Ok(on) => {
                     let remote = remotes.as_deref_mut().and_then(|kept| kept.rows.get_mut(&ask.track));
-                    let lane = (facts, f64::from(ask.icons_px), value);
+                    let lane = (facts, f64::from(ask.icons_px), value, ask.readout);
                     if keep_icon_row(store, readers, (&common, on, counts(ask, r, &list.clocks)), lane, (row, remote)) {
                         list.pending |= is_pending(row, None);
                         list.range_waits |= is_range_waiting(row);
@@ -1082,7 +1086,7 @@ fn keep_icon_row(
     store: &Store,
     readers: &mut Readers,
     (common, on, clock): (&Common<'_>, &TimeAxis, &Clock),
-    lane: (&TrackFacts, f64, Option<&ValueAxisState>),
+    lane: IconAsk<'_>,
     (row, remote): (&mut LaneBody, Option<&mut RemoteLane>),
 ) -> bool {
     let opened = readers.away();
@@ -1136,11 +1140,23 @@ fn counts<'a>(ask: &LaneAsk, r: &'a Request, own: &'a [OwnClock]) -> &'a Clock {
 }
 
 /// Says in `list` what the track of `facts` is, once for each track and set of `decoders`.
-fn name_lane(store: &Store, readers: &mut Readers, (tracks, facts): (&Tracks, &TrackFacts), decoders: &Decoders, list: &mut DrawList) {
+fn name_lane(store: &Store, readers: &mut Readers, (tracks, facts): (&Tracks, &TrackFacts), decoders: &Arc<Decoders>, list: &mut DrawList) {
     let lane = facts.lane();
     let number = tracks.field(lane);
     let facts = number.map_or(facts, FieldFacts::stored);
-    if !list.words.contains_key(&lane)
+    let known = list.words.get(&lane).and_then(|w| w.orientation.as_ref());
+    // a track that does not read says so on its lane
+    let turns = number
+        .is_none()
+        .then(|| readers.orientation(store, (tracks, facts), decoders, known).ok())
+        .flatten();
+    let draws_turns = turns.as_ref().is_some_and(|t| t.icon.is_some());
+    // a convention put or taken away since says again whether an icon fits
+    let same = |w: &TrackWords| match (&w.orientation, &turns) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (a, b) => a.is_none() && b.is_none(),
+    };
+    if !list.words.get(&lane).is_some_and(same)
         && let Ok(d) = readers.described(store, facts.run)
         && let Some(def) = d.track_by_id(facts.id)
     {
@@ -1154,8 +1170,9 @@ fn name_lane(store: &Store, readers: &mut Readers, (tracks, facts): (&Tracks, &T
             },
             facts: eventfull_view::inspect::words::facts_line(def, clock),
             states: number.is_none() && def.repeat.state().is_some(),
-            no_icon: number.is_some() || !icons_fit(decoders, facts, IconTrack::of_def(def)),
+            no_icon: number.is_some() || !(draws_turns || icons_fit(decoders, facts, IconTrack::of_def(def))),
             numbers: HeldNumbers::from(&graphs_of(decoders, (def, &d))),
+            orientation: turns,
         };
         list.words.insert(lane, words);
         let items = match def.repeat.state() {

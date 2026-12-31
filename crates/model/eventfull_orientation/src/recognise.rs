@@ -25,8 +25,10 @@ impl NamedPart {
     }
 }
 
-/// The orientations that `parts` name: numbers called w, x, y, z or i, j, k, real side by side, or roll, pitch and yaw in
-/// a unit of angle. Each is named by what stands before its parts, and takes the usual rest: body to world, Z up.
+/// The orientations that `parts` name.
+///
+/// Numbers called w, x, y, z or i, j, k, real side by side, or roll, pitch and yaw in a unit of angle. Each is named by
+/// what stands before its parts, and takes the usual rest: body to world, Z up.
 ///
 /// Upper and lower case are alike. Numbers without such names are never one, however many there are.
 pub fn recognise(parts: &[NamedPart]) -> Vec<OrientationOwned> {

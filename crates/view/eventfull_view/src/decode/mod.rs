@@ -488,6 +488,11 @@ impl Decoders {
         self.icons.for_track(track)
     }
 
+    /// Whether the host registered a renderer for the icons of `track`.
+    pub fn has_icons(&self, track: &IconTrack) -> bool {
+        self.icons.registered(track).is_some()
+    }
+
     /// Whether an icon says something of the values of `track` ([IconRenderers::fit]).
     pub fn icons_fit(&self, track: &IconTrack) -> bool {
         self.icons.fit(track)

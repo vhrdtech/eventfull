@@ -137,7 +137,7 @@ fn a_matrix_by_rows_and_by_columns() {
         .sources()
         .iter()
         .map(|s| match s.at {
-            eventfull_orientation::PartAtOwned::Channel(c) => stored.as_flattened()[c as usize],
+            eventfull_orientation::PartAtOwned::Channel(c) => stored.as_flattened().get(c as usize).copied().unwrap_or(f64::NAN),
             _ => f64::NAN,
         })
         .collect();
@@ -170,17 +170,17 @@ fn each_axis_that_points_up_is_drawn_up() {
 #[test]
 fn an_aircraft_at_rest_stands_upright() {
     // both the world and the thing have Z down: no turn is level flight
-    let ned = OrientationOwned {
+    let aircraft = OrientationOwned {
         up: AxisDirection::MinusZ,
         mounting: Some(Turn { w: 0.0, x: 1.0, y: 0.0, z: 0.0 }),
         ..quaternion()
     };
-    let level = pose(&ned, &[1.0, 0.0, 0.0, 0.0]);
+    let level = pose(&aircraft, &[1.0, 0.0, 0.0, 0.0]);
     assert!(near(&level.turned(NOSE), &NOSE) && near(&level.turned(TOP), &TOP));
     // a positive yaw turns right there, a positive pitch lifts the nose
-    assert!(near(&pose(&ned, &[H, 0.0, 0.0, H]).turned(NOSE), &[0.0, -1.0, 0.0]));
-    assert!(near(&pose(&ned, &[H, 0.0, H, 0.0]).turned(NOSE), &TOP));
-    let only_world = OrientationOwned { mounting: None, ..ned };
+    assert!(near(&pose(&aircraft, &[H, 0.0, 0.0, H]).turned(NOSE), &[0.0, -1.0, 0.0]));
+    assert!(near(&pose(&aircraft, &[H, 0.0, H, 0.0]).turned(NOSE), &TOP));
+    let only_world = OrientationOwned { mounting: None, ..aircraft };
     assert!(near(&pose(&only_world, &[1.0, 0.0, 0.0, 0.0]).turned(TOP), &[0.0, 0.0, -1.0]), "upside down");
 }
 
