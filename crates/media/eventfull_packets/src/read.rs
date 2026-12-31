@@ -9,7 +9,7 @@ use eventfull_core::{PACKET_PADDING, Packet, RunId, TrackId};
 #[cfg(any(unix, windows))]
 use eventfull_store::MapChunk;
 use eventfull_store::{
-    ChunkCache, ChunkLoc, ChunkRef, HeldRun, ItemBytes, SealedChunk, Store, StoreError, StoreFiles, StreamChunks, layout,
+    ChunkCache, ChunkLoc, ChunkRef, HeldRun, ItemBytes, SealedChunk, Store, StoreError, StoreFiles, StoreSnapshot, StreamChunks, layout,
 };
 use shrink_wrap::prelude::*;
 #[cfg(any(unix, windows))]
@@ -280,10 +280,12 @@ impl TrackFile {
         if self.is_in_memory() {
             return self.refresh_held(store);
         }
-        let (chunks, writing) = self.listed(store)?;
+        // one look for the list and for where the chunks lie: a writer may close the run between two
+        let snap = store.snapshot()?;
+        let (chunks, writing) = self.listed(store, &snap)?;
         self.writing = writing;
         let more = chunks.len() != self.chunks.len();
-        self.look_on(store, more)?;
+        self.look_on(store, &snap, more)?;
         if more {
             self.chunks = chunks;
         }
@@ -291,20 +293,17 @@ impl TrackFile {
     }
 
     /// Look at the stream file again where the store lists `more` chunks, or where a run read by its chunks was closed.
-    fn look_on(&mut self, store: &Store, more: bool) -> Result<(), PacketTrackError> {
+    fn look_on(&mut self, store: &Store, snap: &StoreSnapshot, more: bool) -> Result<(), PacketTrackError> {
         let (run, track, writing) = (self.run, self.track, self.writing);
         match &mut self.home {
             #[cfg(any(unix, windows))]
             Home::File(mapping) if more => mapping.map_on(),
-            Home::Read(pieces) => {
-                if writing {
-                    if more {
-                        let snap = store.snapshot()?;
-                        let sealed = snap.runs.get(&run).and_then(|r| r.tracks.get(&track));
-                        pieces.places = Places::Written(sealed.map(|t| t.sealed.iter().cloned().collect()).unwrap_or_default());
-                        pieces.closed = None;
-                    }
-                } else if more || pieces.closed.is_none() {
+            Home::Read(pieces) if more || (!writing && pieces.closed.is_none()) => {
+                if let Some(r) = snap.runs.get(&run) {
+                    let sealed = r.tracks.get(&track);
+                    pieces.places = Places::Written(sealed.map(|t| t.sealed.iter().cloned().collect()).unwrap_or_default());
+                    pieces.closed = None;
+                } else {
                     let held = store.read_run(run)?;
                     pieces.places = Places::Closed(held.chain_of(track).chunks(track)?.iter().copied().collect());
                     pieces.closed = Some(held);
@@ -345,9 +344,8 @@ impl TrackFile {
     }
 
     /// The track's sealed chunks as the store lists them, and whether the run has a writer.
-    fn listed(&self, store: &Store) -> Result<(Vec<ChunkAt>, bool), PacketTrackError> {
+    fn listed(&self, store: &Store, snap: &StoreSnapshot) -> Result<(Vec<ChunkAt>, bool), PacketTrackError> {
         let (run, track) = (self.run, self.track);
-        let snap = store.snapshot()?;
         if let Some(r) = snap.runs.get(&run) {
             let chunks = r.tracks.get(&track).map(|t| t.sealed.iter().map(ChunkAt::from).collect());
             return Ok((chunks.unwrap_or_default(), true));
