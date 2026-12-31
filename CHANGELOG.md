@@ -12,6 +12,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- Buttons that are on are turned round: a light picture on a dark ground, and the other way in the dark theme (TL-321).
+- vhrd_egui moved to d517665e: an app pins the same; `SegmentLook` has `on` and `ink_on`, charts draw axes as arrows (TL-321).
+
 ## [0.133.0] - 2026-12-31
 
 ### Added
