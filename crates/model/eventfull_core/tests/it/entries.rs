@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use eventfull_core::*;
+use exact_units::{Bytes, Nanos};
 use shrink_wrap::prelude::*;
 
 use crate::round_trip::{item, rt, run, segment, span, version};
@@ -170,6 +171,53 @@ pub(crate) fn every_call() -> Vec<CallOwned> {
             paths: vec![PathEditOwned::Remove(RemovePathOwned { path: "data/old".into() })],
         }),
     ]
+    .into_iter()
+    .chain(keep_calls())
+    .collect()
+}
+
+/// The calls of keep rules.
+fn keep_calls() -> [CallOwned; 6] {
+    let (run, track) = (run(1), TrackId(5));
+    let window = KeepWindow {
+        age: Some(Nanos::new(30_000_000_000)),
+        bytes: Some(Bytes::new(1 << 30)),
+    };
+    let judge = || NamedByOwned::Judge("uds".into());
+    [
+        CallOwned::SetKeepRule(SetKeepRule {
+            run,
+            track,
+            rule: Some(KeepRule::new(window, Bytes::new(1 << 20), Bytes::new(1 << 24))),
+        }),
+        CallOwned::KeepRuleFrom(KeepRuleFrom { run, track, next: 9 }),
+        CallOwned::KeptStretch(KeptStretchOwned {
+            run,
+            spans: vec![KeptSpan { track, span: span(5, 9) }],
+            by: judge(),
+            item: Some(ItemRef { run, track, ordinal: 3 }),
+            why: Some("a missed reply".into()),
+        }),
+        CallOwned::HoldKept(HoldKept { of: fact(1, 9), held: false }),
+        CallOwned::NotKept(NotKeptOwned {
+            run,
+            track,
+            by: judge(),
+            why: NotKeptWhy::BudgetFull,
+            count: 3,
+            span: span(5, 9),
+        }),
+        CallOwned::Dropped(DroppedOwned {
+            run,
+            track,
+            rule: fact(1, 8),
+            spans: vec![DroppedSpan { span: span(5, 9), first: 1, end: 4, bytes: Bytes::new(96) }],
+            why: DropWhyOwned::Unjudged(UnjudgedOwned {
+                wait_max: Bytes::new(1 << 20),
+                judges: vec!["uds".into(), "nrc".into()],
+            }),
+        }),
+    ]
 }
 
 /// The variant's name, in snake case as the trait's methods are named; a variant missing here doesn't compile.
@@ -225,6 +273,12 @@ fn method_of(call: &CallOwned) -> &'static str {
         CallOwned::DropBlobs(_) => "drop_blobs",
         CallOwned::EditPaths(_) => "edit_paths",
         CallOwned::ShowPuts(_) => "show_puts",
+        CallOwned::SetKeepRule(_) => "set_keep_rule",
+        CallOwned::KeepRuleFrom(_) => "keep_rule_from",
+        CallOwned::KeptStretch(_) => "kept_stretch",
+        CallOwned::HoldKept(_) => "hold_kept",
+        CallOwned::NotKept(_) => "not_kept",
+        CallOwned::Dropped(_) => "dropped",
         CallOwned::Unknown(_) => "",
     }
 }
@@ -267,7 +321,8 @@ fn each_call_takes_its_track() {
     for call in every_call() {
         let want = match method_of(&call) {
             "began" | "tracks_added" | "put" | "withdraw" | "cut" | "keep" | "abort" | "closed" | "recovered" | "reopened"
-            | "delete_run" | "restore_run" | "prune_track" | "gap" | "gap_from" | "evicted" | "undo" => EntryTrack::Facts(run(1)),
+            | "delete_run" | "restore_run" | "prune_track" | "gap" | "gap_from" | "evicted" | "undo" | "set_keep_rule"
+            | "keep_rule_from" | "kept_stretch" | "hold_kept" | "not_kept" | "dropped" => EntryTrack::Facts(run(1)),
             _ => EntryTrack::Project,
         };
         assert_eq!(call.track(), want, "{call:?}");

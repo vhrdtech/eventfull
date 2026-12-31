@@ -18,9 +18,9 @@ use crate::paths::versions_by;
 use crate::project::{Missing, Refusal};
 use crate::refs::{AbsorbedState, ReferenceState};
 use crate::slots::{
-    AbsorbedSlotOwned, ClocksSlotOwned, CutSlotOwned, EntryMark, HeadSlot, ItemSlotOwned, ItemVersionOwned, KeptOwned, MirrorsSlotOwned,
-    NextSlot, PathVersionKey, PinKey, PinSlot, PutHold, PutShowsOwned, PutSlotOwned, ReferenceSlotOwned, RunSegmentKey, RunSlotOwned,
-    RunTrackKey, SegmentKey, SegmentSlot, SlotKey, SlotOwned, TrackPage, TrackSlotOwned, TracksSlotOwned, WithheldSlotOwned,
+    AbsorbedSlotOwned, ClocksSlotOwned, CutSlotOwned, EntryMark, HeadSlot, HoleKey, ItemSlotOwned, ItemVersionOwned, KeptOwned,
+    MirrorsSlotOwned, NextSlot, PathVersionKey, PinKey, PinSlot, PutHold, PutShowsOwned, PutSlotOwned, ReferenceSlotOwned, RunSegmentKey,
+    RunSlotOwned, RunTrackKey, SegmentKey, SegmentSlot, SlotKey, SlotOwned, TrackPage, TrackSlotOwned, TracksSlotOwned, WithheldSlotOwned,
 };
 use crate::user::UserItemOwned;
 use eventfull_time::Tick;
@@ -74,9 +74,11 @@ impl ProjectModel {
                 Some(CallOwned::Evicted(e)) => keys.extend(e.tracks.iter().map(|t| track(t.track))),
                 // the facts that change no field of the run's own slot
                 Some(CallOwned::Put(_) | CallOwned::Withdraw(_) | CallOwned::Cut(_) | CallOwned::Keep(_)) => {}
+                Some(c) if c.is_of_keep_rules() => {}
                 _ => _ = keys.insert(SlotKey::Run(f.run)),
             }
         }
+        keys.extend(&self.keep_slots);
         keys.extend(self.runs_kept_by(at).iter().map(|run| SlotKey::Clocks(*run)));
         let Some(root) = self.edit_root(at) else {
             return keys;
@@ -194,6 +196,7 @@ impl ProjectModel {
                 SlotOwned::Clocks(ClocksSlotOwned { clocks: kept.clocks.clone(), trimmed: kept.trimmed })
             }
             SlotKey::PathVersion(k) => SlotOwned::PathVersion(self.path_version_slot(k)?),
+            SlotKey::KeepRules(_) | SlotKey::KeptStretch(_) | SlotKey::Hole(_) | SlotKey::NotKept(_) => self.keep_slot(key)?,
             SlotKey::Put(_) | SlotKey::Unknown(_) => return None,
         })
     }
@@ -217,6 +220,7 @@ impl ProjectModel {
             let detailed = r.pruned.keys().chain(r.gaps.keys()).chain(r.evicted.keys()).chain(r.open_gaps.keys());
             keys.extend(detailed.map(|track| SlotKey::Track(RunTrackKey { run: *run, track: *track })));
         }
+        keys.extend(self.keep_slot_keys());
         let puts = self.made.keys().chain(self.state.puts.keys()).chain(self.state.withheld.keys());
         keys.extend(puts.map(|f| self.hold_of(*f).map_or(SlotKey::Put(*f), |_| SlotKey::Withheld(*f))));
         keys.extend(self.state.cuts.keys().map(|f| SlotKey::Cut(*f)));
@@ -296,7 +300,12 @@ impl ProjectModel {
             }
             match key {
                 SlotKey::Run(run) => _ = runs.insert(run),
-                SlotKey::Tracks(TrackPage { run, .. }) | SlotKey::Track(RunTrackKey { run, .. }) => {
+                SlotKey::Tracks(TrackPage { run, .. })
+                | SlotKey::Track(RunTrackKey { run, .. })
+                | SlotKey::KeepRules(RunTrackKey { run, .. })
+                | SlotKey::NotKept(RunTrackKey { run, .. })
+                | SlotKey::Hole(HoleKey { run, .. })
+                | SlotKey::KeptStretch(FactRef { run, .. }) => {
                     tracks.entry(run).or_default().push(key);
                 }
                 SlotKey::Put(f) => _ = puts.insert(f),
@@ -565,22 +574,7 @@ impl ProjectModel {
                 let r = self.state.runs.entry(p.run).or_default();
                 r.tracks.extend(t.tracks.into_iter().filter(|t| TrackPage::of(p.run, *t) == p));
             }
-            (SlotKey::Track(k), SlotOwned::Track(t)) => {
-                let r = self.state.runs.entry(k.run).or_default();
-                r.tracks.insert(k.track);
-                if let Some(head) = t.pruned {
-                    r.pruned.insert(k.track, head);
-                }
-                if !t.gaps.is_empty() {
-                    r.gaps.insert(k.track, t.gaps);
-                }
-                if !t.evicted.is_empty() {
-                    r.evicted.insert(k.track, t.evicted);
-                }
-                if let Some(from) = t.open_gap {
-                    r.open_gaps.insert(k.track, from);
-                }
-            }
+            (SlotKey::Track(k), SlotOwned::Track(t)) => self.take_track(k, t),
             (SlotKey::Put(f), SlotOwned::Put(p)) => {
                 let shows = self.take_put(f, p);
                 self.state.puts.extend(shows.map(|s| (f, s)));
@@ -629,9 +623,27 @@ impl ProjectModel {
                 self.state.absorbed.insert(project, AbsorbedState { runs: a.runs.into_iter().collect() });
             }
             (SlotKey::PathVersion(k), SlotOwned::PathVersion(v)) => self.take_path_version(k, v)?,
-            _ => return None,
+            (key, slot) => self.take_keep_slot(key, slot)?,
         }
         Some(())
+    }
+
+    /// Take what a track has beside its data.
+    fn take_track(&mut self, k: RunTrackKey, t: TrackSlotOwned) {
+        let r = self.state.runs.entry(k.run).or_default();
+        r.tracks.insert(k.track);
+        if let Some(head) = t.pruned {
+            r.pruned.insert(k.track, head);
+        }
+        if !t.gaps.is_empty() {
+            r.gaps.insert(k.track, t.gaps);
+        }
+        if !t.evicted.is_empty() {
+            r.evicted.insert(k.track, t.evicted);
+        }
+        if let Some(from) = t.open_gap {
+            r.open_gaps.insert(k.track, from);
+        }
     }
 
     /// Take withheld put `f`; none, and nothing taken, where why it is held back is not known.
@@ -692,6 +704,8 @@ fn slot_of(subject: &Subject) -> Option<SlotKey> {
         Subject::Mirror(_) => SlotKey::Mirrors,
         Subject::Reference(project) => SlotKey::Reference(*project),
         Subject::Path(_) => return None,
+        Subject::KeepRule(run, track) => SlotKey::KeepRules(RunTrackKey { run: *run, track: *track }),
+        Subject::KeptStretch(at) => SlotKey::KeptStretch(*at),
     })
 }
 
