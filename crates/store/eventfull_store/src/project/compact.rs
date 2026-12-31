@@ -45,7 +45,7 @@ use eventfull_core::{
 use shrink_wrap::prelude::*;
 use ww_tape::{
     Block, BlockKind, BlockWriter, ChainOptions, CutPolicy, Definitions, DescribeOwned, FileBlocks, FileError, ItemHash, KeyedItem,
-    NearPolicy, OwnerId, PieceChain, PieceTapes, RecordTrack, Recovery,
+    NearPolicy, OwnerId, PieceChain, PieceTapes, RecordTrack, Recovery, Slot,
 };
 use ww_tape_fs::FilePieces;
 use ww_tape_mux::TapeMux;
@@ -72,6 +72,12 @@ pub const COMPACT_ADJUSTED: &str = "a compact is made as asked or vetoed, never 
 
 /// Bytes of a block rebuilt without some of its records, at most: a block's own limit.
 const BLOCK_BYTES_MAX: usize = ww_tape::MAX_BLOCK_LEN;
+
+/// Bytes of a record's head, and of a clock a block names, at most.
+const RECORD_AROUND_BYTES: usize = 64;
+
+/// Bytes of a block's head and end, at most.
+const BLOCK_AROUND_BYTES: usize = 1 << 10;
 
 /// What a compact of the project file did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -861,6 +867,7 @@ fn copy(
                 carried = !is_cut && block.flags & ww_tape::FLAG_WITH_NEXT != 0;
                 if is_cut {
                     slots.write(&mut chain, &mut defs)?;
+                    copies.end(&mut chain, &mut defs)?;
                 }
                 // the piece's own definitions among those held, all where they can't be told
                 let own = cuts.carried(seq, &defs)?.unwrap_or_else(|| defs.clone());
@@ -896,6 +903,7 @@ fn copy(
         ww_tape::set_id(&mut entry, chain.writer()?.next_id()).map_err(StoreError::Block)?;
         chain.write_block(&defs, &entry)?;
     }
+    copies.end(&mut chain, &mut defs)?;
     chain.close()?;
     Ok(Copied { tail, source_bytes: ends.unwrap_or(cuts.bytes()) })
 }
@@ -1007,8 +1015,9 @@ impl SlotPuts {
 ///
 /// A writer makes such copies of each definition itself, in every piece. A piece of a project written in memory has none, so
 /// the copy would grow by them: its writer makes none, and an old file's record of what the copy's piece holds already is kept
-/// where half the usual spacing asks for a copy: what was removed or held back no longer lies between them. So a definition is
-/// never in the copy more often than in the old file.
+/// where the first copy is due, or half the usual spacing after a later one: what was removed or held back no longer lies between
+/// them. A first copy that comes too early, which one lost sector would take with the record, is held until it is due
+/// ([Self::write_held]). So a definition is never in the copy more often than in the old file.
 struct Copies {
     /// How the copy's writer spaces copies when the old file has one, and the same without any
     spaced: NearPolicy,
@@ -1018,20 +1027,41 @@ struct Copies {
     own: Definitions,
     /// The records of definitions and state this old piece had so far
     seen: BTreeSet<ItemHash>,
+    /// The newest record of each slot in the copy's piece
+    newest: BTreeMap<Slot, Newest>,
+    /// The slots of `newest` that hold a copy, by where in the piece it is due
+    due: BTreeSet<(u64, Slot)>,
+    /// How far behind the place where it was due a held copy was written in the copy's piece, at most
+    late: u64,
+}
+
+/// The newest record of a slot in the piece a copy writes.
+struct Newest {
+    item: ItemHash,
+    /// Where the block of the slot's first record of this item ends in the piece, at most
+    end: u64,
+    /// Whether the piece has a copy of it
+    copied: bool,
+    /// A copy that came too early, as a block of its own
+    held: Option<Vec<u8>>,
 }
 
 impl Copies {
     /// For a copy of a file whose writer's policy is `usual`.
     fn new(usual: NearPolicy) -> Self {
         let half = |b: exact_units::Bytes<u64>| exact_units::Bytes::new(b.get() / 2);
-        let spaced = NearPolicy {
-            copy_first: half(usual.copy_first),
-            copy_spacing: half(usual.copy_spacing),
-            ..usual
-        };
+        let spaced = NearPolicy { copy_spacing: half(usual.copy_spacing), ..usual };
         let never = exact_units::Bytes::new(u64::MAX);
         let none = NearPolicy { copy_first: never, copy_spacing: never, ..usual };
-        Self { spaced, none, own: Definitions::new(), seen: BTreeSet::new() }
+        Self {
+            spaced,
+            none,
+            own: Definitions::new(),
+            seen: BTreeSet::new(),
+            newest: BTreeMap::new(),
+            due: BTreeSet::new(),
+            late: 0,
+        }
     }
 
     /// The policy to start a piece with, for what it carries, where the old one has copies of its layout. The layout and the
@@ -1055,6 +1085,7 @@ impl Copies {
         kept: Vec<u8>,
         carried: bool,
     ) -> Result<(), StoreError> {
+        self.write_held(chain, defs, false)?;
         let block = Block::read(&kept).map_err(StoreError::Block)?;
         if !block.is_repeat() || block.kind == BlockKind::KeyedPuts {
             relay(chain, defs, kept)?;
@@ -1067,17 +1098,103 @@ impl Copies {
         for record in plain.records() {
             again |= !self.seen.insert(ItemHash::of(record.map_err(StoreError::Block)?.item));
         }
-        if !again || block.flags & ww_tape::FLAG_GROUP != 0 {
-            self.own.take_block(&plain).map_err(StoreError::Describe)?;
-            relay(chain, defs, kept)?;
-        } else {
+        let is_copy = again && block.flags & ww_tape::FLAG_GROUP == 0;
+        let at = chain.writer()?.bytes();
+        if is_copy {
             defs.take_block(&plain).map_err(StoreError::Describe)?;
-            chain.writer()?.set_near_policy(self.spaced);
-            relay(chain, &mut self.own, kept)?;
+            // spaced from where a copy held was due, not from where it was written: it takes no later one's place
+            let copy_spacing = exact_units::Bytes::new(self.spaced.copy_spacing.get().saturating_sub(self.late));
+            chain.writer()?.set_near_policy(NearPolicy { copy_spacing, ..self.spaced });
+            relay(chain, &mut self.own, kept.clone())?;
+        } else {
+            self.own.take_block(&plain).map_err(StoreError::Describe)?;
+            relay(chain, defs, kept.clone())?;
         }
         chain.writer()?.set_near_policy(self.none);
+        self.note(&plain, is_copy, at..chain.writer()?.bytes())
+    }
+
+    /// Note the records of `block`, given to the writer when the piece had the bytes `written.start` and has `written.end` now:
+    /// those that `is_copy` and came too early are held.
+    fn note(&mut self, block: &Block<'_>, is_copy: bool, written: std::ops::Range<u64>) -> Result<(), StoreError> {
+        let first = self.spaced.copy_first.get();
+        for record in block.records() {
+            let record = record.map_err(StoreError::Block)?;
+            let Some(slot) = Slot::of(record.track, record.item, false) else {
+                continue;
+            };
+            let item = ItemHash::of(record.item);
+            let known = self.newest.get(&slot).is_some_and(|n| n.item == item);
+            if !known {
+                let new = Newest { item, end: written.end, copied: false, held: None };
+                if let Some(old) = self.newest.insert(slot, new) {
+                    self.due.remove(&(old.end.saturating_add(first), slot));
+                }
+            }
+            let Some(newest) = self.newest.get_mut(&slot).filter(|n| is_copy && !n.copied && n.held.is_none()) else {
+                continue;
+            };
+            let due = newest.end.saturating_add(first);
+            if due <= written.start {
+                newest.copied = true;
+            } else {
+                newest.held = Some(with_records(block, &[record], block.flags & !ww_tape::FLAG_WITH_NEXT)?);
+                self.due.insert((due, slot));
+            }
+        }
         Ok(())
     }
+
+    /// Give the writer the copies held that are due by now, all of them `at_end` of the piece: the writer leaves out one that
+    /// still lies too close.
+    fn write_held(&mut self, chain: &mut PieceChain<FilePieces>, defs: &mut Definitions, at_end: bool) -> Result<(), StoreError> {
+        while let Some((due, slot)) = self.due.first().copied() {
+            if !at_end && due > chain.writer()?.bytes() {
+                break;
+            }
+            self.due.pop_first();
+            let Some(newest) = self.newest.get_mut(&slot) else {
+                continue;
+            };
+            newest.copied = true;
+            self.late = chain.writer()?.bytes().saturating_sub(due).max(self.late);
+            if let Some(block) = newest.held.take() {
+                chain.writer()?.set_near_policy(self.spaced);
+                relay(chain, defs, block)?;
+                chain.writer()?.set_near_policy(self.none);
+            }
+        }
+        Ok(())
+    }
+
+    /// The copy's piece ends: write what is held, and forget its records.
+    fn end(&mut self, chain: &mut PieceChain<FilePieces>, defs: &mut Definitions) -> Result<(), StoreError> {
+        self.write_held(chain, defs, true)?;
+        self.newest.clear();
+        self.late = 0;
+        Ok(())
+    }
+}
+
+/// `block`, its body decoded, with `records` of it alone and `flags`.
+fn with_records(block: &Block<'_>, records: &[ww_tape::Record<'_>], flags: u16) -> Result<Vec<u8>, StoreError> {
+    let clocks: Vec<_> = block.clocks().collect();
+    // twice what the records and their heads take, which leaves room for the block's own
+    let bytes: usize = records.iter().map(|r| r.item.len() + RECORD_AROUND_BYTES).sum();
+    let len_max = (2 * (bytes + clocks.len() * RECORD_AROUND_BYTES) + BLOCK_AROUND_BYTES).min(BLOCK_BYTES_MAX);
+    let mut out = vec![0; len_max];
+    let mut b = BlockWriter::new(&mut out, block.kind, ww_tape::BlockId::new(block.session, block.seq), &clocks)?;
+    for r in records {
+        match (r.track, r.at) {
+            (RecordTrack::Data(track), Some(at)) => b.push(track, at, &[r.item]),
+            _ => b.push_describe(&[r.item]).map_err(|ww_tape::Full| ww_tape::PushError::Full),
+        }
+        .map_err(crate::error::push_error)?;
+    }
+    b.set_flags(flags);
+    let len = b.finish();
+    out.truncate(len);
+    Ok(out)
 }
 
 /// The runs a compact removes and what of the file is theirs, learned from the definitions as the copy reads them.
@@ -1165,20 +1282,7 @@ impl Removed {
         if kept.is_empty() {
             return Ok(None);
         }
-        let clocks: Vec<_> = plain.clocks().collect();
-        let mut out = vec![0; BLOCK_BYTES_MAX];
-        let mut b = BlockWriter::new(&mut out, plain.kind, ww_tape::BlockId::new(plain.session, plain.seq), &clocks)?;
-        for r in &kept {
-            match (r.track, r.at) {
-                (RecordTrack::Data(track), Some(at)) => b.push(track, at, &[r.item]),
-                _ => b.push_describe(&[r.item]).map_err(|ww_tape::Full| ww_tape::PushError::Full),
-            }
-            .map_err(crate::error::push_error)?;
-        }
-        b.set_flags(plain.flags);
-        let len = b.finish();
-        out.truncate(len);
-        Ok(Some(out))
+        with_records(&plain, &kept, plain.flags).map(Some)
     }
 
     /// Whether `record` stays: a definition or item of no removed run, or a record of a track no removed run owns.

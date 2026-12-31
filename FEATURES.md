@@ -717,6 +717,7 @@ checked against the code on 3 Dec 2026.
   - `Store::compact` removes every hidden run's bytes by copying the project file over itself; reports `Compacted`.
   - It also writes the indexes that don't read again (`Compacted::repaired`), with no run to remove too. Damage that
     may have held data or a put refuses it.
+  - The second copy of a definition lies 4 KiB or more behind the first in the copy too, so no lost sector takes both.
   - Where: `eventfull_store/src/compact.rs`, `project/compact.rs`, `layout.rs` (`compact_part`).
   - Tested: `tests/it/compact.rs`.
 - ✅ **CORE-135 saved-format-w1**

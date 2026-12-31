@@ -192,6 +192,35 @@ fn a_compact_of_a_spilled_store_loses_no_more_to_a_sector_than_a_file_store() {
     }
 }
 
+/// Bytes the blocks of the layouts tried lie apart by, and how many layouts: over a sector together.
+const PAD_STEP: usize = 599;
+const PADS: usize = 8;
+
+/// As [a_compact_of_a_spilled_store_loses_no_more_to_a_sector_than_a_file_store], wherever the definitions lie in their sectors.
+#[test]
+fn a_compact_loses_no_definition_to_a_sector_in_any_layout() {
+    for pad in (0..PADS).map(|n| n * PAD_STEP) {
+        let root = tempfile::tempdir().expect("scratch");
+        let begun = |store: &Store| {
+            let mut first = store.begin_run(&common::padded_record(9, pad), RunOptions::deterministic()).expect("begin");
+            first.close(CloseAs::Closed).expect("close");
+        };
+        let path = root.path().join("twin.wwt");
+        let store = Store::open(&path, StoreOptions::deterministic()).expect("a file store");
+        begun(&store);
+        assert_eq!(
+            lost_after_compact(&path, &store, |s| s.cut().expect("cut"), 5..6),
+            BTreeMap::new(),
+            "a file, {pad} bytes more"
+        );
+        let path = root.path().join("spilled.wwt");
+        let store = memory(64 << 20);
+        begun(&store);
+        let lost = lost_after_compact(&path, &store, |s| s.spill(&path).expect("spill"), 5..6);
+        assert_eq!(lost, BTreeMap::new(), "spilled, {pad} bytes more");
+    }
+}
+
 /// A piece ended in memory that a compact keeps by itself, as the file is cut at a size, holds its definitions once. Its bundle lost, its
 /// runs read on by the bundle of the next piece.
 #[test]
