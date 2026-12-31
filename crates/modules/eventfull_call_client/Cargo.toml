@@ -1,0 +1,26 @@
+[package]
+name = "eventfull_call_client"
+description = "Modules of eventfull that are programs of their own, called from a menu: one long call with its reports and its cancel"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_call_api = { workspace = true, features = ["local"] }
+eventfull_module_api = { workspace = true, features = ["local"] }
+eventfull_module_client = { workspace = true }
+eventfull_module_host = { workspace = true }
+wire_weaver = { workspace = true, features = ["std"] }
+wire_weaver_client = { workspace = true, features = ["byte_stream"] }
+
+# only the code that `client!` generates names them, and that code is not in the sources; without any of them it does not compile
+[package.metadata.cargo-machete]
+ignored = ["eventfull_module_api", "wire_weaver_client"]
+
+[lints]
+workspace = true

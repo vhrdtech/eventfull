@@ -57,7 +57,7 @@ pub use confine::windows::{Contained, ContainedCommand, ContainedJob, Container}
 pub use confine::{ConfineError, Confined, Confinement, MemoryRoom, OpenPart, Relay, closes_files, confine_self, relay_main, stays_open};
 #[cfg(not(target_family = "wasm"))]
 pub use end::{EndReason, Ended, LongCallError, Running, SAID_MAX};
-pub use entries::{EntryOff, MenuEntry, menu_entries};
+pub use entries::{AppRuns, EntryOff, MenuEntry, menu_entries};
 pub use find::{Found, ModuleFolder, Place, find};
 #[cfg(not(target_family = "wasm"))]
 pub use folder::clear_work;

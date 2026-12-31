@@ -5,6 +5,7 @@
 use shrink_wrap::prelude::RefVec;
 
 use crate::check::{at_most, is_label, once, text};
+use crate::contract::CALL_CONTRACT;
 use crate::entry::{Column, Entry, Fits, ItemType, Place, Runs};
 use crate::error::{Part, ShapeError};
 use crate::limits::{
@@ -19,10 +20,15 @@ impl Shape<'_> {
         for (n, entry) in self.entries.iter().enumerate() {
             let entry = entry?;
             entry.check()?;
-            if let Runs::Work { contract, .. } = &entry.runs
-                && !self.serves.iter().any(|served| served.is_ok_and(|s| s.contract.crate_id == *contract))
+            let needed = match &entry.runs {
+                Runs::Work { contract, .. } => Some((Part::Work, *contract)),
+                Runs::Call { .. } => Some((Part::Call, CALL_CONTRACT)),
+                Runs::Panel { .. } | Runs::Host { .. } | Runs::Newer(_) => None,
+            };
+            if let Some((part, contract)) = needed
+                && !self.serves.iter().any(|served| served.is_ok_and(|s| s.contract.crate_id == contract))
             {
-                return Err(ShapeError::NotServed(Part::Work));
+                return Err(ShapeError::NotServed(part));
             }
             once(Part::EntryId, self.entries.iter().take(n).map(|e| Ok(e?.id)), entry.id)?;
         }

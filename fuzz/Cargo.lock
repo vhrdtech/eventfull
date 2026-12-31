@@ -511,6 +511,98 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_call_api"
+version = "0.133.0"
+dependencies = [
+ "eventfull_module_api",
+ "eventfull_table_api",
+ "eventfull_time",
+ "shrink_wrap",
+ "wire_weaver",
+ "ww_api",
+ "ww_version",
+]
+
+[[package]]
+name = "eventfull_call_client"
+version = "0.133.0"
+dependencies = [
+ "eventfull_call_api",
+ "eventfull_module_api",
+ "eventfull_module_client",
+ "eventfull_module_host",
+ "wire_weaver",
+ "wire_weaver_client",
+]
+
+[[package]]
+name = "eventfull_call_host"
+version = "0.133.0"
+dependencies = [
+ "eventfull_call_api",
+ "eventfull_call_client",
+ "eventfull_module_api",
+ "eventfull_module_host",
+ "eventfull_table_api",
+ "eventfull_time",
+ "futures-lite",
+ "shrink_wrap",
+ "wire_weaver",
+]
+
+[[package]]
+name = "eventfull_call_module"
+version = "0.133.0"
+dependencies = [
+ "eventfull_call_api",
+ "eventfull_module_api",
+ "eventfull_module_kit",
+ "eventfull_table_api",
+ "eventfull_time",
+ "futures-lite",
+ "shrink_wrap",
+ "wire_weaver",
+]
+
+[[package]]
+name = "eventfull_call_program"
+version = "0.133.0"
+dependencies = [
+ "eventfull_call_api",
+ "eventfull_call_module",
+ "eventfull_module",
+ "eventfull_module_api",
+ "wire_weaver",
+ "wire_weaver_server",
+ "ww_client_server",
+]
+
+[[package]]
+name = "eventfull_call_trial"
+version = "0.133.0"
+dependencies = [
+ "eventfull_call_api",
+ "eventfull_call_client",
+ "eventfull_call_host",
+ "eventfull_call_module",
+ "eventfull_call_program",
+ "eventfull_module",
+ "eventfull_module_api",
+ "eventfull_module_client",
+ "eventfull_module_host",
+ "eventfull_module_trial",
+ "eventfull_program_testkit",
+ "futures-lite",
+ "shrink_wrap",
+ "tokio",
+ "wire_weaver",
+ "wire_weaver_client",
+ "wire_weaver_server",
+ "ww_api",
+ "ww_client_server",
+]
+
+[[package]]
 name = "eventfull_camera_in"
 version = "0.133.0"
 dependencies = [
@@ -656,6 +748,7 @@ dependencies = [
 name = "eventfull_fuzz_targets"
 version = "0.0.0"
 dependencies = [
+ "eventfull_call_trial",
  "eventfull_camera_v4l2",
  "eventfull_chart_trial",
  "eventfull_film_trial",
@@ -706,6 +799,18 @@ dependencies = [
  "ww_api",
  "ww_usb_id",
  "ww_version",
+]
+
+[[package]]
+name = "eventfull_module_client"
+version = "0.133.0"
+dependencies = [
+ "eventfull_module_api",
+ "eventfull_module_host",
+ "tokio",
+ "tokio-util",
+ "wire_weaver",
+ "wire_weaver_client",
 ]
 
 [[package]]
@@ -798,6 +903,20 @@ dependencies = [
  "ww_api",
  "ww_si",
  "ww_version",
+]
+
+[[package]]
+name = "eventfull_program_testkit"
+version = "0.133.0"
+dependencies = [
+ "eventfull_module_api",
+ "eventfull_module_client",
+ "eventfull_module_host",
+ "exact_units",
+ "tempfile",
+ "tokio",
+ "wire_weaver",
+ "wire_weaver_client",
 ]
 
 [[package]]
@@ -967,6 +1086,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "futures-macro"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9fb9654ba8355388abeb8dcb4fc62f511300867002afc858860463bdd9fe0c44"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "futures-sink"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -986,6 +1116,7 @@ checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
 dependencies = [
  "futures-core",
  "futures-io",
+ "futures-macro",
  "futures-sink",
  "futures-task",
  "memchr",
@@ -1794,6 +1925,7 @@ dependencies = [
  "futures-core",
  "futures-io",
  "futures-sink",
+ "futures-util",
  "pin-project-lite",
  "tokio",
 ]

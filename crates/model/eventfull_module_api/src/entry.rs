@@ -153,7 +153,7 @@ pub enum Runs<'i> {
         /// Whether the command also takes what was clicked.
         takes_clicked: bool,
     },
-    /// Calls the module.
+    /// Calls the module, by the contract [CALL_CONTRACT](crate::CALL_CONTRACT) that it then serves.
     Call {
         /// The name of the call, in the form of an entry's id.
         name: &'i str,

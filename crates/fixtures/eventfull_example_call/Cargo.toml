@@ -1,0 +1,27 @@
+[package]
+name = "eventfull_example_call"
+description = "The example call of the guide to modules: the length of a selection, from a menu entry"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[[bin]]
+name = "selection_call"
+path = "src/bin/selection_call.rs"
+
+[dependencies]
+eventfull_call_module = { workspace = true }
+eventfull_call_program = { workspace = true }
+
+[dev-dependencies]
+eventfull_call_testkit = { workspace = true }
+# the clock of the tests' selections
+exact_units = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

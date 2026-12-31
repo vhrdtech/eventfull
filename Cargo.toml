@@ -22,6 +22,12 @@ eventfull_audio_in = { path = "crates/model/eventfull_audio_in" }
 eventfull_audio_record = { path = "crates/store/eventfull_audio_record" }
 eventfull_audio_wasapi = { path = "crates/media/eventfull_audio_wasapi" }
 eventfull_audio_alsa = { path = "crates/media/eventfull_audio_alsa" }
+eventfull_call_api = { path = "crates/model/eventfull_call_api" }
+eventfull_call_client = { path = "crates/modules/eventfull_call_client" }
+eventfull_call_host = { path = "crates/modules/eventfull_call_host" }
+eventfull_call_module = { path = "crates/modules/eventfull_call_module" }
+eventfull_call_program = { path = "crates/modules/eventfull_call_program" }
+eventfull_call_testkit = { path = "crates/fixtures/eventfull_call_testkit" }
 eventfull_export_video = { path = "crates/modules/eventfull_export_video" }
 eventfull_pulse = { path = "crates/media/eventfull_pulse" }
 eventfull_audio_check = { path = "crates/apps/eventfull_audio_check" }

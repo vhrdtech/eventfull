@@ -1,7 +1,7 @@
 use eventfull_module_api::{
-    ARGUMENTS_MAX, ColumnOwned, ENTRY_COLUMNS_MAX, Effect, Element, EntryOwned, FIT_TYPES_MAX, FITS_MAX, FitsOwned, HELP_MAX, ID_MAX,
-    ItemTypeOwned, LABEL_MAX, MENU_ENTRIES_MAX, NAME_MAX, Needs, NeedsOwned, PLACES_MAX, Part, PlaceOwned, RunsOwned, Served, ServedOwned,
-    SettingsGroup, SettingsGroupOwned, Shape, ShapeError, ShapeOwned, VERSION,
+    ARGUMENTS_MAX, CALL_CONTRACT, ColumnOwned, ENTRY_COLUMNS_MAX, Effect, Element, EntryOwned, FIT_TYPES_MAX, FITS_MAX, FitsOwned,
+    HELP_MAX, ID_MAX, ItemTypeOwned, LABEL_MAX, MENU_ENTRIES_MAX, NAME_MAX, Needs, NeedsOwned, PLACES_MAX, Part, PlaceOwned, RunsOwned,
+    Served, ServedOwned, SettingsGroup, SettingsGroupOwned, Shape, ShapeError, ShapeOwned, VERSION,
 };
 use shrink_wrap::prelude::*;
 use ww_version::{FullVersionOwned, VersionOwned};
@@ -51,6 +51,15 @@ fn entry(id: &str) -> EntryOwned {
 fn shape(entries: Vec<EntryOwned>) -> ShapeOwned {
     let OldShapeOwned { module, label, version, licence, serves, groups, needs } = old();
     ShapeOwned { module, label, version, licence, serves, groups, needs, entries }
+}
+
+/// The same module, which also serves the contract of calls.
+fn with_calls(entries: Vec<EntryOwned>) -> Vec<u8> {
+    let mut shape = shape(entries);
+    let mut calls = shape.serves[0].clone();
+    calls.contract.crate_id = CALL_CONTRACT.into();
+    shape.serves.push(calls);
+    shape.to_ww_bytes_owned().expect("encodes")
 }
 
 fn bytes(entries: Vec<EntryOwned>) -> Vec<u8> {
@@ -120,7 +129,7 @@ fn every_kind_of_entry_reads_back_whole() {
     ];
     let more = runs.into_iter().enumerate().map(|(n, runs)| EntryOwned { runs, ..entry(&format!("more-{n}")) });
     let entries: Vec<_> = [whole].into_iter().chain(more).collect();
-    let bytes = bytes(entries.clone());
+    let bytes = with_calls(entries.clone());
     assert_eq!(Shape::read(&bytes).expect("reads").entries.len(), 4);
     assert_eq!(ShapeOwned::from_ww_bytes_owned(&bytes).expect("decodes").entries, entries);
 }
@@ -234,6 +243,17 @@ fn an_entry_is_there_once_and_starts_only_works_the_module_serves() {
     assert_eq!(twice, Err(ShapeError::Twice(Part::EntryId)));
     let other = RunsOwned::Work { contract: "eventfull_export_api".into(), name: "csv".into() };
     assert_eq!(read(|e| e.runs = other), Err(ShapeError::NotServed(Part::Work)));
+}
+
+#[test]
+fn an_entry_calls_only_a_module_that_serves_calls() {
+    let call = EntryOwned {
+        runs: RunsOwned::Call { name: "reset".into(), effect: Effect::Read },
+        ..entry("reset")
+    };
+    let refused = Shape::read(&bytes(vec![call.clone()])).map(drop);
+    assert_eq!(refused, Err(ShapeError::NotServed(Part::Call)));
+    Shape::read(&with_calls(vec![call])).expect("reads");
 }
 
 /// Broken bytes may still be a shape; then every text of an entry is one to show.

@@ -12,7 +12,7 @@ use eventfull_module_api::{
     ARGUMENTS_MAX, GrantedOwned, HELP_MAX, LABEL_MAX, MENU_ENTRIES_MAX, Module, REPORT_MAX, ReportOwned, RunsOwned, Shape, ShapeOwned,
     misleads,
 };
-use eventfull_module_host::{GroupModel, Layer, LayerText, ShownReport, Source, client_config, menu_entries};
+use eventfull_module_host::{AppRuns, GroupModel, Layer, LayerText, ShownReport, Source, client_config, menu_entries};
 use eventfull_module_trial_api::{CONTRACT, TRIAL_FULL_GID, TRIAL_WIRE_VERSION, Taken, Trialled};
 use exact_units::{Millis, Ppm};
 use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
@@ -128,7 +128,7 @@ pub fn settings(input: &[u8]) -> Settings {
 /// One is not fit to be shown.
 fn entries(shape: &ShapeOwned) -> usize {
     assert!(shape.entries.len() <= MENU_ENTRIES_MAX, "{} menu entries", shape.entries.len());
-    for shown in menu_entries(shape) {
+    for shown in menu_entries(shape, AppRuns::default().with_calls()) {
         let entry = shown.entry;
         for (text, max) in [(&entry.label, LABEL_MAX), (&entry.help, HELP_MAX)] {
             assert!(!text.trim().is_empty(), "{entry:?} has an empty text");

@@ -47,7 +47,7 @@ use ww_api::prelude::*;
 #[cfg(feature = "std")]
 pub use check::one_line;
 pub use check::{is_id, is_own_group, misleads};
-pub use contract::{Contract, SafeStop, Unfit};
+pub use contract::{CALL_CONTRACT, Contract, SafeStop, Unfit};
 pub use entry::{Column, Effect, Element, Entry, Fits, ItemType, Place, Runs};
 #[cfg(feature = "std")]
 pub use entry::{ColumnOwned, EntryOwned, FitsOwned, ItemTypeOwned, PlaceOwned, RunsOwned};
