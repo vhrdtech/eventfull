@@ -30,6 +30,8 @@
 //!   with a reader that stops following (`--writer`: the writer alone).
 //! - `summary-kernel`: a single-pass summary kernel for complex i16 nodes against ww_tape's `SeriesSummaries::push`.
 //! - `repeating`: the store's repeat finder on 10 M items at depth 4 and 64, against the time budgets its tests had.
+//! - `signals [SCRATCH]`: 100 M changes read through eight signals joined, in memory and as series of bits, ns and
+//!   allocations each against a budget of 25 ns (`CHANGES=` sets the count).
 //! - `gpu-lanes [FRAMES] [--software | --any] [--save DIR]`: series and event lanes drawn by `eventfull_gpu` in a paint
 //!   callback, headless: CPU, tessellation, prepare and GPU time, bytes uploaded, draw calls, instances; on the GPU, a
 //!   CPU adapter (`--software`; `LIBGL_ALWAYS_SOFTWARE=1` for llvmpipe), or the tests' pick.
@@ -38,7 +40,7 @@
 //! - `view-bins [EVENTS [LANES]]`: a frame of 100 event lanes over a 10 M event track at full zoom-out from the view
 //!   cache of bins (TL-91): first build, warm, against the store's segments, a pan and a zoom.
 //! - `widget [SCRATCH [EVENTS [HOURS]]]`: the timeline widget over a store (TL-92), headless: a 10 M event track and a
-//!   10 h series panned, 100 visible tracks at full zoom-out; first build, the frame and its layout, allocations (`CASE=` names one case).
+//!   10 h series panned, 100 visible tracks at full zoom-out, 5000 plain series in a live run; first build, the frame and its layout, allocations (`CASE=` names one case).
 //! - `dataset-plot`: a plot of a table of a million rows and a map of a grid of 4096 by 4096 cells (DATA-3, DATA-4):
 //!   the whole read, zooms, and the layout alone.
 //! - `paths-open [SCRATCH]`: a project of up to a million paths, opened, listed, edited (CORE-236).
@@ -132,6 +134,7 @@ mod series_lane;
 mod series_open;
 mod series_read;
 mod series_sweep;
+mod signals;
 mod simd;
 mod simd_avx2;
 mod simd_avx512;
@@ -505,6 +508,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some("render") => render::run(),
         Some("repeating") => repeating::run()?,
+        Some("signals") => signals::run(args.get(2).map_or(".", String::as_str))?,
         Some("gpu-lanes") => {
             let pick = match (args.iter().any(|a| a == "--software"), args.iter().any(|a| a == "--any")) {
                 (true, _) => gpu_lanes::Pick::Software,

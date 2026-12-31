@@ -1,6 +1,6 @@
 [package]
 name = "eventfull_packets"
-description = "Media packets on tape: the packet track, its keyframe index, and FFmpeg's packet source over its mapped file"
+description = "Media packets on tape: the packet track, its writer, its reader, its keyframe index and its frame index"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true
@@ -16,7 +16,6 @@ synth = []
 
 [dependencies]
 eventfull_core = { workspace = true, features = ["std"] }
-eventfull_ffmpeg = { workspace = true }
 eventfull_picture = { workspace = true }
 eventfull_store = { workspace = true }
 eventfull_time = { workspace = true }
@@ -26,10 +25,8 @@ ww_tape = { workspace = true }
 ww_tape_fs = { workspace = true }
 
 [dev-dependencies]
-eventfull_ffmpeg = { workspace = true, features = ["synth"] }
 eventfull_packets = { workspace = true, features = ["synth"] }
 eventfull_remote_store = { workspace = true, features = ["fakes"] }
-eventfull_sound = { workspace = true }
 eventfull_store = { workspace = true, features = ["fakes"] }
 tempfile = { workspace = true }
 ww_version = { workspace = true }

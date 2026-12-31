@@ -3,6 +3,8 @@
 //! The view model has no egui: a renderer draws through [IconPainter], which the timeline implements over egui's
 //! painter and a test implements by recording the shapes. Points are screen points, x to the right and y down.
 
+use eventfull_orientation::Turn;
+
 /// A point on screen, in points: x to the right, y down.
 pub type IconPoint = [f32; 2];
 
@@ -114,6 +116,8 @@ pub struct IconStyle {
     pub faint: Rgba,
     /// The lane's background.
     pub background: Rgba,
+    /// A model's nose, left side and top: X red, Y green, Z blue (TL-389).
+    pub axes: [Rgba; 3],
     /// The width of an icon's main line, in points.
     pub line_px: f32,
     /// The width of its frames and scales, in points.
@@ -145,6 +149,16 @@ pub trait IconPainter {
 
     /// `text` centred on `centre`, its size and the most width it takes in points, in `colour`; cut where it is wider.
     fn text(&mut self, centre: IconPoint, size_and_width: (f32, f32), text: &str, colour: Rgba);
+
+    /// The model called `name` turned by `turn` in the square within `rect`, seen from the front right and above (TL-389).
+    ///
+    /// `turn` takes the model's axes, X its nose, Y its left side and Z its top, to the world's, whose Z is up. `name` is
+    /// the track's label, with the orientation's name after a dot where the track says several. A painter without models
+    /// draws the three axes with a nose ([paint_axes](super::paint_axes)), as this does by default.
+    fn model(&mut self, name: &str, turn: Turn, rect: IconRect, style: &IconStyle) {
+        let _ = name;
+        super::paint_axes(self, turn, rect, style);
+    }
 }
 
 /// One shape an [IconRecorder] took.
@@ -162,6 +176,8 @@ pub enum IconShape {
     Rect(IconRect, f32, Option<Rgba>, Option<IconStroke>),
     /// [IconPainter::text].
     Text(IconPoint, f32, String, Rgba),
+    /// [IconPainter::model].
+    Model(String, Turn, IconRect),
 }
 
 /// An [IconPainter] that keeps what it is asked to draw: a renderer's shapes, to test or to count.
@@ -194,5 +210,9 @@ impl IconPainter for IconRecorder {
 
     fn text(&mut self, centre: IconPoint, (size, _): (f32, f32), text: &str, colour: Rgba) {
         self.shapes.push(IconShape::Text(centre, size, text.to_owned(), colour));
+    }
+
+    fn model(&mut self, name: &str, turn: Turn, rect: IconRect, _style: &IconStyle) {
+        self.shapes.push(IconShape::Model(name.to_owned(), turn, rect));
     }
 }

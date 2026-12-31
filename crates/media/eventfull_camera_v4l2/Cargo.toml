@@ -1,0 +1,34 @@
+[package]
+name = "eventfull_camera_v4l2"
+description = "Video4Linux capture behind eventfull's camera input contract: cameras listed without opening one, every answer of a driver checked, frames as sent with the driver's time (Linux)"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[features]
+# recorded: a driver that answers from a written list, for tests; fuzz: the body of the fuzz target camera-replies
+fakes = []
+
+[dependencies]
+eventfull_camera_in = { workspace = true }
+# a USB camera's identity and driver, and small files of the kernel's
+eventfull_sysfs = { workspace = true }
+# the calls, their layouts and the mapped buffers: all the unsafe code there is
+eventfull_v4l2_sys = { workspace = true }
+exact_units = { workspace = true, features = ["shrink_wrap", "information", "std"] }
+
+[target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dependencies]
+# the device node's access and identity (fs), the stream's wake pipe (pipe), CLOCK_MONOTONIC (time)
+rustix = { workspace = true, features = ["fs", "pipe", "std", "time"] }
+
+[dev-dependencies]
+eventfull_camera_v4l2 = { workspace = true, features = ["fakes"] }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

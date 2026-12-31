@@ -137,13 +137,7 @@ impl Entry<'_, '_> {
         ensure(is_entry_id(self.id), at, EntryPart::Id)?;
         ensure(is_text(self.label, LABEL_MAX), at, EntryPart::Label)?;
         ensure(is_text(self.about, ENTRY_ABOUT_MAX), at, EntryPart::About)?;
-        ensure(self.settings.len() <= GROUPS_MAX, at, EntryPart::Settings)?;
-        for (n, group) in self.settings.iter().enumerate() {
-            let group = group?;
-            let new = !self.settings.iter().take(n).any(|g| g == Ok(group));
-            ensure(is_id(group) && new, at, EntryPart::Settings)?;
-        }
-        Ok(())
+        check_group_ids(self.settings, at)
     }
 
     /// Whether `shape` has every settings group the entry at `at` names.
@@ -152,13 +146,37 @@ impl Entry<'_, '_> {
     ///
     /// A group is not there.
     pub fn check_groups(&self, at: usize, shape: &Shape<'_>) -> Result<(), EntriesError> {
-        for group in self.settings.iter() {
-            let group = group?;
-            let known = shape.groups.iter().any(|g| g.is_ok_and(|g| g.id == group));
-            ensure(known, at, EntryPart::Settings)?;
-        }
-        Ok(())
+        check_groups_there(self.settings, at, shape)
     }
+}
+
+/// Whether the settings groups `named` by the entry at `at` are at most [GROUPS_MAX], each there once and an id.
+///
+/// # Errors
+///
+/// They are not.
+pub fn check_group_ids(named: &RefVec<'_, &str>, at: usize) -> Result<(), EntriesError> {
+    ensure(named.len() <= GROUPS_MAX, at, EntryPart::Settings)?;
+    for (n, group) in named.iter().enumerate() {
+        let group = group?;
+        let new = !named.iter().take(n).any(|g| g == Ok(group));
+        ensure(is_id(group) && new, at, EntryPart::Settings)?;
+    }
+    Ok(())
+}
+
+/// Whether `shape` has every settings group `named` by the entry at `at`.
+///
+/// # Errors
+///
+/// A group is not there.
+pub fn check_groups_there(named: &RefVec<'_, &str>, at: usize, shape: &Shape<'_>) -> Result<(), EntriesError> {
+    for group in named.iter() {
+        let group = group?;
+        let known = shape.groups.iter().any(|g| g.is_ok_and(|g| g.id == group));
+        ensure(known, at, EntryPart::Settings)?;
+    }
+    Ok(())
 }
 
 /// Whether the `inputs` of the entry at `at` are at most [INPUTS_MAX], each one right: texts, counts and kinds.

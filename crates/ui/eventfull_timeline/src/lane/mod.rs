@@ -4,6 +4,7 @@
 pub(crate) mod glyphs;
 pub(crate) mod layout;
 mod number;
+pub(crate) mod orientation;
 mod reader;
 pub(crate) mod reads;
 pub(crate) mod refine;

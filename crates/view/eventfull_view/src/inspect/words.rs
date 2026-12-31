@@ -15,7 +15,8 @@ pub fn origin_line(facts: &TrackFacts) -> Option<String> {
     (!rows.is_empty()).then(|| rows.join(" · "))
 }
 
-/// What a track carries in a few words, from its definition: `packets`, `keys`, `events`, `series`, `bytes`.
+/// What a track carries in a few words, from its definition: `packets`, `keys`, `events`, `series`, `bytes`,
+/// `signals`.
 pub fn kind_name(def: &TrackDefOwned) -> &'static str {
     let core = |path: &str| matches!(&def.items, ItemsOwned::ShrinkWrap(t) if is_core(t) && t.path == path);
     match &def.kind {
@@ -26,6 +27,7 @@ pub fn kind_name(def: &TrackDefOwned) -> &'static str {
         TrackKindOwned::Series(g) if !g.axes.is_empty() => "grid",
         TrackKindOwned::Series(_) => "series",
         TrackKindOwned::Bytes => "bytes",
+        TrackKindOwned::Levels(_) => "signals",
         // a kind of a later version of the contract
         TrackKindOwned::Unknown(_) => "track",
     }

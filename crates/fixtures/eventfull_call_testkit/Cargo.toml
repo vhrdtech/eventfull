@@ -1,0 +1,24 @@
+[package]
+name = "eventfull_call_testkit"
+description = "What modules of eventfull that are called from a menu are tested with: every refusal, one call run whole and stopped at every wait"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_call_api = { workspace = true, features = ["local"] }
+eventfull_call_client = { workspace = true }
+eventfull_call_module = { workspace = true }
+eventfull_module_api = { workspace = true, features = ["local"] }
+eventfull_module_host = { workspace = true }
+eventfull_program_testkit = { workspace = true }
+futures-lite = { workspace = true }
+wire_weaver = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

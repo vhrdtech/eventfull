@@ -1,0 +1,229 @@
+//! Orientation in a lane's menu (TL-389): a series, a struct's items and three tracks drawn as one, the convention put and
+//! undone in the project, and why a track cannot be one.
+
+use egui::accesskit::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT as _, Queryable};
+use eventfull_core::{PathEditOwned, PutPathOwned, TrackId};
+use eventfull_orientation::{FormOwned, OrientationOwned, SourceOwned, TrackOrientationsOwned, Turn, path_of};
+use eventfull_samples::attitude::{AttitudeTracks, turn_at, write_attitude};
+use eventfull_samples::store::SampleStore;
+use eventfull_timeline::surface::Body;
+use eventfull_view::icons::{IconLane, IconRecorder, IconRect, IconShape, IconStyle, LaneForm, Rgba};
+
+use crate::widget::{State, harness_of, menu_click, open_menu, over_seconds, settle, state_of};
+
+/// Two turns nearer than this, in radians, are one: the numbers are stored as f32.
+const NEAR: f64 = 1e-3;
+
+/// The tumble's lanes over its 10 s, and none of the samples' own.
+fn tumble(change: impl FnOnce(&mut State, &AttitudeTracks)) -> (Harness<'static, State>, AttitudeTracks) {
+    let sample = SampleStore::new(2).expect("sample store");
+    let tracks = write_attitude(&sample.store).expect("the tumble");
+    let mut state = over_seconds(state_of(sample), 10.0);
+    for t in state.sample.tracks {
+        state.layout.lane_mut(t).hidden = true;
+    }
+    change(&mut state, &tracks);
+    let mut h = harness_of(state);
+    settle(&mut h, 8);
+    (h, tracks)
+}
+
+fn kept(h: &Harness<'_, State>, track: TrackId) -> Option<TrackOrientationsOwned> {
+    let value = h.state().sample.store.path_value(&path_of(track))?;
+    Some(TrackOrientationsOwned::read(&value).expect("reads"))
+}
+
+fn icons<'h>(h: &'h Harness<'_, State>, track: TrackId) -> Option<&'h IconLane> {
+    let t = h.state().timeline.as_ref().expect("timeline");
+    match t.body(track) {
+        Some(Body::Icons(lane)) => Some(lane),
+        _ => None,
+    }
+}
+
+/// The turn of each model the lane of `track` draws, by its tick.
+fn turns(h: &Harness<'_, State>, track: TrackId) -> Vec<(i64, Turn)> {
+    let lane = icons(h, track).expect("an icon lane");
+    let renderer = lane.renderer.as_ref().expect("a renderer");
+    let none = Rgba::rgb(0, 0, 0);
+    let style = IconStyle {
+        colour: none,
+        value: none,
+        ink: none,
+        faint: none,
+        background: none,
+        axes: [none; 3],
+        line_px: 1.0,
+        hairline_px: 1.0,
+        at_cursor: false,
+        beside: None,
+    };
+    let one = |i: &eventfull_view::icons::Icon| {
+        let mut r = IconRecorder::default();
+        renderer.paint(&lane.track, &lane.value(i)?, (IconRect::square([16.0, 16.0], 32.0), &style), &mut r);
+        r.shapes.into_iter().find_map(|s| match s {
+            IconShape::Model(_, turn, _) => Some((i.tick.0, turn)),
+            _ => None,
+        })
+    };
+    lane.icons.iter().filter_map(one).collect()
+}
+
+fn assert_tumbles(h: &Harness<'_, State>, track: TrackId) {
+    let all = turns(h, track);
+    assert!(all.len() > 5, "{} turns", all.len());
+    for (t, got) in all {
+        let [w, x, y, z] = turn_at(t);
+        let off = got.angle_to(Turn { w, x, y, z });
+        assert!(off < NEAR, "at {t}: {off} rad off");
+    }
+}
+
+/// Whether the button beside Draw as is off; the group below it has the same name.
+fn is_button_off(h: &Harness<'_, State>) -> bool {
+    h.get_by_role_and_label(Role::Button, "Orientation").accesskit_node().is_disabled()
+}
+
+#[test]
+fn the_menu_makes_four_numbers_an_orientation_and_an_undo_takes_it_back() {
+    let (mut h, tracks) = tumble(|_, _| ());
+    let track = tracks.quaternion;
+    assert!(icons(&h, track).is_none(), "four numbers without names are lines");
+    assert_eq!(kept(&h, track), None);
+    open_menu(&mut h, track);
+    assert!(h.query_by_label("xyzw").is_none(), "no convention, no rows of one");
+    menu_click(&mut h, "Orientation");
+    settle(&mut h, 8);
+    let first = kept(&h, track).expect("kept with the project");
+    assert_eq!(h.state().layout.lane(track).map(|d| d.form), Some(LaneForm::Icons), "and drawn");
+    assert_eq!(first.orientations.len(), 1);
+
+    menu_click(&mut h, "xyzw");
+    settle(&mut h, 8);
+    let [w, x, y, z] = [3, 0, 1, 2].map(SourceOwned::channel);
+    let want = TrackOrientationsOwned::one(OrientationOwned::of(FormOwned::Quaternion { w, x, y, z }));
+    assert_eq!(kept(&h, track), Some(want), "w last");
+    assert_tumbles(&h, track);
+
+    let store = h.state().sample.store.clone();
+    store.undo().expect("undone");
+    settle(&mut h, 8);
+    assert_eq!(kept(&h, track), Some(first), "one step back");
+    store.undo().expect("undone");
+    settle(&mut h, 8);
+    assert_eq!(kept(&h, track), None);
+    assert!(icons(&h, track).is_none(), "lines again: no icon fits");
+}
+
+#[test]
+fn a_struct_with_named_parts_draws_by_itself_and_says_why_it_stays() {
+    let (mut h, tracks) = tumble(|s, t| s.layout.lane_mut(t.items).form = LaneForm::Icons);
+    assert_eq!(kept(&h, tracks.items), None, "nothing is written for it");
+    assert_tumbles(&h, tracks.items);
+    open_menu(&mut h, tracks.items);
+    assert!(is_button_off(&h), "its names say so");
+    menu_click(&mut h, "World to body");
+    settle(&mut h, 8);
+    let now = kept(&h, tracks.items).expect("a change is kept");
+    let direction = now.orientations.first().map(|o| o.direction);
+    assert_eq!(direction, Some(eventfull_orientation::Direction::WorldToBody));
+    let back = |(t, got): (i64, Turn)| {
+        let [w, x, y, z] = turn_at(t);
+        got.angle_to(Turn { w, x, y, z }.back())
+    };
+    assert!(turns(&h, tracks.items).into_iter().map(back).all(|off| off < NEAR), "the way back");
+    assert!(!is_button_off(&h), "what is kept can be taken away");
+}
+
+#[test]
+fn three_tracks_beside_each_other_are_one_orientation() {
+    let (mut h, tracks) = tumble(|_, _| ());
+    let [roll, pitch, yaw] = tracks.angles;
+    open_menu(&mut h, roll);
+    menu_click(&mut h, "Orientation");
+    settle(&mut h, 8);
+    let kept = kept(&h, roll).expect("kept");
+    let form = kept.orientations.first().map(|o| o.form.clone()).expect("one");
+    let of: Vec<Option<TrackId>> = form.sources().into_iter().map(|s| s.track).collect();
+    assert_eq!(of, [None, Some(pitch), Some(yaw)]);
+    assert_tumbles(&h, roll);
+}
+
+#[test]
+fn a_track_of_too_few_numbers_says_why_it_is_none() {
+    let sample = SampleStore::new(2).expect("sample store");
+    let track = sample.tracks[2];
+    let mut h = harness_of(state_of(sample));
+    settle(&mut h, 8);
+    open_menu(&mut h, track);
+    assert!(is_button_off(&h));
+}
+
+#[test]
+fn a_convention_that_does_not_read_is_told_and_not_guessed() {
+    let (mut h, tracks) = tumble(|s, t| {
+        s.layout.lane_mut(t.quaternion).form = LaneForm::Icons;
+        // of a channel the track does not have
+        let [w, x, y, z] = [0, 1, 2, 9].map(SourceOwned::channel);
+        let of = TrackOrientationsOwned::one(OrientationOwned::of(FormOwned::Quaternion { w, x, y, z }));
+        let edit = of.put(t.quaternion, None).expect("an edit");
+        s.sample.store.edit_paths(vec![edit]).expect("kept");
+    });
+    assert!(icons(&h, tracks.quaternion).is_none(), "nothing is drawn by a guess");
+    assert!(h.query_all_by_label_contains("channel").count() > 0, "the head says why");
+    open_menu(&mut h, tracks.quaternion);
+    assert!(h.query_by_label("Convention").is_some(), "and the menu");
+    assert!(h.query_by_label("xyzw").is_none(), "with nothing to change in it");
+}
+
+/// The lane of the four numbers with a convention kept that reads its last one from the track `z` gives.
+fn with_z_of(z: impl FnOnce(&AttitudeTracks) -> TrackId) -> (Harness<'static, State>, TrackId) {
+    let (h, tracks) = tumble(|s, t| {
+        s.layout.lane_mut(t.quaternion).form = LaneForm::Icons;
+        let [w, x, y, last] = [0, 1, 2, 3].map(SourceOwned::channel);
+        let of = TrackOrientationsOwned::one(OrientationOwned::of(FormOwned::Quaternion { w, x, y, z: last.of(z(t)) }));
+        // made for another track, as an edit refuses a track's own: a file may hold anything
+        let Ok(PathEditOwned::Put(put)) = of.put(t.items, None) else {
+            panic!("an edit")
+        };
+        let put = PutPathOwned { path: path_of(t.quaternion), ..put };
+        s.sample.store.edit_paths(vec![PathEditOwned::Put(put)]).expect("kept");
+    });
+    (h, tracks.quaternion)
+}
+
+/// The head of the lane of `track` says `why`, and its menu too.
+fn says_why(h: &mut Harness<'_, State>, track: TrackId, why: &str) {
+    let on_head = h.query_all_by_label_contains(why).count();
+    assert!(on_head > 0, "the head says why");
+    open_menu(h, track);
+    assert!(h.query_all_by_label_contains(why).count() > on_head, "and the menu");
+}
+
+#[test]
+fn a_convention_that_names_its_own_track_says_so() {
+    let (mut h, track) = with_z_of(|t| t.quaternion);
+    assert!(icons(&h, track).is_none(), "nothing is drawn");
+    says_why(&mut h, track, "its own track");
+}
+
+#[test]
+fn a_convention_that_names_a_track_not_there_says_so() {
+    let (mut h, track) = with_z_of(|_| TrackId(1));
+    assert!(icons(&h, track).is_none(), "nothing is drawn");
+    says_why(&mut h, track, "not in the project");
+}
+
+#[test]
+fn the_tracks_info_says_the_convention_in_words() {
+    let (mut h, tracks) = tumble(|s, t| s.layout.lane_mut(t.items).form = LaneForm::Icons);
+    h.state_mut().timeline.as_mut().expect("timeline").toggle_info(tracks.items);
+    crate::info::read(&mut h, tracks.items);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let overview = t.overview(tracks.items).expect("read");
+    let line = overview.lines.iter().find(|l| l.name == "Orientation").expect("a line of it");
+    assert!(line.value.contains("body to world"), "{line:?}");
+    assert_eq!(line.note, "by its names");
+}

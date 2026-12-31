@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use eventfull_core::EventsDef;
+use eventfull_datagen::attitude::{self, Attitude};
 use eventfull_datagen::bundled::{HASH, Id, Msg, bundle, type_ref};
 use eventfull_datagen::named::{self, HeldOwned, NamedValueOwned, SheetOwned};
 use eventfull_field::{Field, FieldError, FilterOwned, NumberAt, Reading, numbers_of};
@@ -226,4 +227,44 @@ fn a_named_value_is_read_in_words() {
     assert_eq!(words("who").read_text(&item).as_deref(), Some("source"));
     assert_eq!(words("nack").read_text(&item).as_deref(), Some("true"));
     assert_eq!(words("other").read_text(&item), None);
+}
+
+fn attitude_at(path: &str) -> Result<Field, FieldError> {
+    let def = TrackDefOwned { items: ItemsOwned::ShrinkWrap(attitude::type_ref()), ..track() };
+    let bundles = BTreeMap::from([(attitude::HASH.to_vec(), Arc::<[u8]>::from(attitude::bundle()))]);
+    Field::new(&def, &bundles, path, &no_resolve)
+}
+
+/// An element of an array or a tuple is named by its place, as the graphs of an item name it.
+#[test]
+fn a_place_in_an_array_or_a_tuple_is_a_name() {
+    let item = Attitude::new(1, [0.5, -0.5, 0.25, 0.125]).to_ww_bytes_owned().expect("encodes");
+    let read = |path: &str| attitude_at(path).expect("a place").read(&item);
+    let values = ["xyzw.0", "xyzw.1", "xyzw.2", "xyzw.3"].map(read);
+    assert_eq!(values, [-0.5, 0.25, 0.125, 0.5].map(Reading::Number));
+    assert_eq!(read("q.w"), Reading::Number(0.5), "beside it by name");
+    assert_eq!(read("spin.1"), Reading::Number(0.0), "in a tuple that may be missing");
+    let first = Attitude::new(0, [1.0, 0.0, 0.0, 0.0]).to_ww_bytes_owned().expect("encodes");
+    assert_eq!(attitude_at("spin.0").expect("a place").read(&first), Reading::Absent, "no tuple there");
+    let filter = FilterOwned { field: "xyzw.3".into(), above: Some(0.4), below: None };
+    assert_eq!(filter.passes_reading(read("xyzw.3")), Some(true), "a filter takes the same path");
+}
+
+#[test]
+fn a_place_that_is_not_there_is_refused() {
+    for path in ["xyzw.4", "xyzw.00", "xyzw.+1", "xyzw.x", "spin.2", "xyzw.0.0", "q.0", "seq.0"] {
+        assert!(matches!(attitude_at(path), Err(FieldError::NoField)), "{path}");
+    }
+}
+
+#[test]
+fn the_places_of_a_short_array_are_listed() {
+    let def = TrackDefOwned { items: ItemsOwned::ShrinkWrap(attitude::type_ref()), ..track() };
+    let bundles = BTreeMap::from([(attitude::HASH.to_vec(), Arc::<[u8]>::from(attitude::bundle()))]);
+    let listed = numbers_of(&def, &bundles, &no_resolve).expect("the type is defined");
+    let paths: Vec<&str> = listed.iter().map(|n| n.path.as_str()).collect();
+    let want = [
+        "seq", "q.w", "q.x", "q.y", "q.z", "xyzw.0", "xyzw.1", "xyzw.2", "xyzw.3", "spin.0", "spin.1",
+    ];
+    assert_eq!(paths, want);
 }

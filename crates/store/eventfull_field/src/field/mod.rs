@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use shrink_wrap::UNib32;
 use ww_self::signature::Resolve;
-use ww_self::{ApiBundleOwned, FieldOwned, FieldsOwned, FieldsValueOwned, TypeOwned, ValueOwned};
+use ww_self::{ApiBundleOwned, FieldOwned, FieldsOwned, FieldsValueOwned, Length, TypeOwned, ValueOwned};
 use ww_tape::{ItemsOwned, TrackDefOwned};
 
 use crate::filter::PATH_SEGMENTS_MAX;
@@ -17,6 +17,8 @@ use crate::units::{FieldUnit, Quantity, define_by_name, number_in, quantity_of};
 
 /// The most fields listed of one type.
 pub const FIELDS_MAX: usize = 1024;
+/// The most elements of an array that are listed. A longer array holds data rather than fields; a path still names each.
+pub const ELEMENTS_LISTED_MAX: usize = 16;
 
 /// Why a filter's field is not read from the input's items.
 #[derive(Debug)]
@@ -30,8 +32,8 @@ pub enum FieldError {
     Bundle(Box<dyn std::error::Error + Send + Sync>),
     /// The bundle does not define the item type.
     NoType,
-    /// A name of the path is no field of the struct or the variant before it, and no variant of the enum before it; or
-    /// the path ends at an enum, at a variant of named fields, of several unnamed ones or of none.
+    /// A name of the path is no field of the struct or the variant before it, no variant of the enum and no place in the
+    /// array or tuple before it; or the path ends at an enum, at a variant of named fields, of several unnamed ones or of none.
     NoField,
     /// The bundle leaves out a definition the item needs, known from another crate's API snapshot, and the resolver
     /// did not put it back. The numbers of `exact_units` need none: their names say how they are stored.
@@ -182,8 +184,9 @@ fn prepare(bundle: &mut ApiBundleOwned, resolve: Resolve<'_, '_>) -> Result<(), 
 
 /// The fields of the items of track `def` that read as numbers, in the order of their type.
 ///
-/// Numbers, quantities and bools, through structs, enum variants and options: at most [FIELDS_MAX], none deeper than a
-/// filter's path may be ([PATH_SEGMENTS_MAX]). The arguments are those of [Field::new], which reads each by its path.
+/// Numbers, quantities and bools, through structs, enum variants, options, tuples and arrays of at most
+/// [ELEMENTS_LISTED_MAX]: at most [FIELDS_MAX], none deeper than a filter's path may be ([PATH_SEGMENTS_MAX]). The
+/// arguments are those of [Field::new], which reads each by its path.
 pub fn numbers_of(
     def: &TrackDefOwned,
     bundles: &BTreeMap<Vec<u8>, Arc<[u8]>>,
@@ -227,16 +230,34 @@ fn list_named(bundle: &ApiBundleOwned, fields: &[FieldOwned], path: &mut Vec<Str
     }
 }
 
-/// [list] for each field of `ty`, a struct or an enum.
+/// [list] for each of `types` side by side, named by their places from 0.
+fn list_elements<'t>(
+    bundle: &ApiBundleOwned,
+    types: impl IntoIterator<Item = &'t TypeOwned>,
+    path: &mut Vec<String>,
+    out: &mut Vec<NumberAt>,
+) {
+    for (k, ty) in types.into_iter().enumerate() {
+        path.push(k.to_string());
+        list(bundle, ty, path, out);
+        path.pop();
+    }
+}
+
+/// [list] for each part of `ty`: a struct, an enum, a tuple or an array.
 fn list_within(bundle: &ApiBundleOwned, ty: &TypeOwned, path: &mut Vec<String>, out: &mut Vec<NumberAt>) {
     if path.len() >= PATH_SEGMENTS_MAX {
         return;
     }
     match ty.get_in_line(bundle) {
-        Ok(TypeOwned::Struct(s)) => {
-            if let FieldsOwned::Named(fields) = &s.fields {
-                list_named(bundle, fields, path, out);
-            }
+        Ok(TypeOwned::Struct(s)) => match &s.fields {
+            FieldsOwned::Named(fields) => list_named(bundle, fields, path, out),
+            FieldsOwned::Unnamed(fields) => list_elements(bundle, fields.iter().map(|f| &f.ty), path, out),
+            FieldsOwned::Unit => {}
+        },
+        Ok(TypeOwned::Tuple(types)) => list_elements(bundle, types, path, out),
+        Ok(TypeOwned::Array { len: Length::Fixed(n), ty }) if usize::try_from(n.0).is_ok_and(|n| n <= ELEMENTS_LISTED_MAX) => {
+            list_elements(bundle, (0..n.0).map(|_| &**ty), path, out);
         }
         Ok(TypeOwned::Enum(e)) => {
             for variant in &e.variants {
@@ -266,6 +287,9 @@ enum Step {
     /// A variant of the enum at hand: an item of another variant holds no such field. `into` steps into its one
     /// unnamed field, `held` as for [Self::Field]; else the next name is one of its named fields.
     Variant { name: String, into: bool, held: bool },
+    /// The value at this place, from 0, in the array, the tuple or the struct of unnamed fields at hand. `held` as for
+    /// [Self::Field].
+    Element { at: usize, held: bool },
     /// The value of the option at hand: an item without one holds no such field.
     Some,
     /// The value of this name in the list of named values at hand, the last step of a path: an item without it holds no
@@ -293,7 +317,8 @@ impl Field {
     ///
     /// A name is a field of the struct before it, or a variant of the enum before it. A variant of one unnamed field
     /// stands for that field (`id.Standard`, an 11-bit ID); the names after a variant of named fields are its fields.
-    /// An option stands for the value it may hold.
+    /// An option stands for the value it may hold. In an array, a tuple or a struct of unnamed fields a name is a place
+    /// from 0, in decimal (`q.0`).
     ///
     /// A struct may hold a list of named values: structs of a text `name` and a `value`, as a script writes the fields it
     /// chose. Where the struct has no field of a name, the rest of the path names such a value, dots included. The type
@@ -401,7 +426,12 @@ impl Field {
             }
             let next = match (step, at) {
                 (Step::Some, ValueOwned::Option(None))
-                | (Step::Field { held: false, .. }, ValueOwned::Struct { .. } | ValueOwned::Enum { .. }) => return Err(Reading::Absent),
+                | (Step::Field { held: false, .. }, ValueOwned::Struct { .. } | ValueOwned::Enum { .. })
+                | (Step::Element { held: false, .. }, ValueOwned::Struct { .. }) => return Err(Reading::Absent),
+                (
+                    Step::Element { at: k, .. },
+                    ValueOwned::Array(list) | ValueOwned::Tuple(list) | ValueOwned::Struct { fields: FieldsValueOwned::Unnamed(list) },
+                ) => list.get(*k),
                 (Step::Field { name, .. }, ValueOwned::Struct { fields } | ValueOwned::Enum { fields, .. }) => field_named(fields, name),
                 (Step::Variant { name, .. }, ValueOwned::Enum { variant, .. }) if variant != name => return Err(Reading::Absent),
                 (Step::Variant { held: false, .. }, ValueOwned::Enum { .. }) => return Err(Reading::Absent),
@@ -454,6 +484,27 @@ fn into_some(leaf: &mut TypeOwned, steps: &mut Vec<Step>) {
     }
 }
 
+/// The type of the element `name` counts to in `ty`, an array, a tuple or a struct of unnamed fields, and the step to it.
+/// None where `ty` is none of them, or has no such place.
+fn element(ty: &TypeOwned, name: &str, (bundle, stored_at): (&ApiBundleOwned, Option<StoredAt>)) -> Option<(TypeOwned, Step)> {
+    let at: usize = name.parse().ok()?;
+    // one way to write each place, as a path is compared as text
+    if at.to_string() != name {
+        return None;
+    }
+    let (ty, held) = match ty.get_in_line(bundle).ok()? {
+        TypeOwned::Array { len: Length::Fixed(n), ty } => (usize::try_from(n.0).is_ok_and(|n| at < n).then_some(&**ty)?, true),
+        TypeOwned::Tuple(types) => (types.get(at)?, true),
+        TypeOwned::Struct(s) => {
+            let FieldsOwned::Unnamed(fields) = &s.fields else { return None };
+            let field = fields.get(at)?;
+            (&field.ty, stored_at.is_none_or(|stored| stored.holds(s.crate_idx, field)))
+        }
+        _ => return None,
+    };
+    Some((ty.clone(), Step::Element { at, held }))
+}
+
 /// The type at `path` from `root`, and the steps there; `stored_at`: the file's revision where `bundle` is not its own.
 fn walk(
     (bundle, ends): (&ApiBundleOwned, Ends),
@@ -471,6 +522,13 @@ fn walk(
         let from_here = rest;
         rest = rest.get(name.len() + 1..).unwrap_or_default();
         into_some(&mut leaf, &mut steps);
+        if in_variant.is_none()
+            && let Some((element, step)) = element(&leaf, name, (bundle, stored_at))
+        {
+            leaf = element;
+            steps.push(step);
+            continue;
+        }
         let (owner, fields) = match in_variant.take() {
             Some(fields) => fields,
             None => match leaf.get_in_line(bundle) {

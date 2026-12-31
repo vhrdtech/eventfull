@@ -12,9 +12,9 @@ publish = false
 
 [dependencies]
 eventfull_audio_in = { workspace = true }
+# a USB card's identity and driver, and small files of the kernel's
+eventfull_sysfs = { workspace = true }
 exact_units = { workspace = true, features = ["shrink_wrap", "information", "levels", "std"] }
-# a USB card's serial and port path, read from sysfs
-ww_usb_id = { workspace = true, features = ["std"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 alsa = { workspace = true }

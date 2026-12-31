@@ -1,0 +1,30 @@
+[package]
+name = "eventfull_signal_store"
+description = "Digital signals of an eventfull store: the channels of a series of bits read as level changes, its gaps, damage and live tail as they are"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_core = { workspace = true, features = ["std"] }
+eventfull_signal = { workspace = true }
+eventfull_store = { workspace = true }
+eventfull_time = { workspace = true, features = ["std"] }
+exact_units = { workspace = true, features = ["std"] }
+ww_tape = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+# another PC in memory: what a read without waiting says
+eventfull_remote_store = { workspace = true, features = ["fakes"] }
+eventfull_signal_testkit = { workspace = true }
+shrink_wrap = { workspace = true }
+tempfile = { workspace = true }
+ww_version = { workspace = true }
+
+[lints]
+workspace = true

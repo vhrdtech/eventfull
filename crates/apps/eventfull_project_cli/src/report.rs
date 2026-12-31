@@ -216,6 +216,9 @@ fn kind(kind: ObjectKind) -> &'static str {
         ObjectKind::Copy => "a copied project",
         ObjectKind::Attachment => "an attachment",
         ObjectKind::Path => "a path",
+        ObjectKind::KeepRule => "a track's keep rule",
+        ObjectKind::KeptStretch => "a kept stretch",
+        ObjectKind::Hole => "a stretch dropped by a rule",
         _ => "another object",
     }
 }
@@ -234,6 +237,9 @@ fn kinds(kind: ObjectKind) -> &'static str {
         ObjectKind::Copy => "copied projects",
         ObjectKind::Attachment => "attachments",
         ObjectKind::Path => "paths",
+        ObjectKind::KeepRule => "keep rules",
+        ObjectKind::KeptStretch => "kept stretches",
+        ObjectKind::Hole => "stretches dropped by rules",
         _ => "other objects",
     }
 }

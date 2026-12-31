@@ -42,10 +42,13 @@ checked against the code on 3 Dec 2026.
 | `eventfull_ffmpeg` | FFmpeg behind the media contracts (native, the one crate linking it): `VideoRead` and `SoundRead` over any file, frames and sound of any range, hardware decode on VA-API and CUDA, a probe. |
 | `eventfull_image` | Still pictures: PNG and JPEG decoded to pictures, a still or a folder of stills as a `VideoRead`, JPEG encoding. Pure Rust, builds for WASM. |
 | `eventfull_symphonia` | Sound files: WAV and FLAC read through symphonia as a `SoundRead` and as raw blocks; `Reshape` reads any `SoundRead` at any rate and channels. Pure Rust, builds for WASM. |
-| `eventfull_packets` | Media packets on tape: the packet track, its keyframe index, FFmpeg's packet source over its mapped file. |
+| `eventfull_packets` | Media packets on tape: the packet track, its writer, its reader, its keyframe index and its frame index. |
+| `eventfull_packets_ffmpeg` | FFmpeg over the packet track: a pump's and an encoder's packets onto it, and its mapped file as FFmpeg's packet source. |
 | `eventfull_player` | A media player: decode ahead on threads, the sound device as the clock, seek, scrub, J/K/L speeds, reverse. |
 | `eventfull_audio_in` | The audio input contract as wire_weaver types: formats as the device gives them, probes, device state, blocks with device position and flags, events, refusals; the capture ring; what a recording keeps of its source and blocks. No I/O. |
 | `eventfull_audio_record` | The audio input recorder: a capture stream's samples, block times and events onto a store run, as the device gave them, and read back. |
+| `eventfull_camera_in` | The camera input contract: cameras, formats, controls, frames with their times, events, refusals; a fake camera. No I/O. |
+| `eventfull_camera_v4l2` | Cameras on Linux through Video4Linux behind that contract; `eventfull_v4l2_sys` its `unsafe` calls, `eventfull_sysfs` its reads of sysfs. |
 | `eventfull_audio_wasapi` | WASAPI exclusive capture on Windows behind the audio input contract: probes format by format, device state, an MMCSS capture thread. |
 | `eventfull_audio_out` | Sound out for the player through cpal: the device's play position as the player's clock, a lost device. |
 | `eventfull_store` | Runs in one project file (or in memory) through ww_tape, high-rate tracks in stream files of their own: written deterministically, read back by range, followed by another process, recovered after a crash, salvaged after damage. |
@@ -745,8 +748,8 @@ checked against the code on 3 Dec 2026.
   - A state track's gap lasts until its next write (`EventsWriter::gap_from`): a read inside says the state is unknown
     (`StateAt::unknown_since`).
   - Where: `eventfull_core/src/entry.rs` (`Call::Gap`, `Call::GapFrom`); `eventfull_store/src/timeline.rs`, `events.rs`,
-    `read/state_puts.rs`; `eventfull_packets/src/write.rs`, `source.rs`.
-  - Tested: `eventfull_store/tests/it/gaps.rs`, `state_gaps.rs`; `eventfull_packets/tests/it/gap.rs`.
+    `read/state_puts.rs`; `eventfull_packets/src/write.rs`, `reader.rs`.
+  - Tested: `eventfull_store/tests/it/gaps.rs`, `state_gaps.rs`; `eventfull_packets_ffmpeg/tests/it/gap.rs`.
 - ✅ **CORE-137 retaken-track-entry**
   - A recovery or reopen names a track defined before a kill without its `TracksAdded` entry, so a put over it is
     accepted.
@@ -808,7 +811,7 @@ checked against the code on 3 Dec 2026.
   - A run's describe items, its record among them, go into the project file before its `Began` entry.
   - Where: `eventfull_store/src/project/mod.rs` (`ProjectInner::begin`).
   - Tested: `eventfull_store/tests/it/recover.rs`
-    `a_project_of_many_runs_killed_at_every_block_keeps_every_whole_entry`; `eventfull_packets/tests/it/recover.rs`.
+    `a_project_of_many_runs_killed_at_every_block_keeps_every_whole_entry`; `eventfull_packets_ffmpeg/tests/it/recover.rs`.
 - ✅ **CORE-149 times-apart**
   - A read of item times takes no payload: chunks of 128 KiB or more give their head and time columns alone, from the
     times the `ChunkCache` keeps apart (32 MiB budget) or a checked prefix of the block (ww_tape READ-9).
@@ -1554,7 +1557,7 @@ checked against the code on 3 Dec 2026.
   - An implementation puts its own cause into the `io::Error` it gives (CORE-247).
   - Open: `eventfull_query` asks the file system for the sizes it shows.
   - Where: `eventfull_store/src/files/mod.rs`, `sources.rs`; `eventfull_packets/src/read.rs`.
-  - Tested: `eventfull_store/tests/it/store_files.rs`, `eventfull_packets/tests/it/follow.rs`.
+  - Tested: `eventfull_store/tests/it/store_files.rs`, `eventfull_packets_ffmpeg/tests/it/follow.rs`.
 - ✅ **CORE-247 remote-store**
   - `RemoteStoreFiles` gives a store the files of a folder on another PC, kept in a block cache: `Store::open_read` opens,
     follows and maps a project there, the projects it references in the folder included.
@@ -1708,6 +1711,7 @@ checked against the code on 3 Dec 2026.
     bound leaves: a run that keeps the last minutes of a stream. Whole pieces go; one with an item of another run stops it.
   - `SealedChunk` reads one sealed chunk of an events track whole and lends its items' bytes (`ItemBytes`): held apart from
     the piece, they outlive its drop. A chunk dropped before is `StoreError::NoLongerHeld`.
+  - `SealedChunk::of_chain` reads a chunk of a closed run so, where no file can be mapped (TL-124).
   - Where: `eventfull_store/src/spill.rs`, `project/memory.rs` (`Ring::drop_front`), `sealed_chunk.rs`.
   - Tested: `eventfull_store/tests/it/memory_bound.rs` (`what_is_before_a_tick_goes_on_request`,
     `a_chunk_taken_outlives_its_piece`).
@@ -1995,6 +1999,54 @@ checked against the code on 3 Dec 2026.
     sector that takes both lets the project be read, all of it, but an open to write is refused (`GoodBlockAfterCut`).
   - Cause: ww_tape's resume goes on behind a lost close only where its tail reads. The fix belongs there.
   - Tested: `eventfull_store/tests/it/lost_sector.rs` (`a_project_whose_older_end_is_lost_opens_to_write`, ignored).
+- ✅ **CORE-274 signal-read**
+  - One interface to read digital signals of 1 to 65535 wires, `SignalRead`: level changes in batches of columns, the level at
+    a tick, the next and the last change, columns for drawing. Levels of 2, 4 or 9 kinds; the clean case is one bit a wire.
+  - A gap is a step of its own. The level behind it is stated anew and is no change, so no edge is told that a gap may hide.
+  - `pick` takes wires of a signal, `joined` and `joined_mapped` put signals together, on one clock or through two-way clock
+    maps. `MemorySignal` holds a signal in memory.
+  - An implementer tells plain facts in time order (`Facts`); `Steps` settles ticks, joins gaps and cuts batches for all of them.
+  - `RunSignals` opens a run of the store and gives the channels of a series of bits as a signal, samples not sealed yet
+    included. Samples lost, damaged or dropped by a memory bound and those on a new grid leave a gap with its cause.
+  - A read looks at 64 samples at once in the chunks (`ChainReader::visit_bits`). A signal stays as it was taken; a reader that
+    follows a run takes a new one and goes on from its cursor's position.
+  - Data on another PC: a read inside a `ReadView` does not wait and says `Away`; asked again it goes on where it was. Any other
+    read waits, as every read of the store does.
+  - Where: `eventfull_signal`, `eventfull_signal_store`, `eventfull_store/src/read/series_bits.rs`; the promises as tests for any
+    implementer: `eventfull_signal_testkit` (`signal_promises!`). Speed: `eventfull_benchmarks signals`.
+  - Tested: `tests/it/` of `eventfull_signal_testkit` and `eventfull_signal_store`, each answer against a naive model over random
+    signals, joins and maps.
+- 📋 **CORE-275 signal-over-layers**
+  - A signal over what the timeline shows of a track, its layers merged, beside the signal of one run (CORE-274).
+- 📋 **CORE-276 signal-summaries**
+  - `columns`, `next_change` and `prev_change` of a series of bits answered from its stored bit summaries (CORE-274), so a
+    picture of a whole recording reads nodes instead of every sample.
+- 🚧 **CORE-277 keep-rules**
+  - A track can have a rule by which its old data goes while the run is written, and stretches kept all the same. Setting the rule
+    is the permission to remove; no track has one by default. So far the contract: entries, state and refusals. Nothing is removed yet.
+  - `SetKeepRule` has the window (an age, bytes, or both: the first reached), the most bytes that wait for a judge and the most that
+    are kept. Its four settings: a judge that hangs (drop and tell, or stop recording), a full budget (keep the first, or the
+    newest), a thin overview of what went, and what is written to disk (kept stretches while the session is recorded, nothing, the window).
+  - A rule never covers data recorded before it. Its writer says with `KeepRuleFrom` from which item it holds. An undo or a redo of a
+    rule needs that anew. An item goes only when every rule since it was recorded lets it go (`KeepState::rules_over`).
+  - `KeptStretch` names spans, their margins applied, and who asked: a person, a trigger or a judge, for which item and why.
+    `HoldKept` lets it go or holds it again; undo makes one. What is asked for and not kept is counted by `NotKept`.
+  - `Dropped` names the rule, the items, ticks and bytes, and the reason with its limit: past the window, unjudged (with the judges
+    that were behind), the budget full, or let go for newer stretches. It is refused for data the rule does not cover, a reason the
+    rule does not give, a held stretch and data gone already.
+  - `Dropped` is written and safe before the bytes go. From then on those bytes are never read again, also where a kill left them in
+    the file: each open shows the same hole.
+  - Bounded: the state joins neighbouring holes of one rule and one reason, so a million drops are one hole; it has at most 4096
+    reasons told apart a track, 4096 kept stretches a run and 64 counts a track. The model lets go of all but the newest `Dropped`.
+    A writer makes one entry a track for 8 pieces or 10 s at most (`DROP_BATCH_PIECES`, `DROP_BATCH_TIME`).
+  - Saved, core wire `w4.24`, with slots `KeepRules`, `KeptStretch`, `Hole` and `NotKept`. A project without a rule is written as before.
+    An older build refuses one that had a rule (`Refused::WireLine`): it would record on without it and take holes for lost data.
+  - Open: a rule is not applied by a writer, holes are not read as such, and no lane shows any of it.
+  - Open: the writer has to hold to `DROP_BATCH_PIECES` and `DROP_BATCH_TIME`, which the model does not enforce. A test of the writer
+    proves it.
+  - Open: whether a kept stretch holds data to drop is a search over all of the run's, up to 4096. The writer asks once a batch.
+  - Where: `eventfull_core/src/keep.rs`, `keep_state.rs`; `eventfull_store/src/check/`.
+  - Tested: `eventfull_core/tests/it/keeps.rs`; `eventfull_store_ops` `KeepOp` against a model (CORE-129).
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.
@@ -3046,10 +3098,17 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_ffmpeg/src/sinks/packet_mux.rs`, `src/sinks/remux.rs`.
   - Tested: `eventfull_ffmpeg/tests/it/mux.rs`.
 - ✅ **TL-124 packet-track**
-  - `eventfull_packets` keeps a stream's packets on tape (`PacketWriter`, `TapePackets`, `Keys`, `Recovered`); no FFmpeg
-    in the store.
-  - Where: `eventfull_packets/src/`; `eventfull_core/src/media.rs`; `eventfull_view/src/decode/media.rs`.
-  - Tested: `eventfull_packets/tests/it/`; `eventfull_view/tests/it/media.rs`.
+  - `eventfull_packets` keeps a stream's packets on tape (`PacketWriter`, `PacketReader`, `Keys`, `Recovered`) over
+    `eventfull_core`'s stream parameters. It links no FFmpeg and builds for wasm32.
+  - `eventfull_packets_ffmpeg` joins it to FFmpeg: `PacketTape` and `EncodedTape` write a pump's and an encoder's packets,
+    `TapePackets` gives a decoder the tracks as a `PacketSource`, each packet a slice of the mapped file.
+  - `TrackFile` maps the stream file; on wasm32, and by `TrackFile::open_read`, it reads whole chunks instead.
+  - Projects written before the split read the same: a project of 0.133.0 is kept in `tests/fixtures/written_0_133/`.
+  - Open: a page does not decode packet tracks; no `VideoRead` without FFmpeg.
+  - Where: `eventfull_packets/src/`; `eventfull_packets_ffmpeg/src/`; `eventfull_ffmpeg/src/packets.rs`;
+    `eventfull_core/src/media.rs`; `eventfull_view/src/decode/media.rs`.
+  - Tested: `eventfull_packets/tests/it/`, `eventfull_packets_ffmpeg/tests/it/` (`older.rs` in both);
+    `eventfull_view/tests/it/media.rs`.
 - ✅ **TL-125 packet-frame-index**
   - `TapeFrames` reads a packet track's `FrameIndex` on demand from its keys, which carry ordinals (`Key::ordinal`).
   - The keys are read chunk by chunk: the opening reads the last ones, a frame those about it, the reader thread the rest.
@@ -3059,16 +3118,17 @@ checked against the code on 3 Dec 2026.
     680 MB. With 8 requests in flight they take 358 round trips: 1.8 s at 5 ms, 7.2 s at 20 ms, against 24.7 s measured.
     A picture needs a few blocks, about 10 ms each, so only the numbers of keys of a run not gathered would gain.
   - Where: `eventfull_packets/src/frames/`, `src/key_tape.rs`, `src/place.rs`.
-  - Tested: `eventfull_packets/tests/it/partial.rs`, `frames.rs`, `remote.rs`, `place.rs` unit tests; bench `packet-index`.
+  - Tested: `eventfull_packets/tests/it/partial.rs`, `frames.rs`, `remote.rs`, `place.rs` unit tests;
+    `eventfull_packets_ffmpeg/tests/it/frames.rs`; bench `packet-index`.
 - ✅ **TL-126 synth-closed-gop**
   - The synthetic recording closes every GOP by default (`synth::WriteOptions::closed_gop`), so keyframes are IDRs.
   - Where: `eventfull_ffmpeg/src/video/probe.rs`, `src/synth.rs`.
   - Tested: `eventfull_ffmpeg/tests/it/packets.rs` `closed_gop_keeps_an_idr_at_every_keyframe_of_an_mp4_file`;
-    `eventfull_packets/tests/it/round_trip.rs`.
+    `eventfull_packets_ffmpeg/tests/it/round_trip.rs`.
 - ✅ **TL-127 tape-seek-cost**
   - `TapePackets` reads the chunks of keys about a seek's tick, keeps them, and looks at the store again only on a change.
-  - Where: `eventfull_packets/src/source.rs`, `src/key_tape.rs`.
-  - Tested: `eventfull_packets/tests/it/follow.rs`, `remote.rs`; bench `packet-seek`.
+  - Where: `eventfull_packets/src/reader.rs`, `src/key_tape.rs`.
+  - Tested: `eventfull_packets/tests/it/remote.rs`, `eventfull_packets_ffmpeg/tests/it/follow.rs`; bench `packet-seek`.
 - ✅ **TL-128 series-look**
   - A host's `SeriesLook` (`Decoders::set_series_looks`) names a series track's channels, unit, sharing and value scale.
   - Where: `eventfull_view/src/series/mod.rs`, `src/decode/mod.rs`.
@@ -3398,9 +3458,11 @@ checked against the code on 3 Dec 2026.
   - Measured, 1080p50 H.264 and AAC at 7 Mbit/s (bench `live-stream`): the first picture 80 ms after a segment of 4 s came,
     36 ms of it to take the segment in. Taking in costs 0.9 % of a core, play on VA-API 8 %, in software 24 to 45 %.
     10 minutes held (512 MiB) take 551 MiB of memory after 6 h of stream (CORE-256).
-  - Where: `eventfull_packets/src/live/`, `src/read.rs` (`HeldBytes`), `src/source.rs`; `eventfull_player/src/player/mod.rs`,
+  - `LiveTape` of `eventfull_packets` takes packets of any source; that of `eventfull_packets_ffmpeg` demuxes the segments.
+  - Where: `eventfull_packets/src/live/`, `src/read.rs` (`HeldBytes`), `src/reader.rs`; `eventfull_packets_ffmpeg/src/live.rs`;
+    `eventfull_player/src/player/mod.rs`,
     `readers.rs`.
-  - Tested: `eventfull_packets/tests/it/live.rs`; `eventfull_player/tests/it/live_stream.rs`, on VA-API where a GPU opens.
+  - Tested: `eventfull_packets/tests/it/reader.rs`; `eventfull_packets_ffmpeg/tests/it/live.rs`; `eventfull_player/tests/it/live_stream.rs`, on VA-API where a GPU opens.
 - ✅ **TL-386 decoding-chip**
   - On a PC with several graphics chips each is tried for a video's codec, profile and size, then the fallback. What a chip
     refused is remembered for the process, so the next video of that profile starts on the chip that decodes.
@@ -3957,6 +4019,17 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/icons/mod.rs`; `eventfull_timeline/src/lane/layout.rs` (`icons_fit`), `applies.rs`,
     `head.rs`, `lane_menu/mod.rs`.
   - Tested: `eventfull_view/tests/it/icons.rs`; `eventfull_timeline/tests/ui/applies.rs`.
+- ✅ **TL-389 orientation**
+  - A track's convention says how its numbers are an orientation: a quaternion, three angles or a matrix, which way it turns, the world's up axis, the frame and the mounting. The project keeps it at `settings/orientation/TRACK`; one edit puts it and an undo takes it back. It outlives its track and holds for every version of it.
+  - Any convention becomes one unit quaternion (`Turn`), from the thing's axes (X its nose, Y its left, Z its top) to the world's. A turn about the up axis is not judged.
+  - Names and units say a convention by themselves; four numbers without names never do.
+  - An icon lane draws a series of 3, 4 or 9 channels, the fields of a struct's items, or three or four tracks beside each other, each read at the icon's tick, through a clock map where one exists. The cursor's icon turns the shorter way between two samples where the lane's readout interpolates.
+  - A wrong length is drawn normalised with a mark, and the head tells it. No value, a gap and a length of zero draw a dash. A mirrored matrix, a convention that does not read, names its own track or one not there, and one of a newer version are told, never guessed, and a newer one is never replaced.
+  - The lane menu's Orientation button, beside Draw as, puts or removes the convention; off, it says why. Tracks beside a track of one or two channels are looked for only while its menu is open. A group under Look changes it: form, order, each part's number, axes, unit, direction, world up and how the sensor sits. The track's info says it in words.
+  - `IconPainter::model` draws the thing by its name. Without a model it draws three axes: an arrow with a tail for the nose, a ring for the left, a crossbar for the top.
+  - A field's path names a place in an array, a tuple or a struct of unnamed fields (`q.0`), as filters and analyses take it too. Arrays of at most `ELEMENTS_LISTED_MAX` elements are listed (`eventfull_field/src/field/mod.rs`).
+  - Where: `eventfull_orientation`; `eventfull_view/src/icons/orientation.rs`, `axes.rs`; `eventfull_timeline/src/lane/orientation.rs`, `widget/lane_menu/turns.rs`; gallery page A tumbling body; `eventfull_samples/src/attitude.rs`.
+  - Tested: `eventfull_orientation/tests/it/`; view `tests/it/orientation_icons.rs`; timeline `tests/ui/orientation.rs`. Open: a 3D model drawn on the GPU; only the first of several orientations of a track is drawn and changed.
 - ✅ **TL-203 event-icons**
   - An events track of no states draws as icons (TL-162) and as icons and data (TL-186): an icon at each item's start, a span's or an instant's, drawn by the renderer registered for its label or item type, else the state's swatch. A donation's coin sits at the donation.
   - Icons never overlap: an item starting within an icon's side and gap after the icon before it takes none of its own; that icon counts it (`Icon::folded`) and shows a faint second frame behind it. The lane reads one item per icon, at most `ICONS_MAX`, however many the window holds.
@@ -3974,6 +4047,7 @@ checked against the code on 3 Dec 2026.
     another of its track (`IntentError::Overlap`); a drag moves every half alike. A picture source draws its frames
     (TL-38), a series its waveform (`Timeline::set_waveform` names one for a sound source), each through the map of its
     range onto the clip's span.
+  - A clip without a colour of its own is framed and tinted in its track's; the accent marks the selected one.
   - Where: `eventfull_core/src/user.rs` (`Clip`), `eventfull_view/src/clips.rs`, `intent.rs`;
     `eventfull_timeline/src/widget/clips.rs`, `widget/edit.rs`; gallery page Clips; `SampleStore::with_clips`.
   - Tested: core `tests/it/clip.rs`; store `tests/it/user_layer.rs` (a clip with the most effects); view
@@ -6232,6 +6306,26 @@ Sound cards as capture sources: data as the hardware gives it, nothing converted
   - Real run 1 (25 Dec 2026, PipeWire 1.6.12, protocol 35): the example `sources` lists seven sources as `pactl` does; it opens no stream.
   - Open: a shared stream on a real sound server; the Windows part is compiled and its pure parts tested, never run.
 
+## Camera input (`CAM`)
+
+Cameras as capture sources: frames as the camera gives them, nothing converted, nothing lost without a mark.
+
+- ✅ **CAM-1 camera-in-contract**
+  - `eventfull_camera_in`: cameras listed without opening them, formats, controls, frames with the driver's time, arrival, number and flags, events and refusals; `Follow` judges numbers, times, lengths and rate once for every backend; a recording's `Source`, marks and events are saved data, wire `w1.0`, one format a recording. `FakeInput` behind `fakes`: pictures with a counter, a known delay, and everything that goes wrong.
+  - Where: `eventfull_camera_in/src/`; P2555#31dec-2040b.
+  - Tested: `eventfull_camera_in/tests/it/` (`fake.rs`, `follow.rs`, `format.rs`, `ring.rs`, `wire.rs`); its types are in the evolution check.
+- 🚧 **CAM-2 v4l2-camera**
+  - `eventfull_camera_v4l2`, 64-bit Linux: lists from sysfs, udev and `/proc`; formats, controls and capture through the driver, whose every answer is checked and bounded. `eventfull_v4l2_sys` holds its `unsafe` calls on `rustix`: a frame borrows its mapped buffer until it goes back. `eventfull_sysfs`: bounded reads of sysfs, shared with `eventfull_audio_alsa`.
+  - Where: `eventfull_camera_v4l2/src/`, `eventfull_v4l2_sys/src/`, `eventfull_sysfs/src/`; P2555#31dec-2040b.
+  - Tested: `eventfull_camera_v4l2/tests/it/` on replies written by hand from the V4L2 documentation; `eventfull_v4l2_sys/tests/it/` on `/dev/null` and pipes; the fuzz target `camera-replies` (`just fuzz-camera-replies`), its seeds replayed as a test.
+  - Open: never run on a real camera (CAM-4); buffers are mapped memory only, one plane a frame.
+- ✅ **CAM-3 camera-check-cli**
+  - `eventfull-camera-check`: `list`, `formats`, `set` and `measure` (rate and jitter by a least squares fit, the time to the arrival, size an hour, frames lost, dropped, refused, cut or damaged); `--backend v4l2|fake`. All but `list` open the camera, a real one only with `--open-camera`; no picture is kept.
+  - Where: `eventfull_camera_check/src/`, `eventfull_camera_check_args`, `eventfull_camera_check_cli`; P2555#31dec-2040b.
+  - Tested: `eventfull_camera_check/tests/it/` and `eventfull_camera_check_cli/tests/it/` (the binary), both on the fake alone.
+- 📋 **CAM-4 real-camera-run**
+  - The first run of CAM-2 on a real camera with `eventfull-camera-check`: the formats and controls it tells, ten minutes measured, unplugged while it runs, busy in another program.
+
 ## Modules (`MOD`)
 
 A module is a separate program that serves a contract to an app: an export format, a decoder, a machine. One core finds,
@@ -6477,7 +6571,8 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - `menu_entries` leaves out places of a newer kind; an entry with no place left, or that runs a newer kind, is off with its reason.
   - `Effect` of a call is the module's own word: a host never permits anything because of it. An unknown one counts as destructive.
   - Every kit has `Module::entry`; the example step has one, and the guide explains them.
-  - Open: `Runs::Panel` and `Runs::Call` are read and reported as not available yet; `ModuleApi` has no call for the second.
+  - `Runs::Call` calls the module by MOD-31. An app says with `AppRuns` that it has the host for it; without that such an entry is off.
+  - Open: `Runs::Panel` is read and reported as not available yet.
   - Where: `eventfull_module_api/src/{entry,check_entry}.rs`, `eventfull_module_host/src/entries.rs`; P2555#31dec-1756b.
   - Tested: `eventfull_module_api/tests/it/entries.rs`, `eventfull_module_trial/tests/it/entries.rs`, the fuzz target `module-shape`.
 
@@ -6497,6 +6592,20 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
     `eventfull_pipeline_host/src/{openers,hand}.rs`; `docs/modules.md`.
   - Tested: `eventfull_pipeline_trial/tests/it/source.rs` in the app and as a program, honest and hostile; `eventfull_pipeline_api/tests/it/`.
   - Open: no opener is here, each app brings its own; `check_pipeline` does not run sources.
+
+- ✅ **MOD-31 module-calls**
+  - A menu entry with `Runs::Call` calls its module: one act, answered with one sentence or an error. Its own contract, `eventfull_call_api`.
+  - Passed are kinds, spans on the project's reference clock, columns with units, the number of rows and a device's API. Never a name of a
+    track, a table, a file or a clock.
+  - `Ready::of` checks the entry, the module's list of calls and what was clicked before anything starts; `CallOff` says why not.
+  - `Outbound`, `Destructive` and an unknown effect need a `PersonsYes`, good for one call. The effect permits nothing.
+  - `Caller` starts the module for each call and ends it after. One call of a module at a time; 10 s without a report end it.
+  - A call is never sent again. After a crash, a timeout or a cancel the app says that nobody knows how far it got.
+  - `said` and `why` are cleaned to one line of 300 bytes. A shape with such an entry must serve the contract, else it is refused.
+  - Open: no app has the menus yet; a call has no devices.
+  - Where: `eventfull_call_{api,module,client,program,host}`, `eventfull_module_api/src/check_entry.rs`; `docs/modules.md`, "Write a call".
+  - Tested: `eventfull_call_trial/tests/it/` with confined programs, honest and hostile; `eventfull_call_{api,host}/tests/it/`,
+    `eventfull_call_testkit`, `eventfull_example_call`, the fuzz target `call-answers`.
 
 ## Block feed (`FEED`)
 

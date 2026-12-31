@@ -48,6 +48,7 @@ mod layout;
 mod link_maps;
 mod made_from;
 mod media;
+mod orientation_icons;
 mod overlay;
 mod overlay_styles;
 mod overlays;

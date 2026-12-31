@@ -1,0 +1,1256 @@
+// eventfull_camera_in 0.133.0 traits and types, saved by `ww api save`.
+// Do not edit, bump the crate version and save a new snapshot instead.
+// shrink_wrap sha256: dae29c7281b02f31aca5bdf23139a6846e3846cd0992635f912d4507684dfcab
+(magic: 2837124336, ww_self_version: (major: 0, minor: 19, patch: 0), root: (docs: [
+    "The camera input contract of eventfull: what a capture backend lists, asks a camera and delivers.",
+    "",
+    "Frames come as the camera sends them. A stream runs at exactly the [Format] asked or does not open; nothing is scaled,",
+    "decoded or converted. Each frame carries a [FrameMark]: the driver\'s number and time, the arrival and what is wrong",
+    "with it. Frames lost, dropped or refused, a rate that falls in dim light, a control that changed and the camera going",
+    "away arrive as [Event]s in order with the frames.",
+    "",
+    "Everything a driver answers is untrusted. [follow] judges numbers, times and lengths once for every backend.",
+    "",
+    "The types are wire_weaver\'s: a recording keeps a [Source], the marks and the events, so they change only by the",
+    "rules of saved data. The crate does no I/O: backends (`eventfull_camera_v4l2`) implement [CameraInput] and",
+    "[CameraStream] and share the [ring] from their capture thread. Feature `fakes` adds `FakeInput`.",
+], crate_idx: 0, trait_name: "eventfull_camera_in", items: [], compact_id: None, meta: None), types: [
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Whether the system lets this program use a camera.",
+    ], ident: "Access", generics: [], variants: [
+        (docs: [
+            "It does.",
+        ], ident: "Allowed", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "It does not: a privacy setting, or the permissions of the device file on Linux.",
+        ], ident: "Denied", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "It asks the person when a camera is opened.",
+        ], ident: "Asks", fields: Unit, discriminant: 2, since: None),
+        (docs: [
+            "The backend cannot tell without opening the camera.",
+        ], ident: "Unreadable", fields: Unit, discriminant: 3, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The format a stream is asked for. It is opened exactly so, or refused: nothing is scaled or converted.",
+    ], ident: "Ask", generics: [], fields: Named([
+        (ident: Some("pixels"), default: None, since: None, ty: OutOfLine(type_idx: 2), docs: [
+            "How the pixels are coded.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("width"), default: None, since: None, ty: Instance(type_idx: 3, args: [
+            Type(OutOfLine(type_idx: 4)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 6)),
+        ]), docs: [
+            "Pixels a row.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("height"), default: None, since: None, ty: Instance(type_idx: 3, args: [
+            Type(OutOfLine(type_idx: 4)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 6)),
+        ]), docs: [
+            "Rows.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("interval"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 7)), docs: [
+            "The time from frame to frame; `None` takes what the camera is set to.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Which code a camera\'s pixels come in, by the four characters Video4Linux and most media systems use.",
+    ], ident: "FourCc", generics: [], fields: Named([
+        (ident: Some("code"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "The four characters, the first in the lowest byte.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 1, type_name: "Fixed", signature: [
+        223,
+        197,
+        254,
+        246,
+        200,
+        72,
+        219,
+        255,
+        57,
+        191,
+        136,
+        69,
+        91,
+        13,
+        152,
+        171,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "units::Pixel", signature: [
+        177,
+        215,
+        108,
+        11,
+        208,
+        123,
+        205,
+        109,
+        9,
+        104,
+        217,
+        84,
+        229,
+        162,
+        225,
+        209,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "prefix::One", signature: [
+        3,
+        215,
+        251,
+        47,
+        111,
+        152,
+        131,
+        52,
+        101,
+        190,
+        109,
+        192,
+        225,
+        204,
+        220,
+        190,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "Unbounded", signature: [
+        231,
+        21,
+        225,
+        237,
+        67,
+        14,
+        89,
+        241,
+        222,
+        63,
+        201,
+        74,
+        234,
+        249,
+        90,
+        148,
+    ]),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The time from one frame to the next, a fraction of a second: 1/30 is 30 frames a second.",
+        "",
+        "Neither part is 0: such an interval is not made, not written and not read.",
+    ], ident: "Interval", generics: [], fields: Named([
+        (ident: Some("num"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [], slot: None, series_opaque: false),
+        (ident: Some("den"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A camera as the system lists it, without opening it.",
+        "",
+        "Private data of the person: [Self::id], [Self::bus] and [Self::usb] may hold a serial number and where the camera is",
+        "plugged in, and [Self::name] may be one the person gave. An app that shares a recording asks first or leaves them",
+        "out.",
+    ], ident: "Camera", generics: [], fields: Named([
+        (ident: Some("id"), default: None, since: None, ty: String, docs: [
+            "The backend\'s id of the camera; the same after a restart and a new plug where the system allows it. May hold the",
+            "camera\'s serial number.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("name"), default: None, since: None, ty: String, docs: [
+            "Its name, as the system shows it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("usb"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 9)), docs: [
+            "The USB device, when it is one and the backend can read it: its ids, its serial when it has one, and the port.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("driver"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 10)), docs: [
+            "The driver serving it, where the backend can read it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("bus"), default: None, since: None, ty: String, docs: [
+            "Where it is attached, as the system names it (`usb-0000:00:14.0-1`); empty when unknown. May tell PCs and",
+            "cameras apart.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 2, type_name: "UsbDevice", signature: [
+        108,
+        64,
+        214,
+        100,
+        127,
+        183,
+        28,
+        63,
+        193,
+        85,
+        67,
+        179,
+        40,
+        182,
+        75,
+        0,
+    ]),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A camera\'s driver.",
+    ], ident: "Driver", generics: [], fields: Named([
+        (ident: Some("name"), default: None, since: None, ty: String, docs: [
+            "Its name (`uvcvideo`).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("version"), default: None, since: None, ty: String, docs: [
+            "Its version; empty when unknown.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "One entry of a control\'s list.",
+    ], ident: "Choice", generics: [], fields: Named([
+        (ident: Some("index"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "Its number in the driver\'s list.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("name"), default: None, since: None, ty: String, docs: [
+            "Its name, as the driver gives it.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Which colours a picture\'s numbers mean, as the driver says it; what the driver leaves open stays open.",
+        "",
+        "A driver that states only [Self::space] means the usual matrix, range and transfer of that space.",
+    ], ident: "Colour", generics: [], fields: Named([
+        (ident: Some("space"), default: None, since: None, ty: OutOfLine(type_idx: 13), docs: [
+            "The primaries, and the usual of the rest.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("matrix"), default: None, since: None, ty: OutOfLine(type_idx: 14), docs: [
+            "How Y, U and V come from red, green and blue.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("range"), default: None, since: None, ty: OutOfLine(type_idx: 15), docs: [
+            "Which values the samples span.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("transfer"), default: None, since: None, ty: OutOfLine(type_idx: 16), docs: [
+            "How light became a number.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "The primaries of a picture\'s colours.",
+    ], ident: "ColourSpace", generics: [], variants: [
+        (docs: [
+            "The driver does not say.",
+        ], ident: "Unstated", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "SMPTE 170M: standard definition, NTSC.",
+        ], ident: "Smpte170M", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "SMPTE 240M.",
+        ], ident: "Smpte240M", fields: Unit, discriminant: 2, since: None),
+        (docs: [
+            "ITU-R BT.709: high definition.",
+        ], ident: "Bt709", fields: Unit, discriminant: 3, since: None),
+        (docs: [
+            "ITU-R BT.470 system M.",
+        ], ident: "Bt470M", fields: Unit, discriminant: 4, since: None),
+        (docs: [
+            "ITU-R BT.470 systems B and G: standard definition, PAL.",
+        ], ident: "Bt470Bg", fields: Unit, discriminant: 5, since: None),
+        (docs: [
+            "JPEG: sRGB\'s primaries, the matrix of BT.601, the full range.",
+        ], ident: "Jpeg", fields: Unit, discriminant: 6, since: None),
+        (docs: [
+            "The primaries of sRGB: most webcams.",
+        ], ident: "Srgb", fields: Unit, discriminant: 7, since: None),
+        (docs: [
+            "opRGB (Adobe RGB).",
+        ], ident: "OpRgb", fields: Unit, discriminant: 8, since: None),
+        (docs: [
+            "ITU-R BT.2020: ultra high definition.",
+        ], ident: "Bt2020", fields: Unit, discriminant: 9, since: None),
+        (docs: [
+            "DCI-P3.",
+        ], ident: "DciP3", fields: Unit, discriminant: 10, since: None),
+        (docs: [
+            "The sensor\'s own, not converted.",
+        ], ident: "Raw", fields: Unit, discriminant: 11, since: None),
+        (docs: [
+            "One the driver names by a number not known here.",
+        ], ident: "Other", fields: Named([
+            (ident: Some("code"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+                "The driver\'s number.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 12, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "How Y, U and V come from red, green and blue.",
+    ], ident: "ColourMatrix", generics: [], variants: [
+        (docs: [
+            "The driver does not say.",
+        ], ident: "Unstated", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "ITU-R BT.601: standard definition, and JPEG.",
+        ], ident: "Bt601", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "ITU-R BT.709: high definition.",
+        ], ident: "Bt709", fields: Unit, discriminant: 2, since: None),
+        (docs: [
+            "ITU-R BT.2020, non-constant luminance.",
+        ], ident: "Bt2020", fields: Unit, discriminant: 3, since: None),
+        (docs: [
+            "ITU-R BT.2020, constant luminance.",
+        ], ident: "Bt2020Constant", fields: Unit, discriminant: 4, since: None),
+        (docs: [
+            "SMPTE 240M.",
+        ], ident: "Smpte240M", fields: Unit, discriminant: 5, since: None),
+        (docs: [
+            "xvYCC over BT.601.",
+        ], ident: "Xv601", fields: Unit, discriminant: 6, since: None),
+        (docs: [
+            "xvYCC over BT.709.",
+        ], ident: "Xv709", fields: Unit, discriminant: 7, since: None),
+        (docs: [
+            "One the driver names by a number not known here.",
+        ], ident: "Other", fields: Named([
+            (ident: Some("code"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+                "The driver\'s number.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 8, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Which values a picture\'s samples span.",
+    ], ident: "ColourRange", generics: [], variants: [
+        (docs: [
+            "The driver does not say.",
+        ], ident: "Unstated", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "Y from 16 to 235, U and V from 16 to 240.",
+        ], ident: "Limited", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "Every sample from 0 to 255.",
+        ], ident: "Full", fields: Unit, discriminant: 2, since: None),
+        (docs: [
+            "One the driver names by a number not known here.",
+        ], ident: "Other", fields: Named([
+            (ident: Some("code"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+                "The driver\'s number.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 3, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "How light became a number.",
+    ], ident: "ColourTransfer", generics: [], variants: [
+        (docs: [
+            "The driver does not say.",
+        ], ident: "Unstated", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "ITU-R BT.709.",
+        ], ident: "Bt709", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "sRGB.",
+        ], ident: "Srgb", fields: Unit, discriminant: 2, since: None),
+        (docs: [
+            "opRGB (Adobe RGB).",
+        ], ident: "OpRgb", fields: Unit, discriminant: 3, since: None),
+        (docs: [
+            "SMPTE 240M.",
+        ], ident: "Smpte240M", fields: Unit, discriminant: 4, since: None),
+        (docs: [
+            "None: the numbers are in proportion to the light.",
+        ], ident: "Linear", fields: Unit, discriminant: 5, since: None),
+        (docs: [
+            "DCI-P3.",
+        ], ident: "DciP3", fields: Unit, discriminant: 6, since: None),
+        (docs: [
+            "SMPTE ST 2084, the perceptual quantiser of high dynamic range.",
+        ], ident: "Pq", fields: Unit, discriminant: 7, since: None),
+        (docs: [
+            "One the driver names by a number not known here.",
+        ], ident: "Other", fields: Named([
+            (ident: Some("code"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+                "The driver\'s number.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 8, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A control as the camera offers it: what it is set to, what it takes and whether it can be set now.",
+    ], ident: "Control", generics: [], fields: Named([
+        (ident: Some("value"), default: None, since: None, ty: OutOfLine(type_idx: 18), docs: [
+            "The control and its setting now.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("range"), default: None, since: None, ty: OutOfLine(type_idx: 19), docs: [
+            "What it can be set to.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("default"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 20)), docs: [
+            "What it is set to when the camera starts; `None` when the driver\'s default lies outside its own range.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("locked"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 21)), docs: [
+            "Why it cannot be set now; `None` when it can.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A control and what it is set to.",
+    ], ident: "ControlValue", generics: [], fields: Named([
+        (ident: Some("id"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "The driver\'s number of the control.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("kind"), default: None, since: None, ty: OutOfLine(type_idx: 22), docs: [
+            "What it sets.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("name"), default: None, since: None, ty: String, docs: [
+            "Its name, as the driver gives it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("setting"), default: None, since: None, ty: OutOfLine(type_idx: 20), docs: [
+            "What it is set to.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "What a control can be set to.",
+    ], ident: "ControlRange", generics: [], variants: [
+        (docs: [
+            "Numbers from `min` to `max`.",
+        ], ident: "Int", fields: Named([
+            (ident: Some("min"), default: None, since: None, ty: NumericAny(Base(I64)), docs: [
+                "The lowest.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("max"), default: None, since: None, ty: NumericAny(Base(I64)), docs: [
+                "The highest.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("step"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
+                "From one to the next.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [
+            "On or off.",
+        ], ident: "Switch", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "One of a list.",
+        ], ident: "Choice", fields: Named([
+            (ident: Some("items"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 11)), docs: [
+                "What there is to choose.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 2, since: None),
+        (docs: [
+            "Times from `min` to `max`.",
+        ], ident: "Time", fields: Named([
+            (ident: Some("min"), default: None, since: None, ty: Instance(type_idx: 3, args: [
+                Type(OutOfLine(type_idx: 23)),
+                Type(OutOfLine(type_idx: 24)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 6)),
+            ]), docs: [
+                "The shortest.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("max"), default: None, since: None, ty: Instance(type_idx: 3, args: [
+                Type(OutOfLine(type_idx: 23)),
+                Type(OutOfLine(type_idx: 24)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 6)),
+            ]), docs: [
+                "The longest.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("step"), default: None, since: None, ty: Instance(type_idx: 3, args: [
+                Type(OutOfLine(type_idx: 23)),
+                Type(OutOfLine(type_idx: 24)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 6)),
+            ]), docs: [
+                "From one to the next.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 3, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "What a control is set to.",
+    ], ident: "ControlSetting", generics: [], variants: [
+        (docs: [
+            "A number in the driver\'s own unit.",
+        ], ident: "Int", fields: Named([
+            (ident: Some("value"), default: None, since: None, ty: NumericAny(Base(I64)), docs: [
+                "The number.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [
+            "On or off.",
+        ], ident: "Switch", fields: Named([
+            (ident: Some("on"), default: None, since: None, ty: Bool, docs: [
+                "Whether it is on.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+        (docs: [
+            "One of a list.",
+        ], ident: "Choice", fields: Named([
+            (ident: Some("index"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+                "Its number in the driver\'s list.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("name"), default: None, since: None, ty: String, docs: [
+                "Its name, as the driver gives it; empty when it gives none.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 2, since: None),
+        (docs: [
+            "A length of time.",
+        ], ident: "Time", fields: Named([
+            (ident: Some("time"), default: None, since: None, ty: Instance(type_idx: 3, args: [
+                Type(OutOfLine(type_idx: 23)),
+                Type(OutOfLine(type_idx: 24)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 6)),
+            ]), docs: [
+                "The time.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 3, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Why a control cannot be set now.",
+    ], ident: "ControlLock", generics: [], variants: [
+        (docs: [
+            "It can only be read.",
+        ], ident: "ReadOnly", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "Another control has it: an exposure while the camera picks it by itself.",
+        ], ident: "Inactive", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "It is fixed while the camera streams.",
+        ], ident: "Streaming", fields: Unit, discriminant: 2, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "What a control sets, for the ones an app treats in a way of its own.",
+    ], ident: "ControlKind", generics: [], variants: [
+        (docs: [
+            "How long each picture collects light, a [ControlSetting::Time].",
+        ], ident: "Exposure", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "Whether the camera picks the exposure by itself.",
+        ], ident: "AutoExposure", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "Whether the camera may lower its frame rate for a longer exposure: on, dim light gives fewer frames.",
+        ], ident: "MaySlowDown", fields: Unit, discriminant: 2, since: None),
+        (docs: [
+            "The gain of the sensor.",
+        ], ident: "Gain", fields: Unit, discriminant: 3, since: None),
+        (docs: [
+            "The distance in focus.",
+        ], ident: "Focus", fields: Unit, discriminant: 4, since: None),
+        (docs: [
+            "Whether the camera focuses by itself.",
+        ], ident: "AutoFocus", fields: Unit, discriminant: 5, since: None),
+        (docs: [
+            "The white balance\'s colour temperature.",
+        ], ident: "WhiteBalance", fields: Unit, discriminant: 6, since: None),
+        (docs: [
+            "Whether the camera balances white by itself.",
+        ], ident: "AutoWhiteBalance", fields: Unit, discriminant: 7, since: None),
+        (docs: [
+            "The mains frequency whose flicker the camera avoids.",
+        ], ident: "PowerLine", fields: Unit, discriminant: 8, since: None),
+        (docs: [
+            "Any other, told apart by its name.",
+        ], ident: "Other", fields: Unit, discriminant: 9, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 1, type_name: "units::Second", signature: [
+        69,
+        174,
+        83,
+        238,
+        109,
+        162,
+        120,
+        76,
+        70,
+        202,
+        150,
+        168,
+        232,
+        22,
+        118,
+        154,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "prefix::Nano", signature: [
+        198,
+        227,
+        117,
+        252,
+        33,
+        226,
+        189,
+        111,
+        141,
+        152,
+        201,
+        210,
+        229,
+        94,
+        127,
+        10,
+    ]),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "How long after the light its frame was stamped: the camera\'s exposure, readout and processing.",
+    ], ident: "Delay", generics: [], fields: Named([
+        (ident: Some("light_to_stamp"), default: None, since: None, ty: Instance(type_idx: 3, args: [
+            Type(OutOfLine(type_idx: 23)),
+            Type(OutOfLine(type_idx: 24)),
+            Type(NumericAny(Base(I64))),
+            Type(OutOfLine(type_idx: 6)),
+        ]), docs: [
+            "From the light to the driver\'s time of the frame that shows it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("error"), default: None, since: None, ty: Instance(type_idx: 3, args: [
+            Type(OutOfLine(type_idx: 23)),
+            Type(OutOfLine(type_idx: 24)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 6)),
+        ]), docs: [
+            "How far off that may be, to either side.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("row"), default: None, since: None, ty: Option(some_ty: Instance(type_idx: 26, args: [
+            Type(OutOfLine(type_idx: 4)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 6)),
+        ])), docs: [
+            "The row of the picture it was measured at, from the top, 0 first: most cameras read a picture row by row.",
+            "`None` when it stands for the whole height.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("method"), default: None, since: None, ty: OutOfLine(type_idx: 27), docs: [
+            "How it was measured.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("exposure"), default: None, since: None, ty: Option(some_ty: Instance(type_idx: 3, args: [
+            Type(OutOfLine(type_idx: 23)),
+            Type(OutOfLine(type_idx: 24)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 6)),
+        ])), docs: [
+            "The exposure it was measured at; `None` when unknown.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("taken"), default: None, since: None, ty: Instance(type_idx: 3, args: [
+            Type(OutOfLine(type_idx: 23)),
+            Type(OutOfLine(type_idx: 24)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 6)),
+        ]), docs: [
+            "When it was measured: nanoseconds since the Unix epoch.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 1, type_name: "Index", signature: [
+        221,
+        170,
+        25,
+        41,
+        124,
+        100,
+        50,
+        122,
+        48,
+        9,
+        30,
+        190,
+        61,
+        210,
+        104,
+        51,
+    ]),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "How a camera\'s delay was measured.",
+    ], ident: "DelayMethod", generics: [], variants: [
+        (docs: [
+            "A lamp blinked by a signal whose times are known.",
+        ], ident: "Flash", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "A screen that blinked: its own delay is in the result.",
+        ], ident: "Screen", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "A person gave it.",
+        ], ident: "Given", fields: Unit, discriminant: 2, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Something that happened to a stream, in order with its frames.",
+    ], ident: "Event", generics: [], variants: [
+        (docs: [
+            "The camera started.",
+        ], ident: "Started", fields: Named([
+            (ident: Some("at"), default: None, since: None, ty: Instance(type_idx: 3, args: [
+                Type(OutOfLine(type_idx: 23)),
+                Type(OutOfLine(type_idx: 24)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 6)),
+            ]), docs: [
+                "The monotonic time just before it was told to start.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [
+            "The driver counted frames that never came: lost on the bus or in the driver, before the frame `at`.",
+        ], ident: "Lost", fields: Named([
+            (ident: Some("at"), default: None, since: None, ty: Instance(type_idx: 26, args: [
+                Type(OutOfLine(type_idx: 29)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 6)),
+            ]), docs: [
+                "The number of the first frame after the gap.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("frames"), default: None, since: None, ty: Option(some_ty: Instance(type_idx: 3, args: [
+                Type(OutOfLine(type_idx: 29)),
+                Type(OutOfLine(type_idx: 5)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 6)),
+            ])), docs: [
+                "Frames lost; `None` when the driver\'s numbers do not tell (a jump back, or one too far to be true).",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+        (docs: [
+            "The program could not keep up: frames that came found no room and were dropped.",
+        ], ident: "Dropped", fields: Named([
+            (ident: Some("at"), default: None, since: None, ty: Instance(type_idx: 26, args: [
+                Type(OutOfLine(type_idx: 29)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 6)),
+            ]), docs: [
+                "The number of the first frame dropped.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("frames"), default: None, since: None, ty: Instance(type_idx: 3, args: [
+                Type(OutOfLine(type_idx: 29)),
+                Type(OutOfLine(type_idx: 5)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 6)),
+            ]), docs: [
+                "Frames dropped.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 2, since: None),
+        (docs: [
+            "A frame longer than [FRAME_MAX], or than the buffer it came in, was refused.",
+        ], ident: "Refused", fields: Named([
+            (ident: Some("at"), default: None, since: None, ty: Instance(type_idx: 26, args: [
+                Type(OutOfLine(type_idx: 29)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 6)),
+            ]), docs: [
+                "Its number.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("bytes"), default: None, since: None, ty: Instance(type_idx: 3, args: [
+                Type(OutOfLine(type_idx: 30)),
+                Type(OutOfLine(type_idx: 5)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 6)),
+            ]), docs: [
+                "Its length, as the driver told it.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 3, since: None),
+        (docs: [
+            "A control was set, by this program, another one or the camera itself.",
+        ], ident: "ControlChanged", fields: Named([
+            (ident: Some("value"), default: None, since: None, ty: OutOfLine(type_idx: 18), docs: [
+                "The control and its setting now.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 4, since: None),
+        (docs: [
+            "Frames come at another rate than before: slower or faster than the format\'s interval, or as it says again.",
+        ], ident: "RateChanged", fields: Named([
+            (ident: Some("asked"), default: None, since: None, ty: OutOfLine(type_idx: 7), docs: [
+                "The format\'s interval.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("measured"), default: None, since: None, ty: OutOfLine(type_idx: 7), docs: [
+                "The interval measured, over the last frames.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("dark"), default: None, since: None, ty: Bool, docs: [
+                "Whether dim light explains it: the camera may lengthen its exposure over the interval, and does.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 5, since: None),
+        (docs: [
+            "No frame came for a while, the stream still running.",
+        ], ident: "Stalled", fields: Named([
+            (ident: Some("waited"), default: None, since: None, ty: Instance(type_idx: 3, args: [
+                Type(OutOfLine(type_idx: 23)),
+                Type(OutOfLine(type_idx: 24)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 6)),
+            ]), docs: [
+                "How long nothing came.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 6, since: None),
+        (docs: [
+            "Events the host had no room for, and dropped.",
+        ], ident: "EventsLost", fields: Named([
+            (ident: Some("count"), default: None, since: None, ty: Instance(type_idx: 3, args: [
+                Type(OutOfLine(type_idx: 31)),
+                Type(OutOfLine(type_idx: 5)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 6)),
+            ]), docs: [
+                "How many.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 7, since: None),
+        (docs: [
+            "The stream stopped; nothing follows.",
+        ], ident: "Stopped", fields: Named([
+            (ident: Some("cause"), default: None, since: None, ty: OutOfLine(type_idx: 32), docs: [
+                "Why.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 8, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 1, type_name: "units::Frame", signature: [
+        36,
+        224,
+        83,
+        24,
+        40,
+        63,
+        181,
+        160,
+        116,
+        15,
+        246,
+        226,
+        5,
+        195,
+        133,
+        115,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "units::Byte", signature: [
+        60,
+        253,
+        22,
+        8,
+        79,
+        242,
+        180,
+        95,
+        53,
+        166,
+        124,
+        229,
+        95,
+        60,
+        215,
+        79,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "units::Item", signature: [
+        171,
+        78,
+        165,
+        230,
+        55,
+        63,
+        58,
+        231,
+        95,
+        11,
+        200,
+        167,
+        241,
+        250,
+        125,
+        110,
+    ]),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Why a stream stopped.",
+    ], ident: "StopCause", generics: [], variants: [
+        (docs: [
+            "The caller stopped it.",
+        ], ident: "Caller", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "The camera went away: unplugged, or its driver removed.",
+        ], ident: "Unplugged", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "The camera changed its size or pixels.",
+        ], ident: "FormatChanged", fields: Unit, discriminant: 2, since: None),
+        (docs: [
+            "A call of the backend failed.",
+        ], ident: "Failed", fields: Named([
+            (ident: Some("call"), default: None, since: None, ty: String, docs: [
+                "The call.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("code"), default: None, since: None, ty: NumericAny(Base(I32)), docs: [
+                "The system\'s code; 0 for an answer that cannot be.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 3, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The format a camera\'s frames come in, as its driver set it.",
+    ], ident: "Format", generics: [], fields: Named([
+        (ident: Some("pixels"), default: None, since: None, ty: OutOfLine(type_idx: 2), docs: [
+            "How the pixels are coded.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("width"), default: None, since: None, ty: Instance(type_idx: 3, args: [
+            Type(OutOfLine(type_idx: 4)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 6)),
+        ]), docs: [
+            "Pixels a row.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("height"), default: None, since: None, ty: Instance(type_idx: 3, args: [
+            Type(OutOfLine(type_idx: 4)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 6)),
+        ]), docs: [
+            "Rows.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("interval"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 7)), docs: [
+            "The time from frame to frame the driver promises; `None` where it tells none. A camera may lengthen it in dim",
+            "light ([crate::Event::RateChanged]).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("stride"), default: None, since: None, ty: Option(some_ty: Instance(type_idx: 3, args: [
+            Type(OutOfLine(type_idx: 30)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 6)),
+        ])), docs: [
+            "Bytes from one row to the next, of a raw format; `None` for a coded one.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("colour"), default: None, since: None, ty: OutOfLine(type_idx: 12), docs: [
+            "What the numbers mean as colours.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "What is known to be wrong with a frame; every flag is kept with it.",
+    ], ident: "FrameFlags", generics: [], fields: Named([
+        (ident: Some("damaged"), default: None, since: None, ty: Bool, docs: [
+            "The driver marked the frame as damaged.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("cut"), default: None, since: None, ty: Bool, docs: [
+            "The frame ends early: a JPEG without its end, a raw picture with rows missing.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("time_refused"), default: None, since: None, ty: Bool, docs: [
+            "The driver\'s time was refused, as it lay after the arrival, long before it, or not after the frame before:",
+            "[FrameMark::driver_time] is `None` for that reason.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "What is known of one frame: all but its bytes.",
+    ], ident: "FrameMark", generics: [], fields: Named([
+        (ident: Some("number"), default: None, since: None, ty: Instance(type_idx: 26, args: [
+            Type(OutOfLine(type_idx: 29)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 6)),
+        ]), docs: [
+            "The driver\'s number of the frame, going on where the driver\'s own count starts again. A step of more than 1 is a",
+            "gap.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("driver_time"), default: None, since: None, ty: Option(some_ty: Instance(type_idx: 3, args: [
+            Type(OutOfLine(type_idx: 23)),
+            Type(OutOfLine(type_idx: 24)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 6)),
+        ])), docs: [
+            "The driver\'s time of the frame on [StreamInfo::clock]; `None` when it gave none or one that cannot be",
+            "([FrameFlags::time_refused]).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("arrival"), default: None, since: None, ty: Instance(type_idx: 3, args: [
+            Type(OutOfLine(type_idx: 23)),
+            Type(OutOfLine(type_idx: 24)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 6)),
+        ]), docs: [
+            "The PC\'s monotonic time when the program had the frame.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("bytes"), default: None, since: None, ty: Instance(type_idx: 3, args: [
+            Type(OutOfLine(type_idx: 30)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 6)),
+        ]), docs: [
+            "Its length.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("flags"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [
+            "What is wrong with it.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A program with a camera open.",
+    ], ident: "Holder", generics: [], fields: Named([
+        (ident: Some("process"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "Its process.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("name"), default: None, since: None, ty: String, docs: [
+            "Its name; empty when unknown.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The intervals from `min` to `max` a camera takes at one size; one interval has them equal.",
+    ], ident: "IntervalRange", generics: [], fields: Named([
+        (ident: Some("min"), default: None, since: None, ty: OutOfLine(type_idx: 7), docs: [
+            "The shortest: the highest rate.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("max"), default: None, since: None, ty: OutOfLine(type_idx: 7), docs: [
+            "The longest.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A camera as listed, with what can be told about using it without opening it.",
+    ], ident: "Listed", generics: [], fields: Named([
+        (ident: Some("camera"), default: None, since: None, ty: OutOfLine(type_idx: 8), docs: [
+            "The camera.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("access"), default: None, since: None, ty: OutOfLine(type_idx: 0), docs: [
+            "Whether this user may open it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("holders"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 36)), docs: [
+            "The programs seen with it open. One of another user is not seen everywhere, so an empty list promises nothing.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "One size of one pixel format a camera offers, with its rates.",
+    ], ident: "Offer", generics: [], fields: Named([
+        (ident: Some("pixels"), default: None, since: None, ty: OutOfLine(type_idx: 2), docs: [
+            "How the pixels are coded.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("name"), default: None, since: None, ty: String, docs: [
+            "The format\'s name, as the driver gives it (`Motion-JPEG`).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("compressed"), default: None, since: None, ty: Bool, docs: [
+            "Whether the pixels are compressed.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("width"), default: None, since: None, ty: OutOfLine(type_idx: 40), docs: [
+            "Pixels a row.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("height"), default: None, since: None, ty: OutOfLine(type_idx: 40), docs: [
+            "Rows.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("intervals"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 37)), docs: [
+            "The times from frame to frame at this size; empty where the driver tells none.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The lengths a picture\'s side can have: `min`, then every `step` up to `max`. One length has `min` equal to `max`.",
+    ], ident: "Side", generics: [], fields: Named([
+        (ident: Some("min"), default: None, since: None, ty: Instance(type_idx: 3, args: [
+            Type(OutOfLine(type_idx: 4)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 6)),
+        ]), docs: [
+            "The shortest.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("max"), default: None, since: None, ty: Instance(type_idx: 3, args: [
+            Type(OutOfLine(type_idx: 4)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 6)),
+        ]), docs: [
+            "The longest.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("step"), default: None, since: None, ty: Instance(type_idx: 3, args: [
+            Type(OutOfLine(type_idx: 4)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 6)),
+        ]), docs: [
+            "From one length to the next; 1 or more.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "What a camera offers: asking for it opens the camera, without starting it.",
+    ], ident: "Probe", generics: [], fields: Named([
+        (ident: Some("camera"), default: None, since: None, ty: OutOfLine(type_idx: 8), docs: [
+            "The camera.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("backend"), default: None, since: None, ty: String, docs: [
+            "The backend.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("offers"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 39)), docs: [
+            "Every size of every pixel format.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("controls"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 17)), docs: [
+            "Its controls.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("left_out"), default: None, since: None, ty: Vec(String), docs: [
+            "What the driver answered that is left out, each with why: a size of 0, a list past its limit.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Why a camera backend refused a call.",
+    ], ident: "Refusal", generics: [], variants: [
+        (docs: [
+            "No camera has the id.",
+        ], ident: "NoSuchCamera", fields: Named([
+            (ident: Some("id"), default: None, since: None, ty: String, docs: [
+                "The id asked.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [
+            "The camera went away: unplugged, or its driver removed.",
+        ], ident: "Gone", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "Another program uses the camera.",
+        ], ident: "Busy", fields: Named([
+            (ident: Some("holders"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 36)), docs: [
+                "The programs seen with it open; empty when none could be seen.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 2, since: None),
+        (docs: [
+            "The system denies this program the camera: a privacy setting, or the permissions of the device file on Linux.",
+        ], ident: "Denied", fields: Unit, discriminant: 3, since: None),
+        (docs: [
+            "The camera does not take the format as asked.",
+        ], ident: "FormatRefused", fields: Named([
+            (ident: Some("asked"), default: None, since: None, ty: OutOfLine(type_idx: 1), docs: [
+                "The format asked.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("nearest"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 33)), docs: [
+                "What the driver would set in its place; `None` where it says nothing.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("offers"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 39)), docs: [
+                "What the camera offers.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 4, since: None),
+        (docs: [
+            "The bus has no room for the camera\'s frames beside what else it carries: another port, a smaller size or a lower",
+            "rate may help.",
+        ], ident: "NoBandwidth", fields: Unit, discriminant: 5, since: None),
+        (docs: [
+            "The device is there and is no camera this backend can read.",
+        ], ident: "NotACamera", fields: Named([
+            (ident: Some("why"), default: None, since: None, ty: String, docs: [
+                "What it lacks.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 6, since: None),
+        (docs: [
+            "The camera has no such control, or the control does not take the setting.",
+        ], ident: "ControlRefused", fields: Named([
+            (ident: Some("id"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+                "The driver\'s number of the control.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("why"), default: None, since: None, ty: String, docs: [
+                "What does not fit.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 7, since: None),
+        (docs: [
+            "The call does not fit the stream\'s state (start after stop, a read after the end).",
+        ], ident: "WrongState", fields: Named([
+            (ident: Some("what"), default: None, since: None, ty: String, docs: [
+                "What does not fit.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 8, since: None),
+        (docs: [
+            "The backend cannot do this here.",
+        ], ident: "Unsupported", fields: Named([
+            (ident: Some("what"), default: None, since: None, ty: String, docs: [
+                "What.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 9, since: None),
+        (docs: [
+            "The driver answered something that cannot be: a buffer it was not given, a length past the buffer.",
+        ], ident: "BadReply", fields: Named([
+            (ident: Some("call"), default: None, since: None, ty: String, docs: [
+                "The call.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("what"), default: None, since: None, ty: String, docs: [
+                "What is wrong with the answer.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 10, since: None),
+        (docs: [
+            "A call of the backend failed in a way none of the above names.",
+        ], ident: "Failed", fields: Named([
+            (ident: Some("call"), default: None, since: None, ty: String, docs: [
+                "The call.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("code"), default: None, since: None, ty: NumericAny(Base(I32)), docs: [
+                "The system\'s code.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("text"), default: None, since: None, ty: String, docs: [
+                "The system\'s text for it.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 11, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Where a recording came from: the camera, the stream as opened, and its controls when it started.",
+        "",
+        "Holds private data of the person, as [Camera] says.",
+    ], ident: "Source", generics: [], fields: Named([
+        (ident: Some("camera"), default: None, since: None, ty: OutOfLine(type_idx: 8), docs: [
+            "The camera.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("stream"), default: None, since: None, ty: OutOfLine(type_idx: 44), docs: [
+            "The stream: the format the driver set, its buffers and its clock.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("controls"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 18)), docs: [
+            "Every control and its setting at the start; a later change is an [Event::ControlChanged](crate::Event).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("stored"), default: None, since: None, ty: OutOfLine(type_idx: 45), docs: [
+            "Whether the frames are stored as the camera sent them.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("delays"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 25)), docs: [
+            "The camera\'s delays known when the recording started, one for each place of the picture measured.",
+            "",
+            "One measured later is an edit of the project, which can be undone, never a rewrite of this list: that part is the",
+            "app\'s.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("note"), default: None, since: None, ty: String, docs: [
+            "What the person noted.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A stream as opened: the format the driver set, and what its frames\' times mean.",
+        "",
+        "A stream has one format from its first frame to its last. A camera that changes its size or pixels ends the stream",
+        "([StopCause::FormatChanged]); going on is another stream, and another run of a recording.",
+    ], ident: "StreamInfo", generics: [], fields: Named([
+        (ident: Some("camera"), default: None, since: None, ty: String, docs: [
+            "The camera\'s id: private data, as [crate::Camera::id].",
+        ], slot: None, series_opaque: false),
+        (ident: Some("backend"), default: None, since: None, ty: String, docs: [
+            "The backend.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("format"), default: None, since: None, ty: OutOfLine(type_idx: 33), docs: [
+            "The format, as the driver set it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("buffers"), default: None, since: None, ty: Instance(type_idx: 3, args: [
+            Type(OutOfLine(type_idx: 31)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 6)),
+        ]), docs: [
+            "Buffers the driver fills in turn: how many frames the program may fall behind before the driver loses one.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("clock"), default: None, since: None, ty: OutOfLine(type_idx: 46), docs: [
+            "The clock of [FrameMark::driver_time].",
+        ], slot: None, series_opaque: false),
+        (ident: Some("point"), default: None, since: None, ty: OutOfLine(type_idx: 47), docs: [
+            "Which moment of a frame its driver\'s time is.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "How a recording\'s frames are stored.",
+    ], ident: "Stored", generics: [], variants: [
+        (docs: [
+            "Byte for byte as the camera sent them.",
+        ], ident: "AsSent", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "Encoded by the program that recorded: a raw format, too big to store as it is.",
+        ], ident: "Encoded", fields: Named([
+            (ident: Some("codec"), default: None, since: None, ty: String, docs: [
+                "The codec by FFmpeg\'s name (`mjpeg`).",
+            ], slot: None, series_opaque: false),
+            (ident: Some("quality"), default: None, since: None, ty: Option(some_ty: Instance(type_idx: 3, args: [
+                Type(OutOfLine(type_idx: 31)),
+                Type(OutOfLine(type_idx: 5)),
+                Type(NumericAny(Base(U8))),
+                Type(OutOfLine(type_idx: 6)),
+            ])), docs: [
+                "The encoder\'s quality, 1 to 100, where it has one.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "The clock a driver stamps its frames by.",
+    ], ident: "StampClock", generics: [], variants: [
+        (docs: [
+            "The PC\'s monotonic clock, the one of [FrameMark::arrival].",
+        ], ident: "Monotonic", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "The driver does not say, so its times are not taken.",
+        ], ident: "Unstated", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "The driver stamps no frames; there is the arrival alone.",
+        ], ident: "Arrival", fields: Unit, discriminant: 2, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Which moment of a frame a driver\'s time is. The light was seen earlier in either case, by the camera\'s delay.",
+    ], ident: "StampPoint", generics: [], variants: [
+        (docs: [
+            "Its first bytes came. Drivers call this the start of the exposure, which it is not.",
+        ], ident: "FrameStart", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "Its last bytes came.",
+        ], ident: "FrameEnd", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "The driver does not say.",
+        ], ident: "Unstated", fields: Unit, discriminant: 2, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+], traits: [], ext_crates: [
+    (crate_id: "eventfull_camera_in", version: (major: 0, minor: 133, patch: 0, pre: None, build: None)),
+    (crate_id: "exact_units", version: (major: 0, minor: 3, patch: 1, pre: None, build: None)),
+    (crate_id: "ww_usb_id", version: (major: 0, minor: 1, patch: 0, pre: None, build: None)),
+], root_omitted: None, wire: Some((line: 1, revision: 0)), ext_wire: Some([
+    Some((line: 1, revision: 0)),
+    None,
+    Some((line: 1, revision: 0)),
+]), settings: None, moved_types: None, detail: None, short_name: None, bus: None)

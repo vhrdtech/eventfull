@@ -305,6 +305,7 @@ impl Writers<'_> {
 enum Kind {
     Put,
     Cut,
+    KeptStretch,
     Item,
     /// An entry its actor can undo
     Edit,
@@ -317,6 +318,7 @@ impl Kind {
         match self {
             Self::Put => matches!(call, CallOwned::Put(_)),
             Self::Cut => matches!(call, CallOwned::Cut(_)),
+            Self::KeptStretch => matches!(call, CallOwned::KeptStretch(_)),
             Self::Item => matches!(call, CallOwned::PutItem(_) | CallOwned::PutItems(_)) || !call.item_edits().is_empty(),
             Self::Edit => same_actor && !matches!(call, CallOwned::Undo(_) | CallOwned::Redo(_)),
             Self::Undo => same_actor && matches!(call, CallOwned::Undo(_)),
@@ -368,6 +370,9 @@ impl Names<'_> {
             CallOwned::Put(p) => p.over.iter_mut().try_for_each(|f| self.fact(f, Kind::Put)),
             CallOwned::Withdraw(w) => self.fact(&mut w.put, Kind::Put),
             CallOwned::Keep(k) => self.fact(&mut k.of, Kind::Cut),
+            CallOwned::HoldKept(h) => self.fact(&mut h.of, Kind::KeptStretch),
+            // the rule was set, or an undo or a redo set it
+            CallOwned::Dropped(d) => self.fact(&mut d.rule, Kind::Any),
             CallOwned::PutItem(i) => self.item(i),
             CallOwned::PutItems(p) => p.items.iter_mut().try_for_each(|i| self.item(&mut i.item)),
             CallOwned::EditItems(e) => self.item_edits(&mut e.edits),

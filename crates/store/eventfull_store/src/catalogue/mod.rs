@@ -63,7 +63,8 @@ pub enum TrackShape {
 }
 
 impl TrackShape {
-    /// How a track defined as `kind` is stored; None for bytes, a kind this build does not know, more channels than a
+    /// How a track defined as `kind` is stored; None for bytes, a bank of
+    /// digital signals, a kind this build does not know, more channels than a
     /// [u16] counts or more fixed axes than a [u8].
     pub fn of(kind: &TrackKindOwned) -> Option<Self> {
         Some(match kind {
@@ -73,8 +74,8 @@ impl TrackShape {
                 channels: u16::try_from(s.channels.0).ok()?,
             },
             TrackKindOwned::Series(s) => Self::Series { channels: u16::try_from(s.channels.0).ok()? },
-            // bytes, or a kind this reader doesn't know: no lane can draw it
-            TrackKindOwned::Bytes | TrackKindOwned::Unknown(_) => return None,
+            // bytes, a bank of digital signals or a kind this reader doesn't know: no lane can draw it
+            TrackKindOwned::Bytes | TrackKindOwned::Levels(_) | TrackKindOwned::Unknown(_) => return None,
         })
     }
 }

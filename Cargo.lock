@@ -1800,10 +1800,10 @@ dependencies = [
  "alsa",
  "eventfull_audio_in",
  "eventfull_pulse",
+ "eventfull_sysfs",
  "exact_units",
  "rustix 1.1.6",
  "tempfile",
- "ww_usb_id",
  "zbus",
  "zruntime",
 ]
@@ -1937,6 +1937,7 @@ dependencies = [
  "eventfull_module_trial",
  "eventfull_module_trial_api",
  "eventfull_packets",
+ "eventfull_packets_ffmpeg",
  "eventfull_picture",
  "eventfull_player",
  "eventfull_program_testkit",
@@ -1946,6 +1947,8 @@ dependencies = [
  "eventfull_sample_decoders",
  "eventfull_samples",
  "eventfull_selfperf",
+ "eventfull_signal",
+ "eventfull_signal_store",
  "eventfull_sound",
  "eventfull_spectrogram",
  "eventfull_store",
@@ -2011,6 +2014,176 @@ dependencies = [
  "ww_api",
  "ww_tape",
  "ww_version",
+]
+
+[[package]]
+name = "eventfull_call_api"
+version = "0.133.0"
+dependencies = [
+ "eventfull_call_api",
+ "eventfull_module_api",
+ "eventfull_table_api",
+ "eventfull_time",
+ "exact_units",
+ "shrink_wrap",
+ "wire_weaver",
+ "ww_api",
+ "ww_version",
+]
+
+[[package]]
+name = "eventfull_call_client"
+version = "0.133.0"
+dependencies = [
+ "eventfull_call_api",
+ "eventfull_module_api",
+ "eventfull_module_client",
+ "eventfull_module_host",
+ "wire_weaver",
+ "wire_weaver_client",
+]
+
+[[package]]
+name = "eventfull_call_host"
+version = "0.133.0"
+dependencies = [
+ "eventfull_call_api",
+ "eventfull_call_client",
+ "eventfull_module_api",
+ "eventfull_module_host",
+ "eventfull_table_api",
+ "eventfull_time",
+ "exact_units",
+ "futures-lite",
+ "shrink_wrap",
+ "wire_weaver",
+ "ww_version",
+]
+
+[[package]]
+name = "eventfull_call_module"
+version = "0.133.0"
+dependencies = [
+ "eventfull_call_api",
+ "eventfull_module_api",
+ "eventfull_module_kit",
+ "eventfull_table_api",
+ "eventfull_time",
+ "futures-lite",
+ "shrink_wrap",
+ "wire_weaver",
+]
+
+[[package]]
+name = "eventfull_call_program"
+version = "0.133.0"
+dependencies = [
+ "eventfull_call_api",
+ "eventfull_call_module",
+ "eventfull_module",
+ "eventfull_module_api",
+ "wire_weaver",
+ "wire_weaver_server",
+ "ww_client_server",
+]
+
+[[package]]
+name = "eventfull_call_testkit"
+version = "0.133.0"
+dependencies = [
+ "eventfull_call_api",
+ "eventfull_call_client",
+ "eventfull_call_module",
+ "eventfull_module_api",
+ "eventfull_module_host",
+ "eventfull_program_testkit",
+ "futures-lite",
+ "wire_weaver",
+]
+
+[[package]]
+name = "eventfull_call_trial"
+version = "0.133.0"
+dependencies = [
+ "eventfull_call_api",
+ "eventfull_call_client",
+ "eventfull_call_host",
+ "eventfull_call_module",
+ "eventfull_call_program",
+ "eventfull_call_testkit",
+ "eventfull_module",
+ "eventfull_module_api",
+ "eventfull_module_client",
+ "eventfull_module_host",
+ "eventfull_module_trial",
+ "eventfull_program_testkit",
+ "eventfull_time",
+ "exact_units",
+ "futures-lite",
+ "shrink_wrap",
+ "tokio",
+ "wire_weaver",
+ "wire_weaver_client",
+ "wire_weaver_server",
+ "ww_api",
+ "ww_client_server",
+]
+
+[[package]]
+name = "eventfull_camera_check"
+version = "0.133.0"
+dependencies = [
+ "eventfull_camera_in",
+ "exact_units",
+]
+
+[[package]]
+name = "eventfull_camera_check_args"
+version = "0.133.0"
+dependencies = [
+ "clap",
+ "eventfull_camera_in",
+]
+
+[[package]]
+name = "eventfull_camera_check_cli"
+version = "0.133.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "eventfull_camera_check",
+ "eventfull_camera_check_args",
+ "eventfull_camera_in",
+ "eventfull_camera_v4l2",
+ "vc_build",
+ "vc_complete",
+ "vc_ui",
+]
+
+[[package]]
+name = "eventfull_camera_in"
+version = "0.133.0"
+dependencies = [
+ "eventfull_camera_in",
+ "eventfull_image",
+ "exact_units",
+ "shrink_wrap",
+ "ww_api",
+ "ww_usb_id",
+ "ww_version",
+]
+
+[[package]]
+name = "eventfull_camera_v4l2"
+version = "0.133.0"
+dependencies = [
+ "eventfull_camera_in",
+ "eventfull_camera_v4l2",
+ "eventfull_sysfs",
+ "eventfull_v4l2_sys",
+ "exact_units",
+ "rustix 1.1.6",
+ "tempfile",
 ]
 
 [[package]]
@@ -2266,6 +2439,16 @@ name = "eventfull_evolution"
 version = "0.133.0"
 dependencies = [
  "wire_weaver_evolution",
+]
+
+[[package]]
+name = "eventfull_example_call"
+version = "0.133.0"
+dependencies = [
+ "eventfull_call_module",
+ "eventfull_call_program",
+ "eventfull_call_testkit",
+ "exact_units",
 ]
 
 [[package]]
@@ -2663,6 +2846,7 @@ name = "eventfull_ffmpeg"
 version = "0.133.0"
 dependencies = [
  "eventfull_ffmpeg",
+ "eventfull_packets",
  "eventfull_picture",
  "eventfull_sound",
  "eventfull_testalloc",
@@ -2749,6 +2933,7 @@ dependencies = [
  "eventfull_filter",
  "eventfull_gpu",
  "eventfull_headless",
+ "eventfull_orientation",
  "eventfull_picture",
  "eventfull_player",
  "eventfull_sample_decoders",
@@ -3038,15 +3223,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_orientation"
+version = "0.133.0"
+dependencies = [
+ "eventfull_core",
+ "eventfull_module_api",
+ "eventfull_orientation",
+ "libm",
+ "proptest",
+ "shrink_wrap",
+ "ww_api",
+ "ww_tape",
+ "ww_version",
+]
+
+[[package]]
 name = "eventfull_packets"
 version = "0.133.0"
 dependencies = [
  "eventfull_core",
- "eventfull_ffmpeg",
  "eventfull_packets",
  "eventfull_picture",
  "eventfull_remote_store",
- "eventfull_sound",
  "eventfull_store",
  "eventfull_time",
  "exact_units",
@@ -3054,6 +3252,23 @@ dependencies = [
  "tempfile",
  "ww_tape",
  "ww_tape_fs",
+ "ww_version",
+]
+
+[[package]]
+name = "eventfull_packets_ffmpeg"
+version = "0.133.0"
+dependencies = [
+ "eventfull_core",
+ "eventfull_ffmpeg",
+ "eventfull_packets",
+ "eventfull_picture",
+ "eventfull_sound",
+ "eventfull_store",
+ "eventfull_time",
+ "exact_units",
+ "tempfile",
+ "ww_tape",
  "ww_version",
 ]
 
@@ -3227,7 +3442,7 @@ version = "0.133.0"
 dependencies = [
  "eventfull_core",
  "eventfull_ffmpeg",
- "eventfull_packets",
+ "eventfull_packets_ffmpeg",
  "eventfull_picture",
  "eventfull_player",
  "eventfull_remote_store",
@@ -3582,6 +3797,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_signal"
+version = "0.133.0"
+dependencies = [
+ "eventfull_time",
+ "exact_units",
+]
+
+[[package]]
+name = "eventfull_signal_store"
+version = "0.133.0"
+dependencies = [
+ "eventfull_core",
+ "eventfull_remote_store",
+ "eventfull_signal",
+ "eventfull_signal_testkit",
+ "eventfull_store",
+ "eventfull_time",
+ "exact_units",
+ "shrink_wrap",
+ "tempfile",
+ "ww_tape",
+ "ww_version",
+]
+
+[[package]]
+name = "eventfull_signal_testkit"
+version = "0.133.0"
+dependencies = [
+ "eventfull_signal",
+ "eventfull_time",
+ "exact_units",
+]
+
+[[package]]
 name = "eventfull_sound"
 version = "0.133.0"
 dependencies = [
@@ -3718,6 +3967,15 @@ dependencies = [
  "rubato",
  "symphonia",
  "tempfile",
+]
+
+[[package]]
+name = "eventfull_sysfs"
+version = "0.133.0"
+dependencies = [
+ "exact_units",
+ "tempfile",
+ "ww_usb_id",
 ]
 
 [[package]]
@@ -3922,6 +4180,7 @@ dependencies = [
  "eventfull_datagen",
  "eventfull_headless",
  "eventfull_look",
+ "eventfull_orientation",
  "eventfull_picture",
  "eventfull_remote_store",
  "eventfull_sample_decoders",
@@ -3951,6 +4210,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_v4l2_sys"
+version = "0.133.0"
+dependencies = [
+ "rustix 1.1.6",
+]
+
+[[package]]
 name = "eventfull_view"
 version = "0.133.0"
 dependencies = [
@@ -3962,6 +4228,7 @@ dependencies = [
  "eventfull_histogram",
  "eventfull_look",
  "eventfull_matches",
+ "eventfull_orientation",
  "eventfull_picture",
  "eventfull_rate",
  "eventfull_samples",
@@ -4002,8 +4269,8 @@ dependencies = [
 
 [[package]]
 name = "example_capture"
-version = "0.36.0"
-source = "git+https://github.com/vhrdtech/ww_tape#cf991f941e0de9bdf13dd946569e1078279f746c"
+version = "0.37.0"
+source = "git+https://github.com/vhrdtech/ww_tape#59cb8f9e37ebacea62dfecbc23cd8842fbe8271e"
 dependencies = [
  "libm",
  "shrink_wrap",
@@ -4015,8 +4282,8 @@ dependencies = [
 
 [[package]]
 name = "example_drive"
-version = "0.36.0"
-source = "git+https://github.com/vhrdtech/ww_tape#cf991f941e0de9bdf13dd946569e1078279f746c"
+version = "0.37.0"
+source = "git+https://github.com/vhrdtech/ww_tape#59cb8f9e37ebacea62dfecbc23cd8842fbe8271e"
 dependencies = [
  "exact_units",
  "example_capture",
@@ -4030,8 +4297,8 @@ dependencies = [
 
 [[package]]
 name = "example_rf"
-version = "0.36.0"
-source = "git+https://github.com/vhrdtech/ww_tape#cf991f941e0de9bdf13dd946569e1078279f746c"
+version = "0.37.0"
+source = "git+https://github.com/vhrdtech/ww_tape#59cb8f9e37ebacea62dfecbc23cd8842fbe8271e"
 dependencies = [
  "exact_units",
  "example_capture",
@@ -9293,8 +9560,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape"
-version = "0.36.0"
-source = "git+https://github.com/vhrdtech/ww_tape#cf991f941e0de9bdf13dd946569e1078279f746c"
+version = "0.37.0"
+source = "git+https://github.com/vhrdtech/ww_tape#59cb8f9e37ebacea62dfecbc23cd8842fbe8271e"
 dependencies = [
  "blake3",
  "exact_units",
@@ -9310,8 +9577,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape_bench"
-version = "0.36.0"
-source = "git+https://github.com/vhrdtech/ww_tape#cf991f941e0de9bdf13dd946569e1078279f746c"
+version = "0.37.0"
+source = "git+https://github.com/vhrdtech/ww_tape#59cb8f9e37ebacea62dfecbc23cd8842fbe8271e"
 dependencies = [
  "anyhow",
  "clap",
@@ -9324,8 +9591,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape_bench_report"
-version = "0.36.0"
-source = "git+https://github.com/vhrdtech/ww_tape#cf991f941e0de9bdf13dd946569e1078279f746c"
+version = "0.37.0"
+source = "git+https://github.com/vhrdtech/ww_tape#59cb8f9e37ebacea62dfecbc23cd8842fbe8271e"
 dependencies = [
  "anyhow",
  "serde",
@@ -9334,8 +9601,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape_codecs"
-version = "0.36.0"
-source = "git+https://github.com/vhrdtech/ww_tape#cf991f941e0de9bdf13dd946569e1078279f746c"
+version = "0.37.0"
+source = "git+https://github.com/vhrdtech/ww_tape#59cb8f9e37ebacea62dfecbc23cd8842fbe8271e"
 dependencies = [
  "crc",
  "lz4_flex",
@@ -9343,8 +9610,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape_fs"
-version = "0.36.0"
-source = "git+https://github.com/vhrdtech/ww_tape#cf991f941e0de9bdf13dd946569e1078279f746c"
+version = "0.37.0"
+source = "git+https://github.com/vhrdtech/ww_tape#59cb8f9e37ebacea62dfecbc23cd8842fbe8271e"
 dependencies = [
  "libc",
  "rustix 1.1.6",
@@ -9357,8 +9624,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape_mux"
-version = "0.36.0"
-source = "git+https://github.com/vhrdtech/ww_tape#cf991f941e0de9bdf13dd946569e1078279f746c"
+version = "0.37.0"
+source = "git+https://github.com/vhrdtech/ww_tape#59cb8f9e37ebacea62dfecbc23cd8842fbe8271e"
 dependencies = [
  "exact_units",
  "shrink_wrap",
@@ -9369,8 +9636,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape_remote"
-version = "0.36.0"
-source = "git+https://github.com/vhrdtech/ww_tape#cf991f941e0de9bdf13dd946569e1078279f746c"
+version = "0.37.0"
+source = "git+https://github.com/vhrdtech/ww_tape#59cb8f9e37ebacea62dfecbc23cd8842fbe8271e"
 dependencies = [
  "blake3",
  "exact_units",
@@ -9380,8 +9647,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape_summary"
-version = "0.36.0"
-source = "git+https://github.com/vhrdtech/ww_tape#cf991f941e0de9bdf13dd946569e1078279f746c"
+version = "0.37.0"
+source = "git+https://github.com/vhrdtech/ww_tape#59cb8f9e37ebacea62dfecbc23cd8842fbe8271e"
 dependencies = [
  "exact_units",
  "ww_tape",

@@ -10,6 +10,9 @@ use crate::MESSAGE_MAX;
 #[cfg(feature = "std")]
 use crate::{PermissionKindOwned, ShapeOwned};
 
+/// The contract that [Runs::Call](crate::Runs::Call) calls: `CONTRACT.id` of `eventfull_call_api`, which lies above this crate.
+pub const CALL_CONTRACT: &str = "eventfull_call_api";
+
 /// How a host treats the modules of one contract. Each contract crate has one as a constant; it never crosses the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
