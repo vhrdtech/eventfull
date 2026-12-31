@@ -118,6 +118,7 @@ mod store;
 mod store_files;
 mod straighten;
 mod summary_sizes;
+mod swapped;
 mod taken_marks;
 mod threads;
 mod through;

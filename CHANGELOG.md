@@ -80,6 +80,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- Opening, following or measuring a project while another process compacts it always ends, and reads the compacted project whole (CORE-281).
+- A store that follows a project skips no block after a failed read, as on an unplugged drive (CORE-281).
 - A clip without a colour has its track's, not the accent, so it looks selected only when it is (TL-163).
 
 ## [0.133.0] - 2026-12-31

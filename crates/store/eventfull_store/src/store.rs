@@ -2167,6 +2167,19 @@ impl Inner {
         live.track(track).map_or(Located::NoSuchTrack, Located::Live)
     }
 
+    /// Let go of the files kept open whose place another file took, with the chunks read of a stream file: the places
+    /// that the refresh `found` are in the new ones.
+    fn let_replaced_go(&self, found: &Refreshed) {
+        let Some(path) = self.project.path() else { return };
+        if found.replaced {
+            self.files.forget(path);
+        }
+        for (run, track) in &found.streams_replaced {
+            self.files.forget(&crate::layout::stream_file(&crate::layout::files_dir(path), *run, *track));
+            self.cache.forget_run(*run);
+        }
+    }
+
     /// Take what a refresh of the follower found: a run being written shows as last read, one closed is read from
     /// the file; subscriptions are raised and waits on followed runs looked at again. Whether anything changed.
     fn take_followed(&self, mut found: Refreshed) -> bool {
@@ -2207,6 +2220,7 @@ impl Inner {
             Some((*run, crate::clock_graph::Session::of(compacts, of)))
         });
         let closed: Vec<_> = closed.collect();
+        self.let_replaced_go(&found);
         if found.replaced {
             let old = std::mem::replace(&mut *self.lock_runs(), seen.into_iter().collect());
             self.lock_readers().clear();
