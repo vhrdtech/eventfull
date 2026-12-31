@@ -8,7 +8,7 @@ use eventfull_export_api::{
     BlockOwned, CONTRACT, ExportErrorOwned, ExportModule, FILES_MAX, FormatInfoOwned, FormatsOwned, JobId, LOSSES_MAX, LossKind, LossOwned,
     NextOwned, Place, RequestOwned, STEP_BYTES_MAX, ShapeKind, StepOwned, TrackOwned, VerdictOwned, sentence,
 };
-use eventfull_module_api::{NeedsOwned, PermissionKindOwned, ShapeOwned};
+use eventfull_module_api::{EntryOwned, NeedsOwned, PermissionKindOwned, ShapeOwned};
 use eventfull_module_kit::{About, Describes, JOBS_MAX, Jobs, Level};
 use wire_weaver::CallContext;
 use wire_weaver::call::{CallError, Error};
@@ -107,6 +107,12 @@ impl Module {
     /// The module with what it needs from the PC.
     pub fn needs(mut self, needs: NeedsOwned) -> Self {
         self.about = self.about.needs(needs);
+        self
+    }
+
+    /// The module with `entry` in the menus of the app. Its id must be unique in the module.
+    pub fn entry(mut self, entry: EntryOwned) -> Self {
+        self.about = self.about.entry(entry);
         self
     }
 

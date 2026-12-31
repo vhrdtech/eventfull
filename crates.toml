@@ -77,6 +77,9 @@ eventfull_feed_api = { layer = "model", no_std = true, wasm = true, desc = "The 
 eventfull_look = { layer = "model", no_std = true, wasm = true, desc = "How items of a type are shown, as data: the line in a lane, the details, the class, the severity and the fields, without code of the module that made them", deps = [
     "eventfull_module_api",
 ] }
+eventfull_matches = { layer = "model", no_std = true, wasm = true, desc = "Which items or stretches of a track match a filter: judged in pieces in any order, shared snapshots, verdict, count and next match of any range", deps = [
+    "eventfull_time",
+] }
 eventfull_module_api = { layer = "model", no_std = true, wasm = true, desc = "What a module of eventfull says about itself: its shape, the contracts it serves, its settings groups and needs, checked before use", deps = [
 ] }
 eventfull_picture = { layer = "model", no_std = true, wasm = true, desc = "Pictures for eventfull: pixel formats, YUV colour, checked planes and a video's frame index", deps = [
@@ -178,6 +181,7 @@ eventfull_filter = { layer = "store", deterministic = true, desc = "The filter p
     "eventfull_core",
     "eventfull_field",
     "eventfull_follow",
+    "eventfull_matches",
     "eventfull_store",
     "eventfull_time",
 ] }
@@ -268,6 +272,7 @@ eventfull_view = { layer = "view", desc = "The view model of eventfull without e
     "eventfull_core",
     "eventfull_field",
     "eventfull_look",
+    "eventfull_matches",
     "eventfull_picture",
     "eventfull_show_api",
     "eventfull_spread",
@@ -457,6 +462,7 @@ eventfull_pipeline_host = { layer = "modules", wasm = true, desc = "The app's si
     "eventfull_feed",
     "eventfull_feed_api",
     "eventfull_look",
+    "eventfull_module_api",
     "eventfull_module_host",
     "eventfull_pipeline",
     "eventfull_pipeline_api",
@@ -648,6 +654,7 @@ eventfull_sample_decoders = { layer = "fixtures", desc = "Decoders of eventfull_
 eventfull_samples = { layer = "fixtures", desc = "Seeded sample runs of eventfull written to a store in a scratch folder, for the gallery, tests and benches", deps = [
     "eventfull_core",
     "eventfull_datagen",
+    "eventfull_matches",
     "eventfull_spectrogram",
     "eventfull_store",
     "eventfull_time",
@@ -814,6 +821,7 @@ eventfull_gallery = { layer = "apps", desc = "The gallery's frame: eventfull's U
     "eventfull_core",
     "eventfull_datagen",
     "eventfull_ffmpeg",
+    "eventfull_filter",
     "eventfull_gpu",
     "eventfull_picture",
     "eventfull_player",

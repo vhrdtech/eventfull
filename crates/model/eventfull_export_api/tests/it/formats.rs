@@ -47,6 +47,7 @@ fn shape(about: Vec<u8>, wire: WireVersion, group: &str) -> Vec<u8> {
             initial: vec![2],
         }],
         needs: NeedsOwned::default(),
+        entries: vec![],
     };
     shape.to_ww_bytes_owned().expect("encodes")
 }

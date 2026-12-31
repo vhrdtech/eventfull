@@ -21,8 +21,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eventfull_module::Described;
-use eventfull_module_api::{GrantedOwned, Module, REPORT_MAX, ReportOwned, Shape, ShapeOwned, misleads};
-use eventfull_module_host::{GroupModel, Layer, LayerText, ShownReport, Source, client_config};
+use eventfull_module_api::{
+    ARGUMENTS_MAX, GrantedOwned, HELP_MAX, LABEL_MAX, MENU_ENTRIES_MAX, Module, REPORT_MAX, ReportOwned, RunsOwned, Shape, ShapeOwned,
+    misleads,
+};
+use eventfull_module_host::{GroupModel, Layer, LayerText, ShownReport, Source, client_config, menu_entries};
 use eventfull_module_trial_api::{CONTRACT, TRIAL_FULL_GID, TRIAL_WIRE_VERSION, Taken, Trialled};
 use exact_units::{Millis, Ppm};
 use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
@@ -92,18 +95,21 @@ pub struct Settings {
     pub models: usize,
     /// The merges that gave settings, two for each model.
     pub merged: usize,
+    /// The menu entries, those that are off included.
+    pub entries: usize,
     /// The times merged settings were written, three for each merge: anew, over a text and over a table of the person.
     pub written: usize,
     /// The edits done. One past the end of the shape is not done.
     pub edits: usize,
 }
 
-/// Reads `input` as a shape file, then the model of each settings group, merges settings over it and writes them back, anew and over
-/// what the person has.
+/// Reads `input` as a shape file with its menu entries, then the model of each settings group, merges settings over it and writes them
+/// back, anew and over what the person has.
 ///
 /// # Panics
 ///
-/// The two readers of a shape differ, or an error has no text: what the fuzz target looks for.
+/// The two readers of a shape differ, a menu entry is not fit to be shown, or an error has no text: what the fuzz target looks
+/// for.
 pub fn settings(input: &[u8]) -> Settings {
     let (bytes, edits) = shape_bytes(input);
     let mut seen = Settings { edits, ..Settings::default() };
@@ -113,6 +119,7 @@ pub fn settings(input: &[u8]) -> Settings {
     }
     seen.shape = true;
     let shape = ShapeOwned::from_ww_bytes_owned(&bytes).expect("a shape the host reads is one for the app too");
+    seen.entries = entries(&shape);
     let layer = Layer { source: Source::Use, text: LayerText::Json(SETTINGS) };
     let table = SETTINGS_TOML.parse::<DocumentMut>().expect("the settings are TOML");
     for group in &shape.groups {
@@ -135,6 +142,31 @@ pub fn settings(input: &[u8]) -> Settings {
         }
     }
     seen
+}
+
+/// The number of menu entries of `shape`.
+///
+/// # Panics
+///
+/// One is not fit to be shown.
+fn entries(shape: &ShapeOwned) -> usize {
+    assert!(shape.entries.len() <= MENU_ENTRIES_MAX, "{} menu entries", shape.entries.len());
+    for shown in menu_entries(shape) {
+        let entry = shown.entry;
+        for (text, max) in [(&entry.label, LABEL_MAX), (&entry.help, HELP_MAX)] {
+            assert!(!text.trim().is_empty(), "{entry:?} has an empty text");
+            assert!(text.len() <= max, "{entry:?} has a text that is too long");
+            assert!(!text.contains(misleads), "{entry:?} misleads");
+        }
+        if let RunsOwned::Host { arguments, .. } = &entry.runs {
+            assert!(arguments.len() <= ARGUMENTS_MAX, "{entry:?} has long arguments");
+        }
+        match shown.off {
+            Some(why) => assert!(!why.to_string().is_empty(), "{why:?} says nothing"),
+            None => assert!(!shown.places.is_empty(), "{entry:?} is nowhere"),
+        }
+    }
+    shape.entries.len()
 }
 
 /// Writes `value` anew, over [SETTINGS] and over `table`. How many of the three worked.

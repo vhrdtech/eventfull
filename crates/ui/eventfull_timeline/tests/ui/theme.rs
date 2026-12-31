@@ -26,15 +26,18 @@ fn text_inks_reach_4_5_to_1_on_bg_and_surface() {
     }
 }
 
-/// What is picked or on stands on a neutral ground; the accent is its thin edge alone, 3 to 1 on that ground (TL-321).
+/// What is picked stands on a neutral ground with the accent as its thin edge, 3 to 1 on that ground (TL-321). A control
+/// that is on is turned round: a neutral ground, and an ink that reads on it.
 #[test]
 fn what_is_picked_stands_on_a_neutral_ground() {
     for theme in [Theme::LIGHT, Theme::DARK] {
         let (c, look) = (theme.colors, theme.segment_look());
-        for (name, wash) in [("wash", c.wash), ("a control's wash", look.wash)] {
+        for (name, wash) in [("wash", c.wash), ("the ground of what is on", look.on)] {
             assert!(wash.r() == wash.g() && wash.g() == wash.b() && wash.a() > 0, "{:?}: {name} is {wash:?}", theme.mode);
         }
-        assert_eq!(look.accent, c.accent, "its underline keeps the accent");
+        let (ink_on, on) = (contrast(look.ink_on, look.on), contrast(look.on, look.well));
+        assert!(ink_on >= 4.5, "{:?}: the ink of what is on is {ink_on:.2}:1", theme.mode);
+        assert!(on >= 3.0, "{:?}: what is on against its control is {on:.2}:1", theme.mode);
         for (name, ground) in [("raised", c.raised), ("surface", c.surface), ("bg", c.bg)] {
             let under = ground.blend(c.wash);
             let (edge, ink) = (contrast(c.accent, under), contrast(c.ink, under));

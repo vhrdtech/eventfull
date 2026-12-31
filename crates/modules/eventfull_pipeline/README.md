@@ -5,6 +5,7 @@ that takes items or samples and puts out others. It never sees a block, a thread
 
 - `Pipeline`: `info` says what goes in and comes out, `plan` and `start` read the settings, then `events`, `samples`, `gap`
   and `finish` do the work.
+- `Source`: a pipeline without inputs, whose items come from outside. The app opens what it needs and hands over the bytes.
 - `Tracks`: the tracks that go in, with their clocks and rates.
 - `Outputs`: where the work puts its items and samples.
 - `items!`: makes types of the author's crate items of a track, with their definitions.

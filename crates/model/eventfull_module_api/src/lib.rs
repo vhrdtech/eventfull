@@ -3,8 +3,9 @@
 //! A module is a separate program that serves one or more contracts: an export format, a decoder, a machine. Finding,
 //! trusting, starting and ending one is the same for every kind, and needs only what is here:
 //!
-//! - A [Shape] names the module, the contracts it [serves](Served), its [groups of settings](SettingsGroup) and its
-//!   [needs](Needs). It is read from the file beside the program ([SHAPE_FILE_SUFFIX]), before anything is started.
+//! - A [Shape] names the module, the contracts it [serves](Served), its [groups of settings](SettingsGroup), its
+//!   [needs](Needs) and the [menu entries](Entry) it offers. It is read from the file beside the program
+//!   ([SHAPE_FILE_SUFFIX]), before anything is started.
 //! - [Shape::read] takes bytes nobody vouches for. It gives a shape only when every length, count, id and text is
 //!   within the limits of this crate, else a [ShapeError] that names what is wrong.
 //! - [ModuleApi] is mounted in the API root of every contract. A started module must give the same shape again.
@@ -23,6 +24,7 @@
 //!     serves: vec![],
 //!     groups: vec![],
 //!     needs: NeedsOwned::default(),
+//!     entries: vec![],
 //! };
 //! let bytes = shape.to_ww_bytes_owned().unwrap();
 //! // no contract served: nothing an app could use it for
@@ -31,7 +33,9 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 
 mod check;
+mod check_entry;
 mod contract;
+mod entry;
 mod error;
 mod limits;
 mod needs;
@@ -44,10 +48,14 @@ use ww_api::prelude::*;
 pub use check::one_line;
 pub use check::{is_id, is_own_group, misleads};
 pub use contract::{Contract, SafeStop, Unfit};
+pub use entry::{Column, Effect, Element, Entry, Fits, ItemType, Place, Runs};
+#[cfg(feature = "std")]
+pub use entry::{ColumnOwned, EntryOwned, FitsOwned, ItemTypeOwned, PlaceOwned, RunsOwned};
 pub use error::{Part, ShapeError};
 pub use limits::{
-    ABOUT_MAX, GROUPS_MAX, ID_MAX, INITIAL_MAX, LABEL_MAX, LICENCE_MAX, MESSAGE_MAX, MODEL_MAX, PERMISSIONS_MAX, REASON_MAX, REPORT_MAX,
-    SERVES_MAX, SHAPE_MAX, VERSION_MAX,
+    ABOUT_MAX, ARGUMENTS_MAX, ENTRY_COLUMNS_MAX, FIT_TYPES_MAX, FITS_MAX, GROUPS_MAX, HELP_MAX, ID_MAX, INITIAL_MAX, LABEL_MAX,
+    LICENCE_MAX, MENU_ENTRIES_MAX, MESSAGE_MAX, MODEL_MAX, NAME_MAX, PERMISSIONS_MAX, PLACES_MAX, REASON_MAX, REPORT_MAX, SERVES_MAX,
+    SHAPE_MAX, VERSION_MAX,
 };
 #[cfg(feature = "local")]
 pub use local::{Module, ModuleDyn};

@@ -25,6 +25,7 @@ use eventfull_store::{
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, Tick, TickSpan};
 use eventfull_view::decode::{Decoders, LayerDecoders};
 use eventfull_view::events::{BinCache, CountScale, EventLaneInput, EventLayer, FlagTable, GroupGlyph};
+use eventfull_view::filter::{MatchEnds, NoMatch};
 use eventfull_view::icons::{IconTrack, LaneForm};
 use eventfull_view::jump::{Neighbours, Step, StepClock};
 use eventfull_view::packets::{PacketLaneInput, RowRule};
@@ -37,6 +38,7 @@ use eventfull_view::{
 };
 
 use self::away::{AwayLane, RemoteLane, Remotes, Waits};
+use self::filters::FilterAsk;
 use super::applies::LaneKind;
 use super::clips::ClipAsk;
 use super::convert::{self, ConvertAsk, Converted};
@@ -53,12 +55,14 @@ use crate::lane::layout::{
 };
 use crate::lane::reads::{Edge, LaneError, Readers, Runs};
 use crate::lane::routes::Routes;
+use crate::lane::shade::Filtered;
 use crate::lane::{is_pending, is_range_waiting};
 use crate::wake::Waker;
 use logweaver_marks::MarkId;
 use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
 
 pub(crate) mod away;
+pub(crate) mod filters;
 
 /// What one list may spend building bins from the store over all its lanes, in items walked (TL-94), and what each
 /// lane whose bins are built on the pool before the list may (TL-181).
@@ -141,6 +145,8 @@ pub(crate) struct Request {
     pub instead: Vec<(LaneTrack, RunId)>,
     /// The span of the view's clock a lane is computed over alone, by track (TL-363).
     pub computed: Vec<(LaneTrack, TickSpan)>,
+    /// The filters of the lanes asked for, and of the one whose jumps are (TL-387), by track.
+    pub filters: Vec<FilterAsk>,
 }
 
 /// The idle stretches a view folds, compared by identity: the view replaces them when they change
@@ -218,6 +224,7 @@ impl Request {
         self.moved_px = other.moved_px;
         self.instead.clone_from(&other.instead);
         self.computed.clone_from(&other.computed);
+        self.filters.clone_from(&other.filters);
     }
 }
 
@@ -293,6 +300,8 @@ pub(crate) struct DrawList {
     pub tape: Option<(Tape, f64)>,
     /// The lanes that are not whole, their bytes on another PC (TL-378); empty over files of this PC.
     pub away: BTreeMap<LaneTrack, AwayLane>,
+    /// What the filter of each lane that has one says of it (TL-387).
+    pub filters: BTreeMap<LaneTrack, Filtered>,
     /// The worst answer a read of the list got from another PC; None while every byte it asked for was here.
     pub missed: Option<Missed>,
 }
@@ -330,6 +339,8 @@ pub(crate) struct Jump {
     pub ask: JumpAsk,
     /// The ticks they go to, or why the track did not read.
     pub ends: Result<Neighbours, String>,
+    /// The matches of the lane's filter on both sides, or why it has none (TL-387); None without a filter.
+    pub matches: Option<Result<MatchEnds, NoMatch>>,
 }
 
 /// A lane group's clock without a map to the view's, and the window its lanes were laid out over (TL-23).
@@ -374,6 +385,7 @@ impl DrawList {
             unrecorded_scratch: (Vec::new(), Vec::new()),
             tape: None,
             away: BTreeMap::new(),
+            filters: BTreeMap::new(),
             missed: None,
         }
     }
@@ -707,6 +719,7 @@ impl ListLayout {
         let started = Instant::now();
         if !self.stale && !list.pending && !list.easing && self.only_hover_moved(r) {
             self.read_hovered(store, r, list);
+            self.filter_again(store, r, list);
             list.took = started.elapsed();
             return true;
         }
@@ -767,12 +780,13 @@ impl ListLayout {
         true
     }
 
-    /// Whether `r` asks for what was laid out last but for the items under the pointer, or beside it where none is. It
-    /// leaves the request laid out last asking for those of `r`.
+    /// Whether `r` asks for what was laid out last but for the items under the pointer, or beside it where none is, and
+    /// for the lanes' filters. It leaves the request laid out last asking for those of `r`.
     fn only_hover_moved(&mut self, r: &Request) -> bool {
         let Some(laid) = &mut self.laid else { return false };
         laid.hover.clone_from(&r.hover);
         laid.empty = r.empty;
+        laid.filters.clone_from(&r.filters);
         laid == r
     }
 
@@ -1046,6 +1060,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     unrecorded((readers, tracks, &list.statuses), (r, axis, found), routes, (&mut list.unrecorded, scratch));
     let at = HoverAxis::of(r, tracks, (axis, own), (&list.clocks, routes)).map(HoverAt::Pointer);
     hover(store, (readers, tracks), (r, r.hover_digits()), (r.hover.as_ref(), at), &mut list.hovered);
+    filters::filter(store, readers, (r, tracks, axis), (own, routes, bins), list);
     list.jump = jump(store, (readers, tracks), (r, &list.clocks), routes, r.jump);
     list.empty = jump(store, (readers, tracks), (r, &list.clocks), routes, r.empty);
     list.snapped = r.snap.map(|ask| (ask, snap(store, (readers, tracks), &r.clock, ask)));
@@ -1216,19 +1231,21 @@ fn jump(
 ) -> Option<Jump> {
     let ask = ask?;
     let facts = tracks.stored(ask.track)?;
-    let ends = step(store, (readers, tracks), (r, own), routes, (facts, ask.from));
-    Some(Jump { ask, ends })
+    let step = step_of(store, (readers, tracks), (r, own), routes, (facts, ask.from));
+    let matches = filters::matches(store, (readers, tracks), r, ask.track, &step);
+    let ends = step.and_then(|step| readers.neighbours(store, facts, &step).map_err(|e| said(&e)));
+    Some(Jump { ask, ends, matches })
 }
 
-/// Where a step from `from` of the view's clock goes on the lane of `facts`, through its clock's map to the view's, or
+/// A step from `from` of the view's clock on the lane of `facts`, through its clock's map to the view's, or
 /// by its group's window of `own` where it has none (TL-297).
-fn step(
+fn step_of<'a>(
     store: &Store,
     (readers, tracks): (&mut Readers, &Tracks),
-    (r, own): (&Request, &[OwnClock]),
+    (r, own): (&'a Request, &'a [OwnClock]),
     routes: &mut Routes,
     (facts, from): (&TrackFacts, Tick),
-) -> Result<Neighbours, String> {
+) -> Result<Step<'a>, String> {
     let described = readers.described(store, facts.run).map_err(|e| said(&e))?;
     let lane = described
         .clocks
@@ -1247,13 +1264,12 @@ fn step(
         }
     };
     let s_per_px = r.window.span().get() / r.along_px;
-    let step = Step {
+    Ok(Step {
         from,
         view_ticks_per_px: s_per_px * ticks_per_second(&r.clock)?,
         lane_ticks_per_px: s_per_px * ticks_per_second(lane)?,
         clock,
-    };
-    readers.neighbours(store, facts, &step).map_err(|e| said(&e))
+    })
 }
 
 /// `e` for a person: of bytes on another PC only that they are on their way, or that it is not reached.

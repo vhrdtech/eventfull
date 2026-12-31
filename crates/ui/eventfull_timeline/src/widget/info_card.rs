@@ -200,6 +200,7 @@ fn lane(painter: &Painter, theme: &Theme, of: &Of<'_>, r: Rect, body: &LaneBody)
                 layer: layer(of),
                 focus: None,
                 highlight: None,
+                filter: None,
                 kept: of.kept,
             };
             crate::surface::paint_texts(painter, theme, &surface);

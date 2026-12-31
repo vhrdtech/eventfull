@@ -85,6 +85,7 @@ impl Painting {
                 layer: Layer::default(),
                 focus: None,
                 highlight: None,
+                filter: None,
                 kept: &eventfull_timeline::kept::Kept::default(),
             };
             std::hint::black_box(self.instances.borrow_mut().fill(theme, &surface, 1.0));
@@ -93,7 +94,7 @@ impl Painting {
                     events::paint_texts(p, (rect, o), theme, lane, None);
                 }
                 Body::Series(lane) => series::paint_over(p, rect, o, theme, lane),
-                Body::Packets(lane) => eventfull_timeline::packets::paint_texts(p, (rect, o), theme, (lane, None)),
+                Body::Packets(lane) => eventfull_timeline::packets::paint_texts(p, (rect, o), theme, (lane, None, None)),
                 Body::Icons(lane) => eventfull_timeline::icons::paint(p, (rect, o), theme, lane, Layer::default()),
                 Body::Pictures(lane) => eventfull_timeline::pictures::paint_marks(p, (rect, o), theme, lane),
                 Body::Heatmap(lane) => {

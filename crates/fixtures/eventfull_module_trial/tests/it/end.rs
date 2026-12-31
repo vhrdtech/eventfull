@@ -236,7 +236,7 @@ async fn a_call_the_caller_gives_up_leaves_the_module_running() {
 #[tokio::test]
 async fn a_child_left_running_is_gone_after_the_end() {
     let bench = Bench::new(HOSTILE, None, &shape());
-    let Started { client, running, open } = bench.start().await.expect("it starts");
+    let Started { client, running, open, .. } = bench.start().await.expect("it starts");
     let child = child(&client, &running, &open).await;
     assert!(child.is_none_or(is_there));
     drop(client);
@@ -248,7 +248,7 @@ async fn a_child_left_running_is_gone_after_the_end() {
 #[tokio::test]
 async fn a_child_that_holds_standard_error_open_does_not_hold_up_the_end() {
     let bench = Bench::new(HOSTILE, None, &shape());
-    let Started { client, running, open } = bench.start().await.expect("it starts");
+    let Started { client, running, open, .. } = bench.start().await.expect("it starts");
     if !may_have_child(&open) {
         assert!(!act(&client, "exit-with-child").await, "it stays without its child");
         return;
@@ -267,7 +267,7 @@ async fn a_child_that_holds_standard_error_open_does_not_hold_up_the_end() {
 #[tokio::test]
 async fn a_child_in_a_session_of_its_own_does_not_hold_up_the_end() {
     let bench = Bench::new(HOSTILE, None, &shape());
-    let Started { client, running, open } = bench.start().await.expect("it starts");
+    let Started { client, running, open, .. } = bench.start().await.expect("it starts");
     // a child may live on only where the host says so
     assert_eq!(act(&client, "child-setsid").await, open.contains(&OpenPart::Detached), "{open:?}");
     if !open.contains(&OpenPart::Detached) {
@@ -288,7 +288,7 @@ async fn a_child_in_a_session_of_its_own_does_not_hold_up_the_end() {
 #[tokio::test]
 async fn a_dropped_module_is_killed_with_its_child() {
     let bench = Bench::new(HOSTILE, None, &shape());
-    let Started { client, running, open } = bench.start().await.expect("it starts");
+    let Started { client, running, open, .. } = bench.start().await.expect("it starts");
     assert!(act(&client, "ignore-close").await);
     assert!(act(&client, "pid").await);
     let module = id_after(&running, "module").await;

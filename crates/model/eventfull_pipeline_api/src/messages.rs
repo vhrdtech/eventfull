@@ -4,11 +4,14 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use eventfull_table_api::{SENTENCE_MAX, is_text};
-use ww_tape::{Dimension, ElementDesc, ItemsOwned, TrackDefOwned, TrackId, TrackKindOwned, TrackRepeat, TypeRefOwned};
+use ww_tape::{
+    ClockDefOwned, ClockNum, Dimension, ElementDesc, ItemsOwned, TrackDefOwned, TrackId, TrackKindOwned, TrackRepeat, TypeRefOwned,
+};
 
 use crate::{
-    GivesOwned, InputPortOwned, NOTES_MAX, PipelineErrorOwned, PipelineInfoOwned, PlanOwned, PlannedOwned, RequestOwned, SamplesTakenOwned,
-    StatusOwned, TRACKS_IN_MAX, TRACKS_OUT_MAX, TakesOwned,
+    CLOCKS_MAX, GivesOwned, InputPortOwned, Lost, NOTES_MAX, OPEN_OPTIONS_MAX, OPENED_BYTES_MAX, OpenOptionsOwned, OpenedOwned,
+    OpenedPartOwned, PipelineErrorOwned, PipelineInfoOwned, PlanOwned, PlannedOwned, RequestOwned, SamplesTakenOwned, StatusOwned,
+    TRACKS_IN_MAX, TRACKS_OUT_MAX, TakesOwned,
 };
 
 /// A part of a message, as a [Breach] names it.
@@ -25,6 +28,10 @@ pub enum What {
     Note,
     /// The positions of a status.
     Position,
+    /// The clocks of a source.
+    Clock,
+    /// What the app opens for a source.
+    Opens,
 }
 
 /// What is wrong with a message. It holds no text of the other side.
@@ -58,6 +65,8 @@ impl fmt::Display for What {
             Self::Switch => "switches of the outputs",
             Self::Note => "notes",
             Self::Position => "positions",
+            Self::Clock => "clocks",
+            Self::Opens => "openings",
         })
     }
 }
@@ -179,11 +188,54 @@ impl PlanOwned {
         require(self.tracks.is_sorted_by_key(|track| track.output), Breach::NoPlace(What::Track))?;
         require(is_unique(self.tracks.iter().map(|track| track.def.number)), Breach::Twice(What::Track))?;
         require(is_unique(self.tracks.iter().map(|track| id(&track.def))), Breach::Twice(What::Track))?;
+        self.check_source(info)?;
         for track in &self.tracks {
             track.check(info, request)?;
+            require(info.source.is_none() || self.has_clock(track.def.clock), Breach::NoPlace(What::Clock))?;
         }
         require(self.notes.len() <= NOTES_MAX, Breach::TooMany { what: What::Note, max: NOTES_MAX })?;
         require(self.notes.iter().all(|note| is_text(note, SENTENCE_MAX)), Breach::Text(What::Note))
+    }
+}
+
+impl PlanOwned {
+    /// Whether the source has a clock of this number.
+    pub fn has_clock(&self, number: ClockNum) -> bool {
+        self.clocks.iter().any(|clock| clock.number == number)
+    }
+
+    /// Checks what only a source has: its clocks, and the options of what the app opens for it.
+    fn check_source(&self, info: &PipelineInfoOwned) -> Result<(), Breach> {
+        let opens = info.source.as_ref().map_or(0, |source| source.opens.len());
+        require(info.source.is_some() || self.clocks.is_empty(), Breach::Unfit(What::Clock))?;
+        require(self.clocks.len() <= CLOCKS_MAX, Breach::TooMany { what: What::Clock, max: CLOCKS_MAX })?;
+        require(is_unique(self.clocks.iter().map(|clock| clock.number)), Breach::Twice(What::Clock))?;
+        require(is_unique(self.clocks.iter().map(|clock| clock.key)), Breach::Twice(What::Clock))?;
+        let is_own = |clock: &ClockDefOwned| clock.owner == [0; 32];
+        require(self.clocks.iter().all(is_own), Breach::Unfit(What::Clock))?;
+        let is_named = |clock: &ClockDefOwned| is_text(&clock.label, eventfull_module_api::LABEL_MAX);
+        require(self.clocks.iter().all(is_named), Breach::Text(What::Clock))?;
+        require(self.options.iter().all(|options| usize::from(options.opens) < opens), Breach::NoPlace(What::Opens))?;
+        require(is_unique(self.options.iter().map(|options| options.opens)), Breach::Twice(What::Opens))?;
+        let is_short = |options: &OpenOptionsOwned| options.options.len() <= OPEN_OPTIONS_MAX;
+        require(self.options.iter().all(is_short), Breach::Unfit(What::Opens))
+    }
+}
+
+impl OpenedPartOwned {
+    /// Whether it can be news for the source `info`: of something that the app opens for it, and no more bytes than allowed.
+    ///
+    /// # Errors
+    ///
+    /// What is wrong with it.
+    pub fn check(&self, info: &PipelineInfoOwned) -> Result<(), Breach> {
+        let opens = info.source.as_ref().map_or(0, |source| source.opens.len());
+        require(usize::from(self.opens) < opens, Breach::NoPlace(What::Opens))?;
+        match &self.news {
+            OpenedOwned::Bytes(bytes) => require((1..=OPENED_BYTES_MAX).contains(&bytes.len()), Breach::Unfit(What::Opens)),
+            OpenedOwned::Open | OpenedOwned::Lost { .. } | OpenedOwned::End { .. } => Ok(()),
+            OpenedOwned::Unknown(_) => Err(Breach::Unfit(What::Opens)),
+        }
     }
 }
 
@@ -226,6 +278,7 @@ impl StatusOwned {
             busy: exact_units::Permille::new(0),
             working: None,
             out_of_order: 0,
+            lost: Lost { items: 0, uncounted: 0 },
             error: None,
         }
     }

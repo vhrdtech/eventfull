@@ -387,6 +387,7 @@ fn event_input<'a>(
 fn join(lane: &mut EventLane, from: &EventLane, (row, offset, base): (u16, f64, u64), errors: &mut Vec<super::Mark>) {
     let bins_at = lane.bins.len();
     lane.bins.extend_from_slice(&from.bins);
+    lane.bin_items.extend_from_slice(&from.bin_items);
     let shift = |r: &Range<u64>| r.start + base..r.end + base;
     for (i, m) in from.marks.iter().enumerate() {
         let mut m = m.clone();

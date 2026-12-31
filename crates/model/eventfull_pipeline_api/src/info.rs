@@ -41,6 +41,31 @@ pub struct PipelineInfo<'i> {
     /// Whether the settings decide the inputs and outputs. Those here are then for the settings it starts with, and
     /// `describe` says them for others.
     pub ports_by_settings: bool,
+    /// Set for a live source: it has no inputs, and its items come as they happen, until it is stopped. None for a pipeline
+    /// that works on tracks, and for one that makes tracks of nothing, such as a simulation.
+    pub source: Option<SourceInfo<'i>>,
+}
+
+/// A live source.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, PartialEq))]
+pub struct SourceInfo<'i> {
+    /// What the app opens for it, 0 to [OPENS_MAX](crate::OPENS_MAX). A source without any makes its items itself.
+    pub opens: RefVec<'i, Opens<'i>>,
+}
+
+/// Something that the app opens for a source and hands over as bytes.
+///
+/// What is opened is the value of a setting, so the person picks it and the app shows it at the start. The app reads the
+/// value itself: a source that may see one network card cannot ask for another.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct Opens<'i> {
+    /// The id of the app's opener. The module's shape asks for the permission
+    /// [Opener](eventfull_module_api::PermissionKind::Opener) of the same id.
+    pub opener: &'i str,
+    /// The settings group with the value, one of the pipeline's.
+    pub group: &'i str,
+    /// The field of it with the value: a text, or a list of texts.
+    pub field: &'i str,
 }
 
 /// An input of a pipeline.

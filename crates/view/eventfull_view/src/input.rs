@@ -85,6 +85,8 @@ pub const WIDGET_KEYS: &[WidgetKey] = &[
     ),
     key("lanes.jump_before", "Step to the previous item", LANE_KEYS, Some("OpenBracket")),
     key("lanes.jump_after", "Step to the next item", LANE_KEYS, Some("CloseBracket")),
+    key("nav.previous_match", "Step to the previous match", LANE_KEYS, Some("Alt+OpenBracket")),
+    key("nav.next_match", "Step to the next match", LANE_KEYS, Some("Alt+CloseBracket")),
     key("select.range", "Select a time range", LANE_KEYS, Some("Alt+1")),
     key("select.rect", "Select with a rectangle", LANE_KEYS, Some("Alt+2")),
     key("select.lasso", "Select with a lasso", LANE_KEYS, Some("Alt+3")),

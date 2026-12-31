@@ -395,6 +395,7 @@ impl ModuleLevel for Module {
             }],
             groups: Vec::new(),
             needs: NeedsOwned::default(),
+            entries: vec![],
         })
     }
 

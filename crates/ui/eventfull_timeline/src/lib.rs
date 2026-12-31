@@ -10,6 +10,7 @@ pub mod card;
 pub mod comment_panel;
 pub mod cut;
 pub mod events;
+pub mod filter;
 pub mod frame;
 mod group_card;
 pub mod head;

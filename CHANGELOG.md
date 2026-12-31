@@ -15,6 +15,34 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `eventfull_signal`: digital signals read as level changes with gaps, wires picked, signals joined over clocks (CORE-274).
+- `Timeline::set_filter` dims what does not match in a lane of any kind; the layout stays (TL-387).
+- `eventfull_view::filter`: which items or stretches of a lane match a filter, judged in pieces on a worker (TL-387).
+- `eventfull_matches`: those results without the view, for a judge of its own; no_std (TL-387).
+- `eventfull_filter::Judge` makes such a result of an events track by a field, also live, without writing a run (TL-387).
+- `Timeline::jump_to_match`, `find_match` and `filter_state`: the next match, or why there is none, and the count (TL-387).
+- Alt+`[` and Alt+`]`, `nav.previous_match` and `nav.next_match`, and buttons near a lane's ends step between matches (TL-387).
+- `SmallLane::filter` and `SmallLaneAnswer::filter`: a small lane behind a filter (TL-387).
+- `Shape::entries`: a module names menu entries for lanes, selections, tables and devices in its shape file (MOD-29).
+- `menu_entries` in `eventfull_module_host` lists them, each with its known places or why it is off (MOD-29).
+- `Module::entry` in every author's kit adds a menu entry; the guide to modules explains them (MOD-29).
+- `Source` in `eventfull_pipeline`: a pipeline without inputs, whose items come from outside as they happen (MOD-30).
+- `Openers`, `Opener` and `Job::with_openers`: the app opens what a source names, once the person agreed to its values (MOD-30).
+- `PermissionKind::Opener` and `Grants::openers`: a module asks for what the app opens; off until granted (MOD-30).
+- `GapCause::SourceLost` and `SourceLostUncounted`: what a live source lost, kept in the run as `LeftOutCause` (MOD-30).
+- `Now::utc`, `Linked::with_opens`: a source built into the app gets the time of day and what was opened (MOD-30).
+
+### Changed
+
+- A button that is on is turned round: its ink becomes the ground, in both themes (TL-321).
+- vhrd_egui moved to d517665e: an app pins the same; `SegmentLook` has `on` and `ink_on`, charts draw axes as arrows (TL-321).
+- **Breaking:** `Surface::filter` holds a lane's shading: a painter draws by it, a literal sets it to `None` (TL-387).
+- **Breaking:** `Theme::filter`, `Colors::lane_alpha`, `Icon::ordinals` and `CommandError::NoMatch` are new; literals and matches add them (TL-387).
+- **Breaking:** `packets::paint_texts` takes the lane's shading as a third part, `None` without a filter (TL-387).
+- **Breaking:** `eventfull_filter::Error::Judge` is new; an exhaustive match adds it (TL-387).
+- `ShapeOwned` has the field `entries`: a caller that builds one by hand adds it (MOD-29).
+- `Grants` is no longer `Copy`, as it holds the ids of openers (MOD-30).
+- `Change` of `eventfull_pipeline_host` has `openers`; an app without sources sets `Openers::default()` (MOD-30).
+- `PipelineModule` has the method `opened`, and `PlanOwned` and `StatusOwned` have fields for sources (MOD-30).
 
 ## [0.133.0] - 2026-12-31
 

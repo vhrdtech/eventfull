@@ -42,13 +42,13 @@ const ITEMS: u16 = 1000;
 const WRONG: u16 = 400;
 const WRONG_FIRST: u64 = 384;
 
-fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
     of.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A clock that stands until the test moves it.
 #[derive(Default)]
-struct Hand(Mutex<Time>);
+pub(crate) struct Hand(Mutex<Time>);
 
 #[derive(Default)]
 struct Time {
@@ -90,7 +90,7 @@ impl Drop for Sleep {
 }
 
 /// The clock as a job has it.
-struct Clock(Arc<Hand>);
+pub(crate) struct Clock(pub(crate) Arc<Hand>);
 
 impl Timer for Clock {
     fn now(&self) -> Duration {
@@ -114,13 +114,13 @@ impl Hand {
         due.into_iter().for_each(Waker::wake);
     }
 
-    fn advance(&self, by: Duration) {
+    pub(crate) fn advance(&self, by: Duration) {
         let now = lock(&self.0).now;
         self.set(now + by);
     }
 
     /// Moves to the next time that somebody waits for, once somebody does.
-    async fn pass(&self) {
+    pub(crate) async fn pass(&self) {
         let at = std::future::poll_fn(|cx| {
             let mut time = lock(&self.0);
             let next = time.sleepers.values().map(|(at, _)| *at).filter(|at| *at > time.now).min();
@@ -264,7 +264,7 @@ impl Runs for Noted {
 }
 
 /// Starts the trial module as an app does, and notes the id of each process.
-struct Trials {
+pub(crate) struct Trials {
     list: AllowList,
     file: ModuleFile,
     starter: Starter,
@@ -280,7 +280,12 @@ impl Trials {
     }
 
     /// The same with the module `program`.
-    fn of(program: &str, started: Arc<Mutex<Vec<String>>>) -> Self {
+    pub(crate) fn of(program: &str, started: Arc<Mutex<Vec<String>>>) -> Self {
+        Self::granted(program, started, &[])
+    }
+
+    /// The same where the person lets it ask for `openers`.
+    pub(crate) fn granted(program: &str, started: Arc<Mutex<Vec<String>>>, openers: &[&str]) -> Self {
         let folder = || tempfile::tempdir().expect("a temporary folder");
         let (modules, work) = (folder(), folder());
         let name = Path::new(program).file_name().expect("a program has a name");
@@ -290,7 +295,11 @@ impl Trials {
         assert!(written.success(), "--shape: {written}");
         let file = read_module(&installed).unwrap_or_else(|e| panic!("the shape file: {e}"));
         let mut list = AllowList::default();
-        let grants = Grants { unprotected: true, ..Grants::default() };
+        let grants = Grants {
+            unprotected: true,
+            openers: openers.iter().map(|opener| (*opener).to_owned()).collect(),
+            ..Grants::default()
+        };
         list.allow(PersonsAct::by_the_person(), &file, grants).expect("the person may allow it");
         let starter = Starter {
             relay: Relay { program: PROGRAM.relay.into(), command: "relay".into() },
@@ -525,7 +534,7 @@ fn place(view: &View) -> At {
     }
 }
 
-fn runtime() -> Runtime {
+pub(crate) fn runtime() -> Runtime {
     tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime")
 }
 
