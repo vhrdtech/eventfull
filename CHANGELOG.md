@@ -14,7 +14,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Timeline::set_filter` dims what does not match in a lane of any kind; the layout stays (TL-387).
 - `eventfull_view::filter`: which items or stretches of time of a lane match a filter, judged in pieces on a worker (TL-387).
+- `eventfull_matches`: those results without the view, for a judge of its own; no_std (TL-387).
+- `eventfull_filter::Judge` makes such a result of an events track by a field, also live, without writing a run (TL-387).
+- `Timeline::jump_to_match`, `find_match` and `filter_state`: the next match, or why there is none, and the count (TL-387).
+- Alt+`[` and Alt+`]`, `nav.previous_match` and `nav.next_match`, and buttons near a lane's ends step between matches (TL-387).
+- `SmallLane::filter` and `SmallLaneAnswer::filter`: a small lane behind a filter (TL-387).
 - `ef check` and `Check::damaged_indexes` count a project's damaged indexes; no data is lost there (CORE-207).
 - `Store::compact` writes damaged indexes again and names them in `Compacted::repaired` (CORE-134).
 - `EntriesLost::indexes` and `ChainReader::index_damage` tell which indexes a scan stood in for (CORE-19).
@@ -412,6 +418,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** `Surface::filter` holds a lane's shading: a painter draws by it, a literal sets it to `None` (TL-387).
+- **Breaking:** `Theme::filter`, `Colors::lane_alpha`, `Icon::ordinals` and `CommandError::NoMatch` are new; literals and matches add them (TL-387).
+- **Breaking:** `packets::paint_texts` takes the lane's shading as a third part, `None` without a filter (TL-387).
+- **Breaking:** `eventfull_filter::Error::Judge` is new; an exhaustive match adds it (TL-387).
 - Takes wire_weaver 0.30.0 and ww_tape 5acdd169; files stay as before (CORE-63).
 - **Breaking:** `RunRefused::EndLost`, `EntriesLost::indexes` and `Compacted::repaired` are new; exhaustive matches and literals add them (CORE-19).
 - `Check::verdict` calls a project with a damaged index damaged and repairable, no longer whole (CORE-207).

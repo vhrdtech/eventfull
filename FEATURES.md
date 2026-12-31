@@ -2129,12 +2129,43 @@ checked against the code on 3 Dec 2026.
   - Commands `nav.next_item`, `nav.previous_item`, `nav.next_error`, `nav.previous_error` select the item and show it;
     `view.go_to` moves the cursor. Buttons near a lane's ends and `[` / `]` over a lane step to the track's previous
     or next item, on every lane kind (TL-297); disabled ones say why.
+  - A lane with a filter has a second pair of buttons, Alt+`[` / Alt+`]` and `nav.previous_match`, `nav.next_match`: from
+    match to match, however near the next one is drawn. A host calls `Timeline::jump_to_match` (TL-387).
   - Where: `eventfull_view::command` (IX-12), `eventfull_view/src/jump.rs`, `eventfull_timeline/src/widget/jump.rs`.
   - Tested: `eventfull_view/tests/it/jump.rs`, `eventfull_timeline/tests/ui/jump.rs`.
-  - Open: first / last, a distance toast, jumps from a list or search, jumps by kind, id, length.
-- 📋 **TL-28 highlight-and-dim**
-  - Will dim tracks or parts and highlight events, groups and ranges from search or decoder results; blink on a hit.
-  - Open: only hover dimming exists (TL-92, `Surface::focus`).
+  - Open: first / last, a distance toast, jumps from a list, jumps by kind, id, length.
+- 🚧 **TL-28 highlight-and-dim**
+  - A lane's filter dims what does not match (TL-387); hovering dims what is not pointed at (TL-92, `Surface::focus`).
+  - Open: whole tracks dimmed; a blink on a hit; one search over all lanes.
+- ✅ **TL-387 lane-filter**
+  - A lane takes a result made outside eventfull: what matches is drawn as it is, the rest dimmed. Only the paint
+    changes: height, rows, value scale, merging and grouping stay, and dimmed items are hovered and selected as before.
+  - A result has one of two forms, one per run of the lane (`LaneFilter`). `ItemMatches` names items by run, track and
+    ordinal, for events, spans, states, packets and their icons. `SpanMatches` holds stretches of the run's own clock,
+    for series, a number of each item, heat maps and pictures.
+  - A mark, group, bar or packet row is bright when any item in it matches, read from counts over all of them, never from
+    a sample. Else it is "not judged" when any item is not judged: fainter, with a dashed line along its foot. Else dimmed.
+  - Errors and warnings keep two thirds of their colour, dimmed texts a contrast of 4.5 to 1. The selection's and the
+    highlight's outline and the hovered item stay at full strength; hover dimming (TL-92) lies over the filter's.
+    The shares are `Theme::filter` (`FilterDim`).
+  - `filter_state` counts the matches (`MatchCount`: items, or stretches and the time judged) of what the lane shows:
+    items a newer layer covers are left out, and are no stop of a jump. A count is final once all is judged and the run closed.
+  - A lane that cannot take a result says why and is drawn without it (`FilterRefused`): the wrong form, states without the
+    starts they were judged by, a series drawn over another, clips, a track that does not read.
+  - The builder takes pieces in any order; a snapshot is shared, and taking a newer one costs by the blocks changed.
+    Memory: under 0.03 bytes an item when matches are rare, under 0.17 when half match. Limits: `PIECE_ITEMS_MAX`,
+    `BLOCKS_MAX`, `SPANS_MAX`, `RUNS_MAX`.
+  - Ordinals of sealed items stay over trims, prunes, undo and a resumed run. States, and the open items of a live run, are
+    numbered by tick: a result keeps where they start, and where that moved they count as not judged.
+  - `eventfull_filter::Judge` makes such a result from a `Filter` over any events track with fields, without a run of its
+    own: a bounded step at a time, the window in sight first, following a live track. Items that do not read are counted.
+  - A filter is not saved in the layout: the app keeps its text and judges again.
+  - Where: `eventfull_matches`; `eventfull_view/src/filter/`; `eventfull_timeline/src/filter.rs`, `theme/filter.rs`,
+    `lane/shade.rs`, `widget/filtered.rs`, `widget/list/filters.rs`; `eventfull_gpu/src/events.rs`, `packets.rs`;
+    `eventfull_filter/src/judge.rs`. Small lanes: `SmallLane::filter`. Gallery: Filters on every lane kind.
+  - Tested: `eventfull_matches/tests/it/`, `eventfull_view/tests/it/filter.rs`, `eventfull_timeline/tests/ui/filter.rs`,
+    `eventfull_gpu/tests/it/filter.rs`, `eventfull_filter/tests/it/judge.rs`. Cost: the benchmark `gpu-lanes`.
+  - Open: a judge of series by a condition on their numbers, whole summary nodes at a time.
 - 📋 **TL-29 rollback-slider**
   - A handle will set a virtual capture end that hides later data, with pause, resume and a switch back to real time.
   - Open: the data processing behind it.
@@ -5701,6 +5732,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     `track_of` names a result's track from the store. Each adds its track as it begins, also for an input without
     items, so a producer over the result begins at once. `cause` sorts a producer's error
     into a `Cause` (settings, input, field, unresolved field, fault), so a host answers each refusal alike.
+  - `Judge` finds the same items without a run, to dim the others in the lane itself (TL-387).
   - Where: `eventfull_filter/src/producer.rs`, `settings.rs`, `track.rs`; `eventfull_field/src/field/mod.rs`
     (`Field::read`, `Reading`), `filter.rs` (`passes_reading`); `eventfull_follow/src/input.rs` (`EventsInput`),
     `producer.rs` (`EventsProducer`).
