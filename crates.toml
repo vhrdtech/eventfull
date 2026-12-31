@@ -810,6 +810,18 @@ eventfull_book_shots = { layer = "apps", desc = "The ww_tape book's data figures
     "eventfull_timeline",
     "eventfull_view",
 ] }
+eventfull_camera_check = { layer = "apps", desc = "Checks of a camera input backend over its contract: cameras, formats and controls as text, and a stream's rate, jitter, delay and lost frames measured without keeping a picture", deps = [
+    "eventfull_camera_in",
+] }
+eventfull_camera_check_args = { layer = "apps", desc = "The command line of eventfull-camera-check: backend, camera, the leave to open it, the format asked, a control's setting", deps = [
+    "eventfull_camera_in",
+] }
+eventfull_camera_check_cli = { layer = "apps", desc = "eventfull-camera-check: a camera input backend's cameras, formats and controls, and a stream measured, from the command line", deps = [
+    "eventfull_camera_check",
+    "eventfull_camera_check_args",
+    "eventfull_camera_in",
+    "eventfull_camera_v4l2",
+] }
 eventfull_coverage = { layer = "apps", desc = "The line coverage of an lcov file per workspace crate, as a Markdown table for `just coverage` and CI", deps = [
 ] }
 eventfull_evolution = { layer = "apps", desc = "The wire_weaver evolution check of eventfull's saved data, and the save of its snapshots at a release", deps = [

@@ -143,6 +143,9 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_audio_check_cli`](crates/apps/eventfull_audio_check_cli) | apps | eventfull-audio-check: an audio input backend's endpoints, probes, state and recordings bit for bit, from the command line |
 | [`eventfull_benchmarks`](crates/apps/eventfull_benchmarks) | apps | Benchmarks of event time representations, chunk codecs and lane rendering on generated and real workloads |
 | [`eventfull_book_shots`](crates/apps/eventfull_book_shots) | apps | The ww_tape book's data figures: eventfull views rendered headless from the ww_tape examples' tapes |
+| [`eventfull_camera_check`](crates/apps/eventfull_camera_check) | apps | Checks of a camera input backend over its contract: cameras, formats and controls as text, and a stream's rate, jitter, delay and lost frames measured without keeping a picture |
+| [`eventfull_camera_check_args`](crates/apps/eventfull_camera_check_args) | apps | The command line of eventfull-camera-check: backend, camera, the leave to open it, the format asked, a control's setting |
+| [`eventfull_camera_check_cli`](crates/apps/eventfull_camera_check_cli) | apps | eventfull-camera-check: a camera input backend's cameras, formats and controls, and a stream measured, from the command line |
 | [`eventfull_coverage`](crates/apps/eventfull_coverage) | apps | The line coverage of an lcov file per workspace crate, as a Markdown table for `just coverage` and CI |
 | [`eventfull_evolution`](crates/apps/eventfull_evolution) | apps | The wire_weaver evolution check of eventfull's saved data, and the save of its snapshots at a release |
 | [`eventfull_gallery`](crates/apps/eventfull_gallery) | apps | The gallery's frame: eventfull's UI elements live, a page each under global switches, in eventfull-scenarios' window |

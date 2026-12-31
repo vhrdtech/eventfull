@@ -6191,6 +6191,10 @@ Cameras as capture sources: frames as the camera gives them, nothing converted, 
   - Where: `eventfull_camera_v4l2/src/`, `eventfull_v4l2_sys/src/`, `eventfull_sysfs/src/`; P2555#31dec-2040b.
   - Tested: `eventfull_camera_v4l2/tests/it/` on replies written by hand from the V4L2 documentation; `eventfull_v4l2_sys/tests/it/` on `/dev/null` and pipes; the fuzz target `camera-replies` (`just fuzz-camera-replies`), its seeds replayed as a test.
   - Open: never run on a real camera (CAM-4); buffers are mapped memory only, one plane a frame.
+- ✅ **CAM-3 camera-check-cli**
+  - `eventfull-camera-check`: `list`, `formats`, `set` and `measure` (rate and jitter by a least squares fit, the time to the arrival, size an hour, frames lost, dropped, refused, cut or damaged); `--backend v4l2|fake`. All but `list` open the camera, a real one only with `--open-camera`; no picture is kept.
+  - Where: `eventfull_camera_check/src/`, `eventfull_camera_check_args`, `eventfull_camera_check_cli`; P2555#31dec-2040b.
+  - Tested: `eventfull_camera_check/tests/it/` and `eventfull_camera_check_cli/tests/it/` (the binary), both on the fake alone.
 - 📋 **CAM-4 real-camera-run**
   - The first run of CAM-2 on a real camera with `eventfull-camera-check`: the formats and controls it tells, ten minutes measured, unplugged while it runs, busy in another program.
 
