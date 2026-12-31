@@ -156,7 +156,7 @@ impl Proc {
 
 /// A file's text, at most [READ_MAX] bytes of it.
 fn read(path: &Path) -> Option<String> {
-    crate::file::text(path, READ_MAX)
+    eventfull_sysfs::text(path, READ_MAX)
 }
 
 /// The cards in `/proc/asound/cards`: ` 1 [Generic_1      ]: HDA-Intel - HD-Audio Generic`, each followed by a line of

@@ -1,0 +1,22 @@
+[package]
+name = "eventfull_sysfs"
+description = "What sysfs tells of a device, read with bounds for eventfull's Linux capture backends: its USB identity and the kernel module driving it"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+exact_units = { workspace = true, features = ["information", "std"] }
+# a USB device's ids, serial and port path
+ww_usb_id = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

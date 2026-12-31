@@ -22,6 +22,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_packets` builds for wasm32 (TL-124).
 - `ToPacket`: `PacketWriter::push` takes the `PacketIn` of either crate (TL-124).
 - `own_params`, `own_side_data`, `packet_bytes`, `ticks_of` and `REORDER_FRAMES_MAX` in `eventfull_packets` (TL-124).
+- `eventfull_camera_in`: a camera input contract with cameras, formats, controls, marked frames, typed refusals and a fake camera (CAM-1).
+- `eventfull_camera_v4l2`: cameras on 64-bit Linux through Video4Linux, not yet run on a real camera (CAM-2).
+- `eventfull-camera-check` lists cameras, shows formats, sets controls and measures a stream; a real camera needs `--open-camera` (CAM-3).
 - `Timeline::set_filter` dims what does not match in a lane of any kind; the layout stays (TL-387).
 - `eventfull_view::filter`: which items or stretches of a lane match a filter, judged in pieces on a worker (TL-387).
 - `eventfull_matches`: those results without the view, for a judge of its own; no_std (TL-387).
