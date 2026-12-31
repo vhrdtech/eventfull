@@ -78,6 +78,17 @@ impl LanePicture {
             Line(&[[160, 60], [160, 30]]),
         ],
     );
+    /// Three axes with a nose.
+    pub const TURN: Self = Self::new(
+        [16, 16],
+        &[
+            Line(&[[60, 100], [60, 20]]),
+            Line(&[[35, 20], [85, 20]]),
+            Line(&[[60, 100], [140, 130]]),
+            Line(&[[110, 145], [140, 130], [120, 100]]),
+            Faint(&[[60, 100], [20, 135]]),
+        ],
+    );
     /// The cells of a heat map.
     pub const HEAT: Self = Self::new(
         [22, 12],

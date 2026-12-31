@@ -7,6 +7,7 @@
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, TextFormat, pos2, vec2};
 use eventfull_view::Orientation;
+use eventfull_view::colour::{Axis, LaneColour};
 use eventfull_view::icons::{IconLane, IconPainter, IconPoint, IconRect, IconStroke, IconStyle, Rgba};
 
 use crate::series::layer_colour;
@@ -109,6 +110,7 @@ fn style(theme: &Theme, layer: Layer) -> IconStyle {
         ink: rgba(c.ink),
         faint: rgba(c.ink3),
         background: rgba(c.bg),
+        axes: Axis::ALL.map(|a| rgba(c.lane(LaneColour::palette(a.hue())))),
         line_px: ICON_LINE_PX,
         hairline_px: theme.sizes.hairline_px,
         at_cursor: false,

@@ -16,7 +16,7 @@ mod known;
 mod stream;
 mod units;
 
-pub use field::{FIELDS_MAX, Field, FieldError, NumberAt, Reading, numbers_of};
+pub use field::{ELEMENTS_LISTED_MAX, FIELDS_MAX, Field, FieldError, NumberAt, Reading, numbers_of};
 pub use filter::{Filter, FilterError, FilterOwned, PATH_SEGMENTS_MAX, path_in_range};
 pub use known::{StoredAt, find_stored, instantiate, known_type};
 pub use stream::{StreamItem, known_stream, stream_item};

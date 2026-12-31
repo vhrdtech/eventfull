@@ -45,6 +45,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `SetKeepRule`, `KeptStretch` and `Dropped`: the contract of rules by which a track's old data goes; nothing is removed yet (CORE-277).
 - `RunState::keep` tells a run's rules, kept stretches, holes with their reasons, and what was not kept (CORE-277).
 - `Now::utc`, `Linked::with_opens`: a source built into the app gets the time of day and what was opened (MOD-30).
+- `eventfull_orientation`: how a track's numbers say an orientation, saved at `settings/orientation/TRACK`, and its turn (TL-389).
+- A filter's path names a place in an array or tuple (`q.0`); short arrays are listed too (TL-389).
+- A lane's menu draws a series, a struct's items or several tracks as an orientation, kept with the track (TL-389).
+- A track's info says its orientation's convention in words; a lane's head tells a wrong length (TL-389).
+- `IconPainter::model` draws a named model turned; its default body draws three axes, so painters need no change (TL-389).
+- `OrientationIcon` and `orientation_parts` in `eventfull_view::icons` draw orientations outside the timeline too (TL-389).
+- `IconRenderer::fields` and `note`: a renderer reads an item's fields and tells what is wrong with a value (TL-389).
 - `eventfull_call_api`: a menu entry calls its module, which answers with one sentence or an error (MOD-31).
 - `eventfull_call_module` and `eventfull_call_program`: the author's kit for calls; the guide to modules has "Write a call" (MOD-31).
 - `eventfull_call_host`: `Ready`, `PersonsYes` and `Caller` check a call, ask the person and make it once (MOD-31).
@@ -69,6 +76,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Grants` is no longer `Copy`, as it holds the ids of openers (MOD-30).
 - `Change` of `eventfull_pipeline_host` has `openers`; an app without sources sets `Openers::default()` (MOD-30).
 - `PipelineModule` has the method `opened`, and `PlanOwned` and `StatusOwned` have fields for sources (MOD-30).
+- **Breaking:** `IconStyle::axes`, `IconLaneInput::smooth`, `IconStates::numbers`, `IconTrack::id` and `IconValue::next` are new fields to set (TL-389).
+- **Breaking:** `IconKey::Track` and `IconShape::Model` are new variants for a `match` (TL-389).
+- **Breaking:** `IconLane::read_input_series`, `_states` and `_events` take a clock map after the cursor and end (TL-389).
+- An app that limits `settings/` with `StoreOptions::with_path_types` allows `TrackOrientations` at `settings/orientation` (TL-389).
 - **Breaking:** `eventfull_packets` links no FFmpeg; an app that uses FFmpeg adds `eventfull_packets_ffmpeg`. Stored tracks are unchanged (TL-124).
 - **Breaking:** `eventfull_packets::PacketTape` is now `eventfull_packets_ffmpeg::PacketTape` (TL-124).
 - **Breaking:** `eventfull_packets::EncodedTape` is now `eventfull_packets_ffmpeg::EncodedTape` (TL-124).
