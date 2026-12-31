@@ -7,13 +7,14 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::error::StoreError;
-use crate::live::ChunkKey;
+use crate::live::{ChunkCache, ChunkKey};
 use crate::marks::Marks;
 use crate::read::ChunkRef;
 use crate::read::check::{Copy, Fetched, Keep};
 use crate::read::directory::{Directory, Entry, LeafNodes, Tally};
 use crate::read::group_sums::ChunkSums;
 use crate::read::paged_dir::{ChunkDir, Found, GroupPages, GroupRef, Opened, PagedDir, PagedView};
+use crate::read::together::Together;
 use crate::verdicts::{Answer, TrackVerdicts, Verdict, VerdictCell};
 
 /// A gap before a chunk: the last start before it, its items' ordinals and the first start after it, where known.
@@ -26,6 +27,17 @@ pub(crate) type Fetch<'a, K> = Box<dyn Fn(K, Copy, Keep) -> Result<Fetched, Stor
 /// of the chunk's times fetches.
 pub(crate) type FetchPrefix<'a, K> = Box<dyn Fn(K, usize, &mut Vec<u8>) -> Result<(), StoreError> + Send + Sync + 'a>;
 
+/// Asks for the times of the chunks named, all at once.
+pub(crate) type AskTimes<'a, K> = Box<dyn Fn(&[K]) -> Together + Send + Sync + 'a>;
+
+/// What is asked of chunks named `K` that may be on another PC.
+pub(crate) struct AwayTimes<'a, K> {
+    /// Asks for the times of the chunks named, all at once
+    pub ask: AskTimes<'a, K>,
+    /// The bytes a read of a chunk's times still lacks; None where they are here
+    pub lacking: Box<dyn Fn(K) -> Option<u64> + Send + Sync + 'a>,
+}
+
 /// The key in a chunk cache of the chunk named `K`.
 pub(crate) type KeyOf<'a, K> = Box<dyn Fn(K) -> Option<ChunkKey> + Send + Sync + 'a>;
 
@@ -34,6 +46,8 @@ pub(crate) struct Access<'a, K> {
     pub fetch: Fetch<'a, K>,
     /// None: the whole block is read for a chunk's times
     pub prefix: Option<FetchPrefix<'a, K>>,
+    /// None: no chunk is on another PC
+    pub away: Option<AwayTimes<'a, K>>,
     /// None: no chunk is kept in a cache
     pub key: Option<KeyOf<'a, K>>,
 }
@@ -41,12 +55,18 @@ pub(crate) struct Access<'a, K> {
 impl<'a, K> Access<'a, K> {
     /// Chunks fetched whole by `fetch`, kept nowhere.
     pub(crate) fn new(fetch: Fetch<'a, K>) -> Self {
-        Self { fetch, prefix: None, key: None }
+        Self { fetch, prefix: None, away: None, key: None }
     }
 
     /// These, a chunk's times read from a prefix of its block fetched by `prefix`.
     pub(crate) fn with_prefix(mut self, prefix: FetchPrefix<'a, K>) -> Self {
         self.prefix = Some(prefix);
+        self
+    }
+
+    /// These, of chunks that may be on another PC.
+    pub(crate) fn with_away(mut self, away: AwayTimes<'a, K>) -> Self {
+        self.away = Some(away);
         self
     }
 
@@ -118,6 +138,17 @@ impl Located<'_> {
             At::Whole { dir, access } => Some(Prefix::Whole(access.prefix.as_ref()?, dir.given(self.i))),
             At::Paged { o, k, access } => Some(Prefix::Paged(access.prefix.as_ref()?, chunk_ref(o, *k))),
         }
+    }
+
+    /// The bytes a read of the chunk's times still lacks, on another PC; None where they are here or in the chunk cache
+    /// `kept`.
+    pub(crate) fn times_lacking(&self, kept: Option<&ChunkCache>) -> Option<u64> {
+        let At::Paged { o, k, access } = &self.at else { return None };
+        let away = access.away.as_ref()?;
+        if kept.zip(self.key()).is_some_and(|(kept, key)| kept.holds_times(&key)) {
+            return None;
+        }
+        (away.lacking)(chunk_ref(o, *k))
     }
 
     /// The chunk's key in a chunk cache; None when its directory keeps no chunk in one.
@@ -200,6 +231,18 @@ impl VerdictCell for Located<'_> {
 }
 
 impl EventDir<'_> {
+    /// Ask another PC for the times of `chunks`, all at once; nothing for chunks of this PC.
+    pub(crate) fn ask_times(&self, chunks: &[Located<'_>]) -> Together {
+        let Self::Paged(Paged { access: Access { away: Some(away), .. }, .. }) = self else {
+            return Together::default();
+        };
+        let named = chunks.iter().filter_map(|c| match &c.at {
+            At::Whole { .. } => None,
+            At::Paged { o, k, .. } => Some(chunk_ref(o, *k)),
+        });
+        (away.ask)(&named.collect::<Vec<_>>())
+    }
+
     /// The paged directory with its opener.
     #[inline]
     fn view<'p>(p: &'p Paged<'_>) -> PagedView<'p> {

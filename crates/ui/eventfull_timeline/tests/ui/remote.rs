@@ -17,16 +17,18 @@ use eventfull_remote_store::{Bell, FakeHome, LONG, RemoteStoreFiles};
 use eventfull_samples::store::SampleStore;
 use eventfull_store::files::MovedFiles;
 use eventfull_store::{Follow, HoleWhy, LaneTrack, Missed, Missing, Store, StoreFiles as _, StoreOptions};
-use eventfull_time::{FloatSecs, Tick};
+use eventfull_time::{FloatSecs, Tick, Ticks};
 use eventfull_timeline::lane::LaneReader;
 use eventfull_timeline::small::{LaneSource, LaneState, SmallLane, SmallLaneAnswer, Span};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::{Motion, Theme};
+use eventfull_timeline::widget::TimelineOptions;
 use eventfull_view::Window;
+use eventfull_view::events::{EventLane, Glyph};
 use eventfull_view::series::SeriesLane;
 
 use crate::small::Nobody;
-use crate::widget::{State, harness_of, lane_frames, state, state_of};
+use crate::widget::{SIZE, State, harness_of, harness_sized, lane_frames, state, state_of};
 
 /// Samples of the lane tested: 100 s at 10 kHz, two bytes each.
 const SAMPLES: usize = 1_000_000;
@@ -69,10 +71,15 @@ fn both_of(write: impl FnOnce(&SampleStore) -> TrackId) -> Both {
 impl Both {
     /// The timeline over the link, its store open and no lane read yet.
     fn far(&self) -> Harness<'static, State> {
+        self.far_with(TimelineOptions::default())
+    }
+
+    /// [Self::far], its timeline run with `options`.
+    fn far_with(&self, options: TimelineOptions) -> Harness<'static, State> {
         // the harness reads the store of a sample: here the one over the link
         let mut sample = SampleStore::short(2).expect("a sample store");
         sample.store = self.far_store();
-        let mut h = harness_of(state_of(sample));
+        let mut h = harness_sized(state_of(sample), options, SIZE);
         show(&mut h, HERE);
         h
     }
@@ -83,6 +90,14 @@ impl Both {
         let options = StoreOptions { files: self.files.clone(), ..StoreOptions::deterministic() };
         let store = Store::open_read(&Path::new(SHOWN).join(name), options, Follow::OnRefresh).expect("the project over the link");
         Arc::new(store)
+    }
+
+    /// The event lane as it is drawn over the files of this PC, in `window`.
+    fn near_events(&self, window: (f64, f64)) -> EventLane {
+        let mut h = far_over(Arc::clone(&self.near.store));
+        show(&mut h, window);
+        rest(&mut h);
+        events(&h, self.track)
     }
 
     /// The lane as it is drawn over the files of this PC, in `window`.
@@ -757,4 +772,223 @@ fn a_run_whose_opening_panics_is_told_as_failed() {
         h.step();
     }
     assert_eq!(store.openings_of(bad), openings, "no frame opens it again");
+}
+
+/// Bytes of the other PC's files that were given.
+fn bytes_given(b: &Both) -> u64 {
+    b.home.given().iter().map(|(_, r)| r.end - r.start).sum()
+}
+
+/// Bytes of all files of the project.
+fn bytes_of(b: &Both) -> u64 {
+    let project = b.near.project_path();
+    let folder = std::fs::read_dir(project.with_extension("files")).into_iter().flatten();
+    let files = folder.map(|f| f.expect("a file").metadata().expect("its size").len());
+    files.sum::<u64>() + project.metadata().expect("the project").len()
+}
+
+/// The whole length of a series and of an events track over a link that takes many ranges in a request: the summaries come in
+/// one request, and no chunk is read for them (CORE-247). The event lane shows every item in the groups it draws.
+#[test]
+fn a_track_is_shown_whole_from_its_summaries_alone() {
+    const ITEMS: u32 = 1_000_000;
+    let step = Ticks(20_000);
+    let events = both_of(|near| {
+        near.noise_events("bus.frames", (0..ITEMS).map(|i| (Tick(i64::from(i) * step.0), 0)), 5)
+            .expect("events")
+    });
+    let series = both_of(|near| near.noise_series("mic.level", 8 * SAMPLES, 7).expect("a series"));
+    for (b, whole) in [(&events, (0.0, 20.0)), (&series, (0.0, 800.0))] {
+        b.home.take_ranges(1024);
+        // the first picture alone: nothing coarse is made exact
+        let mut h = b.far_with(TimelineOptions { refine_bytes: 0, ..TimelineOptions::default() });
+        b.complete(&mut h);
+        let (before, requests, ranges) = (bytes_given(b), b.home.requests().len(), b.home.given().len());
+        show(&mut h, whole);
+        b.complete(&mut h);
+        let (given, all) = (bytes_given(b) - before, bytes_of(b));
+        assert!(
+            given * 10 < all,
+            "{given} of {all} bytes were fetched to show the whole length: {:?}",
+            &b.home.given()[ranges..]
+        );
+        let asked = b.home.requests().split_off(requests);
+        assert!(asked.len() <= 4, "the ranges came one after another: {asked:?}");
+        let t = h.state().timeline.as_ref().expect("a timeline");
+        if let Some(Body::Events(lane)) = t.body(b.track) {
+            let shown: u64 = lane.marks.iter().map(|m| m.ordinals.end - m.ordinals.start).sum();
+            assert_eq!(shown, u64::from(ITEMS), "each item is in a group");
+        }
+    }
+}
+
+/// The timeline over `store`, one opened over the link.
+fn far_over(store: Arc<Store>) -> Harness<'static, State> {
+    let mut sample = SampleStore::short(2).expect("a sample store");
+    sample.store = store;
+    harness_of(state_of(sample))
+}
+
+/// Items of [bursty]: enough for the project to keep summaries of blocks of 2048.
+const BURSTY: i64 = 300 * 2048;
+/// Ticks of a block of 2048 of its items, in a window of [BURSTY_WINDOW] some 24 points wide.
+const BLOCK: i64 = 400_000_000;
+/// Where its burst and the pause after it lie.
+const PAUSE_BLOCK: i64 = 24;
+/// 50 blocks of it, start and span in seconds.
+const BURSTY_WINDOW: (f64, f64) = (0.0, 20.0);
+
+/// A steady track but for one block of 2048 items: half of them come at its start at once, then none until its last eighth.
+fn bursty() -> Both {
+    let at = |i: i64| {
+        let (block, k) = (i / 2048, i % 2048);
+        let steady = k * (BLOCK / 2048);
+        let within = match k {
+            _ if block != PAUSE_BLOCK => steady,
+            0..1024 => k * 100,
+            _ => BLOCK / 8 * 7 + (k - 1024) * 40_000,
+        };
+        (Tick(block * BLOCK + within), 0)
+    };
+    let b = both_of(|near| near.noise_events("bus.frames", (0..BURSTY).map(at), 5).expect("events"));
+    b.home.take_ranges(1024);
+    b
+}
+
+fn events(h: &Harness<'_, State>, track: TrackId) -> EventLane {
+    let t = h.state().timeline.as_ref().expect("a timeline");
+    match t.body(track) {
+        Some(Body::Events(lane)) => lane.clone(),
+        other => panic!("an event lane: {other:?}, {:?}", t.lane_error(track)),
+    }
+}
+
+fn is_refining(h: &Harness<'_, State>) -> bool {
+    h.state().timeline.as_ref().expect("a timeline").refining()
+}
+
+/// Items drawn inside the pause of [bursty], by the height of the bars there.
+fn drawn_in_pause(lane: &EventLane) -> f64 {
+    let px = |t: i64| t as f64 / 1e9 / BURSTY_WINDOW.1 * lane_len(lane);
+    let from = PAUSE_BLOCK * BLOCK;
+    // two bars from both ends, whose heights share what lies beside them
+    let (from, to) = (px(from) + 4.0, px(from + BLOCK / 8 * 7) - 4.0);
+    assert!(to > from, "the pause is wide enough to see");
+    let mut high = 0.0_f64;
+    for m in &lane.marks {
+        let Glyph::Group(g) = &m.glyph else { continue };
+        for (i, share) in lane.bins(g).iter().enumerate() {
+            let at = g.bins_from + i as f64 * g.bin_px;
+            if at >= from && at + g.bin_px <= to {
+                high = high.max(*share);
+            }
+        }
+    }
+    high
+}
+
+/// The lane's length in points, items to its end.
+fn lane_len(lane: &EventLane) -> f64 {
+    lane.marks.iter().map(|m| m.along1).fold(0.0, f64::max)
+}
+
+/// Steps until the lanes are drawn whole for the first time, frame by frame: nothing past it was asked for.
+fn first_look(b: &Both, h: &mut Harness<'_, State>, window: (f64, f64)) {
+    show(h, window);
+    let store = Arc::clone(&h.state().sample.store);
+    until_told(&store, || {
+        (0..20).find_map(|_| {
+            h.step();
+            let is_drawn = h.state().timeline.as_ref().is_some_and(|t| t.body(b.track).is_some());
+            let is_whole = is_drawn && timeline_missed(h).is_none() && lacks(h, b.track).is_none();
+            is_whole.then_some(())
+        })
+    });
+}
+
+/// Steps until the times asked for are here and drawn.
+fn refined(h: &mut Harness<'_, State>) {
+    let store = Arc::clone(&h.state().sample.store);
+    until_told(&store, || {
+        rest(h);
+        (!is_refining(h) && timeline_missed(h).is_none()).then_some(())
+    });
+}
+
+/// A burst and a pause inside one block of the item tree: the first picture draws the block evenly and says that it is coarse,
+/// and once its times came by themselves the lane shows the pause and nothing of it is coarse.
+#[test]
+fn a_coarse_block_says_so_and_becomes_exact() {
+    let b = bursty();
+    let mut h = b.far();
+    first_look(&b, &mut h, BURSTY_WINDOW);
+    let coarse = events(&h, b.track);
+    let blocks = &h.state().timeline.as_ref().expect("a timeline").lane_coarse(b.track);
+    let of_items: u64 = blocks.iter().map(|c| c.ordinals.end - c.ordinals.start).sum();
+    assert!(of_items >= 48 * 2048, "every block shown is coarse: {of_items} items");
+    assert!(is_refining(&h), "and is not the last word");
+    assert!(drawn_in_pause(&coarse) > 0.0, "the pause is not known yet");
+
+    refined(&mut h);
+    let exact = events(&h, b.track);
+    assert_eq!(exact.coarse, [], "nothing is coarse any more");
+    assert_eq!(drawn_in_pause(&exact), 0.0, "the pause is seen");
+    assert_eq!(b.near_events(BURSTY_WINDOW).coarse, [], "a lane over the files of this PC never is");
+
+    // what is here is exact at once: another timeline over the same bytes
+    let mut again = far_over(Arc::clone(&h.state().sample.store));
+    first_look(&b, &mut again, BURSTY_WINDOW);
+    assert_eq!(events(&again, b.track).coarse, []);
+}
+
+/// What the budget does not reach stays coarse and marked, and no byte of it is fetched.
+#[test]
+fn the_budget_of_a_view_bounds_what_is_made_exact() {
+    let b = bursty();
+    let none = TimelineOptions { refine_bytes: 0, ..TimelineOptions::default() };
+    let start = bytes_given(&b);
+    let mut h = b.far_with(none);
+    first_look(&b, &mut h, BURSTY_WINDOW);
+    let picture = bytes_given(&b) - start;
+    refined(&mut h);
+    let whole = events(&h, b.track).coarse;
+    assert!(!whole.is_empty(), "without a budget it stays coarse");
+    assert_eq!(bytes_given(&b) - start, picture, "and nothing is fetched for it");
+
+    let some = TimelineOptions { refine_bytes: 400_000, ..TimelineOptions::default() };
+    // the first picture is in the cache by now: what is fetched is the budget's
+    let start = bytes_given(&b);
+    let mut h = b.far_with(some);
+    first_look(&b, &mut h, BURSTY_WINDOW);
+    refined(&mut h);
+    let left = events(&h, b.track).coarse;
+    assert!(!left.is_empty() && left.len() < whole.len(), "{} of {} blocks", left.len(), whole.len());
+    let fetched = bytes_given(&b) - start;
+    assert!(fetched > 0 && fetched <= 400_000, "{fetched} bytes");
+}
+
+/// A zoom drops what was asked for to make the view before it exact.
+#[test]
+fn a_zoom_drops_what_was_asked_to_refine() {
+    let b = bursty();
+    // the first picture fetched by a timeline that refines nothing, then the link stands still
+    let mut first = b.far_with(TimelineOptions { refine_bytes: 0, ..TimelineOptions::default() });
+    first_look(&b, &mut first, BURSTY_WINDOW);
+    b.home.shut();
+    // a few ranges a request: what waits behind the request under way can be dropped
+    b.home.take_ranges(4);
+    let mut h = far_over(Arc::clone(&first.state().sample.store));
+    first_look(&b, &mut h, BURSTY_WINDOW);
+    rest(&mut h);
+    assert!(is_refining(&h));
+    let awaited = b.files.folder().stats().awaited;
+    assert!(awaited.get() > 1_000_000, "{awaited:?} for the view");
+    show(&mut h, (0.0, 2.0));
+    rest(&mut h);
+    let left = b.files.folder().stats().awaited;
+    // the request under way can't be taken back
+    assert!(left < awaited, "{left:?} of {awaited:?}");
+    b.home.open_gate();
+    refined(&mut h);
+    assert_eq!(events(&h, b.track).coarse, []);
 }

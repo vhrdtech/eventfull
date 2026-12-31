@@ -75,6 +75,8 @@
 //!   4 s, 600 s and the whole: the first layout, until every frame laid out is read, warm; no read on the caller.
 //! - `packet-seek [SCRATCH]`: a seek of a closed run's packet tracks as a decoder's source, to its first packet, on
 //!   one hour and on six hours of 60 fps: median, p99 and maximum (`PAYLOAD=` bytes a packet).
+//! - `remote-look [SCRATCH]`: a project of 1 GiB read from another PC: bytes, requests and round trips of its opening, the whole
+//!   length in the timeline, zooms, packets played and a copy (`MIB=`, `LATENCY_MS=`).
 //! - `block-feed [SCRATCH] [PROGRAM]`: a block feed into a module over its pipes, calls beside it, a live item's delay,
 //!   recording with a stuck reader; PROGRAM is `module_feed`, by default the one beside this binary.
 //! - `reader-tracks [SCRATCH [CASE]]`: an hour of sound brought in by a reader, in the app and confined, by small and large reads,
@@ -121,6 +123,7 @@ mod read_path;
 mod reader_tracks;
 mod refresh_cost;
 mod relations;
+mod remote_look;
 mod render;
 mod repeating;
 mod ruler;
@@ -584,6 +587,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("frame-index") => frame_index::run(args.get(2).map(Path::new))?,
         Some("packet-index") => packet_index::run(args.get(2).map_or(".", String::as_str))?,
         Some("picture-lane") => picture_lane::run(args.get(2).map_or(".", String::as_str))?,
+        Some("remote-look") => remote_look::run(args.get(2).map_or(".", String::as_str))?,
         Some("packet-seek") => packet_seek::run(args.get(2).map_or(".", String::as_str))?,
         Some("summary-kernel") => summary_kernel::run(),
         Some("blocking") => blocking::run(args.get(2).map_or(".", String::as_str))?,

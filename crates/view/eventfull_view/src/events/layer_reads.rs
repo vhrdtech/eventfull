@@ -10,9 +10,12 @@
 //! as many of the run's ticks a point as the route gives there; each comes out moved onto the track's clock. A layer's
 //! bins stay in its run's ticks, so moving the run keeps them.
 
+use std::any::Any;
 use std::ops::Range;
 
-use eventfull_store::{ChunksExplain, Dropped, EventReads, EventSummary, ItemTimes, LayerPlace, Segment, StoreError, TrackBytes};
+use eventfull_store::{
+    ChunksExplain, Dropped, EventReads, EventSummary, ItemTimes, LackingTimes, LayerPlace, Segment, StoreError, TrackBytes,
+};
 use eventfull_time::{ClockKey, Tick, TickSpan};
 
 use super::bins::BinCache;
@@ -81,6 +84,22 @@ impl<'a, 'r> LayerReads<'a, 'r> {
         }
     }
 
+    /// The lower bound of the track's tick `t` as near as the item tree tells it where that spares a chunk its way from
+    /// another PC ([EventReads::bounds]), `leaf_window` in the track's ticks.
+    pub fn bounds(self, t: i64, leaf_window: u64) -> Result<Range<u64>, StoreError> {
+        if !self.may_be_away() {
+            let o = self.lower_bound(t)?;
+            return Ok(o..o);
+        }
+        let Some(p) = self.place else {
+            return self.reads.bounds(t, leaf_window);
+        };
+        let range = TickSpan::new(Tick(t), Tick(t.saturating_add_unsigned(leaf_window)));
+        // a stretch that maps nowhere has no width there: the bound is exact
+        let window = range.and_then(|r| Some(scaled(leaf_window, ratio(r, p.source(r)?)))).unwrap_or(0);
+        self.reads.bounds(p.from_track(t), window)
+    }
+
     /// Each item at the run's `ordinals`, in order: its run's ordinal and its times on the track's clock, None for one
     /// that maps nowhere.
     pub fn iter_times(self, ordinals: Range<u64>) -> impl DoubleEndedIterator<Item = Result<(u64, Option<ItemTimes>), StoreError>> + 'a {
@@ -137,11 +156,25 @@ impl<'a, 'r> LayerReads<'a, 'r> {
     ///
     /// The store failed a read.
     pub fn segments(self, range: TickSpan, window: u64) -> Result<impl Iterator<Item = Result<Segment, StoreError>> + 'a, StoreError> {
+        self.segments_by_leaf(range, window, window)
+    }
+
+    /// [Self::segments], leaf blocks narrower than `leaf_window` ticks given whole ([EventReads::segments_by_leaf]).
+    ///
+    /// # Errors
+    ///
+    /// The store failed a read.
+    pub fn segments_by_leaf(
+        self,
+        range: TickSpan,
+        window: u64,
+        leaf_window: u64,
+    ) -> Result<impl Iterator<Item = Result<Segment, StoreError>> + 'a, StoreError> {
         let run = match self.place {
-            Some(p) => p.source(range).map(|r| (r, scaled(window, ratio(range, r)))),
-            None => Some((range, window)),
+            Some(p) => p.source(range).map(|r| (r, scaled(window, ratio(range, r)), scaled(leaf_window, ratio(range, r)))),
+            None => Some((range, window, leaf_window)),
         };
-        let read = run.map(|(r, w)| self.reads.segments(r, w)).transpose()?;
+        let read = run.map(|(r, w, l)| self.reads.segments_by_leaf(r, w, l)).transpose()?;
         let place = self.place;
         Ok(read.into_iter().flatten().filter_map(move |s| match (s, place) {
             (Ok(s), Some(p)) => p.segment(s).map(Ok),
@@ -178,6 +211,26 @@ impl<'a, 'r> LayerReads<'a, 'r> {
         }
         out.truncate(kept);
         Ok(built)
+    }
+
+    /// [EventReads::is_pruned].
+    pub fn is_pruned(self) -> bool {
+        self.reads.is_pruned()
+    }
+
+    /// [EventReads::lacking_times].
+    pub fn lacking_times(self, ordinals: Range<u64>) -> Result<Vec<LackingTimes>, StoreError> {
+        self.reads.lacking_times(ordinals)
+    }
+
+    /// [EventReads::bring_times].
+    pub fn bring_times(self, chunks: &[LackingTimes]) -> Result<Box<dyn Any + Send + Sync>, StoreError> {
+        self.reads.bring_times(chunks)
+    }
+
+    /// [EventReads::may_be_away].
+    pub fn may_be_away(self) -> bool {
+        self.reads.may_be_away()
     }
 
     /// [EventReads::first_ordinal].

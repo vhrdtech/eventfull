@@ -45,6 +45,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `SetKeepRule`, `KeptStretch` and `Dropped`: the contract of rules by which a track's old data goes; nothing is removed yet (CORE-277).
 - `RunState::keep` tells a run's rules, kept stretches, holes with their reasons, and what was not kept (CORE-277).
 - `Now::utc`, `Linked::with_opens`: a source built into the app gets the time of day and what was opened (MOD-30).
+- A project on another PC fetches exact ranges, many in one request: its first look needs far fewer bytes (CORE-247).
+- `StoreFile::bring_exact` asks for named ranges in one request; `StoreFile::is_here` says whether bytes are here (CORE-247).
+- `EventReads::lacking_times` and `bring_times`: the item times that are still on another PC, and a request for them (CORE-247).
+- `EventReads::bounds`, `segments_by_leaf` and `may_be_away`: reads that settle for summaries of 2048 items (CORE-247).
+- Dense event lanes of another PC draw first from summaries, marked `coarse`, then become exact by themselves (TL-378).
+- `TimelineOptions::refine_bytes` limits what a view fetches for that, 4 MiB by default; `LaneReader::set_refine_bytes` too (TL-378).
+- `EventLane::coarse`, `Timeline::lane_coarse`, `Timeline::refining` and `SmallLaneAnswer::coarse` say what is not exact yet (TL-378).
+- The bench `remote-look` measures bytes and round trips of a look at a project on another PC (CORE-247).
 - `eventfull_orientation`: how a track's numbers say an orientation, saved at `settings/orientation/TRACK`, and its turn (TL-389).
 - A filter's path names a place in an array or tuple (`q.0`); short arrays are listed too (TL-389).
 - A lane's menu draws a series, a struct's items or several tracks as an orientation, kept with the track (TL-389).
