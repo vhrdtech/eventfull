@@ -119,6 +119,7 @@ fn a_source_asks_the_person_for_each_opener() {
             label: "Pulses".to_owned(),
             version: "1.0.0".to_owned(),
             licence: "MIT".to_owned(),
+            entries: Vec::new(),
             serves: vec![ServedOwned {
                 contract: FullVersionOwned {
                     crate_id: CONTRACT.id.to_owned(),
