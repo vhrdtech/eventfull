@@ -56,6 +56,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_remote_store`](crates/store/eventfull_remote_store) | store | A project on another PC opened to read: the files of a ww_tape_remote folder as the files of a store |
 | [`eventfull_selfperf`](crates/store/eventfull_selfperf) | store | eventfull's own frame times, store read times, memory and ingest rate recorded as ordinary tracks of a run |
 | [`eventfull_series_op`](crates/store/eventfull_series_op) | store | The series operator: a new series track made from series tracks, the samples copied in their own type; first one channel of several |
+| [`eventfull_signal_store`](crates/store/eventfull_signal_store) | store | Digital signals of an eventfull store: the channels of a series of bits read as level changes, its gaps, damage and live tail as they are |
 | [`eventfull_spectrogram`](crates/store/eventfull_spectrogram) | store | The spectrogram producer: power spectra of a real or complex series as a grid track over frequency |
 | [`eventfull_spread`](crates/store/eventfull_spread) | store | The spread of a whole track: its fields, samples or cells counted into bins, with least, middle, 95 %, most and mean, in bounded pieces on a thread of its own |
 | [`eventfull_store`](crates/store/eventfull_store) | store | eventfull runs on disk: folders of ww_tape piece chains, written, read back and recovered |

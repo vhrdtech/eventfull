@@ -76,12 +76,14 @@ pub fn start_and_gap_say_no_level_before(maker: &dyn Maker) {
     let mut model = Model::new(2, Alphabet::Two);
     model.start(3, value("10")).lose(8, GapCause::Lost).hold_to(12);
     model.is_ended = true;
+    let model = maker.as_held(model);
     let not_started = gap(1, 3, GapCause::NotStarted, Some("10"));
-    let open = gap(8, 12, GapCause::Lost, None);
+    let lost = maker.cause(GapCause::Lost, true);
+    let open = gap(8, 12, lost, None);
     let signal = make_held(maker, &model);
     let end = steps_of(&*signal, 1, 20, Repeats::Last).pop().expect("a last step");
     assert_eq!(steps_of(&*signal, 1, 20, Repeats::Last), [start(1, None), not_started, open, end.clone()]);
-    assert_eq!(steps_of(&*signal, 9, 20, Repeats::Last), [start(9, None), gap(9, 12, GapCause::Lost, None), end]);
+    assert_eq!(steps_of(&*signal, 9, 20, Repeats::Last), [start(9, None), gap(9, 12, lost, None), end]);
     assert_eq!(steps_of(&*signal, 8, 8, Repeats::Last), [start(8, Some("10")), Event::End(8)]);
 }
 
@@ -101,8 +103,8 @@ pub fn level_after_gap_is_no_edge(maker: &dyn Maker) {
     let mut model = Model::new(2, Alphabet::Two);
     model.start(0, value("00")).lose(5, GapCause::Lost);
     model.start(9, value("11")).change(12, value("01")).end(15);
-    let signal = maker.make(&model);
-    let hidden = gap(5, 9, GapCause::Lost, Some("11"));
+    let signal = maker.make(&maker.as_held(model));
+    let hidden = gap(5, 9, maker.cause(GapCause::Lost, false), Some("11"));
     assert_eq!(
         steps_of(&*signal, 1, 15, Repeats::Last),
         [start(1, Some("00")), hidden, change(12, "01"), Event::End(15)]
@@ -136,9 +138,10 @@ pub fn joined_gap_is_the_union(maker: &dyn Maker) {
         .lose(7, GapCause::Damaged)
         .start(12, value("11"))
         .end(20);
+    let (a, b) = (maker.as_held(a), maker.as_held(b));
     let both = joined(&[maker.make(&a), maker.make(&b)]).expect("one clock");
     let steps = steps_of(&*both, 1, 20, Repeats::Last);
-    let union = gap(5, 12, GapCause::Lost, Some("1101"));
+    let union = gap(5, 12, maker.cause(GapCause::Lost, false), Some("1101"));
     assert_eq!(steps, [start(1, Some("0000")), change(3, "1000"), union, change(14, "1100"), Event::End(20)]);
     check_signal(&*both, &Model::join(&[a, b]));
 }
@@ -153,6 +156,7 @@ pub fn joined_known_to_is_the_least(maker: &dyn Maker) {
     a.start(0, value("00")).change(9, value("01")).hold_to(10);
     let mut b = Model::new(2, Alphabet::Two);
     b.start(0, value("00")).change(3, value("10")).hold_to(6);
+    let (a, b) = (maker.as_held(a), maker.as_held(b));
     let both = joined(&[maker.make(&a), maker.make(&b)]).expect("one clock");
     assert_eq!(both.known_to(), Tick(6));
     assert_eq!(steps_of(&*both, 1, 20, Repeats::Last), [start(1, Some("0000")), change(3, "1000"), Event::Held(6)]);
@@ -187,6 +191,7 @@ pub fn pick_drops_other_wires(maker: &dyn Maker) {
         .change(4, value("110"))
         .change(6, value("011"))
         .end(9);
+    let model = maker.as_held(model);
     let of = |wires: &[u32]| {
         let wires: Vec<_> = wires.iter().map(|w| Index::new(*w)).collect();
         pick(maker.make(&model), &wires).expect("wires it has")
@@ -207,7 +212,7 @@ pub fn pick_drops_other_wires(maker: &dyn Maker) {
 pub fn samples_and_changes_read_alike(maker: &dyn Maker) {
     for shape in maker.shapes() {
         for seed in 0..maker.models_per_shape() {
-            let model = shape.model(&mut Random::new(seed));
+            let model = maker.as_held(shape.model(&mut Random::new(seed)));
             let (held, changes) = (maker.make(&model), memory(&model));
             for repeats in [Repeats::Last, Repeats::All] {
                 for from in [-3, 0, shape.ticks / 3] {
@@ -228,7 +233,7 @@ pub fn random_signals_read_as_the_model(maker: &dyn Maker) {
     for shape in maker.shapes() {
         for seed in 0..maker.models_per_shape() {
             let mut random = Random::new(seed ^ 0xc0fe);
-            let model = shape.model(&mut random);
+            let model = maker.as_held(shape.model(&mut random));
             let signal = maker.make(&model);
             check_signal(&*signal, &model);
 

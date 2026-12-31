@@ -148,6 +148,9 @@ trait FrameBits: Send + Sync {
     fn flag_runs(&self) -> &[(usize, u32)];
     /// The bits of the scalars `range` (of those held), after what `out` holds.
     fn copy_bits(&self, range: Range<usize>, out: &mut Vec<u64>);
+    /// The lowest bit of each of the scalars `range` (of those held), eight to a byte from its lowest bit on, after what
+    /// `out` holds.
+    fn pack_bits(&self, range: Range<usize>, out: &mut Vec<u8>);
 }
 
 impl<T: Sample + Send + Sync + 'static> FrameBits for Frames<T> {
@@ -157,6 +160,20 @@ impl<T: Sample + Send + Sync + 'static> FrameBits for Frames<T> {
 
     fn copy_bits(&self, range: Range<usize>, out: &mut Vec<u64>) {
         self.visit(range, |part| out.extend(part.iter().map(|v| v.to_bits())));
+    }
+
+    fn pack_bits(&self, range: Range<usize>, out: &mut Vec<u8>) {
+        let mut held = 0;
+        self.visit(range, |part| {
+            for v in part {
+                let bit = u8::from(v.to_bits() & 1 == 1) << (held % 8);
+                match out.last_mut().filter(|_| held % 8 != 0) {
+                    Some(byte) => *byte |= bit,
+                    None => out.push(bit),
+                }
+                held += 1;
+            }
+        });
     }
 }
 
@@ -259,6 +276,19 @@ impl OpenSeries {
             out.extend(bits.into_iter().map(T::from_bits));
         }
         Ok(a)
+    }
+
+    /// The samples of `range` it holds, of a series of bits, packed into `out`, cleared first: every channel of each
+    /// sample side by side, the lowest bit of a byte first. Returns their indexes.
+    pub(crate) fn pack_bits(&self, range: Range<u64>, out: &mut Vec<u8>) -> Range<u64> {
+        out.clear();
+        let held = self.samples();
+        let items = range.start.max(held.start)..range.end.min(held.end);
+        if !items.is_empty() {
+            let at = |i: u64| usize::try_from(i - self.first_item).expect("open frames fit in memory") * self.lanes;
+            self.values.pack_bits(at(items.start)..at(items.end), out);
+        }
+        items
     }
 
     /// The flagged runs of the samples of `range` it holds, in order and cut to it, to `f`: the samples by index and

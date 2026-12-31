@@ -105,6 +105,7 @@ eventfull_series_op = { path = "crates/store/eventfull_series_op" }
 eventfull_selfperf = { path = "crates/store/eventfull_selfperf" }
 eventfull_show_api = { path = "crates/model/eventfull_show_api" }
 eventfull_signal = { path = "crates/model/eventfull_signal" }
+eventfull_signal_store = { path = "crates/store/eventfull_signal_store" }
 eventfull_signal_testkit = { path = "crates/fixtures/eventfull_signal_testkit" }
 eventfull_sound = { path = "crates/model/eventfull_sound" }
 eventfull_spread = { path = "crates/store/eventfull_spread" }

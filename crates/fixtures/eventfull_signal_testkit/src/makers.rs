@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use eventfull_signal::{Alphabet, Level, Levels, LevelsBuf, MemorySignal, SignalRead, Strength, joined};
-use eventfull_time::Tick;
+use eventfull_signal::{Alphabet, GapCause, Level, Levels, LevelsBuf, MemorySignal, SignalRead, Strength, joined};
+use eventfull_time::{Tick, Ticks};
 
 use crate::{Model, Random, Shape, Slot, Value};
 
@@ -18,6 +18,42 @@ pub trait Maker: Sync {
     /// The most levels its signals may have.
     fn alphabet(&self) -> Alphabet {
         Alphabet::Nine
+    }
+
+    /// The cause its signals give for a gap of cause `cause`; `is_last` for one that nothing known follows.
+    fn cause(&self, cause: GapCause, is_last: bool) -> GapCause {
+        let _ = is_last;
+        cause
+    }
+
+    /// How late a change of the signal of `model` may be told.
+    fn early(&self, model: &Model) -> Ticks {
+        model.info.early
+    }
+
+    /// Whether a signal that still grows may end in a gap: else one that does has ended.
+    fn may_grow_from_gap(&self) -> bool {
+        true
+    }
+
+    /// `model` with the causes, the lateness and the end its signals have.
+    fn as_held(&self, mut model: Model) -> Model {
+        let mut is_last = true;
+        for slot in model.slots.iter_mut().rev() {
+            match slot {
+                Slot::Gap { cause, .. } => {
+                    *cause = if *cause == model.before {
+                        *cause
+                    } else {
+                        self.cause(*cause, is_last)
+                    }
+                }
+                Slot::Known(_) => is_last = false,
+            }
+        }
+        model.info.early = self.early(&model);
+        model.is_ended |= !self.may_grow_from_gap() && matches!(model.slots.last(), Some(Slot::Gap { .. }));
+        model
     }
 
     /// Whether a gap is one of every wire, whichever are picked.
@@ -191,6 +227,18 @@ impl<M: Maker> Maker for JoinedMaker<M> {
 
     fn alphabet(&self) -> Alphabet {
         self.0.alphabet()
+    }
+
+    fn cause(&self, cause: GapCause, is_last: bool) -> GapCause {
+        self.0.cause(cause, is_last)
+    }
+
+    fn early(&self, model: &Model) -> Ticks {
+        self.0.early(model)
+    }
+
+    fn may_grow_from_gap(&self) -> bool {
+        self.0.may_grow_from_gap()
     }
 
     fn has_whole_gaps(&self) -> bool {

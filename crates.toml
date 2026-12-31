@@ -225,6 +225,12 @@ eventfull_series_op = { layer = "store", deterministic = true, desc = "The serie
     "eventfull_store",
     "eventfull_time",
 ] }
+eventfull_signal_store = { layer = "store", desc = "Digital signals of an eventfull store: the channels of a series of bits read as level changes, its gaps, damage and live tail as they are", deps = [
+    "eventfull_core",
+    "eventfull_signal",
+    "eventfull_store",
+    "eventfull_time",
+] }
 eventfull_spectrogram = { layer = "store", desc = "The spectrogram producer: power spectra of a real or complex series as a grid track over frequency", deps = [
     "eventfull_core",
     "eventfull_dsp",
@@ -792,6 +798,8 @@ eventfull_benchmarks = { layer = "apps", unsafe = true, desc = "Benchmarks of ev
     "eventfull_sample_decoders",
     "eventfull_samples",
     "eventfull_selfperf",
+    "eventfull_signal",
+    "eventfull_signal_store",
     "eventfull_sound",
     "eventfull_spectrogram",
     "eventfull_store",

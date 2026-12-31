@@ -256,7 +256,8 @@ pub type Cause = Box<dyn Error + Send + Sync>;
 /// Why a read gave no answer.
 #[derive(Debug)]
 pub enum ReadError {
-    /// The data is on its way from another place: nothing is wrong, ask again. No read waits for it.
+    /// The data is on its way from another place: nothing is wrong, ask again. Only a read that
+    /// was asked not to wait says so.
     Away(Cause),
     /// The read failed.
     Failed(Cause),
