@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{Rect, Vec2, pos2, vec2};
+use eventfull_samples::singles::{SINGLES_PERIOD, Singles};
 use eventfull_samples::store::{LIVE_FRAME, LargeStore, SampleStore};
 use eventfull_store::Store;
 use eventfull_time::{FloatSecs, Tick, TickSpan};
@@ -65,6 +66,15 @@ const LIVE_POINTER_STEP_PX: f32 = 1.0;
 const LIVE_POINTER_STEPS: usize = 16;
 /// The live case's host learns the run's end every so many frames, as a player that reads its file again does.
 const LIVE_END_EVERY: usize = 20;
+/// Series of the case of many plain ones, all under one parent.
+const SINGLES: u32 = 5000;
+/// Samples each of them holds before its first frame, and those it gets before each frame while it grows.
+const SINGLES_SAMPLES: usize = 2000;
+const SINGLES_A_FRAME: usize = 16;
+/// The window's height that shows about 60 of their lanes, in points.
+const SINGLES_HEIGHT_PX: f32 = 4500.0;
+/// Timelines opened anew over them, for the first frame's spread.
+const SINGLES_OPENED: usize = 9;
 /// Frames the first build may take before the bench gives up.
 const FIRST_FRAMES_MAX: usize = 10_000;
 
@@ -348,7 +358,7 @@ fn allocations(host: &mut Host, frames: usize) -> Res<(allocs::Allocs, allocs::A
 }
 
 /// Writes each case's store in `scratch` and times the widget over it; a line per measure. `events` and
-/// `series_span` set the sizes of the first two cases; `CASE=events|series|many|live` runs one case only.
+/// `series_span` set the sizes of the first two cases; `CASE=events|series|many|live|singles` runs one case only.
 pub fn run(scratch: &Path, events: Option<usize>, series_span: Option<FloatSecs>) -> Res<()> {
     let (events, series_span) = (events.unwrap_or(EVENTS_DEFAULT), series_span.unwrap_or(SERIES_SPAN_DEFAULT));
     let mut all_within = true;
@@ -366,6 +376,9 @@ pub fn run(scratch: &Path, events: Option<usize>, series_span: Option<FloatSecs>
     }
     if wanted("live") {
         all_within &= live_case(scratch)?;
+    }
+    if wanted("singles") {
+        all_within &= singles_case(scratch)?;
     }
     if !all_within {
         println!("a case is over its frame");
@@ -550,5 +563,43 @@ fn live_case(scratch: &Path) -> Res<bool> {
             jumps.pending
         );
     }
+    Ok(within)
+}
+
+/// [SINGLES] series of one channel under one parent in a run being written, about 60 of them on screen: the first frame of a
+/// timeline, still frames, a pan, and frames while every series grows.
+fn singles_case(scratch: &Path) -> Res<bool> {
+    let mut s = Singles::new(scratch, SINGLES)?;
+    s.push(SINGLES_SAMPLES)?;
+    let span_of = |samples: usize| -> Res<TickSpan> {
+        Ok(TickSpan::new(Tick(0), Tick(SINGLES_PERIOD.0 * i64::try_from(samples)?)).ok_or("an empty run")?)
+    };
+    let span = span_of(SINGLES_SAMPLES + LIVE_FRAMES * SINGLES_A_FRAME)?;
+    let size = vec2(WIDTH_PX, SINGLES_HEIGHT_PX);
+    println!("== widget over {SINGLES} series of one channel under one parent, in a run being written");
+    let (mut first, mut layout) = (Vec::new(), Vec::new());
+    for _ in 0..SINGLES_OPENED {
+        let mut host = Host::new(&s.store, span, size)?;
+        first.push(host.frame()?);
+        layout.push(host.layout());
+    }
+    let mut within = pan_line("first frame", (first, layout));
+    let mut host = Host::new(&s.store, span, size)?;
+    let built = host.first_build()?;
+    println!("first build: {built}; {} lanes on screen", host.timeline.lane_times().len());
+    for (name, grows) in [("still", false), ("growing", true)] {
+        let (mut frame, mut layout) = (Vec::with_capacity(LIVE_FRAMES), Vec::with_capacity(LIVE_FRAMES));
+        for _ in 0..LIVE_FRAMES {
+            if grows {
+                s.push(SINGLES_A_FRAME)?;
+            }
+            frame.push(host.frame()?);
+            layout.push(host.layout());
+        }
+        within &= pan_line(name, (frame, layout));
+    }
+    within &= pan_line("pan", host.pan()?);
+    let (p, q) = allocations(&mut host, 20)?;
+    println!("  a frame: panning {p}, still {q}");
     Ok(within)
 }

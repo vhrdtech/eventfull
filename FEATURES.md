@@ -4013,6 +4013,17 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/icons/mod.rs`; `eventfull_timeline/src/lane/layout.rs` (`icons_fit`), `applies.rs`,
     `head.rs`, `lane_menu/mod.rs`.
   - Tested: `eventfull_view/tests/it/icons.rs`; `eventfull_timeline/tests/ui/applies.rs`.
+- ✅ **TL-389 orientation**
+  - A track's convention says how its numbers are an orientation: a quaternion, three angles or a matrix, which way it turns, the world's up axis, the frame and the mounting. The project keeps it at `settings/orientation/TRACK`; one edit puts it and an undo takes it back. It outlives its track and holds for every version of it.
+  - Any convention becomes one unit quaternion (`Turn`), from the thing's axes (X its nose, Y its left, Z its top) to the world's. A turn about the up axis is not judged.
+  - Names and units say a convention by themselves; four numbers without names never do.
+  - An icon lane draws a series of 3, 4 or 9 channels, the fields of a struct's items, or three or four tracks beside each other, each read at the icon's tick, through a clock map where one exists. The cursor's icon turns the shorter way between two samples where the lane's readout interpolates.
+  - A wrong length is drawn normalised with a mark, and the head tells it. No value, a gap and a length of zero draw a dash. A mirrored matrix, a convention that does not read, names its own track or one not there, and one of a newer version are told, never guessed, and a newer one is never replaced.
+  - The lane menu's Orientation button, beside Draw as, puts or removes the convention; off, it says why. Tracks beside a track of one or two channels are looked for only while its menu is open. A group under Look changes it: form, order, each part's number, axes, unit, direction, world up and how the sensor sits. The track's info says it in words.
+  - `IconPainter::model` draws the thing by its name. Without a model it draws three axes: an arrow with a tail for the nose, a ring for the left, a crossbar for the top.
+  - A field's path names a place in an array, a tuple or a struct of unnamed fields (`q.0`), as filters and analyses take it too. Arrays of at most `ELEMENTS_LISTED_MAX` elements are listed (`eventfull_field/src/field/mod.rs`).
+  - Where: `eventfull_orientation`; `eventfull_view/src/icons/orientation.rs`, `axes.rs`; `eventfull_timeline/src/lane/orientation.rs`, `widget/lane_menu/turns.rs`; gallery page A tumbling body; `eventfull_samples/src/attitude.rs`.
+  - Tested: `eventfull_orientation/tests/it/`; view `tests/it/orientation_icons.rs`; timeline `tests/ui/orientation.rs`. Open: a 3D model drawn on the GPU; only the first of several orientations of a track is drawn and changed.
 - ✅ **TL-203 event-icons**
   - An events track of no states draws as icons (TL-162) and as icons and data (TL-186): an icon at each item's start, a span's or an instant's, drawn by the renderer registered for its label or item type, else the state's swatch. A donation's coin sits at the donation.
   - Icons never overlap: an item starting within an icon's side and gap after the icon before it takes none of its own; that icon counts it (`Icon::folded`) and shows a faint second frame behind it. The lane reads one item per icon, at most `ICONS_MAX`, however many the window holds.

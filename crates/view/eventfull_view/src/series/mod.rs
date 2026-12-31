@@ -70,8 +70,8 @@ use lane_digits::{Steady, decade_shown, worth_shown};
 
 pub use axis_state::ValueAxisState;
 pub use bits::{BIT_ROW_GAP_PX, BIT_ROW_MAX_PX, BitRun};
-pub(crate) use cursor::held_values;
 pub use cursor::{CursorReadout, CursorSample, CursorValue, HeldSample, covered_to};
+pub(crate) use cursor::{held_values, next_values};
 pub use lane_digits::{LaneDigits, decade_text, worth_text};
 pub use of_items::{Between, ItemNumbers, NumberBlocks, layout_items_into};
 pub use range::{AutoRange, RANGE_RAW_BYTES_MAX, RangeRule, ValueBounds, Widening};

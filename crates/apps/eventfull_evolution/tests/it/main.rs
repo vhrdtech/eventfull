@@ -176,6 +176,7 @@ fn each_crate_of_saved_data_holds_the_snapshot_of_its_version() {
             "eventfull_filter",
             "eventfull_histogram",
             "eventfull_look",
+            "eventfull_orientation",
             "eventfull_rate",
             "eventfull_series_op",
             "eventfull_spectrogram",

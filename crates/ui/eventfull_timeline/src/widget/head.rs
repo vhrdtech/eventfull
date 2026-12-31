@@ -251,6 +251,16 @@ impl Content<'_, '_> {
         let fault = self.list.show_faults.get(&t);
         let faulted = fault.map(|why| format!("{SHOW_FAULT} \u{b7} {why}"));
         let facts_said = faulted.as_deref().unwrap_or(facts_said);
+        // what is wrong with the values its icons show: a quaternion that is no rotation (TL-389)
+        let row = self.list.icon_rows.get(&t).or(body);
+        let said = match row {
+            Some(LaneBody::Icons(lane)) => lane.note.as_deref(),
+            _ => None,
+        };
+        let noted = said
+            .or_else(|| words?.orientation.as_ref()?.fault().filter(|_| icons_asked()))
+            .map(|note| format!("{note} \u{b7} {facts_said}"));
+        let facts_said = noted.as_deref().unwrap_or(facts_said);
         let kind = icon(self.pictures.has(t), chips.len(), body, (facts, words));
         let head = LaneHead {
             colour: self.colours.get(&t).map(|h| self.theme.colors.lane(h.colour)),
@@ -269,7 +279,7 @@ impl Content<'_, '_> {
         };
         let mut painted = head::paint(painter, self.theme, &head, (rect, o));
         // the facts a card explains carry their words for assistive tools, cut or not
-        if let Some(rect) = painted.facts.filter(|_| no_icon || fault.is_some() || host_facts.is_some())
+        if let Some(rect) = painted.facts.filter(|_| no_icon || fault.is_some() || noted.is_some() || host_facts.is_some())
             && painted.cuts.iter().all(|c| c.rect != rect)
         {
             painted.cuts.push(Cut { rect, shown: facts_said.to_owned(), full: facts_said.to_owned() });

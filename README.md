@@ -32,6 +32,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_look`](crates/model/eventfull_look) | model | How items of a type are shown, as data: the line in a lane, the details, the class, the severity and the fields, without code of the module that made them |
 | [`eventfull_matches`](crates/model/eventfull_matches) | model | Which items or stretches of a track match a filter: judged in pieces in any order, shared snapshots, verdict, count and next match of any range |
 | [`eventfull_module_api`](crates/model/eventfull_module_api) | model | What a module of eventfull says about itself: its shape, the contracts it serves, its settings groups and needs, checked before use |
+| [`eventfull_orientation`](crates/model/eventfull_orientation) | model | Orientations for eventfull: how a track's numbers say one, saved with the project, and any such convention turned into one unit quaternion |
 | [`eventfull_picture`](crates/model/eventfull_picture) | model | Pictures for eventfull: pixel formats, YUV colour, checked planes and a video's frame index |
 | [`eventfull_pipeline_api`](crates/model/eventfull_pipeline_api) | model | The contract of the pipeline modules of eventfull: tracks and settings in, tracks out, recorded or live, over a block feed |
 | [`eventfull_reader_api`](crates/model/eventfull_reader_api) | model | The contract of the reader modules of eventfull: the bytes of a foreign file at the offsets a module asks for, tables, grids and recordings given back |
