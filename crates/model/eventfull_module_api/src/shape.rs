@@ -5,6 +5,9 @@ use shrink_wrap::prelude::*;
 use ww_version::FullVersionOwned;
 use ww_version::{FullVersion, WireVersion};
 
+use crate::entry::Entry;
+#[cfg(feature = "std")]
+use crate::entry::EntryOwned;
 use crate::needs::Needs;
 #[cfg(feature = "std")]
 use crate::needs::NeedsOwned;
@@ -26,6 +29,10 @@ pub struct Shape<'i> {
     pub groups: RefVec<'i, SettingsGroup<'i>>,
     /// What it needs from the PC.
     pub needs: Needs<'i>,
+    /// The entries it offers in the app's menus, at most [MENU_ENTRIES_MAX](crate::MENU_ENTRIES_MAX). An older module names none, and
+    /// an older app skips them.
+    #[default = Default::default()]
+    pub entries: RefVec<'i, Entry<'i>>,
 }
 
 /// A contract a module serves.

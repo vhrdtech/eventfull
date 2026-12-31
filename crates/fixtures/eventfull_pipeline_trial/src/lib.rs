@@ -3,6 +3,7 @@
 
 pub mod hostile;
 mod judge;
+pub mod source;
 
 use eventfull_pipeline::{
     Cause, Events, Gap, Group, Info, Look, Module, Outputs, Pipeline, Port, Result, Samples, Tracks, failed, iq, items,

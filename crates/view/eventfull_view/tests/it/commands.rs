@@ -5,13 +5,14 @@ use std::collections::BTreeSet;
 use eventfull_core::{ItemRef, TrackId};
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::colour::LaneColour;
+use eventfull_view::filter::{NoMatch, Unjudged};
 use eventfull_view::icons::LaneForm;
 use eventfull_view::lanes::TrackInfo;
 use eventfull_view::series::{AutoRange, Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, Padding};
 use eventfull_view::snap::CursorSnap;
 use eventfull_view::{
     ArgKind, CARD_ACTS_MAX, COMMANDS, CardAct, Command, CommandArg, CommandEnv, CommandError, CommandHistory, Direction, GroupKeyOwned,
-    LaneDef, LayoutOwned, Selection, apply,
+    LaneDef, LayoutOwned, Selection, ViewState, apply,
 };
 
 use crate::{close, item, span, view};
@@ -94,6 +95,8 @@ fn ids_are_unique_and_parse_back() {
         Command::PreviousItem,
         Command::NextError,
         Command::PreviousError,
+        Command::NextMatch,
+        Command::PreviousMatch,
         Command::UndoLayout,
         Command::RedoLayout,
         Command::ClearSelection,
@@ -555,4 +558,54 @@ fn a_lanes_sync_lock_is_set_by_command() {
     assert_eq!(layout.lane(TrackId(3)).map(LaneDef::sync_locked), Some(false));
     apply(&Command::UndoLayout, &mut v, &mut layout, &mut h, &env).expect("undoes");
     assert!(layout.lane(TrackId(3)).is_none_or(LaneDef::sync_locked), "locked again");
+}
+
+/// A lane whose filter one item matches, not all of it judged.
+struct Filtered(Env);
+
+impl CommandEnv for Filtered {
+    fn extent(&self) -> Option<TickSpan> {
+        self.0.extent()
+    }
+
+    fn span_of(&self, item: &ItemRef) -> Option<TickSpan> {
+        self.0.span_of(item)
+    }
+
+    fn step(&self, from: Tick, dir: Direction, current: Option<&ItemRef>) -> Option<(ItemRef, TickSpan)> {
+        self.0.step(from, dir, current)
+    }
+
+    fn step_error(&self, from: Tick, dir: Direction, current: Option<&ItemRef>) -> Option<(ItemRef, TickSpan)> {
+        self.0.step_error(from, dir, current)
+    }
+
+    fn step_match(&self, from: Tick, dir: Direction) -> Result<(Option<ItemRef>, Tick), NoMatch> {
+        let at = item_span(4).start();
+        let is_there = if dir == Direction::Forward { from < at } else { at < from };
+        is_there.then(|| (Some(item(1, 4)), at)).ok_or(NoMatch::NoneFound(dir, Unjudged::Items(3)))
+    }
+
+    fn tracks(&self) -> &[TrackInfo] {
+        self.0.tracks()
+    }
+}
+
+/// The match commands put the cursor on the match, bring it into view and say why they go nowhere (TL-387).
+#[test]
+fn match_commands_go_to_the_match_or_say_why_not() {
+    let (mut v, mut l, mut h) = (view(0.0, 1.0), LayoutOwned::new("x"), CommandHistory::new());
+    let mut go = |v: &mut ViewState, env: &dyn CommandEnv, c| apply(&c, v, &mut l, &mut h, env);
+    let env = Filtered(Env::new());
+    v.set_cursor(Some(Tick(0)));
+    go(&mut v, &env, Command::NextMatch).expect("a match");
+    assert_eq!(v.cursor(), Some(item_span(4).start()));
+    let none = |dir| Err(CommandError::NoMatch(NoMatch::NoneFound(dir, Unjudged::Items(3))));
+    assert_eq!(go(&mut v, &env, Command::NextMatch), none(Direction::Forward));
+    assert_eq!(v.cursor(), Some(item_span(4).start()), "nothing moved");
+    v.set_cursor(Some(Tick(item_span(4).start().0 + SECOND / 4)));
+    go(&mut v, &env, Command::PreviousMatch).expect("a match");
+    assert_eq!(v.cursor(), Some(item_span(4).start()));
+    let bare = go(&mut v, &Env::new(), Command::NextMatch);
+    assert_eq!(bare, Err(CommandError::NoMatch(NoMatch::NoFilter)), "a host without filters");
 }

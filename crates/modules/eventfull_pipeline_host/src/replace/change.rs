@@ -14,7 +14,7 @@ use wire_weaver::call::CallError;
 
 use crate::job::timer::within;
 use crate::job::{Place, Programs, Timer};
-use crate::{HostError, same_tracks};
+use crate::{HostError, Openers, same_tracks};
 
 /// A job as it is from now on: a rebuilt module, other settings, or another text of a script.
 ///
@@ -27,6 +27,8 @@ pub struct Change<R, P> {
     pub request: RequestOwned,
     /// Where the items lie and where the output goes. It is read from its beginning.
     pub runs: R,
+    /// What the app may open for a source, as the person agreed; the default for all else.
+    pub openers: Openers,
 }
 
 impl<R, P> fmt::Debug for Change<R, P> {
@@ -40,6 +42,7 @@ pub(super) struct Checked<R, P> {
     pub place: Place<First<P>>,
     pub request: RequestOwned,
     pub runs: R,
+    pub openers: Openers,
 }
 
 /// Starts programs of a module, first the one that was checked already.
@@ -69,16 +72,16 @@ pub(super) async fn check<R: Runs, P: Programs>(
     timer: Arc<dyn Timer>,
     patience: Option<Duration>,
 ) -> Result<Checked<R, P>, HostError> {
-    let Change { place, request, runs } = change;
+    let Change { place, request, runs, openers } = change;
     same_tracks(&request, &runs)?;
     let place = match place {
         Place::Linked(module) => {
-            check_linked(&module, &request)?;
+            check_linked(&module, &request, &openers)?;
             Place::Linked(module)
         }
         Place::Program(mut programs) => {
             let program = programs.start().await?;
-            if let Err(error) = check_program(&program, &request, (&timer, patience)).await {
+            if let Err(error) = check_program(&program, &request, &openers, (&timer, patience)).await {
                 if matches!(error, HostError::Program(_)) {
                     // one that does not answer would not end by itself either: the drop kills it
                     drop(program);
@@ -91,20 +94,26 @@ pub(super) async fn check<R: Runs, P: Programs>(
             Place::Program(First { checked: Some(program), programs })
         }
     };
-    Ok(Checked { place, request, runs })
+    Ok(Checked { place, request, runs, openers })
 }
 
 /// Asks a linked module. Its code may panic, and the job at work goes on also then.
-fn check_linked(module: &Module, request: &RequestOwned) -> Result<(), HostError> {
-    let checked = catch_unwind(AssertUnwindSafe(|| module.check(request)));
-    let panicked = |_| Err(PipelineErrorOwned::failed("The pipeline crashed while it checked the tracks and settings."));
-    checked.unwrap_or_else(panicked).map(drop).map_err(|error| HostError::Pipeline(error.shown()))
+fn check_linked(module: &Module, request: &RequestOwned, openers: &Openers) -> Result<(), HostError> {
+    let checked = catch_unwind(AssertUnwindSafe(|| {
+        module.check(request).map_err(|error| HostError::Pipeline(error.shown()))?;
+        let described = module.describe(&request.pipeline, &request.settings)?;
+        let opened = described.pipelines.iter().map(|info| openers.check(info, request, |_| true).map(drop));
+        opened.collect()
+    }));
+    let panicked = |_| Err(PipelineErrorOwned::failed("The pipeline crashed while it checked the tracks and settings.").into());
+    checked.unwrap_or_else(panicked)
 }
 
 /// Asks a program, and checks its answer as the start of a job does.
 async fn check_program(
     program: &PipelineProgram,
     request: &RequestOwned,
+    openers: &Openers,
     (timer, patience): (&Arc<dyn Timer>, Option<Duration>),
 ) -> Result<(), HostError> {
     let cx = CallContext::local();
@@ -112,7 +121,8 @@ async fn check_program(
     let info = within(timer, patience, describe).await?.pipelines.pop().ok_or(PipelineErrorOwned::NoEntry)?;
     let check = async { program.check(&cx, request.clone()).await.map_err(failed) };
     let plan = within(timer, patience, check).await?;
-    plan.check(&info, request).map_err(HostError::Module)
+    plan.check(&info, request).map_err(HostError::Module)?;
+    openers.check(&info, request, |opener| program.program().may_open(opener)).map(drop)
 }
 
 /// A call that the pipeline refused, or that failed.

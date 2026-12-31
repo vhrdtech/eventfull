@@ -40,6 +40,8 @@ pub const WRITTEN_SMALL_MAX: Bytes<u64> = Bytes::new(1 << 20);
 ///   is refused leaves the place to the one before.
 /// - An old result stands until the new one is whole, and is replaced in one call of [Runs::replace]. A new one that does
 ///   not become whole is taken back, and the old one stands on. So does one that the runs refuse to put in its place.
+/// - Nothing takes the place of what a source read, as it cannot be read again: a change is a new run from then on, and all
+///   runs before stand beside it.
 /// - Where nothing older stands, what the first job wrote does, whole or not.
 /// - A result has several runs where its job went on in a new one after its program died. They stand and are replaced
 ///   together. A run that broke and was made again is no part of it, and is taken back.
@@ -194,7 +196,11 @@ impl<R: Runs, P: Programs> Replacing<R, P> {
         };
         // such as one that broke and was made again, or that began for a job which then did not
         let rest: Vec<RunId> = job.runs.made().into_iter().filter(|run| !runs.contains(run)).collect();
-        let changed = if self.stands.is_empty() {
+        let changed = if job.handle.view().is_source {
+            // what it read cannot be read again: the runs before it stay in view, and its own stand beside them
+            self.stands.extend(runs);
+            Ok(())
+        } else if self.stands.is_empty() {
             self.stands = runs;
             Ok(())
         } else if is_whole && !runs.is_empty() {
@@ -260,10 +266,10 @@ fn begin<R: Runs, P: Programs>(
     policy: &Policy,
     timer: Arc<dyn Timer>,
 ) -> Result<Running<impl Future<Output = Result<Ended, HostError>> + use<R, P>, R>, HostError> {
-    let Checked { place, request, runs } = checked;
+    let Checked { place, request, runs, openers } = checked;
     let runs = Counting::new(runs);
     let (job, handle) = Job::new(place, request, runs.after(&[])?, policy.clone());
-    let job = job.with_timer(timer);
+    let job = job.with_timer(timer).with_openers(openers);
     Ok(Running { future: Box::pin(job.run()), handle, runs })
 }
 

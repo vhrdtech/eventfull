@@ -6,15 +6,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Wake, Waker, ready};
 use std::thread::{self, Thread};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use eventfull_feed::{Broken, Carrier, CarrierHalf, FeedReader, FeedWriter, Receiver, WriteItems as _, halves};
 use eventfull_feed_api::{AttachOwned, AttachedOwned, FeedErrorOwned, FrameOwned, Input, Limits, Position};
 use eventfull_module::feed::{FeedModule, ModuleCarrier};
 use eventfull_pipeline::private::said;
-use eventfull_pipeline::{Control, Engine, Error, Job, Step};
-use eventfull_pipeline_api::{At, StatusOwned};
-use tokio::sync::watch;
+use eventfull_pipeline::{Control, Engine, Error, Job, Now, Opens, Step};
+use eventfull_pipeline_api::{At, OpenedPartOwned, StatusOwned};
+use tokio::sync::{mpsc, watch};
 
 use crate::log;
 
@@ -24,6 +24,32 @@ pub struct Work {
     state: Mutex<State>,
     /// Counts the changes of the state, so who waits for a job hears of it
     changed: watch::Sender<u64>,
+    /// Where what the app opened goes in, for its one stream
+    way_in: Mutex<Option<mpsc::Sender<OpenedPartOwned>>>,
+}
+
+/// What the app hands over. The app itself ends it after a stop.
+struct FromApp(Option<mpsc::Receiver<OpenedPartOwned>>);
+
+impl Opens for FromApp {
+    fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<OpenedPartOwned>> {
+        self.0.as_mut().map_or(Poll::Ready(None), |parts| parts.poll_recv(cx))
+    }
+
+    fn stop(&mut self) {}
+}
+
+/// The clocks of the PC. The time since the start is that of the job.
+struct Clocks(Instant);
+
+impl Now for Clocks {
+    fn now(&self) -> Duration {
+        self.0.elapsed()
+    }
+
+    fn utc(&self) -> Option<Duration> {
+        SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).ok()
+    }
 }
 
 #[derive(Default)]
@@ -31,8 +57,8 @@ enum State {
     /// No job was started.
     #[default]
     Idle,
-    /// Started, and no feed is attached.
-    Ready(Box<Job>),
+    /// Started, and no feed is attached. Where the app opens something, its news come by the second.
+    Ready(Box<Job>, Option<mpsc::Receiver<OpenedPartOwned>>),
     /// It ran or runs: a program runs one job in its life.
     Begun(Control, Arc<Progress<ModuleCarrier>>),
 }
@@ -46,8 +72,19 @@ impl Work {
         if !matches!(*state, State::Idle) {
             return Err(Error::Busy);
         }
-        *state = State::Ready(Box::new(job()?));
+        let job = job()?;
+        let opens = job.info().source.as_ref().is_some_and(|source| !source.opens.is_empty());
+        // one part waits here at most, so that the app takes nothing more while the job has no room
+        let (way_in, way_out) = opens.then(|| mpsc::channel(1)).unzip();
+        *state = State::Ready(Box::new(job), way_out);
+        drop(state);
+        *lock(&self.way_in) = way_in;
         Ok(())
+    }
+
+    /// Where the news go of what the app opened: once, for a source that is started and names something.
+    pub fn way_in(&self) -> Option<mpsc::Sender<OpenedPartOwned>> {
+        lock(&self.way_in).take()
     }
 
     /// The handle on the job that runs or ran.
@@ -99,8 +136,8 @@ impl Work {
 
     fn begin(&self, request: &AttachOwned, carrier: ModuleCarrier) -> Result<Running, FeedErrorOwned> {
         let mut state = self.lock();
-        let job = match std::mem::take(&mut *state) {
-            State::Ready(job) => *job,
+        let (job, way_out) = match std::mem::take(&mut *state) {
+            State::Ready(job, way_out) => (*job, way_out),
             other => {
                 *state = other;
                 return Err(FeedErrorOwned::UnknownRun);
@@ -117,8 +154,9 @@ impl Work {
             &request.inputs,
             FeedReader::new(near, receiver),
             FeedWriter::new(far, &request.limits),
-            move || started.elapsed(),
-        );
+            Clocks(started),
+        )
+        .with_opens(FromApp(way_out));
         *state = State::Begun(engine.control().clone(), Arc::clone(&progress));
         drop(state);
         self.changed.send_modify(|changes| *changes = changes.wrapping_add(1));

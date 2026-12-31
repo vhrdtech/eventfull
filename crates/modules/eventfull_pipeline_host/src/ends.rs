@@ -426,9 +426,8 @@ impl<W: WriteItems> WriteItems for Ends<W> {
     }
 
     fn define(&mut self, definition: &DescribeOwned) -> Result<(), W::Error> {
-        if let DescribeOwned::Track(def) = definition
-            && let Some(allowed) = &mut self.allowed
-            && let Err(breach) = allowed.check(def)
+        if let Some(allowed) = &mut self.allowed
+            && let Err(breach) = allowed.check(definition)
         {
             self.breach.get_or_insert(breach);
             return Ok(());

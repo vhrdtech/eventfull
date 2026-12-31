@@ -103,6 +103,8 @@ pub(crate) fn kept_cause(cause: GapCause) -> LeftOutCause {
         GapCause::Removed => LeftOutCause::Removed,
         GapCause::Damaged => LeftOutCause::Damaged,
         GapCause::TooLarge => LeftOutCause::TooLarge,
+        GapCause::SourceLost => LeftOutCause::SourceLost,
+        GapCause::SourceLostUncounted => LeftOutCause::SourceLostUncounted,
         GapCause::Unknown(cause) => LeftOutCause::Unknown(cause),
     }
 }

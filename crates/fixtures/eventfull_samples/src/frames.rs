@@ -76,11 +76,32 @@ pub struct FramesInput {
 /// Begin the input run in `store`, carrying the type's bundle, with its frames track: the run, the track's writer,
 /// and the input with the frames to push.
 pub fn begin(store: &Store) -> Result<(StoreWriter, EventsWriter, FramesInput), SampleError> {
+    begin_as(store, &crate::record(), "can0")
+}
+
+/// [begin] beside the runs of a [SampleStore](crate::store::SampleStore): another run, its frames those of the bus `bus`.
+///
+/// # Errors
+///
+/// The store refused.
+pub fn begin_beside(store: &Store, bus: &str) -> Result<(StoreWriter, EventsWriter, FramesInput), SampleError> {
+    let mut record = crate::record();
+    record.producer.git_sha = bus.to_owned();
+    begin_as(store, &record, bus)
+}
+
+fn begin_as(
+    store: &Store,
+    record: &eventfull_core::RunRecordOwned,
+    bus: &str,
+) -> Result<(StoreWriter, EventsWriter, FramesInput), SampleError> {
     let mut options = RunOptions::deterministic();
     options.bundles.push((HASH.to_vec(), bundled::bundle()));
-    let mut w = store.begin_run(&crate::record(), options)?;
+    let mut w = store.begin_run(record, options)?;
     let c = w.add_clock(&crate::ns_clock()?)?;
-    let def = frames_def(c);
+    let mut def = frames_def(c);
+    def.label = format!("{bus} frames");
+    def.dimensions = vec![DimensionOwned { name: "bus".into(), value: bus.into() }];
     let e = w.add_events_track(&def)?;
     let input = FramesInput {
         id: w.id(),

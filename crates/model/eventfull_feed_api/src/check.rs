@@ -136,7 +136,14 @@ impl FrameOwned {
                 if matches!(cause, GapCause::Unknown(_)) {
                     return Err(Bad::Unknown(Part::Gap));
                 }
-                first_item.checked_add(*items).ok_or(Bad::ItemsOverflow(*track)).map(|_| ())
+                let next = first_item.checked_add(*items).ok_or(Bad::ItemsOverflow(*track))?;
+                // a live source goes on after a loss, so a number must be left for its next item
+                let goes_on = matches!(cause, GapCause::SourceLost | GapCause::SourceLostUncounted);
+                if goes_on && next.get() == u64::MAX {
+                    Err(Bad::ItemsOverflow(*track))
+                } else {
+                    Ok(())
+                }
             }
             Self::Mark(_) | Self::Late(_) | Self::Finish => Ok(()),
             Self::End(EndOwned { how, .. }) => match how {

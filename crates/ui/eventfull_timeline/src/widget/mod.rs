@@ -19,6 +19,7 @@ mod comments;
 mod convert;
 mod edit;
 mod expected;
+mod filtered;
 mod fold;
 pub(crate) mod head;
 mod head_extras;
@@ -92,6 +93,7 @@ use crate::inspector::Inspector;
 use crate::lane::layout::{DecodersRef, LaneAsk, LaneBody};
 use crate::lane::reads::Edge;
 pub use crate::lane::reads::LaneError;
+use crate::lane::shade::Filtered;
 use applies::LaneKind;
 pub use comments::ThreadPart;
 pub use edit::{EditEvent, paint_drawing, paint_on_picture};
@@ -254,6 +256,9 @@ pub(crate) enum PeekMode {
     Extra,
 }
 
+/// The lanes' filters, by track (TL-387).
+type Filters = BTreeMap<LaneTrack, eventfull_view::filter::LaneFilter>;
+
 /// The timeline widget over a store: keep it between frames.
 pub struct Timeline {
     /// The layout of the list drawn, kept across frames.
@@ -412,6 +417,8 @@ pub struct Timeline {
     lights: status::Lights,
     /// A lane's top layer shown as its hidden layer of this run instead, by host (TRK-23).
     instead: BTreeMap<LaneTrack, RunId>,
+    /// The lanes' filters (TL-387).
+    filters: Filters,
     /// The spans the host says lanes are computed over alone (TL-363).
     computed: BTreeMap<LaneTrack, ComputedOver>,
     /// A lane's hidden layer of this run shown as a lane of its own under it, by host (TRK-23).
@@ -519,6 +526,7 @@ impl Timeline {
             sources: sources::Sources::default(),
             lights: status::Lights::default(),
             instead: BTreeMap::new(),
+            filters: Filters::new(),
             computed: BTreeMap::new(),
             peek: BTreeMap::new(),
             peeked: BTreeSet::new(),
@@ -2103,6 +2111,7 @@ impl Timeline {
         r.computed.clear();
         r.computed.extend(self.computed.iter().map(|(&t, over)| (t, over.span)));
         r.lanes.clear();
+        r.filters.clear();
         r.folded.clear();
         r.folded.extend(
             a.visible_slots()
@@ -2121,6 +2130,7 @@ impl Timeline {
             let kind = LaneKind::shown(host, &self.shown.lane_kinds, &self.pictures);
             let icons = icon_row_px(pair_icons_px(theme, layout.lane(host), (kind, self.shown.words.get(&host))), thick);
             layers::plan((&self.shown.tracks, &self.colours), host, over, (icons, thick), &mut self.parts);
+            filtered::ask_parts(&self.filters, &self.parts, r);
             let shared = self.parts.len() > 1;
             let clock = self.lanes.groups.get(s.lane_group).filter(|g| !g.main).map(|g| g.clock);
             let from = r.lanes.len();
@@ -2189,6 +2199,7 @@ impl Timeline {
             track,
             body: window::rect(min, s.body),
             stops: jump::StopKind::of(self.shown.tracks.stored(track).map(|f| &f.kind)),
+            has_filter: self.request.filters.iter().any(|f| f.track == track) || self.filters.contains_key(&track),
         })
     }
 
@@ -2489,6 +2500,7 @@ impl Content<'_, '_> {
                     layer: Layer { colour: self.colours.get(&host).copied(), ..Layer::default() },
                     focus: None,
                     highlight: None,
+                    filter: self.list.filters.get(&host).and_then(Filtered::of_icons),
                     kept: self.kept,
                 };
                 if let Some(p) = self.provider.as_deref_mut() {
@@ -2730,34 +2742,39 @@ impl Content<'_, '_> {
         let list = self.list;
         let Some(body) = list.lanes.get(&part.track) else { return };
         let Some(away) = list.away.get(&part.track) else {
-            return self.lane_body(painter, part, body, (rect, true), (o, axis, beside));
+            return self.lane_body(painter, part, body, (rect, Of::Whole), (o, axis, beside));
         };
         let frame = crate::frame::Frame { rect, o, k: 1.0, pixels: crate::frame::PixelGrid::POINTS };
         let row = |from: f64, to: f64| frame.rect(from, to, 0.0, frame.thick());
         for (from, to) in &away.covered {
             let cut = painter.with_clip_rect(row(*from, *to).intersect(painter.clip_rect()));
-            self.lane_body(&cut, part, body, (rect, true), (o, axis, beside));
+            self.lane_body(&cut, part, body, (rect, Of::Covered), (o, axis, beside));
         }
-        for (from, to, body) in &away.parts {
+        for (i, (from, to, body)) in away.parts.iter().enumerate() {
             let rect = row(*from, *to);
             let cut = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
-            self.lane_body(&cut, part, body, (rect, false), (o, axis, beside));
+            self.lane_body(&cut, part, body, (rect, Of::Piece(i)), (o, axis, beside));
         }
     }
 
-    /// Draws `body` of `part` over `rect` through the provider, its texts over it; `whole` says the rect is the lane's
-    /// row and not a stretch of it. A picture lane is tiled here, along `axis` or its group's own (TL-38).
+    /// Draws `body` of `part` over `rect` through the provider, its texts over it; `place` says what of the lane
+    /// the rect holds. A picture lane is tiled here, along `axis` or its group's own (TL-38).
     fn lane_body(
         &mut self,
         painter: &Painter,
         part: &Part,
         body: &LaneBody,
-        (rect, whole): (Rect, bool),
+        (rect, place): (Rect, Of),
         (o, axis, beside): (Orientation, &TimeAxis, &mut Beside<'_>),
     ) {
         let track = part.track;
+        let filter = self.list.filters.get(&track);
+        let filter = match place {
+            Of::Whole | Of::Covered => filter.and_then(Filtered::of_body),
+            Of::Piece(i) => filter.and_then(|f| f.of_piece(i)),
+        };
         // the project's ends lie along the whole lane
-        let tape = self.tape.filter(|_| whole);
+        let tape = self.tape.filter(|_| place == Of::Whole);
         let body = match body {
             LaneBody::Events(lane) => Body::Events(lane),
             LaneBody::Series(lane) => Body::Series(lane),
@@ -2798,6 +2815,7 @@ impl Content<'_, '_> {
             layer: Layer { heat_map: self.heat_maps.get(&track).copied(), ..part.layer },
             focus: self.calm.spotlight(track),
             highlight,
+            filter,
             kept: self.kept,
         };
         if let Some(p) = self.provider.as_deref_mut() {
@@ -2810,6 +2828,17 @@ impl Content<'_, '_> {
         }
         crate::surface::paint_texts_in(painter, self.theme, &surface, (tape.as_ref(), beside));
     }
+}
+
+/// What of a lane a body is drawn in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Of {
+    /// The whole lane.
+    Whole,
+    /// The stretches its body covers of a lane that is not whole (TL-378).
+    Covered,
+    /// This one of the stretches laid out alone.
+    Piece(usize),
 }
 
 impl Content<'_, '_> {
@@ -2868,6 +2897,7 @@ impl Content<'_, '_> {
                 layer: part.layer,
                 focus: None,
                 highlight: None,
+                filter: None,
                 kept: self.kept,
             };
             if let Some(p) = self.provider.as_deref_mut() {

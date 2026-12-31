@@ -56,7 +56,7 @@ impl EventsProducer for Producer {
             Error::Input(_) => Cause::Input,
             Error::Field(FieldError::Skipped(_)) => Cause::Unresolved,
             Error::Field(_) => Cause::Field,
-            Error::Record(_) | Error::Store(_) => Cause::Fault,
+            Error::Record(_) | Error::Judge(_) | Error::Store(_) => Cause::Fault,
         }
     }
 

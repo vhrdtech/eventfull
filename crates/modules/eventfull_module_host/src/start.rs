@@ -115,6 +115,8 @@ pub struct Started<C> {
     pub running: Running,
     /// What this system leaves open to it.
     pub open: Vec<OpenPart>,
+    /// What it was told that the person granted. None for a process of the [app's own](crate::over), which nobody was asked for.
+    pub granted: Option<Vec<PermissionKindOwned>>,
 }
 
 /// The client of a contract, as the app has it generated. The host makes the calls every module answers through it.
@@ -204,6 +206,7 @@ where
     let (launched, open) = launched(module.clone(), contract, starter).await?;
     let Allowed { file, grants } = module;
     let begun = launched.started;
+    let granted = grants.given(&file.shape);
     let (running, output, input) = match Running::of(launched, contract.exit_max).await {
         Ok(connected) => connected,
         Err(cause) => return Err(StartError::Io { what: "the link", cause }),
@@ -213,12 +216,12 @@ where
         name: &shown(&file.program),
         shape: &file.shape,
         other: EndReason::OtherShape,
-        permissions: grants.given(&file.shape),
+        permissions: granted.clone(),
         begun,
         start_max,
     };
     let (client, running) = greet(running, output, input, &contract, expected, connect).await?;
-    Ok(Started { client, running, open })
+    Ok(Started { client, running, open, granted: Some(granted) })
 }
 
 /// What a process must say about itself, and what it is told.

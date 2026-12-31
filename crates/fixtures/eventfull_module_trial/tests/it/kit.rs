@@ -164,6 +164,8 @@ fn unfit() -> [(ShapeOwned, Unfit); 3] {
                 for served in &mut shape.serves {
                     served.contract.crate_id = "another_api".into();
                 }
+                // an entry that runs a work of the trial contract would be the shape's first fault
+                shape.entries.clear();
             }),
             Unfit::NotServed { contract: CONTRACT.id },
         ),

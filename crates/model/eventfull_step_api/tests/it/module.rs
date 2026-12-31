@@ -224,5 +224,6 @@ pub fn shape(steps: &StepsOwned, groups: Vec<SettingsGroupOwned>) -> ShapeOwned 
         }],
         groups,
         needs: NeedsOwned::default(),
+        entries: vec![],
     }
 }

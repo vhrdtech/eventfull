@@ -9,10 +9,13 @@
 //! - [Producer]: reads the input's sealed items through the reader its caller refreshes, live or after the recording,
 //!   and writes those that pass through the store.
 //!
+//! - [Judge]: which items pass, without a run: what a lane is dimmed by (TL-387).
+//!
 //! An item passes when its field holds a number in the filter's range. An item of an enum variant the path does not
 //! name holds no such field and does not pass; one whose payload does not decode is counted ([Producer::unread]). The
 //! result's items keep the input's start, end, flags and payload, so its track has the input's item type and kind.
 
+mod judge;
 mod producer;
 mod settings;
 mod track;
@@ -24,6 +27,7 @@ ww_api::source_bundle!();
 
 pub use eventfull_field::{FieldError, Filter, FilterError, FilterOwned, PATH_SEGMENTS_MAX};
 pub use eventfull_follow::{Cause, EventsProducer, InputError};
+pub use judge::{Judge, STEP_ITEMS_MAX, Step};
 pub use producer::{PRODUCER, Producer};
 pub use settings::{Settings, SettingsError, SettingsOwned};
 pub use track::{TRACK_KEY, events_def};
@@ -39,6 +43,8 @@ pub enum Error {
     Field(FieldError),
     /// The result's record was not made.
     Record(eventfull_follow::RecordError),
+    /// The result of a [Judge] took no more.
+    Judge(eventfull_matches::JudgeError),
     /// The store refused a read or a write.
     Store(eventfull_store::StoreError),
 }
@@ -56,6 +62,7 @@ impl core::fmt::Display for Error {
             Self::Input(e) => write!(f, "input: {e}"),
             Self::Field(e) => write!(f, "filter: {e}"),
             Self::Record(e) => write!(f, "record: {e}"),
+            Self::Judge(e) => write!(f, "result: {e}"),
             Self::Store(e) => write!(f, "store: {e}"),
         }
     }

@@ -1,6 +1,6 @@
 //! Steps served as the contract.
 
-use eventfull_module_api::{NeedsOwned, PermissionKindOwned, ShapeOwned};
+use eventfull_module_api::{EntryOwned, NeedsOwned, PermissionKindOwned, ShapeOwned};
 use eventfull_module_kit::{About, Answer, Describes, Group, Jobs, Level, Result, answer, own_fault};
 use eventfull_step_api::{CONTRACT, PlanOwned, RequestOwned, StepModule, StepOwned, StepsOwned};
 use eventfull_table_api::{BlockOwned, ConditionValueOwned, JobErrorOwned, JobId, NAME_MAX, SENTENCE_MAX, is_text, name, sentence};
@@ -47,6 +47,13 @@ impl Module {
     #[must_use]
     pub fn needs(mut self, needs: NeedsOwned) -> Self {
         self.about = self.about.needs(needs);
+        self
+    }
+
+    /// The module with `entry` in the menus of the app. Its id must be unique in the module.
+    #[must_use]
+    pub fn entry(mut self, entry: EntryOwned) -> Self {
+        self.about = self.about.entry(entry);
         self
     }
 

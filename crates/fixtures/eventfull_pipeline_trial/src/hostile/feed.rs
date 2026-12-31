@@ -12,15 +12,15 @@ use eventfull_feed::{
     Begin, CarrierHalf, Cut, CutLimits, CutPart, Cutter, EventItems, FeedReader, ReadItems as _, Receiver, Sender, Source, Supply,
     SupplyBlock, TrackForm, halves,
 };
-use eventfull_feed_api::{AttachOwned, AttachedOwned, EndOwned, FeedErrorOwned, HowOwned, Limits};
+use eventfull_feed_api::{AttachOwned, AttachedOwned, EndOwned, FeedErrorOwned, Gap, GapCause, HowOwned, Limits};
 use eventfull_module::feed::{FeedModule, ModuleCarrier};
 use eventfull_pipeline::Item as _;
 use futures_lite::future::block_on;
 use shrink_wrap::prelude::*;
 use ww_tape::chunk::{chunk_len, write_chunk};
 use ww_tape::{
-    BlockId, BlockKind, ChunkHead, Codec, ColumnKind, ColumnSpec, DescribeOwned, EndMode, ItemNum, Magnitude, SeriesGrid, SessionTag,
-    TileCoords, TrackDefOwned, TrackNum,
+    BlockId, BlockKind, ChunkHead, ClockDefOwned, ClockNum, Codec, ColumnKind, ColumnSpec, DescribeOwned, EndMode, ItemNum, Magnitude,
+    SeriesGrid, SessionTag, TileCoords, TrackDefOwned, TrackNum,
 };
 
 use super::level::{Order, Slot};
@@ -152,12 +152,20 @@ impl Script {
     fn of(order: &Order) -> Result<Self, Failure> {
         let then = match order.lie {
             Lie::Silent => return Ok(Self { supplies: VecDeque::new(), then: Then::Silence }),
+            Lie::NeverEnds => Then::Silence,
             Lie::NoFinish => Then::Close,
             _ => Then::Finish,
         };
         let mut supplies = VecDeque::new();
-        let clock = order.request.tracks.first().ok_or("a job without a track")?.clock.clone();
-        supplies.push_back(define(&DescribeOwned::Clock(clock))?);
+        let clock = match order.plan.clocks.first() {
+            Some(clock) => clock.clone(),
+            None => order.request.tracks.first().ok_or("a job without a track")?.clock.clone(),
+        };
+        supplies.push_back(define(&DescribeOwned::Clock(clock.clone()))?);
+        if order.lie == Lie::ClockNotPlanned {
+            let number = ClockNum::new(clock.number.get().saturating_add(1));
+            supplies.push_back(define(&DescribeOwned::Clock(ClockDefOwned { number, ..clock }))?);
+        }
         let ty = Seen::ty();
         supplies.push_back(define(&DescribeOwned::Bundle { hash: ty.hash.to_vec(), bytes: ty.bundle.to_vec() })?);
         let mut ends = Vec::new();
@@ -172,6 +180,15 @@ impl Script {
             } else {
                 vec![]
             };
+            if order.lie == Lie::LostTooMany {
+                let items = u64::MAX;
+                supplies.push_back(Supply::Gap(Gap {
+                    track: def.number,
+                    first_item: ItemNum::ZERO,
+                    items,
+                    cause: GapCause::SourceLost,
+                }));
+            }
             let items = blocks.last().map_or(ItemNum::ZERO, |block| block.next_item);
             supplies.extend(blocks.into_iter().map(Supply::Block));
             ends.push(Supply::End(EndOwned { track: def.number, items, how: HowOwned::Finished }));
@@ -182,7 +199,9 @@ impl Script {
             supplies.push_back(define(&DescribeOwned::Track(def.clone()))?);
             ends.push(Supply::End(EndOwned { track: def.number, items: ItemNum::ZERO, how: HowOwned::Finished }));
         }
-        supplies.extend(ends);
+        if order.lie != Lie::NeverEnds {
+            supplies.extend(ends);
+        }
         Ok(Self { supplies, then })
     }
 }

@@ -4,7 +4,7 @@ use core::future::poll_fn;
 
 use eventfull_feed::Carrier;
 use eventfull_feed_api::{AttachOwned, AttachedOwned, FeedErrorOwned, Limits, NoFeed};
-use eventfull_module_api::{NeedsOwned, PermissionKindOwned, ShapeOwned};
+use eventfull_module_api::{EntryOwned, NeedsOwned, PermissionKindOwned, ShapeOwned};
 use eventfull_module_kit::{About, Answer, Describes, Group, Jobs, Level, Result, answer};
 use eventfull_reader_api::{
     CONTRACT, FileHeadOwned, GuessOwned, ReaderModule, ReadersOwned, RecognisedOwned, RequestOwned, StepOwned, WantedOwned,
@@ -60,6 +60,13 @@ impl Module {
     #[must_use]
     pub fn needs(mut self, needs: NeedsOwned) -> Self {
         self.about = self.about.needs(needs);
+        self
+    }
+
+    /// The module with `entry` in the menus of the app. Its id must be unique in the module.
+    #[must_use]
+    pub fn entry(mut self, entry: EntryOwned) -> Self {
+        self.about = self.about.entry(entry);
         self
     }
 

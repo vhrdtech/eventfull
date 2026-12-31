@@ -36,14 +36,16 @@ struct Allowed {
 }
 
 /// Something a module asked for, without the texts it gave for it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Asked {
     Memory(Bytes<u64>),
     TemporaryFiles(Bytes<u64>),
     Gpu,
     Network,
-    /// The only one that may be there more than once.
+    /// May be there more than once.
     Device(DeviceKind),
+    /// Each opener once.
+    Opener(String),
 }
 
 /// How a module stands with the person.
@@ -223,7 +225,7 @@ impl AllowList {
 
     /// Takes back one permission of `module`, for all its versions. Counts from the next start. A version that can't work
     /// without it is [Standing::Lacking] from now on.
-    pub fn take_back(&mut self, module: &str, grant: Grant) {
+    pub fn take_back(&mut self, module: &str, grant: &Grant) {
         for allowed in self.allowed.get_mut(module).into_iter().flat_map(BTreeMap::values_mut) {
             allowed.grants.take_back(grant);
         }
@@ -236,7 +238,7 @@ impl AllowList {
         if let Some(allowed) = versions.and_then(|versions| versions.get(&file.hash)) {
             let missing = allowed.grants.missing(&file.shape);
             return if missing.is_empty() {
-                Standing::Allowed(allowed.grants)
+                Standing::Allowed(allowed.grants.clone())
             } else {
                 Standing::Lacking { missing }
             };
@@ -277,7 +279,7 @@ fn new_in(file: &ModuleFile, allowed: &[&Allowed]) -> Vec<PermissionKindOwned> {
     for kind in file.shape.needs.permissions.iter().map(|one| &one.kind) {
         let asked = Asked::of(kind);
         let earlier = before.iter().filter(|one| **one == asked).count();
-        let is_known = asked.is_some_and(|asked| {
+        let is_known = asked.as_ref().is_some_and(|asked| {
             allowed
                 .iter()
                 .any(|version| version.asked.iter().filter(|one| one.includes(asked)).count() > earlier)
@@ -299,12 +301,13 @@ impl Asked {
             PermissionKindOwned::Gpu => Some(Self::Gpu),
             PermissionKindOwned::Network => Some(Self::Network),
             PermissionKindOwned::Device(device) => device_text(device.kind).map(|_known| Self::Device(device.kind)),
+            PermissionKindOwned::Opener(opener) => Some(Self::Opener(opener.clone())),
             PermissionKindOwned::Newer(_) => None,
         }
     }
 
     /// Whether who was asked for this was asked for `other` too.
-    fn includes(self, other: Self) -> bool {
+    fn includes(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Memory(before), Self::Memory(now)) | (Self::TemporaryFiles(before), Self::TemporaryFiles(now)) => now <= before,
             _ => self == other,
@@ -312,14 +315,15 @@ impl Asked {
     }
 
     /// Its line in the text, with what `grants` has of it.
-    fn line(self, grants: &Grants) -> String {
+    fn line(&self, grants: &Grants) -> String {
         match self {
-            Self::Memory(asked) => format!("memory {}", amounts(asked, grants.memory)),
-            Self::TemporaryFiles(asked) => format!("temporary-files {}", amounts(asked, grants.temporary_files)),
+            Self::Memory(asked) => format!("memory {}", amounts(*asked, grants.memory)),
+            Self::TemporaryFiles(asked) => format!("temporary-files {}", amounts(*asked, grants.temporary_files)),
             Self::Gpu => format!("gpu {}", answer(grants.gpu)),
             Self::Network => format!("network {}", answer(grants.network)),
             // no grant has a device yet
-            Self::Device(kind) => format!("{} {}", device_text(kind).unwrap_or_default(), answer(false)),
+            Self::Device(kind) => format!("{} {}", device_text(*kind).unwrap_or_default(), answer(false)),
+            Self::Opener(opener) => format!("opener {opener} {}", answer(grants.openers.contains(opener))),
         }
     }
 }
@@ -365,8 +369,12 @@ fn read_answers(lines: &[&str]) -> Option<Allowed> {
     let mut asked: Vec<Asked> = Vec::new();
     for line in permissions {
         let one = read_permission(line, &mut grants)?;
-        let is_same = |before: &Asked| mem::discriminant(before) == mem::discriminant(&one);
-        if !matches!(one, Asked::Device(_)) && asked.iter().any(is_same) {
+        let is_same = |before: &Asked| match &one {
+            Asked::Device(_) => false,
+            Asked::Opener(_) => *before == one,
+            _ => mem::discriminant(before) == mem::discriminant(&one),
+        };
+        if asked.iter().any(is_same) {
             return None;
         }
         asked.push(one);
@@ -396,6 +404,13 @@ fn read_permission(line: &str, grants: &mut Grants) -> Option<Asked> {
         "network" => {
             grants.network = read_answer(rest)?;
             Asked::Network
+        }
+        "opener" => {
+            let (opener, granted) = rest.split_once(' ').filter(|(opener, _)| is_id(opener))?;
+            if read_answer(granted)? {
+                grants.openers.insert(opener.to_owned());
+            }
+            Asked::Opener(opener.to_owned())
         }
         _ => Asked::Device(read_device(line.strip_suffix(answer(false))?.strip_suffix(' ')?)?),
     })

@@ -4,10 +4,11 @@
 use eventfull_module_api::GroupValueOwned;
 use eventfull_module_client::Level;
 use eventfull_pipeline_api::{
-    CONTRACT, PipelineErrorOwned, PipelineModule, PipelinesOwned, PlanOwned, RequestOwned, StatusOwned, Switched,
+    CONTRACT, OpenedPartOwned, PipelineErrorOwned, PipelineModule, PipelinesOwned, PlanOwned, RequestOwned, StatusOwned, Switched,
 };
 use wire_weaver::CallContext;
-use wire_weaver::call::{CallError, Error, ItemStream};
+use wire_weaver::call::{CallError, Error, ItemSource, ItemStream};
+use wire_weaver_client::Sink;
 
 eventfull_module_client::client! {
     contract: eventfull_pipeline_api :: PipelineModuleApi,
@@ -53,8 +54,25 @@ impl PipelineModule for PipelineProgram {
         self.0.call("status", PipelineModule::status(self.0.client(), cx)).await
     }
 
+    /// It takes as long as the job, so it has no limit. An app has [PipelineProgram::hand_over].
+    async fn opened(&self, cx: &CallContext, parts: ItemSource<OpenedPartOwned>) -> Result<(), Error> {
+        self.0.run(PipelineModule::opened(self.0.client(), cx, parts)).await
+    }
+
     async fn stop(&self, cx: &CallContext) -> Result<(), Error> {
         self.0.call("stop", PipelineModule::stop(self.0.client(), cx)).await
+    }
+}
+
+impl PipelineProgram {
+    /// Where the news go of what the app opened for the source of this program, once it is started and before its feed is
+    /// attached. The program takes each when it has room for it.
+    ///
+    /// # Errors
+    ///
+    /// The stream cannot be opened.
+    pub async fn hand_over(&self) -> Result<Sink<OpenedPartOwned>, Error> {
+        self.0.call("opened", async { self.0.client().opened().await.map_err(Error::from) }).await
     }
 }
 

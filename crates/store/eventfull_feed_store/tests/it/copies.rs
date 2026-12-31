@@ -259,7 +259,8 @@ fn a_copy_is_followed_under_the_first_numbers_while_it_is_written() {
     // a second shift, and items that no chunk holds yet on both sides of it
     write(&mut sink, 1, 30..37);
     take(&mut reads);
-    leave_out(&mut sink, 37..40, GapCause::TooLarge);
+    leave_out(&mut sink, 37..39, GapCause::SourceLost);
+    leave_out(&mut sink, 39..40, GapCause::SourceLostUncounted);
     write(&mut sink, 1, 40..43);
     take(&mut reads);
     reads.resume();
@@ -269,7 +270,12 @@ fn a_copy_is_followed_under_the_first_numbers_while_it_is_written() {
     take(&mut reads);
     assert_numbered(&news);
     assert_eq!(arrived(&news, 1), (0..20).chain(25..37).chain(40..200).collect::<Vec<_>>(), "each item once");
-    assert_eq!(gaps(&news, 1), vec![(20, 5, GapCause::Removed), (37, 3, GapCause::TooLarge)], "each hole once");
+    let expected = vec![
+        (20, 5, GapCause::Removed),
+        (37, 2, GapCause::SourceLost),
+        (39, 1, GapCause::SourceLostUncounted),
+    ];
+    assert_eq!(gaps(&news, 1), expected, "each hole once");
 }
 
 #[test]

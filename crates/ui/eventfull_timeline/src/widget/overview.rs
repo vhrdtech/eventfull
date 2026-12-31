@@ -317,6 +317,7 @@ impl Content<'_, '_> {
                     layer,
                     focus: None,
                     highlight: None,
+                    filter: None,
                     kept: self.kept,
                 };
                 if let Some(p) = self.provider.as_deref_mut() {

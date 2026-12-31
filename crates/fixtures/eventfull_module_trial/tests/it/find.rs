@@ -222,9 +222,17 @@ fn usb() -> DeviceKind {
     DeviceKind::Usb("0456:b673".parse().expect("a USB id"))
 }
 
+fn opener(id: &str) -> PermissionKindOwned {
+    PermissionKindOwned::Opener(id.to_owned())
+}
+
+/// The openers of the test's app.
+const OPENERS: [&str; 2] = ["test.capture", "test.usb"];
+
 /// All a person can grant.
 fn everything() -> Grants {
     Grants {
+        openers: OPENERS.map(str::to_owned).into(),
         memory: Some(Bytes::new(u64::MAX)),
         temporary_files: Some(Bytes::new(u64::MAX)),
         gpu: true,
@@ -284,6 +292,8 @@ fn the_allow_list_reads_back_from_its_text() {
             PermissionKindOwned::Network,
             device(usb()),
             device(DeviceKind::SoundIn),
+            opener("test.capture"),
+            opener("test.usb"),
         ])
     };
     third.shape = ShapeOwned {
@@ -297,6 +307,7 @@ fn the_allow_list_reads_back_from_its_text() {
         Grants {
             temporary_files: Some(Bytes::new(200)),
             network: true,
+            openers: ["test.usb".to_owned()].into(),
             ..Grants::default()
         },
     );
@@ -313,6 +324,8 @@ fn the_allow_list_reads_back_from_its_text() {
                 "network granted",
                 "usb 0456:b673 refused",
                 "sound-in refused",
+                "opener test.capture refused",
+                "opener test.usb granted",
                 "unprotected refused",
             ],
         ),
@@ -337,12 +350,14 @@ fn any_asked() -> impl Strategy<Value = Vec<PermissionKindOwned>> {
         DeviceKind::SoundOut,
     ];
     let devices = proptest::collection::vec(proptest::sample::select(devices.to_vec()), 0..3);
-    (any::<Option<u64>>(), any::<Option<u64>>(), any::<bool>(), any::<bool>(), devices).prop_map(
-        |(most, written, gpu, network, devices)| {
+    let openers = proptest::sample::subsequence(OPENERS.to_vec(), 0..=2);
+    (any::<Option<u64>>(), any::<Option<u64>>(), any::<bool>(), any::<bool>(), devices, openers).prop_map(
+        |(most, written, gpu, network, devices, openers)| {
             let mut asked: Vec<_> = most.map(memory).into_iter().chain(written.map(files)).collect();
             asked.extend(gpu.then_some(PermissionKindOwned::Gpu));
             asked.extend(network.then_some(PermissionKindOwned::Network));
             asked.extend(devices.into_iter().map(device));
+            asked.extend(openers.into_iter().map(opener));
             asked
         },
     )
@@ -354,12 +369,14 @@ fn any_id() -> impl Strategy<Value = &'static str> {
 }
 
 fn any_grants() -> impl Strategy<Value = Grants> {
-    (any::<Option<u64>>(), any::<Option<u64>>(), any::<bool>(), any::<bool>(), any::<bool>()).prop_map(
-        |(most, written, gpu, network, unprotected)| Grants {
+    let openers = proptest::sample::subsequence(OPENERS.to_vec(), 0..=2);
+    (any::<Option<u64>>(), any::<Option<u64>>(), any::<bool>(), any::<bool>(), openers, any::<bool>()).prop_map(
+        |(most, written, gpu, network, openers, unprotected)| Grants {
             memory: most.map(Bytes::new),
             temporary_files: written.map(Bytes::new),
             gpu,
             network,
+            openers: openers.into_iter().map(str::to_owned).collect(),
             unprotected,
         },
     )
@@ -520,13 +537,14 @@ fn only_what_the_module_asks_for_is_granted() {
     allow(&mut list, &file, everything());
     assert_eq!(allowed(&list, &file), Grants { unprotected: true, ..Grants::default() });
 
-    file.shape = asking([memory(1000), files(500), PermissionKindOwned::Network]);
+    file.shape = asking([memory(1000), files(500), PermissionKindOwned::Network, opener("test.usb")]);
     allow(&mut list, &file, everything());
     let cut = Grants {
         memory: Some(Bytes::new(1000)),
         temporary_files: Some(Bytes::new(500)),
         gpu: false,
         network: true,
+        openers: ["test.usb".to_owned()].into(),
         unprotected: true,
     };
     assert_eq!(allowed(&list, &file), cut);
@@ -566,7 +584,7 @@ fn a_permission_is_taken_back_alone_and_from_every_version() {
     }
     let mut left = allowed(&list, &first);
     for grant in [Grant::Memory, Grant::TemporaryFiles, Grant::Gpu, Grant::Network, Grant::Unprotected] {
-        list.take_back(&first.shape.module, grant);
+        list.take_back(&first.shape.module, &grant);
         match grant {
             Grant::Memory => left.memory = None,
             Grant::TemporaryFiles => left.temporary_files = None,
@@ -580,7 +598,7 @@ fn a_permission_is_taken_back_alone_and_from_every_version() {
     }
     assert_eq!(left, Grants::default());
     assert!(allowed(&list, &other).network, "another module keeps its own");
-    list.take_back("tech.vhrd.unknown", Grant::Gpu);
+    list.take_back("tech.vhrd.unknown", &Grant::Gpu);
 }
 
 #[test]
@@ -592,7 +610,7 @@ fn a_module_without_what_it_requires_any_more_can_not_be_started() {
     }
     let mut list = AllowList::default();
     allow(&mut list, &file, everything());
-    list.take_back(&file.shape.module, Grant::Gpu);
+    list.take_back(&file.shape.module, &Grant::Gpu);
     let lacking = Standing::Lacking { missing: vec![PermissionKindOwned::Gpu] };
     assert_eq!(list.standing(&file), lacking);
     let kept = AllowList::parse(&list.to_text()).expect("a list").list;
@@ -824,7 +842,7 @@ fn a_group_goes_to_no_shorter_id_while_its_module_can_not_be_started() {
     assert_eq!(list.group_owner([&changed, &short], group), None, "its program changed");
 
     let mut lacking = list.clone();
-    lacking.take_back("tech.vhrd.mf4", Grant::Gpu);
+    lacking.take_back("tech.vhrd.mf4", &Grant::Gpu);
     assert_eq!(lacking.group_owner([&long, &short], group), None, "it lacks what it requires");
 
     let mut void = AllowList::parse("void  tech.vhrd.mf4\n").expect("a list").list;

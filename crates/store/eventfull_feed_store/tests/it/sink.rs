@@ -274,13 +274,25 @@ fn the_run_says_why_items_lack_between_two_others() {
     sink.gap(gap_for(GapCause::Removed, 20..27)).expect("a gap");
     push_named(&mut sink, 27..28);
     sink.gap(gap_for(GapCause::TooLarge, 28..30)).expect("a gap");
+    sink.gap(gap_for(GapCause::SourceLost, 30..34)).expect("a gap");
+    // two losses, each of a number of items that nobody knows
+    sink.gap(gap_for(GapCause::SourceLostUncounted, 34..35)).expect("a gap");
+    sink.gap(gap_for(GapCause::SourceLostUncounted, 35..36)).expect("a gap");
     sink.end(EVENTS, &HowOwned::Finished).expect("ends");
     sink.close(FeedEnd::Finished).expect("closes");
     let numbers = FeedNumbers::read(&store, run, track_def_id(&def)).expect("the numbers read");
     let expected = [
         missing(10, 10..16, &[(LeftOutCause::FellBehind, 5), (LeftOutCause::Damaged, 1)]),
         missing(14, 20..27, &[(LeftOutCause::Removed, 7)]),
-        missing(15, 28..30, &[(LeftOutCause::TooLarge, 2)]),
+        missing(
+            15,
+            28..36,
+            &[
+                (LeftOutCause::TooLarge, 2),
+                (LeftOutCause::SourceLost, 4),
+                (LeftOutCause::SourceLostUncounted, 2),
+            ],
+        ),
     ];
     assert_eq!(numbers.missing(), expected, "each hole with its causes in order, the one at the end too");
     assert_eq!(numbers.missing_before(ItemNum::new(10)), Some(&expected[0]), "between items 9 and 10");
