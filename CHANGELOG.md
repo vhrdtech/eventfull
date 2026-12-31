@@ -572,6 +572,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- `state_at` is not `whole` while a file ends in blank bytes, where a newer value may be lost (CORE-19).
 - `Store::prune_track` refuses a stream file with a damaged index (`NotWhole`) and keeps the file (CORE-133).
 - A run reopened behind damage gives no item a used number, or is refused with `EndLost` (CORE-19).
 - A project whose close was lost keeps its whole state over later cuts and trims (CORE-165).

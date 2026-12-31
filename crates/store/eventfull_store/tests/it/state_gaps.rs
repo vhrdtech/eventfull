@@ -164,6 +164,47 @@ fn the_same_value_written_again_ends_a_gap(b) {
 }
 }
 
+/// Blank bytes at a file's end held records that never reached the disk: the value before them is told as one a newer may
+/// hide. The next writer cuts them off, and a reader that follows the file is sure again.
+#[test]
+fn a_blank_end_leaves_the_value_unsure_until_a_writer_cuts_it_off() {
+    let root = common::At::file();
+    let store = root.store(StoreOptions::deterministic());
+    let mut w = begin(&store, 5);
+    let run = w.id();
+    put(&mut w, 10, b"a");
+    w.close(CloseAs::Closed).expect("close");
+    store.close().expect("close the store");
+    let path = common::project_path(root.path());
+    let open = || Store::open_read(&path, StoreOptions::deterministic(), Follow::OnRefresh).expect("open to read");
+    let read = |store: &Store| {
+        let r = store.read_run(run).expect("the run opens");
+        let s = r.events.state_at(state_id(), Tick(20)).expect("the state reads").expect("a state track");
+        assert_eq!(s.item.expect("a value").payload, b"a");
+        s.whole
+    };
+    let follower = open();
+    assert!(read(&follower), "a whole file");
+
+    let file = std::fs::OpenOptions::new().write(true).open(&path).expect("open");
+    let len = file.metadata().expect("its length").len();
+    file.set_len(len + 8192).expect("longer");
+    assert!(!read(&open()), "a blank end");
+    follower.refresh().expect("followed");
+    assert!(!read(&follower), "a blank end, followed");
+
+    let store = root.store(StoreOptions::deterministic());
+    assert!(store.project().lost().is_empty(), "{:?}", store.project().lost());
+    assert!(read(&store), "cut off by the writer");
+    let w = begin(&store, 6);
+    follower.refresh().expect("followed");
+    assert!(read(&follower), "a file still written");
+    w.close(CloseAs::Closed).expect("close");
+    store.close().expect("close the store");
+    follower.refresh().expect("followed");
+    assert!(read(&follower) && read(&open()), "whole again");
+}
+
 /// A gap no write ended stays unknown past the run's end; the timeline shows it to the run's last tick.
 #[test]
 fn a_gap_open_at_the_close_stays_unknown_and_a_reopen_ends_it() {

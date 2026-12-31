@@ -167,7 +167,7 @@ impl KnownDefinitions {
         }
         self.read_first(t, piece, entries, &said)?;
         let mut out = PieceDefinitions {
-            partial: t.pieces().get(piece).is_some_and(uncovered),
+            partial: t.pieces().get(piece).is_some_and(uncovered) || has_blank_end(t, piece)?,
             check,
             ..PieceDefinitions::default()
         };
@@ -206,6 +206,22 @@ fn say(said: &mut BTreeMap<Slot, Equal>, slot: Slot, hash: ItemHash, at: u64) ->
             false
         }
     }
+}
+
+/// Whether blank bytes follow piece `piece` of `t`, up to the next piece or the file's end: no writer reserves room, so
+/// records written there never reached the disk, or were lost with a sector. A resume cuts zeros off. While a file grows
+/// its new length may show before its new bytes: once the first is there, a writer is at work and nothing is lost.
+fn has_blank_end<S: ByteSource + ?Sized>(t: &TapeReader<&S>, piece: usize) -> Result<bool, ReadError<S::Error>> {
+    let Some(p) = t.pieces().get(piece) else { return Ok(false) };
+    if let Some(next) = t.pieces().get(piece.saturating_add(1)) {
+        return Ok(p.end < next.start);
+    }
+    if p.end >= t.source().size().map_err(ReadError::Source)? {
+        return Ok(false);
+    }
+    let mut first = [0; 1];
+    t.source().read_at(p.end, &mut first).map_err(ReadError::Source)?;
+    Ok(first == [0x00] || first == [0xff])
 }
 
 /// Whether the index of `p` leaves a stretch of it uncovered, as ww_tape's lookups report it: a gap a scan passed

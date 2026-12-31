@@ -123,6 +123,8 @@ checked against the code on 3 Dec 2026.
   - A reopened run goes on after the last item written, also when that one is damaged: a tree block, an index page or
     the run's close names the end. Where none does, the reopen is refused (`RunRefused::EndLost`), and the run still
     reads.
+  - Blank bytes at a file's end held records that never reached the disk: a state's value before them is told as unsure
+    (`whole` is false) until the next writer cuts them off.
   - Entries lost at the very end of the file look as after a crash: no damage is told, and their places are taken again.
   - Where: `eventfull_store/src/write.rs`, `layout.rs`, `read/mod.rs`, `gaps.rs`, `project/next_item.rs`.
   - Tested: `tests/it/cut.rs`, `salvage.rs`, `determinism.rs`, `round_trip.rs`, `lost_sector.rs` (each sector of a
