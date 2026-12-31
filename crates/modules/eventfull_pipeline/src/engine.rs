@@ -16,9 +16,10 @@ use ww_tape::{ClockNum, DescribeOwned, ItemNum, ItemsOwned, Ratio64, SampleShape
 
 use crate::control::{Control, Now};
 use crate::input::Refusals;
-use crate::module::Job;
+use crate::module::{Doing, Job};
 use crate::outputs::{Outputs, Piece};
-use crate::{Cause, EVENTS_MAX, Error, Events, Gap, Port, Result, SAMPLES_MAX, Samples, Tracks, Work, failed};
+use crate::source::{Going, Opens};
+use crate::{Cause, EVENTS_MAX, Error, Events, Gap, Port, Result, SAMPLES_MAX, Samples, Tracks, failed};
 
 /// The most the engine holds while it waits for the other inputs.
 pub const HELD_MAX: Bytes<u64> = Bytes::new(64 << 20);
@@ -42,7 +43,7 @@ pub struct Engine<R, W> {
     reader: ByTime<R>,
     writer: W,
     /// None once the job is over
-    work: Option<Box<dyn Work>>,
+    work: Option<Doing>,
     outputs: Outputs,
     control: Control,
     tracks: Tracks,
@@ -213,6 +214,15 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
         self
     }
 
+    /// The same with what the app opened for a source. Without it, what the source names never opens.
+    #[must_use]
+    pub fn with_opens(mut self, opens: impl Opens + 'static) -> Self {
+        if let Some(Doing::Source(live)) = &mut self.work {
+            live.set_opens(Box::new(opens));
+        }
+        self
+    }
+
     /// Stops and switches the job, and says how it goes.
     pub fn control(&self) -> &Control {
         &self.control
@@ -251,6 +261,9 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
             return Poll::Ready(Ok(Step::Over(how.clone())));
         }
         self.wake_at = None;
+        if matches!(self.work, Some(Doing::Source(_))) {
+            return self.poll_source(cx).map_err(EngineError::Write);
+        }
         ready!(self.writer.poll_room(cx)).map_err(EngineError::Write)?;
         if self.control.is_stopped() {
             return Poll::Ready(self.end(Ok(())).map_err(EngineError::Write));
@@ -276,6 +289,60 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
             Err(error) => self.end(Err(error)),
         };
         Poll::Ready(step.map_err(EngineError::Write))
+    }
+
+    /// One batch of a source: news of what was opened, or its own turn.
+    fn poll_source(&mut self, cx: &mut Context<'_>) -> Poll<core::result::Result<Step, W::Error>> {
+        let now = self.control.now();
+        let Some(Doing::Source(live)) = &mut self.work else {
+            return Poll::Ready(self.finish());
+        };
+        // before the room: a stop also ends one whose output nobody takes
+        let stops_at = self.control.is_stopped().then(|| live.stop(now));
+        if stops_at.is_some_and(|at| live.is_drained() || now >= at) {
+            return Poll::Ready(self.finish());
+        }
+        self.wake_at = stops_at;
+        ready!(self.writer.poll_room(cx))?;
+        if let Some(on) = self.control.switches(&mut self.switched) {
+            self.outputs.switch(on);
+        }
+        let Some(Doing::Source(live)) = &mut self.work else {
+            return Poll::Ready(self.finish());
+        };
+        let (control, out) = (&self.control, &mut self.outputs);
+        let is_turn = stops_at.is_none() && live.takes_turn();
+        let news = if is_turn { Poll::Pending } else { live.poll_news(cx) };
+        let worked = match news {
+            Poll::Ready(news) => Some(news.and_then(|part| control.batch(|| live.opened(&part, out)))),
+            Poll::Pending => None,
+        };
+        let worked = match worked {
+            Some(worked) => worked.map(|()| true),
+            None if stops_at.is_some() => Ok(false),
+            None => {
+                let (going, wake_at) = control.batch(|| live.poll((now, control.utc()), cx.waker(), out));
+                self.wake_at = wake_at;
+                match going {
+                    Ok(Going::Over) => return Poll::Ready(self.finish()),
+                    Ok(Going::On) => Ok(is_turn),
+                    Err(error) => Err(error),
+                }
+            }
+        };
+        match worked {
+            Err(error) => Poll::Ready(self.end(Err(error))),
+            Ok(more) => {
+                let more = more || self.outputs.has_news();
+                self.flush()?;
+                if more {
+                    return Poll::Ready(Ok(Step::Worked));
+                }
+                // how far the outputs are goes out at once: nothing else may come for long
+                ready!(self.writer.poll_room(cx))?;
+                Poll::Pending
+            }
+        }
     }
 
     /// Reads on. What waited longest for a silent input goes on without it.
@@ -313,7 +380,7 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
     fn work_off(&mut self) -> Result<()> {
         let out_of_order = self.reader.out_of_order().saturating_add(self.reader.late());
         let is_disordered = self.is_disordered();
-        let (Some(mut pending), Some(work)) = (self.pending.take(), self.work.as_mut()) else {
+        let (Some(mut pending), Some(Doing::Pipeline(work))) = (self.pending.take(), self.work.as_mut()) else {
             return Ok(());
         };
         let out = &mut self.outputs;
@@ -429,9 +496,12 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
                 self.writer.late(Late { track: number, items: late })?;
                 track.late.1 = late;
             }
-            let Some(inputs) = inputs_until(&self.inputs, track.def.clock) else {
-                continue;
+            let inputs = if self.outputs.is_source {
+                track.passed()
+            } else {
+                inputs_until(&self.inputs, track.def.clock)
             };
+            let Some(inputs) = inputs else { continue };
             if let Some(until) = track.complete(inputs) {
                 self.writer.mark(number, until)?;
                 self.control.tell(Some(until), |_| {});
@@ -442,6 +512,9 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
 
     /// Defines the tracks that come out and are not known yet: after the clocks they are on.
     fn define_outputs(&mut self) -> Written<W> {
+        for definition in self.outputs.definitions.drain(..) {
+            self.writer.define(&definition)?;
+        }
         let new = |outputs: &Outputs| outputs.tracks.iter().position(|track| !track.defined);
         while let Some(index) = new(&self.outputs) {
             let Some(def) = self.outputs.tracks.get(index).map(|track| track.def.clone()) else {
@@ -458,15 +531,18 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
         Ok(())
     }
 
-    /// The inputs are over: the pipeline puts out the rest.
+    /// The inputs are over, or the source is: the pipeline puts out the rest.
     fn finish(&mut self) -> core::result::Result<Step, W::Error> {
         let Some(work) = self.work.take() else {
             return self.end(Ok(()));
         };
         let is_disordered = self.is_disordered();
         let (control, out) = (&self.control, &mut self.outputs);
-        out.out_of_order = is_disordered;
-        let finished = control.batch(|| work.finish(out));
+        out.out_of_order = is_disordered || out.is_source;
+        let finished = control.batch(|| match work {
+            Doing::Pipeline(work) => work.finish(out),
+            Doing::Source(live) => live.finish(out),
+        });
         self.end(finished)
     }
 
@@ -477,7 +553,8 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
         self.flush()?;
         // an error that the stop brought about is none
         let how = match ended {
-            _ if self.control.is_stopped() => HowOwned::Cancelled,
+            // a source has no other end than a stop, and it is whole
+            _ if self.control.is_stopped() && !self.outputs.is_source => HowOwned::Cancelled,
             Ok(()) => HowOwned::Finished,
             Err(error) => {
                 let error = error.shown();
@@ -567,7 +644,12 @@ impl Numbers {
                 self.advance(items.len());
             }
             Piece::Grid(grid) => {
-                if series.is_none_or(|(period, _)| self.has_hole(period, grid.grid_tick)) {
+                // what a source says that it lost is told in any case
+                let is_lost = self
+                    .owed
+                    .iter()
+                    .any(|(cause, _)| matches!(cause, GapCause::SourceLost | GapCause::SourceLostUncounted));
+                if is_lost || series.is_none_or(|(period, _)| self.has_hole(period, grid.grid_tick)) {
                     self.write_gaps(track, GAPS_MAX, writer)?;
                 } else {
                     // they go on without a hole
@@ -579,6 +661,13 @@ impl Numbers {
                 };
                 writer.start_samples(track, grid)?;
                 self.grid = Some(grid);
+            }
+            Piece::Lost(cause, items) => {
+                self.owe(cause, items);
+                // of samples it is told where they go on
+                if series.is_none() {
+                    self.write_gaps(track, GAPS_MAX, writer)?;
+                }
             }
             Piece::Samples(values) => {
                 writer.push_values(track, &values)?;

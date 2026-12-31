@@ -12,12 +12,23 @@ publish = false
 
 [features]
 # Jobs in a program of their own. Without it the crate builds for the browser
-program = ["dep:futures-lite", "dep:eventfull_module_host", "dep:eventfull_pipeline_client", "dep:tokio", "dep:wire_weaver"]
+program = [
+    "dep:eventfull_module_api",
+    "dep:futures-lite",
+    "dep:eventfull_module_host",
+    "dep:eventfull_pipeline_client",
+    "dep:tokio",
+    "dep:wire_weaver",
+    "dep:wire_weaver_client",
+    "dep:ww_self",
+]
 
 [dependencies]
 eventfull_feed = { workspace = true }
 eventfull_feed_api = { workspace = true, features = ["std"] }
 eventfull_look = { workspace = true, features = ["std"] }
+# the settings that say what is opened for a source
+eventfull_module_api = { workspace = true, features = ["std"], optional = true }
 eventfull_module_host = { workspace = true, optional = true }
 eventfull_pipeline = { workspace = true }
 eventfull_pipeline_api = { workspace = true, features = ["std"] }
@@ -28,6 +39,10 @@ futures-lite = { workspace = true, optional = true }
 shrink_wrap = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["sync", "time"], optional = true }
 wire_weaver = { workspace = true, features = ["std"], optional = true }
+# the stream of what is opened goes to the program by it
+wire_weaver_client = { workspace = true, features = ["byte_stream"], optional = true }
+# the value of a setting, by the type that the module gives with it
+ww_self = { workspace = true, optional = true }
 ww_tape = { workspace = true, features = ["std"] }
 
 [lints]

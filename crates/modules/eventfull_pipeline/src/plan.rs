@@ -2,14 +2,18 @@
 
 use eventfull_feed::FeedSample;
 use eventfull_look::LookOwned;
-use eventfull_pipeline_api::{GivesOwned, PlanOwned, PlannedOwned};
+use eventfull_pipeline_api::{GivesOwned, OpenOptionsOwned, PlanOwned, PlannedOwned};
 use shrink_wrap::prelude::*;
 use ww_tape::{
-    ClockNum, DimensionOwned, ElementDesc, Ends, EventsDef, GridDefOwned, ItemsOwned, Magnitude, Ratio64, Segment, TrackDefOwned,
-    TrackKindOwned, TrackNum, TrackRepeat, TypeRefOwned, api_root_id, track_key,
+    ClockDefOwned, ClockKey, ClockNum, ClockOrigin, ClockRate, ClockResolution, DimensionOwned, ElementDesc, Ends, EventsDef, GridDefOwned,
+    ItemsOwned, Magnitude, Ratio64, Segment, TrackDefOwned, TrackKindOwned, TrackNum, TrackRepeat, TypeRefOwned, api_root_id, track_key,
 };
 
 use crate::{Error, Info, Port, Result, Tracks};
+
+/// Nanoseconds in a second, and seconds in a nanosecond: the clock of a source that plans none.
+const PER_SECOND: Magnitude = Magnitude::pow10(9);
+const TICK: Magnitude = Magnitude::pow10(-9);
 
 /// The plan of a job as it is made.
 #[derive(Debug, Clone)]
@@ -18,6 +22,9 @@ pub struct Planning {
     /// The clock an output has where nobody names another
     clock: ClockNum,
     planned: Vec<PlannedOwned>,
+    /// The clocks of a source
+    clocks: Vec<ClockDefOwned>,
+    options: Vec<OpenOptionsOwned>,
     /// The outputs whose tracks appear while the job runs
     opened: Vec<Port>,
     notes: Vec<String>,
@@ -29,6 +36,8 @@ impl Planning {
             info,
             clock: tracks.all().next().map_or(ClockNum::new(1), |track| track.offered().def.clock),
             planned: Vec::new(),
+            clocks: Vec::new(),
+            options: Vec::new(),
             opened: Vec::new(),
             notes: Vec::new(),
         }
@@ -42,6 +51,36 @@ impl Planning {
     pub fn clock_of(&mut self, tracks: &Tracks, input: Port) -> Result<()> {
         self.clock = tracks.first(input)?.offered().def.clock;
         Ok(())
+    }
+
+    /// A clock of a source, whose ticks are `tick` long and known to `resolution`. The tracks planned from now on have it; those
+    /// that nobody plans have the first one. `key` tells it from the other clocks of the source, and is the same at the next
+    /// start only where it is the same counter.
+    pub fn clock(&mut self, key: ClockKey, label: &str, origin: ClockOrigin, rate: ClockRate, resolution: ClockResolution) -> ClockNum {
+        let count = u32::try_from(self.clocks.len()).unwrap_or(u32::MAX);
+        let number = ClockNum::new(count.saturating_add(1));
+        self.clocks.push(ClockDefOwned {
+            number,
+            key,
+            rate,
+            resolution,
+            origin,
+            label: label.to_owned(),
+            owner: [0; 32],
+        });
+        self.clock = number;
+        number
+    }
+
+    /// The tracks planned from now on have the clock `number`, made by [clock](Self::clock).
+    pub fn on_clock(&mut self, number: ClockNum) {
+        self.clock = number;
+    }
+
+    /// What the app's opener is told beside the value the person set, for the place `opens` in [Info::opens]: a type of the
+    /// opener's own, such as a capture filter.
+    pub fn options(&mut self, opens: u16, options: Vec<u8>) {
+        self.options.push(OpenOptionsOwned { opens, options });
     }
 
     /// Plans a track of samples `T` for `output`, `channels` each and `period` ticks apart, in `unit`.
@@ -104,6 +143,18 @@ impl Planning {
 
     /// The whole plan: each output of items has a track unless its tracks are opened later.
     pub(crate) fn finish(mut self) -> Result<PlanOwned> {
+        if self.info.info.source.is_some() {
+            if self.clocks.is_empty() {
+                self.clock(
+                    ClockKey::new(1),
+                    "PC, steady from the start on (UTC)",
+                    ClockOrigin::UnixEpoch,
+                    ClockRate::new(PER_SECOND),
+                    ClockResolution::new(TICK),
+                );
+            }
+            self.clock = ClockNum::new(1);
+        }
         for (n, port) in self.info.info.outputs.clone().iter().enumerate() {
             let output = Port(u16::try_from(n).map_err(|_e| Error::failed("The module is faulty: it has too many outputs."))?);
             let is_planned = self.planned.iter().any(|planned| planned.output == output.0) || self.opened.contains(&output);
@@ -119,6 +170,8 @@ impl Planning {
         }
         Ok(PlanOwned {
             tracks: self.planned,
+            clocks: self.clocks,
+            options: self.options,
             more: !self.opened.is_empty(),
             notes: self.notes,
         })

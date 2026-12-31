@@ -75,7 +75,7 @@ pub enum Grant {
 
 impl Grants {
     /// What of these `shape` asks for, and no more of it than that. [Self::unprotected] stays: no shape asks for it.
-    pub(crate) fn within(&self, shape: &ShapeOwned) -> Self {
+    pub(crate) fn within(mut self, shape: &ShapeOwned) -> Self {
         let mut within = Self { unprotected: self.unprotected, ..Self::default() };
         for permission in &shape.needs.permissions {
             match &permission.kind {
@@ -85,7 +85,7 @@ impl Grants {
                 }
                 PermissionKindOwned::Gpu => within.gpu = self.gpu,
                 PermissionKindOwned::Network => within.network = self.network,
-                PermissionKindOwned::Opener(opener) => within.openers.extend(self.openers.get(opener).cloned()),
+                PermissionKindOwned::Opener(opener) => within.openers.extend(self.openers.take(opener)),
                 PermissionKindOwned::Device(_) | PermissionKindOwned::Newer(_) => {}
             }
         }

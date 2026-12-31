@@ -12,6 +12,20 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Source` in `eventfull_pipeline`: a pipeline without inputs, whose items come from outside as they happen (MOD-30).
+- `Openers`, `Opener` and `Job::with_openers`: the app opens what a source names, once the person agreed to its values (MOD-30).
+- `PermissionKind::Opener` and `Grants::openers`: a module asks for what the app opens; off until granted (MOD-30).
+- `GapCause::SourceLost` and `SourceLostUncounted`: what a live source lost, kept in the run as `LeftOutCause` (MOD-30).
+- `Now::utc`, `Linked::with_opens`: a source built into the app gets the time of day and what was opened (MOD-30).
+
+### Changed
+
+- `Grants` is no longer `Copy`, as it holds the ids of openers (MOD-30).
+- `Change` of `eventfull_pipeline_host` has `openers`; an app without sources sets `Openers::default()` (MOD-30).
+- `PipelineModule` has the method `opened`, and `PlanOwned` and `StatusOwned` have fields for sources (MOD-30).
+
 ## [0.133.0] - 2026-12-31
 
 ### Added

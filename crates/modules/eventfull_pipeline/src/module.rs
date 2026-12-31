@@ -10,7 +10,8 @@ use ww_tape::ClockNum;
 
 use crate::control::{Control, Now};
 use crate::outputs::{Outputs, Rules};
-use crate::{Error, Info, Pipeline, Planning, Result, Tracks, Work, failed};
+use crate::source::Live;
+use crate::{Error, Info, Pipeline, Planning, Result, Source, SourceWork, Tracks, Work, failed};
 
 /// The pipelines of a module. An app links it and runs its jobs, or `eventfull_pipeline_program` serves it.
 pub struct Module {
@@ -48,18 +49,38 @@ pub trait Make: Send + Sync + 'static {
     ///
     /// As [Pipeline::start].
     fn start(&self, settings: &[GroupValueOwned], tracks: &Tracks) -> Result<Box<dyn Work>>;
+
+    /// As [Source::start], for one that says it is a source; [start](Self::start) is not called for it.
+    ///
+    /// # Errors
+    ///
+    /// As [Source::start].
+    fn start_source(&self, settings: &[GroupValueOwned]) -> Result<Box<dyn SourceWork>> {
+        let _ = settings;
+        Err(failed("The module is faulty: it says that this is a source and has none."))
+    }
 }
 
 /// A pipeline with a type.
 struct Typed<P>(core::marker::PhantomData<fn() -> P>);
 
-impl<P: Pipeline> Typed<P> {
-    fn settings(settings: &[GroupValueOwned]) -> Result<P::Settings> {
-        if P::Settings::ID.is_empty() {
-            return Ok(P::Settings::default());
-        }
-        read(settings).map_err(refused)
+/// A source with a type.
+struct TypedSource<S>(core::marker::PhantomData<fn() -> S>);
+
+/// The value of the group `G` in `settings`.
+fn settings_of<G: Group>(settings: &[GroupValueOwned]) -> Result<G> {
+    if G::ID.is_empty() {
+        return Ok(G::default());
     }
+    read(settings).map_err(refused)
+}
+
+/// `info` with its settings group `G`.
+fn with_group<G: Group>(mut info: Info) -> Info {
+    if !G::ID.is_empty() {
+        info.info.settings = vec![G::ID.to_owned()];
+    }
+    info
 }
 
 /// A setting that cannot be used, as the contract says it.
@@ -70,19 +91,33 @@ fn refused(refused: Refused) -> Error {
 
 impl<P: Pipeline> Make for Typed<P> {
     fn info(&self) -> Info {
-        let mut info = P::info();
-        if !P::Settings::ID.is_empty() {
-            info.info.settings = vec![P::Settings::ID.to_owned()];
-        }
-        info
+        with_group::<P::Settings>(P::info())
     }
 
     fn plan(&self, settings: &[GroupValueOwned], tracks: &Tracks, plan: &mut Planning) -> Result<()> {
-        P::plan(&Self::settings(settings)?, tracks, plan)
+        P::plan(&settings_of(settings)?, tracks, plan)
     }
 
     fn start(&self, settings: &[GroupValueOwned], tracks: &Tracks) -> Result<Box<dyn Work>> {
-        Ok(Box::new(P::start(Self::settings(settings)?, tracks)?))
+        Ok(Box::new(P::start(settings_of(settings)?, tracks)?))
+    }
+}
+
+impl<S: Source> Make for TypedSource<S> {
+    fn info(&self) -> Info {
+        with_group::<S::Settings>(S::info().source())
+    }
+
+    fn plan(&self, settings: &[GroupValueOwned], _: &Tracks, plan: &mut Planning) -> Result<()> {
+        S::plan(&settings_of(settings)?, plan)
+    }
+
+    fn start(&self, _: &[GroupValueOwned], _: &Tracks) -> Result<Box<dyn Work>> {
+        Err(failed("The module is faulty: a source has no inputs to work on."))
+    }
+
+    fn start_source(&self, settings: &[GroupValueOwned]) -> Result<Box<dyn SourceWork>> {
+        Ok(Box::new(S::start(settings_of(settings)?)?))
     }
 }
 
@@ -101,6 +136,12 @@ impl Module {
     #[must_use]
     pub fn pipeline<P: Pipeline>(self) -> Self {
         self.group::<P::Settings>().made(Typed::<P>(core::marker::PhantomData))
+    }
+
+    /// The module with the source `S` and its settings. Its id must be unique in the module.
+    #[must_use]
+    pub fn source<S: Source>(self) -> Self {
+        self.group::<S::Settings>().made(TypedSource::<S>(core::marker::PhantomData))
     }
 
     /// The module with a pipeline that has no type of its own. Each settings group it names is added with
@@ -183,7 +224,11 @@ impl Module {
     /// As [check](Self::check).
     pub fn start(&self, request: &RequestOwned) -> Result<Job> {
         let Planned { info, rules, tracks, plan } = self.planned(request)?;
-        let work = self.find(&request.pipeline)?.start(&request.settings, &tracks)?;
+        let made = self.find(&request.pipeline)?;
+        let work = match &info.info.source {
+            Some(source) => Doing::Source(Live::new(made.start_source(&request.settings)?, source.opens.len())),
+            None => Doing::Pipeline(made.start(&request.settings, &tracks)?),
+        };
         Ok(Job {
             work,
             info,
@@ -234,9 +279,15 @@ struct Planned {
     plan: PlanOwned,
 }
 
+/// What a job does.
+pub(crate) enum Doing {
+    Pipeline(Box<dyn Work>),
+    Source(Live),
+}
+
 /// A job made ready, for an [Engine](crate::Engine).
 pub struct Job {
-    work: Box<dyn Work>,
+    work: Doing,
     info: Info,
     rules: Rules,
     tracks: Tracks,
@@ -262,8 +313,9 @@ impl Job {
     }
 
     /// The work, the tracks that go in, what takes the output, and the handle on all of it.
-    pub(crate) fn parts(self, now: impl Now) -> (Box<dyn Work>, Tracks, Outputs, Control) {
+    pub(crate) fn parts(self, now: impl Now) -> (Doing, Tracks, Outputs, Control) {
         let control = Control::new(&self.info.info, &self.on, now);
+        // a source has no tracks, and the first of its clocks has number 1
         let clock = self.tracks.all().next().map_or(ClockNum::new(1), |track| track.offered().def.clock);
         let outputs = Outputs::new((self.info, self.rules), self.plan, clock, self.on, control.clone());
         (self.work, self.tracks, outputs, control)

@@ -1,10 +1,12 @@
 //! What a host asks and what a module answers.
 
 use eventfull_feed_api::{Position, RunId};
-use eventfull_pipeline_api::{Breach, PlanOwned, RequestOwned, StatusOwned, What};
+use eventfull_pipeline_api::{
+    Breach, OPEN_OPTIONS_MAX, OPENED_BYTES_MAX, OpenedOwned, OpenedPartOwned, PlanOwned, RequestOwned, StatusOwned, What,
+};
 use ww_tape::{ClockNum, ItemNum, TrackNum};
 
-use crate::sample::{info, plan, request, ty};
+use crate::sample::{clock, info, plan, request, source, source_plan, source_request, ty};
 
 fn asked(change: impl FnOnce(&mut RequestOwned)) -> Result<(), Breach> {
     let mut request = request();
@@ -64,4 +66,46 @@ fn a_status_speaks_of_the_tracks_that_went_in() {
     };
     let status = StatusOwned { done: vec![done], ..StatusOwned::idle() };
     assert_eq!(status.check(&request()), Err(Breach::NoPlace(What::Position)));
+}
+
+#[test]
+fn a_source_names_its_clocks_and_options() {
+    let planned = |change: fn(&mut PlanOwned)| {
+        let mut plan = source_plan();
+        change(&mut plan);
+        plan.check(&source(), &source_request())
+    };
+    assert_eq!(planned(|_| ()), Ok(()));
+    assert_eq!(planned(|p| p.clocks.clear()), Err(Breach::NoPlace(What::Clock)), "a track on a clock nobody named");
+    assert_eq!(planned(|p| p.clocks.push(clock(1))), Err(Breach::Twice(What::Clock)));
+    let same_key = planned(|p| p.clocks.push(ww_tape::ClockDefOwned { number: ClockNum::new(2), ..clock(1) }));
+    assert_eq!(same_key, Err(Breach::Twice(What::Clock)), "one clock under two numbers");
+    assert_eq!(
+        planned(|p| p.clocks[0].owner = [1; 32]),
+        Err(Breach::Unfit(What::Clock)),
+        "the clock of another run"
+    );
+    assert_eq!(planned(|p| p.clocks[0].label.clear()), Err(Breach::Text(What::Clock)));
+    assert_eq!(planned(|p| p.options[0].opens = 1), Err(Breach::NoPlace(What::Opens)));
+    assert_eq!(planned(|p| p.options.push(p.options[0].clone())), Err(Breach::Twice(What::Opens)));
+    let long = planned(|p| p.options[0].options = vec![0; OPEN_OPTIONS_MAX + 1]);
+    assert_eq!(long, Err(Breach::Unfit(What::Opens)));
+    let mut other = plan();
+    other.clocks.push(clock(1));
+    assert_eq!(
+        other.check(&info(), &request()),
+        Err(Breach::Unfit(What::Clock)),
+        "clocks of a pipeline with inputs"
+    );
+}
+
+#[test]
+fn what_was_opened_is_told_of_something_the_source_named() {
+    let told = |opens, news| OpenedPartOwned { opens, news }.check(&source());
+    assert_eq!(told(0, OpenedOwned::Open), Ok(()));
+    assert_eq!(told(1, OpenedOwned::Open), Err(Breach::NoPlace(What::Opens)));
+    assert_eq!(told(0, OpenedOwned::Bytes(vec![0; OPENED_BYTES_MAX])), Ok(()));
+    for len in [0, OPENED_BYTES_MAX + 1] {
+        assert_eq!(told(0, OpenedOwned::Bytes(vec![0; len])), Err(Breach::Unfit(What::Opens)), "{len} bytes");
+    }
 }

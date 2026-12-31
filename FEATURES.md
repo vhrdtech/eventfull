@@ -6402,6 +6402,23 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - Tested: `eventfull_table_client/tests/it/` (silence, a long first message, an end at the start, a dropped start),
     `eventfull_table_trial/tests/it/own.rs` (real processes), `takes/own.rs` (recordings equal to those of a started module, also served over streams in one process).
 
+- ✅ **MOD-30 live-source**
+  - A source is a pipeline without inputs: `Source` in the kit, `PipelineInfo::source` in the contract. Its items come from outside once.
+  - What needs rights is opened by the app, never by the module: an `Opener` of the app gets the value of a setting, and `opened` hands the
+    bytes over. One source has 8 of them at most. Options from the module are read by the opener as a type of its own and widen nothing.
+  - `PermissionKind::Opener` names an opener and is off until granted. A job starts only where the opener, the setting and its values are
+    those the person agreed to for this start; the view shows each with its state.
+  - A loss is a gap of cause `SourceLost`, or `SourceLostUncounted` where nobody knows how many: each item left out stands for one such loss.
+    The run keeps both causes, and `Status::lost` counts them.
+  - Its clocks are in the plan, and no other may come. Without one it gets a clock of the PC, steady also when the time of day is set back.
+  - A full store stops the source from being asked, not the stop of the job. A stop ends what is open first, takes the rest, and ends as finished.
+  - A source whose program dies goes on in a new run from now on. Where something was open it does not: the person agrees to each start.
+  - `Replacing` never replaces a run of a source: a change is a new run, and all runs before stay in view.
+  - Where: `eventfull_pipeline_api/src/{info,opened,answer}.rs`, `eventfull_pipeline/src/source.rs`, `eventfull_pipeline_program/src/job.rs`,
+    `eventfull_pipeline_host/src/{openers,hand}.rs`; `docs/modules.md`.
+  - Tested: `eventfull_pipeline_trial/tests/it/source.rs` in the app and as a program, honest and hostile; `eventfull_pipeline_api/tests/it/`.
+  - Open: no opener is here, each app brings its own; `check_pipeline` does not run sources.
+
 ## Block feed (`FEED`)
 
 Tracks of a run, live or recorded, go from one program to another as tape blocks. A position is an item's number in its

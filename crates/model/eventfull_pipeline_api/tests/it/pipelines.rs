@@ -1,12 +1,14 @@
 //! What a module says about its pipelines.
 
 use eventfull_feed_api::BUNDLES_BYTES_MAX;
-use eventfull_pipeline_api::{GivesOwned, Pipelines, PipelinesOwned};
+use eventfull_module_api::{NeedsOwned, PermissionKindOwned, PermissionOwned, ServedOwned, SettingsGroupOwned, Shape, ShapeOwned};
+use eventfull_pipeline_api::{CONTRACT, GivesOwned, OPENS_MAX, Pipelines, PipelinesOwned, SourceInfoOwned};
 use eventfull_table_api::EntriesError;
 use eventfull_table_api::entry::EntryPart;
 use shrink_wrap::prelude::*;
+use ww_version::{FullVersionOwned, VersionOwned};
 
-use crate::sample::{pipelines, ty};
+use crate::sample::{pipelines, source, ty};
 
 fn read(pipelines: &PipelinesOwned) -> Result<(), EntriesError> {
     let bytes = pipelines.to_ww_bytes_owned().expect("a list that writes");
@@ -71,4 +73,76 @@ fn bytes_cut_short_never_read() {
         let cut = bytes.get(..len).expect("a prefix");
         drop(Pipelines::read(cut));
     }
+}
+
+fn source_changed(change: impl FnOnce(&mut SourceInfoOwned)) -> Result<(), EntriesError> {
+    changed(|all| {
+        *first(all) = source();
+        change(first(all).source.as_mut().expect("a source"));
+    })
+}
+
+#[test]
+fn a_source_names_what_is_opened_by_a_setting() {
+    assert_eq!(source_changed(|_| ()), Ok(()));
+    assert_eq!(source_changed(|source| source.opens.clear()), Ok(()), "one that makes its items itself");
+    let wrong = |part| Err(EntriesError::Entry { at: 0, part });
+    let foreign = source_changed(|source| source.opens[0].group = "test.other".to_owned());
+    assert_eq!(foreign, wrong(EntryPart::Source), "a group that the pipeline does not read");
+    let opener = source_changed(|source| source.opens[0].opener = "/bin/sh".to_owned());
+    assert_eq!(opener, wrong(EntryPart::Source), "no id");
+    assert_eq!(source_changed(|source| source.opens[0].field.clear()), wrong(EntryPart::Source));
+    let twice = source_changed(|source| source.opens.extend(source.opens.clone()));
+    assert_eq!(twice, wrong(EntryPart::Source));
+    let many = source_changed(|source| {
+        let one = source.opens[0].clone();
+        source.opens = (0..=OPENS_MAX)
+            .map(|n| eventfull_pipeline_api::OpensOwned { field: format!("f{n}"), ..one.clone() })
+            .collect();
+    });
+    assert_eq!(many, wrong(EntryPart::Source));
+    let inputs = changed(|all| first(all).source = Some(SourceInfoOwned { opens: vec![] }));
+    assert_eq!(inputs, wrong(EntryPart::Inputs), "a source with an input");
+}
+
+#[test]
+fn a_source_asks_the_person_for_each_opener() {
+    let asking = |openers: &[&str]| {
+        let permission = |opener: &&str| PermissionOwned {
+            kind: PermissionKindOwned::Opener((*opener).to_owned()),
+            required: false,
+            reason: "To show pulses.".to_owned(),
+        };
+        let all = PipelinesOwned { pipelines: vec![source()], ..pipelines() };
+        let shape = ShapeOwned {
+            module: "test.pulses".to_owned(),
+            label: "Pulses".to_owned(),
+            version: "1.0.0".to_owned(),
+            licence: "MIT".to_owned(),
+            serves: vec![ServedOwned {
+                contract: FullVersionOwned {
+                    crate_id: CONTRACT.id.to_owned(),
+                    version: VersionOwned::new(1, 0, 0),
+                },
+                wire: CONTRACT.wire,
+                about: all.to_ww_bytes_owned().expect("a list that writes"),
+            }],
+            groups: vec![SettingsGroupOwned {
+                id: "test.pulses".to_owned(),
+                label: "Pulses".to_owned(),
+                model: vec![],
+                initial: vec![],
+            }],
+            needs: NeedsOwned {
+                permissions: openers.iter().map(permission).collect(),
+                ..NeedsOwned::default()
+            },
+        };
+        let bytes = shape.to_ww_bytes_owned().expect("a shape that writes");
+        Pipelines::of(&Shape::read(&bytes).expect("a shape")).map(|_| ())
+    };
+    assert_eq!(asking(&["test.pulses"]), Ok(()));
+    let hidden = Err(EntriesError::Entry { at: 0, part: EntryPart::Source });
+    assert_eq!(asking(&[]), hidden, "the person would never be asked");
+    assert_eq!(asking(&["test.other"]), hidden);
 }
