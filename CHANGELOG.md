@@ -24,6 +24,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `own_params`, `own_side_data`, `packet_bytes`, `ticks_of` and `REORDER_FRAMES_MAX` in `eventfull_packets` (TL-124).
 - `eventfull_signal`: digital signals read as level changes with gaps, wires picked, signals joined over clocks (CORE-274).
 - `eventfull_signal_store`: a series of bits of a run, live or closed, read as a digital signal (CORE-274).
+- Tracks of ww_tape's levels chunks survive every read, recovery, compact, spill, copy and prune (CORE-284).
+- `RunWriter::add_bank_track` writes a bank of digital signals: changes per signal, gaps, pauses, open changes seen live (CORE-284).
+- `RunReader::bank` and `RunSignals::bank` read a bank, live or closed, its signals as `SignalRead` (CORE-284).
+- `ColumnsFill` in `eventfull_signal` builds columns from a source's own overview; `FactBuf::new` and `ChangesBuf::clear` are public (CORE-284).
 - `ChainReader::visit_bits` gives a series' packed bits in place; `Store::may_grow` says whether a run may get more data (CORE-274).
 - `eventfull_camera_in`: a camera input contract with cameras, formats, controls, marked frames, typed refusals and a fake camera (CAM-1).
 - `eventfull_camera_v4l2`: cameras on 64-bit Linux through Video4Linux, not yet run on a real camera (CAM-2).
@@ -72,6 +76,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** ww_tape 0.37.0, wire `w2.2`; matches over `TrackKind` and `BlockKind` need an arm for `Levels` (CORE-63).
 - wire_weaver 0.33.2 (bd5c79be94), exact_units 0.3.4 and ww_base 818ca930: an app locks the same (CORE-63).
 - **Breaking:** `Call`, `SlotKey`, `Slot` and `UserRefusal` have variants for keep rules, `RunState` a field; exhaustive matches add them (CORE-277).
+- A project states core wire `w4.25` once it had a bank of digital signals; older builds refuse it (CORE-284).
+- `eventfull_orientation` is wire `w1.1`; its values state `WIRE_OF_CONVENTIONS`, so older builds read them (TL-389).
+- **Breaking:** `Refused::Bank`, `CodecError::Levels` and `CodecError::LevelsRead` are new; exhaustive matches add them (CORE-284).
+- A column of a signal may count changes within one tick, also where the tick ends as it began (CORE-274).
 - A project states core wire `w4.24` once a track had a keep rule; older builds refuse it (CORE-277).
 - **Breaking:** `menu_entries` takes `AppRuns`: pass `AppRuns::default().with_calls()` with a host for calls, else the default (MOD-31).
 - **Breaking:** a shape with `Runs::Call` is refused unless it serves `eventfull_call_api`: add it to `serves` (MOD-31).
@@ -108,6 +116,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - An edit that the project's writer refuses is told as an error; it was called written (CORE-273).
 - A module's report that arrives together with the answer of its call is shown, not dropped (MOD-10).
 - ww_tape 0.37.0: a file whose close or index a crash or lost sector damaged reads and resumes (CORE-63).
+- Opening, following or measuring a project while another process compacts it always ends, and reads the compacted project whole (CORE-281).
+- A store that follows a project skips no block after a failed read, as on an unplugged drive (CORE-281).
 - A clip without a colour has its track's, not the accent, so it looks selected only when it is (TL-163).
 
 ## [0.133.0] - 2026-12-31

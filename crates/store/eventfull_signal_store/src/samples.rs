@@ -231,7 +231,7 @@ impl<'s> SampleFacts<'s> {
 }
 
 /// The gap from tick `from` to tick `to`, cut to `range`.
-fn gap(range: TickSpan, (from, to): (i64, i64), cause: GapCause, is_stated: bool) -> Fact {
+pub(crate) fn gap(range: TickSpan, (from, to): (i64, i64), cause: GapCause, is_stated: bool) -> Fact {
     let to = to.clamp(range.start().0, range.end().0);
     // samples closer than a tick: the gap begins and ends in one
     let from = from.max(range.start().0).min(to);

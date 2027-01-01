@@ -11,6 +11,7 @@
 //! - those of a backfill run, whose chunks may overlap ([StoreNote::Backfill]);
 //! - an events track whose chunks here are copies of older ones, which a gather wrote ([super::together]): the piece they come
 //!   from holds their tree;
+//! - banks of digital signals, over which this writer keeps no tree;
 //! - those of no run.
 //!
 //! The summary blocks of a series are as large as a run's by default ([PROJECT_SUMMARY_BLOCK_BYTES_MAX]): the first write makes the trees again,
@@ -33,6 +34,7 @@ use super::gather::{in_blocks, units};
 use super::memory::MemoryBound;
 use crate::describe::run_described_by;
 use crate::error::StoreError;
+use crate::kinds::{has_tree, is_chunk};
 use crate::read::read_err;
 use crate::sink::{RunTapes, SinkError};
 use crate::write::{PROJECT_SUMMARY_BLOCK_BYTES_MAX, summary_blocks};
@@ -45,9 +47,9 @@ pub(super) fn hold_definitions<S: ByteSource>(mux: &TapeMux<RunTapes>, resumed: 
     debug_assert!(!matches!(held, Some(Err(_))), "the definitions of a piece are held as they were: {held:?}");
 }
 
-/// Whether the piece `resumed` tells of was left without its end and holds chunks written after its last one.
+/// Whether the piece `resumed` tells of was left without its end and holds chunks with a summary tree written after its last one.
 pub(super) fn is_torn(resumed: &Resumed) -> bool {
-    resumed.entries.iter().any(|e| is_chunk(e.kind))
+    resumed.entries.iter().any(|e| has_tree(e.kind))
 }
 
 /// Whether the piece `resumed` tells of was left without its end before any data: what its cut carried may be torn.
@@ -55,7 +57,7 @@ pub(super) fn may_lack_slots(resumed: &Resumed) -> bool {
     resumed.after_close.is_none() && resumed.entries.iter().all(|e| !is_chunk(e.kind) && e.kind != BlockKind::Records)
 }
 
-/// Whether the last piece of `src` holds chunks written after its last end: their last summary blocks are not in it.
+/// Whether the last piece of `src` holds chunks with a summary tree written after its last end: their last summary blocks are not in it.
 pub(super) fn lacks_end<S: ByteSource>(src: S) -> Result<bool, StoreError>
 where
     S::Error: std::error::Error + Send + Sync + 'static,
@@ -66,11 +68,7 @@ where
     };
     let ended = t.pieces().get(last).and_then(|p| p.close_offset);
     let is_after = |offset: u64| ended.is_none_or(|end| offset > end);
-    Ok(t.entries(last).map_err(read_err)?.iter().any(|e| is_chunk(e.kind) && is_after(e.offset)))
-}
-
-fn is_chunk(kind: BlockKind) -> bool {
-    matches!(kind, BlockKind::Events | BlockKind::Series)
+    Ok(t.entries(last).map_err(read_err)?.iter().any(|e| has_tree(e.kind) && is_after(e.offset)))
 }
 
 /// The definitions of a piece left without its end, and its summarised tracks.
@@ -97,7 +95,7 @@ impl Torn {
         let is_copy = |number: u32, first: u64| next.get(&number).is_some_and(|next| first < *next);
         let mut with_chunks = BTreeSet::new();
         let mut copied = BTreeSet::new();
-        for e in resumed.entries.iter().filter(|e| is_chunk(e.kind)) {
+        for e in resumed.entries.iter().filter(|e| has_tree(e.kind)) {
             with_chunks.insert(e.number);
             if e.kind == BlockKind::Events && is_copy(e.number, e.first_item.get()) {
                 copied.insert(e.number);

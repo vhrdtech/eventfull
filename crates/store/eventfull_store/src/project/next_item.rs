@@ -28,7 +28,7 @@ use crate::read::{EndTold, RunReader};
 /// Where the tracks of a run being reopened go on, asked before anything of the reopen is written.
 #[derive(Default)]
 pub(super) struct Ends {
-    /// The next item of each events track, but those of state tracks: their puts have no number of their own
+    /// The next item of each events track and bank, but those of state tracks: their puts have no number of their own
     items: BTreeMap<TrackId, u64>,
     /// The last stretch of each series' samples, those lost with it included
     stretches: BTreeMap<TrackId, SeriesStretch>,
@@ -64,7 +64,7 @@ impl Ends {
             let track = track_def_id(def);
             let lost = || StoreError::Runs(RunRefused::EndLost { run, track });
             match &def.kind {
-                TrackKindOwned::Events(_) if def.repeat.state().is_none() => {
+                TrackKindOwned::Events(_) | TrackKindOwned::Levels(_) if def.repeat.state().is_none() => {
                     let next = asked.next_item(track, asked.listed(track)?)?.ok_or_else(lost)?;
                     ends.items.insert(track, next.item);
                     ends.unproven.extend((!next.is_proven).then_some(track));
@@ -85,7 +85,12 @@ impl Ends {
                     };
                     ends.stretches.extend(last.map(|l| (track, l)));
                 }
-                _ => {}
+                // a state track's puts have no number of their own, a grid of a reopened run takes no more time steps
+                TrackKindOwned::Events(_)
+                | TrackKindOwned::Series(_)
+                | TrackKindOwned::Levels(_)
+                | TrackKindOwned::Bytes
+                | TrackKindOwned::Unknown(_) => {}
             }
             if !reader.streams.contains_key(&track) && project.is_unproven(run, track) {
                 ends.prove(run, track)?;
@@ -103,7 +108,7 @@ impl Ends {
         Ok(())
     }
 
-    /// The number of the next item of events track `track`; None for a state track.
+    /// The number of the next item of `track`, an events track or a bank; None for a state track.
     pub(super) fn next_item(&self, track: TrackId) -> Option<u64> {
         self.items.get(&track).copied()
     }

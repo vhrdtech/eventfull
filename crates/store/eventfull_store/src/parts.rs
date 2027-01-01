@@ -134,13 +134,14 @@ impl RunIndex {
                             _ = chain.summary_levels(*track).map(drop);
                         }
                     }
-                    _ => {}
+                    Some(ww_tape::TrackKindOwned::Levels(_)) => _ = chain.chunks(*track),
+                    Some(ww_tape::TrackKindOwned::Bytes | ww_tape::TrackKindOwned::Unknown(_)) | None => {}
                 }
             }
         });
     }
 
-    /// The sealed items of `track`, an events track, a series or a grid: held or dropped.
+    /// The sealed items of `track`, an events track, a series, a grid or a bank: held or dropped.
     pub(crate) fn sealed_items(&self, track: TrackId) -> Result<u64, StoreError> {
         let chain = self.reader.chain_of(track);
         if chain.described().track_by_id(track).is_some_and(crate::describe::is_grid) {

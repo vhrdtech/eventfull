@@ -1014,6 +1014,12 @@ impl PieceFiles {
         file.id_now(path, newest)
     }
 
+    /// Which file the pinned one is; None for files not pinned, or where files have no identity.
+    pub(crate) fn pinned_file(&self) -> Result<Option<crate::files::FileId>, StoreError> {
+        let stat = self.pinned.as_ref().map(|f| f.source.stat()).transpose().map_err(fs_err)?;
+        Ok(stat.and_then(|s| s.id))
+    }
+
     /// The files' paths, by source.
     pub fn paths(&self) -> &[PathBuf] {
         &self.paths

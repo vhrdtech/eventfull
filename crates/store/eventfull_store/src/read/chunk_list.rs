@@ -1,4 +1,4 @@
-//! An events or series track's chunks as the pages of its closed pieces' index entries (TL-98).
+//! An events track's, a series' or a bank's chunks as the pages of its closed pieces' index entries (TL-98).
 //!
 //! An open reads, per closed piece, the heads of its final index and the page rows of each track list: the entries of
 //! an events or series track's chunk and summary lists stay on disk ([PagedPiece]). A read of a range of items takes
@@ -28,6 +28,7 @@ use super::known::{KnownDefinitions, PieceDefinitions};
 use super::together::Together;
 use super::{ChainReader, ChunkRef, Damage, Held, chunk_ref, series_summaries::keep_fullest, source_err};
 use crate::error::StoreError;
+use crate::kinds::is_chunk;
 use crate::sources::PieceSources;
 use crate::sync::Mutex;
 
@@ -107,7 +108,7 @@ fn entries_by_pages<S: ByteSource + ?Sized>(
     ahead: Option<super::Ahead<'_>>,
 ) -> Result<FoundEntries, Found<S::Error>> {
     let pages = t.piece_pages(piece).map_err(Found::Read)?;
-    let listed = |p: &IndexPage| matches!(p.key.kind, BlockKind::Events | BlockKind::Series | BlockKind::Summary);
+    let listed = |p: &IndexPage| is_chunk(p.key.kind) || p.key.kind == BlockKind::Summary;
     let puts = |p: &IndexPage| p.track_id == ww_tape::index::STATE_TRACK_ID && p.key.state_track != 0;
     // a page lists blocks of one kind and track
     let left_out = |p: &IndexPage| ahead.is_none() && p.key.kind == BlockKind::Records && p.track_id != ww_tape::index::STATE_TRACK_ID;
@@ -182,7 +183,7 @@ pub(crate) struct PagedPiece {
     ///
     /// [Described::reads]: crate::describe::Described::reads
     pub lineage: bool,
-    /// The pages of its chunks' lists: events and series chunks of every level
+    /// The pages of its chunks' lists: events, series and levels chunks of every level
     pub pages: Vec<IndexPage>,
     /// The track's stretches as the piece states them, in sample order: None where it states none, they don't read, or
     /// the id's chunks in the piece are not all of a number the reader takes ([Stretches])
@@ -673,9 +674,7 @@ pub(super) fn page_refs(pp: &PagedPiece, entries: &[IndexEntry], chunks: &mut Ve
 
 /// [page_refs] of those `keep` takes.
 fn page_refs_kept(pp: &PagedPiece, entries: &[IndexEntry], keep: impl Fn(&ChunkRef) -> bool, chunks: &mut Vec<ChunkRef>) {
-    let taken = entries
-        .iter()
-        .filter(|e| pp.takes(e.number) && matches!(e.kind, BlockKind::Events | BlockKind::Series));
+    let taken = entries.iter().filter(|e| pp.takes(e.number) && is_chunk(e.kind));
     chunks.extend(taken.map(|e| chunk_ref(pp.piece, pp.start, e)).filter(keep));
 }
 

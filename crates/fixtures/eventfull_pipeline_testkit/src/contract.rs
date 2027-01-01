@@ -141,7 +141,7 @@ pub fn check_module(program: Program<'_>, request: &RequestOwned, recording: &Re
     let bench = Bench::new(program.module, program.relay, PipelineProgram::start);
     let shape = bench.run(async |program: &PipelineProgram| shape(program).await);
     check_shape(&shape.unwrap_or_else(|fault| panic!("{fault}")));
-    let how = bench.run(async |program: &PipelineProgram| job_kept(program, request, recording, PATIENCE).await);
+    let how = bench.run(async |program: &PipelineProgram| Box::pin(job_kept(program, request, recording, PATIENCE)).await);
     let said = bench.program.said();
     bench.end(PipelineProgram::end);
     how.unwrap_or_else(|fault| panic!("{fault}; its log: {said:?}"))
@@ -164,7 +164,7 @@ pub fn module_fault(
     patience: Duration,
 ) -> Result<HowOwned, ModuleFault> {
     let bench = Bench::new(program.module, program.relay, PipelineProgram::start);
-    let how = bench.run(async |program: &PipelineProgram| job_kept(program, request, recording, patience).await);
+    let how = bench.run(async |program: &PipelineProgram| Box::pin(job_kept(program, request, recording, patience)).await);
     bench.end(PipelineProgram::end);
     how
 }

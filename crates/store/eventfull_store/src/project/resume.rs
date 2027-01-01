@@ -246,8 +246,21 @@ pub(crate) fn reopen(
                 };
                 shared.park(number, Parked::Series(SeriesTrack::reopened(&shared, def, last, place)?));
             }
+            TrackKindOwned::Levels(_) => {
+                let next = ends.next_item(track).unwrap_or(0);
+                let stream = reader.streams.get(&track);
+                let end = stream.unwrap_or(&reader.events).levels_ticks(track)?.map(|t| t.end().0);
+                let place = if let Some(mut chain) = streams.remove(&track) {
+                    chain.sync(&shared.core().describe)?;
+                    chain.go_on_at(next)?;
+                    crate::bank::Retaken::Own(Box::new(chain))
+                } else {
+                    crate::bank::Retaken::Shared(Box::new(shared.core().project.retake_track(def, Sends::Levels, next)?))
+                };
+                shared.park(number, Parked::Bank(crate::bank::BankTrack::reopened(&shared, def, (next, end), place)?));
+            }
             // a kind a run writer doesn't write: nothing to write on
-            TrackKindOwned::Bytes | TrackKindOwned::Levels(_) | TrackKindOwned::Unknown(_) => {}
+            TrackKindOwned::Bytes | TrackKindOwned::Unknown(_) => {}
         }
     }
     Ok(shared)

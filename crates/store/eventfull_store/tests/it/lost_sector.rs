@@ -8,13 +8,16 @@ use std::path::{Path, PathBuf};
 use eventfull_core::{EntryOwned, RunId, TrackId};
 use eventfull_store::check::{Check, Verdict, check};
 use eventfull_store::{
-    CloseAs, EntriesLost, Follow, ProjectLayout, ProjectOptions, Refused, RunOptions, RunRefused, SeriesChain, Store, StoreError,
-    StoreOptions,
+    BankChain, BankOptions, CloseAs, EntriesLost, Follow, ProjectLayout, ProjectOptions, Refused, RunOptions, RunRefused, SeriesChain,
+    Store, StoreError, StoreOptions,
 };
 use eventfull_time::Tick;
 use exact_units::Magnitude;
 use shrink_wrap::DeserializeShrinkWrapOwned;
-use ww_tape::{BlockKind, ElementDesc, FileBlocks, RecordTrack, Recovery, SampleShape, TapeReader, TrackDefOwned};
+use shrink_wrap::prelude::UNib32;
+use ww_tape::bank::{LevelsDefOwned, SignalDefOwned, SignalLevels};
+use ww_tape::levels::GapCause;
+use ww_tape::{BlockKind, ElementDesc, FileBlocks, RecordTrack, Recovery, SampleShape, TapeReader, TrackDefOwned, TrackKindOwned};
 
 use crate::common::{self, project_path};
 use crate::prune::notes;
@@ -35,6 +38,44 @@ fn id(def: &TrackDefOwned) -> TrackId {
 fn streamed() -> TrackDefOwned {
     let shape = SampleShape::scalar(ElementDesc::of(ww_tape::Element::I32));
     series_track(11, 1, "adc.streamed", shape, period_48k(), Magnitude::pow10(-3))
+}
+
+/// Banks of one wire, in the project file and in a stream file: their numbers.
+const BANKS: [(u32, BankChain); 2] = [(12, BankChain::Shared), (13, BankChain::Own)];
+/// Changes of each bank, a chunk for every [CHUNK_CHANGES] of them
+const CHANGES: u64 = 400;
+const CHUNK_CHANGES: u64 = 50;
+
+fn bank(number: u32) -> TrackDefOwned {
+    let wire = SignalDefOwned {
+        width: UNib32(1),
+        levels: SignalLevels::Two,
+        type_name: String::new(),
+        value_names: UNib32(0),
+    };
+    let levels = LevelsDefOwned {
+        signals: vec![wire],
+        scopes: Vec::new(),
+        names: Vec::new(),
+        value_names: Vec::new(),
+        early: 0,
+    };
+    TrackDefOwned {
+        items: ww_tape::ItemsOwned::RawBytes,
+        kind: TrackKindOwned::Levels(levels),
+        relations: Vec::new(),
+        ..common::track(
+            number,
+            1,
+            &format!("bank.{number}"),
+            "bank",
+            ww_tape::EventsDef { ends: eventfull_core::Ends::Spans, flags: true },
+        )
+    }
+}
+
+fn bank_options(chain: BankChain) -> BankOptions {
+    BankOptions { chain, ..BankOptions::default() }
 }
 
 fn options() -> RunOptions {
@@ -74,6 +115,17 @@ fn begin(store: &Store, seed: u64, pad: usize) -> RunId {
     }
     w.push_samples(10, &samples(seed)).expect("samples");
     w.push_samples(11, &samples(seed)).expect("samples");
+    for (number, chain) in BANKS {
+        let mut b = w.add_bank_track(&bank(number), Tick(0), bank_options(chain)).expect("a bank");
+        b.push_word(0, Tick(0), 0).expect("its first level");
+        for n in 1..=CHANGES {
+            b.push_word(0, Tick(n.cast_signed()), n & 1).expect("a change");
+            if n % CHUNK_CHANGES == 0 {
+                b.advance(Tick(n.cast_signed() + 1)).expect("in order");
+                b.seal().expect("a chunk");
+            }
+        }
+    }
     let run = w.id();
     w.close(CloseAs::Closed).expect("close");
     run
@@ -189,8 +241,9 @@ fn blocks(bytes: &[u8]) -> Vec<(Range<usize>, BlockKind)> {
 struct Reads {
     items: u64,
     series: [u64; 2],
-    /// Items and samples past those first written
-    new: [u64; 3],
+    banks: [u64; 2],
+    /// Items, samples and changes past those first written
+    new: [u64; 5],
 }
 
 fn reads(store: &Store, (run, seed): (RunId, u64)) -> Option<Reads> {
@@ -236,10 +289,27 @@ fn reads(store: &Store, (run, seed): (RunId, u64)) -> Option<Reads> {
             );
         }
     }
+    for (k, (number, _)) in BANKS.iter().enumerate() {
+        let Ok(bank) = r.bank(id(&bank(*number))) else { continue };
+        let mut taken = BTreeSet::new();
+        for c in bank.chunks() {
+            let is_new = c.first_tick > CHANGES.cast_signed() + 1;
+            for n in c.first_item..c.end_item() {
+                assert!(taken.insert(n), "{run:?} bank {number}: two changes number {n}");
+                assert_eq!(n >= CHANGES, is_new, "{run:?} bank {number}: change {n} at {}", c.first_tick);
+            }
+            *(if is_new { &mut out.new[k + 3] } else { &mut out.banks[k] }) += c.count;
+        }
+    }
     Some(out)
 }
 
-const WHOLE: Reads = Reads { items: ITEMS, series: [SAMPLES; 2], new: [0; 3] };
+const WHOLE: Reads = Reads {
+    items: ITEMS,
+    series: [SAMPLES; 2],
+    banks: [CHANGES; 2],
+    new: [0; 5],
+};
 
 /// Reopen `run` and write an item and samples on: false where the store refuses, for want of the end of a track.
 fn write_on(store: &Store, run: RunId) -> bool {
@@ -258,6 +328,18 @@ fn write_on(store: &Store, run: RunId) -> bool {
         let mut s = w.series(n).expect("the series again");
         s.continue_grid().expect("a grid");
         s.push_samples(&[7_i32; 5]).expect("samples");
+    }
+    for (number, chain) in BANKS {
+        let Some(mut b) = w.track_number(id(&bank(number))).and_then(|n| w.bank(n)) else {
+            continue;
+        };
+        b.set_options(bank_options(chain));
+        let from = (b.known_to().0 + 1).max(1_000_000);
+        b.restart(Tick(from), GapCause::NOT_RECORDED).expect("the bank again");
+        for n in 0..4_u64 {
+            b.push_word(0, Tick(from + n.cast_signed()), n & 1).expect("a change");
+        }
+        b.advance(Tick(from + 10)).expect("in order");
     }
     w.close(CloseAs::Closed).expect("close");
     true
@@ -437,7 +519,10 @@ fn lose_older_ends(layout: ProjectLayout, again: bool) {
                 if on {
                     taken += 1;
                     let new = after.as_ref().map(|a| a.new);
-                    assert!(new.is_some_and(|n| n[0] > 0), "{what} {run:?}: the item written on reads: {after:?}");
+                    assert!(
+                        new.is_some_and(|n| n.iter().all(|n| *n > 0)),
+                        "{what} {run:?}: what was written on reads: {after:?}"
+                    );
                 } else {
                     refused += 1;
                     assert_eq!(after, before, "{what} {run:?}: refused, and it still reads");

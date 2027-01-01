@@ -9,7 +9,7 @@
 //!
 //! A straightened run replaces the run's events tracks only, not the run:
 //!
-//! - Series tracks take no late samples and are not copied ([Straightened::series_left]); they stay in the run.
+//! - Series tracks and banks of digital signals take nothing late and are not copied ([Straightened::series_left]); they stay in the run.
 //! - An item's ordinal in the new run is its place in order of start, not the one it had in the run or its backfill
 //!   run. Each events track gets two origin tracks ([origin](crate::origin)): one
 //!   [OriginStretch](eventfull_core::OriginStretch) per stretch of items that came from consecutive items of one
@@ -20,7 +20,7 @@
 //!
 //! Nothing is hidden or put by a straighten. [Store::set_current] of the new run shows it over its events tracks
 //! only ([Straightened::events]). Origin tracks take no put and are no timeline tracks: they are read through the new
-//! run ([RunRefused::OriginTrack]). A series track stays shown from the run, and a put of a series track to the new
+//! run ([RunRefused::OriginTrack]). A series track or a bank stays shown from the run, and a put of one to the new
 //! run is refused.
 
 use std::path::PathBuf;
@@ -52,7 +52,7 @@ pub struct Straightened {
     /// The stretches of each origin map by source, in the order of [Self::events]: what an item of the run or a
     /// backfill run became ([StoreNote::OriginBySource], [Store::item_straightened]).
     pub origins_by_source: Vec<TrackId>,
-    /// The run's series tracks, sorted, not copied: they stay in the run, and deleting the run deletes them.
+    /// The run's series tracks and banks of digital signals, sorted, not copied: they stay in the run, and deleting the run deletes them.
     pub series_left: Vec<TrackId>,
 }
 
@@ -100,9 +100,12 @@ impl Store {
         let mut checked = vec![run];
         for def in described.tracks.values() {
             let id = crate::describe::track_def_id(def);
-            if matches!(def.kind, TrackKindOwned::Series(_)) {
-                series_left.push(id);
-                continue;
+            match def.kind {
+                TrackKindOwned::Series(_) | TrackKindOwned::Levels(_) => {
+                    series_left.push(id);
+                    continue;
+                }
+                TrackKindOwned::Events(_) | TrackKindOwned::Bytes | TrackKindOwned::Unknown(_) => {}
             }
             let track = timeline.run_track(run, id)?;
             for (_, state, sources) in track.source_runs() {

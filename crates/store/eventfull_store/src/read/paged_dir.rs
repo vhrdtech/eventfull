@@ -35,12 +35,13 @@ use std::ops::{Deref, Range};
 use std::sync::{Arc, OnceLock};
 
 use eventfull_core::TrackId;
-use ww_tape::{BlockKind, KeptFacts};
+use ww_tape::KeptFacts;
 
 use super::directory::{Entry, Failed, Tally};
 use super::together::Together;
 use super::{ChainReader, ChunkRef, Damage, Held};
 use crate::error::StoreError;
+use crate::kinds::is_chunk;
 use crate::sources::PieceSources;
 use crate::sync::Mutex;
 use crate::verdicts::{Answer, Cell, CellCounts, TrackVerdicts, Verdict, VerdictCell};
@@ -1268,7 +1269,7 @@ impl<P: PieceSources> ChainReader<P> {
             let pp = list.piece(piece)?;
             let page = pp.pages.get(n)?;
             // a page of entries a reader doesn't take lists none of them ([super::chunk_list::page_refs])
-            if !pp.takes(page.row.number?) || !matches!(page.key.kind, BlockKind::Events | BlockKind::Series) {
+            if !pp.takes(page.row.number?) || !is_chunk(page.key.kind) {
                 continue;
             }
             if bad.contains(&(track.0, piece, n)) || !k.push_row(&page.row) {
@@ -1500,7 +1501,7 @@ mod tests {
         ww_tape::index::IndexEntry {
             offset: c.offset,
             len: c.len,
-            kind: BlockKind::Series,
+            kind: ww_tape::BlockKind::Series,
             level: 0,
             tree: 0,
             track_id: ww_tape::TrackId::new(7),

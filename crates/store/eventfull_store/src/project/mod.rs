@@ -1280,12 +1280,13 @@ impl ProjectInner {
     /// The project file read as an open to write reads it, nothing written: what it passes over is
     /// [ProjectFile::lost] from now on. Whether that changed, and the model the read made when anything is lost.
     /// The entries are taken from `held`, the project file and its index, when it is given: read just now. The model is
-    /// given too when it is `wanted`.
+    /// given too when it is `wanted`. Nothing is taken unless `stands` says after the read that `path` names the file it did.
     pub(crate) fn read_lost(
         &self,
         path: &Path,
         held: Option<(&PieceFiles, &Arc<ProjectIndex>)>,
         wanted: bool,
+        stands: impl FnOnce() -> Result<bool, StoreError>,
     ) -> Result<(bool, Option<ProjectModel>), StoreError> {
         // a project the entries name and that isn't found is the walk's to say
         let resolver = self.resolver.as_deref();
@@ -1305,6 +1306,9 @@ impl ProjectInner {
             }
             None => read_entries(path, None, resolver, ReadFor::State, &self.open_files())?,
         };
+        if !stands()? {
+            return Ok((false, None));
+        }
         let (model, lost) = read.map_or((None, EntriesLost::default()), |(r, _)| (Some(r.model), r.lost));
         let any = wanted || !lost.is_empty();
         let mut held = self.lost.held("no panic holds what the read passed over");
@@ -1719,6 +1723,15 @@ impl ProjectInner {
     /// build knows one clock per key, so it would give the others' numbers away again. It refuses the file from then on.
     pub(crate) fn state_owned_clocks(&self, mux: &TapeMux<RunTapes>) -> Result<(), StoreError> {
         self.state_wire(mux, &mut self.lock(), eventfull_core::WIRE_OF_OWNED_CLOCKS)
+    }
+
+    /// State the wire version of banks on the project track, and bring it to the file, before a bank is defined: an older
+    /// build would leave the bank out without a word. The project states it for good, also once the bank is gone.
+    pub(crate) fn state_banks(&self) -> Result<(), StoreError> {
+        let mux = self.mux()?;
+        self.state_wire(&mux, &mut self.lock(), eventfull_core::WIRE_OF_BANKS)?;
+        // the bank's chunks may go to another file, which must not be ahead of this one
+        mux.flush().map_err(StoreError::Mux)
     }
 
     /// Whether the file states that wire already, so that definitions of owned clocks shut no build out that reads it now.

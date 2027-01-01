@@ -15,11 +15,11 @@ pub struct Column {
     /// It changed at a tick of the column.
     ///
     /// It is certain: a pulse in the column is never left out. In a column with a gap it may be a change that the gap
-    /// hides on another wire.
+    /// hides on another wire. Changes within one tick may count that end at the level before it.
     pub changed: bool,
     /// It is not known at some tick of the column, or just before it.
     pub gap: bool,
-    /// The levels its wires had, from those just before the column on.
+    /// The levels its wires had, from those just before the column on; those within one tick may count too.
     pub seen: LevelSet,
 }
 
@@ -142,8 +142,11 @@ impl ColumnsBuf {
     }
 }
 
-/// Columns filled from a signal's steps, in order.
-struct Filling<'a> {
+/// Columns filled in order of time: what [SignalRead::columns] is made with by a reader that need not read every change.
+///
+/// Say what the signal is or that it is not known just before the first column, then what it did.
+#[derive(Debug)]
+pub struct ColumnsFill<'a> {
     bounds: &'a [Tick],
     out: &'a mut ColumnsBuf,
     width: u32,
@@ -155,22 +158,75 @@ struct Filling<'a> {
     is_first_known: bool,
     level: LevelsBuf,
     is_known: bool,
+    /// Changes were passed whose last level was not said
+    is_passed: bool,
 }
 
-impl Filling<'_> {
-    fn end(&self) -> Option<Tick> {
+impl<'a> ColumnsFill<'a> {
+    /// The columns of `signal` over `bounds`, into `out`.
+    pub fn new(signal: &(impl SignalRead + ?Sized), bounds: &'a [Tick], out: &'a mut ColumnsBuf) -> Self {
+        out.begin(signal.info());
+        let words = signal.info().words();
+        Self {
+            bounds,
+            out,
+            width: signal.info().width.get(),
+            known_to: signal.known_to(),
+            at: 0,
+            column: Column::default(),
+            first: LevelsBuf::zeros(words),
+            is_first_known: false,
+            level: LevelsBuf::zeros(words),
+            is_known: false,
+            is_passed: false,
+        }
+    }
+
+    /// The end of the column open; None behind the last.
+    pub fn end(&self) -> Option<Tick> {
         self.bounds.get(self.at + 1).copied()
     }
 
-    /// The levels are `level` from here on.
-    fn set(&mut self, level: Levels<'_>) {
+    /// The levels are `level` from here on, by no change.
+    pub fn state(&mut self, level: Levels<'_>) {
         self.level.set(level);
         self.is_known = true;
+        self.is_passed = false;
         self.column.seen = self.column.seen.union(level.seen(self.width));
         if !self.is_first_known {
             self.first.set(level);
             self.is_first_known = true;
         }
+    }
+
+    /// The levels change to `level` at `tick`.
+    pub fn change(&mut self, tick: Tick, level: Levels<'_>) {
+        self.close_to(tick);
+        self.column.changed = true;
+        self.state(level);
+    }
+
+    /// Changes in the column open, from levels known on and to those of `seen`. What they end with is to be said by
+    /// [Self::state] before the column closes, unless [Self::is_last].
+    pub fn pass(&mut self, seen: LevelSet) {
+        self.column.changed = true;
+        self.column.seen = self.column.seen.union(seen);
+        self.is_passed = true;
+    }
+
+    /// Whether changes were passed whose last level was not said.
+    pub fn is_passed(&self) -> bool {
+        self.is_passed
+    }
+
+    /// Whether no column known in part follows the one open.
+    pub fn is_last(&self) -> bool {
+        self.end().is_none_or(|end| end >= self.known_to) || self.at + 2 >= self.bounds.len()
+    }
+
+    /// The signal is not known just before the first column.
+    pub fn begin_unknown(&mut self) {
+        self.column.gap = true;
     }
 
     /// Whether the column open begins where the signal is known, or known not to be.
@@ -179,7 +235,7 @@ impl Filling<'_> {
     }
 
     /// Close every column that ends at `tick` or before.
-    fn close_to(&mut self, tick: Tick) {
+    pub fn close_to(&mut self, tick: Tick) {
         while self.is_open() && self.end().is_some_and(|end| end <= tick) {
             self.close();
         }
@@ -187,8 +243,9 @@ impl Filling<'_> {
 
     /// Close the column open: the next one begins with what is known here.
     fn close(&mut self) {
+        debug_assert!(!self.is_passed || self.is_last(), "the levels behind passed changes were not said");
         let first = self.is_first_known.then(|| self.first.levels());
-        let last = self.is_known.then(|| self.level.levels());
+        let last = (self.is_known && !self.is_passed).then(|| self.level.levels());
         self.out.push(self.column, first, last);
         self.at += 1;
         self.column = Column { gap: !self.is_known, ..Column::default() };
@@ -200,64 +257,53 @@ impl Filling<'_> {
     }
 
     /// The signal is not known over `gap`.
-    fn lose(&mut self, gap: eventfull_time::TickSpan) {
+    pub fn lose(&mut self, gap: eventfull_time::TickSpan) {
         self.close_to(gap.start());
         self.is_known = false;
+        self.is_passed = false;
         self.column.gap = true;
         self.close_to(gap.end());
+    }
+
+    /// Nothing more is said: close the columns left, those behind what is known as columns of nothing.
+    pub fn finish(mut self) {
+        while self.is_open() {
+            self.close();
+        }
+        while self.end().is_some() {
+            self.at += 1;
+            self.out.push(Column::default(), None, None);
+        }
     }
 }
 
 /// [SignalRead::columns] by reading every change.
 pub(crate) fn by_changes(signal: &(impl SignalRead + ?Sized), bounds: &[Tick], out: &mut ColumnsBuf) -> Result<(), ReadError> {
-    out.begin(signal.info());
+    let mut fill = ColumnsFill::new(signal, bounds, out);
     let (Some(start), Some(end)) = (bounds.first(), bounds.last()) else {
         return Ok(());
     };
-    let range = span(*start, *end);
-    let words = signal.info().words();
-    let mut filling = Filling {
-        bounds,
-        out,
-        width: signal.info().width.get(),
-        known_to: signal.known_to(),
-        at: 0,
-        column: Column::default(),
-        first: LevelsBuf::zeros(words),
-        is_first_known: false,
-        level: LevelsBuf::zeros(words),
-        is_known: false,
-    };
-    let mut steps = signal.changes(range, Repeats::Last)?;
+    let mut steps = signal.changes(span(*start, *end), Repeats::Last)?;
     loop {
         match steps.next()? {
-            Step::Start { level: Some(level), .. } => filling.set(level),
+            Step::Start { level: Some(level), .. } => fill.state(level),
             // a read of no tick tells of no gap
-            Step::Start { level: None, .. } => filling.column.gap = true,
+            Step::Start { level: None, .. } => fill.begin_unknown(),
             Step::Changes(changes) => {
                 for (tick, level) in changes.iter() {
-                    filling.close_to(Tick(tick));
-                    filling.column.changed = true;
-                    filling.set(level);
+                    fill.change(Tick(tick), level);
                 }
             }
             Step::Gap { span, then, .. } => {
-                filling.lose(span);
+                fill.lose(span);
                 if let Some(level) = then {
-                    filling.set(level);
+                    fill.state(level);
                 }
             }
             Step::Held(_) | Step::End(_) => break,
         }
     }
     drop(steps);
-    while filling.is_open() {
-        filling.close();
-    }
-    // those behind what is known
-    while filling.end().is_some() {
-        filling.at += 1;
-        filling.out.push(Column::default(), None, None);
-    }
+    fill.finish();
     Ok(())
 }
