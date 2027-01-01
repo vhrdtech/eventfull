@@ -140,6 +140,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A run reopened after such a loss goes on where its item numbers are proven, else `RunRefused::EndLost` (CORE-273).
 - An entry written after a lost sector no longer takes the place of a lost entry (CORE-19).
 - An edit that the project's writer refuses is told as an error; it was called written (CORE-273).
+- A run whose keys leave its close entry no room refuses to close; the entry was lost silently (CORE-163).
 - zbus 6.12 replaces 6.11, whose deadlock could stop the sound card reservation from answering other programs (AUD-10).
 - Cards state times on an unmapped lane group's own clock; pins and flags land on the item there (TL-392).
 - A module's report that arrives together with the answer of its call is shown, not dropped (MOD-10).

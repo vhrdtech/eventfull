@@ -965,6 +965,8 @@ checked against the code on 3 Dec 2026.
     (`Refused::WrongKind`). Each call waits for the mux, so a refusal is typed at the call and writes nothing
     (`Refused::Keyed`: a key past `STATE_KEY_LEN_MAX`, a `KeyId` collision with a live key, a carry past the index
     policy's state entries or kept bytes, `CarryTooLong`).
+  - Keys that fill the carry leave no room for the entry of the run's close: the close is refused and the run stays whole. It
+    closes at a later open once keys are deleted; a memory project has no later open.
   - Readers: `ChainReader::keys_at` (every key of a prefix in force at a tick) and `key_at` (one key), each with
     `whole`. A key's put in force is its newest at or before the tick, as `state_at` picks; only the newest put of
     each key is read, found by the `KeyId` of its index entry. Each cut carries every live key, so a piece whose
@@ -2043,7 +2045,8 @@ checked against the code on 3 Dec 2026.
     in one sector, the project opens to write, and so does a stream file.
   - A track goes on only where its next item number is proven: no data was lost after its last chunk, or the run's close states
     the end. Else the reopen is refused (`RunRefused::EndLost`), and the run still reads. Attachments pass over the numbers
-    the lost bytes could hold.
+    the lost bytes could hold, and so do the places of entries. Where such bytes read again, the next open takes the calls in
+    them, and the check names them.
   - In a folder an open after a lost end, the last one included, starts a new piece that holds the whole state, on the disk
     before the open returns: the hurt piece may not prove its state once the next close names the lost bytes.
   - Still refused: a newer writer that was killed, whose file reads only up to the loss, and entries

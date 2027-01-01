@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use eventfull_core::{EntryOwned, EntryTrack, HeadSlot, ProjectId, SlotKey, SlotOwned};
+use eventfull_core::{CallOwned, EntryOwned, EntryTrack, HeadSlot, ProjectId, SlotKey, SlotOwned};
 use shrink_wrap::prelude::*;
 use ww_tape::index::IndexBlock;
 use ww_tape::{Block, BlockKind, DescribeOwned, FileBlocks, FileError, KeyedItem, RecordTrack, Recovery, SessionTag};
@@ -81,6 +81,9 @@ pub(crate) struct Scan {
     pub before: Option<BTreeMap<Vec<u8>, Vec<u8>>>,
     /// At each piece's start but the first: how many entries were found before it, and what the slots counted
     pub starts: Vec<(usize, Counts)>,
+    /// The opens that passed over places, by the number of their first entry among those found: what their slots counted then. An
+    /// open does so where bytes before it didn't read that may have held entries ([Self::passes_over])
+    pub passed_places: BTreeMap<usize, Counts>,
     /// The first block of each session
     pub sessions: BTreeMap<SessionTag, u64>,
     /// How many entries were found before the newest head slot
@@ -314,6 +317,7 @@ impl Scan {
                     self.before = Some(self.slots.clone());
                 }
                 w.waiting.insert(entry.call.track(), self.entries.len());
+                let passes_over = self.passes_over(&entry);
                 self.entries.push(Found {
                     piece: self.pieces.saturating_sub(1),
                     entry,
@@ -322,6 +326,9 @@ impl Scan {
                     session,
                     hidden: None,
                 });
+                if passes_over {
+                    self.passed_places.insert(self.entries.len() - 1, Counts::new());
+                }
             } else if w.tracks.state == Some(track.get()) {
                 self.slot(record.item, record.at.map(|t| t.ticks), &mut w.waiting);
             } else if let Some(at) = record.at.filter(|_| is_log) {
@@ -329,6 +336,14 @@ impl Scan {
             }
         }
         Ok(())
+    }
+
+    /// Whether `entry`, the next one found, is the first of an open that passed over places: one after a gap in the piece it
+    /// was opened at.
+    fn passes_over(&self, entry: &EntryOwned) -> bool {
+        let before = self.entries.last().filter(|b| b.piece + 1 == self.pieces).and_then(|b| b.entry.place);
+        let is_gap = entry.place.zip(before).is_some_and(|(at, before)| at > before.saturating_add(1));
+        is_gap && matches!(entry.call, CallOwned::Opened(_))
     }
 
     /// Note what a slot counts, for the entry it was put after: the newest of its track, at the slot's place.
@@ -354,6 +369,13 @@ impl Scan {
             _ => return,
         };
         self.counts.insert(track, next);
+        // the head slot is the last of those put after an entry
+        if track == EntryTrack::Project
+            && let Some(mut open) = self.passed_places.last_entry()
+            && *open.key() + 1 == self.entries.len()
+        {
+            open.insert(self.counts.clone());
+        }
         let Some(&i) = waiting.get(&track) else { return };
         let Some(found) = self.entries.get_mut(i) else { return };
         if found.counted.is_none() && found.entry.place.and_then(|p| i64::try_from(p).ok()) <= place {

@@ -1259,6 +1259,11 @@ impl<P: PieceSources> ChainReader<P> {
         self.damage.iter().chain(late.iter()).copied().collect()
     }
 
+    /// Whether bytes that may have held data don't read, as far as a read met them.
+    pub(crate) fn has_lost_data(&self) -> bool {
+        !self.data_damage().is_empty() || self.stretches.iter().any(|s| !s.is_index_alone())
+    }
+
     /// The bytes of indexes and closes that don't read, no data among them, as far as a read met them: what they listed
     /// was found without them, and nothing is missing for them. A compact writes the indexes again.
     pub fn index_damage(&self) -> Vec<Damage> {

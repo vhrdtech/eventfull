@@ -2474,6 +2474,9 @@ fn read_chain(
         }
     }
     read.missed(state::applied_at_end(r)?);
+    if !r.has_lost_data() {
+        read.passed_over_alone(|place| state::is_passed_over(r, place))?;
+    }
     let mut lost = EntriesLost {
         damage: r.data_damage(),
         indexes: r.index_damage(),
@@ -2522,6 +2525,8 @@ struct Replayed {
     model: ProjectModel,
     /// The places no entry read states, those of entries that don't decode among them.
     missing: Vec<core::ops::Range<u64>>,
+    /// The places of the entries that start an open after places missing.
+    opens: BTreeSet<u64>,
     refused: Vec<(Tick, LostEntry)>,
     failed: Failed,
 }
@@ -2534,6 +2539,18 @@ impl Replayed {
         if let Some(next) = next.filter(|n| *n > at) {
             self.missing.push(at..next);
         }
+    }
+
+    /// Take as not missing the places that an open passed over, for what bytes that didn't read then may have held
+    /// ([lost_places]): every byte reads now, so that the entries found are all there were. `is_passed_over` says whether the
+    /// slots before an open's first entry, at the place given, count fewer entries than it does.
+    fn passed_over_alone(&mut self, is_passed_over: impl Fn(u64) -> Result<bool, StoreError>) -> Result<(), StoreError> {
+        for place in std::mem::take(&mut self.opens) {
+            if is_passed_over(place)? {
+                self.missing.retain(|m| m.end != place);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -2548,6 +2565,7 @@ fn replay(
     let mut read = Replayed {
         model,
         missing: Vec::new(),
+        opens: BTreeSet::new(),
         refused: Vec::new(),
         failed: Failed::new(),
     };
@@ -2577,6 +2595,9 @@ fn replay(
                 if let Err(why) = read.model.check_place(p) {
                     read.refused.push((Tick(*wall), LostEntry::Refused(why)));
                     continue;
+                }
+                if p > read.model.next_place() && matches!(entry.call, CallOwned::Opened(_)) {
+                    read.opens.insert(p);
                 }
                 read.missed(Some(p));
                 read.model.pass_to(p);
