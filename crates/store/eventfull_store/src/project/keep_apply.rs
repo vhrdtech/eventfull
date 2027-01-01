@@ -167,10 +167,17 @@ impl ProjectInner {
 
     /// The rule in force of the track `key` covers its items from `next` on, which start a piece: say so, for a track of late
     /// items after its run's own rule was set on it. The change of the rules that the writer has seen now.
-    pub(crate) fn rule_from(&self, key: OwnKey, next: u64) -> Result<u64, StoreError> {
+    ///
+    /// Nothing is said, and `seen` given back, where the rules changed since the writer looked at change `seen`: items open now may
+    /// be from before the newest one.
+    pub(crate) fn rule_from(&self, key: OwnKey, next: u64, seen: u64) -> Result<u64, StoreError> {
         let (run, track) = (key.0, TrackId(key.1));
         let mux = self.mux()?;
         let mut w = self.lock();
+        let changes = || self.ring().and_then(|r| r.own().get(key).map(|c| c.told().changes())).unwrap_or(0);
+        if changes() != seen {
+            return Ok(seen);
+        }
         let late_of = self.ring().and_then(|r| r.own().get(key).and_then(|c| c.late_of));
         let in_force = |model: &ProjectModel, run: RunId| model.state.runs.get(&run).and_then(|r| r.keep.rule(track).copied());
         if let Some(of) = late_of {
@@ -183,7 +190,7 @@ impl ProjectInner {
             let from = CallOwned::KeepRuleFrom(KeepRuleFrom { run, track, next });
             self.call_unchecked(&mux, &mut w, self.options.actor, from)?;
         }
-        Ok(self.ring().and_then(|r| r.own().get(key).map(|c| c.told().changes())).unwrap_or(0))
+        Ok(changes())
     }
 
     /// The writer of the track `key` wrote into piece `seq` of its own chain, a chunk of `items` when given: the project's bound

@@ -64,6 +64,12 @@ impl PiecesWriter {
         self.after = Some(last.unwrap_or(i64::MIN));
     }
 
+    /// The next chunks hold items from before the change just seen: no rule covers from them on, whatever an earlier change
+    /// waited for.
+    pub(crate) fn cover_later(&mut self) {
+        self.after = None;
+    }
+
     /// Whether the next chunk, its items starting from `first` to `last`, starts a piece for the track's rules: they cover from
     /// it on, or the piece being written would span more than their age.
     pub(crate) fn cut_due(&mut self, chain: &mut Chain, (first, last): (i64, i64)) -> bool {
@@ -86,10 +92,11 @@ impl PiecesWriter {
         self.after.is_some_and(|after| first > after || after == i64::MIN)
     }
 
-    /// Before the chunk of item `next`, which starts at `first`, cuts made: the rules cover from it on, when they changed.
+    /// Before the chunk of item `next`, which starts at `first`, cuts made: the rules cover from it on, when they changed
+    /// and not once more since the last look.
     pub(crate) fn before_chunk(&mut self, next: u64, first: i64) -> Result<(), StoreError> {
         if self.covers_from(first) {
-            self.seen = self.project.rule_from(self.key, next)?;
+            self.seen = self.project.rule_from(self.key, next, self.seen)?;
             self.after = None;
         }
         Ok(())

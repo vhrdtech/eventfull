@@ -144,6 +144,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A keep rule no longer covers items still open as it is set, late ones or before a close (CORE-277).
 - zbus 6.12 replaces 6.11, whose deadlock could stop the sound card reservation from answering other programs (AUD-10).
 - Cards state times on an unmapped lane group's own clock; pins and flags land on the item there (TL-392).
 - A test harness waits for its device when it drops: a test that ended mid-shader could crash its process (TL-75).

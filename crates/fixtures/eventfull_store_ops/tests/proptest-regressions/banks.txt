@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc c0bc68b3965d10e7da559e381d524383586d246e6e24442fba8dc6a968c12162 # shrinks to ops = [Push { signal: 0, step: 0, value: 0 }, Push { signal: 1, step: 0, value: 0 }, Advance { by: 0 }, Advance { by: 0 }, Gap { signal: 0, step: 51 }, Quiet { chunks: 67 }, Gap { signal: 1, step: 0 }, Restart { skip: 1 }, Push { signal: 0, step: 162, value: 0 }, Reopen { skip: 0, compact: false }, Keep { back: 195, len: 0 }, Quiet { chunks: 4 }]

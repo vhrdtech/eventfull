@@ -606,6 +606,64 @@ fn late_run(store: &Store, run: RunId) -> RunId {
     store.project().state().runs.keys().copied().find(has).expect("a run of late items")
 }
 
+/// Items open as a rule is set stay, also when the run is closed before the next push and a change before that one still waited
+/// for its first chunk.
+#[test]
+fn items_open_at_a_rule_stay_through_a_close() {
+    // the lengths let a chunk end at different places of the stretch without a rule
+    for len in (100..=900).step_by(100) {
+        let store = memory();
+        let mut w = begin(&store);
+        let run = w.id();
+        let rule = window(None, Some(MIB));
+        set(&store, run, rx_id(), Some(rule));
+        push(&mut w, 0, 3000);
+        set(&store, run, rx_id(), None);
+        let end = 3000 + len;
+        push(&mut w, 3000, end);
+        set(&store, run, rx_id(), Some(rule));
+        w.close(CloseAs::Closed).expect("close");
+        let mut w = W::new(store.reopen(run, RunOptions::deterministic()).expect("taken up again"));
+        let again = w.events(w.track_number(rx_id()).expect("a number")).expect("its track");
+        w.events.insert(1, again);
+        push(&mut w, end, 12_000);
+        let (items, holes) = read(&store);
+        assert!(holes.len() > 1, "gone before and behind them: {holes:?}");
+        assert!((3000..end).all(|n| items.contains(&n)), "{len} recorded while no rule was in force: {holes:?}");
+    }
+}
+
+/// Late items recorded before a rule, or while none was in force, stay: no change of the rule takes them along.
+#[test]
+fn late_items_from_before_a_rule_stay() {
+    for turned_off in [false, true] {
+        let store = memory();
+        let mut w = begin(&store);
+        let run = w.id();
+        push(&mut w, 0, 2000);
+        let rule = window(None, Some(MIB));
+        if turned_off {
+            set(&store, run, rx_id(), Some(rule));
+            push_late(&mut w, 0, 3);
+            set(&store, run, rx_id(), None);
+        }
+        for n in 1..=20 {
+            push_late(&mut w, n, i64::try_from(10 * n).expect("small") + 3);
+        }
+        set(&store, run, rx_id(), Some(rule));
+        for n in 21..5000 {
+            push_late(&mut w, n, 10_003);
+        }
+        assert!(!store.dropped_by_rules(late_run(&store, run), rx_id()).is_empty(), "the rule lets late items go");
+        let track = store.timeline().expect("timeline").track(rx_id()).expect("track");
+        let items = track.items(None).expect("items").items;
+        let held: BTreeSet<i64> = items.iter().map(|i| i.start).collect();
+        for n in 1..=20 {
+            assert!(held.contains(&(10 * n + 3)), "late item {n} was there before the rule: {turned_off}");
+        }
+    }
+}
+
 /// Late items go by the same rule, from pieces of their own in any order of tick: some entry names each number that went, and a
 /// reader that asks for the ticks of one gets its hole.
 #[test]
