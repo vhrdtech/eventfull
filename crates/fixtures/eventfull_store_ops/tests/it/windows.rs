@@ -68,8 +68,11 @@ fn the_check_reaches_what_it_checks() {
     ops.push(WindowOp::Spill);
     ops.extend([push, late].repeat(2));
     let seen = check_windows(&ops).unwrap_or_else(|m| panic!("{m:?}"));
-    assert!(seen.dropped > 1500 && seen.late_dropped > 1000 && seen.moved, "{seen:?}");
-    assert!(seen.holes >= 3 && seen.kept_dropped == 0, "{seen:?}");
+    assert!(seen[0].moved);
+    for seen in seen {
+        assert!(seen.dropped > 1500 && seen.late_dropped > 1000, "{seen:?}");
+        assert!(seen.holes >= 3 && seen.kept_dropped == 0, "{seen:?}");
+    }
 }
 
 /// Stretches past what they may hold: some go for it, by either setting.
@@ -83,7 +86,9 @@ fn the_check_reaches_the_limit_of_what_is_kept() {
             ops.push(WindowOp::Read);
         }
         let seen = check_windows(&ops).unwrap_or_else(|m| panic!("{full:?}: {m:?}"));
-        assert!(seen.kept_dropped > 500 && seen.holes > 1, "{full:?}: {seen:?}");
+        for seen in seen {
+            assert!(seen.kept_dropped > 500 && seen.holes > 1, "{full:?}: {seen:?}");
+        }
     }
 }
 
@@ -112,9 +117,11 @@ fn the_check_reaches_judges_that_hang() {
         ops.extend([push, WindowOp::Pass { who: 0, back: 0 }].repeat(16));
         let seen = check_windows(&ops).unwrap_or_else(|m| panic!("{hung:?}: {m:?}"));
         let stops = hung == OnHungJudge::StopRecording;
-        assert!(
-            seen.dropped > 2000 && (seen.unjudged > 500) != stops && seen.stopped == u64::from(stops),
-            "{hung:?}: {seen:?}"
-        );
+        for seen in seen {
+            assert!(
+                seen.dropped > 2000 && (seen.unjudged > 500) != stops && seen.stopped == u64::from(stops),
+                "{hung:?}: {seen:?}"
+            );
+        }
     }
 }
