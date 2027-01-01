@@ -832,11 +832,10 @@ checked against the code on 3 Dec 2026.
     `compact::a_follower_in_another_process_follows_a_compact` (CORE-144).
 - ✅ **CORE-281 replaced-while-read**
   - A project file or stream file replaced while a follower or a `Measure` reads it (a compact) is read anew from the new
-    file, in the same call at most `ANEW_MAX` times. A refresh always ends: an error that comes again without the walk
-    having moved ends it.
+    file, in the same call at most `ANEW_MAX` times. A refresh always ends: ww_tape_fs tells an error once.
   - No block is taken before its path is seen to name still the file that the follow began with.
-  - After a read that failed (a drive pulled out for a moment) the next refresh reads anew: ww_tape_fs drops a block held
-    back that it can't read again. Bytes that may still come (`WouldBlock`, `TimedOut`, `NotConnected`) are read on.
+  - After a read that failed (a drive pulled out for a moment) the next refresh reads on at the same block, whatever the
+    error: the follower of ww_tape_fs loses none.
   - Where: `eventfull_store/src/walk.rs` (`ChainWalk`), `follow.rs`, `measure.rs`, `store.rs` (`let_replaced_go`).
   - Tested: `tests/it/swapped.rs` (the file replaced at every ask of a read, every ask failing once), `walk.rs`.
 - ✅ **CORE-146 refresh-growth**

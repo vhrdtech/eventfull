@@ -96,6 +96,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `eventfull_chart_inputs` reads a `JoinedRun`; `Edges::items` and `Frame::item` are `ItemAt`s with their run (AX-44).
 - `EdgesRead::edges` gives the edges by value, late ones in order (AX-45).
 - `Counter::read_late` counts the late items of a run after its own; `Job` does it by itself (AX-37).
+- Breaking: `FollowChain` gains `ended`: why nothing more comes, whatever is written (CORE-281).
 - An icon lane drawn through a clock map says in its head that it has no icons (TL-391).
 - **Breaking:** ww_tape 0.37.0, wire `w2.2`; matches over `TrackKind` and `BlockKind` need an arm for `Levels` (CORE-63).
 - wire_weaver 0.33.2 (bd5c79be94), exact_units 0.3.4 and ww_base 818ca930: an app locks the same (CORE-63).
@@ -142,6 +143,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - ww_tape 0.37.0: a file whose close or index a crash or lost sector damaged reads and resumes (CORE-63).
 - Opening, following or measuring a project while another process compacts it always ends, and reads the compacted project whole (CORE-281).
 - A store that follows a project skips no block after a failed read, as on an unplugged drive (CORE-281).
+- After a failed read a follower reads on at the same block; it no longer reads the project anew (CORE-281).
 - A clip without a colour has its track's, not the accent, so it looks selected only when it is (TL-163).
 - Filter, rate and histogram take a closed track's late items; the filter a live one's too (CORE-279).
 - The table's summary line, the counts of the inspector, charts and questions about a run have its late items (CORE-278).
