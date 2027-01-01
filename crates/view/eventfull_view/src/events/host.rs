@@ -415,6 +415,8 @@ fn join(lane: &mut EventLane, from: &EventLane, (row, offset, base): (u16, f64, 
         l.across1 += offset;
         lane.labels.push(l);
     }
+    lane.coarse
+        .extend(from.coarse.iter().map(|c| super::CoarseMark { ordinals: shift(&c.ordinals), ..c.clone() }));
     lane.truncated_at = match (lane.truncated_at, from.truncated_at) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),

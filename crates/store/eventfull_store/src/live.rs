@@ -2618,6 +2618,12 @@ impl ChunkCache {
         held
     }
 
+    /// Whether it holds chunk `key`'s times, apart or in its body: no use of them.
+    pub(crate) fn holds_times(&self, key: &ChunkKey) -> bool {
+        let inner = self.lock();
+        inner.times.peek(key).is_some() || inner.kept.peek(key).is_some()
+    }
+
     /// Keep `times`, read from chunk `key`'s checked block or a checked prefix of it, as its times apart: track
     /// `track`'s.
     pub(crate) fn keep_times(&self, (track, key): (TrackId, ChunkKey), times: Arc<ChunkTimes>) {

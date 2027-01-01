@@ -27,7 +27,7 @@
 use std::ops::Range;
 
 use eventfull_core::RunId;
-use eventfull_store::{DamagedChunk, Dropped, EventSummary, ItemTimes, JoinedReads, LayerPlace, StoreError};
+use eventfull_store::{DamagedChunk, Dropped, EventSummary, ItemTimes, JoinedReads, LackingTimes, LayerPlace, StoreError};
 
 use super::layer_reads::LayerReads;
 use crate::filter::LatePart;
@@ -173,6 +173,18 @@ impl Part<'_, '_> {
             (_, Some(after)) if t > after => Ok(self.own.end),
             _ => Ok(self.reads.lower_bound(t)?.clamp(self.own.start, self.own.end)),
         }
+    }
+
+    /// [Self::lower_bound] as near as the item tree tells it of a run on another PC ([LayerReads::bounds]).
+    pub(crate) fn bounds(&self, t: i64, leaf_window: u64) -> Result<Range<u64>, StoreError> {
+        let near = if self.is_cut() {
+            let o = self.lower_bound(t)?;
+            o..o
+        } else {
+            self.reads.bounds(t, leaf_window)?
+        };
+        let held = |o: u64| o.clamp(self.own.start, self.own.end);
+        Ok(held(near.start)..held(near.end))
     }
 
     /// Whether a damaged chunk of its layer cuts it.
@@ -444,6 +456,70 @@ impl<'a, 'r> EventLayers<'a, 'r> {
             end = Some(p.ordinals().end);
         }
         Ok(end.unwrap_or_else(|| self.end_ordinal()))
+    }
+
+    /// [Self::lower_bound] as near as the item trees tell it of runs on another PC: every item before the range starts
+    /// before `t`, every one from its end on at or after it.
+    ///
+    /// # Errors
+    ///
+    /// The store failed a read.
+    pub fn bounds(self, t: i64, leaf_window: u64) -> Result<Range<u64>, StoreError> {
+        let mut end = None;
+        for p in self.parts() {
+            let b = p.bounds(t, leaf_window)?;
+            if b.start < p.own.end {
+                return Ok(p.lane(b.start)..p.lane(b.end));
+            }
+            end = Some(p.ordinals().end);
+        }
+        let end = end.unwrap_or_else(|| self.end_ordinal());
+        Ok(end..end)
+    }
+
+    /// The chunks of the lane's items `ordinals` whose times are on another PC and not here
+    /// ([JoinedReads::lacking_times]), their items the lane's.
+    ///
+    /// # Errors
+    ///
+    /// The store failed a read.
+    pub fn lacking_times(self, ordinals: &Range<u64>) -> Result<Vec<LackingTimes>, StoreError> {
+        let mut out = Vec::new();
+        for p in self.parts() {
+            for c in p.reads.lacking_times(p.run_range(ordinals))? {
+                let held = |o: u64| p.lane(o.clamp(p.own.start, p.own.end));
+                out.push(LackingTimes { items: held(c.items.start)..held(c.items.end), bytes: c.bytes });
+            }
+        }
+        Ok(out)
+    }
+
+    /// The run and the ordinal there of the late item a mark of one item with several `ordinals` shows: which of them is its
+    /// own is known once the times there came from the other PC ([JoinedReads::unplaced]).
+    ///
+    /// # Errors
+    ///
+    /// The store failed a read.
+    pub fn unplaced(self, ordinals: &Range<u64>) -> Result<Option<(RunId, u64)>, StoreError> {
+        let part = self.parts().find(|p| p.ordinals().contains(&ordinals.start));
+        Ok(part.map(|p| p.reads.run_reads().unplaced(&p.run_range(ordinals))).transpose()?.flatten())
+    }
+
+    /// Brings the times of `chunks`, which [Self::lacking_times] gave, in the background, for the
+    /// [ReadView](eventfull_store::ReadView) the thread reads in ([JoinedReads::bring_times]).
+    ///
+    /// # Errors
+    ///
+    /// The store failed a read.
+    pub fn bring_times(self, chunks: &[LackingTimes]) -> Result<(), StoreError> {
+        for p in self.parts() {
+            let of_part = |c: &&LackingTimes| p.ordinals().contains(&c.items.start);
+            let own = |c: &LackingTimes| LackingTimes { items: p.run_range(&c.items), bytes: c.bytes };
+            let chunks: Vec<_> = chunks.iter().filter(of_part).map(own).collect();
+            // the asks go with the view read in
+            drop(p.reads.bring_times(&chunks)?);
+        }
+        Ok(())
     }
 
     /// The times of the item at the lane's ordinal `o`, its ordinal the lane's; None for one no layer holds.

@@ -35,6 +35,7 @@ mod fill;
 mod index;
 mod late;
 mod merged;
+mod near;
 mod seen;
 mod segments;
 #[cfg(test)]
@@ -208,14 +209,17 @@ impl<'a> JoinedReads<'a> {
     ///
     /// # Errors
     ///
-    /// The run's last sealed chunk does not read.
+    /// The run's index does not read.
     pub fn settled_end(&self) -> Result<u64, StoreError> {
         let open = self.own.open_first();
         match (self.joins(), open.checked_sub(1)) {
             (None, _) => Ok(open),
             (Some(_), None) => Ok(0),
             // late items after the last sealed one move when the run's next item comes before them
-            (Some(late), Some(last)) => Ok(self.own.start(last)?.map_or(0, |s| open + late.items.below(s) as u64)),
+            (Some(late), Some(_)) => {
+                let last = self.own.open_part().0.checked_sub(1).map(|i| self.own.chunk_entry(i)).transpose()?.flatten();
+                Ok(last.map_or(0, |e| open + late.items.below(e.last_tick) as u64))
+            }
         }
     }
 
@@ -292,34 +296,14 @@ impl<'a> JoinedReads<'a> {
         if p >= self.end() {
             return Ok((p - late.len() as u64, late.len()));
         }
-        // the parts of the run, chunks and the open items, whose first item lies at `p` or before
-        let (chunks, open) = self.own.open_part();
-        let parts = chunks + usize::from(!open.is_empty());
-        let first = |i: usize| -> Result<(u64, usize), StoreError> {
-            let (o, t) = match self.own.chunk_entry(i)? {
-                Some(e) => (e.first_item, Some(e.first_tick)),
-                None => (open.start, self.own.first_start_from(open.start)?),
-            };
-            Ok((o, t.map_or(late.len(), |t| late.below(t))))
-        };
-        let (mut lo, mut hi) = (0, parts);
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            let (o, before) = first(mid)?;
-            if o + before as u64 <= p {
-                lo = mid + 1;
-            } else {
-                hi = mid;
+        let near = self.near(p)?;
+        for edge in [near.before, near.after] {
+            if edge.place() == p {
+                return Ok((edge.own, edge.late));
             }
         }
-        // the late items before `p` are those of the parts before and some of this one's: one part is read
-        let (mut from, mut to) = (0, late.len());
-        if let Some(part) = lo.checked_sub(1) {
-            from = first(part)?.1;
-        }
-        if lo < parts {
-            to = first(lo)?.1;
-        }
+        // the late items before `p` are those before the block it lies in and some of this one's: one chunk is read
+        let (mut from, mut to) = (near.before.late, near.after.late);
         while from < to {
             let mid = from + (to - from) / 2;
             if self.late_place(late.get(mid).map_or(i64::MAX, |i| i.start), mid)? < p {
@@ -356,8 +340,11 @@ impl<'a> JoinedReads<'a> {
             return Ok(None);
         }
         let (o, r) = self.cut(p)?;
-        Ok(Some(match late.items.get(r) {
-            Some(i) if self.late_place(i.start, r)? == p => At::Late(i),
+        // the run's item there comes first unless it starts later; an ordinal it lost comes before both
+        let next = self.own.next_held(o)?;
+        let is_lost = next.unwrap_or(self.own.end_ordinal()) != o;
+        Ok(Some(match late.items.get(r).filter(|_| !is_lost) {
+            Some(i) if self.own.first_start_from(o)?.is_none_or(|s| i.start < s) => At::Late(i),
             _ => At::Own(o),
         }))
     }
@@ -574,12 +561,14 @@ impl<'a> JoinedReads<'a> {
     ///
     /// # Errors
     ///
-    /// The run's index, or the chunk at `p`, does not read.
+    /// The run's index does not read.
     pub fn leaf_edge(&self, p: u64) -> Result<u64, StoreError> {
         if self.joins().is_none() {
             return Ok(self.own.leaf_edge(p));
         }
-        self.own_place(self.own.leaf_edge(self.cut(p)?.0))
+        let near = self.near(p)?;
+        let (before, after) = (near.before.place(), near.after.place());
+        Ok(if p - before <= after.saturating_sub(p) { before } else { after })
     }
 
     /// The times of the items at places `r` in order, each with its place as its ordinal; `.rev()` walks them back.

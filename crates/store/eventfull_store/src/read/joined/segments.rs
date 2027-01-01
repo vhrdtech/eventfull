@@ -11,6 +11,10 @@
 //! and its count leaves it out. Its place takes one lookup in the chunk it falls into, the one read these segments make over
 //! those of the run: at most one a group with such an item, so at most one a column.
 //!
+//! Over another PC a leaf block whose times are not here is given whole, however wide ([JoinedReads::segments_by_leaf]), and
+//! takes in the late items that start and end in it. No chunk is read there for the place of a late item too long for it: it
+//! is given as a group of one, whose places are all those it may have.
+//!
 //! As with the run's own, what starts before the range and reaches into it comes first, each late item of it alone.
 
 use std::collections::VecDeque;
@@ -58,7 +62,18 @@ impl<'a> JoinedReads<'a> {
     ///
     /// As [EventReads::segments](crate::EventReads::segments).
     pub fn segments(&self, range: TickSpan, window: u64) -> Result<JoinedSegments<'_, 'a>, StoreError> {
-        let own = self.own.segments(range, window)?;
+        self.segments_by_leaf(range, window, window)
+    }
+
+    /// [Self::segments], leaf blocks spanning less than `leaf_window` ticks given whole while their times are on another PC and
+    /// not here, as [EventReads::segments_by_leaf](crate::EventReads::segments_by_leaf) gives them. The late items in such a
+    /// block are counted in it; one that reaches past it is a group of one item whose places are those it may have.
+    ///
+    /// # Errors
+    ///
+    /// As [EventReads::segments](crate::EventReads::segments).
+    pub fn segments_by_leaf(&self, range: TickSpan, window: u64, leaf_window: u64) -> Result<JoinedSegments<'_, 'a>, StoreError> {
+        let own = self.own.segments_by_leaf(range, window, leaf_window)?;
         let late = self.joins().map(|l| {
             let inside = late_in(l, range);
             let mut reaching = Vec::new();
@@ -180,9 +195,9 @@ impl Late<'_, '_> {
         // the last tick an item of a segment with `s` may end at
         let last = i128::from(s.start()) + i128::from(self.window.max(1)) - 1;
         let is_narrow = i128::from(s.end()) <= last;
-        // a chunk given whole however wide takes in what starts and ends in it
-        let is_whole_chunk = !is_narrow && matches!(s, Segment::Entries { .. });
-        let last = if is_whole_chunk {
+        // a chunk or a leaf block given whole however wide takes in what starts and ends in it
+        let is_whole = !is_narrow && !matches!(s, Segment::Single { .. });
+        let last = if is_whole {
             s.end()
         } else {
             i64::try_from(last).unwrap_or(i64::MAX)
@@ -192,7 +207,7 @@ impl Late<'_, '_> {
         let next = self.next.map_or(usize::MAX, |n| self.items.below(n.start()));
         // a segment that starts before the range is whole there: so are the late items in it
         let from = if before < self.range.start { before } else { self.range.start };
-        let to = if (is_narrow || is_whole_chunk) && !is_alone {
+        let to = if (is_narrow || is_whole) && !is_alone {
             self.items.through(last).min(next).min(self.end_in(&s, last)?)
         } else {
             from
@@ -217,7 +232,7 @@ impl Late<'_, '_> {
             && let Some(i) = self.items.get(to - 1)
         {
             // after lost items: the last late one lies past them where no item of the run follows it here
-            by.1 = by.1.max(self.reads.late_place(i.start, to - 1)? + 1 - ordinals.end);
+            by.1 = by.1.max(self.reads.late_places(i.start, to - 1)?.end - ordinals.end);
         }
         self.out.push_back(match node {
             // only items too long for it start in it
@@ -275,18 +290,32 @@ impl Late<'_, '_> {
     /// Late item `r` alone.
     fn alone(&self, r: usize) -> Result<Segment, StoreError> {
         let i = self.items.get(r).expect("a late item of the range");
-        let ordinal = self.place(r, i.start)?;
-        Ok(Segment::Single { ordinal, start: i.start, end: i.end, flags: i.flags })
+        let places = self.places(r, i.start)?;
+        let (start, end, flags) = (i.start, i.end, i.flags);
+        if places.end - places.start == 1 {
+            return Ok(Segment::Single { ordinal: places.start, start, end, flags });
+        }
+        Ok(Segment::Group {
+            first: places.start,
+            past: places.end,
+            count: 1,
+            start,
+            end,
+            flags,
+            unread: 0,
+        })
     }
 
-    /// The place of late item `r` starting at `start`: known without a read past the last item given of the run.
-    fn place(&self, r: usize, start: i64) -> Result<u64, StoreError> {
+    /// The place of late item `r` starting at `start`, or those it may have ([JoinedReads::late_places]): known without a read
+    /// past the last item given of the run.
+    fn places(&self, r: usize, start: i64) -> Result<Range<u64>, StoreError> {
         let (past, last) = self.past;
         // the items of the run given so far start by `last`, the next one after `start`
         if last != i64::MIN && start >= last && self.next.is_none_or(|n| n.start() > start) && self.follows(past)? {
-            return Ok(past + r as u64);
+            let at = past + r as u64;
+            return Ok(at..at + 1);
         }
-        self.reads.late_place(start, r)
+        self.reads.late_places(start, r)
     }
 
     /// Whether an item of the run has ordinal `past`, or the run ends there: none was lost from there on.
@@ -314,8 +343,8 @@ impl Late<'_, '_> {
         }
         let Some(n) = self.items.node(r.clone()) else { return Ok(None) };
         if i128::from(n.latest_end) - i128::from(n.first_tick) < i128::from(self.window.max(1)) {
-            let first = self.place(r.start, n.first_tick)?;
-            let past = self.place(r.end - 1, n.last_tick)? + 1;
+            let first = self.places(r.start, n.first_tick)?.start;
+            let past = self.places(r.end - 1, n.last_tick)?.end;
             let count = r.len() as u64;
             return Ok(Some(Segment::Group {
                 first,

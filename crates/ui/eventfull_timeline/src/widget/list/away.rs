@@ -168,7 +168,7 @@ impl core::fmt::Debug for RemoteLane {
 }
 
 /// Whether what was asked for on `from` serves `to` no more: another scale, or a window elsewhere.
-pub(super) fn jumped(from: &TimeAxis, to: &TimeAxis) -> bool {
+pub(crate) fn jumped(from: &TimeAxis, to: &TimeAxis) -> bool {
     let Some(by) = AxisMove::new(from, to) else { return true };
     let mut kept = vec![(0.0, from.len_px())];
     by.covered(&mut kept);

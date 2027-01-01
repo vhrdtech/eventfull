@@ -2,9 +2,10 @@
 //! read or are too many, and names that stay over a close and a reopen (CORE-278).
 
 use eventfull_core::{Ends, EventsDef, RunId, TrackId};
+use eventfull_store::files::MovedFiles;
 use eventfull_store::{
-    CloseAs, EventsChain, EventsOptions, JoinedReads, LATE_ITEMS_FRAME_MAX, LateRead, LateSeen, RunOptions, Store, StoreError,
-    StoreOptions, StoreWriter,
+    Aborted, CloseAs, EventsChain, EventsOptions, Follow, JoinedReads, LATE_ITEMS_FRAME_MAX, LateRead, LateSeen, RunOptions, Segment,
+    Store, StoreError, StoreOptions, StoreWriter,
 };
 use eventfull_time::{Tick, TickSpan};
 
@@ -21,9 +22,13 @@ fn span(a: i64, b: i64) -> TickSpan {
 }
 
 fn begin(store: &Store, o: RunOptions) -> W<StoreWriter> {
+    begin_as(store, o, DEF)
+}
+
+fn begin_as(store: &Store, o: RunOptions, def: EventsDef) -> W<StoreWriter> {
     let mut w = W::new(store.begin_run(&common::run_record(1), o).expect("begin"));
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
-    w.add_events_track(&common::track(1, 1, "rx", "a", DEF)).expect("track");
+    w.add_events_track(&common::track(1, 1, "rx", "a", def)).expect("track");
     w
 }
 
@@ -389,4 +394,105 @@ fn a_frame_leaves_many_late_items_to_a_thread() {
     assert_eq!(whole.len(), count.cast_unsigned());
     drop((first, whole));
     store.close().expect("closed");
+}
+
+/// Items of a leaf block of the item tree, and the ticks one spans in [far_with_late].
+const LEAF: i64 = 2048;
+const BLOCK: i64 = LEAF * 100;
+/// Its late items, every 10,000 ticks from 50 on, but for the [LONG] one.
+const LATE: i64 = 700;
+/// The late item that reaches past the leaf block it starts in, and past the next.
+const LONG: (i64, i64) = (5 * BLOCK + 1_030, 7 * BLOCK);
+
+/// A closed run of `steady` items every 100 ticks and [LATE] late ones and the [LONG] one, opened over files that may say that their bytes
+/// are not here.
+fn far_with_late(steady: i64) -> (tempfile::TempDir, std::sync::Arc<MovedFiles>, Store, RunId) {
+    let root = tempfile::tempdir().expect("scratch");
+    let near = Store::open(&common::project_path(root.path()), StoreOptions::deterministic()).expect("a store");
+    let mut w = begin_as(&near, options(4096, 0), EventsDef { ends: Ends::Spans, flags: true });
+    push(&mut w, (0..steady).map(|i| i * 100));
+    push(&mut w, (0..LATE).map(|i| i * 10_000 + 50));
+    w.push(1, Tick(LONG.0), Tick(LONG.1), 2, b"long").expect("push");
+    let run = w.close(CloseAs::Closed).expect("close").id;
+    near.put(run, &[track_id()], None, Aborted::Refuse).expect("put");
+    near.project().flush().expect("on disk");
+    drop(near);
+    let shown = std::path::Path::new("/moved");
+    let files = MovedFiles::new(shown, root.path(), 1);
+    let o = StoreOptions { files: files.clone(), ..StoreOptions::deterministic() };
+    let path = shown.join(common::project_path(root.path()).file_name().expect("a name"));
+    let far = Store::open_read(&path, o, Follow::OnRefresh).expect("a store");
+    (root, files, far, run)
+}
+
+/// Over another PC the leaf blocks are given whole with the late items in them, by place, and no chunk of the run is read:
+/// not for a bound, nor for the place of a late item that no block takes in. Once the times are here all of it is exact.
+#[test]
+fn late_items_are_counted_in_the_leaf_blocks_of_another_pc() {
+    coarse_with_late(128 * LEAF, LEAF);
+}
+
+/// A run too short for an item tree is given by whole chunks, the late items in them all the same.
+#[test]
+fn late_items_are_counted_in_the_chunks_of_another_pc() {
+    coarse_with_late(40 * LEAF, 2 * LEAF);
+}
+
+/// Items of a run of `steady`, given in units of `unit` items while their times are not here.
+fn coarse_with_late(steady: i64, unit: i64) {
+    let (_root, files, far, run) = far_with_late(steady);
+    let joined = far.read_joined(run).expect("the run");
+    let reads = joined.events(track_id()).expect("reads");
+    let all = (steady + LATE + 1) as u64;
+    assert_eq!(reads.end(), all);
+    let range = span(0, steady * 100);
+    let whole = unit as u64 * 100;
+    let window = BLOCK as u64 / 4;
+    let cut = |leaf_window| -> Vec<Segment> {
+        let s = reads.segments_by_leaf(range, window, leaf_window).and_then(Iterator::collect);
+        s.expect("segments")
+    };
+    files.set_far(true);
+    let before = reads.own().parses();
+    let coarse = cut(2 * whole);
+    let ticks: Vec<i64> = (0..100).map(|k| k * (steady + 3)).collect();
+    // without an item tree a bound reads its chunk
+    let ticks = if unit == LEAF { ticks } else { Vec::new() };
+    let bounds: Vec<_> = ticks.iter().map(|t| reads.bounds(*t, u64::MAX).expect("bounds")).collect();
+    let lacking = reads.lacking_times(0..all).expect("the chunks");
+    // a block behind late items, and the chunks it lies in
+    let behind = coarse.get(12).expect("a block").ordinals();
+    let of_one = reads.lacking_times(behind.clone()).expect("its chunks");
+    drop(reads.bring_times(&of_one).expect("asked for"));
+    let (alone, blocks): (Vec<&Segment>, Vec<&Segment>) = coarse.iter().partition(|s| s.count() == 1);
+    let [alone] = alone.as_slice() else {
+        panic!("one item no block takes in: {alone:?}")
+    };
+    let named = reads.unplaced(&alone.ordinals()).expect("a name");
+    assert_eq!(reads.own().parses(), before, "no chunk of the run is read");
+
+    assert_eq!(coarse.iter().map(Segment::count).sum::<u64>(), all, "every item is counted once");
+    assert_eq!(blocks.len() as i64, steady / unit, "each block whole");
+    assert_eq!((alone.start(), alone.end(), alone.flags()), (LONG.0, LONG.1, Some(2)));
+    assert_eq!(lacking.iter().map(|c| c.items.end - c.items.start).sum::<u64>(), all, "{lacking:?}");
+    assert!(
+        of_one.len() == 1 && of_one[0].items.start <= behind.start && of_one[0].items.end >= behind.end,
+        "{behind:?} in {of_one:?}"
+    );
+
+    files.set_far(false);
+    assert_eq!(reads.lacking_times(0..all).expect("the chunks"), []);
+    for (t, b) in ticks.iter().zip(bounds) {
+        let exact = reads.lower_bound(*t).expect("a bound");
+        assert!(b.start <= exact && exact <= b.end, "{exact} of {t} in {b:?}");
+    }
+    let place = reads.places(span(LONG.0, LONG.0)).expect("its place").start;
+    assert!(alone.ordinals().contains(&place), "{place} in {alone:?}");
+    assert_eq!(reads.item(place).expect("a name"), named, "the name it had before its place was known");
+    for b in blocks {
+        let (o, t) = (b.ordinals(), reads.node(b.ordinals()).expect("a node").expect("items"));
+        assert_eq!(b.start(), t.first_start);
+        assert_eq!(b.count() + u64::from(o.contains(&place)), o.end - o.start, "{b:?}");
+    }
+    assert_eq!(cut(2 * whole), cut(window), "the times are here: nothing is coarse");
 }

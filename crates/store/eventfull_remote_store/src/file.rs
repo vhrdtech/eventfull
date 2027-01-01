@@ -191,6 +191,23 @@ impl StoreFile for RemoteStoreFile {
         // the file with it: the blocks of a file nobody holds open are not fetched
         Some(Box::new((self.file.clone(), view)))
     }
+
+    fn is_here(&self, range: Range<u64>) -> bool {
+        self.file.is_here(range)
+    }
+
+    /// For the view the thread reads for, else for one of their own that the answer holds.
+    fn bring_exact(&self, ranges: &[Range<u64>]) -> Option<Box<dyn Any + Send + Sync>> {
+        let view = self.files.view().unwrap_or_else(|| self.files.folder.view());
+        let len = self.file.status().len;
+        let inside = ranges.iter().filter(|r| r.start < r.end && r.end <= len);
+        let ranges: Vec<Range<u64>> = inside.cloned().collect();
+        let bytes: u64 = ranges.iter().map(|r| r.end.saturating_sub(r.start)).sum();
+        event!("store.remote.ask", ranges: u64 = ranges.len(), bytes: u64);
+        // an error is no answer to anybody here: the read that needs the bytes meets it too, and tells it
+        self.file.ask_ranges(&view, &ranges).ok()?;
+        Some(Box::new((self.file.clone(), view)))
+    }
 }
 
 impl RemoteStoreFile {

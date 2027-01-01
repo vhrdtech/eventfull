@@ -92,14 +92,27 @@ impl Timeline {
         TickSpan::new(m.start, m.end.max(m.start))
     }
 
+    /// Whether the mark `under` names shows one late item that may be any of its ordinals: the times around it are on another
+    /// PC still.
+    fn is_unplaced(&self, under: &HoverAsk) -> bool {
+        let lane = self.shown.lanes.get(&under.track).and_then(crate::lane::refine::events_of);
+        let mark = lane.and_then(|lane| lane.marks.iter().find(|m| m.ordinals == under.ordinals));
+        under.lone().is_none() && mark.is_some_and(|m| m.count == 1)
+    }
+
     /// The selection after a click on the items `under` names, Shift or Ctrl held as `(shift, add)`: each by the run that
     /// holds it.
     fn items_click(&mut self, (shift, add): (bool, bool), current: &Selection, under: &HoverAsk) -> Selection {
         let by = (&self.request, &*self.shown.tracks);
         let lane = under.track;
-        let clicked = self.list_layout.named(&self.store, by, (lane, &under.ordinals));
-        let first = under.ordinals.start..under.ordinals.start.saturating_add(1);
-        let Some(first) = self.list_layout.named(&self.store, by, (lane, &first)).pop() else {
+        let (clicked, first) = if self.is_unplaced(under) {
+            let late = self.list_layout.unplaced(&self.store, by, (lane, &under.ordinals));
+            (late.into_iter().collect(), late)
+        } else {
+            let first = self.list_layout.named_at(&self.store, by, (lane, under.ordinals.start));
+            (self.list_layout.named(&self.store, by, (lane, &under.ordinals)), first)
+        };
+        let Some(first) = first else {
             return current.clone();
         };
         if add {

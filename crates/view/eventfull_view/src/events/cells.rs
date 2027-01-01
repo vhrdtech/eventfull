@@ -203,7 +203,17 @@ pub(super) fn start_at(layers: EventLayers<'_, '_>, at: u64) -> Result<Option<i6
             continue;
         }
         let o = p.run(at.max(p.base));
-        if let Some(s) = p.reads.node(o..o + 1)? {
+        // over another PC the first item of a leaf block is the block's first start, no chunk read
+        let leaf = if p.reads.may_be_away() {
+            p.reads.run_reads().leaf_at(o)?
+        } else {
+            None
+        };
+        let first = match leaf {
+            Some(leaf) => p.reads.extent(o..leaf.end.min(p.own.end))?,
+            None => p.reads.node(o..o + 1)?,
+        };
+        if let Some(s) = first {
             return Ok(Some(s.first_start));
         }
     }

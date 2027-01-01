@@ -24,7 +24,7 @@ use eventfull_store::Store;
 use eventfull_time::{FloatSecs, Tick, TickSpan};
 use eventfull_timeline::surface::{Body, Surface, SurfaceProvider};
 use eventfull_timeline::theme::{Mode, Theme};
-use eventfull_timeline::widget::{Frame, Timeline};
+use eventfull_timeline::widget::{Frame, Timeline, TimelineOptions};
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::{LayoutOwned, Orientation, ViewState, Viewport, Window};
 
@@ -106,7 +106,7 @@ impl SurfaceProvider for CpuLanes {
 }
 
 /// A headless host of one timeline.
-struct Host {
+pub(crate) struct Host {
     ctx: egui::Context,
     timeline: Timeline,
     view: ViewState,
@@ -154,13 +154,18 @@ impl std::fmt::Display for FirstBuild {
 
 impl Host {
     /// A timeline over `store` in a window of `size` points, its view on `span`.
-    fn new(store: &Arc<Store>, span: TickSpan, size: Vec2) -> Res<Self> {
+    pub(crate) fn new(store: &Arc<Store>, span: TickSpan, size: Vec2) -> Res<Self> {
+        Self::with_options((store, TimelineOptions::default()), span, size)
+    }
+
+    /// [Self::new], the timeline run with `options`.
+    pub(crate) fn with_options((store, options): (&Arc<Store>, TimelineOptions), span: TickSpan, size: Vec2) -> Res<Self> {
         let ctx = egui::Context::default();
         // fonts bound before the layout measures its first label
         crate::painting::bind_fonts(&ctx, |_| {}, |_| ())?;
         let clock = eventfull_samples::ns_clock()?;
         let view = ViewState::new(clock.clone(), Window::of_ticks(&clock, span)?)?;
-        let timeline = Timeline::new(Arc::clone(store), &ctx, &view);
+        let timeline = Timeline::with_options(Arc::clone(store), &ctx, &view, options);
         Ok(Self {
             ctx,
             timeline,
@@ -187,12 +192,12 @@ impl Host {
     }
 
     /// One frame, its layout in it, and its tessellation; its time.
-    fn frame(&mut self) -> Res<Duration> {
+    pub(crate) fn frame(&mut self) -> Res<Duration> {
         let input = self.input();
         let start = Instant::now();
         let Self { ctx, timeline, view, layout, lanes, theme, size, run, .. } = self;
         let mut failed = None;
-        let out = ctx.run_ui(input, |ui| {
+        let mut out = ctx.run_ui(input, |ui| {
             let frame = Frame {
                 title: "bench",
                 clock_name: "host · 1 ns",
@@ -205,12 +210,24 @@ impl Host {
                 failed = Some(e);
             }
         });
+        // nothing is uploaded here: textures left unapplied would panic
+        out.textures_delta.clear();
         let shapes = ctx.tessellate(out.shapes, out.pixels_per_point);
         std::hint::black_box(shapes);
         if let Some(e) = failed {
             return Err(e.into());
         }
         Ok(start.elapsed())
+    }
+
+    /// The timeline it hosts.
+    pub(crate) fn timeline(&self) -> &Timeline {
+        &self.timeline
+    }
+
+    /// The glyphs and traces the last frame's lane bodies drew.
+    pub(crate) fn shapes(&self) -> usize {
+        self.lanes.shapes
     }
 
     /// The last frame's layout: part of that frame's time.
@@ -240,7 +257,7 @@ impl Host {
     }
 
     /// The view's window as `span` from `from` past the run's start.
-    fn zoom(&mut self, from: FloatSecs, span: FloatSecs) -> Res<()> {
+    pub(crate) fn zoom(&mut self, from: FloatSecs, span: FloatSecs) -> Res<()> {
         let clock = self.view.clock().clone();
         let w = Window::of_ticks(&clock, self.run)?;
         let w = Window::new(w.anchor(), w.start() + from, span)?;

@@ -23,7 +23,7 @@ use crate::error::StoreError;
 use crate::files::away::unsaid;
 use crate::live::{ChunkCache, ChunkLoc, OpenChunk, OpenPart, OpenStarts, TrackSnapshot};
 use crate::merge::{Loaded, Owned, PartStream, Sealed, keep_owned, owned_parts, owner_at, owns_all, touches};
-use crate::read::{ChunkRef, Damage, EventItem, ItemColumns, RunReader, StatePart, decode_items, overlaps};
+use crate::read::{ChunkRef, Damage, EventItem, ItemColumns, Lists, RunReader, StatePart, decode_items, overlaps};
 use crate::sync::Mutex;
 use crate::verdicts::{Answer, Cell, VerdictCell};
 
@@ -116,11 +116,24 @@ impl RunIndex {
             if self.serves(Need::All) {
                 _ = self.ends();
             }
-            for track in tracks.difference(&own).filter(|t| self.serves(Need::Track(**t))) {
+            let served = || tracks.difference(&own).filter(|t| self.serves(Need::Track(**t)));
+            let is_events = |t: &&TrackId| {
+                let def = self.reader.chain_of(**t).described().track_by_id(**t);
+                def.is_some_and(|def| matches!(def.kind, ww_tape::TrackKindOwned::Events(_)))
+            };
+            // the lists of all of them at once: one after another each costs a way to another PC and back
+            let asked = served().filter(is_events).map(|t| self.reader.chain_of(*t).ask_lists([*t], Lists::All));
+            let _asked: Vec<_> = asked.collect();
+            for track in served() {
                 let chain = self.reader.chain_of(*track);
                 match chain.described().track_by_id(*track).map(|def| &def.kind) {
                     Some(ww_tape::TrackKindOwned::Series(_)) => _ = chain.series_timeline(*track),
-                    Some(ww_tape::TrackKindOwned::Events(_)) => _ = self.order(*track),
+                    Some(ww_tape::TrackKindOwned::Events(_)) => {
+                        _ = self.order(*track);
+                        if chain.may_be_away() {
+                            _ = chain.summary_levels(*track).map(drop);
+                        }
+                    }
                     _ => {}
                 }
             }

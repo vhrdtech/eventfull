@@ -430,7 +430,11 @@ checked against the code on 3 Dec 2026.
     error, and nothing of it is stored or counted. A dataset's ticks are its rows, written in order: none comes late.
   - Lanes (TL-388), the table (AX-1), counts (AX-37), charts (AX-44), questions about a run (QRY-1) and producers (CORE-279)
     read this way; exports read the timeline (CORE-222), which has late items.
-  - Where: `eventfull_store/src/read/joined/`.
+  - Over another PC (CORE-247) places come from the item tree and the index of late items: no chunk of the run is read for
+    them. A leaf block whose times are not here counts the late items in it. One that reaches past its block is a group of
+    one whose places are all those it may have; `JoinedReads::unplaced` names it. The late items' own times are asked for
+    in one request for every backfill run, 64 chunks a turn while some are in view, then 1,024.
+  - Where: `eventfull_store/src/read/joined/`, `near.rs` for another PC.
   - Tested: `tests/it/joined.rs`; property test over `eventfull_store_ops` against the timeline's read; bench `late-items`.
 - ✅ **CORE-279 producers-take-late-items**
   - A producer over an events track that is closed reads its late items in place: rate, histogram and filter are exact.
@@ -1600,14 +1604,20 @@ checked against the code on 3 Dec 2026.
   - A file replaced at the other PC has another `FileId`, one that grows keeps its own.
   - `StoreFiles::arrivals` changes when bytes came; `StoreFiles::link_error` says why the other PC is not reached.
   - A crate of its own: the seam (CORE-246) needs nothing more, and `eventfull_store` takes no new dependency.
-  - Where: `eventfull_remote_store`; `eventfull_store/src/files/away.rs`, `view.rs`, `wait.rs`, `grown.rs`; `eventfull_packets/src/read.rs`.
+  - Where: `eventfull_remote_store`; `eventfull_store/src/read/together.rs`, `files/away.rs`, `view.rs`, `wait.rs`, `grown.rs`; `eventfull_packets/src/read.rs`.
   - Tested: `eventfull_remote_store/tests/it/`, `eventfull_packets/tests/it/remote.rs`, over another PC in memory.
-  - Open: a read at once of a series or an index page asks for the blocks it lacks one after another, a round trip each.
+  - The reader names the places of the index, summaries and chunk heads it needs in one request (`StoreFile::bring_exact`),
+    and fetches those bytes alone. A copy or a player that reads on in order keeps the blocks of 256 KiB.
+  - A read inside `ReadView::read` notes every place it lacks and asks for all of them together when it ends.
+  - A link that takes one range a request gets near places joined: no more round trips than with blocks.
+  - `StoreFile::is_here` says whether bytes are here and asks for nothing.
+  - Open: the checkpoints of a run still written each name the one before alone, so an opening walks them one by one:
+    about 100 round trips for 1 GiB. Fewer need a checkpoint that names several older ones, an addition to the format.
   - Open: the follower of a reopened run waits for its earlier blocks on its own thread, up to the files' wait.
   - The blocks after a read are asked for only when it goes on where the last one ended: an opening reads the head of a file
     without the 8 MiB behind it. Inside `ReadView::read` a missing byte is `StoreError::Link` while the link is down.
   - An attachment's part that is away is not called damaged, and the same `BlobReader` gives it once it came.
-  - Open: how many bytes an opening fetches was not measured; its test allows 12 blocks of 256 KiB for one closed run.
+  - Measured by the bench `remote-look`: bytes, requests and round trips of each step of a look at 1 GiB, eight tracks.
 - ✅ **CORE-248 open-from-a-few-blocks**
   - A project in one file opens from its newest piece where that carries the whole state with every run closed: the
     entries, live logs and definitions of the pieces before are not read. Of those, an opening reads the index alone.
@@ -4723,17 +4733,25 @@ checked against the code on 3 Dec 2026.
     come. `SeriesLane::range_waits` and `IconLane::range_waits` say why, and `Timeline::settled` is false.
   - The range goes on where it was when bytes come. A failed read keeps what its call read before.
   - An info window reads the whole range on its own thread. Where: `eventfull_view/src/series/range.rs`.
-- 🚧 **TL-378 lanes-over-another-pc**
+- ✅ **TL-378 lanes-over-another-pc**
   - No read of a frame waits for another PC: lanes, cards, the overview, the ruler, search marks and jumps read inside a `ReadView`.
   - A lane whose bytes are away draws what it has, moved with the view. A quiet band says `loading` over each stretch it lacks.
   - A new layout takes the lane's place once it is whole. The stretches beside the old one are laid out alone where they are here.
   - `the other PC is not reached` stands there while the link is down. What was read stays, and neither answer is kept as a fault.
   - Bytes that come ask for one frame; waiting asks for none. After a jump or a zoom, what is on screen is fetched first.
   - Bins built on the thread pool read inside their lane's view. Over files of this PC nothing changes.
+  - The first picture of dense events comes from the summaries: a block of 2048 items up to 32 points wide is drawn evenly
+    over its length while its times are not here. It is coarse: a quiet wash and the word `coarse` lie over it, an error
+    mark spans all of it, and `EventLane::coarse`, `Timeline::lane_coarse` and `SmallLaneAnswer::coarse` name it.
+  - Late items (TL-388) count in the coarse block they start in. A click names them by their own run before it is exact.
+  - Jumps, snaps, the card and exports read the exact chunk, never a place inside a coarse block.
+  - Once the view stands still its coarse blocks become exact by themselves, up to `TimelineOptions::refine_bytes` a view
+    (4 MiB; 0 for none): errors first, then unknown flags, warnings, and the nearest to the pointer.
+  - A pan or zoom drops what was asked for that. What the budget does not reach stays coarse and marked;
+    `Timeline::refining` is true while times are on their way. A view that follows a live run is not refined.
   - A small lane (TL-377) keeps its values and says the same; before its first value the words stand in place of its graph.
-  - Missing: the first compile and test run.
-  - Where: `eventfull_timeline/src/widget/list/away.rs`, `src/away.rs`, `src/lane/reader.rs`; `eventfull_view/src/away.rs`, `axis_move.rs`.
-  - Tested: kittests `eventfull_timeline/tests/ui/remote.rs`, over another PC in memory.
+  - Where: `eventfull_timeline/src/widget/list/away.rs`, `src/away.rs`, `src/lane/reader.rs`, `src/lane/refine.rs`; `eventfull_view/src/away.rs`, `axis_move.rs`.
+  - Tested: kittests `eventfull_timeline/tests/ui/remote.rs`, over another PC in memory; `eventfull_view/tests/it/coarse.rs`.
 - 🚧 **TL-377 small-lane**
   - One lane as a widget outside the timeline, for a panel (`SmallLane`): a measured value over time, drawn as the timeline draws it.
   - It starts at zero; fitted to the values and fixed bounds are the other scales. The last stretch up to now, or from tick to tick.

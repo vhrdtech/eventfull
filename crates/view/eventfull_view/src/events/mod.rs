@@ -104,6 +104,11 @@ pub const EDGE_SEGMENTS_MAX: usize = 4096;
 /// A lane given a [BinCache] reads it where its window holds at least this many items a point; sparser, the store's
 /// segments, which keep long items alone.
 pub const BINS_FROM_ITEMS_PER_PX: f64 = 4.0;
+/// A leaf block of the item tree narrower than this, in points, is drawn from its summary over a link.
+///
+/// That is where its chunks may be on another PC: its items evenly over its time. The lane then reads the times of the leaf blocks wider than this alone,
+/// so of a few dozen chunks at most, not of every chunk it shows.
+pub const AWAY_LEAF_PX: f64 = 32.0;
 /// A lane reading a [BinCache] reads its cells' bins at most this many points past each edge: a leaf cell of a sparse
 /// stretch may span far more.
 pub const BINS_REACH_PX: f64 = 2.0 * CELL_PX;
@@ -263,6 +268,21 @@ impl FlagTable {
             .map(|b| b.name.as_str())
             .filter(|name| !name.is_empty())
     }
+}
+
+/// A block of items whose times are on another PC and not here yet.
+///
+/// The lane knows when its first item starts, when its last one ends, its count and its flags, and draws its items
+/// evenly between. How they lie inside is unknown: no place
+/// inside is an item's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CoarseMark {
+    /// From and to along the axis, held to the lane.
+    pub along: (f64, f64),
+    /// Its items.
+    pub ordinals: Range<u64>,
+    /// The worst of their flags; None while they are unknown too: such a block may hold an error ([Mark::unknown]).
+    pub severity: Option<Severity>,
 }
 
 /// How bad an item or a group is: the worst of its flags.
@@ -559,6 +579,9 @@ pub struct EventLane {
     pub errors_from: usize,
     /// The labels, drawn after every glyph: normal ones, then the errors' labels.
     pub labels: Vec<Label>,
+    /// The blocks drawn coarse, in order: their times are on another PC and not here yet (TL-378). Empty for a lane over
+    /// files of this PC.
+    pub coarse: Vec<CoarseMark>,
     /// Where along the axis the lane stopped reading, having read [SEGMENTS_PER_PX_MAX] per point: nothing past it is
     /// drawn.
     pub truncated_at: Option<f64>,
@@ -685,6 +708,7 @@ impl EventLane {
         self.marks.clear();
         self.errors_from = 0;
         self.labels.clear();
+        self.coarse.clear();
         self.truncated_at = None;
         self.segments_read = 0;
         self.errors_past = 0;
@@ -734,6 +758,8 @@ struct Scratch {
     read: Vec<Segment>,
     /// The segments read of every layer, in the lane's ordinals.
     joined: Vec<Segment>,
+    /// Of them, the blocks of items whose times are on another PC and not here.
+    coarse: Vec<Segment>,
     /// Room for a layer's bins while they are held to its cells.
     spare: Vec<Segment>,
     /// Each part of a layer meeting the window: its first ordinal in the lane and its cells.
@@ -977,6 +1003,16 @@ pub(crate) fn layout_by(
     Ok(())
 }
 
+/// The ticks of `px` points at `tpp` ticks a point, at least 1.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a window of ticks from a drawn scale, at least 1"
+)]
+fn ticks_of(px: f64, tpp: f64) -> u64 {
+    (px * tpp).floor().max(1.0) as u64
+}
+
 /// Lays out the items `layers` hold into `lane`, cleared, neighbours merged by `rule`.
 ///
 /// Each layer gives its own cells, so a group never crosses from one layer to the next, and its own segments, in
@@ -996,11 +1032,15 @@ fn layout_held(
     // the ticks of a point: every rule of the merge and the bars is in ticks against it
     let tpp = axis.s_per_px() / per_tick;
     // the items starting in the window, and the one before it, whose glyph may reach in
-    let (o_lo, o_hi) = (layers.lower_bound(lo.0)?, layers.lower_bound(hi.0)?);
+    let leaf_window = ticks_of(AWAY_LEAF_PX, tpp);
+    let (o_lo, o_hi) = (layers.bounds(lo.0, leaf_window)?.start, layers.bounds(hi.0, leaf_window)?.end);
     // and the items a bar in the window takes a share of, so a pan that brings their cell in changes no bar
     #[expect(clippy::cast_possible_truncation, reason = "a reach of ticks from a drawn scale, saturated")]
     let reach = (BAR_REACH_PX * tpp).ceil() as i64;
-    let near = (layers.lower_bound(lo.0.saturating_sub(reach))?, layers.lower_bound(hi.0.saturating_add(reach))?);
+    let near = (
+        layers.bounds(lo.0.saturating_sub(reach), leaf_window)?.start,
+        layers.bounds(hi.0.saturating_add(reach), leaf_window)?.end,
+    );
     let from = near.0.min(if o_lo > first { o_lo - 1 } else { o_lo });
     let want = from..near.1.max(from + 1);
     let s = &mut lane.scratch;
@@ -1010,12 +1050,7 @@ fn layout_held(
     };
     let held = c0.ordinals.start..c1.ordinals.end;
     let along = |t: i64| place.along(axis, Tick(t));
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "a window of ticks from a drawn scale, at least 1"
-    )]
-    let window = tpp.floor().max(1.0) as u64;
+    let window = ticks_of(1.0, tpp);
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -1034,6 +1069,17 @@ fn layout_held(
         error: input.flags.masks().error,
     };
     let stopped = read_layers(layers, &reading, bins, s, &mut lane.bins_pending)?;
+    let masks = input.flags.masks();
+    lane.coarse.extend(s.coarse.iter().filter_map(|c| {
+        let from = along(c.start());
+        // an item whose place is not known may be shorter than a point
+        let at = (from.max(0.0), along(c.end()).max(from + 1.0).min(len));
+        (at.1 > at.0).then(|| CoarseMark {
+            along: at,
+            ordinals: c.ordinals(),
+            severity: c.flags().map(|f| masks.severity(f)),
+        })
+    }));
     with_cells(s, &held, lo.0);
     let read = s.leaves.len();
     if let Some(stop) = &stopped {
@@ -1336,6 +1382,7 @@ fn read_layers(
     pending: &mut bool,
 ) -> Result<Option<(usize, Segment)>, StoreError> {
     s.joined.clear();
+    s.coarse.clear();
     let mut carry: Option<Option<u64>> = None;
     let mut parts = layers.parts();
     for (k, (base, cells)) in s.layer_cells.iter().enumerate() {
@@ -1353,7 +1400,9 @@ fn read_layers(
             ordinals: part.run(c.ordinals.start)..part.run(c.ordinals.end),
             ..c.clone()
         }));
-        let cached = match bins.get_mut(part.index).filter(|_| at.dense && !part.is_cut()) {
+        // an exact bin takes the times of nearly every chunk: over another PC the item tree answers
+        let away = part.reads.may_be_away();
+        let cached = match bins.get_mut(part.index).filter(|_| at.dense && !away && !part.is_cut()) {
             Some(cache) => {
                 if let Some(left) = carry {
                     cache.set_budget(left);
@@ -1378,7 +1427,12 @@ fn read_layers(
         let stop = if cached {
             None
         } else {
-            let stop = read::lane(part.reads, range, at.window, at.budget.saturating_sub(s.joined.len()), &mut s.read)?;
+            let windows = if away {
+                (ticks_of(BIN_PX, at.tpp), ticks_of(AWAY_LEAF_PX, at.tpp))
+            } else {
+                (at.window, at.window)
+            };
+            let stop = read::lane(part.reads, range, windows, at.budget.saturating_sub(s.joined.len()), &mut s.read)?;
             if part.reads.run_reads().has_late() {
                 // a segment of late items is cut on a grid of ticks: it may reach over a cell line
                 let reaching = s.read.partition_point(|x| x.ordinals().start < part.run(c0.ordinals.start));
@@ -1387,8 +1441,14 @@ fn read_layers(
             stop
         };
         for seg in s.read.drain(..) {
+            // no other group is a bar wide: its times would have cut it ([JoinedReads::segments_by_leaf])
+            let is_coarse = away && !part.reads.is_pruned() && (is_wide(&seg, at.tpp) || is_unplaced(&seg));
             if let Some(seg) = held_to_part(seg, &part)? {
-                s.joined.push(in_lane(seg, &part));
+                let seg = in_lane(seg, &part);
+                if is_coarse {
+                    s.coarse.push(seg);
+                }
+                s.joined.push(seg);
             }
         }
         if let Some(st) = stop {
@@ -1396,6 +1456,17 @@ fn read_layers(
         }
     }
     Ok(None)
+}
+
+/// Whether `s` is several items a bar wide or more at `tpp` ticks a point.
+fn is_wide(s: &Segment, tpp: f64) -> bool {
+    !matches!(s, Segment::Single { .. }) && s.end().saturating_sub(s.start()) >= i64::try_from(ticks_of(BIN_PX, tpp)).unwrap_or(i64::MAX)
+}
+
+/// Whether `s` is one late item whose place among the run's items is not known yet ([JoinedReads::segments_by_leaf]).
+fn is_unplaced(s: &Segment) -> bool {
+    let o = s.ordinals();
+    matches!(s, Segment::Group { count: 1, .. }) && o.end - o.start > 1
 }
 
 /// The segments of `s.joined` into `s.leaves`, each with its cell of `s.cells` in `s.cell_of`, both cleared: those

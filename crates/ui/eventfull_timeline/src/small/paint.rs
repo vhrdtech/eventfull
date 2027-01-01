@@ -13,6 +13,7 @@ use super::{LaneState, SmallLane, points, range};
 use crate::card;
 use crate::cut;
 use crate::lane::layout::LaneBody;
+use crate::lane::refine::coarse_of;
 use crate::lane::shade::Filtered;
 use crate::surface::{Body, Layer, Surface, SurfaceProvider, paint_lane};
 use crate::theme::Theme;
@@ -78,6 +79,7 @@ pub(super) fn graph(
     if let Some(lacking) = &memory.lacking {
         crate::away::paint(&inside, (room.body, Orientation::Horizontal), theme, lacking);
     }
+    crate::away::paint_coarse(&inside, (room.body, Orientation::Horizontal), theme, coarse_of(&memory.body));
     limit(&inside, theme, room.body, (lane, memory));
     if let Some(along) = memory.pointed.and_then(|tick| memory.along(tick)) {
         let x = room.body.left() + along as f32;

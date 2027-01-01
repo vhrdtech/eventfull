@@ -883,6 +883,7 @@ eventfull_benchmarks = { layer = "apps", unsafe = true, desc = "Benchmarks of ev
     "eventfull_reader_api",
     "eventfull_reader_module",
     "eventfull_sample_decoders",
+    "eventfull_remote_store",
     "eventfull_samples",
     "eventfull_selfperf",
     "eventfull_signal",

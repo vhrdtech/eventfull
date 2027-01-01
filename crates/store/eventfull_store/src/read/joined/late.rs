@@ -19,6 +19,7 @@ use crate::files::away::whole;
 use crate::live::{ChunkLoc, OpenChunk};
 use crate::marks::Marks;
 use crate::parts::{Source, Stamp};
+use crate::read::together::Together;
 use crate::read::{ChunkRef, Damage, DamagedChunk, EventItem, EventReads, Ordinals};
 use crate::store::Inner;
 use crate::sync::Mutex;
@@ -44,6 +45,8 @@ const CHANGES_MAX: usize = 64;
 /// Items beside the large index before they are merged into it, at least, and its size over them past that.
 const RECENT_MIN: usize = 4096;
 const RECENT_SHARE: usize = 64;
+/// How many times more chunks a turn reads over a link once those in view are read.
+const AWAY_CHUNKS_SHARE: usize = 16;
 
 /// How much of a track's late items a call may read before it returns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -393,9 +396,28 @@ impl Source {
         Ok(end.saturating_sub(dropped).saturating_add(self.open_items().map_or(0, |(_, o)| o.len() as u64)))
     }
 
+    /// Whether its chunks may be on another PC.
+    fn may_be_away(&self, track: TrackId) -> bool {
+        matches!(self, Self::Chain { index, .. } if index.reader.chain_of(track).may_be_away())
+    }
+
     fn is_state(&self) -> bool {
         matches!(self, Self::Chain { state: Some(_), .. })
     }
+}
+
+/// Ask another PC for the times of `chunks`, each of the source of `sources` it names, all at once: they are read next.
+fn ask_times(track: TrackId, sources: &[Source], chunks: &[(usize, AnyChunk)]) -> Vec<Together> {
+    let of = |(slot, s): (usize, &Source)| {
+        let Source::Chain { index, .. } = s else { return None };
+        let chain = index.reader.chain_of(track);
+        let filed = chunks.iter().filter(|(at, _)| *at == slot).filter_map(|(_, c)| match c {
+            AnyChunk::Filed(c) => Some(*c),
+            AnyChunk::Live(_) => None,
+        });
+        chain.may_be_away().then(|| chain.ask_times(&filed.collect::<Vec<_>>()))
+    };
+    sources.iter().enumerate().filter_map(of).collect()
 }
 
 /// How far one backfill run's items are read.
@@ -452,10 +474,22 @@ impl Fill {
         }
         let is_first = |c: &AnyChunk| first.is_some_and(|f| c.reaches(f));
         pending.sort_by_key(|(_, c)| !is_first(c));
+        let max = if pending.first().is_some_and(|(_, c)| !is_first(c)) && sources.iter().any(|s| s.may_be_away(track)) {
+            // what is in view is read: over a link the rest comes with fewer ways there and back
+            max.saturating_mul(AWAY_CHUNKS_SHARE)
+        } else {
+            max
+        };
         let mut reached = Reached::default();
         let (mut done, mut some_first) = (0, false);
-        for (slot, c) in pending.iter().take(max) {
+        let turn = pending.get(..max.min(pending.len())).unwrap_or_default();
+        let mut asked = ask_times(track, sources, turn);
+        for (slot, c) in turn {
             let Some(s) = sources.get(*slot) else { continue };
+            if done == 1 {
+                // the heads are here with the first one: they say of longer times what is to come still
+                asked.extend(ask_times(track, sources, turn.get(1..).unwrap_or_default()));
+            }
             match whole(|| self.take(track, (*slot, s), c)) {
                 Err(e) if e.is_away() => {
                     reached.away = true;
@@ -466,6 +500,7 @@ impl Fill {
             done += 1;
             some_first |= is_first(c);
         }
+        drop(asked);
         let left = pending.get(done..).unwrap_or_default();
         reached.unread = left.iter().map(|(_, c)| c.count()).sum();
         let first_done = !left.iter().any(|(_, c)| first.is_none() || is_first(c));

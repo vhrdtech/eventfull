@@ -564,6 +564,8 @@ async fn talk<T, E>(
             late.as_mut().reset(after(limit));
         }
         if let Poll::Ready(answer) = call.as_mut().poll(cx) {
+            // another thread reads the link: a report and the answer behind it may both have come since the look above
+            listening.poll_reports(cx);
             return Poll::Ready(Some(answer.map(Talked::Answer)));
         }
         while let Some(due) = listening.reports.due() {
@@ -1906,6 +1908,35 @@ mod tests {
             let answer = async { Ok::<_, &str>(7) };
             let talked = talk(HANG_MAX, async { None }, answer, std::future::pending(), drop).await;
             assert!(matches!(talked, Some(Ok(Talked::Answer(7)))));
+        });
+    }
+
+    /// A report and the answer both come after the host looked for reports and before it looks for the answer.
+    #[test]
+    fn a_report_that_comes_together_with_the_answer_is_shown() {
+        /// The report that came, if one did.
+        struct Came(Arc<Mutex<Option<ReportOwned>>>);
+
+        impl Stream for Came {
+            type Item = Result<ReportOwned, wire_weaver::call::Error>;
+
+            fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+                lock(&self.0).take().map_or(Poll::Pending, |report| Poll::Ready(Some(Ok(report))))
+            }
+        }
+
+        timed(async {
+            let came = Arc::new(Mutex::new(None));
+            let stream = Came(Arc::clone(&came));
+            let open = async { Some(Box::pin(stream) as ItemStream<ReportOwned>) };
+            let call = async {
+                *lock(&came) = Some(ReportOwned { text: "Page 1 of 1".into(), done: None });
+                Ok::<_, &str>(7)
+            };
+            let mut shown = Vec::new();
+            let talked = talk(HANG_MAX, open, call, std::future::pending(), |report| shown.push(report.text)).await;
+            assert!(matches!(talked, Some(Ok(Talked::Answer(7)))));
+            assert_eq!(shown, ["Page 1 of 1"]);
         });
     }
 

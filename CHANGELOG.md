@@ -49,6 +49,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `SetKeepRule`, `KeptStretch` and `Dropped`: the contract of rules by which a track's old data goes; nothing is removed yet (CORE-277).
 - `RunState::keep` tells a run's rules, kept stretches, holes with their reasons, and what was not kept (CORE-277).
 - `Now::utc`, `Linked::with_opens`: a source built into the app gets the time of day and what was opened (MOD-30).
+- A project on another PC fetches exact ranges, many in one request: its first look needs far fewer bytes (CORE-247).
+- `StoreFile::bring_exact` asks for named ranges in one request; `StoreFile::is_here` says whether bytes are here (CORE-247).
+- `EventReads::lacking_times` and `bring_times`: the item times that are still on another PC, and a request for them (CORE-247).
+- `EventReads::bounds`, `segments_by_leaf` and `may_be_away`: reads that settle for summaries of 2048 items (CORE-247).
+- Dense event lanes of another PC draw first from summaries, marked `coarse`, then become exact by themselves (TL-378).
+- `TimelineOptions::refine_bytes` limits what a view fetches for that, 4 MiB by default; `LaneReader::set_refine_bytes` too (TL-378).
+- `EventLane::coarse`, `Timeline::lane_coarse`, `Timeline::refining` and `SmallLaneAnswer::coarse` say what is not exact yet (TL-378).
+- `JoinedReads` has `bounds`, `lacking_times`, `bring_times` and `segments_by_leaf`: late items count in blocks of another PC (CORE-278).
+- `JoinedReads::unplaced` and `EventLayers::unplaced` name a late item whose place needs times of another PC (CORE-278).
+- The bench `remote-look` measures bytes and round trips of a look at a project on another PC (CORE-247).
 - `eventfull_orientation`: how a track's numbers say an orientation, saved at `settings/orientation/TRACK`, and its turn (TL-389).
 - A filter's path names a place in an array or tuple (`q.0`); short arrays are listed too (TL-389).
 - A lane's menu draws a series, a struct's items or several tracks as an orientation, kept with the track (TL-389).
@@ -71,6 +81,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `EdgesRead::edges` gives the edges by value, late ones in order (AX-45).
 - `Counter::read_late` counts the late items of a run after its own; `Job` does it by itself (AX-37).
 - **Breaking:** ww_tape 0.37.0, wire `w2.2`; matches over `TrackKind` and `BlockKind` need an arm for `Levels` (CORE-63).
+- wire_weaver 0.33.2 (bd5c79be94), exact_units 0.3.4 and ww_base 818ca930: an app locks the same (CORE-63).
 - **Breaking:** `Call`, `SlotKey`, `Slot` and `UserRefusal` have variants for keep rules, `RunState` a field; exhaustive matches add them (CORE-277).
 - A project states core wire `w4.24` once a track had a keep rule; older builds refuse it (CORE-277).
 - **Breaking:** `menu_entries` takes `AppRuns`: pass `AppRuns::default().with_calls()` with a host for calls, else the default (MOD-31).
@@ -102,14 +113,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A module's report that arrives together with the answer of its call is shown, not dropped (MOD-10).
 - ww_tape 0.37.0: a file whose close or index a crash or lost sector damaged reads and resumes (CORE-63).
 - A clip without a colour has its track's, not the accent, so it looks selected only when it is (TL-163).
-
-### Fixed
-
 - Filter, rate and histogram take a closed track's late items; the filter a live one's too (CORE-279).
 - The table's summary line, the counts of the inspector, charts and questions about a run have its late items (CORE-278).
 - Lanes draw, count, filter and jump to the items that came later than the reorder window (TL-388).
+- Over another PC the times of late items are asked for in one request; coarse blocks count them (TL-378).
 - Orientation icons take late items, of other tracks too; a lane names a track that leaves some out (TL-388).
 
 ## [0.133.0] - 2026-12-31

@@ -67,6 +67,7 @@ impl EventReads<'_> {
     /// [Self::timed] of chunk `c`.
     pub(super) fn timed_at(&self, c: &Located<'_>) -> Result<Timed, StoreError> {
         if c.entry.at.len < TIMES_PREFIX_FROM_BYTES as u64 {
+            let _asked = self.ask_times(core::slice::from_ref(c));
             return self.chunk_at(c).map(|p| Timed::Body(p.0));
         }
         let kept = self.kept.as_ref().and_then(|cache| Some((cache, c.key()?)));
