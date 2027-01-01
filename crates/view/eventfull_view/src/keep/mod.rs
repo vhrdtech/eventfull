@@ -1,5 +1,7 @@
-//! What a keep rule does to a lane (CORE-277, TL-395): the bars over its kept stretches, the edge of its window, what its
-//! head says of the rule, and the texts of the cards.
+//! What a keep rule does to a lane (TL-395).
+//!
+//! The bars over its kept stretches, the edge of its window, what its head says of the rule (CORE-277), and the texts of the
+//! cards.
 
 mod bars;
 mod sign;
