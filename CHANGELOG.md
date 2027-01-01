@@ -137,6 +137,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A bank's chunk for its own stream file is checked before it is written, never left there refused (CORE-284).
 - A zoomed-out view that starts inside items of a reopened run no longer misses those not yet sealed (CORE-81).
 - Lanes and rows of icons draw tracks on another clock through its map to the view's (TL-391).
 - zbus 6.12 replaces 6.11, whose deadlock could stop the sound card reservation from answering other programs (AUD-10).
