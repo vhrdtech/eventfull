@@ -32,12 +32,16 @@ type Read = crate::ChainReader<ProjectPieces>;
 ///
 /// A piece that is missing where neither an entry nor the chain names it, as a person removed its file, stops no writer: the chain
 /// goes on behind it, and what lies before stays as it is.
+///
+/// The pieces that wait to be deleted there are taken back from `deleter` first: none goes while the chain is read, and the caller
+/// finds them again ([finish_drops]).
 pub(super) fn resume(
-    (dir, marks): (&Path, crate::marks::Marks),
+    (dir, deleter, marks): (&Path, &super::piece_deleter::Deleter, crate::marks::Marks),
     of: (Scope, ww_tape::TrackNum, &str),
     key: OwnKey,
     options: &RunOptions,
 ) -> Result<Chain, StoreError> {
+    deleter.take_back(dir);
     let piece_bytes = super::own_files::piece_bytes(options);
     let mut from = 0;
     loop {
@@ -102,7 +106,7 @@ pub(super) fn take_up(
     project.own_chains().taken_up(key, chain.seq(), &[])?;
     project.take_rules_again(key);
     if let Some((seqs, error)) = left {
-        told.not_deleted(seqs.clone(), &error);
+        told.not_deleted(seqs.iter().copied(), &crate::error::with_causes(&error).into());
         project.deleter.delete(Job::of_closed(dir.clone(), seqs, Arc::downgrade(&told)))?;
     }
     let bytes = told.piece_bytes();

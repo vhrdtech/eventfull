@@ -214,6 +214,8 @@ pub(crate) struct FileTapes {
     held: Option<HeldOpen>,
     /// A resume looks at no piece before this one
     resume_from: u64,
+    /// The folder of one track alone, whose pieces have no label: a delete takes the file of that very name
+    track_folder: Option<std::path::PathBuf>,
     /// Whether the reads of the files are marks
     marks: Marks,
 }
@@ -226,6 +228,7 @@ impl RunTapes {
             label: None,
             held: None,
             resume_from: 0,
+            track_folder: None,
             marks,
         })
     }
@@ -246,17 +249,20 @@ impl RunTapes {
             label,
             held: None,
             resume_from: 0,
+            track_folder: None,
             marks,
         })
     }
 
-    /// [Self::folder] with no label, a resume looking at no piece before `from`.
-    pub(crate) fn folder_from(dir: &std::path::Path, from: u64, marks: Marks) -> Self {
+    /// A file per piece in the folder `dir` of one track, a resume looking at no piece before `from`. Another file that has the
+    /// number of a piece and a label, as a copy a person made, is never deleted in the piece's place.
+    pub(crate) fn track_folder(dir: &std::path::Path, from: u64, marks: Marks) -> Self {
         Self::Files(FileTapes {
             files: FilePieces::new(dir),
             label: None,
             held: None,
             resume_from: from,
+            track_folder: Some(dir.to_path_buf()),
             marks,
         })
     }
@@ -557,6 +563,11 @@ impl PieceStore for RunTapes {
     /// A piece of the file a memory project spilled to stays there: refused.
     fn remove(&mut self, key: &u64) -> Result<bool, SinkError> {
         match self {
+            Self::Files(FileTapes { track_folder: Some(dir), .. }) => {
+                let path = dir.join(ww_tape_fs::piece_name(*key));
+                noted(&path, Doing::Remove)?;
+                crate::project::compact::remove_from(dir, &path).map_err(store_err)
+            }
             Self::Files(t) => {
                 noted(&t.files.path_of(*key), Doing::Remove)?;
                 t.files.remove(key).map_err(SinkError::File)

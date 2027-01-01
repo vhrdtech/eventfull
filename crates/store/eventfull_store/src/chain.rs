@@ -189,7 +189,7 @@ impl Chain {
         piece_bytes: u64,
     ) -> Result<Self, StoreError> {
         make_folder(dir)?;
-        let tapes = RunTapes::folder(dir, None, marks);
+        let tapes = RunTapes::track_folder(dir, 0, marks);
         let pieces =
             PieceChain::create_on(tapes, id.to_tape(), number, &[], Self::folder_options((scope, producer), options, piece_bytes))?;
         Ok(Self::with((scope, track), Some(pieces), options))
@@ -204,7 +204,7 @@ impl Chain {
         options: &RunOptions,
         piece_bytes: u64,
     ) -> Result<Self, StoreError> {
-        let tapes = RunTapes::folder_from(dir, from, marks);
+        let tapes = RunTapes::track_folder(dir, from, marks);
         let (pieces, resumed) =
             PieceChain::resume_on(tapes, id.to_tape(), number, Self::folder_options((scope, producer), options, piece_bytes))?;
         let is_unproven = resumed.items_unproven.contains(&track);

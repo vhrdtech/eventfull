@@ -11,7 +11,9 @@
 //! A mark counts once what the judge made up to there is in files, and may be written down once that is synced
 //! ([super::judge_marks]).
 
-use eventfull_core::{JUDGES_MAX, KEEP_NAME_BYTES_MAX, MarkOfJudgeOwned};
+use std::collections::BTreeMap;
+
+use eventfull_core::{JUDGES_MAX, KEEP_NAME_BYTES_MAX, MarkOfJudgeOwned, RunId, TrackId};
 use eventfull_time::Tick;
 
 use super::judge_marks::{Made, mark_of};
@@ -26,7 +28,7 @@ pub(crate) struct Judges {
     /// Marks that wait for what their judge made, oldest first of each judge
     pending: Vec<Pending>,
     /// What judges made that is in files and not synced yet
-    unsynced: Vec<Made>,
+    unsynced: BTreeMap<(RunId, TrackId), Made>,
 }
 
 /// A mark that counts once `made` is in files.
@@ -156,7 +158,12 @@ impl Judges {
         match of_it.next() {
             None if made.is_empty() => self.settle(handle, tick),
             // a later mark with all that was made before it
-            Some(last) if of_it.count() + 1 >= PENDING_MAX => (last.tick, last.made) = (tick, made),
+            Some(last) if of_it.count() + 1 >= PENDING_MAX => {
+                let now: BTreeMap<_, _> = made.iter().map(|m| (m.track(), m)).collect();
+                last.made.retain(|m| now.get(&m.track()).is_none_or(|later| !m.is_in(later)));
+                last.made.extend(made);
+                last.tick = tick;
+            }
             _ => self.pending.push(Pending { handle, tick, made }),
         }
     }
@@ -174,8 +181,7 @@ impl Judges {
         j.settled = j.settled.max(Some(tick));
         for p in self.pending.extract_if(.., |p| p.handle == handle && p.tick <= tick) {
             for m in p.made {
-                self.unsynced.retain(|u| !u.is_same_track(&m));
-                self.unsynced.push(m);
+                self.unsynced.insert(m.track(), m);
             }
         }
     }
@@ -188,7 +194,7 @@ impl Judges {
             .filter(|j| j.synced < j.settled)
             .filter_map(|j| Some((j.handle, j.settled?)))
             .collect();
-        (marks, self.unsynced.clone())
+        (marks, self.unsynced.values().cloned().collect())
     }
 
     /// What [Self::take_unsynced] gave is synced: the marks may be written down. A judge that finished goes.
@@ -244,6 +250,21 @@ impl Judges {
             self.lose(handle);
             self.wait(handle, FINISHED, made);
         }
+    }
+
+    /// The judge of `handle` made `made` and makes other tracks from now on: no later mark counts before that is in files.
+    pub(super) fn make_anew(&mut self, handle: u64, made: Vec<Made>) {
+        let mark = self.all.iter().find(|j| j.handle == handle).map(|j| j.mark);
+        if let Some(mark) = mark
+            && !made.is_empty()
+        {
+            self.wait(handle, mark.unwrap_or(Tick(i64::MIN)), made);
+        }
+    }
+
+    /// Whether a mark waits for what run `run` was handed.
+    pub(super) fn wait_for(&self, run: RunId) -> bool {
+        self.pending.iter().flat_map(|p| &p.made).any(|m| m.is_of_run(run))
     }
 
     fn remove(&mut self, handle: u64) {

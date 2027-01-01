@@ -646,20 +646,34 @@ impl ChunkList {
         dir.set_holes(holes);
     }
 
-    /// The items before the first chunk held and between two went with pieces that a follower found gone: of a track in a folder
-    /// of its own, which misses none for another reason.
-    pub(crate) fn tell_gaps(&mut self) {
-        let Some(first) = self.get(0) else { return };
-        let front = (first.first_item > 0).then(|| (first.first_item, first.first_tick.saturating_sub(1)));
-        let mut between = Vec::new();
-        let mut end = first.first_item;
+    /// The items before the first chunk held, and those between two.
+    pub(crate) fn gaps(&self) -> Vec<Gap> {
+        let mut gaps = Vec::new();
+        let (mut end, mut before) = (0, None);
         for c in self.iter() {
             if end < c.first_item {
-                between.push((end..c.first_item, c.first_tick.saturating_sub(1)));
+                gaps.push(Gap { items: (end, c.first_item), before, after: c.piece.seq });
             }
+            (end, before) = (c.end_item(), Some(c.piece.seq));
+        }
+        gaps
+    }
+
+    /// Of the items in no chunk those in `said` were let go of, and the others are lost: of a track in a folder of its own, as a
+    /// follower found it.
+    pub(crate) fn tell_gaps(&mut self, said: &Gone) {
+        let Some(first) = self.get(0) else { return };
+        let (front, front_tick) = (first.first_item, first.first_tick.saturating_sub(1));
+        let dropped = said.part_of((0, front)).next().filter(|(from, _)| *from == 0).map_or(0, |(_, end)| end);
+        let mut between: Vec<_> = said.part_of((dropped, front)).map(|(from, end)| (from..end, front_tick)).collect();
+        let mut end = front;
+        for c in self.iter() {
+            let tick = c.first_tick.saturating_sub(1);
+            between.extend(said.part_of((end, c.first_item.max(end))).map(|(from, to)| (from..to, tick)));
             end = c.end_item();
         }
-        self.taken_up(front, between);
+        Arc::make_mut(&mut self.dir).set_front(dropped, front_tick);
+        self.taken_up(None, between);
     }
 
     /// The items dropped with pieces between those held.
@@ -727,6 +741,15 @@ impl ChunkList {
     pub fn is_empty(&self) -> bool {
         self.segments.is_empty()
     }
+}
+
+/// Items of a track that no chunk held has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Gap {
+    pub items: (u64, u64),
+    /// The piece of the chunk before them; None before the first
+    pub before: Option<u64>,
+    pub after: u64,
 }
 
 /// The open items a read took: their starts as they were and the ordinal of the first.
@@ -1959,6 +1982,8 @@ pub struct LiveRun {
     writer_moves: AtomicU64,
     /// Its writer went without closing it ([Self::leave])
     left: AtomicBool,
+    /// Its writer closed it, and all it was handed is in files
+    whole: AtomicBool,
 }
 
 /// How far a run's writer said it has written.
@@ -2082,6 +2107,7 @@ impl LiveRun {
             covered: Mutex::new(marks.lock("live.covered"), Default::default()),
             writer_moves: AtomicU64::new(0),
             left: AtomicBool::new(false),
+            whole: AtomicBool::new(false),
             stopped: std::sync::OnceLock::new(),
         })
     }
@@ -2271,6 +2297,16 @@ impl LiveRun {
     /// One refused so may still be in the run, as its item may have come before the reader's look.
     pub(crate) fn is_left(&self) -> bool {
         self.left.load(Ordering::Acquire)
+    }
+
+    /// The run is closed and all it was handed is in files.
+    pub(crate) fn end_whole(&self) {
+        self.whole.store(true, Ordering::Release);
+    }
+
+    /// Whether [Self::end_whole] was said.
+    pub(crate) fn is_whole(&self) -> bool {
+        self.whole.load(Ordering::Acquire)
     }
 
     /// A keep rule stops the run, if none did before: each later call that takes data is refused.

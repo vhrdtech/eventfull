@@ -143,7 +143,7 @@ impl PiecesWriter {
         match chain.remove(&self.told.take_let_go()) {
             Ok(None) | Err(StoreError::Write(WriteError::Input(InputError::Removed(_)))) => Ok(()),
             Ok(Some((left, error))) => {
-                self.told.not_deleted(left.clone(), &error);
+                self.told.not_deleted(left.iter().copied(), &crate::error::with_causes(&error).into());
                 self.project.deleter.delete(Job::of_closed(dir.clone(), left, Arc::downgrade(&self.told)))
             }
             Err(e) => Err(e),

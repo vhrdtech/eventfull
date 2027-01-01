@@ -15,6 +15,7 @@ use eventfull_core::{
 use eventfull_time::{Tick, TickSpan};
 use exact_units::Bytes;
 
+use super::judge_marks::Output;
 use super::keep_window::Why;
 use super::own_chains::{Items, OwnChain, OwnKey};
 use super::own_files::OwnGuard;
@@ -377,24 +378,28 @@ impl ProjectInner {
 
     /// The judge of `handle`, which makes the tracks `makes`, names nothing before `tick` any more: its mark now, None for one that
     /// speaks for none.
-    pub(crate) fn judge_passed(
-        &self,
-        (run, track): (RunId, TrackId),
-        (handle, makes): (u64, &[(RunId, TrackId)]),
-        tick: Tick,
-    ) -> Option<Tick> {
+    pub(crate) fn judge_passed(&self, (run, track): (RunId, TrackId), (handle, makes): (u64, &[Output]), tick: Tick) -> Option<Tick> {
         // in memory nothing outlives the output
         let made = if self.lies_in_memory() { Vec::new() } else { self.made_now(makes) };
         self.own_chains().change_judges((run, track.0), |j| j.pass(handle, tick, made))?
     }
 
     /// The judge of `handle` holds nothing any more, once what it made of the tracks `makes` is in files.
-    pub(crate) fn judge_finished(&self, (run, track): (RunId, TrackId), (handle, makes): (u64, &[(RunId, TrackId)])) {
+    pub(crate) fn judge_finished(&self, (run, track): (RunId, TrackId), (handle, makes): (u64, &[Output])) {
         let made = if self.lies_in_memory() { Vec::new() } else { self.made_now(makes) };
         let held = self.own_chains().change_judges((run, track.0), |j| j.finish(handle, made));
         if held.is_some() {
             // not written down now it is with the next batch: until then a restart waits for it, and loses nothing
             _ = self.save_marks((run, track.0));
+        }
+    }
+
+    /// The judge of `handle` made the tracks `makes` until now and makes others from now on: its marks to come wait for those too.
+    pub(crate) fn judge_makes_anew(&self, (run, track): (RunId, TrackId), (handle, makes): (u64, &[Output])) {
+        if !self.lies_in_memory() {
+            let made = self.made_now(makes);
+            self.own_chains().change_judges((run, track.0), |j| j.make_anew(handle, made));
+            self.settle_marks((run, track.0));
         }
     }
 

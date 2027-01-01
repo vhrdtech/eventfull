@@ -43,7 +43,12 @@ pub(crate) fn begin(store: &Store) -> W<eventfull_store::StoreWriter> {
 }
 
 fn begin_in(store: &Store, chain: EventsChain) -> W<eventfull_store::StoreWriter> {
-    let mut w = W::new(store.begin_run(&common::run_record(7), RunOptions::deterministic()).expect("begin"));
+    begin_with(store, chain, RunOptions::deterministic())
+}
+
+/// [begin] with the track in `chain`, the run written with `options`.
+pub(crate) fn begin_with(store: &Store, chain: EventsChain, options: RunOptions) -> W<eventfull_store::StoreWriter> {
+    let mut w = W::new(store.begin_run(&common::run_record(7), options).expect("begin"));
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
     let h = w.add_events_track_with(&rx(), EventsOptions { window: None, chain }).expect("track");
     w.events.insert(1, h);

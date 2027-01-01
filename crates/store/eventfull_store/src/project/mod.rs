@@ -344,6 +344,8 @@ pub(crate) struct ProjectInner {
     read_only: bool,
     /// The writers of runs written into the project in this open, for its close
     writers: Mutex<Vec<std::sync::Weak<crate::write::Shared>>>,
+    /// How often each run was left in this open before all it was handed was in files ([Self::was_left])
+    left: Mutex<BTreeMap<RunId, u64>>,
     /// None in a project open to read
     tracks: Option<EntryTracks>,
     written: Mutex<Written>,
@@ -1187,6 +1189,7 @@ impl ProjectInner {
             mux: RwLock::new(marks.lock("project.mux"), None),
             waits_for_room: std::sync::atomic::AtomicBool::new(false),
             writers: Mutex::new(marks.lock("project.writers"), Vec::new()),
+            left: Mutex::new(marks.lock("project.left"), BTreeMap::new()),
             tracks: None,
             options,
             written: Mutex::new(
@@ -1387,6 +1390,7 @@ impl ProjectInner {
             mux: RwLock::new(marks.lock("project.mux"), Some(mux)),
             waits_for_room: std::sync::atomic::AtomicBool::new(false),
             writers: Mutex::new(marks.lock("project.writers"), Vec::new()),
+            left: Mutex::new(marks.lock("project.left"), BTreeMap::new()),
             tracks: Some(tracks),
             options,
             written: Mutex::new(
@@ -3028,7 +3032,7 @@ mod gather;
 mod held;
 mod history;
 pub mod hook;
-mod judge_marks;
+pub(crate) mod judge_marks;
 pub(crate) mod judges;
 pub(crate) mod keep_apply;
 pub(crate) mod keep_window;

@@ -2395,6 +2395,7 @@ impl Drop for StoreWriter {
         if !self.closed {
             let live = self.writer.live();
             live.leave();
+            self.inner.project.inner().was_left(self.writer.id());
             live.end_waits(WaitsEnded::WriterGone);
         }
     }

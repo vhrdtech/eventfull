@@ -234,6 +234,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- Each piece file that could not be deleted stays told in `Undeleted`, whatever other deletes do (CORE-277).
+- A labelled copy of a piece file is never deleted in the piece's place (CORE-277).
+- A run reopened right after its close no longer fails as its old piece files are deleted (CORE-277).
+- A follower counts a piece file that somebody removed as lost, no longer as let go of (CORE-277).
+- `Measure` tells a piece file until the project file has the entry that lets it go (CORE-277).
+- A judge's mark never counts past an output run left without a close: its input stays for a successor (CORE-277).
 - A new stream file is synced before its run names it: a power failure no longer stops a reopen (CORE-277).
 - Markdown export of a thread over a stretch of items lists the late items among them, marked (CORE-278).
 - A bank's chunk for its own stream file is checked before it is written, never left there refused (CORE-284).
