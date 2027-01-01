@@ -1455,7 +1455,9 @@ impl Store {
     /// written followed in place, its new samples and items read without reading the rest again.
     pub fn refresh_held(&self, held: &mut HeldRun) -> HeldRefresh {
         let open = self.open_series(held.run);
+        let banks = self.inner.live_of(held.run).map(|l| l.banks_open());
         let mut r = self.refresh_chains(held);
+        held.reader.set_open_banks(banks.unwrap_or_default());
         if let Some(open) = open
             && let Err(e) = held.reader.set_open_series(open)
         {

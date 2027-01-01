@@ -441,10 +441,7 @@ fn stated_units<S: ww_tape::ByteSource<Error: core::fmt::Debug + Send + Sync + '
             Err(ww_tape::ReadError::Source(e)) => return Err(read_err(ww_tape::ReadError::Source(e))),
             Err(_) => return Ok(None),
         };
-        for e in entries
-            .iter()
-            .filter(|e| matches!(e.kind, ww_tape::BlockKind::Events | ww_tape::BlockKind::Series) && e.level == 0)
-        {
+        for e in entries.iter().filter(|e| crate::kinds::is_chunk(e.kind) && e.level == 0) {
             if e.unit.is_none() {
                 return Ok(None);
             }

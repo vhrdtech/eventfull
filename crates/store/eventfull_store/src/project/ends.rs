@@ -181,21 +181,24 @@ fn stream_end_of(path: &Path, (run, track): (RunId, TrackId), open: &Arc<OpenFil
         return None;
     }
     let def = chain.described().track_by_id(track)?;
-    let end = if let TrackKindOwned::Events(_) = def.kind {
-        let first_item = chain.chunks(track).ok()?.first()?.first_item;
-        let end = chain.sealed_end(track).ok()?;
-        TrackEndOwned {
-            track,
-            chain: ChainRef::Shared,
-            first_item,
-            end_item: end.items,
-            last_tick: end.last_tick,
-            latest_end: end.latest_end,
-            stretches: Vec::new(),
-            files: Vec::new(),
+    let end = match def.kind {
+        TrackKindOwned::Events(_) => {
+            let first_item = chain.chunks(track).ok()?.first()?.first_item;
+            let end = chain.sealed_end(track).ok()?;
+            TrackEndOwned {
+                track,
+                chain: ChainRef::Shared,
+                first_item,
+                end_item: end.items,
+                last_tick: end.last_tick,
+                latest_end: end.latest_end,
+                stretches: Vec::new(),
+                files: Vec::new(),
+            }
         }
-    } else {
-        series_end_of(&chain, def)?
+        TrackKindOwned::Series(_) => series_end_of(&chain, def)?,
+        // an opening looks at a bank's last chunk
+        TrackKindOwned::Levels(_) | TrackKindOwned::Bytes | TrackKindOwned::Unknown(_) => return None,
     };
     Some(TrackEndOwned { chain: ChainRef::Stream(track), files, ..end })
 }

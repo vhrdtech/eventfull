@@ -17,7 +17,7 @@ use ww_tape::index::IndexPolicy;
 use ww_tape::{Element, ElementDesc, TrackDefOwned, TrackKindOwned};
 use ww_version::{FullVersionOwned, VersionOwned};
 
-fn record() -> RunRecordOwned {
+pub fn record() -> RunRecordOwned {
     RunRecordOwned {
         producer: ProducerOwned {
             id: "probe".into(),

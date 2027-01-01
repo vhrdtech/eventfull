@@ -170,7 +170,14 @@ pub(crate) fn answer(view: &View<'_>, args: &StatsArgs) -> Result<StatsAnswer, Q
             return Err(QueryError::Nothing("a grid is counted whole; ask without \"from\" and \"to\"".to_owned()));
         }
         TrackKindOwned::Series(_) => ("cells", of_grid(view, &chosen)?),
-        _ => return Err(QueryError::Nothing("the track's kind holds no numbers this program reads".to_owned())),
+        TrackKindOwned::Levels(_) => {
+            return Err(QueryError::Nothing(
+                "a bank of digital signals holds changes, not numbers; ask \"track\" for how many".to_owned(),
+            ));
+        }
+        TrackKindOwned::Bytes | TrackKindOwned::Unknown(_) => {
+            return Err(QueryError::Nothing("the track's kind holds no numbers this program reads".to_owned()));
+        }
     };
     counted.trouble.extend(not_sealed(view, &chosen));
     Ok(StatsAnswer {

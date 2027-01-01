@@ -13,11 +13,12 @@ use eventfull_core::{ByteSpan, HeadBytesOwned, HeadRef, RunId, TrackHeadOwned, T
 use shrink_wrap::prelude::*;
 use ww_tape::bytes_track::ValueId;
 use ww_tape::chunk::{CHUNK_HEAD_PREFIX, ChunkHead};
-use ww_tape::{BlockKind, ByteSource, CRC_LEN, ClockNum, ItemNum, Items, TapeReader, TrackKind, TrackRepeat, TrackSpec};
+use ww_tape::{ByteSource, CRC_LEN, ClockNum, ItemNum, Items, TapeReader, TrackKind, TrackRepeat, TrackSpec};
 
 use crate::describe::store_key;
 use crate::error::{RunRefused, StoreError, fs_err, io};
 use crate::files::StoreFiles;
+use crate::kinds::is_chunk;
 use crate::read::read_err;
 use crate::sources::{PieceSources, ProjectPieces};
 
@@ -68,7 +69,7 @@ pub(crate) fn make(files: &dyn StoreFiles, run: RunId, track: TrackId, path: &Pa
             return Err(StoreError::Runs(RunRefused::NotWhole { run, path: path.to_path_buf() }));
         }
         for e in entries {
-            if !matches!(e.kind, BlockKind::Events | BlockKind::Series) {
+            if !is_chunk(e.kind) {
                 continue;
             }
             let at = piece.start.saturating_add(e.offset);
