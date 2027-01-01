@@ -12,6 +12,7 @@ use std::fmt;
 
 use egui::{Color32, Rect, Shape, ViewportId, vec2};
 use egui_wgpu::RenderState;
+use eventfull_core::TrackId;
 use eventfull_orientation::Turn;
 use eventfull_timeline::models::{ModelAsk, ModelProvider};
 use eventfull_view::icons::MODEL_EYE;
@@ -142,6 +143,8 @@ pub(crate) struct Models {
     cells: Option<Cells>,
     default: Model,
     named: BTreeMap<String, (u64, Model)>,
+    /// Those of one track, taken before its name's.
+    tracked: BTreeMap<TrackId, (u64, Model)>,
     /// The number the next model or page takes.
     next: u64,
     pages: Vec<Page>,
@@ -164,6 +167,7 @@ impl Models {
             cells: None,
             default: Model::new(shapes::orientation()),
             named: BTreeMap::new(),
+            tracked: BTreeMap::new(),
             next: DEFAULT + 1,
             pages: Vec::new(),
             places: HashMap::new(),
@@ -184,6 +188,18 @@ impl Models {
         check(&model)?;
         let number = self.take_number();
         self.named.insert(name.to_owned(), (number, model));
+        Ok(())
+    }
+
+    /// Shows `model` for `track` from now on, whatever its name; None shows its name's again.
+    pub(crate) fn set_track(&mut self, track: TrackId, model: Option<Model>) -> Result<(), ModelRefused> {
+        let Some(model) = model else {
+            self.tracked.remove(&track);
+            return Ok(());
+        };
+        check(&model)?;
+        let number = self.take_number();
+        self.tracked.insert(track, (number, model));
         Ok(())
     }
 
@@ -312,7 +328,8 @@ fn camera() -> Camera {
 impl ModelProvider for Models {
     fn model(&mut self, ask: &ModelAsk<'_>) -> Option<Shape> {
         self.start_pass();
-        let model = self.named.get(ask.name).map_or(DEFAULT, |(number, _)| *number);
+        let own = self.tracked.get(&ask.track).or_else(|| self.named.get(ask.name));
+        let model = own.map_or(DEFAULT, |(number, _)| *number);
         let turn = quat(ask.turn);
         let points = ask.rect.width().min(ask.rect.height());
         if !(turn.is_finite() && points > 0.0 && points.is_finite()) {
@@ -350,8 +367,8 @@ impl ModelProvider for Models {
             let Some(page) = self.pages.iter().find(|p| p.number == first.page) else {
                 continue;
             };
-            let named = self.named.values().find(|(number, _)| *number == first.model);
-            let model = named.map_or(&self.default, |(_, model)| model);
+            let own = self.named.values().chain(self.tracked.values()).find(|(number, _)| *number == first.model);
+            let model = own.map_or(&self.default, |(_, model)| model);
             self.batch.clear();
             self.batch.extend(of_one.iter().map(|q| q.cell));
             cells

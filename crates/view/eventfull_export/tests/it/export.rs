@@ -118,3 +118,33 @@ fn another_clock_than_the_views_is_refused() {
         assert!(matches!(refused, Err(ExportError::OtherClock { view: HOST, clock: DEV })), "{refused:?}");
     }
 }
+
+/// A thread on a late item, and one on a stretch of the run's items with a late one among them, say it in each form.
+#[test]
+fn a_thread_over_a_late_item_has_it_in_each_form() {
+    let (_dir, store) = sample::store();
+    let (run, track, late) = sample::late_run(&store);
+    let anchor = |place, on| AnchorOwned { clock: HOST, place, on, run: None };
+    let items = |first, count| OnOwned::Items { first, count, field: String::new() };
+    let one = anchor(Place::At(Tick(2_000_000_000)), items(late, 1));
+    post(&store, ANA, vec![one], None, "on the late one", &[], None);
+    let first = ItemRef { run, track, ordinal: 0 };
+    let stretch = anchor(Place::Span(span(0, 4_000_000_000)), items(first, 4));
+    post(&store, BO, vec![stretch], None, "the whole stretch", &[], None);
+    let view = sample::view(&store, ThreadFilter::default());
+    let clock = sample::host_clock();
+    let export = Export { view: &view, clock: &clock };
+
+    let md = markdown(&export, &store, &Decoders::default()).expect("exported");
+    assert!(md.contains("  - 1 item of track `rx.frames` at 2 s\n    - `late one`\n"), "{md}");
+    let listed = "    - `boot`\n    - `arm`\n    - `late one` (late)\n    - `send`\n    - `reset`\n";
+    assert!(md.contains(listed), "{md}");
+
+    let csv = csv(&export).expect("exported");
+    assert!(csv.contains(",items,2,,on the late one"), "{csv}");
+    assert!(csv.contains(",items,0,4,the whole stretch"), "{csv}");
+
+    let json = json(&export).expect("exported");
+    assert_eq!(json.matches("\"state\": \"exact\"").count(), 2, "{json}");
+    assert!(json.contains("on the late one") && json.contains("the whole stretch"), "{json}");
+}

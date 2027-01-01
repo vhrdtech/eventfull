@@ -44,6 +44,27 @@ pub fn store() -> (tempfile::TempDir, Store) {
 
 /// A closed, current run of track `rx.frames` holding a text item every second.
 pub fn run(store: &Store) -> (RunId, TrackId) {
+    let items = [(0, "boot"), (1, "arm"), (2, "frame `7` late"), (3, "reset")];
+    run_of(store, RunOptions::deterministic(), &items)
+}
+
+/// As [run], but "late one" at 2 s comes after the items around it were sealed: the backfill run holds it. Its name is
+/// given last, as an item of that run.
+pub fn late_run(store: &Store) -> (RunId, TrackId, ItemRef) {
+    let mut options = RunOptions::deterministic();
+    options.chunk_items = 2;
+    options.window = 0;
+    let items = [(0, "boot"), (1, "arm"), (3, "send"), (4, "reset"), (2, "late one")];
+    let (run, track) = run_of(store, options, &items);
+    let joined = store.read_joined(run).expect("the run");
+    let reads = joined.events(track).expect("reads");
+    let (backfill, ordinal) = reads.item(2).expect("reads").expect("the late item");
+    assert_ne!(backfill, run, "the item at 2 s came late");
+    (run, track, ItemRef { run: backfill, track, ordinal })
+}
+
+/// A closed, current run of track `rx.frames` of `items`, each at its second, pushed in the order given.
+fn run_of(store: &Store, options: RunOptions, items: &[(i64, &str)]) -> (RunId, TrackId) {
     let record = RunRecordOwned {
         producer: ProducerOwned {
             id: "test".into(),
@@ -57,7 +78,7 @@ pub fn run(store: &Store) -> (RunId, TrackId) {
         aliases: Vec::new(),
         covers_parts: Vec::new(),
     };
-    let mut w = store.begin_run(&record, RunOptions::deterministic()).expect("begun");
+    let mut w = store.begin_run(&record, options).expect("begun");
     let number = w.add_clock(&host_clock()).expect("a clock");
     let def = TrackDefOwned {
         number: ww_tape::TrackNum::MIN,
@@ -80,8 +101,8 @@ pub fn run(store: &Store) -> (RunId, TrackId) {
         defined_twice: false,
     };
     let mut track = w.add_events_track(&def).expect("a track");
-    for (n, text) in ["boot", "arm", "frame `7` late", "reset"].iter().enumerate() {
-        let at = Tick(i64::try_from(n).expect("a small index") * 1_000_000_000);
+    for &(second, text) in items {
+        let at = Tick(second * 1_000_000_000);
         track.push(at, at, 0, text.as_bytes()).expect("pushed");
     }
     let track_id = track.id();

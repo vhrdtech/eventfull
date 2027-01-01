@@ -14,6 +14,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Timeline::items_under_pointer` names the items under the pointer and says when a read is out (TL-364).
+- `GpuLanes::set_track_model` names a model for one track, so tracks of one label can differ (TL-390).
+- **Breaking:** `ModelAsk` has a `track` field; a host that builds one states it (TL-390).
 - A feed carries banks of digital signals, live and after a restart, with every signal's level at the start (FEED-11).
 - `Attached::wanted` lets a module ask for some signals of a bank only (FEED-11).
 - A pipeline takes banks of digital signals with `takes_signals`, each signal as `SignalRead`, and gives banks with `gives_signals` (FEED-11).
@@ -41,6 +44,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `RunReader::bank` and `RunSignals::bank` read a bank, live or closed, its signals as `SignalRead` (CORE-284).
 - `ColumnsFill` in `eventfull_signal` builds columns from a source's own overview; `FactBuf::new` and `ChangesBuf::clear` are public (CORE-284).
 - A series of bits read as a signal answers columns and neighbouring changes from its bit summaries (CORE-276).
+- `BankSignals::early` and `BankSignals::first_tick` say where a bank begins, live and closed (CORE-284).
 - `BankSignals::def`: a bank's names, scopes and widths; its signals say how early a change may lie (CORE-284).
 - `ColumnsFill::pass_end` and `take`, `columns_by_changes`, `next_change_by_changes`, `prev_change_by_changes` in `eventfull_signal` (CORE-276).
 - `eventfull_signal_view`: digital signals laid out as lanes without egui: levels, buses with values, strips of many signals (TL-394).
@@ -188,6 +192,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- Markdown export of a thread over a stretch of items lists the late items among them, marked (CORE-278).
 - A bank's chunk for its own stream file is checked before it is written, never left there refused (CORE-284).
 - A late item at the left edge of a view keeps its own number (CORE-278).
 - An eframe app built with `eventfull_headless`'s harnesses gets the render state again (TL-75).

@@ -240,6 +240,7 @@ pub(crate) fn paint_texts_in(
             Vec::new()
         }
         Body::Icons(lane) => {
+            let models = models.map(|m| (surface.track.track, m as &mut dyn ModelProvider));
             crate::icons::paint_with(painter, (rect, o), theme, (lane, surface.layer), models);
             crate::filter::veil(painter, surface, theme);
             crate::filter::veil_icons(painter, surface, theme, lane);

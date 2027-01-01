@@ -2118,6 +2118,8 @@ checked against the code on 3 Dec 2026.
   - ✅ `RunReader::bank` lists the chunks and the open changes of a bank written in this process, each change once whenever it looks.
     `RunSignals::bank` gives its signals as `SignalRead` (CORE-274): the same promises as every other signal, live and closed. Damage
     is a gap within its chunk.
+  - `BankSignals::early` says how early a change may lie, `BankSignals::first_tick` where the bank begins, None while nothing
+    was measured.
   - Saved, core wire `w4.25` (`WIRE_OF_BANKS`): stated in the project file before a bank's first chunk, and for good. An older build
     refuses such a project by name. A project without a bank is written as before.
   - Tested by random operations on a memory and a file store, with copies as a kill leaves them (`eventfull_store_ops::check_banks`).
@@ -4190,6 +4192,7 @@ checked against the code on 3 Dec 2026.
   - An orientation's icon is a shaded 3D model, turned as the track says and looked at from where the axes are. A painter without a GPU still draws the three axes.
   - The built-in model tells its sides by shape and by colour: a long nose, a fin on top, an orange left side, a violet right one.
   - An app hands in its own with `GpuLanes::set_model(name, model)`, from triangles and edges in memory (`Model`, `Scene`, `Mesh`). The name is the track's label, with the orientation's own name after a dot where it has one. A name without a model shows the built-in one. A model with nothing to draw or a broken mesh is refused, and the name keeps what it showed.
+  - `GpuLanes::set_track_model(track, model)` names one track by its id, before the name: tracks of one label show different models.
   - Over an orientation's icons the hover card shows the thing 160 points large as it stands at the pointer, in the same frame. A series lane drawn as data shows it below its values. A series turns the shorter way between samples where the lane's readout interpolates; an item's turn holds until the next.
   - Numbers that say no turn draw as in the lane, with the reason in words below.
   - A track on another clock is read at its own tick there: through its map to the view's clock, or on the axis of its lane group. The card's time is on the view's clock, or on the group's own. In a hole of the map there is no model.
@@ -4705,6 +4708,8 @@ checked against the code on 3 Dec 2026.
     spans, the tracks touched, and per track its items (ordinals, ticks, text), each channel's lowest, highest, first and
     last value, and the values at the area's edges. At most `UNDER_ITEMS_MAX` items a track, the rest counted.
   - It reads nothing from the store, so it answers for the frame drawn; a sweep (TL-197) and folds are mapped as drawn.
+  - `Timeline::items_under_pointer` names the items under the pointer, of a group those read nearest it, and says when a
+    read is still out (`widget/hovered.rs`; tested in `hover.rs` and `remote/mod.rs`).
   - Where: `eventfull_timeline/src/widget/under.rs`. Tested: `eventfull_timeline/tests/ui/under.rs`.
   - Open: heat maps, picture lanes and clips are named without their contents.
 
@@ -5713,6 +5718,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     `eventfull_store/tests/it/threads.rs` (`a_posts_history_lists_each_version_in_force`).
   - Comment threads export through a view's filter: Markdown review notes (anchors as track names and times, items as
     their decoders label them), CSV (a row per comment) and JSON through wire_weaver's JSON codec.
+    Markdown lists the late items a stretch of items holds, marked `(late)` (CORE-278).
   - CSV import: time-only rows (start, end, author, text, tags, state) become new threads by one entry, one undo.
     Input is bounded (`CSV_BYTES_MAX`, `CSV_COLUMNS_MAX`, `PUT_ITEMS_MAX` rows); the CSV's author is the credit.
   - Export and import live in `eventfull_export/src/`, tested in `eventfull_export/tests/it/` (golden files per form,

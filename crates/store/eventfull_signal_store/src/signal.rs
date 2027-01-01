@@ -204,6 +204,26 @@ impl BankSignals {
         }
     }
 
+    /// How far before its tick a change of any signal may have happened, as the bank's definition says.
+    ///
+    /// A change at tick `t` happened in `(t - early, t]`; 0 where the times are exact.
+    pub fn early(&self) -> Ticks {
+        Ticks(i64::try_from(self.def().map_or(0, |d| d.early)).unwrap_or(i64::MAX))
+    }
+
+    /// The first tick the bank holds, as the run held it when opened; None where nothing was measured yet.
+    ///
+    /// No signal is told of before it. It is where the writer said the bank begins, or later where a memory bound or a
+    /// keep rule dropped data from its front. Between it and a signal's first change the signal holds the level it was
+    /// first said to have, which [SignalRead::changes] gives; where none was said, that stretch is a gap.
+    pub fn first_tick(&self) -> Option<Tick> {
+        let bank = &self.held.bank;
+        let sealed = bank.chunks().first().map(|c| c.first_tick);
+        // where its writer begins may still move until something is known
+        let open = || bank.open().filter(|o| o.known_to() > o.start()).map(|o| o.start());
+        sealed.or_else(open).map(Tick)
+    }
+
     /// How many signals it has.
     pub fn count(&self) -> Count<BankSignal, u32> {
         Count::new(u32::try_from(self.held.bank.shape().signals().len()).unwrap_or(u32::MAX))
@@ -218,7 +238,7 @@ impl BankSignals {
             width,
             alphabet: alphabet_of(of.alphabet),
             clock: self.clock,
-            early: Ticks(i64::try_from(self.def().map_or(0, |d| d.early)).unwrap_or(i64::MAX)),
+            early: self.early(),
         };
         Ok(BankSignal { info, signal, held: Arc::clone(&self.held) })
     }
