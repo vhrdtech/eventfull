@@ -485,6 +485,19 @@ impl Project<'_> {
         }
     }
 
+    /// [Self::holds] with the late items of an events track, which its backfill runs hold.
+    pub(crate) fn holds_joined(&self, run: RunId, track: TrackId) -> Option<Holds> {
+        let own = self.holds(run, track)?;
+        let joined = self.store.read_joined(run).ok()?;
+        match joined.events(track) {
+            Ok(reads) if reads.has_late() => Some(Holds {
+                items: own.items.saturating_add(reads.late().map_or(0, |l| l.len())),
+                ticks: reads.extent(),
+            }),
+            _ => Some(own),
+        }
+    }
+
     /// Whether `run` is being written, in this process or another.
     pub(crate) fn is_live(&self, run: RunId) -> bool {
         self.snapshot.runs.contains_key(&run) && !self.snapshot.closed.contains(&run)

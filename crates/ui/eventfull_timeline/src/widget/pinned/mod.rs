@@ -18,7 +18,7 @@ use egui::{
     Align, Align2, CursorIcon, Id, LayerId, Order, Pos2, Rect, Response, Role, ScrollArea, Sense, Shape, Stroke, Ui, Vec2, WidgetInfo,
     pos2, vec2,
 };
-use eventfull_core::RunId;
+use eventfull_core::{ItemRef, RunId};
 use eventfull_store::{ItemTimes, LaneTrack};
 use eventfull_time::{Clock, ClockKey, FloatSecs, Rounding, Tick, TickSpan};
 use eventfull_view::absence::Absence;
@@ -158,7 +158,12 @@ struct Pin {
     run: Option<RunId>,
     /// The clock its ticks count.
     clock: Clock,
+    /// Its items on the lane as it numbered them at [Self::seen]
     ordinals: Range<u64>,
+    /// The first and the last of them, by the runs that hold them: a late item before them moves their numbers.
+    ends: Option<(ItemRef, ItemRef)>,
+    /// The count of the store's changes when they were numbered.
+    seen: u64,
     /// The digits its values are written with, also once its lane is out of view.
     digits: Digits,
     /// From its first item's start to its latest end.
@@ -386,12 +391,10 @@ impl Timeline {
     fn pin_wanted(&mut self, ui: &Ui, view: &ViewState) {
         let Some(since) = self.pinned.wanted else { return };
         let ctx = ui.ctx();
-        let hovered = &self.shown.hovered;
-        match hovered.read_for(self.request.hover.as_ref()) {
+        match self.shown.hovered.read_for(self.request.hover.as_ref()).cloned() {
             Some(ask) => {
-                let ask = ask.clone();
                 self.pinned.wanted = None;
-                if !hovered.items.is_empty() {
+                if !self.shown.hovered.items.is_empty() {
                     self.pin(ui, &ask, view);
                 }
                 ctx.request_repaint();
@@ -407,14 +410,14 @@ impl Timeline {
     }
 
     /// The selected item as what is hovered, while a pin waits and nothing is under the pointer.
-    pub(super) fn pin_ask(&self, view: &ViewState) -> Option<HoverAsk> {
+    pub(super) fn pin_ask(&mut self, view: &ViewState) -> Option<HoverAsk> {
         self.pinned.wanted?;
-        let (track, ordinal) = match view.selection().items() {
-            [item] => {
-                let part = self.shown.tracks.parts(item.track).find(|f| f.run == item.run)?;
-                (part.lane(), item.ordinal)
-            }
-            _ => self.selected?,
+        let by = (&self.request, &*self.shown.tracks);
+        let (track, ordinal) = if let [item] = view.selection().items() {
+            self.list_layout.lane_of(&self.store, by, item)?
+        } else {
+            let (lane, item) = self.selected?;
+            (lane, self.list_layout.ordinal_of(&self.store, by, lane, &item)?)
         };
         Some(HoverAsk::new(track, (ordinal..ordinal.saturating_add(1), true), 0.0))
     }
@@ -464,6 +467,7 @@ impl Timeline {
                 }
             }
         };
+        let ends = self.ends_of(ask.track, &ordinals);
         let mark = match self.shown.lanes.get(&ask.track) {
             Some(LaneBody::Events(lane)) => lane.marks.iter().find(|m| m.ordinals.start == ask.ordinals.start),
             _ => None,
@@ -479,6 +483,8 @@ impl Timeline {
             track: ask.track,
             run: self.shown.tracks.get(ask.track).map(|f| f.run),
             clock,
+            ends,
+            seen: self.list_layout.changes(),
             ordinals,
             digits,
             span,
@@ -501,6 +507,33 @@ impl Timeline {
         self.pinned.cards.push(pin);
     }
 
+    /// The first and the last of the items `ordinals` of `lane`, by the runs that hold them.
+    fn ends_of(&mut self, lane: LaneTrack, ordinals: &Range<u64>) -> Option<(ItemRef, ItemRef)> {
+        let by = (&self.request, &*self.shown.tracks);
+        let mut at = |o: u64| self.list_layout.named(&self.store, by, (lane, &(o..o.saturating_add(1)))).pop();
+        Some((at(ordinals.start)?, at(ordinals.end.checked_sub(1)?)?))
+    }
+
+    /// Takes the numbers the items of `p` have on their lane now, once the store changed.
+    fn number_again(&mut self, p: &mut Pin) {
+        let seen = self.list_layout.changes();
+        let Some((first, last)) = p.ends.filter(|_| core::mem::replace(&mut p.seen, seen) != seen) else {
+            return;
+        };
+        let by = (&self.request, &*self.shown.tracks);
+        let mut at = |item: &ItemRef| self.list_layout.ordinal_of(&self.store, by, p.track, item);
+        let (Some(first), Some(last)) = (at(&first), at(&last)) else {
+            return;
+        };
+        let ordinals = first..last.saturating_add(1);
+        if ordinals != p.ordinals {
+            if let Some(list) = &mut p.list {
+                list.number_again(ordinals.clone());
+            }
+            (p.ordinals, p.sought) = (ordinals, None);
+        }
+    }
+
     /// The egui id of the card numbered `number`.
     fn card_id(&self, number: u64) -> Id {
         self.id.key("pinned-card").with(number)
@@ -521,6 +554,7 @@ impl Timeline {
         let mut go = self.pinned.go.take();
         let mut texts: Vec<Rect> = Vec::new();
         for p in &mut cards {
+            self.number_again(p);
             let target = self.target_of(p, (a, axis, origin), view);
             p.gone = self.gone(p);
             if p.at.is_none() {
@@ -1110,6 +1144,8 @@ mod tests {
             run: None,
             clock: Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Free, rate, "t".to_owned()).expect("a clock"),
             ordinals: 0..count,
+            ends: None,
+            seen: 0,
             digits: Digits::DEFAULT,
             span: TickSpan::new(at, at),
             last: Some(at),

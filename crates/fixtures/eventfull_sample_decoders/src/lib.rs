@@ -24,7 +24,7 @@ use std::sync::Arc;
 use eventfull_datagen::can::Fault;
 use eventfull_samples::can::{DATA_FROM, Signal, frame_of, message, write_labels};
 use eventfull_samples::{EventsRun, pieces};
-use eventfull_store::{EventReads, StoreError};
+use eventfull_store::{JoinedReads, StoreError};
 use eventfull_view::Texts;
 use eventfull_view::card::Mark;
 use eventfull_view::decode::{Decoder, Decoders, Direction, ItemType, Packet, Tooltip, TrackDecoder};
@@ -69,7 +69,7 @@ pub fn piece_rows(run: &EventsRun, keyed: bool) -> Result<RowIndex, StoreError> 
 
 /// Names item `o` of `reads`, a track of `eventfull_samples::pieces`, by its piece; an item whose payload does not
 /// read is left without a name.
-pub fn piece_label(reads: &EventReads<'_>, o: u64, out: &mut Texts) {
+pub fn piece_label(reads: &JoinedReads<'_>, o: u64, out: &mut Texts) {
     if let Ok(Some(Some(k))) = reads.with_payload(o, |p| pieces::key_of(p).map(str::to_owned)) {
         out.list_str(&k);
     }

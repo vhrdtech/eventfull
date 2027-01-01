@@ -7,7 +7,7 @@ use egui_kittest::kittest::{NodeT as _, Queryable};
 use eventfull_core::{PathEditOwned, PutPathOwned, TrackId};
 use eventfull_orientation::{FormOwned, OrientationOwned, SourceOwned, TrackOrientationsOwned, Turn, path_of};
 use eventfull_samples::SampleError;
-use eventfull_samples::attitude::{AttitudeTracks, turn_at, write_attitude};
+use eventfull_samples::attitude::{AttitudeTracks, LATE_ITEMS, items, turn_at, write_attitude, write_attitude_late};
 use eventfull_samples::store::SampleStore;
 use eventfull_store::Store;
 use eventfull_time::{Tick, TickSpan};
@@ -29,7 +29,15 @@ pub(crate) fn tumble_by(
     write: impl FnOnce(&Store) -> Result<AttitudeTracks, SampleError>,
     change: impl FnOnce(&mut State, &AttitudeTracks),
 ) -> (Harness<'static, State>, AttitudeTracks) {
-    let sample = SampleStore::new(2).expect("sample store");
+    tumble_in(SampleStore::new(2), write, change)
+}
+
+fn tumble_in(
+    sample: Result<SampleStore, SampleError>,
+    write: impl FnOnce(&Store) -> Result<AttitudeTracks, SampleError>,
+    change: impl FnOnce(&mut State, &AttitudeTracks),
+) -> (Harness<'static, State>, AttitudeTracks) {
+    let sample = sample.expect("sample store");
     let tracks = write(&sample.store).expect("the tumble");
     let mut state = over_seconds(state_of(sample), 10.0);
     state.run = TickSpan::new(Tick(0), Tick(10_000_000_000));
@@ -86,7 +94,12 @@ fn turns(h: &Harness<'_, State>, track: TrackId) -> Vec<(i64, Turn)> {
 fn assert_tumbles(h: &Harness<'_, State>, track: TrackId) {
     let all = turns(h, track);
     assert!(all.len() > 5, "{} turns", all.len());
-    for (t, got) in all {
+    assert_as_told(&all);
+}
+
+/// Each of `turns` is the tumble's at its tick.
+fn assert_as_told(turns: &[(i64, Turn)]) {
+    for (t, got) in turns.iter().copied() {
         let [w, x, y, z] = turn_at(t);
         let off = got.angle_to(Turn { w, x, y, z });
         assert!(off < NEAR, "at {t}: {off} rad off");
@@ -238,4 +251,47 @@ fn the_tracks_info_says_the_convention_in_words() {
     let line = overview.lines.iter().find(|l| l.name == "Orientation").expect("a line of it");
     assert!(line.value.contains("body to world"), "{line:?}");
     assert_eq!(line.note, "by its names");
+}
+
+/// The ticks of the items that came past the reorder window.
+fn late_ticks() -> Vec<i64> {
+    let items = items().expect("the items");
+    LATE_ITEMS.filter_map(|seq| Some(items.get(usize::from(seq))?.start.0)).collect()
+}
+
+#[test]
+fn late_items_draw_their_orientation() {
+    let (h, tracks) = tumble_by(write_attitude_late, |s, t| s.layout.lane_mut(t.items).form = LaneForm::Icons);
+    assert_tumbles(&h, tracks.items);
+    let drawn: Vec<i64> = turns(&h, tracks.items).into_iter().map(|(t, _)| t).collect();
+    let folded: u64 = icons(&h, tracks.items).expect("icons").icons.iter().map(|i| i.folded).sum();
+    assert_eq!(drawn.len() as u64 + folded, items().expect("the items").len() as u64, "every item once: {drawn:?}");
+    assert!(late_ticks().iter().any(|t| drawn.contains(t)), "late ones too: {drawn:?}");
+}
+
+/// The lane of the series draws icons by a convention that reads its numbers from the items of the struct.
+fn numbers_of_the_items(s: &mut State, t: &AttitudeTracks) {
+    s.layout.lane_mut(t.quaternion).form = LaneForm::Icons;
+    let [w, x, y, z] = ["q.w", "q.x", "q.y", "q.z"].map(|path| SourceOwned::field(path).of(t.items));
+    let of = TrackOrientationsOwned::one(OrientationOwned::of(FormOwned::Quaternion { w, x, y, z }));
+    s.sample.store.edit_paths(vec![of.put(t.quaternion, None).expect("an edit")]).expect("kept");
+}
+
+#[test]
+fn an_orientation_reads_the_late_items_of_another_track() {
+    let (h, tracks) = tumble_by(write_attitude_late, numbers_of_the_items);
+    // an instant holds at its own tick alone, which few of a series' icons stand at
+    let all = turns(&h, tracks.quaternion);
+    assert_as_told(&all);
+    let drawn: Vec<i64> = all.into_iter().map(|(t, _)| t).collect();
+    assert!(late_ticks().iter().any(|t| drawn.contains(t)), "at a late item's tick: {drawn:?}");
+}
+
+/// The light of a lane tells of its own track, so its head says what another track's numbers leave out.
+#[test]
+fn an_orientation_says_that_another_track_leaves_late_items_out() {
+    let (h, tracks) = tumble_in(SampleStore::without_late_room(2), write_attitude_late, numbers_of_the_items);
+    let note = icons(&h, tracks.quaternion).expect("icons").note.clone().expect("a note");
+    assert!(note.starts_with("imu.attitude: 4 late items"), "{note}");
+    assert!(h.query_all_by_label_contains("4 late items").count() > 0, "on the head");
 }

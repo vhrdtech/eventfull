@@ -179,3 +179,78 @@ fn a_label_names_the_track_and_an_empty_or_long_one_is_refused() {
     let full = SettingsOwned { label: Some(long[1..].into()), ..settings() };
     assert_eq!(full.check(), Ok(()));
 }
+
+/// `frames` in the order they come: every fifth one last, past the reorder window.
+fn some_late(frames: &[Frame]) -> (Vec<Frame>, Vec<Frame>) {
+    let part = |late: bool| frames.iter().enumerate().filter(|(k, _)| (k % 5 == 2) == late).map(|(_, f)| f.clone()).collect();
+    (part(false), part(true))
+}
+
+/// The late frames of a closed input are copied among the others, in order of time.
+#[test]
+fn the_late_frames_of_a_closed_input_are_copied_in_their_place() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("p.wwt");
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("store");
+    let (mut w, mut e, input) = eventfull_samples::frames::begin(&store).expect("the input");
+    let (own, late) = some_late(&input.frames);
+    push(&mut e, &own).expect("pushed");
+    push(&mut e, &late).expect("pushed");
+    drop(e);
+    assert!(w.close(CloseAs::Closed).expect("closed").backfill.is_some());
+    let reader = RunReader::open(&path, input.id, ReadMode::Prefix).expect("input read");
+    let chain = reader.chain_of(input.track);
+    let mut p =
+        Producer::begin(&store, (input.id, chain, input.track), &settings(), RunOptions::deterministic(), &no_resolve).expect("producer");
+    while p.catch_up_by(chain, 70).expect("caught up").lag() > 0 {}
+    let (run, track) = (p.run().id(), p.track());
+    assert_eq!(p.late_left(), 0);
+    assert!(p.finish().expect("closed").backfill.is_none(), "written in order");
+    store.close().expect("store closed");
+    assert_eq!(read_back(&path, run, track).expect("read back"), expected(&input.frames, None));
+}
+
+/// The late frames of an input being written are copied as they come, each once, late ones of the result too.
+#[test]
+fn the_late_frames_of_a_live_input_are_late_ones_of_the_result() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("p.wwt");
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("store");
+    let (mut w, mut e, input) = eventfull_samples::frames::begin(&store).expect("the input");
+    let (own, late) = some_late(&input.frames);
+    push(&mut e, &own).expect("pushed");
+    e.seal().expect("sealed");
+    store.project().flush().expect("placed");
+    let read = || RunReader::open(&path, input.id, ReadMode::Prefix).expect("input read");
+    let reader = read();
+    let chain = reader.chain_of(input.track);
+    let mut p =
+        Producer::begin(&store, (input.id, chain, input.track), &settings(), RunOptions::deterministic(), &no_resolve).expect("producer");
+    p.catch_up(chain).expect("caught up");
+    // until its chunk is sealed a late item is sorted into it
+    p.seal().expect("sealed");
+    let mut before = p.written();
+    let half = late.len() / 2;
+    for part in [&late[..half], &late[half..]] {
+        push(&mut e, part).expect("pushed");
+        // a few at a call
+        while p.catch_up_by(read().chain_of(input.track), 7).expect("caught up").lag() > 0 {}
+    }
+    drop(e);
+    w.close(CloseAs::Closed).expect("closed");
+    while p.catch_up_by(read().chain_of(input.track), 7).expect("caught up").lag() > 0 {}
+    assert!(p.written() > before, "late ones among them");
+    before = p.written();
+    p.catch_up(read().chain_of(input.track)).expect("caught up");
+    assert_eq!((p.written(), p.late_left()), (before, 0), "each once");
+    let (run, track) = (p.run().id(), p.track());
+    assert!(p.finish().expect("closed").backfill.is_some(), "late ones of the result");
+    let joined = store.read_joined(run).expect("the result");
+    let reads = joined.events(track).expect("reads");
+    let got: Vec<Frame> = reads
+        .iter_items(0..reads.end())
+        .expect("items")
+        .map(|i| i.map(|i| (i.start, i.end, i.flags, i.payload)).expect("an item"))
+        .collect();
+    assert_eq!(got, expected(&input.frames, None));
+}

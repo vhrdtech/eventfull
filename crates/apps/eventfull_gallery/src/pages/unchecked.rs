@@ -92,7 +92,7 @@ impl Panel {
         let run = StoredEvents::new(clock.clone(), "frames", (0..BURSTS * BURST_ITEMS).map(item)).map_err(|e| e.to_string())?;
         if times_read {
             let reads = run.reads().map_err(|e| e.to_string())?;
-            for t in reads.iter_times(0..reads.len()) {
+            for t in reads.own().iter_times(0..reads.len()) {
                 t.map_err(|e| e.to_string())?;
             }
         }
@@ -156,7 +156,7 @@ impl UncheckedPage {
             for p in panels {
                 let Some(m) = p.widest() else { continue };
                 let listed = m.ordinals.start..m.ordinals.end.min(m.ordinals.start + CARD_ITEMS);
-                let items: Vec<_> = read.iter_times(listed).filter_map(Result::ok).collect();
+                let items: Vec<_> = read.own().iter_times(listed).filter_map(Result::ok).collect();
                 let mut held = Group::default();
                 LaneDecoder::new(&bytes, &read).group(&m.ordinals, &mut held);
                 let group = GroupCard::of(&held, p.view.clock());

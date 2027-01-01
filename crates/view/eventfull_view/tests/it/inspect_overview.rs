@@ -339,7 +339,7 @@ fn a_mean_length_is_read_in_steps() {
     let s = SampleStore::with_bursts(2).expect("a store");
     let t = Track::new(&s, "mic0.bursts", 1, 1);
     let run = s.store.read_run(t.facts.run).expect("a run");
-    let reads = run.chain_of(t.facts.id).event_reads(t.facts.id).expect("reads");
+    let reads = eventfull_store::JoinedReads::alone(&run, t.facts.id).expect("reads");
     let n = reads.len();
     let mut mean = MeanLength::default();
     // the same items thrice over: more than a step
@@ -352,7 +352,7 @@ fn a_mean_length_is_read_in_steps() {
         steps += 1;
     }
     assert!(steps > 1, "{n} items thrice in one step");
-    let ticks: i64 = reads.iter_times(0..n).map(|t| t.expect("a time")).map(|t| t.end - t.start).sum();
+    let ticks: i64 = reads.own().iter_times(0..n).map(|t| t.expect("a time")).map(|t| t.end - t.start).sum();
     let exact = ticks as f64 / n as f64 / 1e9;
     let got = mean.mean(t.clock()).expect("a mean").get();
     assert!((got - exact).abs() < 1e-12, "{got} is not {exact}");

@@ -25,6 +25,7 @@
 mod banks;
 mod drive;
 mod dropping;
+mod joined;
 mod keeps;
 mod marks;
 mod model;

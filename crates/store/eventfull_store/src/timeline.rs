@@ -251,7 +251,27 @@ pub(crate) struct RunAt {
     routes: Vec<(ClockKey, Arc<ClockMap>)>,
 }
 
+/// The ids the backfill runs of run `run`, of record `record`, have: the first its own, the next that one's.
+pub(crate) fn backfill_ids(run: RunId, mut record: RunRecordOwned) -> Vec<RunId> {
+    let mut ids = Vec::with_capacity(usize::from(NESTED_BACKFILL_DEPTH_MAX));
+    let mut parent = run;
+    for _ in 0..NESTED_BACKFILL_DEPTH_MAX {
+        record = backfill_run(&record, parent);
+        let Some(id) = crate::write::run_id(&record, run.nonce) else {
+            break;
+        };
+        ids.push(id);
+        parent = id;
+    }
+    ids
+}
+
 impl RunAt {
+    /// Where the run's items of the track are read from: its own, then its backfill runs' in order.
+    pub(crate) fn sources(&self) -> &[Source] {
+        &self.sources
+    }
+
     fn missing(run: RunId, why: Missing) -> Self {
         Self {
             run,
@@ -1215,19 +1235,9 @@ impl Timeline {
 
     /// [Self::add_backfills] from run `after` of `at`'s chain, of record `record`, on: those of its backfill runs this
     /// process doesn't write.
-    fn add_backfills_after(&self, at: &mut RunAt, track: TrackId, (after, mut record): (RunId, RunRecordOwned)) -> Result<(), StoreError> {
-        let mut ids = Vec::with_capacity(usize::from(NESTED_BACKFILL_DEPTH_MAX));
+    fn add_backfills_after(&self, at: &mut RunAt, track: TrackId, (after, record): (RunId, RunRecordOwned)) -> Result<(), StoreError> {
         let mut parent = after;
-        for _ in 0..NESTED_BACKFILL_DEPTH_MAX {
-            record = backfill_run(&record, parent);
-            let Some(id) = crate::write::run_id(&record, at.run.nonce) else {
-                break;
-            };
-            ids.push(id);
-            parent = id;
-        }
-        let mut parent = after;
-        for id in ids {
+        for id in backfill_ids(after, record) {
             if self.inner.live_of(id).is_some() {
                 break;
             }
@@ -1275,19 +1285,28 @@ impl Timeline {
     fn add_chain(at: &mut RunAt, id: RunId, track: TrackId, index: &Arc<RunIndex>) {
         // the stream file the run's description names for the track: gone, or there and not read
         let stream = eventfull_core::ChainRef::Stream(track);
+        // a backfill run that gives nothing leaves the run's own items
+        let is_backfill = id != at.run;
+        let nothing = |why| {
+            if is_backfill {
+                TrackState::Partial { backfill: id, why }
+            } else {
+                TrackState::Missing(why)
+            }
+        };
         if index.reader.missing.contains(&stream) {
-            at.state = TrackState::Missing(Missing::Gone);
+            at.state = nothing(Missing::Gone);
             return;
         }
         if index.reader.failed.iter().any(|(c, _)| *c == stream) {
-            at.state = TrackState::Missing(Missing::Unreadable);
+            at.state = nothing(Missing::Unreadable);
             return;
         }
         let chain = index.reader.chain_of(track);
         let Some(def) = chain.described().track_by_id(track) else {
             if chain.has_chunks(track) {
                 let Ok(order) = index.order(track) else {
-                    at.state = TrackState::Missing(Missing::Unreadable);
+                    at.state = nothing(Missing::Unreadable);
                     return;
                 };
                 at.sources.push(Source::Chain {
@@ -1334,12 +1353,12 @@ impl Timeline {
             Ok(Some(part)) => (None, Arc::from(part.suspect.as_slice()), Some(Arc::new(part))),
             Ok(None) => (chain.unsealed(track).map(|(first, o)| (first, Arc::new(o))), Arc::from([]), None),
             Err(_) => {
-                at.state = TrackState::Missing(Missing::Unreadable);
+                at.state = nothing(Missing::Unreadable);
                 return;
             }
         };
         let Ok(order) = index.order(track) else {
-            at.state = TrackState::Missing(Missing::Unreadable);
+            at.state = nothing(Missing::Unreadable);
             return;
         };
         at.sources.push(Source::Chain {

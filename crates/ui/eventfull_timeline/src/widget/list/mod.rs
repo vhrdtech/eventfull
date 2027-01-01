@@ -20,7 +20,8 @@ use egui::{Context, FontId};
 use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_store::LaneTrack;
 use eventfull_store::{
-    Apart, Came, Catalogue, FieldFacts, LayerPlace, Missed, ReadView, RunOpener, Store, Subscription, TrackFacts, TrackShape, Tracks,
+    Apart, Came, Catalogue, FieldFacts, LayerPlace, Missed, ReadView, RunOpener, Store, StoreError, Subscription, TrackFacts, TrackShape,
+    Tracks,
 };
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, Tick, TickSpan};
 use eventfull_view::decode::{Decoders, LayerDecoders};
@@ -131,7 +132,7 @@ pub(crate) struct Request {
     /// How many answers they had when the frame was built: one more lays the lanes out again (TL-375).
     pub answered: u64,
     /// The selected item: its packet row is outlined and its card laid out.
-    pub selected: Option<(LaneTrack, u64)>,
+    pub selected: Option<(LaneTrack, ItemRef)>,
     /// The step along the lane under the pointer, for where its jump buttons go (TL-27).
     pub jump: Option<JumpAsk>,
     /// The point of an event lane under the pointer where no item is, for the items on both sides of it (TL-325).
@@ -888,6 +889,67 @@ impl ListLayout {
         });
     }
 
+    /// What `f` makes of the layers `lane` is laid out from, as `r` asks for it; None where they do not read.
+    pub(crate) fn with_layers<R>(
+        &mut self,
+        store: &Store,
+        (r, tracks): (&Request, &Tracks),
+        lane: LaneTrack,
+        f: impl FnOnce(EventLayers<'_, '_>) -> Result<R, StoreError>,
+    ) -> Option<R> {
+        let facts = tracks.stored(lane).filter(|f| matches!(f.kind, TrackShape::Events { .. }))?;
+        let instead = r.instead.iter().find(|(t, _)| *t == lane).map(|(_, run)| *run);
+        let (reads, epoch) = (self.reads(), &mut self.epoch);
+        reads
+            .read(|| epoch.with_dependent_mut(|_, readers| readers.with_layers(store, (facts, lane.run.or(instead)), f)))
+            .ok()?
+            .ok()
+    }
+
+    /// The items at the ordinals `ordinals` of `lane` by the runs that hold them, in no order; none where they do not read.
+    pub(crate) fn named(
+        &mut self,
+        store: &Store,
+        (r, tracks): (&Request, &Tracks),
+        (lane, ordinals): (LaneTrack, &core::ops::Range<u64>),
+    ) -> Vec<ItemRef> {
+        let items = self.with_layers(store, (r, tracks), lane, |layers| layers.items(ordinals)).unwrap_or_default();
+        items.into_iter().map(|(run, ordinal)| ItemRef { run, track: lane.track, ordinal }).collect()
+    }
+
+    /// The item at the ordinal `o` of `lane` by the run that holds it; None where it does not read.
+    pub(crate) fn named_at(&mut self, store: &Store, by: (&Request, &Tracks), (lane, o): (LaneTrack, u64)) -> Option<ItemRef> {
+        let (run, ordinal) = self.with_layers(store, by, lane, |layers| layers.item(o))??;
+        Some(ItemRef { run, track: lane.track, ordinal })
+    }
+
+    /// The late item that the mark of one item with `ordinals` of `lane` shows ([EventLayers::unplaced]).
+    pub(crate) fn unplaced(
+        &mut self,
+        store: &Store,
+        (r, tracks): (&Request, &Tracks),
+        (lane, ordinals): (LaneTrack, &core::ops::Range<u64>),
+    ) -> Option<ItemRef> {
+        let (run, ordinal) = self.with_layers(store, (r, tracks), lane, |layers| layers.unplaced(ordinals))??;
+        Some(ItemRef { run, track: lane.track, ordinal })
+    }
+
+    /// The ordinal of `item` on `lane`; None where the lane does not show it.
+    pub(crate) fn ordinal_of(&mut self, store: &Store, by: (&Request, &Tracks), lane: LaneTrack, item: &ItemRef) -> Option<u64> {
+        if lane.track != item.track {
+            return None;
+        }
+        self.with_layers(store, by, lane, |layers| layers.ordinal_of(item.run, item.ordinal))?
+    }
+
+    /// The lane that shows `item` and its ordinal there.
+    pub(crate) fn lane_of(&mut self, store: &Store, (r, tracks): (&Request, &Tracks), item: &ItemRef) -> Option<(LaneTrack, u64)> {
+        tracks
+            .parts(item.track)
+            .map(TrackFacts::lane)
+            .find_map(|lane| Some((lane, self.ordinal_of(store, (r, tracks), lane, item)?)))
+    }
+
     /// Reads the items `ordinals` of `track` with their decoded lines as `r` decodes them,
     /// [TOOLTIP_ITEMS_MAX](eventfull_view::decode::TOOLTIP_ITEMS_MAX) at most from the first, values with `digits`; none
     /// when they do not read. Their times are on `clock`.
@@ -973,6 +1035,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     list.easing = false;
     list.jump = None;
     readers.pin(&r.edges, r.end, r.clock.key());
+    readers.look_at(r.clock.key(), r.window.visible(&r.clock).ok());
     readers.follow(r.lanes.iter().map(|a| (a.track, a.follow)));
     convert::convert(store, (readers, tracks), (r.convert.as_ref(), r.clock.key()), &mut list.converted);
     convert::item_spans(store, (readers, tracks), &r.spans, &mut list.spans);

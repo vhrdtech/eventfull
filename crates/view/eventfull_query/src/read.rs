@@ -4,15 +4,16 @@ use std::num::NonZeroUsize;
 use std::ops::{ControlFlow, Range};
 
 use eventfull_core::{RunId, TrackId};
-use eventfull_store::{ChainReader, ItemName, NumberBufs, PieceSources, StoreError, zero_of};
+use eventfull_store::{ChainReader, ItemName, JoinedReads, LateRead, NumberBufs, PieceSources, StoreError, zero_of};
 use eventfull_time::{Ratio64, Tick, TickSpan};
+use eventfull_view::LateLeft;
 use ww_tape::series::SeriesGrid;
 use ww_tape::{ElementDesc, ItemNum, ItemsOwned, TrackKindOwned};
 
 use crate::budget::Budget;
 use crate::error::QueryError;
 use crate::moments::real;
-use crate::source::{Chosen, View, holds};
+use crate::source::{Chosen, Project, View, holds};
 
 /// Items taken from a store at once.
 const BATCH: NonZeroUsize = NonZeroUsize::new(256).expect("256 is not zero");
@@ -77,10 +78,13 @@ pub(crate) fn events(view: &View<'_>, chosen: &Chosen, ticks: TickSpan, visit: &
             Ok(())
         }
         (View::Project(p), Some(run)) => {
-            let reader = p.store.read_run(run)?;
-            run_events(reader.chain_of(chosen.id), (run, chosen.id), (view.budget(), ticks), visit)
+            let joined = p.store.read_joined(run)?;
+            run_events(&joined.events(chosen.id)?, (view.budget(), ticks), visit)
         }
-        (View::Tape(t), _) => run_events(&t.chain, (t.run, chosen.id), (t.budget, ticks), visit),
+        (View::Tape(t), _) => {
+            let reads = JoinedReads::new(t.run, t.chain.event_reads(chosen.id)?, None);
+            run_events(&reads, (t.budget, ticks), visit)
+        }
     }
 }
 
@@ -100,15 +104,10 @@ pub(crate) fn events_within(view: &View<'_>, chosen: &Chosen, ticks: TickSpan, v
     Ok(cut)
 }
 
-fn run_events<P: PieceSources + Sync>(
-    chain: &ChainReader<P>,
-    (run, track): (RunId, TrackId),
-    (budget, ticks): (&Budget, TickSpan),
-    visit: &mut Visit<'_>,
-) -> Result<(), QueryError> {
-    let reads = chain.event_reads(track)?;
+/// Give `visit` the items of `reads` that start in `ticks`, late ones in their place with the run and the number they have.
+fn run_events(reads: &JoinedReads<'_>, (budget, ticks): (&Budget, TickSpan), visit: &mut Visit<'_>) -> Result<(), QueryError> {
     let from = reads.lower_bound(ticks.start().0)?;
-    for item in reads.iter_items(from..reads.end_ordinal()) {
+    for item in reads.iter_items(from..reads.end())? {
         let item = item?;
         if item.ordinal.is_multiple_of(BATCH.get() as u64) {
             budget.go_on()?;
@@ -116,9 +115,14 @@ fn run_events<P: PieceSources + Sync>(
         if item.start >= ticks.end().0 {
             break;
         }
+        let (run, number) = if reads.has_late() {
+            reads.item(item.ordinal)?.unwrap_or((reads.run(), item.ordinal))
+        } else {
+            (reads.run(), item.ordinal)
+        };
         let event = Event {
             run,
-            number: Some(item.ordinal),
+            number: Some(number),
             start: item.start,
             end: item.end,
             flags: item.flags,
@@ -421,20 +425,31 @@ fn items_extent(view: &View<'_>, chosen: &Chosen) -> Result<Option<(i64, i64)>, 
         (View::Project(p), None) => {
             return Ok(p.timeline.track(chosen.id)?.extent().map(|s| (s.start().0, s.end().0)));
         }
-        (View::Project(p), Some(run)) => p.holds(run, chosen.id),
+        (View::Project(p), Some(run)) => p.holds_joined(run, chosen.id),
         (View::Tape(t), _) => holds(&t.chain, chosen.id, &chosen.def),
     };
     Ok(held.and_then(|h| h.ticks).and_then(|(first, last)| Some((first, last.checked_add(1)?))))
 }
 
-/// What the answer lacks: items of a run named that is being written here.
+/// What the answer lacks: items of a run named that is being written here, and its late items that do not read.
 pub(crate) fn not_sealed(view: &View<'_>, chosen: &Chosen) -> Option<String> {
     let (View::Project(p), Some(run)) = (view, chosen.asked) else {
         return None;
     };
-    let live = p.snapshot.runs.get(&run)?.tracks.get(&chosen.id)?;
-    let sealed = p.store.read_run(run).ok()?.chain_of(chosen.id).event_reads(chosen.id).ok()?.len();
+    let late = || LateLeft::of(&*p.store.late(run, chosen.id, LateRead::Whole).ok()??);
+    let late = late().map(|left| left.to_string());
+    let open = open_items(p, run, chosen.id)
+        .map(|n| format!("The last {n} items of the run are not in the file yet and are left out; ask without the run to have them."));
+    match (open, late) {
+        (Some(open), Some(late)) => Some(format!("{open} Of its late items: {late}.")),
+        (open, late) => open.or_else(|| late.map(|l| format!("Of the late items of the run: {l}."))),
+    }
+}
+
+/// How many items of a run being written here are not in the file yet; None for none.
+fn open_items(p: &Project<'_>, run: RunId, track: TrackId) -> Option<u64> {
+    let live = p.snapshot.runs.get(&run)?.tracks.get(&track)?;
+    let sealed = p.store.read_run(run).ok()?.chain_of(track).event_reads(track).ok()?.len();
     let open = live.len().saturating_sub(sealed);
-    (open > 0)
-        .then(|| format!("The last {open} items of the run are not in the file yet and are left out; ask without the run to have them."))
+    (open > 0).then_some(open)
 }

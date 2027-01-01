@@ -468,6 +468,7 @@ pub fn no_data(ui: &mut Ui, theme: &Theme, card: &NoDataCard<'_>, (on, lane): (C
 fn lead(ui: &mut Ui, theme: &Theme, lead: Lead, lane: Color32) {
     let light = match lead {
         Lead::State(StateKind::Failed) => Some(HeadState::Failed),
+        Lead::State(StateKind::LateLeft) => Some(HeadState::LateLeft),
         Lead::State(StateKind::Computing) => Some(HeadState::Computing(None)),
         Lead::Computing { percent } => Some(HeadState::Computing(percent.map(|p| f32::from(p) / 100.0))),
         Lead::State(StateKind::Waiting) => Some(HeadState::Waiting),

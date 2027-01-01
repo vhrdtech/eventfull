@@ -494,8 +494,8 @@ fn damaged() -> (SampleStore, TrackId) {
     catalogue.refresh(&sample.store, &[]).expect("the catalogue");
     let run = catalogue.tracks().get(LaneTrack::of(track)).expect("the track").run;
     let held = sample.store.read_run(run).expect("the run");
-    let reads = held.chain_of(track).event_reads(track).expect("reads");
-    let bad = (0..80).filter(|i| reads.payload(*i).is_err()).count();
+    let reads = eventfull_store::JoinedReads::alone(&held, track).expect("reads");
+    let bad = (0..80).filter(|i| reads.own().payload(*i).is_err()).count();
     assert_eq!(bad, 8, "the items of one chunk");
     (sample, track)
 }

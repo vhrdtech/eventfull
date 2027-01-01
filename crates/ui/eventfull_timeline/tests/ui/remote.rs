@@ -11,12 +11,11 @@ use std::time::Duration;
 use egui::{pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use eventfull_core::RunId;
-use eventfull_core::TrackId;
+use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_remote_store::{Bell, FakeHome, LONG, RemoteStoreFiles};
 use eventfull_samples::store::SampleStore;
 use eventfull_store::files::MovedFiles;
-use eventfull_store::{Follow, HoleWhy, LaneTrack, Missed, Missing, Store, StoreFiles as _, StoreOptions};
+use eventfull_store::{Follow, HoleWhy, LaneTrack, LateRead, Missed, Missing, Store, StoreFiles as _, StoreOptions};
 use eventfull_time::{FloatSecs, Tick, Ticks};
 use eventfull_timeline::lane::LaneReader;
 use eventfull_timeline::small::{LaneSource, LaneState, SmallLane, SmallLaneAnswer, Span};
@@ -24,7 +23,7 @@ use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::{Motion, Theme};
 use eventfull_timeline::widget::TimelineOptions;
 use eventfull_view::Window;
-use eventfull_view::events::{EventLane, Glyph};
+use eventfull_view::events::{EventLane, Glyph, Mark};
 use eventfull_view::series::SeriesLane;
 
 use crate::small::Nobody;
@@ -1009,4 +1008,97 @@ fn a_zoom_drops_what_was_asked_to_refine() {
     b.home.open_gate();
     refined(&mut h);
     assert_eq!(events(&h, b.track).coarse, []);
+}
+
+/// Late items of [late_blocks] in each block of 2048.
+const LATE_A_BLOCK: i64 = 3;
+
+/// [BURSTY] items in steady blocks and [LATE_A_BLOCK] late ones in each.
+fn late_blocks() -> Both {
+    let step = BLOCK / 2048;
+    let steady = (0..BURSTY).map(|i| (Tick(i * step), 0));
+    let blocks = BURSTY / 2048;
+    let late = (0..blocks * LATE_A_BLOCK).map(|i| {
+        let (block, k) = (i / LATE_A_BLOCK, i % LATE_A_BLOCK);
+        (Tick(block * BLOCK + (k + 1) * (BLOCK / 4) + 7), 0)
+    });
+    let b = both_of(|near| near.noise_events("bus.frames", steady.chain(late), 5).expect("events"));
+    b.home.take_ranges(1024);
+    b
+}
+
+/// The run of `track` in `store` and the backfill run beside it.
+fn late_runs_of(store: &Store, track: TrackId) -> (RunId, RunId) {
+    let runs: Vec<RunId> = store.project().state().runs.keys().copied().collect();
+    let with_late = runs.iter().find_map(|run| {
+        let late = store.late(*run, track, LateRead::Whole).ok().flatten()?;
+        Some((*run, late.runs().next()?))
+    });
+    with_late.expect("a run with late items")
+}
+
+/// The items the marks of the lane hold.
+fn items_drawn(lane: &EventLane) -> u64 {
+    lane.marks.iter().take(lane.errors_from).map(|m| m.count).sum()
+}
+
+/// Late items of a project on another PC: the coarse blocks count them, and once the blocks are exact the lane is the one
+/// over the files of this PC. Hover and selection name each item by its own run in both.
+#[test]
+fn late_items_are_in_coarse_blocks_and_named_right() {
+    let b = late_blocks();
+    let (run, backfill) = late_runs_of(&b.near.store, b.track);
+    // nothing is made exact until the lanes stand still
+    let mut h = b.far_with(TimelineOptions { refine_bytes: 0, ..TimelineOptions::default() });
+    first_look(&b, &mut h, BURSTY_WINDOW);
+    refined(&mut h);
+    let near = b.near_events(BURSTY_WINDOW);
+    let coarse = events(&h, b.track);
+    assert!(!coarse.coarse.is_empty(), "coarse first");
+    assert_eq!(items_drawn(&coarse), items_drawn(&near), "the late items count");
+    let of_mark = click_in(&mut h, b.track, &coarse);
+    let late_picked = |items: &[ItemRef]| items.iter().filter(|i| i.run == backfill).count() as u64;
+    let picked = h.state().view.selection().items().to_vec();
+    assert!(picked.iter().all(|i| i.run == run || i.run == backfill));
+    assert_eq!(picked.len() as u64, of_mark, "each item of the mark");
+    assert!(late_picked(&picked) > 0, "its late ones among them");
+
+    let mut h = b.far();
+    first_look(&b, &mut h, BURSTY_WINDOW);
+    refined(&mut h);
+    let exact = events(&h, b.track);
+    assert_eq!(exact.coarse, []);
+    // the chunks of its last mark that lie past the view are not asked for
+    let here = |lane: &EventLane| lane.marks.iter().map(|m| Mark { unread: 0, ..m.clone() }).collect::<Vec<_>>();
+    assert_eq!(here(&exact), here(&near), "the lane of the files of this PC");
+
+    // a late item alone, a few items wide
+    let at = 100 * BLOCK + BLOCK / 4 + 7;
+    let want = ItemRef {
+        run: backfill,
+        track: b.track,
+        ordinal: (100 * LATE_A_BLOCK) as u64,
+    };
+    let step = BLOCK as f64 / 2048.0;
+    show(&mut h, ((at as f64 - 2.0 * step) / 1e9, 4.0 * step / 1e9));
+    refined(&mut h);
+    let lane = events(&h, b.track);
+    let m = lane.marks.iter().find(|m| m.start == Tick(at)).expect("the late mark").clone();
+    let rect = crate::selection::lane_rect(&h, b.track);
+    let p = pos2(rect.left() + f64::midpoint(m.along0, m.along1) as f32, rect.center().y);
+    h.hover_at(p);
+    refined(&mut h);
+    let (_, _, items) = h.state().timeline.as_ref().expect("a timeline").hovered().expect("hovered");
+    assert_eq!(items.iter().map(|i| i.start).collect::<Vec<_>>(), [at]);
+    crate::selection::click(&mut h, egui::Modifiers::NONE, p);
+    assert_eq!(h.state().view.selection().items(), [want]);
+}
+
+/// Clicks the middle of a mark in the middle of `lane`; the items it holds.
+fn click_in(h: &mut Harness<'_, State>, track: TrackId, lane: &EventLane) -> u64 {
+    let m = lane.marks.get(lane.errors_from / 2).expect("a mark").clone();
+    let rect = crate::selection::lane_rect(h, track);
+    let p = pos2(rect.left() + f64::midpoint(m.along0, m.along1) as f32, rect.center().y);
+    crate::selection::click(h, egui::Modifiers::NONE, p);
+    m.count
 }

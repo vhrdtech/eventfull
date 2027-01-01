@@ -58,6 +58,11 @@ const LIVE_ITEMS: usize = 72_000;
 const LIVE_ITEMS_A_FRAME: usize = 60;
 /// Frames of each part of the live case.
 const LIVE_FRAMES: usize = 300;
+/// Events tracks of the case of many being written, the items each holds before its first frame, and those it gets before
+/// each frame while it grows.
+const LIVE_TRACKS: usize = 60;
+const LIVE_TRACK_ITEMS: usize = 5000;
+const LIVE_TRACK_ITEMS_A_FRAME: usize = 4;
 /// Where the live case's pointer rests along the lane, of its width.
 const LIVE_POINTER: f32 = 0.4;
 /// How far the live case's moving pointer goes a frame, in points.
@@ -394,6 +399,9 @@ pub fn run(scratch: &Path, events: Option<usize>, series_span: Option<FloatSecs>
     if wanted("live") {
         all_within &= live_case(scratch)?;
     }
+    if wanted("live-many") {
+        all_within &= live_many_case(scratch)?;
+    }
     if wanted("singles") {
         all_within &= singles_case(scratch)?;
     }
@@ -580,6 +588,38 @@ fn live_case(scratch: &Path) -> Res<bool> {
             jumps.pending
         );
     }
+    Ok(within)
+}
+
+/// [LIVE_TRACKS] events tracks being written, a run each, all visible: still frames, a pan, and frames while every track grows.
+fn live_many_case(scratch: &Path) -> Res<bool> {
+    let s = SampleStore::new_in(scratch, 1)?;
+    let mut live = Vec::with_capacity(LIVE_TRACKS);
+    for k in 0..LIVE_TRACKS {
+        let mut track = s.live(&format!("live.frames.{k}"))?;
+        track.push_frames(LIVE_TRACK_ITEMS)?;
+        live.push(track);
+    }
+    let items = i64::try_from(LIVE_TRACK_ITEMS + LIVE_FRAMES * LIVE_TRACK_ITEMS_A_FRAME)?;
+    let span = TickSpan::new(Tick(0), Tick(LIVE_FRAME.0 * items)).ok_or("an empty run")?;
+    println!("== widget over {LIVE_TRACKS} events tracks being written, {LIVE_TRACK_ITEMS} items each");
+    let mut host = Host::new(&s.store, span, vec2(WIDTH_PX, 500.0 + 32.0 * LIVE_TRACKS as f32))?;
+    let built = host.first_build()?;
+    println!("first build: {built}; {} lanes on screen", host.timeline.lane_times().len());
+    let mut within = pan_line("pan", host.pan()?);
+    for (name, grows) in [("still", false), ("growing", true)] {
+        let (mut frame, mut layout) = (Vec::with_capacity(LIVE_FRAMES), Vec::with_capacity(LIVE_FRAMES));
+        for _ in 0..LIVE_FRAMES {
+            for track in live.iter_mut().filter(|_| grows) {
+                track.push_frames(LIVE_TRACK_ITEMS_A_FRAME)?;
+            }
+            frame.push(host.frame()?);
+            layout.push(host.layout());
+        }
+        within &= pan_line(name, (frame, layout));
+    }
+    let (p, q) = allocations(&mut host, 20)?;
+    println!("  a frame: panning {p}, still {q}");
     Ok(within)
 }
 

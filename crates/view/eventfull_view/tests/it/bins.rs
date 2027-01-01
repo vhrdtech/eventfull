@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use eventfull_datagen::Rng;
 use eventfull_samples::{EventsRun, Item, LiveEvents};
-use eventfull_store::EventReads;
+use eventfull_store::JoinedReads;
 use eventfull_time::{ClockKey, Tick};
 use eventfull_view::Texts;
 use eventfull_view::events::{self, Bin, BinCache, CountScale, EventLane, EventLaneInput, GroupGlyph, level_shift};
@@ -81,7 +81,7 @@ fn run(items: &Items) -> EventsRun {
 }
 
 /// The bins `cache` gives of `reads` at `shift` over `[lo, hi)`.
-fn cached(cache: &mut BinCache, reads: &EventReads<'_>, shift: u32, lo: i64, hi: i64) -> Vec<Bin> {
+fn cached(cache: &mut BinCache, reads: &JoinedReads<'_>, shift: u32, lo: i64, hi: i64) -> Vec<Bin> {
     let mut out = Vec::new();
     cache.bins(reads, ClockKey(7), shift, lo..hi, &mut out).expect("bins");
     said(&out)

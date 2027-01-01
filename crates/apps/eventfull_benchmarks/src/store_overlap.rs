@@ -20,7 +20,7 @@ use ww_version::{FullVersionOwned, VersionOwned};
 use crate::data;
 
 /// Items of the run's own, one every 100 ticks.
-const ON_TIME: i64 = 1_000_000;
+pub(crate) const ON_TIME: i64 = 1_000_000;
 /// Ticks a small-range read covers.
 const SMALL_RANGE: i64 = 10_000;
 
@@ -63,7 +63,7 @@ pub(crate) fn track() -> TrackDefOwned {
     }
 }
 
-fn open(root: &std::path::Path, read_alloc_bytes_max: usize) -> Result<Store, Box<dyn std::error::Error>> {
+pub(crate) fn open(root: &std::path::Path, read_alloc_bytes_max: usize) -> Result<Store, Box<dyn std::error::Error>> {
     Ok(Store::open(
         &crate::run_file::project_path(root),
         StoreOptions { read_alloc_bytes_max, ..StoreOptions::deterministic() },
@@ -71,7 +71,7 @@ fn open(root: &std::path::Path, read_alloc_bytes_max: usize) -> Result<Store, Bo
 }
 
 /// Write the run with `late` late items into `root`, finished and current; returns its id.
-fn write(root: &std::path::Path, late: usize) -> Result<eventfull_core::RunId, Box<dyn std::error::Error>> {
+pub(crate) fn write(root: &std::path::Path, late: usize) -> Result<eventfull_core::RunId, Box<dyn std::error::Error>> {
     let store = open(root, eventfull_store::READ_ALLOC_BYTES_MAX_DEFAULT)?;
     let mut o = RunOptions::deterministic();
     o.chunk_items = 4096;

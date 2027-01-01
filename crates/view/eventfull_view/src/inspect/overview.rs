@@ -831,7 +831,7 @@ impl MeanLength {
         while let Some((reads, own)) = layers.get(self.at.0) {
             let from = self.at.1.max(own.start);
             let to = own.end.min(from.saturating_add(left));
-            for t in reads.iter_times(from..to) {
+            for t in reads.iter_times(from..to)? {
                 let (_, Some(t)) = t? else { continue };
                 self.ticks += (i128::from(t.end) - i128::from(t.start)) as f64;
                 self.items += 1;

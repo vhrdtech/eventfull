@@ -15,8 +15,10 @@ use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::events;
 use eventfull_timeline::surface::{Body, Layer, Surface};
 use eventfull_timeline::theme::Theme;
-use eventfull_view::events::{CategoryBits, CountScale, EventLane, EventLaneInput, FlagMasks, FlagTable, Glyph, GroupGlyph, GroupShape};
-use eventfull_view::filter::{ItemMatchesBuilder, ItemPart, LaneFilter, LaneParts, Numbering, Shading};
+use eventfull_view::events::{
+    CategoryBits, CountScale, EventLane, EventLaneInput, EventLayers, FlagMasks, FlagTable, Glyph, GroupGlyph, GroupShape,
+};
+use eventfull_view::filter::{FilteredItems, ItemMatchesBuilder, ItemPart, LaneFilter, LaneParts, LateVerdicts, Numbering, Shading};
 use eventfull_view::series::{Channels, SeriesLane, SeriesLaneInput, SeriesTrack};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
@@ -104,6 +106,7 @@ impl HalfPass {
         let part = ItemPart {
             run,
             own: 0..items,
+            late: None,
             lane: 0,
             numbering: Numbering::Kept,
             is_live: false,
@@ -123,7 +126,13 @@ impl HalfPass {
 
     /// As [Self::shade], into `out`, its room kept: what a frame with a new layout pays.
     pub(crate) fn shade_into(&self, lane: &EventLane, out: &mut Shading) {
-        out.events((&self.parts, &self.filter), lane, None);
+        let by = FilteredItems {
+            layers: EventLayers::Many(&[]),
+            parts: &self.parts,
+            filter: &self.filter,
+            late: &LateVerdicts::default(),
+        };
+        out.events(by, lane, None);
     }
 }
 

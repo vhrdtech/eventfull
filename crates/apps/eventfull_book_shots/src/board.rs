@@ -212,7 +212,10 @@ fn paint_events(
     body: Rect,
 ) -> Result<(), BoardError> {
     let track = if lane == Lane::Mode { hour.mode } else { hour.can0 };
-    let reads = hour.reader.event_reads(track).map_err(|e| BoardError::Lane(format!("{e:?}")))?;
+    let own = hour.reader.event_reads(track).map_err(|e| BoardError::Lane(format!("{e:?}")))?;
+    // the tape is read by itself: nothing names an item by its run
+    let run = eventfull_core::RunId { record: [0; 16], nonce: 0 };
+    let reads = eventfull_store::JoinedReads::new(run, own, None);
     let labels = |payload: &[u8]| {
         if lane == Lane::Mode {
             mode_labels(payload)
@@ -222,7 +225,7 @@ fn paint_events(
     };
     let look = |ordinal: u64, _flags: u32, out: &mut eventfull_view::Texts| {
         // an item whose payload does not read has no label
-        for l in reads.payload(ordinal).ok().flatten().map_or_else(Vec::new, |b| labels(&b)) {
+        for l in reads.own().payload(ordinal).ok().flatten().map_or_else(Vec::new, |b| labels(&b)) {
             out.list_str(&l);
         }
     };

@@ -3,8 +3,8 @@
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
-use eventfull_samples::frames;
-use eventfull_spread::{Error, Job, Lanes, Report, State, Target, What};
+use eventfull_samples::frames::{self, Frame};
+use eventfull_spread::{Detail, Error, Job, Lanes, Report, State, Target, What};
 use eventfull_store::CloseAs;
 use ww_self::signature::no_resolve;
 use ww_tape::Element;
@@ -185,4 +185,61 @@ fn a_track_not_counted_as_asked_fails_the_job() {
         "{:?}",
         report.state
     );
+}
+
+/// Every fifth of `frames` last, past the reorder window.
+fn some_late(frames: &[Frame]) -> (Vec<Frame>, Vec<Frame>) {
+    let part = |late: bool| frames.iter().enumerate().filter(|(k, _)| (k % 5 == 2) == late).map(|(_, f)| f.clone()).collect();
+    (part(false), part(true))
+}
+
+/// Late items count as the others do, those of a closed run and those that come while the count follows, and the quiet
+/// between items is that between all of them in the end.
+#[test]
+fn late_items_count_with_the_others() {
+    for is_live in [false, true] {
+        let store = Arc::new(memory());
+        let (mut w, mut e, input) = frames::begin(&store).expect("begun");
+        let (own, late) = some_late(&input.frames);
+        frames::push(&mut e, &own).expect("pushed");
+        e.seal().expect("sealed");
+        let (woken, reports) = channel();
+        let start = || {
+            let target = Target { run: input.id, track: input.track, what: fields() };
+            Job::start(Arc::clone(&store), target, no_resolve, wake(woken.clone())).expect("started")
+        };
+        let job = is_live.then(&start);
+        let mut finish = || {
+            frames::push(&mut e, &late).expect("pushed");
+            e.seal().expect("sealed");
+        };
+        if let Some(job) = &job {
+            until(job, &reports, |r| matches!(r.state, State::Following) && r.progress.passed == own.len() as u64);
+            finish();
+            until(job, &reports, |r| {
+                matches!(r.state, State::Following) && r.progress.passed == input.frames.len() as u64
+            });
+        } else {
+            finish();
+        }
+        drop(e);
+        assert!(w.close(CloseAs::Closed).expect("closed").backfill.is_some());
+        let job = job.unwrap_or_else(&start);
+        let done = until(&job, &reports, |r| matches!(r.state, State::Done));
+        assert_eq!((done.progress.passed, done.progress.held), (input.frames.len() as u64, input.frames.len() as u64));
+        let (levels, ids, unread) = naive(&input.frames);
+        assert_counts(&done.spreads[0], &levels);
+        assert_counts(&done.spreads[1], &ids);
+        assert_eq!(done.spreads[0].unread(), unread);
+        let Some(Detail::Items(items)) = &done.detail else {
+            panic!("an events track")
+        };
+        let frames = &input.frames;
+        let quiet = frames.windows(2).enumerate().map(|(i, pair)| {
+            let last = frames[..=i].iter().map(|f| f.1).max().expect("some");
+            (pair[1].0 - last).max(0) as f64
+        });
+        assert_counts(items.quiet(), &quiet.collect::<Vec<_>>());
+        assert_eq!(items.unread(), 0);
+    }
 }

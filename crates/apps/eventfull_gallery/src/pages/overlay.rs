@@ -12,7 +12,7 @@ use eventfull_datagen::series::FRAME4_SPAN;
 use eventfull_samples::EventsRun;
 use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, frame2_zooms};
 use eventfull_samples::series::{SeriesRun, frame4_phase_run};
-use eventfull_store::EventReads;
+use eventfull_store::JoinedReads;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::{cut, events, overlay, series};
 use eventfull_view::events::{CategoryBits, CountScale, EventLaneInput, FlagMasks, FlagTable, GroupGlyph};
@@ -178,7 +178,7 @@ struct Panel {
     caption: String,
     data: Data,
     view: Result<ViewState, WindowError>,
-    reads: Option<EventReads<'static>>,
+    reads: Option<JoinedReads<'static>>,
     /// The last frame's overlay or why there was none; none when not laid out.
     overlay: Option<Result<LaneOverlay, String>>,
 }
@@ -491,7 +491,7 @@ fn events_lane(
     ui: &Ui,
     g: &Globals,
     band: &Band,
-    reads: &EventReads<'_>,
+    reads: &JoinedReads<'_>,
     (vo, across_px): (eventfull_view::Orientation, f64),
     settings: OverlaySettings,
 ) -> Result<LaneOverlay, String> {
@@ -516,15 +516,15 @@ fn events_lane(
         explain: settings.on,
         rows: None,
     };
-    let (before, t0) = (reads.counters(), Instant::now());
+    let (before, t0) = (reads.own().counters(), Instant::now());
     let lane = eventfull_view::events::layout(reads, &input).map_err(|e| e.to_string())?;
     let cost = LaneCost {
         layout_time: Some(since(t0)),
-        reads: Some(reads.counters().since(&before)),
+        reads: Some(reads.own().counters().since(&before)),
         stamp: None,
     };
     cut::show(ui, &g.paint_lane(painter, band.body, vo, Body::Events(&lane)));
-    Ok(eventfull_view::overlay::events(reads, &lane, (&band.axis, &band.clock), settings, cost))
+    Ok(eventfull_view::overlay::events(reads.own(), &lane, (&band.axis, &band.clock), settings, cost))
 }
 
 /// The series lane of `track` over `band`, painted, and its overlay.

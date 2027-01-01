@@ -1,11 +1,12 @@
 //! A track counted a piece at a time: [Counter].
 
 use std::ops::Range;
+use std::sync::Arc;
 
-use eventfull_core::TrackId;
+use eventfull_core::{RunId, TrackId};
 use eventfull_field::FieldError;
 use eventfull_follow::InputError;
-use eventfull_store::{ChainReader, PieceSources, StoreError};
+use eventfull_store::{ChainReader, Late, PieceSources, StoreError};
 use exact_units::{Magnitude, Ratio64};
 use ww_tape::TrackKindOwned;
 
@@ -153,6 +154,10 @@ pub struct Counter {
     spreads: Vec<Spread>,
     progress: Progress,
     dropped: u64,
+    /// The run's own items passed
+    own: u64,
+    /// Late items counted
+    late: u64,
 }
 
 /// What a piece's read works on: the items passed, and the spreads.
@@ -234,6 +239,8 @@ impl Counter {
             spreads: vec![Spread::default(); spreads],
             progress: Progress::default(),
             dropped: 0,
+            own: 0,
+            late: 0,
         })
     }
 
@@ -246,15 +253,52 @@ impl Counter {
     pub fn read_piece<P: PieceSources + Sync>(&mut self, reader: &ChainReader<P>, open: Open) -> Result<Progress, Error> {
         let mut tally = Tally {
             spreads: &mut self.spreads,
-            at: &mut self.progress.passed,
+            at: &mut self.own,
             dropped: &mut self.dropped,
         };
-        self.progress.held = match &mut self.kind {
+        let held = match &mut self.kind {
             Kind::Fields(f) => f.read_piece(reader, open, &mut tally)?,
             Kind::Samples(s) => s.read_piece(reader, &mut tally)?,
             Kind::Cells(c) => c.read_piece(reader, &mut tally)?,
         };
+        self.progress = Progress { passed: self.own + self.late, held: held + self.late };
         Ok(self.progress)
+    }
+
+    /// Count the next piece of the late items of run `run`, those its backfill runs hold; whether that is all there is
+    /// now. Call it once [Self::read_piece] is through, with `late` as [Store::late](eventfull_store::Store::late) gives
+    /// it, read whole.
+    ///
+    /// Late items that do not read, or are too many to sort, are counted as [Spread::unread]. Once the run is closed the
+    /// quiet between its items is that between all of them. A series and a grid have no late items.
+    ///
+    /// # Errors
+    ///
+    /// The store's.
+    pub fn read_late<P: PieceSources + Sync>(
+        &mut self,
+        (reader, run): (&ChainReader<P>, RunId),
+        late: Option<&Arc<Late>>,
+        open: Open,
+    ) -> Result<bool, Error> {
+        let Kind::Fields(fields) = &mut self.kind else {
+            return Ok(true);
+        };
+        let mut tally = Tally {
+            spreads: &mut self.spreads,
+            at: &mut self.own,
+            dropped: &mut self.dropped,
+        };
+        let piece = fields.read_late((reader, run), late, open, &mut tally)?;
+        self.late += piece.counted;
+        self.progress.passed += piece.counted;
+        self.progress.held = self.progress.passed + piece.left;
+        Ok(piece.is_whole)
+    }
+
+    /// Whether it counts an events track, which alone has late items.
+    pub(crate) fn is_of_items(&self) -> bool {
+        matches!(self.kind, Kind::Fields(_))
     }
 
     /// What is counted so far beside the spreads.

@@ -18,6 +18,8 @@ pub const CORNER_LIGHT_PX: f32 = 6.0;
 pub enum HeadState {
     /// The job that writes the track failed.
     Failed,
+    /// Late items of the track are not among those shown.
+    LateLeft,
     /// The track is being computed: the share done, none when not known.
     Computing(Option<f32>),
     /// A layer's data is missing.
@@ -40,6 +42,7 @@ impl HeadState {
     pub fn of(status: &LaneStatus, missing: bool) -> Option<Self> {
         let own = status.top().and_then(|s| match s {
             LaneState::Failed { .. } => Some(Self::Failed),
+            LaneState::LateLeft(_) => Some(Self::LateLeft),
             #[expect(clippy::cast_possible_truncation, reason = "a share from 0 to 1")]
             LaneState::Computing { progress } => Some(Self::Computing(progress.as_ref().map(|p| Progress::fraction(p) as f32))),
             LaneState::Waiting { .. } => Some(Self::Waiting),
@@ -61,6 +64,7 @@ impl HeadState {
             Self::Failed => Some("failed".to_owned()),
             Self::Computing(Some(p)) => Some(format!("computing {} %", percent(p))),
             Self::Computing(None) => Some("computing".to_owned()),
+            Self::LateLeft => Some("late items left out".to_owned()),
             Self::Missing | Self::Live => None,
             Self::Waiting => Some("waiting".to_owned()),
             Self::Stale => Some("stale".to_owned()),
@@ -85,6 +89,7 @@ impl HeadState {
             Self::Computing(Some(p)) => Some(format!("{} %", percent(p))),
             Self::Computing(None) => None,
             Self::Missing => Some("missing".to_owned()),
+            Self::LateLeft => Some("late left out".to_owned()),
             s => s.words(),
         }
     }
@@ -101,13 +106,14 @@ impl HeadState {
     pub fn rank(self) -> u8 {
         match self {
             Self::Failed => 0,
-            Self::Computing(_) => 1,
-            Self::Missing => 2,
-            Self::Waiting => 3,
-            Self::Live => 4,
-            Self::Stale => 5,
-            Self::Unsaved => 6,
-            Self::NoData => 7,
+            Self::LateLeft => 1,
+            Self::Computing(_) => 2,
+            Self::Missing => 3,
+            Self::Waiting => 4,
+            Self::Live => 5,
+            Self::Stale => 6,
+            Self::Unsaved => 7,
+            Self::NoData => 8,
         }
     }
 
@@ -116,7 +122,7 @@ impl HeadState {
             Self::Failed | Self::Missing => Status::Crit,
             Self::Computing(_) => Status::Info,
             Self::Live => Status::Good,
-            Self::Waiting | Self::Stale | Self::Unsaved => Status::Warn,
+            Self::LateLeft | Self::Waiting | Self::Stale | Self::Unsaved => Status::Warn,
             Self::NoData => Status::Off,
         }
     }

@@ -512,3 +512,23 @@ fn the_start_of_a_track_being_recorded_is_its_first_item() {
     let starts: Vec<_> = rows(&after, "items").iter().map(|r| r["at"]["start"].as_i64()).collect();
     assert_eq!(starts, [Some(3 * S), Some(5 * S)], "a second after the first item");
 }
+
+/// A run named answers with its late items in their place, each under the run and the number it has, as the track does.
+#[test]
+fn a_run_named_gives_its_late_items() {
+    let store = SampleStore::short(1).expect("the sample is written");
+    let mut live = store.live_put("bus.live", 0).expect("a live run");
+    live.push(150).expect("pushed");
+    live.push_at(Tick(S / 1000 / 2)).expect("a late one");
+    live.close().expect("closed");
+    let source = Source::of(Arc::clone(&store.store));
+    let all = ask(&source, r#"{"question": "items", "track": "bus.live", "limit": 3}"#);
+    let run = rows(&all, "items")[0]["run"].as_str().expect("the run of the first item").to_owned();
+    let of_run = ask(&source, &format!(r#"{{"question": "items", "track": "bus.live", "run": "{run}", "limit": 3}}"#));
+    let items = rows(&of_run, "items");
+    assert_eq!(items, rows(&all, "items"), "as the track without a run");
+    let named: Vec<_> = items.iter().map(|i| (i["run"] == run.as_str(), i["number"].as_u64())).collect();
+    assert_eq!(named, [(true, Some(0)), (false, Some(0)), (true, Some(1))], "the late one between the first two");
+    let stats = ask(&source, &format!(r#"{{"question": "stats", "track": "bus.live", "run": "{run}"}}"#));
+    assert_eq!(stats["count"], 151, "{stats}");
+}

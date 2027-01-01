@@ -61,8 +61,8 @@ pub(crate) fn disabled(h: &mut Harness<'_, State>, at: Pos2, what: &str, why: &s
 /// The item starts of `track` in the sample's run.
 pub(crate) fn starts(s: &SampleStore, track: TrackId) -> Vec<i64> {
     let run = s.store.read_run(s.run).expect("the run reads");
-    let reads = run.chain_of(track).event_reads(track).expect("event reads");
-    reads.iter_times(0..reads.end_ordinal()).map(|t| t.expect("an item reads").start).collect()
+    let reads = eventfull_store::JoinedReads::alone(&run, track).expect("event reads");
+    reads.own().iter_times(0..reads.end()).map(|t| t.expect("an item reads").start).collect()
 }
 
 /// The harness over a sample store, the window `span_s` from `start_s`, tooltips at once.

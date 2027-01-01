@@ -3,7 +3,9 @@
 use std::ops::Range;
 
 use eventfull_core::{RunId, TrackId, TrackKindOwned};
-use eventfull_store::{Covered, DamagedChunk, Hole, HoleWhy, LayerPlace, Ordinals, Store, StoreError, StretchKind, TimelineTrack};
+use eventfull_store::{
+    Covered, DamagedChunk, Hole, HoleWhy, LateRead, LayerPlace, Ordinals, Store, StoreError, StretchKind, TimelineTrack,
+};
 use eventfull_time::{Tick, TickSpan};
 
 /// The most damaged chunks looked at of a layer, the first ones.
@@ -37,15 +39,24 @@ fn shown(chunk: DamagedChunk, place: Option<&LayerPlace>, (run, covered): (RunId
 }
 
 /// The first damaged chunks of `track` in `run`, on the run's clock: one more than [DAMAGE_MAX] where there are more.
-fn found(store: &Store, (run, track): (RunId, TrackId)) -> Result<Vec<DamagedChunk>, StoreError> {
-    let described = store.described(run)?;
-    let run = store.read_run(run)?;
+fn found(store: &Store, (id, track): (RunId, TrackId)) -> Result<Vec<DamagedChunk>, StoreError> {
+    let described = store.described(id)?;
+    let run = store.read_run(id)?;
     let chain = run.chain_of(track);
     let Some(def) = described.track_by_id(track) else {
         return Ok(Vec::new());
     };
     match &def.kind {
-        TrackKindOwned::Events(_) => chain.event_reads(track)?.found_damaged(0..u64::MAX, DAMAGE_MAX + 1),
+        TrackKindOwned::Events(_) => {
+            let mut found = chain.event_reads(track)?.found_damaged(0..u64::MAX, DAMAGE_MAX + 1)?;
+            // late items that do not read are missing from the same layer
+            if let Some(late) = store.late(id, track, LateRead::Whole)? {
+                found.extend(late.damaged().iter().map(|(_, d)| *d));
+                found.sort_by_key(|d| d.first_tick);
+                found.truncate(DAMAGE_MAX + 1);
+            }
+            Ok(found)
+        }
         TrackKindOwned::Series(g) if g.axes.is_empty() => {
             let (timeline, _) = chain.series_timeline(track)?;
             let end = timeline.stretches().last().map_or(0, |s| s.end_item.get());

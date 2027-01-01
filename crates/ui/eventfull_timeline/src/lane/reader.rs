@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use egui::Context;
-use eventfull_core::RunId;
+use eventfull_core::{ItemRef, RunId};
 use eventfull_store::{
     Came, Catalogue, Change, LaneTrack, Missed, SplitTrack, Store, StoreError, Subscription, TrackFacts, TrackShape, Tracks,
 };
@@ -123,7 +123,7 @@ struct Seen {
     moved_px: f64,
     /// The tick under the pointer, where it is on this lane.
     pointed: Option<Tick>,
-    selected: Option<(LaneTrack, u64)>,
+    selected: Option<(LaneTrack, ItemRef)>,
     cursor: Option<Tick>,
     /// How far the track's run shows, on the track's clock.
     edge: Option<Tick>,
@@ -344,7 +344,7 @@ pub(crate) fn is_range_waiting(body: &LaneBody) -> bool {
 /// Whether the track of `facts` may hold more than the edge let `readers` show. A series does not say.
 fn is_behind_edge(readers: &Readers<'_>, facts: &TrackFacts) -> bool {
     let newest = readers.layers(facts.lane()).and_then(<[_]>::last);
-    facts.live && newest.is_none_or(|l| l.own.end < l.reads().run_reads().end_ordinal())
+    facts.live && newest.is_none_or(|l| l.own.end < l.reads().run_reads().end())
 }
 
 /// Whether a value of the type `node` holds something at `path`, a number or not.
@@ -803,6 +803,8 @@ impl LaneReader {
                     f.set(filter);
                     if is_anew || !is_same {
                         f.renew(store, readers, lane);
+                    } else {
+                        f.go_on();
                     }
                     f
                 }
@@ -816,9 +818,22 @@ impl LaneReader {
             map: routes.get(tracks.clock_graph(), facts.run, facts.clock, clock.key()).ok().flatten(),
             rows: bins.get(&track).map(|b| &b.rows),
         };
-        let mut shading = core::mem::take(&mut filtered.body);
-        filtered.shade(body, on, &mut shading);
-        filtered.body = shading;
+        let shading = core::mem::take(&mut filtered.body);
+        let read = |f: &Filtered, layers: EventLayers<'_, '_>| {
+            let mut out = shading;
+            f.shade(body, layers, on, &mut out);
+            out
+        };
+        filtered.body = if filtered.is_of_items() {
+            let shaded = reads.read(|| {
+                epoch.with_dependent_mut(|_, readers| readers.with_layers(store, (facts, track.run), |layers| read(filtered, layers)))
+            });
+            // a lane that does not read is drawn as one without a filter
+            shaded.unwrap_or_default()
+        } else {
+            read(filtered, EventLayers::Many(&[]))
+        };
+        self.pending |= filtered.is_looking();
     }
 
     /// The stretches of lane `lane` on `axis` whose runs are not open yet: they are opened before the others.
@@ -1384,7 +1399,7 @@ mod tests {
     fn first_item(reader: &LaneReader, source: &LaneSource) -> Option<u64> {
         reader
             .epoch
-            .with_dependent(|_, readers| readers.layers(source.track)?.first()?.reads().run_reads().first_ordinal())
+            .with_dependent(|_, readers| readers.layers(source.track)?.first()?.reads().run_reads().first())
     }
 
     #[test]

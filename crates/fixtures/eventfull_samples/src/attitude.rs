@@ -3,10 +3,12 @@
 //!
 //! All tell the same turn at a tick: [turn_at].
 
+use std::ops::Range;
+
 use eventfull_core::{ClockSpan, RunId, TickSpan, TrackId};
 use eventfull_datagen::attitude::{self, Attitude, tumble, tumble_angles};
 use eventfull_store::describe::track_def_id;
-use eventfull_store::{Aborted, CloseAs, RunOptions, SeriesChain, Store};
+use eventfull_store::{Aborted, CloseAs, EventsOptions, RunOptions, SeriesChain, Store};
 use eventfull_time::{Clock, ClockMap, Tick};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::SerializeShrinkWrapOwned;
@@ -113,6 +115,18 @@ pub fn write_attitude(store: &Store) -> Result<AttitudeTracks, SampleError> {
     write_attitude_on(store, &ns_clock()?, None)
 }
 
+/// The items [write_attitude_late] writes after all others.
+pub const LATE_ITEMS: Range<u16> = 4..8;
+
+/// [write_attitude] with [LATE_ITEMS] of the struct past the reorder window: they lie in the run's backfill run.
+///
+/// # Errors
+///
+/// The store refused the run.
+pub fn write_attitude_late(store: &Store) -> Result<AttitudeTracks, SampleError> {
+    write(store, &ns_clock()?, None, LATE_ITEMS)
+}
+
 /// Writes a closed run of the tumble to `store` as [write_attitude] does, on `clock` from its tick 0, with `map`, the
 /// clock's place on [HOST](crate::HOST), where it has one.
 ///
@@ -120,6 +134,10 @@ pub fn write_attitude(store: &Store) -> Result<AttitudeTracks, SampleError> {
 ///
 /// The store refused the run, or an item starts between two ticks of `clock`.
 pub fn write_attitude_on(store: &Store, clock: &Clock, map: Option<&ClockMap>) -> Result<AttitudeTracks, SampleError> {
+    write(store, clock, map, 0..0)
+}
+
+fn write(store: &Store, clock: &Clock, map: Option<&ClockMap>, late: Range<u16>) -> Result<AttitudeTracks, SampleError> {
     let key = clock.key();
     let (n, d) = clock.ticks_per_second().ok_or(SampleError::Empty)?.parts();
     let per_second = d.checked_mul(u64::from(RATE_HZ)).ok_or(SampleError::Empty)?;
@@ -154,8 +172,11 @@ pub fn write_attitude_on(store: &Store, clock: &Clock, map: Option<&ClockMap>) -
         *id = series(k as u32 + 3, label, 1, &angles(k))?;
     }
     let def = items_def(clock);
-    let mut track = run.add_events_track(&def)?;
-    for item in items()? {
+    // an item is final as it comes, so one that starts before it is late
+    let window = (!late.is_empty()).then_some(0);
+    let mut track = run.add_events_track_with(&def, EventsOptions { window, ..EventsOptions::default() })?;
+    let (late, own): (Vec<_>, Vec<_>) = (0u16..).zip(items()?).partition(|(seq, _)| late.contains(seq));
+    for (_, item) in own.into_iter().chain(late) {
         track.push(at(item.start)?, at(item.end)?, item.flags, &item.payload)?;
     }
     drop(track);

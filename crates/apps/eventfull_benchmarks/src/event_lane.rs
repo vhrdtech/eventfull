@@ -155,7 +155,7 @@ pub fn run(events: Option<usize>) -> Res<()> {
         let mut cold_allocs = Vec::with_capacity(COLD_FRAMES);
         for _ in 0..COLD_FRAMES {
             let reader = run.reopen()?;
-            let fresh = reader.event_reads(run.track())?;
+            let fresh = eventfull_store::JoinedReads::new(run.run(), reader.event_reads(run.track())?, None);
             // the decoder reads through the new reader too, as a frame after opening the run does
             let look = |o: u64, _: u32, out: &mut eventfull_view::Texts| {
                 // an item whose payload does not read has no label

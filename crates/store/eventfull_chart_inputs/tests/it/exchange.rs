@@ -50,7 +50,7 @@ fn negotiation() -> Vec<Item> {
 }
 
 fn read(made: &Made, sources: &[Source], span: Option<TickSpan>, max: usize) -> Result<Exchange, Error> {
-    read_exchange(made.reader().chain_of(made.tracks[0]), sources, (span, max), &no_resolve)
+    read_exchange(&made.joined(), sources, (span, max), &no_resolve)
 }
 
 #[test]

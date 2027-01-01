@@ -160,7 +160,7 @@ fn first_numbers(sample: &SampleStore, track: TrackId, decoder: &TrackDecoder) -
 fn read(sample: &SampleStore, track: TrackId, quantity: Quantity, decoder: TrackDecoder) -> Result<TrackValues, String> {
     let run: RunId = sample.run;
     let held = sample.store.read_run(run).map_err(|e| e.to_string())?;
-    let reads = held.events.event_reads(track).map_err(|e| e.to_string())?;
+    let reads = eventfull_store::JoinedReads::alone(&held, track).map_err(|e| e.to_string())?;
     let clock = eventfull_samples::ns_clock().map_err(|e| e.to_string())?;
     let mut v = TrackValues::new((run, track), quantity, decoder, &clock);
     while !v.catch_up(&reads, u64::MAX).map_err(|e| e.to_string())? {}

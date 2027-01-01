@@ -116,8 +116,8 @@ mod tests {
         assert_eq!(track, track_b, "one track in both runs");
         assert_eq!((in_a.kind(), in_b.kind()), (DecoderKind::Registered, DecoderKind::Registered));
 
-        let reads_a = run_a.chain_of(track).event_reads(track).expect("a's marks");
-        let reads_b = run_b.chain_of(track).event_reads(track).expect("b's marks");
+        let reads_a = eventfull_store::JoinedReads::alone(&run_a, track).expect("a's marks");
+        let reads_b = eventfull_store::JoinedReads::alone(&run_b, track).expect("b's marks");
         let [[a1, a2], [b1, b2]] = NAMES;
         assert_eq!(labels(&LaneDecoder::new(&in_a, &reads_a), 0..3), [a1, a2, a1]);
         assert_eq!(labels(&LaneDecoder::new(&in_b, &reads_b), 0..3), [b1, b2, b1]);

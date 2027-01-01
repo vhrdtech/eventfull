@@ -29,11 +29,14 @@
 //!   longer do, the lane draws the run as not judged and says so ([MatchCount::Items]): the host judges it again. A result
 //!   without them is refused ([FilterRefused::NeedsStarts]). A put at the tick of an item judged replaces nothing: it is
 //!   an item after it, not judged yet, and moves the later ones.
+//! - An item that came late (TL-388) lies in a backfill run: that run's result names it, by the number it has there.
 //! - Clips and other items a person edits belong to no run and take no filter ([FilterRefused::NotFilterable]).
 //!
 //! A filter is not saved in the [Layout](crate::Layout): the app keeps its text and judges again.
 
+mod items;
 mod lane;
+mod late;
 mod next;
 mod shading;
 
@@ -45,7 +48,9 @@ pub use eventfull_matches::{
     BLOCKS_MAX, ItemMatches, ItemMatchesBuilder, JudgeError, Matches, PIECE_ITEMS_MAX, SPANS_MAX, SpanMatches, SpanMatchesBuilder, Tally,
     Verdict,
 };
+pub use items::FilteredItems;
 pub use lane::{FilterState, ItemPart, LaneParts, MATCH_MIN_PX, MatchCount, Numbering, Shade, TimePart};
+pub use late::{LATE_ITEMS_A_FRAME, LatePart, LateVerdicts};
 pub use next::{MatchEnds, NextMatch, NoMatch, Unjudged, item_matches, stretch_matches};
 pub use shading::{ROW_MATCHES_MAX, Shading};
 

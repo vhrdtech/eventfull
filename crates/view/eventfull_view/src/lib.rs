@@ -99,6 +99,7 @@ pub mod lane_card;
 mod lane_map;
 mod lane_motion;
 pub mod lanes;
+mod late;
 mod layout;
 pub mod lineage;
 pub mod no_data;
@@ -159,6 +160,7 @@ pub use input::{
 pub use intent::{EditIntent, EntryStamp, IntentError, ItemChange, ItemVersion, typed};
 pub use lane_map::LaneMap;
 pub use lane_motion::LaneMotion;
+pub use late::LateLeft;
 pub use layout::{
     ClockMatch, ClockRef, ClockRefOwned, DEPTH_DEFAULT, FOLDED_PX_DEFAULT, FOLDED_PX_LIMITS, GroupDef, GroupDefOwned, GroupKey,
     GroupKeyOwned, LaneDef, LanePlace, LanePlaceOwned, LayerRef, Layout, LayoutOwned, Layouts, LayoutsOwned, NEST_DEFAULT, OverlayDef,

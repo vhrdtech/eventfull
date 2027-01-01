@@ -22,7 +22,7 @@ const HIGH_PX: f32 = 76.0;
 const GROUP_INDENT_PX: f32 = 10.0;
 
 /// Every state a light shows, and none.
-const STATES: [Option<HeadState>; 10] = [
+const STATES: [Option<HeadState>; 11] = [
     None,
     Some(HeadState::Failed),
     Some(HeadState::Computing(Some(0.4))),
@@ -33,6 +33,7 @@ const STATES: [Option<HeadState>; 10] = [
     Some(HeadState::Stale),
     Some(HeadState::Unsaved),
     Some(HeadState::NoData),
+    Some(HeadState::LateLeft),
 ];
 
 /// Where a head's fixed parts went, from its corner.

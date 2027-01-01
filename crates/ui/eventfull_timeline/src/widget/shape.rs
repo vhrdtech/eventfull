@@ -16,7 +16,7 @@
 
 use egui::{Button, Popup, Pos2, Rect, SetOpenCommand, Shape as EguiShape, Stroke, Ui};
 use eventfull_core::{ItemRef, TrackId};
-use eventfull_store::Tracks;
+use eventfull_store::{TrackFacts, Tracks};
 use eventfull_time::{FloatSecs, TickSpan};
 use eventfull_view::arrange::{Arrangement, Slot, readout};
 use eventfull_view::shape::{Across, SelectTool, Shape, ShapePiece, meets_rect};
@@ -208,13 +208,13 @@ impl Timeline {
 
     /// The items whose marks `shape` covers on its event lanes, at most [SELECTION_ITEMS_MAX]: a mark that would pass
     /// it is left out.
-    fn covered(&self, shape: &Shape, view: &ViewState, (a, axis): (&Arrangement, &TimeAxis)) -> Vec<ItemRef> {
+    fn covered(&mut self, shape: &Shape, view: &ViewState, (a, axis): (&Arrangement, &TimeAxis)) -> Vec<ItemRef> {
         let mut items: Vec<ItemRef> = Vec::new();
         for p in shape.pieces() {
             let Some(LaneBody::Events(lane)) = self.shown.track_body(p.track) else {
                 continue;
             };
-            let (Some(run), Some(thick)) = (self.shown.tracks.parts(p.track).next().map(|f| f.run), thick_of(a, p.track)) else {
+            let (Some(on), Some(thick)) = (self.shown.tracks.parts(p.track).next().map(TrackFacts::lane), thick_of(a, p.track)) else {
                 continue;
             };
             let Some(points) = lane_points(p, view, axis, |y0, y1, y| (y0 + y * (y1 - y0)) * f64::from(thick)) else {
@@ -229,7 +229,8 @@ impl Timeline {
                 if items.len().saturating_add(n) > SELECTION_ITEMS_MAX {
                     continue;
                 }
-                items.extend(m.ordinals.clone().map(|ordinal| ItemRef { run, track: p.track, ordinal }));
+                let by = (&self.request, &*self.shown.tracks);
+                items.extend(self.list_layout.named(&self.store, by, (on, &m.ordinals)));
             }
         }
         items.sort_unstable();

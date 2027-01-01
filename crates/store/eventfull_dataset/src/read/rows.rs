@@ -1,4 +1,6 @@
 //! A table kept in a project.
+//!
+//! Its ticks count rows, which a writer gives in order, so no cell comes late: a column is read from its run alone.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;

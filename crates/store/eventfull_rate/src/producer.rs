@@ -3,8 +3,8 @@
 
 use eventfull_core::{ClockSpan, RunId, TrackId};
 use eventfull_field::{Field, FieldError, FilterOwned};
-use eventfull_follow::{Cause, EventsInput, EventsProducer, InputError, Progress};
-use eventfull_store::{ChainReader, CloseAs, PieceSources, RunClosed, RunOptions, SeriesChain, SeriesWriter, Store, StoreWriter};
+use eventfull_follow::{Cause, EventsInput, EventsProducer, InputError, InputReads, LateInput, Progress};
+use eventfull_store::{ChainReader, CloseAs, PieceSources, RunClosed, RunOptions, SeriesChain, SeriesWriter, Store, StoreWriter, describe};
 use eventfull_time::{Clock, Tick};
 use exact_units::Ratio64;
 use ww_self::signature::Resolve;
@@ -31,7 +31,7 @@ const SAME_SAMPLES_MAX: usize = 4096;
 /// waits on it. A window is written once an item starts at or after its end; [Self::finish] writes the rest, through
 /// the span's last window or the last item's. Any events track is an input: bursts, decoded frames, edges, log lines.
 pub struct Producer {
-    input: TrackId,
+    late: LateInput,
     counter: Counter,
     field: Option<(Field, FilterOwned)>,
     /// The input's next item to read
@@ -123,7 +123,7 @@ impl EventsProducer for Producer {
         // the first window's start is learnt with it
         let series = run.add_series_track(&def, Tick(0), None, SeriesChain::Shared)?;
         Ok(Self {
-            input,
+            late: LateInput::begin(store, (input_run, input)),
             counter: Counter::new(windows, settings.span),
             field,
             next: 0,
@@ -157,13 +157,16 @@ impl EventsProducer for Producer {
         self.written
     }
 
+    fn late_left(&self) -> u64 {
+        self.late.left()
+    }
+
     /// Writes every window they close.
     fn catch_up_by<P: PieceSources + Sync>(&mut self, reader: &ChainReader<P>, items_max: u64) -> Result<Progress, Error> {
-        let sealed = reader.sealed_end(self.input)?.items;
-        let reads = reader.event_reads(self.input)?;
+        let InputReads { reads, end, sealed } = self.late.reads(&self.run, reader)?;
         // items a run kept in memory dropped are gone: on from the first held
-        self.next = self.next.max(reads.first_ordinal().unwrap_or(self.next));
-        let end = sealed.min(self.next.saturating_add(items_max));
+        self.next = self.next.max(reads.first().unwrap_or(self.next));
+        let end = end.min(self.next.saturating_add(items_max));
         while self.next < end {
             let batch = self.next..end.min(self.next.saturating_add(READ_ITEMS));
             match &self.field {
@@ -184,7 +187,7 @@ impl EventsProducer for Producer {
                     }
                 }
                 Some((field, filter)) => {
-                    for item in reads.iter_items(batch.clone()) {
+                    for item in reads.iter_items(batch.clone())? {
                         let item = item?;
                         let passes = filter.passes_reading(field.read(&item.payload));
                         self.unread += u64::from(passes.is_none());
@@ -197,6 +200,7 @@ impl EventsProducer for Producer {
             self.next = batch.end;
             self.write()?;
         }
+        self.late.count(&self.run)?;
         Ok(Progress { sealed, read: self.next })
     }
 
@@ -211,6 +215,8 @@ impl EventsProducer for Producer {
         self.write()?;
         self.series.seal()?;
         drop(self.series);
+        self.late.count(&self.run)?;
+        self.late.note_left(&self.run, describe::track_def_id(&self.def))?;
         Ok(self.run.close(CloseAs::Closed)?)
     }
 }

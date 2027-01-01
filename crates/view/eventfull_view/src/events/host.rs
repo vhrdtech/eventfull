@@ -22,9 +22,9 @@
 
 use core::ops::Range;
 
-use eventfull_core::{Ends, EventsDef, ProducerOwned, RunRecordOwned, TrackId};
+use eventfull_core::{Ends, EventsDef, ProducerOwned, RunId, RunRecordOwned, TrackId};
 use eventfull_store::describe::track_def_id;
-use eventfull_store::{CloseAs, HeldRun, MEMORY_BYTES_MIN, MemoryBound, RunOptions, Store, StoreError, StoreOptions};
+use eventfull_store::{CloseAs, HeldRun, JoinedReads, MEMORY_BYTES_MIN, MemoryBound, RunOptions, Store, StoreError, StoreOptions};
 use eventfull_time::{Clock, Tick};
 use ww_tape::{TrackDefOwned, TrackKindOwned};
 use ww_version::{FullVersionOwned, VersionOwned};
@@ -122,9 +122,17 @@ pub struct HostEvents {
 
 /// The store the items are written to, and the run that holds them.
 struct Held {
+    id: RunId,
     run: HeldRun,
     tracks: Vec<Option<TrackId>>,
     _store: Store,
+}
+
+impl Held {
+    /// The items of `track`: written in order, so none came late.
+    fn reads(&self, track: TrackId) -> Result<JoinedReads<'_>, StoreError> {
+        Ok(JoinedReads::new(self.id, self.run.events.event_reads(track)?, None))
+    }
 }
 
 impl HostEvents {
@@ -226,7 +234,7 @@ impl HostEvents {
             return Ok(());
         };
         let Some(&Some(track)) = held.tracks.first() else { return Ok(()) };
-        let reads = held.run.events.event_reads(track)?;
+        let reads = held.reads(track)?;
         if *rows_kind == HostRows::Packed && rows.wanted() {
             rows.walk(EventLayers::One(&reads), None)?;
         }
@@ -270,7 +278,7 @@ impl HostEvents {
             };
             let (Some(held), Some(bins)) = (held, bins) else { continue };
             let Some(&Some(track)) = held.tracks.get(k) else { continue };
-            let reads = held.run.events.event_reads(track)?;
+            let reads = held.reads(track)?;
             let look = looks(&self.ids, base, input.look);
             let event_input = event_input(input, &self.clock, (grid.row_px, &look), None);
             super::layout_into(&reads, &event_input, Some(bins), &mut self.row_lane)?;
@@ -443,7 +451,7 @@ fn write(clock: &Clock, tracks: &[&[HostItem]]) -> Result<Held, StoreError> {
     }
     let id = w.close(CloseAs::Closed)?.id;
     let run = store.read_run(id)?;
-    Ok(Held { run, tracks: ids, _store: store })
+    Ok(Held { id, run, tracks: ids, _store: store })
 }
 
 /// The run's record: the host's items, written by eventfull itself.

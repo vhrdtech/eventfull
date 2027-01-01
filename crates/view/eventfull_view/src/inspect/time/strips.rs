@@ -126,10 +126,9 @@ fn ended(
     Ok(TickSpan::new(span.start(), end.max(span.start())).unwrap_or(span))
 }
 
-/// The latest end of the items `run` holds of an events track, an instant's its start; None where it does not read.
+/// The latest end of the items `run` holds of an events track, late ones with them, an instant's its start; None where it does not read.
 fn latest_end(store: &Store, (run, track): (RunId, TrackId)) -> Option<Tick> {
-    let run = store.read_run(run).ok()?;
-    run.chain_of(track).event_reads(track).ok()?.latest_end().map(Tick)
+    store.read_joined(run).ok()?.events(track).ok()?.latest_end().map(Tick)
 }
 
 /// The layers of `track`, of `kind`, whose ticks count `clock`.

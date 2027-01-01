@@ -2,12 +2,12 @@
 
 use eventfull_core::TrackId;
 use eventfull_follow::EventsInput;
-use eventfull_store::{ChainReader, PieceSources};
+use eventfull_store::{JoinedRun, PieceSources};
 use eventfull_time::{Clock, Tick, TickSpan};
 use ww_self::signature::Resolve;
 
 use crate::pairs::{Pairs, Told};
-use crate::take::{ItemAt, Place, Seconds, Step, each, next};
+use crate::take::{ItemAt, Place, Seconds, Step};
 use crate::words::{Fault, FaultAt, Names, Open, PARTNERS_MAX, Party, When, WhenAt, Words, WordsAt};
 use crate::{Digits, Error};
 
@@ -85,7 +85,8 @@ pub struct Exchange {
     pub messages: Vec<Message>,
     /// Items of the span past the most asked for, not read.
     pub left: u64,
-    /// Items left out: they did not decode, named no partner or no name, or were sent to their own sender.
+    /// Items left out: they did not decode, named no partner or no name, were sent to their own sender, or are late ones that do not read, are still
+    /// on their way or are too many to sort.
     pub unread: u64,
 }
 
@@ -243,8 +244,8 @@ impl ExchangeRead {
     ///
     /// For no source or too many, a track that is no events track, a field its items lack, sources on two clocks, or
     /// more than [PARTNERS_MAX] partners.
-    pub fn new<P: PieceSources>(
-        reader: &ChainReader<P>,
+    pub fn new(
+        run: &JoinedRun,
         sources: &[Source],
         (span, max): (Option<TickSpan>, usize),
         resolve: Resolve<'_, '_>,
@@ -256,13 +257,14 @@ impl ExchangeRead {
             return Err(Error::Sources(sources.len()));
         }
         for source in sources {
+            let reader = run.run().chain_of(source.track);
             let input = EventsInput::of(reader, source.track).map_err(|e| Error::Input(source.track, e))?;
             if clock.get_or_insert_with(|| input.clock.clone()).key() != input.clock.key() {
                 return Err(Error::OtherClock(source.track));
             }
             let reads = Reads::of(source, &Open { reader, def: &input.def, resolve })?;
             reads.place_named(&mut named)?;
-            opened.push(Reader { track: source.track, reads, place: Place::default() });
+            opened.push(Reader { track: source.track, reads, place: Place::new(run, source.track) });
         }
         Ok(Self {
             sources: opened,
@@ -275,29 +277,25 @@ impl ExchangeRead {
         })
     }
 
-    /// Reads the next `items` items of each source that `reader`, a new one of the same run, has sealed.
+    /// Reads the next `items` items of each source that `run`, the same run opened anew, has sealed, the late ones after
+    /// its own.
     ///
     /// # Errors
     ///
     /// The store's.
-    pub fn step<P: PieceSources + Sync>(&mut self, reader: &ChainReader<P>, items: usize) -> Result<Step, Error> {
+    pub fn step(&mut self, run: &JoinedRun, items: usize) -> Result<Step, Error> {
         let mut done = Step::default();
         for source in &mut self.sources {
             let track = source.track;
-            let input = EventsInput::of(reader, track).map_err(|e| Error::Input(track, e))?;
-            let taken = next(reader, &input, (self.span, self.max), (&mut source.place, items))?;
-            each(reader, &input, &taken, |item| {
-                match source.reads.read(&item.payload) {
-                    Some(said) => self.rows.push(Row {
-                        ticks: [item.start, item.end],
-                        item: ItemAt { track, ordinal: item.ordinal },
-                        said,
-                    }),
+            let input = EventsInput::of(run.run().chain_of(track), track).map_err(|e| Error::Input(track, e))?;
+            let Reader { reads, place, .. } = source;
+            let step = place.step((run, &input), (self.span, self.max), items, |at, item| {
+                match reads.read(&item.payload) {
+                    Some(said) => self.rows.push(Row { ticks: [item.start, item.end], item: at, said }),
                     None => self.unread += 1,
                 }
                 Ok(())
             })?;
-            let step = taken.step();
             done.read += step.read;
             done.ahead += step.ahead;
         }
@@ -310,11 +308,13 @@ impl ExchangeRead {
     ///
     /// For a clock without a rate, or more than [PARTNERS_MAX] partners.
     pub fn exchange(&self) -> Result<Exchange, Error> {
-        let mut rows: Vec<&Row> = self.rows.iter().collect();
-        let place = |row: &Row| self.sources.iter().position(|source| source.track == row.item.track);
+        let of = |row: &Row| self.sources.iter().enumerate().find(|(_, source)| source.track == row.item.track);
+        let is_within = |row: &&Row| of(row).is_none_or(|(_, source)| !source.place.is_past(row.ticks[0], row.item));
+        let mut rows: Vec<&Row> = self.rows.iter().filter(is_within).collect();
         // of messages that start together the earlier source's comes first
-        rows.sort_by_key(|row| (row.ticks[0], place(row), row.item.ordinal));
-        let left = self.sources.iter().map(|source| source.place.left).sum::<u64>() + rows.len().saturating_sub(self.max) as u64;
+        rows.sort_by_key(|row| (row.ticks[0], of(row).map(|(at, source)| (at, source.place.order(row.ticks[0], row.item)))));
+        let past = (self.rows.len() - rows.len() + rows.len().saturating_sub(self.max)) as u64;
+        let left = self.sources.iter().map(|source| source.place.left()).sum::<u64>() + past;
         rows.truncate(self.max);
         let origin = self.span.map(|s| s.start().0).or(rows.first().map(|row| row.ticks[0])).unwrap_or(0);
         let mut messages = Vec::with_capacity(rows.len());
@@ -331,7 +331,7 @@ impl ExchangeRead {
             partners: partners.list().to_vec(),
             messages,
             left,
-            unread: self.unread,
+            unread: self.unread + self.sources.iter().map(|source| source.place.unread()).sum::<u64>(),
         })
     }
 }
@@ -347,14 +347,14 @@ impl ExchangeRead {
 ///
 /// For no source or too many, a track that is no events track, a field its items lack, sources on two clocks, more than
 /// [PARTNERS_MAX] partners, or the store's.
-pub fn read_exchange<P: PieceSources + Sync>(
-    reader: &ChainReader<P>,
+pub fn read_exchange(
+    run: &JoinedRun,
     sources: &[Source],
     (span, max): (Option<TickSpan>, usize),
     resolve: Resolve<'_, '_>,
 ) -> Result<Exchange, Error> {
-    let mut read = ExchangeRead::new(reader, sources, (span, max), resolve)?;
-    read.step(reader, MESSAGES_MAX)?;
+    let mut read = ExchangeRead::new(run, sources, (span, max), resolve)?;
+    while read.step(run, MESSAGES_MAX)?.goes_on() {}
     read.exchange()
 }
 

@@ -9,6 +9,7 @@ use eventfull_store::LayerPlace;
 use eventfull_time::{Clock, Rounding, Tick, TickSpan};
 use exact_units::Ratio64;
 
+use super::late::{LatePart, LateVerdicts};
 use super::{FilterRefused, ItemMatches, LaneFilter, Matches, SpanMatches, Tally, Verdict};
 use crate::axis::TimeAxis;
 use crate::lane_map::{LaneMap, Place};
@@ -32,6 +33,8 @@ pub struct ItemPart {
     pub run: RunId,
     /// Its items the lane shows, in the run's numbering.
     pub own: Range<u64>,
+    /// Those among them that came late, which its backfill runs hold (TL-388); None without any.
+    pub late: Option<LatePart>,
     /// The lane's number of the first of them.
     pub lane: u64,
     /// Whether its items have the numbers the result names.
@@ -135,17 +138,23 @@ pub struct Shade {
 pub const MATCH_MIN_PX: f64 = 3.0;
 
 impl ItemPart {
-    /// Its items among the lane's `ordinals`, in the run's numbering.
-    fn of_lane(&self, ordinals: &Range<u64>) -> Range<u64> {
+    /// Its items among the lane's `ordinals`, in the run's numbering: those of a part without late ones.
+    pub(super) fn of_lane(&self, ordinals: &Range<u64>) -> Range<u64> {
         let to_run = |o: u64| self.own.start.saturating_add(o.saturating_sub(self.lane)).min(self.own.end);
         to_run(ordinals.start)..to_run(ordinals.end)
     }
 
-    fn end(&self) -> u64 {
-        self.lane + (self.own.end - self.own.start)
+    /// The items the lane shows of it, late ones too.
+    pub(super) fn len(&self) -> u64 {
+        self.late.as_ref().map_or(self.own.end - self.own.start, |l| l.places.end - l.places.start)
     }
 
-    fn matches<'f>(&self, filter: &'f LaneFilter) -> Option<&'f ItemMatches> {
+    pub(super) fn end(&self) -> u64 {
+        self.lane + self.len()
+    }
+
+    /// What `filter` says of its own items.
+    pub(super) fn matches<'f>(&self, filter: &'f LaneFilter) -> Option<&'f ItemMatches> {
         match (filter.run(self.run)?, self.numbering) {
             (Matches::Items(m), Numbering::Kept) => Some(m),
             (Matches::Items(m), Numbering::Moved) => m.settled(),
@@ -207,10 +216,10 @@ impl LaneParts {
         }
     }
 
-    /// What the lane says of `filter`: its count, or why it does not take it.
+    /// What the lane says of `filter`: its count, or why it does not take it; `late` holds what it says of the late items.
     ///
     /// The cost goes by the runs, and for stretches by the leaves of them: for a new snapshot or layout, not a frame.
-    pub fn state(&self, filter: &LaneFilter) -> FilterState {
+    pub fn state(&self, filter: &LaneFilter, late: &LateVerdicts) -> FilterState {
         if let Err(why) = self.takes(filter) {
             return FilterState::Refused(why);
         }
@@ -220,6 +229,10 @@ impl LaneParts {
                 for p in parts {
                     shown += p.own.end - p.own.start;
                     tally.add(p.matches(filter).map_or_else(Tally::default, |m| m.count(&p.own)));
+                    if let Some(l) = &p.late {
+                        shown += l.len();
+                        tally.add(late.count(p.run, l, &l.ranks));
+                    }
                 }
                 let is_final = tally.judged == shown && !parts.iter().any(|p| p.is_live);
                 let is_renumbered = parts.iter().any(|p| p.numbering == Numbering::Moved && p.matches(filter).is_none());
@@ -242,31 +255,6 @@ impl LaneParts {
         })
     }
 
-    /// What `filter` says of the lane's items `ordinals`, in the lane's numbering.
-    pub fn verdict(&self, filter: &LaneFilter, ordinals: &Range<u64>) -> Verdict {
-        let Self::Items(parts) = self else { return Verdict::NotJudged };
-        let first = parts.partition_point(|p| p.end() <= ordinals.start);
-        let mut all = Verdict::NoMatch;
-        for p in parts.iter().skip(first).take_while(|p| p.lane < ordinals.end) {
-            all = all.and(p.matches(filter).map_or(Verdict::NotJudged, |m| m.verdict(&p.of_lane(ordinals))));
-            if all == Verdict::Match {
-                break;
-            }
-        }
-        all
-    }
-
-    /// How many of the lane's items `ordinals` are not judged yet; none for a lane of another form.
-    pub fn not_judged(&self, filter: &LaneFilter, ordinals: &Range<u64>) -> u64 {
-        let Self::Items(parts) = self else { return 0 };
-        let first = parts.partition_point(|p| p.end() <= ordinals.start);
-        let left = |p: &ItemPart| {
-            let own = p.of_lane(ordinals);
-            own.end - own.start - p.matches(filter).map_or(0, |m| m.count(&own).judged)
-        };
-        parts.iter().skip(first).take_while(|p| p.lane < ordinals.end).map(left).sum()
-    }
-
     /// Whether all the lane shows between `from` and `to`, ticks of the track's clock, is judged; true for a lane of another
     /// form.
     pub fn is_time_judged(&self, filter: &LaneFilter, from: Tick, to: Tick) -> bool {
@@ -278,33 +266,6 @@ impl LaneParts {
                 return true;
             };
             p.matches(filter).is_some_and(|m| m.not_judged_from(Tick(a), span).is_none())
-        })
-    }
-
-    /// The run of the lane's item `ordinal` and its number there, as an [ItemRef](eventfull_core::ItemRef) names it.
-    pub fn item(&self, ordinal: u64) -> Option<(RunId, u64)> {
-        let Self::Items(parts) = self else { return None };
-        let p = parts.get(parts.partition_point(|p| p.end() <= ordinal)).filter(|p| p.lane <= ordinal)?;
-        Some((p.run, p.own.start + (ordinal - p.lane)))
-    }
-
-    /// The lane's first item at or after `from` that matches, in the lane's numbering.
-    pub fn match_from(&self, filter: &LaneFilter, from: u64) -> Option<u64> {
-        let Self::Items(parts) = self else { return None };
-        let first = parts.partition_point(|p| p.end() <= from);
-        parts.iter().skip(first).find_map(|p| {
-            let o = p.matches(filter)?.match_from(p.of_lane(&(from.max(p.lane)..p.end())).start)?;
-            (o < p.own.end).then(|| p.lane + (o - p.own.start))
-        })
-    }
-
-    /// The lane's last item before `to` that matches, in the lane's numbering.
-    pub fn match_before(&self, filter: &LaneFilter, to: u64) -> Option<u64> {
-        let Self::Items(parts) = self else { return None };
-        let past = parts.partition_point(|p| p.lane < to);
-        parts.iter().take(past).rev().find_map(|p| {
-            let o = p.matches(filter)?.match_before(p.of_lane(&(p.lane..to.min(p.end()))).end)?;
-            (o >= p.own.start).then(|| p.lane + (o - p.own.start))
         })
     }
 

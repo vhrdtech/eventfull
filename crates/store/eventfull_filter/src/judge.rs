@@ -59,7 +59,8 @@ pub const STEP_ITEMS_MAX: u64 = 1 << 16;
 /// - What came later than the reorder window went to the run's backfill run. That is another run with numbers of its own:
 ///   this does not judge it, a second judge does, by the run's id. It is the
 ///   [backfill](eventfull_store::RunSnapshot::backfill) of the run in [Store::snapshot] while written, and that of
-///   [Store::read_relations] once closed. A lane that does not show the backfill run draws and counts none of its items.
+///   [Store::read_relations] once closed. A lane takes both results and counts them together; without the second its late
+///   items show as not judged.
 pub struct Judge {
     run: RunId,
     track: TrackId,

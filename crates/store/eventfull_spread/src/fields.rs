@@ -1,25 +1,61 @@
 //! The fields of an events track's items, counted.
 
 use std::ops::Range;
+use std::sync::Arc;
 
-use eventfull_core::TrackId;
+use eventfull_core::{RunId, TrackId};
 use eventfull_field::{Field, Reading};
-use eventfull_follow::EventsInput;
-use eventfull_store::{ChainReader, EventReads, PieceSources, StoreError};
+use eventfull_follow::{EventsInput, LateInput};
+use eventfull_store::{ChainReader, EventReads, JoinedReads, Late, PieceSources, StoreError};
 
+use crate::columns::Stat;
 use crate::counter::{Error, Open, SPREADS_MAX, Tally};
-use crate::detail::Items;
+use crate::detail::{Items, Quiet};
+use crate::spread::Spread;
 
 /// Items of one piece at most.
 const ITEMS_MAX: u64 = 1 << 14;
 /// Bytes of payloads after which a piece ends.
 const BYTES_MAX: usize = 4 << 20;
 
+/// Items whose times one piece looks at again at most.
+const QUIET_MAX: u64 = 1 << 18;
+
+/// What a piece of late items did.
+pub(crate) struct LatePiece {
+    pub counted: u64,
+    pub left: u64,
+    /// Whether nothing is left to do with what is there now
+    pub is_whole: bool,
+}
+
+/// Counts each of `fields` of an item's `payload`.
+fn count_fields(fields: &[Field], payload: &[u8], spreads: &mut [Spread], columns: &mut [Stat]) {
+    for ((field, spread), column) in fields.iter().zip(spreads).zip(columns) {
+        match field.read(payload) {
+            Reading::Number(x) => {
+                spread.add(x);
+                if x.is_finite() {
+                    column.add(x, 1);
+                }
+            }
+            Reading::Absent => spread.add_absent(1),
+            Reading::Unread => spread.add_unread(1),
+        }
+    }
+}
+
 /// An events track's fields being counted.
 pub(crate) struct Fields {
     track: TrackId,
     fields: Vec<Field>,
     items: Items,
+    /// The late items; None before the first look at them
+    late: Option<LateInput>,
+    /// Late items said as not read
+    late_lost: u64,
+    has_late: bool,
+    quiet: Quiet,
 }
 
 impl core::fmt::Debug for Fields {
@@ -47,6 +83,10 @@ impl Fields {
         Ok(Self {
             track,
             items: Items::new(paths.len()),
+            late: None,
+            late_lost: 0,
+            has_late: false,
+            quiet: Quiet::default(),
             fields: paths.into_iter().map(field).collect::<Result<_, _>>()?,
         })
     }
@@ -91,6 +131,45 @@ impl Fields {
         Ok(held)
     }
 
+    /// Count some of the late items of `run` that `late` gives, once its own that `reader` holds are counted: how many it
+    /// counted and how many are left. With `open` closed the quiet between all items is counted anew after them.
+    pub fn read_late<P: PieceSources + Sync>(
+        &mut self,
+        (reader, run): (&ChainReader<P>, RunId),
+        late: Option<&Arc<Late>>,
+        open: Open,
+        tally: &mut Tally<'_>,
+    ) -> Result<LatePiece, Error> {
+        let own = || Ok::<_, StoreError>(JoinedReads::new(run, reader.event_reads(self.track)?, None));
+        let input = self.late.get_or_insert_with(|| LateInput::after((run, self.track)));
+        let (fields, items) = (&self.fields, &mut self.items);
+        let mut counted = 0;
+        let left = input.take::<Error>(late.cloned(), own()?, ITEMS_MAX, |_, item| {
+            counted += 1;
+            count_fields(fields, &item.payload, tally.spreads, items.add_late(item.start, item.end));
+            Ok(())
+        })?;
+        self.has_late |= counted > 0;
+        // bytes of a closed run still on their way are said as not read: nothing tells when they are here
+        let on_way = late.map_or(0, |l| l.unread());
+        let is_read = left == 0 || (counted == 0 && left <= on_way);
+        let lost = input.left() + if is_read && open == Open::Count { on_way } else { 0 };
+        tally.unread(lost.saturating_sub(self.late_lost));
+        self.items.lose(lost.saturating_sub(self.late_lost));
+        self.late_lost = self.late_lost.max(lost);
+        if !is_read || open == Open::Leave || !self.has_late {
+            return Ok(LatePiece { counted, left, is_whole: is_read });
+        }
+        let reads = JoinedReads::new(run, reader.event_reads(self.track)?, late.cloned());
+        let quiet = self.quiet.read_piece(&reads, QUIET_MAX)?;
+        let is_whole = quiet.is_some();
+        if let Some(quiet) = quiet {
+            self.items.quiet = quiet;
+            self.has_late = false;
+        }
+        Ok(LatePiece { counted, left, is_whole })
+    }
+
     /// Pass the next `items` items as not read.
     fn pass_unread(&mut self, items: u64, tally: &mut Tally<'_>) {
         if items > 0 {
@@ -116,18 +195,7 @@ impl Fields {
             // items no chunk holds any more
             self.pass_unread(item.ordinal.saturating_sub(*tally.at), tally);
             let columns = self.items.add(item.start, item.end);
-            for ((field, spread), column) in self.fields.iter().zip(&mut *tally.spreads).zip(columns) {
-                match field.read(&item.payload) {
-                    Reading::Number(x) => {
-                        spread.add(x);
-                        if x.is_finite() {
-                            column.add(x, 1);
-                        }
-                    }
-                    Reading::Absent => spread.add_absent(1),
-                    Reading::Unread => spread.add_unread(1),
-                }
-            }
+            count_fields(&self.fields, &item.payload, tally.spreads, columns);
             *tally.at += 1;
             *bytes += item.payload.len();
             if *bytes >= BYTES_MAX {

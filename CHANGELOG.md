@@ -14,6 +14,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Store::read_joined` and `Store::late`: an events track of a run read with its late items in place (CORE-278).
+- `StoreOptions::late_index_bytes_max`: most memory for the times of late items, 256 MiB by default; literals set it (CORE-278).
+- `LaneState::LateLeft` and a lane's light say which late items are not shown and why; matches add it (TL-388).
+- `EventsProducer::late_left`: late items a rate or histogram leaves out, also noted in its run; another producer adds it (CORE-279).
 - `eventfull_packets_ffmpeg`: FFmpeg's demuxers, encoders and decoders over packet tracks, in a crate of its own (TL-124).
 - `PacketReader` reads a run's packet tracks in decode order without FFmpeg: seek, gaps, a run still written (TL-124).
 - `LiveTape::segment` of `eventfull_packets` takes packets that any source gives, through `LiveSegment::packet` (TL-384).
@@ -56,6 +60,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Dense event lanes of another PC draw first from summaries, marked `coarse`, then become exact by themselves (TL-378).
 - `TimelineOptions::refine_bytes` limits what a view fetches for that, 4 MiB by default; `LaneReader::set_refine_bytes` too (TL-378).
 - `EventLane::coarse`, `Timeline::lane_coarse`, `Timeline::refining` and `SmallLaneAnswer::coarse` say what is not exact yet (TL-378).
+- `JoinedReads` has `bounds`, `lacking_times`, `bring_times` and `segments_by_leaf`: late items count in blocks of another PC (CORE-278).
+- `JoinedReads::unplaced` and `EventLayers::unplaced` name a late item whose place needs times of another PC (CORE-278).
 - The bench `remote-look` measures bytes and round trips of a look at a project on another PC (CORE-247).
 - `eventfull_orientation`: how a track's numbers say an orientation, saved at `settings/orientation/TRACK`, and its turn (TL-389).
 - A filter's path names a place in an array or tuple (`q.0`); short arrays are listed too (TL-389).
@@ -78,6 +84,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** event and packet lanes, icons and `TrackValues` of `eventfull_view` read `JoinedReads`; `JoinedReads::alone` wraps a run (TL-388).
+- **Breaking:** `Timeline::selected` and `set_selected` name the item by an `ItemRef`, its run with it (TL-388).
+- **Breaking:** `ItemPart::late`, `StoreFacts::late` and `HeadState::LateLeft` are new; literals and matches add them (TL-388).
+- **Breaking:** `eventfull_chart_inputs` reads a `JoinedRun`; `Edges::items` and `Frame::item` are `ItemAt`s with their run (AX-44).
+- `EdgesRead::edges` gives the edges by value, late ones in order (AX-45).
+- `Counter::read_late` counts the late items of a run after its own; `Job` does it by itself (AX-37).
 - An icon lane drawn through a clock map says in its head that it has no icons (TL-391).
 - **Breaking:** ww_tape 0.37.0, wire `w2.2`; matches over `TrackKind` and `BlockKind` need an arm for `Levels` (CORE-63).
 - wire_weaver 0.33.2 (bd5c79be94), exact_units 0.3.4 and ww_base 818ca930: an app locks the same (CORE-63).
@@ -123,6 +135,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Opening, following or measuring a project while another process compacts it always ends, and reads the compacted project whole (CORE-281).
 - A store that follows a project skips no block after a failed read, as on an unplugged drive (CORE-281).
 - A clip without a colour has its track's, not the accent, so it looks selected only when it is (TL-163).
+- Filter, rate and histogram take a closed track's late items; the filter a live one's too (CORE-279).
+- The table's summary line, the counts of the inspector, charts and questions about a run have its late items (CORE-278).
+- Lanes draw, count, filter and jump to the items that came later than the reorder window (TL-388).
+- Over another PC the times of late items are asked for in one request; coarse blocks count them (TL-378).
+- Orientation icons take late items, of other tracks too; a lane names a track that leaves some out (TL-388).
 
 ## [0.133.0] - 2026-12-31
 
@@ -686,6 +703,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A backfill run whose stream file is gone no longer hides its run's own items in the timeline (CORE-278).
 - A check, a compact and an open now agree on an index lost with the close behind it (CORE-207).
 - `Check::damaged_data` also counts a chunk whose head reads and whose data is damaged (CORE-207).
 - A compact keeps both copies of a definition 4 KiB apart; one lost sector could take both (CORE-134).
