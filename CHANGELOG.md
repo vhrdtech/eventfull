@@ -156,6 +156,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A late item at the left edge of a view keeps its own number (CORE-278).
+- A zoomed-out view no longer misses open items that reach into it beside one that starts in it (CORE-81).
 - A zoomed-out view that starts inside items of a reopened run no longer misses those not yet sealed (CORE-81).
 - A project or stream file whose older end was lost with a sector opens to write again (CORE-273).
 - A run reopened after such a loss goes on where its item numbers are proven, else `RunRefused::EndLost` (CORE-273).

@@ -616,7 +616,8 @@ pub struct Segments<'r, 'a> {
     exact: Option<Range<u64>>,
     /// The chunks holding them, once known
     inside: Range<usize>,
-    /// Past the last chunk unit given as reaching in
+    /// Before this ordinal nothing is looked at for items reaching in: past the last chunk unit given, or the items the
+    /// walk gave
     units_done: u64,
     /// The ordinals of the last chunk found not a chunk unit
     not_unit: Range<u64>,
@@ -965,8 +966,8 @@ impl<'w> Segments<'w, '_> {
                     stack.push((s - 1, first));
                 }
             };
-            // a block crossing the limit is wider than a segment before it
-            if end > self.limit {
+            // a block crossing the limit is wider than a segment before it, one over items given already is cut to the others
+            if end > self.limit || first < self.units_done {
                 halves(&mut self.stack);
                 continue;
             }
@@ -1077,7 +1078,16 @@ impl<'w> Segments<'w, '_> {
                 // cut finer than a leaf block before the range's first item: go on from that item, as strict starts
                 let start = self.exact()?.start;
                 if end <= start {
-                    (self.at, self.first) = (start, true);
+                    let at = std::mem::replace(&mut self.at, start);
+                    self.first = true;
+                    if self.limit < start {
+                        // the walk began with a chunk unit: what follows it before that item was not looked at for items
+                        // reaching in
+                        (self.stack, self.limit, self.units_done) = (Blocks::of((self.top, 0)), start, at);
+                        if let Some(seg) = self.next_reaching()? {
+                            return Ok(Some(seg));
+                        }
+                    }
                     continue;
                 }
             }

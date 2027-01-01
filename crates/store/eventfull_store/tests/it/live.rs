@@ -688,19 +688,26 @@ fn an_overview_of_a_reopened_run_gives_open_items_reaching_in() {
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let def = EventsDef { ends: eventfull_core::Ends::Spans, flags: true };
     w.add_events_track(&common::track(1, 1, "rx", "a", def)).expect("track");
-    w.push(1, Tick(10), Tick(13), 1, b"before").expect("push");
+    w.push(1, Tick(10), Tick(40), 1, b"before").expect("push");
     let done = w.close(CloseAs::Closed).expect("close");
     let w = common::InProject::reopen(root.path(), done.id, options(8, 0)).expect("reopen");
     let mut h = w.events(w.track_number(track_id()).expect("the track")).expect("its handle");
-    h.push(Tick(10), Tick(13), 1, b"after").expect("push");
-    let snap = w.live().snapshot();
-    let track = &snap.tracks[&track_id()];
-    assert_eq!(track.sealed.items(), 1, "one sealed before, one open");
-    let at = eventfull_time::TickSpan::new(Tick(12), Tick(12)).expect("an instant");
-    for window in [1, 5, 1 << 20] {
+    h.push(Tick(10), Tick(40), 1, b"after").expect("push");
+    let given = |at: i64, window| {
+        let snap = w.live().snapshot();
+        let track = &snap.tracks[&track_id()];
+        assert_eq!(track.sealed.items(), 1, "one sealed before, the others open");
+        let at = eventfull_time::TickSpan::new(Tick(at), Tick(at)).expect("an instant");
         let reads = track.reads(cache()).expect("reads").with_checks(ChunkChecks::Overview);
         let got: Vec<_> = reads.segments(at, window).expect("segments").collect::<Result<_, _>>().expect("segments");
-        let given: Vec<u64> = got.iter().flat_map(Segment::ordinals).collect();
-        assert_eq!(given, [0, 1], "window {window}: {got:?}");
+        got.iter().flat_map(Segment::ordinals).collect::<Vec<u64>>()
+    };
+    for window in [1, 5, 1 << 20] {
+        assert_eq!(given(12, window), [0, 1], "window {window}");
+    }
+    // the range holds an open item: the one before it reaches in all the same
+    h.push(Tick(20), Tick(22), 1, b"inside").expect("push");
+    for window in [1, 5, 1 << 20] {
+        assert_eq!(given(20, window), [0, 1, 2], "window {window}");
     }
 }
