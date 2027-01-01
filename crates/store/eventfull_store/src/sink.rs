@@ -599,6 +599,7 @@ pub(crate) fn noted(path: &std::path::Path, doing: Doing<'_>) -> Result<(), Sink
 
 #[cfg(not(feature = "fakes"))]
 #[inline]
+#[expect(clippy::unnecessary_wraps, reason = "with the feature `fakes` a test makes an operation fail")]
 pub(crate) fn noted(_: &std::path::Path, _: Doing<'_>) -> Result<(), SinkError> {
     Ok(())
 }
