@@ -187,7 +187,7 @@ impl ProjectInner {
             return Ok(seen);
         }
         let late_of = self.ring().and_then(|r| r.own().get(key).and_then(|c| c.late_of));
-        let in_force = |model: &ProjectModel, run: RunId| model.state.runs.get(&run).and_then(|r| r.keep.rule(track).copied());
+        let in_force = |model: &ProjectModel, run: RunId| model.state.runs.get(&run).and_then(|r| r.keep.rule(track).cloned());
         if let Some(of) = late_of {
             let rule = in_force(&w.model, of).map(|r| r.rule);
             if rule != in_force(&w.model, run).map(|r| r.rule) {
@@ -363,7 +363,7 @@ impl ProjectInner {
     /// What track `track` of run `run` holds now, what went of it unjudged left out; None for one in no chain of its own.
     pub(crate) fn keep_now(&self, (run, track): (RunId, TrackId)) -> Option<KeepNow> {
         let w = self.lock();
-        let rule = w.model.state.runs.get(&run).and_then(|r| r.keep.rule(track)).map(|r| r.rule);
+        let rule = w.model.state.runs.get(&run).and_then(|r| r.keep.rule(track)).map(|r| r.rule.clone());
         let ring = self.ring()?;
         let key = (run, track.0);
         let (bytes, past) = ring.own().holds(key)?;
@@ -401,7 +401,7 @@ impl ProjectInner {
         let mut out = Vec::new();
         for (((run, track), past), late_of) in held.into_iter().zip(late_of) {
             let track = TrackId(track);
-            let rule = keep(run).and_then(|k| k.rule(track)).map(|r| r.rule);
+            let rule = keep(run).and_then(|k| k.rule(track)).map(|r| &r.rule);
             let (kept_max, wait_max) = rule.map_or((0, 0), |r| (r.kept_max.get(), r.wait_max.get()));
             let holder = |span: TickSpan| {
                 let span = DroppedSpan { span, first: 0, end: 1, bytes: Bytes::new(0) };

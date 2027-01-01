@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `KeepRule::around`: a keep rule says to keep the data around errors or warnings, and how much; empty by default (CORE-277).
 - A feed carries banks of digital signals, live and after a restart, with every signal's level at the start (FEED-11).
 - `Attached::wanted` lets a module ask for some signals of a bank only (FEED-11).
 - A pipeline takes banks of digital signals with `takes_signals`, each signal as `SignalRead`, and gives banks with `gives_signals` (FEED-11).
@@ -120,6 +121,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - Breaking: `ViewInfo` gains `path` and `own_group`, `ViewCx` gains `clock`, `own`, `cursor` and `signals`; literals set them (TL-394).
 - Breaking: `surface::Body` has `Logic`, a signal lane; surface providers that match every body take it (TL-394).
+- **Breaking:** `KeepRule`, `RuleSince` and `SetKeepRule` are no longer `Copy` or `Hash`; literals add `around` (CORE-277).
+- `eventfull_core` is at wire `w4.28`; only a project with a rule that keeps around items states it (CORE-277).
 - **Breaking:** `Next` and `Position` of `eventfull_feed_api` have `known_to`, `None` but for a bank; literals add it (FEED-11).
 - **Breaking:** `Attached` and `Begin` have `wanted`; literals add an empty list, hosts pass `eventfull_feed::wanted` (FEED-11).
 - **Breaking:** `GapCause::NotRecorded`, `News::Levels` and `TrackShape::Levels` are new; exhaustive matches add them (FEED-11).

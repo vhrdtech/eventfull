@@ -2143,6 +2143,8 @@ checked against the code on 3 Dec 2026.
   - `SetKeepRule` has the window (an age, bytes, or both: the first reached), the most bytes that wait for a judge and the most that
     are kept. Its four settings: a judge that hangs (drop and tell, or stop recording), a full budget (keep the first, or the
     newest), a thin overview of what went, and what is written to disk (kept stretches while the session is recorded, nothing, the window).
+  - `KeepRule::around` is a list of at most 8: errors, or warnings too, with a margin before and after, 10 ms each by default. A
+    stretch is what its entries ask for together. Empty by default. A margin above an hour is refused. Core wire `w4.28`.
   - A rule never covers data recorded before it. Its writer says with `KeepRuleFrom` from which item it holds. An undo or a redo of a
     rule needs that anew. An item goes only when every rule since it was recorded lets it go (`KeepState::rules_over`).
   - `KeptStretch` names spans, their margins applied, and who asked: a person, a trigger or a judge, for which item and why.
