@@ -80,7 +80,7 @@ impl StepClock<'_> {
     }
 
     /// Tick `t` of the lane's clock on the view's; None where the map does not reach.
-    pub(crate) fn on_view(&self, t: i64) -> Option<i64> {
+    pub fn on_view(&self, t: i64) -> Option<i64> {
         match self {
             Self::Same => Some(t),
             Self::Mapped(p) => p.start(t),

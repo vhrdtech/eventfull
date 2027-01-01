@@ -4079,9 +4079,11 @@ checked against the code on 3 Dec 2026.
 - 🐛 **TL-391 mapped-icons-missing**
   - A lane in the view's group whose track is on another clock with a map to the view's draws no icons (TL-162, TL-203), and its icon row (TL-186) is empty. `lay_out_icons` passes no route, and `IconLane::place` finds no tick of that clock on the axis. The lane's head says so. The card over an orientation works there (TL-390).
   - Where: `eventfull_timeline/src/lane/layout.rs` (`lay_out_icons`), `eventfull_view/src/icons/lane.rs`; ignored test `through_a_clock_map_a_lane_draws_its_icons` in timeline `tests/ui/orientation_card.rs`.
-- 🐛 **TL-392 own-clock-card-time**
-  - The card over an item in a lane group on a clock of its own (TL-23) writes the item's ticks with the rate of the view's clock: 7 s of a 1 MHz clock read as 7 ms. The card of an orientation there is right (TL-390).
-  - Where: `eventfull_timeline/src/widget/mod.rs` (`hover_card`, `ItemsCard::clock`).
+- ✅ **TL-392 own-clock-card-time**
+  - In a lane group on a clock of its own (TL-23), the card over an item or a group and the pinned card (TL-352) state times on that clock: 7 s of a 1 MHz clock reads as 7 s. They state no distance from the cursor, which has no tick on that clock.
+  - A pin's line leads to the item where the group draws it, and Go to brings it back. A flag or marker put on an item there is anchored to the item, its tick where the item is drawn on the view's clock.
+  - Where: `eventfull_timeline/src/widget/list/mod.rs` (`OwnClock`, `DrawList::own_clock`), `widget/mod.rs` (`hover_card`, `edit_target`), `widget/hover.rs`, `widget/pinned/mod.rs` (`own_of`).
+  - Tested: timeline `tests/ui/own_clock.rs`.
 - 🐛 **TL-393 refine-budget-test-flake**
   - `the_budget_of_a_view_bounds_what_is_made_exact` (TL-378) fails at times on a busy PC: 565,248 bytes are fetched where the view's budget is 400,000. Eight copies at once fail about 1 run in 40. The cause is not known: either the budget is passed, or the test counts bytes of the first picture that were not in the cache.
   - Where: `eventfull_timeline/tests/ui/remote.rs`, `src/lane/refine.rs`.

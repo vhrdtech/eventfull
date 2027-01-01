@@ -613,7 +613,7 @@ impl Timeline {
         self.list_layout.reads().read(|| {
             e.editor.set_clock(view.clock().key());
             e.editor.refresh(&self.store);
-            let target = edit::target(view, hovered_item(&self.shown, &self.request));
+            let target = edit_target(view, &self.shown, &self.request);
             e.command(ctx, &self.store, command, &target)
         })
     }
@@ -1839,9 +1839,11 @@ impl Timeline {
                 Some(LaneBody::Events(lane)) => lane.marks.iter().find(|m| m.ordinals.start == a.ordinals.start),
                 _ => None,
             };
+            let own = shown.own_clock(request, a.track);
             let card = ItemsCard {
-                clock,
-                cursor: view.cursor(),
+                clock: own.map_or(clock, |o| &o.clock),
+                // the view's cursor has no tick on a clock without a map
+                cursor: view.cursor().filter(|_| own.is_none()),
                 point: Some(point),
                 count: a.ordinals.end - a.ordinals.start,
                 group: h.group.as_ref(),
@@ -1873,6 +1875,7 @@ impl Timeline {
         let scene = hover::Scene {
             theme,
             clock,
+            own: &shown.clocks,
             point: Some(point),
             stand: hover::Stand { visible: view.window().visible(clock).ok(), scroll },
             gliding: view.gliding(),
@@ -1893,7 +1896,7 @@ impl Timeline {
         if !self.standing.keys {
             return None;
         }
-        let target = edit::target(view, hovered_item(&self.shown, &self.request));
+        let target = edit_target(view, &self.shown, &self.request);
         e.keys(ui, &self.store, &target)
     }
 
@@ -2667,6 +2670,19 @@ fn hovered_item<'a>(shown: &'a DrawList, request: &Request) -> Option<(LaneTrack
     Some((ask.track, shown.tracks.get(ask.track)?.run, item))
 }
 
+/// Where a key's edit lands this frame, an item in a lane group on a clock of its own where it is drawn on the view's.
+fn edit_target(view: &ViewState, shown: &DrawList, request: &Request) -> eventfull_view::edit::Target {
+    let item = hovered_item(shown, request).and_then(|(lane, run, i)| {
+        let span = TickSpan::new(Tick(i.start), Tick(i.end.max(i.start)))?;
+        let span = match shown.own_clock(request, lane) {
+            Some(own) => own.on_view(request, span)?,
+            None => span,
+        };
+        Some((ItemRef { run, track: lane.track, ordinal: i.ordinal }, span))
+    });
+    edit::target(view, item)
+}
+
 impl LaneContent for Content<'_, '_> {
     fn head(&mut self, painter: &Painter, slot: &Slot, rect: Rect, o: Orientation) {
         self.any_head(None, painter, slot, (rect, o));
@@ -2788,9 +2804,7 @@ impl Content<'_, '_> {
     /// The axis of the lane group on clock `key`, as long as `main`: its own time from its own origin (TL-23).
     fn own_axis(&self, key: ClockKey, main: &TimeAxis) -> Option<(&eventfull_time::Clock, TimeAxis)> {
         let own = self.list.clocks.iter().find(|c| c.clock.key() == key)?;
-        let vp = Viewport::new(main.len_px())?;
-        let axis = TimeAxis::new(&own.clock, own.window, vp, NO_SPANS, eventfull_view::IdleMode::Folded).ok()?;
-        Some((&own.clock, axis))
+        Some((&own.clock, own.axis(main)?))
     }
 
     /// Draws the comb of the lane group on clock `key` in `rect`: its own time from its own origin (TL-23).

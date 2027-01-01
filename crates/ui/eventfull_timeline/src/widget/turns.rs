@@ -149,6 +149,7 @@ impl Timeline {
         let scene = Scene {
             theme,
             clock: view.clock(),
+            own: &self.shown.clocks,
             point: Some(FloatSecs::of(axis.s_per_px())),
             stand: Stand { visible: None, scroll: a.scroll.offset },
             gliding: false,

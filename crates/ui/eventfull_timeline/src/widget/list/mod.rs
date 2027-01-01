@@ -370,7 +370,27 @@ pub(crate) struct OwnClock {
     pub window: Window,
 }
 
+impl OwnClock {
+    /// Its axis, as long as `main`.
+    pub(crate) fn axis(&self, main: &TimeAxis) -> Option<TimeAxis> {
+        let vp = Viewport::new(main.len_px())?;
+        TimeAxis::new(&self.clock, self.window, vp, NO_SPANS, IdleMode::Folded).ok()
+    }
+
+    /// `span` of its clock on the view's, as many seconds into the window `r` was laid out over: where it is drawn.
+    pub(crate) fn on_view(&self, r: &Request, span: TickSpan) -> Option<TickSpan> {
+        let step = StepClock::Own { view: (&r.clock, r.window), lane: (&self.clock, self.window) };
+        TickSpan::new(Tick(step.on_view(span.start().0)?), Tick(step.on_view(span.end().0)?))
+    }
+}
+
 impl DrawList {
+    /// The clock the lane of `track` counts as `r` laid it out, where its group has one of its own; none on the view's.
+    pub(crate) fn own_clock(&self, r: &Request, track: LaneTrack) -> Option<&OwnClock> {
+        let key = r.lanes.iter().find(|l| l.track == track)?.clock?;
+        self.clocks.iter().find(|c| c.clock.key() == key)
+    }
+
     /// The body of track `track`'s first lane: its merged lane where shown, else its first project's own (TRK-21).
     pub(crate) fn track_body(&self, track: TrackId) -> Option<&LaneBody> {
         self.lanes.range(LaneTrack::of(track)..).next().filter(|(l, _)| l.track == track).map(|(_, b)| b)
@@ -870,16 +890,16 @@ impl ListLayout {
 
     /// Reads the items `ordinals` of `track` with their decoded lines as `r` decodes them,
     /// [TOOLTIP_ITEMS_MAX](eventfull_view::decode::TOOLTIP_ITEMS_MAX) at most from the first, values with `digits`; none
-    /// when they do not read.
+    /// when they do not read. Their times are on `clock`.
     pub(crate) fn items(
         &mut self,
         store: &Store,
-        (r, tracks): (&Request, &Tracks),
+        (r, tracks, clock): (&Request, &Tracks, &Clock),
         (track, ordinals, digits): (LaneTrack, core::ops::Range<u64>, Digits),
     ) -> Hovered {
         let mut out = Hovered::default();
         let ask = HoverAsk::new(track, (ordinals, false), 0.0);
-        let at = place_of(tracks, track, &r.clock, &mut self.routes).ok().map(HoverAt::Named);
+        let at = place_of(tracks, track, clock, &mut self.routes).ok().map(HoverAt::Named);
         let reads = self.reads();
         let epoch = &mut self.epoch;
         reads.read(|| {

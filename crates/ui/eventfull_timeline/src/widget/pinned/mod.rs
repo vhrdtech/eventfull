@@ -36,6 +36,7 @@ use eventfull_view::{CardAct, Orientation, TimeAxis, ViewState};
 use self::items::{ItemList, Line, Read};
 use super::hover::Told;
 use super::hovered::{HoverAsk, Hovered};
+use super::list::OwnClock;
 use super::{Timeline, layers};
 use crate::card::{self, Card, items_text};
 use crate::cut::fit;
@@ -435,6 +436,7 @@ impl Timeline {
         }
         let spans = || h.items.iter().zip(h.shown.iter().copied().chain(core::iter::repeat(None)));
         let digits = self.request.digits_of(ask.track);
+        let clock = self.shown.own_clock(&self.request, ask.track).map_or(view.clock(), |o| &o.clock).clone();
         let mut span = match &told {
             Some(t) => t.time,
             None => spans().next().and_then(|(it, shown)| span_of(it, shown)),
@@ -444,9 +446,11 @@ impl Timeline {
             (Some(lone), None, Some(Tick(first.start)))
         } else {
             let end = ordinals.end;
-            let last =
-                self.list_layout
-                    .items(&self.store, (&self.request, &self.shown.tracks), (ask.track, end.saturating_sub(1)..end, digits));
+            let last = self.list_layout.items(
+                &self.store,
+                (&self.request, &self.shown.tracks, &clock),
+                (ask.track, end.saturating_sub(1)..end, digits),
+            );
             let at = last.items.first().map(|i| Tick(i.start));
             match last.items.first() {
                 // one item of the group has the card it has alone
@@ -474,7 +478,7 @@ impl Timeline {
             number: self.pinned.made,
             track: ask.track,
             run: self.shown.tracks.get(ask.track).map(|f| f.run),
-            clock: view.clock().clone(),
+            clock,
             ordinals,
             digits,
             span,
@@ -526,14 +530,14 @@ impl Timeline {
             let cursor = view.cursor().filter(|_| p.clock.key() == view.clock().key());
             let id = self.card_id(p.number);
             let ink = self.colours.get(&p.track).map_or(theme.colors.ink3, |hue| theme.colors.lane(hue.colour));
-            let (track, run, digits) = (p.track, p.run, p.digits);
+            let (track, run, digits, clock) = (p.track, p.run, p.digits, p.clock.clone());
             let mut read = |ordinals| {
                 let tracks = &self.shown.tracks;
                 // another run's items have ordinals of their own
                 if tracks.get(track).map(|f| f.run) != run {
                     return Hovered::default();
                 }
-                self.list_layout.items(&self.store, (&self.request, tracks), (track, ordinals, digits))
+                self.list_layout.items(&self.store, (&self.request, tracks, &clock), (track, ordinals, digits))
             };
             let asked = show(ui, (id, theme, ink), (p, &mut read), (cursor, there));
             // a card under the pointer lies under the pinned ones
@@ -582,8 +586,16 @@ impl Timeline {
         }
     }
 
-    /// `span` of `p` on the view's clock; none where no map leads there.
+    /// The clock of `p` where it is that of its lane's group, without a map to the view's.
+    fn own_of(&self, p: &Pin) -> Option<&OwnClock> {
+        self.shown.own_clock(&self.request, p.track).filter(|o| o.clock.key() == p.clock.key())
+    }
+
+    /// `span` of `p` on the view's clock; none where no map leads there and no group draws it beside the view's time.
     fn on_view(&self, p: &Pin, span: TickSpan, view: &ViewState) -> Option<TickSpan> {
+        if let Some(own) = self.own_of(p) {
+            return own.on_view(&self.request, span);
+        }
         let to = view.clock().key();
         TickSpan::new(self.mapped(p, to, span.start())?, self.mapped(p, to, span.end())?)
     }
@@ -616,9 +628,15 @@ impl Timeline {
     /// Where the item of `p` is drawn; none while its lane is not shown or its clock has no place in the view.
     fn target_of(&self, p: &Pin, (a, axis, origin): (&Arrangement, &TimeAxis, Pos2), view: &ViewState) -> Option<Target> {
         let slot = self.slot_of(p.track, a)?;
-        let span = self.on_view(p, p.span()?, view)?;
-        let from = axis.offset_of(view.clock(), span.start())?;
-        let to = axis.offset_of(view.clock(), span.end())?;
+        let (own, own_axis);
+        let (axis, clock, span) = if let Some(o) = self.own_of(p) {
+            (own, own_axis) = (o, o.axis(axis)?);
+            (&own_axis, &own.clock, p.span()?)
+        } else {
+            (axis, view.clock(), self.on_view(p, p.span()?, view)?)
+        };
+        let from = axis.offset_of(clock, span.start())?;
+        let to = axis.offset_of(clock, span.end())?;
         let (before, after) = match a.orientation {
             Orientation::Horizontal => (PastEdge::Left, PastEdge::Right),
             Orientation::Vertical => (PastEdge::Top, PastEdge::Bottom),

@@ -47,6 +47,7 @@ use crate::models::ModelProvider;
 use crate::theme::{Motion, Theme};
 use crate::widget::heads::{LaneAction, LaneActionChosen};
 use crate::widget::hovered::ItemsSubject;
+use crate::widget::list::OwnClock;
 use crate::widget::pair::PairOver;
 use crate::widget::turns::TurnCard;
 
@@ -118,6 +119,8 @@ pub(crate) struct Scene<'a> {
     pub theme: &'a Theme,
     /// The clock the times are on.
     pub clock: &'a Clock,
+    /// The lane groups on clocks of their own, as laid out.
+    pub own: &'a [OwnClock],
     /// What a point covers, the times' precision.
     pub point: Option<FloatSecs>,
     pub stand: Stand,
@@ -197,6 +200,8 @@ enum Subject {
 struct Items {
     /// The items it tells: all of the mark's, or those of a wide group at the pointer.
     lit: Range<u64>,
+    /// The clock their ticks count where it is not the view's: their lane group's own.
+    clock: Option<Box<Clock>>,
     cursor: Option<Tick>,
     count: u64,
     group: Option<GroupCard>,
@@ -336,7 +341,7 @@ impl HoverPopup {
             if wait.get() > 0.0 {
                 repaint_after(ctx, wait);
             }
-        } else if self.take(&under, pointer) {
+        } else if self.take(&under, pointer, scene.clock) {
             // what is not read yet leaves the card as and where it is
             if read {
                 self.taken = Some((input.now, pointer, scene.stand));
@@ -367,7 +372,7 @@ impl HoverPopup {
             self.take_subject(subject);
         }
         (self.lane, self.at) = (Some(lane), at);
-        self.take_content(under);
+        self.take_content(under, scene.clock);
         self.show(on, scene);
     }
 
@@ -431,18 +436,30 @@ impl HoverPopup {
             let left = still(&scene.theme.motion) - self.rested(input);
             let on_lane = self.lane.is_some_and(|(r, _)| r.contains(pointer));
             let slides = scene.moving && on_lane && subject != self.subject && matches!(self.subject, Some(Subject::Items(_)));
-            return (slides && left.get() > 0.0 && self.item_in(scene.stand.visible?)).then_some(left);
+            return (slides && left.get() > 0.0 && self.item_in(scene)).then_some(left);
         }
         if subject.is_some() && subject == self.subject {
             let left = secs(scene.theme.motion.card_update) - (input.now - at);
             return (left.get() > 0.0).then_some(left);
         }
         // the lanes scrolled on under the pointer: the card keeps its item while that is in the window
-        (stand != scene.stand && self.item_in(scene.stand.visible?)).then_some(FloatSecs::of(0.0))
+        (stand != scene.stand && self.item_in(scene)).then_some(FloatSecs::of(0.0))
     }
 
-    /// Whether the item or the group the card is about is in `visible`.
-    fn item_in(&self, visible: TickSpan) -> bool {
+    /// Whether the item or the group the card is about is in the window of `scene`.
+    fn item_in(&self, scene: Scene<'_>) -> bool {
+        let own = match &self.content {
+            Content::Items(it) => it.clock.as_deref(),
+            _ => None,
+        };
+        let visible = match own {
+            Some(on) => {
+                let own = scene.own.iter().find(|o| o.clock.key() == on.key());
+                own.and_then(|o| o.window.visible(&o.clock).ok())
+            }
+            None => scene.stand.visible,
+        };
+        let Some(visible) = visible else { return false };
         if let Content::Pair(p) = &self.content
             && let PairTime::Item(t) = p.time
         {
@@ -461,7 +478,7 @@ impl HoverPopup {
 
     /// Takes what is `under` the `pointer` as the content; false where there is nothing. What is not read yet leaves the
     /// content as it is.
-    fn take(&mut self, under: &Under<'_>, pointer: Pos2) -> bool {
+    fn take(&mut self, under: &Under<'_>, pointer: Pos2, view: &Clock) -> bool {
         let subject = under.subject();
         let follows = match under {
             Under::Lane(..) | Under::Pair(PairOver { item: None, .. }) => true,
@@ -473,15 +490,15 @@ impl HoverPopup {
         {
             self.at = pointer;
         }
-        self.take_content(under);
+        self.take_content(under, view);
         !matches!(under, Under::Nothing)
     }
 
-    /// Takes what `under` shows as the content, copying only what changed.
-    fn take_content(&mut self, under: &Under<'_>) {
+    /// Takes what `under` shows as the content, copying only what changed; `view` is the view's clock.
+    fn take_content(&mut self, under: &Under<'_>, view: &Clock) {
         match under {
             Under::Nothing | Under::Pending => {}
-            Under::Items((_, lit), card) => self.take_items(lit, card),
+            Under::Items((_, lit), card) => self.take_items(lit, card, view),
             Under::Lane(_, card, turn) => {
                 if !matches!(&self.content, Content::Lane(kept, _) if **kept == **card) {
                     self.content = Content::Lane(Box::new((*card).clone()), turn.cloned());
@@ -527,11 +544,12 @@ impl HoverPopup {
         new
     }
 
-    /// Takes `card` as the content, copying only what changed.
-    fn take_items(&mut self, lit: &Range<u64>, card: &ItemsCard<'_>) {
+    /// Takes `card` as the content, copying only what changed; `view` is the view's clock.
+    fn take_items(&mut self, lit: &Range<u64>, card: &ItemsCard<'_>, view: &Clock) {
         if !matches!(self.content, Content::Items(_)) {
             self.content = Content::Items(Box::new(Items {
                 lit: 0..0,
+                clock: None,
                 cursor: None,
                 count: 0,
                 group: None,
@@ -545,6 +563,10 @@ impl HoverPopup {
         }
         let Content::Items(it) = &mut self.content else { return };
         it.lit.clone_from(lit);
+        let own = Some(card.clock).filter(|c| c.key() != view.key());
+        if it.clock.as_deref() != own {
+            it.clock = own.cloned().map(Box::new);
+        }
         (it.cursor, it.count, it.near) = (card.cursor, card.count, card.near);
         if it.group.as_ref() != card.group {
             it.group = card.group.cloned();
@@ -646,7 +668,7 @@ fn draw(
         Content::Empty => {}
         Content::Items(it) => {
             let card = ItemsCard {
-                clock,
+                clock: it.clock.as_deref().unwrap_or(clock),
                 cursor: it.cursor,
                 point,
                 count: it.count,
