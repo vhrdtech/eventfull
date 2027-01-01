@@ -3,11 +3,11 @@
 use std::sync::Arc;
 
 use eventfull_core::TrackId;
-use eventfull_store::{ChunkCache, CloseAs, OpenFiles, Rung, SeriesChain, StoreOptions, StoreWriter, StretchKind, TrackBytes};
+use eventfull_store::{ChunkCache, CloseAs, OpenFiles, Rung, StoreOptions, StoreWriter, StretchKind, TrackBytes};
 use eventfull_time::{Tick, TickSpan};
 use ww_tape::{Element, ElementDesc, SampleShape};
 
-use crate::common::{self, Backing, HOST, on_both};
+use crate::common::{self, Backing, HOST};
 use crate::live::{options, track_id};
 
 /// Items of 32 payload bytes, a chunk each 50 of them.
@@ -25,7 +25,7 @@ fn begin(store: &eventfull_store::Store) -> (common::W<StoreWriter>, TrackId) {
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     w.add_events_track(&common::track(1, 1, "rx", "a", eventfull_core::EventsDef::INSTANTS))
         .expect("events");
-    w.chain = SeriesChain::Own;
+    w.chain = crate::common::own_series();
     let def = crate::series::series_track(
         10,
         1,
@@ -52,7 +52,7 @@ fn blocks(reads: &eventfull_store::EventReads<'_>) -> u64 {
     reads.explain(span, 1).bytes
 }
 
-on_both! {
+crate::common::on_both_and_folder! {
 /// A closed run: a file run's chunk blocks are on disk, a memory run's in memory, with no file; the run's total is its
 /// files whole, and a chunk read and kept by the cache counts in memory for its track.
 fn a_closed_run_counts_its_tracks_in_memory_and_on_disk(b) {
@@ -88,8 +88,8 @@ fn a_closed_run_counts_its_tracks_in_memory_and_on_disk(b) {
     let adc_all = r.track_bytes(series).expect("the chain reads");
     assert!(adc_all.disk >= adc.disk && adc_all.ram() >= adc.ram(), "the file's index and definitions: {adc_all:?}");
     if !memory {
-        let file = eventfull_store::layout::stream_file(&eventfull_store::layout::files_dir(&common::project_path(root.path())), run, series);
-        let len = std::fs::metadata(&file).expect("the stream file").len();
+        let files = common::stream_paths(root.path(), run, series);
+        let len = files.iter().map(|f| std::fs::metadata(f).expect("the stream file").len()).sum::<u64>();
         assert_eq!(adc_all.disk, Some(len), "the stream file, whole");
     }
 
@@ -111,9 +111,9 @@ fn a_closed_run_counts_its_tracks_in_memory_and_on_disk(b) {
 }
 }
 
+crate::common::on_both_layouts! {
 /// A run being written: its chunk blocks on disk grow at each seal, its open items count in memory until sealed, and
 /// a run in memory never has a file.
-#[test]
 fn a_live_run_s_bytes_grow_as_it_is_written() {
     for b in [Backing::File, Backing::Memory] {
         let root = common::At::new(b);
@@ -171,6 +171,7 @@ fn a_live_run_s_bytes_grow_as_it_is_written() {
         assert_eq!(held(&run), held(&fresh), "followed or opened again, the same blocks");
         w.close(CloseAs::Closed).expect("close");
     }
+}
 }
 
 /// A grid of f32 over time, a `frequency` axis and an `antenna` axis of three cells.

@@ -74,11 +74,11 @@ fn a_series_reads_its_open_frames_before_a_seal(b) {
 }
 }
 
-on_both! {
+crate::common::on_both_and_folder! {
 /// Pushes of any size across chunk seals: after each, the timeline reads every sample so far once, the sealed ones
 /// from the chain and the rest from the open frames; in the shared chain and in a chain of its own.
 fn every_sample_reads_once_across_seals(b) {
-    for chain in [SeriesChain::Shared, SeriesChain::Own] {
+    for chain in [SeriesChain::Shared, crate::common::own_series()] {
         let root = common::At::new(b);
         let store = root.store(StoreOptions::deterministic());
         let (mut w, id) = begin(&store, chain);
@@ -146,12 +146,12 @@ fn a_reader_beside_the_writer_never_misses_a_sample(b) {
 }
 }
 
-on_both! {
+crate::common::on_both_and_folder! {
 /// A reader held beside the writer and refreshed after each push takes each chunk into the series' timeline once:
 /// the open frames lie over it and the next ones replace them, so a refresh costs the chunks it added, whatever the
 /// track holds before them.
 fn a_held_series_timeline_takes_only_the_chunks_a_refresh_added(b) {
-    for chain in [SeriesChain::Shared, SeriesChain::Own] {
+    for chain in [SeriesChain::Shared, crate::common::own_series()] {
         let root = common::At::new(b);
         let store = root.store(StoreOptions::deterministic());
         let (mut w, id) = begin(&store, chain);
@@ -194,7 +194,7 @@ fn nodes_of<P: eventfull_store::sources::PieceSources>(
         .collect()
 }
 
-on_both! {
+crate::common::on_both_and_folder! {
 /// A series being written, its tail folded by a reader a part at a time as it grows, reads at each level the nodes the
 /// writer stores once the run is closed: the same samples, the same statistics; only the newest samples short of a
 /// whole node are left uncovered (TL-290).
@@ -206,7 +206,7 @@ fn a_folded_tail_reads_the_nodes_the_writer_stores(b) {
     let o = eventfull_store::RunOptions { chunk_bytes: 1 << 16, summary_block_bytes: 1 << 11, ..eventfull_store::RunOptions::deterministic() };
     let mut w = common::W::new(store.begin_run(&common::run_record(5), o).expect("begin"));
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
-    w.chain = SeriesChain::Own;
+    w.chain = crate::common::own_series();
     let shape = SampleShape::scalar(ElementDesc::of(Element::I32));
     let def = crate::series::series_track(10, 1, "adc.v", shape, Ratio64::new(PERIOD as u64, 1).expect("positive"), Magnitude::ONE);
     w.add_series_track(&def, Tick(0), eventfull_store::default_codec(shape.element)).expect("track");
@@ -308,7 +308,7 @@ fn closed_series(store: &Store) -> (eventfull_core::RunId, TrackId) {
             .expect("begin"),
     );
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
-    w.chain = SeriesChain::Own;
+    w.chain = crate::common::own_series();
     let shape = SampleShape::scalar(ElementDesc::of(Element::I32));
     let def = crate::series::series_track(10, 1, "adc.v", shape, Ratio64::new(PERIOD as u64, 1).expect("positive"), Magnitude::ONE);
     w.add_series_track(&def, Tick(0), eventfull_store::default_codec(shape.element)).expect("track");
@@ -321,8 +321,8 @@ fn closed_series(store: &Store) -> (eventfull_core::RunId, TrackId) {
     (run, eventfull_store::describe::track_def_id(&def))
 }
 
+crate::common::on_both_layouts! {
 /// A closed run's summaries cover its every sample: in a project file.
-#[test]
 fn a_closed_run_s_summaries_cover_its_last_samples() {
     let root = common::At::new(common::Backing::File);
     let store = root.store(StoreOptions::deterministic());
@@ -330,6 +330,7 @@ fn a_closed_run_s_summaries_cover_its_last_samples() {
     let closed = store.read_run(run).expect("closed");
     let r = closed.chain_of(id).series_summaries(id, 0, 0..199_276).expect("summaries");
     assert_eq!(r.uncovered, []);
+}
 }
 
 /// The same in a project in memory, whose closed run leaves its last 620 samples without summaries.

@@ -48,13 +48,15 @@ proptest! {
     fn the_timeline_from_marks_is_the_one_from_every_head(
         steps in prop::collection::vec(step(), 1..60),
         cut in 2u64..12,
+        layout in proptest::sample::select(&common::LAYOUTS[..]),
     ) {
+        common::lay_out(layout);
         let root = tempfile::tempdir().expect("scratch");
         let mut o = RunOptions::deterministic();
         o.chunk_bytes = 1024;
         o.cut.chunks = exact_units::Count::new(cut);
         let mut w = common::start(root.path(), 60, o);
-        w.chain = eventfull_store::SeriesChain::Own;
+        w.chain = crate::common::own_series();
         let def = voltage();
         w.add_series_track(&def, Tick(0), eventfull_store::default_codec(ww_tape::ElementDesc::of(Element::I32)))
             .expect("track");
@@ -87,10 +89,11 @@ proptest! {
         }
         let done = w.close(CloseAs::Closed).expect("close");
         let r = common::open_stream(root.path(), done.id, id(&def), ReadMode::Prefix).expect("open");
-        let bytes = std::fs::read(common::stream_path(root.path(), done.id, id(&def))).expect("stream file");
+        let files = common::stream_paths(root.path(), done.id, id(&def));
+        let files: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(f).expect("stream file")).collect();
         let mut heads = Vec::new();
         for c in r.chunks(id(&def)).unwrap() {
-            prop_assert_eq!(r.pieces()[c.piece].source, 0, "one stream file");
+            let bytes = &files[if common::in_folders() { c.piece } else { 0 }];
             let at = usize::try_from(c.offset).expect("small");
             let block = ww_tape::Block::read(&bytes[at..at + c.len as usize]).expect("a good block");
             heads.push(block.chunk().expect("a chunk").head());

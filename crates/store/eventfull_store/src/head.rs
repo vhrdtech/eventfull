@@ -7,20 +7,20 @@
 //! pruned payload. A reader of the image never asks for a payload: every chunk's verdict is
 //! [Pruned](crate::verdicts::Verdict::Pruned) before its first read.
 
-use std::path::Path;
-
 use eventfull_core::{ByteSpan, HeadBytesOwned, HeadRef, RunId, TrackHeadOwned, TrackId};
 use shrink_wrap::prelude::*;
 use ww_tape::bytes_track::ValueId;
 use ww_tape::chunk::{CHUNK_HEAD_PREFIX, ChunkHead};
 use ww_tape::{ByteSource, CRC_LEN, ClockNum, ItemNum, Items, TapeReader, TrackKind, TrackRepeat, TrackSpec};
+use ww_tape_fs::FsError;
 
 use crate::describe::store_key;
-use crate::error::{RunRefused, StoreError, fs_err, io};
-use crate::files::StoreFiles;
+use crate::error::{RunRefused, StoreError, fs_err};
+use crate::files::{StoreFile, StoreFiles};
 use crate::kinds::is_chunk;
 use crate::read::read_err;
 use crate::sources::{PieceSources, ProjectPieces};
+use crate::stream_place::StreamPlace;
 
 /// Name of the project's heads track: a bytes track of the project's own, a value per pruned track.
 pub const HEADS_TRACK: &str = "heads";
@@ -50,13 +50,60 @@ fn heads_id() -> ww_tape::TrackId {
     ww_tape::track_id(store_key(HEADS_TRACK), [])
 }
 
-/// The head of track `track` of run `run`, taken from its stream file at `path` of `files`: every byte but its chunks' payloads,
+/// The pieces of a chain read one after another, as if one file held them: a stream file, or the files of a folder.
+struct BackToBack {
+    /// Where each file starts
+    files: Vec<(u64, Box<dyn StoreFile>)>,
+    len: u64,
+}
+
+impl BackToBack {
+    fn open(files: &dyn StoreFiles, place: &StreamPlace) -> Result<Self, StoreError> {
+        let mut all = Self { files: Vec::new(), len: 0 };
+        for path in place.files(files)? {
+            let file = files.open(&path).map_err(fs_err)?;
+            let start = all.len;
+            all.len += file.size().map_err(fs_err)?;
+            all.files.push((start, file));
+        }
+        Ok(all)
+    }
+}
+
+impl ByteSource for BackToBack {
+    type Error = FsError;
+
+    fn size(&self) -> Result<u64, FsError> {
+        Ok(self.len)
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), FsError> {
+        let (mut at, mut left) = (offset, buf);
+        let mut i = self.files.partition_point(|(start, _)| *start <= offset).saturating_sub(1);
+        while !left.is_empty() {
+            let end = self.files.get(i + 1).map_or(self.len, |(start, _)| *start);
+            let Some((start, file)) = self.files.get(i).filter(|_| at < self.len) else {
+                return Err(FsError::Io {
+                    what: "reading past the end of",
+                    path: std::path::PathBuf::new(),
+                    error: std::io::ErrorKind::UnexpectedEof.into(),
+                });
+            };
+            let here = usize::try_from(end - at).unwrap_or(usize::MAX).min(left.len());
+            let (now, rest) = left.split_at_mut(here);
+            file.read_at(at - start, now)?;
+            (at, left, i) = (at + here as u64, rest, i + 1);
+        }
+        Ok(())
+    }
+}
+
+/// The head of track `track` of run `run`, taken from its chain at `place` of `files`, a folder's pieces one after another: every byte but its chunks' payloads,
 /// runs of zeros left out. Refused for a file with a piece not closed ([RunRefused::Unclosed]), for one with a damaged
 /// index, whose chunks a scan of the payloads finds and a head has none ([RunRefused::NotWhole]), and for a head above
 /// [HEAD_BYTES_MAX] ([RunRefused::HeadAboveMax]).
-pub(crate) fn make(files: &dyn StoreFiles, run: RunId, track: TrackId, path: &Path) -> Result<TrackHeadOwned, StoreError> {
-    let file = files.open(path).map_err(fs_err)?;
-    let reader = TapeReader::open(&*file).map_err(read_err)?;
+pub(crate) fn make(files: &dyn StoreFiles, run: RunId, track: TrackId, place: &StreamPlace) -> Result<TrackHeadOwned, StoreError> {
+    let reader = TapeReader::open(BackToBack::open(files, place)?).map_err(read_err)?;
     let src = reader.source();
     let len = src.size().map_err(fs_err)?;
     let mut pruned = Vec::new();
@@ -66,7 +113,7 @@ pub(crate) fn make(files: &dyn StoreFiles, run: RunId, track: TrackId, path: &Pa
         }
         let entries = reader.entries(i).map_err(read_err)?;
         if !piece.gaps.is_empty() || reader.index_loss(i).map_err(read_err)?.is_some() {
-            return Err(StoreError::Runs(RunRefused::NotWhole { run, path: path.to_path_buf() }));
+            return Err(StoreError::Runs(RunRefused::NotWhole { run, path: place.path().to_path_buf() }));
         }
         for e in entries {
             if !is_chunk(e.kind) {
@@ -288,23 +335,6 @@ impl HeadImage {
         }
         Ok(())
     }
-}
-
-/// Remove the stream file at `path` and sync its folder, so the removal survives a crash; a file not there is
-/// removed already.
-pub(crate) fn remove_file(path: &Path) -> Result<(), StoreError> {
-    match std::fs::remove_file(path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(io("removing a pruned stream file", path)(e)),
-    }
-    #[cfg(unix)]
-    if let Some(dir) = path.parent() {
-        std::fs::File::open(dir)
-            .and_then(|d| d.sync_all())
-            .map_err(io("syncing the folder of a pruned stream file", dir))?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

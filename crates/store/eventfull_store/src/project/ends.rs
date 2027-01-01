@@ -169,13 +169,17 @@ fn series_end_of(chain: &ChainReader<ProjectPieces>, def: &TrackDefOwned) -> Opt
 /// Where `track` of `run` ends in its stream file beside the project file at `path`; None for a file that is gone, not
 /// closed or damaged, and for a track that gives no entry: an opening goes on to look at it.
 fn stream_end_of(path: &Path, (run, track): (RunId, TrackId), open: &Arc<OpenFiles>) -> Option<TrackEndOwned> {
-    let file = crate::layout::stream_file(&crate::layout::files_dir(path), run, track);
-    let len = open.through().stat(&file).ok()?.len;
-    let chain = super::stream_tracks::stream(file, open, run.to_tape()).ok()?;
+    let place = crate::stream_place::find_stream(&**open.through(), &crate::layout::files_dir(path), run, track).ok()?;
+    let len = place.newest(&**open.through()).stat.ok()?.len;
+    let chain = super::stream_tracks::stream(&place, open, run.to_tape()).ok()?;
     if !chain.damage().is_empty() || !matches!(chain.end(), ChainEnd::Closed { .. }) {
         return None;
     }
-    let pieces = (0..chain.pieces().len()).map(|i| chain.piece_info(i).map(|p| FileEnd { bytes: p.end }));
+    let mut numbers = chain.pieces().numbers().to_vec();
+    if place.is_folder() {
+        numbers.drain(..numbers.len().saturating_sub(1));
+    }
+    let pieces = numbers.into_iter().map(|i| chain.piece_info(i).map(|p| FileEnd { bytes: p.end }));
     let files: Vec<FileEnd> = pieces.collect::<Option<_>>()?;
     if files.last()?.bytes != len {
         return None;

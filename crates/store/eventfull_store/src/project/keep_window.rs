@@ -30,6 +30,8 @@ use super::own_chains::{Items, OwnPiece, join_span};
 /// Least and most bytes a piece of a track with a rule is cut at, past its definitions: 1/32 of its window between them.
 pub(crate) const KEPT_PIECE_BYTES_MIN: u64 = 1 << 20;
 pub(crate) const KEPT_PIECE_BYTES_MAX: u64 = 4 << 20;
+/// The most bytes of a piece that is a file: a window of hundreds of GiB is some thousand files, not a hundred thousand.
+pub(crate) const FILE_PIECE_BYTES_MAX: u64 = 64 << 20;
 /// Pieces a window is cut into, within those bytes.
 const PIECES_OF_WINDOW: u64 = 32;
 /// A batch holds at most this part of a window's bytes, but one piece at least.
@@ -42,6 +44,8 @@ const SPANS_MAX: usize = 4096;
 #[derive(Debug, Default)]
 pub(crate) struct Keeping {
     clock: Option<Clock>,
+    /// The track's pieces are files
+    in_files: bool,
     /// As the run's state has them ([KeepState::rules](eventfull_core::KeepState::rules))
     rules: Vec<RuleSince>,
     /// The first piece written under each rule: a number alone does not tell whether one without an item was before it
@@ -139,8 +143,8 @@ pub(crate) struct Held<'a> {
 }
 
 impl Keeping {
-    pub(crate) fn new(clock: Option<Clock>) -> Self {
-        Self { clock, ..Self::default() }
+    pub(crate) fn new(clock: Option<Clock>, in_files: bool) -> Self {
+        Self { clock, in_files, ..Self::default() }
     }
 
     /// The track's rules are `rules` and its kept stretches hold `held`, in order and apart, from now on; the next piece is
@@ -166,6 +170,12 @@ impl Keeping {
         changed
     }
 
+    /// Stretches over `spans` were let go before the track, written up to `reached` by now, was taken up again.
+    pub(crate) fn let_go_before(&mut self, spans: impl Iterator<Item = TickSpan>, reached: Reached) {
+        self.let_go.extend(spans.map(|span| LetGo { span, at: reached }));
+        self.settled = Settled::default();
+    }
+
     /// A stretch keeps the ticks `span` too. False once every span is to be given anew ([Self::set]).
     pub(crate) fn keep(&mut self, span: TickSpan) -> bool {
         join_span(&mut self.held, span);
@@ -189,7 +199,12 @@ impl Keeping {
         let Some(rule) = self.rules.last() else {
             return (piece_bytes, i64::MAX);
         };
-        let of_window = |b: u64| (b / PIECES_OF_WINDOW).clamp(KEPT_PIECE_BYTES_MIN, KEPT_PIECE_BYTES_MAX);
+        let max = if self.in_files {
+            FILE_PIECE_BYTES_MAX
+        } else {
+            KEPT_PIECE_BYTES_MAX
+        };
+        let of_window = |b: u64| (b / PIECES_OF_WINDOW).clamp(KEPT_PIECE_BYTES_MIN, max);
         let window = rule.rule.window;
         let bytes = window.bytes.map_or(piece_bytes, |b| of_window(b.get()));
         (bytes, self.age_ticks(&window).unwrap_or(i64::MAX))

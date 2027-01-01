@@ -27,9 +27,9 @@ fn maps(d: &Described) -> Vec<ClockMap> {
     d.maps.values().cloned().collect()
 }
 
+crate::common::on_both_layouts! {
 /// A series with a stream file of its own takes no item between the changes, so it learns of them once, with the sample after them. A
 /// file holds the maps from the clocks that its tracks are on.
-#[test]
 fn a_map_changed_thousands_of_times_ends_as_the_last_one_in_every_file() {
     const CHANGES: i64 = 5_000;
     let dir = tempfile::tempdir().expect("scratch");
@@ -39,7 +39,7 @@ fn a_map_changed_thousands_of_times_ends_as_the_last_one_in_every_file() {
     let run = w.id();
     let shape = SampleShape::scalar(ElementDesc::of(Element::I32));
     let slow = crate::series::series_track(10, 2, "adc.v", shape, Ratio64::ONE, Magnitude::ONE);
-    let mut samples = w.add_series_track(&slow, Tick(0), None, eventfull_store::SeriesChain::Own).expect("a series");
+    let mut samples = w.add_series_track(&slow, Tick(0), None, crate::common::own_series()).expect("a series");
     samples.push_samples(&[1i32, 2, 3]).expect("taken");
     samples.seal().expect("seals");
     let quick = common::track(1, 2, "link.rx", "a", EventsDef::INSTANTS);
@@ -64,6 +64,7 @@ fn a_map_changed_thousands_of_times_ends_as_the_last_one_in_every_file() {
     assert_eq!(maps(r.events.described()), last, "in the project file");
     let own = r.streams.get(&track_def_id(&slow)).expect("the stream file");
     assert_eq!(maps(own.described()), last, "in the file that took no item meanwhile");
+}
 }
 
 #[test]

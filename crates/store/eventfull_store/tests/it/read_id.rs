@@ -129,7 +129,7 @@ fn a_file_still_being_written_past_its_head_names_its_project() {
     }
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_file_that_is_not_a_project_is_refused() {
     let bytes = head_of(Some(eventfull_core::VERSION));
     let head = ww_tape::block_len(&bytes).expect("a head block");
@@ -150,4 +150,5 @@ fn a_file_that_is_not_a_project_is_refused() {
         Err(StoreError::Io { .. }) => {}
         other => panic!("a missing file doesn't open: {other:?}"),
     }
+}
 }

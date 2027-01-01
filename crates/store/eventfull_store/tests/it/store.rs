@@ -24,7 +24,7 @@ fn open(at: &common::At) -> common::Opened {
     at.store(StoreOptions::deterministic())
 }
 
-on_both! {
+crate::common::on_both_and_folder! {
 /// A series of a run written in this process moves its version at each push and each chunk sealed into the files: a
 /// subscriber is raised for it as for an events track's items (TL-92, CORE-130).
 fn a_subscriber_sees_a_series_seal(b) {
@@ -33,7 +33,7 @@ fn a_subscriber_sees_a_series_seal(b) {
     let mut sub = store.subscribe();
     let mut w = begin(&store, 1, 4);
     let id = w.id();
-    w.chain = eventfull_store::SeriesChain::Own;
+    w.chain = crate::common::own_series();
     let def = crate::series::series_track(
         10,
         1,

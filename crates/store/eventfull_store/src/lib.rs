@@ -32,6 +32,7 @@ mod events;
 mod file_bytes;
 mod file_hold;
 pub mod files;
+mod folder_watch;
 mod follow;
 mod gaps;
 mod gone_pieces;
@@ -55,6 +56,8 @@ mod marks;
 pub mod measure;
 pub(crate) mod merge;
 pub mod notify;
+#[cfg(feature = "fakes")]
+mod op_log;
 mod open_series;
 mod opener;
 pub mod origin;
@@ -83,11 +86,13 @@ mod spill;
 mod spill_file;
 pub mod store;
 pub mod straighten;
+mod stream_place;
 mod sync;
 mod threads;
 pub mod through;
 pub mod timeline;
 pub mod timeline_series;
+mod track_folder;
 mod undo_by;
 mod unsaved;
 pub mod verdicts;
@@ -127,7 +132,7 @@ pub use input::{
     InputOptions, InputReader, InputRefused, InputSource, LineageOptions, ReaderLineage, ReadsAfter, RunLineage, lineage_now, run_lineage,
 };
 pub use item_name::{ItemName, ProvisionalItem, Resolved};
-pub use judge::{Judge, JudgeNotice, JudgeNoticeWhat, KeepAsk, KeepNow, Kept};
+pub use judge::{JUDGE_OUTPUTS_MAX, Judge, JudgeNotice, JudgeNoticeWhat, KeepAsk, KeepNow, Kept, Undeleted};
 pub use keep_hole::{KeepHole, KeepHoleWhy};
 pub use lineage::{JoinBatch, JoinCursor, RunProgress, Stale, StaleInput};
 pub use live::{
@@ -139,6 +144,8 @@ pub use map_track::{MAP_TRACK_LABEL, MapTrackWriter, map_track_def};
 pub use marks::Marks;
 pub use measure::{FileEnd, MEASURE_OPEN_MAX_DEFAULT, Measure, Measured};
 pub use merge::{READ_ALLOC_BYTES_MAX_DEFAULT, ReadStats};
+#[cfg(feature = "fakes")]
+pub use op_log::{FileOp, Loses, OpLog};
 pub use open_series::OpenSeries;
 pub use opener::{Came, OpenedRun, RunOpener};
 pub use parts::RUN_READERS_MAX;
@@ -212,6 +219,7 @@ pub use timeline::{
     Batch, Covered, Cursor, Hole, HoleWhy, LayerView, Missing, Owner, Timeline, TimelineItem, TimelineItems, TimelineTrack, TrackState,
 };
 pub use timeline_series::{LayerStretch, MergedColumns, SeriesMerge, SeriesPart, SeriesSource, TimelineSeries};
+pub use track_folder::TrackFolder;
 pub use undo_by::Undone;
 pub use unsaved::{UNSAVED_TOTAL_BYTES_DEFAULT, UNSAVED_WARN_PERCENT_DEFAULT, UnsavedHeld, UnsavedRuns};
 pub use verdicts::{Backing, ChunkVerdict, Verdict, VerdictTable};

@@ -9,8 +9,8 @@ use eventfull_core::{
 };
 use eventfull_store::check::{Verdict, check};
 use eventfull_store::{
-    CloseAs, EventsChain, EventsOptions, Follow, MEMORY_BYTES_MIN, MemoryBound, PathPage, ProjectLayout, ProjectOptions, ReferenceError,
-    Refused, RunRefused, Store, StoreError, StoreOptions, StoredPathVersion,
+    CloseAs, EventsOptions, Follow, MEMORY_BYTES_MIN, MemoryBound, PathPage, ProjectLayout, ProjectOptions, ReferenceError, Refused,
+    RunRefused, Store, StoreError, StoreOptions, StoredPathVersion,
 };
 use eventfull_time::{Clock, ClockKey, Tick};
 use exact_units::Count;
@@ -60,7 +60,7 @@ fn table(store: &Store, n: u8, columns: Columns) -> RunId {
         }
     }
     if columns != Columns::InProject {
-        let own = EventsOptions { window: None, chain: EventsChain::Own };
+        let own = EventsOptions { window: None, chain: crate::common::own_events() };
         let mut cells = w.add_events_track_with(&phase(), own).expect("a column in its own file");
         for row in 0..ROWS_LEN {
             cells.push(Tick(row.into()), Tick(row.into()), 0, &[row, n]).expect("a cell");
@@ -153,7 +153,7 @@ fn assert_whole(path: &Path) {
     assert_eq!(checked.verdict(), Verdict::Whole, "{checked:?}");
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_copy_sent_elsewhere_holds_every_path_version_table_and_file() {
     let (here, there) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
     let store = open(&project_path(here.path()));
@@ -171,6 +171,7 @@ fn a_copy_sent_elsewhere_holds_every_path_version_table_and_file() {
         assert_eq!(Told::by(&store, &filled), told, "{}", path.display());
         store.edit_paths(vec![put(GONE, value(4))]).expect("written on");
     }
+}
 }
 
 #[test]
@@ -193,9 +194,9 @@ fn a_memory_project_saved_holds_every_path_version_table_and_file() {
     assert_eq!(Told::by(&open(&path), &filled), told, "opened from the file");
 }
 
+crate::common::on_both_layouts! {
 /// The run and the bytes only an older version names stay, so the version can be put back; a hidden run no version names
 /// goes.
-#[test]
 fn a_compact_keeps_what_an_older_version_names() {
     let root = tempfile::tempdir().expect("scratch");
     let path = project_path(root.path());
@@ -229,6 +230,7 @@ fn a_compact_keeps_what_an_older_version_names() {
     store.restore_run(old).expect("the run comes back");
     store.edit_paths(vec![put(TABLE, of_run(1, old))]).expect("the older version put back");
     assert_eq!(store.path_value(TABLE), Some(of_run(1, old)));
+}
 }
 
 /// Before the rename the project is the old file beside a part of the new one; after it, the new file.
@@ -282,9 +284,9 @@ fn copy_pieces(from: &Path, to: &Path) {
     }
 }
 
+crate::common::on_both_layouts! {
 /// A table has no place in time, so it is not in the pieces a trim keeps or out of them: the trim stops before it, and
 /// the pieces before it go.
-#[test]
 fn a_trim_keeps_every_table_and_file_whole() {
     let root = tempfile::tempdir().expect("scratch");
     let path = root.path().join("p");
@@ -326,17 +328,14 @@ fn a_trim_keeps_every_table_and_file_whole() {
     copy_pieces(&whole, &killed);
     // the tables' columns in files of their own lie beside the folder
     let streams = eventfull_store::layout::files_dir(&killed);
-    std::fs::create_dir_all(&streams).expect("a folder");
-    for f in std::fs::read_dir(eventfull_store::layout::files_dir(&path)).expect("the stream files") {
-        let f = f.expect("a stream file");
-        std::fs::copy(f.path(), streams.join(f.file_name())).expect("copied");
-    }
+    crate::common::copy_tree(&eventfull_store::layout::files_dir(&path), &streams);
     assert_kept(&open_pieces(&path), "opened again");
     assert_kept(&open_pieces(&killed), "with the first piece still there");
 }
+}
 
+crate::common::on_both_layouts! {
 /// A put taken back is no version: its table goes with its piece. A table in stream files loses nothing to a trim.
-#[test]
 fn a_trim_goes_on_past_a_table_no_version_names() {
     let root = tempfile::tempdir().expect("scratch");
     let path = root.path().join("p");
@@ -362,6 +361,7 @@ fn a_trim_goes_on_past_a_table_no_version_names() {
     drop(store);
     assert_left(&open_pieces(&path), "opened again");
 }
+}
 
 /// The run of a put taken back went with its piece: a redo of the put is refused, and nothing of it is applied.
 #[test]
@@ -383,7 +383,7 @@ fn a_redo_does_not_bring_back_a_table_a_trim_took() {
     assert_eq!((store.path_value(SETTING), store.path_value(TABLE)), (None, None));
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_column_of_a_table_is_not_pruned_while_a_version_names_it() {
     let root = tempfile::tempdir().expect("scratch");
     let store = open(&project_path(root.path()));
@@ -401,6 +401,7 @@ fn a_column_of_a_table_is_not_pruned_while_a_version_names_it() {
     assert_eq!(columns(&store), before, "nothing pruned");
     store.undo().expect("undone");
     store.prune_track(undone, track).expect("no version names it");
+}
 }
 
 /// The pieces of a table stay in a memory project that drops its oldest: data past the bound is refused instead. Once the
@@ -452,9 +453,9 @@ fn a_dropping_memory_project_keeps_a_table_a_path_names() {
 const SOUND: &str = "data/ab/x";
 const BROKEN: &str = "data/../x";
 
+crate::common::on_both_layouts! {
 /// The slots of a path that names a table break a rule: a trim and a prune can't tell which tables are named and remove
 /// nothing, after a cut and another open too.
-#[test]
 fn a_trim_and_a_prune_remove_nothing_while_slots_are_left_out() {
     let root = tempfile::tempdir().expect("scratch");
     let path = root.path().join("p");
@@ -490,6 +491,7 @@ fn a_trim_and_a_prune_remove_nothing_while_slots_are_left_out() {
     store = open_pieces(&path);
     assert_eq!(store.project().lost().slots, slots, "still in the file");
     assert_refused(&store, "opened again");
+}
 }
 
 /// The same for a compact, in the file of a memory project that dropped its first pieces.
@@ -529,8 +531,8 @@ fn a_compact_removes_nothing_while_slots_are_left_out() {
     assert_eq!(cells(&store, hidden, id(&gain())).len(), usize::from(ROWS_LEN));
 }
 
+crate::common::on_both_layouts! {
 /// Both sides have a table at one path: each is read from its own project, and an edit changes this side alone.
-#[test]
 fn an_overlay_hides_no_path_of_its_base() {
     let (base, over) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
     let base_path = project_path(base.path());
@@ -569,10 +571,11 @@ fn an_overlay_hides_no_path_of_its_base() {
     drop(store);
     assert_eq!(std::fs::read(&base_path).expect("the base"), before, "nothing of the base was written");
 }
+}
 
+crate::common::on_both_layouts! {
 /// A project made self-contained keeps the paths of the one it references, told by that project's id: also of one
 /// referenced for puts alone, no run of which it shows. A transfer of it takes them along from the copy.
-#[test]
 fn a_referenced_projects_paths_go_along() {
     for whole in [false, true] {
         let root = tempfile::tempdir().expect("scratch");
@@ -623,6 +626,7 @@ fn a_referenced_projects_paths_go_along() {
             "not a path of this project: {refused:?}"
         );
     }
+}
 }
 
 /// A cut carries every version of every path, however many blocks of the file they take.

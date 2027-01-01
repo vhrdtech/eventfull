@@ -41,7 +41,9 @@ fn streamed() -> TrackDefOwned {
 }
 
 /// Banks of one wire, in the project file and in a stream file: their numbers.
-const BANKS: [(u32, BankChain); 2] = [(12, BankChain::Shared), (13, BankChain::Own)];
+fn banks() -> [(u32, BankChain); 2] {
+    [(12, BankChain::Shared), (13, common::own_bank())]
+}
 /// Changes of each bank, a chunk for every [CHUNK_CHANGES] of them
 const CHANGES: u64 = 400;
 const CHUNK_CHANGES: u64 = 50;
@@ -107,7 +109,7 @@ fn begin(store: &Store, seed: u64, pad: usize) -> RunId {
     let codec = || eventfull_store::default_codec(ElementDesc::of(ww_tape::Element::I32));
     w.chain = SeriesChain::Shared;
     w.add_series_track(&voltage(), Tick(0), codec()).expect("voltage");
-    w.chain = SeriesChain::Own;
+    w.chain = crate::common::own_series();
     w.add_series_track(&streamed(), Tick(0), codec()).expect("streamed");
     for i in 0..ITEMS {
         let at = Tick(i.cast_signed() * 1_000);
@@ -115,7 +117,7 @@ fn begin(store: &Store, seed: u64, pad: usize) -> RunId {
     }
     w.push_samples(10, &samples(seed)).expect("samples");
     w.push_samples(11, &samples(seed)).expect("samples");
-    for (number, chain) in BANKS {
+    for (number, chain) in banks() {
         let mut b = w.add_bank_track(&bank(number), Tick(0), bank_options(chain)).expect("a bank");
         b.push_word(0, Tick(0), 0).expect("its first level");
         for n in 1..=CHANGES {
@@ -274,7 +276,7 @@ fn read_series((run, r): (RunId, &RunReader), seed: u64, out: &mut Reads) {
 
 /// Count into `out` the changes of the banks of run `r`, each number once and those first written before those written on.
 fn read_banks((run, r): (RunId, &RunReader), out: &mut Reads) {
-    for (k, (number, _)) in BANKS.iter().enumerate() {
+    for (k, (number, _)) in banks().iter().enumerate() {
         let Ok(bank) = r.bank(id(&bank(*number))) else { continue };
         let mut taken = BTreeSet::new();
         for c in bank.chunks() {
@@ -339,7 +341,7 @@ fn write_on(store: &Store, run: RunId) -> bool {
         s.continue_grid().expect("a grid");
         s.push_samples(&[7_i32; 5]).expect("samples");
     }
-    for (number, chain) in BANKS {
+    for (number, chain) in banks() {
         let Some(mut b) = w.track_number(id(&bank(number))).and_then(|n| w.bank(n)) else {
             continue;
         };
@@ -407,9 +409,9 @@ fn told(twice: &Twice, at: &Range<usize>, lost: &EntriesLost, checked: &Check) {
     assert!(checked.damaged_indexes > 0, "{at:?}: {checked:?}");
 }
 
+crate::common::on_both_layouts! {
 /// The last page of an older index alone lost, which lists puts of a state: the open leaves it unread and says nothing of it, a check
 /// tells of it, and a compact writes it again.
-#[test]
 fn a_page_an_open_leaves_unread_is_told_by_a_check() {
     let twice = Twice::new();
     let index = blocks(&twice.bytes).into_iter().find(|(_, k)| *k == BlockKind::Index).expect("an index").0;
@@ -424,9 +426,10 @@ fn a_page_an_open_leaves_unread_is_told_by_a_check() {
     told(&twice, &page, &store.project().lost(), &checked);
     repaired(&twice, &path, &store);
 }
+}
 
+crate::common::on_both_layouts! {
 /// A chunk whose head reads and whose data doesn't is data lost: a check counts it, with no read of its track.
-#[test]
 fn a_check_counts_a_chunk_with_damaged_data() {
     let twice = Twice::new();
     let events = blocks(&twice.bytes).into_iter().filter(|(_, kind)| *kind == BlockKind::Events);
@@ -439,6 +442,7 @@ fn a_check_counts_a_chunk_with_damaged_data() {
         let checked = check(&path, &StoreOptions::deterministic()).unwrap_or_else(|e| panic!("{at}: {e:?}"));
         assert_eq!((checked.damaged_data, checked.damaged_indexes), (1, 0), "{at}: {checked:?}");
     }
+}
 }
 
 /// Whether `sector` holds bytes of a close and of its tail, in a piece written on behind them.
@@ -484,20 +488,22 @@ fn takes_no_place_twice(before: &[u8], after: &[u8], what: &str) -> usize {
     taken.len()
 }
 
+crate::common::on_both_layouts! {
 /// The close and the tail of an earlier writer lost in one sector, wherever blocks lie, of a project closed twice: it opens
 /// to write, each run is written on or refused, and nothing gets the number or the place of another.
-#[test]
 fn a_project_whose_older_end_is_lost_opens_to_write() {
     lose_older_ends(ProjectLayout::File, false);
     lose_older_ends(ProjectLayout::Pieces, false);
 }
+}
 
+crate::common::on_both_layouts! {
 /// As [a_project_whose_older_end_is_lost_opens_to_write], the runs written on by the second writer after the loss: what the
 /// first could not prove of a track's end stays unproven.
-#[test]
 fn a_second_open_after_a_lost_older_end_gives_no_number_twice() {
     lose_older_ends(ProjectLayout::File, true);
     lose_older_ends(ProjectLayout::Pieces, true);
+}
 }
 
 /// Lose the older end of projects laid out as `layout`, write on once it was opened and closed `again`, and read it all.
@@ -551,10 +557,10 @@ fn last_end(kinds: &[(Range<usize>, BlockKind)]) -> usize {
     kinds.iter().rev().take_while(is_end).last().expect("an end").0.start
 }
 
+crate::common::on_both_layouts! {
 /// Pages lost from any block of the older writer up to its end's: with all the newer one wrote whole, with its entries lost too,
 /// and with it killed after any of its first blocks. The project opens to write and gives no place of a lost entry again, or
 /// refuses; an open to read still reads it.
-#[test]
 fn entries_lost_with_an_older_end_keep_their_places() {
     let twice = Twice::new();
     let kinds = blocks(&twice.bytes);
@@ -603,10 +609,11 @@ fn entries_lost_with_an_older_end_keep_their_places() {
     assert_eq!(opened.get("whole"), Some(&24), "{opened:?}");
     assert!(opened.len() < behind.len(), "none refused: {opened:?}");
 }
+}
 
+crate::common::on_both_layouts! {
 /// Each sector of the older end of a stream file lost, its track written on after: the run goes on or is refused, with nothing
 /// written then, and no sample lies where another was.
-#[test]
 fn a_stream_whose_older_end_is_lost_is_written_on() {
     let twice = Twice::new();
     let (run, seed) = twice.runs[0];
@@ -670,25 +677,28 @@ fn a_stream_whose_older_end_is_lost_is_written_on() {
     assert!(taken + refused > 0, "no sector takes the end");
     assert!(taken > 0, "{refused} refused, none written on");
 }
+}
 
 /// Bytes the blocks of the layouts tried lie apart by, and how many layouts: an index, a close and what follows it lie in
 /// sectors in every way.
 const PAD_STEP: usize = 251;
 const PADS: usize = 16;
 
+crate::common::on_both_layouts! {
 /// A sector lost at any place but the first of the project file, which names the project: it opens. With only an index or a
 /// close there, all reads, the open tells of it, and a check calls the project damaged and repairable.
-#[test]
 fn a_lost_sector_closes_no_project() {
     lose_each_sector(&Twice::new(), |_| true);
 }
+}
 
+crate::common::on_both_layouts! {
 /// As [a_lost_sector_closes_no_project] of the sectors that hold part of an index or of a piece's end, wherever these lie.
-#[test]
 fn a_sector_of_an_index_is_told_alike_in_every_layout() {
     for pad in (1..PADS).map(|n| n * PAD_STEP) {
         lose_each_sector(&Twice::padded(pad), |hit| hit.iter().any(|k| is_structure(*k)));
     }
+}
 }
 
 /// Lose each sector of the file of `twice` that holds blocks of kinds that `which` takes.
@@ -747,9 +757,9 @@ fn lose(twice: &Twice, sector: &Range<usize>, hurt: &[u8], hit: &[BlockKind]) ->
     whole
 }
 
+crate::common::on_both_layouts! {
 /// Definitions, items and slots are puts, which no block counts: one that doesn't read is no damaged index, and a compact
 /// that has an index to repair refuses rather than leave it out.
-#[test]
 fn a_compact_passes_over_no_lost_put() {
     let twice = Twice::new();
     let mut puts = Vec::new();
@@ -776,10 +786,11 @@ fn a_compact_passes_over_no_lost_put() {
         assert_eq!(std::fs::read(&path).expect("read").get(..at), hurt.get(..at), "{at}: the file stays");
     }
 }
+}
 
+crate::common::on_both_layouts! {
 /// A run written on after a sector was lost, in the project file or in a stream file: no item gets the number of
 /// another, no sample lies earlier than it was taken, or the reopen is refused. What read before reads after.
-#[test]
 fn a_run_written_on_gives_no_number_twice() {
     let twice = Twice::new();
     let (mut taken, mut refused) = (0, 0);
@@ -812,4 +823,5 @@ fn a_run_written_on_gives_no_number_twice() {
     }
     assert!(taken > refused, "{taken} written on, {refused} refused");
     assert!(refused > 0, "no reopen was refused for want of an end");
+}
 }

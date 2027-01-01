@@ -7,7 +7,7 @@ use std::sync::Arc;
 use eventfull_core::{EventsDef, RunId};
 use eventfull_store::{
     CloseAs, Described, EventsChain, EventsOptions, Follow, Gathered, LiveClock, LiveLog, ProjectFile, RunOptions, RunReader, RunWriter,
-    SeriesChain, Store, StoreOptions, default_codec,
+    Store, StoreOptions, default_codec,
 };
 use eventfull_time::{ClockKey, ClockMap, Tick};
 use ww_tape::{Element, ElementDesc, Magnitude, TrackDefOwned};
@@ -40,11 +40,11 @@ fn shared(number: u32, label: &str) -> TrackDefOwned {
 fn add(w: &mut RunWriter, def: &TrackDefOwned) {
     if matches!(def.kind, ww_tape::TrackKindOwned::Series(_)) {
         let codec = default_codec(ElementDesc::of(Element::I32));
-        let mut series = w.add_series_track(def, Tick(0), Some(codec), SeriesChain::Own).expect("a series");
+        let mut series = w.add_series_track(def, Tick(0), Some(codec), crate::common::own_series()).expect("a series");
         series.push_samples(&(0..SAMPLES).collect::<Vec<i32>>()).expect("samples");
     } else {
         let chain = if def.label.starts_with('S') {
-            EventsChain::Own
+            crate::common::own_events()
         } else {
             EventsChain::Shared
         };
@@ -148,7 +148,7 @@ fn tracks() -> [TrackDefOwned; 5] {
 
 const ADDED: [&str; 5] = ["S adc", "can", "S stereo", "aux", "S back"];
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_run_lists_its_tracks_in_the_order_they_were_added_in() {
     let root = tempfile::tempdir().expect("scratch");
     let (path, run) = project_of(root.path(), &tracks(), false);
@@ -156,9 +156,10 @@ fn a_run_lists_its_tracks_in_the_order_they_were_added_in() {
     assert_eq!(ProjectFile::gather_at(&path, always()).expect("gathered"), Gathered::Done);
     assert_lists(&path, run, &ADDED);
 }
+}
 
+crate::common::on_both_layouts! {
 /// Another process's run lists them so while it is written.
-#[test]
 fn a_run_followed_lists_its_tracks_in_the_order_they_were_added_in() {
     let root = tempfile::tempdir().expect("scratch");
     let project = common::project_with(root.path(), never());
@@ -177,10 +178,11 @@ fn a_run_followed_lists_its_tracks_in_the_order_they_were_added_in() {
     store.refresh().expect("refreshed");
     assert_eq!(labels(&store.described(run).expect("described")), ADDED);
 }
+}
 
+crate::common::on_both_layouts! {
 /// The number after the highest a run lists is free in its reopened writer, for events and for a series in a stream file,
 /// however far the run was open before; a track added so is listed last.
-#[test]
 fn a_reopened_run_takes_a_track_under_the_next_number() {
     for whole in [false, true] {
         let root = tempfile::tempdir().expect("scratch");
@@ -197,9 +199,10 @@ fn a_reopened_run_takes_a_track_under_the_next_number() {
         }
     }
 }
+}
 
+crate::common::on_both_layouts! {
 /// A reopened run writes on in the stream files it has: all that a track holds is read under its one number there.
-#[test]
 fn a_reopened_run_writes_on_in_its_stream_files() {
     for older in [false, true] {
         let root = tempfile::tempdir().expect("scratch");
@@ -236,10 +239,11 @@ fn a_reopened_run_writes_on_in_its_stream_files() {
         }
     }
 }
+}
 
+crate::common::on_both_layouts! {
 /// A file that does not say when a stream track was added lists those after the others, in the order of their numbers in
 /// their files: the same however far the run is open, after a gather, and with a track added since at the end.
-#[test]
 fn a_run_of_an_older_build_lists_its_stream_tracks_last() {
     let last = ["can", "aux", "S adc", "S stereo", "S back"];
     for gathers in [false, true] {
@@ -254,10 +258,11 @@ fn a_run_of_an_older_build_lists_its_stream_tracks_last() {
         assert_lists(&path, run, &["can", "aux", "S adc", "S stereo", "S back", "late"]);
     }
 }
+}
 
+crate::common::on_both_layouts! {
 /// A stream file's number for its track may be that of another track in the project file: the run is taken again all the
 /// same, and what is written then goes to the right one.
-#[test]
 fn a_run_whose_stream_files_number_tracks_as_the_project_file_does_reopens() {
     let root = tempfile::tempdir().expect("scratch");
     let project = common::project_with(root.path(), never());
@@ -284,9 +289,10 @@ fn a_run_whose_stream_files_number_tracks_as_the_project_file_does_reopens() {
     assert_eq!(count(&can), 2);
     assert!(streams.iter().all(|def| count(def) == u64::from(SAMPLES.unsigned_abs())));
 }
+}
 
+crate::common::on_both_layouts! {
 /// A stream track on a clock that is linked to the others only after the track was added keeps its place too.
-#[test]
 fn a_track_on_a_clock_linked_later_is_listed_where_it_was_added() {
     const LATE: ClockKey = ClockKey(0x1a7e);
     let root = tempfile::tempdir().expect("scratch");
@@ -304,6 +310,7 @@ fn a_track_on_a_clock_linked_later_is_listed_where_it_was_added() {
     project.close().expect("closed");
     assert_lists(&common::project_path(root.path()), run, &["can", "S late", "aux", "S adc"]);
 }
+}
 
 /// The items of each stream track of run `run` that a reader of the project shows, by label.
 fn shown(store: &Store, run: RunId, tracks: &[TrackDefOwned]) -> Vec<(String, u64)> {
@@ -313,11 +320,11 @@ fn shown(store: &Store, run: RunId, tracks: &[TrackDefOwned]) -> Vec<(String, u6
     tracks.iter().map(|def| (def.label.clone(), sealed(def))).collect()
 }
 
+crate::common::on_both_layouts! {
 /// A run whose writer stopped is taken again and written on. Its tracks in stream files have the numbers their files give
 /// them, far from those of the project file. A reader opened before the stop, one opened after it and one opened after each
 /// seal show all that is sealed, and so does a reader of the run once it is closed. The run is logged live: each stream file
 /// defines the live log's track beside its own.
-#[test]
 fn a_run_taken_again_after_a_stop_is_followed_in_its_stream_files() {
     let tracks = [
         shared(1, "can"),
@@ -372,4 +379,5 @@ fn a_run_taken_again_after_a_stop_is_followed_in_its_stream_files() {
         let chain = reader.streams.get(&id(def)).expect("its stream file");
         assert_eq!(chain.chunks(id(def)).expect("chunks").iter().map(|c| c.count).sum::<u64>(), items, "{label} closed");
     }
+}
 }

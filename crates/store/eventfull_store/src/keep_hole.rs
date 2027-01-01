@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use eventfull_core::{Actor, CallOwned, DropWhyOwned, FactRef, HoleOwned, KeepRule, KeepWindow, RunId, SetKeepRule, TrackId};
+use eventfull_core::{Actor, CallOwned, DropWhyOwned, FactRef, HoleOwned, KeepOnDisk, KeepRule, KeepWindow, RunId, SetKeepRule, TrackId};
 use eventfull_time::{Tick, TickSpan};
 use exact_units::Bytes;
 
@@ -98,6 +98,25 @@ impl Gone {
         self.0.iter().copied()
     }
 
+    /// These with `more`, in any order.
+    pub(crate) fn with(&self, more: impl Iterator<Item = (u64, u64)>) -> Self {
+        let mut all: Vec<(u64, u64)> = self.ranges().chain(more).collect();
+        all.sort_unstable();
+        let mut apart: Vec<(u64, u64)> = Vec::with_capacity(all.len());
+        for (first, end) in all {
+            match apart.last_mut() {
+                Some(last) if first <= last.1 => last.1 = last.1.max(end),
+                _ => apart.push((first, end)),
+            }
+        }
+        apart.into_iter().collect()
+    }
+
+    /// These from number `from` on.
+    pub(crate) fn behind(&self, from: u64) -> Self {
+        self.part_of((from, u64::MAX)).collect()
+    }
+
     /// The parts of the numbers `from..to` that are gone, in order.
     pub(crate) fn part_of(&self, (from, to): (u64, u64)) -> impl Iterator<Item = (u64, u64)> + '_ {
         let i = self.0.partition_point(|(_, end)| *end <= from);
@@ -150,20 +169,23 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Refused for a track of a memory store without a chain of its own ([Refused::NoKeepRule](crate::Refused::NoKeepRule)).
+    /// [Refused::NoKeepRule](crate::Refused::NoKeepRule) with why: for a track of a memory store without a chain of its own, and in
+    /// a store of a file for a rule that wants nothing on the disk.
     pub fn set_keep_rule(&self, actor: Option<Actor>, (run, track): (RunId, TrackId), rule: KeepRule) -> Result<KeepRuleSet, StoreError> {
         let call = CallOwned::SetKeepRule(SetKeepRule { run, track, rule: Some(rule) });
         let entry = match actor {
             Some(actor) => self.call_as(actor, call),
             None => self.call(call),
         }?;
-        let kept_by = self.inner.project.inner().kept_from_rules(run, track);
-        Ok(KeepRuleSet { entry, kept_by })
+        let project = self.inner.project.inner();
+        let kept_by = project.kept_from_rules(run, track);
+        let writes_window = rule.disk == KeepOnDisk::KeptWhileRecording && !project.lies_in_memory();
+        Ok(KeepRuleSet { entry, kept_by, writes_window })
     }
 
-    /// The tracks being written of a memory store that hold more than their keep rules say: how much, and what keeps it.
+    /// The tracks being written that hold more than their keep rules say: how much, and what keeps it.
     /// Kept stretches hold at most what the rule says and one batch of pieces on their way out; data from before the rule has no
-    /// such bound, so an app shows it. Empty for a store of a file or a folder, which lets go of nothing.
+    /// such bound, so an app shows it. Only tracks in pieces of their own are told: a stream file lets go of nothing.
     pub fn held_past_rule(&self) -> Vec<HeldPastRule> {
         self.inner.project.inner().held_past_rule()
     }

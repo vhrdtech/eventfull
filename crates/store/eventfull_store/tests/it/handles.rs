@@ -157,7 +157,7 @@ fn a_store_writer_refused_at_the_finish_stays_registered_and_aborts() {
     assert!(store.snapshot().expect("snapshot").runs.is_empty(), "no longer being written");
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_track_whose_chain_cant_be_made_is_not_added() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = common::InProject::create(root.path(), &common::run_record(58), RunOptions::deterministic()).expect("create");
@@ -166,16 +166,17 @@ fn a_track_whose_chain_cant_be_made_is_not_added() {
     let stream = common::stream_path(root.path(), w.id(), eventfull_store::describe::track_def_id(&def));
     // a folder where the stream file goes: as a full disk or no file handles left, the chain can't be made
     std::fs::create_dir_all(&stream).expect("a folder");
-    w.add_series_track(&def, Tick(0), Some(default_codec(ww_tape::ElementDesc::of(Element::I16))), SeriesChain::Own)
+    w.add_series_track(&def, Tick(0), Some(default_codec(ww_tape::ElementDesc::of(Element::I16))), crate::common::own_series())
         .expect_err("no chain");
     std::fs::remove_dir(&stream).expect("cleared");
     let mut h = w
-        .add_series_track(&def, Tick(0), Some(default_codec(ww_tape::ElementDesc::of(Element::I16))), SeriesChain::Own)
+        .add_series_track(&def, Tick(0), Some(default_codec(ww_tape::ElementDesc::of(Element::I16))), crate::common::own_series())
         .expect("added on a second try");
     h.push_samples(&[1i16, 2, 3]).expect("samples");
     drop(h);
     let done = w.close(CloseAs::Closed).expect("close");
     assert_eq!(done.streams.len(), 1);
+}
 }
 
 #[test]
@@ -303,7 +304,7 @@ fn open_files(dir: &std::path::Path) -> usize {
         .count()
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn ten_thousand_slow_series_and_four_fast_ones_write_with_a_handful_of_files() {
     const SLOW: u32 = 10_000;
     const FAST: u32 = 4;
@@ -322,7 +323,7 @@ fn ten_thousand_slow_series_and_four_fast_ones_write_with_a_handful_of_files() {
     let mut fast_handles = Vec::new();
     for n in SLOW + 1..=SLOW + FAST {
         fast_handles.push(
-            w.add_series_track(&fast(n), Tick(0), Some(default_codec(ww_tape::ElementDesc::of(Element::I16))), SeriesChain::Own)
+            w.add_series_track(&fast(n), Tick(0), Some(default_codec(ww_tape::ElementDesc::of(Element::I16))), crate::common::own_series())
                 .expect("fast"),
         );
     }
@@ -369,6 +370,7 @@ fn ten_thousand_slow_series_and_four_fast_ones_write_with_a_handful_of_files() {
     let id = eventfull_store::describe::track_def_id(&fast(SLOW + 1));
     let values: usize = r.chain_of(id).samples::<i16>(id, None).expect("samples").runs.iter().map(|r| r.values.len()).sum();
     assert_eq!(values, 900_000);
+}
 }
 
 #[test]

@@ -202,6 +202,7 @@ impl CallOwned {
             | Self::KeepRuleFrom(_)
             | Self::NotKept(_)
             | Self::Dropped(_)
+            | Self::JudgeMarks(_)
             | Self::GapFrom(_)
             | Self::PutBlob(_)
             | Self::DropBlobs(_)

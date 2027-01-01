@@ -206,12 +206,12 @@ fn a_closed_run_is_read_from_its_files_and_the_newest_layer_wins() {
     assert_eq!(tracks.get(track_def_id(&decoded())).expect("decoded").run, id, "not in the rerun");
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_closed_run_shows_its_series_in_chains_of_their_own() {
     let root = tempfile::tempdir().expect("scratch");
     let store = Store::open(&common::project_path(root.path()), session(1)).expect("open");
     let mut w = begin(&store, 1, &[rx("a")]);
-    w.chain = eventfull_store::SeriesChain::Own;
+    w.chain = crate::common::own_series();
     let v = crate::series::voltage();
     w.add_series_track(&v, Tick(0), eventfull_store::default_codec(ww_tape::ElementDesc::of(ww_tape::Element::I32)))
         .expect("series");
@@ -227,10 +227,11 @@ fn a_closed_run_shows_its_series_in_chains_of_their_own() {
     assert_eq!(values.element, ww_tape::ElementDesc::of(ww_tape::Element::I32));
     assert!(!f.live);
 }
+}
 
+crate::common::on_both_layouts! {
 /// Track numbers are each file's own: a series in its stream file under the number an events track has in the project
 /// file is listed beside that track, not over it.
-#[test]
 fn a_series_in_its_own_chain_and_an_events_track_of_its_number_are_both_listed() {
     let root = tempfile::tempdir().expect("scratch");
     let store = Store::open(&common::project_path(root.path()), session(1)).expect("open");
@@ -240,7 +241,7 @@ fn a_series_in_its_own_chain_and_an_events_track_of_its_number_are_both_listed()
     for n in 1..=9 {
         w.push(n, Tick(0), Tick(0), 0, b"x").expect("push");
     }
-    w.chain = eventfull_store::SeriesChain::Own;
+    w.chain = crate::common::own_series();
     let v = crate::series::voltage();
     w.add_series_track(&v, Tick(0), eventfull_store::default_codec(ww_tape::ElementDesc::of(ww_tape::Element::I32)))
         .expect("series");
@@ -255,15 +256,16 @@ fn a_series_in_its_own_chain_and_an_events_track_of_its_number_are_both_listed()
     let ids: Vec<TrackId> = cat.tracks().facts().map(|f| f.id).collect();
     assert_eq!(ids, want);
 }
+}
 
+crate::common::on_both_layouts! {
 /// A closed run of a series in a chain of its own and nothing else lists the series: its clock is defined in that
 /// chain alone.
-#[test]
 fn a_closed_run_of_one_series_shows_it() {
     let root = tempfile::tempdir().expect("scratch");
     let store = Store::open(&common::project_path(root.path()), session(1)).expect("open");
     let mut w = begin(&store, 1, &[]);
-    w.chain = eventfull_store::SeriesChain::Own;
+    w.chain = crate::common::own_series();
     let v = crate::series::voltage();
     w.add_series_track(&v, Tick(0), eventfull_store::default_codec(ww_tape::ElementDesc::of(ww_tape::Element::I32)))
         .expect("series");
@@ -276,10 +278,11 @@ fn a_closed_run_of_one_series_shows_it() {
     let f = cat.tracks().get(track_def_id(&v)).expect("the series is listed");
     assert_eq!((f.kind, f.clock), (TrackShape::Series { channels: 1 }, HOST));
 }
+}
 
+crate::common::on_both_layouts! {
 /// Hints given before their track is added: in the catalogue at the track's first sighting, live and from the files,
 /// in a series' own chain and in the backfill run's copy of a track. Once per track, never after its add.
-#[test]
 fn a_producers_hints_come_with_its_tracks() {
     let root = tempfile::tempdir().expect("scratch");
     let store = Store::open(&common::project_path(root.path()), session(1)).expect("open");
@@ -334,6 +337,7 @@ fn a_producers_hints_come_with_its_tracks() {
     assert!(cat.refresh(&store, &store.subscribe().take()).expect("refresh"));
     assert!(cat.tracks().facts().all(|f| !f.live));
     want(cat.tracks());
+}
 }
 
 /// Where a track's items come from (CORE-200): given before or after its add, a later origin replacing an earlier

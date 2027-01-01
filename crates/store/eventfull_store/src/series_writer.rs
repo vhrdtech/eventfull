@@ -117,7 +117,7 @@ enum OwnOf {
     File,
     /// Kept in memory only, beside the project file ([SeriesChain::Memory])
     Beside,
-    /// Pieces of a memory project ([SeriesChain::Pieces])
+    /// Pieces that go alone, in memory or a folder ([SeriesChain::Pieces])
     Pieces(PiecesWriter),
 }
 
@@ -136,7 +136,7 @@ enum Place {
     Own,
     /// A memory chain of its own, beside the project file
     Memory,
-    /// Pieces of its own in a memory project
+    /// Pieces of its own, in memory or a folder
     Pieces,
 }
 
@@ -262,12 +262,12 @@ impl SeriesTrack {
         };
         if of_rules || own.chain.cut_due(Some(own.chain.track().get()), shared.describe_len.load(Ordering::Acquire)) {
             own.summaries.restart(&mut own.chain.out()?, None)?;
-            own.chain.cut()?;
+            match own.of.pieces() {
+                Some(p) => p.cut(&mut own.chain)?,
+                None => own.chain.cut()?,
+            }
             shared.sync_stream(&mut own.chain)?;
             own.summaries.restart(&mut own.chain.out()?, Some(next))?;
-            if let Some(p) = own.of.pieces() {
-                p.cut();
-            }
         }
         shared.sync_stream(&mut own.chain)?;
         match (own.of.pieces(), ticks) {
@@ -485,9 +485,13 @@ impl SeriesTrack {
         own.summaries.restart(&mut own.chain.out()?, None)?;
         own.chain.sync(describe)?;
         own.chain.declare()?;
+        if let OwnOf::Pieces(p) = &own.of {
+            p.before_close(&mut own.chain)?;
+        }
         let pieces = own.chain.close(close)?;
         if let OwnOf::Pieces(p) = &own.of {
-            return p.closed().map(|()| None);
+            p.closed()?;
+            return Ok(p.is_in_files().then_some(pieces));
         }
         Ok(Some(pieces))
     }
@@ -565,7 +569,7 @@ impl SeriesWriter {
         let frame_bits = u64::from(shape.element.container_bits()) * shape.lanes().map_or(1, u64::from);
         // a memory chain's chunk is small: the bound counts it once sealed and drops in steps of it
         let chunk_bytes = shared.options.chunk_bytes as u64;
-        let chunk_bytes = if matches!(place, Place::Memory | Place::Pieces) {
+        let chunk_bytes = if place == Place::Memory || (place == Place::Pieces && shared.is_in_memory()) {
             chunk_bytes.min(crate::project::MEMORY_CHUNK_BYTES_MAX)
         } else {
             chunk_bytes

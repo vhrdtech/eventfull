@@ -272,9 +272,9 @@ fn what_is_kept_stays_under_its_limit() {
     }
 }
 
+crate::common::on_both_layouts! {
 /// A series under a rule, a stretch of it kept: the samples outside the holes read, the same after a move into a file and
 /// opened anew, and its summaries count those alone.
-#[test]
 fn a_series_reads_around_a_hole() {
     let dir = tempfile::tempdir().expect("a folder");
     let path = dir.path().join("p.wwt");
@@ -321,6 +321,7 @@ fn a_series_reads_around_a_hole() {
     let store = Store::open(&path, StoreOptions::deterministic()).expect("open");
     let opened = shown(&store, id);
     assert_eq!((&opened.0, opened.1.len()), (&before.0, before.1.len() + 400_000));
+}
 }
 
 /// The chain's own reads of series `id` of `run`: every sample outside its holes, and summaries of no sample that is gone.

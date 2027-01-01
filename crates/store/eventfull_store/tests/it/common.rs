@@ -151,9 +151,71 @@ pub fn open_run(root: &Path, run: RunId, mode: ReadMode) -> Result<ChainReader<P
     ChainReader::open_as(files, mode, TrackOwner::Of(run.to_tape()))
 }
 
-/// The stream file of series `track` of run `run` of the project under `root`.
+/// Where track `track` of run `run` of the project under `root` has a chain of its own: its stream file, in a folder of its own the
+/// newest of its piece files.
 pub fn stream_path(root: &Path, run: RunId, track: eventfull_core::TrackId) -> std::path::PathBuf {
-    eventfull_store::layout::stream_file(&eventfull_store::layout::files_dir(&project_path(root)), run, track)
+    stream_paths(root, run, track).pop().expect("a file")
+}
+
+/// Every file of the chain at [stream_path], oldest first.
+pub fn stream_paths(root: &Path, run: RunId, track: eventfull_core::TrackId) -> Vec<std::path::PathBuf> {
+    use eventfull_store::layout;
+    let files = layout::files_dir(&project_path(root));
+    if !in_folders() {
+        return vec![layout::stream_file(&files, run, track)];
+    }
+    let folder = layout::stream_folder(&files, run, track);
+    let listed = std::fs::read_dir(&folder).into_iter().flatten().map(|f| f.expect("a file").path());
+    let mut pieces: Vec<_> = listed.collect();
+    pieces.sort();
+    // where its first piece goes, for a track without one
+    if pieces.is_empty() {
+        vec![folder.join("00000000.wwt")]
+    } else {
+        pieces
+    }
+}
+
+/// Where track `track` of run `run` lies: its stream file, or its folder.
+pub fn stream_place(root: &Path, run: RunId, track: eventfull_core::TrackId) -> std::path::PathBuf {
+    use eventfull_store::layout;
+    let files = layout::files_dir(&project_path(root));
+    if in_folders() {
+        layout::stream_folder(&files, run, track)
+    } else {
+        layout::stream_file(&files, run, track)
+    }
+}
+
+/// The file that holds piece `piece` of the chain of its own of track `track`.
+pub fn stream_path_of(root: &Path, run: RunId, track: eventfull_core::TrackId, piece: usize) -> std::path::PathBuf {
+    let paths = stream_paths(root, run, track);
+    if in_folders() { paths[piece].clone() } else { paths[0].clone() }
+}
+
+/// The bytes of each piece of the chain of its own of track `track`.
+pub fn stream_pieces(root: &Path, run: RunId, track: eventfull_core::TrackId) -> Vec<Vec<u8>> {
+    stream_paths(root, run, track).iter().flat_map(|p| pieces_of(p)).collect()
+}
+
+/// Copy the files of folder `from`, and of those in it, into folder `to`, made where it is missing.
+pub fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("a folder");
+    for e in std::fs::read_dir(from).expect("a folder") {
+        let e = e.expect("an entry");
+        let to = to.join(e.file_name());
+        if e.path().is_dir() {
+            copy_tree(&e.path(), &to);
+        } else {
+            std::fs::copy(e.path(), to).expect("copied");
+        }
+    }
+}
+
+/// The files of folder `dir` and of those in it.
+pub fn files_in(dir: &Path) -> Vec<std::path::PathBuf> {
+    let listed = std::fs::read_dir(dir).expect("a folder").map(|e| e.expect("an entry").path());
+    listed.flat_map(|p| if p.is_dir() { files_in(&p) } else { vec![p] }).collect()
 }
 
 /// The stream file of series `track` of run `run` read in `mode`.
@@ -163,7 +225,7 @@ pub fn open_stream(
     track: eventfull_core::TrackId,
     mode: ReadMode,
 ) -> Result<ChainReader<PieceFiles>, eventfull_store::StoreError> {
-    let files = PieceFiles::new(vec![stream_path(root, run, track)], OpenFiles::new(eventfull_store::OPEN_FILES_MAX));
+    let files = PieceFiles::new(stream_paths(root, run, track), OpenFiles::new(eventfull_store::OPEN_FILES_MAX));
     ChainReader::open_as(files, mode, TrackOwner::Of(run.to_tape()))
 }
 
@@ -390,7 +452,11 @@ impl<R: Closes> W<R> {
             w,
             events: Default::default(),
             series: Default::default(),
-            chain: eventfull_store::SeriesChain::Own,
+            chain: if in_folders() {
+                eventfull_store::SeriesChain::Pieces
+            } else {
+                eventfull_store::SeriesChain::Own
+            },
         }
     }
 
@@ -717,10 +783,122 @@ impl std::ops::Deref for Opened {
     }
 }
 
+/// Where a track has a chain of its own in a project file: one stream file, or a folder with a file for each piece (CORE-277).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    OneFile,
+    Folder,
+}
+
+/// Both, for a property to take one of.
+pub const LAYOUTS: [Layout; 2] = [Layout::OneFile, Layout::Folder];
+
+thread_local! {
+    static LAYOUT: std::cell::Cell<Layout> = const { std::cell::Cell::new(Layout::OneFile) };
+}
+
+/// Run `body` with the tracks of [own_series], [own_events] and [own_bank] laid out as `layout` says.
+pub fn laid_out(layout: Layout, body: impl FnOnce()) {
+    lay_out(layout);
+    body();
+}
+
+/// From here on this test's tracks of their own are laid out as `layout` says: for a property, whose body is no closure.
+pub fn lay_out(layout: Layout) {
+    LAYOUT.set(layout);
+}
+
+/// Whether a track of its own has a folder in this test.
+pub fn in_folders() -> bool {
+    LAYOUT.get() == Layout::Folder
+}
+
+/// The chain of a series track of its own, in this test's layout.
+pub fn own_series() -> eventfull_store::SeriesChain {
+    if in_folders() {
+        eventfull_store::SeriesChain::Pieces
+    } else {
+        eventfull_store::SeriesChain::Own
+    }
+}
+
+/// As [own_series], of an events track.
+pub fn own_events() -> eventfull_store::EventsChain {
+    if in_folders() {
+        eventfull_store::EventsChain::Pieces
+    } else {
+        eventfull_store::EventsChain::Own
+    }
+}
+
+/// As [own_series], of a bank of digital signals.
+pub fn own_bank() -> eventfull_store::BankChain {
+    if in_folders() {
+        eventfull_store::BankChain::Pieces
+    } else {
+        eventfull_store::BankChain::Own
+    }
+}
+
+/// A test whose one body runs with a track of its own in one file and in a folder, as `NAME::one_file` and `NAME::folder`.
+macro_rules! on_both_layouts {
+    ($(#[$attr:meta])* fn $name:ident() $body:block) => {
+        $(#[$attr])*
+        #[cfg(test)]
+        mod $name {
+            use super::*;
+
+            fn body() $body
+
+            #[test]
+            fn one_file() {
+                $crate::common::laid_out($crate::common::Layout::OneFile, body);
+            }
+
+            #[test]
+            fn folder() {
+                $crate::common::laid_out($crate::common::Layout::Folder, body);
+            }
+        }
+    };
+}
+
+pub(crate) use on_both_layouts;
+
+/// As [on_both], and once more on a file with each track of its own in a folder, as `NAME::folder`.
+macro_rules! on_both_and_folder {
+    ($(#[$attr:meta])* fn $name:ident($b:ident) $body:block) => {
+        $(#[$attr])*
+        #[cfg(test)]
+        mod $name {
+            use super::*;
+
+            fn body($b: $crate::common::Backing) $body
+
+            #[test]
+            fn file() {
+                body($crate::common::Backing::File);
+            }
+
+            #[test]
+            fn memory() {
+                body($crate::common::Backing::Memory);
+            }
+
+            #[test]
+            fn folder() {
+                $crate::common::laid_out($crate::common::Layout::Folder, || body($crate::common::Backing::File));
+            }
+        }
+    };
+}
+pub(crate) use on_both_and_folder;
+
 /// A test whose one body runs on both backings, as `NAME::file` and `NAME::memory`; the body takes the [Backing] as `b`.
 macro_rules! on_both {
     ($(#[$attr:meta])* fn $name:ident($b:ident) $body:block) => {
         $(#[$attr])*
+        #[cfg(test)]
         mod $name {
             use super::*;
 

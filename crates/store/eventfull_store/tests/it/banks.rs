@@ -165,16 +165,16 @@ fn many_signals_of_few_changes_stay_within_the_bound() {
     assert!(peak < OPEN_BYTES_MAX + round, "{peak} bytes of open changes");
 }
 
+crate::common::on_both_layouts! {
 /// The stream file of a bank is ww_tape's levels track as its own reader takes it, summaries of all levels with it, over
 /// several pieces.
-#[test]
 fn ww_tape_reads_the_stream_file_of_a_bank() {
     let root = tempfile::tempdir().expect("scratch");
     let store = open(root.path());
     let mut options = RunOptions::deterministic();
     options.cut.bytes = exact_units::Bytes::new(256 << 10);
     let mut w = begin(&store, options);
-    let mut bank = bank(&mut w, 3, on(BankChain::Own));
+    let mut bank = bank(&mut w, 3, on(crate::common::own_bank()));
     const CHUNKS: i64 = 600;
     const TICKS: i64 = 1_000;
     let mut want = Vec::new();
@@ -201,7 +201,7 @@ fn ww_tape_reads_the_stream_file_of_a_bank() {
     let run = w.id();
     w.close(CloseAs::Closed).expect("closed");
     let id = track_def_id(&def(3));
-    let bytes = std::fs::read(common::stream_path(root.path(), run, id)).expect("the bank's file");
+    let bytes = common::stream_pieces(root.path(), run, id).concat();
     let tape = ww_tape::TapeReader::open(&bytes[..]).expect("a tape");
     assert!(tape.pieces().len() > 1, "cut: {} pieces of {} bytes", tape.pieces().len(), bytes.len());
     let reader = LevelsReader::open(&tape, ww_tape::TrackId::new(id.0), ww_tape::OwnerId::default()).expect("a bank");
@@ -233,6 +233,43 @@ fn ww_tape_reads_the_stream_file_of_a_bank() {
     }
     assert!(levels.len() >= 2, "levels {levels:?}");
 }
+}
+
+/// Chunks in which nothing changes hold no item: those of a hole are known by their ticks, to its last, and a file a delete left is
+/// not read again.
+#[test]
+fn a_quiet_chunk_at_the_end_of_a_hole_is_not_read_again() {
+    let root = tempfile::tempdir().expect("scratch");
+    let log = eventfull_store::OpLog::of(root.path());
+    log.refuse_deletes(true);
+    let store = open(root.path());
+    let mut w = begin(&store, RunOptions::deterministic());
+    let run = w.id();
+    let mut bank = bank(&mut w, 3, on(BankChain::Pieces));
+    let track = track_def_id(&def(3));
+    let window = eventfull_core::KeepWindow { age: Some(exact_units::Nanos::new(6)), bytes: None };
+    let none = exact_units::Bytes::new(1);
+    store
+        .set_keep_rule(None, (run, track), eventfull_core::KeepRule::new(window, none, none))
+        .expect("a rule");
+    bank.push_word(0, Tick(1), 1).expect("in order");
+    for n in 1..=100 {
+        bank.advance(Tick(4 * n)).expect("in order");
+        bank.seal().expect("a chunk");
+    }
+    drop(bank);
+    w.close(CloseAs::Closed).expect("closed");
+    store.close().expect("closed");
+    let store = open(root.path());
+    let holes = store.dropped_by_rules(run, track);
+    let end = holes.last().expect("a hole").span.end().0;
+    assert!(end > 300, "{holes:?}");
+    assert_eq!(chunks(&store, run).first().map(|c| c.0), Some(end), "the first chunk left: {holes:?}");
+    assert!(
+        common::files_in(&common::project_path(root.path()).with_extension("files")).len() > 50,
+        "the files are there"
+    );
+}
 
 /// Whether a build of before banks takes the project at `path`: its check of the wire every piece states.
 fn older_takes(path: &Path) -> Vec<bool> {
@@ -243,7 +280,7 @@ fn older_takes(path: &Path) -> Vec<bool> {
 
 #[test]
 fn an_older_build_refuses_a_project_from_its_first_bank_on() {
-    for chain in [BankChain::Shared, BankChain::Own] {
+    for chain in [BankChain::Shared, crate::common::own_bank()] {
         let root = tempfile::tempdir().expect("scratch");
         let path = project_path(root.path());
         let store = open(root.path());

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use eventfull_core::RunId;
 use eventfull_store::{
-    ChunkCache, CloseAs, EventsChain, EventsOptions, Follow, ProjectFile, ProjectLayout, ProjectOptions, RunOptions, Store, StoreOptions,
+    ChunkCache, CloseAs, EventsOptions, Follow, ProjectFile, ProjectLayout, ProjectOptions, RunOptions, Store, StoreOptions,
 };
 use eventfull_time::Tick;
 use ww_tape::index::{INDEX_LEN_MAX, IndexBlock};
@@ -242,6 +242,7 @@ fn a_project_with_blocks_no_index_lists_cut_by_size_stays_whole() {
 
 /// A run's stream file that ends at a full checkpoint which leaves a chunk out, as a writer stopped there leaves it:
 /// read whole, and followed whole once the run is written on.
+/// One stream file alone: a piece in a folder ends before a checkpoint fills.
 #[test]
 fn a_stream_file_with_a_chunk_no_index_lists_reads_and_follows_whole() {
     /// Items before the checkpoint fills, and the first of them, of two pages each: the writer puts the definitions
@@ -261,7 +262,7 @@ fn a_stream_file_with_a_chunk_no_index_lists_reads_and_follows_whole() {
     };
     let mut w = common::InProject::create(dir.path(), &common::run_record(1), o.clone()).expect("create");
     w.add_clock(&common::clock(common::HOST, "host")).expect("a clock");
-    let own = EventsOptions { window: None, chain: EventsChain::Own };
+    let own = EventsOptions { window: None, chain: crate::common::own_events() };
     let mut h = w.add_events_track_with(&def, own).expect("a track");
     (0..ITEMS).for_each(|i| push(&mut h, i));
     let run = w.id();

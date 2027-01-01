@@ -1,5 +1,5 @@
-//! [Chain]: a stream file, one high-rate series of a run in a chain of tape pieces in one file, ww_tape's
-//! [PieceChain] with the [Definitions] it needs.
+//! [Chain]: one track of a run in a chain of tape pieces of its own, ww_tape's [PieceChain] with the [Definitions] it needs: a
+//! stream file, or a folder with a file per piece where a keep rule may let go of pieces (CORE-277).
 //!
 //! The definitions sit beside the writer in the series' handle. A chain takes what the run added to its [DescribeState] before it writes
 //! ([Chain::sync]), holds the definitions, and puts the run's typed items (run record, manifest,
@@ -12,14 +12,14 @@ use std::path::{Path, PathBuf};
 use eventfull_core::RunId;
 use shrink_wrap::prelude::*;
 use ww_tape::{
-    ChainOptions, ClockRef, CloseReason, Closed, Definitions, Describe, DescribeError, DescribeOwned, HEAD_ENTRIES, Layout, PieceChain,
-    TrackNum, WriterOptions,
+    ChainOptions, ClockRef, CloseReason, Closed, Definitions, Deletable, Deleted, Describe, DescribeError, DescribeOwned, HEAD_ENTRIES,
+    Layout, PieceChain, TrackNum, WriterOptions,
 };
 
 use crate::describe::{DescribeState, Scope, Seen};
 use crate::error::StoreError;
 use crate::marks::Marks;
-use crate::sink::{Out, RunTapes};
+use crate::sink::{Out, RunTapes, SinkError};
 use crate::write::RunOptions;
 
 /// Puts beside a sync and a record's definitions that [Chain::cut_due] leaves room for: a state item, the facts that end a session.
@@ -96,6 +96,18 @@ pub(crate) fn chain_options(scope: Scope, options: &RunOptions, producer: &str) 
     }
 }
 
+/// Make the folder `dir`, and the project's folder around it where it is missing; their names outlast a power failure, as what
+/// the folder holds is data.
+fn make_folder(dir: &Path) -> Result<(), StoreError> {
+    let around = dir.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(around).map_err(crate::error::io("making the project's folder", around))?;
+    std::fs::create_dir(dir).map_err(crate::error::io("making a track's folder", dir))?;
+    for dir in around.parent().into_iter().chain([around]) {
+        crate::project::compact::sync_folder(dir)?;
+    }
+    Ok(())
+}
+
 /// The numbers of the two clocks of definition `def`; None for one that is no map.
 fn map_clocks(def: &[u8]) -> Option<(u32, u32)> {
     match Describe::from_ww_bytes(def) {
@@ -165,6 +177,89 @@ impl Chain {
         let chain = Self::memory_options((scope, producer), options, piece_bytes);
         let (pieces, _) = PieceChain::resume_on(RunTapes::Memory(tapes), id.to_tape(), number, chain)?;
         Ok(Self::with((scope, track), Some(pieces), options))
+    }
+
+    /// Start the folder `dir` (which must not exist) of piece files for track `track` of run `id`, its pieces named for `producer`
+    /// and cut at `piece_bytes`: the track id is the chain's number, as a stream file's.
+    pub(crate) fn create_folder(
+        (dir, marks): (&Path, Marks),
+        (scope, track, producer): (Scope, TrackNum, &str),
+        (id, number): (RunId, u64),
+        options: &RunOptions,
+        piece_bytes: u64,
+    ) -> Result<Self, StoreError> {
+        make_folder(dir)?;
+        let tapes = RunTapes::folder(dir, None, marks);
+        let pieces =
+            PieceChain::create_on(tapes, id.to_tape(), number, &[], Self::folder_options((scope, producer), options, piece_bytes))?;
+        Ok(Self::with((scope, track), Some(pieces), options))
+    }
+
+    /// Take the folder that [Self::create_folder] made again, its writer stopped: its last piece goes on after its last whole
+    /// block. Of its pieces none before `from` is looked at.
+    pub(crate) fn resume_folder(
+        (dir, from, marks): (&Path, u64, Marks),
+        (scope, track, producer): (Scope, TrackNum, &str),
+        (id, number): (RunId, u64),
+        options: &RunOptions,
+        piece_bytes: u64,
+    ) -> Result<Self, StoreError> {
+        let tapes = RunTapes::folder_from(dir, from, marks);
+        let (pieces, resumed) =
+            PieceChain::resume_on(tapes, id.to_tape(), number, Self::folder_options((scope, producer), options, piece_bytes))?;
+        let is_unproven = resumed.items_unproven.contains(&track);
+        Ok(Self { is_unproven, ..Self::with((scope, track), Some(pieces), options) })
+    }
+
+    /// How the chain of a folder cuts its pieces: at `piece_bytes`, which its track's rule asks for, whatever the run's other
+    /// chains do.
+    fn folder_options((scope, producer): (Scope, &str), options: &RunOptions, piece_bytes: u64) -> ChainOptions {
+        let mut chain = chain_options(scope, options, producer);
+        chain.tapes = ww_tape::PieceTapes::Each;
+        chain.cut.bytes = exact_units::Bytes::new(piece_bytes);
+        chain
+    }
+
+    /// Name the closed pieces `seqs` as removed in the piece being written: the close of the next cut, or of the chain, holds the
+    /// rows. None of them is deleted before that close is on the disk.
+    pub(crate) fn name_removed(&mut self, seqs: &[u64]) -> Result<(), StoreError> {
+        let pieces = self.pieces.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
+        let closed = pieces.closed();
+        let is_there = |seq: &u64| closed.iter().any(|c| c.tape == *seq);
+        let seqs: Vec<u64> = seqs.iter().copied().filter(is_there).collect();
+        Ok(pieces.name_removed(&seqs)?)
+    }
+
+    /// The pieces named as removed whose rows are on the disk, to delete; None when there are none.
+    pub(crate) fn take_deletable(&mut self) -> Option<Deletable<u64>> {
+        self.pieces.as_mut()?.take_deletable()
+    }
+
+    /// Take back what came of a [Self::take_deletable].
+    pub(crate) fn deleted(&mut self, deleted: Deleted<u64, SinkError>) {
+        if let Some(pieces) = &mut self.pieces {
+            pieces.deleted(deleted);
+        }
+    }
+
+    /// Whether an earlier removal left pieces that the chain names.
+    pub(crate) fn has_left(&self) -> bool {
+        self.pieces.as_ref().is_some_and(|p| !p.left().is_empty())
+    }
+
+    /// Name those of the pieces `seqs` that are closed as removed, and delete them with those that an earlier removal left, at
+    /// once: a close of its own holds the rows first. Those whose delete failed are left, and why.
+    pub(crate) fn remove(&mut self, seqs: &[u64]) -> Result<Option<(Vec<u64>, StoreError)>, StoreError> {
+        let pieces = self.pieces.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
+        let closed: BTreeSet<u64> = pieces.closed().iter().map(|c| c.tape).collect();
+        let left = pieces.left().iter().map(|c| c.tape);
+        let all: BTreeSet<u64> = seqs.iter().copied().filter(|seq| closed.contains(seq)).chain(left).collect();
+        if all.is_empty() {
+            return Ok(None);
+        }
+        let all: Vec<u64> = all.into_iter().collect();
+        let left = pieces.remove(&all)?;
+        Ok(left.map(|l| (l.pieces.iter().map(|c| c.tape).collect(), crate::error::sink_err(l.error))))
     }
 
     /// How a memory chain cuts its pieces, at `piece_bytes` at the latest.
@@ -272,6 +367,11 @@ impl Chain {
         let pieces = self.pieces.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
         pieces.put_definitions(&self.defs, tracks)?;
         Ok(())
+    }
+
+    /// Bring what is written of the piece being written to the disk.
+    pub(crate) fn sync_bytes(&mut self) -> Result<(), StoreError> {
+        Ok(self.pieces.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?.writer()?.sync()?)
     }
 
     /// Whether [Self::sync] has anything to do for a describe state of `now`.

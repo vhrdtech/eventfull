@@ -98,28 +98,30 @@ fn a_put_of_a_table_a_compact_removed_is_refused() {
     assert!(put.is_err(), "the put tells why");
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_redo_does_not_bring_back_a_table_a_prune_emptied() {
     let root = tempfile::tempdir().expect("scratch");
     let store = open(&project_path(root.path()));
-    let (run, undo) = put_and_undone(&store, EventsChain::Own);
+    let (run, undo) = put_and_undone(&store, crate::common::own_events());
     store.prune_track(run, column_id()).expect("no version names it");
     let redone = store.redo_entry(undo);
     assert_eq!((lost(&store), store.path_value(TABLE)), (Vec::new(), None), "{redone:?}");
     assert!(redone.is_err(), "the redo tells why");
 }
+}
 
+crate::common::on_both_layouts! {
 /// A path names no table that is emptied already, so taking such a path away never stands between an actor and their
 /// earlier edits.
-#[test]
 fn a_put_of_a_table_a_prune_emptied_is_refused() {
     let root = tempfile::tempdir().expect("scratch");
     let store = open(&project_path(root.path()));
-    let (run, _) = put_and_undone(&store, EventsChain::Own);
+    let (run, _) = put_and_undone(&store, crate::common::own_events());
     store.prune_track(run, column_id()).expect("no version names it");
     let put = store.edit_paths(vec![put(TABLE, of_run(1, run))]);
     assert_eq!((lost(&store), store.path_value(TABLE)), (Vec::new(), None), "{put:?}");
     assert!(put.is_err(), "the put tells why");
+}
 }
 
 #[test]

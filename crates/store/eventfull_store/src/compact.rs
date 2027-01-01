@@ -224,7 +224,7 @@ impl Store {
         // committed: a failure from here on is a run's hole, its files removed by the next open
         let mut gone = crate::project::compact::StreamFilesGone::default();
         if let (Some(files), Some(first)) = (project.files_dir(), done.runs.first()) {
-            match crate::project::compact::remove_stream_files(&files, &done.runs, |f| inner.files.forget(f)) {
+            match crate::project::compact::remove_stream_files(&files, &done.runs, |place| place.forget(&inner.files)) {
                 Ok(g) => gone = g,
                 Err(why) => gone.left.push(RunHole { run: *first, why }),
             }

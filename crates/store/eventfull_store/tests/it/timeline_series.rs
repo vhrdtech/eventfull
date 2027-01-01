@@ -69,7 +69,7 @@ fn rerun(store: &Store) -> (RunId, RunId, Vec<i32>, Vec<i32>) {
     (old, new, a, b)
 }
 
-on_both! {
+crate::common::on_both_and_folder! {
 fn a_rerun_replaces_the_samples_of_its_ticks_only(b) {
     let root = common::At::new(b);
     let store = open(&root);
@@ -109,7 +109,7 @@ fn a_rerun_replaces_the_samples_of_its_ticks_only(b) {
 }
 }
 
-on_both! {
+crate::common::on_both_and_folder! {
 fn columns_hold_no_sample_of_another_layer(b) {
     let root = common::At::new(b);
     let store = open(&root);
@@ -155,15 +155,15 @@ fn columns_hold_no_sample_of_another_layer(b) {
 }
 }
 
+crate::common::on_both_layouts! {
 /// A layer whose stream file is gone is a hole: the older layer's samples never show through it.
-#[test]
 fn a_missing_layer_is_a_hole_never_older_samples() {
     let root = common::At::file();
     let store = open(&root);
     let old = write(&store, 1, 0, &wave_i32(1000, 1));
     let gone = {
         let mut w = common::W::new(store.begin_run(&common::run_record(2), RunOptions::deterministic()).expect("begin"));
-        w.chain = eventfull_store::SeriesChain::Own;
+        w.chain = crate::common::own_series();
         w.add_clock(&common::clock(HOST, "host")).expect("clock");
         w.add_series_track(&def(Element::I32), Tick(0), default_codec(ww_tape::ElementDesc::of(Element::I32)))
             .expect("track");
@@ -184,8 +184,9 @@ fn a_missing_layer_is_a_hole_never_older_samples() {
     let got: Vec<(u64, u64, bool)> = m.stretches.iter().map(|s| (s.stretch.first_item.get(), s.stretch.end_item.get(), s.seam)).collect();
     assert_eq!(got, [(0, 100), (200, 1000)].map(|(a, b)| (a, b, b == 1000)), "after the hole a seam");
 }
+}
 
-on_both! {
+crate::common::on_both_and_folder! {
 fn a_layer_of_another_element_gives_nothing(b) {
     let root = common::At::new(b);
     let store = open(&root);

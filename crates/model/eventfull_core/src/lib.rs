@@ -68,9 +68,9 @@ pub use hints::{
 pub use ids::{BlobRef, ClockRef, ContentHash, ItemRef, RunId, TrackId, TrackIdentity};
 pub use keep::{
     DROP_BATCH_PIECES, DROP_BATCH_TIME, DROPPED_SPANS_MAX, DropWhy, Dropped, DroppedSpan, HOLES_MAX, HoldKept, Hole, JUDGES_MAX,
-    KEEP_NAME_BYTES_MAX, KEEP_RULES_MAX, KEEP_WHY_BYTES_MAX, KEPT_SPANS_MAX, KEPT_STRETCHES_MAX, KeepOnDisk, KeepRefusal, KeepRule,
-    KeepRuleFrom, KeepSetting, KeepWindow, KeptNow, KeptSpan, KeptStretch, NOT_KEPT_COUNTS_MAX, NamedBy, NotKept, NotKeptCount, NotKeptWhy,
-    OnHungJudge, OnKeptFull, RuleSince, SetKeepRule, Unjudged,
+    JudgeMarks, KEEP_NAME_BYTES_MAX, KEEP_RULES_MAX, KEEP_WHY_BYTES_MAX, KEPT_SPANS_MAX, KEPT_STRETCHES_MAX, KeepOnDisk, KeepRefusal,
+    KeepRule, KeepRuleFrom, KeepSetting, KeepWindow, KeptNow, KeptSpan, KeptStretch, MarkOfJudge, NOT_KEPT_COUNTS_MAX, NamedBy, NotKept,
+    NotKeptCount, NotKeptWhy, OnHungJudge, OnKeptFull, RuleSince, SetKeepRule, Unjudged,
 };
 pub use map_track::{
     MAP_FROM_DIMENSION, MAP_ITEM_PATH, MAP_TO_DIMENSION, MAP_TRACK_NAME, MAP_TRACK_ROOT, MapItem, map_track_key, map_track_pair,
@@ -92,9 +92,9 @@ pub use run::{
     RangeHashed, RepeatedSequence, RunDescribe, RunRecord, StoreNote, TrackRead, Unfolded,
 };
 pub use slots::{
-    AbsorbedSlot, ClocksSlot, CutSlot, EntryMark, HeadSlot, HoleKey, ItemSlot, ItemVersion, KeepRulesSlot, Kept, MirrorsSlot, NextSlot,
-    NotKeptSlot, PathVersionKey, PathVersionSlot, PinKey, PinSlot, PutHold, PutShows, PutSlot, ReferenceSlot, RunSegmentKey, RunSlot,
-    RunTrackKey, SLOT_PATH, SegmentKey, SegmentSlot, Slot, SlotKey, TrackPage, TrackSlot, TracksSlot, WithheldSlot,
+    AbsorbedSlot, ClocksSlot, CutSlot, EntryMark, HeadSlot, HoleKey, ItemSlot, ItemVersion, JudgesSlot, KeepRulesSlot, Kept, MirrorsSlot,
+    NextSlot, NotKeptSlot, PathVersionKey, PathVersionSlot, PinKey, PinSlot, PutHold, PutShows, PutSlot, ReferenceSlot, RunSegmentKey,
+    RunSlot, RunTrackKey, SLOT_PATH, SegmentKey, SegmentSlot, Slot, SlotKey, TrackPage, TrackSlot, TracksSlot, WithheldSlot,
 };
 pub use user::{
     ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDef, ActorId, ActorKind, Anchor, CLIP_EFFECTS_MAX, CLIP_NAME_BYTES_MAX, CLIP_PATH,
@@ -127,7 +127,8 @@ pub use hints::{TrackNoteOwned, TrackOriginOwned};
 pub use ids::TrackIdentityOwned;
 #[cfg(feature = "std")]
 pub use keep::{
-    DropWhyOwned, DroppedOwned, HoleOwned, KeptNowOwned, KeptStretchOwned, NamedByOwned, NotKeptCountOwned, NotKeptOwned, UnjudgedOwned,
+    DropWhyOwned, DroppedOwned, HoleOwned, JudgeMarksOwned, KeptNowOwned, KeptStretchOwned, MarkOfJudgeOwned, NamedByOwned,
+    NotKeptCountOwned, NotKeptOwned, UnjudgedOwned,
 };
 #[cfg(feature = "std")]
 pub use keep_holes::Holes;
@@ -157,9 +158,9 @@ pub use run::{
 };
 #[cfg(feature = "std")]
 pub use slots::{
-    AbsorbedSlotOwned, ClocksSlotOwned, CutSlotOwned, ItemSlotOwned, ItemVersionOwned, KeepRulesSlotOwned, KeptOwned, MirrorsSlotOwned,
-    NotKeptSlotOwned, PathVersionSlotOwned, PutShowsOwned, PutSlotOwned, ReferenceSlotOwned, RunSlotOwned, SlotOwned, TrackSlotOwned,
-    TracksSlotOwned, WithheldSlotOwned,
+    AbsorbedSlotOwned, ClocksSlotOwned, CutSlotOwned, ItemSlotOwned, ItemVersionOwned, JudgesSlotOwned, KeepRulesSlotOwned, KeptOwned,
+    MirrorsSlotOwned, NotKeptSlotOwned, PathVersionSlotOwned, PutShowsOwned, PutSlotOwned, ReferenceSlotOwned, RunSlotOwned, SlotOwned,
+    TrackSlotOwned, TracksSlotOwned, WithheldSlotOwned,
 };
 #[cfg(feature = "std")]
 pub use undo_kinds::{UndoKind, UndoKinds, UndoStep};
@@ -188,7 +189,8 @@ pub const VERSION: WireVersion = ww_api::wire_version!();
 ///
 /// A project that holds blobs ([Call::PutBlob]) states [WIRE_OF_OWNED_CLOCKS] on its project track, one with paths
 /// ([Call::EditPaths]) [WIRE_OF_PATHS], one with a withheld put or a [Call::ShowPuts] [WIRE_OF_WITHHELD_PUTS], one with a
-/// keep rule or what one left [WIRE_OF_KEEP_RULES], one with a bank of digital signals [WIRE_OF_BANKS]. One that
+/// keep rule or what one left [WIRE_OF_KEEP_RULES], one with a bank of digital signals [WIRE_OF_BANKS],
+/// one with a track in a folder of piece files [WIRE_OF_KEEP_FOLDERS]. One that
 /// never did stays readable by a build of this version. A later revision that older readers can't take moves this up, or is stated as blobs are.
 pub const WIRE_WITHOUT_BLOBS: WireVersion = WireVersion::new(4, 16);
 
@@ -229,6 +231,12 @@ pub const WIRE_OF_KEEP_RULES: WireVersion = WireVersion::new(4, 24);
 ///
 /// No type of this crate changed with it. A build before it knows no such track and would leave its data out without a word.
 pub const WIRE_OF_BANKS: WireVersion = WireVersion::new(4, 25);
+
+/// The wire version a project states once a track of it lies in a folder of piece files of its own, or the marks of its
+/// judges are kept ([Call::JudgeMarks]).
+///
+/// A build before it looks for one stream file per track and would take the track for lost.
+pub const WIRE_OF_KEEP_FOLDERS: WireVersion = WireVersion::new(4, 27);
 
 // SNAPSHOT_BUNDLE, this crate's API bundle from its saved snapshot (what a file's describe carries so a reader knows
 // eventfull's types without this crate), and SNAPSHOT_API_HASH, its ApiHash, as `ww_tape`'s `Describe::Bundle` and
@@ -431,4 +439,8 @@ pub trait Project {
     /// stretch holds unless the budget is full, data gone already, and a closed run. Only the store writes it.
     #[since = "w4.24"]
     fn dropped(dropped: Dropped<'i>) -> Result<EntryRef, Refusal>;
+    /// How far the judges of a track got, in place of what was told of it. Refused for a name twice and past [JUDGES_MAX].
+    /// Only the store writes it.
+    #[since = "w4.27"]
+    fn judge_marks(marks: JudgeMarks<'i>) -> Result<EntryRef, Refusal>;
 }

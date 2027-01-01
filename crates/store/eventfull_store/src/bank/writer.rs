@@ -64,28 +64,51 @@ struct Own {
     summaries: LevelsSummaries,
 }
 
-/// A bank's pieces in a memory project ([BankChain::Pieces]).
+/// A bank's pieces ([BankChain::Pieces]), with summaries where they are files.
 pub(crate) struct Pieces {
-    pub chain: Chain,
-    pub of: PiecesWriter,
+    own: Own,
+    of: PiecesWriter,
 }
 
 impl Pieces {
-    /// Write the chunk of `columns`, its first change number `first`, after a cut where one is due.
-    fn write(&mut self, shared: &Shared, id: u64, columns: &LevelsColumns, first: u64) -> Result<(), StoreError> {
-        let head = columns.head(ww_tape::TrackId::new(id), self.chain.track(), ItemNum::new(first));
+    pub(crate) fn new(chain: Chain, of: PiecesWriter) -> Self {
+        Self { own: Own { chain, summaries: LevelsSummaries::default() }, of }
+    }
+
+    /// Cut the piece being written, its summaries ended.
+    fn cut(&mut self, id: u64, check: u32) -> Result<(), StoreError> {
+        self.own.end_summaries(id, check)?;
+        self.of.cut(&mut self.own.chain)
+    }
+
+    /// Write the chunk of `columns`, its first change number `first`, after a cut where one is due; the summaries that are due
+    /// behind it.
+    fn write(
+        &mut self,
+        shared: &Shared,
+        (id, shape): (u64, &BankShape),
+        columns: &LevelsColumns,
+        first: u64,
+    ) -> Result<Vec<LevelsSummary>, StoreError> {
+        let chain = &mut self.own.chain;
+        let head = columns.head(ww_tape::TrackId::new(id), chain.track(), ItemNum::new(first));
         // it says what the signals are up to its end, a change there or not
         let ticks = (head.first_tick, last_said(head.kind, head.last_tick, head.latest_end));
-        let of_rules = self.of.cut_due(&mut self.chain, ticks);
-        if of_rules || self.chain.cut_due(Some(self.chain.track().get()), shared.describe_len.load(Ordering::Acquire)) {
-            self.chain.cut()?;
-            self.of.cut();
+        let of_rules = self.of.cut_due(chain, ticks);
+        if of_rules || chain.cut_due(Some(chain.track().get()), shared.describe_len.load(Ordering::Acquire)) {
+            self.cut(id, shape.check())?;
         }
-        shared.sync_stream(&mut self.chain)?;
+        shared.sync_stream(&mut self.own.chain)?;
         self.of.before_chunk(first, ticks.0)?;
-        self.chain.out()?.write_chunk(&head, &columns.columns())?;
+        let due = if self.of.is_in_files() {
+            self.own.write_chunk(shape, &head, columns)?
+        } else {
+            self.own.chain.out()?.write_chunk(&head, &columns.columns())?;
+            Vec::new()
+        };
         let end = first + u64::from(head.count);
-        self.of.wrote(self.chain.seq(), Items { first, end, starts: ticks })
+        self.of.wrote(self.own.chain.seq(), Items { first, end, starts: ticks })?;
+        Ok(due)
     }
 }
 
@@ -95,7 +118,7 @@ enum To {
     Shared(Box<TrackOut>),
     /// A stream file of its own
     Own(Box<Own>),
-    /// Pieces of its own in a memory project
+    /// Pieces of its own
     Pieces(Box<Pieces>),
 }
 
@@ -182,9 +205,19 @@ impl Own {
         columns: &LevelsColumns,
         first: ItemNum,
     ) -> Result<Vec<LevelsSummary>, StoreError> {
-        let summaries = |e| StoreError::Codec(CodecError::LevelsRead(e));
         self.before_chunk(shared, id, shape.check())?;
         let head = columns.head(ww_tape::TrackId::new(id), self.chain.track(), first);
+        self.write_chunk(shape, &head, columns)
+    }
+
+    /// Write the chunk of `columns` and `head`; the summaries that are due behind it.
+    fn write_chunk(
+        &mut self,
+        shape: &BankShape,
+        head: &ww_tape::ChunkHead,
+        columns: &LevelsColumns,
+    ) -> Result<Vec<LevelsSummary>, StoreError> {
+        let summaries = |e| StoreError::Codec(CodecError::LevelsRead(e));
         // the builder keeps its directory to itself, so the summaries take it from the chunk as a reader has it
         let len = columns
             .columns()
@@ -193,15 +226,15 @@ impl Own {
             .sum::<usize>();
         let mut block = vec![0; len + len / 512 + (4 << 10)];
         let mut out = self.chain.out()?;
-        let written = ww_tape::chunk::write_chunk(&mut block, out.next_id(), &head, &columns.columns(), 0);
+        let written = ww_tape::chunk::write_chunk(&mut block, out.next_id(), head, &columns.columns(), 0);
         let written = written.map_err(|e| StoreError::Write(ww_tape::WriteError::Chunk(e)))?;
         let chunk = block.get(..written).and_then(|b| Block::read(b).ok()).and_then(|b| b.chunk());
         let chunk = chunk.expect("a chunk just written reads");
         // before the write: a chunk is refused before it is in the file, never kept there and written again
         let read = LevelsChunk::read(chunk, shape).map_err(summaries)?;
-        out.write_chunk(&head, &columns.columns())?;
+        out.write_chunk(head, &columns.columns())?;
         // only once it is in the file: one that a full disk refused is counted when it is written at last
-        Ok(self.summaries.add(&head, read.directory()))
+        Ok(self.summaries.add(head, read.directory()))
     }
 }
 
@@ -313,8 +346,8 @@ impl BankTrack {
                 own.write(shared, (self.id, &open.places().shape), columns, first)?
             }
             To::Pieces(own) => {
-                own.write(shared, self.id, columns, self.next_item)?;
-                Vec::new()
+                let open = self.live.open();
+                own.write(shared, (self.id, &open.places().shape), columns, self.next_item)?
             }
         };
         self.next_item += u64::from(columns.changes);
@@ -325,10 +358,15 @@ impl BankTrack {
         self.made = None;
         self.since = shared.log_at().map(|log| log.now);
         shared.live.series_changed(TrackId(self.id));
-        match &mut self.to {
-            To::Own(own) if !due.is_empty() => own.put(self.id, self.live.open().places().shape.check(), due),
-            _ => Ok(()),
+        let own = match &mut self.to {
+            To::Own(own) => &mut **own,
+            To::Pieces(own) => &mut own.own,
+            To::Shared(_) => return Ok(()),
+        };
+        if due.is_empty() {
+            return Ok(());
         }
+        own.put(self.id, self.live.open().places().shape.check(), due)
     }
 
     /// What the chain of a bank in pieces of its own shares with who moves it.
@@ -480,14 +518,19 @@ impl BankTrack {
             To::Shared(_) => return Ok(None),
             To::Pieces(_) if gate.as_ref().is_some_and(|g| matches!(**g, Gate::Moved(_))) => return Ok(None),
             To::Pieces(own) => {
-                let Pieces { mut chain, of } = *own;
-                if chain.close_cut_due() {
-                    chain.cut()?;
+                let Pieces { mut own, of } = *own;
+                if own.chain.close_cut_due() {
+                    own.end_summaries(self.id, check)?;
+                    own.chain.cut()?;
                 }
+                own.end_summaries(self.id, check)?;
+                let mut chain = own.chain;
                 chain.sync(describe)?;
                 chain.declare()?;
-                chain.close(close)?;
-                return of.closed().map(|()| None);
+                of.before_close(&mut chain)?;
+                let pieces = chain.close(close)?;
+                of.closed()?;
+                return Ok(of.is_in_files().then_some(pieces));
             }
             To::Own(own) => own,
         };
@@ -536,7 +579,7 @@ impl BankWriter {
             To::Own(Box::new(Own { chain, summaries: LevelsSummaries::default() }))
         } else if options.chain == BankChain::Pieces && shared.takes_pieces()? {
             let (chain, of, _) = shared.add_pieces_track(def, None, Sends::Levels)?;
-            To::Pieces(Box::new(Pieces { chain, of }))
+            To::Pieces(Box::new(Pieces::new(chain, of)))
         } else {
             let mut core = shared.core();
             let id = shared.add_track(&mut core, def, Scope::Shared, None)?;

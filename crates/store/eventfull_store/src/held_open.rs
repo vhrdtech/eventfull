@@ -205,6 +205,10 @@ impl WriteFile {
         })
     }
 
+    pub(crate) fn path(&self) -> &Path {
+        self.sink.path()
+    }
+
     /// Fill `buf` from the file held; false where it is to be read from the sink.
     fn read_held(&self, offset: u64, buf: &mut [u8]) -> bool {
         let at = self.sink.base().checked_add(offset);

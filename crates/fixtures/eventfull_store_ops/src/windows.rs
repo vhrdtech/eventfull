@@ -1,6 +1,6 @@
-//! A keep rule at work on a track in pieces of its own of a memory project (CORE-277), as data: items in time and late ones,
-//! rules set and turned off, stretches kept and let go, judges that pass, hang and come back, undo and redo, a run closed and taken up again, bytes written out and a
-//! move to a file ([WindowOp]), checked by [check_windows].
+//! A keep rule at work on a track in pieces of its own, in memory or in files (CORE-277), as data: items in time and late ones,
+//! rules set and turned off, stretches kept and let go, judges that pass, hang and come back, undo and redo, a run closed
+//! and taken up again, bytes written out, a move to a file and a restart ([WindowOp]), checked by [check_windows].
 //!
 //! What it holds whatever the operations:
 //! - each item pushed is read as pushed, or an entry of what a rule let go of names it: never neither, never both;
@@ -13,6 +13,7 @@
 #![expect(clippy::indexing_slicing, reason = "an item's place in lists this check made itself")]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 use eventfull_core::{
     Actor, ActorId, CallOwned, FactRef, HoldKept, KeepRule, KeepWindow, NamedByOwned, OnHungJudge, OnKeptFull, Refusal, RunId, SetKeepRule,
@@ -25,7 +26,7 @@ use eventfull_store::{
 use eventfull_time::{Tick, TickSpan};
 use exact_units::Bytes as ByteCount;
 
-use crate::drive::{host, record, track_def};
+use crate::drive::{Backing, host, record, track_def};
 
 /// Most items one [WindowOp::Push] pushes.
 pub const WINDOW_PUSH_MAX: u8 = 128;
@@ -84,7 +85,7 @@ pub enum WindowOp {
     Reopen,
     /// Write the bytes of a file, and read them.
     Bytes,
-    /// Move to a file, once.
+    /// Move to a file, once; a store of a file is closed and opened again, its run taken up.
     Spill,
     Read,
 }
@@ -185,14 +186,14 @@ struct JudgeNow {
 }
 
 impl JudgeNow {
-    /// Judge `who` of the track `at` begins, or takes its place again with the mark it had; in a file it has none.
-    fn begin(&mut self, store: &Store, at: (RunId, TrackId), who: u8, in_file: bool) -> Result<(), StoreError> {
+    /// Judge `who` of the track `at` begins, or takes its place again with the mark it had; moved to a file it has none.
+    fn begin(&mut self, store: &Store, at: (RunId, TrackId), who: u8, moved: bool) -> Result<(), StoreError> {
         if self.handle.is_some() {
             return Ok(());
         }
         let handle = store.add_judge(at, &format!("judge {who}"))?;
         let had = self.mark.filter(|m| *m > i64::MIN).map(Tick);
-        assert!(in_file || handle.mark() == had, "its mark is {:?}, it had {had:?}", handle.mark());
+        assert!(moved || handle.mark() == had, "its mark is {:?}, it had {had:?}", handle.mark());
         self.mark = Some(self.mark.unwrap_or(i64::MIN));
         self.handle = Some(handle);
         Ok(())
@@ -218,7 +219,9 @@ impl JudgeNow {
 
 struct Check {
     dir: tempfile::TempDir,
-    store: Store,
+    backing: Backing,
+    /// None while the store is opened again
+    open: Option<Store>,
     run: RunId,
     track: TrackId,
     writer: Option<(StoreWriter, EventsWriter)>,
@@ -243,6 +246,9 @@ struct Check {
     moved: bool,
 }
 
+/// The project in the scratch folder.
+const PROJECT: &str = "p.wwt";
+
 /// Bytes of an item's payload.
 const ITEM_BYTES: u64 = 4096;
 
@@ -250,11 +256,16 @@ fn payload(is_late: bool, n: usize) -> Vec<u8> {
     crate::unsaved::payload(usize::from(is_late), 0, n, u16::try_from(ITEM_BYTES).expect("small"))
 }
 
-/// Apply `ops` to a memory store with one track, checking after each; then once more in the file, when it moved to one.
-pub fn check_windows(ops: &[WindowOp]) -> Result<WindowsSeen, WindowMismatch> {
+/// Apply `ops` to a store with one track, of memory and of a file, checking after each; then once more in the file opened again.
+/// What either saw, memory first.
+pub fn check_windows(ops: &[WindowOp]) -> Result<[WindowsSeen; 2], WindowMismatch> {
+    Ok([check_in(Backing::Memory, ops)?, check_in(Backing::File, ops)?])
+}
+
+fn check_in(backing: Backing, ops: &[WindowOp]) -> Result<WindowsSeen, WindowMismatch> {
     let refused = |op, error| WindowMismatch::Refused { op, error: Box::new(error) };
     let differs = |op, why| WindowMismatch::Differs { op, why };
-    let mut c = Check::new(tempfile::tempdir().map_err(WindowMismatch::Scratch)?).map_err(|e| refused(None, e))?;
+    let mut c = Check::new(crate::drive::scratch().map_err(WindowMismatch::Scratch)?, backing).map_err(|e| refused(None, e))?;
     for op in ops {
         c.apply(*op).map_err(|e| refused(Some(*op), e))?;
         c.look().and_then(|()| c.kept_fits(*op)).map_err(|why| differs(Some(*op), why))?;
@@ -277,8 +288,9 @@ pub fn check_windows(ops: &[WindowOp]) -> Result<WindowsSeen, WindowMismatch> {
         c.look().map_err(|why| differs(None, why))?;
         c.read_own().map_err(|why| differs(None, why))?;
     }
-    if let Some(path) = c.store.spilled_to() {
-        c.store.close().map_err(|e| refused(None, e))?;
+    if c.moved || backing == Backing::File {
+        let path = c.path();
+        c.open.take().expect("open").close().map_err(|e| refused(None, e))?;
         let again = Store::open(&path, StoreOptions::deterministic()).map_err(|e| refused(None, e))?;
         c.read(&again, true).map_err(|why| differs(None, format!("in the file: {why}")))?;
     }
@@ -286,8 +298,11 @@ pub fn check_windows(ops: &[WindowOp]) -> Result<WindowsSeen, WindowMismatch> {
 }
 
 impl Check {
-    fn new(dir: tempfile::TempDir) -> Result<Self, StoreError> {
-        let store = Store::memory(StoreOptions::deterministic(), MemoryBound::keeping(1 << 30, 1 << 30))?;
+    fn new(dir: tempfile::TempDir, backing: Backing) -> Result<Self, StoreError> {
+        let store = match backing {
+            Backing::Memory => Store::memory(StoreOptions::deterministic(), MemoryBound::keeping(1 << 30, 1 << 30))?,
+            Backing::File => Store::open(&dir.path().join(PROJECT), StoreOptions::deterministic())?,
+        };
         let mut w = store.begin_run(&record(0), options())?;
         let clock = w.add_clock(&host())?;
         let def = track_def(0, 0, (w.next_track_number()?, clock), false);
@@ -295,7 +310,8 @@ impl Check {
         store.set_current(w.id())?;
         Ok(Self {
             dir,
-            store,
+            backing,
+            open: Some(store),
             run: w.id(),
             track: eventfull_store::describe::track_def_id(&def),
             writer: Some((w, h)),
@@ -313,6 +329,44 @@ impl Check {
             stopped: 0,
             moved: false,
         })
+    }
+
+    fn store(&self) -> &Store {
+        self.open.as_ref().expect("open between the operations")
+    }
+
+    /// Where its project lies, or moves to.
+    fn path(&self) -> PathBuf {
+        self.dir.path().join(PROJECT)
+    }
+
+    /// Take the run up again, closed before.
+    fn reopen_run(&mut self) -> Result<(), StoreError> {
+        let w = self.store().reopen(self.run, options())?;
+        let h = w.track_number(self.track).and_then(|n| w.events(n)).expect("its track");
+        self.writer = Some((w, h));
+        Ok(())
+    }
+
+    /// Close the store and open it again: each judge's handle is gone, its mark is not.
+    fn restart(&mut self) -> Result<(), StoreError> {
+        self.close_run()?;
+        self.judges.iter_mut().for_each(|j| j.handle = None);
+        self.open.take().expect("open").close()?;
+        self.open = Some(Store::open(&self.path(), StoreOptions::deterministic())?);
+        self.reopen_run()
+    }
+
+    /// Open a copy of the project as its files are now, and read it.
+    fn read_copy(&self) -> Result<(), StoreError> {
+        let copy = crate::drive::scratch().expect("a scratch folder");
+        crate::banks::copy(self.dir.path(), copy.path()).expect("the files are copied");
+        let store = Store::open(&copy.path().join(PROJECT), StoreOptions::deterministic())?;
+        // the open items are not in it
+        if let Err(why) = self.read(&store, false) {
+            panic!("the files copied: {why}");
+        }
+        Ok(())
     }
 
     /// Push an item; not once the run stopped for a judge.
@@ -339,7 +393,7 @@ impl Check {
         let (mut w, h) = self.writer.take().expect("a run being written");
         drop(h);
         w.close(CloseAs::Closed)?;
-        let aborted = self.store.run_state(self.run).is_some_and(|s| s.ended_aborted());
+        let aborted = self.store().run_state(self.run).is_some_and(|s| s.ended_aborted());
         // the last chunk, sealed by the close, may stop it too
         assert!(
             aborted == self.is_stopped || (aborted && self.may_stop),
@@ -352,7 +406,7 @@ impl Check {
 
     /// The rule in force.
     fn rule(&self) -> Option<KeepRule> {
-        self.store.run_state(self.run)?.keep.rule(self.track).map(|r| r.rule)
+        self.store().run_state(self.run)?.keep.rule(self.track).map(|r| r.rule)
     }
 
     /// The start of the item `back` before the newest.
@@ -388,7 +442,7 @@ impl Check {
                 self.wait_max = self.wait_max.max(wait.bytes());
                 self.may_stop |= rule.is_some_and(|r| r.hung == OnHungJudge::StopRecording);
                 self.rules += 1;
-                self.store
+                self.store()
                     .call_as(PERSON, CallOwned::SetKeepRule(SetKeepRule { run: self.run, track: self.track, rule }))?;
             }
             WindowOp::Keep { back, count } => {
@@ -396,7 +450,7 @@ impl Check {
                     let end = from + APART * i64::from(count % 32 + 1);
                     let span = TickSpan::new(Tick(from), Tick(end)).expect("in order");
                     let ask = KeepAsk { span, by: NamedByOwned::Hand, item: None, why: None };
-                    let kept = self.store.keep(Some(PERSON), (self.run, self.track), ask)?;
+                    let kept = self.store().keep(Some(PERSON), (self.run, self.track), ask)?;
                     let is_gone = |t: i64| kept.gone.iter().any(|h| h.span.contains(Tick(t)));
                     let asked = self.main.starts.iter().filter(|t| span.contains(Tick(**t)));
                     assert!(kept.entry.is_some() || asked.clone().all(|t| is_gone(*t)), "nothing of {span:?} is there: {kept:?}");
@@ -404,7 +458,8 @@ impl Check {
             }
             WindowOp::Judge { who } => {
                 let who = who % JUDGES;
-                self.judges[usize::from(who)].begin(&self.store, (self.run, self.track), who, self.moved)?;
+                let (store, run, track, moved) = (self.open.as_ref().expect("open"), self.run, self.track, self.moved);
+                self.judges[usize::from(who)].begin(store, (run, track), who, moved)?;
             }
             WindowOp::Pass { who, back } => {
                 if let Some(at) = self.start_back(back) {
@@ -416,7 +471,7 @@ impl Check {
             WindowOp::LetGo => {
                 if let Some(of) = self.held().last().map(|(at, _)| *at) {
                     self.let_go = true;
-                    self.store.call_as(PERSON, CallOwned::HoldKept(HoldKept { of, held: false }))?;
+                    self.store().call_as(PERSON, CallOwned::HoldKept(HoldKept { of, held: false }))?;
                 }
             }
             WindowOp::Undo | WindowOp::Redo => {
@@ -424,22 +479,21 @@ impl Check {
                 self.rules += 1;
                 self.let_go = true;
                 let made = if op == WindowOp::Undo {
-                    self.store.undo_as(PERSON)
+                    self.store().undo_as(PERSON)
                 } else {
-                    self.store.redo_as(PERSON)
+                    self.store().redo_as(PERSON)
                 };
                 done(made.map(|_| ()))?;
             }
             WindowOp::Reopen => {
                 self.close_run()?;
-                let w = self.store.reopen(self.run, options())?;
-                let h = w.track_number(self.track).and_then(|n| w.events(n)).expect("its track");
-                self.writer = Some((w, h));
+                self.reopen_run()?;
             }
+            WindowOp::Bytes if self.backing == Backing::File => self.read_copy()?,
             WindowOp::Bytes => {
                 let mut bytes = Vec::new();
                 if !self.moved {
-                    self.store.write_file_bytes(&mut bytes)?;
+                    self.store().write_file_bytes(&mut bytes)?;
                     let path = self.dir.path().join("bytes.wwt");
                     std::fs::write(&path, bytes).expect("the scratch folder takes a file");
                     let copy = Store::open(&path, StoreOptions::deterministic())?;
@@ -449,9 +503,10 @@ impl Check {
                     }
                 }
             }
+            WindowOp::Spill if self.backing == Backing::File => self.restart()?,
             WindowOp::Spill => {
                 if !self.moved {
-                    self.store.spill(&self.dir.path().join("p.wwt"))?;
+                    self.store().spill(&self.path())?;
                     self.moved = true;
                 }
             }
@@ -462,7 +517,7 @@ impl Check {
 
     /// The stretches held, oldest first.
     fn held(&self) -> Vec<(FactRef, TickSpan)> {
-        let Some(state) = self.store.run_state(self.run) else {
+        let Some(state) = self.store().run_state(self.run) else {
             return Vec::new();
         };
         let held = state.keep.kept.iter().filter(|(_, k)| k.held);
@@ -472,8 +527,8 @@ impl Check {
     /// Look at what went since the last look, and whether it might.
     fn look(&mut self) -> Result<(), String> {
         if self.late_run.is_none() && !self.late.starts.is_empty() {
-            let has = |r: &RunId| *r != self.run && self.store.run_state(*r).is_some_and(|s| s.tracks.contains(&self.track));
-            self.late_run = self.store.project().state().runs.keys().copied().find(has);
+            let has = |r: &RunId| *r != self.run && self.store().run_state(*r).is_some_and(|s| s.tracks.contains(&self.track));
+            self.late_run = self.store().project().state().runs.keys().copied().find(has);
         }
         let Some(rule) = self.rule() else {
             return self.nothing_goes();
@@ -482,7 +537,7 @@ impl Check {
         let kept_max = rule.kept_max.get();
         // what came before a rule stays, with the rest of the pieces it is in
         let extra = self.rules * (MIB + MIB / 4) + if self.let_go { window } else { 0 };
-        let (store, track, moved) = (&self.store, self.track, self.moved);
+        let (store, track, moved) = (self.open.as_ref().expect("open"), self.track, self.moved);
         // the judge furthest behind; none holds nothing
         let mark = self.judges.iter().filter_map(|j| j.mark).min();
         let wait_max = mark.map_or(0, |_| self.wait_max);
@@ -554,7 +609,7 @@ impl Check {
         // pieces to go wait for a batch: a quarter of the window, or one piece
         let batch = MIB + MIB / 4;
         let over = |h: &HeldPastRule| Some(h.run) == pushed && matches!(h.by, KeptBy::Stretch(_)) && h.bytes > h.kept_max + batch;
-        match self.store.held_past_rule().into_iter().find(over) {
+        match self.store().held_past_rule().into_iter().find(over) {
             Some(held) => Err(format!("stretches hold more than they may, and a batch: {held:?}")),
             None => Ok(()),
         }
@@ -564,7 +619,7 @@ impl Check {
     fn nothing_goes(&self) -> Result<(), String> {
         for (run, items) in [(Some(self.run), &self.main), (self.late_run, &self.late)] {
             let Some(run) = run else { continue };
-            let gone: u64 = gone_of(&self.store, (run, self.track))?.into_iter().map(|(r, _)| r.end - r.start).sum();
+            let gone: u64 = gone_of(self.store(), (run, self.track))?.into_iter().map(|(r, _)| r.end - r.start).sum();
             if gone != items.gone.len() as u64 {
                 return Err(format!("{gone} items went, {} while a rule was in force", items.gone.len()));
             }
@@ -574,7 +629,7 @@ impl Check {
 
     /// [Self::read] of its own store: nothing went meanwhile that a stretch held then and now.
     fn read_own(&mut self) -> Result<(), String> {
-        let missing = self.read(&self.store, true)?;
+        let missing = self.read(self.store(), true)?;
         let held: BTreeMap<FactRef, TickSpan> = self.held().into_iter().collect();
         for (is_late, (items, missing)) in [false, true].into_iter().zip([&mut self.main, &mut self.late].into_iter().zip(missing)) {
             for n in missing.difference(&items.missing) {

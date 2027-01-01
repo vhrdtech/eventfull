@@ -351,9 +351,10 @@ fn assert_pieces_read_alone(entries_max: u64) {
     }
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_piece_full_of_puts_is_cut_by_the_run_before_it_writes() {
     assert_pieces_read_alone(56);
+}
 }
 
 #[test]

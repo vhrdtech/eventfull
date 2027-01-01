@@ -101,7 +101,7 @@ fn open(at: &common::At) -> common::Opened {
     at.store(StoreOptions::deterministic())
 }
 
-on_both! {
+crate::common::on_both_and_folder! {
 fn a_result_stays_fresh_when_its_input_closes_with_nothing_more(b) {
     for kind in ALL {
         let root = common::At::new(b);
@@ -118,7 +118,7 @@ fn a_result_stays_fresh_when_its_input_closes_with_nothing_more(b) {
 }
 }
 
-on_both! {
+crate::common::on_both_and_folder! {
 fn a_result_is_stale_once_its_input_keeps_more(b) {
     for kind in ALL {
         let root = common::At::new(b);
@@ -137,7 +137,7 @@ fn a_result_is_stale_once_its_input_keeps_more(b) {
 }
 }
 
-on_both! {
+crate::common::on_both_and_folder! {
 fn items_open_when_a_result_closed_make_it_stale_once_sealed(b) {
     for kind in [Input::Events, Input::Series, Input::Grid] {
         let root = common::At::new(b);

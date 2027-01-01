@@ -239,7 +239,7 @@ fn run_with_stream(project: &ProjectFile, seed: u64, older: bool) -> W<eventfull
     if older {
         w.leave_streams_undefined();
     }
-    w.chain = eventfull_store::SeriesChain::Own;
+    w.chain = crate::common::own_series();
     common::add_clocks(&mut w);
     w.add_series_track(&voltage(), Tick(0), default_codec(ElementDesc::of(Element::I32)))
         .expect("a track");
@@ -333,8 +333,8 @@ fn an_opening_touches_the_newest_piece_and_the_indexes_alone() {
     }
 }
 
+crate::common::on_both_layouts! {
 /// A run's clocks are known from the project file alone: its close defines the tracks of its stream files there too.
-#[test]
 fn an_opening_opens_no_stream_file() {
     let root = tempfile::tempdir().expect("scratch");
     let path = common::project_path(root.path());
@@ -358,6 +358,7 @@ fn an_opening_opens_no_stream_file() {
     w.close(CloseAs::Closed).expect("closed");
     assert_eq!(others_opened(&path), Vec::<PathBuf>::new());
     assert_stream_reads(root.path(), runs[0]);
+}
 }
 
 /// Which layer shows where is known from the runs' indexes: asking for a series track reads no chunk of its runs. Nor
@@ -411,9 +412,9 @@ fn a_series_track_is_asked_without_a_chunk_of_its_runs() {
     }
 }
 
+crate::common::on_both_layouts! {
 /// To a reader of the run the project file still holds no stream track: an older build takes such a run up again as
 /// it is.
-#[test]
 fn a_run_does_not_own_its_stream_tracks_in_the_project_file() {
     let root = tempfile::tempdir().expect("scratch");
     let project = common::project_with(root.path(), always());
@@ -425,9 +426,10 @@ fn a_run_does_not_own_its_stream_tracks_in_the_project_file() {
     assert!(r.events.described().track_by_id(id(&voltage())).is_none());
     assert_eq!(r.streams.len(), 1);
 }
+}
 
+crate::common::on_both_layouts! {
 /// A run's stream tracks go with it: a compact leaves none of their definitions.
-#[test]
 fn a_compact_removes_a_runs_stream_track_definitions() {
     let root = tempfile::tempdir().expect("scratch");
     let path = common::project_path(root.path());
@@ -440,7 +442,7 @@ fn a_compact_removes_a_runs_stream_track_definitions() {
     }
     let codec = default_codec(ElementDesc::of(Element::I32));
     let mut s = w
-        .add_series_track(&voltage(), Tick(0), Some(codec), eventfull_store::SeriesChain::Own)
+        .add_series_track(&voltage(), Tick(0), Some(codec), crate::common::own_series())
         .expect("a track");
     s.push_samples(&(0..5000).collect::<Vec<i32>>()).expect("samples");
     drop(s);
@@ -456,10 +458,11 @@ fn a_compact_removes_a_runs_stream_track_definitions() {
     store.close().expect("closed");
     assert!(!label(&path), "gone with the run");
 }
+}
 
+crate::common::on_both_layouts! {
 /// A closed run whose stream tracks the project file does not define, as an older build and a recovery leave it, gains
 /// from the next gather.
-#[test]
 fn a_gather_defines_the_stream_tracks_of_older_runs() {
     let (from, to) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
     let copy = recovered_without_stream_tracks(from.path(), to.path());
@@ -473,6 +476,7 @@ fn a_gather_defines_the_stream_tracks_of_older_runs() {
     let bytes = std::fs::read(&copy).expect("the file");
     assert_eq!(ProjectFile::gather_at(&copy, always()).expect("asked again"), Gathered::NothingToDo);
     assert!(std::fs::read(&copy).expect("the file") == bytes, "asked again it writes nothing");
+}
 }
 
 #[test]
@@ -793,8 +797,8 @@ fn a_gather_that_gains_nothing_leaves_the_bytes_as_they_were() {
     );
 }
 
+crate::common::on_both_layouts! {
 /// Definitions that would fill the new piece's index are not gathered: the close is not refused for them.
-#[test]
 fn a_close_with_too_many_definitions_to_gather_is_a_close() {
     let root = tempfile::tempdir().expect("scratch");
     let mut options = always();
@@ -813,6 +817,7 @@ fn a_close_with_too_many_definitions_to_gather_is_a_close() {
     for run in runs {
         assert_stream_reads(root.path(), run);
     }
+}
 }
 
 /// A run of before a gather is opened again, written and closed after it.
@@ -859,9 +864,9 @@ fn a_check_names_damage_before_the_gather() {
     project.close().expect("closed");
 }
 
+crate::common::on_both_layouts! {
 /// A project whose close would not gather is left as an older build reads it: no definition of a stream file's track goes
 /// into it, and no newer wire.
-#[test]
 fn a_gather_not_due_defines_no_stream_track() {
     let (from, to) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
     let copy = recovered_without_stream_tracks(from.path(), to.path());
@@ -894,9 +899,10 @@ fn a_gather_not_due_defines_no_stream_track() {
         );
     }
 }
+}
 
+crate::common::on_both_layouts! {
 /// A run whose writer goes on is no closed one, though the host wrote the entry of its close itself.
-#[test]
 fn a_run_with_a_writer_is_open_to_a_gather() {
     let root = tempfile::tempdir().expect("scratch");
     let project = common::project_with(root.path(), always());
@@ -911,6 +917,7 @@ fn a_run_with_a_writer_is_open_to_a_gather() {
     drop(other);
     assert_eq!(project.gather().expect("asked"), Gathered::Done, "its writer is gone");
     project.close().expect("closed");
+}
 }
 
 /// A gather that has no room on the disk fails no close: what was written before it is there, and the close tells of it.

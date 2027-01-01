@@ -177,7 +177,7 @@ pub(crate) fn every_call() -> Vec<CallOwned> {
 }
 
 /// The calls of keep rules.
-fn keep_calls() -> [CallOwned; 6] {
+fn keep_calls() -> [CallOwned; 7] {
     let (run, track) = (run(1), TrackId(5));
     let window = KeepWindow {
         age: Some(Nanos::new(30_000_000_000)),
@@ -207,6 +207,14 @@ fn keep_calls() -> [CallOwned; 6] {
             why: NotKeptWhy::BudgetFull,
             count: 3,
             span: span(5, 9),
+        }),
+        CallOwned::JudgeMarks(JudgeMarksOwned {
+            run,
+            track,
+            judges: vec![
+                MarkOfJudgeOwned { name: "uds".into(), mark: Some(Tick(7)) },
+                MarkOfJudgeOwned { name: "nrc".into(), mark: None },
+            ],
         }),
         CallOwned::Dropped(DroppedOwned {
             run,
@@ -280,6 +288,7 @@ fn method_of(call: &CallOwned) -> &'static str {
         CallOwned::HoldKept(_) => "hold_kept",
         CallOwned::NotKept(_) => "not_kept",
         CallOwned::Dropped(_) => "dropped",
+        CallOwned::JudgeMarks(_) => "judge_marks",
         CallOwned::Unknown(_) => "",
     }
 }
@@ -323,7 +332,7 @@ fn each_call_takes_its_track() {
         let want = match method_of(&call) {
             "began" | "tracks_added" | "put" | "withdraw" | "cut" | "keep" | "abort" | "closed" | "recovered" | "reopened"
             | "delete_run" | "restore_run" | "prune_track" | "gap" | "gap_from" | "evicted" | "undo" | "set_keep_rule"
-            | "keep_rule_from" | "kept_stretch" | "hold_kept" | "not_kept" | "dropped" => EntryTrack::Facts(run(1)),
+            | "keep_rule_from" | "kept_stretch" | "hold_kept" | "not_kept" | "dropped" | "judge_marks" => EntryTrack::Facts(run(1)),
             _ => EntryTrack::Project,
         };
         assert_eq!(call.track(), want, "{call:?}");

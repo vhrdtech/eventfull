@@ -48,7 +48,7 @@ fn shaped(root: &Path) -> (PathBuf, Vec<RunId>) {
     let project = common::project_with(root, never());
     let run = |seed: u64| {
         let mut w = W::begin_in(&project, &common::run_record(seed), RunOptions::deterministic()).expect("begun");
-        w.chain = eventfull_store::SeriesChain::Own;
+        w.chain = crate::common::own_series();
         common::add_clocks(&mut w);
         let mut tracks = vec![voltage(), on_dev(11, "adc.w")];
         if seed == RUNS {
@@ -137,9 +137,9 @@ fn catalogue(store: &Store, whole: bool) -> String {
     format!("{facts:?}\n{:?}\n{:?}", catalogue.failed().keys(), clocks.collect::<Vec<_>>())
 }
 
+crate::common::on_both_layouts! {
 /// The records of all runs and the catalogue of all tracks read no stream file that the project file tells of: before,
 /// each of the 25 was read, 40 blocks of them.
-#[test]
 fn a_catalogue_reads_no_stream_file_the_project_file_tells() {
     let root = tempfile::tempdir().expect("scratch");
     let (path, runs) = shaped(root.path());
@@ -161,10 +161,11 @@ fn a_catalogue_reads_no_stream_file_the_project_file_tells() {
     let whole = Store::open_read(&path, StoreOptions::deterministic(), Follow::OnRefresh).expect("a store");
     assert_eq!(said, catalogue(&whole, true), "the same as with every file read");
 }
+}
 
+crate::common::on_both_layouts! {
 /// The chunks of one stream track read that track's stream file, the same track asked again none, and the run's next track
 /// its own.
-#[test]
 fn the_chunks_of_a_stream_track_open_its_file_alone() {
     let root = tempfile::tempdir().expect("scratch");
     let (path, runs) = shaped(root.path());
@@ -187,9 +188,10 @@ fn the_chunks_of_a_stream_track_open_its_file_alone() {
     let whole = held.chain_of(id(&voltage())).chunks(id(&voltage())).expect("chunks");
     assert_eq!(whole.iter().copied().collect::<Vec<_>>(), first);
 }
+}
 
+crate::common::on_both_layouts! {
 /// Once a gather stated the ends no close did, of the aborted run and the older build's, a catalogue reads no stream file.
-#[test]
 fn a_catalogue_after_a_gather_reads_no_stream_file() {
     let root = tempfile::tempdir().expect("scratch");
     let (path, _) = shaped(root.path());
@@ -199,9 +201,10 @@ fn a_catalogue_after_a_gather_reads_no_stream_file() {
     assert_eq!(catalogue(&store, false), before, "the same tracks");
     assert_eq!(streams_read(&files, &path), (0, 0));
 }
+}
 
+crate::common::on_both_layouts! {
 /// A run of an older build, whose stream track the project file does not define, is read in its stream file.
-#[test]
 fn a_catalogue_reads_a_stream_file_the_project_file_does_not_define() {
     let (from, to) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
     let path = recovered_without_stream_tracks(from.path(), to.path());
@@ -212,9 +215,10 @@ fn a_catalogue_reads_a_stream_file_the_project_file_does_not_define() {
     assert_eq!(said, catalogue(&whole, true));
     assert!(said.contains("adc.v"), "{said}");
 }
+}
 
+crate::common::on_both_layouts! {
 /// A track asked for opens its run's files, though the run was open for its definitions alone.
-#[test]
 fn a_track_read_after_the_catalogue_gives_its_samples() {
     let root = tempfile::tempdir().expect("scratch");
     let (path, runs) = shaped(root.path());
@@ -225,6 +229,7 @@ fn a_track_read_after_the_catalogue_gives_its_samples() {
         let held = store.opened_run(*run).expect("open");
         assert_eq!(held.streams.len(), if seed == RUNS { 3 } else { 2 }, "run {seed}");
     }
+}
 }
 
 /// Looks at `store` for `opener` whenever it told of something, until `done`.
@@ -240,9 +245,9 @@ fn until(store: &Store, opener: &RunOpener, mut done: impl FnMut() -> bool) {
 /// Longer than anything here takes: only a store that forgets to tell gets there.
 const LONG_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
+crate::common::on_both_layouts! {
 /// A run open for its definitions is opened further by the stream files left alone: the project file and the stream files read
 /// before are not read again, and it counts as one opening. Opened anew, each run was opened twice.
-#[test]
 fn a_run_open_for_its_definitions_is_opened_further_by_its_other_files() {
     let root = tempfile::tempdir().expect("scratch");
     let (path, runs) = shaped(root.path());
@@ -270,10 +275,11 @@ fn a_run_open_for_its_definitions_is_opened_further_by_its_other_files() {
         assert_eq!(samples(&store), samples(&whole), "{run:?}");
     }
 }
+}
 
+crate::common::on_both_layouts! {
 /// A run whose stream file cannot be opened keeps what its definitions say, and tells its reader of the failure at each ask
 /// without another opening.
-#[test]
 fn a_run_that_fails_to_open_further_keeps_its_definitions() {
     let root = tempfile::tempdir().expect("scratch");
     let (path, runs) = shaped(root.path());
@@ -295,10 +301,11 @@ fn a_run_that_fails_to_open_further_keeps_its_definitions() {
     }
     assert_eq!(store.openings_of(bad), 1);
 }
+}
 
+crate::common::on_both_layouts! {
 /// The first run whose items are there is told of while others wait for their files, however many answers gave definitions
 /// before: else a lane draws nothing of it until the last run in view is open.
-#[test]
 fn a_run_opened_further_is_told_of_while_others_wait() {
     let root = tempfile::tempdir().expect("scratch");
     let (path, runs) = shaped(root.path());
@@ -317,6 +324,7 @@ fn a_run_opened_further_is_told_of_while_others_wait() {
     until(&store, &opener, || is_waiting() && store.opened_run(told[0]).is_ok());
     assert_eq!(store.openings_of(told[0]), 1);
 }
+}
 
 /// How a lane shows `track` of `run`, by a store that made its catalogue before.
 fn shown(path: &Path, run: RunId, track: TrackId) -> (String, TrackState) {
@@ -328,9 +336,9 @@ fn shown(path: &Path, run: RunId, track: TrackId) -> (String, TrackState) {
     (said, state_of(&store, run, track))
 }
 
+crate::common::on_both_layouts! {
 /// A stream file that is gone, or not as long as it was closed, is told by the listing and shows as it does with every file
 /// read.
-#[test]
 fn a_stream_file_gone_or_cut_short_shows_as_it_is() {
     let root = tempfile::tempdir().expect("scratch");
     let (path, runs) = shaped(root.path());
@@ -347,9 +355,10 @@ fn a_stream_file_gone_or_cut_short_shows_as_it_is() {
         assert_eq!(store.stated_end(run, track).expect("asked"), None, "it is to be read");
     }
 }
+}
 
+crate::common::on_both_layouts! {
 /// Another file as long as the one closed is found out by the first read of the track, which gives none of its items.
-#[test]
 fn another_file_of_the_same_length_gives_no_item() {
     let root = tempfile::tempdir().expect("scratch");
     let (path, runs) = shaped(root.path());
@@ -373,10 +382,11 @@ fn another_file_of_the_same_length_gives_no_item() {
     let (_, why) = held.failed.first().expect("said");
     assert!(why.to_string().contains("another file"), "{why}");
 }
+}
 
+crate::common::on_both_layouts! {
 /// Where a stream track of a closed run ends is said by the project file, its stream file unread; not of a run that states
 /// none, one aborted or one being written.
-#[test]
 fn a_stream_tracks_end_is_said_without_its_file() {
     let root = tempfile::tempdir().expect("scratch");
     let (path, runs) = shaped(root.path());
@@ -398,13 +408,14 @@ fn a_stream_tracks_end_is_said_without_its_file() {
     w.close(CloseAs::Closed).expect("closed");
     store.close().expect("closed");
 }
+}
 
 /// A closed run of `count` samples in a stream file in `root`, on a clock whose map to the host's grew once the half of them
 /// was in: the run and its file.
 fn grown_map(root: &Path, count: i32) -> (RunId, PathBuf) {
     let project = common::project_with(root, never());
     let mut w = W::begin_in(&project, &common::run_record(1), RunOptions::deterministic()).expect("begun");
-    w.chain = eventfull_store::SeriesChain::Own;
+    w.chain = crate::common::own_series();
     common::add_clocks(&mut w);
     let track = on_dev(11, "adc.w");
     w.add_series_track(&track, Tick(0), default_codec(ElementDesc::of(Element::I32))).expect("a track");
@@ -482,9 +493,9 @@ fn assert_opens(root: &Path, run: RunId, count: i32, blocks: &BTreeSet<(u64, u32
     assert_eq!(maps, [2], "the map grown");
 }
 
+crate::common::on_both_layouts! {
 /// Damage in a copy of a definition is not looked for by an open; a verify finds it. The first record is read: where it does
 /// not read, an open says so and takes the next equal one.
-#[test]
 fn an_open_reads_the_first_copy_of_a_definition() {
     let root = tempfile::tempdir().expect("scratch");
     let count = 200_000;
@@ -504,13 +515,14 @@ fn an_open_reads_the_first_copy_of_a_definition() {
     damage(&file, &blocks.in_force);
     assert_opens(root.path(), run, count, &blocks.in_force);
 }
+}
 
 /// The sectors a drive loses at once.
 const SECTOR: usize = 4096;
 
+crate::common::on_both_layouts! {
 /// A stream file of one long chunk, any sector of it lost: its samples read whole, but where the sector was the chunk's, which is
 /// named as damage. With each definition in it once, one sector took all 200,000 samples without a word.
-#[test]
 fn a_sector_of_a_file_of_one_chunk_takes_no_more_than_it_held() {
     let root = tempfile::tempdir().expect("scratch");
     let count = 200_000;
@@ -521,7 +533,7 @@ fn a_sector_of_a_file_of_one_chunk_takes_no_more_than_it_held() {
         ..RunOptions::deterministic()
     };
     let mut w = W::begin_in(&project, &common::run_record(1), options).expect("begun");
-    w.chain = eventfull_store::SeriesChain::Own;
+    w.chain = crate::common::own_series();
     common::add_clocks(&mut w);
     let def = on_dev(11, "adc.w");
     w.add_series_track(&def, Tick(0), default_codec(ElementDesc::of(Element::I32))).expect("a track");
@@ -563,9 +575,10 @@ fn a_sector_of_a_file_of_one_chunk_takes_no_more_than_it_held() {
     assert!(lost * SECTOR < 2 * usize::try_from(chunk.len).expect("in memory"), "{lost} sectors");
     assert!(lost > 0, "the chunk's own sectors");
 }
+}
 
+crate::common::on_both_layouts! {
 /// A definition that took the place of another is no copy of it: both are read, and damage in either is said by the open.
-#[test]
 fn an_open_reads_each_definition_that_replaced_another() {
     let root = tempfile::tempdir().expect("scratch");
     let count = 200_000;
@@ -575,10 +588,11 @@ fn an_open_reads_each_definition_that_replaced_another() {
     damage(&file, &blocks.replaced);
     assert_opens(root.path(), run, count, &blocks.replaced);
 }
+}
 
+crate::common::on_both_layouts! {
 /// An open of a stream file of 8 MB, with 5 blocks of copies of its definitions among its samples, reads the blocks of
 /// 256 KiB of its head, of the definitions in force and of its end, wherever these lie, and none for a copy.
-#[test]
 fn an_open_of_a_long_stream_file_reads_no_copies() {
     let root = tempfile::tempdir().expect("scratch");
     let (run, file) = grown_map(root.path(), LONG);
@@ -596,4 +610,5 @@ fn an_open_of_a_long_stream_file_reads_no_copies() {
     assert_eq!(streams_read(&files, &path).0, 1);
     let read = files.blocks_of(&file);
     assert!(read.is_subset(&needed), "blocks {read:?} read, {needed:?} needed");
+}
 }

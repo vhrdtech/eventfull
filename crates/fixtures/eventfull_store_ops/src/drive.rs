@@ -12,6 +12,18 @@ use ww_version::{FullVersionOwned, VersionOwned};
 
 use crate::model::{Applied, Item, Model};
 
+/// A scratch folder, in memory where the system has such a place: a track's pieces in files sync each of them, which a disk takes its
+/// time for.
+pub(crate) fn scratch() -> std::io::Result<tempfile::TempDir> {
+    let memory = std::path::Path::new("/dev/shm");
+    let made = if memory.is_dir() {
+        tempfile::tempdir_in(memory)
+    } else {
+        tempfile::tempdir()
+    };
+    made.or_else(|_| tempfile::tempdir())
+}
+
 /// Where a driven store keeps its project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backing {

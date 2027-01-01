@@ -18,7 +18,7 @@
 //! and the property test `tests/it/dropping.rs`.
 //!
 //! Keep rules of a track being written (CORE-277) have [KeepOp] and [check_keeps], and the property test
-//! `tests/it/keeps.rs`; a rule at work on a memory project's track has [WindowOp] and [check_windows], and `tests/it/windows.rs`.
+//! `tests/it/keeps.rs`; a rule at work on a track has [WindowOp] and [check_windows], and `tests/it/windows.rs`.
 //!
 //! A bank of digital signals (CORE-284) has [BankOp] and [check_banks], and the property test `tests/it/banks.rs`.
 

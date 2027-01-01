@@ -56,11 +56,11 @@ use crate::write::{CHUNK_ITEMS_MAX, EventsChain, Parked, Shared};
 pub(crate) enum EventsOut {
     /// The project file, through its mux.
     Shared(Box<TrackOut>),
-    /// A stream file of its own, or pieces of its own in a memory project.
+    /// A stream file of its own, or pieces of its own.
     Own(Box<OwnEvents>),
 }
 
-/// An events track's own chain, a stream file or pieces of a memory project: its chain, and the item tree of the piece being written.
+/// An events track's own chain, a stream file or pieces that go alone: its chain, and the item tree of the piece being written.
 pub(crate) struct OwnEvents {
     chain: Chain,
     /// The fields of its item tree; None for a backfill run's track, whose chunks may overlap: it has no tree
@@ -71,7 +71,7 @@ pub(crate) struct OwnEvents {
     home: PieceHome,
     /// The piece being written as its chunks name it
     loc: Option<Arc<PieceLoc>>,
-    /// Of pieces in a memory project; None for a stream file
+    /// Of pieces that go alone, in memory or a folder; None for a stream file
     pieces: Option<PiecesWriter>,
 }
 
@@ -80,7 +80,7 @@ fn summary_err(e: ww_tape_summary::BuildError) -> StoreError {
 }
 
 impl OwnEvents {
-    /// The pieces at `home` written through `chain`, those of a memory project with `pieces`; its item tree of `fields`, none
+    /// The pieces at `home` written through `chain`, those that go alone with `pieces`; its item tree of `fields`, none
     /// for None.
     pub(crate) fn new(chain: Chain, fields: Option<EventFields>, home: PieceHome, pieces: Option<PiecesWriter>) -> Self {
         Self { chain, fields, tree: None, home, loc: None, pieces }
@@ -93,9 +93,9 @@ impl OwnEvents {
         let of_rules = self.pieces.as_mut().is_some_and(|p| p.cut_due(&mut self.chain, starts));
         if of_rules || self.chain.cut_due(Some(head.track_number.get()), shared.describe_len.load(Ordering::Acquire)) {
             self.end_tree()?;
-            self.chain.cut()?;
-            if let Some(p) = &mut self.pieces {
-                p.cut();
+            match &mut self.pieces {
+                Some(p) => p.cut(&mut self.chain)?,
+                None => self.chain.cut()?,
             }
         }
         shared.sync_stream(&mut self.chain)?;
@@ -175,8 +175,13 @@ impl OwnEvents {
         self.end_tree()?;
         self.chain.sync(describe)?;
         self.chain.declare()?;
+        if let Some(p) = &self.pieces {
+            p.before_close(&mut self.chain)?;
+        }
         let closed = self.chain.close(close)?;
-        self.pieces.map_or(Ok(Some(closed)), |p| p.closed().map(|()| None))
+        let Some(p) = self.pieces else { return Ok(Some(closed)) };
+        p.closed()?;
+        Ok(p.is_in_files().then_some(closed))
     }
 }
 
@@ -488,7 +493,7 @@ impl EventTrack {
     /// file of its own, whose end a reader else opens the file for. None for a track in the project file, a state
     /// track, a backfill run's, one without a sealed item and one not noted from its first item.
     pub(crate) fn noted_end(&self) -> Option<eventfull_core::TrackEndOwned> {
-        let in_file = matches!(&self.out, EventsOut::Own(own) if own.pieces.is_none());
+        let in_file = matches!(&self.out, EventsOut::Own(own) if own.pieces.as_ref().is_none_or(PiecesWriter::is_in_files));
         if self.state || self.unordered || !in_file {
             return None;
         }
@@ -869,7 +874,7 @@ impl EventsWriter {
         let out = if chain == EventsChain::Pieces && shared.takes_pieces()? {
             let (chain, pieces, home) = shared.add_pieces_track(def, note, kind.sends())?;
             let fields = (!shared.unordered).then(|| kind.fields());
-            EventsOut::Own(Box::new(OwnEvents::new(chain, fields, PieceHome::Memory(home), Some(pieces))))
+            EventsOut::Own(Box::new(OwnEvents::new(chain, fields, home, Some(pieces))))
         } else if own {
             let (chain, path) = shared.add_stream_track(def, note)?;
             // a backfill run's chunks may overlap: no item tree

@@ -207,6 +207,8 @@ pub fn check_banks_seen(ops: &[BankOp]) -> Result<BanksSeen, BanksMismatch> {
         (Backing::File, BankChain::Own, false),
         (Backing::Memory, BankChain::Pieces, false),
         (Backing::Memory, BankChain::Pieces, true),
+        (Backing::File, BankChain::Pieces, false),
+        (Backing::File, BankChain::Pieces, true),
     ] {
         let mut c = Check::new(backing, chain, is_ruled)?;
         for op in ops {
@@ -252,7 +254,7 @@ fn written(chain: BankChain) -> BankOptions {
 
 impl Check {
     fn new(backing: Backing, chain: BankChain, is_ruled: bool) -> Result<Self, BanksMismatch> {
-        let dir = tempfile::tempdir().map_err(BanksMismatch::Scratch)?;
+        let dir = crate::drive::scratch().map_err(BanksMismatch::Scratch)?;
         let (store, file) = match backing {
             Backing::File => {
                 let path = dir.path().join("p.wwt");
@@ -515,8 +517,9 @@ impl Check {
     }
 }
 
-/// Copy the files of folder `from` to `to`, folders of copies left out.
-fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+/// Copy the files of folder `from` to `to`, folders of copies left out. So is a file that a keep rule deletes meanwhile: an entry
+/// written before names it.
+pub(crate) fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
@@ -526,7 +529,10 @@ fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
                 copy(&entry.path(), &to.join(name))?;
             }
         } else {
-            std::fs::copy(entry.path(), to.join(name))?;
+            match std::fs::copy(entry.path(), to.join(name)) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                copied => drop(copied?),
+            }
         }
     }
     Ok(())

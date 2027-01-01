@@ -87,7 +87,7 @@ pub const V_GAP: i64 = 900_000_000;
 
 /// Write a run of the [common::workloads] and the two series; returns what was written.
 fn write_all(root: &Path, options: RunOptions) -> (RunClosed, Vec<Written>, Volts, Vec<i16>) {
-    write_all_in(root, options, eventfull_store::SeriesChain::Own)
+    write_all_in(root, options, crate::common::own_series())
 }
 
 /// [write_all] with the series in chains `chain` says.
@@ -199,7 +199,7 @@ fn nodes_across_5500(pieces: &[eventfull_store::ClosedPiece]) -> usize {
     across
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_run_with_events_and_two_series_round_trips() {
     let root = tempfile::tempdir().expect("scratch");
     let (done, written, volts, iq_values) = write_all(root.path(), small_chunks());
@@ -244,8 +244,9 @@ fn a_run_with_events_and_two_series_round_trips() {
     assert_eq!(def, &iq());
     assert!(q.described().run.is_some(), "every chain carries the run record");
 }
+}
 
-#[test]
+crate::common::on_both_layouts! {
 fn series_with_events_write_the_same_bytes_twice() {
     let (a, b) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
     let mut o = small_chunks();
@@ -260,14 +261,15 @@ fn series_with_events_write_the_same_bytes_twice() {
         assert!(bytes_a == bytes_b, "{name_a} differs");
     }
 }
+}
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_series_chain_cut_at_its_head_keeps_its_grids() {
     let root = tempfile::tempdir().expect("scratch");
     let mut o = small_chunks();
     o.cut.chunks = exact_units::Count::new(3);
     let (done, _, volts, _) = write_all(root.path(), o);
-    let pieces = common::pieces_of(&common::stream_path(root.path(), done.id, id(&voltage())));
+    let pieces = common::stream_pieces(root.path(), done.id, id(&voltage()));
     assert!(pieces.len() > 3);
     // the pieces after the gap, alone
     let tail = pieces[pieces.len() - 2..].to_vec();
@@ -288,8 +290,9 @@ fn a_series_chain_cut_at_its_head_keeps_its_grids() {
         Some(V_GAP + period_48k().apply_rounded(1999, ww_tape::Rounding::Floor).expect("fits"))
     );
 }
+}
 
-#[test]
+crate::common::on_both_layouts! {
 fn the_writer_refuses_series_out_of_rule() {
     use eventfull_store::{Refused, StoreError};
     let root = tempfile::tempdir().expect("scratch");
@@ -321,6 +324,7 @@ fn the_writer_refuses_series_out_of_rule() {
         "no channels"
     );
 }
+}
 
 /// The kinds of the blocks of a file, in order.
 /// Blocks of puts (marked repeat) in the file at `path`, and the other record blocks.
@@ -337,7 +341,7 @@ fn record_blocks(path: &Path) -> (usize, usize) {
     (puts, other)
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_gap_writes_no_puts_of_the_series() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = common::start(root.path(), 6, RunOptions::deterministic());
@@ -359,9 +363,10 @@ fn a_gap_writes_no_puts_of_the_series() {
     let r = common::open_stream(root.path(), done.id, id(&def), ReadMode::Prefix).expect("open");
     assert_eq!(r.series_timeline(id(&def)).expect("timeline").0.stretches().len(), grids);
 }
+}
 
+crate::common::on_both_layouts! {
 /// A restart at another scale is one new stretch; a gap then a rescale would leave one without samples.
-#[test]
 fn a_restart_at_a_new_scale_is_one_stretch() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = common::start(root.path(), 7, RunOptions::deterministic());
@@ -386,6 +391,7 @@ fn a_restart_at_a_new_scale_is_one_stretch() {
         ]
     );
     assert!(timeline.gap_before(1));
+}
 }
 
 /// The summary blocks of `pieces` at level `level`: how many, and the longest.
@@ -431,7 +437,7 @@ fn three_channels(
     (done, id(&def), nodes)
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn summary_blocks_hold_up_to_the_runs_bytes() {
     let frames = 200_000;
     let (a, b) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
@@ -448,6 +454,7 @@ fn summary_blocks_hold_up_to_the_runs_bytes() {
     assert!(longest <= SUMMARY_BLOCK_BYTES_DEFAULT as usize, "{longest} bytes");
     assert!(count * 16 < count_small, "{count} blocks of 64 KiB against {count_small} of 2 KiB");
 }
+}
 
 #[test]
 fn summary_blocks_above_the_max_are_refused() {
@@ -462,7 +469,7 @@ fn summary_blocks_above_the_max_are_refused() {
     );
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn series_chunks_stay_within_a_block() {
     let root = tempfile::tempdir().expect("scratch");
     let mut o = RunOptions::deterministic();
@@ -496,8 +503,9 @@ fn series_chunks_stay_within_a_block() {
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].values, values);
 }
+}
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_reader_names_exactly_the_chain_that_is_missing() {
     use eventfull_core::ChainRef;
     let chains = [ChainRef::Shared, ChainRef::Stream(id(&voltage())), ChainRef::Stream(id(&iq()))];
@@ -522,8 +530,9 @@ fn a_reader_names_exactly_the_chain_that_is_missing() {
         }
     }
 }
+}
 
-#[test]
+crate::common::on_both_layouts! {
 fn damage_in_one_chain_hides_no_other() {
     let root = tempfile::tempdir().expect("scratch");
     let (done, written, volts, iq_values) = write_all(root.path(), small_chunks());
@@ -555,8 +564,9 @@ fn damage_in_one_chain_hides_no_other() {
     assert_eq!((q.runs[0].values.clone(), q.stopped), (iq_values, None));
     common::assert_items(&r.events, &written);
 }
+}
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_series_started_late_is_in_the_manifests_written_after_it() {
     use eventfull_core::ChainRef;
     let root = tempfile::tempdir().expect("scratch");
@@ -603,15 +613,16 @@ fn a_series_started_late_is_in_the_manifests_written_after_it() {
         let r = ChainReader::open_as(eventfull_store::PieceBytes::from(vec![piece.clone()]), ReadMode::Prefix, owner).expect("a piece");
         r.described().manifest.contains_key(&ChainRef::Stream(id(&late)))
     };
-    let pieces = common::pieces_of(&common::stream_path(root.path(), done.id, id(&v)));
+    let pieces = common::stream_pieces(root.path(), done.id, id(&v));
     assert!(pieces.len() > 2, "{} pieces", pieces.len());
     assert!(!lists_late(&pieces[0]), "a piece written before the late track doesn't name it");
     assert!(lists_late(&pieces[pieces.len() - 1]), "the newest piece names it");
     let project = common::pieces_of(&common::project_path(root.path()));
     assert!(lists_late(&project[project.len() - 1]), "the project file's last piece names it");
 }
+}
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_float_series_is_noted_in_every_chain() {
     use eventfull_core::StoreNote;
     let root = tempfile::tempdir().expect("scratch");
@@ -642,8 +653,9 @@ fn a_float_series_is_noted_in_every_chain() {
     assert_eq!(floats.described().notes, want);
     assert_eq!(floats.samples::<f32>(id(&float), None).expect("samples").runs[0].values, values);
 }
+}
 
-#[test]
+crate::common::on_both_layouts! {
 fn own_chains_past_the_limit_are_refused() {
     let root = tempfile::tempdir().expect("scratch");
     let mut o = RunOptions::deterministic();
@@ -664,6 +676,7 @@ fn own_chains_past_the_limit_are_refused() {
     w.add_series_track(&iq(), Tick(0), default_codec(ww_tape::ElementDesc::of(Element::ComplexI16)))
         .expect("a series in the shared chain is not limited");
     w.close(CloseAs::Closed).expect("close");
+}
 }
 
 #[test]
@@ -714,9 +727,9 @@ fn series_in_the_shared_chain_round_trip_across_cuts() {
     assert!(pieces_with_chunks > 1, "the series spans pieces");
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn set_current_shows_the_run_over_every_series_track_in_any_chain() {
-    for chain in [eventfull_store::SeriesChain::Own, eventfull_store::SeriesChain::Shared] {
+    for chain in [crate::common::own_series(), eventfull_store::SeriesChain::Shared] {
         let root = tempfile::tempdir().expect("scratch");
         let (done, _, _, _) = write_all_in(root.path(), small_chunks(), chain);
         let run = done.id;
@@ -729,11 +742,12 @@ fn set_current_shows_the_run_over_every_series_track_in_any_chain() {
         }
     }
 }
+}
 
+crate::common::on_both_layouts! {
 /// A chunk whose head is damaged at a grid start, in a closed piece: the timeline takes the grids from the piece's
 /// stretches, no head read (TL-98), and the samples read finds the chunk and stops there. A piece being written gives
 /// no such chunk: its scan ends at a block that doesn't read. Fails with the chunk not named.
-#[test]
 fn a_chunk_whose_head_is_damaged_is_named_by_the_read() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = common::start(root.path(), 7, RunOptions::deterministic());
@@ -763,6 +777,7 @@ fn a_chunk_whose_head_is_damaged_is_named_by_the_read() {
     let read = r.samples::<i32>(id(&def), None).expect("samples");
     assert_eq!(read.stopped.map(|d| d.offset), Some(second.offset), "the read stops at the damaged chunk");
 }
+}
 
 /// The pieces of the voltage series' own chain of a run of `samples` from tick `start`, sealed every `frames` samples,
 /// a piece per chunk.
@@ -776,10 +791,10 @@ fn voltage_pieces(root: &Path, start: i64, samples: usize, frames: usize) -> Vec
         .expect("track");
     w.push_samples(10, &wave_i32(samples, 1)).expect("samples");
     let done = w.close(CloseAs::Closed).expect("close");
-    common::pieces_of(&common::stream_path(root, done.id, id(&voltage())))
+    common::stream_pieces(root, done.id, id(&voltage()))
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_chunk_the_timeline_refuses_gives_no_samples() {
     let root = tempfile::tempdir().expect("scratch");
     // one run's first piece holds samples 0 to 99; the same run written again on another grid holds 60 to 119 in its
@@ -813,10 +828,11 @@ fn a_chunk_the_timeline_refuses_gives_no_samples() {
         }
     }
 }
+}
 
+crate::common::on_both_layouts! {
 /// A read of a few samples looks at the chunks holding them, however many chunks the track has before them: a
 /// lane followed while its run grows reads its new samples at a cost that doesn't grow with the run.
-#[test]
 fn a_read_of_a_range_looks_at_its_chunks_alone() {
     let root = tempfile::tempdir().expect("scratch");
     for chunks in [10u64, 400] {
@@ -840,11 +856,12 @@ fn a_read_of_a_range_looks_at_its_chunks_alone() {
         }
     }
 }
+}
 
+crate::common::on_both_layouts! {
 /// A gap before the first sample moves the first sample's tick: a producer declaring its tracks early learns it later.
-#[test]
 fn a_gap_before_the_first_sample_moves_its_tick() {
-    for chain in [eventfull_store::SeriesChain::Shared, eventfull_store::SeriesChain::Own] {
+    for chain in [eventfull_store::SeriesChain::Shared, crate::common::own_series()] {
         let root = tempfile::tempdir().expect("scratch");
         let mut w = common::start(root.path(), 8, RunOptions::deterministic());
         w.chain = chain;
@@ -855,10 +872,10 @@ fn a_gap_before_the_first_sample_moves_its_tick() {
         w.series_gap(10, Tick(7_000_000)).expect("and again");
         w.push_samples(10, &wave_i32(100, 3)).expect("samples");
         let done = w.close(CloseAs::Closed).expect("close");
-        let r = if matches!(chain, eventfull_store::SeriesChain::Own) {
-            common::open_stream(root.path(), done.id, id(&def), ReadMode::Prefix)
-        } else {
+        let r = if chain == eventfull_store::SeriesChain::Shared {
             common::open_run(root.path(), done.id, ReadMode::Prefix)
+        } else {
+            common::open_stream(root.path(), done.id, id(&def), ReadMode::Prefix)
         }
         .expect("open");
         let (timeline, errors) = r.series_timeline(id(&def)).expect("timeline");
@@ -870,4 +887,5 @@ fn a_gap_before_the_first_sample_moves_its_tick() {
             "{chain:?}: one stretch at the tick last given"
         );
     }
+}
 }

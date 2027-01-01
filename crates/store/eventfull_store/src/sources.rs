@@ -30,6 +30,7 @@ use crate::read_times::ReadEnd;
 use crate::sink::{Found, MemTapes};
 use crate::spill_file::SpilledPiece;
 use crate::sync::Mutex;
+use crate::track_folder::TrackFolder;
 use crate::verdicts::PieceId;
 
 /// Default of [OpenFiles::max_open]: files a run's readers keep open at once.
@@ -84,6 +85,11 @@ pub trait PieceSources {
     /// Whether the sources' bytes are all in memory, each the only copy: a residency read gives their chunks as in
     /// RAM. Files are not.
     fn in_memory(&self) -> bool {
+        false
+    }
+
+    /// Whether each source is one piece, known by its number, and one may be missing between two: a track's own folder.
+    fn numbers_pieces(&self) -> bool {
         false
     }
 
@@ -237,6 +243,18 @@ impl MemoryChain {
     }
 }
 
+/// `numbers`, which are in order, as ranges that don't touch.
+pub(crate) fn ranges_of(numbers: &[usize]) -> Vec<Range<usize>> {
+    let mut held: Vec<Range<usize>> = Vec::new();
+    for &i in numbers {
+        match held.last_mut() {
+            Some(r) if r.end == i => r.end = i + 1,
+            _ => held.push(i..i + 1),
+        }
+    }
+    held
+}
+
 /// The number of the source that is piece `seq`.
 fn place_of(seq: u64) -> usize {
     usize::try_from(seq).expect("a run in memory holds fewer pieces than an address")
@@ -255,14 +273,7 @@ impl PieceSources for MemoryChain {
     }
 
     fn held(&self) -> Vec<Range<usize>> {
-        let mut held: Vec<Range<usize>> = Vec::new();
-        for &i in self.held.numbers() {
-            match held.last_mut() {
-                Some(r) if r.end == i => r.end = i + 1,
-                _ => held.push(i..i + 1),
-            }
-        }
-        held
+        ranges_of(self.held.numbers())
     }
 
     fn open(&self, i: usize) -> Result<Arc<ProjectPiece>, StoreError> {
@@ -457,6 +468,8 @@ pub enum ProjectPieces {
     Memory(MemoryChain),
     /// The piece files of a project kept in a folder.
     Folder(FolderChain),
+    /// The piece files of one track, some of which a keep rule may have let go of.
+    Track(TrackFolder),
     /// A pruned track's stream file as its head keeps it ([crate::head]): one source, its payloads gone.
     Head(Arc<HeadImage>),
 }
@@ -467,6 +480,7 @@ impl ProjectPieces {
         match self {
             Self::File(f) => f.paths(),
             Self::Folder(f) => f.paths(),
+            Self::Track(f) => f.paths(),
             Self::Memory(_) | Self::Head(_) => &[],
         }
     }
@@ -566,6 +580,7 @@ impl PieceSources for ProjectPieces {
         match self {
             Self::File(f) => f.count(),
             Self::Folder(f) => f.count(),
+            Self::Track(f) => f.count(),
             Self::Memory(m) => m.count(),
             Self::Head(_) => 1,
         }
@@ -575,6 +590,7 @@ impl PieceSources for ProjectPieces {
         match self {
             Self::File(f) => f.first(),
             Self::Folder(f) => f.first(),
+            Self::Track(f) => f.first(),
             Self::Memory(m) => m.first(),
             Self::Head(_) => 0,
         }
@@ -584,6 +600,7 @@ impl PieceSources for ProjectPieces {
         match self {
             Self::File(f) => f.held(),
             Self::Folder(f) => f.held(),
+            Self::Track(f) => f.held(),
             Self::Memory(m) => m.held(),
             Self::Head(_) => std::iter::once(0..1).collect(),
         }
@@ -593,6 +610,7 @@ impl PieceSources for ProjectPieces {
         Ok(Arc::new(match self {
             Self::File(f) => ProjectPiece::File(f.open(i)?),
             Self::Folder(f) => ProjectPiece::File(f.open(i)?),
+            Self::Track(f) => ProjectPiece::File(f.open(i)?),
             Self::Memory(m) => return m.open(i),
             Self::Head(h) => ProjectPiece::Head(Arc::clone(h)),
         }))
@@ -602,6 +620,7 @@ impl PieceSources for ProjectPieces {
         match self {
             Self::File(f) => f.in_place(i),
             Self::Folder(f) => f.in_place(i),
+            Self::Track(f) => f.in_place(i),
             Self::Memory(m) => m.in_place(i),
             Self::Head(_) => None,
         }
@@ -611,6 +630,7 @@ impl PieceSources for ProjectPieces {
         match self {
             Self::File(f) => f.seq(i),
             Self::Folder(f) => f.seq(i),
+            Self::Track(f) => f.seq(i),
             Self::Memory(m) => m.seq(i),
             Self::Head(_) => i as u64,
         }
@@ -620,6 +640,7 @@ impl PieceSources for ProjectPieces {
         match self {
             Self::File(f) => f.file(i),
             Self::Folder(f) => f.file(i),
+            Self::Track(f) => f.file(i),
             Self::Memory(_) | Self::Head(_) => None,
         }
     }
@@ -628,6 +649,7 @@ impl PieceSources for ProjectPieces {
         match self {
             Self::File(f) => f.path(i),
             Self::Folder(f) => f.path(i),
+            Self::Track(f) => f.path(i),
             Self::Memory(_) | Self::Head(_) => None,
         }
     }
@@ -636,15 +658,21 @@ impl PieceSources for ProjectPieces {
         match self {
             Self::File(f) => f.place(),
             Self::Folder(f) => f.place(),
+            Self::Track(f) => f.place(),
             Self::Memory(m) => m.place(),
             Self::Head(_) => None,
         }
+    }
+
+    fn numbers_pieces(&self) -> bool {
+        matches!(self, Self::Track(_))
     }
 
     fn in_memory(&self) -> bool {
         match self {
             Self::File(f) => f.in_memory(),
             Self::Folder(f) => f.in_memory(),
+            Self::Track(f) => f.in_memory(),
             Self::Memory(m) => m.in_memory(),
             Self::Head(_) => false,
         }
@@ -654,6 +682,7 @@ impl PieceSources for ProjectPieces {
         match self {
             Self::File(f) => f.rescan(),
             Self::Folder(f) => f.rescan(),
+            Self::Track(f) => f.rescan(),
             Self::Memory(m) => m.rescan(),
             // a head never changes
             Self::Head(_) => Ok(Rescanned::default()),

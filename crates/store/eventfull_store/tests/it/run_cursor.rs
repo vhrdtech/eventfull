@@ -9,9 +9,9 @@ use std::time::Instant;
 
 use eventfull_core::{Ends, EventsDef, RunId, TrackId};
 use eventfull_store::{
-    Behind, Change, CloseAs, CursorHeld, CursorItems, EventsChain, EventsOptions, EventsWriter, Follow, MEMORY_BYTES_MIN, MemoryBound,
-    OpenItems, Pressure, Refused, RunClosed, RunCursor, RunEnd, RunOptions, RunRefused, SeriesChain, SeriesWriter, Store, StoreError,
-    StoreOptions, StoreWriter, TrackLag, default_codec,
+    Behind, Change, CloseAs, CursorHeld, CursorItems, EventsOptions, EventsWriter, Follow, MEMORY_BYTES_MIN, MemoryBound, OpenItems,
+    Pressure, Refused, RunClosed, RunCursor, RunEnd, RunOptions, RunRefused, SeriesChain, SeriesWriter, Store, StoreError, StoreOptions,
+    StoreWriter, TrackLag, default_codec,
 };
 use eventfull_time::{ClockKey, ClockMap, MapSegment, Tick};
 use exact_units::Ratio64;
@@ -925,16 +925,16 @@ fn a_run_another_store_writes_is_given_as_its_file_grows() {
     assert_eq!(cursor.end(), Some(RunEnd::Closed));
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn tracks_in_stream_files_of_their_own_are_given_too() {
     let root = tempfile::tempdir().expect("scratch");
     let store = Store::open(&common::project_path(root.path()), StoreOptions::deterministic()).expect("a store");
     let Run { store, mut writer, .. } = Run::begin(Arc::new(store), &[], 0);
     let def = common::track(1, 1, "packets", "a", EventsDef { ends: Ends::Spans, flags: true });
-    let options = EventsOptions { window: Some(0), chain: EventsChain::Own };
+    let options = EventsOptions { window: Some(0), chain: crate::common::own_events() };
     let mut events = writer.add_events_track_with(&def, options).expect("a track");
     let codec = default_codec(ElementDesc::of(Element::I32));
-    let mut samples = writer.add_series_track(&voltage(), Tick(0), Some(codec), SeriesChain::Own).expect("a series");
+    let mut samples = writer.add_series_track(&voltage(), Tick(0), Some(codec), crate::common::own_series()).expect("a series");
     let (packets, volts) = (id(&def), id(&voltage()));
     // made before the first chunk of either file
     let mut cursor = RunCursor::new(Arc::clone(&store), writer.id(), &[(packets, 0), (volts, 0)], Pressure::Everything).expect("a cursor");
@@ -956,6 +956,7 @@ fn tracks_in_stream_files_of_their_own_are_given_too() {
     writer.close(CloseAs::Closed).expect("the run closes");
     let ends = std::iter::from_fn(|| next(&mut cursor, OpenItems::Take)).map(|i| kind(&i.what));
     assert_eq!(ends.collect::<Vec<_>>(), [END, END]);
+}
 }
 
 #[test]
@@ -1017,16 +1018,22 @@ fn a_push_after_the_writer_was_dropped_is_refused() {
     assert_eq!(cursor.late_items(id(&def)), Some(1));
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_track_whose_file_is_gone_is_refused_by_its_file() {
     let root = tempfile::tempdir().expect("scratch");
     let store = Store::open(&common::project_path(root.path()), StoreOptions::deterministic()).expect("a store");
     let mut run = Run::begin(Arc::new(store), &[HOST], 0);
     let def = common::track(9, 1, "own", "a", EventsDef::INSTANTS);
-    let options = EventsOptions { window: Some(0), chain: EventsChain::Own };
+    let options = EventsOptions { window: Some(0), chain: crate::common::own_events() };
     let writer = run.writer.add_events_track_with(&def, options).expect("a track");
     let file = common::stream_path(root.path(), run.writer.id(), id(&def));
     std::fs::remove_file(&file).expect("lose the stream file");
+    // one of a track that is nowhere is looked for where a stream file is
+    let file = eventfull_store::layout::stream_file(
+        &eventfull_store::layout::files_dir(&common::project_path(root.path())),
+        run.writer.id(),
+        id(&def),
+    );
     let cursor = |track| RunCursor::new(Arc::clone(&run.store), run.writer.id(), &[(track, 0)], Pressure::Everything);
     let refused = cursor(id(&def));
     assert!(
@@ -1036,15 +1043,16 @@ fn a_track_whose_file_is_gone_is_refused_by_its_file() {
     assert!(cursor(run.tracks[0].id).is_ok(), "the other track is in the project file");
     drop(writer);
 }
+}
 
+crate::common::on_both_layouts! {
 /// The stream file is put back as it was before the chunk, as after a loss of power.
-#[test]
 fn items_whose_chunk_is_lost_are_named_as_missing_once_the_writer_went() {
     let root = tempfile::tempdir().expect("scratch");
     let store = Store::open(&common::project_path(root.path()), StoreOptions::deterministic()).expect("a store");
     let mut run = Run::begin(Arc::new(store), &[], 0);
     let def = common::track(1, 1, "own", "a", EventsDef::INSTANTS);
-    let options = EventsOptions { window: Some(0), chain: EventsChain::Own };
+    let options = EventsOptions { window: Some(0), chain: crate::common::own_events() };
     let writer = run.writer.add_events_track_with(&def, options).expect("a track");
     let file = common::stream_path(root.path(), run.writer.id(), id(&def));
     let before = root.path().join("before.wwt");
@@ -1064,6 +1072,7 @@ fn items_whose_chunk_is_lost_are_named_as_missing_once_the_writer_went() {
     }
     assert_eq!(given, [(0..10, "missing"), (10..13, OPEN), (13..13, END)]);
     drop((tracks, store));
+}
 }
 
 /// The cursor saw the end of the run in the process that wrote it; the files still have none.
@@ -1543,7 +1552,7 @@ fn over_pruned(store: &Arc<Store>, run: RunId, from: [u64; 3]) -> Vec<(TrackId, 
         .collect()
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn the_items_of_a_pruned_track_are_named_and_the_others_come() {
     let root = tempfile::tempdir().expect("scratch");
     let store = Arc::new(Store::open(&common::project_path(root.path()), StoreOptions::deterministic()).expect("a store"));
@@ -1560,4 +1569,5 @@ fn the_items_of_a_pruned_track_are_named_and_the_others_come() {
     }
     let ended = over_pruned(&store, run, [20_000, 3_000, 100]);
     assert!(ended.iter().all(|(.., what)| *what == END), "nothing of it is left to name: {ended:?}");
+}
 }

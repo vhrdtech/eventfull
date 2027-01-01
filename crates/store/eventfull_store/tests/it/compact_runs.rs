@@ -59,8 +59,8 @@ pub(crate) fn told_then_compacted(store: &Store, runs: &[RunId]) -> eventfull_st
     done
 }
 
+crate::common::on_both_layouts! {
 /// Five runs, three hidden and one never shown: the two named go, also the one not hidden; the others restored read the same.
-#[test]
 fn only_the_runs_named_go() {
     let root = tempfile::tempdir().expect("scratch");
     let path = project_path(root.path());
@@ -100,9 +100,10 @@ fn only_the_runs_named_go() {
     }
     assert_others(&store);
 }
+}
 
+crate::common::on_both_layouts! {
 /// A list that names no run does nothing, though other runs are hidden and an attachment is needed by nothing.
-#[test]
 fn an_empty_list_writes_nothing() {
     let root = tempfile::tempdir().expect("scratch");
     let store = open(&project_path(root.path()));
@@ -119,6 +120,7 @@ fn an_empty_list_writes_nothing() {
     assert_eq!(bytes(root.path(), &store), before);
     assert_eq!(store.compact().expect("a compact of all").attachments, [blob], "that one lets it go");
 }
+}
 
 /// `call` refuses `runs` and writes nothing, and so does the question for the bytes, for the same reason.
 fn assert_refused(root: &Path, store: &Store, runs: &[RunId], is: impl Fn(&StoreError) -> bool) {
@@ -134,8 +136,8 @@ fn needed(run: RunId, why: RunNeeded) -> impl Fn(&StoreError) -> bool {
     move |e| matches!(e, StoreError::Runs(RunRefused::Needed { run: r, why: w }) if *r == run && *w == why)
 }
 
+crate::common::on_both_layouts! {
 /// Each run the project needs is refused by name, beside one that could go: that one stays whole.
-#[test]
 fn a_run_the_project_needs_is_refused_by_name() {
     let root = tempfile::tempdir().expect("scratch");
     let store = open(&project_path(root.path()));
@@ -206,6 +208,7 @@ fn a_run_the_project_needs_is_refused_by_name() {
     store.set_current(free).expect("neither hidden nor removed by any of them");
     assert_eq!(reads(&store, free), whole);
 }
+}
 
 /// A run and its backfill run go together: named alone, each is refused by the name of the other.
 #[test]
@@ -234,8 +237,8 @@ fn a_run_goes_with_its_backfill_run() {
     assert_eq!(told_then_compacted(&store, &[run, backfill]).runs.len(), 2);
 }
 
+crate::common::on_both_layouts! {
 /// A run of a project read from another one's file is that project's to compact.
-#[test]
 fn a_run_of_another_project_is_refused() {
     let (root, other) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
     let theirs = open(&project_path(other.path()));
@@ -248,6 +251,7 @@ fn a_run_of_another_project_is_refused() {
     let project = state(&store).references.keys().next().copied().expect("the other project");
     assert_refused(root.path(), &store, &[free, run], needed(run, RunNeeded::OtherProject { project }));
 }
+}
 
 struct Hook(fn(&CallOwned) -> HookVerdict);
 
@@ -257,8 +261,8 @@ impl CallHook for Hook {
     }
 }
 
+crate::common::on_both_layouts! {
 /// The refusals of a compact hold: a veto of the hiding or of the compact, a store open to read, in memory or in piece files.
-#[test]
 fn what_refuses_a_compact_refuses_one_of_named_runs() {
     let root = tempfile::tempdir().expect("scratch");
     let path = project_path(root.path());
@@ -310,10 +314,11 @@ fn what_refuses_a_compact_refuses_one_of_named_runs() {
     layout(store.compact_runs(&[in_pieces]).map(drop));
     layout(store.bytes_of_compact_runs(&[in_pieces]).map(drop));
 }
+}
 
+crate::common::on_both_layouts! {
 /// The steps on disk are those of a compact (`compact.rs`): before the rename the run named is neither hidden nor removed,
 /// after it both, and the next open cleans up.
-#[test]
 fn a_compact_of_named_runs_killed_at_any_step_is_before_or_done() {
     let root = tempfile::tempdir().expect("scratch");
     let path = project_path(root.path());
@@ -354,6 +359,7 @@ fn a_compact_of_named_runs_killed_at_any_step_is_before_or_done() {
         assert_state(scratch.path(), true, &format!("renamed, {gone:b} removed"));
     }
 }
+}
 
 const ROLE: &str = "EVENTFULL_TEST_COMPACT_RUNS";
 
@@ -377,8 +383,8 @@ fn killed_child() {
     std::io::stdin().lock().read_line(&mut String::new()).expect("stdin");
 }
 
+crate::common::on_both_layouts! {
 /// A process killed while it compacts, once its part file is there or once it is done: the next open finds one of the two.
-#[test]
 fn a_killed_process_leaves_the_project_before_or_done() {
     use std::io::Write as _;
     for wait_done in [false, true] {
@@ -414,6 +420,7 @@ fn a_killed_process_leaves_the_project_before_or_done() {
         assert_whole(&path);
     }
 }
+}
 
 /// Whether the project at `path`, which another process writes, says that run `run` is removed.
 fn state_removed(path: &Path, run: RunId) -> bool {
@@ -427,10 +434,10 @@ fn undo_next(store: &Store) -> Option<EntryRef> {
     store.project().undo_next_by(PERSON, UndoKinds::default()).map(|s| s.edit)
 }
 
+crate::common::on_both_layouts! {
 /// A person's steps over runs: a setting, a run shown over another by one entry with a path beside it, another setting. Once the
 /// run shown over is removed, the undo of the middle one is stepped over and the first is still made; so in a follower and
 /// after a reopen.
-#[test]
 fn an_older_step_is_made_after_one_that_needs_a_removed_run() {
     for by_name in [true, false] {
         let root = tempfile::tempdir().expect("scratch");
@@ -493,10 +500,11 @@ fn an_older_step_is_made_after_one_that_needs_a_removed_run() {
         assert_whole(&path);
     }
 }
+}
 
+crate::common::on_both_layouts! {
 /// A file and a table with an attachment and a run are deleted, and the table's run is removed once no version in force names
 /// it: each undo and redo still offered finds its attachment, at once and after a reopen.
-#[test]
 fn an_undo_still_made_finds_its_attachment() {
     let root = tempfile::tempdir().expect("scratch");
     let path = project_path(root.path());
@@ -547,6 +555,7 @@ fn an_undo_still_made_finds_its_attachment() {
     assert_eq!(undo_next(&store), None, "and no step is offered that would miss one");
     drop(store);
     assert_whole(&path);
+}
 }
 
 /// Every attachment that a path names now reads.

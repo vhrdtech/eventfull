@@ -41,7 +41,7 @@ fn write(root: &Path) -> RunClosed {
     o.index.page_entries = Count::new(4);
     o.cut.chunks = Count::new(30);
     let mut w = common::start(root, 3, o);
-    w.chain = eventfull_store::SeriesChain::Own;
+    w.chain = crate::common::own_series();
     w.add_series_track(&volts(), Tick(0), eventfull_store::default_codec(ww_tape::ElementDesc::of(Element::I32)))
         .expect("track");
     for part in wave_i32(SAMPLES, 1).chunks(7000) {
@@ -89,9 +89,9 @@ fn ranges(total: u64) -> Vec<Range<u64>> {
     ]
 }
 
+crate::common::on_both_layouts! {
 /// A paged open lists the chunks a salvage, which walks every block, lists. Fails with a page's entries lost or taken
 /// twice.
-#[test]
 fn a_paged_open_lists_what_a_walk_lists() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path());
@@ -103,11 +103,12 @@ fn a_paged_open_lists_what_a_walk_lists() {
     assert_eq!(blocks(listed), blocks(chain(&walked).chunks(id(&volts())).expect("chunks")));
     assert!(chain(&paged).damage().is_empty(), "a clean run: {:?}", chain(&paged).damage());
 }
+}
 
+crate::common::on_both_layouts! {
 /// Before the whole list is read, the first and last chunks and the chunks of a range are those the whole list gives,
 /// read from the pages that hold them. Fails with a page's row taken for its chunks' range, as summary entries and
 /// entries of other numbers widen it.
-#[test]
 fn reads_by_range_agree_with_the_whole_list() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path());
@@ -135,10 +136,11 @@ fn reads_by_range_agree_with_the_whole_list() {
         assert_eq!(blocks(&c.chunks_in(id(&volts()), range.clone()).expect("range")), blocks(&want), "whole: {range:?}");
     }
 }
+}
 
+crate::common::on_both_layouts! {
 /// The page cache keeps at most the bytes it is given, whatever is read through it, and reads give the same chunks
 /// at any size. Fails with pages kept past the budget.
-#[test]
 fn the_page_cache_stays_within_its_budget() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path());
@@ -156,11 +158,12 @@ fn the_page_cache_stays_within_its_budget() {
     }
     assert!(c.index_pages_bytes() > 0, "pages kept");
 }
+}
 
 /// Flip a byte of the index entry of chunk `c` in its piece's index, the first of its offset: the entry found by its
 /// length at byte 8, first item at 32 and count at 40. Gives where the byte is in the stream file.
 fn rot_entry(root: &Path, done: &RunClosed, c: &ChunkRef) -> usize {
-    rot_entry_in(&common::stream_path(root, done.id, id(&volts())), c)
+    rot_entry_in(&common::stream_path_of(root, done.id, id(&volts()), c.piece), c)
 }
 
 /// The index entry of chunk `c` in the file at `path` rotted: its page's check fails. Where the rotted byte is.
@@ -177,10 +180,10 @@ fn rot_entry_in(path: &Path, c: &ChunkRef) -> usize {
     at
 }
 
+crate::common::on_both_layouts! {
 /// A fresh reader's zoomed-out summaries take the directory's counts from the page rows: a page of bad entries away
 /// from the read's ends is not read. A read that reaches it finds it, and its chunks without it: the directory lists the
 /// track whole, as the whole list does. Fails with a directory that reads every page to count its chunks.
-#[test]
 fn a_summaries_read_reads_no_chunk_page_between_its_ends() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path());
@@ -203,22 +206,24 @@ fn a_summaries_read_reads_no_chunk_page_between_its_ends() {
     let again = c.series_reads(id(&volts())).expect("a series");
     assert_eq!(again.verify(0..SAMPLES as u64).expect("verify").checked, listed, "the directory as the whole list");
 }
+}
 
 /// Zeros over the heads of chunk `c` in the stream file of `done`: a scan passes it over.
 fn lose_head(root: &Path, done: &RunClosed, c: &ChunkRef) {
-    let path = common::stream_path(root, done.id, id(&volts()));
+    let path = common::stream_path_of(root, done.id, id(&volts()), c.piece);
     let mut bytes = std::fs::read(&path).expect("the stream file");
     let at = usize::try_from(c.offset).expect("in memory");
     bytes[at..at + 64].fill(0);
     std::fs::write(&path, bytes).expect("written");
 }
 
+crate::common::on_both_layouts! {
 /// A page whose entries are bad is damage of that page, found when a read reaches it. Its chunks are found without it;
 /// where a block of the piece is lost beside it they are not listed. The other pages read. Fails with a page read without
 /// its check, or its failure lost.
-#[test]
 fn a_bad_page_is_damage_where_a_read_reaches_it() {
     [false, true].into_iter().for_each(a_bad_page);
+}
 }
 
 /// [a_bad_page_is_damage_where_a_read_reaches_it], with another block of the piece lost or not.
@@ -259,11 +264,11 @@ fn a_bad_page(beside_a_lost_block: bool) {
     assert_eq!(c.damage().len(), 1, "found once: {:?}", c.damage());
 }
 
+crate::common::on_both_layouts! {
 /// Verify, summaries, residency and explain of a paged series read by its directory over the pages give what they
 /// give to a reader that read the whole list first, a chunk rotted in the middle in each: verify checks the chunks of
 /// its range and finds that one, the summaries stop at it from then on. Fails with a group of pages counted, joined or
 /// opened other than the whole list lists its chunks.
-#[test]
 fn a_paged_directory_reads_as_the_whole_list() {
     // a root each: readers of one root share its verdicts
     let roots = [tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch")];
@@ -273,7 +278,7 @@ fn a_paged_directory_reads_as_the_whole_list() {
         let done = write(root.path());
         all = chain(&open(root.path(), &done, ReadMode::Prefix)).chunks(id(&volts())).expect("chunks").to_vec();
         let rot = all[45];
-        let path = common::stream_path(root.path(), done.id, id(&volts()));
+        let path = common::stream_path_of(root.path(), done.id, id(&volts()), rot.piece);
         let mut bytes = std::fs::read(&path).expect("piece");
         bytes[(rot.offset + u64::from(rot.len) - 8) as usize] ^= 0x20;
         std::fs::write(&path, bytes).expect("write");
@@ -307,10 +312,11 @@ fn a_paged_directory_reads_as_the_whole_list() {
     assert_eq!(whole.4, paged.4, "residency");
     assert_eq!(whole.5, paged.5, "explain");
 }
+}
 
+crate::common::on_both_layouts! {
 /// Samples of a range read the pages that hold its chunks, not the whole list, and are those a read of the whole track
 /// gives there. Fails with a samples read that lists every chunk first.
-#[test]
 fn samples_of_a_range_read_their_pages_alone() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path());
@@ -327,12 +333,13 @@ fn samples_of_a_range_read_their_pages_alone() {
     let read_bytes = chain(&r).index_pages_bytes();
     assert!(read_bytes > 0 && read_bytes * 8 < every_page, "{read_bytes} of {every_page} bytes of pages");
 }
+}
 
+crate::common::on_both_layouts! {
 /// A reader refreshed after each chunk the writer seals takes the new chunks and summary blocks into the whole lists
 /// it listed, and finds the last chunk without putting every page in order again: what a refresh lists follows what
 /// it added, not the pieces paged before. A refresh that pages a closed piece lists them again on the next ask. The
 /// lists stay those of a fresh open.
-#[test]
 fn a_refreshed_reader_lists_only_what_its_lists_grew_by() {
     let root = tempfile::tempdir().expect("scratch");
     let mut o = RunOptions::deterministic();
@@ -342,7 +349,7 @@ fn a_refreshed_reader_lists_only_what_its_lists_grew_by() {
     o.index.page_entries = Count::new(4);
     o.cut.chunks = Count::new(16);
     let mut w = common::start(root.path(), 3, o);
-    w.chain = eventfull_store::SeriesChain::Own;
+    w.chain = crate::common::own_series();
     w.add_series_track(&volts(), Tick(0), eventfull_store::default_codec(ww_tape::ElementDesc::of(Element::I32)))
         .expect("track");
     let wave = wave_i32(SAMPLES, 1);
@@ -396,11 +403,12 @@ fn a_refreshed_reader_lists_only_what_its_lists_grew_by() {
     assert!(grown > 4 * paged, "{grown} refreshes grew the lists, {paged} paged a piece");
     w.close(CloseAs::Closed).expect("close");
 }
+}
 
+crate::common::on_both_layouts! {
 /// A reader refreshed while the writer goes on keeps its series list paged: each piece a walk read to its tail and
 /// each closed piece found is paged as a fresh open pages it, and its reads of a range read only their pages. Its
 /// samples, verify and summaries are those of a fresh open. Fails with a refresh that holds the lists whole.
-#[test]
 fn a_refreshed_reader_keeps_its_list_paged() {
     let root = tempfile::tempdir().expect("scratch");
     let mut o = RunOptions::deterministic();
@@ -410,7 +418,7 @@ fn a_refreshed_reader_keeps_its_list_paged() {
     o.index.page_entries = Count::new(4);
     o.cut.chunks = Count::new(8);
     let mut w = common::start(root.path(), 3, o);
-    w.chain = eventfull_store::SeriesChain::Own;
+    w.chain = crate::common::own_series();
     w.add_series_track(&volts(), Tick(0), eventfull_store::default_codec(ww_tape::ElementDesc::of(Element::I32)))
         .expect("track");
     let wave = wave_i32(SAMPLES, 1);
@@ -465,6 +473,7 @@ fn a_refreshed_reader_keeps_its_list_paged() {
         "every sample"
     );
 }
+}
 
 /// Items of the events track of [write_events].
 const EVENTS: u64 = 20_000;
@@ -493,18 +502,18 @@ fn write_events(root: &Path, chain: EventsChain) -> RunClosed {
 /// The chain of `r` holding the events track of [write_events] in `chain`.
 fn events_chain(r: &RunReader, chain: EventsChain) -> &ChainReader<ProjectPieces> {
     match chain {
-        EventsChain::Own => &r.streams[&id(&ticks())],
-        EventsChain::Shared | EventsChain::Pieces => &r.events,
+        EventsChain::Own | EventsChain::Pieces => &r.streams[&id(&ticks())],
+        EventsChain::Shared => &r.events,
     }
 }
 
+crate::common::on_both_layouts! {
 /// An open of an events track's chain, in the project file or a stream file of its own, reads no page of chunk
 /// entries; its first and last chunks and the chunks of a range read only their pages and are those the whole list
 /// gives, and the whole list and the items are those a salvage, which walks every block, reads. Fails with an open
 /// that lists the events track's entries.
-#[test]
 fn an_events_open_reads_no_chunk_entries() {
-    for chain in [EventsChain::Shared, EventsChain::Own] {
+    for chain in [EventsChain::Shared, crate::common::own_events()] {
         let root = tempfile::tempdir().expect("scratch");
         let done = write_events(root.path(), chain);
         let walked = open(root.path(), &done, ReadMode::Salvage);
@@ -529,23 +538,24 @@ fn an_events_open_reads_no_chunk_entries() {
         assert!(c.damage().is_empty(), "{chain:?}: a clean run: {:?}", c.damage());
     }
 }
+}
 
+crate::common::on_both_layouts! {
 /// A page of an events track's entries that doesn't read is damage of a read that reaches its chunks, found then, and
 /// its chunks are found without it; the other pages' chunks read on, and a salvage, which walks the blocks, reads the items. Fails with an events page read
 /// without its check, or an open or a read that reads every page.
-#[test]
 fn an_events_bad_page_is_damage_where_a_read_reaches_it() {
     let root = tempfile::tempdir().expect("scratch");
-    let done = write_events(root.path(), EventsChain::Own);
-    let all = events_chain(&open(root.path(), &done, ReadMode::Prefix), EventsChain::Own)
+    let done = write_events(root.path(), crate::common::own_events());
+    let all = events_chain(&open(root.path(), &done, ReadMode::Prefix), crate::common::own_events())
         .chunks(id(&ticks()))
         .expect("chunks")
         .to_vec();
     let hit = all[all.len() / 2];
-    rot_entry_in(&common::stream_path(root.path(), done.id, id(&ticks())), &hit);
+    rot_entry_in(&common::stream_path_of(root.path(), done.id, id(&ticks()), hit.piece), &hit);
 
     let r = open(root.path(), &done, ReadMode::Prefix);
-    let c = events_chain(&r, EventsChain::Own);
+    let c = events_chain(&r, crate::common::own_events());
     let reads = c.event_reads(id(&ticks())).expect("the last page reads");
     assert!(c.damage().is_empty(), "an open reads no page's entries: {:?}", c.damage());
     assert!(reads.get(0).expect("a page away from the damage").is_some(), "the first item");
@@ -553,15 +563,16 @@ fn an_events_bad_page_is_damage_where_a_read_reaches_it() {
     assert_eq!(c.damage().len(), 1, "found: {:?}", c.damage());
     assert!(reads.get(EVENTS - 1).expect("the last page").is_some(), "the last item");
     let walked = open(root.path(), &done, ReadMode::Salvage);
-    let salvage = events_chain(&walked, EventsChain::Own).event_reads(id(&ticks())).expect("reads");
+    let salvage = events_chain(&walked, crate::common::own_events()).event_reads(id(&ticks())).expect("reads");
     assert!(salvage.get(hit.first_item).expect("salvaged").is_some(), "a salvage reads the items");
 }
+}
 
+crate::common::on_both_layouts! {
 /// Reads of an events track kept across frames allocate nothing once warm: lookups by item and by tick, counts and
 /// summaries, over the paged directory and its leaf nodes; an item's payload is the caller's, so no `get`. Fails with a lookup that lists a group of pages anew.
-#[test]
 fn warm_events_reads_allocate_nothing() {
-    for chain in [EventsChain::Shared, EventsChain::Own] {
+    for chain in [EventsChain::Shared, crate::common::own_events()] {
         let root = tempfile::tempdir().expect("scratch");
         let done = write_events(root.path(), chain);
         let r = open(root.path(), &done, ReadMode::Prefix);
@@ -580,6 +591,7 @@ fn warm_events_reads_allocate_nothing() {
         probe();
         assert_eq!(crate::alloc::counts().0 - before, 0, "{chain:?}: warm reads allocate nothing");
     }
+}
 }
 
 /// Children of each parent of [write_related].
@@ -603,22 +615,22 @@ fn write_related(root: &Path, chain: EventsChain) -> RunClosed {
     w.close(CloseAs::Closed).expect("close")
 }
 
+crate::common::on_both_layouts! {
 /// A fresh reader's relation lookups (the children of a parent, an item's value) read only the pages that may hold
 /// their answer, by the page rows' ranges of the range relation and by items, and answer as the lookups of a salvage
 /// that walked every block; making the lookups reads only the pages of the last chunk, where the sealed items end. A scan of another relation reads the whole list and
 /// agrees too. Fails with lookups that list the track's chunks whole.
-#[test]
 fn a_relation_lookup_reads_only_the_pages_that_can_hold_its_answer() {
     use crate::relations::{KEY, PARENT};
     use eventfull_store::{Placed, Relations};
     let track = eventfull_store::describe::track_def_id(&crate::relations::related_def());
-    for chain in [EventsChain::Shared, EventsChain::Own] {
+    for chain in [EventsChain::Shared, crate::common::own_events()] {
         let root = tempfile::tempdir().expect("scratch");
         let done = write_related(root.path(), chain);
         fn pick(r: &RunReader, chain: EventsChain, track: eventfull_core::TrackId) -> &ChainReader<ProjectPieces> {
             match chain {
-                EventsChain::Own => &r.streams[&track],
-                EventsChain::Shared | EventsChain::Pieces => &r.events,
+                EventsChain::Own | EventsChain::Pieces => &r.streams[&track],
+                EventsChain::Shared => &r.events,
             }
         }
         let walked = open(root.path(), &done, ReadMode::Salvage);
@@ -662,6 +674,7 @@ fn a_relation_lookup_reads_only_the_pages_that_can_hold_its_answer() {
         assert_eq!(rel.find(KEY, 3, 3).expect("scan"), want.find(KEY, 3, 3).expect("scan"), "{chain:?}: a scan of key");
         assert!(c.damage().is_empty(), "{chain:?}: a clean run: {:?}", c.damage());
     }
+}
 }
 
 /// Puts of the state track of [write_states].

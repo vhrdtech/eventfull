@@ -365,6 +365,10 @@ pub(crate) struct ProjectInner {
     pub(crate) path_watches: crate::paths::Watches,
     /// The runs' memory-only tracks: never written to the project's pieces
     memory_tracks: Mutex<memory_tracks::MemoryTracks>,
+    /// The tracks with a folder of piece files each, whose keep rules let go of them; none of a memory project, whose ring has them
+    own_files: Mutex<own_files::OwnFiles>,
+    /// Deletes those pieces
+    pub(crate) deleter: piece_deleter::Deleter,
     /// The runs' describe items the mux holds for later pieces
     held_items: Mutex<held::HeldItems>,
     /// How the projects this one rests on or references are found; None resolves none
@@ -592,8 +596,10 @@ impl ProjectFile {
             // a prune whose entry is written but whose stream file is still there: the crash came before its removal
             for (run, state) in inner.state().runs.iter().filter(|(id, _)| own(id)) {
                 for track in state.pruned.keys() {
-                    if let Err(why) = crate::head::remove_file(&crate::layout::stream_file(&files, *run, *track)) {
-                        holes.push(RunHole { run: *run, why });
+                    for place in crate::stream_place::both(&files, *run, *track) {
+                        if let Err(why) = place.remove() {
+                            holes.push(RunHole { run: *run, why });
+                        }
                     }
                 }
             }
@@ -1208,6 +1214,8 @@ impl ProjectInner {
             holes: std::sync::OnceLock::from(Vec::new()),
             hook: Mutex::new(marks.lock("project.hook"), None),
             path_watches: crate::paths::Watches::new(marks),
+            own_files: Mutex::new(marks.lock("project.own_files"), own_files::OwnFiles::new()),
+            deleter: piece_deleter::Deleter::new(marks),
             memory_tracks: Mutex::new(
                 marks.lock("project.memory_tracks"),
                 memory_tracks::MemoryTracks::new(MemoryBound::dropping(MEMORY_TRACKS_BYTES_DEFAULT), wall),
@@ -1405,6 +1413,8 @@ impl ProjectInner {
             holes: std::sync::OnceLock::new(),
             hook: Mutex::new(marks.lock("project.hook"), None),
             path_watches: crate::paths::Watches::new(marks),
+            own_files: Mutex::new(marks.lock("project.own_files"), own_files::OwnFiles::new()),
+            deleter: piece_deleter::Deleter::new(marks),
             memory_tracks: Mutex::new(
                 marks.lock("project.memory_tracks"),
                 memory_tracks::MemoryTracks::new(MemoryBound::dropping(MEMORY_TRACKS_BYTES_DEFAULT), wall),
@@ -1736,6 +1746,14 @@ impl ProjectInner {
         let mux = self.mux()?;
         self.state_wire(&mux, &mut self.lock(), eventfull_core::WIRE_OF_BANKS)?;
         // the bank's chunks may go to another file, which must not be ahead of this one
+        mux.flush().map_err(StoreError::Mux)
+    }
+
+    /// State the wire version of tracks in folders of piece files on the project track, and bring it to the file, before such a
+    /// folder is made: an older build would look for a stream file and miss the track's data.
+    pub(crate) fn state_folders(&self) -> Result<(), StoreError> {
+        let mux = self.mux()?;
+        self.state_wire(&mux, &mut self.lock(), eventfull_core::WIRE_OF_KEEP_FOLDERS)?;
         mux.flush().map_err(StoreError::Mux)
     }
 
@@ -2105,6 +2123,7 @@ impl ProjectInner {
         } else {
             self.gather_and_end()
         }?;
+        self.deleter.finish();
         self.release_spill()?;
         first_error.map_or(Ok(ProjectClosed { gathered }), Err)
     }
@@ -3005,6 +3024,7 @@ mod gather;
 mod held;
 mod history;
 pub mod hook;
+mod judge_marks;
 pub(crate) mod judges;
 pub(crate) mod keep_apply;
 pub(crate) mod keep_window;
@@ -3014,11 +3034,14 @@ mod one_describe;
 mod together;
 mod torn_piece;
 pub use compact::COMPACT_ADJUSTED;
+pub(crate) mod folder_again;
 pub(crate) mod memory;
 pub(crate) mod memory_tracks;
 pub(crate) mod old_cuts;
 pub(crate) mod own_chains;
 pub(crate) mod own_copy;
+pub(crate) mod own_files;
+pub(crate) mod piece_deleter;
 mod pieces;
 pub(crate) mod state;
 pub use memory_tracks::MEMORY_TRACKS_BYTES_DEFAULT;

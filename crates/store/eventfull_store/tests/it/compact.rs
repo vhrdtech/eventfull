@@ -12,7 +12,7 @@ use eventfull_store::{Refused, RunRefused, Store, StoreError, StoreOptions};
 use eventfull_time::Tick;
 
 use crate::common;
-use crate::prune::{Reads, id, packets, reads, reads_of, stream_file, volts, write};
+use crate::prune::{Reads, id, packets, reads, reads_of, volts, write};
 
 fn open(root: &Path) -> Store {
     Store::open(&common::project_path(root), StoreOptions::deterministic()).expect("open")
@@ -21,10 +21,9 @@ fn open(root: &Path) -> Store {
 /// Every stream file of the project at `root`, with its bytes.
 pub(crate) fn stream_files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let dir = eventfull_store::layout::files_dir(&common::project_path(root));
-    std::fs::read_dir(&dir)
-        .expect("the files folder")
-        .map(|e| {
-            let path = e.expect("an entry").path();
+    common::files_in(&dir)
+        .into_iter()
+        .map(|path| {
             let bytes = std::fs::read(&path).expect("a stream file");
             (path.strip_prefix(&dir).expect("in the folder").to_owned(), bytes)
         })
@@ -32,7 +31,7 @@ pub(crate) fn stream_files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 }
 
 pub(crate) fn run_files(root: &Path, run: RunId) -> [PathBuf; 2] {
-    [stream_file(root, run, id(&volts())), stream_file(root, run, id(&packets()))]
+    [id(&volts()), id(&packets())].map(|track| common::stream_place(root, run, track))
 }
 
 /// Whether run `run` is hidden and removed in the project's model.
@@ -122,9 +121,9 @@ fn files_after(root: &Path, done: &eventfull_store::Compacted, streams: u64) {
     assert!(!eventfull_store::layout::compact_part(&path).exists(), "no part file left");
 }
 
+crate::common::on_both_layouts! {
 /// Three runs, the first and the third hidden: the compact removes their bytes, the second reads as before, now and
 /// after a reopen; the bytes freed are those the files lost.
-#[test]
 fn a_compact_removes_the_hidden_runs_bytes_and_keeps_the_others() {
     let root = tempfile::tempdir().expect("scratch");
     let path = common::project_path(root.path());
@@ -137,6 +136,7 @@ fn a_compact_removes_the_hidden_runs_bytes_and_keeps_the_others() {
     let streams: u64 = [a, c]
         .iter()
         .flat_map(|r| run_files(root.path(), *r))
+        .flat_map(|f| if f.is_dir() { common::files_in(&f) } else { vec![f] })
         .map(|f| std::fs::metadata(f).expect("there").len())
         .sum();
 
@@ -164,6 +164,7 @@ fn a_compact_removes_the_hidden_runs_bytes_and_keeps_the_others() {
 
     writes_on_and_reopens(root.path(), store, (b, &whole), c);
 }
+}
 
 /// After a compact that removed run `removed`, the store writes a new run; reopened, the kept run `kept` reads as
 /// `whole`, the new one as written, and a second compact has nothing to remove.
@@ -184,8 +185,8 @@ fn writes_on_and_reopens(root: &Path, store: Store, (kept, whole): (RunId, &Read
     assert_eq!(again.bytes_freed(), 0);
 }
 
+crate::common::on_both_layouts! {
 /// A reader of a kept run opened before the compact, and readers opened while it runs, read the kept run whole.
-#[test]
 fn readers_keep_reading_through_a_compact() {
     let root = tempfile::tempdir().expect("scratch");
     let store = open(root.path());
@@ -212,10 +213,11 @@ fn readers_keep_reading_through_a_compact() {
     drop(held);
     assert_eq!(reads(&store, b), whole, "a reader opened after");
 }
+}
 
+crate::common::on_both_layouts! {
 /// The refusals: read-only and memory stores, a run written, a hidden run a reader holds, the call made directly, a
 /// veto; none writes a byte.
-#[test]
 fn a_compact_is_refused_while_it_cannot_remove_the_bytes() {
     let root = tempfile::tempdir().expect("scratch");
     let path = common::project_path(root.path());
@@ -290,6 +292,7 @@ fn a_compact_is_refused_while_it_cannot_remove_the_bytes() {
     let store = open(root.path());
     store.restore_run(a).expect("restored: never compacted");
 }
+}
 
 /// A hook answering every compact with its verdict.
 struct Hook(eventfull_store::HookVerdict);
@@ -342,17 +345,18 @@ pub(crate) fn lay_out(scratch: &Path, project: &[u8], part: Option<&[u8]>, strea
     std::fs::create_dir_all(&dir).expect("the files folder");
     for (name, bytes) in streams {
         let to = dir.join(name);
-        if !without.contains(&to) {
+        if !without.iter().any(|w| to.starts_with(w)) {
+            std::fs::create_dir_all(to.parent().expect("in a folder")).expect("its folder");
             std::fs::write(&to, bytes).expect("a stream file");
         }
     }
 }
 
+crate::common::on_both_layouts! {
 /// The crash test of a compact. Its steps on disk: the part file written block by block, synced, renamed over the
 /// project file, the removed run's stream files deleted one by one. Before the rename: the old project file whole and
 /// the part file cut at every block boundary (and inside the next block), up to whole; the project as it was. After
 /// it: the new project file and every subset of the removed run's stream files; the project compacted.
-#[test]
 fn a_compact_killed_at_any_step_leaves_the_project_as_it_was_or_compacted() {
     let root = tempfile::tempdir().expect("scratch");
     let path = common::project_path(root.path());
@@ -390,10 +394,11 @@ fn a_compact_killed_at_any_step_leaves_the_project_as_it_was_or_compacted() {
         check_state(scratch.path(), &expected, true, &format!("renamed, stream files removed: {without:?}"));
     }
 }
+}
 
+crate::common::on_both_layouts! {
 /// A store following the project from another open: after the compact it reads the kept run as before and learns
 /// what the writer writes on.
-#[test]
 fn a_follower_follows_a_compact() {
     let root = tempfile::tempdir().expect("scratch");
     let path = common::project_path(root.path());
@@ -413,6 +418,7 @@ fn a_follower_follows_a_compact() {
     assert_eq!(reads(&follower, b), whole, "after the compact");
     assert_eq!(hidden_removed(&follower, a), (true, true), "the compact's entry");
     assert_eq!(reads(&follower, c), fresh, "a run written after");
+}
 }
 
 /// The variable naming the project file [compact_child] writes.
@@ -463,9 +469,9 @@ fn wait_until(store: &Store, sub: &mut eventfull_store::Subscription, pred: impl
     }
 }
 
+crate::common::on_both_layouts! {
 /// The writer compacts in its process; a store following the file in this one sees the compact's entry, reads the
 /// kept run as before, and follows the run written after.
-#[test]
 fn a_follower_in_another_process_follows_a_compact() {
     // what the child's runs read as: the same seeds written here
     let here = tempfile::tempdir().expect("scratch");
@@ -495,4 +501,5 @@ fn a_follower_in_another_process_follows_a_compact() {
     writeln!(stdin, "finish").expect("stdin");
     drop(stdin);
     assert!(child.wait().expect("the child ends").success(), "the child ends well");
+}
 }

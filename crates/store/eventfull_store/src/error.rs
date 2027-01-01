@@ -40,7 +40,8 @@ pub enum StoreError {
     /// The writer a store's bytes were given to ([Store::write_file_bytes](crate::Store::write_file_bytes)) failed.
     Output(std::io::Error),
     /// Piece `piece` of a run kept in memory was dropped by its bound
-    /// ([MemoryBound](crate::MemoryBound)): what a reader held of it is no longer held.
+    /// ([MemoryBound](crate::MemoryBound)), or one of a track let go of by its keep rule, in memory or in a file (CORE-277): what a
+    /// reader held of it is no longer held, and a new look tells the hole.
     NoLongerHeld { piece: u64 },
     /// A block's records don't read.
     Block(ww_tape::BlockError),
@@ -219,6 +220,13 @@ pub enum Refused {
     /// The newest piece of the project holds bytes at `offset` that are no block, before a good end: a page a power
     /// failure took, or damage. Written on, the project would read up to them only.
     Hole { offset: u64 },
+    /// Track `track` of run `run` has both a stream file and a folder of piece files beside the project file
+    /// ([stream_file](crate::layout::stream_file), [stream_folder](crate::layout::stream_folder)): which one holds it is not guessed. One of them
+    /// was put there by something else than the store; once it is moved away the track opens.
+    TwoPlaces {
+        run: eventfull_core::RunId,
+        track: eventfull_core::TrackId,
+    },
     /// A run written into a project file asked for what its writer doesn't do there yet: `what`.
     NotInProject { what: &'static str },
     /// The project is closed: it takes no more calls, runs or items.
@@ -687,7 +695,7 @@ impl core::fmt::Display for StoreError {
             Self::Reference(r) => write!(f, "{r}"),
             Self::State(r) => write!(f, "{r}"),
             Self::PathType(r) => write!(f, "{r}"),
-            Self::NoLongerHeld { piece } => write!(f, "piece {piece} of a run in memory is no longer held: its bound dropped it"),
+            Self::NoLongerHeld { piece } => write!(f, "piece {piece} of a run is no longer held: a bound or a keep rule let go of it"),
         }
     }
 }
@@ -738,4 +746,10 @@ pub(crate) fn fs_err(e: ww_tape_fs::FsError) -> StoreError {
 pub(crate) fn io(what: &'static str, path: &std::path::Path) -> impl FnOnce(std::io::Error) -> StoreError {
     let path = path.to_path_buf();
     move |error| StoreError::of_away(&error).unwrap_or(StoreError::Io { what, path, error })
+}
+
+/// `error` and what caused it, for people.
+pub(crate) fn with_causes(error: &StoreError) -> String {
+    let causes = std::iter::successors(std::error::Error::source(error), |e| e.source());
+    causes.fold(error.to_string(), |text, e| format!("{text}: {e}"))
 }

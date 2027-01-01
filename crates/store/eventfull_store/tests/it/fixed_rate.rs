@@ -116,10 +116,10 @@ fn write(root: &std::path::Path, options: RunOptions, chains: [SeriesChain; 2]) 
     (common::RunAt::new(root, done.id), aw, rw)
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_48k_and_a_100k_series_in_one_run_read_back_exactly() {
     let root = tempfile::tempdir().expect("scratch");
-    let (dir, aw, rw) = write(root.path(), RunOptions::deterministic(), [SeriesChain::Shared, SeriesChain::Own]);
+    let (dir, aw, rw) = write(root.path(), RunOptions::deterministic(), [SeriesChain::Shared, crate::common::own_series()]);
     let r = dir.open(ReadMode::Prefix).expect("open");
     assert!(!r.streams.contains_key(&id(&audio())));
     assert!(r.streams.contains_key(&id(&radio())));
@@ -151,6 +151,7 @@ fn a_48k_and_a_100k_series_in_one_run_read_back_exactly() {
     let mid = q.samples::<i16>(id(&radio()), Some(12_345..12_350)).expect("range").runs;
     let want: Vec<i16> = rw.values[4 * 12_345..4 * 12_350].iter().map(|&v| v as i16).collect();
     assert_eq!(mid, vec![SampleRun { first_index: 12_345, values: want, suspect: false }]);
+}
 }
 
 /// The statistics of samples `from..from + items` of `w`, channel `ch`, as ww_tape keeps them.
@@ -230,9 +231,9 @@ fn check_levels<P: eventfull_store::PieceSources + Sync>(r: &ChainReader<P>, def
     checked
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn summaries_match_a_naive_model_at_every_level() {
-    for chain in [SeriesChain::Own, SeriesChain::Shared] {
+    for chain in [crate::common::own_series(), SeriesChain::Shared] {
         let root = tempfile::tempdir().expect("scratch");
         let mut o = RunOptions::deterministic();
         // pieces of a few chunks, so summaries end and start again at cuts
@@ -254,8 +255,9 @@ fn summaries_match_a_naive_model_at_every_level() {
         assert!(flagged > 0, "{chain:?}");
     }
 }
+}
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_zoomed_out_read_costs_the_same_at_1_min_and_at_10_h() {
     const PIXELS: u64 = 300;
     let root = tempfile::tempdir().expect("scratch");
@@ -269,7 +271,7 @@ fn a_zoomed_out_read_costs_the_same_at_1_min_and_at_10_h() {
         Ratio64::new(10_000_000, 1).expect("positive"),
         4,
     );
-    let mut s = w.add_series_track(&def, Tick(0), None, SeriesChain::Own).expect("track");
+    let mut s = w.add_series_track(&def, Tick(0), None, crate::common::own_series()).expect("track");
     let values: Vec<i16> = walk(3_600_000, 3, 30_000).into_iter().map(|v| v as i16).collect();
     for batch in values.chunks(100 * 60) {
         s.push_samples(batch).expect("samples");
@@ -299,13 +301,14 @@ fn a_zoomed_out_read_costs_the_same_at_1_min_and_at_10_h() {
     // a whole block above level 0 holds 16 nodes at least, so the nodes bound the blocks, whatever the length
     assert!(hours.1 <= hours.0 / 16 + 2 && minute.1 <= minute.0 / 16 + 2, "{cost:?}");
 }
+}
 
-#[test]
+crate::common::on_both_layouts! {
 fn the_codec_follows_the_chain_when_none_is_given() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = common::InProject::create(root.path(), &common::run_record(72), RunOptions::deterministic()).expect("create");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
-    let own = w.add_series_track(&audio(), Tick(0), None, SeriesChain::Own).expect("own");
+    let own = w.add_series_track(&audio(), Tick(0), None, crate::common::own_series()).expect("own");
     let shared = w.add_series_track(&radio(), Tick(0), None, SeriesChain::Shared).expect("shared");
     let (mut own, mut shared) = (own, shared);
     own.push_samples(&[1i32, 2, 3]).expect("samples");
@@ -338,8 +341,9 @@ fn the_codec_follows_the_chain_when_none_is_given() {
     assert_eq!(codec_of(&own), vec![Codec::RAW], "raw in a chain of its own");
     assert_eq!(codec_of(&shared), vec![Codec::DELTA], "compact in the shared chain");
 }
+}
 
-#[test]
+crate::common::on_both_layouts! {
 fn flags_changing_at_every_frame_seal_the_chunk_early() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = common::InProject::create(root.path(), &common::run_record(73), RunOptions::deterministic()).expect("create");
@@ -351,7 +355,7 @@ fn flags_changing_at_every_frame_seal_the_chunk_early() {
         Ratio64::new(1000, 1).expect("positive"),
         4,
     );
-    let mut s = w.add_series_track(&def, Tick(0), None, SeriesChain::Own).expect("track");
+    let mut s = w.add_series_track(&def, Tick(0), None, crate::common::own_series()).expect("track");
     for i in 0..10_000u32 {
         s.push_flagged(&[i as i16], i % 2).expect("a frame");
     }
@@ -363,6 +367,7 @@ fn flags_changing_at_every_frame_seal_the_chunk_early() {
     let nodes = r.series_summaries(id(&def), 0, 0..10_000).expect("level 0").nodes;
     assert_eq!(nodes.len(), 625);
     assert!(nodes.iter().all(|n| n.node.channels[0].flags == 1), "every node of 16 has odd frames");
+}
 }
 
 /// A run of one 100 Hz series of an hour, its samples, and the run.
@@ -376,7 +381,7 @@ fn hour(root: &std::path::Path) -> (TrackDefOwned, Vec<i16>, eventfull_core::Run
         Ratio64::new(10_000_000, 1).expect("positive"),
         4,
     );
-    let mut s = w.add_series_track(&def, Tick(0), None, SeriesChain::Own).expect("track");
+    let mut s = w.add_series_track(&def, Tick(0), None, crate::common::own_series()).expect("track");
     let values: Vec<i16> = walk(360_000, 4, 30_000).into_iter().map(|v| v as i16).collect();
     s.push_samples(&values).expect("samples");
     drop(s);
@@ -384,7 +389,7 @@ fn hour(root: &std::path::Path) -> (TrackDefOwned, Vec<i16>, eventfull_core::Run
     (def, values, done.id)
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_read_names_what_no_summary_covers() {
     let root = tempfile::tempdir().expect("scratch");
     let (def, _, run) = hour(root.path());
@@ -395,8 +400,9 @@ fn a_read_names_what_no_summary_covers() {
     assert_eq!(read.stopped, None);
     assert_eq!(r.series_summaries(id(&def), 0, 0..360_000).expect("level 0").uncovered, vec![]);
 }
+}
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_bad_summary_block_stops_a_prefix_read_and_a_salvage_read_goes_on() {
     let root = tempfile::tempdir().expect("scratch");
     let (def, values, run) = hour(root.path());
@@ -428,4 +434,5 @@ fn a_bad_summary_block_stops_a_prefix_read_and_a_salvage_read_goes_on() {
     });
     let want = values[..from as usize].iter().chain(&values[to as usize..]).map(|&v| i64::from(v)).max();
     assert_eq!(max.max(), want);
+}
 }

@@ -375,7 +375,7 @@ fn the_live_chunk_cache_reads_a_memory_run() {
 #[test]
 fn a_memory_run_keeps_every_series_and_late_item_in_its_pieces() {
     let mut w = memory_run();
-    w.chain = SeriesChain::Own;
+    w.chain = crate::common::own_series();
     w.add_series_track(&ms_series(9), Tick(0), default_codec(ww_tape::ElementDesc::of(Element::I32)))
         .expect("an own chain goes to the project's pieces");
     w.push_samples(29, &[1i32, 2, 3]).expect("samples");

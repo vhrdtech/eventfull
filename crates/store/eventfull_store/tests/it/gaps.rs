@@ -135,11 +135,11 @@ fn a_layer_below_shows_through_a_gap(b) {
 }
 }
 
+crate::common::on_both_layouts! {
 /// A gap said in one session holds after the store opens again; a reopened track's gap starts where its sealed items
 /// end, the same in a stream file of its own.
-#[test]
 fn a_gap_outlives_the_session_and_a_reopen_starts_one_at_the_sealed_end() {
-    for chain in [EventsChain::Shared, EventsChain::Own] {
+    for chain in [EventsChain::Shared, crate::common::own_events()] {
         let root = common::At::file();
         let store = root.store(StoreOptions::deterministic());
         let mut w = begin(&store, 4, chain);
@@ -165,6 +165,7 @@ fn a_gap_outlives_the_session_and_a_reopen_starts_one_at_the_sealed_end() {
         let gap = |s| Hole { layer: run, run, span: s, why: HoleWhy::Gap };
         assert_eq!(holes, [gap(span(25, 100)), gap(span(115, 300))], "{chain:?}");
     }
+}
 }
 
 /// A store following the project file sees a gap once it reads the entry, while the run is written.

@@ -15,13 +15,13 @@ use shrink_wrap::prelude::*;
 use crate::blobs::StoredBlob;
 use crate::entry::{Attach, EntryRef, Eviction, FactRef, FileId, HeadRef, KeptClock, ProjectId, Reference, SetMirror, Stretch};
 use crate::ids::{ClockRef, ContentHash, RunId, TrackId};
-use crate::keep::{Hole, KeptNow, NotKeptCount, RuleSince};
+use crate::keep::{Hole, KeptNow, MarkOfJudge, NotKeptCount, RuleSince};
 use crate::paths::{PathKey, PathValue};
 use crate::user::{ActorDef, ActorId, UserItem};
 #[cfg(feature = "std")]
 use crate::{
-    entry::AttachOwned, entry::ReferenceOwned, entry::SetMirrorOwned, keep::HoleOwned, keep::KeptNowOwned, keep::NotKeptCountOwned,
-    paths::PathValueOwned, user::ActorDefOwned, user::UserItemOwned,
+    entry::AttachOwned, entry::ReferenceOwned, entry::SetMirrorOwned, keep::HoleOwned, keep::KeptNowOwned, keep::MarkOfJudgeOwned,
+    keep::NotKeptCountOwned, paths::PathValueOwned, user::ActorDefOwned, user::UserItemOwned,
 };
 use eventfull_time::{ClockKey, ClockSpan, MapSegment, Tick, TickSpan};
 
@@ -91,6 +91,9 @@ pub enum SlotKey {
     /// What was asked for and not kept of a track ([NotKeptSlot]).
     #[since = "w4.24"]
     NotKept(RunTrackKey),
+    /// How far the judges of a track got ([JudgesSlot]).
+    #[since = "w4.27"]
+    Judges(RunTrackKey),
 }
 
 impl SlotKey {
@@ -99,7 +102,7 @@ impl SlotKey {
         match self {
             Self::Next(run) | Self::Run(run) => Some(*run),
             Self::Tracks(p) => Some(p.run),
-            Self::Track(k) | Self::KeepRules(k) | Self::NotKept(k) => Some(k.run),
+            Self::Track(k) | Self::KeepRules(k) | Self::NotKept(k) | Self::Judges(k) => Some(k.run),
             Self::Hole(k) => Some(k.run),
             Self::Put(f) | Self::Cut(f) | Self::Withheld(f) | Self::KeptStretch(f) => Some(f.run),
             Self::Pin(k) => Some(k.run),
@@ -196,6 +199,14 @@ pub enum Slot<'i> {
     Hole(Hole<'i>),
     #[since = "w4.24"]
     NotKept(NotKeptSlot<'i>),
+    #[since = "w4.27"]
+    Judges(JudgesSlot<'i>),
+}
+
+/// How far the judges of a track got. Never empty.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct JudgesSlot<'i> {
+    pub judges: RefVec<'i, MarkOfJudge<'i>>,
 }
 
 /// The keep rules that data of a track may be under, oldest first: the last is in force. Never empty.

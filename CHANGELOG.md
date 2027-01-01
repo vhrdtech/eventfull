@@ -14,6 +14,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- Keep rules in a project file: a track's pieces are files in a folder, the oldest deleted (CORE-277).
+- A project with a track in `Pieces` needs core wire `w4.27`; an older build refuses it (CORE-277).
+- `KeepRuleSet::writes_window`: with `KeptWhileRecording` the whole window lies on disk so far (CORE-277).
+- `Judge::makes` names a track a judge writes: its mark is saved only after that data is on disk (CORE-277).
+- Judges' marks outlast a restart; `Store::let_judge_go` lets go of a saved judge by its name (CORE-277).
+- `NoJudge::TooManyOutputs`, `NoKeepRule::NothingOnDisk` and `Refused::TwoPlaces`; an exhaustive match adds them (CORE-277).
+- `Store::keep_now` tells piece files whose delete failed, as `Undeleted` (CORE-277).
 - `Timeline::items_under_pointer` names the items under the pointer and says when a read is out (TL-364).
 - `GpuLanes::set_track_model` names a model for one track, so tracks of one label can differ (TL-390).
 - **Breaking:** `ModelAsk` has a `track` field; a host that builds one states it (TL-390).
@@ -161,6 +168,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `Refused::Bank`, `CodecError::Levels` and `CodecError::LevelsRead` are new; exhaustive matches add them (CORE-284).
 - A column of a signal may count changes within one tick, also where the tick ends as it began (CORE-274).
 - A project states core wire `w4.24` once a track had a keep rule; older builds refuse it (CORE-277).
+- **Breaking:** `Call`, `SlotKey` and `Slot` have a variant for judges' marks, `KeepState` a field; matches add them (CORE-277).
 - **Breaking:** `PieceSources` has `held`, `Rescanned` and `EventCount` a field `dropped_between`: pieces may lack between others (CORE-277).
 - **Breaking:** `Gone` has the variant `KeepRule`; exhaustive matches add it (CORE-277).
 - **Breaking:** `StoreError::NoRoute`, `Refused::NoJudge` and `Refused::StoppedForJudge` are new; exhaustive matches add them (CORE-277).
@@ -195,6 +203,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A new stream file is synced before its run names it: a power failure no longer stops a reopen (CORE-277).
 - Markdown export of a thread over a stretch of items lists the late items among them, marked (CORE-278).
 - A bank's chunk for its own stream file is checked before it is written, never left there refused (CORE-284).
 - A late item at the left edge of a view keeps its own number (CORE-278).

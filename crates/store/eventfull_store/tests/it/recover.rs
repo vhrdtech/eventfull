@@ -381,14 +381,14 @@ fn damage_with_data_after_it_is_not_dropped() {
     assert_eq!(std::fs::read(&path).expect("the file"), bytes, "nothing is cut off");
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_run_with_a_series_chain_of_its_own_recovers_every_chain() {
     let root = tempfile::tempdir().expect("scratch");
     let clock = Arc::new(AtomicU64::new(0));
     let mut o = logged_options(&clock, 2);
     o.chunk_bytes = 4096;
     let mut w = writer(root.path(), 45, o);
-    w.chain = eventfull_store::SeriesChain::Own;
+    w.chain = crate::common::own_series();
     let volts = crate::series::voltage();
     w.add_series_track(
         &volts,
@@ -416,6 +416,7 @@ fn a_run_with_a_series_chain_of_its_own_recovers_every_chain() {
     assert_eq!(v.end(), ww_tape::piece::ChainEnd::Closed { reason: ww_tape::CloseReason::Closed });
     let after = v.samples::<i32>(volts_id, None).expect("samples");
     assert_eq!((after.runs, after.stopped), (before, None), "the sealed samples stay");
+}
 }
 
 #[test]
@@ -626,14 +627,14 @@ fn a_lost_last_chunk_before_the_live_log_costs_no_item() {
     assert_eq!((c.items, c.lost, c.lost_at_ends.len(), c.tail_damage.len()), (want.len() as u64, 0, 0, 0), "{c:?}");
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_stream_file_that_does_not_read_is_a_hole_of_its_run_not_a_failed_open() {
     let root = tempfile::tempdir().expect("scratch");
     let clock = Arc::new(AtomicU64::new(0));
     let mut o = logged_options(&clock, 2);
     o.chunk_bytes = 4096;
     let mut w = writer(root.path(), 45, o);
-    w.chain = eventfull_store::SeriesChain::Own;
+    w.chain = crate::common::own_series();
     let volts = crate::series::voltage();
     let codec = eventfull_store::default_codec(ww_tape::ElementDesc::of(ww_tape::Element::I32));
     w.add_series_track(&volts, Tick(crate::series::V_START), codec).expect("series");
@@ -649,8 +650,8 @@ fn a_stream_file_that_does_not_read_is_a_hole_of_its_run_not_a_failed_open() {
     let at = RunAt::new(root.path(), w.id());
     drop(w);
     let files = common::project_path(root.path()).with_extension("files");
-    for e in std::fs::read_dir(&files).expect("files dir") {
-        let f = std::fs::OpenOptions::new().write(true).open(e.expect("entry").path()).expect("open");
+    for file in common::files_in(&files) {
+        let f = std::fs::OpenOptions::new().write(true).open(file).expect("open");
         f.set_len(10).expect("truncate");
     }
 
@@ -662,6 +663,7 @@ fn a_stream_file_that_does_not_read_is_a_hole_of_its_run_not_a_failed_open() {
     let p = ProjectFile::open(&common::project_path(root.path()), ProjectOptions::deterministic()).expect("opened again");
     assert!(p.holes().is_empty(), "nothing left to recover: {:?}", p.holes());
     p.close().expect("close");
+}
 }
 
 #[test]
@@ -691,10 +693,10 @@ fn a_crash_in_a_reopened_session_recovers_every_logged_item() {
     assert_eq!(sealed(&r), want, "both sessions' items");
 }
 
+crate::common::on_both_layouts! {
 /// A writer killed after a track's definition and before its `TracksAdded` entry: the recovery names the track in an
 /// entry, so a put over it is not refused, before and after a reopen that writes to it. A stream file of its own holds
 /// its definition before the project file holds the entry; in the project file the mux writes the definition later.
-#[test]
 fn a_track_defined_before_a_kill_without_its_entry_is_named_by_the_recovery() {
     let root = tempfile::tempdir().expect("scratch");
     let path = common::project_path(root.path());
@@ -710,7 +712,7 @@ fn a_track_defined_before_a_kill_without_its_entry_is_named_by_the_recovery() {
     let added_at = std::fs::metadata(&path).expect("the file").len();
     let keys = common::track(2, 1, "keys", "k", eventfull_core::EventsDef::INSTANTS);
     let keys_id = eventfull_store::describe::track_def_id(&keys);
-    let options = eventfull_store::EventsOptions { window: None, chain: eventfull_store::EventsChain::Own };
+    let options = eventfull_store::EventsOptions { window: None, chain: crate::common::own_events() };
     w.add_events_track_with(&keys, options).expect("keys");
     // killed: nothing closed
     drop((w, store));
@@ -749,12 +751,9 @@ fn a_track_defined_before_a_kill_without_its_entry_is_named_by_the_recovery() {
     }
     assert!(cuts >= 1, "a cut between the definition and the entry");
 }
+}
 
 /// Copy the files of directory `from` into a new directory `to`.
 fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).expect("dir");
-    for e in std::fs::read_dir(from).expect("read dir") {
-        let e = e.expect("entry");
-        std::fs::copy(e.path(), to.join(e.file_name())).expect("copy");
-    }
+    common::copy_tree(from, to);
 }
