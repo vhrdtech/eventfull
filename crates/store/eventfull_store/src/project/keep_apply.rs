@@ -11,13 +11,13 @@ use std::collections::BTreeMap;
 
 use eventfull_core::{
     CallOwned, DropWhyOwned, DroppedOwned, DroppedSpan, EntryRef, FactRef, KEPT_SPANS_MAX, KEPT_STRETCHES_MAX, KeepRefusal, KeepRuleFrom,
-    KeepWindow, KeptNowOwned, KeptSpan, KeptStretchOwned, NotKeptOwned, NotKeptWhy, ProjectModel, Refusal, RunId, SetKeepRule, TrackId,
-    UserRefusal,
+    KeptNowOwned, KeptSpan, KeptStretchOwned, NamedByOwned, NotKeptOwned, NotKeptWhy, ProjectModel, Refusal, RuleSince, RunId, SetKeepRule,
+    TrackId, UserRefusal,
 };
 use eventfull_time::{Tick, TickSpan};
 use exact_units::Bytes;
 
-use super::keep_window::Keeping;
+use super::keep_window::Why;
 use super::own_chains::{Items, OwnKey};
 use super::{ProjectInner, Written};
 use crate::error::{Refused, StoreError};
@@ -27,26 +27,24 @@ use ww_tape_mux::TapeMux;
 
 /// What a track holds that its keep rule would let go of ([Store::held_past_rule](crate::Store::held_past_rule)).
 ///
-/// Pieces go from the front only. So what stays at the front keeps all that came after it too, for as long as the run is
-/// written. [KeepRule::kept_max](eventfull_core::KeepRule::kept_max) does not bound that yet: only the project's
-/// [MemoryBound](crate::MemoryBound) does.
+/// What kept stretches hold is at most [Self::kept_max], but for a batch of pieces on their way out. What no rule covers has no
+/// bound but the project's ([MemoryBound](crate::MemoryBound)); it does not grow once the rule is in force.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeldPastRule {
     pub run: RunId,
     pub track: TrackId,
-    /// Bytes of the pieces past the window of every rule over them.
+    /// Bytes of its pieces past the window that [Self::by] keeps.
     pub bytes: u64,
     pub by: KeptBy,
-    /// What the rule in force says kept stretches may hold ([KeepRule::kept_max](eventfull_core::KeepRule::kept_max)): not
-    /// enforced yet.
+    /// What the rule in force says kept stretches may hold ([KeepRule::kept_max](eventfull_core::KeepRule::kept_max)).
     pub kept_max: u64,
 }
 
-/// What keeps data at the front of a track.
+/// What keeps data past the window of a track's rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeptBy {
-    /// A kept stretch: the entry that keeps it.
-    Stretch(FactRef),
+    /// Kept stretches: the entry of the first that holds some of it, none when they were let go less than a window ago.
+    Stretch(Option<FactRef>),
     /// No rule covers it: it was recorded before the track's rule, or while the rule was off.
     NoRule,
     /// The project lies in a file, from which no rule takes anything yet.
@@ -58,19 +56,24 @@ pub enum KeptBy {
 pub struct KeepRuleSet {
     /// The entry that set it: what undoes it.
     pub entry: EntryRef,
-    /// What stays at the front of the track, so that the rule lets go of nothing yet and the track grows on; None for a
-    /// rule that takes effect. Say it to the person who set the rule.
+    /// What the track holds that the rule never lets go of: [KeptBy::NoRule] for what was recorded before it, while all
+    /// recorded from now on goes as the rule says; [KeptBy::File] where the rule takes no effect yet. None for a rule that
+    /// covers the whole track. Say it to the person who set the rule.
     pub kept_by: Option<KeptBy>,
 }
 
-/// Pieces that a rule lets go of, marked so that nothing else takes them.
+/// Pieces that go by one rule for one reason, marked so that nothing else takes them.
 #[derive(Debug)]
 pub(super) struct Going {
     pub spans: Vec<DroppedSpan>,
-    pub rule: FactRef,
-    pub window: KeepWindow,
-    pub late_of: Option<RunId>,
+    /// The pieces, by seq.
+    pub seqs: Vec<u64>,
+    pub rule: RuleSince,
+    pub why: Why,
 }
+
+/// Names that one batch counts stretches not kept under; those of more are counted together.
+const NOT_KEPT_NAMES_MAX: usize = 4;
 
 impl ProjectInner {
     /// Refuse what a caller's `call` asks of keep rules that a memory project cannot do: a rule for a track without a chain of
@@ -143,14 +146,13 @@ impl ProjectInner {
     pub(super) fn keep_call_made(&self, model: &ProjectModel, call: &CallOwned) {
         let changes = matches!(
             call,
-            CallOwned::SetKeepRule(_)
-                | CallOwned::KeepRuleFrom(_)
-                | CallOwned::KeptStretch(_)
-                | CallOwned::HoldKept(_)
-                | CallOwned::Undo(_)
-                | CallOwned::Redo(_)
+            CallOwned::SetKeepRule(_) | CallOwned::KeepRuleFrom(_) | CallOwned::HoldKept(_) | CallOwned::Undo(_) | CallOwned::Redo(_)
         );
-        if changes && let Some(mut ring) = self.ring() {
+        let kept = if let CallOwned::KeptStretch(k) = call { Some(k) } else { None };
+        if (changes || kept.is_some())
+            && let Some(mut ring) = self.ring()
+            && !kept.is_some_and(|k| ring.own_mut().keep(k))
+        {
             ring.own_mut().take_rules(model, None);
         }
     }
@@ -165,10 +167,17 @@ impl ProjectInner {
 
     /// The rule in force of the track `key` covers its items from `next` on, which start a piece: say so, for a track of late
     /// items after its run's own rule was set on it. The change of the rules that the writer has seen now.
-    pub(crate) fn rule_from(&self, key: OwnKey, next: u64) -> Result<u64, StoreError> {
+    ///
+    /// Nothing is said, and `seen` given back, where the rules changed since the writer looked at change `seen`: items open now may
+    /// be from before the newest one.
+    pub(crate) fn rule_from(&self, key: OwnKey, next: u64, seen: u64) -> Result<u64, StoreError> {
         let (run, track) = (key.0, TrackId(key.1));
         let mux = self.mux()?;
         let mut w = self.lock();
+        let changes = || self.ring().and_then(|r| r.own().get(key).map(|c| c.told().changes())).unwrap_or(0);
+        if changes() != seen {
+            return Ok(seen);
+        }
         let late_of = self.ring().and_then(|r| r.own().get(key).and_then(|c| c.late_of));
         let in_force = |model: &ProjectModel, run: RunId| model.state.runs.get(&run).and_then(|r| r.keep.rule(track).copied());
         if let Some(of) = late_of {
@@ -181,7 +190,7 @@ impl ProjectInner {
             let from = CallOwned::KeepRuleFrom(KeepRuleFrom { run, track, next });
             self.call_unchecked(&mux, &mut w, self.options.actor, from)?;
         }
-        Ok(self.ring().and_then(|r| r.own().get(key).map(|c| c.told().changes())).unwrap_or(0))
+        Ok(changes())
     }
 
     /// The writer of the track `key` wrote into piece `seq` of its own chain, a chunk of `items` when given: the project's bound
@@ -202,57 +211,93 @@ impl ProjectInner {
         Ok(())
     }
 
-    /// Let go of a batch of the track `key`, if one is due: an entry names its pieces, then readers are told, then their bytes are
-    /// freed. What a kept stretch holds stays, with all after it. Whether the batch went whole, so that another may be due.
+    /// Let go of a batch of the track `key`, if one is due: entries name its pieces, then readers are told, then their bytes are
+    /// freed. Whether one went, so that another may be due.
     fn drop_batch(&self, key: OwnKey) -> Result<bool, StoreError> {
         let now = self.options.wall_now();
         // asked at each chunk, so without the model's lock first
-        if self.ring().is_none_or(|mut r| r.own_mut().batch(key, now).is_none()) {
+        if self.ring().is_none_or(|mut r| !r.own_mut().has_batch(key, now)) {
             return Ok(false);
         }
         let mux = self.mux()?;
         let mut w = self.lock();
-        let Some(mut going) = self.ring().and_then(|mut r| r.own_mut().mark(key, now)) else {
+        let going = self.ring().map_or_else(Vec::new, |mut r| r.own_mut().mark(key, now));
+        if going.is_empty() {
             return Ok(false);
-        };
-        let (run, track, due) = (key.0, TrackId(key.1), going.spans.len());
-        // a stretch kept of the track's own run holds its late items too
-        let mut by = None;
-        for run in [Some(run), going.late_of].into_iter().flatten() {
-            let Some(keep) = w.model.state.runs.get(&run).map(|r| &r.keep) else {
-                continue;
+        }
+        let (run, track) = (key.0, TrackId(key.1));
+        let mut told = Vec::new();
+        let mut written = Ok(());
+        for g in going {
+            let why = match g.why {
+                Why::PastWindow => DropWhyOwned::PastWindow(g.rule.rule.window),
+                Why::KeptFull => DropWhyOwned::KeptFull(g.rule.rule.kept_max),
+                Why::LetGo => DropWhyOwned::LetGo(g.rule.rule.kept_max),
             };
-            if let Some(holder) = keep.holder(track, &going.spans) {
-                let spans: Vec<TickSpan> = going.spans.iter().map(|s| s.span).collect();
-                going.spans.truncate(Keeping::free(&spans, &keep.held(track)));
-                by = Some(holder);
+            let entry = DroppedOwned { run, track, rule: g.rule.by, spans: g.spans.clone(), why };
+            written = written
+                .and_then(|()| self.call_unchecked(&mux, &mut w, self.options.actor, CallOwned::Dropped(entry)))
+                .map(drop);
+            if written.is_ok() {
+                told.extend(g.seqs);
+                if g.why == Why::KeptFull {
+                    written = self.tell_not_kept(&mux, &mut w, key, &g.spans);
+                }
+            } else if let Some(mut ring) = self.ring() {
+                // no entry names them: they stay
+                ring.own_mut().unmark(key, &g.seqs);
             }
         }
-        let count = going.spans.len();
-        if let Some(mut ring) = self.ring() {
-            ring.own_mut().unmark(key, count, by);
-        }
-        if count == 0 {
-            return Ok(false);
-        }
-        let entry = DroppedOwned {
-            run,
-            track,
-            rule: going.rule,
-            spans: going.spans,
-            why: DropWhyOwned::PastWindow(going.window),
-        };
-        let written = self.call_unchecked(&mux, &mut w, self.options.actor, CallOwned::Dropped(entry));
-        let Some(mut ring) = self.ring() else {
-            return written.map(|_| false);
-        };
-        if let Err(e) = written {
-            ring.own_mut().unmark(key, 0, None);
-            return Err(e);
-        }
-        ring.own_mut().let_go(key, count)?;
+        let Some(mut ring) = self.ring() else { return Ok(false) };
+        ring.own_mut().let_go(key, &told)?;
         ring.went()?;
-        Ok(count == due)
+        written.map(|()| true)
+    }
+
+    /// Count the kept stretches that lose a part of the track `key` as `spans` go, what is kept being full: each once.
+    fn tell_not_kept(&self, mux: &TapeMux<RunTapes>, w: &mut Written, key: OwnKey, spans: &[DroppedSpan]) -> Result<(), StoreError> {
+        let (run, track) = (key.0, TrackId(key.1));
+        let Some((late_of, runs)) = self.ring().and_then(|r| {
+            let late_of = r.own().get(key)?.late_of;
+            Some((late_of, [Some(run), late_of]))
+        }) else {
+            return Ok(());
+        };
+        let mut counts: Vec<(NamedByOwned, u64, TickSpan)> = Vec::new();
+        let mut told = Vec::new();
+        if let Some(ring) = self.ring() {
+            let keeps = runs.iter().flatten().filter_map(|run| w.model.state.runs.get(run)).map(|r| &r.keep);
+            let held = keeps.flat_map(|k| k.held_by(track));
+            for (at, span, by) in ring.own().not_told(key, spans, held) {
+                let is_again = told.contains(&at);
+                told.push(at);
+                let room = counts.len() < NOT_KEPT_NAMES_MAX;
+                let by = if room || counts.iter().any(|(b, ..)| b == by) {
+                    by
+                } else {
+                    &NamedByOwned::Others
+                };
+                if let Some((_, count, all)) = counts.iter_mut().find(|(b, ..)| b == by) {
+                    *count += u64::from(!is_again);
+                    *all = all.hull(span);
+                } else {
+                    counts.push((by.clone(), 1, span));
+                }
+            }
+        }
+        for (by, count, span) in counts {
+            let not = NotKeptOwned { run, track, by, why: NotKeptWhy::BudgetFull, count, span };
+            self.call_unchecked(mux, w, self.options.actor, CallOwned::NotKept(not))?;
+        }
+        if let Some(mut ring) = self.ring() {
+            let state = &w.model.state;
+            let is_there = |at: &FactRef| {
+                let of = |run: RunId| state.runs.get(&run).is_some_and(|r| r.keep.kept.contains_key(at));
+                of(run) || late_of.is_some_and(of)
+            };
+            ring.own_mut().told_not_kept(key, told, is_there);
+        }
+        Ok(())
     }
 
     /// [Self::drop_due] of each track of run `run`: what waited for its batch long enough goes.
@@ -266,27 +311,36 @@ impl ProjectInner {
         self.ring().is_some_and(|r| r.tapes.file().is_none())
     }
 
-    /// What keeps the oldest items of track `track` of run `run` whatever a rule set now says; None where a rule can let go.
+    /// What track `track` of run `run` holds whatever a rule set now says ([KeepRuleSet::kept_by]).
     pub(crate) fn kept_from_rules(&self, run: RunId, track: TrackId) -> Option<KeptBy> {
         if !self.lies_in_memory() {
             return Some(KeptBy::File);
         }
-        self.ring().and_then(|r| r.own().kept_from_rules((run, track.0)))
+        self.ring().and_then(|r| r.own().has_items_without_rule((run, track.0)).then_some(KeptBy::NoRule))
     }
 
-    /// The tracks that hold more than their rules say.
+    /// What the tracks hold past the window of their rules.
     pub(crate) fn held_past_rule(&self) -> Vec<HeldPastRule> {
         let w = self.lock();
-        let held = self.ring().map_or_else(Vec::new, |r| r.own().held_past_rule());
-        let kept_max = |run: &RunId, track| w.model.state.runs.get(run)?.keep.rule(track).map(|r| r.rule.kept_max.get());
-        let held = held.into_iter().map(|((run, track), past)| HeldPastRule {
-            run,
-            track: TrackId(track),
-            bytes: past.bytes,
-            by: past.by,
-            kept_max: kept_max(&run, TrackId(track)).unwrap_or(0),
+        let (held, late_of) = self.ring().map_or_else(Default::default, |r| {
+            let held = r.own().held_past_rule();
+            let late_of: Vec<Option<RunId>> = held.iter().map(|(key, _)| r.own().get(*key).and_then(|c| c.late_of)).collect();
+            (held, late_of)
         });
-        held.collect()
+        let keep = |run: RunId| w.model.state.runs.get(&run).map(|r| &r.keep);
+        let mut out = Vec::new();
+        for (((run, track), past), late_of) in held.into_iter().zip(late_of) {
+            let track = TrackId(track);
+            let kept_max = keep(run).and_then(|k| k.rule(track)).map_or(0, |r| r.rule.kept_max.get());
+            let holder = |span: TickSpan| {
+                let span = DroppedSpan { span, first: 0, end: 1, bytes: Bytes::new(0) };
+                [Some(run), late_of].into_iter().flatten().find_map(|run| keep(run)?.holder(track, &[span]))
+            };
+            let kept = (past.kept, KeptBy::Stretch(past.oldest.and_then(holder)));
+            let of = [kept, (past.without_rule, KeptBy::NoRule)].into_iter().filter(|(bytes, _)| *bytes > 0);
+            out.extend(of.map(|(bytes, by)| HeldPastRule { run, track, bytes, by, kept_max }));
+        }
+        out
     }
 }
 

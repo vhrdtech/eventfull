@@ -65,14 +65,15 @@ impl KeepState {
 
     /// The ticks of `track` held by kept stretches, in order, those that touch joined.
     pub fn held(&self, track: TrackId) -> Vec<TickSpan> {
-        let mut spans: Vec<TickSpan> = self.held_of(track).map(|(_, span)| span).collect();
+        let mut spans: Vec<TickSpan> = self.held_by(track).map(|(_, span, _)| span).collect();
         spans.sort_by_key(|s| (s.start(), s.end()));
         joined(spans)
     }
 
-    fn held_of(&self, track: TrackId) -> impl Iterator<Item = (FactRef, TickSpan)> + '_ {
+    /// The ticks of `track` that each kept stretch still held holds, and what asked for it, the oldest stretch first.
+    pub fn held_by(&self, track: TrackId) -> impl Iterator<Item = (FactRef, TickSpan, &NamedByOwned)> + '_ {
         let held = self.kept.iter().filter(|(_, k)| k.held);
-        held.flat_map(move |(at, k)| k.spans.iter().filter(move |s| s.track == track).map(|s| (*at, s.span)))
+        held.flat_map(move |(at, k)| k.spans.iter().filter(move |s| s.track == track).map(move |s| (*at, s.span, &k.by)))
     }
 
     /// The kept stretches whose data is all gone, by their ticks, oldest first: only of an ordered track does that say that no
@@ -89,7 +90,7 @@ impl KeepState {
     /// The oldest kept stretch that holds data of one of `spans` of `track`, which are in any order of tick.
     pub fn holder(&self, track: TrackId, spans: &[DroppedSpan]) -> Option<FactRef> {
         let going = Going::new(spans);
-        self.held_of(track).find_map(|(at, held)| going.meets(held).then_some(at))
+        self.held_by(track).find_map(|(at, held, _)| going.meets(held).then_some(at))
     }
 
     /// Take a hole of `track` as a file has it; none where it holds nothing or lies across another.

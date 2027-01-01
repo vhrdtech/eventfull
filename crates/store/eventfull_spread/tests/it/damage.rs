@@ -2,11 +2,12 @@
 
 use std::path::Path;
 
-use eventfull_core::{RunId, TrackId};
+use eventfull_core::{CallOwned, KeepRule, KeepWindow, KeptSpan, KeptStretchOwned, NamedByOwned, RunId, TrackId};
 use eventfull_samples::frames;
 use eventfull_spread::{Counter, Detail, Lanes, Open, What};
-use eventfull_store::{ChunkRef, CloseAs, MEMORY_BYTES_MIN, MemoryBound, ReadMode, RunReader, Store, StoreOptions};
-use eventfull_time::Tick;
+use eventfull_store::{ChunkRef, CloseAs, MEMORY_BYTES_MIN, MemoryBound, ReadMode, RunReader, SeriesChain, Store, StoreOptions};
+use eventfull_time::{Tick, TickSpan};
+use exact_units::Bytes;
 use ww_tape::{Element, ElementDesc};
 
 use crate::counts::{fields, naive};
@@ -175,4 +176,41 @@ fn what_a_run_in_memory_dropped_is_said() {
     assert_eq!(c.spreads()[0].unread(), 0);
     drop(s);
     w.close(CloseAs::Closed).expect("closed");
+}
+
+/// Samples and items that a keep rule let go of around a kept stretch count as dropped, none of them as unread.
+#[test]
+fn what_a_keep_rule_let_go_of_is_said() {
+    let store = Store::memory(StoreOptions::deterministic(), MemoryBound::default()).expect("a memory store");
+    let mut w = begin(&store);
+    let def = numbers(ElementDesc::of(Element::F64), 1, Vec::new());
+    let track = eventfull_store::describe::track_def_id(&def);
+    let mut s = w.add_series_track(&def, Tick(0), None, SeriesChain::Pieces).expect("series");
+    let run = w.id();
+    let window = KeepWindow { age: None, bytes: Some(Bytes::new(1 << 20)) };
+    let rule = KeepRule::new(window, Bytes::new(1), Bytes::new(1 << 30));
+    store.set_keep_rule(None, (run, track), rule).expect("a rule");
+    // a sample each 1000 ticks
+    let span = TickSpan::new(Tick(200_000_000), Tick(201_000_000)).expect("a span");
+    let kept = KeptStretchOwned {
+        run,
+        spans: vec![KeptSpan { track, span }],
+        by: NamedByOwned::Hand,
+        item: None,
+        why: None,
+        instead_of: None,
+    };
+    store.call(CallOwned::KeptStretch(kept)).expect("kept");
+    let values: Vec<f64> = noise().take(1_000_000).map(|x| x as f64).collect();
+    for some in values.chunks(10_000) {
+        s.push_samples(some).expect("pushed");
+    }
+    let holes = store.dropped_by_rules(run, track);
+    assert_eq!(holes.len(), 2, "around the kept stretch: {holes:?}");
+    let is_gone = |n: u64| holes.iter().any(|h| h.items.0 <= n && n < h.items.1);
+    let held: Vec<f64> = (0..).zip(&values).filter(|(n, _)| !is_gone(*n)).map(|(_, v)| *v).collect();
+    let c = counted(&store, (run, track), What::Numbers(Lanes::All));
+    assert_eq!(c.dropped(), (values.len() - held.len()) as u64);
+    assert_eq!(c.spreads()[0].unread(), 0);
+    assert_counts(&c.spreads()[0], &held);
 }

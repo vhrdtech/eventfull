@@ -73,7 +73,7 @@ impl Written {
         }
     }
 
-    /// The holes of the bank, and that every tick behind the last is in the chunks a reader gets.
+    /// The holes of the bank, and that every tick is in one of them or in one of the chunks a reader gets.
     fn holes(&self) -> Vec<KeepHole> {
         holes_of(&self.store, self.run(), self.to)
     }
@@ -91,8 +91,11 @@ fn chunks(store: &Store, run: RunId) -> Vec<(i64, i64, u64)> {
 
 fn holes_of(store: &Store, run: RunId, to: i64) -> Vec<KeepHole> {
     let holes = store.dropped_by_rules(run, id());
-    let mut at = holes.last().map_or(0, |h| h.span.end().0);
-    for (first, end, _) in chunks(store, run) {
+    let mut parts: Vec<(i64, i64)> = holes.iter().map(|h| (h.span.start().0, h.span.end().0)).collect();
+    parts.extend(chunks(store, run).iter().map(|c| (c.0, c.1)));
+    parts.sort_unstable();
+    let mut at = 0;
+    for (first, end) in parts {
         assert_eq!(first, at, "no tick is missing and none twice");
         at = end;
     }
@@ -138,22 +141,24 @@ fn a_quiet_bank_keeps_its_window_and_one_hole() {
     assert_eq!(w.holes().len(), 1);
 }
 
-/// A chunk without a change from before the rule has the number the rule starts at, and stays.
+/// A chunk without a change from before the rule has the number the rule starts at, and stays, while those after it go.
 #[test]
 fn quiet_chunks_from_before_a_rule_stay() {
     let mut w = Written::begin(BankChain::Pieces);
     w.write(5, false);
     assert_eq!(w.rule(), Some(KeptBy::NoRule));
-    w.write(2000, false);
-    assert_eq!(w.holes(), []);
+    w.write(3000, false);
+    let [h] = w.holes()[..] else { panic!("one hole: {:?}", w.holes()) };
+    assert!(h.span.start().0 >= 5 * CHUNK && h.span.end().0 > 10_000, "{h:?}");
     let [held] = w.store.held_past_rule()[..] else { panic!("told") };
     assert_eq!((held.track, held.by), (id(), KeptBy::NoRule));
     // ticks known in no chunk yet are from before it too
     let mut w = Written::begin(BankChain::Pieces);
     w.bank.as_mut().expect("written").advance(Tick(4)).expect("in order");
     assert_eq!(w.rule(), Some(KeptBy::NoRule));
-    w.write(2000, false);
-    assert_eq!(w.holes(), []);
+    w.write(3000, false);
+    let [h] = w.holes()[..] else { panic!("one hole: {:?}", w.holes()) };
+    assert!(h.span.start().0 >= 4, "{h:?}");
 }
 
 /// A kept stretch holds chunks without a change by their ticks.
@@ -179,9 +184,19 @@ fn a_kept_stretch_holds_quiet_chunks() {
         panic!("a fact")
     };
     w.write(3000, false);
-    let held = w.holes().last().expect("a hole").span.end().0;
-    assert!((end..=from).contains(&held), "up to the stretch at most: {held}, not {from} to {to}");
-    assert!(w.store.held_past_rule().iter().any(|h| h.by == KeptBy::Stretch(kept)));
+    let [front, behind] = w.holes()[..] else {
+        panic!("two holes: {:?}", w.holes())
+    };
+    assert!(
+        (end..=from).contains(&front.span.end().0),
+        "up to the stretch at most: {front:?}, not {from} to {to}"
+    );
+    assert!(
+        behind.span.start().0 >= to && behind.span.end().0 > to + 10_000,
+        "what came after it went: {behind:?}"
+    );
+    assert_eq!(front.items, behind.items, "only their ticks tell them apart");
+    assert!(w.store.held_past_rule().iter().any(|h| h.by == KeptBy::Stretch(Some(kept))));
     w.store.call(CallOwned::HoldKept(HoldKept { of: kept, held: false })).expect("let go");
     w.write(1500, false);
     let [h] = w.holes()[..] else { panic!("one hole") };

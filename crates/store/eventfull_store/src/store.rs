@@ -803,7 +803,7 @@ impl Inner {
             });
             match now {
                 Some(now) if now != before => before = now,
-                _ => return Ok(stale),
+                _ => return Ok(stale | r.leave_out_gone()?),
             }
             let f = r.events.refresh()?;
             stale |= f.reopened || f.described;

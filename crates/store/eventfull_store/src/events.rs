@@ -361,15 +361,25 @@ impl EventTrack {
         let pieces = |out: &mut EventsOut| if let EventsOut::Own(own) = out { own.pieces.take() } else { None };
         let Some(mut p) = pieces(&mut self.out) else { return Ok(()) };
         let changed = p.rules_changed();
-        if changed {
-            // late items lie in no order: theirs are sealed, which the items of an ordered track need not be
-            let last = self.live.with_open(|o| o.starts.last().copied()).filter(|_| !self.unordered);
-            p.cover_after(last);
+        // late items lie in no order, so no tick tells theirs apart: they are sealed before the rules cover anything
+        let seals = changed && self.unordered;
+        if seals {
+            p.cover_later();
+        } else if changed {
+            p.cover_after(self.live.with_open(|o| o.starts.last().copied()));
         }
         if let EventsOut::Own(own) = &mut self.out {
             own.pieces = Some(p);
         }
-        if changed && self.unordered { self.seal_all(shared) } else { Ok(()) }
+        if seals {
+            self.seal_all(shared)?;
+            if let EventsOut::Own(own) = &mut self.out
+                && let Some(p) = own.pieces.as_mut()
+            {
+                p.cover_after(None);
+            }
+        }
+        Ok(())
     }
 
     /// Append a late item to the backfill run's handle of this track, taken with the first one, and count it.
@@ -780,8 +790,8 @@ impl EventsKind {
     pub(crate) fn start(self, shared: &Arc<Shared>, def: &TrackDefOwned, window: u32, out: EventsOut) -> Result<EventsWriter, StoreError> {
         let Self { kind, stored, state, unordered } = self;
         let own = matches!(out, EventsOut::Own(_));
-        let first_piece = match &out {
-            EventsOut::Own(own) => Some(own.home.first_piece()),
+        let gone = match &out {
+            EventsOut::Own(own) => Some(own.home.gone()),
             EventsOut::Shared(_) => None,
         };
         let id = crate::describe::track_def_id(def).0;
@@ -793,7 +803,7 @@ impl EventsKind {
             ordered: !unordered && !state,
             puts: state,
             logs: !own,
-            first_piece,
+            gone,
         };
         let live = shared.live.add_track(def.clone(), kind, TrackId(id), clock, rules);
         let t = EventTrack {

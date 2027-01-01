@@ -143,6 +143,16 @@ impl To {
         }
     }
 
+    /// [Self::runs] for a chunk whose first item is `first`: behind a hole that a keep rule left the leaves start anew.
+    pub(super) fn runs_from(&mut self, first: u64) -> Option<&mut EventRuns> {
+        let first = ItemNum::new(first);
+        let runs = self.runs()?;
+        if runs.next_item() != first {
+            *runs = EventRuns::new(runs.fields(), first);
+        }
+        Some(runs)
+    }
+
     /// [TrackOut::sample_leaves].
     pub(super) fn sample_leaves<S: Scalar + Sample>(
         &self,
@@ -179,7 +189,7 @@ fn home_of(project: &ProjectInner, live: &Arc<LiveRun>) -> PieceHome {
         Home::Memory { ring, .. } => {
             let mut ring = ring.held("no panic holds the memory project's pieces");
             ring.add_run(live);
-            PieceHome::Memory(MemoryHome { tapes: ring.tapes.clone(), first_piece: live.first_piece() })
+            PieceHome::Memory(MemoryHome { tapes: ring.tapes.clone(), gone: live.gone() })
         }
     }
 }
@@ -702,7 +712,7 @@ impl TrackOut {
     /// file, which drops no piece.
     pub(super) fn of_own(project: &Arc<ProjectInner>, run: RunId, to: To) -> Result<Self, StoreError> {
         let ring = project.ring().ok_or(StoreError::Refused(Refused::ProjectClosed))?;
-        let home = PieceHome::Memory(MemoryHome { tapes: ring.tapes.clone(), first_piece: Arc::default() });
+        let home = PieceHome::Memory(MemoryHome { tapes: ring.tapes.clone(), gone: Arc::default() });
         drop(ring);
         Ok(Self { to, home, run, project: Arc::clone(project) })
     }

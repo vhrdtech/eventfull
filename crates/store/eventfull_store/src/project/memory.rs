@@ -602,7 +602,8 @@ impl Ring {
     /// Drop the `count` oldest pieces of the track `key` in a chain of its own past the bound.
     fn evict_own(&mut self, key: OwnKey, count: usize) -> Result<(), StoreError> {
         let Some(chain) = self.own.get_mut(key) else { return Ok(()) };
-        let gone = chain.let_go(TrackId(key.1), count)?;
+        let oldest: Vec<u64> = chain.pieces.iter().take(count).map(|p| p.seq).collect();
+        let gone = chain.let_go(TrackId(key.1), |p| oldest.contains(&p.seq))?;
         let mut dropped = Starts::new();
         for p in &gone {
             self.dropped_pieces += 1;

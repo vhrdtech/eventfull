@@ -259,10 +259,10 @@ pub(super) struct SeriesBlocks {
 }
 
 impl SeriesBlocks {
-    /// Drop the blocks of the pieces before number `piece`, dropped from the chain.
-    pub(super) fn drop_before(&mut self, piece: usize) {
-        self.kept.retain(|(p, _), _| *p >= piece);
-        self.order.retain(|(p, _)| *p >= piece);
+    /// Keep only the blocks of the pieces `held` is true of: the others were dropped from the chain.
+    pub(super) fn retain_pieces(&mut self, held: impl Fn(usize) -> bool) {
+        self.kept.retain(|(p, _), _| held(*p));
+        self.order.retain(|(p, _)| held(*p));
         self.bytes = self.kept.values().map(|(b, ..)| b.bytes()).sum();
         // a sum per track: the order the blocks come in changes nothing
         self.by_track = self.kept.values().fold(BTreeMap::new(), |mut by, (b, _, track)| {
@@ -1151,7 +1151,7 @@ mod tests {
             "each track's blocks counted apart"
         );
         kept.drop_block((0, 1));
-        kept.drop_before(0);
+        kept.retain_pieces(|_| true);
         assert_eq!([2, 3].map(|t| kept.track_bytes(TrackId(t))), [0, each], "a block dropped leaves its track's count");
     }
 

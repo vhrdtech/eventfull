@@ -31,6 +31,7 @@ use super::events::LeafNode;
 use super::pyramid::{Pyramid, level_shift};
 use super::segmented::Segmented;
 use crate::error::{Refused, StoreError};
+use crate::keep_hole::Gone;
 use crate::marks::Marks;
 use crate::read::group_sums::ChunkSums;
 pub(crate) use crate::verdicts::Verdict;
@@ -310,6 +311,8 @@ pub(crate) struct Directory {
     dropped: u64,
     /// The start of the last item dropped, when one was
     dropped_last_tick: i64,
+    /// Items dropped with pieces in between ([ChunkDir::holes](super::paged_dir::ChunkDir::holes))
+    holes: Gone,
     failed: Option<Failed>,
 }
 
@@ -339,6 +342,7 @@ impl Directory {
             pushed: 0,
             dropped: 0,
             dropped_last_tick: i64::MIN,
+            holes: Gone::default(),
             failed: None,
         }
     }
@@ -459,6 +463,40 @@ impl Directory {
         (self.dropped > 0).then_some(self.dropped_last_tick)
     }
 
+    /// The items numbered in `holes` were dropped with pieces between those held.
+    pub(crate) fn set_holes(&mut self, holes: Gone) {
+        self.holes = holes;
+    }
+
+    /// The items dropped with pieces between those held.
+    pub(crate) fn holes(&self) -> &Gone {
+        &self.holes
+    }
+
+    /// A directory of the chunks whose place among those pushed `keep` is true of, their verdicts and leaf nodes as they are:
+    /// what is left once pieces between others were dropped. O(chunks).
+    pub(crate) fn without(&self, keep: impl Fn(usize) -> bool) -> Self {
+        let mut out = Self::new(Arc::clone(&self.verdicts));
+        let mut entries = self.entries.iter_from(0).zip(self.cells.iter_from(0)).zip(self.given.iter_from(0)).peekable();
+        for given in 0..self.pushed - self.given_front {
+            let entry = entries.next_if(|(_, g)| **g - self.given_front == given);
+            if !keep(given) {
+                continue;
+            }
+            match entry {
+                Some(((e, c), _)) => out.push_at(*e, *c, None),
+                // passed over
+                None => out.pushed += 1,
+            }
+        }
+        out.failed = self.failed;
+        out.nodes
+            .keep_within(self.nodes.from(0).copied(), out.entries.iter_from(0).map(|e| e.first_item..e.end_item()));
+        out.set_dropped(self.dropped, self.dropped_last_tick);
+        out.holes = self.holes.clone();
+        out
+    }
+
     /// Drop the view's segments before the one with the first cell of a chunk held.
     fn drop_view(&mut self) {
         let least = if self.stretch {
@@ -496,6 +534,10 @@ impl Directory {
         self.cells.drop_front(n);
         self.front += n;
         self.base = self.cells.get(0).copied();
+        if !self.stretch {
+            // what was dropped in between may have gone with the front
+            self.stretch = self.cells.iter_from(0).zip(self.cells.iter_from(1)).all(|(a, b)| a + 1 == *b);
+        }
         self.drop_view();
         if let Some(below) = self.entries.get(0).map(|e| e.first_item).or(dropped_end) {
             self.verdicts.drop_below(below);

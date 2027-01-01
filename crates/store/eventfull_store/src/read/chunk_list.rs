@@ -440,6 +440,11 @@ impl ChunkList {
         self.pieces.binary_search_by_key(&piece, |p| p.piece).ok()
     }
 
+    /// The end of the items the rows of the last paged piece numbered up to `piece` name.
+    pub(super) fn end_by(&self, piece: usize) -> Option<u64> {
+        self.pieces.get(self.pieces.partition_point(|p| p.piece <= piece).checked_sub(1)?)?.end_item()
+    }
+
     /// Append `pieces`, closed pieces a refresh found after those paged, in chain order: the whole list and the
     /// summary blocks are listed again on their next ask.
     pub(super) fn append(&mut self, pieces: Vec<PagedPiece>) {
@@ -459,6 +464,18 @@ impl ChunkList {
         self.ends = OnceLock::new();
         self.changed();
         Some(gone.iter().filter_map(PagedPiece::end_item).max().unwrap_or(0))
+    }
+
+    /// Let the pieces `held` is not true of go, with their pages; whether one went.
+    pub(super) fn retain_pieces(&mut self, held: impl Fn(usize) -> bool) -> bool {
+        let before = self.pieces.len();
+        self.pieces.retain(|p| held(p.piece));
+        if self.pieces.len() == before {
+            return false;
+        }
+        self.ends = OnceLock::new();
+        self.changed();
+        true
     }
 
     /// Whether no piece is paged.
@@ -1234,9 +1251,9 @@ impl<P: PieceSources> ChainReader<P> {
 }
 
 impl PageCache {
-    /// Let the pages of the pieces numbered below `piece` go: a refresh dropped them.
-    pub(super) fn drop_before(&mut self, piece: usize) {
-        let gone: Vec<PageKey> = self.pages.keys().filter(|(_, p, _)| *p < piece).copied().collect();
+    /// Keep only the pages of the pieces `held` is true of: a refresh dropped the others.
+    pub(super) fn retain_pieces(&mut self, held: impl Fn(usize) -> bool) {
+        let gone: Vec<PageKey> = self.pages.keys().filter(|(_, p, _)| !held(*p)).copied().collect();
         for key in gone {
             if let Some((entries, used)) = self.pages.remove(&key) {
                 self.bytes -= page_bytes(&entries);

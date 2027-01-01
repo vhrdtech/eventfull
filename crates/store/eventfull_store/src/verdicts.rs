@@ -65,7 +65,7 @@ use crate::files::{FileId, FileStat, FileSystem, StoreFiles};
 use crate::marks::Marks;
 use crate::read::group_sums::{ChunkSums, GroupSums};
 use crate::sync::{Mutex, RwLock};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::NonZeroU32;
 use std::ops::Range;
 use std::path::Path;
@@ -759,6 +759,8 @@ struct Arena {
     by_first: VecDeque<(u64, u32)>,
     /// Whether each cell was given to a chunk after every one with a cell: cells then follow first items
     ordered: bool,
+    /// What takes the place of a segment dropped between others
+    empty: Arc<Cells>,
 }
 
 impl Default for Arena {
@@ -770,6 +772,7 @@ impl Default for Arena {
             len: 0,
             by_first: VecDeque::new(),
             ordered: true,
+            empty: Arc::default(),
         }
     }
 }
@@ -842,6 +845,10 @@ impl Arena {
         let gone: Vec<u32> = self.by_first.drain(..n).map(|(_, c)| c).collect();
         // the cell given next is in the last segment, which stays
         let next = u32::try_from(self.len).unwrap_or(u32::MAX);
+        if !self.ordered {
+            // what was dropped in between may have gone with the front
+            self.ordered = self.by_first.iter().zip(self.by_first.iter().skip(1)).all(|((_, a), (_, b))| a + 1 == *b);
+        }
         let least = if self.ordered {
             self.by_first.front().map_or(next, |(_, c)| *c)
         } else {
@@ -854,6 +861,37 @@ impl Arena {
         self.seg_front += drop;
         if self.by_first.is_empty() {
             self.ordered = true;
+        }
+        gone
+    }
+
+    /// Drop the chunks starting in `items`, which lie between chunks kept; the cells dropped. A segment no cell left is in
+    /// gives its place to an empty one, so that the others keep their numbers.
+    fn drop_between(&mut self, items: Range<u64>) -> Vec<u32> {
+        let from = self.by_first.partition_point(|(f, _)| *f < items.start);
+        let to = self.by_first.partition_point(|(f, _)| *f < items.end).max(from);
+        let gone: Vec<u32> = self.by_first.drain(from..to).map(|(_, c)| c).collect();
+        if gone.is_empty() {
+            return gone;
+        }
+        // the cells left no longer follow one another
+        self.ordered = self.by_first.is_empty();
+        let segment = |c: &u32| *c as usize / CELLS;
+        let held: BTreeSet<usize> = self.by_first.iter().map(|(_, c)| segment(c)).collect();
+        // the cell given next is in the last segment
+        let last = (self.seg_front + self.segments.len()).saturating_sub(1);
+        for s in gone.iter().map(segment).collect::<BTreeSet<_>>() {
+            let Some(at) = s.checked_sub(self.seg_front) else { continue };
+            if let Some(span) = self.spans.get_mut(at) {
+                // not whole again, whatever cells are given next
+                *span = Span::default();
+            }
+            if s != last
+                && !held.contains(&s)
+                && let Some(seg) = self.segments.get_mut(at)
+            {
+                *seg = Arc::clone(&self.empty);
+            }
         }
         gone
     }
@@ -912,6 +950,12 @@ impl TrackVerdicts {
     /// gets a new cell.
     pub(crate) fn drop_below(&self, first_item: u64) {
         let gone = self.write().drop_below(first_item);
+        self.sums.forget_cells(self.key, gone);
+    }
+
+    /// [Self::drop_below] for the chunks starting in `items`, dropped with pieces between those held.
+    pub(crate) fn drop_between(&self, items: Range<u64>) {
+        let gone = self.write().drop_between(items);
         self.sums.forget_cells(self.key, gone);
     }
 
