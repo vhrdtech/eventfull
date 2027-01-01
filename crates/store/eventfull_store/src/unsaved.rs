@@ -27,13 +27,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use eventfull_core::{Layer, ProjectId, RunId, RunRecordOwned, StoreNote, TrackId};
+use eventfull_core::{Layer, ProjectId, RunId, RunRecordOwned, StoreNote, TouchedTracks, TrackId};
 
 use crate::error::{Refused, RunRefused, StoreError};
 use crate::live::ItemCounts;
 use crate::marks::Marks;
 use crate::project::memory::DroppedOf;
 use crate::project::shared_bound::SharedBound;
+use crate::project::touched::TouchedLog;
 use crate::store::{Aborted, Entry, Inner, Session, Store, StoreWriter};
 use crate::sync::Mutex;
 use crate::write::{RunOptions, RunWriter};
@@ -53,7 +54,7 @@ pub(crate) struct Unsaved {
     runs: Mutex<BTreeMap<RunId, Arc<UnsavedRun>>>,
     /// How often what the unsaved runs show changed: a put of one, one gone from the store or come from another
     /// ([Store::discard_run], [Store::take_unsaved], [Store::adopt_unsaved]). A subscription hears each.
-    moves: AtomicU64,
+    moves: Mutex<TouchedLog>,
     /// The unsaved runs begun so far: the next one's [UnsavedRun::begun].
     begun: AtomicU64,
 }
@@ -83,6 +84,17 @@ impl UnsavedRun {
     fn run(&self) -> RunId {
         self.run
     }
+
+    /// Every track of the run and its backfill runs.
+    fn tracks(&self) -> TouchedTracks {
+        let project = self.store.project().inner();
+        let mut tracks = TouchedTracks::NONE;
+        for run in &self.claims {
+            project.with_run(*run, |r| tracks.add(r.tracks.iter().copied()));
+            tracks.add(project.memory_tracks().tracks_of(*run));
+        }
+        tracks
+    }
 }
 
 /// What an unsaved run holds in memory and what its bounds dropped ([Store::unsaved_held]).
@@ -109,19 +121,24 @@ impl Unsaved {
         Self {
             bound: SharedBound::new(bytes_max, marks),
             runs: Mutex::new(marks.lock("unsaved_runs"), Default::default()),
-            moves: AtomicU64::new(0),
+            moves: Mutex::new(marks.lock("unsaved_moves"), TouchedLog::default()),
             begun: AtomicU64::new(0),
         }
     }
 
     /// How often what the unsaved runs show changed so far.
     pub(crate) fn moves(&self) -> u64 {
-        self.moves.load(Ordering::Acquire)
+        self.moves.held("no panic holds the unsaved runs' changes").newest()
     }
 
-    /// What the unsaved runs show changed: the next look of a subscription hears it.
-    pub(crate) fn moved(&self) {
-        self.moves.fetch_add(1, Ordering::AcqRel);
+    /// What the unsaved runs show of `tracks` changed: the next look of a subscription hears it.
+    pub(crate) fn moved(&self, tracks: TouchedTracks) {
+        self.moves.held("no panic holds the unsaved runs' changes").note(tracks);
+    }
+
+    /// The tracks of the changes after the first `from` up to the first `to` ([Self::moves]).
+    pub(crate) fn touched_since(&self, from: u64, to: u64) -> TouchedTracks {
+        self.moves.held("no panic holds the unsaved runs' changes").since(from, to)
     }
 
     /// The unsaved run `id` is, or a backfill run of, or that was saved in this open.
@@ -185,6 +202,15 @@ impl UnsavedRuns {
     /// Whether it holds no run.
     pub fn is_empty(&self) -> bool {
         self.runs.is_empty()
+    }
+
+    /// Every track of the runs.
+    fn tracks(&self) -> TouchedTracks {
+        let mut tracks = TouchedTracks::NONE;
+        for run in &self.runs {
+            tracks.join(&run.unsaved.tracks());
+        }
+        tracks
     }
 }
 
@@ -399,7 +425,7 @@ impl Inner {
             self.forget_runs(&run.unsaved.claims);
         }
         if !taken.is_empty() {
-            self.unsaved.moved();
+            self.unsaved.moved(taken.tracks());
             self.raise();
         }
         taken
@@ -441,6 +467,7 @@ impl Inner {
         if taken.is_empty() {
             return Ok(ids);
         }
+        let tracks = taken.tracks();
         for (id, session) in taken.sessions {
             // a run this store wrote itself keeps what it knows
             self.lock_sessions().entry(id).or_insert(session);
@@ -448,7 +475,7 @@ impl Inner {
         for run in taken.runs {
             self.adopt(run);
         }
-        self.unsaved.moved();
+        self.unsaved.moved(tracks);
         self.raise();
         self.unsaved.bound.enforce()?;
         Ok(ids)
@@ -501,7 +528,7 @@ impl Inner {
             return Err(StoreError::Runs(RunRefused::Writing { run: *c }));
         }
         self.unsaved.forget(id);
-        self.unsaved.moved();
+        self.unsaved.moved(u.tracks());
         u.store.project().inner().leave_bound();
         self.forget_runs(&u.claims);
         let closed = u.store.project().inner().close();

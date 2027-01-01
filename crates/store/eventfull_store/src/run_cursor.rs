@@ -475,7 +475,7 @@ impl RunCursor {
                 Change::Run { run, .. } | Change::Track { run, .. } | Change::Covered { run } => {
                     *run == self.run || self.backfills.iter().any(|b| b.run == *run)
                 }
-                Change::Project { .. } => true,
+                Change::Project { tracks, .. } => self.tracks.iter().any(|p| tracks.has(p.track)),
             });
             if here {
                 return Poll::Ready(());

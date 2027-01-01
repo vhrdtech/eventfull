@@ -164,6 +164,7 @@ pub use project::judges::{JudgeMark, NoJudge};
 pub use project::keep_apply::{HeldPastRule, KeepRuleSet, KeptBy, NoKeepRule};
 pub use project::memory::DroppedOf;
 pub use project::runs_to_remove::RunNeeded;
+pub use project::touched::TOUCHED_ENTRIES_MAX;
 pub use project::{
     COMPACT_ADJUSTED, COPY_FIRST_PROCESS, CallMadeError, EntriesLost, GatherOptions, Gathered, LostEntry, MEMORY_BYTES_DEFAULT,
     MEMORY_BYTES_MIN, MEMORY_CHUNK_BYTES_MAX, MEMORY_PIECE_BYTES_MAX, MEMORY_TRACKS_BYTES_DEFAULT, MemoryBound, MemoryHeld, MemoryKept,

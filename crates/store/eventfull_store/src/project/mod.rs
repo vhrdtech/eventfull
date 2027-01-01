@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use eventfull_core::{
     Actor, CallOwned, CreateOwned, EDIT_PATHS_MAX, EntryOwned, EntryRef, KeptClock, KeptClocks, OpenId, OpenedOwned, ProjectId,
-    ProjectModel, ProjectState, RunId,
+    ProjectModel, ProjectState, RunId, Touched,
 };
 use eventfull_time::{ClockKey, Tick};
 use shrink_wrap::prelude::*;
@@ -351,6 +351,8 @@ pub(crate) struct ProjectInner {
     reading_history: Mutex<()>,
     /// Entries applied since the open, read without the model's lock
     version: std::sync::atomic::AtomicU64,
+    /// The tracks each of them touched, the newest ones ([touched])
+    touched: Mutex<touched::TouchedLog>,
     /// Compacts made since the open ([compact])
     compacts: std::sync::atomic::AtomicU64,
     /// What the read of the file passed over: the open's, or a follower's as of its last refresh
@@ -1209,6 +1211,7 @@ impl ProjectInner {
             ),
             reading_history: Mutex::new(marks.lock("project.reading_history"), ()),
             version: std::sync::atomic::AtomicU64::new(0),
+            touched: Mutex::new(marks.lock("project.touched"), touched::TouchedLog::default()),
             compacts: std::sync::atomic::AtomicU64::new(0),
             lost: Mutex::new(marks.lock("project.lost"), Default::default()),
             holes: std::sync::OnceLock::from(Vec::new()),
@@ -1252,7 +1255,7 @@ impl ProjectInner {
         }
         let (at, inverse) = applied?;
         self.path_watches.tell(&w.model, at, &inverse);
-        self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
+        self.note_touched(w.model.touched(at, &entry.call, &inverse));
         Ok(Some(at))
     }
 
@@ -1260,7 +1263,7 @@ impl ProjectInner {
     /// read on.
     pub(crate) fn offer_again(&self, project: ProjectId, model: Arc<ProjectModel>) {
         self.lock().model.offer(project, Some(model));
-        self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
+        self.note_touched(Touched::all());
     }
 
     /// The project's id.
@@ -1282,7 +1285,7 @@ impl ProjectInner {
         let mut failed = self.resolve_failed.held("no panic holds the failed resolutions");
         offer_slots(&mut w.model, self.resolver.as_deref(), &mut failed);
         drop(failed);
-        self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
+        self.note_touched(Touched::all());
     }
 
     /// The project file read as an open to write reads it, nothing written: what it passes over is
@@ -1323,7 +1326,7 @@ impl ProjectInner {
         let changed = **held != lost;
         if changed {
             *held = Arc::new(lost);
-            self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
+            self.note_touched(Touched::all());
         }
         Ok((changed, model.filter(|_| any)))
     }
@@ -1408,6 +1411,7 @@ impl ProjectInner {
             ),
             reading_history: Mutex::new(marks.lock("project.reading_history"), ()),
             version: std::sync::atomic::AtomicU64::new(0),
+            touched: Mutex::new(marks.lock("project.touched"), touched::TouchedLog::default()),
             compacts: std::sync::atomic::AtomicU64::new(0),
             lost: Mutex::new(marks.lock("project.lost"), Default::default()),
             holes: std::sync::OnceLock::new(),
@@ -1943,7 +1947,7 @@ impl ProjectInner {
         w.wrote = true;
         w.note_reach(&entry.call);
         self.path_watches.tell(&w.model, at, &entry.inverse);
-        self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
+        self.note_touched(w.model.touched(at, &entry.call, &entry.inverse));
         self.paths_need(&w.model, &entry.call)?;
         self.keep_call_made(&w.model, &entry.call);
         self.trim_memory()?;
@@ -3033,6 +3037,7 @@ mod next_item;
 mod one_describe;
 mod together;
 mod torn_piece;
+pub(crate) mod touched;
 pub use compact::COMPACT_ADJUSTED;
 pub(crate) mod folder_again;
 pub(crate) mod memory;

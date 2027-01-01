@@ -17,7 +17,7 @@ use crate::common::{self, Backing, HOST};
 const PERIOD: u64 = 1000;
 
 /// A run of `store` with one `i32` series in `chain`, chunks of `chunk_bytes` at most, put on the timeline.
-fn begin(store: &Store, chain: SeriesChain, chunk_bytes: usize) -> (common::W<StoreWriter>, TrackId) {
+pub(crate) fn begin(store: &Store, chain: SeriesChain, chunk_bytes: usize) -> (common::W<StoreWriter>, TrackId) {
     let mut o = crate::live::options(4, 0);
     o.chunk_bytes = chunk_bytes;
     let mut w = common::W::new(store.begin_run(&common::run_record(5), o).expect("begin"));

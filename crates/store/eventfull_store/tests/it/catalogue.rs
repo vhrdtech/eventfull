@@ -189,10 +189,11 @@ fn a_closed_run_is_read_from_its_files_and_the_newest_layer_wins() {
     assert!(std::sync::Arc::ptr_eq(&d, &again), "a closed run's files are read once while they stay as they are");
     assert_eq!(tracks.get(track_def_id(&rx("a"))).expect("rx").display, "link.rx", "one variant only");
     assert!(tracks.has_path(DEV, HOST));
-    assert!(
-        !cat.refresh(&store, &[eventfull_store::Change::Project { version: 9 }]).expect("refresh"),
-        "nothing new"
-    );
+    let told = |tracks| eventfull_store::Change::Project { version: 9, tracks };
+    let all = told(eventfull_core::TouchedTracks::All);
+    assert!(cat.structural(std::slice::from_ref(&all)), "any track may be");
+    assert!(!cat.structural(&[told(eventfull_core::TouchedTracks::NONE)]), "only the version moved");
+    assert!(!cat.refresh(&store, &[all]).expect("refresh"), "nothing new");
     assert_eq!(cat.tracks().version(), 1);
 
     let mut w = begin(&store, 2, &[rx("a")]);
