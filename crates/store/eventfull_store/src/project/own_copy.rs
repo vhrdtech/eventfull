@@ -154,8 +154,8 @@ pub(super) fn send_all(mux: &TapeMux<RunTapes>, tapes: &MemTapes, key: OwnKey, s
 }
 
 /// A chain moving into the project's chain: how far it is.
+#[derive(Default)]
 pub(crate) struct Moving {
-    out: TrackOut,
     /// Where each chunk copied is now and the length of its block, by its first item
     placed: BTreeMap<u64, (Placed, u32)>,
     next: u64,
@@ -164,15 +164,15 @@ pub(crate) struct Moving {
 }
 
 impl Moving {
-    /// Copy what `tapes` holds from the last chunk copied on: how many chunks. A piece that a bound over several projects drops
+    /// Copy what `tapes` holds from the last chunk copied on through `out`: how many chunks. A piece that a bound over several projects drops
     /// meanwhile is left out.
-    fn round(&mut self, tapes: &MemTapes, key: OwnKey, shape: Option<SampleShape>) -> Result<usize, StoreError> {
+    fn round(&mut self, out: &mut TrackOut, (tapes, key): (&MemTapes, OwnKey), shape: Option<SampleShape>) -> Result<usize, StoreError> {
         let mut copied = 0;
         loop {
             let reading = Reading::open(tapes, key)?;
             let mut lost = false;
             for c in reading.chunks_after(self.last)? {
-                let unsent = match reading.send(&c, self.out.to_mut(), shape) {
+                let unsent = match reading.send(&c, out.to_mut(), shape) {
                     Err(StoreError::NoLongerHeld { .. }) => {
                         lost = true;
                         break;
@@ -181,7 +181,7 @@ impl Moving {
                 };
                 let specs: Vec<ColumnSpec> = unsent.1.iter().map(|(spec, _)| *spec).collect();
                 let len = u32::try_from(chunk_len(&unsent.0, &specs, 0)).expect("a chunk block is at most MAX_BLOCK_LEN");
-                let placed = self.out.send(&unsent.0, unsent.1, unsent.2)?;
+                let placed = out.send(&unsent.0, unsent.1, unsent.2)?;
                 self.next = c.end_item();
                 self.last = Some(place_of(&c));
                 copied += 1;
@@ -227,13 +227,10 @@ fn move_one(project: &Arc<ProjectInner>, key: OwnKey) -> Result<(), StoreError> 
         None => Reading::open(&tapes, key)?.chunks_after(None)?.first().map_or(0, |c| c.first_item),
     };
     // sent anew after a failure: the summary leaves made for a chunk that was not written are none of the track's
-    let out = TrackOut::of_own(project, key.0, sent_as.to(&*project.mux()?, first)?)?;
+    let mut out = TrackOut::of_own(project, key.0, sent_as.to(&*project.mux()?, first)?)?;
     let taken = project.ring().and_then(|mut r| r.own_mut().get_mut(key).and_then(|c| c.moving.take()));
-    let mut moving = match taken {
-        Some(m) => Moving { out, ..m },
-        None => Moving { out, placed: BTreeMap::new(), next: first, last: None },
-    };
-    let copied = (0..COPY_ROUNDS_MAX).try_for_each(|_| match moving.round(&tapes, key, sent_as.shape) {
+    let mut moving = taken.unwrap_or_else(|| Moving { next: first, ..Moving::default() });
+    let copied = (0..COPY_ROUNDS_MAX).try_for_each(|_| match moving.round(&mut out, (&tapes, key), sent_as.shape) {
         Ok(0 | 1) => Err(None),
         Ok(_) => Ok(()),
         Err(e) => Err(Some(e)),
@@ -242,7 +239,7 @@ fn move_one(project: &Arc<ProjectInner>, key: OwnKey) -> Result<(), StoreError> 
     let mut gate = told.gate();
     let last = match copied {
         Err(Some(e)) => Err(e),
-        _ => moving.round(&tapes, key, sent_as.shape).map(|_| ()),
+        _ => moving.round(&mut out, (&tapes, key), sent_as.shape).map(|_| ()),
     };
     let Some(mut ring) = project.ring() else { return last };
     if let Err(e) = last {
@@ -256,6 +253,6 @@ fn move_one(project: &Arc<ProjectInner>, key: OwnKey) -> Result<(), StoreError> 
     if let Some(live) = live {
         live.own_moved(TrackId(key.1), &moving.placed);
     }
-    gate.moved(moving.out);
+    gate.moved(out);
     Ok(())
 }

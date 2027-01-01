@@ -49,20 +49,25 @@ pub(crate) enum Gate {
     /// Into its own chain
     Own,
     /// Into the project's, through this, until its writer takes it
-    Moved(Option<Box<TrackOut>>),
+    Moved(Option<NextOut>),
 }
+
+/// Gives the handle a moved chain's writer goes on through. Its type is hidden, as the compiler's proof that a future with a
+/// store in it is `Send` otherwise goes through the mux from here too, past the depth it allows.
+type NextOut = Box<dyn FnOnce() -> Box<TrackOut> + Send>;
 
 impl Gate {
     /// Every chunk is in the project's chain: the next ones go through `out`.
     pub(super) fn moved(&mut self, out: TrackOut) {
-        *self = Self::Moved(Some(Box::new(out)));
+        let out = Box::new(out);
+        *self = Self::Moved(Some(Box::new(move || out)));
     }
 
     /// Where the writer sends from now on, once its chain moved; None while it did not, and once taken.
     pub(crate) fn take(&mut self) -> Option<Box<TrackOut>> {
         match self {
             Self::Own => None,
-            Self::Moved(out) => out.take(),
+            Self::Moved(out) => out.take().map(|out| out()),
         }
     }
 }
