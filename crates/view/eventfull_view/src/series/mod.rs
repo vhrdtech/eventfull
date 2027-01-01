@@ -65,6 +65,7 @@ use crate::axis::{Orientation, TimeAxis};
 use crate::digits::Grouped;
 use crate::dropped::DroppedMark;
 use crate::holes::HoleMark;
+use crate::lane_map::Unplaced;
 use crate::{LaneMap, Text, TextList, Texts};
 use lane_digits::{Steady, decade_shown, worth_shown};
 
@@ -189,6 +190,8 @@ pub enum SeriesLaneError {
     Store(StoreError),
     /// The track's clock is not the axis' clock.
     OtherClock,
+    /// The map from the track's clock to the axis' is one-way, which an icon lane cannot draw through (TL-391).
+    OneWay,
     /// The track is not a series track of the chain.
     NotSeries,
     /// Samples of this element are not drawn: past the channels a lane can hold.
@@ -202,6 +205,7 @@ impl std::fmt::Display for SeriesLaneError {
         match self {
             Self::Store(e) => write!(f, "store: {e}"),
             Self::OtherClock => write!(f, "the track's clock is not the axis' clock"),
+            Self::OneWay => write!(f, "the map to the axis' clock is one-way"),
             Self::NotSeries => write!(f, "not a series track of the chain"),
             Self::Element(e) => write!(f, "{e:?} samples are not drawn"),
             Self::NoSource(i) => write!(f, "no chain for source {i} of the track's layers"),
@@ -214,6 +218,15 @@ impl std::error::Error for SeriesLaneError {
         match self {
             Self::Store(e) => Some(e),
             _ => None,
+        }
+    }
+}
+
+impl From<Unplaced> for SeriesLaneError {
+    fn from(e: Unplaced) -> Self {
+        match e {
+            Unplaced::OtherClock => Self::OtherClock,
+            Unplaced::OneWay => Self::OneWay,
         }
     }
 }

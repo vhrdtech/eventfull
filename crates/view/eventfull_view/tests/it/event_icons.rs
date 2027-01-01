@@ -57,6 +57,7 @@ fn lane_of(run: &EventsRun, track: &IconTrack, cursor: Option<i64>) -> IconLane 
     let input = IconLaneInput {
         axis: &a,
         clock: run.clock(),
+        map: None,
         across_px: ACROSS_PX,
         cursor: cursor.map(Tick),
         end: None,

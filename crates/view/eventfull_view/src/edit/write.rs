@@ -6,7 +6,7 @@
 //! ([Written::Sent]). Each write names the clips as the editor read them, so the writing process refuses an edit of a
 //! clip changed since.
 
-use eventfull_core::{EntryRef, TrackId, UserItemOwned};
+use eventfull_core::{EntryRef, PathEditOwned, TrackId, UserItemOwned};
 use eventfull_store::Store;
 use eventfull_time::{Tick, Ticks};
 
@@ -96,6 +96,22 @@ pub trait ClipWriter: Send {
     /// What the writer refused: a conflict, a cut or trim that does not fit, nothing to undo, or a refusal of the
     /// writing process.
     fn write(&mut self, store: &Store, write: ClipWrite) -> Result<Option<Written>, EditError>;
+}
+
+/// Takes the changes of a project's named values that a lane's menu asks for: today what a track's numbers mean as an
+/// orientation (TL-389).
+///
+/// Without one the timeline puts them under the actor its store was opened for, which a person's undo steps past. A host
+/// with an undo of its own puts them under its person's actor ([Store::edit_paths_as]), or sends them to the process that
+/// writes the project.
+pub trait PathWriter: Send {
+    /// Makes or sends `edit`, `store` the project as the timeline read it. The edit names the value it replaces, so the
+    /// project refuses it once that changed.
+    ///
+    /// # Errors
+    ///
+    /// What the writer or the project refused.
+    fn write(&mut self, store: &Store, edit: PathEditOwned) -> Result<Written, EditError>;
 }
 
 impl ClipWriter for Editor {

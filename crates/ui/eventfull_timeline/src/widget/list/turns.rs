@@ -4,9 +4,9 @@
 //! group's own clock.
 
 use eventfull_store::{LaneTrack, Store};
-use eventfull_time::{Clock, ClockMap, Rounding, Tick, TickSpan};
-use eventfull_view::TimeAxis;
+use eventfull_time::{Clock, Rounding, Tick};
 use eventfull_view::icons::{IconLane, IconValue};
+use eventfull_view::{LaneMap, TimeAxis};
 
 use super::{OwnAxis, OwnClock, Request};
 use crate::lane::layout::{Common, LaneBody, lay_out_icon_at};
@@ -117,7 +117,7 @@ fn read_one(
         tick
     } else {
         let map = axes.routes.get(common.tracks.clock_graph(), facts.run, facts.clock, clock.key()).ok()??;
-        before(map, tick)?
+        LaneMap { map, axis_clock: clock }.track_tick(tick)?
     };
     let of = (facts, f64::from(lane.across_px), None, lane.readout);
     lay_out_icon_at(store, readers, (common, axis, clock), of, on_track, &mut read.body).ok()?;
@@ -128,11 +128,4 @@ fn read_one(
         None => read.own = None,
     }
     Some(())
-}
-
-/// The last tick of `map`'s source that lands at or before `tick` of its target; none in a hole, and for a one-way map,
-/// through which no lane is drawn.
-fn before(map: &ClockMap, tick: Tick) -> Option<Tick> {
-    let at = TickSpan::new(tick, Tick(tick.0.checked_add(1)?)).filter(|_| !map.is_one_way())?;
-    map.pieces(at).first().map(|piece| piece.source.start())
 }
