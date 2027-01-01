@@ -22,6 +22,8 @@ pub enum StoreError {
     Unplaced(ww_tape_mux::Unplaced),
     /// The project refused a call: it breaks a rule of the project's state.
     Project(eventfull_core::Refusal),
+    /// No clock map brings a judge's tick to its track's clock ([Store::add_judge_on](crate::Store::add_judge_on)).
+    NoRoute(crate::RouteRefused),
     /// The tape writer of the store's journal failed.
     Journal(ww_tape::WriteError<ww_tape_fs::FsError>),
     /// Reading a tape piece failed.
@@ -297,6 +299,18 @@ pub enum Refused {
     NoKeepRule {
         track: eventfull_core::TrackId,
         why: crate::NoKeepRule,
+    },
+    /// Track `track` takes no judge of that name, and why ([Store::add_judge](crate::Store::add_judge)).
+    NoJudge {
+        track: eventfull_core::TrackId,
+        why: crate::NoJudge,
+    },
+    /// The run takes no more data: more than `wait_max` bytes of track `track` waited for a judge, and its keep rule says to stop
+    /// then ([OnHungJudge::StopRecording](eventfull_core::OnHungJudge::StopRecording)). All that was taken is held; its close
+    /// says [Abort](eventfull_core::Abort).
+    StoppedForJudge {
+        track: eventfull_core::TrackId,
+        wait_max: exact_units::Bytes<u64>,
     },
     /// The run holds no track with this id.
     UnknownTrackId { id: eventfull_core::TrackId },
@@ -624,6 +638,7 @@ impl core::fmt::Display for StoreError {
             Self::Write(e) => write!(f, "writing a tape piece: {e}"),
             Self::Mux(e) => write!(f, "writing a project file: {e}"),
             Self::Project(e) => write!(f, "the project refused the call: {e:?}"),
+            Self::NoRoute(e) => write!(f, "a tick has no place on the track's clock: {e}"),
             Self::Unplaced(e) => write!(f, "a chunk was not placed: {e:?}"),
             Self::Journal(e) => write!(f, "writing the journal: {e}"),
             Self::Read(e) => write!(f, "reading a tape piece: {e}"),
@@ -688,6 +703,7 @@ impl std::error::Error for StoreError {
             Self::NotHere(e) => Some(e),
             Self::Link(e) => Some(e),
             Self::Clock(e) => Some(e),
+            Self::NoRoute(e) => Some(e),
             Self::Output(e) => Some(e),
             Self::State(r) => Some(r.as_ref()),
             Self::PathType(r) => Some(r.as_ref()),

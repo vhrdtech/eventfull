@@ -15,16 +15,19 @@ use std::sync::{Arc, MutexGuard, Weak};
 
 use eventfull_core::{DroppedSpan, FactRef, KeepRule, KeptStretchOwned, NamedByOwned, ProjectModel, RunId, TrackId};
 use eventfull_time::{Tick, TickSpan};
+use exact_units::Bytes;
 use ww_tape::ByteSource;
 use ww_tape::sink::{MemPiece, MemPieces};
 
+use super::judges::{JudgeMark, Judges, NoJudge};
 use super::keep_apply::{Going, dropped_span};
-use super::keep_window::{Goes, Held, Keeping, Past, Reached};
+use super::keep_window::{Goes, Held, Keeping, Past, Reached, Why};
 use super::memory::{InPiece, mem_err};
 use super::own_copy::{Moving, SentAs};
 use super::run::TrackOut;
 use crate::error::{Refused, StoreError};
-use crate::live::{LiveRun, MemoryHome};
+use crate::judge::{JudgeNotice, JudgeNoticeWhat};
+use crate::live::{LiveRun, MemoryHome, Stopped};
 use crate::marks::Marks;
 use crate::sink::MemTapes;
 use crate::sync::Mutex;
@@ -151,6 +154,10 @@ pub(crate) struct OwnChain {
     /// The run whose late items it holds, its backfill run's track; none for a track of a run itself
     pub(super) late_of: Option<RunId>,
     pub(super) keeping: Keeping,
+    /// Of a track of a run itself: its late items have the same
+    judges: Arc<Judges>,
+    /// What was said of judges behind since they last caught up
+    said: BTreeSet<JudgeNoticeWhat>,
     /// The kept stretches that an entry counted as not kept in whole, as what is kept was full
     not_kept: BTreeSet<FactRef>,
     /// Of a track of late items, the rule in force on the run it takes them of
@@ -182,7 +189,12 @@ pub(crate) struct OwnChains {
     pauses: u32,
     /// The chains of each run that moved into the project's, with the pieces that went from them before
     moved: BTreeMap<RunId, u64>,
+    /// What a person is to be told of judges, oldest first, at most [NOTICES_MAX]
+    notices: VecDeque<JudgeNotice>,
 }
+
+/// Notices of judges kept for a host that does not take them; past it the oldest goes.
+const NOTICES_MAX: usize = 256;
 
 impl OwnChains {
     pub(crate) fn new(piece_bytes: u64) -> Self {
@@ -219,6 +231,8 @@ impl OwnChains {
             told: Arc::clone(&told),
             late_of: ask.late_of,
             keeping: Keeping::new(ask.clock),
+            judges: Arc::default(),
+            said: BTreeSet::new(),
             not_kept: BTreeSet::new(),
             wanted: None,
             sent_as: None,
@@ -319,7 +333,104 @@ impl OwnChains {
     /// Whether pieces of the track `key` are to go now ([Keeping::batch]); false for a chain no longer written.
     pub(super) fn has_batch(&mut self, key: OwnKey, now: Tick) -> bool {
         let Some(reached) = self.reached(key) else { return false };
-        self.chains.get_mut(&key).is_some_and(|c| !c.batch(reached, now).is_empty())
+        let judges = self.judges_of(key);
+        let Some(c) = self.chains.get_mut(&key) else { return false };
+        let has_batch = !c.batch(reached, &judges, now).is_empty();
+        self.look_at_waits(key, &judges);
+        has_batch
+    }
+
+    /// The track whose judges the track `key` has: of late items that of the run they came late to.
+    fn judged_as(&self, (run, track): OwnKey) -> OwnKey {
+        let late_of = self.chains.get(&(run, track)).and_then(|c| c.late_of);
+        (late_of.unwrap_or(run), track)
+    }
+
+    fn judges_of(&self, key: OwnKey) -> Arc<Judges> {
+        self.chains.get(&self.judged_as(key)).map(|c| Arc::clone(&c.judges)).unwrap_or_default()
+    }
+
+    /// Say that judges are behind when half of what may wait for them does, and stop the run where its rule says so.
+    fn look_at_waits(&mut self, key: OwnKey, judges: &Judges) {
+        let of = self.judged_as(key);
+        let Some(c) = self.chains.get_mut(&key) else { return };
+        let Some(waits) = c.keeping.waits_now() else { return };
+        if waits.bytes <= waits.max / 4 {
+            // they caught up
+            c.said.clear();
+        }
+        if waits.bytes > waits.max / 2 {
+            self.say(key, self.behind(key, judges), JudgeNoticeWhat::HalfWaits);
+        }
+        if waits.stops {
+            let behind = self.behind(key, judges);
+            self.say(key, behind.clone(), JudgeNoticeWhat::Stopped);
+            if let Some(live) = self.chains.get(&of).and_then(|c| c.live.upgrade()) {
+                live.stop(Stopped { track: TrackId(key.1), judges: behind, wait_max: waits.max });
+            }
+        }
+    }
+
+    /// The judges that the oldest piece waiting of the track `key` waits for.
+    fn behind(&self, key: OwnKey, judges: &Judges) -> Vec<String> {
+        let Some(c) = self.chains.get(&key) else { return Vec::new() };
+        let spans = c.pieces.iter().filter(|p| !p.going).filter_map(|p| dropped_span(p.items?, p.bytes, p.next_start));
+        spans.map(|s| judges.behind(s.span.end())).find(|b| !b.is_empty()).unwrap_or_default()
+    }
+
+    /// Say `what` of the judges `behind` of the track `key`, once until they caught up.
+    pub(super) fn say(&mut self, key: OwnKey, behind: Vec<String>, what: JudgeNoticeWhat) {
+        let Some(c) = self.chains.get_mut(&key) else { return };
+        let Some(waits) = c.keeping.waits_now() else { return };
+        if !c.said.insert(what) {
+            return;
+        }
+        if self.notices.len() >= NOTICES_MAX {
+            self.notices.pop_front();
+        }
+        self.notices.push_back(JudgeNotice {
+            run: key.0,
+            track: TrackId(key.1),
+            judges: behind,
+            waiting: Bytes::new(waits.bytes),
+            wait_max: Bytes::new(waits.max),
+            what,
+        });
+    }
+
+    /// Whether the run of the track `key` stopped as a judge was behind.
+    pub(super) fn is_stopped(&self, key: OwnKey) -> bool {
+        let live = self.chains.get(&self.judged_as(key)).and_then(|c| c.live.upgrade());
+        live.is_some_and(|l| l.stopped().is_some())
+    }
+
+    pub(super) fn take_notices(&mut self) -> Vec<JudgeNotice> {
+        self.notices.drain(..).collect()
+    }
+
+    /// A judge `name` of the track `key` begins ([Judges::join]); None for a track in no chain of its own.
+    pub(super) fn add_judge(&mut self, key: OwnKey, name: &str) -> Option<Result<(u64, Option<Tick>), NoJudge>> {
+        let of = self.judged_as(key);
+        self.chains.get_mut(&of).map(|c| Arc::make_mut(&mut c.judges).join(name))
+    }
+
+    /// Change the judges of the track `key` by `change`; None for a track in no chain of its own.
+    pub(super) fn change_judges<R>(&mut self, key: OwnKey, change: impl FnOnce(&mut Judges) -> R) -> Option<R> {
+        let of = self.judged_as(key);
+        self.chains.get_mut(&of).map(|c| change(Arc::make_mut(&mut c.judges)))
+    }
+
+    /// The judges of the track `key`, the one furthest behind first.
+    pub(super) fn judge_marks(&self, key: OwnKey) -> Vec<JudgeMark> {
+        self.judges_of(key).marks()
+    }
+
+    /// What the track `key` holds: all its bytes, and those past the window of its rule; None for one in no chain of its own.
+    pub(super) fn holds(&self, key: OwnKey) -> Option<(u64, Past)> {
+        let c = self.chains.get(&key)?;
+        let judges = self.judges_of(key);
+        let reached = self.reached(key).unwrap_or(c.reached);
+        Some((c.bytes_staying(), c.keeping.past(&c.held(reached, &judges)).unwrap_or_default()))
     }
 
     /// How far the track `key` is written, late items being as old as the newest of their track says, in whichever run that
@@ -335,17 +446,22 @@ impl OwnChains {
     /// Mark the pieces of the track `key` to go now, if any: what entries are to say of them, the pieces of one rule and reason
     /// together.
     pub(super) fn mark(&mut self, key: OwnKey, now: Tick) -> Vec<Going> {
-        let reached = self.reached(key);
+        let (reached, judges) = (self.reached(key), self.judges_of(key));
         let Some((reached, c)) = reached.zip(self.chains.get_mut(&key)) else {
             return Vec::new();
         };
         let mut going: Vec<Going> = Vec::new();
-        for g in c.batch(reached, now) {
+        for g in c.batch(reached, &judges, now) {
             // a piece without items is in no batch
             let Some(span) = g.piece.items.and_then(|items| dropped_span(items, g.piece.bytes, g.piece.next_start)) else {
                 continue;
             };
-            if let Some(e) = going.iter_mut().find(|e| e.rule.by == g.rule.by && e.why == g.why) {
+            let behind = if g.why == Why::Unjudged {
+                judges.behind(span.span.end())
+            } else {
+                Vec::new()
+            };
+            if let Some(e) = going.iter_mut().find(|e| e.rule.by == g.rule.by && e.why == g.why && e.behind == behind) {
                 e.spans.push(span);
                 e.seqs.push(g.piece.seq);
             } else {
@@ -354,6 +470,7 @@ impl OwnChains {
                     seqs: vec![g.piece.seq],
                     rule: *g.rule,
                     why: g.why,
+                    behind,
                 });
             }
         }
@@ -411,7 +528,9 @@ impl OwnChains {
     pub(super) fn held_past_rule(&self) -> Vec<(OwnKey, Past)> {
         let of = |(key, c): (&OwnKey, &OwnChain)| {
             let reached = self.reached(*key).unwrap_or(c.reached);
-            Some((*key, c.keeping.past(&c.held(reached))?))
+            let judges = self.judges_of(*key);
+            let past = c.keeping.past(&c.held(reached, &judges))?;
+            (past.kept > 0 || past.without_rule > 0 || past.waiting > 0).then_some((*key, past))
         };
         self.chains.iter().filter(|(_, c)| c.writing).filter_map(of).collect()
     }
@@ -516,13 +635,13 @@ impl OwnChain {
         self.bytes - going
     }
 
-    fn held(&self, reached: Reached) -> Held<'_> {
-        Held { pieces: &self.pieces, bytes: self.bytes, reached }
+    fn held<'a>(&'a self, reached: Reached, judges: &'a Judges) -> Held<'a> {
+        Held { pieces: &self.pieces, bytes: self.bytes, reached, judges }
     }
 
     /// The pieces to go now, the track being written up to `reached` and the wall time `now`.
-    fn batch(&mut self, reached: Reached, now: Tick) -> Vec<Goes<'_>> {
-        let held = Held { pieces: &self.pieces, bytes: self.bytes, reached };
+    fn batch<'a>(&'a mut self, reached: Reached, judges: &'a Judges, now: Tick) -> Vec<Goes<'a>> {
+        let held = Held { pieces: &self.pieces, bytes: self.bytes, reached, judges };
         self.keeping.batch(&held, now)
     }
 
@@ -589,6 +708,7 @@ impl OwnChain {
         let first = last.items.map(|i| i.starts.0);
         self.writing = true;
         self.live = Arc::downgrade(live);
+        self.said.clear();
         Some((self.home.clone(), Arc::clone(&self.told), first))
     }
 

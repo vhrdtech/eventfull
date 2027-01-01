@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use eventfull_core::{
     CallOwned, DropWhyOwned, DroppedOwned, DroppedSpan, EntryRef, FactRef, KEPT_SPANS_MAX, KEPT_STRETCHES_MAX, KeepRefusal, KeepRuleFrom,
     KeptNowOwned, KeptSpan, KeptStretchOwned, NamedByOwned, NotKeptOwned, NotKeptWhy, ProjectModel, Refusal, RuleSince, RunId, SetKeepRule,
-    TrackId, UserRefusal,
+    TrackId, UnjudgedOwned, UserRefusal,
 };
 use eventfull_time::{Tick, TickSpan};
 use exact_units::Bytes;
@@ -21,13 +21,15 @@ use super::keep_window::Why;
 use super::own_chains::{Items, OwnKey};
 use super::{ProjectInner, Written};
 use crate::error::{Refused, StoreError};
+use crate::judge::{JudgeNotice, JudgeNoticeWhat, KeepNow};
 use crate::paths::of_writer::STORE_ACTOR;
 use crate::sink::RunTapes;
 use ww_tape_mux::TapeMux;
 
 /// What a track holds that its keep rule would let go of ([Store::held_past_rule](crate::Store::held_past_rule)).
 ///
-/// What kept stretches hold is at most [Self::kept_max], but for a batch of pieces on their way out. What no rule covers has no
+/// What kept stretches hold is at most [Self::kept_max], and what waits for a judge at most [Self::wait_max], but for a batch of
+/// pieces on their way out. What no rule covers has no
 /// bound but the project's ([MemoryBound](crate::MemoryBound)); it does not grow once the rule is in force.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeldPastRule {
@@ -38,6 +40,8 @@ pub struct HeldPastRule {
     pub by: KeptBy,
     /// What the rule in force says kept stretches may hold ([KeepRule::kept_max](eventfull_core::KeepRule::kept_max)).
     pub kept_max: u64,
+    /// What it says may wait for a judge ([KeepRule::wait_max](eventfull_core::KeepRule::wait_max)).
+    pub wait_max: u64,
 }
 
 /// What keeps data past the window of a track's rule.
@@ -45,6 +49,8 @@ pub struct HeldPastRule {
 pub enum KeptBy {
     /// Kept stretches: the entry of the first that holds some of it, none when they were let go less than a window ago.
     Stretch(Option<FactRef>),
+    /// A judge has not passed it ([Store::keep_now](crate::Store::keep_now) names them).
+    Judge,
     /// No rule covers it: it was recorded before the track's rule, or while the rule was off.
     NoRule,
     /// The project lies in a file, from which no rule takes anything yet.
@@ -70,6 +76,8 @@ pub(super) struct Going {
     pub seqs: Vec<u64>,
     pub rule: RuleSince,
     pub why: Why,
+    /// The judges that had not passed them, of pieces that go unjudged
+    pub behind: Vec<String>,
 }
 
 /// Names that one batch counts stretches not kept under; those of more are counted together.
@@ -233,6 +241,7 @@ impl ProjectInner {
                 Why::PastWindow => DropWhyOwned::PastWindow(g.rule.rule.window),
                 Why::KeptFull => DropWhyOwned::KeptFull(g.rule.rule.kept_max),
                 Why::LetGo => DropWhyOwned::LetGo(g.rule.rule.kept_max),
+                Why::Unjudged => DropWhyOwned::Unjudged(UnjudgedOwned { wait_max: g.rule.rule.wait_max, judges: g.behind.clone() }),
             };
             let entry = DroppedOwned { run, track, rule: g.rule.by, spans: g.spans.clone(), why };
             written = written
@@ -240,6 +249,11 @@ impl ProjectInner {
                 .map(drop);
             if written.is_ok() {
                 told.extend(g.seqs);
+                if g.why == Why::Unjudged
+                    && let Some(mut ring) = self.ring()
+                {
+                    ring.own_mut().say(key, g.behind.clone(), JudgeNoticeWhat::Unjudged);
+                }
                 if g.why == Why::KeptFull {
                     written = self.tell_not_kept(&mux, &mut w, key, &g.spans);
                 }
@@ -319,6 +333,62 @@ impl ProjectInner {
         self.ring().and_then(|r| r.own().has_items_without_rule((run, track.0)).then_some(KeptBy::NoRule))
     }
 
+    /// A judge `name` of track `track` of run `run` begins: the number of its handle, and its mark. On a track in no chain of its
+    /// own, which lets nothing go, handle 0, which speaks for none.
+    pub(crate) fn add_judge(&self, (run, track): (RunId, TrackId), name: &str) -> Result<(u64, Option<Tick>), StoreError> {
+        let joined = self.ring().and_then(|mut r| r.own_mut().add_judge((run, track.0), name));
+        let refused = |why| StoreError::Refused(Refused::NoJudge { track, why });
+        joined.transpose().map_err(refused).map(|j| j.unwrap_or((0, None)))
+    }
+
+    /// The judge of `handle` names nothing before `tick` any more: its mark now, None for one that speaks for none.
+    pub(crate) fn judge_passed(&self, (run, track): (RunId, TrackId), handle: u64, tick: Tick) -> Option<Tick> {
+        self.ring()?.own_mut().change_judges((run, track.0), |j| j.pass(handle, tick))?
+    }
+
+    /// The judge of `handle` holds nothing any more.
+    pub(crate) fn judge_finished(&self, (run, track): (RunId, TrackId), handle: u64) {
+        if let Some(mut ring) = self.ring() {
+            ring.own_mut().change_judges((run, track.0), |j| j.finish(handle));
+        }
+    }
+
+    /// The handle `handle` of a judge went; nothing for one that finished.
+    pub(crate) fn judge_lost(&self, (run, track): (RunId, TrackId), handle: u64) {
+        if let Some(mut ring) = self.ring() {
+            ring.own_mut().change_judges((run, track.0), |j| j.lose(handle));
+        }
+    }
+
+    /// What track `track` of run `run` holds now, what went of it unjudged left out; None for one in no chain of its own.
+    pub(crate) fn keep_now(&self, (run, track): (RunId, TrackId)) -> Option<KeepNow> {
+        let w = self.lock();
+        let rule = w.model.state.runs.get(&run).and_then(|r| r.keep.rule(track)).map(|r| r.rule);
+        let ring = self.ring()?;
+        let key = (run, track.0);
+        let (bytes, past) = ring.own().holds(key)?;
+        Some(KeepNow {
+            rule,
+            window: Bytes::new(bytes.saturating_sub(past.waiting + past.kept + past.without_rule)),
+            waiting: Bytes::new(past.waiting),
+            kept: Bytes::new(past.kept),
+            without_rule: Bytes::new(past.without_rule),
+            judges: ring.own().judge_marks(key),
+            unjudged: Bytes::new(0),
+            is_stopped: ring.own().is_stopped(key),
+        })
+    }
+
+    pub(crate) fn take_judge_notices(&self) -> Vec<JudgeNotice> {
+        self.ring().map_or_else(Vec::new, |mut r| r.own_mut().take_notices())
+    }
+
+    /// Whether late items of track `track` of run `run` that are held start in `span`.
+    pub(crate) fn holds_late(&self, (run, track): (RunId, TrackId), span: TickSpan) -> bool {
+        let late = self.ring().map_or_else(BTreeMap::new, |r| r.own().late_starts(run));
+        late.get(&track).into_iter().flatten().any(|(a, b)| *a < span.end().0 && *b >= span.start().0)
+    }
+
     /// What the tracks hold past the window of their rules.
     pub(crate) fn held_past_rule(&self) -> Vec<HeldPastRule> {
         let w = self.lock();
@@ -331,14 +401,17 @@ impl ProjectInner {
         let mut out = Vec::new();
         for (((run, track), past), late_of) in held.into_iter().zip(late_of) {
             let track = TrackId(track);
-            let kept_max = keep(run).and_then(|k| k.rule(track)).map_or(0, |r| r.rule.kept_max.get());
+            let rule = keep(run).and_then(|k| k.rule(track)).map(|r| r.rule);
+            let (kept_max, wait_max) = rule.map_or((0, 0), |r| (r.kept_max.get(), r.wait_max.get()));
             let holder = |span: TickSpan| {
                 let span = DroppedSpan { span, first: 0, end: 1, bytes: Bytes::new(0) };
                 [Some(run), late_of].into_iter().flatten().find_map(|run| keep(run)?.holder(track, &[span]))
             };
             let kept = (past.kept, KeptBy::Stretch(past.oldest.and_then(holder)));
-            let of = [kept, (past.without_rule, KeptBy::NoRule)].into_iter().filter(|(bytes, _)| *bytes > 0);
-            out.extend(of.map(|(bytes, by)| HeldPastRule { run, track, bytes, by, kept_max }));
+            let of = [kept, (past.waiting, KeptBy::Judge), (past.without_rule, KeptBy::NoRule)]
+                .into_iter()
+                .filter(|(bytes, _)| *bytes > 0);
+            out.extend(of.map(|(bytes, by)| HeldPastRule { run, track, bytes, by, kept_max, wait_max }));
         }
         out
     }

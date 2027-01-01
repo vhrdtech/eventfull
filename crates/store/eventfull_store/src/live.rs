@@ -1858,6 +1858,25 @@ pub struct RunSnapshot {
     pub kept_back: bool,
 }
 
+/// Why a run takes no more data (CORE-277): a judge was behind by all that the rule of track `track` allows, and the rule says to
+/// stop then.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Stopped {
+    pub track: TrackId,
+    /// The names of those behind
+    pub judges: Vec<String>,
+    /// Bytes the rule lets wait for them
+    pub wait_max: u64,
+}
+
+impl Stopped {
+    /// The reason of the run's [Abort](eventfull_core::Abort).
+    pub(crate) fn reason(&self) -> String {
+        let (track, max, judges) = (self.track.0, self.wait_max, self.judges.join(", "));
+        format!("stopped by the keep rule of track {track:x}: more than {max} bytes waited for {judges}")
+    }
+}
+
 /// A run being written, as its readers in the writer's process see it.
 #[derive(Debug)]
 pub struct LiveRun {
@@ -1873,6 +1892,8 @@ pub struct LiveRun {
     banks: Mutex<BTreeMap<TrackId, Arc<LiveBank>>>,
     backfill: Mutex<Option<Arc<Self>>>,
     notify: Arc<Notify>,
+    /// Set once, when a keep rule stops the run: it takes no more data, until it is taken up again
+    stopped: std::sync::OnceLock<Stopped>,
     /// The run's live log is written up to this sequence number of its records
     log_written: Arc<AtomicU64>,
     /// The live log was written since its tracks' durable waits were last looked at
@@ -2016,6 +2037,7 @@ impl LiveRun {
             covered: Mutex::new(marks.lock("live.covered"), Default::default()),
             writer_moves: AtomicU64::new(0),
             left: AtomicBool::new(false),
+            stopped: std::sync::OnceLock::new(),
         })
     }
 
@@ -2204,6 +2226,16 @@ impl LiveRun {
     /// One refused so may still be in the run, as its item may have come before the reader's look.
     pub(crate) fn is_left(&self) -> bool {
         self.left.load(Ordering::Acquire)
+    }
+
+    /// A keep rule stops the run, if none did before: each later call that takes data is refused.
+    pub(crate) fn stop(&self, why: Stopped) {
+        self.stopped.get_or_init(|| why);
+    }
+
+    /// Why it takes no more data; None while it does.
+    pub(crate) fn stopped(&self) -> Option<&Stopped> {
+        self.stopped.get()
     }
 
     /// End the item waits on this run's tracks and its backfill runs', now and to come: `how` from each track's

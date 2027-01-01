@@ -2133,7 +2133,16 @@ checked against the code on 3 Dec 2026.
   - `kept_max` is enforced by whole pieces. Keep first: further stretches go as `DropWhy::KeptFull`, and `NotKept` counts each
     once. Keep newest: the oldest go as `DropWhy::LetGo`. `Store::held_past_rule` tells what stretches hold, and what no rule covers.
   - A stretch let go stays one more window, so an undo in that time loses nothing.
-  - Open: the overview is not kept, judges are not asked, and a project file applies no rule.
+  - Judges: a host names readers of a track with `Store::add_judge`. Data past the window goes once each of them passed it, late
+    items too. `Judge::keep` and `Store::keep` name a stretch and tell what of it was gone already; `NotKept` counts that.
+  - A judge behind holds data up to `wait_max`. Then the oldest goes as `DropWhy::Unjudged` with the names of those behind, or the
+    run refuses further data (`Refused::StoppedForJudge`) and its close says `Abort`; what was taken stays.
+  - A handle dropped without `Judge::finished` holds as a hung judge does, until one of its name takes its place and its mark.
+  - `Store::take_judge_notices` tells each once: half of `wait_max` waits, data goes unjudged, the run stopped. `Store::keep_now`
+    tells what the window, the judges and the stretches hold.
+  - A track holds at most its window, `wait_max`, `kept_max`, the piece being written and a batch of pieces on their way out.
+  - Open: marks are not saved, so a judge begins anew after the app starts again.
+  - Open: the overview is not kept, and a project file applies no rule. So no kept stretch is written to disk by itself.
   - Open: no rule for state tracks, keyed tracks and grids.
   - Open: no control of the timeline sets a rule.
   - Whether a kept stretch holds data to drop is a search over all of the run's, up to 4096. The writer asks once a batch.
@@ -2141,9 +2150,10 @@ checked against the code on 3 Dec 2026.
     late item is left there (`KeptStretch::instead_of`). With none the new one is refused, and `NotKept` counts it.
   - Where: `eventfull_core/src/keep.rs`, `keep_state.rs`, `keep_holes.rs`; `eventfull_store/src/check/`,
     `keep_hole.rs`, `pieces_writer.rs`, `project/own_chains.rs`, `keep_window.rs`, `keep_apply.rs`, `own_copy.rs`,
-    `gone_pieces.rs`, `read/rule_holes.rs`.
+    `gone_pieces.rs`, `read/rule_holes.rs`, `judge.rs`, `project/judges.rs`.
   - Tested: `eventfull_core/tests/it/keeps.rs`; `eventfull_store_ops` `KeepOp` against a model (CORE-129);
-    `eventfull_store/tests/it/keep_window.rs`, `keep_middle.rs`, `keep_banks.rs`; `WindowOp` and `BankOp` under a rule.
+    `eventfull_store/tests/it/keep_window.rs`, `keep_middle.rs`, `keep_judges.rs`, `keep_banks.rs`; `WindowOp` (judges too)
+    and `BankOp` under a rule.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.
