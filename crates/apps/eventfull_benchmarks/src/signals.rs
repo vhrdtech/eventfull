@@ -1,7 +1,7 @@
 //! Changes read through a joined signal (CORE-274), against a budget of [BUDGET] each.
 //!
 //! Eight signals of one wire each are joined and all their changes read once: 100 million in the default size
-//! (`CHANGES=` sets it). They are held in memory as changes, or as series of bits in a project file. In the case
+//! (`CHANGES=` sets it). They are held in memory as changes, as series of bits in a project file, or in a bank there (CORE-284). In the case
 //! `apart` no two change at one tick, so each is a change of the joined signal; in `together` they share their ticks
 //! and several often change at once. A quiet series is read last, by its samples.
 //!
@@ -13,9 +13,10 @@ use std::sync::Arc;
 
 use eventfull_signal::{Alphabet, Levels, MemorySignal, Repeats, SignalInfo, SignalRead, Step, joined};
 use eventfull_signal_store::RunSignals;
-use eventfull_store::{CloseAs, RunOptions, SeriesChain, Store, StoreOptions};
+use eventfull_store::{BankChain, CloseAs, RunOptions, SeriesChain, Store, StoreOptions};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan, Ticks};
-use exact_units::{Count, Magnitude, Nanos};
+use exact_units::{Count, Index, Magnitude, Nanos};
+use ww_tape::levels::Planes;
 use ww_tape::{Element, ElementDesc, SampleShape, TrackNum};
 
 use crate::allocs;
@@ -127,6 +128,33 @@ fn in_store(
     tracks.iter().map(|t| Ok(Arc::new(run.series(store, *t)?) as Arc<dyn SignalRead>)).collect()
 }
 
+/// Writes a run of one bank with the same signals, a change where a sample differs from the one before.
+fn in_bank((store, seed): (&Store, u64), case: Case, samples: usize) -> Res<Vec<Arc<dyn SignalRead>>> {
+    let (mut run, mut bank) = crate::bank::begin((store, seed), &[1; PARTS], BankChain::Shared)?;
+    let mut bits: Vec<Bits> = (0..PARTS).map(|part| Bits(part as u64 + 1)).collect();
+    let (mut ticks, mut values) = (Vec::new(), Vec::new());
+    for from in (0..samples).step_by(BATCH) {
+        let to = samples.min(from + BATCH);
+        for (part, bits) in bits.iter_mut().enumerate() {
+            ticks.clear();
+            values.clear();
+            for i in from..to {
+                ticks.push(case.tick(part, i)?.0);
+                values.push(u64::from(bits.next()));
+            }
+            bank.push(part as u32, &ticks, Planes::of_value(&values))?;
+        }
+        bank.advance(case.tick(0, to)?)?;
+    }
+    let (id, track) = (run.id(), bank.id());
+    drop(bank);
+    run.close(CloseAs::Closed)?;
+    let bank = RunSignals::open(store, id)?.bank(store, track)?;
+    (0..PARTS)
+        .map(|part| Ok(Arc::new(bank.signal(Index::new(part as u32))?) as Arc<dyn SignalRead>))
+        .collect()
+}
+
 /// The CPU time of this thread so far, in ns.
 fn cpu_time() -> f64 {
     let t = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
@@ -201,6 +229,8 @@ pub(crate) fn run(scratch: &str) -> Res<()> {
         };
         let parts = in_store((&store, seed), &starts, samples, random)?;
         over += usize::from(line(&format!("series, {}", case.name()), &parts)?);
+        let parts = in_bank((&store, seed + 10), case, samples)?;
+        over += usize::from(line(&format!("bank, {}", case.name()), &parts)?);
     }
     let quiet = in_store((&store, 3), &[Tick(0)], changes, |_| Box::new(|| false))?;
     let each = read(&*quiet[0])?.1 / changes as f64;

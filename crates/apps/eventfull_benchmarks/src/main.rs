@@ -32,7 +32,9 @@
 //!   pushed into a project in memory.
 //! - `summary-kernel`: a single-pass summary kernel for complex i16 nodes against ww_tape's `SeriesSummaries::push`.
 //! - `repeating`: the store's repeat finder on 10 M items at depth 4 and 64, against the time budgets its tests had.
-//! - `signals [SCRATCH]`: 100 M changes read through eight signals joined, in memory and as series of bits, ns and
+//! - `bank [SCRATCH]`: a simulation of 10,000 signals as a bank of digital signals (CORE-284): time to write a change,
+//!   size, open, and columns of the whole run.
+//! - `signals [SCRATCH]`: 100 M changes read through eight signals joined, in memory, as series of bits and in a bank, ns and
 //!   allocations each against a budget of 25 ns (`CHANGES=` sets the count).
 //! - `gpu-lanes [FRAMES] [--software | --any] [--save DIR]`: series and event lanes drawn by `eventfull_gpu` in a paint
 //!   callback, headless: CPU, tessellation, prepare and GPU time, bytes uploaded, draw calls, instances; on the GPU, a
@@ -42,7 +44,7 @@
 //! - `view-bins [EVENTS [LANES]]`: a frame of 100 event lanes over a 10 M event track at full zoom-out from the view
 //!   cache of bins (TL-91): first build, warm, against the store's segments, a pan and a zoom.
 //! - `widget [SCRATCH [EVENTS [HOURS]]]`: the timeline widget over a store (TL-92), headless: a 10 M event track and a
-//!   10 h series panned, 100 visible tracks at full zoom-out; first build, the frame and its layout, allocations (`CASE=` names one case).
+//!   10 h series panned, 100 visible tracks at full zoom-out, 5000 plain series in a live run; first build, the frame and its layout, allocations (`CASE=` names one case).
 //! - `dataset-plot`: a plot of a table of a million rows and a map of a grid of 4096 by 4096 cells (DATA-3, DATA-4):
 //!   the whole read, zooms, and the layout alone.
 //! - `paths-open [SCRATCH]`: a project of up to a million paths, opened, listed, edited (CORE-236).
@@ -77,6 +79,8 @@
 //!   4 s, 600 s and the whole: the first layout, until every frame laid out is read, warm; no read on the caller.
 //! - `packet-seek [SCRATCH]`: a seek of a closed run's packet tracks as a decoder's source, to its first packet, on
 //!   one hour and on six hours of 60 fps: median, p99 and maximum (`PAYLOAD=` bytes a packet).
+//! - `remote-look [SCRATCH]`: a project of 1 GiB read from another PC: bytes, requests and round trips of its opening, the whole
+//!   length in the timeline, zooms, packets played and a copy (`MIB=`, `LATENCY_MS=`).
 //! - `block-feed [SCRATCH] [PROGRAM]`: a block feed into a module over its pipes, calls beside it, a live item's delay,
 //!   recording with a stuck reader; PROGRAM is `module_feed`, by default the one beside this binary.
 //! - `reader-tracks [SCRATCH [CASE]]`: an hour of sound brought in by a reader, in the app and confined, by small and large reads,
@@ -89,6 +93,7 @@
 
 mod alloc_survey;
 mod allocs;
+mod bank;
 mod bits;
 mod block_feed;
 mod blocking;
@@ -124,6 +129,7 @@ mod read_path;
 mod reader_tracks;
 mod refresh_cost;
 mod relations;
+mod remote_look;
 mod render;
 mod repeating;
 mod ruler;
@@ -508,6 +514,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some("render") => render::run(),
         Some("repeating") => repeating::run()?,
+        Some("bank") => bank::run(args.get(2).map_or(".", String::as_str))?,
         Some("signals") => signals::run(args.get(2).map_or(".", String::as_str))?,
         Some("gpu-lanes") => {
             let pick = match (args.iter().any(|a| a == "--software"), args.iter().any(|a| a == "--any")) {
@@ -588,6 +595,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("frame-index") => frame_index::run(args.get(2).map(Path::new))?,
         Some("packet-index") => packet_index::run(args.get(2).map_or(".", String::as_str))?,
         Some("picture-lane") => picture_lane::run(args.get(2).map_or(".", String::as_str))?,
+        Some("remote-look") => remote_look::run(args.get(2).map_or(".", String::as_str))?,
         Some("packet-seek") => packet_seek::run(args.get(2).map_or(".", String::as_str))?,
         Some("summary-kernel") => summary_kernel::run(),
         Some("blocking") => blocking::run(args.get(2).map_or(".", String::as_str))?,

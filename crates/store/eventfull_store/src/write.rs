@@ -56,6 +56,7 @@ use eventfull_time::{Clock, ClockMap, Tick, TickSpan};
 use shrink_wrap::prelude::*;
 use ww_tape::{CloseReason, Codec, CutPolicy, IndexPolicy, SyncPolicy, TrackDefOwned, TypedItemOwned};
 
+use crate::bank::{BankOptions, BankTrack, BankWriter};
 use crate::chain::{Chain, ClosedPiece};
 use crate::describe::TrackOwner;
 use crate::describe::{DescribeState, Scope, Seen};
@@ -704,6 +705,7 @@ pub(crate) enum Parked {
     Events(Box<EventTrack>),
     Series(Box<SeriesTrack>),
     Grid(Box<dyn AnyGrid>),
+    Bank(Box<BankTrack>),
     /// A track whose start failed after it was added: it has no data and nothing to seal, and is not held
     Dead,
 }
@@ -1513,6 +1515,14 @@ impl Shared {
         })
     }
 
+    /// The handle of bank `number`, taken from its slot.
+    fn take_bank(self: &Arc<Self>, number: u32) -> Option<BankWriter> {
+        self.take(number, |p| match p {
+            Parked::Bank(t) => Ok(BankWriter::new(Arc::clone(self), t)),
+            other => Err(other),
+        })
+    }
+
     /// Let time pass for the live log: tracks whose open chunk got old are logged, and the log is written when due.
     fn tick(&self) -> Result<(), StoreError> {
         if let Some(b) = self.backfill_now() {
@@ -1541,6 +1551,7 @@ impl Shared {
                 Some(Parked::Events(t)) => t.seal_all(self)?,
                 Some(Parked::Series(t)) => t.seal(self)?,
                 Some(Parked::Grid(t)) => t.complete()?,
+                Some(Parked::Bank(t)) => t.seal(self)?,
                 Some(Parked::Dead) | None => {}
             }
         }
@@ -1601,6 +1612,10 @@ impl Shared {
                     failed.of(t.seal(self));
                     own.push(Parked::Series(t));
                 }
+                Some(Parked::Bank(mut t)) => {
+                    failed.of(t.seal_all(self));
+                    own.push(Parked::Bank(t));
+                }
                 // in the project file only: placed once flushed, nothing of its own to finish
                 Some(Parked::Grid(mut t)) => {
                     failed.of(t.complete());
@@ -1622,6 +1637,7 @@ impl Shared {
                         let (memory, end) = (t.is_memory(), t.noted_end());
                         (TrackId(t.id), failed.of(t.finish_own(&core.describe, close)), memory, end)
                     }
+                    Parked::Bank(t) => (TrackId(t.id), failed.of(t.finish_own(&core.describe, close)), false, None),
                     Parked::Grid(_) | Parked::Dead => continue,
                 };
                 // a memory chain is no stream file: its pieces stay with the project's memory-only tracks
@@ -1675,6 +1691,12 @@ pub struct RunWriter {
 }
 
 impl RunWriter {
+    /// What the run's handles share, for tests that write chunks of their own.
+    #[cfg(test)]
+    pub(crate) fn shared(&self) -> &Arc<Shared> {
+        &self.shared
+    }
+
     /// Say the gaps of `source`, a copied run's track, of this run's track `id`.
     pub(crate) fn copy_gaps(&self, id: TrackId, source: &crate::timeline::RunAt) -> Result<(), StoreError> {
         let core = self.shared.core();
@@ -2042,6 +2064,20 @@ impl RunWriter {
     /// no such track.
     pub fn series(&self, number: u32) -> Option<SeriesWriter> {
         self.shared.take_series(number)
+    }
+
+    /// Add a bank of digital signals and get its handle: ww_tape's definition of kind levels, which says each signal's
+    /// width and levels, and the tick the bank begins at. No signal is known before its first level.
+    ///
+    /// Refused for a definition that makes no bank ([BankRefused::Definition](crate::BankRefused::Definition)).
+    pub fn add_bank_track(&mut self, def: &TrackDefOwned, first_tick: Tick, options: BankOptions) -> Result<BankWriter, StoreError> {
+        BankWriter::add(&self.shared, def, first_tick, options)
+    }
+
+    /// The handle of bank `number` again, after the one before was dropped; None while one is held, or for no such
+    /// track. In a run taken again it needs its options ([BankWriter::set_options]) and then [BankWriter::restart].
+    pub fn bank(&self, number: u32) -> Option<BankWriter> {
+        self.shared.take_bank(number)
     }
 
     /// Give track `track` the producer's `hints`: where its lane goes, whether it starts shown, its size class, its

@@ -15,6 +15,7 @@
 mod apart;
 mod attach;
 pub mod attachments;
+mod bank;
 pub mod catalogue;
 mod chain;
 pub mod check;
@@ -41,6 +42,7 @@ pub mod item_name;
 mod join;
 mod keep_hole;
 mod kept_timeline;
+mod kinds;
 pub mod layout;
 pub mod lineage;
 pub mod live;
@@ -86,11 +88,13 @@ pub mod timeline_series;
 mod undo_by;
 mod unsaved;
 pub mod verdicts;
+mod walk;
 pub mod write;
 
 pub use apart::{Apart, LaneTrack};
 pub use attach::Attached;
 pub use attachments::{ATTACHMENT_BYTES_DEFAULT, ATTACHMENTS_BYTES_DEFAULT, AttachmentError, AttachmentLimits};
+pub use bank::{BankChain, BankChunk, BankOptions, BankReader, BankReads, BankRefused, BankRun, BankWriter, Instants, OpenBank};
 pub use catalogue::{Catalogue, FieldFacts, RelationFact, SplitTrack, TrackFacts, TrackShape, Tracks, ValueType};
 pub use chain::ClosedPiece;
 pub use checkpoints::{LineageCheck, ReaderCheck, SourceProofs, SpanCheck, SpanVerdict, StaleRead, check_lineage, check_span};
@@ -157,11 +161,11 @@ pub use read::{
 };
 pub use read::{
     BitsPart, CONTEXT, ChainReader, ChunkChecks, ChunkRef, ColumnStats, ContextAt, Damage, DamagedChunk, EventCount, EventItem, EventReads,
-    EventSummary, GROUP_SHIFT_MAX, ITEMS_BATCH, ITEMS_BATCH_FIRST, ItemTimes, ItemsRead, LEAF_ITEMS, LeafNode, NodeView, Ordinals, PARENT,
-    PieceAt, Placed, RELATION_SCAN_CHUNKS_MAX, ReadMode, ReaderWork, Refreshed, Related, Relations, Residency, ResidencyColumn,
-    ResidencyRead, ResidencyVersion, RunReader, SERIES_BLOCKS_KEPT, SampleRun, SamplesRead, SamplesVisited, Scanned, SealedEnd, Segment,
-    Segments, SeriesColumns, SeriesReads, StateAt, StateValue, SummaryNode, SummaryRead, TimesBatch, TimesIter, TrackBytes, TreeNode,
-    TreeRead, Verified, tree_node_items,
+    EventSummary, GROUP_SHIFT_MAX, ITEMS_BATCH, ITEMS_BATCH_FIRST, ItemTimes, ItemsRead, LEAF_ITEMS, LackingTimes, LeafNode, NodeView,
+    Ordinals, PARENT, PieceAt, Placed, RELATION_SCAN_CHUNKS_MAX, ReadMode, ReaderWork, Refreshed, Related, Relations, Residency,
+    ResidencyColumn, ResidencyRead, ResidencyVersion, RunReader, SERIES_BLOCKS_KEPT, SampleRun, SamplesRead, SamplesVisited, Scanned,
+    SealedEnd, Segment, Segments, SeriesColumns, SeriesReads, StateAt, StateValue, SummaryNode, SummaryRead, TimesBatch, TimesIter,
+    TrackBytes, TreeNode, TreeRead, Verified, tree_node_items,
 };
 pub use read::{
     BytePlace, ColumnBytes, LAYOUT_BUCKETS_MAX, LAYOUT_SPANS_MAX, LayoutBucket, LayoutFold, LayoutPart, LayoutSpan, LayoutSpans, SpanKind,

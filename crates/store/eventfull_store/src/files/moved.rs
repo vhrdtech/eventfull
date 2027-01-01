@@ -4,6 +4,7 @@ use std::any::Any;
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use ww_tape::ByteSource;
@@ -31,6 +32,8 @@ pub struct MovedFiles {
     real: PathBuf,
     volume: Volume,
     read: Mutex<Vec<PathBuf>>,
+    /// No byte is said to be here ([Self::set_far])
+    is_far: Arc<AtomicBool>,
     /// Part of the names of the files whose opening panics
     broken: Mutex<Option<String>>,
     /// Parts of the names of the files whose opening waits, and what ends the wait
@@ -56,6 +59,7 @@ impl MovedFiles {
             shown: shown.to_path_buf(),
             real: real.to_path_buf(),
             volume: Volume::Other(number),
+            is_far: Arc::default(),
             read: Mutex::new(Marks::Off.lock("moved.read"), Default::default()),
             broken: Mutex::new(Marks::Off.lock("moved.broken"), Default::default()),
             shut: Mutex::new(Marks::Off.lock("moved.shut"), Default::default()),
@@ -65,6 +69,12 @@ impl MovedFiles {
     /// Every path opened, followed or mapped so far, in order.
     pub fn read(&self) -> Vec<PathBuf> {
         self.read.held("no panic holds the paths read").clone()
+    }
+
+    /// Whether every file says from now on that its bytes are not here, though a read gives them: what a reader asks of
+    /// them before it reads is then as for another PC.
+    pub fn set_far(&self, is_far: bool) {
+        self.is_far.store(is_far, Ordering::Release);
     }
 
     /// Whoever opens a file with `part` in its name panics from now on, as a fault in a reader would.
@@ -116,7 +126,7 @@ impl StoreFiles for MovedFiles {
         }
         let real = self.noted(path).map_err(|e| opening(path, e))?;
         let file = self.system.open(&real)?;
-        Ok(Box::new(MovedFile { file, volume: self.volume }))
+        Ok(Box::new(MovedFile { file, volume: self.volume, is_far: Arc::clone(&self.is_far) }))
     }
 
     fn stat(&self, path: &Path) -> io::Result<FileStat> {
@@ -157,6 +167,7 @@ impl StoreFiles for MovedFiles {
 struct MovedFile {
     file: Box<dyn StoreFile>,
     volume: Volume,
+    is_far: Arc<AtomicBool>,
 }
 
 impl ByteSource for MovedFile {
@@ -176,7 +187,15 @@ impl StoreFile for MovedFile {
         self.file.stat().map(|s| on(self.volume, s))
     }
 
+    fn is_here(&self, range: Range<u64>) -> bool {
+        !self.is_far.load(Ordering::Acquire) && self.file.is_here(range)
+    }
+
     fn bring_soon(&self, ranges: &[Range<u64>]) -> Option<Box<dyn Any + Send + Sync>> {
         self.file.bring_soon(ranges)
+    }
+
+    fn bring_exact(&self, ranges: &[Range<u64>]) -> Option<Box<dyn Any + Send + Sync>> {
+        self.file.bring_exact(ranges)
     }
 }

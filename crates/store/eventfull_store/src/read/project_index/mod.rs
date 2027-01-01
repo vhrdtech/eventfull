@@ -248,6 +248,7 @@ impl ProjectIndex {
     /// [Self::read_file] for a follow that starts now, with where it starts: the index of a file of this PC doesn't keep it.
     pub(crate) fn read_to_follow(file: &Arc<PieceFile>) -> Result<(Self, WalkStart), StoreError> {
         let _hold = file.hold();
+        let _asked = file.ask_ends(crate::sources::PROJECT_TAIL_LEN);
         let mut index = match Self::read_tail(file)? {
             Some(index) => index,
             None => Self::read_whole(file)?,
@@ -982,7 +983,7 @@ where
     let mut n = 0;
     while let Some(e) = entries.get(n) {
         match e.kind {
-            BlockKind::Events | BlockKind::Series | BlockKind::Summary => {
+            BlockKind::Events | BlockKind::Series | BlockKind::Levels | BlockKind::Summary => {
                 put(n, &[of_track(e.number)]);
                 n += 1;
             }
@@ -1020,7 +1021,15 @@ where
                 n += 1;
             }
             // definitions are taken from the lookup, a piece head or close from the piece: no reader reads it here
-            _ => n += 1,
+            BlockKind::Parity
+            | BlockKind::Index
+            | BlockKind::Close
+            | BlockKind::Tail
+            | BlockKind::PieceHead
+            | BlockKind::AppendHead
+            | BlockKind::CloseSummary
+            | BlockKind::TileSummary
+            | BlockKind::Other(_) => n += 1,
         }
     }
     found.logged = Arc::new(logged);

@@ -18,12 +18,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{Rect, Vec2, pos2, vec2};
+use eventfull_samples::singles::{SINGLES_PERIOD, Singles};
 use eventfull_samples::store::{LIVE_FRAME, LargeStore, SampleStore};
 use eventfull_store::Store;
 use eventfull_time::{FloatSecs, Tick, TickSpan};
 use eventfull_timeline::surface::{Body, Surface, SurfaceProvider};
 use eventfull_timeline::theme::{Mode, Theme};
-use eventfull_timeline::widget::{Frame, Timeline};
+use eventfull_timeline::widget::{Frame, Timeline, TimelineOptions};
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::{LayoutOwned, Orientation, ViewState, Viewport, Window};
 
@@ -65,6 +66,15 @@ const LIVE_POINTER_STEP_PX: f32 = 1.0;
 const LIVE_POINTER_STEPS: usize = 16;
 /// The live case's host learns the run's end every so many frames, as a player that reads its file again does.
 const LIVE_END_EVERY: usize = 20;
+/// Series of the case of many plain ones, all under one parent.
+const SINGLES: u32 = 5000;
+/// Samples each of them holds before its first frame, and those it gets before each frame while it grows.
+const SINGLES_SAMPLES: usize = 2000;
+const SINGLES_A_FRAME: usize = 16;
+/// The window's height that shows about 60 of their lanes, in points.
+const SINGLES_HEIGHT_PX: f32 = 4500.0;
+/// Timelines opened anew over them, for the first frame's spread.
+const SINGLES_OPENED: usize = 9;
 /// Frames the first build may take before the bench gives up.
 const FIRST_FRAMES_MAX: usize = 10_000;
 
@@ -91,7 +101,7 @@ impl SurfaceProvider for CpuLanes {
 }
 
 /// A headless host of one timeline.
-struct Host {
+pub(crate) struct Host {
     ctx: egui::Context,
     timeline: Timeline,
     view: ViewState,
@@ -139,13 +149,18 @@ impl std::fmt::Display for FirstBuild {
 
 impl Host {
     /// A timeline over `store` in a window of `size` points, its view on `span`.
-    fn new(store: &Arc<Store>, span: TickSpan, size: Vec2) -> Res<Self> {
+    pub(crate) fn new(store: &Arc<Store>, span: TickSpan, size: Vec2) -> Res<Self> {
+        Self::with_options((store, TimelineOptions::default()), span, size)
+    }
+
+    /// [Self::new], the timeline run with `options`.
+    pub(crate) fn with_options((store, options): (&Arc<Store>, TimelineOptions), span: TickSpan, size: Vec2) -> Res<Self> {
         let ctx = egui::Context::default();
         // fonts bound before the layout measures its first label
         crate::painting::bind_fonts(&ctx, |_| {}, |_| ())?;
         let clock = eventfull_samples::ns_clock()?;
         let view = ViewState::new(clock.clone(), Window::of_ticks(&clock, span)?)?;
-        let timeline = Timeline::new(Arc::clone(store), &ctx, &view);
+        let timeline = Timeline::with_options(Arc::clone(store), &ctx, &view, options);
         Ok(Self {
             ctx,
             timeline,
@@ -172,12 +187,12 @@ impl Host {
     }
 
     /// One frame, its layout in it, and its tessellation; its time.
-    fn frame(&mut self) -> Res<Duration> {
+    pub(crate) fn frame(&mut self) -> Res<Duration> {
         let input = self.input();
         let start = Instant::now();
         let Self { ctx, timeline, view, layout, lanes, theme, size, run, .. } = self;
         let mut failed = None;
-        let out = ctx.run_ui(input, |ui| {
+        let mut out = ctx.run_ui(input, |ui| {
             let frame = Frame {
                 title: "bench",
                 clock_name: "host · 1 ns",
@@ -190,12 +205,24 @@ impl Host {
                 failed = Some(e);
             }
         });
+        // nothing is uploaded here: textures left unapplied would panic
+        out.textures_delta.clear();
         let shapes = ctx.tessellate(out.shapes, out.pixels_per_point);
         std::hint::black_box(shapes);
         if let Some(e) = failed {
             return Err(e.into());
         }
         Ok(start.elapsed())
+    }
+
+    /// The timeline it hosts.
+    pub(crate) fn timeline(&self) -> &Timeline {
+        &self.timeline
+    }
+
+    /// The glyphs and traces the last frame's lane bodies drew.
+    pub(crate) fn shapes(&self) -> usize {
+        self.lanes.shapes
     }
 
     /// The last frame's layout: part of that frame's time.
@@ -225,7 +252,7 @@ impl Host {
     }
 
     /// The view's window as `span` from `from` past the run's start.
-    fn zoom(&mut self, from: FloatSecs, span: FloatSecs) -> Res<()> {
+    pub(crate) fn zoom(&mut self, from: FloatSecs, span: FloatSecs) -> Res<()> {
         let clock = self.view.clock().clone();
         let w = Window::of_ticks(&clock, self.run)?;
         let w = Window::new(w.anchor(), w.start() + from, span)?;
@@ -348,7 +375,7 @@ fn allocations(host: &mut Host, frames: usize) -> Res<(allocs::Allocs, allocs::A
 }
 
 /// Writes each case's store in `scratch` and times the widget over it; a line per measure. `events` and
-/// `series_span` set the sizes of the first two cases; `CASE=events|series|many|live` runs one case only.
+/// `series_span` set the sizes of the first two cases; `CASE=events|series|many|live|singles` runs one case only.
 pub fn run(scratch: &Path, events: Option<usize>, series_span: Option<FloatSecs>) -> Res<()> {
     let (events, series_span) = (events.unwrap_or(EVENTS_DEFAULT), series_span.unwrap_or(SERIES_SPAN_DEFAULT));
     let mut all_within = true;
@@ -366,6 +393,9 @@ pub fn run(scratch: &Path, events: Option<usize>, series_span: Option<FloatSecs>
     }
     if wanted("live") {
         all_within &= live_case(scratch)?;
+    }
+    if wanted("singles") {
+        all_within &= singles_case(scratch)?;
     }
     if !all_within {
         println!("a case is over its frame");
@@ -550,5 +580,43 @@ fn live_case(scratch: &Path) -> Res<bool> {
             jumps.pending
         );
     }
+    Ok(within)
+}
+
+/// [SINGLES] series of one channel under one parent in a run being written, about 60 of them on screen: the first frame of a
+/// timeline, still frames, a pan, and frames while every series grows.
+fn singles_case(scratch: &Path) -> Res<bool> {
+    let mut s = Singles::new(scratch, SINGLES)?;
+    s.push(SINGLES_SAMPLES)?;
+    let span_of = |samples: usize| -> Res<TickSpan> {
+        Ok(TickSpan::new(Tick(0), Tick(SINGLES_PERIOD.0 * i64::try_from(samples)?)).ok_or("an empty run")?)
+    };
+    let span = span_of(SINGLES_SAMPLES + LIVE_FRAMES * SINGLES_A_FRAME)?;
+    let size = vec2(WIDTH_PX, SINGLES_HEIGHT_PX);
+    println!("== widget over {SINGLES} series of one channel under one parent, in a run being written");
+    let (mut first, mut layout) = (Vec::new(), Vec::new());
+    for _ in 0..SINGLES_OPENED {
+        let mut host = Host::new(&s.store, span, size)?;
+        first.push(host.frame()?);
+        layout.push(host.layout());
+    }
+    let mut within = pan_line("first frame", (first, layout));
+    let mut host = Host::new(&s.store, span, size)?;
+    let built = host.first_build()?;
+    println!("first build: {built}; {} lanes on screen", host.timeline.lane_times().len());
+    for (name, grows) in [("still", false), ("growing", true)] {
+        let (mut frame, mut layout) = (Vec::with_capacity(LIVE_FRAMES), Vec::with_capacity(LIVE_FRAMES));
+        for _ in 0..LIVE_FRAMES {
+            if grows {
+                s.push(SINGLES_A_FRAME)?;
+            }
+            frame.push(host.frame()?);
+            layout.push(host.layout());
+        }
+        within &= pan_line(name, (frame, layout));
+    }
+    within &= pan_line("pan", host.pan()?);
+    let (p, q) = allocations(&mut host, 20)?;
+    println!("  a frame: panning {p}, still {q}");
     Ok(within)
 }

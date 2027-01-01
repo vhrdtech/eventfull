@@ -58,7 +58,7 @@ fn found(store: &Store, (run, track): (RunId, TrackId)) -> Result<Vec<DamagedChu
             let explain = |range| chain.explain_grid(track, range, 1).map(|e| e.stretches);
             Ok(damaged_series(end, |range| explain(range).unwrap_or_default()))
         }
-        TrackKindOwned::Bytes | TrackKindOwned::Unknown(_) => Ok(Vec::new()),
+        TrackKindOwned::Bytes | TrackKindOwned::Levels(_) | TrackKindOwned::Unknown(_) => Ok(Vec::new()),
     }
 }
 

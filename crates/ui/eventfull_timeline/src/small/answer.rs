@@ -10,6 +10,8 @@ use super::Chosen;
 pub struct SmallLaneAnswer {
     /// egui's answer for the whole lane.
     pub response: Response,
+    /// Part of the lane is drawn from summaries, the times of its items on another PC and not here yet (TL-378).
+    pub coarse: bool,
     /// What is under the pointer; none while it is elsewhere.
     pub pointer: Option<LanePoint>,
     /// The newest value it shows; none before the first.

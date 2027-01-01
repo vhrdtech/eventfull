@@ -21,6 +21,7 @@
 //! it. In [ReadMode::Salvage](crate::ReadMode::Salvage) a chunk whose block fails its check is salvaged and its
 //! items may be [suspect](EventItem::suspect).
 
+use std::any::Any;
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::ops::ControlFlow;
@@ -44,6 +45,7 @@ use crate::read::explain::ReadCounters;
 use crate::read::group_sums::ChunkSums;
 use crate::read::pyramid::level_shift;
 use crate::read::residency::{ResidencyRead, ResidencyVersion, column, column_all, column_spans};
+use crate::read::together::Together;
 use crate::read::{Damage, EventItem, ParsedChunk};
 use crate::verdicts::{Answer, Verdict, VerdictCell};
 
@@ -54,11 +56,20 @@ mod open;
 mod timed;
 
 pub use damaged::DamagedChunk;
-pub(crate) use dir::{Access, EventDir, Fetch, FetchPrefix, Located, Paged};
+pub(crate) use dir::{Access, AwayTimes, EventDir, Fetch, FetchPrefix, Located, Paged};
 use dir::{Gap, HeldChunk};
 use open::Open;
 pub(crate) use open::{Clustered, LoadStarts};
 use timed::Timed;
+
+/// A chunk whose times are on another PC and not here ([EventReads::lacking_times]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LackingTimes {
+    /// The chunk's items
+    pub items: Range<u64>,
+    /// Bytes a read of its times lacks, as far as is known before their head is read
+    pub bytes: u64,
+}
 
 /// The summary of a run of items: one node of the item tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -364,6 +375,8 @@ pub struct EventReads<'a> {
     checks: ChunkChecks,
     /// The track was pruned: its chunks' payloads are gone, its directory and leaf nodes read
     pruned: bool,
+    /// The chunks may be on another PC ([Self::with_away])
+    away: bool,
     /// Items after the sealed ones, sorted by start
     open: Open<'a>,
     /// Ordinal of the first open item; past the last chunk when there is none
@@ -463,6 +476,7 @@ impl<'a> EventReads<'a> {
             pieces: AtomicUsize::new(0),
             checks: ChunkChecks::default(),
             pruned: false,
+            away: false,
             open: Open::held(open),
             open_first,
             open_end,
@@ -593,6 +607,18 @@ impl<'a> EventReads<'a> {
     pub(crate) fn with_pruned(mut self, pruned: bool) -> Self {
         self.pruned = pruned;
         self
+    }
+
+    /// These reads of chunks that may be on another PC, `away`.
+    pub(crate) fn with_away(mut self, away: bool) -> Self {
+        self.away = away;
+        self
+    }
+
+    /// Whether the chunks may be on another PC, where a read of one costs its way there (CORE-247): a lane draws from the
+    /// item tree as far as that tells what it shows.
+    pub fn may_be_away(&self) -> bool {
+        self.away
     }
 
     /// Whether the track was pruned: its items are gone, its summaries read.
@@ -1270,6 +1296,62 @@ impl<'a> EventReads<'a> {
         let before = at.start < self.end_ordinal() && self.first_start_from(at.start)?.is_some_and(|s| s < past);
         let to = if before { at.end } else { at.start };
         Ok(from..to.max(from))
+    }
+
+    /// The lower bound of `t` as near as the item tree tells it: every item before the range starts before `t`, and
+    /// every one from its end on at or after it. Where the leaf block `t` falls in spans less than `leaf_window` ticks
+    /// that is the block, no chunk read; else [Self::lower_bound], twice.
+    pub fn bounds(&self, t: i64, leaf_window: u64) -> Result<Range<u64>, StoreError> {
+        let leaf = self.leaf_from(t)?;
+        if leaf.start < self.end_ordinal()
+            && let Some(n) = self.taken(leaf.clone())?
+            && narrow(&n.into(), leaf_window)
+        {
+            return Ok(if n.first_start >= t { leaf.start..leaf.start } else { leaf });
+        }
+        let o = self.lower_bound(t)?;
+        Ok(o..o)
+    }
+
+    /// The chunks of the items `ordinals` whose times are on another PC and not here: until they are, how those items lie
+    /// inside their leaf blocks is unknown ([Self::segments_by_leaf]).
+    pub fn lacking_times(&self, ordinals: Range<u64>) -> Result<Vec<LackingTimes>, StoreError> {
+        let mut out = Vec::new();
+        if self.away {
+            self.each_chunk_span(&ordinals, None, |c, _| {
+                let lacking = c.times_lacking(self.kept.as_deref());
+                out.extend(lacking.map(|bytes| LackingTimes { items: c.entry.first_item..c.entry.end_item(), bytes }));
+                Ok(())
+            })?;
+        }
+        Ok(out)
+    }
+
+    /// Whether the times of a chunk of the items `ordinals` are not here ([Self::lacking_times]).
+    pub(super) fn lacks_times(&self, ordinals: &Range<u64>) -> Result<bool, StoreError> {
+        let mut lacks = false;
+        if self.away {
+            self.each_chunk_span(ordinals, None, |c, _| {
+                lacks = lacks || c.times_lacking(self.kept.as_deref()).is_some();
+                Ok(())
+            })?;
+        }
+        Ok(lacks)
+    }
+
+    /// Bring the times of `chunks`, all at once and in the background: for the [ReadView](crate::ReadView) the thread
+    /// reads in, else for as long as the answer is held.
+    pub fn bring_times(&self, chunks: &[LackingTimes]) -> Result<Box<dyn Any + Send + Sync>, StoreError> {
+        let mut at = Vec::with_capacity(chunks.len());
+        for c in chunks {
+            at.extend(self.located_of(c.items.start)?);
+        }
+        Ok(Box::new(self.ask_times(&at)))
+    }
+
+    /// Ask another PC for the times of `chunks`, all at once: they are read next.
+    pub(super) fn ask_times(&self, chunks: &[Located<'_>]) -> Together {
+        self.dir.ask_times(chunks)
     }
 
     /// The latest end of the items `ordinals` as pieces taken for `cut` show it, with no chunk judged: stretches in a

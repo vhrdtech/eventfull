@@ -93,6 +93,7 @@ use crate::inspector::Inspector;
 use crate::lane::layout::{DecodersRef, LaneAsk, LaneBody};
 use crate::lane::reads::Edge;
 pub use crate::lane::reads::LaneError;
+use crate::lane::refine::REFINE_BYTES_PER_VIEW;
 use crate::lane::shade::Filtered;
 use applies::LaneKind;
 pub use comments::ThreadPart;
@@ -165,6 +166,9 @@ pub struct TimelineOptions {
     /// What a series lane may read per point of its length in one frame: summary nodes and bytes of raw samples
     /// (TL-172).
     pub series_budget: SeriesBudget,
+    /// Bytes one view may fetch from another PC to make its coarse blocks exact once it stands still (TL-378), 4 MiB
+    /// unless said otherwise; 0 for none. What it does not reach stays coarse ([Timeline::lane_coarse]).
+    pub refine_bytes: u64,
     /// What a test or a benchmark counts of the layout alone, its allocations for one.
     pub around_layout: Option<AroundLayout>,
     /// The timeline's own work leaves no marks (TL-382): for one that shows the trace those marks go into, which would
@@ -186,6 +190,7 @@ impl Default for TimelineOptions {
         Self {
             bin_build_cost: BIN_BUILD_COST_PER_LIST,
             series_budget: SeriesBudget::default(),
+            refine_bytes: REFINE_BYTES_PER_VIEW,
             around_layout: None,
             untraced: false,
         }
@@ -841,6 +846,18 @@ impl Timeline {
         self.shown.away.get(&track.into()).map(|a| &a.lacking)
     }
 
+    /// The blocks of `track`'s lane drawn coarse, in order: their items' times are on another PC and not here (TL-378).
+    /// Their items lie evenly there, which is no place to jump to or to read a time from. Such a lane is whole and
+    /// [settled](Self::settled): it is drawn from its summaries.
+    pub fn lane_coarse(&self, track: impl Into<LaneTrack>) -> &[eventfull_view::events::CoarseMark] {
+        self.shown.lanes.get(&track.into()).map_or(&[], crate::lane::refine::coarse_of)
+    }
+
+    /// Whether times that make coarse blocks exact are on their way, or are asked for once the view stands still.
+    pub fn refining(&self) -> bool {
+        self.list_layout.refining()
+    }
+
     /// The worst answer a read of the last list got from another PC (TL-378); None while all it asked for was here.
     pub fn missed(&self) -> Option<eventfull_store::Missed> {
         self.shown.missed
@@ -1452,6 +1469,7 @@ impl Timeline {
             kind: LaneKind::shown(t, &self.shown.lane_kinds, &self.pictures),
             packets: matches!(lanes.get(&t), Some(LaneBody::Packets(_))),
             no_icon: self.shown.words.get(&t).is_some_and(|w| w.no_icon),
+            read_only: self.store.is_read_only(),
             numbers: self.shown.words.get(&t).map(|w| (w.numbers, self.shown.tracks.track_of(t))),
             split: self.shown.tracks.split(t) == Some(true),
             colour: colours.get(&t).map(|h| h.colour),
@@ -1480,18 +1498,17 @@ impl Timeline {
         };
         let on_selection = |p| shape::over_selection((view, &tracks), (rect.min, &a, &axis), p);
         let body = heads::body_click(ui, (w.hover.as_ref(), &a), on_selection);
-        let (lane_action, lock, view_action) = self.heads.frame(
+        let picked = self.heads.frame(
             ui,
             (rect.min, &a, body),
             (theme, &self.shown.tracks, host, &moves),
             (&self.gears, &self.head_rows),
-            (&self.shown.words, &self.expected, &self.views),
+            ((&self.shown.words, &self.shown.offered), &self.expected, &self.views),
             layout,
         );
-        self.view_act(view_action, view);
-        if let Some(lock) = lock {
-            edit = self.write_sync_lock(lock).or(edit);
-        }
+        let lane_action = picked.action;
+        self.view_act(picked.view, view);
+        edit = self.edit_picked(picked.lock, picked.convention).or(edit);
         let mut organize = core::mem::take(&mut self.organize);
         if let Some(r) = &w.raised {
             organize.raised(ui, (rect.min, &a), &r.response, (&self.lanes, layout));
@@ -1677,6 +1694,17 @@ impl Timeline {
         }
         self.organize.escape(ui, view, layout);
         self.shape_keys(ui, view)
+    }
+
+    /// Writes what a lane's menu asked of its track: the sync lock, or what its numbers mean as an orientation (TL-389).
+    fn edit_picked(
+        &mut self,
+        lock: Option<heads::SyncLockAsked>,
+        convention: Option<(LaneTrack, lane_menu::ConventionAsked)>,
+    ) -> Option<EditEvent> {
+        let locked = lock.and_then(|lock| self.write_sync_lock(lock));
+        let kept = convention.map(|(track, asked)| EditEvent::of_convention(&self.store, track.track, asked));
+        kept.or(locked)
     }
 
     /// Sends the sync lock `lock` asked for in a lane's menu to the clip writer (TL-165, TL-192): the host lays the lane
@@ -2121,6 +2149,8 @@ impl Timeline {
         );
         r.inspected.clear();
         r.inspected.extend(self.inspector.opened().map(|(t, _)| t));
+        r.menus.clear();
+        r.menus.extend(self.heads.held().iter().filter_map(LaneId::track));
         for (_, s) in a.visible_slots() {
             let Some(host) = s.track() else { continue };
             let thick = match a.orientation {
@@ -2699,6 +2729,10 @@ impl LaneContent for Content<'_, '_> {
         let away = self.parts.iter().filter(|p| p.drawn).find_map(|p| self.list.away.get(&p.track));
         if let Some(away) = away {
             crate::away::paint(&clipped, (data, o), self.theme, &away.lacking);
+        }
+        for part in self.parts.iter().filter(|p| p.drawn) {
+            let coarse = self.list.lanes.get(&part.track).map_or(&[][..], crate::lane::refine::coarse_of);
+            crate::away::paint_coarse(&clipped, (data, o), self.theme, coarse);
         }
         status::paint_pending(painter, self.theme, (data, o), (axis, self.tiling.view), &status);
         if self.parts.len() > 1

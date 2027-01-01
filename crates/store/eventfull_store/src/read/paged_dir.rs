@@ -35,11 +35,13 @@ use std::ops::{Deref, Range};
 use std::sync::{Arc, OnceLock};
 
 use eventfull_core::TrackId;
-use ww_tape::{BlockKind, KeptFacts};
+use ww_tape::KeptFacts;
 
 use super::directory::{Entry, Failed, Tally};
+use super::together::Together;
 use super::{ChainReader, ChunkRef, Damage, Held};
 use crate::error::StoreError;
+use crate::kinds::is_chunk;
 use crate::sources::PieceSources;
 use crate::sync::Mutex;
 use crate::verdicts::{Answer, Cell, CellCounts, TrackVerdicts, Verdict, VerdictCell};
@@ -1267,7 +1269,7 @@ impl<P: PieceSources> ChainReader<P> {
             let pp = list.piece(piece)?;
             let page = pp.pages.get(n)?;
             // a page of entries a reader doesn't take lists none of them ([super::chunk_list::page_refs])
-            if !pp.takes(page.row.number?) || !matches!(page.key.kind, BlockKind::Events | BlockKind::Series) {
+            if !pp.takes(page.row.number?) || !is_chunk(page.key.kind) {
                 continue;
             }
             if bad.contains(&(track.0, piece, n)) || !k.push_row(&page.row) {
@@ -1282,10 +1284,23 @@ impl<P: PieceSources> ChainReader<P> {
         Facts::of_kept(&k, first.unwrap_or(0), ticks)
     }
 
+    /// Ask for those of `pages` of track `track` that are pages of its index.
+    fn ask_paged(&self, track: TrackId, pages: &[PageAt]) -> Together {
+        let list = self.paged.get(&track.0);
+        self.ask_pages(pages.iter().filter_map(|at| match *at {
+            PageAt::Paged { piece, k } => {
+                let pp = list?.piece(piece)?;
+                Some((pp, pp.pages.get(k)?))
+            }
+            PageAt::Held { .. } => None,
+        }))
+    }
+
     /// The chunks of `pages` of series track `track`, read for a directory's build, in any order: each page read once,
     /// past the page cache.
     fn pass_chunks(&self, track: TrackId, pages: &[PageAt]) -> Result<Vec<ChunkRef>, StoreError> {
         let mut chunks = Vec::new();
+        let _asked = self.ask_paged(track, pages);
         for at in pages {
             let PageAt::Paged { piece, k } = *at else {
                 chunks.extend(self.held_in(track, at));
@@ -1309,6 +1324,7 @@ impl<P: PieceSources> ChainReader<P> {
     pub(super) fn group_chunks(&self, track: TrackId, pages: &[PageAt]) -> Result<(Vec<ChunkRef>, Option<Damage>), StoreError> {
         let mut chunks = Vec::new();
         let mut bad = None;
+        let _asked = self.ask_paged(track, pages);
         for at in pages {
             let PageAt::Paged { piece, k } = *at else {
                 chunks.extend(self.held_in(track, at));
@@ -1485,7 +1501,7 @@ mod tests {
         ww_tape::index::IndexEntry {
             offset: c.offset,
             len: c.len,
-            kind: BlockKind::Series,
+            kind: ww_tape::BlockKind::Series,
             level: 0,
             tree: 0,
             track_id: ww_tape::TrackId::new(7),

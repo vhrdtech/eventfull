@@ -795,6 +795,8 @@ pub(crate) struct Readers<'r> {
     snapshot: Option<StoreSnapshot>,
     /// What the store says of each track for its light, taken on first use (TL-243).
     lights: BTreeMap<LaneTrack, StoreFacts>,
+    /// What tracks say of orientations (TL-389).
+    pub(super) orientations: super::orientation::Kept,
 }
 
 /// A state track's layers with what cuts its states.
@@ -840,6 +842,7 @@ impl<'r> Readers<'r> {
             chosen_from: None,
             snapshot: None,
             lights: BTreeMap::new(),
+            orientations: super::orientation::Kept::default(),
         }
     }
 
@@ -1666,13 +1669,12 @@ impl<'r> Readers<'r> {
         Ok(())
     }
 
-    /// Reads `facts`' series track as input `k` of the icon lane `lane` at each icon's tick, the cursor's at `cursor`,
-    /// held to `end` (TL-162).
+    /// Reads `facts`' series track as input `k` of the icon lane `lane` at each icon's tick, as `at` says (TL-162).
     pub(crate) fn icon_input(
         &mut self,
         store: &Store,
         facts: &TrackFacts,
-        (k, at): (usize, (Option<Tick>, Option<Tick>)),
+        (k, at): (usize, super::layout::InputAt<'_>),
         lane: &mut IconLane,
     ) -> Result<(), LaneError> {
         self.series_of(store, facts)?;

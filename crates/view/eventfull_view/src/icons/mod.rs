@@ -28,6 +28,8 @@
 //! each icon reads every input's held value at its own tick, each up to that track's live edge
 //! ([IconValue::inputs]).
 //!
+//! A track whose convention says an orientation draws it as a turned model instead ([OrientationIcon], TL-389).
+//!
 //! ```
 //! use std::sync::Arc;
 //! use eventfull_view::decode::Decoders;
@@ -54,14 +56,17 @@
 //! assert_eq!(decoders.icon_renderer(&track).name(), "mode letter");
 //! ```
 
+mod axes;
 mod defaults;
 mod lane;
+mod orientation;
 mod paint;
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
+use eventfull_core::TrackId;
 use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
 use ww_tape::{Element, ItemsOwned, TrackDefOwned, TrackKindOwned};
@@ -69,10 +74,13 @@ use ww_tape::{Element, ItemsOwned, TrackDefOwned, TrackKindOwned};
 use crate::decode::ItemType;
 use crate::series::{LaneUnit, Wrap, radians_per};
 
+pub use axes::paint_axes;
 pub use defaults::{AngleIcon, DefaultIcon, FlagIcon, GaugeIcon, PointIcon, StateIcon};
 pub use lane::{
-    ICON_GAP_PX, ICON_MAX_PX, ICON_MIN_PX, ICON_ROOM_MAX_PX, ICONS_MAX, Icon, IconInputs, IconLane, IconLaneInput, IconStates, step_ticks,
+    FieldNumbers, ICON_GAP_PX, ICON_MAX_PX, ICON_MIN_PX, ICON_ROOM_MAX_PX, ICONS_MAX, Icon, IconInputs, IconLane, IconLaneInput,
+    IconStates, step_ticks,
 };
+pub use orientation::{FieldReads, OrientationIcon, OrientationPart, orientation_parts};
 pub use paint::{IconPainter, IconPoint, IconRecorder, IconRect, IconShape, IconStroke, IconStyle, Rgba};
 
 /// How a lane draws its track, saved per lane ([LaneDef::form](crate::LaneDef::form)).
@@ -128,6 +136,8 @@ pub enum IconSource {
 /// What a renderer knows of the track whose icons it draws.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct IconTrack {
+    /// The track, where the host knows it.
+    pub id: Option<TrackId>,
     /// The track's label, `physics.heading`.
     pub label: String,
     /// What its values are read from.
@@ -190,6 +200,7 @@ impl IconTrack {
             _ => None,
         };
         Self {
+            id: Some(eventfull_store::describe::track_def_id(def)),
             label: def.label.clone(),
             source: source.unwrap_or_default(),
             item,
@@ -197,9 +208,10 @@ impl IconTrack {
         }
     }
 
-    /// Whether `key` names it: by its label, or by its items' type.
+    /// Whether `key` names it: by itself, by its label, or by its items' type.
     pub fn is(&self, key: &IconKey) -> bool {
         match key {
+            IconKey::Track(id) => self.id == Some(*id),
             IconKey::Label(l) => *l == self.label,
             IconKey::Type(t) => self.item.as_ref() == Some(t),
         }
@@ -260,8 +272,12 @@ pub struct IconValue<'a> {
     pub tick: Tick,
     /// The tick of the sample or state it holds, at or before [Self::tick].
     pub held: Tick,
-    /// A series' values, by channel, in the unit; empty for a state or an event.
+    /// A series' values, by channel, in the unit. For a state or an event the numbers of the fields its renderer reads
+    /// ([IconRenderer::fields]), not a number where the item holds none.
     pub values: &'a [f64],
+    /// The series' next sample and how far the tick is towards it, 0 to 1: at the cursor alone, between two samples of a
+    /// lane that draws the way between them ([IconLaneInput::smooth]).
+    pub next: Option<(&'a [f64], f64)>,
     /// A state's or an event's shortest label, from its decoder; none for a series.
     pub label: Option<&'a str>,
     /// A state's or an event's colour category, from its decoder or its bytes; none for a series.
@@ -285,6 +301,19 @@ pub trait IconRenderer: Send + Sync {
         &[]
     }
 
+    /// The fields it reads of an events track's items, by path (`imu.q.w`): of input `input`, or of the lane's own track. The
+    /// lane gives their numbers as [IconValue::values]. None by default.
+    fn fields(&self, input: Option<usize>) -> &[String] {
+        let _ = input;
+        &[]
+    }
+
+    /// What a person is told of `value` beside its icon, where something is wrong with it: "length 0.71, not a rotation".
+    fn note(&self, track: &IconTrack, value: &IconValue<'_>) -> Option<String> {
+        let _ = (track, value);
+        None
+    }
+
     /// Draws `value` of `track` into `rect` through `painter`, in `style`'s colours: the lane's colour, the value's
     /// and the theme's.
     fn paint(&self, track: &IconTrack, value: &IconValue<'_>, place: (IconRect, &IconStyle), painter: &mut dyn IconPainter);
@@ -293,6 +322,8 @@ pub trait IconRenderer: Send + Sync {
 /// What a renderer is registered for.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum IconKey {
+    /// This very track; it wins over a label.
+    Track(TrackId),
     /// The track labelled so, `physics.heading`; a label wins over a type.
     Label(String),
     /// Tracks whose items, or a series' values, are of this type.
@@ -302,6 +333,7 @@ pub enum IconKey {
 /// The renderers an app registered, by track label and by type ([IconKey]), and the defaults.
 #[derive(Clone)]
 pub struct IconRenderers {
+    by_track: BTreeMap<TrackId, Arc<dyn IconRenderer>>,
     by_label: BTreeMap<String, Arc<dyn IconRenderer>>,
     by_type: BTreeMap<ItemType, Arc<dyn IconRenderer>>,
     /// The default of each [DefaultIcon], in its order.
@@ -311,6 +343,7 @@ pub struct IconRenderers {
 impl Default for IconRenderers {
     fn default() -> Self {
         Self {
+            by_track: BTreeMap::new(),
             by_label: BTreeMap::new(),
             by_type: BTreeMap::new(),
             defaults: DefaultIcon::ALL.map(DefaultIcon::renderer),
@@ -321,6 +354,7 @@ impl Default for IconRenderers {
 impl fmt::Debug for IconRenderers {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("IconRenderers")
+            .field("tracks", &self.by_track.iter().map(|(k, r)| (k, r.name())).collect::<Vec<_>>())
             .field("labels", &self.by_label.iter().map(|(k, r)| (k, r.name())).collect::<Vec<_>>())
             .field("types", &self.by_type.iter().map(|(k, r)| (k, r.name())).collect::<Vec<_>>())
             .finish_non_exhaustive()
@@ -331,15 +365,17 @@ impl IconRenderers {
     /// Draws the icons of the tracks `key` names by `renderer`, in place of any renderer it had.
     pub fn register(&mut self, key: IconKey, renderer: Arc<dyn IconRenderer>) {
         match key {
+            IconKey::Track(id) => self.by_track.insert(id, renderer),
             IconKey::Label(label) => self.by_label.insert(label, renderer),
             IconKey::Type(ty) => self.by_type.insert(ty, renderer),
         };
     }
 
-    /// The renderer registered for `track`: for its label, else for its type.
-    fn registered(&self, track: &IconTrack) -> Option<&Arc<dyn IconRenderer>> {
+    /// The renderer registered for `track`: for itself, else for its label, else for its type.
+    pub(crate) fn registered(&self, track: &IconTrack) -> Option<&Arc<dyn IconRenderer>> {
         let typed = || track.item.as_ref().and_then(|t| self.by_type.get(t));
-        self.by_label.get(track.label.as_str()).or_else(typed)
+        let own = track.id.and_then(|id| self.by_track.get(&id));
+        own.or_else(|| self.by_label.get(track.label.as_str())).or_else(typed)
     }
 
     /// Whether an icon says something of `track`'s values: a renderer is registered for it, or its default reads what

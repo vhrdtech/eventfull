@@ -70,6 +70,7 @@ fn series_lane(track: &SeriesTrack, axis: &TimeAxis, (cursor, end): (Option<i64>
         across_px: ACROSS_PX,
         cursor: cursor.map(Tick),
         end: end.map(Tick),
+        smooth: false,
         track: &IconTrack::states("count"),
     };
     let mut lane = IconLane::default();
@@ -210,10 +211,16 @@ fn a_state_icon_shows_the_state_at_its_tick() {
         across_px: 24.0,
         cursor: None,
         end: Some(Tick(6 * S)),
+        smooth: false,
         track: &IconTrack::states("mode"),
     };
     let mut lane = IconLane::default();
-    let states = IconStates { look: &look, category: &|_| None, unknown: &[] };
+    let states = IconStates {
+        look: &look,
+        category: &|_| None,
+        numbers: &|_, _, _| {},
+        unknown: &[],
+    };
     lane.layout_states(EventLayers::One(&reads), &input, states).expect("an icon lane of states");
     assert_eq!(lane.step, S / 2);
     let shown: Vec<(i64, Option<&str>)> = lane.icons.iter().map(|i| (i.tick.0, lane.value(i).and_then(|v| v.label))).collect();
@@ -331,6 +338,7 @@ fn the_angle_icon_reads_its_unit() {
         ink: Rgba::rgb(0, 0, 0),
         faint: Rgba::rgb(128, 128, 128),
         background: Rgba::rgb(255, 255, 255),
+        axes: [Rgba::rgb(200, 0, 0), Rgba::rgb(0, 160, 0), Rgba::rgb(0, 0, 200)],
         line_px: 2.0,
         hairline_px: 1.0,
         at_cursor: false,
@@ -345,6 +353,7 @@ fn the_angle_icon_reads_its_unit() {
             tick: Tick(0),
             held: Tick(0),
             values: &values,
+            next: None,
             label: None,
             category: None,
             payload: &[],
@@ -481,6 +490,7 @@ fn a_renderer_reads_its_other_tracks_at_each_icons_tick() {
         across_px: ACROSS_PX,
         cursor: Some(Tick(cursor)),
         end: None,
+        smooth: false,
         track: &track,
     };
     let mut lane = IconLane::default();
@@ -489,7 +499,7 @@ fn a_renderer_reads_its_other_tracks_at_each_icons_tick() {
     let edge = 5 * S;
     let mut held = htrack.clone();
     held.hold_to(Some(edge));
-    lane.read_input_series(0, (heading.chain(), &held), (Some(Tick(cursor)), Some(Tick(edge))))
+    lane.read_input_series(0, (heading.chain(), &held), (Some(Tick(cursor)), Some(Tick(edge)), None))
         .expect("the heading");
     assert_eq!(lane.track.inputs.first().map(IconTrack::channels), Some(1));
     let heading_at = |t: i64| {
@@ -524,6 +534,7 @@ fn a_renderer_reads_its_other_tracks_at_each_icons_tick() {
             ink: Rgba::rgb(0, 0, 0),
             faint: Rgba::rgb(128, 128, 128),
             background: Rgba::rgb(255, 255, 255),
+            axes: [Rgba::rgb(200, 0, 0), Rgba::rgb(0, 160, 0), Rgba::rgb(0, 0, 200)],
             line_px: 2.0,
             hairline_px: 1.0,
             at_cursor: false,
@@ -562,6 +573,7 @@ fn a_poses_box_spans_its_x_and_y_only() {
             across_px: ACROSS_PX,
             cursor: None,
             end: None,
+            smooth: false,
             track,
         };
         let mut lane = IconLane::default();
@@ -597,12 +609,18 @@ fn a_state_icon_in_a_gap_between_runs_shows_nothing() {
         across_px: 24.0,
         cursor: Some(Tick(5 * S / 2)),
         end: Some(Tick(2 * S)),
+        smooth: false,
         track: &IconTrack::states("mode"),
     };
     // a gap of the track's own inside run 2's last state
     let unknown = [TickSpan::new(Tick(17 * S / 4), Tick(19 * S / 4)).expect("ordered")];
     let mut lane = IconLane::default();
-    let states = IconStates { look: &look, category: &|_| None, unknown: &unknown };
+    let states = IconStates {
+        look: &look,
+        category: &|_| None,
+        numbers: &|_, _, _| {},
+        unknown: &unknown,
+    };
     lane.layout_states(layers, &input, states).expect("an icon lane of states");
     let expected = |t: i64| match t {
         t if (0..S).contains(&t) => Some("a"),

@@ -1133,6 +1133,35 @@ impl VerdictCell for Cell {
     }
 }
 
+/// The verdict of one read of a chunk no cell is kept for: a quiet one of a bank of digital signals, whose first item is
+/// that of the chunk after it.
+pub(crate) struct Alone {
+    marks: Marks,
+    verdict: AtomicU8,
+}
+
+impl Alone {
+    /// The verdict of a chunk not read yet, of a pruned track when `is_pruned`.
+    pub(crate) fn new(marks: Marks, is_pruned: bool) -> Self {
+        let first = if is_pruned { Verdict::Pruned } else { Verdict::Unverified };
+        Self { marks, verdict: AtomicU8::new(first as u8) }
+    }
+}
+
+impl VerdictCell for Alone {
+    fn marks(&self) -> Marks {
+        self.marks
+    }
+
+    fn get(&self) -> Verdict {
+        Verdict::from_u8(self.verdict.load(Ordering::Acquire))
+    }
+
+    fn advance(&self, v: Verdict) {
+        self.verdict.fetch_max(v as u8, Ordering::AcqRel);
+    }
+}
+
 /// How the cells `range` of a track's verdicts stand, judged a segment at a time where a segment is inside whole and
 /// cell by cell at the edges: `f` gets each stretch of cells, with its segment and whether it is a whole segment.
 /// `segments` start at segment `front`.

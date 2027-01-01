@@ -1,17 +1,25 @@
 //! The icon lanes page (TL-162): each default renderer over a track of its kind, a heading as a needle, a pose and a
-//! point in a box, flags as dots, a drive mode as its colour and a current as a gauge, the cursor's icon highlighted.
+//! point in a box, flags as dots, a drive mode as its colour and a current as a gauge, the cursor's
+//! icon highlighted. A second page draws a body's orientation (TL-389) from every form a track holds one in.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use egui::{Ui, UiBuilder};
+use eventfull_core::TrackId;
+use eventfull_datagen::attitude as item;
+use eventfull_orientation::{About, Axis, FormOwned, OrientationOwned, SourceOwned};
+use eventfull_samples::attitude;
 use eventfull_samples::series::{FLAGS_NAMES, FLAGS_SPAN, SeriesRun, autorange_run, flags_run, floats_run, heading_run};
 use eventfull_samples::{Item, StoredEvents, ns_clock};
-use eventfull_time::{AxisAnchor, FloatSecs, Tick};
+use eventfull_time::{AxisAnchor, Clock, FloatSecs, Tick};
 use eventfull_timeline::surface::Layer;
 use eventfull_view::colour::{LaneColour, LaneHue};
 use eventfull_view::decode::Decoders;
 use eventfull_view::events::EventLayers;
-use eventfull_view::icons::{IconKey, IconLane, IconLaneInput, IconStates, IconTrack, PointIcon};
+use eventfull_view::icons::{
+    FieldReads, IconKey, IconLane, IconLaneInput, IconRenderer as _, IconStates, IconTrack, OrientationIcon, PointIcon,
+};
 use eventfull_view::ruler::RulerStyle;
 use eventfull_view::series::{SeriesTrack, Wrap};
 use eventfull_view::{Texts, ViewState, Window};
@@ -43,7 +51,30 @@ inventory::submit! {
                        without one the track's kind picks a default. A renderer may read other tracks too: the \
                        pose of two tracks reads its heading at each icon's tick.",
         },
-        make: || Box::new(IconsPage::new()),
+        make: || Box::new(IconsPage::new(&PANELS)),
+    }
+}
+
+inventory::submit! {
+    PageEntry {
+        name: "A tumbling body",
+        group: "Elements",
+        element: "Series lane",
+        order: 309,
+        story: Story {
+            problem: "How a thing stands is written as four numbers, three angles or nine, in many conventions, and none \
+                      of them can be read as lines. A person wants to see which way it points, and to trust that every \
+                      track of it is read the same way.",
+            setup: "One body rolls once and pitches twice in 10 s, written as a series of x, y, z and w, as items of a \
+                    struct every 500 ms, and as three series of angles. A last series grows to a wrong length after 5 s. \
+                    The cursor sits at 6.2 s.",
+            try_it: "Compare the lanes at one time: all stand alike. Drag a lane to pan and zoom with Ctrl+wheel: each \
+                     icon keeps its tick.",
+            solution: "The track's convention says what its numbers mean, and every form becomes one turn. A painter \
+                       without a 3D model draws three axes: the nose is an arrow with a tail, the left side ends in a \
+                       ring, the top in a crossbar. Numbers of a wrong length are drawn with a mark beside them.",
+        },
+        make: || Box::new(IconsPage::new(&TURNS)),
     }
 }
 
@@ -105,6 +136,17 @@ struct Runs {
     flags: Series,
     current: Series,
     modes: StoredEvents,
+    turns: Turns,
+}
+
+/// A tumbling body in every form.
+struct Turns {
+    quaternion: Series,
+    items: StoredEvents,
+    fields: FieldReads,
+    angles: [Series; 3],
+    /// The quaternion, a tenth too long after half its time.
+    long: Series,
 }
 
 fn runs() -> &'static Result<Runs, String> {
@@ -133,10 +175,46 @@ fn runs() -> &'static Result<Runs, String> {
             point: open(point)?,
             flags: open(flags_run().map_err(|e| e.to_string())?)?,
             current: open(autorange_run(7).map_err(|e| e.to_string())?)?,
+            turns: turns(&clock)?,
             modes: StoredEvents::new(clock, "drive.mode", items).map_err(|e| e.to_string())?,
         })
     })
 }
+
+/// The orientation of the struct's items: by the names of its fields.
+fn of_items() -> OrientationOwned {
+    let [w, x, y, z] = ["q.w", "q.x", "q.y", "q.z"].map(SourceOwned::field);
+    OrientationOwned::of(FormOwned::Quaternion { w, x, y, z })
+}
+
+fn turns(clock: &Clock) -> Result<Turns, String> {
+    let open = |label: &str, channels: usize, values: &[f32]| {
+        let run = floats_run(clock.clone(), label, channels, attitude::RATE_HZ, values).map_err(|e| e.to_string())?;
+        let track = SeriesTrack::open(run.chain(), run.track()).map_err(|e| e.to_string())?;
+        Ok::<_, String>((run, track))
+    };
+    let values = attitude::quaternions();
+    let half = values.len() / 2;
+    let long: Vec<f32> = values.iter().enumerate().map(|(i, v)| if i < half { *v } else { v * 1.1 }).collect();
+    let [roll, pitch, yaw] = attitude::ANGLE_LABELS;
+    let bundles = BTreeMap::from([(item::HASH.to_vec(), Arc::<[u8]>::from(item::bundle()))]);
+    let icon = OrientationIcon::new(of_items(), TrackId(0), |_| None);
+    let items = attitude::items().map_err(|e| e.to_string())?;
+    Ok(Turns {
+        quaternion: open(attitude::QUATERNION_LABEL, 4, &values)?,
+        fields: FieldReads::new(&attitude::items_def(1), &bundles, icon.fields(None), &|_| None),
+        items: StoredEvents::new(clock.clone(), attitude::ITEMS_LABEL, items).map_err(|e| e.to_string())?,
+        angles: [
+            open(roll, 1, &attitude::angles(0))?,
+            open(pitch, 1, &attitude::angles(1))?,
+            open(yaw, 1, &attitude::angles(2))?,
+        ],
+        long: open(LONG_LABEL, 4, &long)?,
+    })
+}
+
+/// The label of [Turns::long].
+const LONG_LABEL: &str = "imu.long";
 
 /// Which track a panel draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,6 +227,11 @@ enum Data {
     Flags,
     Mode,
     Current,
+    /// A body's orientation as a series of four numbers, as items, as three tracks, and of a wrong length.
+    Quaternion,
+    Items,
+    Angles,
+    Long,
 }
 
 impl Data {
@@ -185,15 +268,22 @@ impl Data {
             },
             Self::Mode => IconTrack::states("drive.mode"),
             Self::Current => IconTrack { unit: "A".into(), ..IconTrack::series("supply.current", f, 1) },
+            Self::Quaternion => IconTrack::series(attitude::QUATERNION_LABEL, f, 4),
+            Self::Long => IconTrack::series(LONG_LABEL, f, 4),
+            Self::Items => IconTrack::events(attitude::ITEMS_LABEL),
+            Self::Angles => {
+                let [roll, pitch, yaw] = attitude::ANGLE_LABELS.map(|label| IconTrack::series(label, f, 1));
+                IconTrack { inputs: vec![pitch, yaw], ..roll }
+            }
         }
     }
 
     /// Its lane's palette entry (TL-161): blue for motion, purple for states, green for sensors.
     const fn hue(self) -> u8 {
         match self {
-            Self::Heading | Self::Pose | Self::TwoTracks | Self::Point => 0,
             Self::Flags | Self::Mode => 3,
             Self::Current => 2,
+            Self::Heading | Self::Pose | Self::TwoTracks | Self::Point | Self::Quaternion | Self::Items | Self::Angles | Self::Long => 0,
         }
     }
 }
@@ -207,6 +297,14 @@ const PANELS: [(&str, Data, f64); 7] = [
     ("Flags as dots: slipping, wall contact, in goal", Data::Flags, FLAGS_SPAN.get()),
     ("A drive mode as its colour and its name", Data::Mode, 20.0),
     ("A supply current as a gauge over its range", Data::Current, 20.0),
+];
+
+/// The panels of the body's orientation.
+const TURNS: [(&str, Data, f64); 4] = [
+    ("A series of x, y, z and w", Data::Quaternion, 10.0),
+    ("Items of a struct, by the names of its fields", Data::Items, 10.0),
+    ("Three series: roll, pitch and yaw", Data::Angles, 10.0),
+    ("A series whose length is wrong after 5 s", Data::Long, 10.0),
 ];
 
 /// One panel: its caption and view, and what it laid out last.
@@ -227,7 +325,9 @@ impl Panel {
                 #[expect(clippy::cast_precision_loss, reason = "a step in nanoseconds, written")]
                 let ms = l.step as f64 / 1e6;
                 let name = l.renderer.as_ref().map_or("none", |r| r.name());
-                format!("{} icons every {ms} ms · {name}", l.icons.len())
+                // the icons of items stand at the items, at no step
+                let every = if l.step > 0 { format!(" every {ms} ms") } else { String::new() };
+                format!("{} icons{every} · {name}", l.icons.len())
             }
         }
     }
@@ -241,11 +341,11 @@ struct IconsPage {
 }
 
 impl IconsPage {
-    fn new() -> Self {
+    fn new(panels: &[(&'static str, Data, f64)]) -> Self {
         let panels = match (ns_clock(), runs()) {
-            (Ok(clock), Ok(_)) => PANELS
-                .into_iter()
-                .filter_map(|(caption, data, span_s)| {
+            (Ok(clock), Ok(_)) => panels
+                .iter()
+                .filter_map(|&(caption, data, span_s)| {
                     let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(-0.4), FloatSecs::of(span_s + 0.8)).ok()?;
                     let mut view = ViewState::new(clock.clone(), w).ok()?;
                     view.set_cursor(Some(CURSOR));
@@ -295,6 +395,7 @@ impl IconsPage {
                     across_px,
                     cursor: panel.view.cursor(),
                     end: (panel.data == Data::Mode).then_some(MODES_END),
+                    smooth: false,
                     track: &track,
                 };
                 let mut lane = panel.lane.take().and_then(Result::ok).unwrap_or_default();
@@ -320,11 +421,33 @@ impl IconsPage {
     }
 }
 
-/// The page's decoders: the pose of two tracks registered for the position, reading the heading by its label.
+/// The pages' decoders: the pose of two tracks registered for the position, reading the heading by its label, and the body's
+/// orientation for each of its tracks.
 fn decoders() -> Decoders {
     let mut d = Decoders::default();
     let pose = PointIcon::pose_of(IconKey::Label("physics.heading".to_owned()));
     d.register_icons(IconKey::Label("physics.position".to_owned()), Arc::new(pose));
+    let quaternion = |[w, x, y, z]: [SourceOwned; 4]| OrientationOwned::of(FormOwned::Quaternion { w, x, y, z });
+    let last = || quaternion([3, 0, 1, 2].map(SourceOwned::channel));
+    let angle = |track: TrackId| SourceOwned::channel(0).of(track);
+    let angles = OrientationOwned::of(FormOwned::Angles {
+        first: Axis::X,
+        second: Axis::Y,
+        third: Axis::Z,
+        about: About::Fixed,
+        unit: None,
+        values: vec![SourceOwned::channel(0), angle(TrackId(1)), angle(TrackId(2))],
+    });
+    let [roll, ..] = attitude::ANGLE_LABELS;
+    for (label, of) in [
+        (attitude::QUATERNION_LABEL, last()),
+        (LONG_LABEL, last()),
+        (attitude::ITEMS_LABEL, of_items()),
+        (roll, angles),
+    ] {
+        let icon = OrientationIcon::new(of, TrackId(0), |_| None);
+        d.register_icons(IconKey::Label(label.to_owned()), Arc::new(icon));
+    }
     d
 }
 
@@ -337,19 +460,45 @@ fn lay_out(lane: &mut IconLane, runs: &Runs, data: Data, input: &IconLaneInput<'
         Data::TwoTracks => {
             series(&runs.position, lane)?;
             let (run, track) = &runs.pose_heading;
-            lane.read_input_series(0, (run.chain(), track), (input.cursor, input.end))
+            lane.read_input_series(0, (run.chain(), track), (input.cursor, input.end, None))
                 .map_err(|e| e.to_string())
         }
         Data::Point => series(&runs.point, lane),
         Data::Flags => series(&runs.flags, lane),
         Data::Current => series(&runs.current, lane),
+        Data::Quaternion => series(&runs.turns.quaternion, lane),
+        Data::Long => series(&runs.turns.long, lane),
+        Data::Angles => {
+            let [roll, others @ ..] = &runs.turns.angles;
+            series(roll, lane)?;
+            for (k, (run, track)) in others.iter().enumerate() {
+                lane.read_input_series(k, (run.chain(), track), (input.cursor, input.end, None))
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        }
+        Data::Items => {
+            let reads = runs.turns.items.reads().map_err(|e| e.to_string())?;
+            let states = IconStates {
+                look: &|_, _, out: &mut Texts| out.list_str(""),
+                category: &|_| None,
+                numbers: &|_, payload, out| runs.turns.fields.read(payload, out),
+                unknown: &[],
+            };
+            lane.layout_events(EventLayers::One(&reads), input, states).map_err(|e| e.to_string())
+        }
         Data::Mode => {
             let reads = runs.modes.reads().map_err(|e| e.to_string())?;
             let look = |o: u64, _: u32, out: &mut Texts| {
                 // a mode that does not read gets no label
                 reads.with_payload(o, |p| out.list_str(&String::from_utf8_lossy(p))).ok();
             };
-            let states = IconStates { look: &look, category: &|_| None, unknown: &[] };
+            let states = IconStates {
+                look: &look,
+                category: &|_| None,
+                numbers: &|_, _, _| {},
+                unknown: &[],
+            };
             lane.layout_states(EventLayers::One(&reads), input, states).map_err(|e| e.to_string())
         }
     }

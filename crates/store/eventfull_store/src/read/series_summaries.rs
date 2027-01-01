@@ -426,10 +426,14 @@ impl Placed for Pick {
 }
 
 /// Keep one summary block of each first item: the one covering the most samples, so a block a resumed piece wrote
-/// in full wins over the partial one written before the resume.
+/// in full wins over the partial one written before the resume. One of quiet chunks of a bank holds no item: it is told
+/// apart by its start ([ChunkRef::is_same]).
 pub(super) fn keep_fullest(list: &mut Vec<ChunkRef>) {
     list.sort_by_key(|c| (c.first_item, Reverse(c.count)));
-    list.dedup_by_key(|c| c.first_item);
+    list.dedup_by(|later, kept| later.is_same(kept));
+    if list.iter().any(|c| c.count == 0) {
+        list.sort_by_key(|c| (c.first_item, c.first_tick));
+    }
 }
 
 impl<P: PieceSources> ChainReader<P> {
@@ -730,6 +734,7 @@ impl<P: PieceSources> ChainReader<P> {
                 }
             }
         }
+        let _asked = self.ask_blocks(&runs);
         let mut out = Prefetch::default();
         for run in runs.into_iter().filter(|run| run.len > 0) {
             let mut buf = Vec::new();
@@ -791,7 +796,7 @@ impl<P: PieceSources> ChainReader<P> {
                     groups: Default::default(),
                 }));
             }
-            Layout::Events(_) => return Err(bad),
+            Layout::Events(_) | Layout::Levels { .. } => return Err(bad),
         };
         // column by column: each statistic's column found once, its values read in a run
         let ch = usize::from(channels);
@@ -867,6 +872,7 @@ impl<P: PieceSources> ChainReader<P> {
             };
             let mut found = Vec::new();
             picks(refs, &gaps, &mut picked);
+            let _asked = self.ask_blocks(picked.iter().filter_map(|i| refs.get(*i)));
             for r in picked.iter().filter_map(|i| refs.get(*i)) {
                 let Err(d) = self.take_nodes(r, l, shift(l), &gaps, &mut buf, &node, &mut found)? else {
                     read.blocks += 1;

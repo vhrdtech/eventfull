@@ -110,6 +110,7 @@ impl RunReader {
             unopened: Default::default(),
             beside: self.beside.clone(),
             numbers: self.numbers.clone(),
+            banks: self.banks.further(),
         };
         further.open_streams(files, which, self.unopened.iter().map(|track| ChainRef::Stream(*track)))?;
         Ok(Some(further))

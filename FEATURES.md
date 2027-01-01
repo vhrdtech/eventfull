@@ -797,6 +797,15 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/store.rs`, `follow.rs` (refresh).
   - Tested: `store::tests::a_followed_state_shows_only_runs_the_store_holds`;
     `compact::a_follower_in_another_process_follows_a_compact` (CORE-144).
+- ✅ **CORE-281 replaced-while-read**
+  - A project file or stream file replaced while a follower or a `Measure` reads it (a compact) is read anew from the new
+    file, in the same call at most `ANEW_MAX` times. A refresh always ends: an error that comes again without the walk
+    having moved ends it.
+  - No block is taken before its path is seen to name still the file that the follow began with.
+  - After a read that failed (a drive pulled out for a moment) the next refresh reads anew: ww_tape_fs drops a block held
+    back that it can't read again. Bytes that may still come (`WouldBlock`, `TimedOut`, `NotConnected`) are read on.
+  - Where: `eventfull_store/src/walk.rs` (`ChainWalk`), `follow.rs`, `measure.rs`, `store.rs` (`let_replaced_go`).
+  - Tested: `tests/it/swapped.rs` (the file replaced at every ask of a read, every ask failing once), `walk.rs`.
 - ✅ **CORE-146 refresh-growth**
   - What a store open to read keeps stays flat as a writer appends runs; the process keeps only the newest file index.
   - Where: `eventfull_store/src/read/project_index/`, `follow.rs`.
@@ -1572,14 +1581,20 @@ checked against the code on 3 Dec 2026.
   - A file replaced at the other PC has another `FileId`, one that grows keeps its own.
   - `StoreFiles::arrivals` changes when bytes came; `StoreFiles::link_error` says why the other PC is not reached.
   - A crate of its own: the seam (CORE-246) needs nothing more, and `eventfull_store` takes no new dependency.
-  - Where: `eventfull_remote_store`; `eventfull_store/src/files/away.rs`, `view.rs`, `wait.rs`, `grown.rs`; `eventfull_packets/src/read.rs`.
+  - Where: `eventfull_remote_store`; `eventfull_store/src/read/together.rs`, `files/away.rs`, `view.rs`, `wait.rs`, `grown.rs`; `eventfull_packets/src/read.rs`.
   - Tested: `eventfull_remote_store/tests/it/`, `eventfull_packets/tests/it/remote.rs`, over another PC in memory.
-  - Open: a read at once of a series or an index page asks for the blocks it lacks one after another, a round trip each.
+  - The reader names the places of the index, summaries and chunk heads it needs in one request (`StoreFile::bring_exact`),
+    and fetches those bytes alone. A copy or a player that reads on in order keeps the blocks of 256 KiB.
+  - A read inside `ReadView::read` notes every place it lacks and asks for all of them together when it ends.
+  - A link that takes one range a request gets near places joined: no more round trips than with blocks.
+  - `StoreFile::is_here` says whether bytes are here and asks for nothing.
+  - Open: the checkpoints of a run still written each name the one before alone, so an opening walks them one by one:
+    about 100 round trips for 1 GiB. Fewer need a checkpoint that names several older ones, an addition to the format.
   - Open: the follower of a reopened run waits for its earlier blocks on its own thread, up to the files' wait.
   - The blocks after a read are asked for only when it goes on where the last one ended: an opening reads the head of a file
     without the 8 MiB behind it. Inside `ReadView::read` a missing byte is `StoreError::Link` while the link is down.
   - An attachment's part that is away is not called damaged, and the same `BlobReader` gives it once it came.
-  - Open: how many bytes an opening fetches was not measured; its test allows 12 blocks of 256 KiB for one closed run.
+  - Measured by the bench `remote-look`: bytes, requests and round trips of each step of a look at 1 GiB, eight tracks.
 - ✅ **CORE-248 open-from-a-few-blocks**
   - A project in one file opens from its newest piece where that carries the whole state with every run closed: the
     entries, live logs and definitions of the pieces before are not read. Of those, an opening reads the index alone.
@@ -2015,6 +2030,31 @@ checked against the code on 3 Dec 2026.
 - 📋 **CORE-276 signal-summaries**
   - `columns`, `next_change` and `prev_change` of a series of bits answered from its stored bit summaries (CORE-274), so a
     picture of a whole recording reads nodes instead of every sample.
+- 🚧 **CORE-284 signal-banks**
+  - A track holds a bank of digital signals: ww_tape's levels chunks (its TRACK-20), each with the changes of every signal over a
+    stretch of time and a directory of them.
+  - ✅ Every place that lists, copies, counts, drops or checks a track's chunks takes them (`kinds/mod.rs`): open, recovery, follow,
+    gather, compact, spill, copies of referenced projects, straighten, prune, memory bounds, `check` and `ef`. A chunk in which no
+    signal changed has the first item of the one after it and is told apart by its start.
+  - ✅ `RunWriter::add_bank_track` gives a `BankWriter`: changes per signal in batches (`push`), gaps (`gap`), pauses (`restart`), and
+    `advance`, which says up to which tick every change is in. Readers and chunks get nothing after that tick. Several changes at
+    one tick settle to its last level, a pulse within it still seen; `Instants::Every` keeps each. Options are kept in no file: a
+    run taken again gets them by `set_options`, then `restart`, and its producer states the levels it knows anew.
+  - A chunk is due after a Mi changes, 24 MiB of open changes, or a second by the live log's clock. A signal that never changes
+    costs less than 128 bytes in the writer. Without an `advance` the bank refuses more than a chunk takes (`BankRefused::OpenFull`),
+    nothing of the call taken.
+  - `BankChain::Shared`, the default, puts chunks into the project file, without summaries: a whole run in view reads each chunk's
+    directory and unpacks no change. `BankChain::Own` gives the bank a stream file with ww_tape's summaries. No reader uses those yet.
+  - ✅ `RunReader::bank` lists the chunks and the open changes of a bank written in this process, each change once whenever it looks.
+    `RunSignals::bank` gives its signals as `SignalRead` (CORE-274): the same promises as every other signal, live and closed. Damage
+    is a gap within its chunk.
+  - Saved, core wire `w4.25` (`WIRE_OF_BANKS`): stated in the project file before a bank's first chunk, and for good. An older build
+    refuses such a project by name. A project without a bank is written as before.
+  - Tested by random operations on a memory and a file store, with copies as a kill leaves them (`eventfull_store_ops::check_banks`).
+    Speed and size: `eventfull_benchmarks bank` and `signals`.
+  - 📋 Lanes, menus and exports of banks. Until a lane draws a bank, the catalogue and with it `ef tracks` leave it out; `ef run` names
+    it and `ef track` counts it. The inspector lists no damaged chunks of it.
+  - 📋 Summaries of a bank's own stream file used by `columns`, for runs of many thousand chunks.
 - 🚧 **CORE-277 keep-rules**
   - A track can have a rule by which its old data goes while the run is written, and stretches kept all the same. Setting the rule
     is the permission to remove; no track has one by default. A memory project applies the window; a project file keeps a rule and
@@ -4035,6 +4075,17 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/icons/mod.rs`; `eventfull_timeline/src/lane/layout.rs` (`icons_fit`), `applies.rs`,
     `head.rs`, `lane_menu/mod.rs`.
   - Tested: `eventfull_view/tests/it/icons.rs`; `eventfull_timeline/tests/ui/applies.rs`.
+- ✅ **TL-389 orientation**
+  - A track's convention says how its numbers are an orientation: a quaternion, three angles or a matrix, which way it turns, the world's up axis, the frame and the mounting. The project keeps it at `settings/orientation/TRACK`; one edit puts it and an undo takes it back. It outlives its track and holds for every version of it.
+  - Any convention becomes one unit quaternion (`Turn`), from the thing's axes (X its nose, Y its left, Z its top) to the world's. A turn about the up axis is not judged.
+  - Names and units say a convention by themselves; four numbers without names never do.
+  - An icon lane draws a series of 3, 4 or 9 channels, the fields of a struct's items, or three or four tracks beside each other, each read at the icon's tick, through a clock map where one exists. The cursor's icon turns the shorter way between two samples where the lane's readout interpolates.
+  - A wrong length is drawn normalised with a mark, and the head tells it. No value, a gap and a length of zero draw a dash. A mirrored matrix, a convention that does not read, names its own track or one not there, and one of a newer version are told, never guessed, and a newer one is never replaced.
+  - The lane menu's Orientation button, beside Draw as, puts or removes the convention; off, it says why. Tracks beside a track of one or two channels are looked for only while its menu is open. A group under Look changes it: form, order, each part's number, axes, unit, direction, world up and how the sensor sits. The track's info says it in words.
+  - `IconPainter::model` draws the thing by its name. Without a model it draws three axes: an arrow with a tail for the nose, a ring for the left, a crossbar for the top.
+  - A field's path names a place in an array, a tuple or a struct of unnamed fields (`q.0`), as filters and analyses take it too. Arrays of at most `ELEMENTS_LISTED_MAX` elements are listed (`eventfull_field/src/field/mod.rs`).
+  - Where: `eventfull_orientation`; `eventfull_view/src/icons/orientation.rs`, `axes.rs`; `eventfull_timeline/src/lane/orientation.rs`, `widget/lane_menu/turns.rs`; gallery page A tumbling body; `eventfull_samples/src/attitude.rs`.
+  - Tested: `eventfull_orientation/tests/it/`; view `tests/it/orientation_icons.rs`; timeline `tests/ui/orientation.rs`. Open: a 3D model drawn on the GPU; only the first of several orientations of a track is drawn and changed.
 - ✅ **TL-203 event-icons**
   - An events track of no states draws as icons (TL-162) and as icons and data (TL-186): an icon at each item's start, a span's or an instant's, drawn by the renderer registered for its label or item type, else the state's swatch. A donation's coin sits at the donation.
   - Icons never overlap: an item starting within an icon's side and gap after the icon before it takes none of its own; that icon counts it (`Icon::folded`) and shows a faint second frame behind it. The lane reads one item per icon, at most `ICONS_MAX`, however many the window holds.
@@ -4699,17 +4750,24 @@ checked against the code on 3 Dec 2026.
     come. `SeriesLane::range_waits` and `IconLane::range_waits` say why, and `Timeline::settled` is false.
   - The range goes on where it was when bytes come. A failed read keeps what its call read before.
   - An info window reads the whole range on its own thread. Where: `eventfull_view/src/series/range.rs`.
-- 🚧 **TL-378 lanes-over-another-pc**
+- ✅ **TL-378 lanes-over-another-pc**
   - No read of a frame waits for another PC: lanes, cards, the overview, the ruler, search marks and jumps read inside a `ReadView`.
   - A lane whose bytes are away draws what it has, moved with the view. A quiet band says `loading` over each stretch it lacks.
   - A new layout takes the lane's place once it is whole. The stretches beside the old one are laid out alone where they are here.
   - `the other PC is not reached` stands there while the link is down. What was read stays, and neither answer is kept as a fault.
   - Bytes that come ask for one frame; waiting asks for none. After a jump or a zoom, what is on screen is fetched first.
   - Bins built on the thread pool read inside their lane's view. Over files of this PC nothing changes.
+  - The first picture of dense events comes from the summaries: a block of 2048 items up to 32 points wide is drawn evenly
+    over its length while its times are not here. It is coarse: a quiet wash and the word `coarse` lie over it, an error
+    mark spans all of it, and `EventLane::coarse`, `Timeline::lane_coarse` and `SmallLaneAnswer::coarse` name it.
+  - Jumps, snaps, the card and exports read the exact chunk, never a place inside a coarse block.
+  - Once the view stands still its coarse blocks become exact by themselves, up to `TimelineOptions::refine_bytes` a view
+    (4 MiB; 0 for none): errors first, then unknown flags, warnings, and the nearest to the pointer.
+  - A pan or zoom drops what was asked for that. What the budget does not reach stays coarse and marked;
+    `Timeline::refining` is true while times are on their way. A view that follows a live run is not refined.
   - A small lane (TL-377) keeps its values and says the same; before its first value the words stand in place of its graph.
-  - Missing: the first compile and test run.
-  - Where: `eventfull_timeline/src/widget/list/away.rs`, `src/away.rs`, `src/lane/reader.rs`; `eventfull_view/src/away.rs`, `axis_move.rs`.
-  - Tested: kittests `eventfull_timeline/tests/ui/remote.rs`, over another PC in memory.
+  - Where: `eventfull_timeline/src/widget/list/away.rs`, `src/away.rs`, `src/lane/reader.rs`, `src/lane/refine.rs`; `eventfull_view/src/away.rs`, `axis_move.rs`.
+  - Tested: kittests `eventfull_timeline/tests/ui/remote.rs`, over another PC in memory; `eventfull_view/tests/it/coarse.rs`.
 - 🚧 **TL-377 small-lane**
   - One lane as a widget outside the timeline, for a panel (`SmallLane`): a measured value over time, drawn as the timeline draws it.
   - It starts at zero; fitted to the values and fixed bounds are the other scales. The last stretch up to now, or from tick to tick.

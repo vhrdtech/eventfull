@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use eventfull_store::StoreFiles;
 use exact_units::Bytes;
-use ww_tape_remote::{BLOCK_LEN, BlockCache, ChangeMark, Generation, ListedFile, Listing, RemoteOptions, Transport, TransportError};
+use ww_tape_remote::{
+    BLOCK_LEN, BlockCache, ChangeMark, Generation, ListedFile, Listing, RemoteOptions, Transport, TransportError, check_ranges,
+};
 
 use crate::RemoteStoreFiles;
 
@@ -43,6 +45,10 @@ struct State {
     /// Parts of names, and the bytes of those files whose requests pass the shut gate
     passing_bytes: Vec<(String, Range<u64>)>,
     given: Vec<(String, Range<u64>)>,
+    /// The most ranges taken in one request; one where a test says nothing
+    ranges_max: usize,
+    /// The ranges of each request answered
+    requests: Vec<usize>,
     /// Asked for and not given yet: they stay while the gate is shut
     waiting: Vec<(String, Range<u64>)>,
 }
@@ -148,6 +154,16 @@ impl FakeHome {
         self.lock().given.clone()
     }
 
+    /// Take up to `count` ranges in one request from now on, as a PC whose link knows them does.
+    pub fn take_ranges(&self, count: usize) {
+        self.change(|s| s.ranges_max = count);
+    }
+
+    /// How many ranges each request answered so far held, in order.
+    pub fn requests(&self) -> Vec<usize> {
+        self.lock().requests.clone()
+    }
+
     /// Wait until `count` requests wait at the shut gate, and give them, in the order of the file's bytes.
     ///
     /// # Panics
@@ -226,7 +242,38 @@ impl Transport for FakeHome {
         Ok((state.mark != seen.0).then(|| listing_of(&state)))
     }
 
+    fn ranges_max(&self) -> usize {
+        self.lock().ranges_max.max(1)
+    }
+
+    fn fetch_ranges(
+        &self,
+        name: &str,
+        generation: &Generation,
+        ranges: &[Range<u64>],
+        out: &mut Vec<Vec<u8>>,
+    ) -> Result<(), TransportError> {
+        let len = self.lock().files.get(name).ok_or(TransportError::Gone)?.bytes.len() as u64;
+        check_ranges(ranges, len).map_err(TransportError::refused)?;
+        for range in ranges {
+            let mut bytes = Vec::new();
+            self.give(name, generation, range.clone(), &mut bytes)?;
+            out.push(bytes);
+        }
+        self.change(|s| s.requests.push(ranges.len()));
+        Ok(())
+    }
+
     fn fetch(&self, name: &str, generation: &Generation, range: Range<u64>, out: &mut Vec<u8>) -> Result<(), TransportError> {
+        self.give(name, generation, range, out)?;
+        self.change(|s| s.requests.push(1));
+        Ok(())
+    }
+}
+
+impl FakeHome {
+    /// Give the bytes `range` of a file once the gate lets them through.
+    fn give(&self, name: &str, generation: &Generation, range: Range<u64>, out: &mut Vec<u8>) -> Result<(), TransportError> {
         let asked = (name.to_owned(), range.clone());
         self.change(|s| s.waiting.push(asked.clone()));
         let is_passing = |s: &State| {

@@ -22,6 +22,7 @@ use eventfull_time::{ClockKey, TickSpan};
 use logweaver_marks::{Pulled, event};
 use ww_tape::{ByteSource, EventsDef, KeyedItem, MAX_BLOCK_LEN, TrackDefOwned, UnitHash};
 
+use crate::bank::{LiveBank, OpenBank};
 use crate::describe::{Described, Seen};
 use crate::error::{ItemRule, Neighbour, Refused, StoreError, fs_err, io};
 use crate::files::StoreFiles;
@@ -1753,6 +1754,8 @@ pub struct LiveRun {
     series: Mutex<BTreeMap<TrackId, u64>>,
     /// Each series track's open frames, shared with its writer
     series_open: Mutex<BTreeMap<TrackId, Arc<dyn AnyFrames>>>,
+    /// Each bank's open changes, shared with its writer
+    banks: Mutex<BTreeMap<TrackId, Arc<LiveBank>>>,
     backfill: Mutex<Option<Arc<Self>>>,
     notify: Arc<Notify>,
     /// The run's live log is written up to this sequence number of its records
@@ -1887,6 +1890,7 @@ impl LiveRun {
             tracks: Mutex::new(marks.lock("live.tracks"), Default::default()),
             series: Mutex::new(marks.lock("live.series"), Default::default()),
             series_open: Mutex::new(marks.lock("live.series_open"), Default::default()),
+            banks: Mutex::new(marks.lock("live.banks"), Default::default()),
             backfill: Mutex::new(marks.lock("live.backfill"), Default::default()),
             notify: Arc::default(),
             log_written: Arc::default(),
@@ -2205,6 +2209,24 @@ impl LiveRun {
     /// Whether track `id` has items in no chunk yet.
     pub(crate) fn has_open(&self, id: TrackId) -> bool {
         self.track(id).is_some_and(|t| t.with_open(|o| !o.starts.is_empty())) || self.series_open_of(id).is_some()
+    }
+
+    /// The open changes of bank `id` are `bank`'s, from now on.
+    pub(crate) fn add_bank(&self, id: TrackId, bank: Arc<LiveBank>) {
+        self.banks.held("no panic holds the banks' open changes").insert(id, bank);
+    }
+
+    /// Each bank's open changes now.
+    pub(crate) fn banks_open(&self) -> BTreeMap<TrackId, Arc<OpenBank>> {
+        let banks = self.banks.held("no panic holds the banks' open changes").clone();
+        banks.into_iter().map(|(t, b)| (t, b.open())).collect()
+    }
+
+    /// The ticks the open changes of bank `id` are known over; None for no such bank and where no tick was passed.
+    pub(crate) fn bank_ticks(&self, id: TrackId) -> Option<TickSpan> {
+        let bank = self.banks.held("no panic holds the banks' open changes").get(&id).map(Arc::clone)?;
+        let open = bank.open();
+        TickSpan::new(eventfull_time::Tick(open.start()), eventfull_time::Tick(open.known_to())).filter(|span| !span.is_instant())
     }
 
     /// Each series track's open frames now, those holding none left out.
@@ -2646,6 +2668,12 @@ impl ChunkCache {
             self.hit();
         }
         held
+    }
+
+    /// Whether it holds chunk `key`'s times, apart or in its body: no use of them.
+    pub(crate) fn holds_times(&self, key: &ChunkKey) -> bool {
+        let inner = self.lock();
+        inner.times.peek(key).is_some() || inner.kept.peek(key).is_some()
     }
 
     /// Keep `times`, read from chunk `key`'s checked block or a checked prefix of it, as its times apart: track

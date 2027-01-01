@@ -20,7 +20,7 @@ use eventfull_store::{
 use eventfull_time::{AxisAnchor, Clock, FloatSecs, Rounding, Tick};
 use eventfull_view::away::Lacking;
 use eventfull_view::decode::{Decoders, GraphFields};
-use eventfull_view::events::FlagTable;
+use eventfull_view::events::{EventLayers, FlagTable};
 use eventfull_view::filter::LaneFilter;
 use eventfull_view::inspect::type_tree::{PartRole, Shape, TypeNode};
 use eventfull_view::series::{DisplayUnit, RangeRule, SeriesBudget, SeriesLook, ValueAxisState};
@@ -29,6 +29,7 @@ use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window
 use super::layout::{Common, DecodersRef, LaneAsk, LaneBody, LaneFrame, LayerBins, lay_out_lane};
 use super::reads::filter::FilteredLane;
 use super::reads::{Edge, LaneError, Readers, Runs};
+use super::refine::{REFINE_BYTES_PER_VIEW, Refine, coarse_of};
 use super::routes::Routes;
 use super::shade::{Filtered, ShadeOn};
 use crate::small::LaneSource;
@@ -425,6 +426,9 @@ pub struct LaneReader {
     /// What is kept beside each lane's body over files of another PC, by its track and [address], with the frame it was
     /// laid out in.
     remotes: BTreeMap<(LaneTrack, usize), (u64, RemoteLane)>,
+    /// What makes the coarse blocks of each such body exact, kept as [Self::remotes] is.
+    refines: BTreeMap<(LaneTrack, usize), (u64, Refine)>,
+    refine_bytes: u64,
     /// What the lane last found or laid out lacks, its bytes on another PC.
     lacking: Option<Lacking>,
     /// What the reads beside the lanes' own are made in: none waits for another PC or for a run to open.
@@ -482,6 +486,8 @@ impl LaneReader {
             turns: Turns::default(),
             pending: false,
             remotes: BTreeMap::new(),
+            refines: BTreeMap::new(),
+            refine_bytes: REFINE_BYTES_PER_VIEW,
             lacking: None,
             reads,
             front: BTreeSet::new(),
@@ -657,7 +663,41 @@ impl LaneReader {
         body: &mut LaneBody,
     ) -> Result<Laid, LaneError> {
         let reads = self.reads.clone();
-        reads.read(|| self.lay_out_in((ask, value), (frame, axis, turn), width, body))
+        let laid = reads.read(|| self.lay_out_in((ask, value), (frame, axis, turn), width, body))?;
+        self.refine(ask.track, axis, body);
+        Ok(laid)
+    }
+
+    /// What one lane may fetch from another PC to make its coarse blocks exact once it stands still (TL-378), in bytes: 0
+    /// for none. It is [REFINE_BYTES_PER_VIEW](super::REFINE_BYTES_PER_VIEW) unless said otherwise.
+    pub fn set_refine_bytes(&mut self, bytes: u64) {
+        self.refine_bytes = bytes;
+    }
+
+    /// Asks for the times the coarse blocks of `body` lack, once it is whole and stands still.
+    fn refine(&mut self, track: LaneTrack, axis: &TimeAxis, body: &LaneBody) {
+        let Some(at) = address(body) else { return };
+        let key = (track, at);
+        if coarse_of(body).is_empty() && !self.refines.contains_key(&key) {
+            return;
+        }
+        let Self { refines, epoch, frame, refine_bytes, lacking, .. } = self;
+        let (seen, refine) = refines.entry(key).or_default();
+        *seen = *frame;
+        refine.follow(*frame, axis);
+        if lacking.is_some() {
+            return;
+        }
+        epoch.with_dependent(|_, readers| {
+            refine.look((*frame, axis, None, *refine_bytes), [(track, body)].into_iter(), |lane, f| {
+                if let Some(layers) = readers.layers(lane) {
+                    f(EventLayers::Many(layers));
+                }
+            });
+        });
+        if refine.is_due() {
+            self.waker.wake();
+        }
     }
 
     /// [Self::lay_out] in the reader's own view, the lane's reads in the lane's.
@@ -911,6 +951,7 @@ impl LaneReader {
         let is_old = |asked: u64| frame.saturating_sub(asked) > FRAMES_UNASKED_MAX;
         self.stamps.retain(|_, s| !is_old(s.frame));
         self.remotes.retain(|_, (frame, _)| !is_old(*frame));
+        self.refines.retain(|_, (frame, _)| !is_old(*frame));
         let before = self.asked.len();
         self.asked.retain(|_, a| !is_old(a.frame));
         if self.asked.len() == before {

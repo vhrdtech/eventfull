@@ -14,13 +14,14 @@ use std::sync::Arc;
 
 use eventfull_core::{ProjectId, ProjectModel, RunId, TrackId};
 use ww_tape::sink::{MemPieces, TapeSink as _};
-use ww_tape::{BlockKind, PieceInfo, TapeReader};
+use ww_tape::{PieceInfo, TapeReader};
 use ww_tape_mux::TapeMux;
 
 use super::memory::{Ring, Starts, mem_err, place_in};
 use super::{Home, MEMORY_BYTES_MIN, MemoryBound, ModelRead, ProjectInner, ProjectOptions, ReadFor, Resolve};
 use crate::error::{Refused, RunRefused, StoreError};
 use crate::files::FileSystem;
+use crate::kinds::{is_chunk, last_said};
 use crate::marks::Marks;
 use crate::read::{ChainReader, ReadMode, read_err};
 use crate::sink::{Found, MemTapes, RunTapes};
@@ -305,9 +306,9 @@ impl Loaded {
             if !bound.keeps() {
                 let mut placed = Starts::new();
                 for e in r.entries(i).map_err(read_err)? {
-                    let chunk = matches!(e.kind, BlockKind::Events | BlockKind::Series);
+                    let chunk = is_chunk(e.kind);
                     if let Some((run, track)) = e.track().filter(|_| chunk).and_then(|n| tracks.get(&n.get())) {
-                        place_in(&mut placed, (*run, track.0), (e.first_tick, e.last_tick), e.count);
+                        place_in(&mut placed, (*run, track.0), (e.first_tick, last_said(e.kind, e.last_tick, e.latest_end)), e.count);
                     }
                 }
                 starts.push_back((seq, placed));

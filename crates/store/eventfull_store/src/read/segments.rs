@@ -96,6 +96,7 @@ use eventfull_time::TickSpan;
 use super::directory::Entry;
 use super::events::{Located, narrow};
 use super::pyramid::level_shift;
+use super::together::Together;
 use super::{ChunkChecks, EventReads, EventSummary};
 use crate::error::StoreError;
 use crate::verdicts::{Verdict, VerdictCell};
@@ -520,6 +521,8 @@ enum Reach {
 #[derive(Debug, Clone, Copy)]
 struct Units {
     window: u64,
+    /// Under which a chunk on another PC is given whole, its times not here
+    leaf_window: u64,
     from: i64,
     past: Option<i64>,
 }
@@ -532,9 +535,12 @@ impl Units {
 
     /// Whether chunk `ci`, with entry `e`, is a unit.
     fn is_entry(&self, reads: &EventReads<'_>, ci: usize, e: &Entry) -> bool {
-        let narrow = i128::from(e.latest_end.max(e.last_tick)) - i128::from(e.first_tick) < i128::from(self.window);
+        let span = i128::from(e.latest_end.max(e.last_tick)) - i128::from(e.first_tick);
+        let narrow = span < i128::from(self.window);
+        // a look that fails leaves it to the read, which says why
+        let is_coarse = || span < i128::from(self.leaf_window) && reads.lacks_times(&(e.first_item..e.end_item())).unwrap_or(false);
         // a pruned chunk is given whole, however wide: its items are not there to cut it finer
-        reads.nodeless(e) && (narrow || reads.is_pruned() || !self.holds(reads, ci, Some(e)))
+        reads.nodeless(e) && (narrow || reads.is_pruned() || !self.holds(reads, ci, Some(e)) || is_coarse())
     }
 
     /// Whether chunk `ci` with entry `e` (the open items past the last, no entry) may hold an item of the range: one
@@ -543,6 +549,11 @@ impl Units {
         reads.may_hold_items(ci, e, self.from, self.past)
     }
 }
+
+/// The most leaf blocks whose chunks are asked for at once.
+const LEAVES_ASKED_MAX: usize = 64;
+/// The most leaf blocks looked at to find them.
+const LEAVES_LOOKED_AT_MAX: usize = 4096;
 
 /// The most blocks [Blocks] holds: a walk down from a block of `1 << 63` ordinals holds the block it looks at and one
 /// sibling a level at most, 65.
@@ -578,6 +589,12 @@ impl Blocks {
 pub struct Segments<'r, 'a> {
     reads: &'r EventReads<'a>,
     window: u64,
+    /// A leaf block spanning less is given whole while its times are on another PC; `window` for none
+    leaf_window: u64,
+    /// Before this ordinal the chunks to be read were asked for
+    asked_to: u64,
+    /// What was asked for of another PC, held until the segments are read
+    asked: Vec<Together>,
     /// [ChunkChecks::Overview]: summaries where they answer, the range's chunks read only to cut finer than a leaf block
     overview: bool,
     span: TickSpan,
@@ -635,6 +652,15 @@ impl<'a> EventReads<'a> {
     /// mode reads and gives at the ends, the bound and how a view draws a window. Window 0 gives every item alone:
     /// take what fits from the iterator.
     pub fn segments(&self, range: TickSpan, window: u64) -> Result<Segments<'_, 'a>, StoreError> {
+        self.segments_by_leaf(range, window, window)
+    }
+
+    /// [Self::segments], an overview's leaf blocks spanning less than `leaf_window` ticks given whole from the item tree
+    /// while their chunks' times are on another PC and not here ([Self::lacking_times]), though they span `window` or
+    /// more. Such a segment is coarse: a group of `window` ticks or more, as no other is. Its count, times and flags
+    /// are exact, how its items lie inside is unknown. Where the times are here the segments are those of
+    /// [Self::segments].
+    pub fn segments_by_leaf(&self, range: TickSpan, window: u64, leaf_window: u64) -> Result<Segments<'_, 'a>, StoreError> {
         let overview = self.checks() == ChunkChecks::Overview;
         let (ordinals, exact) = if overview {
             (self.leaf_ordinals(range)?, None)
@@ -656,6 +682,9 @@ impl<'a> EventReads<'a> {
         let mut s = Segments {
             reads: self,
             window,
+            leaf_window: leaf_window.max(window),
+            asked_to: 0,
+            asked: Vec::new(),
             overview,
             span: range,
             from: range.start().0,
@@ -732,7 +761,12 @@ impl<'w> Segments<'w, '_> {
 
     /// The chunk units of an overview; None for strict checks.
     fn units(&self) -> Option<Units> {
-        self.overview.then_some(Units { window: self.window, from: self.from, past: self.past })
+        self.overview.then_some(Units {
+            window: self.window,
+            leaf_window: self.leaf_window,
+            from: self.from,
+            past: self.past,
+        })
     }
 
     /// The chunk unit holding ordinal `at`.
@@ -800,6 +834,49 @@ impl<'w> Segments<'w, '_> {
         move |ci| if overview { Ok(false) } else { strict(ci, None) }
     }
 
+    /// Whether leaf block `block`, wide as it is, is given whole: it is narrower than the leaf window, and the times that
+    /// would cut it are on another PC.
+    fn is_coarse(&self, block: &Range<u64>) -> Result<bool, StoreError> {
+        Ok(self.overview
+            && self.leaf_window > self.window
+            && self.reads.narrower(block.clone(), self.leaf_window, &|_| Ok(false))? == Some(true)
+            && self.reads.lacks_times(block)?)
+    }
+
+    /// Ask another PC at once for the times of the chunks the cut reads from leaf block `base` on, up to
+    /// [LEAVES_ASKED_MAX] wide leaf blocks: one after another each would cost a way there and back.
+    fn ask_ahead(&mut self, base: u64) -> Result<(), StoreError> {
+        let reads = self.reads;
+        if !self.overview || !reads.may_be_away() || base < self.asked_to {
+            return Ok(());
+        }
+        let past = self.exact()?.end.min(reads.end_ordinal());
+        let mut chunks: Vec<Located<'_>> = Vec::new();
+        let (mut at, mut wide) = (base, 0);
+        for _ in 0..LEAVES_LOOKED_AT_MAX {
+            if at >= past.max(base + 1) || wide >= LEAVES_ASKED_MAX {
+                break;
+            }
+            let end = at.saturating_add(LEAF as u64);
+            let block = at..end.min(reads.end_ordinal());
+            let is_cut = at == base || reads.narrower(block.clone(), self.window, &|_| Ok(false))? == Some(false);
+            if is_cut && !self.is_coarse(&block)? {
+                wide += 1;
+                let near = chunks.last().cloned();
+                reads.each_chunk_span(&block, near.as_ref(), |c, _| {
+                    if chunks.last().is_none_or(|l| l.i < c.i) {
+                        chunks.push(c.clone());
+                    }
+                    Ok(())
+                })?;
+            }
+            at = end;
+        }
+        self.asked_to = at;
+        self.asked.push(reads.ask_times(&chunks));
+        Ok(())
+    }
+
     /// What block `first..` of `1 << s` ordinals holds.
     fn reach(&mut self, s: u32, first: u64) -> Result<Reach, StoreError> {
         let reads = self.reads;
@@ -822,6 +899,7 @@ impl<'w> Segments<'w, '_> {
                 _ => match reads.narrower(first..end, self.window, &self.may_cut())? {
                     None => Reach::Empty,
                     Some(true) => Reach::Segment,
+                    Some(false) if s == LEAF_SHIFT && self.is_coarse(&(first..end))? => Reach::Segment,
                     Some(false) => Reach::Wide,
                 },
             });
@@ -843,6 +921,7 @@ impl<'w> Segments<'w, '_> {
             self.exact()?;
         }
         let base = first >> LEAF_SHIFT << LEAF_SHIFT;
+        self.ask_ahead(base)?;
         let reads = self.reads;
         let may = Self::may_items_of(reads, self.inside.clone(), self.units());
         if self.leaf.as_ref().is_none_or(|t| t.base != base) {

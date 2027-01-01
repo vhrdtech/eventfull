@@ -23,6 +23,8 @@ eventfull_field = { workspace = true }
 eventfull_look = { workspace = true, features = ["std"] }
 # which items or stretches a lane's filter matches (TL-387)
 eventfull_matches = { workspace = true }
+# what an orientation's numbers mean, and the turn they say (TL-389)
+eventfull_orientation = { workspace = true, features = ["std"] }
 # items shown by whatever a host asks, a batch at a time (TL-375)
 eventfull_show_api = { workspace = true, features = ["std"] }
 # a whole track counted, laid out for the inspector (TL-328)
@@ -56,6 +58,8 @@ ve_chart = { workspace = true }
 [dev-dependencies]
 # the test binary's allocator, counting allocations per thread
 eventfull_testalloc = { workspace = true }
+# files that say their bytes are not here (TL-378)
+eventfull_store = { workspace = true, features = ["fakes"] }
 wire_weaver_core = { workspace = true }
 eventfull_datagen = { workspace = true }
 eventfull_samples = { workspace = true }

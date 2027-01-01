@@ -1,0 +1,40 @@
+[package]
+name = "eventfull_orientation"
+description = "Orientations for eventfull: how a track's numbers say one, saved with the project, and any such convention turned into one unit quaternion"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+# Wire version of the types: saved data, a project keeps a track's convention at a path. A change follows wire_weaver's
+# evolution rules and bumps it (AGENTS.md); `just lint` checks it against api_snapshots/
+[package.metadata.wire_weaver]
+wire = "w1.1"
+
+[features]
+# The owned types, their check, the words for a person and the value at a path
+std = ["eventfull_core/std", "eventfull_module_api/std", "shrink_wrap/std", "ww_api/std", "ww_tape/std", "ww_version/std"]
+
+[dependencies]
+# the track a part is read from
+eventfull_core = { workspace = true }
+# its rule for texts shown to a person
+eventfull_module_api = { workspace = true }
+# sines, roots and angles, the same bits on every platform
+libm = { workspace = true }
+shrink_wrap = { workspace = true }
+ww_api = { workspace = true }
+# a path's typed value and the reference to its type
+ww_tape = { workspace = true }
+ww_version = { workspace = true }
+
+[dev-dependencies]
+eventfull_orientation = { workspace = true, features = ["std"] }
+proptest = { workspace = true }
+
+[lints]
+workspace = true

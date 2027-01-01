@@ -341,6 +341,23 @@ impl ParsedChunk {
         self.views().columns.as_ref().and_then(|c| c.flag_runs)
     }
 
+    /// Whether it is a levels chunk with its columns, the directory whole: a salvage may have left bytes of its frame or
+    /// its stretches bad, which its reader tells per signal.
+    pub(crate) fn has_levels(&self) -> bool {
+        self.chunk().is_some_and(|chunk| {
+            let column = |i, kind| chunk.column(i).filter(|c| c.kind == kind);
+            chunk.head().kind == BlockKind::Levels
+                && column(0, ColumnKind::LEVEL_FRAME).is_some()
+                && column(1, ColumnKind::LEVEL_DIRECTORY).is_some_and(|d| !chunk.column_damaged(&d))
+                && column(2, ColumnKind::LEVEL_STRETCHES).is_some()
+        })
+    }
+
+    /// The chunk itself, checked or salvaged; None for a block of anything else.
+    pub(crate) fn chunk(&self) -> Option<ww_tape::Chunk<'_>> {
+        self.views().columns.as_ref().map(|c| c.chunk)
+    }
+
     /// The values of relation `relation` (its place in the track's relations) of a track keeping `stored`: None for
     /// a block that is not a chunk, inside None for a relation without a column. The chunk's relation columns are
     /// checked against `stored` first; a salvaged chunk's column may hold suspect items.

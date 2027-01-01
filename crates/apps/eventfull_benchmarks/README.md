@@ -37,6 +37,7 @@ LIBGL_ALWAYS_SOFTWARE=1 cargo run --release -p eventfull_benchmarks -- gpu-lanes
 cargo run --release -p eventfull_benchmarks -- media-read [FILE]
 cargo run --release -p eventfull_benchmarks -- live-stream [FILE [MINUTES]]
 cargo run --release -p eventfull_benchmarks -- project-open SCRATCH
+cargo run --release -p eventfull_benchmarks -- remote-look SCRATCH
 cargo run --release -p eventfull_benchmarks -- history SCRATCH [removed|shown|followed|asked]
 cargo run --release -p eventfull_benchmarks -- store-open SCRATCH
 cargo run --release -p eventfull_benchmarks -- store-open-runs SCRATCH [RUNS]
@@ -241,6 +242,10 @@ Measured on gpd-omarchy at load 2.3, 24 Nov 2026. Frames are p50/p95/max ms:
 Every case is within the frame. First builds: 10 M events 113 ms over 22 frames, 100 tracks 1.29 s over 35 frames.
 The series' first list takes 2.7 s (TL-98). A still frame allocates as many as a pan: the allocations are egui's own
 on the UI thread; the worker's warm list allocates nothing (`eventfull_timeline` `tests/ui/widget.rs`).
+
+`CASE=singles` opens 5000 series of one channel under one parent, in a run being written, 61 lanes on screen: the first
+frame, still, growing and panned. Its first frame takes about 1 s, of it the lanes' layout 93 to 143 ms (build-1 at a
+load of 12 to 17, 31 Dec 2026). What is read once a lane, such as the tracks beside it, shows in that layout.
 
 ## Ruler
 

@@ -2,7 +2,7 @@
 //!
 //! - Numbers as (TRK-9): the items themselves, a graph of each number in them, or both.
 //! - Draw as (TL-162): as its kind draws it, as icons of its value at regular times, or as both in two rows, whose sizes
-//!   share the lane's (TL-186).
+//!   share the lane's (TL-186). The button beside it makes its numbers an orientation (TL-389).
 //! - Channels (TL-292): overlaid on one scale, a lane each, or as their count picks.
 //! - Rows (TL-199): how many rows of overlapping items show before the rest fold into the last, or all.
 //! - Placed at (TL-142): where an item shows, a packet at its presentation time, or at its start, in decode order.
@@ -23,7 +23,8 @@ use ve_theme::menu::{
     ColorMap, ColorMapRow, ColorPick, ColorRow, CountField, Group, IconButton, Level, LevelBar, LinkButton, Row, SplitBar, Swatch,
 };
 
-use super::{Choice, LaneKind, LanePicture, Setting, TrackMenu, choice, choose, gradient};
+use super::turns::ConventionAsked;
+use super::{Choice, LaneKind, LanePicture, NO_ICON_WHY, Setting, TrackMenu, choice, choose, gradient};
 use crate::widget::PAIR_DATA_MIN_PX;
 use crate::widget::lane_id::LaneId;
 use crate::widget::splits::{HeldCounters, HeldNumbers, NumberShape};
@@ -76,10 +77,11 @@ fn fold(ui: &mut Ui, lane: &LaneId, off: Option<&'static str>, layout: &mut Layo
 }
 
 impl TrackMenu<'_> {
-    /// The rows of `settings`, those of Look a lane of this kind has.
-    pub(super) fn look(&self, ui: &mut Ui, settings: &[Setting], layout: &mut LayoutOwned) {
+    /// The rows of `settings`, those of Look a lane of this kind has. Gives the convention asked for (TL-389).
+    pub(super) fn look(&self, ui: &mut Ui, settings: &[Setting], layout: &mut LayoutOwned) -> Option<ConventionAsked> {
+        let mut asked = None;
         if settings.is_empty() {
-            return;
+            return asked;
         }
         Group::new("Look").show(ui, |ui| {
             for &setting in settings {
@@ -87,7 +89,7 @@ impl TrackMenu<'_> {
                 let row = Row::new(self.label(setting)).disabled_because(off);
                 match setting {
                     Setting::ShownAs => _ = row.show(ui, |ui| self.shown_as(ui, layout)),
-                    Setting::DrawAs => _ = row.show(ui, |ui| self.form(ui, layout)),
+                    Setting::DrawAs => asked = row.show(ui, |ui| self.form(ui, layout)).inner,
                     Setting::IconRows => _ = row.show(ui, |ui| self.icon_rows(ui, layout)),
                     Setting::Channels => _ = row.show(ui, |ui| self.channels(ui, layout)),
                     Setting::Fold => fold(ui, self.lane, off, layout),
@@ -102,6 +104,7 @@ impl TrackMenu<'_> {
                 }
             }
         });
+        asked
     }
 
     fn label(&self, setting: Setting) -> &'static str {
@@ -168,7 +171,8 @@ impl TrackMenu<'_> {
         }
     }
 
-    fn form(&self, ui: &mut Ui, layout: &mut LayoutOwned) {
+    /// How the lane draws its track, and beside it whether the track's numbers are an orientation (TL-389).
+    fn form(&self, ui: &mut Ui, layout: &mut LayoutOwned) -> Option<ConventionAsked> {
         let (picture, label) = match self.laid.kind {
             Some(LaneKind::Events) => (LanePicture::MARKS, "Marks"),
             Some(LaneKind::States) => (LanePicture::BANDS, "Bands"),
@@ -198,9 +202,16 @@ impl TrackMenu<'_> {
             ),
         ];
         let now = self.form_drawn(layout);
-        if let Some(form) = choose(ui, self.theme, &now, choices) {
+        let room = vec2(ui.available_width() - TOGGLE_PX, CHOICE_PX);
+        let picked = ui.allocate_ui(room, |ui| {
+            let pick = ui.add_enabled_ui(!self.laid.no_icon, |ui| choose(ui, self.theme, &now, choices));
+            pick.response.on_disabled_hover_text(NO_ICON_WHY);
+            pick.inner
+        });
+        if let Some(form) = picked.inner {
             layout.lane_mut(self.track).form = form;
         }
+        self.orientation_button(ui, layout)
     }
 
     /// The icon row's and the data row's share of the lane (TL-186), as last drawn: the icon row's own setting and the

@@ -24,6 +24,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `own_params`, `own_side_data`, `packet_bytes`, `ticks_of` and `REORDER_FRAMES_MAX` in `eventfull_packets` (TL-124).
 - `eventfull_signal`: digital signals read as level changes with gaps, wires picked, signals joined over clocks (CORE-274).
 - `eventfull_signal_store`: a series of bits of a run, live or closed, read as a digital signal (CORE-274).
+- Tracks of ww_tape's levels chunks survive every read, recovery, compact, spill, copy and prune (CORE-284).
+- `RunWriter::add_bank_track` writes a bank of digital signals: changes per signal, gaps, pauses, open changes seen live (CORE-284).
+- `RunReader::bank` and `RunSignals::bank` read a bank, live or closed, its signals as `SignalRead` (CORE-284).
+- `ColumnsFill` in `eventfull_signal` builds columns from a source's own overview; `FactBuf::new` and `ChangesBuf::clear` are public (CORE-284).
 - `ChainReader::visit_bits` gives a series' packed bits in place; `Store::may_grow` says whether a run may get more data (CORE-274).
 - `eventfull_camera_in`: a camera input contract with cameras, formats, controls, marked frames, typed refusals and a fake camera (CAM-1).
 - `eventfull_camera_v4l2`: cameras on 64-bit Linux through Video4Linux, not yet run on a real camera (CAM-2).
@@ -50,6 +54,21 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Holes`: a track's holes found by item number or by tick; holes of late items may overlap in time (CORE-277).
 - `RunState::keep` tells a run's rules, kept stretches, holes with their reasons, and what was not kept (CORE-277).
 - `Now::utc`, `Linked::with_opens`: a source built into the app gets the time of day and what was opened (MOD-30).
+- A project on another PC fetches exact ranges, many in one request: its first look needs far fewer bytes (CORE-247).
+- `StoreFile::bring_exact` asks for named ranges in one request; `StoreFile::is_here` says whether bytes are here (CORE-247).
+- `EventReads::lacking_times` and `bring_times`: the item times that are still on another PC, and a request for them (CORE-247).
+- `EventReads::bounds`, `segments_by_leaf` and `may_be_away`: reads that settle for summaries of 2048 items (CORE-247).
+- Dense event lanes of another PC draw first from summaries, marked `coarse`, then become exact by themselves (TL-378).
+- `TimelineOptions::refine_bytes` limits what a view fetches for that, 4 MiB by default; `LaneReader::set_refine_bytes` too (TL-378).
+- `EventLane::coarse`, `Timeline::lane_coarse`, `Timeline::refining` and `SmallLaneAnswer::coarse` say what is not exact yet (TL-378).
+- The bench `remote-look` measures bytes and round trips of a look at a project on another PC (CORE-247).
+- `eventfull_orientation`: how a track's numbers say an orientation, saved at `settings/orientation/TRACK`, and its turn (TL-389).
+- A filter's path names a place in an array or tuple (`q.0`); short arrays are listed too (TL-389).
+- A lane's menu draws a series, a struct's items or several tracks as an orientation, kept with the track (TL-389).
+- A track's info says its orientation's convention in words; a lane's head tells a wrong length (TL-389).
+- `IconPainter::model` draws a named model turned; its default body draws three axes, so painters need no change (TL-389).
+- `OrientationIcon` and `orientation_parts` in `eventfull_view::icons` draw orientations outside the timeline too (TL-389).
+- `IconRenderer::fields` and `note`: a renderer reads an item's fields and tells what is wrong with a value (TL-389).
 - `eventfull_call_api`: a menu entry calls its module, which answers with one sentence or an error (MOD-31).
 - `eventfull_call_module` and `eventfull_call_program`: the author's kit for calls; the guide to modules has "Write a call" (MOD-31).
 - `eventfull_call_host`: `Ready`, `PersonsYes` and `Caller` check a call, ask the person and make it once (MOD-31).
@@ -58,8 +77,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** ww_tape 0.37.0, wire `w2.2`; matches over `TrackKind` and `BlockKind` need an arm for `Levels` (CORE-63).
+- wire_weaver 0.33.2 (bd5c79be94), exact_units 0.3.4 and ww_base 818ca930: an app locks the same (CORE-63).
 - **Breaking:** `Call`, `SlotKey`, `Slot` and `UserRefusal` have variants for keep rules, `RunState` a field; exhaustive matches add them (CORE-277).
 - **Breaking:** `HoleWhy`, `EventsChain`, `SeriesChain` and `Refused` have variants for keep rules; exhaustive matches add them (CORE-277).
+- A project states core wire `w4.25` once it had a bank of digital signals; older builds refuse it (CORE-284).
+- `eventfull_orientation` is wire `w1.1`; its values state `WIRE_OF_CONVENTIONS`, so older builds read them (TL-389).
+- **Breaking:** `Refused::Bank`, `CodecError::Levels` and `CodecError::LevelsRead` are new; exhaustive matches add them (CORE-284).
+- A column of a signal may count changes within one tick, also where the tick ends as it began (CORE-274).
 - A project states core wire `w4.24` once a track had a keep rule; older builds refuse it (CORE-277).
 - **Breaking:** `menu_entries` takes `AppRuns`: pass `AppRuns::default().with_calls()` with a host for calls, else the default (MOD-31).
 - **Breaking:** a shape with `Runs::Call` is refused unless it serves `eventfull_call_api`: add it to `serves` (MOD-31).
@@ -73,6 +98,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Grants` is no longer `Copy`, as it holds the ids of openers (MOD-30).
 - `Change` of `eventfull_pipeline_host` has `openers`; an app without sources sets `Openers::default()` (MOD-30).
 - `PipelineModule` has the method `opened`, and `PlanOwned` and `StatusOwned` have fields for sources (MOD-30).
+- **Breaking:** `IconStyle::axes`, `IconLaneInput::smooth`, `IconStates::numbers`, `IconTrack::id` and `IconValue::next` are new fields to set (TL-389).
+- **Breaking:** `IconKey::Track` and `IconShape::Model` are new variants for a `match` (TL-389).
+- **Breaking:** `IconLane::read_input_series`, `_states` and `_events` take a clock map after the cursor and end (TL-389).
+- An app that limits `settings/` with `StoreOptions::with_path_types` allows `TrackOrientations` at `settings/orientation` (TL-389).
 - **Breaking:** `eventfull_packets` links no FFmpeg; an app that uses FFmpeg adds `eventfull_packets_ffmpeg`. Stored tracks are unchanged (TL-124).
 - **Breaking:** `eventfull_packets::PacketTape` is now `eventfull_packets_ffmpeg::PacketTape` (TL-124).
 - **Breaking:** `eventfull_packets::EncodedTape` is now `eventfull_packets_ffmpeg::EncodedTape` (TL-124).
@@ -86,6 +115,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A module's report that arrives together with the answer of its call is shown, not dropped (MOD-10).
+- ww_tape 0.37.0: a file whose close or index a crash or lost sector damaged reads and resumes (CORE-63).
+- Opening, following or measuring a project while another process compacts it always ends, and reads the compacted project whole (CORE-281).
+- A store that follows a project skips no block after a failed read, as on an unplugged drive (CORE-281).
 - A clip without a colour has its track's, not the accent, so it looks selected only when it is (TL-163).
 
 ## [0.133.0] - 2026-12-31

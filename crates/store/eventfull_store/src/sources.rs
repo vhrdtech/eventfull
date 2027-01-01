@@ -630,6 +630,15 @@ impl PieceSources for ProjectPieces {
     }
 }
 
+/// Bytes at the start of a file an opening asks another PC for: its head and the definitions after it, with the bundles of
+/// their types.
+const START_LEN: u64 = 96 << 10;
+/// Bytes at the end of a stream file an opening asks another PC for: its close and the index of a track of some hours. A
+/// longer index costs one more way there and back.
+const STREAM_TAIL_LEN: u64 = 64 << 10;
+/// Bytes at the end of a project file an opening asks another PC for: its newest piece, where that holds the whole state.
+pub(crate) const PROJECT_TAIL_LEN: u64 = 256 << 10;
+
 /// One open piece file, counted in its [OpenFiles] while it lives.
 #[derive(Debug)]
 pub struct PieceFile {
@@ -670,6 +679,35 @@ impl PieceFile {
         PieceId::of_open(path, &self.source.stat().ok()?, newest)
     }
 
+    /// Whether the bytes `range` are here, asking for none ([StoreFile::is_here]).
+    pub(crate) fn has(&self, range: std::ops::Range<u64>) -> bool {
+        self.is_here || self.source.is_here(range)
+    }
+
+    /// Ask another PC for exactly `ranges`, all of them at once ([StoreFile::bring_exact]). None for a file of this PC.
+    pub(crate) fn bring_exact(&self, ranges: &[std::ops::Range<u64>]) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        if self.is_here || ranges.is_empty() {
+            return None;
+        }
+        let _hushed = self.held.marks().hush();
+        self.source.bring_exact(ranges)
+    }
+
+    /// Ask another PC for what an opening of the file reads first: its start, and its last `tail_len` bytes, where a closed
+    /// file says what it holds. None for a file of this PC.
+    pub(crate) fn ask_ends(&self, tail_len: u64) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        if self.is_here {
+            return None;
+        }
+        let len = self.source.size().ok()?;
+        let tail = len.saturating_sub(tail_len);
+        if tail <= START_LEN {
+            self.bring_exact(std::slice::from_ref(&(0..len)))
+        } else {
+            self.bring_exact(&[0..START_LEN, tail..len])
+        }
+    }
+
     /// Read `blocks` of the file in file order, neighbours together, and keep them for the reads to come. Nothing without
     /// a [hold](Self::hold). Bytes that don't read are left to the read that asks for them, which says so.
     ///
@@ -680,12 +718,11 @@ impl PieceFile {
         }
         let Ok(size) = self.source.size() else { return };
         let missing = self.held_bytes().missing(blocks, size);
-        let _asked = {
-            let _hushed = self.held.marks().hush();
-            self.source.bring_soon(&missing)
-        };
+        let _asked = self.bring_exact(&missing);
+        // the bytes between two blocks of another PC were not asked for
+        let within = if self.is_here { file_hold::WINDOW } else { 1 };
         let mut buf = Vec::new();
-        for together in file_hold::reads_of(&missing) {
+        for together in file_hold::reads_of(&missing, within) {
             let (Some(first), Some(last)) = (together.first(), together.last()) else {
                 continue;
             };
@@ -882,6 +919,16 @@ impl OpenFiles {
         Ok(file)
     }
 
+    /// Ask another PC at once for what an opening of each stream file of `paths` reads first ([PieceFile::ask_ends]), of no
+    /// more files than the set keeps open. A file that does not open says so to the reader that opens it.
+    pub(crate) fn ask_ends(&self, paths: impl Iterator<Item = PathBuf>) -> Vec<Box<dyn std::any::Any + Send + Sync>> {
+        if self.through.is_file_system() {
+            return Vec::new();
+        }
+        let files = paths.take(self.max_open).filter_map(|p| self.get_fs(&p).ok());
+        files.filter_map(|f| f.ask_ends(STREAM_TAIL_LEN)).collect()
+    }
+
     /// The file at `path` opened anew and not kept in the set: it stays the file it is while its caller holds it, whatever
     /// takes its path.
     pub(crate) fn open_apart(&self, path: &Path) -> Result<Arc<PieceFile>, FsError> {
@@ -965,6 +1012,12 @@ impl PieceFiles {
     pub(crate) fn pinned_id(&self, newest: bool) -> Option<crate::verdicts::PieceId> {
         let (file, path) = (self.pinned.as_ref()?, self.paths.first()?);
         file.id_now(path, newest)
+    }
+
+    /// Which file the pinned one is; None for files not pinned, or where files have no identity.
+    pub(crate) fn pinned_file(&self) -> Result<Option<crate::files::FileId>, StoreError> {
+        let stat = self.pinned.as_ref().map(|f| f.source.stat()).transpose().map_err(fs_err)?;
+        Ok(stat.and_then(|s| s.id))
     }
 
     /// The files' paths, by source.

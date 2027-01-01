@@ -216,6 +216,7 @@ fn what(block: &Block<'_>, entry: Option<&IndexEntry>) -> (SpanOwner, SpanKind) 
     match block.kind {
         BlockKind::Events | BlockKind::Series if level == 0 => (track, SpanKind::Chunk),
         BlockKind::Events | BlockKind::Series => (track, SpanKind::Overview(level)),
+        BlockKind::Levels => (track, SpanKind::Chunk),
         BlockKind::Summary | BlockKind::TileSummary => (track, SpanKind::Summary(level)),
         BlockKind::Records | BlockKind::CodedRecords | BlockKind::KeyedPuts => (records_owner(block), SpanKind::Records),
         BlockKind::Index => (SpanOwner::Index, SpanKind::Index),
