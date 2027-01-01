@@ -185,7 +185,7 @@ pub enum Shape<'i> {
         /// The tick the last levels hold to. No change after it is written.
         end: i64,
         /// The parts of runs, one after the other in time, their items the changes of the bank. At most
-        /// [INPUTS_MAX](crate::INPUTS_MAX). A closed run is taken whole with an end item of `u64::MAX`: an end at its last
+        /// [INPUTS_MAX](crate::INPUTS_MAX). A run that is closed, aborted or cut is taken whole with an end item of `u64::MAX`: an end at its last
         /// change would leave out how long the levels held after it.
         inputs: RefVec<'i, RecordedInput>,
     },

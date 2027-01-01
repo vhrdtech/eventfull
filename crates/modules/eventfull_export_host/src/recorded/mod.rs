@@ -28,7 +28,7 @@ use counted::{CountedBlocks, CountedItems, Moved};
 pub trait BlockSource {
     /// What the track is: of the shape [`SampleBlocks`](eventfull_export_api::Shape::SampleBlocks) or
     /// [`SignalBlocks`](eventfull_export_api::Shape::SignalBlocks). It does not change while it is read. The input of a bank
-    /// ends: that of a closed run is taken whole with an end item of `u64::MAX`, that of a run still written names the change
+    /// ends: that of a run closed, aborted or cut is taken whole with an end item of `u64::MAX`, that of a run still written names the change
     /// it ends before.
     fn track(&self) -> &TrackOwned;
 

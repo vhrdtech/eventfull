@@ -28,6 +28,17 @@ pub enum BankOp {
     Lose(u32, i64),
 }
 
+/// How the writer of a run leaves it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BankEnd {
+    /// It closes the run.
+    Closed,
+    /// It stops the run on purpose, and why.
+    Aborted(&'static str),
+    /// It goes without closing the run, as one that crashes does.
+    Cut,
+}
+
 /// A bank to record in a store: its signals, and what they did in each run.
 #[derive(Debug, Clone)]
 pub struct BankTake {
@@ -35,6 +46,8 @@ pub struct BankTake {
     pub def: LevelsDefOwned,
     /// The runs, one after the other in time: what happened, and the tick up to which all of it is known.
     pub runs: Vec<(Vec<BankOp>, i64)>,
+    /// How each run ends.
+    pub ends: BankEnd,
     /// Whether a chunk, which is a block of the feed, ends after each thing told.
     pub is_cut_often: bool,
 }
@@ -190,7 +203,11 @@ impl BankTake {
             first_item: ItemNum::ZERO,
             known_to: None,
         };
-        writer.close(CloseAs::Closed).expect("the run closes");
+        match self.ends {
+            BankEnd::Closed => writer.close(CloseAs::Closed).expect("the run closes"),
+            BankEnd::Aborted(why) => writer.close(CloseAs::Aborted { why }).expect("the run aborts"),
+            BankEnd::Cut => drop(writer),
+        }
         track
     }
 }
