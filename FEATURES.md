@@ -5713,6 +5713,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     `eventfull_store/tests/it/threads.rs` (`a_posts_history_lists_each_version_in_force`).
   - Comment threads export through a view's filter: Markdown review notes (anchors as track names and times, items as
     their decoders label them), CSV (a row per comment) and JSON through wire_weaver's JSON codec.
+    Markdown lists the late items a stretch of items holds, marked `(late)` (CORE-278).
   - CSV import: time-only rows (start, end, author, text, tags, state) become new threads by one entry, one undo.
     Input is bounded (`CSV_BYTES_MAX`, `CSV_COLUMNS_MAX`, `PUT_ITEMS_MAX` rows); the CSV's author is the credit.
   - Export and import live in `eventfull_export/src/`, tested in `eventfull_export/tests/it/` (golden files per form,

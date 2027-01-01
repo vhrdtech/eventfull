@@ -188,6 +188,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- Markdown export of a thread over a stretch of items lists the late items among them, marked (CORE-278).
 - A bank's chunk for its own stream file is checked before it is written, never left there refused (CORE-284).
 - A late item at the left edge of a view keeps its own number (CORE-278).
 - An eframe app built with `eventfull_headless`'s harnesses gets the render state again (TL-75).
