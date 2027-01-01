@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `TouchedTracks` names up to `TOUCHED_TRACKS_MAX` tracks, else all; `ProjectModel::touched` gives those of an entry (CORE-286).
 - Keep rules in a project file: a track's pieces are files in a folder, the oldest deleted (CORE-277).
 - A project with a track in `Pieces` needs core wire `w4.27`; an older build refuses it (CORE-277).
 - `KeepRuleSet::writes_window`: with `KeptWhileRecording` the whole window lies on disk so far (CORE-277).

@@ -16,6 +16,7 @@ mod round_trip;
 mod show_puts;
 mod slots;
 mod thread;
+mod touched;
 mod undo;
 mod undo_kinds;
 mod wire;

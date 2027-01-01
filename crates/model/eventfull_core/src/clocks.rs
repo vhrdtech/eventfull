@@ -20,6 +20,7 @@ use crate::entry::{CallOwned, KeptClock};
 use crate::ids::{ClockRef, RunId};
 use crate::model::ProjectModel;
 use crate::project::{Limit, Refusal, UserRefusal};
+use crate::touched::TouchedTracks;
 use crate::user::{OnOwned, UserItemOwned};
 
 /// Clocks kept of one run.
@@ -89,7 +90,13 @@ impl ProjectModel {
     /// Take what an entry of `call`, just applied, keeps of `clocks`; the runs whose clocks changed.
     pub(crate) fn keep_clocks(&mut self, call: &CallOwned, clocks: &[KeptClock]) -> Vec<RunId> {
         for c in clocks {
-            self.clocks_over += u64::from(!self.state.kept.entry(c.run).or_default().keep(*c));
+            let is_gone = self.state.runs.get(&c.run).is_none_or(|r| r.removed);
+            let kept = self.state.kept.entry(c.run).or_default();
+            if is_gone && kept.clock(c.key).is_none() {
+                // the run says its clocks no more: by what is kept of them the clocks of others are named
+                self.tracks_aside = TouchedTracks::All;
+            }
+            self.clocks_over += u64::from(!kept.keep(*c));
         }
         if let CallOwned::Prune(p) = call {
             for run in p.runs.iter().flatten() {
@@ -105,8 +112,8 @@ impl ProjectModel {
     /// Let go what is kept of `runs`, of which the project has none.
     pub(crate) fn forget_clocks(&mut self, runs: &[RunId]) {
         for run in runs {
-            if !self.state.runs.contains_key(run) {
-                self.state.kept.remove(run);
+            if !self.state.runs.contains_key(run) && self.state.kept.remove(run).is_some() {
+                self.tracks_aside = TouchedTracks::All;
             }
         }
     }

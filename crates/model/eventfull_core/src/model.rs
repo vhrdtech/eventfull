@@ -41,6 +41,7 @@ use crate::project::{Limit, Missing, PutsRefusal, Refusal, UserRefusal};
 use crate::refs::{AbsorbedState, Contributed, Foreign, ReferenceState};
 use crate::slots::{EntryMark, SlotKey};
 use crate::stretches::cut_again;
+use crate::touched::TouchedTracks;
 use crate::undo_kinds::{Turns, UndoKinds};
 use crate::user::{
     ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDefOwned, ActorId, AnchorOwned, CLIP_EFFECTS_MAX, CLIP_NAME_BYTES_MAX, CLIP_SOURCES_MAX,
@@ -354,6 +355,8 @@ pub struct ProjectModel {
     unheld: BTreeSet<EntryRef>,
     /// The slots of holes and kept stretches that the newest entry changed or took away.
     pub(crate) keep_slots: Vec<SlotKey>,
+    /// Tracks the newest entry touched that neither its call, what undoes it nor the state names ([Self::touched]).
+    pub(crate) tracks_aside: TouchedTracks,
     /// The newest entry whose call the state tells whole ([CallOwned::is_told_by_state]): the one before it is let go.
     told: Option<EntryRef>,
     /// The next undos and redos asked for since the model last changed.
@@ -425,6 +428,7 @@ impl ProjectModel {
             unstated: 0,
             unheld: BTreeSet::new(),
             keep_slots: Vec::new(),
+            tracks_aside: TouchedTracks::NONE,
             told: None,
             steps: KeptSteps::default(),
         }
@@ -513,10 +517,12 @@ impl ProjectModel {
         let wall_before = core::mem::replace(&mut self.wall, wall);
         let actor_before = core::mem::replace(&mut self.actor, actor.id);
         let slots_before = core::mem::take(&mut self.keep_slots);
+        let aside_before = core::mem::take(&mut self.tracks_aside);
         let inverse = match self.take(at, call) {
             Ok(inverse) => inverse,
             Err(refused) => {
-                (self.wall, self.actor, self.keep_slots) = (wall_before, actor_before, slots_before);
+                (self.wall, self.actor) = (wall_before, actor_before);
+                (self.keep_slots, self.tracks_aside) = (slots_before, aside_before);
                 return Err(refused);
             }
         };
@@ -889,7 +895,11 @@ impl ProjectModel {
         let over = if let Some(from) = p.from {
             let (known, held) = (self.state.runs.contains_key(&p.run), self.foreign.get(&p.run).copied());
             self.take_run(p.run, from)?;
-            self.puts_over(p).inspect_err(|_| self.give_back_run(p.run, known, held))?
+            let over = self.puts_over(p).inspect_err(|_| self.give_back_run(p.run, known, held))?;
+            if !known || held != self.foreign.get(&p.run).copied() {
+                self.run_came(p.run);
+            }
+            over
         } else if self.is_foreign(p.run) {
             return Err(Refusal::WrittenElsewhere { run: p.run });
         } else {

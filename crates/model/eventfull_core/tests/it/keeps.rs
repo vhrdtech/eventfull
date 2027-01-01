@@ -20,7 +20,7 @@ const R: u8 = 3;
 const KEPT_MAX: u64 = 1000;
 
 /// A window of `seconds`.
-fn rule(seconds: u64) -> KeepRule {
+pub(crate) fn rule(seconds: u64) -> KeepRule {
     let window = KeepWindow { age: Some(Nanos::new(seconds * 1_000_000_000)), bytes: None };
     KeepRule::new(window, Bytes::new(500), Bytes::new(KEPT_MAX))
 }
@@ -56,7 +56,7 @@ fn refusal(m: &ProjectModel, call: &CallOwned) -> KeepRefusal {
     }
 }
 
-fn set_on(track: TrackId, rule: Option<KeepRule>) -> CallOwned {
+pub(crate) fn set_on(track: TrackId, rule: Option<KeepRule>) -> CallOwned {
     CallOwned::SetKeepRule(SetKeepRule { run: run(R), track, rule })
 }
 
@@ -102,7 +102,7 @@ fn unjudged(judges: &[&str]) -> DropWhyOwned {
     })
 }
 
-fn keep_by(by: NamedByOwned, spans: &[(TrackId, i64, i64)]) -> CallOwned {
+pub(crate) fn keep_by(by: NamedByOwned, spans: &[(TrackId, i64, i64)]) -> CallOwned {
     CallOwned::KeptStretch(KeptStretchOwned {
         run: run(R),
         spans: spans.iter().map(|(track, a, b)| KeptSpan { track: *track, span: span(*a, *b) }).collect(),
@@ -117,7 +117,7 @@ fn keep(a: i64, b: i64) -> CallOwned {
     keep_by(NamedByOwned::Judge("uds".into()), &[(T, a, b)])
 }
 
-fn hold(of: FactRef, held: bool) -> CallOwned {
+pub(crate) fn hold(of: FactRef, held: bool) -> CallOwned {
     CallOwned::HoldKept(HoldKept { of, held })
 }
 
