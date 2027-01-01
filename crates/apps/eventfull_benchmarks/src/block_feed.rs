@@ -96,7 +96,7 @@ pub(crate) fn run(scratch: &str, program: Option<&str>) -> Result<(), Failed> {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     runtime.block_on(async {
         feed_in(scratch, &program).await?;
-        live_item(scratch, &program).await
+        Box::pin(live_item(scratch, &program)).await
     })?;
     stuck_reader(scratch)
 }

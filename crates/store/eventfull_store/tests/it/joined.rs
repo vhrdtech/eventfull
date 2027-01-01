@@ -472,7 +472,7 @@ fn coarse_with_late(steady: i64, unit: i64) {
     assert_eq!(reads.own().parses(), before, "no chunk of the run is read");
 
     assert_eq!(coarse.iter().map(Segment::count).sum::<u64>(), all, "every item is counted once");
-    assert_eq!(blocks.len() as i64, steady / unit, "each block whole");
+    assert_eq!(blocks.len() as u64, (steady / unit) as u64, "each block whole");
     assert_eq!((alone.start(), alone.end(), alone.flags()), (LONG.0, LONG.1, Some(2)));
     assert_eq!(lacking.iter().map(|c| c.items.end - c.items.start).sum::<u64>(), all, "{lacking:?}");
     assert!(
@@ -482,6 +482,18 @@ fn coarse_with_late(steady: i64, unit: i64) {
 
     files.set_far(false);
     assert_eq!(reads.lacking_times(0..all).expect("the chunks"), []);
+    assert_eq!(cut(2 * whole), cut(window), "the times are here: nothing is coarse");
+    exact_as_told(&reads, (&ticks, &bounds), (alone, named), &blocks);
+}
+
+/// The times are here now: the exact places agree with the bounds `bounds` of `ticks`, with the name `named` of the item
+/// `alone` no block took in, and with the blocks `blocks`, all told before.
+fn exact_as_told(
+    reads: &JoinedReads<'_>,
+    (ticks, bounds): (&[i64], &[std::ops::Range<u64>]),
+    (alone, named): (&Segment, Option<(RunId, u64)>),
+    blocks: &[&Segment],
+) {
     for (t, b) in ticks.iter().zip(bounds) {
         let exact = reads.lower_bound(*t).expect("a bound");
         assert!(b.start <= exact && exact <= b.end, "{exact} of {t} in {b:?}");
@@ -494,5 +506,4 @@ fn coarse_with_late(steady: i64, unit: i64) {
         assert_eq!(b.start(), t.first_start);
         assert_eq!(b.count() + u64::from(o.contains(&place)), o.end - o.start, "{b:?}");
     }
-    assert_eq!(cut(2 * whole), cut(window), "the times are here: nothing is coarse");
 }

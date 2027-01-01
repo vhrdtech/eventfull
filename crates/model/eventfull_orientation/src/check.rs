@@ -10,7 +10,7 @@ use ww_version::WireVersion;
 
 use crate::{
     About, AngleUnit, Axis, AxisDirection, Direction, FormOwned, OrientationOwned, PartAtOwned, SourceOwned, TrackOrientationsOwned,
-    VERSION, bundle,
+    VERSION, WIRE_OF_CONVENTIONS, bundle,
 };
 
 /// Orientations one track may say.
@@ -253,7 +253,7 @@ impl TrackOrientationsOwned {
             bundle: bundle::SOURCE_API_HASH.to_vec(),
             krate: ww_api::full_version!().make_owned(),
             path: TYPE.to_owned(),
-            wire: Some(VERSION),
+            wire: Some(WIRE_OF_CONVENTIONS),
         }
     }
 

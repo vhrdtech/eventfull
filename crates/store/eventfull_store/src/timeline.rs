@@ -229,9 +229,9 @@ pub(crate) struct RunAt {
     sources: Vec<Source>,
     /// The track's series in a run where it is a series
     pub(crate) series: Option<SeriesAt>,
-    /// The ticks a grid track's time steps take in the run, on its clock: a grid reads by its own index, not as a
-    /// series ([crate::ChainReader::grid_index])
-    grid: Option<TickSpan>,
+    /// The ticks a track read apart from this timeline takes in the run, on its clock: a grid's time steps, read by its
+    /// own index ([crate::ChainReader::grid_index]), or a bank's stretches, read signal by signal
+    apart: Option<TickSpan>,
     pub clock: Option<ClockKey>,
     /// The run record as its files hold it, what it covers on the name of its clock
     pub record: Option<RunRecordOwned>,
@@ -278,7 +278,7 @@ impl RunAt {
             state: TrackState::Missing(why),
             sources: Vec::new(),
             series: None,
-            grid: None,
+            apart: None,
             clock: None,
             record: None,
             gaps: Vec::new(),
@@ -387,7 +387,13 @@ impl RunAt {
     /// [Self::extent] without what a memory bound dropped.
     fn held_extent(&self) -> Option<TickSpan> {
         let series = self.series.as_ref().and_then(|s| s.extent);
-        let own = self.sources.iter().filter_map(Source::extent).chain(series).chain(self.grid).reduce(TickSpan::hull);
+        let own = self
+            .sources
+            .iter()
+            .filter_map(Source::extent)
+            .chain(series)
+            .chain(self.apart)
+            .reduce(TickSpan::hull);
         match self.route() {
             Some(m) => own.and_then(|s| crate::placed::span_on(m, s)),
             None => own,
@@ -1132,7 +1138,7 @@ impl Timeline {
             state: TrackState::Present,
             sources: Vec::new(),
             series: None,
-            grid: None,
+            apart: None,
             clock: None,
             record: None,
             gaps,
@@ -1168,6 +1174,10 @@ impl Timeline {
             {
                 // a series track: from its chain, its open frames after its chunks (Inner::run_index)
                 Self::add_source(&mut at, run, track, &index);
+                // a bank's open changes too, up to where its writer said that every change is in
+                if let Some(open) = self.inner.live_of(run).and_then(|l| l.bank_ticks(track)) {
+                    at.apart = Some(at.apart.map_or(open, |sealed| sealed.hull(open)));
+                }
             }
         } else {
             let index = match self.run_index_for(run, Need::Track(track)) {
@@ -1193,7 +1203,7 @@ impl Timeline {
         // a track the run's entries name and no block defines holds no data: present and empty
         // a memory-only track whose every piece was dropped holds its evicted hole still
         let added = || self.inner.run_state(run).is_some_and(|r| r.tracks.contains(&track)) || !at.evicted.is_empty();
-        if at.sources.is_empty() && at.series.is_none() && at.grid.is_none() && at.state.gives() && !added() {
+        if at.sources.is_empty() && at.series.is_none() && at.apart.is_none() && at.state.gives() && !added() {
             at.state = TrackState::Missing(Missing::NoTrack);
         }
         if let Some(from) = open_gap {
@@ -1315,7 +1325,15 @@ impl Timeline {
         if crate::describe::is_grid(def) {
             // a grid has no series timeline: its index gives its extent, the first step's tick to the last's
             match chain.grid_index(track) {
-                Ok(g) => at.grid = g.ticks().and_then(|(a, b)| TickSpan::new(Tick(a), Tick(b.saturating_add(1)))),
+                Ok(g) => at.apart = g.ticks().and_then(|(a, b)| TickSpan::new(Tick(a), Tick(b.saturating_add(1)))),
+                Err(_) => at.state = TrackState::Missing(Missing::Unreadable),
+            }
+            return;
+        }
+        if let TrackKindOwned::Levels(_) = def.kind {
+            // a bank's changes are of its signals, read signal by signal: its chunks give its extent, quiet ones too
+            match chain.levels_ticks(track) {
+                Ok(span) => at.apart = span,
                 Err(_) => at.state = TrackState::Missing(Missing::Unreadable),
             }
             return;
@@ -1388,7 +1406,7 @@ fn track_clock(runs: &[RunAt], slots: &[usize]) -> Option<ClockKey> {
 /// [Missing::UnknownClock], one on another clock with no route to it [Missing::OtherClock]. A run whose files hold no
 /// data of the track (its manifest lists it, no piece defines it) gives no items and needs no clock.
 fn check_clocks(runs: &mut [RunAt], clock: Option<ClockKey>) {
-    let gives = |r: &RunAt| r.state.gives() && (r.clock.is_some() || !r.sources.is_empty() || r.series.is_some() || r.grid.is_some());
+    let gives = |r: &RunAt| r.state.gives() && (r.clock.is_some() || !r.sources.is_empty() || r.series.is_some() || r.apart.is_some());
     for r in runs.iter_mut().filter(|r| gives(r)) {
         match (r.clock, clock) {
             (None, _) => r.state = TrackState::Missing(Missing::UnknownClock),
@@ -1609,8 +1627,11 @@ impl Inner {
     /// Run `id` read from its files, one written here with its series' open frames.
     pub(crate) fn open_run_with_series(&self, id: RunId, which: OpenStreams) -> Result<RunReader, StoreError> {
         // taken before its chain, so a seal between leaves no frame out
-        let open = self.live_of(id).map(|l| l.series_snapshot());
+        let live = self.live_of(id);
+        let open = live.as_ref().map(|l| l.series_snapshot());
+        let banks = live.map(|l| l.banks_open());
         let mut reader = self.open_run(id, which)?;
+        reader.set_open_banks(banks.unwrap_or_default());
         if let Some(open) = open {
             reader.set_open_series(open)?;
         }

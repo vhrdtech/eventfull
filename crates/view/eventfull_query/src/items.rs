@@ -193,7 +193,14 @@ pub(crate) fn answer(view: &View<'_>, args: &ItemsArgs) -> Result<ItemsAnswer, Q
         TrackKindOwned::Series(_) => {
             return Err(QueryError::Nothing("a grid's cells are not listed; ask \"stats\" for what they hold".to_owned()));
         }
-        _ => return Err(QueryError::Nothing("the track's kind holds no items this program reads".to_owned())),
+        TrackKindOwned::Levels(_) => {
+            return Err(QueryError::Nothing(
+                "the changes of a bank of digital signals are not listed; ask \"track\" for how many it holds".to_owned(),
+            ));
+        }
+        TrackKindOwned::Bytes | TrackKindOwned::Unknown(_) => {
+            return Err(QueryError::Nothing("the track's kind holds no items this program reads".to_owned()));
+        }
     };
     Ok(ItemsAnswer {
         clock: times.name(),

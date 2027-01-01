@@ -432,7 +432,7 @@ impl Tape<'_> {
 /// How much a run holds of a track, and where.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Holds {
-    /// Items, samples or time steps
+    /// Items, samples, time steps or changes of a bank's signals
     pub items: u64,
     /// The start of the first and of the last
     pub ticks: Option<(i64, i64)>,
@@ -458,7 +458,15 @@ pub(crate) fn holds<P: PieceSources + Sync>(chain: &ChainReader<P>, track: Track
             let items = index.items();
             Some(Holds { items: items.end - items.start, ticks: index.ticks() })
         }
-        _ => None,
+        TrackKindOwned::Levels(_) => {
+            let chunks = chain.chunks(track).ok()?;
+            let ticks = chunks
+                .iter()
+                .map(|c| (c.first_tick, c.last_tick))
+                .reduce(|(a, b), (from, to)| (a.min(from), b.max(to)));
+            Some(Holds { items: chunks.iter().map(|c| c.count).sum(), ticks })
+        }
+        TrackKindOwned::Bytes | TrackKindOwned::Unknown(_) => None,
     }
 }
 

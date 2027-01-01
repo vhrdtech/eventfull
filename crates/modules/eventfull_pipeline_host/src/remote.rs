@@ -260,7 +260,7 @@ impl<R: Runs> Remote<R> {
             None
         } else {
             let opened = async { program.hand_over().await.map_err(|e| HostError::Program(Box::new(e))) };
-            Some(within(timer, patience, opened).await?)
+            Some(Box::pin(within(timer, patience, opened)).await?)
         };
         let inputs = runs.inputs()?;
         let source = Counted::new(runs.source()?, &inputs);

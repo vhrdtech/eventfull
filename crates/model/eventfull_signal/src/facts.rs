@@ -17,6 +17,13 @@ pub struct FactBuf {
     pub changes: ChangesBuf,
 }
 
+impl FactBuf {
+    /// Buffers for a signal of `words` words a level ([SignalInfo::words](crate::SignalInfo::words)).
+    pub fn new(words: usize) -> Self {
+        Self { level: LevelsBuf::zeros(words), changes: ChangesBuf::new(words) }
+    }
+}
+
 /// One fact of a signal over a range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fact {
@@ -113,7 +120,7 @@ impl<F: Facts> Steps<F> {
         };
         Self {
             facts,
-            into: FactBuf { level: LevelsBuf::zeros(words), changes: ChangesBuf::new(words) },
+            into: FactBuf::new(words),
             repeats,
             limit,
             last,

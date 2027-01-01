@@ -427,7 +427,8 @@ checked against the code on 3 Dec 2026.
   - Zoomed out, a late item joins the group of the run it falls into, or groups with its neighbours on a grid of ticks: no
     summary of the run is cut anew. A track without late items is read as before.
   - A state or keyed track keeps a late put in its run, read by tick. A series refuses a late stretch: its producer gets the
-    error, and nothing of it is stored or counted. A dataset's ticks are its rows, written in order: none comes late.
+    error, and nothing of it is stored or counted. So does a signal bank (CORE-284) a change before its last one or its
+    `advance`. A dataset's ticks are its rows, written in order: none comes late.
   - Lanes (TL-388), the table (AX-1), counts (AX-37), charts (AX-44), questions about a run (QRY-1) and producers (CORE-279)
     read this way; exports read the timeline (CORE-222), which has late items.
   - Over another PC (CORE-247) places come from the item tree and the index of late items: no chunk of the run is read for
@@ -829,6 +830,15 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/store.rs`, `follow.rs` (refresh).
   - Tested: `store::tests::a_followed_state_shows_only_runs_the_store_holds`;
     `compact::a_follower_in_another_process_follows_a_compact` (CORE-144).
+- ✅ **CORE-281 replaced-while-read**
+  - A project file or stream file replaced while a follower or a `Measure` reads it (a compact) is read anew from the new
+    file, in the same call at most `ANEW_MAX` times. A refresh always ends: an error that comes again without the walk
+    having moved ends it.
+  - No block is taken before its path is seen to name still the file that the follow began with.
+  - After a read that failed (a drive pulled out for a moment) the next refresh reads anew: ww_tape_fs drops a block held
+    back that it can't read again. Bytes that may still come (`WouldBlock`, `TimedOut`, `NotConnected`) are read on.
+  - Where: `eventfull_store/src/walk.rs` (`ChainWalk`), `follow.rs`, `measure.rs`, `store.rs` (`let_replaced_go`).
+  - Tested: `tests/it/swapped.rs` (the file replaced at every ask of a read, every ask failing once), `walk.rs`.
 - ✅ **CORE-146 refresh-growth**
   - What a store open to read keeps stays flat as a writer appends runs; the process keeps only the newest file index.
   - Where: `eventfull_store/src/read/project_index/`, `follow.rs`.
@@ -2053,6 +2063,31 @@ checked against the code on 3 Dec 2026.
 - 📋 **CORE-276 signal-summaries**
   - `columns`, `next_change` and `prev_change` of a series of bits answered from its stored bit summaries (CORE-274), so a
     picture of a whole recording reads nodes instead of every sample.
+- 🚧 **CORE-284 signal-banks**
+  - A track holds a bank of digital signals: ww_tape's levels chunks (its TRACK-20), each with the changes of every signal over a
+    stretch of time and a directory of them.
+  - ✅ Every place that lists, copies, counts, drops or checks a track's chunks takes them (`kinds/mod.rs`): open, recovery, follow,
+    gather, compact, spill, copies of referenced projects, straighten, prune, memory bounds, `check` and `ef`. A chunk in which no
+    signal changed has the first item of the one after it and is told apart by its start.
+  - ✅ `RunWriter::add_bank_track` gives a `BankWriter`: changes per signal in batches (`push`), gaps (`gap`), pauses (`restart`), and
+    `advance`, which says up to which tick every change is in. Readers and chunks get nothing after that tick. Several changes at
+    one tick settle to its last level, a pulse within it still seen; `Instants::Every` keeps each. Options are kept in no file: a
+    run taken again gets them by `set_options`, then `restart`, and its producer states the levels it knows anew.
+  - A chunk is due after a Mi changes, 24 MiB of open changes, or a second by the live log's clock. A signal that never changes
+    costs less than 128 bytes in the writer. Without an `advance` the bank refuses more than a chunk takes (`BankRefused::OpenFull`),
+    nothing of the call taken.
+  - `BankChain::Shared`, the default, puts chunks into the project file, without summaries: a whole run in view reads each chunk's
+    directory and unpacks no change. `BankChain::Own` gives the bank a stream file with ww_tape's summaries. No reader uses those yet.
+  - ✅ `RunReader::bank` lists the chunks and the open changes of a bank written in this process, each change once whenever it looks.
+    `RunSignals::bank` gives its signals as `SignalRead` (CORE-274): the same promises as every other signal, live and closed. Damage
+    is a gap within its chunk.
+  - Saved, core wire `w4.25` (`WIRE_OF_BANKS`): stated in the project file before a bank's first chunk, and for good. An older build
+    refuses such a project by name. A project without a bank is written as before.
+  - Tested by random operations on a memory and a file store, with copies as a kill leaves them (`eventfull_store_ops::check_banks`).
+    Speed and size: `eventfull_benchmarks bank` and `signals`.
+  - 📋 Lanes, menus and exports of banks. Until a lane draws a bank, the catalogue and with it `ef tracks` leave it out; `ef run` names
+    it and `ef track` counts it. The inspector lists no damaged chunks of it.
+  - 📋 Summaries of a bank's own stream file used by `columns`, for runs of many thousand chunks.
 - 🚧 **CORE-277 keep-rules**
   - A track can have a rule by which its old data goes while the run is written, and stretches kept all the same. Setting the rule
     is the permission to remove; no track has one by default. So far the contract: entries, state and refusals. Nothing is removed yet.

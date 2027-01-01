@@ -30,7 +30,9 @@
 //!   with a reader that stops following (`--writer`: the writer alone).
 //! - `summary-kernel`: a single-pass summary kernel for complex i16 nodes against ww_tape's `SeriesSummaries::push`.
 //! - `repeating`: the store's repeat finder on 10 M items at depth 4 and 64, against the time budgets its tests had.
-//! - `signals [SCRATCH]`: 100 M changes read through eight signals joined, in memory and as series of bits, ns and
+//! - `bank [SCRATCH]`: a simulation of 10,000 signals as a bank of digital signals (CORE-284): time to write a change,
+//!   size, open, and columns of the whole run.
+//! - `signals [SCRATCH]`: 100 M changes read through eight signals joined, in memory, as series of bits and in a bank, ns and
 //!   allocations each against a budget of 25 ns (`CHANGES=` sets the count).
 //! - `gpu-lanes [FRAMES] [--software | --any] [--save DIR]`: series and event lanes drawn by `eventfull_gpu` in a paint
 //!   callback, headless: CPU, tessellation, prepare and GPU time, bytes uploaded, draw calls, instances; on the GPU, a
@@ -90,6 +92,7 @@
 
 mod alloc_survey;
 mod allocs;
+mod bank;
 mod bits;
 mod block_feed;
 mod blocking;
@@ -510,6 +513,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some("render") => render::run(),
         Some("repeating") => repeating::run()?,
+        Some("bank") => bank::run(args.get(2).map_or(".", String::as_str))?,
         Some("signals") => signals::run(args.get(2).map_or(".", String::as_str))?,
         Some("gpu-lanes") => {
             let pick = match (args.iter().any(|a| a == "--software"), args.iter().any(|a| a == "--any")) {

@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use eventfull_core::TrackId;
-use eventfull_time::{ClockKey, Tick};
+use eventfull_time::{ClockKey, Tick, TickSpan};
 use ww_tape::{ItemNum, TrackKindOwned};
 
 use super::{ChainReader, RunReader};
@@ -58,11 +58,20 @@ impl<P: PieceSources> ChainReader<P> {
         }
         Ok(end)
     }
+
+    /// The ticks the sealed chunks of bank `track` take, first to last: up to where the levels are known, a change at
+    /// that very tick with it. None for a bank with no chunk.
+    pub(crate) fn levels_ticks(&self, track: TrackId) -> Result<Option<TickSpan>, StoreError> {
+        let to = |c: &super::ChunkRef| c.latest_end.max(c.last_tick.saturating_add(1));
+        let each = self.chunks(track)?.iter().map(|c| (c.first_tick, to(c)));
+        let hull = each.reduce(|(a, b), (from, to)| (a.min(from), b.max(to)));
+        Ok(hull.and_then(|(from, to)| TickSpan::new(Tick(from), Tick(to))))
+    }
 }
 
 impl RunReader {
-    /// Where each of the producer's tracks' sealed data ends, in the chain that holds it, by id: its events tracks
-    /// and series. A state track's items are puts, read by tick, and the store's own tracks (live log, lineage) are
+    /// Where each of the producer's tracks' sealed data ends, in the chain that holds it, by id: its events tracks,
+    /// series and banks of digital signals. A state track's items are puts, read by tick, and the store's own tracks (live log, lineage) are
     /// not the producer's: neither is listed. A track whose stream file is [missing](Self::missing) or
     /// [failed](Self::failed) is not listed either; one whose stream file holds nothing of it yet, not even its
     /// definition (a writer stopped as it made the file), ends at 0 items.
@@ -77,8 +86,11 @@ impl RunReader {
                 if state || ends.contains_key(&id) || !std::ptr::eq(self.chain_of(id), chain) {
                     continue;
                 }
-                if matches!(def.kind, TrackKindOwned::Events(_) | TrackKindOwned::Series(_)) {
-                    ends.insert(id, chain.sealed_end(id)?);
+                match def.kind {
+                    TrackKindOwned::Events(_) | TrackKindOwned::Series(_) | TrackKindOwned::Levels(_) => {
+                        ends.insert(id, chain.sealed_end(id)?);
+                    }
+                    TrackKindOwned::Bytes | TrackKindOwned::Unknown(_) => {}
                 }
             }
         }
@@ -114,7 +126,9 @@ impl RunReader {
                 let (to, state) = match &def.kind {
                     TrackKindOwned::Series(series) => (last_held_tick(chain, id, series.period)?, false),
                     TrackKindOwned::Events(_) => (chain.sealed_end(id)?.latest_end, def.repeat.state().is_some()),
-                    _ => continue,
+                    // a bank is known up to where its last chunk ends
+                    TrackKindOwned::Levels(_) => (chain.sealed_end(id)?.latest_end, false),
+                    TrackKindOwned::Bytes | TrackKindOwned::Unknown(_) => continue,
                 };
                 if let Some(t) = to {
                     let r = reach.entry(clock).or_insert((t, false));

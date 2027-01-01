@@ -19,7 +19,10 @@
 //!
 //! Keep rules of a track being written (CORE-277) have [KeepOp] and [check_keeps], and the property test
 //! `tests/it/keeps.rs`.
+//!
+//! A bank of digital signals (CORE-284) has [BankOp] and [check_banks], and the property test `tests/it/banks.rs`.
 
+mod banks;
 mod drive;
 mod dropping;
 mod joined;
@@ -30,6 +33,7 @@ mod ops;
 mod shows;
 mod unsaved;
 
+pub use banks::{BANK_SIGNALS, BankOp, BanksMismatch, Said, check_banks};
 pub use drive::{Backing, Mismatch};
 pub use dropping::{
     DROPPING_OPS_MAX, DROPPING_TRACKS, DroppingMismatch, DroppingOp, DroppingSeen, check_dropping, decode_dropping, encode_dropping,

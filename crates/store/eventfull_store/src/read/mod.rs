@@ -40,6 +40,7 @@ use crate::describe::{Described, Logged, Passed, TrackOwner, Wires};
 use crate::error::{CodecError, Refused, StoreError};
 use crate::files::away::whole;
 use crate::files::{FileSystem, StoreFiles};
+use crate::kinds::is_chunk;
 use crate::live::{ChunkCache, ChunkKey, Dropped, OpenChunk};
 use crate::livelog::{LIVE_LOG_TRACK, LogReader, LogStep, LoggedBlocks};
 use crate::marks::Marks;
@@ -176,6 +177,13 @@ impl ChunkRef {
     /// length and marks. A gather writes a scattered track's chunks again in a row (CORE-252).
     pub(crate) fn is_again(&self, other: &Self) -> bool {
         Self { piece: other.piece, offset: other.offset, ..*self } == *other
+    }
+
+    /// Whether this chunk and `other` say they are the same one of their track: the same first item. A quiet chunk of a
+    /// bank of digital signals, in which no signal changed, has the first item of the chunk after it too: its start tells
+    /// it apart.
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
+        self.first_item == other.first_item && (self.first_tick == other.first_tick || (self.count > 0 && other.count > 0))
     }
 
     /// Past its last item.
@@ -956,7 +964,7 @@ impl<P: PieceSources> ChainReader<P> {
         let d = Damage::new(source, start + o, block.len() as u64);
         let head = Block::read(block).ok().and_then(|b| IndexEntry::of_block(o, &b));
         let items = head
-            .filter(|e| matches!(e.kind, BlockKind::Events | BlockKind::Series))
+            .filter(|e| is_chunk(e.kind))
             .map(|e| (e.track_id.get(), e.first_item.get(), e.first_item.get().saturating_add(e.count)));
         self.damage.push(items.map_or(d, |(_, a, b)| d.with_ordinals(a, b)));
         if head.is_some() {
@@ -1035,7 +1043,7 @@ impl<P: PieceSources> ChainReader<P> {
                     let d = Damage::new(at.source, offset, block.len() as u64);
                     // a salvaged chunk's head names its items
                     let items = IndexEntry::of_block(offset - info.start, &block)
-                        .filter(|e| matches!(e.kind, BlockKind::Events | BlockKind::Series))
+                        .filter(|e| is_chunk(e.kind))
                         .map(|e| (e.first_item.get(), e.first_item.get().saturating_add(e.count)));
                     self.damage.push(items.map_or(d, |(a, b)| d.with_ordinals(a, b)));
                     // its head read: the bytes are that block's
@@ -1062,13 +1070,13 @@ impl<P: PieceSources> ChainReader<P> {
                         if let Ok(ix) = ww_tape::IndexBlock::read(&block) {
                             for e in ix.entries() {
                                 listed.push((at.source, info.start + e.offset));
-                                if matches!(e.kind, BlockKind::Events | BlockKind::Series) && self.described.lists_chunks(e.number) {
+                                if is_chunk(e.kind) && self.described.lists_chunks(e.number) {
                                     named(&mut self.named_end, e.track_id.get(), e.first_item.get().saturating_add(e.count));
                                 }
                             }
                         }
                     }
-                    BlockKind::Events | BlockKind::Series => {
+                    BlockKind::Events | BlockKind::Series | BlockKind::Levels => {
                         if let Some(e) = IndexEntry::of_block(offset - info.start, &block).filter(|e| self.described.lists_chunks(e.number))
                         {
                             named(&mut self.named_end, e.track_id.get(), e.first_item.get().saturating_add(e.count));
@@ -1079,7 +1087,16 @@ impl<P: PieceSources> ChainReader<P> {
                             last_chunk = Some(e.track_id.get());
                         }
                     }
-                    _ => {}
+                    // what the writer keeps of a piece itself, and a grid's tile summaries, which its own index lists
+                    BlockKind::Parity
+                    | BlockKind::Close
+                    | BlockKind::Tail
+                    | BlockKind::PieceHead
+                    | BlockKind::AppendHead
+                    | BlockKind::CloseSummary
+                    | BlockKind::KeyedPuts
+                    | BlockKind::TileSummary
+                    | BlockKind::Other(_) => {}
                 }
             }
         }
@@ -1434,7 +1451,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// it gives each chunk of the track its verdict cell, in order of first item, as the whole list lists them: what
     /// the timeline's merge and relations take. [EventReads] search the track's [Self::paged_dir].
     pub(crate) fn directory_kept(&self, track: TrackId) -> Result<Arc<Directory>, StoreError> {
-        debug_assert!(!self.is_series(track), "a series track's directory is its series directory");
+        debug_assert!(!self.is_apart(track), "a series has a directory of its own, a bank one in each chunk");
         let lock = || self.directories.held("no panic holds the directories");
         if let Some(d) = lock().get(&track) {
             return Ok(Arc::clone(d));
@@ -1998,7 +2015,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// its head. The cell is the one [Self::parsed_chunk] records in.
     fn chunk_failed(&self, track: TrackId, c: &ChunkRef) -> Result<(), StoreError> {
         use crate::verdicts::{Verdict, VerdictCell};
-        if self.is_series(track) {
+        if self.is_apart(track) {
             self.series_cell(track, c).advance(Verdict::Failed);
             return Ok(());
         }
@@ -2016,16 +2033,25 @@ impl<P: PieceSources> ChainReader<P> {
     /// a lane reading the same window each frame parses and copies nothing, and readers of one run share one copy. A
     /// kept chunk's verdict is asked on each read.
     fn parsed_chunk(&self, track: TrackId, c: &ChunkRef) -> Result<ChunkParsed, StoreError> {
-        if self.is_series(track) {
+        if self.is_apart(track) {
             return self.parsed_chunk_in(track, c, None, Keep::Yes);
         }
         self.parsed_chunk_in(track, c, Some(&*self.directory_kept(track)?), Keep::Yes)
     }
 
+    /// Chunk `c` of bank `track` read and checked; None where it does not read. Damage in it that a reader can tell by
+    /// signal is no reason to leave it out.
+    pub(crate) fn levels_chunk(&self, track: TrackId, c: &ChunkRef) -> Result<Option<Arc<ParsedChunk>>, StoreError> {
+        Ok(match self.parsed_chunk(track, c)? {
+            ChunkParsed::Read(chunk) if chunk.has_levels() => Some(chunk),
+            ChunkParsed::Read(_) | ChunkParsed::Skip | ChunkParsed::Stop(_) => None,
+        })
+    }
+
     /// Chunk `c` of track `track` checked from its backing, an intact one too, keeping nothing and leaving a kept copy
     /// as it is: what a verify and a strict check read. What was found moves its verdict for every reader.
     pub(crate) fn check_chunk(&self, track: TrackId, c: &ChunkRef) -> Result<(), StoreError> {
-        if self.is_series(track) {
+        if self.is_apart(track) {
             return self.parsed_chunk_in(track, c, None, Keep::No).map(drop);
         }
         self.parsed_chunk_in(track, c, Some(&*self.directory_kept(track)?), Keep::No).map(drop)
@@ -2033,7 +2059,7 @@ impl<P: PieceSources> ChainReader<P> {
 
     /// Chunk `c` of track `track` read and checked as [Self::check_chunk] reads it, for a reader that holds it itself.
     pub(crate) fn chunk_apart(&self, track: TrackId, c: &ChunkRef) -> Result<Arc<ParsedChunk>, StoreError> {
-        let kept = if self.is_series(track) {
+        let kept = if self.is_apart(track) {
             None
         } else {
             Some(self.directory_kept(track)?)
@@ -2050,8 +2076,14 @@ impl<P: PieceSources> ChainReader<P> {
         self.described.track_by_id(track).is_some_and(|d| matches!(d.kind, TrackKindOwned::Series(_)))
     }
 
-    /// The verdict cell of series chunk `c`, given now when it has none: by its first item, so a copy of one first
-    /// item shares it. A pruned track's chunk is pruned, its payload gone, never read.
+    /// Whether the chunks of `track` are in no events directory ([Self::directory_kept]): a series' or a bank's.
+    fn is_apart(&self, track: TrackId) -> bool {
+        let def = self.described.track_by_id(track);
+        def.is_some_and(|d| matches!(d.kind, TrackKindOwned::Series(_) | TrackKindOwned::Levels(_)))
+    }
+
+    /// The verdict cell of chunk `c` of a series or a bank, given now when it has none: by its first item, so a copy of
+    /// one first item shares it. A pruned track's chunk is pruned, its payload gone, never read.
     fn series_cell(&self, track: TrackId, c: &ChunkRef) -> crate::verdicts::Cell {
         let cell = self.verdicts.track_in(self.run, self.generation, track).cell(c.first_item);
         if self.pruned {
@@ -2067,7 +2099,7 @@ impl<P: PieceSources> ChainReader<P> {
         Some((cache, (p.run, p.chain, p.files, self.sources.seq(at.source), c.offset)))
     }
 
-    /// [Self::parsed_chunk] with the events track's directory `d`, None for a series track's chunk, judged by its
+    /// [Self::parsed_chunk] with the events track's directory `d`, None for a chunk of a series or a bank, judged by its
     /// cell ([Self::series_cell]); `keep` says whether it goes through the chunks kept.
     fn parsed_chunk_in(&self, track: TrackId, c: &ChunkRef, d: Option<&Directory>, keep: Keep) -> Result<ChunkParsed, StoreError> {
         let salvage = self.mode == ReadMode::Salvage;
@@ -2095,6 +2127,8 @@ impl<P: PieceSources> ChainReader<P> {
             let check = |cell: &dyn crate::verdicts::VerdictCell| check::read_checked(track, (&entry, grid), salvage, cell, &fetch);
             // a chunk the directory passed over (a copy) shares the verdict of the chunk it copies
             match d {
+                // its first item is that of the chunk after it too, whose verdict is its own
+                None if c.count == 0 => check(&crate::verdicts::Alone::new(self.verdicts.marks(), self.pruned)),
                 None => check(&self.series_cell(track, c)),
                 Some(d) => {
                     let i = d.ending_after(c.first_item);
@@ -2239,13 +2273,13 @@ pub(crate) fn overlaps(start: i64, end: i64, range: Option<TickSpan>) -> bool {
     })
 }
 
-/// Keep one chunk per first item of `chunks`, which are in order of first item and of one first item in chain order:
+/// Keep one chunk per first item of `chunks`, but for quiet ones ([ChunkRef::is_same]), which are in order of first item and of one first item in chain order:
 /// the first, or the last that is the first one written again ([ChunkRef::is_again]), which is read in its place. A
 /// chunk of the same first item that differs from the first is passed over, as damage leaves one.
 /// `first` is given each first one a later one is read for.
 pub(crate) fn one_per_first_item(chunks: &mut Vec<ChunkRef>, mut first: impl FnMut(ChunkRef)) {
     chunks.dedup_by(|later, kept| {
-        if later.first_item != kept.first_item {
+        if !later.is_same(kept) {
             return false;
         }
         if later.is_again(kept) {
@@ -2679,7 +2713,7 @@ where
     let mut bad = None;
     let mut bad_blocks = Vec::new();
     for e in &found.entries {
-        if matches!(e.kind, BlockKind::Events | BlockKind::Series) {
+        if is_chunk(e.kind) {
             if !into.described.lists_chunks(e.number) {
                 continue;
             }
@@ -3060,6 +3094,8 @@ pub struct RunReader {
     pub(crate) beside: Option<Box<Described>>,
     /// The project file's numbers of the run's stream tracks, those that have one.
     pub(crate) numbers: crate::parts::StreamNumbers,
+    /// The open changes of its banks of digital signals, from the writer in this process, and their chunks read so far
+    pub(crate) banks: crate::bank::Banks,
 }
 
 /// Which stream files of a run an open reads.
@@ -3255,6 +3291,7 @@ impl RunReader {
             unopened: BTreeSet::new(),
             beside: beside.map(Box::new),
             numbers,
+            banks: crate::bank::Banks::default(),
         };
         reader.open_streams(files, which, chains.into_iter())?;
         Ok(reader)
@@ -3378,6 +3415,7 @@ impl RunReader {
             unopened: BTreeSet::new(),
             beside: None,
             numbers: crate::parts::StreamNumbers::new(),
+            banks: crate::bank::Banks::default(),
         })
     }
 

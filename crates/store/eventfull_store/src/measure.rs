@@ -16,13 +16,14 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ww_tape::{Cut, PieceTapes};
-use ww_tape_fs::follow::{FollowError, FollowOptions, FollowStart, POLL_DEFAULT};
+use ww_tape::PieceTapes;
+use ww_tape_fs::follow::{FollowOptions, FollowStart, POLL_DEFAULT};
 
 use crate::error::{Refused, StoreError};
-use crate::files::{FileId, FileSystem, FollowChain, StoreFiles};
-use crate::follow::{follow_error, identity};
+use crate::files::{FileId, FileSystem, StoreFiles};
+use crate::follow::follow_error;
 use crate::layout::{files_dir, parse_stream_file};
+use crate::walk::{ANEW_MAX, ChainWalk, Step, id_at, replaced_too_often};
 
 /// Default of [Measure::new]'s `open_max`: stream files followed at once, each holding a file open.
 pub const MEASURE_OPEN_MAX_DEFAULT: u32 = 512;
@@ -107,6 +108,9 @@ impl Measure {
         if open > usize::try_from(self.open_max).unwrap_or(usize::MAX) {
             return Err(StoreError::Refused(Refused::OwnChainsMax { max: self.open_max }));
         }
+        for walk in self.streams.values_mut().chain([&mut self.project]) {
+            (walk.is_told, walk.replaced) = (walk.is_told || !walk.ends.is_empty(), false);
+        }
         Ok(Measured { project, streams })
     }
 }
@@ -117,13 +121,17 @@ struct Walk {
     through: Arc<dyn StoreFiles>,
     path: PathBuf,
     tapes: PieceTapes,
-    chain: Option<Box<dyn FollowChain>>,
+    chain: Option<ChainWalk>,
     /// The file's identity when it was last measured; none for a folder, or a file not there.
     identity: Option<FileId>,
     /// The end of the last block handed out, by piece sequence number (0 for a chain of one file).
     ends: BTreeMap<u64, u64>,
     closed: bool,
     damaged: bool,
+    /// A measure that worked told ends of the file
+    is_told: bool,
+    /// Another file took the place of the one measured, and no measure that worked said so yet
+    replaced: bool,
 }
 
 impl Walk {
@@ -137,56 +145,87 @@ impl Walk {
             ends: BTreeMap::new(),
             closed: false,
             damaged: false,
+            is_told: false,
+            replaced: false,
         }
     }
 
-    /// Read what the file gained; its ends.
+    /// Read what the file gained; its ends, all of one file: one replaced while it is read is read anew, at most
+    /// [ANEW_MAX] times.
     fn measure(&mut self) -> Result<Vec<FileEnd>, StoreError> {
-        // taken before the walk opens the file: a file renamed over it between is seen at the next measure
-        let now = match self.tapes {
-            PieceTapes::One if self.is_there()? => identity(&*self.through, &self.path)?,
-            _ => None,
-        };
-        let replaced = self.identity.is_some() && now != self.identity;
-        if replaced {
-            *self = Self::new(Arc::clone(&self.through), std::mem::take(&mut self.path), self.tapes);
+        let mut now = self.identity_now()?;
+        if self.identity.is_some() && now != self.identity {
+            self.begin_anew(now);
         }
-        self.identity = now;
+        for left in (0..=ANEW_MAX).rev() {
+            // taken before the walk opens the file
+            self.identity = now;
+            let read = self.read_there();
+            now = self.identity_now()?;
+            // one replaced or removed since the last look is seen at the next measure
+            if now == self.identity || left == 0 {
+                match read {
+                    Ok(true) => return self.file_ends(),
+                    Ok(false) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            self.begin_anew(now);
+        }
+        Err(replaced_too_often())
+    }
+
+    /// Read what the file there gained, one let go at its close only when it grew. False when the walk lost its file.
+    fn read_there(&mut self) -> Result<bool, StoreError> {
         if self.closed && self.grew()? {
             self.closed = false;
         }
-        if !self.closed {
-            self.walk()?;
-        }
-        self.file_ends(replaced)
+        if self.closed { Ok(true) } else { self.walk() }
     }
 
-    /// Hand out every block there now, noting where each ends; let the follower go at a close.
-    fn walk(&mut self) -> Result<(), StoreError> {
+    /// Let go of what was read, to read file `now`: another one, or the same after a read that failed.
+    fn begin_anew(&mut self, now: Option<FileId>) {
+        let is_other = now.is_none() || now != self.identity;
+        let replaced = self.replaced || self.is_told && is_other;
+        let anew = Self::new(Arc::clone(&self.through), std::mem::take(&mut self.path), self.tapes);
+        *self = Self { replaced, is_told: self.is_told, ..anew };
+    }
+
+    /// Which file is there now; None for a folder, or where none is.
+    fn identity_now(&self) -> Result<Option<FileId>, StoreError> {
+        match self.tapes {
+            PieceTapes::One => id_at(&*self.through, &self.path),
+            PieceTapes::Each => Ok(None),
+        }
+    }
+
+    /// Hand out every block there now, noting where each ends; let the follower go at a close. False when the walk lost
+    /// its file: another one is there.
+    fn walk(&mut self) -> Result<bool, StoreError> {
         if self.chain.is_none() {
             let options = FollowOptions { start: FollowStart::First, poll: POLL_DEFAULT, tapes: self.tapes };
-            self.chain = Some(self.through.follow(&self.path, options, None).map_err(follow_error)?);
+            self.chain = Some(ChainWalk::new(self.through.follow(&self.path, options, None).map_err(follow_error)?));
         }
         let chain = self.chain.as_mut().expect("opened above");
         loop {
-            match chain.try_next() {
-                Ok(Some(f)) => {
+            match chain.next()? {
+                Step::Block(f) => {
                     let end = f.offset + f.block.bytes().len() as u64;
                     let at = self.ends.entry(f.piece).or_default();
                     *at = (*at).max(end);
                 }
-                Ok(None) => break,
-                Err(FollowError::Io(e)) => return Err(StoreError::read(e)),
                 // a block whose definitions don't hold is handed out still; the next block's end covers it
-                Err(_) => {}
+                Step::Passed => {}
+                Step::End | Step::Stuck { .. } => break,
+                Step::Replaced => return Ok(false),
             }
         }
-        self.damaged = chain.stopped().is_some_and(|c| !matches!(c, Cut::Truncated { .. }));
+        self.damaged = chain.is_damaged();
         if chain.is_closed() {
             self.closed = true;
             self.chain = None;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Whether a closed file holds more than was handed out of it: a writer appended after its close.
@@ -225,7 +264,7 @@ impl Walk {
         })
     }
 
-    fn file_ends(&self, replaced: bool) -> Result<Vec<FileEnd>, StoreError> {
+    fn file_ends(&self) -> Result<Vec<FileEnd>, StoreError> {
         let files = self.files()?;
         let newest = files.last().map(|(seq, _)| *seq);
         // the walk stops in the newest piece it handed a block of
@@ -240,7 +279,7 @@ impl Walk {
                     // a piece before the newest ended with the tail that named the next
                     closed: Some(seq) != newest || self.closed,
                     damaged: Some(seq) == walked && self.damaged,
-                    replaced,
+                    replaced: self.replaced,
                 })
             })
             .collect())
