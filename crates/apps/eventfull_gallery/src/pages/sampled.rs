@@ -9,6 +9,7 @@ use eventfull_samples::SampleError;
 use eventfull_samples::store::SampleStore;
 use eventfull_store::LaneTrack;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan, Ticks};
+use eventfull_timeline::signals::SignalLane;
 use eventfull_timeline::surface::SurfaceProvider;
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
@@ -44,6 +45,8 @@ pub(super) struct SampledPage {
     error: Option<String>,
     /// The tracks with a button that opens their inspector; the first one's is open from the start.
     inspects: Vec<(&'static str, TrackId)>,
+    /// The lanes of signals it registers with its timeline, each by its id.
+    signals: Vec<(&'static str, SignalLane)>,
 }
 
 impl SampledPage {
@@ -61,6 +64,7 @@ impl SampledPage {
             global: None,
             error: None,
             inspects: Vec::new(),
+            signals: Vec::new(),
             shown,
         }
     }
@@ -68,6 +72,20 @@ impl SampledPage {
     /// With a button for each track `of` the sample that opens its inspector; the first one's is open from the start.
     pub(super) fn inspecting(mut self, of: impl FnOnce(&SampleStore) -> Vec<(&'static str, TrackId)>) -> Self {
         self.inspects = self.sample.as_ref().map(of).unwrap_or_default();
+        self
+    }
+
+    /// With the lanes of the tracks `of` the sample hidden.
+    pub(super) fn without_tracks(mut self, of: impl FnOnce(&SampleStore) -> Vec<TrackId>) -> Self {
+        for track in self.sample.as_ref().map(of).unwrap_or_default() {
+            self.layout.lane_mut(track).hidden = true;
+        }
+        self
+    }
+
+    /// With `lanes` of signals beside those the widget makes, each by the id the layout keeps it under.
+    pub(super) fn with_signals(mut self, lanes: impl FnOnce() -> Vec<(&'static str, SignalLane)>) -> Self {
+        self.signals = lanes();
         self
     }
 }
@@ -93,6 +111,9 @@ impl Page for SampledPage {
         };
         let first = self.timeline.is_none();
         let timeline = self.timeline.get_or_insert_with(|| Timeline::new(Arc::clone(&sample.store), ui.ctx(), view));
+        for (id, lane) in self.signals.drain(..) {
+            timeline.set_view(id, Some(Box::new(lane)));
+        }
         if !self.inspects.is_empty() {
             let mut asked = self.inspects.first().filter(|_| first).map(|(_, t)| *t);
             ui.horizontal(|ui| {

@@ -75,6 +75,7 @@ mod selection_move;
 mod settings;
 mod shapes;
 mod shown;
+mod signals;
 mod small;
 mod sources;
 mod status;

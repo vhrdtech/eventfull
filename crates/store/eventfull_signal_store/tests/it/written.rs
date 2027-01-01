@@ -14,6 +14,7 @@ use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, Ticks};
 use exact_units::{Bytes, Magnitude, Ratio64};
 use shrink_wrap::prelude::*;
 use ww_tape::index::IndexPolicy;
+use ww_tape::summary::{SeriesStats, SeriesSummarySpec};
 use ww_tape::{Element, ElementDesc, TrackDefOwned, TrackKindOwned};
 use ww_version::{FullVersionOwned, VersionOwned};
 
@@ -71,6 +72,15 @@ impl Place {
     }
 }
 
+/// Nodes of 16 samples and up.
+pub fn summaries() -> SeriesSummarySpec {
+    SeriesSummarySpec {
+        base_shift: SeriesSummarySpec::BASE_SHIFT_MIN,
+        stats: SeriesStats::all(ElementDesc::of(Element::Bool)),
+        clip: None,
+    }
+}
+
 /// A run with one series, still written.
 pub struct Written {
     pub series: Option<SeriesWriter>,
@@ -95,6 +105,17 @@ impl Written {
         start: i64,
         options: RunOptions,
     ) -> Self {
+        Self::begin_with(place, (key, element), (channels, period), (start, None), options)
+    }
+
+    /// [Self::begin_as], the series keeping `summaries`.
+    pub fn begin_with(
+        place: Place,
+        (key, element): (ClockKey, Element),
+        (channels, period): (u32, Ratio64),
+        (start, summaries): (i64, Option<SeriesSummarySpec>),
+        options: RunOptions,
+    ) -> Self {
         let store = match &place {
             Place::File(dir) => Store::open(&dir.path().join("p.wwt"), StoreOptions::deterministic()),
             Place::Memory(bound) => Store::memory(StoreOptions::deterministic(), *bound),
@@ -103,7 +124,10 @@ impl Written {
         let mut writer = store.begin_run(&record(), options).expect("a run");
         let clock = Clock::with_tick_resolution(key, ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "probe".into());
         let clock = writer.add_clock(&clock.expect("a clock")).expect("a clock");
-        let def = series_def(clock, element, channels, period);
+        let mut def = series_def(clock, element, channels, period);
+        if let TrackKindOwned::Series(series) = &mut def.kind {
+            series.summaries = summaries;
+        }
         let series = writer.add_series_track(&def, Tick(start), None, SeriesChain::Own).expect("a series");
         let (run, track) = (writer.id(), track_def_id(&def));
         Self {
@@ -164,6 +188,8 @@ pub const IN_SAMPLES: u64 = 9;
 /// chunk.
 #[derive(Default)]
 pub struct SeriesMaker {
+    /// With bit summaries, a node for each 16 samples
+    summaries: bool,
     /// The runs of the signals made: a signal reads its files as it goes
     kept: Mutex<Vec<Written>>,
 }
@@ -226,6 +252,13 @@ fn push(series: &mut SeriesWriter, model: &Model, start: usize) -> Vec<u64> {
     damaged
 }
 
+impl SeriesMaker {
+    /// Series that keep bit summaries.
+    pub fn summed() -> Self {
+        Self { summaries: true, ..Self::default() }
+    }
+}
+
 impl Maker for SeriesMaker {
     fn make(&self, model: &Model) -> Arc<dyn SignalRead> {
         let start = model.slots.iter().position(|s| matches!(s, Slot::Known(_))).expect("a level");
@@ -239,7 +272,8 @@ impl Maker for SeriesMaker {
         // an index after each chunk: what follows a damaged one that no index lists is not read
         let index = IndexPolicy { bytes: Bytes::new(1), ..IndexPolicy::default() };
         let options = RunOptions { index, ..RunOptions::deterministic() };
-        let mut written = Written::begin_as(place, (model.info.clock, Element::Bool), shape, start as i64, options);
+        let spec = self.summaries.then(summaries);
+        let mut written = Written::begin_with(place, (model.info.clock, Element::Bool), shape, (start as i64, spec), options);
         let damaged = push(written.series(), model, start);
         if model.is_ended {
             written.close();

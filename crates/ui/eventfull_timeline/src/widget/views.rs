@@ -2,13 +2,13 @@
 //! lanes or in the pinned area (TRK-20), sized by the view and the layout, painted into a `Ui` in the window's pass over
 //! the lanes, so their own widgets take the pointer over the window's, and hit for the card, the selection and snapping.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use egui::{Rect, Ui, UiBuilder};
-use eventfull_core::{ActorId, ClockKey};
+use eventfull_core::{ActorId, ClockKey, RunId, TrackId};
 use eventfull_store::LaneTrack;
 use eventfull_store::{Store, Tracks};
-use eventfull_time::{Rounding, TickSpan};
+use eventfull_time::{Clock, Rounding, Tick, TickSpan};
 use eventfull_view::arrange::LaneSize;
 use eventfull_view::events::Focus;
 use eventfull_view::lanes::ViewInfo;
@@ -19,6 +19,7 @@ use super::calm::{Calm, Pace, Pick};
 use super::comments::{COMMENTS_NAME, CommentLane, Commenting};
 use crate::kept::Kept;
 use crate::lane_view::{COMMENTS_VIEW, LaneView, ViewAt, ViewCx, ViewHit};
+use crate::signals::{SignalLane, SignalRuns, SignalSource};
 use crate::surface::Spotlight;
 use crate::theme::Theme;
 
@@ -28,7 +29,11 @@ pub(super) struct Views {
     list: Vec<(String, Box<dyn LaneView>)>,
     /// Counts the changes to `list`: the lanes are placed again after one.
     pub(super) revision: u64,
-    /// Each placed view as measured this frame.
+    /// The lanes that banks of digital signals get by themselves, by id ([super::banks]).
+    pub(super) banks: BTreeMap<String, SignalLane>,
+    /// Every view measured, by id in order: the host's, the comment lane and the banks'.
+    ids: Vec<String>,
+    /// Each view as measured this frame, by id in order.
     pub(super) measured: Vec<Measured>,
     /// Each view lane's head and body on screen last frame, by id.
     pub(super) shown: Vec<(String, Rect, Rect)>,
@@ -77,6 +82,23 @@ pub(super) struct Measured {
     pub(super) actions: Vec<LaneAction>,
 }
 
+impl Measured {
+    /// The view `id`, nothing measured yet.
+    fn of(id: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            name: String::new(),
+            default_px: 0.0,
+            rows: (0, 0),
+            takes_pointer: false,
+            strip: false,
+            sources: Vec::new(),
+            pinned: false,
+            actions: Vec::new(),
+        }
+    }
+}
+
 impl Views {
     /// Registers `view` under `id`, in place of the one there; none removes it.
     pub(super) fn set(&mut self, id: &str, view: Option<Box<dyn LaneView>>) {
@@ -104,26 +126,47 @@ impl Views {
             && let Some(c) = comments
         {
             c.head_tip(ui, theme);
-        } else if let Some((_, v)) = self.list.iter().find(|(i, _)| i == id) {
+        } else if let Some(v) = self.get(id) {
             v.head_tip(ui, theme);
         }
     }
 
     /// The view registered under `id`.
     pub(super) fn get_mut(&mut self, id: &str) -> Option<&mut (dyn LaneView + 'static)> {
-        self.list.iter_mut().find(|(i, _)| i == id).map(|(_, v)| v.as_mut())
+        if let Some((_, v)) = self.list.iter_mut().find(|(i, _)| i == id) {
+            return Some(v.as_mut());
+        }
+        self.banks.get_mut(id).map(|v| v as &mut (dyn LaneView + 'static))
+    }
+
+    /// As [Self::get_mut], to read.
+    pub(super) fn get(&self, id: &str) -> Option<&(dyn LaneView + 'static)> {
+        if let Some((_, v)) = self.list.iter().find(|(i, _)| i == id) {
+            return Some(v.as_ref());
+        }
+        self.banks.get(id).map(|v| v as &(dyn LaneView + 'static))
+    }
+
+    /// The signals of bank `track` in `run` that the host's lanes show; of the newest run with None.
+    pub(super) fn signals_of(&self, track: TrackId, run: Option<RunId>) -> BTreeSet<u32> {
+        let of_bank = |s: &SignalSource| match *s {
+            SignalSource::Bank { track: t, run: r, signal } if t == track && r == run => Some(signal),
+            _ => None,
+        };
+        self.list.iter().flat_map(|(_, v)| v.signals()).filter_map(of_bank).collect()
+    }
+
+    /// The signals of the host's lanes in the group `path`, those of groups in it too.
+    pub(super) fn signals_in(&self, path: &[String]) -> Vec<SignalSource> {
+        let inside = self.list.iter().filter(|(_, v)| v.scope().starts_with(path));
+        inside.flat_map(|(_, v)| v.signals()).cloned().collect()
     }
 
     /// Where each view goes, the comment lane first while `comments` is on, on clock `reference` unless it names its own.
     pub(super) fn infos(&self, comments: bool, reference: ClockKey) -> Vec<ViewInfo> {
         let mut out = Vec::with_capacity(self.list.len() + 1);
         if comments {
-            out.push(ViewInfo {
-                id: COMMENTS_VIEW.to_owned(),
-                clock: reference,
-                pinned: true,
-                after: None,
-            });
+            out.push(ViewInfo { pinned: true, ..ViewInfo::new(COMMENTS_VIEW, reference) });
         }
         for (id, v) in &self.list {
             let p = v.place();
@@ -132,15 +175,22 @@ impl Views {
                 clock: p.clock.unwrap_or(reference),
                 pinned: p.pinned,
                 after: p.after,
+                path: v.scope().to_vec(),
+                own_group: false,
             });
         }
         out
     }
 
-    /// The ids of the views, the comment lane's first while `comments` is on.
-    pub(super) fn ids(&self, comments: bool) -> Vec<String> {
+    /// Takes the ids of the views, the comment lane's while `comments` is on: those measured from now on.
+    pub(super) fn renumber(&mut self, comments: bool) {
         let first = comments.then(|| COMMENTS_VIEW.to_owned());
-        first.into_iter().chain(self.list.iter().map(|(i, _)| i.clone())).collect()
+        let host = self.list.iter().map(|(i, _)| i).chain(self.banks.keys());
+        self.ids = first.into_iter().chain(host.cloned()).collect();
+        self.ids.sort();
+        self.ids.dedup();
+        let ids = &self.ids;
+        self.measured.retain(|m| ids.binary_search(&m.id).is_ok());
     }
 
     /// Every view's id and name, the comment lane's while `comments` is on.
@@ -162,7 +212,8 @@ impl Views {
 
     /// What this frame measured of the view `id`.
     pub(super) fn measured(&self, id: &str) -> Option<&Measured> {
-        self.measured.iter().find(|m| m.id == id)
+        let at = self.measured.binary_search_by(|m| m.id.as_str().cmp(id)).ok()?;
+        self.measured.get(at)
     }
 
     /// Whether a view on screen takes the pointer itself.
@@ -171,6 +222,9 @@ impl Views {
         shown.any(|id| self.measured(id.as_ref()).is_some_and(|m| m.takes_pointer))
     }
 }
+
+/// The view's axis, and the clock and the axis of a lane group on a clock of its own.
+pub(super) type Axes<'a> = (&'a TimeAxis, Option<(&'a Clock, &'a TimeAxis)>);
 
 /// What every view's frame reads.
 #[derive(Clone, Copy)]
@@ -185,6 +239,8 @@ pub(super) struct Reads<'a> {
     pub(super) lanes_area: Rect,
     /// The window's run: what the overview spans.
     pub(super) run: Option<TickSpan>,
+    /// The runs open for signal lanes, the view's clock and the cursor where lanes write their values at it.
+    pub(super) signals: (&'a SignalRuns, &'a Clock, Option<Tick>),
 }
 
 impl<'a> Reads<'a> {
@@ -195,12 +251,23 @@ impl<'a> Reads<'a> {
         (theme, orientation): (&'a Theme, Orientation),
         bodies: &'a [(LaneTrack, Rect)],
         (lanes_area, run): (Rect, Option<TickSpan>),
+        signals: (&'a SignalRuns, &'a Clock, Option<Tick>),
     ) -> Self {
-        Self { store, tracks, theme, orientation, bodies, lanes_area, run }
+        Self {
+            store,
+            tracks,
+            theme,
+            orientation,
+            bodies,
+            lanes_area,
+            run,
+            signals,
+        }
     }
 
-    /// What the view lane at `p`, showing `rows`, reads this frame along `axis`.
-    pub(super) fn cx<'c>(self, (p, rows): (Placed<'_>, u16), axis: &'c TimeAxis, pointer: Option<ViewAt>) -> ViewCx<'c>
+    /// What the view lane at `p`, showing `rows`, reads this frame along `axis`, or along `own` in a lane group on a clock
+    /// of its own.
+    pub(super) fn cx<'c>(self, (p, rows): (Placed<'_>, u16), (axis, own): Axes<'c>, pointer: Option<ViewAt>) -> ViewCx<'c>
     where
         'a: 'c,
     {
@@ -212,6 +279,10 @@ impl<'a> Reads<'a> {
             rect: p.rect,
             clip: p.clip,
             axis,
+            clock: self.signals.1,
+            own,
+            cursor: self.signals.2,
+            signals: self.signals.0,
             lanes: self.bodies,
             lanes_area: self.lanes_area,
             pointer,
@@ -256,31 +327,37 @@ impl Pass<'_> {
         Some(f(v))
     }
 
-    /// Measures every view of `ids` with `layout`'s rows, before the lanes are arranged.
-    pub(super) fn measure(&mut self, ids: &[String], layout: &LayoutOwned) {
+    /// Measures every view with `layout`'s rows, before the lanes are arranged. A view that says what it said before
+    /// allocates nothing.
+    pub(super) fn measure(&mut self, layout: &LayoutOwned) {
         let (theme, o) = (self.reads.theme, self.reads.orientation);
-        let mut out = Vec::with_capacity(ids.len());
-        for id in ids {
+        let ids = core::mem::take(&mut self.views.ids);
+        let mut out = core::mem::take(&mut self.views.measured);
+        for (at, id) in ids.iter().enumerate() {
             let def = layout.view(id);
             let fold = def.map_or((ROWS_SHOWN_DEFAULT, false), |d| (d.rows_shown_max(), d.rows_open));
-            let m = self.with(id, |v| {
+            if out.get(at).is_none_or(|m| m.id != *id) {
+                out.insert(at.min(out.len()), Measured::of(id));
+            }
+            let Some(m) = out.get_mut(at) else { continue };
+            self.with(id, |v| {
                 let rows = v.rows();
                 let shown = if fold.1 { rows } else { rows.min(fold.0) };
-                let default_px = v.across_px(theme, o).max(f32::from(shown) * v.row_px(theme, o));
-                Measured {
-                    id: id.clone(),
-                    name: v.name().to_owned(),
-                    default_px,
-                    rows: (rows, shown),
-                    takes_pointer: v.takes_pointer(),
-                    strip: v.strip(),
-                    sources: v.sources().to_vec(),
-                    pinned: v.place().pinned,
-                    actions: v.actions(),
+                m.default_px = v.across_px(theme, o).max(f32::from(shown) * v.row_px(theme, o));
+                if m.name != v.name() {
+                    v.name().clone_into(&mut m.name);
                 }
+                m.rows = (rows, shown);
+                m.takes_pointer = v.takes_pointer();
+                m.strip = v.strip();
+                if m.sources != v.sources() {
+                    m.sources = v.sources().to_vec();
+                }
+                m.pinned = v.place().pinned;
+                m.actions = v.actions();
             });
-            out.extend(m);
         }
+        self.views.ids = ids;
         self.views.measured = out;
     }
 
@@ -290,12 +367,12 @@ impl Pass<'_> {
     }
 
     /// Paints the body of the view lane at `p` into a child of `ui` cut to its clip, along `axis`.
-    pub(super) fn body(&mut self, ui: &mut Ui, view: &mut ViewState, p: Placed<'_>, axis: &TimeAxis) {
+    pub(super) fn body(&mut self, ui: &mut Ui, view: &mut ViewState, p: Placed<'_>, (axis, own): Axes<'_>) {
         let o = self.reads.orientation;
         let pointer = view_at(ui, view, (p.rect.intersect(p.clip), o, axis), p.rect);
         let mut child = ui.new_child(UiBuilder::new().max_rect(p.rect).id_salt(("eventfull-view-lane", p.id)));
         child.set_clip_rect(p.clip.intersect(ui.clip_rect()));
-        let cx = self.reads.cx((p, self.rows(p.id)), axis, pointer);
+        let cx = self.reads.cx((p, self.rows(p.id)), (axis, own), pointer);
         self.with(p.id, |v| v.paint(&mut child, &cx, view));
         self.record(p.id, None, Some(p.rect));
     }
@@ -318,7 +395,7 @@ impl Pass<'_> {
             let surface = crate::surface::Surface {
                 track: LaneTrack::of(eventfull_core::TrackId(0)),
                 rect: p.rect,
-                clip: p.clip.intersect(painter.clip_rect()),
+                clip: p.rect.intersect(p.clip).intersect(painter.clip_rect()),
                 orientation,
                 body: crate::surface::Body::Events(lane),
                 layer: crate::surface::Layer::default(),
@@ -335,8 +412,40 @@ impl Pass<'_> {
         self.views.calm = calm;
     }
 
+    /// Draws the lane of logic levels the view at `p` laid out (TL-394), if it has one: its body through `provider`, its
+    /// texts and its values at the cursor with `painter`.
+    pub(super) fn logic(
+        &mut self,
+        painter: &egui::Painter,
+        (provider, kept): (Option<&mut dyn crate::surface::SurfaceProvider>, &Kept),
+        p: Placed<'_>,
+    ) {
+        let (theme, orientation) = (self.reads.theme, self.reads.orientation);
+        let Some(lane) = self.views.get(p.id).and_then(LaneView::logic) else {
+            return;
+        };
+        let surface = crate::surface::Surface {
+            track: LaneTrack::of(TrackId(0)),
+            rect: p.rect,
+            clip: p.rect.intersect(p.clip).intersect(painter.clip_rect()),
+            orientation,
+            body: crate::surface::Body::Logic(lane),
+            layer: crate::surface::Layer::default(),
+            focus: None,
+            highlight: None,
+            filter: None,
+            kept,
+        };
+        if let Some(provider) = provider {
+            provider.surface(theme, &surface);
+        }
+        let painter = painter.with_clip_rect(surface.clip);
+        crate::surface::paint_texts(&painter, theme, &surface);
+        crate::logic::paint_cursor(&painter, (p.rect, orientation), theme, (lane, kept));
+    }
+
     /// What the view lane at `p` holds at `at`, along `axis`.
-    pub(super) fn hit(&mut self, p: Placed<'_>, axis: &TimeAxis, at: ViewAt) -> Option<ViewHit> {
+    pub(super) fn hit(&mut self, p: Placed<'_>, axis: Axes<'_>, at: ViewAt) -> Option<ViewHit> {
         let cx = self.reads.cx((p, self.rows(p.id)), axis, Some(at));
         self.with(p.id, |v| v.hit(&cx, at)).flatten()
     }
@@ -426,8 +535,6 @@ impl super::Timeline {
 
     /// Measures the views among the lanes before they are arranged, in `theme` with time running `o`.
     pub(super) fn measure_views(&mut self, layout: &LayoutOwned, (theme, o): (&Theme, Orientation)) {
-        let comments = self.comments.is_some();
-        let ids = self.views.ids(comments);
         self.views.shown.clear();
         let can_post = self.editing.is_some() || self.comment_writer.is_some();
         let mut pass = Pass {
@@ -441,9 +548,10 @@ impl super::Timeline {
                 bodies: &[],
                 lanes_area: Rect::NOTHING,
                 run: None,
+                signals: (&self.signals, &self.request.clock, None),
             },
         };
-        pass.measure(&ids, layout);
+        pass.measure(layout);
     }
 
     /// What the view lane under the pointer `hit` holds, with its id: none over any other lane, or over a view that takes
@@ -468,6 +576,8 @@ impl super::Timeline {
             clip: crate::window::rect(origin, a.clip_of(slot)),
         };
         let at = at_along(view, axis, (along, across));
+        let own = self.own_axis_of(slot, axis);
+        let own = own.as_ref().map(|(c, a)| (c, a));
         let lanes_area = crate::window::rect(origin, a.lanes_area());
         let o = a.orientation;
         let mut pass = Pass {
@@ -481,9 +591,17 @@ impl super::Timeline {
                 bodies: &self.bodies,
                 lanes_area,
                 run: None,
+                signals: (&self.signals, &self.request.clock, None),
             },
         };
-        pass.hit(placed, axis, at).map(|h| (id.to_owned(), h))
+        pass.hit(placed, (axis, own), at).map(|h| (id.to_owned(), h))
+    }
+
+    /// The clock and the axis of the lane group `slot` stands in, where it has a clock of its own.
+    pub(super) fn own_axis_of(&self, slot: &eventfull_view::arrange::Slot, main: &TimeAxis) -> Option<(Clock, TimeAxis)> {
+        let group = self.lanes.groups.get(slot.lane_group).filter(|g| !g.main)?;
+        let own = self.shown.clocks.iter().find(|c| c.clock.key() == group.clock)?;
+        Some((own.clock.clone(), own.axis(main)?))
     }
 
     /// A click on the view lane `id` that hit `h`, or nothing of it: its items selected (Ctrl toggles them), else its

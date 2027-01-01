@@ -13,12 +13,15 @@
 
 use egui::{Painter, Rect, Ui};
 use eventfull_core::{ClockKey, ItemRef, TrackId};
+use eventfull_signal_view::LogicLane;
 use eventfull_store::LaneTrack;
 use eventfull_store::{Store, Tracks};
-use eventfull_time::{Tick, TickSpan};
+use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
 use eventfull_view::events::{EventLane, Focus};
+use eventfull_view::jump::Neighbours;
 use eventfull_view::{Orientation, TimeAxis, ViewState};
 
+use crate::signals::{SignalRuns, SignalSource};
 use crate::theme::Theme;
 use crate::widget::LaneAction;
 
@@ -85,6 +88,14 @@ pub struct ViewCx<'a> {
     pub lanes_area: Rect,
     /// The pointer on the lane, while it is over it.
     pub pointer: Option<ViewAt>,
+    /// The view's clock, which [Self::axis] counts.
+    pub clock: &'a Clock,
+    /// The clock and the axis of the lane's group where it has a clock of its own, without a map to the view's (TL-23).
+    pub own: Option<(&'a Clock, &'a TimeAxis)>,
+    /// The cursor, on the view's clock: where the lane writes its values. None while time plays.
+    pub cursor: Option<Tick>,
+    /// The runs open for signal lanes ([crate::signals]).
+    pub signals: &'a SignalRuns,
     /// The rows the lane shows (TL-199): all it asked for, or as many as the layout lets it show; zero for a lane
     /// without rows.
     pub rows: u16,
@@ -105,6 +116,25 @@ pub trait LaneView: Send {
     /// Where it goes while the layout says nothing of it.
     fn place(&self) -> ViewPlace {
         ViewPlace::default()
+    }
+
+    /// The groups of lanes it stands in, the outermost first: a scope of signals, which folds (TL-394). Empty by default;
+    /// with one [ViewPlace::after] does not count.
+    fn scope(&self) -> &[String] {
+        &[]
+    }
+
+    /// The signals of the project it shows: a bank gives those no lane of its own (TL-394), and a folded scope shows what
+    /// they do in short. None by default.
+    fn signals(&self) -> &[SignalSource] {
+        &[]
+    }
+
+    /// Where the jumps of the lane go from a tick of `clock`, the view's, at a zoom of so many seconds a point, with the
+    /// pointer `across` from its near edge (TL-27); None for a lane without jumps, as by default.
+    fn jumps(&self, clock: &Clock, from: (Tick, FloatSecs), across: f32) -> Option<Result<Neighbours, String>> {
+        let _ = (clock, from, across);
+        None
     }
 
     /// Its size across the time axis by default, in points, before a person sizes it.
@@ -144,6 +174,12 @@ pub trait LaneView: Send {
     /// through the surface provider, its labels over it and over what [Self::paint] drew. None by default: the view
     /// paints all of its body itself.
     fn events(&self) -> Option<(&EventLane, Option<Focus>)> {
+        None
+    }
+
+    /// The signal lane it laid out in [Self::paint] (TL-394): the widget draws it in the body through the surface
+    /// provider, its texts over it. None by default.
+    fn logic(&self) -> Option<&LogicLane> {
         None
     }
 

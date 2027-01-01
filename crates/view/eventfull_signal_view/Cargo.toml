@@ -1,0 +1,25 @@
+[package]
+name = "eventfull_signal_view"
+description = "Digital signals as lanes, without egui: logic levels, buses with their values, scopes folded into a strip, jumps between changes"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_signal = { workspace = true }
+eventfull_time = { workspace = true, features = ["std"] }
+# the time axis, the texts of a lane and where its jumps go
+eventfull_view = { workspace = true }
+exact_units = { workspace = true }
+
+[dev-dependencies]
+eventfull_signal_testkit = { workspace = true }
+eventfull_testalloc = { workspace = true }
+
+[lints]
+workspace = true

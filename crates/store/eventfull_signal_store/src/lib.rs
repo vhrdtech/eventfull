@@ -12,9 +12,14 @@
 //! A bank holds each signal's changes at their own ticks. It is known up to where its writer said that every change is
 //! in; where no chunk tells of a tick, its gap says why.
 //!
+//! Where the series keeps bit summaries, columns and the search for the next change read those (`nodes`, CORE-276).
+//! They hold what the writer recorded: a chunk that no read has checked yet counts as sound, as in every summary read of
+//! the store, and is a gap once a read found it damaged.
+//!
 //! Bits are looked at 64 at a time where they lie in the chunks. A sample without a change costs a 64th of that look.
 
 mod bank;
+mod nodes;
 mod samples;
 mod signal;
 mod stretches;

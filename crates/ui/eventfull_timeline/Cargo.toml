@@ -23,6 +23,10 @@ eventfull_store = { workspace = true }
 eventfull_spread = { workspace = true }
 # a track's convention, read and put from its lane's menu (TL-389)
 eventfull_orientation = { workspace = true, features = ["std"] }
+# digital signals: lanes of logic levels, and the banks of a run that get them by themselves (TL-394)
+eventfull_signal = { workspace = true }
+eventfull_signal_store = { workspace = true }
+eventfull_signal_view = { workspace = true }
 eventfull_view = { workspace = true }
 # Ticks and tick spans of the window's markers, cursor and run (window)
 eventfull_time = { workspace = true }

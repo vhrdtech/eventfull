@@ -223,6 +223,9 @@ pub trait SignalRead: Send + Sync {
     /// The signal in columns for drawing: column `i` holds the ticks from `bounds[i]` up to `bounds[i + 1]`.
     ///
     /// `bounds` ascend and may repeat ([column_bounds](crate::column_bounds) makes them); one or none gives no column.
+    ///
+    /// Changes count as [Repeats::Last] gives them, but an implementer that reads summaries may also tell of a change taken
+    /// back within one tick.
     fn columns(&self, bounds: &[Tick], out: &mut ColumnsBuf) -> Result<(), ReadError> {
         columns::by_changes(self, bounds, out)
     }

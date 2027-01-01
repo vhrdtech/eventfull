@@ -27,6 +27,7 @@ mod ruler;
 mod sampled;
 mod series;
 mod shapes;
+mod signals;
 mod small_lane;
 mod states;
 mod store;

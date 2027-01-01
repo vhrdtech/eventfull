@@ -74,6 +74,14 @@ impl Texts {
         Text { from, to: self.bytes.len() }
     }
 
+    /// Adds what `write` writes; what it wrote before an error stays.
+    pub fn push_with(&mut self, write: impl FnOnce(&mut dyn fmt::Write) -> fmt::Result) -> Text {
+        let from = self.bytes.len();
+        // a String takes every text, so an error is the writer's own and its text ends there
+        write(&mut self.bytes).unwrap_or_default();
+        Text { from, to: self.bytes.len() }
+    }
+
     /// Adds the first `len` bytes of text `t`, then `suffix`: `t` cut where it has no room. `len` is held to `t` and
     /// to a char boundary below it.
     pub fn push_prefix(&mut self, t: Text, len: usize, suffix: &str) -> Text {

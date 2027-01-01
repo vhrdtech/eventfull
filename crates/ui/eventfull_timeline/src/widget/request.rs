@@ -28,6 +28,7 @@ impl Request {
             labels: true,
             font: (FontId::default(), 0.0),
             lanes: Vec::new(),
+            own_clocks: Vec::new(),
             folded: Vec::new(),
             inspected: Vec::new(),
             menus: Vec::new(),

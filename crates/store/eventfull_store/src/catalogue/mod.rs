@@ -33,8 +33,10 @@ use crate::opener::{Lacked, RunOpener};
 use crate::parts::Need;
 use crate::store::{Change, Store};
 
+mod banks;
 mod fields;
 
+pub use banks::BankFacts;
 pub use fields::{FieldFacts, SplitTrack};
 
 /// How a track's items are stored, as placement and drawing need it.
@@ -154,6 +156,7 @@ pub struct Tracks {
     fields: BTreeMap<LaneTrack, FieldFacts>,
     /// The tracks with such lanes: whether their items keep a lane too
     split: BTreeMap<LaneTrack, bool>,
+    banks: Vec<BankFacts>,
 }
 
 impl Tracks {
@@ -201,6 +204,12 @@ impl Tracks {
     /// The projects whose layers the facts keep apart ([Catalogue::set_apart]).
     pub fn apart(&self) -> &Apart {
         &self.apart
+    }
+
+    /// The banks of digital signals, each in each run that shows it: by label, the newest run of a bank first. They are
+    /// no tracks of [Self::facts]: a lane draws one of their signals, not the bank.
+    pub fn banks(&self) -> &[BankFacts] {
+        &self.banks
     }
 }
 
@@ -363,6 +372,14 @@ impl Catalogue {
             }
         }
         name_variants(&mut facts);
+        // a run written now is newer than every layer, one kept back shows nothing
+        let age = |run: RunId, track: TrackId| {
+            let parts = lanes.range(LaneTrack::of(track)..).take_while(|(l, _)| l.track == track);
+            let depth = parts.filter_map(|(_, layers)| layers.iter().rev().position(|l| l.run == run)).min();
+            let is_written = snap.runs.get(&run).is_some_and(|w| !w.kept_back);
+            depth.map(|d| d + 1).or(is_written.then_some(0))
+        };
+        let banks = banks::banks_of(&self.runs, &names, age, |run| snap.runs.contains_key(&run));
         for (run, d) in &self.runs {
             self.seen.extend(d.tracks.values().map(|t| (*run, track_def_id(t))));
             let maps = d.tracks.values().filter(|t| t.key == eventfull_core::map_track_key());
@@ -370,7 +387,7 @@ impl Catalogue {
         }
         self.built = true;
         let clocks = graph_of(&store.inner, &snap.layers, &self.runs, &names)?;
-        if facts == self.tracks.facts && clocks == *self.tracks.clocks && self.apart == self.tracks.apart {
+        if facts == self.tracks.facts && banks == self.tracks.banks && clocks == *self.tracks.clocks && self.apart == self.tracks.apart {
             return Ok(false);
         }
         let version = self.tracks.version + 1;
@@ -378,6 +395,7 @@ impl Catalogue {
         self.tracks = Arc::new(Tracks {
             version,
             facts,
+            banks,
             clocks: Arc::new(clocks),
             apart,
             ..Tracks::default()

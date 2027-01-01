@@ -20,15 +20,18 @@ use std::time::{Duration, Instant};
 use egui::{Rect, Vec2, pos2, vec2};
 use eventfull_samples::singles::{SINGLES_PERIOD, Singles};
 use eventfull_samples::store::{LIVE_FRAME, LargeStore, SampleStore};
-use eventfull_store::Store;
+use eventfull_store::{BankOptions, CloseAs, RunOptions, Store, StoreOptions};
 use eventfull_time::{FloatSecs, Tick, TickSpan};
 use eventfull_timeline::surface::{Body, Surface, SurfaceProvider};
 use eventfull_timeline::theme::{Mode, Theme};
 use eventfull_timeline::widget::{Frame, Timeline, TimelineOptions};
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::{LayoutOwned, Orientation, ViewState, Viewport, Window};
+use ww_tape::levels::Planes;
 
 use crate::allocs;
+use crate::bank::bank_def;
+use crate::series_ingest::record;
 use crate::timing::ms;
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -80,6 +83,11 @@ const SINGLES_A_FRAME: usize = 16;
 const SINGLES_HEIGHT_PX: f32 = 4500.0;
 /// Timelines opened anew over them, for the first frame's spread.
 const SINGLES_OPENED: usize = 9;
+/// Signals of the signals case, their changes in all, and the nanoseconds between two changes of one.
+const SIGNALS: usize = 256;
+const SIGNAL_CHANGES: i64 = 10_000_000;
+/// From a change to the next one of a signal.
+const SIGNAL_STEP: Tick = Tick(100_000);
 /// Frames the first build may take before the bench gives up.
 const FIRST_FRAMES_MAX: usize = 10_000;
 
@@ -288,6 +296,7 @@ fn lane_text(host: &Host, track: eventfull_core::TrackId) -> String {
         (Some(Body::Packets(l)), _) => format!("{} rows, {} groups", l.rows.len(), l.groups.len()),
         (Some(Body::Icons(l)), _) => format!("{} icons", l.icons.len()),
         (Some(Body::Pictures(l)), _) => format!("{} tiles", l.tiles.len()),
+        (Some(Body::Logic(l)), _) => format!("{} pieces, {} marks", l.pieces().len(), l.marks().len()),
         (Some(Body::Heatmap(l)), _) => format!("{} columns, {} rows", l.columns, l.rows),
         (None, Some(e)) => format!("not laid out: {e}"),
         (None, None) => "not on screen".to_owned(),
@@ -380,7 +389,7 @@ fn allocations(host: &mut Host, frames: usize) -> Res<(allocs::Allocs, allocs::A
 }
 
 /// Writes each case's store in `scratch` and times the widget over it; a line per measure. `events` and
-/// `series_span` set the sizes of the first two cases; `CASE=events|series|many|live|singles` runs one case only.
+/// `series_span` set the sizes of the first two cases; `CASE=events|series|signals|many|live|singles` runs one case only.
 pub fn run(scratch: &Path, events: Option<usize>, series_span: Option<FloatSecs>) -> Res<()> {
     let (events, series_span) = (events.unwrap_or(EVENTS_DEFAULT), series_span.unwrap_or(SERIES_SPAN_DEFAULT));
     let mut all_within = true;
@@ -392,6 +401,9 @@ pub fn run(scratch: &Path, events: Option<usize>, series_span: Option<FloatSecs>
     }
     if wanted("series") {
         all_within &= series_case(scratch, series_span)?;
+    }
+    if wanted("signals") {
+        all_within &= signals_case(scratch)?;
     }
     if wanted("many") {
         all_within &= many_case(scratch)?;
@@ -495,6 +507,58 @@ fn many_case(scratch: &Path) -> Res<bool> {
     );
     let (p, q) = allocations(&mut host, 10)?;
     println!("  a frame: panning {p}, still {q}");
+    Ok(all_within)
+}
+
+/// A bank of [SIGNALS] signals that change [SIGNAL_CHANGES] times in all, every lane on screen: the first build, pans at
+/// full zoom-out and over 10 ms, and allocations, a frame and a lane, to hold against those of the series case's one lane.
+fn signals_case(scratch: &Path) -> Res<bool> {
+    let t = Instant::now();
+    let dir = tempfile::tempdir_in(scratch)?;
+    let store = Arc::new(Store::open(&dir.path().join("signals.evp"), StoreOptions::deterministic())?);
+    // a wire each, and a bus of 8 every 16th
+    let widths: Vec<u32> = (0..SIGNALS).map(|i| if i % 16 == 15 { 8 } else { 1 }).collect();
+    let mut run = store.begin_run(&record(5), RunOptions::deterministic())?;
+    let clock = run.add_clock(&eventfull_samples::ns_clock()?)?;
+    let mut bank = run.add_bank_track(&bank_def(clock, &widths), Tick(0), BankOptions::default())?;
+    let each = SIGNAL_CHANGES / i64::try_from(SIGNALS)?;
+    const BATCH: i64 = 1_000;
+    for from in (0..each).step_by(BATCH as usize) {
+        let to = (from + BATCH).min(each);
+        for signal in 0..SIGNALS as u32 {
+            // each a little apart from the others
+            let ticks: Vec<i64> = (from..to).map(|k| k * SIGNAL_STEP.0 + i64::from(signal)).collect();
+            let is_bus = signal % 16 == 15;
+            let values: Vec<u64> = (from..to).map(|k| if is_bus { k as u64 & 0xff } else { k as u64 & 1 }).collect();
+            bank.push(signal, &ticks, Planes { value: &values, other: None, strength: None })?;
+        }
+        bank.advance(Tick(to * SIGNAL_STEP.0))?;
+    }
+    drop(bank);
+    let id = run.id();
+    run.close(CloseAs::Closed)?;
+    store.set_current(id)?;
+    let end = each * SIGNAL_STEP.0;
+    println!(
+        "== widget over a bank of {SIGNALS} signals, {SIGNAL_CHANGES} changes, all visible ({:.1} s, written in {:.1} s)",
+        end as f64 / 1e9,
+        t.elapsed().as_secs_f64()
+    );
+    let span = TickSpan::new(Tick(0), Tick(end)).ok_or("an empty run")?;
+    let mut host = Host::new(&store, span, vec2(WIDTH_PX, 300.0 + 32.0 * SIGNALS as f32))?;
+    let mut all_within = true;
+    for (name, window_s) in [("full zoom-out", end as f64 / 1e9), ("10 ms window", 0.01)] {
+        host.zoom(FloatSecs::of((end as f64 / 1e9 - window_s) / 2.0), FloatSecs::of(window_s))?;
+        let built = host.first_build()?;
+        let lanes = host.timeline.lanes().groups.iter().map(|g| g.entries.len()).sum::<usize>();
+        println!("first build, {name}: {built}; {lanes} entries, {} instances", host.lanes.shapes);
+        all_within &= pan_line(&format!("pan, {name}"), host.pan()?);
+        let (p, q) = allocations(&mut host, 20)?;
+        println!(
+            "  a frame: panning {p}, still {q}; panning adds {:.2} a lane",
+            p.count.saturating_sub(q.count) as f64 / SIGNALS as f64
+        );
+    }
     Ok(all_within)
 }
 

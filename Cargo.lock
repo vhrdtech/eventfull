@@ -2940,6 +2940,7 @@ dependencies = [
  "eventfull_sample_decoders",
  "eventfull_samples",
  "eventfull_selfperf",
+ "eventfull_signal_view",
  "eventfull_sound",
  "eventfull_store",
  "eventfull_time",
@@ -2975,6 +2976,9 @@ dependencies = [
  "eventfull_picture",
  "eventfull_sample_decoders",
  "eventfull_samples",
+ "eventfull_signal",
+ "eventfull_signal_store",
+ "eventfull_signal_view",
  "eventfull_store",
  "eventfull_time",
  "eventfull_timeline",
@@ -3838,6 +3842,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_signal_view"
+version = "0.133.0"
+dependencies = [
+ "eventfull_signal",
+ "eventfull_signal_testkit",
+ "eventfull_testalloc",
+ "eventfull_time",
+ "eventfull_view",
+ "exact_units",
+]
+
+[[package]]
 name = "eventfull_sound"
 version = "0.133.0"
 dependencies = [
@@ -4193,6 +4209,9 @@ dependencies = [
  "eventfull_sample_decoders",
  "eventfull_samples",
  "eventfull_show_api",
+ "eventfull_signal",
+ "eventfull_signal_store",
+ "eventfull_signal_view",
  "eventfull_spread",
  "eventfull_store",
  "eventfull_testalloc",

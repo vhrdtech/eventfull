@@ -9,6 +9,7 @@
 //! [Surface::layer] says how each draws among the others.
 
 use egui::{Painter, Rect, Shape, Vec2};
+use eventfull_signal_view::LogicLane;
 use eventfull_store::LaneTrack;
 use eventfull_view::colour::LaneHue;
 use eventfull_view::events::{EventLane, Focus};
@@ -46,6 +47,8 @@ pub enum Body<'a> {
     /// A heat-map lane's raster (TL-223): drawn over the lane's background with egui's painter as a texture, nothing
     /// on the GPU.
     Heatmap(&'a HeatmapLane),
+    /// A signal lane's levels and buses (TL-394).
+    Logic(&'a LogicLane),
 }
 
 impl Body<'_> {
@@ -58,6 +61,7 @@ impl Body<'_> {
             Self::Icons(_) => "icons",
             Self::Pictures(_) => "pictures",
             Self::Heatmap(_) => "heatmap",
+            Self::Logic(_) => "logic",
         }
     }
 }
@@ -249,6 +253,11 @@ pub(crate) fn paint_texts_in(
         Body::Heatmap(lane) => {
             let map = surface.layer.heat_map.unwrap_or(theme.colors.heat_map);
             crate::heatmap::paint(&painter.with_clip_rect(surface.clip), (rect, o), (theme, map), lane, (surface.kept, surface.track));
+            crate::filter::veil(painter, surface, theme);
+            Vec::new()
+        }
+        Body::Logic(lane) => {
+            crate::logic::paint_texts(&painter.with_clip_rect(surface.clip), (rect, o), theme, lane);
             crate::filter::veil(painter, surface, theme);
             Vec::new()
         }

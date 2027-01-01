@@ -12,6 +12,8 @@
 //! edge sets its size in the layout, and a double-click there resets it (TL-135).
 
 mod applies;
+mod bank_reach;
+mod banks;
 mod bar;
 mod calm;
 pub(crate) mod clips;
@@ -81,7 +83,6 @@ use eventfull_core::{EntryRef, ItemRef, RunId, TrackId};
 use eventfull_store::LaneTrack;
 use eventfull_store::{ItemTimes, Store, TrackShape, Tracks};
 use eventfull_time::{ClockKey, FloatSecs, Rounding, Tick, TickSpan};
-use eventfull_view::LaneMotion;
 use eventfull_view::arrange::{self, Arrangement, HeadStep, Hit, Input, LaneSize, NarrowRuler, Slot, SlotKind};
 use eventfull_view::lanes::Lanes;
 use eventfull_view::tape::TapeEnds;
@@ -90,6 +91,7 @@ use eventfull_view::{
     CursorBy, Highlight, LaneDef, LayoutOwned, NO_SPANS, Orientation, PlayClock, SelectionError, SystemPlayClock, TimeAxis, ViewState,
     Viewport, WindowError,
 };
+use eventfull_view::{GroupKeyOwned, LaneMotion};
 
 use crate::inspector::Inspector;
 use crate::lane::layout::{DecodersRef, LaneAsk, LaneBody};
@@ -144,8 +146,10 @@ use crate::head::{HeadIcon, HeadState};
 use crate::kept::Kept;
 use crate::lane_view::{COMMENTS_VIEW, ViewHit};
 use crate::models::ModelProvider;
+use crate::signals::SignalRuns;
 use crate::surface::{Beside, Body, Layer, Surface, SurfaceProvider};
 use crate::theme::Theme;
+use crate::widget::bank_reach::BanksData;
 use crate::window::sweep::{Copied, Swept};
 use crate::window::{self, HeadsAsk, LaneContent, LaneDrag, Marker, WindowInput};
 use crate::{events, series};
@@ -415,6 +419,11 @@ pub struct Timeline {
     comments: Option<comments::Commenting>,
     /// The view lanes the host registered (TL-202).
     views: views::Views,
+    /// The lanes banks of digital signals get by themselves, and the runs signal lanes read (TL-394).
+    banks: banks::Banks,
+    signals: SignalRuns,
+    /// Where the banks have data, for the folds and Fit all.
+    banks_data: BanksData,
     /// The pinned slots this frame that are time's strips: picture lanes and strip views (IX-26).
     strips: Vec<usize>,
     /// What the commentary lane's posts go to in place of the editor.
@@ -455,6 +464,7 @@ impl Timeline {
 
     /// [Self::new] with `options`.
     pub fn with_options(store: Arc<Store>, ctx: &egui::Context, view: &ViewState, options: TimelineOptions) -> Self {
+        let signals = SignalRuns::new(&store);
         Self {
             list_layout: ListLayout::new(&store, ctx, options),
             shown: DrawList::new(Arc::default()),
@@ -537,6 +547,9 @@ impl Timeline {
             calm: calm::Calm::default(),
             comments: None,
             views: views::Views::default(),
+            banks: banks::Banks::default(),
+            signals,
+            banks_data: BanksData::default(),
             strips: Vec::new(),
             comment_writer: None,
             path_writer: None,
@@ -1220,7 +1233,8 @@ impl Timeline {
         self.list_layout.split(layout, &self.request.decoders, self.alone);
         self.list_layout.follow(&self.store, &mut self.shown);
         view.follow_names(self.shown.tracks.clock_graph().names());
-        view.set_quiet(self.list_layout.quiet(view.clock().key()));
+        self.follow_banks(ui.ctx());
+        view.set_quiet(self.list_layout.quiet(view.clock().key(), self.banks_data.all()));
         // where a graph has data its track has
         let picked: Vec<LaneTrack> = self.picked_tracks().into_iter().map(|t| self.shown.tracks.track_of(t)).collect();
         let (stretches, edges) = self.list_layout.stretches(layout, &picked, frame.run);
@@ -1342,6 +1356,7 @@ impl Timeline {
         let pace = self.pace(ui.ctx(), view, swept);
         self.calm_focus(ui.ctx(), pace, theme);
         self.find_strips(&a);
+        self.lay_out_scopes(ui.ctx(), (&a, &axis));
         let folding = Arc::clone(view.folding());
         let transport_bar = self.transport.bar(view, frame.run);
         let fits = self.list_layout.data(frame.run);
@@ -1390,7 +1405,13 @@ impl Timeline {
             views: views::Pass {
                 views: &mut self.views,
                 comments: views::comment_lane(self.comments.as_mut(), self.editing.as_ref().map(|e| &e.names), can_post),
-                reads: views::Reads::new((&self.store, &self.shown.tracks), (theme, o), &self.bodies, (lanes_area, frame.run)),
+                reads: views::Reads::new(
+                    (&self.store, &self.shown.tracks),
+                    (theme, o),
+                    &self.bodies,
+                    (lanes_area, frame.run),
+                    (&self.signals, &self.request.clock, view.cursor().filter(|_| view.transport().playing().is_none())),
+                ),
             },
             sources: self.sources.pass(&self.store, self.shown.tracks.apart()),
             lights: {
@@ -1418,6 +1439,8 @@ impl Timeline {
             folds: &mut self.folds,
             lane_folds: self.lane_folds.pass(layout),
             overviews: &self.overviews,
+            banks: &self.banks,
+            groups: &self.lanes.groups,
             info_open: self.info.open(),
             held: self.heads.held(),
             readout: &mut self.readout,
@@ -1460,17 +1483,19 @@ impl Timeline {
         let arrow = self.lane_folds.frame(ui, layout);
         // what opened beside the strip lies over the groups' rows and takes the pointer there
         let covered = w.raised.as_ref().is_some_and(|r| ui.rect_contains_pointer(r.response.rect));
-        if !covered && let Some(lane) = self.overviews.frame(ui, (rect.min, &a), &|l| self.lane_name(l), layout) {
-            self.organize.pick(lane);
+        if !covered {
+            self.overview_clicks(ui, (rect.min, &a), layout);
         }
-        let name = jump_lane.and_then(|l| self.shown.tracks.get(l.track)).map_or("", |f| f.display.as_str());
+        let of_view = pointer.as_ref().and_then(|p| self.view_jump(&a, &axis, (rect.min, view), p));
+        let of_track = jump_lane.and_then(|l| self.shown.tracks.get(l.track)).map(|f| f.display.as_str());
+        let name = of_view.as_ref().map(|(.., name)| name.as_str()).or(of_track).unwrap_or_default();
         if jump::frame(
             ui,
             (theme, name, FloatSecs::of(axis.s_per_px())),
             view,
             (o, self.standing.keys),
-            jump_lane.as_ref(),
-            self.shown.jump.as_ref(),
+            of_view.as_ref().map(|(lane, ..)| lane).or(jump_lane.as_ref()),
+            of_view.as_ref().map(|(_, jump, _)| jump).or(self.shown.jump.as_ref()),
         )? {
             // this frame drew the window it left
             ui.ctx().request_repaint();
@@ -1630,6 +1655,8 @@ impl Timeline {
         if view.transport().playing().is_some() || view.watches_play() || view.gliding() {
             ui.ctx().request_repaint();
         }
+        // a scope folded because too many rows are open opens in place of others, whatever the layout says of it
+        w.toggled = w.toggled.take().filter(|key| !self.scope_clicked(key, layout));
         switches(&w, layout);
         let hovered = match &w.hover {
             Some(Hit::Lane { slot, .. } | Hit::Head(slot)) => a.slots.get(*slot).and_then(Slot::track),
@@ -2013,6 +2040,64 @@ impl Timeline {
         }
     }
 
+    /// Follows the runs the signal lanes read, and where their banks have data.
+    fn follow_banks(&mut self, ctx: &egui::Context) {
+        self.signals.follow(&self.store);
+        if self.banks_data.follow(&self.store, &self.shown.tracks, &self.signals) {
+            ctx.request_repaint();
+        }
+    }
+
+    /// The clicks on the strips of folded groups: a lane is picked, a group opens.
+    fn overview_clicks(&mut self, ui: &mut Ui, (min, a): (Pos2, &Arrangement), layout: &mut LayoutOwned) {
+        let (lane, opened) = self.overviews.frame(ui, (min, a), &|l| self.lane_name(l), layout);
+        if let Some(key) = opened {
+            if !self.scope_clicked(&key, layout) {
+                layout.set_collapsed(&key, false);
+            }
+            ui.ctx().request_repaint();
+        }
+        if let Some(lane) = lane {
+            self.organize.pick(lane);
+        }
+    }
+
+    /// Lays out the rows of the folded scopes of signals on screen (TL-394).
+    fn lay_out_scopes(&mut self, ctx: &egui::Context, (a, axis): (&Arrangement, &TimeAxis)) {
+        let row = |s: &'_ Slot| match a.orientation {
+            Orientation::Horizontal => s.body.height(),
+            Orientation::Vertical => s.body.width(),
+        };
+        let folded = a.visible_slots().filter_map(|(_, s)| match &s.kind {
+            SlotKind::Group { key: GroupKeyOwned::Path { segments }, collapsed: true, .. } => Some((segments.as_slice(), row(s))),
+            _ => None,
+        });
+        let folded: Vec<_> = folded.collect();
+        let clocks = &self.shown.clocks;
+        let own = |key: ClockKey| {
+            let own = clocks.iter().find(|c| c.clock.key() == key)?;
+            Some((own.clock.clone(), own.axis(axis)?))
+        };
+        let from = banks::From {
+            store: &self.store,
+            tracks: &self.shown.tracks,
+            signals: &self.signals,
+            clock: &self.request.clock,
+        };
+        self.banks.lay_out((ctx, &self.views), from, (axis, &own), &folded);
+    }
+
+    /// A click on the group `key`: true where it opened a scope of signals that was folded for room, which the layout
+    /// does not say.
+    fn scope_clicked(&mut self, key: &GroupKeyOwned, layout: &LayoutOwned) -> bool {
+        let is_all = self.banks.clicked(key, layout);
+        if is_all {
+            // the same layout, other scopes open
+            self.built = None;
+        }
+        is_all
+    }
+
     /// Finds the pinned lanes that are strips: pictures, and the views that say so.
     fn find_strips(&mut self, a: &Arrangement) {
         self.strips.clear();
@@ -2045,9 +2130,18 @@ impl Timeline {
         }
         let infos = self.lane_infos();
         let mut lanes = eventfull_view::lanes::build(&infos, layout, reference, |from, to| tracks.has_path(from, to));
-        lanes.place_views(&self.views.infos(views.1, reference), layout, reference);
+        let of_banks = if self.alone.is_none() { tracks } else { &Tracks::default() };
+        self.banks.follow(&self.store, (of_banks, reference), &mut self.views, layout);
+        self.signals.keep_shown(tracks);
+        self.views.renumber(views.1);
+        let mut infos_of_views = self.views.infos(views.1, reference);
+        infos_of_views.extend_from_slice(self.banks.infos());
+        let folded = self.banks.folded_in(layout);
+        lanes.place_views(&infos_of_views, folded.as_ref().unwrap_or(layout), reference);
         self.colours = eventfull_view::colour::lane_colours(&infos, &lanes, layout);
-        let mut hidden = hidden::list(tracks, &self.shown.lane_kinds, self.views.names(views.1), layout);
+        let of_banks = self.banks.hidden(layout);
+        let names = self.views.names(views.1).chain(of_banks.iter().map(|(id, name)| (id.as_str(), name.as_str())));
+        let mut hidden = hidden::list(tracks, &self.shown.lane_kinds, names, layout);
         // alone, a lane keeps the colour it has among the others, and the others are not hidden lanes
         if let Some(lane) = self.alone {
             let (infos, layout) = eventfull_view::alone::alone(lane, &infos, layout);
@@ -2238,6 +2332,13 @@ impl Timeline {
             }));
             ranges::hold_shared(r.lanes.get_mut(from..).unwrap_or_default());
         }
+        let from = banks::From {
+            store: &self.store,
+            tracks: &self.shown.tracks,
+            signals: &self.signals,
+            clock: view.clock(),
+        };
+        self.banks.own_clocks(from, &mut r.own_clocks);
         let (tracks, floor) = (&self.shown.tracks, self.floor_default);
         let ask = |t: LaneTrack| tracks.get(t).map(|_| LaneAsk::of(t, layout.lane(t), floor));
         self.overviews.ask(a, &ask, &mut r.lanes);
@@ -2279,11 +2380,38 @@ impl Timeline {
         let s = a.slots.get(slot)?;
         let track = self.active_layer(s.track()?);
         Some(jump::JumpLane {
+            id: egui::Id::unique(track),
             track,
             body: window::rect(min, s.body),
             stops: jump::StopKind::of(self.shown.tracks.stored(track).map(|f| &f.kind)),
             has_filter: self.request.filters.iter().any(|f| f.track == track) || self.filters.contains_key(&track),
         })
+    }
+
+    /// The view lane under `hit` with jumps of its own (TL-394), where they go from the cursor, and its name.
+    fn view_jump(
+        &self,
+        a: &Arrangement,
+        axis: &TimeAxis,
+        (min, view): (Pos2, &ViewState),
+        hit: &Hit,
+    ) -> Option<(jump::JumpLane, list::Jump, String)> {
+        let Hit::Lane { slot, across, .. } = *hit else { return None };
+        let s = a.slots.get(slot)?;
+        let id = s.view()?;
+        let lane = self.views.get(id)?;
+        // no track: the answer is this one, asked for here
+        let track = LaneTrack::of(TrackId(0));
+        let ask = JumpAsk::of(track, view).ok()?;
+        let ends = lane.jumps(view.clock(), (ask.from, FloatSecs::of(axis.s_per_px())), across)?;
+        let lane_of = jump::JumpLane {
+            id: egui::Id::unique(id),
+            track,
+            body: window::rect(min, s.body),
+            stops: jump::StopKind::Change,
+            has_filter: false,
+        };
+        Some((lane_of, list::Jump { ask, ends, matches: None }, lane.name().to_owned()))
     }
 
     /// This frame's time and how it moved the lanes' content on screen; `swept` while a sweep draws it standing.
@@ -2521,6 +2649,9 @@ struct Content<'a, 'p> {
     /// The lanes' folds to one line (TL-313).
     lane_folds: fold::Pass<'a>,
     overviews: &'a overview::Overviews,
+    /// The folded scopes of signals, and the lane groups with their clocks (TL-394).
+    banks: &'a banks::Banks,
+    groups: &'a [eventfull_view::lanes::LaneGroup],
     /// The tracks whose info windows are open: their buttons are drawn lit.
     info_open: &'a [LaneId],
     /// The lanes with a button of their head focused or their menu open: their buttons show.
@@ -2721,9 +2852,17 @@ impl LaneContent for Content<'_, '_> {
 
     fn view_body(&mut self, ui: &mut Ui, view: &mut ViewState, (slot, rect, clip): (&Slot, Rect, Rect), axis: &TimeAxis) {
         if let Some(id) = slot.view() {
-            self.views.body(ui, view, views::Placed { id, rect, clip }, axis);
+            let clock = self.groups.get(slot.lane_group).filter(|g| !g.main).map(|g| g.clock);
+            let own = clock.and_then(|key| {
+                let own = self.list.clocks.iter().find(|c| c.clock.key() == key)?;
+                Some((&own.clock, own.axis(axis)?))
+            });
+            let own = own.as_ref().map(|(clock, axis)| (*clock, axis));
+            self.views.body(ui, view, views::Placed { id, rect, clip }, (axis, own));
             let provider = self.provider.as_deref_mut().map(|p| p as &mut dyn SurfaceProvider);
             self.views.events(ui.painter(), (provider, self.kept), views::Placed { id, rect, clip }, self.pace);
+            let provider = self.provider.as_deref_mut().map(|p| p as &mut dyn SurfaceProvider);
+            self.views.logic(ui.painter(), (provider, self.kept), views::Placed { id, rect, clip });
         }
     }
 
@@ -2765,6 +2904,8 @@ impl LaneContent for Content<'_, '_> {
         if let SlotKind::Group { key, label, collapsed, .. } = &slot.kind {
             if *collapsed {
                 self.strips(painter, key, (rect, o), axis);
+                self.banks
+                    .paint(painter, key, (banks::scope_row(rect, o, !slot.tracks().is_empty()), o), self.theme);
             } else {
                 overview::paint_name(painter, self.theme, label, rect);
             }

@@ -149,21 +149,24 @@ impl Overviews {
     }
 
     /// The pointer on the groups' rows of `a` drawn at `origin`. A folded group's strip is named by its lanes, `name` a
-    /// lane's, and a click opens the group in `layout`: the lane to select then. A click on an open group's row folds it.
+    /// lane's, and a click opens the group: the lane to select then, and the group. A click on an open group's row folds it in `layout`.
     pub(super) fn frame(
         &self,
         ui: &Ui,
         (origin, a): (Pos2, &Arrangement),
         name: &dyn Fn(&LaneId) -> String,
         layout: &mut LayoutOwned,
-    ) -> Option<LaneId> {
-        let mut chosen = None;
+    ) -> (Option<LaneId>, Option<GroupKeyOwned>) {
+        let (mut chosen, mut opened) = (None, None);
         for (_, slot) in a.visible_slots() {
             let SlotKind::Group { key, label, collapsed, .. } = &slot.kind else {
                 continue;
             };
             let row = window::rect(origin, slot.body);
             if *collapsed {
+                if slot.tracks().is_empty() {
+                    opened = scope_row(ui, (key, label), row.intersect(clip(origin, a, slot))).or(opened);
+                }
                 continue;
             }
             open_row(ui, (key, label), row.intersect(clip(origin, a, slot)), layout);
@@ -177,14 +180,27 @@ impl Overviews {
             let resp = ui.interact(rect, ui.scope_id().with(("eventfull-group-strip", key, place)), Sense::click());
             resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{label}: {}", names.join(", "))));
             if resp.clicked() {
-                layout.set_collapsed(key, false);
+                opened = Some(key.clone());
                 chosen = tracks.first().map(|t| LaneId::Track(*t));
                 ui.ctx().request_repaint();
             }
             resp.on_hover_cursor(CursorIcon::PointingHand);
         }
-        chosen
+        (chosen, opened)
     }
+}
+
+/// The pointer on the folded row `row` of the group `key`, `label`, without a track: a scope of signals (TL-394) or of
+/// views. The group where a click opens it.
+fn scope_row(ui: &Ui, (key, label): (&GroupKeyOwned, &str), row: Rect) -> Option<GroupKeyOwned> {
+    if !row.is_positive() {
+        return None;
+    }
+    let resp = ui.interact(row, ui.scope_id().with(("eventfull-group-scope", key)), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Open group {label}")));
+    let is_clicked = resp.clicked();
+    resp.on_hover_cursor(CursorIcon::PointingHand);
+    is_clicked.then(|| key.clone())
 }
 
 /// The pointer on the open row `row` of the group `key`, `label`: a click folds it in `layout`, a drag is the lanes'.

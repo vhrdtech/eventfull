@@ -92,6 +92,7 @@ impl Tracks {
         let mut out = Self {
             version,
             facts: self.facts.clone(),
+            banks: self.banks.clone(),
             clocks: Arc::clone(&self.clocks),
             apart: self.apart.clone(),
             fields: BTreeMap::new(),

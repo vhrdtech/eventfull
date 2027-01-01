@@ -2085,9 +2085,12 @@ checked against the code on 3 Dec 2026.
     signals, joins and maps.
 - 📋 **CORE-275 signal-over-layers**
   - A signal over what the timeline shows of a track, its layers merged, beside the signal of one run (CORE-274).
-- 📋 **CORE-276 signal-summaries**
-  - `columns`, `next_change` and `prev_change` of a series of bits answered from its stored bit summaries (CORE-274), so a
-    picture of a whole recording reads nodes instead of every sample.
+- ✅ **CORE-276 signal-summaries**
+  - `columns`, `next_change` and `prev_change` of a series of bits are answered from its stored bit summaries (CORE-274,
+    `eventfull_signal_store/src/nodes.rs`): a picture of a whole recording reads nodes, and samples only where no node fits.
+  - A column may also tell of a change taken back within one tick. A damaged chunk that no read has checked yet counts as its
+    writer summarised it (`ChunkChecks::Overview`); once found damaged it is a gap.
+  - Tested: `tests/it/nodes.rs`, against the answers by every sample over random series with gaps.
 - 🚧 **CORE-284 signal-banks**
   - A track holds a bank of digital signals: ww_tape's levels chunks (its TRACK-20), each with the changes of every signal over a
     stretch of time and a directory of them.
@@ -2110,8 +2113,9 @@ checked against the code on 3 Dec 2026.
     refuses such a project by name. A project without a bank is written as before.
   - Tested by random operations on a memory and a file store, with copies as a kill leaves them (`eventfull_store_ops::check_banks`).
     Speed and size: `eventfull_benchmarks bank` and `signals`.
-  - 📋 Lanes, menus and exports of banks. Until a lane draws a bank, the catalogue and with it `ef tracks` leave it out; `ef run` names
-    it and `ef track` counts it. The inspector lists no damaged chunks of it.
+  - ✅ `Tracks::banks` lists the banks a store shows, each in each run that has it; lanes draw them (TL-394).
+  - 📋 Menus, the inspector and exports of banks. `ef tracks` leaves a bank out; `ef run` names it and `ef track` counts it. The
+    inspector lists no damaged chunks of it.
   - 📋 Summaries of a bank's own stream file used by `columns`, for runs of many thousand chunks.
 - 🚧 **CORE-277 keep-rules**
   - A track can have a rule by which its old data goes while the run is written, and stretches kept all the same. Setting the rule
@@ -2333,6 +2337,7 @@ checked against the code on 3 Dec 2026.
     or next item, on every lane kind (TL-297); disabled ones say why.
   - A lane with a filter has a second pair of buttons, Alt+`[` / Alt+`]` and `nav.previous_match`, `nav.next_match`: from
     match to match, however near the next one is drawn. A host calls `Timeline::jump_to_match` (TL-387).
+  - Over a lane of digital signals they step from change to change, and to both ends of a gap (TL-394).
   - Where: `eventfull_view::command` (IX-12), `eventfull_view/src/jump.rs`, `eventfull_timeline/src/widget/jump.rs`.
   - Tested: `eventfull_view/tests/it/jump.rs`, `eventfull_timeline/tests/ui/jump.rs`.
   - Open: first / last, a distance toast, jumps from a list, jumps by kind, id, length.
@@ -3916,6 +3921,7 @@ checked against the code on 3 Dec 2026.
   - The layout keeps a person's settings under the id (`Layout::views`, `ViewDef`, view wire `w5.7`); a def of a view
     not registered stays. Placement: pinned, after the track `ViewPlace::after` names, or first in its clock's group.
   - The comment lane (MRK-5) is a view, `COMMENTS_VIEW`; its cards and composer stay the widget's.
+  - A view can name a path of groups it stands in (`LaneView::scope`), which fold as the lane groups do (TL-394).
   - Commands `lanes.hide_view` and `lanes.show_view` hide and show a view lane by id.
   - Where: `eventfull_timeline/src/lane_view.rs`, `widget/views.rs`, `eventfull_view/src/lanes.rs` (`place_views`),
     `layout.rs` (`ViewDef`), `command.rs`; the gallery's View lanes page (`pages/view_lane.rs`).
@@ -4200,6 +4206,18 @@ checked against the code on 3 Dec 2026.
   - `a_coarse_block_says_so_and_becomes_exact` had the same fault, and a busy PC could make its blocks exact before its first look.
   - Now the tests open in their own window (`Both::far_in`), and the link stands still until the coarse picture was looked at.
   - Where: `eventfull_timeline/tests/ui/remote/mod.rs`.
+- ✅ **TL-394 signal-lanes**
+  - Digital signals (CORE-274) draw as lanes of logic levels: 0 and 1 as a line with a filled 1, Z as a line at mid height, X and U hatched, weak levels lighter. A signal of several wires is a bus: a band with its value, in hex, binary or decimal, or by the names its definition gives.
+  - A lane reads the signal by tiles of 256 columns, from summaries once a column holds more than a tick, and keeps them: a pan reads what comes into view. Columns with several changes draw as one busy stretch; an X or a Z in any of them is a mark at least 3 points long. What is not known is a gap with its reason, never a 0.
+  - A bank gets its lanes by itself: a group of its label, a group in it for each scope, a lane for each signal in the bank's order. An older run with the same bank has a group of its own. The layout keeps hiding, sizes, pins and folds of them by stable ids.
+  - A folded scope is one row that says where something in it changes, is at Z or is unknown, of up to 4,096 signals. At most 1,024 rows are open at once; a scope folded for room says so on its card, and a click opens it in place of others.
+  - An app shows signals it picks in lanes of its own (`SignalLane`): several in one lane, in its order, from banks and from channels of a series of bits, as buses too. The bank's own lanes leave those out.
+  - The card names the state under the pointer: the settled value of its instant with its name, since when, why a gap is there, and the signal's other names. Each lane writes its values beside the cursor. `[` and `]` go to the previous and next change.
+  - A bank still being written draws as far as it is told. A bank on a clock without a map to the view's has a group on its own clock. Folded idle time and Fit all count banks as they count tracks.
+  - Where: `eventfull_signal_view`; painters in `eventfull_timeline/src/logic.rs` and `eventfull_gpu/src/logic.rs`; `eventfull_timeline/src/signals/`, `widget/banks.rs`, `widget/bank_reach.rs`; the gallery's pages "Digital signals" and "Signals an app picked".
+  - Tested: `eventfull_signal_view/tests/it/`, `eventfull_timeline/tests/ui/signals.rs`, `eventfull_gpu/tests/it/logic.rs` (every level at three zooms, both themes). Cost: `eventfull_benchmarks widget` with `CASE=signals`: 256 lanes over 10 million changes pan at 4 to 8 ms a frame; the pan adds 19 allocations to a still frame's, as it does over one series lane.
+  - Limits: an app's lane on a clock without a map to the view's stands in the main group and says why it does not open. A signal given by `with_signal` is not in the strip of a folded scope.
+  - 📋 The runs of one bank joined into one lane. A signal's page in the inspector, its menu entries.
 - ✅ **TL-203 event-icons**
   - An events track of no states draws as icons (TL-162) and as icons and data (TL-186): an icon at each item's start, a span's or an instant's, drawn by the renderer registered for its label or item type, else the state's swatch. A donation's coin sits at the donation.
   - Icons never overlap: an item starting within an icon's side and gap after the icon before it takes none of its own; that icon counts it (`Icon::folded`) and shows a faint second frame behind it. The lane reads one item per icon, at most `ICONS_MAX`, however many the window holds.

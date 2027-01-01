@@ -9,11 +9,12 @@ use eventfull_signal_testkit::{Event, Random, steps_of};
 use eventfull_store::{
     BankOptions, BankRefused, CloseAs, MEMORY_BYTES_MIN, MemoryBound, Refused, RunOptions, Store, StoreError, StoreOptions,
 };
-use eventfull_time::{ClockKey, Tick, TickSpan};
+use eventfull_time::{ClockKey, Tick, TickSpan, Ticks};
 use exact_units::{Bytes, Index, Nanos};
+use ww_tape::TrackKindOwned;
 use ww_tape::levels::{GapCause as TapeCause, Planes};
 
-use crate::in_banks::{BANK, Banked};
+use crate::in_banks::{BANK, Banked, bank_def};
 use crate::written::Place;
 
 const WIRE: (u32, Alphabet) = (1, Alphabet::Two);
@@ -363,4 +364,22 @@ fn chunks_a_keep_rule_let_go_of_are_a_gap_that_says_so() {
         assert!(first > 1_000, "{holes:?}");
         assert_eq!(gaps(&w.signal(0), 1), [(1, first, GapCause::Dropped)], "changes: {changes}");
     }
+}
+
+#[test]
+fn a_bank_says_its_definition_and_how_early_a_change_may_lie() {
+    let def = |clock| {
+        let mut def = bank_def(clock, &[WIRE; 2]);
+        if let TrackKindOwned::Levels(levels) = &mut def.kind {
+            levels.early = 10;
+        }
+        def
+    };
+    let mut w = Banked::begin_as((memory(), RunOptions::deterministic()), ClockKey(1), def, 0, BankOptions::default());
+    w.close();
+    assert_eq!(w.signal(1).info().early, Ticks(10));
+    let run = RunSignals::open(&w.store, w.run).expect("a run");
+    let bank = run.bank(&w.store, w.track).expect("a bank");
+    let levels = bank.def().expect("the run describes it");
+    assert_eq!((levels.early, levels.signals.len()), (10, 2));
 }

@@ -84,6 +84,17 @@ impl Banked {
         start: i64,
         options: BankOptions,
     ) -> Self {
+        Self::begin_as((place, run_options), key, |clock| bank_def(clock, signals), start, options)
+    }
+
+    /// A run whose bank is as `def` makes it of the clock's number.
+    pub fn begin_as(
+        (place, run_options): (Place, RunOptions),
+        key: ClockKey,
+        def: impl FnOnce(u32) -> TrackDefOwned,
+        start: i64,
+        options: BankOptions,
+    ) -> Self {
         let store = match &place {
             Place::File(dir) => Store::open(&dir.path().join("p.wwt"), StoreOptions::deterministic()),
             Place::Memory(bound) => Store::memory(StoreOptions::deterministic(), *bound),
@@ -91,7 +102,7 @@ impl Banked {
         let store = store.expect("a store");
         let mut writer = store.begin_run(&record(), run_options).expect("a run");
         let clock = writer.add_clock(&clock(key)).expect("a clock");
-        let def = bank_def(clock, signals);
+        let def = def(clock);
         let bank = writer.add_bank_track(&def, Tick(start), options).expect("a bank");
         let (run, track) = (writer.id(), track_def_id(&def));
         Self { bank: Some(bank), writer: Some(writer), store, run, track, place }
