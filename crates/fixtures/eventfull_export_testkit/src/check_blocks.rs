@@ -16,7 +16,7 @@ use crate::check::{api, order, reason, refused, request, shown};
 use crate::clip::values;
 use crate::on;
 use crate::stored::{StoredTrack, Take};
-use crate::stored_bank::{BankOp, BankTake, bank_name, bank_scope, bank_signal};
+use crate::stored_bank::{BankEnd, BankOp, BankTake, bank_name, bank_scope, bank_signal};
 use crate::table::fact;
 
 /// Points of a small export at which it is stopped.
@@ -272,6 +272,7 @@ fn bank() -> BankTake {
     BankTake {
         def,
         runs: vec![(first, 100), (second, 300)],
+        ends: BankEnd::Closed,
         is_cut_often: false,
     }
 }

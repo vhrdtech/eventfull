@@ -3,9 +3,9 @@
 use std::path::Path;
 
 use eventfull_export_module::Module;
-use eventfull_export_module::api::LossKind;
+use eventfull_export_module::api::{LossKind, ShapeOwned};
 use eventfull_export_testkit::{
-    BankOp, BankTake, bank_name, bank_scope, bank_signal, block_text, check_blocks, check_module, golden, order,
+    BankEnd, BankOp, BankTake, bank_name, bank_scope, bank_signal, block_text, check_blocks, check_module, golden, order,
 };
 use eventfull_export_vcd::{Vcd, VcdSignals};
 use vcd::{Command, ScopeItem, TimescaleUnit, Value};
@@ -40,7 +40,12 @@ fn small() -> BankTake {
         Set(1, 40, "LH01"),
         Set(2, 50, "1"),
     ];
-    BankTake { def, runs: vec![(ops, 60)], is_cut_often: false }
+    BankTake {
+        def,
+        runs: vec![(ops, 60)],
+        ends: BankEnd::Closed,
+        is_cut_often: false,
+    }
 }
 
 /// 70 signals of one wire without names: every other one high, and the last one changes.
@@ -54,7 +59,12 @@ fn wide() -> BankTake {
     };
     let mut ops: Vec<BankOp> = (0..70).map(|n| BankOp::Set(n, 10, if n % 2 == 0 { "1" } else { "0" })).collect();
     ops.push(BankOp::Set(69, 20, "1"));
-    BankTake { def, runs: vec![(ops, 30)], is_cut_often: false }
+    BankTake {
+        def,
+        runs: vec![(ops, 30)],
+        ends: BankEnd::Closed,
+        is_cut_often: false,
+    }
 }
 
 /// The file of `take`, and what it lost.
@@ -129,4 +139,33 @@ fn a_bank_reads_back_as_it_was() {
         ]
     );
     assert!(vars.iter().any(|(_, name, size)| name == "data" && *size == 4), "{vars:?}");
+}
+
+/// The small bank, its run left as `ends` says, exported to tick 100: what came is written, then `x`. Gives the text of
+/// the loss that says why.
+fn ended_early(ends: BankEnd) -> String {
+    let mut source = BankTake { ends, ..small() }.in_memory();
+    let ShapeOwned::SignalBlocks { end, .. } = &mut source.track.shape else {
+        panic!("a bank: {:?}", source.track.shape);
+    };
+    *end = 100;
+    let module = module();
+    let (file, done) = block_text(&module, &order(&module, "vcd-signals", "Test"), source);
+    assert!(file.contains("#50\n1#\n"), "the last change that came: {file}");
+    assert!(file.ends_with("x!\nbxxxx \"\nx#\n#100\n"), "x to the end of the span: {file}");
+    let kinds: Vec<_> = done.losses.iter().map(|loss| loss.kind).collect();
+    assert_eq!(kinds, [LossKind::NotHeld, LossKind::NotHeld, LossKind::Cut]);
+    done.losses.last().expect("a loss").text.clone()
+}
+
+#[test]
+fn a_bank_of_an_aborted_run_is_written_and_says_why() {
+    let why = ended_early(BankEnd::Aborted("the probe\nwas unplugged"));
+    assert!(why.ends_with("the probe was unplugged"), "{why}");
+}
+
+#[test]
+fn a_bank_of_a_run_cut_without_a_close_is_written_and_says_so() {
+    let why = ended_early(BankEnd::Cut);
+    assert!(why.contains("without closing the run"), "{why}");
 }

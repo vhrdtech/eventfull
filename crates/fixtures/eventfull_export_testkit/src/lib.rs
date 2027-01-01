@@ -34,7 +34,7 @@ pub use grid::{grid, spectrogram};
 pub use program::check_program;
 pub use recorded::Recorded;
 pub use stored::{StoredTrack, Take};
-pub use stored_bank::{BankOp, BankTake, StoredBank, bank_name, bank_scope, bank_signal};
+pub use stored_bank::{BankEnd, BankOp, BankTake, StoredBank, bank_name, bank_scope, bank_signal};
 pub use table::{Table, clock, column, every_kind, fact};
 
 /// A pace that never stops.

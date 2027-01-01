@@ -164,6 +164,8 @@ struct BankDump<'a> {
     held: Vec<Held>,
     opened: Option<Opened>,
     lost: Lost,
+    /// The runs that ended early.
+    early: Vec<LossOwned>,
     /// What the header did not keep: losses known once the definition came.
     told: Vec<LossOwned>,
     /// The text not yet in the file.
@@ -235,6 +237,7 @@ impl<'a> BankDump<'a> {
             held: Vec::new(),
             opened: None,
             lost: Lost::default(),
+            early: Vec::new(),
             told: Vec::new(),
             text: String::new(),
         })
@@ -265,12 +268,23 @@ impl<'a> BankDump<'a> {
             News::Gap(_) | News::Restart(_) => self.lose(),
             News::End(end) => match end.how {
                 HowOwned::Finished => Ok(()),
-                HowOwned::Failed(why) => Err(failed(format!("the recording ended early: {why}"))),
+                // a run aborted or cut by a crash: what came is written, and what follows it is a gap
+                HowOwned::Failed(why) => {
+                    self.ended_early(&why);
+                    Ok(())
+                }
                 _ => Err(failed("the recording was stopped before its end")),
             },
             News::Late(_) => Ok(()),
             News::Events(_) | News::Samples(_) => Err(bad_block("Other data where digital signals were to come.")),
         }
+    }
+
+    /// Notes that a run ended early, and `why`.
+    fn ended_early(&mut self, why: &str) {
+        let why: String = why.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        let text = format!("A recording ended early, and what it does not hold is written as x: {why}");
+        self.early.push(loss(LossKind::Cut, &text));
     }
 
     /// Takes the signals of the bank.
@@ -516,6 +530,7 @@ impl<'a> BankDump<'a> {
         if self.lost.strength {
             all.push(loss(LossKind::NotHeld, "Weak levels are written as 0 and 1 for L and H, and as x for W, U and -."));
         }
+        all.append(&mut self.early);
         all
     }
 
