@@ -2,16 +2,16 @@
 
 use std::sync::Arc;
 
-use eventfull_core::{ProducerOwned, RunRecordOwned};
+use eventfull_core::{ProducerOwned, RunRecordOwned, TrackId};
 use eventfull_feed_store::{StoreReader, StoreTrack, StoredRecording};
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{Pressure, Store};
 use eventfull_table_testkit::{Recorded, RecordedBank};
 use exact_units::Micros;
-use ww_tape::{ItemNum, ItemsOwned};
+use ww_tape::{ItemNum, ItemsOwned, TrackNum};
 use ww_version::{FullVersionOwned, VersionOwned};
 
-use crate::{BITS, Piece, Take};
+use crate::{BITS, NOTES, Piece, SOUND, Take};
 
 /// The [digest] of the runs of the file with [LEVELS] and [made].
 ///
@@ -115,19 +115,28 @@ pub fn record(name: &str) -> RunRecordOwned {
     }
 }
 
-/// What the run of `recording` holds of the tracks that were wanted, as it leaves the store.
+/// What the run of `recording`, a take of which every track was wanted, holds as it leaves the store.
+///
+/// Its tracks have the numbers of the file: [SOUND], [NOTES] and [BITS]. The run has numbers of its own.
 ///
 /// # Errors
 ///
 /// The run does not read back.
 pub fn recorded(store: &Arc<Store>, recording: &StoredRecording) -> Result<Recorded, String> {
-    let described = store.described(recording.run).map_err(|error| format!("{error:?}"))?;
-    let wanted = described.tracks.values().filter(|def| recording.tracks.contains(&track_def_id(def)));
-    let tracks: Vec<StoreTrack> = wanted
-        .map(|def| StoreTrack {
-            number: def.number,
+    read_back(store, recording, [SOUND, NOTES, BITS].into_iter().zip(recording.tracks.iter().copied()))
+}
+
+/// What the run of `recording` holds of `tracks`, each under the number given with it.
+fn read_back(
+    store: &Arc<Store>,
+    recording: &StoredRecording,
+    tracks: impl Iterator<Item = (TrackNum, TrackId)>,
+) -> Result<Recorded, String> {
+    let tracks: Vec<StoreTrack> = tracks
+        .map(|(number, id)| StoreTrack {
+            number,
             run: recording.run,
-            id: track_def_id(def),
+            id,
             first_item: ItemNum::ZERO,
             known_to: None,
         })
@@ -136,8 +145,10 @@ pub fn recorded(store: &Arc<Store>, recording: &StoredRecording) -> Result<Recor
     Recorded::of(&mut reader)
 }
 
-/// A digest of what the digital signals of `recorded` did: a line for each stretch of time that is known, for each signal and for
-/// each of its levels, in hexadecimal. Why a signal is not known is not in it, as a store keeps fewer reasons than a feed.
+/// A digest of what the digital signals of `recorded` did.
+///
+/// It is taken over a line for each stretch of time that is known, for each signal and for each of its levels, in hexadecimal.
+/// Why a signal is not known is not in it, as a store keeps fewer reasons than a feed.
 ///
 /// # Errors
 ///
@@ -187,7 +198,10 @@ pub fn digest(store: &Arc<Store>, stored: &[StoredRecording]) -> Result<String, 
             }
         }
         hasher.update(text.as_bytes());
-        for (number, track) in recorded(store, recording)?.tracks {
+        // under the numbers of the run, which are a part of the digest
+        let tracks = described.tracks.values().map(|def| (def.number, track_def_id(def)));
+        let wanted = tracks.filter(|(_, id)| recording.tracks.contains(id));
+        for (number, track) in read_back(store, recording, wanted)?.tracks {
             let rest = (number, &track.items, &track.gaps, &track.flags, track.until, track.len);
             hasher.update(format!("{rest:?}").as_bytes());
             hash_bank(&mut hasher, &track.bank);

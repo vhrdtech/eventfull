@@ -263,6 +263,17 @@ impl TakeFault {
                 out.change(BITS, 0, Tick(0), floating).await
             }
             Self::LastTick => out.change(BITS, 0, Tick(i64::MAX), Levels::of_bits(&[1])).await,
+            Self::SamplesForBank => out.samples(BITS, &[1_i16; 2]).await,
+            Self::ItemsForBank => out.items(BITS, &[(Tick(9), Note { value: 1 })]).await,
+            Self::ChangesItems => out.change(NOTES, 0, Tick(9), Levels::of_bits(&[1])).await,
+            Self::AdvancesSamples => out.advance(SOUND, Tick(9)).await,
+            _ => self.wrong_order(out).await,
+        }
+    }
+
+    /// Writes changes that are right alone, and wrong after each other.
+    async fn wrong_order(self, out: &mut Recording<'_>) -> ReadResult<()> {
+        match self {
             Self::SignalBackInTime => {
                 out.change(BITS, 0, Tick(9), Levels::of_bits(&[1])).await?;
                 // the order of other signals is free
@@ -280,10 +291,6 @@ impl TakeFault {
                 }
                 Ok(())
             }
-            Self::SamplesForBank => out.samples(BITS, &[1_i16; 2]).await,
-            Self::ItemsForBank => out.items(BITS, &[(Tick(9), Note { value: 1 })]).await,
-            Self::ChangesItems => out.change(NOTES, 0, Tick(9), Levels::of_bits(&[1])).await,
-            Self::AdvancesSamples => out.advance(SOUND, Tick(9)).await,
             _ => Ok(()),
         }
     }

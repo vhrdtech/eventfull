@@ -149,7 +149,7 @@ fn a_page_gets_the_signals_that_the_file_has() {
     let now = move || began.elapsed();
     let (ended, _) = turns(read(&module, &link, &file, &mut sink, now, TURN, &goes_on), now);
     ended.unwrap();
-    let recorded = recorded(&store, &sink.stored()[0]).unwrap();
+    let recorded = recorded(&store, sink.stored().first().unwrap()).unwrap();
     assert_eq!(signals_digest(&recorded).unwrap(), SIGNALS_DIGEST);
 }
 

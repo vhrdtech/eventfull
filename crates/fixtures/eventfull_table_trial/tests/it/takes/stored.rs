@@ -13,12 +13,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use eventfull_core::{Actor, ActorId, CallOwned, RunId, ShowPutsOwned};
 use eventfull_feed::RunsError;
 use eventfull_feed_api::HowOwned;
-use eventfull_feed_store::{StoreOutput, StoreReader, StoreRecordings, StoreTrack, StoredRecording};
+use eventfull_feed_store::{StoreOutput, StoreRecordings, StoredRecording};
 use eventfull_program_testkit::Bench;
 use eventfull_reader_module::api::RecordingOwned;
 use eventfull_reader_module::tables::BlockOwned;
 use eventfull_store::describe::track_def_id;
-use eventfull_store::{Aborted, MemoryBound, PreparedPut, Pressure, RunOptions, Store, StoreOptions};
+use eventfull_store::{Aborted, MemoryBound, PreparedPut, RunOptions, Store, StoreOptions};
 use eventfull_table_client::ReaderProgram;
 use eventfull_table_host::{BeginError, FeedLink, JobEnd, Progress, RecordingSink, RunError};
 use eventfull_table_testkit::Recorded;
@@ -27,7 +27,7 @@ use eventfull_takes_trial::{DIGEST, LEVELS, SIGNALS_DIGEST, digest, made, made_s
 use exact_units::Micros;
 use futures_lite::future::block_on;
 use wire_weaver::CallContext;
-use ww_tape::{ItemNum, TrackNum};
+use ww_tape::TrackNum;
 
 use super::host::{Still, Way, through};
 use super::{PROGRAM, RELAY, job};
@@ -128,21 +128,7 @@ pub fn assert_nothing_stays(store: &Store, sink: &Watched, case: &str) {
 
 /// What the runs of an import hold, as they leave the store.
 fn held(store: &Arc<Store>, sink: &Watched) -> Vec<Recorded> {
-    let recorded = |stored: &StoredRecording| {
-        let tracks: Vec<StoreTrack> = [SOUND, NOTES]
-            .into_iter()
-            .zip(&stored.tracks)
-            .map(|(number, id)| StoreTrack {
-                number,
-                run: stored.run,
-                id: *id,
-                first_item: ItemNum::ZERO,
-                known_to: None,
-            })
-            .collect();
-        Recorded::of(&mut StoreReader::new(store, &tracks, Pressure::Everything).unwrap()).unwrap()
-    };
-    sink.sink.stored().iter().map(recorded).collect()
+    sink.sink.stored().iter().map(|stored| recorded(store, stored).unwrap()).collect()
 }
 
 /// An import by an honest reader in the app.
