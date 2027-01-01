@@ -2,7 +2,7 @@
 
 use eventfull_core::{
     Actor, CallOwned, DropWhyOwned, EntryRef, FactRef, HoldKept, KeepRule, KeptNowOwned, KeptSpan, KeptStretchOwned, NamedByOwned, RunId,
-    TrackId,
+    RunState, TrackId,
 };
 use eventfull_time::{Tick, TickSpan};
 
@@ -43,6 +43,17 @@ impl Store {
             .flatten()
     }
 
+    /// Whether data of track `track` of run `run` that a stretch kept went, or was never kept, as kept stretches hold all that the
+    /// rule in force lets them ([KeepRule::kept_max]).
+    pub fn is_kept_full(&self, (run, track): (RunId, TrackId)) -> bool {
+        let full = self.inner.with_run_state(run, |r| {
+            let max = r.keep.rule(track)?.rule.kept_max;
+            let at_max = |why: &DropWhyOwned| matches!(why, DropWhyOwned::KeptFull(at) | DropWhyOwned::LetGo(at) if *at == max);
+            Some(r.keep.holes.get(&track)?.iter().any(|h| at_max(&h.why)))
+        });
+        full.flatten().unwrap_or(false)
+    }
+
     /// The ticks of track `track` of run `run` that kept stretches hold, by their start: those let go are left out.
     pub fn kept_spans(&self, (run, track): (RunId, TrackId)) -> Vec<KeptSpanOf> {
         let held = self.inner.with_run_state(run, |r| {
@@ -66,15 +77,19 @@ impl Store {
     ///
     /// Those of [Store::keep]; more spans than [KEPT_SPANS_MAX](eventfull_core::KEPT_SPANS_MAX) are refused.
     pub fn keep_by_hand(&self, actor: Option<Actor>, run: RunId, spans: &[KeptSpan]) -> Result<Option<EntryRef>, StoreError> {
+        if let Some(store) = self.inner.unsaved_store(run) {
+            return store.keep_by_hand(actor, run, spans);
+        }
         if let [one] = spans {
             let ask = KeepAsk { span: one.span, by: NamedByOwned::Hand, item: None, why: None };
             return Ok(self.keep(actor, (run, one.track), ask)?.entry);
         }
-        let held = self.inner.with_run_state(run, |r| {
-            let is_gone = |s: &&KeptSpan| r.keep.holes.get(&s.track).is_some_and(|h| h.covers(s.span));
-            spans.iter().filter(|s| !is_gone(s)).copied().collect::<Vec<_>>()
-        });
-        let spans = held.unwrap_or_else(|| spans.to_vec());
+        let late = |s: &KeptSpan| self.inner.project.inner().holds_late((run, s.track), s.span);
+        let gone = |s: &KeptSpan| {
+            let covered = |r: &RunState| r.keep.holes.get(&s.track).is_some_and(|h| h.covers(s.span));
+            self.inner.with_run_state(run, covered).unwrap_or(false)
+        };
+        let spans: Vec<KeptSpan> = spans.iter().filter(|s| !gone(s) || late(s)).copied().collect();
         if spans.is_empty() {
             return Ok(None);
         }
@@ -101,6 +116,9 @@ impl Store {
     ///
     /// Refused by the model for a stretch the run does not have.
     pub fn hold_kept(&self, actor: Option<Actor>, of: FactRef, held: bool) -> Result<EntryRef, StoreError> {
+        if let Some(store) = self.inner.unsaved_store(of.run) {
+            return store.hold_kept(actor, of, held);
+        }
         let call = CallOwned::HoldKept(HoldKept { of, held });
         match actor {
             Some(actor) => self.call_as(actor, call),

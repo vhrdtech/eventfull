@@ -79,3 +79,21 @@ fn a_hole_names_the_judges_that_were_behind() {
     assert_eq!(store.hole_judges((run, rx_id()), hole.items.0), ["I2C decode"]);
     assert_eq!(store.hole_judges((run, rx_id()), 19_999), [""; 0], "an item that is there");
 }
+
+/// Kept stretches past what they may hold are told full under the rule that bounds them, and not under one with more room.
+#[test]
+fn kept_data_is_full_once_some_was_not_kept() {
+    let store = memory();
+    let mut w = begin(&store);
+    let (run, at) = (w.id(), (w.id(), rx_id()));
+    assert!(!store.is_kept_full(at), "no rule");
+    let rule = KeepRule { kept_max: Bytes::new(2 * MIB), ..window(None, Some(2 * MIB)) };
+    set(&store, run, rx_id(), Some(rule.clone()));
+    push(&mut w, 0, 1000);
+    by_hand(&store, run, span(0, 100_000)).expect("held");
+    assert!(!store.is_kept_full(at), "nothing went yet");
+    push(&mut w, 1000, 20_000);
+    assert!(store.is_kept_full(at), "{:?}", store.keep_now(at));
+    set(&store, run, rx_id(), Some(KeepRule { kept_max: Bytes::new(64 * MIB), ..rule }));
+    assert!(!store.is_kept_full(at), "there is room again");
+}

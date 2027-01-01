@@ -22,6 +22,8 @@ pub struct KeepLive<'a> {
     pub now: Option<&'a KeepNow>,
     /// The kept stretches held.
     pub stretches: usize,
+    /// Kept data went, or was not kept, at [KeepRule::kept_max] ([Store::is_kept_full](eventfull_store::Store::is_kept_full)).
+    pub is_full: bool,
     /// How far the track is recorded, and the clock it counts.
     pub live: Option<(Tick, &'a Clock)>,
 }
@@ -38,19 +40,19 @@ pub struct KeepSign {
 impl KeepSign {
     /// The sign of `live`.
     pub fn new(live: &KeepLive<'_>) -> Self {
-        let KeepLive { rule, now, stretches, .. } = *live;
+        let KeepLive { rule, now, stretches, is_full, .. } = *live;
         let mut text = format!("last {}", window_text(&rule.window));
         if rule.kept_max.get() > 0 {
             let kept = now.map_or(0, |n| n.kept.get());
             let many = counted(stretches, "stretch", "stretches");
             text += &format!(", {many} kept, {} of {}", Size(kept), Size(rule.kept_max.get()));
         }
-        Self { text, warning: now.and_then(|n| warning(rule, n)) }
+        Self { text, warning: now.and_then(|n| warning(rule, n, is_full)) }
     }
 }
 
 /// What is wrong, the worst first.
-fn warning(rule: &KeepRule, now: &KeepNow) -> Option<String> {
+fn warning(rule: &KeepRule, now: &KeepNow, is_full: bool) -> Option<String> {
     let behind = now.judges.first().map_or_else(|| "a judge".to_owned(), |j| keep_name(&j.name));
     let wait_max = Size(rule.wait_max.get());
     if now.is_stopped {
@@ -66,10 +68,9 @@ fn warning(rule: &KeepRule, now: &KeepNow) -> Option<String> {
         let many = counted(now.around.too_many, "stretch was", "stretches were");
         return Some(format!("{many} not kept: the run has as many as it may."));
     }
-    let full = rule.kept_max.get() > 0 && now.kept.get() >= rule.kept_max.get();
-    full.then(|| match rule.full {
-        OnKeptFull::KeepNewest => "Kept data is at its limit: the oldest stretches go for new ones.".to_owned(),
-        _ => "Kept data is at its limit: new stretches are not kept.".to_owned(),
+    is_full.then(|| match rule.full {
+        OnKeptFull::KeepNewest => "Kept data reached its limit: the oldest stretches go for new ones.".to_owned(),
+        _ => "Kept data reached its limit: new stretches are not kept.".to_owned(),
     })
 }
 
@@ -218,7 +219,8 @@ mod tests {
     }
 
     fn sign(rule: &KeepRule, now: &KeepNow) -> KeepSign {
-        KeepSign::new(&KeepLive { rule, now: Some(now), stretches: 14, live: None })
+        let is_full = now.kept.get() == 190 * MB;
+        KeepSign::new(&KeepLive { rule, now: Some(now), stretches: 14, is_full, live: None })
     }
 
     #[test]
@@ -243,9 +245,9 @@ mod tests {
             ..now(0, 0)
         };
         assert_eq!(warns(&rule(), refused), "2 stretches were not kept: the run has as many as it may.");
-        assert_eq!(warns(&rule(), now(200, 0)), "Kept data is at its limit: new stretches are not kept.");
+        assert_eq!(warns(&rule(), now(190, 0)), "Kept data reached its limit: new stretches are not kept.");
         let newest = KeepRule { full: OnKeptFull::KeepNewest, ..rule() };
-        assert_eq!(warns(&newest, now(200, 0)), "Kept data is at its limit: the oldest stretches go for new ones.");
+        assert_eq!(warns(&newest, now(190, 0)), "Kept data reached its limit: the oldest stretches go for new ones.");
     }
 
     #[test]
@@ -259,7 +261,13 @@ mod tests {
             ..AroundNow::default()
         };
         let now = KeepNow { around, ..now(120, 0) };
-        let live = KeepLive { rule: &rule, now: Some(&now), stretches: 1, live: None };
+        let live = KeepLive {
+            rule: &rule,
+            now: Some(&now),
+            stretches: 1,
+            is_full: false,
+            live: None,
+        };
         let settings = live.settings();
         assert!(settings.contains(&row("around errors", "10 ms before, 10 ms after")), "{settings:?}");
         assert!(settings.contains(&row("if one hangs", "data goes unseen")), "{settings:?}");

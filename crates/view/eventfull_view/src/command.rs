@@ -226,6 +226,10 @@ commands! {
     CloseCard => "card.close", "Close pinned card", "Closes the card pinned last.", None;
     /// Brings the item of the card pinned last into view (TL-352).
     GoToCard => "card.go_to", "Go to pinned card's item", "Brings the item of the card pinned last into view, the cursor at its start.", None;
+    /// Keeps the selected stretch of the tracks with a keep rule (TL-395).
+    KeepSelection => "keep.selection", "Keep selection", "Keeps the selected stretch of every track recorded under a keep rule past the rule's window.", WIDGET;
+    /// Keeps what the window of each keep rule holds now (TL-395).
+    KeepJustHappened => "keep.just_happened", "Keep what just happened", "Keeps what the window of every keep rule holds now, on each track being recorded.", WIDGET;
     /// Pins every lane whose readable path, joined by `.`, contains the pattern; an empty pattern is refused.
     PinLanesMatching(Text: String, "pattern") => "lanes.pin_matching", "Pin lanes matching", "Keeps lanes whose path contains the pattern at the start of their lane group.", None;
     /// Unpins every lane.
@@ -357,6 +361,16 @@ pub enum CardAct {
 
 /// Card commands kept for a timeline that shows no frame meanwhile; the oldest go first.
 pub const CARD_ACTS_MAX: usize = 16;
+
+/// What a command asks to keep by hand of the tracks with a keep rule, which the view's timeline does in its next frame
+/// (TL-395).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeepAct {
+    /// The selected stretch.
+    Selection,
+    /// What the window of each rule holds now.
+    JustHappened,
+}
 
 /// Why a command did nothing.
 #[derive(Debug, Clone, PartialEq)]
@@ -519,6 +533,8 @@ fn run(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env: &dyn 
         Command::PinCard => view.ask_card(CardAct::Pin),
         Command::CloseCard => view.ask_card(CardAct::CloseLast),
         Command::GoToCard => view.ask_card(CardAct::GoToLast),
+        Command::KeepSelection => view.ask_keep(KeepAct::Selection),
+        Command::KeepJustHappened => view.ask_keep(KeepAct::JustHappened),
         Command::PinLanesMatching(pattern) => {
             if pattern.is_empty() {
                 return Err(CommandError::EmptyPattern);

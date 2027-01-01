@@ -147,7 +147,7 @@ pub use axis::{
 pub use axis_move::AxisMove;
 pub use command::{
     ArgKind, CARD_ACTS_MAX, COMMANDS, CardAct, Command, CommandArg, CommandEnv, CommandError, CommandHistory, CommandSpec, Direction,
-    HISTORY_MAX, apply,
+    HISTORY_MAX, KeepAct, apply,
 };
 pub use context::{Highlight, Hover, Shared, Skim, ViewContext, ViewId, ViewLink};
 pub use digits::group_digits;

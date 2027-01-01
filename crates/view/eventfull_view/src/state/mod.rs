@@ -9,7 +9,7 @@ use eventfull_store::ClockNames;
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, MapError, Rounding, Tick, TickSpan};
 
 use crate::axis::{IdleMode, TimeAxis};
-use crate::command::{CARD_ACTS_MAX, CardAct};
+use crate::command::{CARD_ACTS_MAX, CardAct, KeepAct};
 use crate::context::{Highlight, Hover, Shared, Skim, ViewContext, ViewId, ViewLink};
 use crate::exact::Grid;
 use crate::glide::{Glide, TakeOver};
@@ -121,6 +121,8 @@ pub struct ViewState {
     viewer_fullscreen: bool,
     /// What commands asked of the cards, for the timeline to take (TL-352).
     card_acts: Vec<CardAct>,
+    /// What commands asked to keep by hand, for the timeline to take (TL-395): each once.
+    keep_acts: Vec<KeepAct>,
     /// A copy is another view with a number of its own; a view that unlinks or goes away takes its hover and skim
     /// with it.
     link: Option<ViewLink>,
@@ -179,6 +181,7 @@ impl ViewState {
             sweep_page: None,
             viewer_fullscreen: false,
             card_acts: Vec::new(),
+            keep_acts: Vec::new(),
             link: None,
             through: None,
             seen: None,
@@ -278,6 +281,19 @@ impl ViewState {
     /// Takes what was asked of the cards since the last call, in order: a timeline's, once a frame.
     pub fn take_card_acts(&mut self) -> Vec<CardAct> {
         core::mem::take(&mut self.card_acts)
+    }
+
+    /// Asks the view's timeline to keep `act` by hand, done in its next frame (TL-395); asked twice before that, it is
+    /// kept once.
+    pub fn ask_keep(&mut self, act: KeepAct) {
+        if !self.keep_acts.contains(&act) {
+            self.keep_acts.push(act);
+        }
+    }
+
+    /// Takes what was asked to be kept since the last call, in order: a timeline's, once a frame.
+    pub fn take_keep_acts(&mut self) -> Vec<KeepAct> {
+        core::mem::take(&mut self.keep_acts)
     }
 
     /// The visible window.

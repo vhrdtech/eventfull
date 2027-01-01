@@ -93,6 +93,8 @@ pub const WIDGET_KEYS: &[WidgetKey] = &[
     key("select.stroke", "Select with a free stroke", LANE_KEYS, Some("Alt+4")),
     key("select.clear", "Clear selection", LANE_KEYS, Some("Escape")),
     key("card.pin", "Pin card", LANE_KEYS, Some("P")),
+    key("keep.selection", "Keep selection", LANE_KEYS, None),
+    key("keep.just_happened", "Keep what just happened", LANE_KEYS, Some("Shift+K")),
     key("comments.compose", "Comment", COMMENT_KEYS, Some("C")),
     key("nav.next_thread", "Next comment", COMMENT_KEYS, Some("Alt+N")),
     key("nav.previous_thread", "Previous comment", COMMENT_KEYS, Some("Alt+Shift+N")),
