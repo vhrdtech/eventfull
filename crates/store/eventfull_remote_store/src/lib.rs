@@ -29,6 +29,7 @@ mod error;
 #[cfg(feature = "fakes")]
 mod fake;
 mod file;
+mod wants;
 
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,20 +42,19 @@ use std::time::Duration;
 
 #[cfg(any(unix, windows))]
 use eventfull_store::MapTape;
-use eventfull_store::{
-    FileId, FileKind, FileStat, FollowChain, LinkError, Listing, OnArrival, ReadView, SourceView, StoreFile, StoreFiles, Volume,
-};
+use eventfull_store::{FileId, FileKind, FileStat, FollowChain, LinkError, Listing, OnArrival, ReadView, StoreFile, StoreFiles, Volume};
 use ww_tape_fs::FsError;
 use ww_tape_fs::follow::{ChainFollower, FollowError, FollowFrom, FollowOptions};
 #[cfg(any(unix, windows))]
 use ww_tape_fs::mapped::{MapError, MappedTape};
-use ww_tape_remote::{BlockCache, Generation, OnNews, Reading, RemoteError, RemoteFolder, RemoteOptions, Transport, View};
+use ww_tape_remote::{BlockCache, Generation, OnNews, Reading, RemoteError, RemoteFolder, RemoteOptions, Transport};
 
 use crate::chain::RemoteStoreChain;
 use crate::error::io_error;
 #[cfg(feature = "fakes")]
 pub use crate::fake::{Bell, FakeHome, LONG};
 use crate::file::{InOrder, RemoteStoreFile};
+use crate::wants::{FolderView, Noted, Views};
 
 /// The files of a [RemoteFolder] as the files of a store that is read; see the [crate docs](crate).
 ///
@@ -70,6 +70,8 @@ struct Shown {
     /// How long a read waits
     wait: Duration,
     news: Arc<Told>,
+    /// Who asked the folder for what
+    views: Arc<Views>,
     /// What no other files of the process are numbered by ([Volume::Other])
     number: u64,
 }
@@ -100,15 +102,6 @@ impl Told {
     }
 }
 
-/// What a [ReadView] asked a folder for.
-struct FolderView(View);
-
-impl SourceView for FolderView {
-    fn renew(&self) {
-        self.0.renew();
-    }
-}
-
 /// The next [Shown::number], far from the small ones a test may choose.
 static NEXT_NUMBER: AtomicU64 = AtomicU64::new(1 << 32);
 
@@ -129,7 +122,11 @@ impl RemoteStoreFiles {
     ) -> Result<Arc<Self>, RemoteError> {
         let news = Arc::new(Told::default());
         let (stores, told) = (Arc::clone(&news), options.on_news);
+        let views = Arc::new(Views::default());
+        let asked = Arc::clone(&views);
         let on_news: OnNews = Arc::new(move |news| {
+            // a listener finds the views that what came was for
+            asked.hear(news);
             stores.tell();
             if let Some(told) = &told {
                 told(news);
@@ -137,10 +134,11 @@ impl RemoteStoreFiles {
         });
         let options = RemoteOptions { on_news: Some(on_news), ..options };
         Ok(Arc::new(Self(Arc::new(Shown {
-            folder: RemoteFolder::open(transport, cache, options)?,
+            folder: RemoteFolder::open(Noted { transport, views: Arc::clone(&views) }, cache, options)?,
             root: normal(root),
             wait,
             news,
+            views,
             number: NEXT_NUMBER.fetch_add(1, Ordering::Relaxed),
         }))))
     }
@@ -190,12 +188,14 @@ impl Shown {
     }
 
     /// The view a read on this thread is for; None where it waits.
-    fn view(&self) -> Option<View> {
-        let view = ReadView::current()?;
-        let kept = view.of_files(self.number, || Arc::new(FolderView(self.folder.view())));
-        let kept: &dyn Any = &*kept;
-        let FolderView(view) = kept.downcast_ref().expect("only this folder keeps a view under its number");
-        Some(view.clone())
+    fn view(&self) -> Option<Arc<FolderView>> {
+        let kept: Arc<dyn Any + Send + Sync> = ReadView::current()?.of_files(self.number, || self.new_view());
+        Some(kept.downcast().expect("only this folder keeps a view under its number"))
+    }
+
+    /// A view that asked for nothing yet.
+    fn new_view(&self) -> Arc<FolderView> {
+        self.views.add(self.folder.view())
     }
 
     /// What the file `name` of generation `generation` is, `len` long.

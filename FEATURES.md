@@ -1621,6 +1621,9 @@ checked against the code on 3 Dec 2026.
   - A read inside `ReadView::read` notes every place it lacks and asks for all of them together when it ends.
   - A link that takes one range a request gets near places joined: no more round trips than with blocks.
   - `StoreFile::is_here` says whether bytes are here and asks for nothing.
+  - A view asks for a byte once for as long as it wants it; the mark `store.remote.ask` counts only what is newly asked.
+    `ReadView::answered` moves when something the view lacked came, or the link or the list of files changed.
+    Where: `eventfull_remote_store/src/wants.rs`. Tested: `eventfull_remote_store/tests/it/asks.rs`.
   - Open: the checkpoints of a run still written each name the one before alone, so an opening walks them one by one:
     about 100 round trips for 1 GiB. Fewer need a checkpoint that names several older ones, an addition to the format.
   - Open: the follower of a reopened run waits for its earlier blocks on its own thread, up to the files' wait.
@@ -1708,7 +1711,7 @@ checked against the code on 3 Dec 2026.
   - Open: each run's reader still clones and hashes the typed items of the whole file, about 0.7 us an item and run, on the thread.
     Decoding them once in the index, as bundles are, would share them, but `Described::items` would then become a method.
   - Where: `eventfull_store/src/opener.rs`, `describe/mod.rs`; `eventfull_timeline/src/lane/reads/mod.rs`, `widget/list/{mod,away}.rs`.
-  - Tested: `eventfull_remote_store/tests/it/opener.rs`, kittests `eventfull_timeline/tests/ui/remote.rs`.
+  - Tested: `eventfull_remote_store/tests/it/opener.rs`, kittests `eventfull_timeline/tests/ui/remote/mod.rs`.
 - ✅ **CORE-251 first-lanes-from-few-blocks**
   - An event lane cuts its cells by where ranges of items start and end. `EventReads::node_extent` gives that: a chunk whose
     items are all in the range is taken from its index entry, which states its first start, last start and latest end. Only
@@ -1827,7 +1830,7 @@ checked against the code on 3 Dec 2026.
     be closed and whole. One at a close looks at 16 runs and about 64 stream files, one asked for at all; it writes nothing where it gains nothing. On the made project the catalogue then opens no stream file.
   - Where: `eventfull_store/src/read/mod.rs` (`OpenStreams`), `read/further.rs`, `read/known.rs`, `parts.rs` (`Need`), `opener.rs`,
     `store.rs` (`stated_end`, `open_further`).
-  - Tested: `eventfull_store/tests/it/opening_blocks.rs`; over a link in `eventfull_timeline/tests/ui/remote.rs`.
+  - Tested: `eventfull_store/tests/it/opening_blocks.rs`; over a link in `eventfull_timeline/tests/ui/remote/mod.rs`.
 - ✅ **CORE-257 tracks-in-the-order-added**
   - A closed run lists its tracks in the order they were added, whatever file holds each: the same open for its definitions, opened
     further or whole, reopened, and after a gather. Since CORE-254 those in stream files came last, or first once the run was open whole.
@@ -4160,7 +4163,7 @@ checked against the code on 3 Dec 2026.
   - The budget of a view (TL-378) was never passed: 348,160 of 400,000 bytes. The test also counted chunks that the lane had asked for in the harness' first window, 0 to 2 s, before the test set its own. A view that jumps drops such an ask, but a busy PC had already sent it.
   - `a_coarse_block_says_so_and_becomes_exact` had the same fault, and a busy PC could make its blocks exact before its first look.
   - Now the tests open in their own window (`Both::far_in`), and the link stands still until the coarse picture was looked at.
-  - Where: `eventfull_timeline/tests/ui/remote.rs`.
+  - Where: `eventfull_timeline/tests/ui/remote/mod.rs`.
 - ✅ **TL-203 event-icons**
   - An events track of no states draws as icons (TL-162) and as icons and data (TL-186): an icon at each item's start, a span's or an instant's, drawn by the renderer registered for its label or item type, else the state's swatch. A donation's coin sits at the donation.
   - Icons never overlap: an item starting within an icon's side and gap after the icon before it takes none of its own; that icon counts it (`Icon::folded`) and shows a faint second frame behind it. The lane reads one item per icon, at most `ICONS_MAX`, however many the window holds.
@@ -4831,6 +4834,8 @@ checked against the code on 3 Dec 2026.
   - A new layout takes the lane's place once it is whole. The stretches beside the old one are laid out alone where they are here.
   - `the other PC is not reached` stands there while the link is down. What was read stays, and neither answer is kept as a fault.
   - Bytes that come ask for one frame; waiting asks for none. After a jump or a zoom, what is on screen is fetched first.
+  - An answer lays out only the lanes that lacked some of it, each with the lanes that share its value range.
+    An events lane asks for the chunks at both ends of its window in one layout.
   - Bins built on the thread pool read inside their lane's view. Over files of this PC nothing changes.
   - The first picture of dense events comes from the summaries: a block of 2048 items up to 32 points wide is drawn evenly
     over its length while its times are not here. It is coarse: a quiet wash and the word `coarse` lie over it, an error
@@ -4843,7 +4848,7 @@ checked against the code on 3 Dec 2026.
     `Timeline::refining` is true while times are on their way. A view that follows a live run is not refined.
   - A small lane (TL-377) keeps its values and says the same; before its first value the words stand in place of its graph.
   - Where: `eventfull_timeline/src/widget/list/away.rs`, `src/away.rs`, `src/lane/reader.rs`, `src/lane/refine.rs`; `eventfull_view/src/away.rs`, `axis_move.rs`.
-  - Tested: kittests `eventfull_timeline/tests/ui/remote.rs`, over another PC in memory; `eventfull_view/tests/it/coarse.rs`.
+  - Tested: kittests `eventfull_timeline/tests/ui/remote/mod.rs`, `remote/asks.rs` (asks and layouts counted), over another PC in memory; `eventfull_view/tests/it/coarse.rs`.
 - 🚧 **TL-377 small-lane**
   - One lane as a widget outside the timeline, for a panel (`SmallLane`): a measured value over time, drawn as the timeline draws it.
   - It starts at zero; fitted to the values and fixed bounds are the other scales. The last stretch up to now, or from tick to tick.

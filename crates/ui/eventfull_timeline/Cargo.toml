@@ -45,7 +45,7 @@ logweaver_marks = { workspace = true }
 
 [dev-dependencies]
 logweaver_marks = { workspace = true, features = ["fakes"] }
-# the block cache of another PC's files (tests/ui/remote.rs)
+# the block cache of another PC's files (tests/ui/remote/mod.rs)
 tempfile = { workspace = true }
 # the test binary's allocator, counting allocations per thread
 eventfull_testalloc = { workspace = true }
@@ -55,7 +55,7 @@ eventfull_look = { workspace = true, features = ["std"] }
 eventfull_show_api = { workspace = true, features = ["std"] }
 # The frame index and pictures of a frame source that decodes late (tests/ui/media.rs)
 eventfull_picture = { workspace = true }
-# Lanes over another PC (tests/ui/remote.rs)
+# Lanes over another PC (tests/ui/remote/mod.rs)
 eventfull_remote_store = { workspace = true, features = ["fakes"] }
 eventfull_store = { workspace = true, features = ["fakes"] }
 eventfull_sample_decoders = { workspace = true }

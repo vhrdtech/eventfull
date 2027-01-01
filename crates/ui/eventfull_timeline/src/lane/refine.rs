@@ -5,7 +5,7 @@
 //! nearest to the pointer. What the budget does not reach stays coarse, and is marked so. A view that never stands still,
 //! such as one that follows a live run, is not refined.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use eventfull_store::{LackingTimes, LaneTrack, ReadView};
 use eventfull_view::TimeAxis;
@@ -36,6 +36,10 @@ struct Asked {
 pub(crate) struct Refine {
     /// What the asks are made for: they go with it.
     view: ReadView,
+    /// [ReadView::answered] at the last look.
+    answered: u64,
+    /// The lanes with a coarse block whose times were all here at the last look.
+    ready: BTreeSet<LaneTrack>,
     /// The axis of the last look.
     shown: Option<TimeAxis>,
     /// The view moved since the last look: the next look at the same axis asks.
@@ -92,6 +96,21 @@ impl Refine {
         self.is_due
     }
 
+    /// Whether something asked for came since the last look.
+    pub(crate) fn is_answered(&self) -> bool {
+        self.view.answered() != self.answered
+    }
+
+    /// Whether a lane with coarse blocks, laid out again, may show one of them exact.
+    pub(crate) fn may_show_any(&self) -> bool {
+        self.is_answered() || !self.ready.is_empty()
+    }
+
+    /// Whether `body` of `lane`, laid out again, may show a coarse block exact.
+    pub(crate) fn may_show_more(&self, lane: LaneTrack, body: &LaneBody) -> bool {
+        !coarse_of(body).is_empty() && (self.is_answered() || self.ready.contains(&lane))
+    }
+
     /// Notes where the view is in `frame`, whether or not its lanes are whole: one that moved drops what was asked for it
     /// before, which would come before the bytes the lanes lack now.
     pub(crate) fn follow(&mut self, frame: u64, axis: &TimeAxis) {
@@ -106,6 +125,8 @@ impl Refine {
             a.is_away = false;
         }
         self.view.renew();
+        self.answered = self.view.answered();
+        self.ready.clear();
         self.shown = Some(axis.clone());
         self.moved_in = frame;
         (self.is_due, self.is_locating) = (false, false);
@@ -141,6 +162,8 @@ impl Refine {
         }
         let at = pointer.unwrap_or(axis.len_px() / 2.0);
         let view = self.view.clone();
+        self.answered = view.answered();
+        self.ready.clear();
         view.read(|| {
             let mut wanted = Vec::new();
             for (lane, body) in coarse {
@@ -156,15 +179,21 @@ impl Refine {
     }
 
     /// The chunks the blocks `coarse` of `lane` lack, into `out`; whether where they lie is known of every block.
-    fn want(&self, (lane, coarse, at): (LaneTrack, &[CoarseMark], f64), layers: EventLayers<'_, '_>, out: &mut Vec<Wanted>) -> bool {
+    fn want(&mut self, (lane, coarse, at): (LaneTrack, &[CoarseMark], f64), layers: EventLayers<'_, '_>, out: &mut Vec<Wanted>) -> bool {
         let mut is_whole = true;
         for block in coarse {
             let far_px = (block.along.0 - at).max(at - block.along.1).max(0.0);
-            let chunks = layers.lacking_times(&block.ordinals).unwrap_or_else(|e| {
+            let chunks = match layers.lacking_times(&block.ordinals) {
+                Ok(chunks) => chunks,
                 // pages of the index on another PC are asked for by the read that met them; any other fault is the lane's to say
-                is_whole &= missed(&e).is_none();
-                Vec::new()
-            });
+                Err(e) => {
+                    is_whole &= missed(&e).is_none();
+                    continue;
+                }
+            };
+            if chunks.is_empty() {
+                self.ready.insert(lane);
+            }
             for chunk in chunks {
                 let is_new = !self.asked.contains_key(&(lane, chunk.items.start));
                 let turn = (
