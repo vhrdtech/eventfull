@@ -53,7 +53,8 @@ fn a_subscriber_is_told_the_tracks_of_each_entry_and_one_behind_those_of_all(b) 
     let store = root.store(options_of_test());
     let (run, [t, u, v]) = closed_run(&store, 1);
     let (mut each, mut behind) = (store.subscribe(), store.subscribe());
-    (each.take(), behind.take());
+    each.take();
+    behind.take();
 
     let put = store.put(run, &[t, u], None, Aborted::Refuse).expect("put");
     assert_eq!(heard(&mut each), Some(named(&[t, u])));

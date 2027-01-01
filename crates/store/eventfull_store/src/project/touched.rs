@@ -7,7 +7,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 
-use eventfull_core::{Touched, TouchedTracks};
+use eventfull_core::{Touched, TouchedTracks, TrackId};
 
 use super::ProjectInner;
 
@@ -16,25 +16,39 @@ use super::ProjectInner;
 /// A person makes as many in hours; an import, or the first read of a file, in a moment, and after it everything is read anyway.
 pub const TOUCHED_ENTRIES_MAX: usize = 4096;
 
-/// Most tracks kept for all these changes together, each counted once per change: some 256 kB.
+/// Most tracks kept for all these changes together, each counted once per change: at most 256 KiB.
 const TOUCHED_TRACKS_KEPT_MAX: usize = 16 * eventfull_core::TOUCHED_TRACKS_MAX;
 
 /// The tracks of the newest changes, each change with a number of its own, from 1.
+///
+/// Every project open to read holds one, and most changes name one track: the tracks lie in one list, not in a set each.
 #[derive(Debug, Default)]
 pub(crate) struct TouchedLog {
     /// The number of the newest change, 0 before the first.
     newest: u64,
-    /// The tracks of the changes up to the newest, oldest first.
-    kept: VecDeque<TouchedTracks>,
-    /// The tracks named in [Self::kept], those named twice counted twice.
-    named: usize,
+    /// What each change up to the newest named, oldest first.
+    kept: VecDeque<Named>,
+    /// The tracks that the changes of [Self::kept] named, one change after the other.
+    tracks: VecDeque<TrackId>,
 }
 
-/// How many tracks `tracks` names.
-fn named_in(tracks: &TouchedTracks) -> usize {
-    match tracks {
-        TouchedTracks::Named(named) => named.len(),
-        TouchedTracks::All => 0,
+/// What one change named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Named {
+    /// The next so many of [TouchedLog::tracks], at most [TOUCHED_TRACKS_MAX](eventfull_core::TOUCHED_TRACKS_MAX).
+    Tracks(u16),
+    All,
+}
+
+const _: () = assert!(eventfull_core::TOUCHED_TRACKS_MAX <= u16::MAX as usize, "a change's tracks are counted in 16 bits");
+
+impl Named {
+    /// How many tracks the change has in [TouchedLog::tracks].
+    fn count(self) -> usize {
+        match self {
+            Self::Tracks(n) => usize::from(n),
+            Self::All => 0,
+        }
     }
 }
 
@@ -47,12 +61,18 @@ impl TouchedLog {
     /// The next change touched `tracks`.
     pub(crate) fn note(&mut self, tracks: TouchedTracks) {
         self.newest += 1;
-        self.named += named_in(&tracks);
-        self.kept.push_back(tracks);
-        while (self.kept.len() > TOUCHED_ENTRIES_MAX || self.named > TOUCHED_TRACKS_KEPT_MAX)
+        let named = match &tracks {
+            TouchedTracks::Named(named) => u16::try_from(named.len()).map_or(Named::All, Named::Tracks),
+            TouchedTracks::All => Named::All,
+        };
+        if let (Named::Tracks(_), TouchedTracks::Named(tracks)) = (named, tracks) {
+            self.tracks.extend(tracks);
+        }
+        self.kept.push_back(named);
+        while (self.kept.len() > TOUCHED_ENTRIES_MAX || self.tracks.len() > TOUCHED_TRACKS_KEPT_MAX)
             && let Some(oldest) = self.kept.pop_front()
         {
-            self.named -= named_in(&oldest);
+            self.tracks.drain(..oldest.count());
         }
     }
 
@@ -61,18 +81,15 @@ impl TouchedLog {
     pub(crate) fn since(&self, from: u64, to: u64) -> TouchedTracks {
         let before_kept = self.newest - self.kept.len() as u64;
         let place = |number: u64| usize::try_from(number.checked_sub(before_kept)?).ok();
-        let changes = place(from)
-            .zip(place(to))
-            .and_then(|(from, to)| (from <= to && to <= self.kept.len()).then(|| self.kept.range(from..to)));
-        let Some(changes) = changes else { return TouchedTracks::All };
-        let mut tracks = TouchedTracks::NONE;
-        for change in changes {
-            tracks.join(change);
-            if tracks == TouchedTracks::All {
-                break;
-            }
+        let Some((from, to)) = place(from).zip(place(to)).filter(|(from, to)| from <= to && *to <= self.kept.len()) else {
+            return TouchedTracks::All;
+        };
+        if self.kept.range(from..to).any(|n| *n == Named::All) {
+            return TouchedTracks::All;
         }
-        tracks
+        let count = |changes: std::ops::Range<usize>| self.kept.range(changes).map(|n| n.count()).sum::<usize>();
+        let end = self.tracks.len() - count(to..self.kept.len());
+        self.tracks.range(end - count(from..to)..end).copied().collect()
     }
 }
 
@@ -100,7 +117,7 @@ impl ProjectInner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eventfull_core::{TOUCHED_TRACKS_MAX, TrackId};
+    use eventfull_core::TOUCHED_TRACKS_MAX;
 
     fn of(tracks: impl IntoIterator<Item = u64>) -> TouchedTracks {
         tracks.into_iter().map(TrackId).collect()
@@ -140,7 +157,7 @@ mod tests {
         for _ in 0..100 {
             log.note(of(0..TOUCHED_TRACKS_MAX as u64));
         }
-        assert!(log.named <= TOUCHED_TRACKS_KEPT_MAX, "{} tracks", log.named);
+        assert!(log.tracks.len() <= TOUCHED_TRACKS_KEPT_MAX, "{} tracks", log.tracks.len());
         assert_eq!(log.since(log.newest() - 1, log.newest()), of(0..TOUCHED_TRACKS_MAX as u64));
         assert_eq!(log.since(log.newest() - 100, log.newest()), TouchedTracks::All);
     }
