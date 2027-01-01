@@ -43,6 +43,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `PermissionKind::Opener` and `Grants::openers`: a module asks for what the app opens; off until granted (MOD-30).
 - `GapCause::SourceLost` and `SourceLostUncounted`: what a live source lost, kept in the run as `LeftOutCause` (MOD-30).
 - `SetKeepRule`, `KeptStretch` and `Dropped`: the contract of rules by which a track's old data goes; nothing is removed yet (CORE-277).
+- `KeptStretch::instead_of` names the stretch that gives its place at 4096 of them; a late item keeps its own (CORE-277).
 - `Holes`: a track's holes found by item number or by tick; holes of late items may overlap in time (CORE-277).
 - `RunState::keep` tells a run's rules, kept stretches, holes with their reasons, and what was not kept (CORE-277).
 - `Now::utc`, `Linked::with_opens`: a source built into the app gets the time of day and what was opened (MOD-30).

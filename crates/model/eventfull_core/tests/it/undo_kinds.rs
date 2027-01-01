@@ -658,7 +658,7 @@ impl Random {
                 let start = self.rng.tick(50);
                 let spans = vec![KeptSpan { track, span: span(start, start + 5) }];
                 let by = NamedByOwned::Hand;
-                Some(CallOwned::KeptStretch(KeptStretchOwned { run, spans, by, item: None, why: None }))
+                Some(CallOwned::KeptStretch(KeptStretchOwned { run, spans, by, item: None, why: None, instead_of: None }))
             }
             _ => {
                 let kept = &self.m.state.runs.get(&run)?.keep.kept;

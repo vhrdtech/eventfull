@@ -99,6 +99,7 @@ fn keep_by(by: NamedByOwned, spans: &[(TrackId, i64, i64)]) -> CallOwned {
         by,
         item: Some(ItemRef { run: run(R), track: U, ordinal: 7 }),
         why: Some("a missed reply".into()),
+        instead_of: None,
     })
 }
 
@@ -472,6 +473,18 @@ fn kept_stretches_have_a_limit() {
     apply(&mut m, &dropped(by, vec![gone(0, 9), gone(20, 25)], let_go));
     apply(&mut m, &hold(second, false));
     apply(&mut m, &dropped(by, vec![gone(25, 40)], past(newest(1))));
+    let instead = |of| {
+        let mut named = more.clone();
+        let CallOwned::KeptStretch(k) = &mut named else {
+            unreachable!("a stretch")
+        };
+        k.instead_of = Some(of);
+        named
+    };
+    assert_eq!(refusal(&m, &instead(first)), KeepRefusal::TooManyKept, "one that still holds data never gives way");
+    let mut other = m.clone();
+    let at = apply(&mut other, &instead(second));
+    assert!(state(&other).kept.contains_key(&at) && !state(&other).kept.contains_key(&second));
     let at = apply(&mut m, &more);
     let kept = &state(&m).kept;
     assert_eq!(kept.len(), KEPT_STRETCHES_MAX);
@@ -690,7 +703,7 @@ pub(crate) fn keep_call_of(m: &ProjectModel, (kind, a, b, c, x, y): (u8, u8, u8,
         3 => {
             let start = i64::from(x.unsigned_abs() % 40);
             let spans = vec![KeptSpan { track, span: span(start, start + i64::from(c % 5)) }];
-            CallOwned::KeptStretch(KeptStretchOwned { run: r, spans, by, item: None, why: None })
+            CallOwned::KeptStretch(KeptStretchOwned { run: r, spans, by, item: None, why: None, instead_of: None })
         }
         4 => {
             let of = keep.kept.keys().nth(usize::from(c) % keep.kept.len().max(1));

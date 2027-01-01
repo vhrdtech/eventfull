@@ -361,7 +361,14 @@ impl Project {
             KeepOp::Keep { first, count } => {
                 let (first, end) = items(first, count);
                 let spans = vec![KeptSpan { track, span: span(first, end) }];
-                let kept = KeptStretchOwned { run, spans, by: NamedByOwned::Hand, item: None, why: None };
+                let kept = KeptStretchOwned {
+                    run,
+                    spans,
+                    by: NamedByOwned::Hand,
+                    item: None,
+                    why: None,
+                    instead_of: None,
+                };
                 (PERSON, CallOwned::KeptStretch(kept))
             }
             KeepOp::Hold { nth, held } => (PERSON, CallOwned::HoldKept(HoldKept { of: self.kept[usize::from(nth)], held })),

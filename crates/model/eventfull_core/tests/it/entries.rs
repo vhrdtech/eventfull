@@ -197,6 +197,7 @@ fn keep_calls() -> [CallOwned; 6] {
             by: judge(),
             item: Some(ItemRef { run, track, ordinal: 3 }),
             why: Some("a missed reply".into()),
+            instead_of: None,
         }),
         CallOwned::HoldKept(HoldKept { of: fact(1, 9), held: false }),
         CallOwned::NotKept(NotKeptOwned {

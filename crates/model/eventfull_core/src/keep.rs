@@ -47,8 +47,12 @@ pub const KEEP_RULES_MAX: usize = 256;
 
 /// What is held of a track: its newest part always, older data only where it is kept.
 ///
-/// The bytes a track takes never pass the window, [Self::wait_max] and [Self::kept_max] together, the piece being written
-/// and one batch of pieces due.
+/// The bytes a track takes never pass the window, [Self::wait_max] and [Self::kept_max] together, one batch of pieces due, the
+/// piece being written and one more: the oldest is held whole while a part of it is in the window. Pieces count with the
+/// definitions each starts with. A track's late items are held by the same rule apart from it, so it may take twice that.
+///
+/// So far a kept stretch keeps what came after it too, and [Self::kept_max] is not enforced: the writer's store tells which tracks
+/// hold more than this.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
 pub struct KeepRule {
     pub window: KeepWindow,
@@ -143,6 +147,10 @@ pub struct KeptStretch<'i> {
     pub item: Option<ItemRef>,
     /// Why, for people.
     pub why: Option<&'i str>,
+    /// The kept stretch, all its data gone, that gives its place to this one in a run with
+    /// [KEPT_STRETCHES_MAX](crate::KEPT_STRETCHES_MAX) of them: its writer names one that holds no late item either, which the
+    /// state alone can't tell. None takes the oldest whose ticks are all gone.
+    pub instead_of: Option<FactRef>,
 }
 
 /// Ticks of a track to keep, on its own clock. Margins before and after are in it already: a reader adds none.

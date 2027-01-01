@@ -25,6 +25,11 @@ use eventfull_time::{Tick, TickSpan};
 /// What went is in order and apart by item number alone. Nothing here promises an order of ticks: holes may overlap in time,
 /// and a hole does not say that no item at its ticks is left. For an ordered track its writer gives spans in order of tick
 /// that follow each other, which makes both true there. Late items, in a backfill run, have neither.
+///
+/// So this state alone never says that a kept stretch holds nothing any more: late items at its ticks may be left. A writer that
+/// needs the place of one ([KEPT_STRETCHES_MAX]) looks at the late items it holds too, and names the one that
+/// gives way ([KeptStretch::instead_of](crate::KeptStretch::instead_of)). Without a name the oldest by the ticks alone goes, and
+/// a late item kept by it with it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KeepState {
     /// The rules of each track that data still there may be under, oldest first: the last is in force. None for a track
@@ -69,16 +74,19 @@ impl KeepState {
         held.flat_map(move |(at, k)| k.spans.iter().filter(move |s| s.track == track).map(|s| (*at, s.span)))
     }
 
-    /// The oldest kept stretch whose data is all gone, by its ticks: only of an ordered track does that say that no item in
-    /// it is left.
-    fn oldest_gone(&self) -> Option<FactRef> {
-        let is_gone = |s: &KeptSpan| self.holes.get(&s.track).is_some_and(|h| h.covers(s.span));
-        let mut kept = self.kept.iter();
-        kept.find(|(_, k)| k.spans.iter().all(is_gone)).map(|(at, _)| *at)
+    /// The kept stretches whose data is all gone, by their ticks, oldest first: only of an ordered track does that say that no
+    /// item in one is left.
+    pub fn gone_by_ticks(&self) -> impl Iterator<Item = (FactRef, &KeptNowOwned)> + '_ {
+        self.kept.iter().filter(|(_, k)| self.is_gone(k)).map(|(at, k)| (*at, k))
     }
 
-    /// A kept stretch that holds data of one of `spans` of `track`, which are in any order of tick.
-    fn holder(&self, track: TrackId, spans: &[DroppedSpan]) -> Option<FactRef> {
+    fn is_gone(&self, kept: &KeptNowOwned) -> bool {
+        let gone = |s: &KeptSpan| self.holes.get(&s.track).is_some_and(|h| h.covers(s.span));
+        kept.spans.iter().all(gone)
+    }
+
+    /// The oldest kept stretch that holds data of one of `spans` of `track`, which are in any order of tick.
+    pub fn holder(&self, track: TrackId, spans: &[DroppedSpan]) -> Option<FactRef> {
         let going = Going::new(spans);
         self.held_of(track).find_map(|(at, held)| going.meets(held).then_some(at))
     }
@@ -358,7 +366,10 @@ impl ProjectModel {
         let keep = &mut self.run_with_data(k.run, k.spans.iter().map(|s| s.track))?.keep;
         let mut place = None;
         if keep.kept.len() >= KEPT_STRETCHES_MAX {
-            place = keep.oldest_gone();
+            place = match k.instead_of {
+                Some(of) => keep.kept.get(&of).filter(|k| keep.is_gone(k)).map(|_| of),
+                None => keep.gone_by_ticks().next().map(|(of, _)| of),
+            };
             let Some(of) = place else {
                 return Err(no(KeepRefusal::TooManyKept));
             };
