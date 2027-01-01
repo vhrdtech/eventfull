@@ -214,6 +214,7 @@ mod tests {
             without_rule: Bytes::new(0),
             judges: Vec::new(),
             unjudged: Bytes::new(0),
+            undeleted: None,
             is_stopped: false,
             around: AroundNow::default(),
         }
