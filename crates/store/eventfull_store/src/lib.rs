@@ -95,7 +95,7 @@ pub use apart::{Apart, LaneTrack};
 pub use attach::Attached;
 pub use attachments::{ATTACHMENT_BYTES_DEFAULT, ATTACHMENTS_BYTES_DEFAULT, AttachmentError, AttachmentLimits};
 pub use bank::{BankChain, BankChunk, BankOptions, BankReader, BankReads, BankRefused, BankRun, BankWriter, Instants, OpenBank};
-pub use catalogue::{Catalogue, FieldFacts, RelationFact, SplitTrack, TrackFacts, TrackShape, Tracks, ValueType};
+pub use catalogue::{BankFacts, Catalogue, FieldFacts, RelationFact, SplitTrack, TrackFacts, TrackShape, Tracks, ValueType};
 pub use chain::ClosedPiece;
 pub use checkpoints::{LineageCheck, ReaderCheck, SourceProofs, SpanCheck, SpanVerdict, StaleRead, check_lineage, check_span};
 pub use claims::{AmbiguousRead, Claim, ReadBy};

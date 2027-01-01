@@ -2089,8 +2089,9 @@ checked against the code on 3 Dec 2026.
     refuses such a project by name. A project without a bank is written as before.
   - Tested by random operations on a memory and a file store, with copies as a kill leaves them (`eventfull_store_ops::check_banks`).
     Speed and size: `eventfull_benchmarks bank` and `signals`.
-  - 📋 Lanes, menus and exports of banks. Until a lane draws a bank, the catalogue and with it `ef tracks` leave it out; `ef run` names
-    it and `ef track` counts it. The inspector lists no damaged chunks of it.
+  - ✅ `Tracks::banks` lists the banks a store shows, each in each run that has it; lanes draw them (TL-394).
+  - 📋 Menus, the inspector and exports of banks. `ef tracks` leaves a bank out; `ef run` names it and `ef track` counts it. The
+    inspector lists no damaged chunks of it.
   - 📋 Summaries of a bank's own stream file used by `columns`, for runs of many thousand chunks.
 - 🚧 **CORE-277 keep-rules**
   - A track can have a rule by which its old data goes while the run is written, and stretches kept all the same. Setting the rule

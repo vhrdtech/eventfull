@@ -2,12 +2,16 @@
 
 use eventfull_core::{EventsDef, PlaceHint, RunId, ShownHint, SizeClass, TrackHints, TrackId};
 use eventfull_store::describe::{derived_dimensions, track_def_id};
-use eventfull_store::{Catalogue, CloseAs, Refused, RelationFact, Store, StoreError, StoreOptions, StoreWriter, TrackShape, Tracks};
-use eventfull_time::{ClockKey, ClockMap, MapSegment, Tick, TickSpan};
+use eventfull_store::{
+    Aborted, BankOptions, Catalogue, CloseAs, MemoryBound, Refused, RelationFact, RunOptions, Store, StoreError, StoreOptions, StoreWriter,
+    TrackShape, Tracks,
+};
+use eventfull_time::{ClockKey, ClockMap, ClockSpan, MapSegment, Tick, TickSpan};
 use exact_units::Ratio64;
 use ww_tape::{RelationDefOwned, RelationIndex, RelationTarget, RelationValues, TrackDefOwned};
 
 use crate::alloc;
+use crate::banks;
 use crate::common::{self, DEV, HOST};
 use crate::live::options;
 
@@ -419,4 +423,47 @@ fn the_last_origin_and_note_count_after_a_close_and_a_reopen() {
         drop(store);
         want(run, n);
     }
+}
+
+/// A bank of signals is told of in each run that has it, with its label, its clock and whether it is being written.
+#[test]
+fn banks_are_listed_in_each_run_that_has_them() {
+    let store = Store::memory(StoreOptions::deterministic(), MemoryBound::keeping(1 << 30, 1 << 29)).expect("memory");
+    let begin = |seed| {
+        let mut w = store.begin_run(&common::run_record(seed), RunOptions::deterministic()).expect("begin");
+        w.add_clock(&common::clock(HOST, "host")).expect("clock");
+        let bank = w.add_bank_track(&banks::def(2), Tick(0), BankOptions::default()).expect("a bank");
+        (w, bank)
+    };
+    let (mut cat, mut sub) = (Catalogue::new(), store.subscribe());
+    cat.refresh(&store, &sub.take()).expect("refresh");
+    assert_eq!(cat.tracks().banks(), []);
+    let (mut older, bank) = begin(7);
+    let first = older.id();
+    store.set_current(first).expect("current");
+    let id = bank.id();
+    let mut listed = || -> Vec<_> {
+        cat.refresh(&store, &sub.take()).expect("refresh");
+        let banks = cat.tracks().banks();
+        banks.iter().map(|b| (b.id, b.run, b.live, b.is_newest, b.clock)).collect()
+    };
+    assert_eq!(listed(), [(id, first, true, true, HOST)], "told while it is written");
+    drop(bank);
+    older.close(CloseAs::Closed).expect("closed");
+    let (mut newer, bank) = begin(8);
+    let second = newer.id();
+    // over some ticks only: the older run shows at the others
+    let some = ClockSpan {
+        clock: HOST,
+        span: TickSpan::new(Tick(0), Tick(10)).expect("ordered"),
+    };
+    store.put(second, &[id], Some(some), Aborted::Refuse).expect("put");
+    assert_eq!(
+        listed(),
+        [(id, second, true, true, HOST), (id, first, false, false, HOST)],
+        "the newest run's first"
+    );
+    drop(bank);
+    newer.close(CloseAs::Closed).expect("closed");
+    assert!(listed().iter().all(|b| !b.2), "none is written any more");
 }

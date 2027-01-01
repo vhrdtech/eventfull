@@ -38,6 +38,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_signal_view`: digital signals laid out as lanes without egui: levels, buses with values, strips of many signals (TL-394).
 - `LaneView::logic`: a view lane gives a signal lane it laid out; the widget and `GpuLanes` draw it (TL-394).
 - `Texts::push_with` writes a text in place (TL-394).
+- `Tracks::banks` and `BankFacts`: the banks of digital signals a store shows, in each run (CORE-284).
 - `ChainReader::visit_bits` gives a series' packed bits in place; `Store::may_grow` says whether a run may get more data (CORE-274).
 - `eventfull_camera_in`: a camera input contract with cameras, formats, controls, marked frames, typed refusals and a fake camera (CAM-1).
 - `eventfull_camera_v4l2`: cameras on 64-bit Linux through Video4Linux, not yet run on a real camera (CAM-2).
