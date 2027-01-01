@@ -28,7 +28,7 @@
 //! - `memory-run [--writer] [BOUND_MIB [perf|high]]`: a self-perf recording kept in memory at a bound (32 MiB) and a
 //!   rate (self-perf's): a follow's time at a drop, at a cut and else, and the resident set until it is flat, also
 //!   with a reader that stops following (`--writer`: the writer alone).
-//! - `keep-rules [holes|push]`: questions over up to 100 000 holes that keep rules left, ns each, and MB/s of samples
+//! - `keep-rules [holes|late|push]`: questions over up to 100 000 holes that keep rules left, ns each, entry bytes of late items, and MB/s of samples
 //!   pushed into a project in memory.
 //! - `summary-kernel`: a single-pass summary kernel for complex i16 nodes against ww_tape's `SeriesSummaries::push`.
 //! - `repeating`: the store's repeat finder on 10 M items at depth 4 and 64, against the time budgets its tests had.

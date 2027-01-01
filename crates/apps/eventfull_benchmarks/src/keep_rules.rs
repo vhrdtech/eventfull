@@ -3,18 +3,23 @@
 //! Holes: runs of 1000 up to 100 000 holes that touch no other, each question's mean time. Pushes: complex i16 samples as
 //! [series_ingest](crate::series_ingest) writes them, into a project in memory that drops its oldest pieces. Beside the
 //! wall time stands the processor time of every thread, which another program's load changes less.
+//!
+//! Late items: the bytes that the entries of what went take when a track of late items loses piece after piece, each in an
+//! entry of its own.
 
 use std::hint::black_box;
 use std::time::Instant;
 
 use eventfull_core::{
-    Actor, ActorId, CallOwned, DropWhyOwned, DroppedOwned, DroppedSpan, EntryRef, FactRef, KeepRule, KeepRuleFrom, KeepWindow, KeptSpan,
-    KeptStretchOwned, NamedByOwned, ProjectId, ProjectModel, RunId, SetKeepRule, TrackId, TracksOwned,
+    Actor, ActorId, CallOwned, DROP_BATCH_TIME, DropWhyOwned, DroppedOwned, DroppedSpan, Ends, EntryRef, EventsDef, FactRef, KeepRule,
+    KeepRuleFrom, KeepWindow, KeptSpan, KeptStretchOwned, NamedByOwned, ProjectId, ProjectModel, RunId, SetKeepRule, TrackId, TracksOwned,
 };
-use eventfull_store::{CloseAs, MemoryBound, ProjectOptions, RunFile, RunOptions, SeriesChain};
+use eventfull_store::{
+    CloseAs, EventsChain, EventsOptions, MemoryBound, ProjectOptions, RunFile, RunOptions, SeriesChain, Store, StoreOptions,
+};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
 use exact_units::{Bytes, Magnitude, Nanos};
-use ww_tape::{Codec, Element, ElementDesc, SampleShape};
+use ww_tape::{ClockNum, Codec, Element, ElementDesc, SampleShape};
 
 use crate::series_ingest::{def, noise_i16, record};
 
@@ -26,6 +31,8 @@ const BYTES: usize = 2 << 30;
 const ROUNDS: usize = 3;
 /// Frames a driver hands over at a time.
 const BATCH_FRAMES: usize = 16 * 1024;
+/// Late items pushed while their entries are counted, 4 KiB each.
+const LATE_ITEMS: i64 = 200_000;
 const RUN: RunId = RunId { record: [1; 16], nonce: 0 };
 const TRACK: TrackId = TrackId(1);
 const ACTOR: Actor = Actor { id: ActorId(1), session: 0 };
@@ -82,6 +89,7 @@ impl Model {
                 by: NamedByOwned::Hand,
                 item: None,
                 why: None,
+                instead_of: None,
             }))?;
         }
         for n in 0..holes {
@@ -142,7 +150,7 @@ fn cpu_secs() -> Result<f64, Failed> {
 
 /// Seconds of wall and of processor time to push [BYTES] into a project in memory of `bound`, one series in `chain`.
 /// [SeriesChain::Memory] is a chain beside a project file, any other lies in a project in memory.
-fn push(bound: MemoryBound, chain: SeriesChain, summaries: bool, batch: &[i16]) -> Result<(f64, f64), Failed> {
+fn push(bound: MemoryBound, (chain, rule): (SeriesChain, Option<u64>), summaries: bool, batch: &[i16]) -> Result<(f64, f64), Failed> {
     let dir = tempfile::tempdir()?;
     let mut w = if chain == SeriesChain::Memory {
         let w = crate::run_file::create(dir.path(), &record(1), RunOptions::deterministic())?;
@@ -155,6 +163,10 @@ fn push(bound: MemoryBound, chain: SeriesChain, summaries: bool, batch: &[i16]) 
     w.add_clock(&Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, rate, "host".into())?)?;
     let shape = SampleShape::scalar(ElementDesc::of(Element::ComplexI16));
     let mut s = w.add_series_track(&def(shape, summaries), Tick(0), Some(Codec::RAW), chain)?;
+    if let Some(bytes) = rule {
+        let (run, track) = (w.id(), eventfull_store::describe::track_def_id(&def(shape, summaries)));
+        w.project().call(CallOwned::SetKeepRule(SetKeepRule { run, track, rule: Some(window_of(bytes)) }))?;
+    }
     let (start, cpu) = (Instant::now(), cpu_secs()?);
     let mut done = 0;
     while done < BYTES {
@@ -167,14 +179,66 @@ fn push(bound: MemoryBound, chain: SeriesChain, summaries: bool, batch: &[i16]) 
     Ok(took)
 }
 
+/// The rule of a window of `bytes`.
+fn window_of(bytes: u64) -> KeepRule {
+    let window = KeepWindow { age: None, bytes: Some(Bytes::new(bytes)) };
+    KeepRule::new(window, Bytes::new(1), Bytes::new(1))
+}
+
+/// Entries of late items that go, each of one piece: what they take, and what a day of them takes at one each
+/// [DROP_BATCH_TIME]. Pieces that fill faster than that are more to an entry in a large window, and one each in a small one.
+fn late() -> Result<(), Failed> {
+    let store = Store::memory(StoreOptions::deterministic(), MemoryBound::keeping(4 << 30, 4 << 30))?;
+    let mut w = store.begin_run(&record(1), RunOptions::deterministic())?;
+    let rate = Rate::new(Magnitude::pow10(9));
+    let clock = w.add_clock(&Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, rate, "host".into())?)?;
+    let mut def = crate::event_reads::def(1, "late", EventsDef { ends: Ends::Instants, flags: false });
+    def.clock = ClockNum::new(clock);
+    let track = eventfull_store::describe::track_def_id(&def);
+    let mut h = w.add_events_track_with(&def, EventsOptions { window: Some(0), chain: EventsChain::Pieces })?;
+    let run = w.id();
+    store.call(CallOwned::SetKeepRule(SetKeepRule { run, track, rule: Some(window_of(1 << 20)) }))?;
+    // the newest item is far ahead: every other one is late
+    h.push(Tick(1 << 40), Tick(1 << 40), 0, &[0; 64])?;
+    let held = || -> Result<u64, Failed> { Ok(store.memory_held().ok_or("a memory store")??.bytes) };
+    let mut push = |from: i64, to: i64| -> Result<(), Failed> {
+        for n in from..to {
+            let at = Tick(n * 1000 + (n * 7919) % 100_000);
+            h.push(at, at, 0, &[7; 4096])?;
+        }
+        Ok(())
+    };
+    let started = 5000;
+    push(0, started)?;
+    let late = store.project().state().runs.into_iter().find(|(id, r)| *id != run && r.tracks.contains(&track));
+    let (late, _) = late.ok_or("a run of late items")?;
+    let (before, gone) = (held()?, store.dropped_by_rules(late, track).iter().map(|h| h.items.1).max());
+    push(started, started + LATE_ITEMS)?;
+    let holes = store.dropped_by_rules(late, track);
+    let bytes = held()?.saturating_sub(before);
+    let went = holes.iter().map(|h| h.items.1).max().unwrap_or(0) - gone.unwrap_or(0);
+    // a piece of the window's least size
+    let entries = (went * 4096) >> 20;
+    let each = bytes / entries.max(1);
+    let a_day = 24 * 3600 / (DROP_BATCH_TIME.get() / 1_000_000_000);
+    println!(
+        "== late items: {entries} entries, {} holes, {bytes} bytes: {each} bytes an entry, {} KiB a day at one each batch time",
+        holes.len(),
+        each * a_day >> 10
+    );
+    Ok(())
+}
+
 fn pushes() -> Result<(), Failed> {
     println!("== pushes into memory, complex i16 raw, {} MiB a case, best of {ROUNDS}", BYTES >> 20);
     let batch = noise_i16(2 * BATCH_FRAMES);
     let shared = SeriesChain::Shared;
     let cases = [
-        ("32 MiB", 32, shared),
-        ("300 MiB", 300, shared),
-        ("300 MiB, own chain", 300, SeriesChain::Memory),
+        ("32 MiB", 32, (shared, None)),
+        ("300 MiB", 300, (shared, None)),
+        ("300 MiB, own chain", 300, (SeriesChain::Memory, None)),
+        ("300 MiB, own pieces", 300, (SeriesChain::Pieces, None)),
+        ("1 GiB, rule of 300", 1024, (SeriesChain::Pieces, Some(300 << 20))),
     ];
     for (name, bound, chain) in cases {
         for summaries in [false, true] {
@@ -186,7 +250,7 @@ fn pushes() -> Result<(), Failed> {
             }
             let mb = |secs: f64| BYTES as f64 / secs / 1e6;
             println!(
-                "bound {name:<18} summaries {summaries:<5} {:6.0} MB/s, {:6.0} MB per processor second",
+                "bound {name:<20} summaries {summaries:<5} {:6.0} MB/s, {:6.0} MB per processor second",
                 mb(wall),
                 mb(cpu)
             );
@@ -199,7 +263,8 @@ pub(crate) fn run(part: Option<&str>) -> Result<(), Failed> {
     match part {
         Some("holes") => holes(),
         Some("push") => pushes(),
-        None => holes().and_then(|()| pushes()),
-        Some(other) => Err(format!("{other}: holes or push").into()),
+        Some("late") => late(),
+        None => holes().and_then(|()| late()).and_then(|()| pushes()),
+        Some(other) => Err(format!("{other}: holes, late or push").into()),
     }
 }
