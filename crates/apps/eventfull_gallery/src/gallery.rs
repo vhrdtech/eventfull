@@ -337,13 +337,24 @@ impl Globals {
         body: Body<'_>,
         focus: Option<Focus>,
     ) -> Vec<Cut> {
+        self.paint_layer(painter, (rect, o), body, (Layer::default(), focus))
+    }
+
+    /// [Self::paint_lane_in_focus] for a lane drawn as `layer`.
+    pub fn paint_layer(
+        &self,
+        painter: &egui::Painter,
+        (rect, o): (egui::Rect, eventfull_view::Orientation),
+        body: Body<'_>,
+        (layer, focus): (Layer, Option<Focus>),
+    ) -> Vec<Cut> {
         let surface = Surface {
             track: eventfull_store::LaneTrack::of(TrackId(0)),
             rect,
             clip: rect.intersect(painter.clip_rect()),
             orientation: o,
             body,
-            layer: Layer::default(),
+            layer,
             focus: focus.map(Spotlight::full),
             highlight: None,
             filter: None,

@@ -9,12 +9,12 @@ use eventfull_core::{ClockSpan, RunId, TickSpan, TrackId};
 use eventfull_datagen::attitude::{self, Attitude, tumble, tumble_angles};
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{Aborted, CloseAs, EventsOptions, RunOptions, SeriesChain, Store};
-use eventfull_time::Tick;
+use eventfull_time::{Clock, ClockMap, Tick};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::SerializeShrinkWrapOwned;
 use ww_tape::{DimensionOwned, Element, Ends, EventsDef, ItemsOwned, TrackDefOwned, TrackKindOwned, TrackNum, TrackRepeat};
 
-use crate::{HOST, Item, SampleError, ns_clock, record};
+use crate::{Item, SampleError, ns_clock, record};
 
 /// Samples a second of the series.
 pub const RATE_HZ: u32 = 100;
@@ -112,7 +112,7 @@ pub struct AttitudeTracks {
 ///
 /// The store refused the run.
 pub fn write_attitude(store: &Store) -> Result<AttitudeTracks, SampleError> {
-    write(store, 0..0)
+    write_attitude_on(store, &ns_clock()?, None)
 }
 
 /// The items [write_attitude_late] writes after all others.
@@ -124,11 +124,21 @@ pub const LATE_ITEMS: Range<u16> = 4..8;
 ///
 /// The store refused the run.
 pub fn write_attitude_late(store: &Store) -> Result<AttitudeTracks, SampleError> {
-    write(store, LATE_ITEMS)
+    write(store, &ns_clock()?, None, LATE_ITEMS)
 }
 
-fn write(store: &Store, late: Range<u16>) -> Result<AttitudeTracks, SampleError> {
-    let clock = ns_clock()?;
+/// Writes a closed run of the tumble to `store` as [write_attitude] does, on `clock` from its tick 0, with `map`, the
+/// clock's place on [HOST](crate::HOST), where it has one.
+///
+/// # Errors
+///
+/// The store refused the run, or an item starts between two ticks of `clock`.
+pub fn write_attitude_on(store: &Store, clock: &Clock, map: Option<&ClockMap>) -> Result<AttitudeTracks, SampleError> {
+    write(store, clock, map, 0..0)
+}
+
+fn write(store: &Store, clock: &Clock, map: Option<&ClockMap>, late: Range<u16>) -> Result<AttitudeTracks, SampleError> {
+    let key = clock.key();
     let (n, d) = clock.ticks_per_second().ok_or(SampleError::Empty)?.parts();
     let per_second = d.checked_mul(u64::from(RATE_HZ)).ok_or(SampleError::Empty)?;
     let period = Ratio64::new(n, per_second).ok_or(SampleError::Empty)?;
@@ -137,7 +147,17 @@ fn write(store: &Store, late: Range<u16>) -> Result<AttitudeTracks, SampleError>
     let mut made_by = record();
     "attitude".clone_into(&mut made_by.producer.id);
     let mut run = store.begin_run(&made_by, options)?;
-    let clock = run.add_clock(&clock)?;
+    let clock = run.add_clock(clock)?;
+    if let Some(map) = map {
+        run.add_clock(&ns_clock()?)?;
+        run.add_map(map)?;
+    }
+    let at = |ns: Tick| {
+        let ticks = i128::from(ns.0) * i128::from(n);
+        let per_tick = i128::from(d) * 1_000_000_000;
+        let whole = (ticks % per_tick == 0).then(|| i64::try_from(ticks / per_tick).ok()).flatten();
+        whole.map(Tick).ok_or(SampleError::Empty)
+    };
 
     let mut series = |number: u32, label: &str, channels: usize, samples: &[f32]| -> Result<TrackId, SampleError> {
         let mut def = crate::series::def(label, clock, (channels, Element::F32), period, Magnitude::ONE)?;
@@ -157,14 +177,14 @@ fn write(store: &Store, late: Range<u16>) -> Result<AttitudeTracks, SampleError>
     let mut track = run.add_events_track_with(&def, EventsOptions { window, ..EventsOptions::default() })?;
     let (late, own): (Vec<_>, Vec<_>) = (0u16..).zip(items()?).partition(|(seq, _)| late.contains(seq));
     for (_, item) in own.into_iter().chain(late) {
-        track.push(item.start, item.end, item.flags, &item.payload)?;
+        track.push(at(item.start)?, at(item.end)?, item.flags, &item.payload)?;
     }
     drop(track);
     let run = run.close(CloseAs::Closed)?.id;
     let tracks = AttitudeTracks { run, quaternion, items: track_def_id(&def), angles: turned };
     let [roll, pitch, yaw] = tracks.angles;
-    let span = TickSpan::new(Tick(0), Tick(SPAN_TICKS)).ok_or(SampleError::Empty)?;
+    let span = TickSpan::new(Tick(0), at(Tick(SPAN_TICKS))?).ok_or(SampleError::Empty)?;
     let all = [quaternion, tracks.items, roll, pitch, yaw];
-    store.put(run, &all, Some(ClockSpan { clock: HOST, span }), Aborted::Refuse)?;
+    store.put(run, &all, Some(ClockSpan { clock: key, span }), Aborted::Refuse)?;
     Ok(tracks)
 }

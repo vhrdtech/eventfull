@@ -10,22 +10,23 @@ use eventfull_samples::SampleError;
 use eventfull_samples::attitude::{AttitudeTracks, LATE_ITEMS, items, turn_at, write_attitude, write_attitude_late};
 use eventfull_samples::store::SampleStore;
 use eventfull_store::Store;
+use eventfull_time::{Tick, TickSpan};
 use eventfull_timeline::surface::Body;
 use eventfull_view::icons::{IconLane, IconRecorder, IconRect, IconShape, IconStyle, LaneForm, Rgba};
 
 use crate::widget::{State, harness_of, menu_click, open_menu, over_seconds, settle, state_of};
 
 /// Two turns nearer than this, in radians, are one: the numbers are stored as f32.
-const NEAR: f64 = 1e-3;
+pub(crate) const NEAR: f64 = 1e-3;
 
 /// The tumble's lanes over its 10 s, and none of the samples' own.
-fn tumble(change: impl FnOnce(&mut State, &AttitudeTracks)) -> (Harness<'static, State>, AttitudeTracks) {
-    tumble_of(write_attitude, change)
+pub(crate) fn tumble(change: impl FnOnce(&mut State, &AttitudeTracks)) -> (Harness<'static, State>, AttitudeTracks) {
+    tumble_by(write_attitude, change)
 }
 
-/// [tumble] of the tracks `write` writes.
-fn tumble_of(
-    write: fn(&Store) -> Result<AttitudeTracks, SampleError>,
+/// [tumble] with its run written by `write`.
+pub(crate) fn tumble_by(
+    write: impl FnOnce(&Store) -> Result<AttitudeTracks, SampleError>,
     change: impl FnOnce(&mut State, &AttitudeTracks),
 ) -> (Harness<'static, State>, AttitudeTracks) {
     tumble_in(SampleStore::new(2), write, change)
@@ -33,12 +34,13 @@ fn tumble_of(
 
 fn tumble_in(
     sample: Result<SampleStore, SampleError>,
-    write: fn(&Store) -> Result<AttitudeTracks, SampleError>,
+    write: impl FnOnce(&Store) -> Result<AttitudeTracks, SampleError>,
     change: impl FnOnce(&mut State, &AttitudeTracks),
 ) -> (Harness<'static, State>, AttitudeTracks) {
     let sample = sample.expect("sample store");
     let tracks = write(&sample.store).expect("the tumble");
     let mut state = over_seconds(state_of(sample), 10.0);
+    state.run = TickSpan::new(Tick(0), Tick(10_000_000_000));
     for t in state.sample.tracks {
         state.layout.lane_mut(t).hidden = true;
     }
@@ -53,7 +55,7 @@ fn kept(h: &Harness<'_, State>, track: TrackId) -> Option<TrackOrientationsOwned
     Some(TrackOrientationsOwned::read(&value).expect("reads"))
 }
 
-fn icons<'h>(h: &'h Harness<'_, State>, track: TrackId) -> Option<&'h IconLane> {
+pub(crate) fn icons<'h>(h: &'h Harness<'_, State>, track: TrackId) -> Option<&'h IconLane> {
     let t = h.state().timeline.as_ref().expect("timeline");
     match t.body(track) {
         Some(Body::Icons(lane)) => Some(lane),
@@ -259,7 +261,7 @@ fn late_ticks() -> Vec<i64> {
 
 #[test]
 fn late_items_draw_their_orientation() {
-    let (h, tracks) = tumble_of(write_attitude_late, |s, t| s.layout.lane_mut(t.items).form = LaneForm::Icons);
+    let (h, tracks) = tumble_by(write_attitude_late, |s, t| s.layout.lane_mut(t.items).form = LaneForm::Icons);
     assert_tumbles(&h, tracks.items);
     let drawn: Vec<i64> = turns(&h, tracks.items).into_iter().map(|(t, _)| t).collect();
     let folded: u64 = icons(&h, tracks.items).expect("icons").icons.iter().map(|i| i.folded).sum();
@@ -277,7 +279,7 @@ fn numbers_of_the_items(s: &mut State, t: &AttitudeTracks) {
 
 #[test]
 fn an_orientation_reads_the_late_items_of_another_track() {
-    let (h, tracks) = tumble_of(write_attitude_late, numbers_of_the_items);
+    let (h, tracks) = tumble_by(write_attitude_late, numbers_of_the_items);
     // an instant holds at its own tick alone, which few of a series' icons stand at
     let all = turns(&h, tracks.quaternion);
     assert_as_told(&all);

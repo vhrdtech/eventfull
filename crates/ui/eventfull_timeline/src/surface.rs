@@ -24,6 +24,7 @@ use eventfull_view::{Highlight, Orientation};
 
 use crate::cut::Cut;
 use crate::kept::Kept;
+use crate::models::ModelProvider;
 use crate::theme::Theme;
 use crate::{events, series};
 
@@ -36,7 +37,8 @@ pub enum Body<'a> {
     Series(&'a SeriesLane),
     /// A packet lane's rows and groups (E14).
     Packets(&'a PacketLane),
-    /// An icon lane's icons (TL-162): drawn over the lane's background with egui's painter, nothing on the GPU.
+    /// An icon lane's icons (TL-162): drawn over the lane's background with egui's painter, turned models by the provider's
+    /// [models](SurfaceProvider::models), nothing in its own shape.
     Icons(&'a IconLane),
     /// A picture lane's tiles (TL-38): the provider draws their pictures, the widget the stripes of those still
     /// decoding and the cursor's outline ([crate::pictures]).
@@ -166,6 +168,10 @@ pub trait SurfaceProvider {
     /// After [Self::finish]: the shape that draws the same bodies again, moved by `offset` points, whole pixels; none
     /// draws nothing. A sweep draws its two parts so (TL-197), each clipped to its stretch.
     fn moved(&mut self, offset: Vec2) -> Option<Shape>;
+    /// What draws turned 3D models (TL-390); none draws their axes.
+    fn models(&mut self) -> Option<&mut dyn ModelProvider> {
+        None
+    }
 }
 
 /// Draws one lane on its own: its body through `provider`, then its texts over it with `painter`.
@@ -178,13 +184,17 @@ pub fn paint_lane(painter: &Painter, provider: &mut dyn SurfaceProvider, theme: 
     if let Some(shape) = provider.finish() {
         painter.add(shape);
     }
-    paint_texts(painter, theme, surface)
+    let cuts = paint_texts_in(painter, theme, surface, (None, &mut Beside::default()), provider.models());
+    if let Some(models) = provider.models() {
+        models.draw();
+    }
+    cuts
 }
 
 /// Draws the texts of `surface` over its body with `painter`, as its [Layer] says; answers the labels the lane's edge
-/// cuts.
+/// cuts. Turned models show as their axes: [paint_lane] draws them through its provider.
 pub fn paint_texts(painter: &Painter, theme: &Theme, surface: &Surface<'_>) -> Vec<Cut> {
-    paint_texts_in(painter, theme, surface, (None, &mut Beside::default()))
+    paint_texts_in(painter, theme, surface, (None, &mut Beside::default()), None)
 }
 
 /// What else a lane writes over its body: the bands no run recorded, named over its rows (TL-277), and the texts drawn
@@ -196,12 +206,14 @@ pub(crate) struct Beside<'a> {
 }
 
 /// [paint_texts] with an event lane's labels and a series lane's marks of zero held inside the project's torn
-/// `ends` (TL-311), each text whole beside the lane's bands.
+/// `ends` (TL-311), each text whole beside the lane's bands, and turned models drawn by `models`, whose
+/// [draw](ModelProvider::draw) the caller calls once after the frame's last.
 pub(crate) fn paint_texts_in(
     painter: &Painter,
     theme: &Theme,
     surface: &Surface<'_>,
     (ends, beside): (Option<&TapeEnds>, &mut Beside<'_>),
+    models: Option<&mut dyn ModelProvider>,
 ) -> Vec<Cut> {
     let _marked = logweaver_marks::span!(Level::Debug, "timeline.lane.texts", body: str plain = surface.body.name());
     let (rect, o) = (surface.rect, surface.orientation);
@@ -224,7 +236,7 @@ pub(crate) fn paint_texts_in(
             Vec::new()
         }
         Body::Icons(lane) => {
-            crate::icons::paint(painter, (rect, o), theme, lane, surface.layer);
+            crate::icons::paint_with(painter, (rect, o), theme, (lane, surface.layer), models);
             crate::filter::veil(painter, surface, theme);
             crate::filter::veil_icons(painter, surface, theme, lane);
             Vec::new()

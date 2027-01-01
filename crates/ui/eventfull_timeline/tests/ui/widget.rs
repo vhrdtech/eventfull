@@ -8,10 +8,12 @@ use egui::{Rect, Shape, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use eventfull_core::{ItemRef, TrackId};
+use eventfull_orientation::Turn;
 use eventfull_samples::SampleError;
 use eventfull_samples::store::{CHUNK, LiveSeries, SampleStore, StateRun};
 use eventfull_store::{LaneTrack, SeriesChain};
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
+use eventfull_timeline::models::{ModelAsk, ModelProvider};
 use eventfull_timeline::ruler::RulerPick;
 use eventfull_timeline::surface::{Body, Layer, Spotlight, Surface, SurfaceProvider};
 use eventfull_timeline::theme::{Motion, Theme};
@@ -50,9 +52,34 @@ struct Recorder {
     filters: Vec<(TrackId, Shading)>,
     last_filters: Vec<(TrackId, Shading)>,
     frames: usize,
+    /// The models asked for (TL-390); without one the recorder draws none and the axes stay.
+    models: Option<ModelsAsked>,
+}
+
+/// The models of a frame: their names, how each is turned and where. Each is drawn as nothing.
+#[derive(Default)]
+pub(crate) struct ModelsAsked {
+    frame: Vec<(String, Turn, Rect)>,
+    pub(crate) last: Vec<(String, Turn, Rect)>,
+    /// The times the frames' models were drawn.
+    pub(crate) draws: usize,
+}
+
+impl ModelProvider for ModelsAsked {
+    fn model(&mut self, ask: &ModelAsk<'_>) -> Option<Shape> {
+        self.frame.push((ask.name.to_owned(), ask.turn, ask.rect));
+        Some(Shape::Noop)
+    }
+    fn draw(&mut self) {
+        self.draws += 1;
+        self.last = std::mem::take(&mut self.frame);
+    }
 }
 
 impl SurfaceProvider for Recorder {
+    fn models(&mut self) -> Option<&mut dyn ModelProvider> {
+        self.models.as_mut().map(|m| -> &mut dyn ModelProvider { m })
+    }
     fn begin(&mut self) {
         self.frame.clear();
         self.bodies.clear();
@@ -307,6 +334,16 @@ pub(crate) fn until(h: &mut Harness<'_, State>, what: &str, done: impl Fn(&State
 pub(crate) fn card_up(h: &mut Harness<'_, State>) {
     until(h, "the card up", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
     h.step();
+}
+
+/// Draws orientations as models from now on, noted in [models_asked].
+pub(crate) fn note_models(s: &mut State) {
+    s.recorder.models = Some(ModelsAsked::default());
+}
+
+/// The models the last frame asked for.
+pub(crate) fn models_asked(s: &State) -> &ModelsAsked {
+    s.recorder.models.as_ref().expect("noted")
 }
 
 fn lane_tracks(t: &Timeline) -> Vec<TrackId> {

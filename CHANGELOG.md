@@ -75,6 +75,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_call_host`: `Ready`, `PersonsYes` and `Caller` check a call, ask the person and make it once (MOD-31).
 - `eventfull_call_testkit`: `check_calls`, `run_call` and `check_stops` test a module's calls (MOD-31).
 - `Program::long_call` in `eventfull_module_client`: a call with reports and a cancel (MOD-31).
+- An orientation's icons are shaded 3D models where `GpuLanes` draws; without a GPU the axes stay (TL-390).
+- `GpuLanes::set_model` shows an app's own model for a track's label; `model_stats` and `model_bytes` count the work (TL-390).
+- The card over an orientation shows its model large, following the pointer or the dragged playhead (TL-390).
+- That card also shows a track on another clock: one mapped, or one in its own lane group (TL-390).
+- `SurfaceProvider::models` and `ModelProvider`: a provider draws turned models; the default draws none, so providers need no change (TL-390).
+- `IconLane::only`, `MODEL_EYE` and `paint_pose` in `eventfull_view::icons`: one icon at a tick, for a card (TL-390).
 
 ### Changed
 
@@ -84,6 +90,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `eventfull_chart_inputs` reads a `JoinedRun`; `Edges::items` and `Frame::item` are `ItemAt`s with their run (AX-44).
 - `EdgesRead::edges` gives the edges by value, late ones in order (AX-45).
 - `Counter::read_late` counts the late items of a run after its own; `Job` does it by itself (AX-37).
+- An icon lane drawn through a clock map says in its head that it has no icons (TL-391).
 - **Breaking:** ww_tape 0.37.0, wire `w2.2`; matches over `TrackKind` and `BlockKind` need an arm for `Levels` (CORE-63).
 - wire_weaver 0.33.2 (bd5c79be94), exact_units 0.3.4 and ww_base 818ca930: an app locks the same (CORE-63).
 - **Breaking:** `Call`, `SlotKey`, `Slot` and `UserRefusal` have variants for keep rules, `RunState` a field; exhaustive matches add them (CORE-277).
@@ -121,6 +128,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- zbus 6.12 replaces 6.11, whose deadlock could stop the sound card reservation from answering other programs (AUD-10).
 - A module's report that arrives together with the answer of its call is shown, not dropped (MOD-10).
 - ww_tape 0.37.0: a file whose close or index a crash or lost sector damaged reads and resumes (CORE-63).
 - Opening, following or measuring a project while another process compacts it always ends, and reads the compacted project whole (CORE-281).

@@ -40,6 +40,7 @@ use eventfull_view::{
 
 use self::away::{AwayLane, RemoteLane, Remotes, Waits};
 use self::filters::FilterAsk;
+use self::turns::{TurnAsk, TurnRead};
 use super::applies::LaneKind;
 use super::clips::ClipAsk;
 use super::convert::{self, ConvertAsk, Converted};
@@ -67,6 +68,7 @@ use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
 
 pub(crate) mod away;
 pub(crate) mod filters;
+pub(crate) mod turns;
 
 /// What one list may spend building bins from the store over all its lanes, in items walked (TL-94), and what each
 /// lane whose bins are built on the pool before the list may (TL-181).
@@ -120,6 +122,9 @@ pub(crate) struct Request {
     /// The series lane under the pointer and the tick of the view's clock there, for its channels' values in a
     /// tooltip (TL-131).
     pub pointed: Option<(LaneTrack, eventfull_time::Tick)>,
+    /// The orientations a card shows turned (TL-390): the one under the pointer, and the one beside the playhead while a hand
+    /// drags it.
+    pub turned: [Option<TurnAsk>; 2],
     /// The other tracks drawn in that lane, read at the same tick for the same card (TL-350).
     pub pointed_beside: Vec<LaneTrack>,
     /// What decodes the items of event lanes.
@@ -206,6 +211,7 @@ impl Request {
         self.menus.clone_from(&other.menus);
         self.hover.clone_from(&other.hover);
         self.pointed = other.pointed;
+        self.turned = other.turned;
         self.pointed_beside.clone_from(&other.pointed_beside);
         if self.decoders != other.decoders {
             self.decoders.clone_from(&other.decoders);
@@ -264,6 +270,8 @@ pub(crate) struct DrawList {
     pub icon_rows: BTreeMap<LaneTrack, LaneBody>,
     /// The items under the pointer.
     pub hovered: Hovered,
+    /// How the things of [Request::turned] stand there (TL-390).
+    pub turns: [TurnRead; 2],
     /// The window of each lane group on a clock of its own that the request asked for (TL-23).
     pub clocks: Vec<OwnClock>,
     /// A lane's bins were not all built within the list's budget: the next frame lays the request out again (TL-94).
@@ -375,6 +383,7 @@ impl DrawList {
             lanes: BTreeMap::new(),
             icon_rows: BTreeMap::new(),
             hovered: Hovered::default(),
+            turns: Default::default(),
             clocks: Vec::new(),
             pending: false,
             range_waits: false,
@@ -1172,6 +1181,8 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         list.range_waits |= is_range_waiting(body);
     }
     offer_numbers(store, readers, tracks, r, list);
+    let axes = turns::Axes { main: axis, own, clocks: &list.clocks, routes };
+    turns::read(store, readers, (&common, axes), r, &mut list.turns);
     statuses(store, (readers, tracks), r, &mut list.statuses);
     let found = tape.find(store, (readers, tracks), routes, r.clock.key());
     list.tape = tape::laid(found, axis, &r.clock);

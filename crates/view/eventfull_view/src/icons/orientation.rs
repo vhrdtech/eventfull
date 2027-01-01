@@ -181,7 +181,7 @@ impl OrientationIcon {
     }
 
     /// The name of the model drawn for `track`: its label, and the orientation's own name after a dot where it has one.
-    fn model(&self, track: &IconTrack) -> String {
+    pub fn model(&self, track: &IconTrack) -> String {
         if self.of.name.is_empty() {
             track.label.clone()
         } else {
@@ -212,21 +212,29 @@ impl IconRenderer for OrientationIcon {
     }
 
     fn paint(&self, track: &IconTrack, value: &IconValue<'_>, (rect, style): (IconRect, &IconStyle), p: &mut dyn IconPainter) {
-        let rect = rect.square_in();
-        let (side, [x, y]) = (rect.side(), rect.centre());
-        let mark = (side * 0.35).clamp(8.0, 16.0);
-        match self.pose(value) {
-            Ok(pose) => {
-                p.model(&self.model(track), pose.turn, rect, style);
-                if pose.off.is_some() {
-                    p.text(rect.at(0.12, 0.2), (mark, side), "!", style.ink);
-                }
+        paint_pose((&self.model(track), self.pose(value)), (rect, style), p);
+    }
+}
+
+/// Draws the thing called `name` as `pose` says it stands, in the square within `rect`.
+///
+/// Its model turned, with a mark where a length was off; a dash for no value, a question mark for numbers that say no
+/// orientation.
+pub fn paint_pose((name, pose): (&str, Result<Pose, Fault>), (rect, style): (IconRect, &IconStyle), p: &mut dyn IconPainter) {
+    let rect = rect.square_in();
+    let (side, [x, y]) = (rect.side(), rect.centre());
+    let mark = (side * 0.35).clamp(8.0, 16.0);
+    match pose {
+        Ok(pose) => {
+            p.model(name, pose.turn, rect, style);
+            if pose.off.is_some() {
+                p.text(rect.at(0.12, 0.2), (mark, side), "!", style.ink);
             }
-            Err(Fault::NotFinite | Fault::Zero) => {
-                let dash = side / 4.0;
-                p.line([x - dash, y], [x + dash, y], IconStroke::new(style.hairline_px, style.faint));
-            }
-            Err(_) => p.text([x, y], (mark * 1.5, side), "?", style.faint),
         }
+        Err(Fault::NotFinite | Fault::Zero) => {
+            let dash = side / 4.0;
+            p.line([x - dash, y], [x + dash, y], IconStroke::new(style.hairline_px, style.faint));
+        }
+        Err(_) => p.text([x, y], (mark * 1.5, side), "?", style.faint),
     }
 }

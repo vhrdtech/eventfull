@@ -536,6 +536,27 @@ pub(crate) fn lay_out_icon_row(
     lay_out_icons(store, readers, (c, axis, clock), lane, row)
 }
 
+/// Lays out one icon of `lane`'s track into `body`, what it shows with the cursor at `tick` of its clock (TL-390).
+pub(crate) fn lay_out_icon_at(
+    store: &Store,
+    readers: &mut Readers,
+    along: (&Common<'_>, &TimeAxis, &Clock),
+    lane: IconAsk<'_>,
+    tick: Tick,
+    body: &mut LaneBody,
+) -> Result<(), LaneError> {
+    if !matches!(body, LaneBody::Icons(_)) {
+        *body = LaneBody::Icons(Box::default());
+    }
+    if let LaneBody::Icons(alone) = body {
+        alone.only = Some(tick);
+    }
+    lay_out_icons(store, readers, along, lane, body)
+}
+
+/// Why a lane drawn through a clock map has no icons.
+const ICONS_OTHER_CLOCK: &str = "clock map: no icons";
+
 /// Lays out the icon lane of `facts`, a series or an events track, `across_px` thick, into `body` (TL-162, TL-203): its renderer
 /// the one the frame's decoders give it, a series on the shared range `value` read on that range.
 fn lay_out_icons(
@@ -621,6 +642,10 @@ fn lay_out_icons(
         lane.renderer = Some(renderer);
     }
     lane.take_note();
+    // TODO(TL-391): read the track's ticks through its route to the axis' clock
+    if facts.clock != axis.anchor().clock && lane.only.is_none() {
+        lost = Some(ICONS_OTHER_CLOCK.to_owned());
+    }
     if lost.is_some() {
         lane.note = lost;
     }
