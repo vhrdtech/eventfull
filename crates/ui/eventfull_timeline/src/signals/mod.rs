@@ -251,7 +251,7 @@ impl SignalLane {
             Ok(Told::Level { since, early }) => {
                 let mut value = String::new();
                 // a String takes every text
-                let _ = row.style().write(&mut value, levels.levels(), signal.info().width.get());
+                row.style().write(&mut value, levels.levels(), signal.info().width.get()).unwrap_or_default();
                 lines.push(format!("{value}{}", meaning(&value, row.is_bus())));
                 if let Some(since) = since {
                     lines.push(format!("since {}", clock_time(clock, since, None)));

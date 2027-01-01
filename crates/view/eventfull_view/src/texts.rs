@@ -78,7 +78,7 @@ impl Texts {
     pub fn push_with(&mut self, write: impl FnOnce(&mut dyn fmt::Write) -> fmt::Result) -> Text {
         let from = self.bytes.len();
         // a String takes every text, so an error is the writer's own and its text ends there
-        let _ = write(&mut self.bytes);
+        write(&mut self.bytes).unwrap_or_default();
         Text { from, to: self.bytes.len() }
     }
 

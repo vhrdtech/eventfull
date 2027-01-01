@@ -1487,10 +1487,8 @@ impl Timeline {
             self.overview_clicks(ui, (rect.min, &a), layout);
         }
         let of_view = pointer.as_ref().and_then(|p| self.view_jump(&a, &axis, (rect.min, view), p));
-        let name = match &of_view {
-            Some((_, _, name)) => name.as_str(),
-            None => jump_lane.and_then(|l| self.shown.tracks.get(l.track)).map_or("", |f| f.display.as_str()),
-        };
+        let of_track = jump_lane.and_then(|l| self.shown.tracks.get(l.track)).map(|f| f.display.as_str());
+        let name = of_view.as_ref().map(|(.., name)| name.as_str()).or(of_track).unwrap_or_default();
         if jump::frame(
             ui,
             (theme, name, FloatSecs::of(axis.s_per_px())),

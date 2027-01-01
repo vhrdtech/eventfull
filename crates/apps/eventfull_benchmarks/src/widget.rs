@@ -86,7 +86,8 @@ const SINGLES_OPENED: usize = 9;
 /// Signals of the signals case, their changes in all, and the nanoseconds between two changes of one.
 const SIGNALS: usize = 256;
 const SIGNAL_CHANGES: i64 = 10_000_000;
-const SIGNAL_STEP_NS: i64 = 100_000;
+/// From a change to the next one of a signal.
+const SIGNAL_STEP: Tick = Tick(100_000);
 /// Frames the first build may take before the bench gives up.
 const FIRST_FRAMES_MAX: usize = 10_000;
 
@@ -526,18 +527,18 @@ fn signals_case(scratch: &Path) -> Res<bool> {
         let to = (from + BATCH).min(each);
         for signal in 0..SIGNALS as u32 {
             // each a little apart from the others
-            let ticks: Vec<i64> = (from..to).map(|k| k * SIGNAL_STEP_NS + i64::from(signal)).collect();
+            let ticks: Vec<i64> = (from..to).map(|k| k * SIGNAL_STEP.0 + i64::from(signal)).collect();
             let is_bus = signal % 16 == 15;
             let values: Vec<u64> = (from..to).map(|k| if is_bus { k as u64 & 0xff } else { k as u64 & 1 }).collect();
             bank.push(signal, &ticks, Planes { value: &values, other: None, strength: None })?;
         }
-        bank.advance(Tick(to * SIGNAL_STEP_NS))?;
+        bank.advance(Tick(to * SIGNAL_STEP.0))?;
     }
     drop(bank);
     let id = run.id();
     run.close(CloseAs::Closed)?;
     store.set_current(id)?;
-    let end = each * SIGNAL_STEP_NS;
+    let end = each * SIGNAL_STEP.0;
     println!(
         "== widget over a bank of {SIGNALS} signals, {SIGNAL_CHANGES} changes, all visible ({:.1} s, written in {:.1} s)",
         end as f64 / 1e9,
