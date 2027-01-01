@@ -26,8 +26,10 @@ use counted::{CountedBlocks, CountedItems, Moved};
 /// A module that is a program of its own gets the [blocks](Self::blocks) of the store as they are; one in the same program
 /// reads the [items](Self::items).
 pub trait BlockSource {
-    /// What the track is: of the shape [`SampleBlocks`](eventfull_export_api::Shape::SampleBlocks). It does not change while
-    /// it is read.
+    /// What the track is: of the shape [`SampleBlocks`](eventfull_export_api::Shape::SampleBlocks) or
+    /// [`SignalBlocks`](eventfull_export_api::Shape::SignalBlocks). It does not change while it is read. The input of a bank
+    /// ends: that of a closed run is taken whole with an end item of `u64::MAX`, that of a run still written names the change
+    /// it ends before.
     fn track(&self) -> &TrackOwned;
 
     /// What the source itself does not keep exactly, such as a scale it had to round. Their places name track 0.
@@ -234,6 +236,7 @@ fn total(sources: &[Box<dyn BlockSource + '_>]) -> Option<u64> {
 fn inputs(track: &TrackOwned) -> &[RecordedInput] {
     match &track.shape {
         ShapeOwned::SampleBlocks { recorded, .. } => &recorded.inputs,
+        ShapeOwned::SignalBlocks { inputs, .. } => inputs,
         _ => &[],
     }
 }

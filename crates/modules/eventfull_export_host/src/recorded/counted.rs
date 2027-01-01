@@ -248,6 +248,7 @@ impl ReadItems for CountedItems {
         let until = match &next {
             Poll::Ready(Ok(Some(News::Samples(batch)))) => batch.first_item.checked_add(batch.len() as u64),
             Poll::Ready(Ok(Some(News::Gap(gap)))) => gap.first_item.checked_add(gap.items),
+            Poll::Ready(Ok(Some(News::Levels(batch)))) => batch.first_item.checked_add(batch.len() as u64),
             _ => None,
         };
         if let Some(until) = until {

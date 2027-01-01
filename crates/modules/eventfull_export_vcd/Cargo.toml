@@ -12,6 +12,10 @@ publish = false
 
 [dependencies]
 eventfull_export_module = { workspace = true }
+# how a recording of a bank ended
+eventfull_feed_api = { workspace = true, features = ["std"] }
+# the definition of a bank: its signals, scopes and names
+ww_tape = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 eventfull_export_testkit = { workspace = true }

@@ -27,7 +27,7 @@ pub(crate) fn plain(shape: ShapeKind) -> Recorded {
         ShapeKind::CanFrames => bus(),
         ShapeKind::Levels => pins(),
         ShapeKind::Grid => spectrogram(),
-        ShapeKind::SampleBlocks => panic!("check_blocks has its own tracks"),
+        ShapeKind::SampleBlocks | ShapeKind::SignalBlocks => panic!("check_blocks has its own tracks"),
         ShapeKind::Unknown(n) => panic!("a shape the contract does not have: {n}"),
     }
 }
@@ -110,7 +110,7 @@ pub(crate) fn largest(shape: ShapeKind) -> Recorded {
             let values = (i16::MIN..=i16::MAX).cycle().take(steps * 3).collect();
             grid(Stored::I16, 3, (0..).take(steps).collect(), ValuesOwned::I16(values))
         }
-        ShapeKind::SampleBlocks => panic!("check_blocks has its own tracks"),
+        ShapeKind::SampleBlocks | ShapeKind::SignalBlocks => panic!("check_blocks has its own tracks"),
         ShapeKind::Unknown(n) => panic!("a shape the contract does not have: {n}"),
     }
 }
@@ -141,7 +141,7 @@ fn empty(recorded: Recorded) -> Recorded {
             *count = Some(0);
         }
         ShapeOwned::Samples { frames, missing, .. } => (*frames, *missing) = (Some(0), Some(0)),
-        ShapeOwned::SampleBlocks { .. } | ShapeOwned::Unknown(_) => {}
+        ShapeOwned::SampleBlocks { .. } | ShapeOwned::SignalBlocks { .. } | ShapeOwned::Unknown(_) => {}
     }
     Recorded::new(track, vec![])
 }
@@ -155,7 +155,7 @@ fn uncounted(mut recorded: Recorded) -> Recorded {
             *count = None;
         }
         ShapeOwned::Samples { frames, missing, .. } => (*frames, *missing) = (None, None),
-        ShapeOwned::SampleBlocks { .. } | ShapeOwned::Unknown(_) => {}
+        ShapeOwned::SampleBlocks { .. } | ShapeOwned::SignalBlocks { .. } | ShapeOwned::Unknown(_) => {}
     }
     recorded
 }
@@ -203,7 +203,7 @@ fn awkward(mut recorded: Recorded) -> Recorded {
                 NAME.clone_into(text);
             }
         }
-        ShapeOwned::SampleBlocks { .. } | ShapeOwned::Unknown(_) => {}
+        ShapeOwned::SampleBlocks { .. } | ShapeOwned::SignalBlocks { .. } | ShapeOwned::Unknown(_) => {}
     }
     recorded
 }

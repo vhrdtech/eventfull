@@ -2,6 +2,8 @@
 //!
 //! `UPDATE_SNAPSHOTS=1` writes the golden files from what the export gives.
 
+mod banks;
+
 use std::path::Path;
 
 use eventfull_export_module::Module;

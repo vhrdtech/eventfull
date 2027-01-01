@@ -14,6 +14,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- VCD export of banks of digital signals: format `vcd-signals` with scopes, buses, `x`, `z` (CORE-232).
+- Export modules take banks as recorded blocks; exhaustive matches add `ShapeKind::SignalBlocks` and `Shape::SignalBlocks` arms (CORE-232).
 - A feed carries banks of digital signals, live and after a restart, with every signal's level at the start (FEED-11).
 - `Attached::wanted` lets a module ask for some signals of a bank only (FEED-11).
 - A pipeline takes banks of digital signals with `takes_signals`, each signal as `SignalRead`, and gives banks with `gives_signals` (FEED-11).

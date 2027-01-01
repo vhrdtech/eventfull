@@ -1,4 +1,5 @@
-//! The value change dump as a format of [eventfull_export_module] (CORE-232).
+//! The value change dump as formats of [eventfull_export_module] (CORE-232): [Vcd] for tracks of levels, [VcdSignals]
+//! for banks of digital signals, with their scopes, buses, `x` and `z`.
 //!
 //! The file is the four-state dump of IEEE 1800-2017 section 21.7.2. A level is `0` or `1`; a level that is not
 //! recorded is `x`, never the last level carried on. A track of levels has no empty values. Every signal is a
@@ -9,6 +10,8 @@
 //! Time 0 of the file is tick 0 of the track's clock, or the first tick when that is negative, which a comment then
 //! says. The timescale is the coarsest of 1, 10 or 100 of s to fs that holds every tick exactly; where there is
 //! none, one at least a thousand times finer than a tick, with times rounded to it.
+
+mod banks;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
@@ -36,6 +39,8 @@ const FS_PER_SECOND: u128 = 1_000_000_000_000_000;
 
 /// The largest power of ten of a timescale in femtoseconds: 100 s.
 const SCALE_EXPONENT_MAX: u32 = 17;
+
+pub use banks::VcdSignals;
 
 /// Value change dumps.
 #[derive(Debug, Clone, Copy, Default)]
