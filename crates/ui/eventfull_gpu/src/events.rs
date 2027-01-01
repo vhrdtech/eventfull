@@ -17,7 +17,7 @@ use eventfull_view::holes::HoleMark;
 use eventfull_view::{DroppedMark, Highlight, Orientation};
 use ve_gpu::Batch;
 
-use crate::draw::{self, Slant, fill, hatch, hatch_anchor, line, rect};
+use crate::draw::{self, Slant, fill, hatch, hatch_anchor, hole_hatch, line, rect};
 
 /// Opacity of a histogram group's fill behind its bars.
 const HISTOGRAM_FILL_ALPHA: f32 = 0.7;
@@ -290,10 +290,8 @@ pub(crate) fn holes(b: &mut Batch, f: &Frame, theme: &Theme, holes: &[HoleMark],
         if l.fill != Color32::TRANSPARENT {
             fill(b, r, 0.0, l.fill);
         }
-        if let Some((lean, colour)) = l.hatch {
-            for slant in Slant::of(lean) {
-                hatch(b, r, hatch_anchor(f, (along0, along1), band, ppp), *slant, colour, ppp);
-            }
+        if let Some(lines) = l.hatch {
+            hole_hatch(b, f, ((along0, along1), band), lines, ppp);
         }
         if let Some(colour) = l.edges {
             let stroke = Stroke::new(theme.sizes.hairline_px, colour);

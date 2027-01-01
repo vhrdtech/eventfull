@@ -4271,7 +4271,7 @@ checked against the code on 3 Dec 2026.
   - 📋 The runs of one bank joined into one lane. A signal's page in the inspector, its menu entries.
 - ✅ **TL-395 keep-rules-in-lanes**
   - What a keep rule (CORE-277) does to a track, in its lane. A track without a rule looks as before.
-  - A hole says why the data went, each reason with its own pattern, word and card: past the window, not judged, no room to keep, and kept but let go for a newer stretch. The card gives the rule's limit and names the judges that were behind.
+  - A hole says why the data went, each reason with its own pattern, word and card: past the window, not judged, no room to keep, and kept but let go for a newer stretch. A crossed hatch has its lines twice as far apart, so it covers no more than the others. The card gives the rule's limit and names the judges that were behind.
   - While the track is recorded a fine line stands where its window ends. Its card says that older data goes next.
   - A thin bar lies over each kept stretch, at the lane's near edge. Its card says who asked, for which item and why. A click goes to the item, or to the stretch where it is for none. A right click opens a menu: go to the item, let the stretch go.
   - The lane's head has a sign while a rule is in force, in the warning colour where something needs a look: a judge past half of its wait, data gone unseen, the recording stopped, kept data at its limit, stretches refused. Its card has the settings and the numbers of `Store::keep_now`, its menu keeps what just happened.
