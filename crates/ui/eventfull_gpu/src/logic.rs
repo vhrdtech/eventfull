@@ -12,7 +12,7 @@ use eventfull_view::Orientation;
 use eventfull_view::colour::LaneColour;
 use ve_gpu::Batch;
 
-use crate::draw::{Slant, dashed, fill, hatch, hatch_anchor, line};
+use crate::draw::{Slant, dashed, fill, hatch, hatch_anchor, hole_hatch, line};
 
 /// The least length of a stretch, in points: a short one still shows.
 const PIECE_MIN_PX: f64 = 1.0;
@@ -125,10 +125,8 @@ impl Pen<'_> {
                 look.fill
             },
         );
-        if let Some((lean, colour)) = look.hatch {
-            for slant in Slant::of(lean) {
-                hatch(b, area, hatch_anchor(self.f, reach, band, self.ppp), *slant, colour, self.ppp);
-            }
+        if let Some(lines) = look.hatch {
+            hole_hatch(b, self.f, (reach, band), lines, self.ppp);
         }
         if let Some(colour) = look.edges {
             for at in [reach.0, reach.1] {

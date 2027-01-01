@@ -94,7 +94,6 @@ mod input;
 pub mod inspect;
 mod intent;
 pub mod jump;
-/// What a keep rule does to a lane: its window's edge, its kept stretches, its sign and how to keep by hand (CORE-277).
 pub mod keep;
 pub mod known_types;
 pub mod lane_card;

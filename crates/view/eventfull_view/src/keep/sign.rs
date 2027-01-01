@@ -41,12 +41,14 @@ impl KeepSign {
     /// The sign of `live`.
     pub fn new(live: &KeepLive<'_>) -> Self {
         let KeepLive { rule, now, stretches, is_full, .. } = *live;
-        let mut text = format!("last {}", window_text(&rule.window));
-        if rule.kept_max.get() > 0 {
+        let window = window_text(&rule.window);
+        let text = if rule.kept_max.get() > 0 {
             let kept = now.map_or(0, |n| n.kept.get());
             let many = counted(stretches, "stretch", "stretches");
-            text += &format!(", {many} kept, {} of {}", Size(kept), Size(rule.kept_max.get()));
-        }
+            format!("last {window}, {many} kept, {} of {}", Size(kept), Size(rule.kept_max.get()))
+        } else {
+            format!("last {window}")
+        };
         Self { text, warning: now.and_then(|n| warning(rule, n, is_full)) }
     }
 }
@@ -58,11 +60,12 @@ fn warning(rule: &KeepRule, now: &KeepNow, is_full: bool) -> Option<String> {
     if now.is_stopped {
         return Some(format!("The recording stopped: {wait_max} waited for {behind}, all that may."));
     }
-    if now.waiting.get() > rule.wait_max.get() / 2 {
-        return Some(format!("{behind} is behind: {} of at most {wait_max} wait for it.", Size(now.waiting.get())));
-    }
+    // while a judge hangs, nearly all that may wait does: what went is the news
     if now.unjudged.get() > 0 {
         return Some(format!("{} went before every judge had looked at it.", Size(now.unjudged.get())));
+    }
+    if now.waiting.get() > rule.wait_max.get() / 2 {
+        return Some(format!("{behind} is behind: {} of at most {wait_max} wait for it.", Size(now.waiting.get())));
     }
     if now.around.too_many > 0 {
         let many = counted(now.around.too_many, "stretch was", "stretches were");
@@ -232,6 +235,14 @@ mod tests {
         assert_eq!(s.warning, None, "half of what may wait is no warning yet");
         let none = KeepRule { kept_max: Bytes::new(0), ..rule() };
         assert_eq!(sign(&none, &now(0, 0)).text, "last 1 min", "nothing is ever kept past it");
+    }
+
+    /// While a judge hangs nearly all that may wait does, which hides no loss.
+    #[test]
+    fn a_loss_is_told_before_a_judge_behind() {
+        let hangs = KeepNow { unjudged: Bytes::new(3 * MB), ..now(0, 64) };
+        let told = sign(&rule(), &hangs).warning;
+        assert_eq!(told.as_deref(), Some("3 MB went before every judge had looked at it."));
     }
 
     #[test]

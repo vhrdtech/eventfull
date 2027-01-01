@@ -70,7 +70,8 @@ pub(crate) fn paint_texts_in(
 ) -> Vec<Cut> {
     let painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
     let f = Frame { rect: body, o, k: 1.0, pixels: PixelGrid::POINTS };
-    crate::holes::paint_words(&painter, &f, theme, &lane.holes, lane.dropped.as_ref());
+    let taken = label_rects((body, o), lane);
+    crate::holes::paint_words(&painter, &f, theme, (&lane.holes, lane.dropped.as_ref()), &taken);
     if let Some(d) = &lane.dropped {
         dropped_text(&painter, &f, theme, d, (0.0, f.thick()));
     }
@@ -123,7 +124,7 @@ pub fn paint_row_scale(painter: &Painter, (head, o): (Rect, Orientation), theme:
 }
 
 /// Where the labels of `lane` lie over `body`.
-pub(crate) fn label_rects((body, o): (Rect, Orientation), lane: &EventLane) -> impl Iterator<Item = Rect> + '_ {
+pub(crate) fn label_rects((body, o): (Rect, Orientation), lane: &EventLane) -> impl Iterator<Item = Rect> + Clone + '_ {
     let f = Frame { rect: body, o, k: 1.0, pixels: PixelGrid::POINTS };
     lane.labels.iter().map(move |l| f.rect(l.along0, l.along1, l.across0 as f32, l.across1 as f32))
 }

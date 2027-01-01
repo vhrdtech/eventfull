@@ -31,6 +31,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Store::keep_by_hand` keeps stretches of several tracks as one; `Store::hold_kept` lets a stretch go, undoable (TL-395).
 - `eventfull_view::keep` has the texts of a keep rule's sign, settings and kept stretches for an app's own dialog (TL-395).
 - `Store::is_kept_full` tells that kept data of a track went, or was refused, at the limit of its rule (TL-395).
+- `Store::newest_start` tells the newest item of a track, also while an earlier one may still come (TL-395).
 - A lane shows kept stretches as bars; a click goes to the item, a right click lets one go (TL-395).
 - A lane under a keep rule shows where its window ends; its head has a sign with the rule (TL-395).
 - `keep.just_happened` (Shift+K) and `keep.selection` keep data by hand, also from the selection's menu (TL-395).
@@ -240,6 +241,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A follower counts a piece file that somebody removed as lost, no longer as let go of (CORE-277).
 - `Measure` tells a piece file until the project file has the entry that lets it go (CORE-277).
 - A judge's mark never counts past an output run left without a close: its input stays for a successor (CORE-277).
+- A word over a hole no longer lies under the label of items beside it (TL-230).
 - A new stream file is synced before its run names it: a power failure no longer stops a reopen (CORE-277).
 - Markdown export of a thread over a stretch of items lists the late items among them, marked (CORE-278).
 - A bank's chunk for its own stream file is checked before it is written, never left there refused (CORE-284).

@@ -3,7 +3,7 @@
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
 use egui_kittest::kittest::Queryable;
-use egui_kittest::{Harness, SnapshotOptions};
+use egui_kittest::{Harness, SnapshotOptions, SnapshotResults};
 use eventfull_core::{EntryRef, FactRef, ItemRef, KeepRule, KeepWindow, NamedByOwned, OnHungJudge, OnKeptFull, RunId, TrackId};
 use eventfull_samples::keep::{KEEP_ITEM_EVERY, KeepSample};
 use eventfull_store::{Judge, KeepAsk};
@@ -62,10 +62,19 @@ impl S {
     }
 }
 
+/// A window of `age_ms`, and of more bytes than are recorded in that time, so its age decides what goes. Without the bytes
+/// its pieces would be as long as the window and wait for a batch of eight: nothing would go within [SHOWN_MS].
+fn window(age_ms: i64) -> KeepWindow {
+    let age = u64::try_from(age_ms).expect("positive");
+    KeepWindow {
+        age: Some(Nanos::new(age * MS as u64)),
+        bytes: Some(Bytes::new(age * 16 * MIB / 1000)),
+    }
+}
+
 /// A window of [WINDOW_MS] with room for 64 MiB of kept stretches.
 fn rule() -> KeepRule {
-    let age = Nanos::new(u64::try_from(WINDOW_MS * MS).expect("positive"));
-    KeepRule::new(KeepWindow { age: Some(age), bytes: None }, Bytes::new(2 * MIB), Bytes::new(64 * MIB))
+    KeepRule::new(window(WINDOW_MS), Bytes::new(2 * MIB), Bytes::new(64 * MIB))
 }
 
 fn ms(from: i64, to: i64) -> TickSpan {
@@ -88,10 +97,7 @@ fn recorded<const N: usize>(asks: [KeepAsk; N]) -> KeepSample {
 
 /// [recorded], what is kept made from the sample.
 fn recorded_with<const N: usize>(asks: impl FnOnce(&KeepSample) -> [KeepAsk; N]) -> KeepSample {
-    let mut s = sample(Some(KeepRule {
-        window: KeepWindow { age: Some(Nanos::new(1_000_000_000)), bytes: None },
-        ..rule()
-    }));
+    let mut s = sample(Some(KeepRule { window: window(1_000), ..rule() }));
     s.push(ITEMS / 2).expect("items");
     for ask in asks(&s) {
         s.store.keep(None, (s.run(), s.track), ask).expect("kept");
@@ -181,10 +187,12 @@ fn key(h: &mut Harness<'_, S>, key: Key, modifiers: Modifiers) {
     h.run_steps(2);
 }
 
-/// The texts of the card where the pointer rests at `at`; none while none is up.
+/// The texts of the card where the pointer rests at `at`, any other one put away; none while none is up.
 fn card(h: &mut Harness<'_, S>, at: Pos2) -> Vec<String> {
     h.hover_at(at);
-    h.run_steps(4);
+    // the card of a thing the pointer left stays up for that long
+    let grace = Theme::LIGHT.motion.hover_grace.as_secs_f32();
+    h.run_steps((grace * 60.0).ceil() as usize + 4);
     let rect = h.state().timeline().thing_popup();
     rect.map(|r| texts_at(h, r)).unwrap_or_default()
 }
@@ -314,6 +322,7 @@ fn the_sign_warns_of_a_judge_behind() {
         ("unseen", rule(), "went before every judge"),
         ("stopped", stops, "The recording stopped"),
     ];
+    let mut images = SnapshotResults::new();
     for (name, rule, says_so) in cases {
         let (s, judge) = behind(rule, ITEMS);
         let mut h = harness(s, Mode::Light);
@@ -324,6 +333,7 @@ fn the_sign_warns_of_a_judge_behind() {
             assert!(says(&texts, part), "{name}, {part}: {texts:?}");
         }
         image(&mut h, &format!("sign_{name}"));
+        images.extend_harness(&mut h);
         drop(judge);
     }
     let (s, judge) = behind(waits, ITEMS / 2);
@@ -415,6 +425,7 @@ fn a_track_without_a_rule_looks_as_before() {
 /// Bars, the edge, the hole of what went and the quiet sign, in both themes.
 #[test]
 fn a_lane_under_a_rule_as_drawn() {
+    let mut images = SnapshotResults::new();
     for (mode, name) in [(Mode::Light, "lane_light"), (Mode::Dark, "lane_dark")] {
         let s = recorded([
             ask(ms(500, 600), NamedByOwned::Judge("I2C decode".to_owned()), None),
@@ -422,5 +433,6 @@ fn a_lane_under_a_rule_as_drawn() {
         ]);
         let mut h = harness(s, mode);
         image(&mut h, name);
+        images.extend_harness(&mut h);
     }
 }

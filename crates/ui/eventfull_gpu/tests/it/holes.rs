@@ -14,9 +14,9 @@ use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window
 
 use crate::{gpu_harness, with_lanes};
 
-const LEN_PX: f32 = 1000.0;
+const LEN_PX: f32 = 1100.0;
 const LANE_PX: f32 = 48.0;
-/// Ticks of the samples' nanosecond clock per second; the axis shows 20 s, 50 points each.
+/// Ticks of the samples' nanosecond clock per second; the axis shows 22 s, 50 points each, the last hole's end among them.
 const S: i64 = 1_000_000_000;
 /// Rows from the lane's middle left out of the counts: the kind's word sits there.
 const WORD_ROWS: u32 = 14;
@@ -68,7 +68,7 @@ fn lane(ui: &Ui, theme: &Theme) {
         return;
     }
     let clock = eventfull_samples::ns_clock().expect("the clock");
-    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(20.0)).expect("a window");
+    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(22.0)).expect("a window");
     let axis =
         TimeAxis::new(&clock, w, Viewport::new(f64::from(LEN_PX)).expect("a length"), NO_SPANS, IdleMode::TrueTime).expect("an axis");
     let (flags, width, look) = (
@@ -214,9 +214,7 @@ fn each_kind_of_hole_has_its_look() {
         let (a, b) = (50 + 100 * k, 100 + 100 * k);
         assert_inside(&img, &theme, kind, (a, b));
         assert_edges(&img, &theme, kind, (a, b));
-        if b < LEN_PX as u32 {
-            let between = count(&img, b + 3..b + 47, bg, bg, bg);
-            assert_eq!(between.bg, between.all, "{kind:?}: the time after it bare: {between:?}");
-        }
+        let between = count(&img, b + 3..b + 47, bg, bg, bg);
+        assert_eq!(between.bg, between.all, "{kind:?}: the time after it bare: {between:?}");
     }
 }

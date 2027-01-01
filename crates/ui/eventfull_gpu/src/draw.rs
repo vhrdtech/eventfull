@@ -94,7 +94,7 @@ pub(crate) enum Slant {
 
 impl Slant {
     /// Those of a hole's hatch that leans `lean`.
-    pub(crate) fn of(lean: Lean) -> &'static [Self] {
+    fn of(lean: Lean) -> &'static [Self] {
         match lean {
             Lean::Rising => &[Self::Rising],
             Lean::Falling => &[Self::Falling],
@@ -120,7 +120,12 @@ fn hatch_step(ppp: f32) -> f32 {
 /// the foot of its start (the bottom left on screen), moved along by whole periods of the hatch to within one period
 /// of the window's start, so a glyph far outside the window keeps exact points.
 pub(crate) fn hatch_anchor(f: &Frame, reach: (f64, f64), band: (f32, f32), ppp: f32) -> Pos2 {
-    let period = f64::from(hatch_step(ppp) / ppp);
+    anchor_every(f, (reach, band), hatch_step(ppp) / ppp)
+}
+
+/// [hatch_anchor] of a hatch whose lines are `step_px` points apart.
+fn anchor_every(f: &Frame, (reach, band): ((f64, f64), (f32, f32)), step_px: f32) -> Pos2 {
+    let period = f64::from(step_px);
     match f.o {
         Orientation::Horizontal => f.pt(reach.0.rem_euclid(period), band.1),
         Orientation::Vertical => f.pt(reach.1.rem_euclid(period), band.0),
@@ -131,14 +136,25 @@ pub(crate) fn hatch_anchor(f: &Frame, reach: (f64, f64), band: (f32, f32), ppp: 
 /// wide for each point, so every renderer covers the same pixels, and a hatch moves with its glyph whatever part of
 /// it is shown.
 pub(crate) fn hatch(b: &mut Batch, shown: Rect, anchor: Pos2, slant: Slant, colour: Color32, ppp: f32) {
-    let width_px = ppp.round().max(1.0);
-    let hatch = Hatch {
-        stroke: Stroke::new(width_px / ppp, colour),
-        period: hatch_step(ppp) / ppp,
-        slant: slant.k(),
-        anchor,
-    };
-    b.hatch(shown, &hatch);
+    b.hatch(shown, &lines(anchor, slant, (hatch_step(ppp) / ppp, colour), ppp));
+}
+
+/// The lines of [hatch], `period` points apart.
+fn lines(anchor: Pos2, slant: Slant, (period, colour): (f32, Color32), ppp: f32) -> Hatch {
+    let stroke = Stroke::new(ppp.round().max(1.0) / ppp, colour);
+    Hatch { stroke, period, slant: slant.k(), anchor }
+}
+
+/// The hatch of a hole over `reach` along and `band` across, leaning `lean`: as [hatch], one that leans both ways with each
+/// way's lines twice as far apart, so that it covers no more of the hole's fill than the others.
+pub(crate) fn hole_hatch(b: &mut Batch, f: &Frame, at: ((f64, f64), (f32, f32)), (lean, colour): (Lean, Color32), ppp: f32) {
+    let (reach, band) = at;
+    let slants = Slant::of(lean);
+    let period = hatch_step(ppp) / ppp * slants.len() as f32;
+    for slant in slants {
+        let lines = lines(anchor_every(f, at, period), *slant, (period, colour), ppp);
+        b.hatch(f.rect(reach.0, reach.1, band.0, band.1), &lines);
+    }
 }
 
 #[cfg(test)]

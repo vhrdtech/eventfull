@@ -70,7 +70,8 @@ impl KeptSpans {
             let mut to = (from + KEPT_BAR_MIN_PX).max(self.reach.get(k).map_or(from, |t| along(*t)));
             let mut next = k + 1;
             loop {
-                let joined = self.spans[next..].partition_point(|s| along(s.span.start()) <= to + JOIN_PX);
+                let rest = self.spans.get(next..).unwrap_or_default();
+                let joined = rest.partition_point(|s| along(s.span.start()) <= to + JOIN_PX);
                 if joined == 0 {
                     break;
                 }

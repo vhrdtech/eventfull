@@ -4289,11 +4289,11 @@ checked against the code on 3 Dec 2026.
   - 📋 The runs of one bank joined into one lane. A signal's page in the inspector, its menu entries.
 - ✅ **TL-395 keep-rules-in-lanes**
   - What a keep rule (CORE-277) does to a track, in its lane. A track without a rule looks as before.
-  - A hole says why the data went, each reason with its own pattern, word and card: past the window, not judged, no room to keep, and kept but let go for a newer stretch. The card gives the rule's limit and names the judges that were behind.
+  - A hole says why the data went, each reason with its own pattern, word and card: past the window, not judged, no room to keep, and kept but let go for a newer stretch. A crossed hatch has its lines twice as far apart, so it covers no more than the others. The card gives the rule's limit and names the judges that were behind.
   - While the track is recorded a fine line stands where its window ends. Its card says that older data goes next.
   - A thin bar lies over each kept stretch, at the lane's near edge. Its card says who asked, for which item and why. A click goes to the item, or to the stretch where it is for none. A right click opens a menu: go to the item, let the stretch go.
   - The lane's head has a sign while a rule is in force, in the warning colour where something needs a look: a judge past half of its wait, data gone unseen, the recording stopped, kept data at its limit, stretches refused. Its card has the settings and the numbers of `Store::keep_now`, its menu keeps what just happened.
-  - Keep by hand: `keep.selection` and the selection's menu keep the selected stretch, `keep.just_happened` (Shift+K) what every window holds now. Hosts call `Timeline::keep_selection`, `keep_what_happened` and `let_kept_go`. Each is an entry an undo takes back; a stretch let go stays one more window, so an undo in that time loses nothing.
+  - Keep by hand: `keep.selection` and the selection's menu keep the selected stretch, `keep.just_happened` (Shift+K) what every window holds now, up to the newest item (`Store::newest_start`). Hosts call `Timeline::keep_selection`, `keep_what_happened` and `let_kept_go`. Each is an entry an undo takes back; a stretch let go stays one more window, so an undo in that time loses nothing.
   - Of several runs, or more than 256 tracks of one, each has an entry of its own, so as many undos.
   - Bars that lie closer than a point are drawn as one: the shapes are bounded by the lane's length, not by the stretches. A lane's rule and stretches are read four times a second at most.
   - Limits: a lane with other tracks laid over it shows what its own track keeps; a lane that shows another run for a while shows none. The sign has no room on a narrow head, whose card says it instead.

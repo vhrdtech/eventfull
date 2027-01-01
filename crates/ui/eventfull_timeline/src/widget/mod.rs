@@ -1246,6 +1246,14 @@ impl Timeline {
         reads.read(|| self.show_in((ui, rect), theme, (view, layout, frame), (provider, head_extras)))
     }
 
+    /// Whether the lanes `a` of `view` are drawn in a plain window while it sweeps (TL-197): an edit tool, a gesture, the
+    /// comment lane and a shape map the pointer as in one.
+    fn unrolled(&self, ui: &Ui, view: &ViewState, a: &Arrangement) -> bool {
+        let gesture = self.editing.as_ref().is_some_and(|e| e.editor.gesture().is_some());
+        let views_take = self.views.take_pointer(a.visible_slots().filter_map(|(_, s)| s.view()));
+        gesture || views_take || self.edit_takes_drags(ui) || self.shapes_unroll(view)
+    }
+
     /// [Self::show_with] with every read on this thread made for the frame.
     fn show_in(
         &mut self,
@@ -1272,12 +1280,12 @@ impl Timeline {
         let first = view.cursor();
         let linked = view.sync();
         let converted = self.take_converted(view);
+        let kept = self.keep_keys(ui, view);
         let blocked = self.transport.blocked(view, frame.run);
         let keyed = transport::keys(ui, view, self.takes_transport_keys(), (blocked.as_deref(), frame.run))?;
         self.unlock_lanes(layout);
         self.pinned_keys(ui, view);
-        let mut edit = self.keys(ui, view);
-        edit = self.keep_keys(ui, view).or(edit);
+        let mut edit = self.keys(ui, view).or(kept);
         let cleared = self.clear_keys(ui, view, layout);
         follow_layout(view, layout);
         let dt = glide(ui.ctx(), view)?;
@@ -1298,14 +1306,7 @@ impl Timeline {
         let overlays = core::mem::take(&mut self.layers);
         let shown = &self.shown.lanes;
         let pictures = &self.pictures;
-        let laid = |t: LaneTrack| match shown.get(&t) {
-            _ if pictures.has(t) => Laid::Pictures,
-            // an edit track's clips draw pictures and waveforms: a picture lane's size (TL-163)
-            Some(LaneBody::Clips(_)) => Laid::Pictures,
-            Some(LaneBody::Packets(_)) => Laid::Packets,
-            Some(LaneBody::Events(lane)) if !lane.rows.is_empty() => Laid::Rows(u16::try_from(lane.rows.len()).unwrap_or(u16::MAX)),
-            _ => Laid::Other,
-        };
+        let laid = |t: LaneTrack| Laid::of(shown.get(&t), pictures.has(t));
         let expected = &self.expected;
         let shape = |t: LaneTrack| expected.shape(&tracks, t);
         let lane_kinds = &self.shown.lane_kinds;
@@ -1350,12 +1351,7 @@ impl Timeline {
             return Err(WindowError::NotPositive);
         };
         let axis = view.axis(vp)?;
-        // an edit tool, a gesture or the comment lane maps the pointer as in a plain window: they take the sweep
-        // unrolled (TL-197)
-        let gesture = self.editing.as_ref().is_some_and(|e| e.editor.gesture().is_some());
-        let views_take = self.views.take_pointer(a.visible_slots().filter_map(|(_, s)| s.view()));
-        let unrolled = gesture || views_take || self.edit_takes_drags(ui) || self.shapes_unroll(view);
-        a.sweep = view.sweep(vp).filter(|_| !unrolled);
+        a.sweep = view.sweep(vp).filter(|_| !self.unrolled(ui, view, &a));
         let swept = self.sweep.is_some() && a.sweep.is_some();
         self.sweep = a.sweep;
         self.lay_out_comments(&a, &axis, (view, theme));
@@ -1694,10 +1690,7 @@ impl Timeline {
         // a scope folded because too many rows are open opens in place of others, whatever the layout says of it
         w.toggled = w.toggled.take().filter(|key| !self.scope_clicked(key, layout));
         switches(&w, layout);
-        let hovered = match &w.hover {
-            Some(Hit::Lane { slot, .. } | Hit::Head(slot)) => a.slots.get(*slot).and_then(Slot::track),
-            _ => None,
-        };
+        let hovered = w.hover.as_ref().and_then(|h| track_under(&a, h));
         // over a bar or the window's edge the card is about the keep rule (TL-395)
         let over_lane = w.hover.as_ref().filter(|_| keep.is_none());
         let over_view = over_lane.and_then(|h| self.view_hit((rect.min, &a, &axis), (theme, view), h));
@@ -2556,6 +2549,14 @@ fn anchor_at(a: &Arrangement, offset: f32) -> Option<(LaneTrack, f32)> {
 /// How a track's items are stored, where the catalogue or an expected lane says.
 type ShapeOf<'a> = &'a dyn Fn(LaneTrack) -> Option<TrackShape>;
 
+/// The track of `a` whose lane or head `hit` is on.
+fn track_under(a: &Arrangement, hit: &Hit) -> Option<LaneTrack> {
+    match hit {
+        Hit::Lane { slot, .. } | Hit::Head(slot) => a.slots.get(*slot).and_then(Slot::track),
+        _ => None,
+    }
+}
+
 /// A lane's size: the layout's, else by its kind: a lane drawing a series is large, a packet column wide.
 /// What a lane shows, as far as its size goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2568,6 +2569,20 @@ enum Laid {
     Rows(u16),
     /// Anything else.
     Other,
+}
+
+impl Laid {
+    /// That of a lane with `body`, or one of pictures.
+    fn of(body: Option<&LaneBody>, pictures: bool) -> Self {
+        match body {
+            _ if pictures => Self::Pictures,
+            // an edit track's clips draw pictures and waveforms: a picture lane's size (TL-163)
+            Some(LaneBody::Clips(_)) => Self::Pictures,
+            Some(LaneBody::Packets(_)) => Self::Packets,
+            Some(LaneBody::Events(lane)) if !lane.rows.is_empty() => Self::Rows(u16::try_from(lane.rows.len()).unwrap_or(u16::MAX)),
+            _ => Self::Other,
+        }
+    }
 }
 
 /// The icon row's size a lane drawn as `def` says wants, in points (TL-186): its setting, else the theme's medium

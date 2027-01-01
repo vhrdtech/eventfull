@@ -20,12 +20,13 @@ use std::time::Duration;
 use egui::{CursorIcon, Painter, Popup, Rect, Role, Sense, SetOpenCommand, Stroke, Ui, WidgetInfo};
 use eventfull_core::{FactRef, ItemRef, KEPT_SPANS_MAX, KeepRule, KeptSpan, RunId};
 use eventfull_store::{KeepNow, KeptSpanOf, LaneTrack, LayerPlace, Store, TrackFacts};
-use eventfull_time::{Clock, ClockKey, Tick, TickSpan};
+use eventfull_time::{Clock, ClockKey, FloatSecs, Tick, TickSpan};
 use eventfull_view::arrange::{Arrangement, Hit};
 use eventfull_view::keep::{KeepLive, KeepSign, KeptSpans, KeptUnder, window_edge};
 use eventfull_view::unrecorded::along;
 use eventfull_view::{KeepAct, Orientation, Selection, TimeAxis, ViewState};
 
+use super::hover::{repaint_after, secs};
 use super::list::{OwnClock, Request};
 use super::shape::built_in_entry;
 use super::{EditEvent, Timeline};
@@ -40,8 +41,8 @@ const BAR_PX: f32 = 3.0;
 const BAR_REACH_PX: f32 = 5.0;
 /// How near the pointer is to the window's edge to mean it, in points.
 const EDGE_REACH_PX: f64 = 3.0;
-/// The least seconds between two reads of a lane's rule and stretches while a run is being written.
-const READ_EVERY_S: f64 = 0.25;
+/// The least time between two reads of a lane's rule and stretches while a run is being written.
+const READ_EVERY: Duration = Duration::from_millis(250);
 
 const READ_ONLY: &str = "The project is open to read only.";
 const NO_RULE: &str = "No track being recorded has a keep rule.";
@@ -89,9 +90,9 @@ struct LaneKeep {
     lane: LaneTrack,
     /// None before the first read.
     read_for: Option<ReadFor>,
-    /// The changes of the store it was read at, and when, in egui's seconds.
+    /// The changes of the store it was read at, and when by egui's clock.
     changes: u64,
-    at_s: f64,
+    read_at: FloatSecs,
     /// Of a run being written, as [Self::now] to [Self::gone_to] are.
     rule: Option<KeepRule>,
     now: Option<KeepNow>,
@@ -128,7 +129,7 @@ impl LaneKeep {
             lane,
             read_for: None,
             changes: 0,
-            at_s: f64::NEG_INFINITY,
+            read_at: FloatSecs::of(f64::NEG_INFINITY),
             rule: None,
             now: None,
             clock: None,
@@ -258,7 +259,7 @@ fn clock_of(t: &Timeline, facts: &TrackFacts) -> Option<Clock> {
 
 /// How far the track of `facts` is recorded, on its clock: what its writer said, else its newest item.
 fn recorded_to(store: &Store, facts: &TrackFacts) -> Option<Tick> {
-    let newest = store.newest_final(facts.run, facts.id).ok().flatten();
+    let newest = store.newest_start(facts.run, facts.id).ok().flatten();
     store.covered_of(facts.run, facts.id, facts.clock).max(newest)
 }
 
@@ -305,7 +306,7 @@ impl Keeps {
 
     /// Reads and lays out the lanes of `a` in view.
     fn lay_out(&mut self, ctx: &egui::Context, t: &Timeline, (a, axis): (&Arrangement, &TimeAxis)) {
-        let (now_s, changes) = (ctx.input(|i| i.time), t.list_layout.changes());
+        let (now, changes) = (FloatSecs::of(ctx.input(|i| i.time)), t.list_layout.changes());
         let tracks = &t.shown.tracks;
         // a lane that shows another run for a while has neither its rule nor its stretches
         let is_itself = |lane: LaneTrack| lane.run.is_none() && !t.request.instead.iter().any(|(of, _)| *of == lane);
@@ -322,12 +323,12 @@ impl Keeps {
             let Some(keep) = lanes.get_mut(i) else { continue };
             let clock = t.shown.own_clock(&t.request, lane).map_or(&t.request.clock, |own| &own.clock).key();
             let at_once = edited || keep.read_for != Some(ReadFor { run: facts.run, clock });
-            let (changed, left_s) = (keep.changes != changes, READ_EVERY_S - (now_s - keep.at_s));
-            if at_once || ((changed || facts.live) && left_s <= 0.0) {
+            let (changed, left) = (keep.changes != changes, secs(READ_EVERY) - (now - keep.read_at));
+            if at_once || ((changed || facts.live) && left.get() <= 0.0) {
                 keep.read(t, facts, (routes, clock));
-                (keep.changes, keep.at_s) = (changes, now_s);
+                (keep.changes, keep.read_at) = (changes, now);
             } else if changed && (keep.rule.is_some() || !keep.spans.is_empty()) {
-                ctx.request_repaint_after(Duration::try_from_secs_f64(left_s).unwrap_or_default());
+                repaint_after(ctx, left);
             }
             keep.place(t, facts, (routes, axis));
         }
@@ -528,7 +529,8 @@ impl Timeline {
         made.map_or_else(|| EditEvent::Refused(GONE.to_owned()), EditEvent::Made)
     }
 
-    /// Does what commands and this frame's keys asked to keep by hand.
+    /// Does what commands and this frame's keys asked to keep by hand. Asked before the transport, whose K egui matches with
+    /// Shift held too.
     pub(super) fn keep_keys(&mut self, ui: &Ui, view: &mut ViewState) -> Option<EditEvent> {
         let mut acts = view.take_keep_acts();
         // a frame without a key looks no chord up

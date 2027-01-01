@@ -61,21 +61,25 @@ fn ends_at(tape: Option<&TapeEnds>, at: f64) -> bool {
 }
 
 /// Lines leaning `lean` over `r`, [HATCH_STEP_PX] apart on a grid of screen points, so a band's hatch keeps its place as
-/// its edges move.
+/// its edges move; twice as far apart each way where they lean both ways, so that they cover no more.
 pub(crate) fn hatch(painter: &Painter, r: Rect, lean: Lean, stroke: Stroke) {
-    let h = r.height();
-    let (from, to) = match lean {
-        Lean::Rising => (r.bottom(), r.top()),
-        Lean::Falling => (r.top(), r.bottom()),
+    match lean {
+        Lean::Rising => lines(painter, r, ((r.bottom(), r.top()), HATCH_STEP_PX), stroke),
+        Lean::Falling => lines(painter, r, ((r.top(), r.bottom()), HATCH_STEP_PX), stroke),
         Lean::Crossed => {
-            hatch(painter, r, Lean::Rising, stroke);
-            return hatch(painter, r, Lean::Falling, stroke);
+            lines(painter, r, ((r.bottom(), r.top()), 2.0 * HATCH_STEP_PX), stroke);
+            lines(painter, r, ((r.top(), r.bottom()), 2.0 * HATCH_STEP_PX), stroke);
         }
-    };
-    let mut x = ((r.left() - h) / HATCH_STEP_PX).floor() * HATCH_STEP_PX;
+    }
+}
+
+/// Lines from height `from` to height `to` of `r` at 45 degrees, `step` points apart.
+fn lines(painter: &Painter, r: Rect, ((from, to), step): ((f32, f32), f32), stroke: Stroke) {
+    let h = r.height();
+    let mut x = ((r.left() - h) / step).floor() * step;
     while x <= r.right() {
         painter.line_segment([pos2(x, from), pos2(x + h, to)], stroke);
-        x += HATCH_STEP_PX;
+        x += step;
     }
 }
 

@@ -7,7 +7,7 @@
 //! be kept. The surface provider draws the look; `paint_words` names it
 //! with the word of [Absence].
 
-use egui::{Color32, Painter, Rect};
+use egui::{Color32, Painter, Pos2, Rect, Vec2};
 use eventfull_view::absence::Absence;
 use eventfull_view::holes::{HoleKind, HoleMark};
 use eventfull_view::{DroppedMark, Orientation};
@@ -69,8 +69,15 @@ pub fn reach(mark: &HoleMark) -> (f64, f64) {
 const WORD_INSET_PX: f32 = 4.0;
 
 /// Names each of `holes` with its kind's word over it, centred where it fits, on its fill. A hole a run's `dropped`
-/// stretch overlaps is left unnamed: that stretch's count says it.
-pub(crate) fn paint_words(painter: &Painter, f: &Frame, theme: &Theme, holes: &[HoleMark], dropped: Option<&DroppedMark>) {
+/// stretch overlaps is left unnamed: that stretch's count says it. A word keeps clear of the lane's `labels`, as that of a
+/// group beside the hole, in the longer part beside them; where it does not fit there it is left out.
+pub(crate) fn paint_words(
+    painter: &Painter,
+    f: &Frame,
+    theme: &Theme,
+    (holes, dropped): (&[HoleMark], Option<&DroppedMark>),
+    labels: &(impl Iterator<Item = Rect> + Clone),
+) {
     for m in holes {
         if dropped.is_some_and(|d| d.along.0 < m.along.1 && m.along.0 < d.along.1) {
             continue;
@@ -85,9 +92,65 @@ pub(crate) fn paint_words(painter: &Painter, f: &Frame, theme: &Theme, holes: &[
         if galley.size().x + 2.0 * WORD_INSET_PX > room || galley.size().y > r.height().min(r.width()) {
             continue;
         }
-        let at = r.center() - galley.size() / 2.0;
+        let Some(centre) = clear_of(labels.clone(), (r, f.o), galley.size()) else {
+            continue;
+        };
+        let at = centre - galley.size() / 2.0;
         let backing = if l.fill == Color32::TRANSPARENT { theme.colors.bg } else { l.fill };
         painter.rect_filled(Rect::from_min_size(at, galley.size()), egui::CornerRadius::ZERO, backing);
         painter.galley(at, galley, theme.colors.ink3);
+    }
+}
+
+/// Where the middle of a word of `size` goes in the hole `r` of a lane running `o`, clear of `labels`; none where no part is
+/// long enough.
+fn clear_of(labels: impl Iterator<Item = Rect> + Clone, (r, o): (Rect, Orientation), size: Vec2) -> Option<Pos2> {
+    let word = Rect::from_center_size(r.center(), size);
+    if !labels.clone().any(|l| l.intersects(word)) {
+        return Some(r.center());
+    }
+    // the word may move along the lane alone: what it meets on its way counts
+    let (way, axis) = match o {
+        Orientation::Horizontal => (Rect::from_x_y_ranges(r.x_range(), word.y_range()), 0),
+        Orientation::Vertical => (Rect::from_x_y_ranges(word.x_range(), r.y_range()), 1),
+    };
+    let (mut from, mut to) = (way.min[axis], way.max[axis]);
+    for l in labels.filter(|l| l.intersects(way)) {
+        let (before, after) = (l.min[axis] - from, to - l.max[axis]);
+        if before > after {
+            to = to.min(l.min[axis]);
+        } else {
+            from = from.max(l.max[axis]);
+        }
+    }
+    let mut centre = r.center();
+    centre[axis] = f32::midpoint(from, to);
+    (to - from >= size[axis] + 2.0 * WORD_INSET_PX).then_some(centre)
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::{pos2, vec2};
+
+    use super::*;
+
+    /// A word stays in the middle of its hole unless a label lies there, then goes to the longer part left free.
+    #[test]
+    fn a_word_keeps_clear_of_labels() {
+        let rect = |x0: f32, x1: f32, y0: f32, y1: f32| Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
+        let hole = (rect(100.0, 300.0, 0.0, 48.0), Orientation::Horizontal);
+        let size = vec2(90.0, 12.0);
+        let centre = |labels: &[Rect]| clear_of(labels.iter().copied(), hole, size);
+        let middle = Some(pos2(200.0, 24.0));
+        assert_eq!(centre(&[]), middle);
+        assert_eq!(centre(&[rect(110.0, 150.0, 18.0, 30.0)]), middle, "a label beside the word");
+        assert_eq!(centre(&[rect(150.0, 190.0, 0.0, 12.0)]), middle, "one in another row");
+        assert_eq!(centre(&[rect(110.0, 160.0, 18.0, 30.0)]), Some(pos2(230.0, 24.0)), "one at its start");
+        assert_eq!(centre(&[rect(240.0, 290.0, 18.0, 30.0)]), Some(pos2(170.0, 24.0)), "one at its end");
+        assert_eq!(centre(&[rect(180.0, 220.0, 18.0, 30.0)]), None, "no part is long enough");
+
+        let down = (rect(0.0, 110.0, 100.0, 300.0), Orientation::Vertical);
+        let label = rect(10.0, 100.0, 190.0, 204.0);
+        assert_eq!(clear_of([label].into_iter(), down, size), Some(pos2(55.0, 252.0)), "time running down");
     }
 }
