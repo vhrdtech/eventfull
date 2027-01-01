@@ -2180,6 +2180,12 @@ checked against the code on 3 Dec 2026.
   - A handle dropped without `Judge::finished` holds as a hung judge does, until one of its name takes its place and its mark.
   - `Store::take_judge_notices` tells each once: half of `wait_max` waits, data goes unjudged, the run stopped. `Store::keep_now`
     tells what the window, the judges and the stretches hold.
+  - The judge that keeps data around errors is the reader of a decoder's items, not the decoder: `Store::around_judge`, and
+    `AroundItems` for a decoder a host runs itself. It names a stretch first and moves its mark after, the margin before behind.
+  - A stretch reaches past the item by the margin or by the item's own length, whichever is longer. Those that touch join. A join
+    is cut at 16 stretches, so a storm of errors holds no data back.
+  - `KeepNow::around` counts stretches named and refused, cuts, items nobody could look at or that came late (CORE-285), and names
+    the readers that are no judge because the track has 16 already. With a rule such a reader is refused.
   - A track holds at most its window, `wait_max`, `kept_max`, the piece being written and a batch of pieces on their way out.
   - Open: marks are not saved, so a judge begins anew after the app starts again.
   - Open: the overview is not kept, and a project file applies no rule. So no kept stretch is written to disk by itself.
@@ -2190,10 +2196,14 @@ checked against the code on 3 Dec 2026.
     late item is left there (`KeptStretch::instead_of`). With none the new one is refused, and `NotKept` counts it.
   - Where: `eventfull_core/src/keep.rs`, `keep_state.rs`, `keep_holes.rs`; `eventfull_store/src/check/`,
     `keep_hole.rs`, `pieces_writer.rs`, `project/own_chains.rs`, `keep_window.rs`, `keep_apply.rs`, `own_copy.rs`,
-    `gone_pieces.rs`, `read/rule_holes.rs`, `judge.rs`, `project/judges.rs`.
+    `gone_pieces.rs`, `read/rule_holes.rs`, `judge.rs`, `project/judges.rs`, `keep_around.rs`.
   - Tested: `eventfull_core/tests/it/keeps.rs`; `eventfull_store_ops` `KeepOp` against a model (CORE-129);
-    `eventfull_store/tests/it/keep_window.rs`, `keep_middle.rs`, `keep_judges.rs`, `keep_banks.rs`; `WindowOp` (judges too)
+    `eventfull_store/tests/it/keep_window.rs`, `keep_middle.rs`, `keep_judges.rs`, `keep_banks.rs`, `keep_around.rs`; `WindowOp` (judges too)
     and `BankOp` under a rule.
+- 📋 **CORE-285 late-errors-kept**
+  - Late items of a decoder's track go to a run of their own, where no reader looks at their flags. An error among them keeps no
+    data around it. `KeepNow::around` counts late items, errors or not (CORE-277).
+  - To do: the reader of a decoder's items reads its late items too, and a pipeline's feed gives them with their flags.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

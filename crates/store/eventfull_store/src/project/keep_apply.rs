@@ -22,6 +22,7 @@ use super::own_chains::{Items, OwnKey};
 use super::{ProjectInner, Written};
 use crate::error::{Refused, StoreError};
 use crate::judge::{JudgeNotice, JudgeNoticeWhat, KeepNow};
+use crate::keep_around::AroundNow;
 use crate::paths::of_writer::STORE_ACTOR;
 use crate::sink::RunTapes;
 use ww_tape_mux::TapeMux;
@@ -376,6 +377,7 @@ impl ProjectInner {
             judges: ring.own().judge_marks(key),
             unjudged: Bytes::new(0),
             is_stopped: ring.own().is_stopped(key),
+            around: AroundNow::default(),
         })
     }
 

@@ -11,6 +11,7 @@ use eventfull_time::{At, ClockKey, Tick, TickSpan};
 use exact_units::{Bytes, Rounding};
 
 use crate::error::{Refused, RunRefused, StoreError};
+use crate::keep_around::AroundNow;
 use crate::keep_hole::KeepHole;
 use crate::project::judges::JudgeMark;
 use crate::store::{Inner, Store};
@@ -73,6 +74,8 @@ pub struct KeepNow {
     pub unjudged: Bytes<u64>,
     /// The run takes no more data: a judge was behind by all that the rule allows, and the rule says to stop then.
     pub is_stopped: bool,
+    /// What came of keeping the data around what decoders marked ([KeepRule::around]).
+    pub around: AroundNow,
 }
 
 /// What a person is to be told of judges behind, each once until they caught up ([Store::take_judge_notices]).
@@ -229,7 +232,9 @@ impl Store {
     /// nothing go. Late items are in the backfill run, which has its own.
     pub fn keep_now(&self, (run, track): (RunId, TrackId)) -> Option<KeepNow> {
         if let Some(store) = self.inner.unsaved_store(run) {
-            return store.keep_now((run, track));
+            let now = store.keep_now((run, track))?;
+            // the reader of a decoder is asked of this store
+            return Some(KeepNow { around: self.inner.around_now((run, track)), ..now });
         }
         let unjudged = self.inner.with_run_state(run, |r| {
             let holes = r.keep.holes.get(&track).into_iter().flat_map(|h| h.iter());
@@ -237,7 +242,8 @@ impl Store {
             unjudged.map(|h| h.gone.bytes.get()).sum()
         })?;
         let now = self.inner.project.inner().keep_now((run, track))?;
-        Some(KeepNow { unjudged: Bytes::new(unjudged), ..now })
+        let around = self.inner.around_now((run, track));
+        Some(KeepNow { unjudged: Bytes::new(unjudged), around, ..now })
     }
 
     /// What a person is to be told of judges that are behind, since the last call, oldest first: when half of what may wait for
@@ -256,7 +262,7 @@ impl Store {
 
 impl Inner {
     /// [Store::keep].
-    fn keep(&self, actor: Option<Actor>, (run, track): (RunId, TrackId), ask: KeepAsk) -> Result<Kept, StoreError> {
+    pub(crate) fn keep(&self, actor: Option<Actor>, (run, track): (RunId, TrackId), ask: KeepAsk) -> Result<Kept, StoreError> {
         if let Some(store) = self.unsaved_store(run) {
             return store.inner.keep(actor, (run, track), ask);
         }

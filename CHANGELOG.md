@@ -15,6 +15,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `KeepRule::around`: a keep rule says to keep the data around errors or warnings, and how much; empty by default (CORE-277).
+- `Store::around_judge` and `AroundItems` keep the data around a decoder's flagged items, by the margins of the rule (CORE-277).
+- `KeepNow::around` counts stretches named, cut and refused, and items not looked at; literals add it (CORE-277).
 - A feed carries banks of digital signals, live and after a restart, with every signal's level at the start (FEED-11).
 - `Attached::wanted` lets a module ask for some signals of a bank only (FEED-11).
 - A pipeline takes banks of digital signals with `takes_signals`, each signal as `SignalRead`, and gives banks with `gives_signals` (FEED-11).
