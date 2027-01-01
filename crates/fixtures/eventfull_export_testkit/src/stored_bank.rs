@@ -106,15 +106,31 @@ fn planes(letters: &str) -> [Vec<u64>; 4] {
 }
 
 impl BankTake {
-    /// Recorded in a memory store.
+    /// Recorded in a memory store; for [BankEnd::Cut] in a project file of a temporary folder, which is then opened again,
+    /// as after a crash.
     ///
     /// # Panics
     ///
     /// When the store does not take it.
-    pub fn in_memory(&self) -> StoredBank {
-        let store = Arc::new(Store::memory(StoreOptions::deterministic(), MemoryBound::default()).expect("a memory store"));
+    pub fn record(&self) -> StoredBank {
+        let folder = (self.ends == BankEnd::Cut).then(|| Arc::new(tempfile::tempdir().expect("a temporary folder")));
+        let path = folder.as_ref().map(|folder| folder.path().join("p.wwt"));
+        let open = || {
+            let options = StoreOptions::deterministic();
+            let store = match &path {
+                Some(path) => Store::open(path, options),
+                None => Store::memory(options, MemoryBound::default()),
+            };
+            Arc::new(store.expect("a store"))
+        };
+        let mut store = open();
         let def = self.definition();
         let tracks: Vec<StoreTrack> = self.runs.iter().enumerate().map(|(n, run)| self.write_run(&store, n, run, &def)).collect();
+        if folder.is_some() {
+            // the file is free for the next writer once nothing holds the store
+            drop(store);
+            store = open();
+        }
         let end = self.runs.last().map_or(0, |(_, known_to)| *known_to);
         let input = RecordedInput { first_item: 0, end_item: u64::MAX, shift: 0 };
         let track = TrackOwned {
@@ -133,7 +149,7 @@ impl BankTake {
                 inputs: tracks.iter().map(|_| input).collect(),
             },
         };
-        StoredBank { track, store, tracks }
+        StoredBank { track, store, tracks, _folder: folder }
     }
 
     fn definition(&self) -> TrackDefOwned {
@@ -225,6 +241,8 @@ pub struct StoredBank {
     pub store: Arc<Store>,
     /// The track of each run.
     pub tracks: Vec<StoreTrack>,
+    /// Where the project file lies, removed once the last clone is gone; after `store`, which holds the file open.
+    _folder: Option<Arc<tempfile::TempDir>>,
 }
 
 impl BlockSource for StoredBank {

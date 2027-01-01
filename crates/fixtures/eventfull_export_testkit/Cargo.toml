@@ -21,6 +21,8 @@ eventfull_store = { workspace = true }
 eventfull_time = { workspace = true }
 futures-lite = { workspace = true }
 shrink_wrap = { workspace = true, features = ["std"] }
+# the project file of a run that is cut
+tempfile = { workspace = true }
 # the timers of a program's client
 tokio = { workspace = true, features = ["rt", "time"] }
 wire_weaver = { workspace = true, features = ["std"] }

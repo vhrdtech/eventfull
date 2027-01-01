@@ -140,15 +140,15 @@ impl Checked<'_> {
             ("names at their bounds", &hostile),
             ("an empty bank", &empty),
         ] {
-            let whole = self.write(case, take.in_memory()).await;
+            let whole = self.write(case, take.record()).await;
             let cut = BankTake { is_cut_often: true, ..take.clone() };
-            let cut = self.write(case, cut.in_memory()).await;
+            let cut = self.write(case, cut.record()).await;
             assert!(whole == cut, "{}, {case}: a chunk for each change gives another answer", self.order.format);
         }
-        let written = self.write("a plain bank", plain.in_memory()).await;
+        let written = self.write("a plain bank", plain.record()).await;
         let written = written.unwrap_or_else(|e| panic!("{}: a plain bank is refused: {e:?}", self.order.format));
-        self.stopped(&plain.in_memory(), &written).await;
-        self.gone(&plain.in_memory()).await;
+        self.stopped(&plain.record(), &written).await;
+        self.gone(&plain.record()).await;
     }
 
     async fn same_however_cut(&self, case: &str, take: &Take, change: impl Fn(&mut StoredTrack)) -> Answer {

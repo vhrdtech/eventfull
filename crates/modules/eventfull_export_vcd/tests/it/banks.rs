@@ -70,7 +70,7 @@ fn wide() -> BankTake {
 /// The file of `take`, and what it lost.
 fn written(take: &BankTake) -> (String, Vec<LossKind>) {
     let module = module();
-    let (file, done) = block_text(&module, &order(&module, "vcd-signals", "Test"), take.in_memory());
+    let (file, done) = block_text(&module, &order(&module, "vcd-signals", "Test"), take.record());
     (file, done.losses.iter().map(|loss| loss.kind).collect())
 }
 
@@ -144,7 +144,7 @@ fn a_bank_reads_back_as_it_was() {
 /// The small bank, its run left as `ends` says, exported to tick 100: what came is written, then `x`. Gives the text of
 /// the loss that says why.
 fn ended_early(ends: BankEnd) -> String {
-    let mut source = BankTake { ends, ..small() }.in_memory();
+    let mut source = BankTake { ends, ..small() }.record();
     let ShapeOwned::SignalBlocks { end, .. } = &mut source.track.shape else {
         panic!("a bank: {:?}", source.track.shape);
     };
