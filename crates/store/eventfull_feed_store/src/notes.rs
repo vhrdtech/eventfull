@@ -12,8 +12,8 @@ const NOTES_MAX: usize = 512;
 /// For tracks of a feed: every item that starts before a tick has a number below the one noted with it.
 ///
 /// What reads a track notes it, and it holds whoever read it: several readers of one track may note it. The side that works the
-/// items off says how far it came by number ([Position](eventfull_feed_api::Position)); this gives the tick for it. A note that
-/// is missing makes the tick an earlier one, never a later one.
+/// items off says how far it came by number ([Position](eventfull_feed_api::Position)); this gives the tick for it. Without one of
+/// the notes the tick is an earlier one, never a later one.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Notes(Arc<Mutex<ByTrack>>);
 

@@ -224,7 +224,7 @@ fn a_late_error_says_what_is_gone() {
     let mut judge = store.around_judge((run, rx_id()), "decoder").expect("a judge");
     judge.passed(Tick(40_000)).expect("a mark");
     push(&mut w, 0, 4000);
-    assert!(!store.dropped_by_rules(run, rx_id()).is_empty());
+    assert_ne!(store.dropped_by_rules(run, rx_id()), []);
     judge.item(item(0, 1000, 1005, FLAG_ERROR)).expect("taken");
     judge.finished().expect("named");
     assert_eq!(kept(&store, run), [], "nothing is left of it");
@@ -282,6 +282,14 @@ fn a_reader_follows_a_decoder_to_its_end() {
     assert!(store.keep_now((run, rx_id())).expect("a track").judges.is_empty(), "it holds nothing any more");
 }
 
+/// `count` items of decoder `d`, one each 1,000 ticks, every third an error.
+fn every_third_fails(d: &mut W<StoreWriter>, count: i64) {
+    for n in 0..count {
+        let flags = if n % 3 == 0 { FLAG_ERROR } else { 0 };
+        d.push(1, Tick(1000 * n), Tick(1000 * n), flags, &[]).expect("push");
+    }
+}
+
 /// A decoder that fails or whose writer goes: its last errors are named, its judge counts as hung, and the next reader of the
 /// name goes on at the mark, naming nothing twice.
 #[test]
@@ -291,10 +299,7 @@ fn the_next_reader_goes_on_where_a_failed_decoder_stopped() {
         let run = w.id();
         let mut d = decoder(&store, 8, common::HOST);
         let mut reader = Reader::new(&store, run, d.id());
-        for n in 0..10i64 {
-            let flags = if n % 3 == 0 { FLAG_ERROR } else { 0 };
-            d.push(1, Tick(1000 * n), Tick(1000 * n), flags, &[]).expect("push");
-        }
+        every_third_fails(&mut d, 10);
         assert_eq!(reader.poll(), None);
         if aborts {
             d.close(CloseAs::Aborted { why: "no device" }).expect("closed");
@@ -305,18 +310,20 @@ fn the_next_reader_goes_on_where_a_failed_decoder_stopped() {
         let first = [(-100, 200), (2900, 3200), (5900, 6200), (8900, 9200)];
         assert_eq!(kept(&store, run), first, "the last one too");
         let judges = store.keep_now((run, rx_id())).expect("a track").judges;
-        assert!(judges.len() == 1 && judges[0].is_lost, "{judges:?}");
-        let mark = judges[0].mark.expect("a mark");
+        let [judge] = judges.as_slice() else {
+            panic!("one judge: {judges:?}")
+        };
+        assert!(judge.is_lost, "{judge:?}");
+        let mark = judge.mark.expect("a mark");
         // decoded again from its start, as a decoder that is started anew does
         let mut again = decoder(&store, 9, common::HOST);
         let mut reader = Reader::new(&store, run, again.id());
-        for n in 0..14i64 {
-            let flags = if n % 3 == 0 { FLAG_ERROR } else { 0 };
-            again.push(1, Tick(1000 * n), Tick(1000 * n), flags, &[]).expect("push");
-        }
+        every_third_fails(&mut again, 14);
         assert_eq!(reader.poll(), None);
         let now = store.keep_now((run, rx_id())).expect("a track").judges;
-        assert!(now.len() == 1 && !now[0].is_lost && now[0].mark > Some(mark), "{now:?} after {mark:?}");
+        let [judge] = now.as_slice() else { panic!("one judge: {now:?}") };
+        assert!(!judge.is_lost, "{judge:?}");
+        assert!(judge.mark > Some(mark), "{judge:?} after {mark:?}");
         again.close(CloseAs::Closed).expect("closed");
         assert_eq!(reader.poll(), Some(RunEnd::Closed));
         let mut all = kept(&store, run);

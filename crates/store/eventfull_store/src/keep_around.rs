@@ -704,7 +704,7 @@ mod tests {
         assert_eq!(spans(&p), [(0, 20), (30, 40), (50, 60)], "one that ends where the next starts is one with it");
         assert_eq!(p.add(stretch(15, 32)), None);
         assert_eq!(spans(&p), [(0, 40), (50, 60)], "it joins both");
-        assert_eq!(p.all[0].item.ordinal, 0, "kept for its first item");
+        assert_eq!(p.all.first().map(|s| s.item.ordinal), Some(0), "kept for its first item");
         assert_eq!(p.due(Tick(40)), None, "one at tick 40 would touch it");
         assert_eq!(p.due(Tick(41)).map(|s| s.span), Some(span(0, 40)));
         assert_eq!(p.from(), Some(Tick(0)));
@@ -726,8 +726,8 @@ mod tests {
         }
         named.extend(p.all.iter().map(|s| s.span));
         assert!(named.len() > 3, "{named:?}");
-        assert_eq!(named[0].start(), Tick(0));
-        assert!(named.windows(2).all(|w| w[0].end() == w[1].start()), "{named:?}");
+        assert_eq!(named.first().map(|s| s.start()), Some(Tick(0)));
+        assert!(named.iter().zip(named.iter().skip(1)).all(|(a, b)| a.end() == b.start()), "{named:?}");
         assert_eq!(named.last().map(|s| s.end()), Some(Tick(1019)));
     }
 

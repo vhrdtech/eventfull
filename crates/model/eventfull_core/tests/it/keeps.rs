@@ -91,7 +91,7 @@ fn dropped(rule: FactRef, spans: Vec<DroppedSpan>, why: DropWhyOwned) -> CallOwn
     CallOwned::Dropped(DroppedOwned { run: run(R), track: T, rule, spans, why })
 }
 
-fn past(rule: KeepRule) -> DropWhyOwned {
+fn past(rule: &KeepRule) -> DropWhyOwned {
     DropWhyOwned::PastWindow(rule.window)
 }
 
@@ -277,23 +277,23 @@ fn data_written_before_a_rule_never_falls_under_it() {
     let mut m = begun();
     let by = apply(&mut m, &set(rule(1)));
     let not_covered = |first| KeepRefusal::NotCovered { first };
-    assert_eq!(refusal(&m, &dropped(by, vec![gone(0, 5)], past(rule(1)))), not_covered(0), "no start yet");
+    assert_eq!(refusal(&m, &dropped(by, vec![gone(0, 5)], past(&rule(1)))), not_covered(0), "no start yet");
     assert_eq!(state(&m).rules_over(T, u64::MAX), []);
     apply(&mut m, &from(100));
-    assert_eq!(refusal(&m, &dropped(by, vec![gone(99, 101)], past(rule(1)))), not_covered(99));
+    assert_eq!(refusal(&m, &dropped(by, vec![gone(99, 101)], past(&rule(1)))), not_covered(99));
     assert_eq!(state(&m).rules_over(T, 99), []);
-    apply(&mut m, &dropped(by, vec![gone(100, 110)], past(rule(1))));
+    apply(&mut m, &dropped(by, vec![gone(100, 110)], past(&rule(1))));
     // off and on again: what was recorded meanwhile, and before, is not covered
     let off = apply(&mut m, &set_on(T, None));
-    assert_eq!(refusal(&m, &dropped(by, vec![gone(110, 111)], past(rule(1)))), not_covered(110));
+    assert_eq!(refusal(&m, &dropped(by, vec![gone(110, 111)], past(&rule(1)))), not_covered(110));
     let on = apply(&mut m, &undo(off));
     assert_eq!(next_of(&m), [None]);
-    assert_eq!(refusal(&m, &dropped(on, vec![gone(110, 111)], past(rule(1)))), not_covered(110));
+    assert_eq!(refusal(&m, &dropped(on, vec![gone(110, 111)], past(&rule(1)))), not_covered(110));
     assert_eq!(refusal(&m, &from(109)), KeepRefusal::NoStart { track: T }, "inside a hole");
     apply(&mut m, &from(200));
     assert_eq!(refusal(&m, &from(300)), KeepRefusal::NoStart { track: T }, "said once");
-    assert_eq!(refusal(&m, &dropped(on, vec![gone(110, 111)], past(rule(1)))), not_covered(110));
-    apply(&mut m, &dropped(on, vec![gone(200, 210)], past(rule(1))));
+    assert_eq!(refusal(&m, &dropped(on, vec![gone(110, 111)], past(&rule(1)))), not_covered(110));
+    apply(&mut m, &dropped(on, vec![gone(200, 210)], past(&rule(1))));
     assert_eq!(holes(&m).len(), 2, "the hole made before stays");
     assert_carried(&m);
 }
@@ -308,12 +308,12 @@ fn a_rule_changed_while_a_run_is_written_covers_what_comes_after() {
     assert_eq!(over(&m, 49), [first, second], "both must let it go");
     assert_eq!(over(&m, 50), [second]);
     assert_eq!(state(&m).rule(T).map(|r| r.rule.clone()), Some(rule(1)));
-    apply(&mut m, &dropped(first, vec![gone(0, 50)], past(rule(10))));
-    let why = dropped(first, vec![gone(50, 60)], past(rule(10)));
+    apply(&mut m, &dropped(first, vec![gone(0, 50)], past(&rule(10))));
+    let why = dropped(first, vec![gone(50, 60)], past(&rule(10)));
     assert_eq!(refusal(&m, &why), KeepRefusal::NotCovered { first: 50 });
-    let why = dropped(second, vec![gone(50, 60)], past(rule(10)));
+    let why = dropped(second, vec![gone(50, 60)], past(&rule(10)));
     assert_eq!(refusal(&m, &why), KeepRefusal::NotByRule { rule: second }, "the window of the other");
-    apply(&mut m, &dropped(second, vec![gone(50, 60)], past(rule(1))));
+    apply(&mut m, &dropped(second, vec![gone(50, 60)], past(&rule(1))));
     let rules: Vec<_> = holes(&m).iter().map(|h| (h.rule, h.gone)).collect();
     assert_eq!(rules, [(first, gone(0, 50)), (second, gone(50, 60))], "each names its rule");
     assert_carried(&m);
@@ -343,8 +343,8 @@ fn a_rule_is_undone_and_redone() {
 fn a_kept_stretch_holds_its_data_until_let_go() {
     let (mut m, by) = ruled(rule(1), 0);
     let kept = apply(&mut m, &keep(10, 20));
-    apply(&mut m, &dropped(by, vec![gone(0, 10), gone(20, 30)], past(rule(1))));
-    let middle = dropped(by, vec![gone(10, 20)], past(rule(1)));
+    apply(&mut m, &dropped(by, vec![gone(0, 10), gone(20, 30)], past(&rule(1))));
+    let middle = dropped(by, vec![gone(10, 20)], past(&rule(1)));
     assert_eq!(refusal(&m, &middle), KeepRefusal::Held { by: kept });
     assert_eq!(refusal(&m, &dropped(by, vec![gone(10, 20)], unjudged(&["uds"]))), KeepRefusal::Held { by: kept });
     let let_go = apply(&mut m, &undo(kept));
@@ -429,16 +429,16 @@ fn what_breaks_a_limit_is_refused() {
         spans(DROPPED_SPANS_MAX + 1),
     ];
     for spans in bad {
-        assert_eq!(refusal(&m, &dropped(by, spans, past(rule(1)))), KeepRefusal::BadSpans);
+        assert_eq!(refusal(&m, &dropped(by, spans, past(&rule(1)))), KeepRefusal::BadSpans);
     }
     assert_eq!(refusal(&m, &keep_by(NamedByOwned::Hand, &[])), KeepRefusal::BadSpans);
     assert_eq!(
         refusal(&m, &keep_by(NamedByOwned::Hand, &vec![(T, 0, 1); KEPT_SPANS_MAX + 1])),
         KeepRefusal::BadSpans
     );
-    apply(&mut m, &dropped(by, vec![gone(10, 20)], past(rule(1))));
+    apply(&mut m, &dropped(by, vec![gone(10, 20)], past(&rule(1))));
     for (a, b) in [(10, 20), (15, 16), (5, 11), (0, 30)] {
-        assert_eq!(refusal(&m, &dropped(by, vec![gone(a, b)], past(rule(1)))), KeepRefusal::AlreadyGone { first: a });
+        assert_eq!(refusal(&m, &dropped(by, vec![gone(a, b)], past(&rule(1)))), KeepRefusal::AlreadyGone { first: a });
     }
 }
 
@@ -447,7 +447,7 @@ fn a_closed_run_drops_nothing_and_still_takes_edits() {
     let (mut m, by) = ruled(rule(1), 0);
     apply(&mut m, &CallOwned::Closed(RunOnly { run: run(R) }));
     let closed = KeepRefusal::Closed { run: run(R) };
-    assert_eq!(refusal(&m, &dropped(by, vec![gone(0, 5)], past(rule(1)))), closed);
+    assert_eq!(refusal(&m, &dropped(by, vec![gone(0, 5)], past(&rule(1)))), closed);
     assert_eq!(refusal(&m, &from(9)), closed);
     let kept = apply(&mut m, &keep(0, 5));
     apply(&mut m, &undo(kept));
@@ -459,12 +459,12 @@ fn a_closed_run_drops_nothing_and_still_takes_edits() {
 fn holes_join_by_rule_and_reason() {
     let (mut m, by) = ruled(rule(1), 0);
     let mut at = |wall, a, b, why| _ = try_apply(&mut m, wall, &dropped(by, vec![gone(a, b)], why)).expect("dropped");
-    at(1, 0, 10, past(rule(1)));
-    at(2, 20, 30, past(rule(1)));
-    at(3, 10, 20, past(rule(1)));
+    at(1, 0, 10, past(&rule(1)));
+    at(2, 20, 30, past(&rule(1)));
+    at(3, 10, 20, past(&rule(1)));
     at(4, 30, 40, unjudged(&["uds"]));
     at(5, 40, 50, unjudged(&["nrc", "uds"]));
-    at(6, 60, 70, past(rule(1)));
+    at(6, 60, 70, past(&rule(1)));
     let got = holes(&m);
     let seen: Vec<_> = got.iter().map(|h| (h.gone, h.from, h.to)).collect();
     let want = [
@@ -487,7 +487,7 @@ fn too_many_holes_join_and_say_so() {
     let (mut m, by) = ruled(rule(1), 0);
     let n = HOLES_MAX as u64;
     for i in 0..n + 10 {
-        let why = if i % 2 == 0 { past(rule(1)) } else { unjudged(&["uds"]) };
+        let why = if i % 2 == 0 { past(&rule(1)) } else { unjudged(&["uds"]) };
         apply(&mut m, &dropped(by, vec![gone(i, i + 1)], why));
     }
     let got = holes(&m);
@@ -505,7 +505,7 @@ fn a_million_drops_are_one_hole() {
     let size = |m: &ProjectModel| format!("{m:?}").len();
     let mut early = 0;
     for i in 0..1_000_000_u64 {
-        let at = apply(&mut m, &dropped(by, vec![gone(i, i + 1)], past(rule(1))));
+        let at = apply(&mut m, &dropped(by, vec![gone(i, i + 1)], past(&rule(1))));
         if i % 100_000 == 1000 {
             assert_eq!(m.changed_slots(EntryRef::Fact(at)).len(), 3, "the head, the next entry and the hole");
         }
@@ -559,7 +559,7 @@ fn kept_stretches_have_a_limit() {
     // the second's data goes by two reasons, the first keeps an item
     apply(&mut m, &dropped(by, vec![gone(0, 9), gone(20, 25)], let_go));
     apply(&mut m, &hold(second, false));
-    apply(&mut m, &dropped(by, vec![gone(25, 40)], past(newest(1))));
+    apply(&mut m, &dropped(by, vec![gone(25, 40)], past(&newest(1))));
     let instead = |of| {
         let mut named = more.clone();
         let CallOwned::KeptStretch(k) = &mut named else {
@@ -584,7 +584,7 @@ fn kept_stretches_have_a_limit() {
 #[test]
 fn late_items_go_in_any_order_of_tick() {
     let (mut m, by) = ruled(rule(1), 0);
-    apply(&mut m, &dropped(by, vec![late((0, 5), (100, 200))], past(rule(1))));
+    apply(&mut m, &dropped(by, vec![late((0, 5), (100, 200))], past(&rule(1))));
     apply(
         &mut m,
         &dropped(
@@ -605,7 +605,7 @@ fn late_items_go_in_any_order_of_tick() {
         vec![late((9, 11), (400, 500))],
         vec![late((10, 11), (0, 1)), late((4, 5), (500, 501))],
     ] {
-        let of = dropped(by, spans, past(rule(1)));
+        let of = dropped(by, spans, past(&rule(1)));
         assert!(
             matches!(refusal(&m, &of), KeepRefusal::AlreadyGone { .. } | KeepRefusal::BadSpans),
             "numbers stay apart: {of:?}"
@@ -623,7 +623,7 @@ fn a_tick_in_several_holes_has_one_answer() {
         let mut m = m.clone();
         for i in order {
             let (numbers, ticks) = spans[i];
-            apply(&mut m, &dropped(by, vec![late(numbers, ticks)], past(rule(1))));
+            apply(&mut m, &dropped(by, vec![late(numbers, ticks)], past(&rule(1))));
         }
         let got = [5, 10, 25, 35, 40, 95, 100].map(|t| at_tick(&m, t));
         assert_eq!(got, [Some(0), Some(6), Some(4), Some(2), Some(6), Some(0), None], "{order:?}");
@@ -635,7 +635,7 @@ fn a_tick_in_several_holes_has_one_answer() {
 #[test]
 fn late_items_kept_or_not_covered_are_refused() {
     let (mut m, by) = ruled(rule(1), 10);
-    let of = |spans: &[DroppedSpan]| dropped(by, spans.to_vec(), past(rule(1)));
+    let of = |spans: &[DroppedSpan]| dropped(by, spans.to_vec(), past(&rule(1)));
     let far = late((10, 12), (500, 600));
     let on_it = [
         late((12, 13), (0, 55)),
@@ -680,7 +680,7 @@ fn a_hole_never_tells_of_ticks_between_what_went() {
     let n = HOLES_MAX as u64 + 10;
     for i in 0..n {
         let at = i.cast_signed() * 10;
-        apply(&mut m, &dropped(by, vec![late((i, i + 1), (at, at + 5))], past(rule(1))));
+        apply(&mut m, &dropped(by, vec![late((i, i + 1), (at, at + 5))], past(&rule(1))));
     }
     assert_eq!(holes(&m).len() as u64, n, "also past the limit");
     assert_eq!((at_tick(&m, 7), at_tick(&m, 10)), (None, Some(1)));
@@ -731,7 +731,7 @@ fn judges_marks_are_carried_in_place_of_those_before() {
 #[test]
 fn a_bad_slot_of_keep_rules_is_left_out() {
     let (mut m, by) = ruled(rule(1), 0);
-    apply(&mut m, &dropped(by, vec![gone(0, 5), gone(10, 20)], past(rule(1))));
+    apply(&mut m, &dropped(by, vec![gone(0, 5), gone(10, 20)], past(&rule(1))));
     let [first, second] = holes(&m).try_into().expect("two holes");
     let key = |track, first| SlotKey::Hole(HoleKey { run: run(R), track, first, from: None });
     let rules = SlotKey::KeepRules(RunTrackKey { run: run(R), track: T });
@@ -763,10 +763,10 @@ fn an_older_reader_refuses_a_project_with_a_keep_rule() {
     let by = apply(&mut m, &set(rule(1)));
     assert_eq!((set(rule(1)).wire(), m.wire()), (WIRE_OF_KEEP_RULES, WIRE_OF_KEEP_RULES));
     apply(&mut m, &from(0));
-    apply(&mut m, &dropped(by, vec![gone(0, 5)], past(rule(1))));
+    apply(&mut m, &dropped(by, vec![gone(0, 5)], past(&rule(1))));
     apply(&mut m, &set_on(T, None));
     assert_eq!(m.compacted().wire(), WIRE_OF_KEEP_RULES, "the hole is still told");
-    for call in [from(0), keep(0, 1), hold(by, false), dropped(by, vec![gone(0, 1)], past(rule(1)))] {
+    for call in [from(0), keep(0, 1), hold(by, false), dropped(by, vec![gone(0, 1)], past(&rule(1)))] {
         assert_eq!(call.wire(), WIRE_OF_KEEP_RULES, "{call:?}");
     }
 }
@@ -854,7 +854,7 @@ proptest! {
             let (at, len) = ticks[i];
             // every third number stays
             let first = n + n / 2;
-            apply(&mut m, &dropped(by, vec![late((first, first + 1), (at, at + len))], past(rule(1))));
+            apply(&mut m, &dropped(by, vec![late((first, first + 1), (at, at + len))], past(&rule(1))));
         }
         assert_found(&state(&m).holes[&T]);
         assert_carried(&m);
@@ -910,7 +910,7 @@ fn told(m: &ProjectModel) -> Vec<(u64, u64, i64, i64)> {
 #[test]
 fn stretches_without_an_item_grow_one_hole() {
     let (mut m, by) = ruled(rule(1), 0);
-    let of = |spans: &[DroppedSpan]| dropped(by, spans.to_vec(), past(rule(1)));
+    let of = |spans: &[DroppedSpan]| dropped(by, spans.to_vec(), past(&rule(1)));
     for i in 0..1000 {
         apply(&mut m, &of(&[quiet(0, (i * 10, i * 10 + 10))]));
     }
@@ -940,7 +940,7 @@ fn stretches_without_an_item_lie_apart_at_one_number() {
     ];
     for order in [[0, 1, 2, 3, 4], [4, 3, 2, 1, 0], [3, 1, 4, 0, 2]] {
         let (mut m, by) = ruled(rule(1), 0);
-        let of = |s: DroppedSpan| dropped(by, vec![s], past(rule(1)));
+        let of = |s: DroppedSpan| dropped(by, vec![s], past(&rule(1)));
         for i in order {
             apply(&mut m, &of(first[i]));
         }
@@ -966,7 +966,7 @@ fn stretches_without_an_item_lie_apart_at_one_number() {
 #[test]
 fn a_stretch_without_an_item_is_checked() {
     let (mut m, by) = ruled(rule(1), 4);
-    let of = |spans: &[DroppedSpan]| dropped(by, spans.to_vec(), past(rule(1)));
+    let of = |spans: &[DroppedSpan]| dropped(by, spans.to_vec(), past(&rule(1)));
     apply(&mut m, &of(&[late((4, 8), (40, 80)), quiet(8, (80, 90))]));
     let bad = [
         vec![quiet(9, (95, 95))],
@@ -1005,7 +1005,7 @@ fn a_stretch_without_an_item_counts_as_a_hole() {
     let (mut m, by) = ruled(rule(1), 0);
     let max = i64::try_from(HOLES_MAX).expect("few");
     for i in 0..max {
-        apply(&mut m, &dropped(by, vec![quiet(0, (i * 10, i * 10 + 5))], past(rule(1))));
+        apply(&mut m, &dropped(by, vec![quiet(0, (i * 10, i * 10 + 5))], past(&rule(1))));
     }
     assert_eq!(holes(&m).len(), HOLES_MAX);
     let last = max * 10 - 5;

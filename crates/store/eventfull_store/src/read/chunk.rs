@@ -1018,7 +1018,7 @@ mod tests {
         let first = chunk.head().expect("a chunk").first_item.get();
         for (from, bits) in [(0u64, 1u32), (0, 3), (130, 2), (999, 1), (1000, 3), (0, 4)] {
             let expect: Vec<_> = (from..1000)
-                .map(|n| (n, n as i64))
+                .map(|n| (n, i64::try_from(n).expect("below 1000")))
                 .filter(|(_, i)| (i % 3) as u32 & bits != 0)
                 .map(|(n, i)| (first + n, i * 10, i * 10 + (i % 5) * 15, (i % 3) as u32))
                 .collect();
