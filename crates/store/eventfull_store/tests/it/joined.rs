@@ -104,6 +104,35 @@ fn names_and_order_stay_over_a_close_and_a_reopen(b) {
 }
 
 on_both! {
+/// A late item at the left edge of a view keeps its place where items of the run before it end before the view: no segment
+/// gives those, and they count all the same.
+fn a_late_item_keeps_its_place_past_items_a_view_leaves_out(b) {
+    let root = common::At::new(b);
+    let store = root.store(StoreOptions::deterministic());
+    let mut w = begin_as(&store, options(4, 0), EventsDef { ends: Ends::Spans, flags: true });
+    // the first reaches into the view, the two after it do not
+    for (start, end) in [(0, 1000), (0, 0), (100, 110), (5000, 5010)] {
+        w.push(1, Tick(start), Tick(end), 1, b"own").expect("push");
+    }
+    for (start, end) in [(0, 900), (150, 900), (520, 530)] {
+        w.push(1, Tick(start), Tick(end), 1, b"late").expect("push");
+    }
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("closed");
+    let joined = store.read_joined(run).expect("the run");
+    let reads = joined.events(track_id()).expect("reads");
+    for (view, want) in [(span(500, 600), &[(0, 0), (2, 0), (4, 150), (5, 520)][..]), (span(510, 510), &[(0, 0), (2, 0), (4, 150)])] {
+        let segments = reads.segments(view, 1).expect("segments").map(|s| s.expect("a segment"));
+        let given: Vec<(u64, i64)> = segments.map(|s| (s.ordinals().start, s.start())).collect();
+        assert_eq!(given, want, "{view:?}");
+        for (place, start) in given {
+            assert_eq!(reads.start(place).expect("a start"), Some(start), "place {place}");
+        }
+    }
+}
+}
+
+on_both! {
 fn a_call_reads_the_chunks_in_view_first_and_counts_the_rest(b) {
     let root = common::At::new(b);
     let store = root.store(StoreOptions::deterministic());
