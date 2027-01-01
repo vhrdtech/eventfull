@@ -122,6 +122,15 @@ impl<R: Runs, P: Programs> Job<R, P> {
     /// Outside a tokio runtime with its time on.
     pub async fn run(self) -> Result<Ended, HostError> {
         let Self { place, request, runs, policy, openers, timer, desk } = self;
+        // one for all its starts, which says at the end that no other comes
+        let (own, runs) = match runs.for_job().and_then(|runs| Ok((runs.after(&[])?, runs))) {
+            Ok(both) => both,
+            Err(error) => {
+                let error = HostError::from(error);
+                desk.tell(|view| view.state = State::Over(why(&error)));
+                return Err(error);
+            }
+        };
         let ended = match place {
             Place::Linked(module) => linked::run(&module, &request, runs, &openers, timer, &desk).await,
             Place::Program(programs) => {
@@ -130,10 +139,14 @@ impl<R: Runs, P: Programs> Job<R, P> {
                     .await
             }
         };
-        let how = match &ended {
+        let how_of = |ended: &Result<Ended, HostError>| match ended {
             Ok(ended) => ended.how.clone(),
             Err(error) => why(error),
         };
+        let over = own.over(&how_of(&ended));
+        // the first error is the one to tell
+        let ended = ended.and_then(|ended| over.map(|()| ended).map_err(HostError::from));
+        let how = how_of(&ended);
         desk.tell(|view| view.state = State::Over(how));
         ended
     }

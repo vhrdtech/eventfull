@@ -234,7 +234,7 @@ fn what_is_kept_stays_under_its_limit() {
             full,
             ..window(None, Some(2 * MIB))
         };
-        let (store, mut w, mut held) = recording(rule);
+        let (store, mut w, mut held) = recording(rule.clone());
         let run = w.id();
         let bytes = || store.memory_held().expect("a memory store").expect("held").bytes;
         let empty = bytes();

@@ -18,6 +18,7 @@ use ww_tape::{ItemNum, SeriesGrid, TrackKindOwned, TrackNum};
 
 use crate::banks::Bank;
 use crate::define::{Definer, Whose};
+use crate::notes::Notes;
 use crate::numbering::CopiedRun;
 use crate::source::{SourceError, StoreTrack};
 
@@ -81,6 +82,8 @@ pub(crate) struct Steps {
     turn: usize,
     ready: VecDeque<Step>,
     delay_max: Duration,
+    /// Where the tick of each mark is noted with the number of the item that comes next
+    notes: Option<Notes>,
     /// An error ended it: what it was about is not given again
     failed: bool,
 }
@@ -116,6 +119,8 @@ struct Track {
     ended: bool,
     /// The item after the last one given, in the numbers of the run
     next: u64,
+    /// The same in the numbers of the feed
+    next_in_feed: ItemNum,
     /// None while no item of it lies open
     waits: Option<Wait>,
     /// Its open items have waited long enough: they are taken until it has given some
@@ -146,7 +151,7 @@ impl Steps {
         tracks: &[StoreTrack],
         pressure: Pressure,
         go_on: &[Next],
-        delay_max: Duration,
+        (delay_max, notes): (Duration, Option<Notes>),
     ) -> Result<Self, SourceError> {
         definer.begin_again();
         let mut ready = VecDeque::new();
@@ -199,6 +204,7 @@ impl Steps {
                         late: 0,
                         ended: false,
                         next: 0,
+                        next_in_feed: ItemNum::ZERO,
                         waits: None,
                         owes: false,
                     },
@@ -219,7 +225,7 @@ impl Steps {
             });
         }
         for run in &mut runs {
-            run.say_all(&mut ready);
+            run.say_all(&mut ready, notes.as_ref());
         }
         Ok(Self {
             store: Arc::clone(store),
@@ -229,6 +235,7 @@ impl Steps {
             turn: 0,
             ready,
             delay_max,
+            notes,
             failed: false,
         })
     }
@@ -278,7 +285,7 @@ impl Steps {
                 return Poll::Ready(Ok(Some(step)));
             }
             for run in &mut self.runs {
-                run.end_waits(now, self.delay_max, &mut self.ready);
+                run.end_waits(now, self.delay_max, (&mut self.ready, self.notes.as_ref()));
             }
             if !self.ready.is_empty() {
                 continue;
@@ -408,16 +415,19 @@ impl Steps {
                     cause,
                 }],
             };
+            track.next_in_feed = after_gaps(&gaps).unwrap_or(track.next_in_feed);
             self.ready.extend(gaps.into_iter().map(Step::Gap));
         } else {
             let (gaps, first_item) = match copied {
                 Some(copied) => copied.place(&self.store, named, &items.items)?,
                 None => (vec![], ItemNum::new(items.items.start)),
             };
+            let count = items.items.end.saturating_sub(items.items.start);
+            track.next_in_feed = first_item.checked_add(count).ok_or(SourceError::Cut(CutError::ItemsOverflow(track.form.number)))?;
             self.ready.extend(gaps.into_iter().map(Step::Gap));
             if matches!(items.what, CursorHeld::End) {
                 // a mark or a count after the end would be refused
-                track.say(&run.cursor, id, &mut self.ready);
+                track.say(&run.cursor, id, (&mut self.ready, self.notes.as_ref()));
                 track.ended = true;
                 let how = how(run.cursor.end());
                 self.ready.push_back(Step::End(EndOwned { track: track.form.number, items: first_item, how }));
@@ -426,9 +436,14 @@ impl Steps {
             self.ready.push_back(held(&track.form, items, first_item)?);
         }
         // the others are said once they have waited: with many tracks each block would bring a mark of all
-        track.say(&run.cursor, id, &mut self.ready);
+        track.say(&run.cursor, id, (&mut self.ready, self.notes.as_ref()));
         Ok(())
     }
+}
+
+/// The item after the last of `gaps`, which are in order; None without one.
+fn after_gaps(gaps: &[Gap]) -> Option<ItemNum> {
+    gaps.last().and_then(|gap| gap.first_item.checked_add(gap.items))
 }
 
 /// A cursor over `tracks` of `run` from where each goes on: at its position in `go_on`, else at its first item. Notes that
@@ -447,6 +462,7 @@ fn open(
         let asked = go_on.get(&track.number).copied().unwrap_or(of.start);
         // one before the start is refused below, where the cursor says up to where it could be
         let from_item = asked.max(of.start);
+        of.next_in_feed = from_item;
         of.next = match copied.as_deref_mut().filter(|c| c.has(track.id)) {
             Some(copied) => {
                 let there = of.start..copied.known_end(track.id).unwrap_or(of.start);
@@ -545,10 +561,10 @@ impl Run {
     }
 
     /// Says what is new of each track.
-    fn say_all(&mut self, ready: &mut VecDeque<Step>) {
+    fn say_all(&mut self, ready: &mut VecDeque<Step>, notes: Option<&Notes>) {
         self.unsaid = None;
         for (id, track) in &mut self.tracks {
-            track.say(&self.cursor, *id, ready);
+            track.say(&self.cursor, *id, (&mut *ready, notes));
         }
     }
 
@@ -576,26 +592,29 @@ impl Run {
     }
 
     /// Ends each wait that began `delay_max` ago: its items are to be taken, what is unsaid is said.
-    fn end_waits(&mut self, now: Duration, delay_max: Duration, ready: &mut VecDeque<Step>) {
+    fn end_waits(&mut self, now: Duration, delay_max: Duration, (ready, notes): (&mut VecDeque<Step>, Option<&Notes>)) {
         let is_due = |since: Duration| since.saturating_add(delay_max) <= now;
         for track in self.tracks.values_mut().filter(|t| t.waits.is_some_and(|w| is_due(w.since))) {
             track.owes = true;
         }
         if self.unsaid.is_some_and(is_due) {
-            self.say_all(ready);
+            self.say_all(ready, notes);
         }
     }
 }
 
 impl Track {
     /// Says what is new of it: up to when it is complete, and how many items came too late.
-    fn say(&mut self, cursor: &RunCursor, id: TrackId, ready: &mut VecDeque<Step>) {
+    fn say(&mut self, cursor: &RunCursor, id: TrackId, (ready, notes): (&mut VecDeque<Step>, Option<&Notes>)) {
         if self.ended {
             return;
         }
         let number = self.form.number;
         if let Some(until) = new_mark(cursor, id, self) {
             self.mark = Some(until);
+            if let Some(notes) = notes {
+                notes.note(number, self.next_in_feed, until);
+            }
             ready.push_back(Step::Mark(Mark { track: number, until }));
         }
         if let Some(items) = new_late(cursor, id, self) {

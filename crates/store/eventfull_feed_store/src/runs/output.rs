@@ -5,13 +5,18 @@ use std::fmt;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
+use eventfull_core::ItemRef;
 use eventfull_feed::{EventItems, EventRef, FeedSample, LevelsBatch, WriteItems};
 use eventfull_feed_api::{Gap, HowOwned, Late};
-use eventfull_time::Tick;
+use eventfull_look::{FLAG_ERROR, FLAG_WARNING};
+use eventfull_store::StoreError;
+use eventfull_time::{Tick, TickSpan};
 use exact_units::Bytes;
 use ww_tape::{DescribeOwned, ItemNum, SeriesGrid, TrackNum};
 
 use crate::sink::{FeedEnd, SinkError, StoreSink};
+
+use super::judging::Judging;
 
 /// Says whether there is room for so many bytes more.
 pub(super) type MayWrite = dyn Fn(Bytes<u64>) -> bool + Send + Sync;
@@ -31,6 +36,8 @@ pub struct StoreOutput {
     room: Option<Arc<MayWrite>>,
     /// The write for which there was no room
     refused: Option<Bytes<u64>>,
+    /// The job as a judge of its inputs, which looks at what is written
+    judging: Option<Arc<Judging>>,
 }
 
 /// Why an output cannot go on.
@@ -43,12 +50,15 @@ pub enum OutputError {
         /// What the write would have taken.
         bytes: Bytes<u64>,
     },
+    /// The data around an item that the job marked as an error could not be kept.
+    Keep(StoreError),
 }
 
 impl fmt::Display for OutputError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Sink(_) => f.write_str("the run does not take what comes out"),
+            Self::Keep(_) => f.write_str("the data around an error cannot be kept"),
             Self::NoRoom { bytes } => write!(f, "there is no room for {} bytes more", bytes.get()),
         }
     }
@@ -58,6 +68,7 @@ impl Error for OutputError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Sink(e) => Some(e),
+            Self::Keep(e) => Some(e),
             Self::NoRoom { .. } => None,
         }
     }
@@ -76,7 +87,12 @@ fn bytes_of(count: usize, size: usize) -> u64 {
 
 impl StoreOutput {
     pub(super) fn new(sink: StoreSink, room: Option<Arc<MayWrite>>) -> Self {
-        Self { sink, room, refused: None }
+        Self { sink, room, refused: None, judging: None }
+    }
+
+    /// The same, looked at by `judging`.
+    pub(super) fn judged_by(self, judging: Option<Arc<Judging>>) -> Self {
+        Self { judging, ..self }
     }
 
     /// The sink into the run.
@@ -107,6 +123,30 @@ impl StoreOutput {
         }
         self.going()
     }
+
+    /// Gives the judge those of the items `items` just written to `track` that are marked, by start, end and flags. The first of
+    /// them is item `first` of the run.
+    fn look(&self, track: TrackNum, first: Option<u64>, items: impl Iterator<Item = (Tick, Tick, u32)>) -> Result<(), OutputError> {
+        let (Some(judging), Some(first), Some(id)) = (&self.judging, first, self.sink.stored_track(track)) else {
+            return Ok(());
+        };
+        let run = self.sink.writer().id();
+        for (ordinal, (start, end, flags)) in (first..).zip(items).filter(|(_, (_, _, flags))| is_marked(*flags)) {
+            let span = TickSpan::new(start, end.max(start)).unwrap_or(TickSpan::instant(start));
+            judging.item(ItemRef { run, track: id, ordinal }, span, flags).map_err(OutputError::Keep)?;
+        }
+        Ok(())
+    }
+
+    /// The number that the next item of `track` gets in the run, where a judge looks at it.
+    fn next_looked_at(&self, track: TrackNum) -> Option<u64> {
+        self.judging.as_ref().and_then(|_| self.sink.next_stored(track)).map(ItemNum::get)
+    }
+}
+
+/// Whether `flags` say that an item is an error or a warning.
+fn is_marked(flags: u32) -> bool {
+    flags & (FLAG_ERROR | FLAG_WARNING) != 0
 }
 
 impl WriteItems for StoreOutput {
@@ -121,7 +161,13 @@ impl WriteItems for StoreOutput {
             DescribeOwned::Bundle { hash, bytes } => bytes_of(hash.len().saturating_add(bytes.len()), 1),
             _ => 0,
         };
-        Ok(self.ask(bytes.saturating_add(RECORD_BYTES))?.define(definition)?)
+        self.ask(bytes.saturating_add(RECORD_BYTES))?.define(definition)?;
+        if let (Some(judging), DescribeOwned::Track(def)) = (&self.judging, definition)
+            && let (Some(id), Some(clock)) = (self.sink.stored_track(def.number), self.sink.clock_key(def.clock))
+        {
+            judging.defined((self.sink.writer().id(), id), clock);
+        }
+        Ok(())
     }
 
     fn restart(&mut self, track: TrackNum) -> Result<(), OutputError> {
@@ -134,7 +180,10 @@ impl WriteItems for StoreOutput {
 
     fn push(&mut self, track: TrackNum, item: EventRef<'_>) -> Result<(), OutputError> {
         let bytes = bytes_of(item.payload.len(), 1).saturating_add(bytes_of(item.relations.len(), size_of::<u64>()));
-        Ok(self.ask(bytes.saturating_add(ITEM_BYTES))?.push(track, item)?)
+        let marked = (item.start, item.end, item.flags);
+        let first = if is_marked(item.flags) { self.next_looked_at(track) } else { None };
+        self.ask(bytes.saturating_add(ITEM_BYTES))?.push(track, item)?;
+        self.look(track, first, std::iter::once(marked))
     }
 
     fn start_samples(&mut self, track: TrackNum, grid: SeriesGrid) -> Result<(), OutputError> {
@@ -156,15 +205,28 @@ impl WriteItems for StoreOutput {
     }
 
     fn mark(&mut self, track: TrackNum, until: Tick) -> Result<(), OutputError> {
-        Ok(self.going()?.mark(track, until)?)
+        self.going()?.mark(track, until)?;
+        if let (Some(judging), Some(id)) = (&self.judging, self.sink.stored_track(track)) {
+            judging.complete(id, until);
+        }
+        Ok(())
     }
 
     fn late(&mut self, late: Late) -> Result<(), OutputError> {
-        Ok(self.going()?.late(late)?)
+        let (track, items) = (late.track, late.items);
+        self.going()?.late(late)?;
+        if let (Some(judging), Some(id)) = (&self.judging, self.sink.stored_track(track)) {
+            judging.late((self.sink.writer().id(), id), items);
+        }
+        Ok(())
     }
 
     fn end(&mut self, track: TrackNum, how: &HowOwned) -> Result<(), OutputError> {
-        Ok(self.going()?.end(track, how)?)
+        self.going()?.end(track, how)?;
+        if let (Some(judging), Some(id)) = (&self.judging, self.sink.stored_track(track)) {
+            judging.ended(id);
+        }
+        Ok(())
     }
 
     /// Asks once for all of them.
@@ -172,6 +234,9 @@ impl WriteItems for StoreOutput {
         let relations: u64 = items.relations.iter().map(|r| bytes_of(r.len(), size_of::<u64>())).sum();
         let each = bytes_of(items.len(), 1).saturating_mul(ITEM_BYTES);
         let bytes = bytes_of(items.payload.len(), 1).saturating_add(relations).saturating_add(each);
-        Ok(self.ask(bytes)?.push_items(track, items)?)
+        let first = self.next_looked_at(track);
+        self.ask(bytes)?.push_items(track, items)?;
+        let spans = items.starts.iter().zip(&items.ends).zip(&items.flags);
+        self.look(track, first, spans.map(|((start, end), flags)| (Tick(*start), Tick(*end), *flags)))
     }
 }

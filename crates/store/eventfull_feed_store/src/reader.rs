@@ -12,6 +12,7 @@ use shrink_wrap::prelude::*;
 use ww_tape::{DescribeOwned, ItemNum, TrackNum};
 
 use crate::define::Definer;
+use crate::notes::Notes;
 use crate::source::{SourceError, StoreTrack};
 use crate::steps::{Step, Steps};
 
@@ -35,9 +36,15 @@ pub struct StoreReader {
 impl StoreReader {
     /// Reads `tracks` of `store`, each number once, from the first item each names.
     pub fn new(store: &Arc<Store>, tracks: &[StoreTrack], pressure: Pressure) -> Result<Self, SourceError> {
+        Self::noting(store, tracks, pressure, None)
+    }
+
+    /// The same, with the ticks of the items' numbers noted in `notes`.
+    pub(crate) fn noting(store: &Arc<Store>, tracks: &[StoreTrack], pressure: Pressure, notes: Option<Notes>) -> Result<Self, SourceError> {
         // nothing is gained by waiting: no block gets fuller
+        let waits = (Duration::ZERO, notes);
         Ok(Self {
-            steps: Some(Steps::begin(&mut Definer::default(), store, tracks, pressure, &[], Duration::ZERO)?),
+            steps: Some(Steps::begin(&mut Definer::default(), store, tracks, pressure, &[], waits)?),
             banks: BTreeMap::new(),
             waiting: None,
         })

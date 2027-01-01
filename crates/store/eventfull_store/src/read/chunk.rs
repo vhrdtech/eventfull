@@ -316,6 +316,29 @@ impl ParsedChunk {
         self.views().columns.as_ref().map(|c| c.times.as_ref().map_err(|e| *e))
     }
 
+    /// The items from number `from` on that have a flag of `bits`: number, start, end and flags of each. None where the times do
+    /// not read.
+    pub(crate) fn flagged(&self, from: u64, bits: u32) -> Option<Vec<(u64, i64, i64, u32)>> {
+        let first_item = self.head()?.first_item;
+        let times = self.times()?.ok()?;
+        let mut out = Vec::new();
+        let Some(all_flags) = times.flags() else { return Some(out) };
+        let (mut starts, mut ends, mut flags) = ([0i64; GROUP], [0i64; GROUP], [0u32; GROUP]);
+        for k in 0..times.len().div_ceil(GROUP) {
+            all_flags.decode_group(k, &mut flags);
+            if flags.iter().all(|f| f & bits == 0) {
+                continue;
+            }
+            let n = times.decode_group_ends(k, &mut ends);
+            times.starts().decode_group(k, &mut starts);
+            let numbers = first_item.saturating_add((k * GROUP) as u64)..;
+            let items = numbers.zip(starts.iter().zip(&ends).zip(&flags).take(n));
+            let items = items.filter(|(number, (_, flags))| *number >= from && *flags & bits != 0);
+            out.extend(items.map(|(number, ((start, end), flags))| (number, *start, *end, *flags)));
+        }
+        Some(out)
+    }
+
     /// The block sums when a read made them; makes none.
     pub(crate) fn block_sums_made(&self) -> Option<&BlockSums> {
         self.sums.get()
@@ -987,6 +1010,20 @@ mod tests {
         let mut buf = Vec::new();
         r.chunk_bytes(&c, &mut buf).expect("bytes");
         ParsedChunk::parse(Arc::from(buf), (false, Marks::On)).expect("a good chunk")
+    }
+
+    #[test]
+    fn flagged_items_are_those_with_a_bit_asked_for() {
+        let chunk = chunk();
+        let first = chunk.head().expect("a chunk").first_item;
+        for (from, bits) in [(0u64, 1u32), (0, 3), (130, 2), (999, 1), (1000, 3), (0, 4)] {
+            let expect: Vec<_> = (from..1000)
+                .map(|n| (n, n as i64))
+                .filter(|(_, i)| (i % 3) as u32 & bits != 0)
+                .map(|(n, i)| (first + n, i * 10, i * 10 + (i % 5) * 15, (i % 3) as u32))
+                .collect();
+            assert_eq!(chunk.flagged(first + from, bits), Some(expect), "{bits} from {from}");
+        }
     }
 
     /// The items from `from` on that overlap `range`, decoded one by one.

@@ -101,6 +101,22 @@ impl<R: Runs> Runs for Counting<R> {
         })
     }
 
+    fn for_job(&self) -> Result<Self, RunsError> {
+        Ok(Self {
+            runs: self.runs.for_job()?,
+            written: self.written.clone(),
+            made: self.made.clone(),
+        })
+    }
+
+    fn worked(&self, done: &[Position]) -> Result<(), RunsError> {
+        self.runs.worked(done)
+    }
+
+    fn over(&self, how: &HowOwned) -> Result<(), RunsError> {
+        self.runs.over(how)
+    }
+
     fn newest(&self) -> Result<Vec<(TrackNum, Tick)>, RunsError> {
         self.runs.newest()
     }
