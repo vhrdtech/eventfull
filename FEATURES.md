@@ -4255,7 +4255,7 @@ checked against the code on 3 Dec 2026.
 - 🚧 **TL-395 keep-rules-in-lanes**
   - What a keep rule (CORE-277) does to a track, in its lane. A track without a rule looks as before.
   - A hole says why the data went, each reason with its own pattern, word and card: past the window, not judged, no room to keep, and kept but let go for a newer stretch. The card gives the rule's limit and names the judges that were behind.
-  - Where: `eventfull_view/src/holes.rs`, `no_data/`, `keep.rs`; `eventfull_timeline/src/holes.rs`; `eventfull_store/src/kept.rs`.
+  - Where: `eventfull_view/src/holes.rs`, `no_data/`, `keep/`; `eventfull_timeline/src/holes.rs`; `eventfull_store/src/kept.rs`.
   - Tested: `eventfull_view/tests/it/holes.rs`, `eventfull_gpu/tests/it/holes.rs`.
 - ✅ **TL-203 event-icons**
   - An events track of no states draws as icons (TL-162) and as icons and data (TL-186): an icon at each item's start, a span's or an instant's, drawn by the renderer registered for its label or item type, else the state's swatch. A donation's coin sits at the donation.

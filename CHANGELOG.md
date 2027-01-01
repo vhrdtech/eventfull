@@ -15,6 +15,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `Store::hole_judges` names the judges that were behind when an item went unseen (TL-395).
+- `Store::keep_rule`, `kept_spans`, `kept_stretch` and `rule_gone_to` read a track's keep rule without a copy of its state (TL-395).
+- `Store::keep_by_hand` keeps stretches of several tracks as one; `Store::hold_kept` lets a stretch go, undoable (TL-395).
+- `eventfull_view::keep` has the texts of a keep rule's sign, settings and kept stretches for an app's own dialog (TL-395).
 - `Timeline::items_under_pointer` names the items under the pointer and says when a read is out (TL-364).
 - `GpuLanes::set_track_model` names a model for one track, so tracks of one label can differ (TL-390).
 - **Breaking:** `ModelAsk` has a `track` field; a host that builds one states it (TL-390).

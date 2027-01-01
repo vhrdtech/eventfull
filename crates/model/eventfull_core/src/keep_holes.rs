@@ -107,7 +107,7 @@ impl Holes {
 
     /// Whether every tick of `span` lies in a hole. A hole that is an instant covers nothing: an item still there starts at
     /// its tick too.
-    pub(crate) fn covers(&self, span: TickSpan) -> bool {
+    pub fn covers(&self, span: TickSpan) -> bool {
         if span.is_instant() {
             return self.over(span).any(|h| !h.gone.span.is_instant());
         }

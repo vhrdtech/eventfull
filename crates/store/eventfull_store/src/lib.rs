@@ -132,6 +132,7 @@ pub use item_name::{ItemName, ProvisionalItem, Resolved};
 pub use judge::{Judge, JudgeNotice, JudgeNoticeWhat, KeepAsk, KeepNow, Kept};
 pub use keep_around::{AroundFlags, AroundItem, AroundItems, AroundJudge, AroundNow, JOINED_MAX};
 pub use keep_hole::{KeepHole, KeepHoleWhy};
+pub use kept::KeptSpanOf;
 pub use lineage::{JoinBatch, JoinCursor, RunProgress, Stale, StaleInput};
 pub use live::{
     CHUNK_TIMES_BYTES_DEFAULT, ChunkCache, ChunkList, ChunkLoc, Count, Dropped, FolderPieces, ItemCounts, LiveRun, LiveTrack, MemoryHome,
