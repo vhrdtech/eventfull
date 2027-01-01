@@ -611,7 +611,12 @@ impl Timeline {
         if let Some(span) = p.span().and_then(|s| self.on_view(p, s, view)) {
             view.reveal(span).ok();
         }
-        let Some(slot) = self.slot_of(p.track, a).filter(|s| !s.pinned) else {
+        self.bring_lane(p.track, a);
+    }
+
+    /// Scrolls the lanes to that of `track` where it is not wholly in view.
+    pub(super) fn bring_lane(&mut self, track: LaneTrack, a: &Arrangement) {
+        let Some(slot) = self.slot_of(track, a).filter(|s| !s.pinned) else {
             return;
         };
         // a lane wholly in view stays where it is

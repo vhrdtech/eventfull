@@ -37,6 +37,8 @@ use crate::theme::Theme;
 
 /// Between the stripes of the unsaved hatch, along the rail.
 const HATCH_STEP_PX: f32 = 5.0;
+/// Between the sign of a keep rule and what follows it.
+const KEEP_GAP_PX: f32 = 4.0;
 /// Less room than this leaves the name out.
 pub(crate) const NAME_FROM_PX: f32 = 14.0;
 
@@ -119,6 +121,8 @@ pub struct LaneHead<'a> {
     pub legend: Option<(&'a str, &'a str, ColourMap)>,
     /// What a head too low for a scale says in the scale's column, and its ink (TL-313).
     pub value: Option<(&'a str, Color32)>,
+    /// The sign of the lane's keep rule (TL-395); none without a rule.
+    pub keep: Option<KeepMark>,
 }
 
 impl<'a> LaneHead<'a> {
@@ -142,8 +146,18 @@ impl<'a> LaneHead<'a> {
             facts: "",
             legend: None,
             value: None,
+            keep: None,
         }
     }
+}
+
+/// How the sign of a lane's keep rule is drawn (TL-395).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeepMark {
+    /// All is well.
+    Quiet,
+    /// Something needs a look: in the warning colour.
+    Warning,
 }
 
 /// Where a host's widgets start on a head: the parts before them on their line end there.
@@ -168,6 +182,8 @@ pub struct PaintedHead {
     pub chips: Vec<(usize, Rect)>,
     /// The badge and the text it shows; empty for its icon alone.
     pub badge: Option<(Rect, String)>,
+    /// The sign of the keep rule; none without a rule, and where it would leave the name no room.
+    pub keep: Option<Rect>,
     /// The value in the scale's column.
     pub value: Option<Cut>,
     /// Where the state's words and the facts went; none where the facts have no room.
@@ -212,6 +228,10 @@ pub fn paint(painter: &Painter, theme: &Theme, head: &LaneHead<'_>, (rect, o): (
         next = next.min(at.x);
         (badge::paint(painter, theme, b, (at, badge::ICON_ALONE_PX), ""), String::new())
     });
+    let keep = head.keep.and_then(|mark| paint_keep(painter, theme, (&grid, head.step), (mark, next)));
+    if let Some(r) = keep {
+        next = r.left();
+    }
     let font = head.font.cloned().unwrap_or_else(|| theme.label_font());
     let room = grid.name_room(next);
     let (text, cut) = if room < NAME_FROM_PX {
@@ -233,6 +253,7 @@ pub fn paint(painter: &Painter, theme: &Theme, head: &LaneHead<'_>, (rect, o): (
         cut,
         chips: Vec::new(),
         badge,
+        keep,
         value: None,
         facts: None,
         cuts: Vec::new(),
@@ -240,6 +261,27 @@ pub fn paint(painter: &Painter, theme: &Theme, head: &LaneHead<'_>, (rect, o): (
     out.value = head.value.and_then(|v| scale::paint_value(painter, &grid, o, theme, v));
     lines::paint(painter, theme, head, &mut out);
     out
+}
+
+/// Paints the sign of a keep rule on the first line of `grid`, before `next`, what follows it there. Where it went; none in a
+/// strip's head, and where it would leave the name no room.
+fn paint_keep(painter: &Painter, theme: &Theme, (grid, step): (&HeadGrid, HeadStep), (mark, next): (KeepMark, f32)) -> Option<Rect> {
+    if grid.column || matches!(step.known(), HeadStep::Names | HeadStep::Icons) {
+        return None;
+    }
+    // before the gear's place also while the gear does not show, so it stays where it is
+    let right = grid.buttons().map_or(next, |(gear, _)| next.min(gear.left()));
+    let at = pos2(right - KEEP_GAP_PX - ICON_PX, grid.icon.top());
+    if grid.name_room(at.x) < NAME_FROM_PX {
+        return None;
+    }
+    let r = Rect::from_min_size(at, vec2(ICON_PX, ICON_PX));
+    let ink = match mark {
+        KeepMark::Quiet => theme.colors.ink3,
+        KeepMark::Warning => theme.colors.warn,
+    };
+    HeadIcon::Keep.paint(painter, r, ink);
+    Some(r)
 }
 
 /// Paints `text` down a column from `at`, the middle of its start. Where it went.

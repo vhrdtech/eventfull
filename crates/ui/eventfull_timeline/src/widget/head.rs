@@ -158,6 +158,7 @@ impl Content<'_, '_> {
             extras: extras.map(|(r, _)| r),
             facts: None,
             no_icon: false,
+            keep: None,
             scale: None,
             own: Vec::new(),
             cuts: Vec::new(),
@@ -275,6 +276,7 @@ impl Content<'_, '_> {
             facts: facts_said,
             legend: levels.as_ref().map(|((lo, hi), map)| (lo.as_str(), hi.as_str(), *map)),
             value: Some((&value.0, value.1)),
+            keep: self.keeps.mark(t),
             ..LaneHead::new(arrow.unwrap_or(kind), leaf(facts))
         };
         let mut painted = head::paint(painter, self.theme, &head, (rect, o));
@@ -323,6 +325,7 @@ impl Content<'_, '_> {
             extras: extras.map(|(r, _)| r),
             facts: painted.facts,
             no_icon,
+            keep: painted.keep,
             scale: (scaled && !painted.grid.column).then_some(painted.grid.scale),
             own,
             cuts,

@@ -40,6 +40,7 @@ pub mod frames;
 pub mod grid;
 pub mod hosts;
 mod imported;
+pub mod keep;
 pub mod kinds;
 pub mod live_sound;
 pub mod logic;

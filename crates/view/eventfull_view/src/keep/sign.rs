@@ -68,7 +68,8 @@ fn warning(rule: &KeepRule, now: &KeepNow, is_full: bool) -> Option<String> {
         let many = counted(now.around.too_many, "stretch was", "stretches were");
         return Some(format!("{many} not kept: the run has as many as it may."));
     }
-    is_full.then(|| match rule.full {
+    // a rule that keeps nothing past its window has no limit to reach
+    (is_full && rule.kept_max.get() > 0).then(|| match rule.full {
         OnKeptFull::KeepNewest => "Kept data reached its limit: the oldest stretches go for new ones.".to_owned(),
         _ => "Kept data reached its limit: new stretches are not kept.".to_owned(),
     })

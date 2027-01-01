@@ -40,6 +40,7 @@ mod info;
 mod inspector;
 mod inspector_contents;
 mod jump;
+mod keep;
 mod lane_fold;
 mod lane_glyph;
 mod lane_menu;

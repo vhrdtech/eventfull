@@ -4,6 +4,7 @@
 
 mod card;
 mod heads;
+mod keep;
 mod ruler;
 
 use egui::{Align2, Id, Order, Pos2, Rect, Ui, Vec2, pos2};
@@ -180,9 +181,11 @@ impl Timeline {
 
     /// The card over the thing under the pointer in the frame `drawn`; none while a lane's own card is up.
     pub(super) fn thing_card(&mut self, ui: &Ui, theme: &Theme, drawn: Drawn<'_>) {
-        let under = window::hover_pos(ui)
-            .filter(|_| self.popup.rect().is_none())
-            .and_then(|p| self.head_thing(ui, theme, (p, drawn)).or_else(|| self.time_thing(ui, theme, (p, drawn))));
+        let under = window::hover_pos(ui).filter(|_| self.popup.rect().is_none()).and_then(|p| {
+            self.head_thing(ui, theme, (p, drawn))
+                .or_else(|| self.keep_thing(theme, drawn))
+                .or_else(|| self.time_thing(ui, theme, (p, drawn)))
+        });
         let area = self.id.key("thing-card");
         let Self { things, views, comments, .. } = self;
         let tip = |id: &str, ui: &mut Ui| views.head_tip(comments.as_ref(), id, ui, theme);

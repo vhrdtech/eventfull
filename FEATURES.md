@@ -2202,7 +2202,7 @@ checked against the code on 3 Dec 2026.
   - Open: marks are not saved, so a judge begins anew after the app starts again.
   - Open: the overview is not kept, and a project file applies no rule. So no kept stretch is written to disk by itself.
   - Open: no rule for state tracks, keyed tracks and grids.
-  - Open: no control of the timeline sets a rule.
+  - In a lane: TL-395. Open: no control of the timeline sets a rule.
   - Whether a kept stretch holds data to drop is a search over all of the run's, up to 4096. The writer asks once a batch.
   - At 4096 kept stretches a new one takes the place of the oldest that holds nothing. The writer names it, as only it knows whether a
     late item is left there (`KeptStretch::instead_of`). With none the new one is refused, and `NotKept` counts it.
@@ -4252,11 +4252,18 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_signal_view/tests/it/`, `eventfull_timeline/tests/ui/signals.rs`, `eventfull_gpu/tests/it/logic.rs` (every level at three zooms, both themes). Cost: `eventfull_benchmarks widget` with `CASE=signals`: 256 lanes over 10 million changes pan at 4 to 8 ms a frame; the pan adds 19 allocations to a still frame's, as it does over one series lane.
   - Limits: an app's lane on a clock without a map to the view's stands in the main group and says why it does not open. A signal given by `with_signal` is not in the strip of a folded scope.
   - 📋 The runs of one bank joined into one lane. A signal's page in the inspector, its menu entries.
-- 🚧 **TL-395 keep-rules-in-lanes**
+- ✅ **TL-395 keep-rules-in-lanes**
   - What a keep rule (CORE-277) does to a track, in its lane. A track without a rule looks as before.
   - A hole says why the data went, each reason with its own pattern, word and card: past the window, not judged, no room to keep, and kept but let go for a newer stretch. The card gives the rule's limit and names the judges that were behind.
-  - Where: `eventfull_view/src/holes.rs`, `no_data/`, `keep/`; `eventfull_timeline/src/holes.rs`; `eventfull_store/src/kept.rs`.
-  - Tested: `eventfull_view/tests/it/holes.rs`, `eventfull_gpu/tests/it/holes.rs`.
+  - While the track is recorded a fine line stands where its window ends. Its card says that older data goes next.
+  - A thin bar lies over each kept stretch, at the lane's near edge. Its card says who asked, for which item and why. A click goes to the item, or to the stretch where it is for none. A right click opens a menu: go to the item, let the stretch go.
+  - The lane's head has a sign while a rule is in force, in the warning colour where something needs a look: a judge past half of its wait, data gone unseen, the recording stopped, kept data at its limit, stretches refused. Its card has the settings and the numbers of `Store::keep_now`, its menu keeps what just happened.
+  - Keep by hand: `keep.selection` and the selection's menu keep the selected stretch, `keep.just_happened` (Shift+K) what every window holds now. Hosts call `Timeline::keep_selection`, `keep_what_happened` and `let_kept_go`. Each is an entry an undo takes back; a stretch let go stays one more window, so an undo in that time loses nothing.
+  - Of several runs, or more than 256 tracks of one, each has an entry of its own, so as many undos.
+  - Bars that lie closer than a point are drawn as one: the shapes are bounded by the lane's length, not by the stretches. A lane's rule and stretches are read four times a second at most.
+  - Limits: a lane with other tracks laid over it shows what its own track keeps; a lane that shows another run for a while shows none. The sign has no room on a narrow head, whose card says it instead.
+  - Where: `eventfull_view/src/holes.rs`, `no_data/`, `keep/`; `eventfull_timeline/src/holes.rs`, `widget/keep.rs`, `widget/thing/keep.rs`, `head/mod.rs`; `eventfull_store/src/kept.rs`.
+  - Tested: `eventfull_view/tests/it/holes.rs`, the unit tests of `keep/`; `eventfull_gpu/tests/it/holes.rs`; `eventfull_timeline/tests/ui/keep.rs`; `eventfull_store/tests/it/kept.rs`.
 - ✅ **TL-203 event-icons**
   - An events track of no states draws as icons (TL-162) and as icons and data (TL-186): an icon at each item's start, a span's or an instant's, drawn by the renderer registered for its label or item type, else the state's swatch. A donation's coin sits at the donation.
   - Icons never overlap: an item starting within an icon's side and gap after the icon before it takes none of its own; that icon counts it (`Icon::folded`) and shows a faint second frame behind it. The lane reads one item per icon, at most `ICONS_MAX`, however many the window holds.

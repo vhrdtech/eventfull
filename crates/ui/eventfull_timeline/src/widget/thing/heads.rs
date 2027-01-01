@@ -102,6 +102,11 @@ impl Timeline {
             };
             return Some(("chip", card));
         }
+        if row.and_then(|r| r.keep.as_ref()).is_some_and(at)
+            && let Some(card) = self.sign_card(theme, t)
+        {
+            return Some(("keep", card));
+        }
         if let Some(row) = row {
             let host = self.head_facts.get(&t).filter(|f| !f.is_empty());
             if (row.no_icon || host.is_some()) && row.facts.as_ref().is_some_and(at) {
@@ -131,6 +136,8 @@ impl Timeline {
             (None, None) => self.shown.words.get(&t).map(|w| w.kind.as_str()),
         };
         let kind = kind.or_else(|| facts.is_none().then_some(NO_DATA));
+        // a head too narrow for the sign of its keep rule says it here
+        let unsigned = self.keeps.sign(t).filter(|_| row.is_none_or(|r| r.keep.is_none()));
         let ink = self.colours.get(&t).map_or(theme.colors.ink3, |h| theme.colors.lane(h.colour));
         ThingCard {
             lead: row.map_or(Lead::None, |r| Lead::Icon(r.kind, ink)),
@@ -139,6 +146,8 @@ impl Timeline {
                 kind.map(str::to_owned),
                 facts.and_then(origin_line),
                 note.as_ref().map(|n| LaneNote::summary(n).to_owned()),
+                unsigned.map(|sign| format!("keep rule: {}", sign.text)),
+                unsigned.and_then(|sign| sign.warning.clone()),
             ]
             .into_iter()
             .flatten()

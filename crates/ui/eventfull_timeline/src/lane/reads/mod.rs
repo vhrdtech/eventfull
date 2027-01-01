@@ -1302,6 +1302,21 @@ impl<'r> Readers<'r> {
         stretches.into_iter().flatten().map(|s| s.run).chain(alone)
     }
 
+    /// Gives each run with a stretch of `facts`' track to `f`, with its place on the track's clock where it counts another: a run
+    /// once per stretch, but for stretches beside each other. The run of `facts` alone where no put shows the track.
+    pub(crate) fn each_run(&self, facts: &TrackFacts, f: &mut dyn FnMut(RunId, Option<&LayerPlace>)) {
+        let stretches = self.runs.stretches_of(facts.lane());
+        if stretches.is_empty() {
+            return f(facts.run, None);
+        }
+        let mut last = None;
+        for st in stretches {
+            if last.replace(st.run) != Some(st.run) {
+                f(st.run, st.place.as_ref());
+            }
+        }
+    }
+
     /// What each run of `facts`' track holds as its lane shows it, in the lane's order: items or samples, their first
     /// tick and their end, for an events track its chunks there (TL-143), for a series or a grid those of its run
     /// (CORE-214, TL-349); what the track and its whole run take in memory and on disk (TL-169). Reads nothing the lane

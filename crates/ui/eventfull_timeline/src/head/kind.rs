@@ -51,6 +51,8 @@ pub enum HeadIcon {
     Fold,
     /// Folded: a click opens.
     Unfold,
+    /// A keep rule is in force: a window, and a stretch kept beside it.
+    Keep,
 }
 
 impl HeadIcon {
@@ -91,6 +93,7 @@ impl HeadIcon {
             Self::Info => "info",
             Self::Fold => "fold",
             Self::Unfold => "open",
+            Self::Keep => "keep rule",
         }
     }
 
@@ -164,6 +167,11 @@ impl HeadIcon {
             }
             Self::Fold => pen.line(&[(4.0, 5.5), (7.0, 8.5), (10.0, 5.5)]),
             Self::Unfold => pen.line(&[(5.5, 4.0), (8.5, 7.0), (5.5, 10.0)]),
+            Self::Keep => {
+                pen.frame((6.5, 5.5), (12.5, 11.5));
+                pen.fill_box((1.5, 2.0), (5.0, 4.0));
+                pen.fill_box((7.5, 2.0), (10.5, 4.0));
+            }
         }
     }
 }

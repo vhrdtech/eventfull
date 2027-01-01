@@ -36,6 +36,7 @@ pub(crate) mod info_card;
 pub(crate) mod info_read;
 mod inspect;
 mod jump;
+pub(crate) mod keep;
 mod lane_card;
 mod lane_id;
 mod lane_menu;
@@ -118,6 +119,7 @@ pub use heads::{
 use hovered::HoverAsk;
 pub use hovered::PointedItems;
 pub use jump::JUMP_REACH_PX;
+pub use keep::keep_labels;
 use lane_card::LanePointed;
 pub use lane_id::LaneId;
 pub use lane_menu::{FOLD_LANE_LABEL, LaneActionControl, LaneActionGroup, LaneInput, LanePicture, PicturePart, PicturePoint};
@@ -238,6 +240,7 @@ pub struct TimelineResponse {
     /// reads [ViewState::transport] and plays, pauses or changes speed.
     pub transport_changed: bool,
     /// What an edit did this frame, with an editor set ([Timeline::set_editor]).
+    /// Without one too, what was kept by hand or let go (TL-395).
     pub edit: Option<EditEvent>,
     /// A drag or a double-click on a lane's lower edge changed its size in the layout this frame (TL-135): a host
     /// keeps it once [LaneResize::done].
@@ -319,6 +322,8 @@ pub struct Timeline {
     playhead_popup: hover::HoverPopup,
     dragging_playhead: bool,
     things: thing::ThingPopup,
+    /// What the lanes' keep rules do (TL-395).
+    keeps: keep::Keeps,
     /// The items another view marked, as the lanes number them.
     highlights: highlight::Highlights,
     /// The cards pinned (TL-352).
@@ -493,6 +498,7 @@ impl Timeline {
             playhead_popup: hover::HoverPopup::default(),
             dragging_playhead: false,
             things: thing::ThingPopup::default(),
+            keeps: keep::Keeps::default(),
             highlights: highlight::Highlights::default(),
             pinned: pinned::Pinned::default(),
             pick_min_px: f64::from(eventfull_view::events::PICK_MIN_PX_DEFAULT),
@@ -1271,6 +1277,7 @@ impl Timeline {
         self.unlock_lanes(layout);
         self.pinned_keys(ui, view);
         let mut edit = self.keys(ui, view);
+        edit = self.keep_keys(ui, view).or(edit);
         let cleared = self.clear_keys(ui, view, layout);
         follow_layout(view, layout);
         let dt = glide(ui.ctx(), view)?;
@@ -1377,6 +1384,7 @@ impl Timeline {
         self.calm_focus(ui.ctx(), pace, theme);
         self.find_strips(&a);
         self.lay_out_scopes(ui.ctx(), (&a, &axis));
+        self.lay_out_keeps(ui.ctx(), (&a, &axis));
         let folding = Arc::clone(view.folding());
         let transport_bar = self.transport.bar(view, frame.run);
         let fits = self.list_layout.data(frame.run);
@@ -1460,6 +1468,7 @@ impl Timeline {
             lane_folds: self.lane_folds.pass(layout),
             overviews: &self.overviews,
             banks: &self.banks,
+            keeps: &self.keeps,
             groups: &self.lanes.groups,
             info_open: self.info.open(),
             held: self.heads.held(),
@@ -1495,7 +1504,10 @@ impl Timeline {
         let shaped = self.shape_frame(view, (&w, &a, &axis));
         self.paint_shape(ui, theme, view, (rect.min, &a, &axis));
         edit = self.edit_frames(ui, (theme, o), view, (rect.min, &a, &axis)).or(edit);
-        let menu = self.selection_menu(ui, (&area, &w), view, (rect.min, &a, &axis), can_post)?;
+        let keep = w.hover.as_ref().and_then(|h| self.keep_under(&a, &axis, h));
+        let on_bar = matches!(keep, Some(keep::KeepUnder::Kept(..)));
+        let menu = self.selection_menu(ui, (&area, &w, on_bar), view, (rect.min, &a, &axis), can_post)?;
+        edit = menu.edit.clone().or(edit);
         w.selected |= cleared || shaped.selected || menu.selected;
         self.bar.publish(ui, (view, fits), self.shapes.tool, self.transport.bar(view, frame.run));
         self.chip_clicks(ui);
@@ -1565,7 +1577,7 @@ impl Timeline {
             writes_lock: self.editing.as_ref().is_some_and(|e| e.writer.is_some()),
             hidden: self.hidden.list(),
         };
-        let on_selection = |p| shape::over_selection((view, &tracks), (rect.min, &a, &axis), p);
+        let on_selection = |p| on_bar || shape::over_selection((view, &tracks), (rect.min, &a, &axis), p);
         let body = heads::body_click(ui, (w.hover.as_ref(), &a), on_selection);
         let picked = self.heads.frame(
             ui,
@@ -1578,6 +1590,7 @@ impl Timeline {
         let lane_action = picked.action;
         self.view_act(picked.view, view);
         edit = self.edit_picked(picked.lock, picked.convention).or(edit);
+        edit = self.keep_menus(ui, &area, view, (&a, keep)).or(edit);
         let mut organize = core::mem::take(&mut self.organize);
         if let Some(r) = &w.raised {
             organize.raised(ui, (rect.min, &a), &r.response, (&self.lanes, layout));
@@ -1648,9 +1661,12 @@ impl Timeline {
             }
             None => None,
         };
+        let went = w.clicked.as_ref().is_some_and(|hit| self.kept_click(view, (&a, &axis), hit));
+        w.selected |= went;
         let click = w
             .clicked
             .as_ref()
+            .filter(|_| !went)
             .and_then(|hit| self.lane_click(ui, (theme, view), (rect.min, &a, &axis), (hit, before)));
         let pointed = (click.is_some() || w.scrubbed) && view.cursor() != before;
         let snap = (&mut self.request.snap, self.shown.snapped);
@@ -1666,7 +1682,7 @@ impl Timeline {
         // a snap that waits for its answer left the cursor where it was: it moves when the answer comes
         let pointer = snapped == settings::Snapped::Moved || (snapped == settings::Snapped::Not && (click.is_some() || w.scrubbed));
         // Stop is a seek for a host's player
-        let by = (pointer || sought || played_by.stopped)
+        let by = (pointer || sought || went || played_by.stopped)
             .then_some(CursorBy::Pointer)
             .or(played.then_some(CursorBy::Playhead))
             .or((linked && view.cursor() != first).then_some(CursorBy::Linked));
@@ -1682,14 +1698,16 @@ impl Timeline {
             Some(Hit::Lane { slot, .. } | Hit::Head(slot)) => a.slots.get(*slot).and_then(Slot::track),
             _ => None,
         };
-        let over_view = w.hover.as_ref().and_then(|h| self.view_hit((rect.min, &a, &axis), (theme, view), h));
-        let values = w.hover.as_ref().and_then(|h| self.lane_pointed(&a, (view, &axis), h));
-        let over_blank = w.hover.as_ref().and_then(|h| self.no_data_hit(&a, (view, &axis), h));
-        let over_zero = w.hover.as_ref().and_then(|h| self.zero_hit(ui.painter(), theme, (&a, &axis), h));
+        // over a bar or the window's edge the card is about the keep rule (TL-395)
+        let over_lane = w.hover.as_ref().filter(|_| keep.is_none());
+        let over_view = over_lane.and_then(|h| self.view_hit((rect.min, &a, &axis), (theme, view), h));
+        let values = over_lane.and_then(|h| self.lane_pointed(&a, (view, &axis), h));
+        let over_blank = over_lane.and_then(|h| self.no_data_hit(&a, (view, &axis), h));
+        let over_zero = over_lane.and_then(|h| self.zero_hit(ui.painter(), theme, (&a, &axis), h));
         let over = (over_view.as_ref(), over_zero.as_ref(), over_blank.as_ref());
-        let lane = w.hover.as_ref().and_then(|h| lane_under(rect.min, &a, h));
+        let lane = over_lane.and_then(|h| lane_under(rect.min, &a, h));
         let marked = logweaver_marks::span!(Level::Debug, "timeline.paint.cards");
-        let turn = w.hover.as_ref().and_then(|h| self.turn_pointed(&a, view, h));
+        let turn = over_lane.and_then(|h| self.turn_pointed(&a, view, h));
         let models = provider.as_deref_mut().and_then(|p| p.models());
         let on = (&area, lane, a.scroll.offset);
         let on_card = self.hover_card(on, theme, view, (FloatSecs::of(axis.s_per_px()), over, (values, turn)), models);
@@ -2672,6 +2690,8 @@ struct Content<'a, 'p> {
     overviews: &'a overview::Overviews,
     /// The folded scopes of signals, and the lane groups with their clocks (TL-394).
     banks: &'a banks::Banks,
+    /// What the lanes' keep rules do (TL-395).
+    keeps: &'a keep::Keeps,
     groups: &'a [eventfull_view::lanes::LaneGroup],
     /// The tracks whose info windows are open: their buttons are drawn lit.
     info_open: &'a [LaneId],
@@ -2965,6 +2985,7 @@ impl LaneContent for Content<'_, '_> {
             crate::away::paint_coarse(&clipped, (data, o), self.theme, coarse);
         }
         status::paint_pending(painter, self.theme, (data, o), (axis, self.tiling.view), &status);
+        self.keeps.paint(painter, self.theme, host, (rect, o));
         if self.parts.len() > 1
             && let Some((part, lane)) = self.series_on(1)
         {
