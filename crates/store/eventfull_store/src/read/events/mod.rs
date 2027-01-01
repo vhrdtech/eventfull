@@ -1385,8 +1385,8 @@ impl<'a> EventReads<'a> {
     }
 
     /// The latest end of the items `ordinals` as pieces taken for `cut` show it, with no chunk judged: stretches in a
-    /// chunk `cut` may not read are left out, or with `bound` taken at their chunks' latest ends; None when no item
-    /// is known.
+    /// chunk `cut` may not read are left out, or with `bound` taken at their chunks' latest ends, open items at the latest
+    /// of all open ones; None when no item is known.
     pub(super) fn known_end(&self, ordinals: Range<u64>, cut: &MayRead<'_>, bound: bool) -> Result<Option<i64>, StoreError> {
         let mut end: Option<i64> = None;
         let mut fold = |e: i64| end = Some(end.map_or(e, |a| a.max(e)));
@@ -1395,6 +1395,9 @@ impl<'a> EventReads<'a> {
             match piece {
                 Piece::Node(summary) | Piece::Items(summary) => fold(summary.latest_end.max(summary.last_tick)),
                 Piece::Unknown(span) if bound => {
+                    if span.start.max(self.open_first) < span.end.min(self.open_end) {
+                        self.open.latest_end().into_iter().for_each(&mut fold);
+                    }
                     let ends = self.each_chunk_span(&span, None, |c, _| {
                         fold(c.entry.latest_end.max(c.entry.last_tick));
                         Ok(())

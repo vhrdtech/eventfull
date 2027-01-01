@@ -692,7 +692,7 @@ fn an_overview_of_a_reopened_run_gives_open_items_reaching_in() {
     let done = w.close(CloseAs::Closed).expect("close");
     let w = common::InProject::reopen(root.path(), done.id, options(8, 0)).expect("reopen");
     let mut h = w.events(w.track_number(track_id()).expect("the track")).expect("its handle");
-    h.push(Tick(10), Tick(40), 1, b"after").expect("push");
+    h.push(Tick(10), Tick(60), 1, b"after").expect("push");
     let given = |at: i64, window| {
         let snap = w.live().snapshot();
         let track = &snap.tracks[&track_id()];
@@ -709,5 +709,9 @@ fn an_overview_of_a_reopened_run_gives_open_items_reaching_in() {
     h.push(Tick(20), Tick(22), 1, b"inside").expect("push");
     for window in [1, 5, 1 << 20] {
         assert_eq!(given(20, window), [0, 1, 2], "window {window}");
+    }
+    // the chunk ends before the range, an open item reaches into it
+    for window in [0, 1, 5, 1 << 20] {
+        assert_eq!(given(50, window), [1], "window {window}");
     }
 }
