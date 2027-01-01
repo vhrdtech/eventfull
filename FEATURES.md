@@ -4192,6 +4192,7 @@ checked against the code on 3 Dec 2026.
   - An orientation's icon is a shaded 3D model, turned as the track says and looked at from where the axes are. A painter without a GPU still draws the three axes.
   - The built-in model tells its sides by shape and by colour: a long nose, a fin on top, an orange left side, a violet right one.
   - An app hands in its own with `GpuLanes::set_model(name, model)`, from triangles and edges in memory (`Model`, `Scene`, `Mesh`). The name is the track's label, with the orientation's own name after a dot where it has one. A name without a model shows the built-in one. A model with nothing to draw or a broken mesh is refused, and the name keeps what it showed.
+  - `GpuLanes::set_track_model(track, model)` names one track by its id, before the name: tracks of one label show different models.
   - Over an orientation's icons the hover card shows the thing 160 points large as it stands at the pointer, in the same frame. A series lane drawn as data shows it below its values. A series turns the shorter way between samples where the lane's readout interpolates; an item's turn holds until the next.
   - Numbers that say no turn draw as in the lane, with the reason in words below.
   - A track on another clock is read at its own tick there: through its map to the view's clock, or on the axis of its lane group. The card's time is on the view's clock, or on the group's own. In a hole of the map there is no model.

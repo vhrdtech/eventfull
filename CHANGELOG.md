@@ -14,6 +14,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `GpuLanes::set_track_model` names a model for one track, so tracks of one label can differ (TL-390).
+- **Breaking:** `ModelAsk` has a `track` field; a host that builds one states it (TL-390).
 - A feed carries banks of digital signals, live and after a restart, with every signal's level at the start (FEED-11).
 - `Attached::wanted` lets a module ask for some signals of a bank only (FEED-11).
 - A pipeline takes banks of digital signals with `takes_signals`, each signal as `SignalRead`, and gives banks with `gives_signals` (FEED-11).

@@ -6,6 +6,7 @@
 
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, TextFormat, pos2, vec2};
+use eventfull_core::TrackId;
 use eventfull_orientation::{Fault, Pose, Turn};
 use eventfull_view::Orientation;
 use eventfull_view::colour::{Axis, LaneColour};
@@ -48,8 +49,8 @@ fn stroke(s: IconStroke) -> Stroke {
 /// An [IconPainter] over egui's painter: what a renderer draws goes to the painter, clipped as it is.
 pub struct EguiIcons<'a> {
     painter: &'a Painter,
-    /// What draws a turned model; without it the axes are drawn.
-    models: Option<&'a mut dyn ModelProvider>,
+    /// What draws a turned model, and the track it is of; without it the axes are drawn.
+    models: Option<(TrackId, &'a mut dyn ModelProvider)>,
 }
 
 impl<'a> EguiIcons<'a> {
@@ -104,8 +105,9 @@ impl IconPainter for EguiIcons<'_> {
     }
 
     fn model(&mut self, name: &str, turn: Turn, r: IconRect, style: &IconStyle) {
-        let ask = ModelAsk { name, turn, rect: Rect::from_min_max(pos(r.min), pos(r.max)) };
-        match self.models.as_deref_mut().and_then(|m| m.model(&ask)) {
+        let rect = Rect::from_min_max(pos(r.min), pos(r.max));
+        let shape = self.models.as_mut().and_then(|(track, m)| m.model(&ModelAsk { track: *track, name, turn, rect }));
+        match shape {
             Some(shape) => {
                 self.painter.add(shape);
             }
@@ -156,7 +158,7 @@ pub(crate) fn paint_with(
     (body, o): (Rect, Orientation),
     theme: &Theme,
     (lane, layer): (&IconLane, Layer),
-    mut models: Option<&mut dyn ModelProvider>,
+    mut models: Option<(TrackId, &mut dyn ModelProvider)>,
 ) {
     let Some(renderer) = lane.renderer.as_deref() else { return };
     let painter = painter.with_clip_rect(painter.clip_rect().intersect(body));
@@ -205,7 +207,7 @@ pub(crate) fn paint_with(
             ..base
         };
         let place = IconRect { min: [rect.min.x, rect.min.y], max: [rect.max.x, rect.max.y] };
-        let models = models.as_deref_mut().map(|m| m as &mut dyn ModelProvider);
+        let models = models.as_mut().map(|(track, m)| (*track, &mut **m as &mut dyn ModelProvider));
         renderer.paint(&lane.track, &value, (place, &style), &mut EguiIcons { painter: &painter, models });
     }
 }
@@ -218,13 +220,13 @@ pub(crate) fn paint_turned(
     painter: &Painter,
     theme: &Theme,
     rect: Rect,
-    of: (&str, Result<Pose, Fault>),
+    (track, name, pose): (TrackId, &str, Result<Pose, Fault>),
     models: Option<&mut dyn ModelProvider>,
 ) {
-    let models = models.map(|m| m as &mut dyn ModelProvider);
+    let models = models.map(|m| (track, m as &mut dyn ModelProvider));
     let style = IconStyle { line_px: LARGE_LINE_PX, ..style(theme, Layer::default()) };
     let place = IconRect { min: [rect.min.x, rect.min.y], max: [rect.max.x, rect.max.y] };
-    paint_pose(of, (place, &style), &mut EguiIcons { painter, models });
+    paint_pose((name, pose), (place, &style), &mut EguiIcons { painter, models });
 }
 
 /// The room after `icon`, a square, `room_px` long along the axis of `o` and as thick across; none without room.

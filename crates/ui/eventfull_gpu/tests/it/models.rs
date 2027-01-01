@@ -2,7 +2,7 @@
 //! model or the built-in one, many lanes go in one pass, a frame at rest draws and uploads nothing, the kept pictures stay
 //! under their bound, and new lanes on a new graphics device show the same models.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use egui::{Color32, Pos2, Rect, pos2, vec2};
@@ -44,6 +44,8 @@ type Asked = Vec<(String, Turn, Rect)>;
 struct Shown {
     lanes: Rc<RefCell<Option<GpuLanes>>>,
     asked: Rc<RefCell<Asked>>,
+    /// The track the models are asked for.
+    track: Rc<Cell<TrackId>>,
     harness: Harness<'static>,
     render_state: RenderState,
 }
@@ -52,19 +54,21 @@ impl Shown {
     fn new() -> Self {
         let (builder, render_state) = gpu_harness::<()>();
         let (lanes, asked): (Rc<RefCell<Option<GpuLanes>>>, Rc<RefCell<Asked>>) = (Rc::default(), Rc::default());
+        let track = Rc::new(Cell::new(TrackId(1)));
         let (own, ask, state) = (Rc::clone(&lanes), Rc::clone(&asked), render_state.clone());
+        let of = Rc::clone(&track);
         let mut harness = builder.with_size(vec2(SIDE + 16.0, SIDE + 16.0)).build_ui(move |ui| {
             let mut own = own.borrow_mut();
             let lanes = own.get_or_insert_with(|| GpuLanes::new(ui.ctx(), Some(&state)).expect("a wgpu render state"));
             let models = lanes.models().expect("models");
             for (name, turn, rect) in ask.borrow().iter() {
-                let shape = models.model(&ModelAsk { name, turn: *turn, rect: *rect });
+                let shape = models.model(&ModelAsk { track: of.get(), name, turn: *turn, rect: *rect });
                 ui.painter().extend(shape);
             }
             models.draw();
         });
         harness.step();
-        Self { lanes, asked, harness, render_state }
+        Self { lanes, asked, track, harness, render_state }
     }
 
     fn set(&self, name: &str, model: Option<Model>) -> Result<(), ModelRefused> {
@@ -76,6 +80,16 @@ impl Shown {
         *self.asked.borrow_mut() = vec![(name.to_owned(), turn, SQUARE)];
         self.harness.step();
         self.harness.render().expect("a picture")
+    }
+
+    fn set_track(&self, track: TrackId, model: Option<Model>) -> Result<(), ModelRefused> {
+        self.lanes.borrow_mut().as_mut().expect("made by the first frame").set_track_model(track, model)
+    }
+
+    /// [Self::one] asked for track `track`.
+    fn of_track(&mut self, track: TrackId, name: &str, turn: Turn) -> image::RgbaImage {
+        self.track.set(track);
+        self.one(name, turn)
     }
 
     fn stats(&self) -> ModelStats {
@@ -184,6 +198,29 @@ fn a_name_shows_the_apps_model_and_every_other_the_built_in_one() {
 }
 
 #[test]
+fn two_tracks_of_one_label_show_two_models() {
+    let mut shown = Shown::new();
+    let at = turn(turn_at(TUMBLE / 5));
+    let (first, second) = (TrackId(1), TrackId(2));
+    let built_in = shown.of_track(first, "drone", at);
+    let slab = Model::new(Scene {
+        meshes: vec![cuboid(Vec3::ZERO, Vec3::new(1.0, 0.5, 0.1), RED)],
+        lines: Vec::new(),
+    });
+    shown.set_track(first, Some(dumbbell())).expect("a model");
+    shown.set_track(second, Some(slab.clone())).expect("a model");
+    let (one, two) = (shown.of_track(first, "drone", at), shown.of_track(second, "drone", at));
+    assert_ne!(one, two, "each its own");
+    assert!(one != built_in && two != built_in);
+    assert_eq!(shown.of_track(TrackId(3), "drone", at), built_in, "a third of the label has none");
+    shown.set("drone", Some(slab)).expect("a model");
+    assert_eq!(shown.of_track(TrackId(3), "drone", at), two, "the label's");
+    assert_eq!(shown.of_track(first, "drone", at), one, "its own goes before the label's");
+    shown.set_track(first, None).expect("taken back");
+    assert_eq!(shown.of_track(first, "drone", at), two, "the label's again");
+}
+
+#[test]
 fn a_model_that_cannot_be_drawn_is_refused_and_the_old_one_stays() {
     let mut shown = Shown::new();
     let at = turn(turn_at(TUMBLE / 5));
@@ -233,7 +270,7 @@ fn a_kept_picture_allocates_its_shape_alone() {
     let mut lanes = shown.lanes.borrow_mut();
     let models = lanes.as_mut().and_then(SurfaceProvider::models).expect("models");
     let before = crate::allocations();
-    let shape = models.model(&ModelAsk { name: "drone", turn: at, rect: SQUARE });
+    let shape = models.model(&ModelAsk { track: TrackId(1), name: "drone", turn: at, rect: SQUARE });
     models.draw();
     let made = crate::allocations() - before;
     assert!(shape.is_some(), "kept");

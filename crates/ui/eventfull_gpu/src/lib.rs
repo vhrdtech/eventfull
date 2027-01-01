@@ -16,7 +16,8 @@
 //! it through a tone curve, for the XY view's path.
 //!
 //! An orientation's model (TL-390) is a [ModelProvider]'s: [GpuLanes] draws every icon of a frame and the card's larger one
-//! with ve_view3d into textures it keeps, and an app hands in its own models by name ([GpuLanes::set_model]).
+//! with ve_view3d into textures it keeps, and an app hands in its own models by name ([GpuLanes::set_model]) or by track
+//! ([GpuLanes::set_track_model]).
 //!
 //! Drawing needs eframe's wgpu renderer: [GpuLanes::new] and [GpuPictures::new] refuse without its render state, as
 //! under glow.
@@ -34,6 +35,7 @@ use std::fmt;
 
 use egui::{Rect, Shape, Vec2};
 use egui_wgpu::RenderState;
+use eventfull_core::TrackId;
 use eventfull_timeline::frame::{Frame, PixelGrid};
 use eventfull_timeline::models::ModelProvider;
 use eventfull_timeline::phosphor::{BeamFrame, BeamKept, BeamProvider, GlassFrame};
@@ -139,6 +141,18 @@ impl GpuLanes {
     /// The model has nothing to draw, or a mesh of it does not hold together. The name keeps what it showed.
     pub fn set_model(&mut self, name: &str, model: Option<Model>) -> Result<(), ModelRefused> {
         self.models.set(name, model)
+    }
+
+    /// [Self::set_model] for one track, by its id: tracks of one label can show different models.
+    ///
+    /// A track's own model is shown for it before the one of its name. None takes it back, and the track shows its name's
+    /// again. The track is the one of the lane, whose orientation may read parts from other tracks.
+    ///
+    /// # Errors
+    ///
+    /// The model has nothing to draw, or a mesh of it does not hold together. The track keeps what it showed.
+    pub fn set_track_model(&mut self, track: TrackId, model: Option<Model>) -> Result<(), ModelRefused> {
+        self.models.set_track(track, model)
     }
 
     /// What the models drew and uploaded since these lanes were made (TL-390).

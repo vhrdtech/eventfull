@@ -5,6 +5,7 @@
 //! [ModelProvider](crate::models::ModelProvider); without one the card shows the three axes.
 
 use egui::Ui;
+use eventfull_core::TrackId;
 use eventfull_orientation::{Fault, Pose};
 use eventfull_store::{LaneTrack, TrackShape};
 use eventfull_time::{Clock, FloatSecs};
@@ -28,6 +29,8 @@ const PLAYHEAD: usize = 1;
 /// How a thing stands, for a card.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TurnCard {
+    /// The track whose orientation it is.
+    pub track: TrackId,
     /// The name of its model.
     pub model: String,
     /// Its turn, or why its numbers say none.
@@ -94,6 +97,7 @@ impl Timeline {
         let read = self.shown.turns.get(k)?.value(ask)?;
         let icon = self.shown.words.get(&track)?.orientation.as_ref()?.icon.as_ref()?;
         let turn = TurnCard {
+            track: track.track,
             model: icon.model(&read.lane.track),
             pose: icon.pose(&read.value),
             clock: read.own.cloned().map(Box::new),

@@ -596,6 +596,7 @@ eventfull_table_program = { layer = "modules", desc = "The main of a step or rea
 
 # --- ui
 eventfull_gpu = { layer = "ui", wasm = true, desc = "The timeline's lane bodies drawn on the GPU: a surface provider on ve_gpu's wgpu batch", deps = [
+    "eventfull_core",
     "eventfull_orientation",
     "eventfull_picture",
     "eventfull_signal_view",
