@@ -87,9 +87,9 @@ pub use paths::{
 };
 pub use project::{Limit, Missing, PutsRefusal, Refusal, UserRefusal};
 pub use run::{
-    COVERS_PARTS_MAX, ChainEntry, ChainRef, ChunkVerdictKind, ChunkVerdictRecord, CoversPartsRefused, Declared, FeedStretch,
-    InputCheckpoint, InputRead, LeftOut, LeftOutCause, LineageOff, LiveLogMark, OpenRead, OriginStretch, Producer, RangeHashed,
-    RepeatedSequence, RunDescribe, RunRecord, StoreNote, TrackRead, Unfolded,
+    COVERS_PARTS_MAX, ChainEntry, ChainRef, ChunkVerdictKind, ChunkVerdictRecord, CoversPartsRefused, Declared, DefinitionsGathered,
+    FeedStretch, InputCheckpoint, InputRead, LeftOut, LeftOutCause, LineageOff, LiveLogMark, OpenRead, OriginStretch, Producer,
+    RangeHashed, RepeatedSequence, RunDescribe, RunRecord, StoreNote, TrackRead, Unfolded,
 };
 pub use slots::{
     AbsorbedSlot, ClocksSlot, CutSlot, EntryMark, HeadSlot, HoleKey, ItemSlot, ItemVersion, KeepRulesSlot, Kept, MirrorsSlot, NextSlot,

@@ -13,7 +13,8 @@ use eventfull_store::{
 };
 use eventfull_time::{Tick, TickSpan};
 use exact_units::Bytes;
-use ww_tape::{ByteSource, Element, ElementDesc};
+use shrink_wrap::{DeserializeShrinkWrap as _, DeserializeShrinkWrapOwned as _};
+use ww_tape::{ByteSource, DescribeOwned, Element, ElementDesc};
 use ww_tape_fs::FsError;
 use ww_tape_fs::follow::{FollowError, FollowFrom, FollowOptions};
 
@@ -493,8 +494,151 @@ fn a_gathered_project_shows_the_same_state_and_checks_whole() {
     assert_eq!(checked.verdict(), Verdict::Whole, "{checked:?}");
 }
 
-/// A sector lost anywhere in the piece a gather made hides nothing: each definition is there twice, and the older pieces hold
-/// what was gathered. An opening reads the last copy of each alone, and the other where that one doesn't read.
+/// What the store at `path` says of each of `runs`, a text for each field: all that its definitions and describe items give.
+fn told(path: &Path, runs: &[RunId]) -> Vec<BTreeMap<&'static str, String>> {
+    let store = Store::open_read(path, StoreOptions::deterministic(), Follow::OnRefresh).expect("a store");
+    let told = |run: &RunId| {
+        let d = store.described(*run).expect("described");
+        // the notes are each once, in no order that means something
+        let notes: BTreeSet<String> = d.notes.iter().map(|n| format!("{n:?}")).collect();
+        BTreeMap::from([
+            ("producer", format!("{:?}", d.producer)),
+            ("clocks", format!("{:?}", (&d.clocks, &d.maps))),
+            ("tracks", format!("{:?}", d.tracks)),
+            ("run", format!("{:?}", (&d.id, &d.run, &d.lineage_off))),
+            ("of tracks", format!("{:?}", (&d.hints, &d.track_notes, &d.track_origins))),
+            ("manifest", format!("{:?}", d.manifest)),
+            ("bundles", format!("{:?}", d.bundles)),
+            ("items", format!("{:?}", d.items)),
+            ("notes", format!("{notes:?}")),
+            ("others", format!("{:?}", d.others)),
+            ("ends", format!("{:?}", d.stated_ends().collect::<Vec<_>>())),
+        ])
+    };
+    runs.iter().map(told).collect()
+}
+
+/// Fails where `now` says another thing of a run than `before`, and names the field.
+fn assert_told(now: &[BTreeMap<&'static str, String>], before: &[BTreeMap<&'static str, String>], when: &str) {
+    assert_eq!(now.len(), before.len());
+    for (n, (now, before)) in now.iter().zip(before).enumerate() {
+        for (field, text) in before {
+            assert_eq!(now.get(field), Some(text), "{field} of run {n}, {when}");
+        }
+    }
+}
+
+/// The pieces of the file at `path` and what each says it holds, with each describe item by its run.
+fn said(path: &Path) -> Vec<(bool, BTreeMap<RunId, usize>)> {
+    let bytes = std::fs::read(path).expect("read");
+    let t = ww_tape::TapeReader::open(&bytes[..]).expect("a tape");
+    let of = |n: usize| {
+        let id = t.head(n).expect("a head").head.as_ref().expect("reads").0.ident.id;
+        let (mut runs, mut gathered) = (BTreeMap::new(), false);
+        for item in t.definitions_at(n, u64::MAX).expect("definitions").items() {
+            let Ok(DescribeOwned::Item(item)) = DescribeOwned::from_ww_bytes_owned(&item) else {
+                continue;
+            };
+            match item.ty.path.as_str() {
+                "RunDescribe" => {
+                    let run = eventfull_core::RunDescribeOwned::from_ww_bytes_owned(&item.value).expect("decodes").id;
+                    *runs.entry(run).or_default() += 1;
+                }
+                "DefinitionsGathered" => {
+                    assert_eq!(item.ty.wire, Some(eventfull_core::WIRE_WITHOUT_BLOBS), "no build refuses the file for it");
+                    let said = eventfull_core::DefinitionsGathered::from_ww_bytes(&item.value).expect("decodes");
+                    gathered |= said.piece == id.0;
+                }
+                _ => {}
+            }
+        }
+        (gathered, runs)
+    };
+    (0..t.pieces().len()).map(of).collect()
+}
+
+/// A gather puts one describe item for each closed run, which says what its items say together, and that its piece holds every
+/// definition of those before. Each run is as before, whether the mark is taken, the piece is one of several or the file is
+/// read whole, after an append, a second gather and a compact too.
+#[test]
+fn a_gather_says_each_run_once_and_changes_nothing_of_it() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(root.path());
+    let project = common::project_with(root.path(), never());
+    let mut runs: Vec<RunId> = (0..4).map(|seed| add_run(&project, seed)).collect();
+    for seed in 4..6 {
+        let w = run_with_stream(&project, seed, false);
+        runs.push(w.id());
+        w.close(CloseAs::Closed).expect("closed");
+        project.cut().expect("cut");
+    }
+    runs.push(long_run_from(&project, 9, 500, Tick(0)));
+    project.close().expect("closed");
+    let before = told(&path, &runs);
+    let several = said(&path);
+    assert!(
+        several.iter().any(|(_, of)| of.values().any(|n| *n > 1)),
+        "a run says itself in several items: {several:?}"
+    );
+
+    assert_eq!(ProjectFile::gather_at(&path, always()).expect("gathered"), Gathered::Done);
+    assert_told(&told(&path, &runs), &before, "after a gather");
+    let newest = said(&path).pop().expect("a piece");
+    assert_eq!(newest, (true, runs.iter().map(|run| (*run, 1)).collect()));
+
+    // a run written after it, in the piece and in one more
+    let project = ProjectFile::open(&path, never()).expect("opened");
+    let after = add_run(&project, 20);
+    project.cut().expect("cut");
+    // no put shows it, so it may be hidden and removed
+    let last = long_run_from(&project, 21, 500, Tick(0));
+    project.close().expect("closed");
+    assert_told(&told(&path, &runs), &before, "with runs written after");
+    assert!(!said(&path).pop().expect("a piece").0, "nobody gathered in the newest piece");
+    let all: Vec<RunId> = runs.iter().copied().chain([after, last]).collect();
+    let before = told(&path, &all);
+
+    assert_eq!(ProjectFile::gather_at(&path, always()).expect("gathered"), Gathered::Done);
+    assert_told(&told(&path, &all), &before, "after a second gather");
+    let newest = said(&path).pop().expect("a piece");
+    assert_eq!(newest, (true, all.iter().map(|run| (*run, 1)).collect()));
+
+    let store = Store::open(&path, StoreOptions { project: never(), ..StoreOptions::deterministic() }).expect("opened");
+    store.delete_run(last).expect("hidden");
+    store.compact().expect("compacted");
+    store.close().expect("closed");
+    let kept: Vec<RunId> = all.iter().copied().filter(|run| *run != last).collect();
+    let before: Vec<_> = before.iter().zip(&all).filter(|(_, run)| **run != last).map(|(d, _)| d.clone()).collect();
+    assert_told(&told(&path, &kept), &before, "after a compact");
+    assert!(said(&path).iter().all(|(gathered, _)| !gathered), "the copy's pieces are others");
+
+    assert_eq!(ProjectFile::gather_at(&path, always()).expect("gathered"), Gathered::Done);
+    assert_told(&told(&path, &kept), &before, "gathered after a compact");
+    assert!(said(&path).pop().expect("a piece").0);
+}
+
+/// A run written on in the piece a gather made is read from there: the word that the piece holds all is of the pieces before.
+#[test]
+fn a_run_begun_in_the_piece_gathered_is_read() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(root.path());
+    let project = common::project_with(root.path(), always());
+    let first = add_run(&project, 1);
+    project.cut().expect("cut");
+    project.close().expect("closed");
+    assert!(said(&path).pop().expect("a piece").0);
+    let project = ProjectFile::open(&path, never()).expect("opened");
+    let second = add_run(&project, 2);
+    project.flush().expect("flushed");
+    let store = Store::open_read(&path, StoreOptions::deterministic(), Follow::OnRefresh).expect("a store");
+    for run in [first, second] {
+        store.track_digest(run, id(&voltage())).expect("the run's samples read");
+    }
+    project.close().expect("closed");
+}
+
+/// A sector lost anywhere in the piece a gather made hides nothing: the older pieces hold what was gathered. An opening reads
+/// the last copy of each definition alone, and the others where that one doesn't read.
 #[test]
 fn a_gathered_project_shows_the_same_whichever_sector_of_its_newest_piece_is_lost() {
     const SECTOR: usize = 4 << 10;
@@ -508,7 +652,7 @@ fn a_gathered_project_shows_the_same_whichever_sector_of_its_newest_piece_is_los
     let read = |path: &Path| {
         let store = Store::open_read(path, StoreOptions::deterministic(), Follow::OnRefresh).expect("a store");
         let digests = runs.iter().map(|run| store.track_digest(*run, id(&voltage())).expect("the run's samples read"));
-        (digests.collect::<Vec<_>>(), store.project().state())
+        (digests.collect::<Vec<_>>(), store.project().state(), told(path, &runs))
     };
     let want = read(&path);
     let bytes = std::fs::read(&path).expect("read");
@@ -518,7 +662,10 @@ fn a_gathered_project_shows_the_same_whichever_sector_of_its_newest_piece_is_los
         hurt[at..(at + SECTOR).min(newest.end as usize)].fill(0);
         let copy = path.with_file_name(format!("lost-{n}.wwt"));
         std::fs::write(&copy, hurt).expect("written");
-        assert_eq!(read(&copy), want, "the sector at byte {at} of {newest:?}");
+        let when = format!("the sector at byte {at} of {newest:?} lost");
+        let now = read(&copy);
+        assert_eq!((now.0, now.1), (want.0.clone(), want.1.clone()), "{when}");
+        assert_told(&now.2, &want.2, &when);
     }
 }
 

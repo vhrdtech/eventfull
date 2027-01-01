@@ -945,7 +945,20 @@ where
     S::Error: core::fmt::Debug + Send + Sync + 'static,
 {
     let defined = classify(&mut found);
-    let logs = logs_of(&defined);
+    file_defined(src, info, (found, &defined), numbers)
+}
+
+/// [file] of a piece whose definitions are classified and define the tracks `defined`.
+fn file_defined<S: ByteSource + ?Sized>(
+    src: &S,
+    info: &PieceInfo,
+    (mut found, defined): (PieceFound, &[Defined]),
+    numbers: &mut Numbers,
+) -> Result<Filed, StoreError>
+where
+    S::Error: core::fmt::Debug + Send + Sync + 'static,
+{
+    let logs = logs_of(defined);
     let mut logged = LoggedBlocks::new();
     let piece = piece_owner(info);
     // whose each track number is, by the definitions in force at the piece's end, as a reader holds them

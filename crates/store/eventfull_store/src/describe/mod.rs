@@ -39,6 +39,8 @@ pub const TRACK_NOTE_PATH: &str = "TrackNote";
 pub const TRACK_ORIGIN_PATH: &str = "TrackOrigin";
 /// Path of [Declared](eventfull_core::Declared) in `eventfull_core`'s bundle.
 pub const DECLARED_PATH: &str = "Declared";
+/// Path of [DefinitionsGathered](eventfull_core::DefinitionsGathered): a piece that holds the definitions of those before it.
+pub const DEFINITIONS_GATHERED_PATH: &str = "DefinitionsGathered";
 /// Path of a live log mark in `eventfull_core`'s bundle.
 pub const LIVE_LOG_MARK_PATH: &str = "LiveLogMark";
 
@@ -995,11 +997,30 @@ pub(crate) fn declared_record(declared: &eventfull_core::DeclaredOwned) -> Resul
     item_record(DECLARED_PATH, declared.to_ww_bytes_owned().map_err(StoreError::Encode)?)
 }
 
+/// The definition that says piece `piece` holds every definition of the pieces before it.
+pub(crate) fn gathered_record(piece: ww_tape::PieceId) -> Result<Vec<u8>, StoreError> {
+    let said = eventfull_core::DefinitionsGathered { piece: piece.0 };
+    item_record(DEFINITIONS_GATHERED_PATH, said.to_ww_bytes_owned().map_err(StoreError::Encode)?)
+}
+
+/// The piece that definition `record` says holds every definition of those before it; None for any other definition.
+pub(crate) fn gathered_in(record: &[u8]) -> Option<ww_tape::PieceId> {
+    let Ok(Describe::Item(item)) = Describe::from_ww_bytes(record) else {
+        return None;
+    };
+    if item.ty.path != DEFINITIONS_GATHERED_PATH || item.ty.krate.crate_id != eventfull_core::crate_version().crate_id {
+        return None;
+    }
+    eventfull_core::DefinitionsGathered::from_ww_bytes(item.value.as_slice())
+        .ok()
+        .map(|g| ww_tape::PieceId(g.piece))
+}
+
 /// Where a run's describe items say its tracks end, by track and chain; None where two of them say differently.
 type StatedEnds = BTreeMap<(TrackId, ChainRef), Option<eventfull_core::TrackEndOwned>>;
 
 /// The definition that puts describe item `d` of a run, one whose clocks are its own when `owns_clocks`.
-fn describe_record(d: &RunDescribeOwned, owns_clocks: bool) -> Result<Vec<u8>, StoreError> {
+pub(crate) fn describe_record(d: &RunDescribeOwned, owns_clocks: bool) -> Result<Vec<u8>, StoreError> {
     let mut item = eventfull_item(RUN_DESCRIBE_PATH, d.to_ww_bytes_owned().map_err(StoreError::Encode)?);
     if owns_clocks {
         item.ty.wire = Some(eventfull_core::WIRE_OF_OWNED_CLOCKS);
@@ -1036,6 +1057,8 @@ pub(crate) enum ItemOf {
     Run(RunId),
     /// Definitions declared by a chain: the owners of the tracks among them.
     Declared(Vec<[u8; 32]>),
+    /// What a gather says of a piece: of no use in another file.
+    Gathered,
     /// Any other item: no run's.
     Other,
 }
@@ -1051,6 +1074,9 @@ pub(crate) fn item_of(item: &TypedItemOwned) -> ItemOf {
             })
             .collect();
         return ItemOf::Declared(owners);
+    }
+    if is_eventfull(item, DEFINITIONS_GATHERED_PATH) {
+        return ItemOf::Gathered;
     }
     let run = if is_eventfull(item, RUN_DESCRIBE_PATH) {
         run_described_by(item).map(|d| d.id)
@@ -1075,7 +1101,7 @@ pub(crate) fn run_described_by(item: &TypedItemOwned) -> Option<RunDescribeOwned
 
 /// A definition of a chain holding many owners' tracks, read once for every reader of one owner's tracks: what such
 /// a reader takes of it when the definition is another owner's, without decoding it ([Described::pass]).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Passed {
     /// A track definition naming `owner` (zeros for the piece's), of number `number` and identity `id`; `entry` for an
     /// entry track's key.
@@ -1107,7 +1133,7 @@ impl Passed {
             DescribeOwned::Map(m) => Some(Self::Map { from: m.from.get(), to: m.to.get() }),
             DescribeOwned::Item(item) => match item_of(item) {
                 ItemOf::Run(run) => Some(Self::Run { run, describe: is_eventfull(item, RUN_DESCRIBE_PATH) }),
-                ItemOf::Declared(_) | ItemOf::Other => None,
+                ItemOf::Declared(_) | ItemOf::Gathered | ItemOf::Other => None,
             },
             _ => None,
         }
@@ -1896,6 +1922,9 @@ impl Described {
             let rows = o.rows.into_iter().map(|d| (d.name, d.value)).collect();
             let revised = put(&mut self.origin_revisions, o.track, o.revision);
             put(&mut self.track_origins, o.track, rows) || revised
+        } else if is_eventfull(item, DEFINITIONS_GATHERED_PATH) {
+            // of the file's pieces, nothing of a run
+            false
         } else if looks::run_of(item).is_some_and(|run| !self.owns_run(run)) {
             false
         } else {

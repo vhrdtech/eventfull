@@ -6,20 +6,28 @@
 //! logged is opened by the [whole](ProjectIndex::whole) index. What the index of an older piece still gives is where its chunks lie, and its
 //! definitions by hash, taken from the newest piece.
 //!
+//! A gather that put every definition there says so in the piece itself ([DefinitionsGathered]): the entries of the older
+//! pieces' definitions are left unread too, and each of these pieces is taken to hold the definitions of the newest. Without
+//! that word, as in a project an older build gathered, they are read.
+//!
+//! [DefinitionsGathered]: eventfull_core::DefinitionsGathered
+//!
 //! It stands only where the newest piece starts from whole slots in which every run is closed
 //! ([tail_start](crate::project::tail_start)); elsewhere the whole file is read. A reader of what lies before, the
 //! history or every entry, asks for the [whole](ProjectIndex::whole) index.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
+use shrink_wrap::DeserializeShrinkWrapOwned as _;
 use ww_tape::index::{IndexEntry, STATE_TRACK_ID};
-use ww_tape::{BlockKind, ItemHash, OwnerId, PieceInfo, TapeReader};
+use ww_tape::{BlockKind, DescribeOwned, ItemHash, OwnerId, PieceId, PieceInfo, Slot, TapeReader};
 use ww_tape_fs::FsError;
 
-use super::{Filed, Numbers, ProjectIndex, WalkStart, Whose, file, in_order, index_ahead, start_of};
-use crate::describe::Logged;
+use super::{Filed, Numbers, ProjectIndex, WalkStart, Whose, classify, file_defined, in_order, index_ahead, start_of};
+use crate::describe::{Defined, Logged, Passed, gathered_in};
 use crate::error::StoreError;
 use crate::livelog::Stepped;
 use crate::project::Start;
@@ -61,10 +69,65 @@ fn is_unknown(e: &IndexEntry) -> bool {
     e.kind == BlockKind::CodedRecords || (e.track_id == STATE_TRACK_ID && e.state().is_none())
 }
 
-/// Closed piece `piece` of `t`, one before the newest: its chunks' pages and its definitions, its blocks of records set
-/// aside unread. None where its index doesn't read, or lists what only a read of the whole file tells.
-fn older_piece(t: &TapeReader<&PieceFile>, piece: usize, known: &mut KnownDefinitions) -> Result<Option<PieceFound>, StoreError> {
-    let found = match chunk_list::older_entries(t, piece, known) {
+/// The definitions of a newest piece that holds those of all before it, and the tracks of theirs.
+struct AllHeld {
+    definitions: Arc<[Arc<[u8]>]>,
+    hashes: Arc<[ItemHash]>,
+    passed: Arc<[Option<Passed>]>,
+    wires: crate::describe::Wires,
+    bundles: Arc<super::Bundles>,
+    /// Those defined in the newest piece alone, after the gather, are left out: no log of an older piece is theirs
+    defined: Vec<Defined>,
+}
+
+impl AllHeld {
+    /// By the newest piece `newest` of id `id`, classified, which defines the tracks `defined`; None where it doesn't say so, or
+    /// a definition of it doesn't read: the older pieces hold it.
+    fn by(newest: &PieceFound, id: PieceId, defined: &[Defined]) -> Option<Self> {
+        if newest.partial || !newest.lost.is_empty() {
+            return None;
+        }
+        let others = newest.definitions.iter().zip(newest.hashes.iter()).zip(newest.passed.iter());
+        let mut others = others.filter(|(_, passed)| passed.is_none()).map(|(d, _)| d);
+        let (_, word) = others.find(|(item, _)| gathered_in(item) == Some(id))?;
+        let states = || newest.entries.iter().filter_map(|e| Some((e.offset, e.state()?)));
+        let (said_at, _) = states().find(|(_, s)| s.hash == *word)?;
+        let (mut before, mut after) = (BTreeSet::new(), BTreeSet::new());
+        for (at, s) in states() {
+            if let Slot::Track { number } = s.slot {
+                _ = if at < said_at { &mut before } else { &mut after }.insert(number.get());
+            }
+        }
+        let is_older = |d: &&Defined| before.contains(&d.number) || !after.contains(&d.number);
+        Some(Self {
+            definitions: Arc::clone(&newest.definitions),
+            hashes: Arc::clone(&newest.hashes),
+            passed: Arc::clone(&newest.passed),
+            wires: newest.wires,
+            bundles: Arc::clone(&newest.bundles),
+            defined: defined.iter().filter(is_older).copied().collect(),
+        })
+    }
+
+    /// Give them to `found`, a piece before the newest whose own were left unread.
+    fn give(&self, found: &mut PieceFound) {
+        found.definitions = Arc::clone(&self.definitions);
+        found.hashes = Arc::clone(&self.hashes);
+        found.passed = Arc::clone(&self.passed);
+        found.wires = self.wires;
+        found.bundles = Arc::clone(&self.bundles);
+    }
+}
+
+/// Whether definition `item` is one a writer puts itself in each piece: its producer or its layout.
+fn is_of_writer(item: &[u8]) -> bool {
+    matches!(DescribeOwned::from_ww_bytes_owned(item), Ok(DescribeOwned::Producer(_) | DescribeOwned::Layout(_)))
+}
+
+/// Closed piece `piece` of `t`, one before the newest: its chunks' pages and its definitions as `by` says, its blocks of
+/// records set aside unread. None where its index doesn't read, or lists what only a read of the whole file tells.
+fn older_piece(t: &TapeReader<&PieceFile>, piece: usize, by: chunk_list::DefinedBy<'_>) -> Result<Option<PieceFound>, StoreError> {
+    let found = match chunk_list::older_entries(t, piece, by) {
         Ok(found) => found,
         Err(chunk_list::Found::Read(ww_tape::ReadError::Source(e)) | chunk_list::Found::Definitions(ww_tape::ReadError::Source(e))) => {
             return Err(super::source_err(e));
@@ -127,6 +190,30 @@ impl ProjectIndex {
         Ok(Arc::into_inner(index).filter(|_| start.is_some()).map(|index| Self { start, ..index }))
     }
 
+    /// Whether `held`, every definition a gather puts in a new piece, stands for all that the pieces of this whole index define:
+    /// an opening from that piece then needs none of theirs. A definition may be replaced by another of the same track, clock,
+    /// map or run, the writer's own say nothing of the data, and every other is to be held as it is.
+    pub(crate) fn is_all_in<'a>(&self, held: impl Iterator<Item = &'a [u8]>) -> bool {
+        let (mut hashes, mut passed) = (BTreeSet::new(), BTreeSet::new());
+        for item in held {
+            hashes.insert(ItemHash::of(item));
+            passed.extend(DescribeOwned::from_ww_bytes_owned(item).ok().and_then(|d| Passed::of_decoded(&d)));
+        }
+        let stands_for = |((item, hash), passes): ((&Arc<[u8]>, &ItemHash), &Option<Passed>)| {
+            hashes.contains(hash)
+                || match passes {
+                    Some(Passed::Run { describe: false, .. }) => false,
+                    Some(p) => passed.contains(p),
+                    None => gathered_in(item).is_some() || is_of_writer(item),
+                }
+        };
+        let is_whole = |f: &PieceFound| !f.partial && f.lost.is_empty() && !f.entries.iter().any(is_unknown);
+        let all = |f: &PieceFound| f.definitions.iter().zip(f.hashes.iter()).zip(f.passed.iter()).all(stands_for);
+        !self.is_tail
+            && self.damage.is_empty()
+            && self.pieces.iter().all(|f| f.as_ref().is_some_and(|f| is_whole(&f.found) && all(&f.found)))
+    }
+
     /// [Self::read_tail], not asked yet whether it stands.
     fn newest_first(src: &Arc<PieceFile>) -> Result<Option<Self>, StoreError> {
         let mut t = TapeReader::open(&**src).map_err(read_err)?;
@@ -143,32 +230,49 @@ impl ProjectIndex {
         let ahead = |info: &PieceInfo, entries: &[IndexEntry]| src.read_ahead(opened_blocks(info, entries, crate::read::CopiesRead::Last));
         index_ahead::read(src, &t);
         // the newest first: it holds the definitions the others name
-        let Some(newest) = piece_found(&mut t, (last, 0), true, &ahead, (&mut known, &mut passed))? else {
+        let Some(mut newest) = piece_found(&mut t, (last, 0), true, &ahead, (&mut known, &mut passed))? else {
             return Ok(None);
         };
         if !damage.is_empty() || !stretches.is_empty() {
             return Ok(None);
         }
+        let newest_defined = classify(&mut newest);
+        let id = t.head(last).map_err(read_err)?.head.as_ref().map(|(h, _)| h.ident.id);
+        let held = id.and_then(|id| AllHeld::by(&newest, id, &newest_defined));
+        if held.is_none() {
+            index_ahead::older_definitions(src, &t);
+        }
         let mut found = Vec::with_capacity(last + 1);
         for piece in 0..last {
-            let Some(f) = older_piece(&t, piece, &mut known)? else {
+            let by = match &held {
+                Some(held) => chunk_list::DefinedBy::Later(&held.defined),
+                None => chunk_list::DefinedBy::Piece(&mut known),
+            };
+            let Some(mut f) = older_piece(&t, piece, by)? else {
                 return Ok(None);
+            };
+            let defined = match &held {
+                Some(held) => {
+                    held.give(&mut f);
+                    Cow::Borrowed(&*held.defined)
+                }
+                None => Cow::Owned(classify(&mut f)),
             };
             // an index a scan stood in for: the whole index tells of it
             if !t.lost_stretches(piece).map_err(read_err)?.is_empty() {
                 return Ok(None);
             }
-            found.push(f);
+            found.push((f, defined));
         }
-        found.push(newest);
+        found.push((newest, Cow::Owned(newest_defined)));
         let infos = kept_pieces(&t)?;
         if !in_order(&infos) {
             return Ok(None);
         }
         let mut numbers = Numbers::default();
         let mut pieces = Vec::with_capacity(found.len());
-        for (info, f) in infos.iter().zip(found) {
-            pieces.push(Some(file(&**src, info, f, &mut numbers)?));
+        for (info, (f, defined)) in infos.iter().zip(found) {
+            pieces.push(Some(file_defined(&**src, info, (f, &defined), &mut numbers)?));
         }
         let Some(untold) = untold(&pieces) else {
             return Ok(None);

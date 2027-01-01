@@ -27,6 +27,7 @@ use ww_tape_summary::LEVEL_MAX;
 use super::known::{KnownDefinitions, PieceDefinitions};
 use super::together::Together;
 use super::{ChainReader, ChunkRef, Damage, Held, chunk_ref, series_summaries::keep_fullest, source_err};
+use crate::describe::Defined;
 use crate::error::StoreError;
 use crate::kinds::is_chunk;
 use crate::sources::PieceSources;
@@ -87,31 +88,48 @@ pub(crate) fn paged_entries<S: ByteSource + ?Sized>(
     known: &mut KnownDefinitions,
     ahead: super::Ahead<'_>,
 ) -> Result<FoundEntries, Found<S::Error>> {
-    entries_by_pages(t, piece, known, Some(ahead))
+    entries_by_pages(t, piece, DefinedBy::Piece(known), Some(ahead))
 }
 
-/// [paged_entries] of a piece before the newest, whose definitions `known` mostly holds: nothing is read ahead. Its blocks of records with a track, entries and live logs, are left out, the index pages that
-/// list them unread.
+/// Where [older_entries] takes the definitions of a piece from.
+pub(crate) enum DefinedBy<'a> {
+    /// The piece's own index, those known already not read again
+    Piece(&'a mut KnownDefinitions),
+    /// A later piece, which holds them all: these are the tracks they define. The pages that list the piece's own are left
+    /// out, and none is given
+    Later(&'a [Defined]),
+}
+
+/// [paged_entries] of a piece before the newest, its definitions as `by` says: nothing is read ahead. Its blocks of records with a
+/// track, entries and live logs, are left out, the index pages that list them unread.
 pub(crate) fn older_entries<S: ByteSource + ?Sized>(
     t: &TapeReader<&S>,
     piece: usize,
-    known: &mut KnownDefinitions,
+    by: DefinedBy<'_>,
 ) -> Result<FoundEntries, Found<S::Error>> {
-    entries_by_pages(t, piece, known, None)
+    entries_by_pages(t, piece, by, None)
 }
 
 /// The entries of [paged_entries], or of [older_entries] without `ahead`.
 fn entries_by_pages<S: ByteSource + ?Sized>(
     t: &TapeReader<&S>,
     piece: usize,
-    known: &mut KnownDefinitions,
+    by: DefinedBy<'_>,
     ahead: Option<super::Ahead<'_>>,
 ) -> Result<FoundEntries, Found<S::Error>> {
     let pages = t.piece_pages(piece).map_err(Found::Read)?;
     let listed = |p: &IndexPage| is_chunk(p.key.kind) || p.key.kind == BlockKind::Summary;
     let puts = |p: &IndexPage| p.track_id == ww_tape::index::STATE_TRACK_ID && p.key.state_track != 0;
     // a page lists blocks of one kind and track
-    let left_out = |p: &IndexPage| ahead.is_none() && p.key.kind == BlockKind::Records && p.track_id != ww_tape::index::STATE_TRACK_ID;
+    let is_state = |p: &IndexPage| p.track_id == ww_tape::index::STATE_TRACK_ID;
+    let has_own = matches!(by, DefinedBy::Piece(_));
+    let left_out = |p: &IndexPage| {
+        if is_state(p) {
+            !has_own && p.key.state_track == 0
+        } else {
+            ahead.is_none() && p.key.kind == BlockKind::Records
+        }
+    };
     let mut entries = Vec::new();
     let mut found = PagesFound::default();
     for page in pages.iter().filter(|p| !listed(p) && !left_out(p)) {
@@ -125,15 +143,20 @@ fn entries_by_pages<S: ByteSource + ?Sized>(
     if let (Some(ahead), Some(info)) = (ahead, t.pieces().get(piece)) {
         ahead(info, &entries);
     }
-    let definitions = known.at_end(t, piece, &entries).map_err(Found::Definitions)?;
+    let (definitions, defined) = match by {
+        DefinedBy::Piece(known) => {
+            let at = known.at_end(t, piece, &entries).map_err(Found::Definitions)?;
+            let defined: Vec<Defined> = at.items.iter().flat_map(|(_, d)| d.tracks.iter().copied()).collect();
+            (at, std::borrow::Cow::Owned(defined))
+        }
+        DefinedBy::Later(defined) => (PieceDefinitions::default(), std::borrow::Cow::Borrowed(defined)),
+    };
     // each track id defined: whether any definition makes it a series, and the numbers it goes by
     let mut kinds: BTreeMap<u64, (bool, BTreeSet<u32>)> = BTreeMap::new();
-    for (_, d) in &definitions.items {
-        for t in d.tracks.iter() {
-            let (series, numbers) = kinds.entry(t.id.0).or_default();
-            *series |= t.series;
-            numbers.insert(t.number);
-        }
+    for t in defined.iter() {
+        let (series, numbers) = kinds.entry(t.id.0).or_default();
+        *series |= t.series;
+        numbers.insert(t.number);
     }
     for page in pages.into_iter().filter(listed) {
         if kinds.contains_key(&page.track_id.get()) {

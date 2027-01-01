@@ -1324,6 +1324,8 @@ impl Removed {
             Ok(DescribeOwned::Item(item)) => match item_of(&item) {
                 ItemOf::Run(run) => !self.runs.contains(&run),
                 ItemOf::Declared(owners) => owners.is_empty() || !owners.iter().all(|o| self.owners.contains(o)),
+                // the copy's pieces are others
+                ItemOf::Gathered => false,
                 ItemOf::Other => true,
             },
             // a record this build doesn't read is no removed run's it can tell
