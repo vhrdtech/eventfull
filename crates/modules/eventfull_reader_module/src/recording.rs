@@ -209,10 +209,9 @@ impl<'a> Recording<'a> {
     /// use ww_tape::TrackNum;
     ///
     /// async fn pulse(recording: &mut Recording<'_>, bank: TrackNum) -> Result<()> {
-    ///     let level = |value| Levels { value, other: None, strength: None };
-    ///     recording.change(bank, 0, Tick(0), level(&[0])).await?;
-    ///     recording.change(bank, 0, Tick(20), level(&[1])).await?;
-    ///     recording.change(bank, 0, Tick(30), level(&[0])).await?;
+    ///     recording.change(bank, 0, Tick(0), Levels::of_bits(&[0])).await?;
+    ///     recording.change(bank, 0, Tick(20), Levels::of_bits(&[1])).await?;
+    ///     recording.change(bank, 0, Tick(30), Levels::of_bits(&[0])).await?;
     ///     // the file goes on to here, and nothing more happens before it
     ///     recording.advance(bank, Tick(100)).await
     /// }
