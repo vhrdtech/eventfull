@@ -28,13 +28,14 @@ fn until<T>(mut look: impl FnMut() -> Option<T>) -> T {
     }
 }
 
-type Then = Box<dyn FnMut() + Send>;
+/// How often something is to happen, and what.
+type Then = (u32, Box<dyn FnMut() + Send>);
 
 /// The file system, and what happens as the folder of a track is looked at after the project file was.
 #[derive(Clone, Default)]
 struct Between {
     /// Whether the project file was looked at, and what is to happen and how often
-    plan: Arc<Mutex<(bool, Option<(u32, Then)>)>>,
+    plan: Arc<Mutex<(bool, Option<Then>)>>,
     project: PathBuf,
 }
 

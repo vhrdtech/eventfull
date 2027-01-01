@@ -11,7 +11,7 @@
 //!
 //! The piece files of a track's folder go by its keep rule (CORE-277), each after the entry that names it. A copy lets one go only
 //! once it has that entry: the folders are listed before the project file is measured, and a piece that goes after that is
-//! told once more, as the last measure told it. One that no measure told makes the measure begin again, at most [ANEW_MAX] times;
+//! told once more, as the last measure told it. One that no measure told makes the measure begin again, a few times at most;
 //! then its folder is told as the last measure told it, all of it.
 //!
 //! A file that ends with a close is let go and looked at again only when it grows: a measure holds open the files
