@@ -6,8 +6,10 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use eventfull_core::{PathEditOwned, PutPathOwned, TrackId};
 use eventfull_orientation::{FormOwned, OrientationOwned, SourceOwned, TrackOrientationsOwned, Turn, path_of};
+use eventfull_samples::SampleError;
 use eventfull_samples::attitude::{AttitudeTracks, turn_at, write_attitude};
 use eventfull_samples::store::SampleStore;
+use eventfull_store::Store;
 use eventfull_time::{Tick, TickSpan};
 use eventfull_timeline::surface::Body;
 use eventfull_view::icons::{IconLane, IconRecorder, IconRect, IconShape, IconStyle, LaneForm, Rgba};
@@ -19,8 +21,16 @@ pub(crate) const NEAR: f64 = 1e-3;
 
 /// The tumble's lanes over its 10 s, and none of the samples' own.
 pub(crate) fn tumble(change: impl FnOnce(&mut State, &AttitudeTracks)) -> (Harness<'static, State>, AttitudeTracks) {
+    tumble_by(write_attitude, change)
+}
+
+/// [tumble] with its run written by `write`.
+pub(crate) fn tumble_by(
+    write: impl FnOnce(&Store) -> Result<AttitudeTracks, SampleError>,
+    change: impl FnOnce(&mut State, &AttitudeTracks),
+) -> (Harness<'static, State>, AttitudeTracks) {
     let sample = SampleStore::new(2).expect("sample store");
-    let tracks = write_attitude(&sample.store).expect("the tumble");
+    let tracks = write(&sample.store).expect("the tumble");
     let mut state = over_seconds(state_of(sample), 10.0);
     state.run = TickSpan::new(Tick(0), Tick(10_000_000_000));
     for t in state.sample.tracks {
@@ -37,7 +47,7 @@ fn kept(h: &Harness<'_, State>, track: TrackId) -> Option<TrackOrientationsOwned
     Some(TrackOrientationsOwned::read(&value).expect("reads"))
 }
 
-fn icons<'h>(h: &'h Harness<'_, State>, track: TrackId) -> Option<&'h IconLane> {
+pub(crate) fn icons<'h>(h: &'h Harness<'_, State>, track: TrackId) -> Option<&'h IconLane> {
     let t = h.state().timeline.as_ref().expect("timeline");
     match t.body(track) {
         Some(Body::Icons(lane)) => Some(lane),

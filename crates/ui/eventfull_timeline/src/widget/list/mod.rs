@@ -1118,7 +1118,8 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         list.range_waits |= is_range_waiting(body);
     }
     offer_numbers(store, readers, tracks, r, list);
-    turns::read(store, readers, (&common, axis), r, &mut list.turns);
+    let axes = turns::Axes { main: axis, own, clocks: &list.clocks, routes };
+    turns::read(store, readers, (&common, axes), r, &mut list.turns);
     statuses(store, (readers, tracks), r, &mut list.statuses);
     let found = tape.find(store, (readers, tracks), routes, r.clock.key());
     list.tape = tape::laid(found, axis, &r.clock);

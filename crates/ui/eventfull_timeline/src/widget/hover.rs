@@ -661,6 +661,7 @@ fn draw(
             card::items(ui, theme, &card);
         }
         Content::Lane(card, turn) => {
+            let clock = turn.as_ref().and_then(|t| t.clock.as_deref()).unwrap_or(clock);
             card::lane::lane_turned(ui, theme, (card, turn.as_ref()), CardClock { clock, point }, models);
         }
         Content::View { title, lines } => {

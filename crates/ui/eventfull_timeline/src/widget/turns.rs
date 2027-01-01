@@ -7,14 +7,15 @@
 use egui::Ui;
 use eventfull_orientation::{Fault, Pose};
 use eventfull_store::{LaneTrack, TrackShape};
-use eventfull_time::{FloatSecs, Rounding};
+use eventfull_time::{Clock, FloatSecs};
 use eventfull_view::arrange::{Arrangement, Hit, Slot};
 use eventfull_view::lane_card::{LaneCard, LaneTime};
 use eventfull_view::{Orientation, TimeAxis, ViewState};
 
 use super::Timeline;
 use super::hover::{Scene, Stand, Under};
-use super::list::turns::TurnAsk;
+use super::list::Request;
+use super::list::turns::{TurnAsk, TurnAt};
 use crate::lane::layout::LaneBody;
 use crate::models::ModelProvider;
 use crate::theme::Theme;
@@ -31,6 +32,8 @@ pub(crate) struct TurnCard {
     pub model: String,
     /// Its turn, or why its numbers say none.
     pub pose: Result<Pose, Fault>,
+    /// The clock of the card's time where the lane's group has one of its own; none for the view's.
+    pub clock: Option<Box<Clock>>,
 }
 
 impl TurnCard {
@@ -53,35 +56,31 @@ pub(super) struct TurnPointed {
     pub(super) on_icons: bool,
 }
 
+/// Whether `r` asks for the turn at the pointer.
+pub(super) fn asks_pointer(r: &Request) -> bool {
+    r.turned.get(POINTER).is_some_and(Option::is_some)
+}
+
 impl Timeline {
     /// The turns to read this frame: at the pointer over an orientation's lane, and at the playhead while a hand drags it, in
     /// the first such lane in sight.
-    pub(super) fn turns_asked(
-        &self,
-        a: &Arrangement,
-        (view, axis): (&ViewState, &TimeAxis),
-        pointer: Option<&Hit>,
-    ) -> [Option<TurnAsk>; 2] {
+    pub(super) fn turns_asked(&self, a: &Arrangement, view: &ViewState, pointer: Option<&Hit>) -> [Option<TurnAsk>; 2] {
         let mut asks = [None; 2];
         asks[POINTER] = pointer.and_then(|hit| {
             let Hit::Lane { slot, along, .. } = *hit else { return None };
-            let track = self.turned_lane(a.slots.get(slot)?)?;
-            let at = axis.offset_at(f64::from(along));
-            Some((track, view.window().tick_at(view.clock(), at, Rounding::NearestEven).ok()?))
+            Some((self.turned_lane(a.slots.get(slot)?)?, TurnAt::Along(f64::from(along))))
         });
         asks[PLAYHEAD] = view.cursor().filter(|_| self.dragging_playhead).and_then(|tick| {
             let track = a.visible_slots().find_map(|(_, s)| self.turned_lane(s))?;
-            Some((track, tick))
+            Some((track, TurnAt::View(tick)))
         });
         asks
     }
 
-    /// The track of `slot`'s lane the pointer reads, where it says an orientation and draws icons or a series; none on a clock
-    /// of its own.
+    /// The track of `slot`'s lane the pointer reads, where it says an orientation and draws icons or a series.
     fn turned_lane(&self, slot: &Slot) -> Option<LaneTrack> {
         let host = slot.track()?;
-        let is_main = self.lanes.groups.get(slot.lane_group).is_none_or(|g| g.main);
-        let track = is_main.then(|| self.active_layer(host))?;
+        let track = self.active_layer(host);
         self.shown.words.get(&track)?.orientation.as_ref()?.icon.as_ref()?;
         let is_series = matches!(self.shown.tracks.get(track)?.kind, TrackShape::Series { .. });
         let has_icons = matches!(self.shown.lanes.get(&track), Some(LaneBody::Icons(_))) || self.shown.icon_rows.contains_key(&track);
@@ -91,16 +90,22 @@ impl Timeline {
     /// How the thing stands where the turn `k` of the frame was asked; none where its track holds nothing.
     fn turn_read(&self, k: usize, view: &ViewState) -> Option<(LaneTrack, LaneCard, TurnCard)> {
         let ask = (*self.request.turned.get(k)?)?;
-        let (track, tick) = ask;
-        let (lane, value) = self.shown.turns.get(k)?.value(ask)?;
+        let (track, _) = ask;
+        let read = self.shown.turns.get(k)?.value(ask)?;
         let icon = self.shown.words.get(&track)?.orientation.as_ref()?.icon.as_ref()?;
-        let turn = TurnCard { model: icon.model(&lane.track), pose: icon.pose(&value) };
+        let turn = TurnCard {
+            model: icon.model(&read.lane.track),
+            pose: icon.pose(&read.value),
+            clock: read.own.cloned().map(Box::new),
+        };
         let card = LaneCard {
             title: self.shown.tracks.get(track)?.display.clone(),
-            time: LaneTime::At(tick),
+            time: LaneTime::At(read.tick),
             ..LaneCard::default()
         };
-        Some((track, card.from_cursor(view.cursor()), turn))
+        // the cursor counts the view's clock: no distance from it on another one
+        let cursor = view.cursor().filter(|_| read.own.is_none());
+        Some((track, card.from_cursor(cursor), turn))
     }
 
     /// How the thing of the lane under the pointer at `hit` stands.

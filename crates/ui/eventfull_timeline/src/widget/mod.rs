@@ -1825,6 +1825,8 @@ impl Timeline {
         let pair_of = |lane, item| pair.as_ref().filter(|p| p.is_over(lane, item));
         let h = &shown.hovered;
         let clock = view.clock();
+        // a turn is read in the frame that asks for it: one that is not there is not waited for
+        let turns_none = turn.is_none() && turns::asks_pointer(request);
         let read = h.read_for(request.hover.as_ref()).filter(|_| !h.items.is_empty() && !pinned.waits());
         let under = if let Some((id, hit)) = over_view.filter(|(_, h)| !h.title.is_empty()) {
             hover::Under::View(id, hit)
@@ -1860,7 +1862,10 @@ impl Timeline {
         } else if let Some((track, card)) = &values {
             let turned = turn.as_ref().filter(|t| t.track == *track).map(|t| &t.turn);
             hover::Under::Lane(*track, card, turned)
-        } else if request.hover.is_some() || request.pointed.is_some() {
+        } else if let Some(t) = &turn {
+            // a lane of data on a clock of its own shows no values
+            hover::Under::Lane(t.track, &t.card, Some(&t.turn))
+        } else if request.hover.is_some() || (request.pointed.is_some() && !turns_none) {
             hover::Under::Pending
         } else {
             hover::Under::Nothing
@@ -2131,7 +2136,7 @@ impl Timeline {
         let empty = pointer.filter(|_| under.is_none()).and_then(|p| self.empty_ask(a, (view, axis), p));
         let hover = under.or_else(|| self.pin_ask(view));
         let pointed = pointer.and_then(|p| self.pointed(a, (view, axis), p));
-        let turned = self.turns_asked(a, (view, axis), pointer);
+        let turned = self.turns_asked(a, view, pointer);
         let r = &mut self.request;
         r.turned = turned;
         r.pointed = pointed;
