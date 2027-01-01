@@ -1,21 +1,20 @@
 //! A bank of digital signals that a pipeline puts out.
 
 use std::collections::BTreeMap;
+use std::error::Error;
+use std::fmt;
 use std::sync::Arc;
 
-use eventfull_feed::{BankLevels, LevelsBatch, LevelsRun, TrackForm, TrackShape};
+use eventfull_feed::{BankLevels, LevelsBatch, LevelsRun};
 use eventfull_feed_api::GapCause as FeedCause;
 use eventfull_signal::{Alphabet, GapCause, Levels, LevelsBuf};
 use eventfull_time::Tick;
-use shrink_wrap::prelude::*;
 use ww_tape::levels::{Alphabet as TapeAlphabet, BankShape, LevelBuf};
-use ww_tape::{DescribeOwned, ItemNum, TrackDefOwned, TrackKindOwned, TrackNum};
-
-use crate::{Result, failed};
+use ww_tape::{ItemNum, TrackNum};
 
 /// A bank that comes out: what was put and is not complete yet.
 #[derive(Debug)]
-pub(crate) struct BankOut {
+pub struct BankOut {
     track: TrackNum,
     /// The levels at the end of what was taken
     levels: BankLevels,
@@ -42,11 +41,32 @@ enum At {
 
 /// What comes of a bank next.
 #[derive(Debug)]
-pub(crate) enum BankPiece {
+pub enum BankPiece {
+    /// What it does over a stretch of time.
     Levels(LevelsBatch),
-    /// Nothing is known from here to the next levels
+    /// Nothing is known from here to the next levels.
     Gap(FeedCause),
 }
+
+/// What an author cannot put into a bank.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BankMisuse {
+    /// The bank has no signal of this number.
+    NoSignal(u32),
+    /// The levels are of another width, or of wires that this signal does not take.
+    Levels(u32),
+}
+
+impl fmt::Display for BankMisuse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoSignal(signal) => write!(f, "it puts signal {signal}, which its bank does not have"),
+            Self::Levels(signal) => write!(f, "these are no levels of signal {signal}"),
+        }
+    }
+}
+
+impl Error for BankMisuse {}
 
 impl BankOut {
     /// The bank of `shape` that comes out as `track`.
@@ -78,15 +98,15 @@ impl BankOut {
     }
 
     /// `signal` is `level` from `at` on. Whether that is new.
-    pub fn change(&mut self, signal: u32, at: Tick, level: Levels<'_>) -> Result<bool> {
-        let of = self.levels.shape().signal(signal).ok_or_else(|| no_signal(signal))?;
+    pub fn change(&mut self, signal: u32, at: Tick, level: Levels<'_>) -> Result<bool, BankMisuse> {
+        let of = self.levels.shape().signal(signal).ok_or(BankMisuse::NoSignal(signal))?;
         let alphabet = match of.alphabet {
             TapeAlphabet::Two => Alphabet::Two,
             TapeAlphabet::Four => Alphabet::Four,
             TapeAlphabet::Nine => Alphabet::Nine,
         };
         if !level.are_valid(of.width.get().into(), alphabet) {
-            return Err(failed(format!("The module is faulty: these are no levels of signal {signal}.")));
+            return Err(BankMisuse::Levels(signal));
         }
         if self.level(signal, &mut LevelBuf::default()) == Some(level) {
             return Ok(false);
@@ -106,8 +126,8 @@ impl BankOut {
     }
 
     /// `signal` is not known from `at` on. Whether that is new.
-    pub fn lose(&mut self, signal: u32, at: Tick, cause: GapCause) -> Result<bool> {
-        let of = self.levels.shape().signal(signal).ok_or_else(|| no_signal(signal))?;
+    pub fn lose(&mut self, signal: u32, at: Tick, cause: GapCause) -> Result<bool, BankMisuse> {
+        let of = self.levels.shape().signal(signal).ok_or(BankMisuse::NoSignal(signal))?;
         if self.level(signal, &mut LevelBuf::default()).is_none() {
             return Ok(false);
         }
@@ -195,24 +215,4 @@ impl BankOut {
         }
         was_told
     }
-}
-
-/// The signals of the bank `def`; None for a track of another kind.
-///
-/// # Errors
-///
-/// They make no bank.
-pub(crate) fn shape_of(def: &TrackDefOwned) -> Result<Option<Arc<BankShape>>> {
-    if !matches!(def.kind, TrackKindOwned::Levels(_)) {
-        return Ok(None);
-    }
-    let record = DescribeOwned::Track(def.clone()).to_ww_bytes_owned().map_err(|e| failed(format!("{e:?}")))?;
-    match TrackForm::read(&record).map_err(failed)?.shape {
-        TrackShape::Levels(shape) => Ok(Some(shape)),
-        _ => Ok(None),
-    }
-}
-
-fn no_signal(signal: u32) -> crate::Error {
-    failed(format!("The module is faulty: it puts signal {signal}, which its bank does not have."))
 }

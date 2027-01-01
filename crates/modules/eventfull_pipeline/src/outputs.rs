@@ -17,8 +17,8 @@ use ww_tape::{
 };
 
 use crate::control::Control;
-use crate::plan::{definition, events};
-use crate::signals_out::{BankOut, BankPiece, shape_of};
+use crate::plan::{definition, events, shape_of};
+use crate::signals_out::{BankMisuse, BankOut, BankPiece};
 use crate::{Error, Info, Item, Port, Result, When, failed};
 
 /// The most bytes one batch puts out. More ends the work.
@@ -308,7 +308,7 @@ impl Outputs {
         target: impl Target,
         (signal, at): (u32, Tick),
         words: usize,
-        put: impl FnOnce(&mut BankOut) -> Result<bool>,
+        put: impl FnOnce(&mut BankOut) -> core::result::Result<bool, BankMisuse>,
     ) -> Result<()> {
         let index = self.target(target)?;
         self.count(words.saturating_mul(size_of::<u64>()))?;
@@ -332,7 +332,7 @@ impl Outputs {
                 track.def.label, at.0, earliest.0
             )));
         }
-        if put(bank)? {
+        if put(bank).map_err(|misuse| failed(format!("The module is faulty: {misuse}.")))? {
             track.last_start = track.last_start.max(Some(at));
         }
         Ok(())
