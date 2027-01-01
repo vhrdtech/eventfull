@@ -32,7 +32,7 @@ pub use gesture::{Gesture, Handle, STROKE_POINTS_MAX, Tool, start_of};
 pub use keys::{EDIT_COMMANDS, EditCommand, EditCommandSpec, EditKeys, KeyChord};
 pub use payload::UserPayload;
 pub use snap::{SNAP_PX, Snap};
-pub use write::{ClipWrite, ClipWriter};
+pub use write::{ClipWrite, ClipWriter, PathWriter};
 
 use crate::clips::{Edge, Trim};
 use crate::{EditIntent, IntentError, ItemChange, ItemVersion};

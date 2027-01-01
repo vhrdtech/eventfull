@@ -72,6 +72,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_orientation`: how a track's numbers say an orientation, saved at `settings/orientation/TRACK`, and its turn (TL-389).
 - A filter's path names a place in an array or tuple (`q.0`); short arrays are listed too (TL-389).
 - A lane's menu draws a series, a struct's items or several tracks as an orientation, kept with the track (TL-389).
+- `Timeline::set_path_writer` and `PathWriter`: a host writes the menu's orientation choice itself, under its person's undo (TL-389).
 - A track's info says its orientation's convention in words; a lane's head tells a wrong length (TL-389).
 - `IconPainter::model` draws a named model turned; its default body draws three axes, so painters need no change (TL-389).
 - `OrientationIcon` and `orientation_parts` in `eventfull_view::icons` draw orientations outside the timeline too (TL-389).
@@ -139,6 +140,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Lanes and rows of icons draw tracks on another clock through its map to the view's (TL-391).
 - zbus 6.12 replaces 6.11, whose deadlock could stop the sound card reservation from answering other programs (AUD-10).
 - Cards state times on an unmapped lane group's own clock; pins and flags land on the item there (TL-392).
+- A test harness waits for its device when it drops: a test that ended mid-shader could crash its process (TL-75).
 - A module's report that arrives together with the answer of its call is shown, not dropped (MOD-10).
 - ww_tape 0.37.0: a file whose close or index a crash or lost sector damaged reads and resumes (CORE-63).
 - Opening, following or measuring a project while another process compacts it always ends, and reads the compacted project whole (CORE-281).
