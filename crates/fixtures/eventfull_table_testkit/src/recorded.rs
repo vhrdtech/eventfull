@@ -14,6 +14,8 @@ use wire_weaver::shrink_wrap::prelude::*;
 use ww_self::TypeOwned;
 use ww_tape::{DescribeOwned, ItemNum, ItemsOwned, Ratio64, SeriesGrid, TrackDefOwned, TrackNum};
 
+use crate::recorded_bank::{RecordedBank, Step};
+
 /// What came of a recording.
 #[derive(Debug, Clone, Default)]
 pub struct Recorded {
@@ -30,7 +32,10 @@ pub struct RecordedTrack {
     pub samples: Vec<Stretch>,
     /// The items of an events track.
     pub items: Vec<RecordedItem>,
-    /// What is lost: the number of the first one, and how many. Two in a row are one.
+    /// What the signals of a bank did. Each change counts as an item.
+    pub bank: RecordedBank,
+    /// What is lost: the number of the first one, and how many. Two in a row are one. Of a bank there is none: its signals
+    /// say where they are not known.
     pub gaps: Vec<(u64, u64)>,
     /// The number of each item from which other flags hold, and these flags. Without any all are 0.
     pub flags: Vec<(u64, u32)>,
@@ -116,6 +121,7 @@ impl RecordedTrack {
         if self.gaps != other.gaps {
             return Err(format!("other gaps: {:?} and {:?}", self.gaps, other.gaps));
         }
+        self.bank.same(&other.bank)?;
         if self.flags != other.flags {
             return Err(format!("other flags: {:?} and {:?}", self.flags, other.flags));
         }
@@ -138,6 +144,10 @@ impl RecordedTrack {
             TrackShape::Series { shape, period } => Some((usize::try_from(shape.lanes()?).ok()?, *period)),
             TrackShape::Events { .. } | TrackShape::Levels(_) => None,
         }
+    }
+
+    fn is_bank(&self) -> bool {
+        matches!(&self.form, Some(TrackForm { shape: TrackShape::Levels(_), .. }))
     }
 
     fn flagged(&mut self, flags: u32) {
@@ -361,12 +371,22 @@ impl WriteItems for Lists {
         Ok(())
     }
 
-    fn push_levels(&mut self, _: &LevelsBatch) -> Result<(), Full> {
-        Err(Full::Unfit)
+    fn push_levels(&mut self, batch: &LevelsBatch) -> Result<(), Full> {
+        let bytes = batch.size().saturating_add(batch.len().saturating_mul(size_of::<Step>()));
+        let track = self.track(batch.track, bytes)?;
+        if !track.is_bank() || !track.bank.push(batch) {
+            return Err(Full::Unfit);
+        }
+        track.next += batch.len() as u64;
+        Ok(())
     }
 
     fn gap(&mut self, gap: Gap) -> Result<(), Full> {
         let track = self.track(gap.track, size_of::<Gap>())?;
+        if track.is_bank() {
+            track.bank.lose(gap.cause);
+            return Ok(());
+        }
         let first = gap.first_item.get();
         match track.gaps.last_mut().filter(|(from, items)| from + items == first) {
             Some((_, items)) => *items += gap.items,
@@ -377,7 +397,12 @@ impl WriteItems for Lists {
     }
 
     fn mark(&mut self, track: TrackNum, until: Tick) -> Result<(), Full> {
-        self.track(track, 0)?.until = Some(until);
+        let track = self.track(track, 0)?;
+        if track.is_bank() {
+            track.bank.hold(until);
+        } else {
+            track.until = Some(until);
+        }
         Ok(())
     }
 

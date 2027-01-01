@@ -82,7 +82,7 @@ pub fn check_readers(module: &dyn ReaderModuleDyn, files: &[Sample<'_>], setting
 /// - A recording is the same, bit for bit, in frames and blocks of any size, written on a thread of its own or in turns
 ///   with the module. So is each recording and each track alone.
 /// - It has the tracks that were said, as many items as the file states or a reason in `short`, and each item is a whole one
-///   of its type.
+///   of its type. The signals of a bank go on from where they were, but for a gap.
 /// - A damaged file is refused with a reason, or gives its good part: a track that has fewer items than the file states is
 ///   in `short`.
 /// - A reader stopped at any call, also while a recording is written, is gone. So is one whose recording the app refuses,

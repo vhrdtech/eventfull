@@ -4102,6 +4102,7 @@ dependencies = [
  "eventfull_module_host",
  "eventfull_program_testkit",
  "eventfull_reader_api",
+ "eventfull_signal",
  "eventfull_step_api",
  "eventfull_table_api",
  "eventfull_table_client",
