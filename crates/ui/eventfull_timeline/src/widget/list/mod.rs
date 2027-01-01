@@ -8,6 +8,7 @@
 //! A frame whose request is the one laid out last, with no change in the store and no bins to build, keeps its list:
 //! a still frame lays nothing out, and a warm frame allocates nothing.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -57,7 +58,7 @@ use crate::lane::layout::{
     packets,
 };
 use crate::lane::orientation::LaneOrientation;
-use crate::lane::reads::{Edge, LaneError, Readers, Runs};
+use crate::lane::reads::{Edge, LaneError, Readers, Runs, WaitsFor};
 use crate::lane::refine::Refine;
 use crate::lane::routes::Routes;
 use crate::lane::shade::Filtered;
@@ -503,6 +504,10 @@ pub(crate) struct ListLayout {
     /// What the frame reads for beside its lanes: heads, cards, the overview, the tape. A read of it never waits, and its
     /// opener opens the runs, on threads of the store where there is much to open (CORE-250).
     reads: FrameReads,
+    /// What came over the link since the last list, where nothing else of the store changed.
+    arrived: Arrived,
+    /// [FrameReads::answered] and what had come at the last look at the store.
+    heard: (u64, Came),
     /// What is kept of each lane laid out over files of another PC, or while runs are being opened; else empty.
     remotes: Remotes,
     /// The worst that a read lacked since [Self::came]: the lanes read again once some of it came.
@@ -510,6 +515,17 @@ pub(crate) struct ListLayout {
     came: Came,
     /// The worst that opening the epoch's runs lacked, and what had come before: they are taken again once some of it came.
     runs_missed: (Option<Missed>, Came),
+}
+
+/// What came of another PC since a list was laid out.
+#[derive(Debug, Clone, Copy, Default)]
+struct Arrived {
+    /// Something did: the lanes that lacked some of it are laid out again.
+    any: bool,
+    /// Something that what is read beside the lanes lacked, or a run opened.
+    besides: bool,
+    /// The runs were opened again.
+    reopened: bool,
 }
 
 /// What a frame reads for, in which no read waits and no run is opened that takes long.
@@ -532,6 +548,11 @@ impl FrameReads {
     /// [ReadView::take_missed] of the reads made here.
     pub(crate) fn take_missed(&self) -> Option<Missed> {
         self.view.take_missed()
+    }
+
+    /// [ReadView::answered] of the reads made here.
+    pub(crate) fn answered(&self) -> u64 {
+        self.view.answered()
     }
 
     pub(crate) fn read<R>(&self, f: impl FnOnce() -> R) -> R {
@@ -584,6 +605,8 @@ impl ListLayout {
             lists: 0,
             started: Instant::now(),
             reads: FrameReads::new(store),
+            arrived: Arrived::default(),
+            heard: (0, came),
             remotes: Remotes::default(),
             missed: None,
             came,
@@ -643,37 +666,48 @@ impl ListLayout {
     /// [Self::follow], no read of it waiting.
     fn follow_in(&mut self, store: &Store, list: &mut DrawList) {
         if self.changed.swap(false, Ordering::AcqRel) {
-            self.stale = true;
             self.changes += 1;
             let changes = self.sub.take();
             let came = store.came();
+            let answered = self.reads.answered();
+            let (was_answered, was_come) = core::mem::replace(&mut self.heard, (answered, came));
             self.reads.opener.begin();
             self.missed = self.missed.max(self.reads.take_missed());
-            // what a read made of bytes that were not here is not kept once some came
-            let again = self.came.may_read_on(came, self.missed);
+            self.epoch.with_dependent_mut(|_, readers| readers.changed(store));
+            // a failed snapshot leaves the catalogue as it was; the next change tries again
+            let moved = self.catalogue.refresh(store, &changes).unwrap_or(false);
+            self.tape.changed(moved, &changes);
+            let touched = moved || self.epoch.borrow_owner().touched(&changes) || self.pins_changed;
+            // told of bytes that came or of runs that opened alone: a lane that lacked none of them stays as it is
+            let only_came =
+                !store.is_file_system() && !touched && changes.is_empty() && !self.epoch.with_dependent(|_, r| r.is_following());
+            self.stale |= !only_came;
+            self.arrived.any = true;
+            // bytes that lanes asked for, or others, say nothing of what is read beside the lanes
+            let besides = !only_came || answered != was_answered || was_come.may_read_on(came, Some(Missed::Opening));
+            self.arrived.besides |= besides;
+            // what a read beside the lanes made of bytes that were not here is not kept once some of them came
+            let again = besides && self.came.may_read_on(came, self.missed);
             let (runs_missed, runs_came) = self.runs_missed;
-            let runs_again = runs_came.may_read_on(came, runs_missed);
+            let runs_again = besides && runs_came.may_read_on(came, runs_missed);
             if again {
                 (self.missed, self.came) = (None, came);
                 self.tape.again();
                 self.splits.again();
                 list.spans.clear();
                 list.hovered.whole = None;
+                self.epoch.with_dependent_mut(|_, readers| readers.forget_besides());
             }
-            self.epoch.with_dependent_mut(|_, readers| readers.changed(store));
-            // a failed snapshot leaves the catalogue as it was; the next change tries again
-            let moved = self.catalogue.refresh(store, &changes).unwrap_or(false);
-            self.tape.changed(moved, &changes);
-            let touched = moved || self.epoch.borrow_owner().touched(&changes) || self.pins_changed;
             if touched {
                 self.reads.opener.renew();
             }
             if touched || runs_again {
                 self.missed = self.missed.max(self.reads.take_missed());
                 self.open_runs(store, touched);
+                self.arrived.reopened = true;
                 self.runs_missed = (self.reads.take_missed(), came);
                 self.reads.opener.let_go();
-            } else if again {
+            } else if again && !only_came {
                 self.renew_readers();
             }
         }
@@ -758,7 +792,20 @@ impl ListLayout {
     pub(crate) fn lay_out(&mut self, store: &Store, r: &Request, ease: (Duration, Duration), list: &mut DrawList) -> bool {
         // the frame read its edges after the last look: a writer on another thread may have moved the store since
         self.follow(store, list);
-        if !self.stale && !list.pending && !list.easing && self.laid.as_ref() == Some(r) {
+        let is_same = self.laid.as_ref() == Some(r);
+        // the lanes laid out again, where the others stay as they are
+        let mut due = None;
+        if !self.stale && !store.is_file_system() && (self.arrived.any || list.pending || list.easing) && self.only_hover_moved(r) {
+            let lanes = self.due_lanes(store, r, list);
+            let besides = self.arrived.besides || self.refine.is_answered();
+            if besides || list.pending || list.easing || !lanes.is_empty() {
+                due = Some(lanes);
+            } else {
+                self.arrived = Arrived::default();
+            }
+        }
+        let is_settled = !self.stale && !self.arrived.any && !list.pending && !list.easing;
+        if is_settled && is_same {
             if self.refine.is_due() {
                 self.refine(list);
             }
@@ -766,7 +813,7 @@ impl ListLayout {
         }
         let _marked = logweaver_marks::span!("timeline.list.layout", lanes: u64 = r.lanes.len());
         let started = Instant::now();
-        if !self.stale && !list.pending && !list.easing && self.only_hover_moved(r) {
+        if is_settled && self.only_hover_moved(r) {
             self.read_hovered(store, r, list);
             self.filter_again(store, r, list);
             if self.refine.is_due() {
@@ -777,6 +824,10 @@ impl ListLayout {
         }
         if let Some(around) = self.around {
             (around.before)();
+        }
+        if due.is_none() && self.arrived.any && !self.arrived.reopened && !store.is_file_system() {
+            // what a lane read of bytes that were not here is not kept once some came
+            self.renew_readers();
         }
         self.lists += 1;
         let Self {
@@ -815,6 +866,7 @@ impl ListLayout {
             remotes: is_away.then_some(remotes),
             front: &mut front,
             reads: &self.reads.view,
+            due: due.as_ref(),
         };
         epoch.with_dependent_mut(|_, readers| lay_out(store, ctx, readers, lanes, r, list));
         self.reads.opener.put_first(front);
@@ -825,7 +877,7 @@ impl ListLayout {
             Some(laid) => laid.copy_from(r),
             None => self.laid = Some(r.clone()),
         }
-        self.stale = false;
+        (self.stale, self.arrived) = (false, Arrived::default());
         if is_away {
             self.refine(list);
         } else {
@@ -835,6 +887,50 @@ impl ListLayout {
             (around.after)();
         }
         true
+    }
+
+    /// The lanes of `r`, the request laid out last, that lacked something that came since, and those still on their way
+    /// to what they show, each with every lane that shares its value range. What was read for the first is read again.
+    fn due_lanes(&mut self, store: &Store, r: &Request, list: &DrawList) -> BTreeSet<LaneTrack> {
+        let Self { epoch, remotes, refine, arrived, reads, .. } = self;
+        let Arrived { besides, reopened, .. } = *arrived;
+        let (mut due, mut again) = (BTreeSet::new(), BTreeSet::new());
+        let mut reads_others = false;
+        for ask in &r.lanes {
+            let Some(lane) = remotes.lanes.get(&ask.track) else {
+                due.insert(ask.track);
+                continue;
+            };
+            let row = remotes.rows.get(&ask.track);
+            let is_away = list.away.contains_key(&ask.track);
+            let facts = list.tracks.stored(ask.track);
+            let waits = || epoch.with_dependent(|_, readers| not_open(readers, &list.tracks, r, ask));
+            let came = lane.is_answered()
+                || row.is_some_and(RemoteLane::is_answered)
+                // its axis is found beside the lanes
+                || (besides && ask.clock.is_some())
+                || (besides && facts.is_some() && lane.may_show_opened(&waits(), is_away))
+                || list.lanes.get(&ask.track).is_some_and(|body| refine.may_show_more(ask.track, body))
+                || facts.is_some_and(|f| {
+                    let late = || epoch.with_dependent_mut(|_, readers| readers.late_came(store, f));
+                    lane.view().read(|| reads.opener.read(late))
+                });
+            if came {
+                again.extend([ask.track.track].into_iter().chain(facts.map(|f| f.id)));
+                reads_others |= ask.icons_px > 0.0 || ask.clock.is_some() || reads_beside(r, ask, list);
+            }
+            if came || lane.is_moving {
+                due.insert(ask.track);
+            }
+        }
+        let keys: BTreeSet<RangeKey> = r.lanes.iter().filter(|a| due.contains(&a.track)).filter_map(|a| a.range).collect();
+        due.extend(r.lanes.iter().filter(|a| a.range.is_some_and(|k| keys.contains(&k))).map(|a| a.track));
+        if reads_others && !reopened {
+            self.renew_readers();
+        } else if !again.is_empty() {
+            self.epoch.with_dependent_mut(|_, readers| readers.forget(&again));
+        }
+        due
     }
 
     /// Whether the times of coarse blocks are on their way or still to be asked for.
@@ -971,6 +1067,16 @@ impl ListLayout {
     }
 }
 
+/// Whether the lane of `ask` is drawn from other tracks than its own.
+fn reads_beside(r: &Request, ask: &LaneAsk, list: &DrawList) -> bool {
+    let is_plain =
+        |body: &LaneBody| matches!(body, LaneBody::Events(_) | LaneBody::Packets(_) | LaneBody::Series(_) | LaneBody::Heatmap(_));
+    r.instead.iter().any(|(t, _)| *t == ask.track)
+        || ask.form == LaneForm::Icons
+        || r.clips.iter().any(|(track, _)| *track == ask.track)
+        || !list.lanes.get(&ask.track).is_none_or(is_plain)
+}
+
 /// What is kept for laying lanes out, across requests.
 struct Lanes<'a> {
     /// The list's number among those laid out.
@@ -999,15 +1105,52 @@ struct Lanes<'a> {
     front: &'a mut BTreeSet<RunId>,
     /// What everything beside the lanes reads for.
     reads: &'a ReadView,
+    /// The lanes laid out, where the others stay as they are; None for all.
+    due: Option<&'a BTreeSet<LaneTrack>>,
 }
 
 /// Takes the `lanes` drawn on `axis` before anything was away: they stay until what replaces them is here.
-fn keep_drawn(kept: &mut Remotes, axis: &TimeAxis, r: &Request, lanes: &BTreeMap<LaneTrack, LaneBody>) {
+fn keep_drawn(kept: Option<&mut Remotes>, axis: Option<&TimeAxis>, r: &Request, lanes: &BTreeMap<LaneTrack, LaneBody>) {
+    let (Some(kept), Some(axis)) = (kept.filter(|kept| kept.lanes.is_empty()), axis) else {
+        return;
+    };
     for ask in r.lanes.iter().filter(|a| a.clock.is_none()) {
         if let Some(body) = lanes.get(&ask.track) {
             kept.lanes.entry(ask.track).or_default().begin(axis, body);
         }
     }
+}
+
+/// Has the bins of the lanes of `r` that are not `due` stay as warm as if list number `list` laid them out.
+fn keep_warm(bins: &mut BTreeMap<LaneTrack, LayerBins>, r: &Request, due: Option<&BTreeSet<LaneTrack>>, list: u64) {
+    let Some(due) = due else { return };
+    for ask in r.lanes.iter().filter(|a| !due.contains(&a.track)) {
+        if let Some(built) = bins.get_mut(&ask.track).and_then(|b| b.built.as_mut()).filter(|b| b.list + 1 >= list) {
+            built.list = list;
+        }
+    }
+}
+
+/// Notes that lane `track` is laid out in the next list too, where it `is_moving`.
+fn note_moving(remotes: Option<&mut Remotes>, track: LaneTrack, is_moving: bool) {
+    if let Some(remote) = remotes.and_then(|kept| kept.lanes.get_mut(&track)) {
+        remote.is_moving |= is_moving;
+    }
+}
+
+/// Drops the words of other decoders than those of `r`.
+fn name_by(list: &mut DrawList, r: &Request) {
+    if list.words_of != r.decoders {
+        list.words.clear();
+        list.words_of = r.decoders.clone();
+    }
+}
+
+/// What of the lane of `ask` is not open yet.
+fn not_open(readers: &Readers, tracks: &Tracks, r: &Request, ask: &LaneAsk) -> WaitsFor {
+    let instead = r.instead.iter().find(|(t, _)| *t == ask.track).map(|(_, run)| *run);
+    let facts = tracks.stored(ask.track);
+    facts.map_or_else(WaitsFor::default, |f| readers.waits_for(f, ask.track.run.or(instead)))
 }
 
 /// Lays out every lane `r` asks for into `list`.
@@ -1029,7 +1172,13 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         mut remotes,
         front,
         reads,
+        due,
     } = lanes;
+    let is_due = |t: LaneTrack| due.is_none_or(|due| due.contains(&t));
+    let asks: Cow<'_, [LaneAsk]> = match due {
+        None => Cow::Borrowed(&r.lanes),
+        Some(_) => r.lanes.iter().filter(|a| is_due(a.track)).copied().collect(),
+    };
     let tracks = &Arc::clone(&list.tracks);
     (list.pending, list.range_waits) = (false, false);
     list.easing = false;
@@ -1042,10 +1191,9 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     for b in bins.values_mut() {
         b.caches.iter_mut().for_each(|c| c.set_now(now));
     }
+    keep_warm(bins, r, due, number);
     let Some(vp) = Viewport::new(r.along_px) else { return };
-    if let (Some(kept), Some(axis)) = (remotes.as_deref_mut().filter(|kept| kept.lanes.is_empty()), axis.as_ref()) {
-        keep_drawn(kept, axis, r, &list.lanes);
-    }
+    keep_drawn(remotes.as_deref_mut(), axis.as_ref(), r, &list.lanes);
     let renewed = match axis {
         Some(a) => a.renew(&r.clock, r.window, vp, &r.idle.0.0, r.idle.1).is_ok(),
         None => TimeAxis::new(&r.clock, r.window, vp, &r.idle.0.0, r.idle.1).map(|a| *axis = Some(a)).is_ok(),
@@ -1054,11 +1202,12 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     own_axes(store, readers, (tracks, r, vp), own, &mut list.clocks);
     if let Some(kept) = remotes.as_deref_mut() {
         turn(reads, kept, (axis, own), r);
+        kept.begin_reads(is_due);
     }
     glyphs.use_font(ctx, &r.font.0);
     let glyphs = RefCell::new(glyphs);
     let width = |text: &str| Glyphs::text(&glyphs, ctx, text);
-    share_ranges(store, readers, tracks, &r.lanes, ranges);
+    share_ranges(store, readers, tracks, (&r.lanes, &asks, remotes.as_deref()), ranges);
     let mut budget = budget;
     let common = Common {
         main: axis,
@@ -1075,14 +1224,14 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     budget = budget.saturating_sub(build_bins(
         store,
         readers,
-        (&common, &r.lanes),
+        (&common, &asks),
         (own, routes),
         (bins, budget, number),
-        remotes.as_deref().map(|kept| &kept.lanes),
+        remotes.as_deref(),
         untraced,
     ));
     list.bins_took = started.elapsed();
-    share_shown(&r.lanes, ranges, |ask, shown| {
+    share_shown(&asks, ranges, |ask, shown| {
         let Some(facts) = tracks.get(ask.track).filter(|f| matches!(f.kind, TrackShape::Series { .. })) else {
             return;
         };
@@ -1115,16 +1264,20 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
             shown.merge(lane.shown());
         }
     });
-    if list.words_of != r.decoders {
-        list.words.clear();
-        list.words_of = r.decoders.clone();
-    }
+    name_by(list, r);
     for (index, ask) in r.lanes.iter().enumerate() {
         let Some(facts) = tracks.get(ask.track) else { continue };
+        if let Some(kept) = remotes.as_deref_mut().filter(|_| !is_due(ask.track)) {
+            keep_lane(store, readers, (kept, tracks), ask.track, (&mut *front, &mut *list));
+            continue;
+        }
         let _marked = logweaver_marks::span!(Level::Debug, "timeline.lane.layout", index: u64, track: u64 = ask.track.track.0);
-        name_lane(store, readers, (tracks, facts), &r.decoders.0, list);
-        note_fault(store, readers, (facts, ask.digits), &r.decoders.0, &mut list.show_faults);
+        Remotes::read(remotes.as_deref(), ask.track, || {
+            name_lane(store, readers, (tracks, facts), &r.decoders.0, list);
+            note_fault(store, readers, (facts, ask.digits), &r.decoders.0, &mut list.show_faults);
+        });
         let started = Instant::now();
+        let mut is_moving = false;
         let body = list.lanes.entry(ask.track).or_default();
         let opened = readers.away();
         let value = ask.range.and_then(|k| ranges.iter().find(|(r, _)| *r == k)).map(|(_, v)| v);
@@ -1145,7 +1298,8 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
                     let lane = (facts, f64::from(ask.icons_px), value, ask.readout);
                     let along = (&common, on, counts(ask, r, &list.clocks), route);
                     if keep_icon_row(store, readers, along, lane, (row, remote)) {
-                        list.pending |= is_pending(row, None);
+                        is_moving |= is_pending(row, None);
+                        list.pending |= is_moving;
                         list.range_waits |= is_range_waiting(row);
                     }
                 }
@@ -1157,6 +1311,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         // a lane of one run alone waits for that run, not for the track's others
         let stored = tracks.stored(ask.track).filter(|_| ask.track.run.is_none());
         let waiting = stored.map_or_else(Vec::new, |f| readers.waiting(f.lane()).to_vec());
+        let not_open = remotes.as_deref().map(|_| not_open(readers, tracks, r, ask)).unwrap_or_default();
         let mut lay = |on: &TimeAxis, body: &mut LaneBody, fits: Option<&Extents>| {
             let fitted = fits.map(|e| ValueAxisState { fitted: Some(e.clone()), ..common.value.clone() });
             let common = Common { value: fitted.as_ref().unwrap_or(common.value), ..common };
@@ -1171,10 +1326,14 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         let laid = match (on, remotes.as_deref_mut().and_then(|kept| kept.lanes.get_mut(&ask.track))) {
             (Ok(on), Some(remote)) => {
                 let clock = counts(ask, r, &list.clocks);
-                let waits = Waits::of(&waiting, (on, clock, route.ok().flatten()), front);
+                let mut in_view = BTreeSet::new();
+                let waits = Waits::of(&waiting, (on, clock, route.ok().flatten()), &mut in_view);
                 if opened.is_some() {
-                    front.insert(facts.run);
+                    in_view.insert(facts.run);
                 }
+                front.extend(&in_view);
+                remote.wait_for(not_open, in_view);
+                remote.is_moving = is_moving;
                 remote.lay_out((on, clock), body, (opened, waits), &mut lay)
             }
             (Ok(on), None) => lay(on, body, None).map(|()| None),
@@ -1197,9 +1356,11 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
                 away::fail(body, e);
             }
         }
-        list.easing |= ease_range(body, (ask, value), ease);
-        list.pending |= is_pending(body, bins.get(&ask.track));
+        let (is_easing, is_pending) = (ease_range(body, (ask, value), ease), is_pending(body, bins.get(&ask.track)));
+        list.easing |= is_easing;
+        list.pending |= is_pending;
         list.range_waits |= is_range_waiting(body);
+        note_moving(remotes.as_deref_mut(), ask.track, is_easing || is_pending);
     }
     offer_numbers(store, readers, tracks, r, list);
     let axes = turns::Axes { main: axis, own, clocks: &list.clocks, routes };
@@ -1217,8 +1378,32 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     list.snapped = r.snap.map(|ask| (ask, snap(store, (readers, tracks), &r.clock, ask)));
     list.missed = remotes.and_then(|kept| {
         list.away.retain(|t, _| kept.lanes.contains_key(t));
-        kept.take_missed(reads)
+        kept.missed(reads)
     });
+}
+
+/// Leaves lane `track` as it was laid out last, and says of it in `list` what its own layout would, its runs not open yet
+/// that are in view in `front`.
+fn keep_lane(
+    store: &Store,
+    readers: &mut Readers,
+    (kept, tracks): (&mut Remotes, &Tracks),
+    track: LaneTrack,
+    (front, list): (&mut BTreeSet<RunId>, &mut DrawList),
+) {
+    let waits = |body: Option<&LaneBody>| body.is_some_and(is_range_waiting);
+    list.range_waits |= waits(list.icon_rows.get(&track)) || (!list.away.contains_key(&track) && waits(list.lanes.get(&track)));
+    list.lane_times.push((track, Duration::ZERO));
+    if let Some(lane) = kept.lanes.get(&track) {
+        front.extend(lane.front());
+    }
+    // what is read beside the lanes, such as for their lights, finds the layers the lane was laid out from
+    if let Some(facts) = tracks.stored(track).filter(|f| matches!(f.kind, TrackShape::Events { .. }))
+        && readers.layers(facts.lane()).is_none()
+    {
+        // one that does not read now said so in its own layout
+        let _said = Remotes::read(Some(kept), track, || readers.reads(store, facts).is_ok());
+    }
 }
 
 /// The worst that the tracks of `catalogue`, the opening of their runs, which `missed`, and the lanes of `epoch` wait for.
@@ -1567,47 +1752,15 @@ fn build_bins(
     (c, asks): (&Common<'_>, &[LaneAsk]),
     (own, routes): (&[OwnAxis], &mut Routes),
     (bins, budget, list): (&mut BTreeMap<LaneTrack, LayerBins>, u64, u64),
-    remotes: Option<&BTreeMap<LaneTrack, RemoteLane>>,
+    remotes: Option<&Remotes>,
     untraced: bool,
 ) -> u64 {
     let marked = logweaver_marks::span!(Level::Debug, "timeline.bins.build", cold: u64 = _);
     let mut cold: Vec<ColdLane<'_>> = Vec::new();
     for ask in asks {
-        let Some(facts) = c.tracks.get(ask.track) else { continue };
-        let axis = match ask.clock {
-            None => Some(c.main),
-            Some(k) => own.iter().find(|o| o.key == k).and_then(|o| o.axis.as_ref()),
-        };
-        let (Some(axis), Ok(Some(kind))) = (axis, bins_of(store, readers, (c, facts), ask)) else {
-            continue;
-        };
-        let lane = bins.entry(facts.lane()).or_default();
-        // whether the decoders gave up is told by the lane's own layout; warming keeps what it said
-        let failed = lane.failed;
-        lane.sync(readers.layer_runs(facts), (&c.frame.decoders.0, ask.digits, failed));
-        let now = Built { s_per_px: axis.s_per_px(), list };
-        let warm = lane.built.is_some_and(|b| b.s_per_px == now.s_per_px && b.list + 1 >= list);
-        lane.built = Some(now);
-        if warm || readers.reads(store, facts).is_err() {
-            continue;
-        }
-        let Ok(described) = readers.described(store, facts.run) else {
-            continue;
-        };
-        // a lane of the view's group on another clock builds its bins through its route, as its layout reads them
-        let to = if ask.clock.is_none() { c.frame.clock.key() } else { facts.clock };
-        let Ok(map) = routes.get(c.tracks.clock_graph(), facts.run, facts.clock, to) else {
-            continue;
-        };
-        cold.push(ColdLane {
-            track: facts.lane(),
-            axis,
-            described,
-            clock: facts.clock,
-            map: map.map(|m| (Arc::clone(m), c.frame.clock)),
-            across_px: f64::from(ask.across_px),
-            kind,
-        });
+        cold.extend(Remotes::read(remotes, ask.track, || {
+            cold_lane(store, readers, (c, ask), (own, routes), (bins, list))
+        }));
     }
     if cold.is_empty() {
         return 0;
@@ -1633,7 +1786,7 @@ fn build_bins(
             layers,
             caches,
             orientation: c.frame.orientation,
-            view: remotes.and_then(|lanes| lanes.get(track)).map(RemoteLane::view),
+            view: remotes.and_then(|kept| kept.lanes.get(track)).map(RemoteLane::view),
             pending: true,
             untraced,
         };
@@ -1651,6 +1804,45 @@ fn build_bins(
     }
     logweaver_marks::end_span!(marked, cold = lanes);
     spent
+}
+
+/// The lane of `ask` where its bins are to be built for list number `list`; None where it holds them or has none.
+fn cold_lane<'a>(
+    store: &Store,
+    readers: &mut Readers,
+    (c, ask): (&Common<'a>, &LaneAsk),
+    (own, routes): (&'a [OwnAxis], &mut Routes),
+    (bins, list): (&mut BTreeMap<LaneTrack, LayerBins>, u64),
+) -> Option<ColdLane<'a>> {
+    let facts = c.tracks.get(ask.track)?;
+    let axis = match ask.clock {
+        None => c.main,
+        Some(k) => own.iter().find(|o| o.key == k)?.axis.as_ref()?,
+    };
+    let kind = bins_of(store, readers, (c, facts), ask).ok()??;
+    let lane = bins.entry(facts.lane()).or_default();
+    // whether the decoders gave up is told by the lane's own layout; warming keeps what it said
+    let failed = lane.failed;
+    lane.sync(readers.layer_runs(facts), (&c.frame.decoders.0, ask.digits, failed));
+    let now = Built { s_per_px: axis.s_per_px(), list };
+    let warm = lane.built.is_some_and(|b| b.s_per_px == now.s_per_px && b.list + 1 >= list);
+    lane.built = Some(now);
+    if warm || readers.reads(store, facts).is_err() {
+        return None;
+    }
+    let described = readers.described(store, facts.run).ok()?;
+    // a lane of the view's group on another clock builds its bins through its route, as its layout reads them
+    let to = if ask.clock.is_none() { c.frame.clock.key() } else { facts.clock };
+    let map = routes.get(c.tracks.clock_graph(), facts.run, facts.clock, to).ok()?;
+    Some(ColdLane {
+        track: facts.lane(),
+        axis,
+        described,
+        clock: facts.clock,
+        map: map.map(|m| (Arc::clone(m), c.frame.clock)),
+        across_px: f64::from(ask.across_px),
+        kind,
+    })
 }
 
 /// The lane `ask` asks for of `facts` as one that reads bins; None for a lane of another kind.

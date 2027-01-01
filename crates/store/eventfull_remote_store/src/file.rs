@@ -17,8 +17,9 @@ use ww_tape_fs::follow::FollowedFile;
 use ww_tape_fs::mapped::{Look, MapSource};
 use ww_tape_remote::{BLOCK_LEN, Reading, RemoteError, RemoteFile};
 
-use crate::Shown;
 use crate::error::{fs_error, io_error};
+use crate::wants::FolderView;
+use crate::{Shown, number_of};
 
 /// How long a read waits before it looks whether it was called back ([ReadWait::end]).
 const CALLED_BACK_WITHIN: Duration = Duration::from_millis(20);
@@ -32,6 +33,8 @@ const NOTHING_READ: u64 = u64::MAX;
 pub(crate) struct RemoteStoreFile {
     files: Arc<Shown>,
     file: RemoteFile,
+    /// [number_of] the file
+    no: u64,
     /// Where the store sees it
     path: Arc<Path>,
     /// Where the last read of [FollowedFile::read_some] ended: one that starts there reads the file in order
@@ -42,6 +45,7 @@ impl RemoteStoreFile {
     pub(crate) fn new(files: &Arc<Shown>, path: &Path, file: RemoteFile) -> Self {
         Self {
             files: Arc::clone(files),
+            no: number_of(file.name(), file.generation().as_bytes()),
             file,
             path: Arc::from(path),
             read_to: Arc::new(AtomicU64::new(NOTHING_READ)),
@@ -51,8 +55,13 @@ impl RemoteStoreFile {
     /// What `read` gives of the file, waiting or not as this thread reads now.
     fn read<T>(&self, mut read: impl FnMut(&RemoteFile) -> Result<T, RemoteError>) -> Result<T, RemoteError> {
         if let Some(view) = self.files.view() {
-            return read(&self.file.reading(Reading::Present(view))).map_err(|e| match e {
-                RemoteError::NotHere { range } => self.away(range),
+            let told = self.files.views.told();
+            return read(&self.file.reading(Reading::Present(view.view().clone()))).map_err(|e| match e {
+                RemoteError::NotHere { range } => {
+                    // the read asked for it
+                    self.wanted(&view, std::slice::from_ref(&range), told);
+                    self.away(range)
+                }
                 e => e,
             });
         }
@@ -61,6 +70,24 @@ impl RemoteStoreFile {
             // the bytes are here, or never come
             done => done,
         }
+    }
+
+    /// The bytes of `ranges` that are not here and that `view` did not ask for before, noted as asked for by it now.
+    /// `told` is [Views::told](crate::wants::Views::told) from before the look at what is here.
+    fn wanted(&self, view: &FolderView, ranges: &[Range<u64>], told: u64) -> Vec<Range<u64>> {
+        let new = view.want(self.no, &self.file, ranges, || self.files.views.told() != told);
+        if new.is_empty() {
+            return new;
+        }
+        let bytes: u64 = new.iter().map(|r| r.end.saturating_sub(r.start)).sum();
+        event!("store.remote.ask", ranges: u64 = new.len(), bytes: u64);
+        if self.files.views.told() != told {
+            // some of them may have come before the view was noted to want them: no news tells it
+            for range in &new {
+                view.look(self.no, range);
+            }
+        }
+        new
     }
 
     /// Why the bytes `range`, asked for, are not here: nothing is on its way while the other PC is not reached.
@@ -180,8 +207,12 @@ impl StoreFile for RemoteStoreFile {
     fn bring_soon(&self, ranges: &[Range<u64>]) -> Option<Box<dyn Any + Send + Sync>> {
         let view = self.files.folder.view();
         let len = self.file.status().len;
-        let bytes: u64 = ranges.iter().map(|r| r.end.min(len).saturating_sub(r.start)).sum();
-        event!("store.remote.ask", ranges: u64 = ranges.len(), bytes: u64);
+        let inside = ranges.iter().map(|r| r.start.min(r.end.min(len))..r.end.min(len));
+        let away: Vec<Range<u64>> = inside.filter(|r| !self.file.is_here(r.clone())).collect();
+        if !away.is_empty() {
+            let bytes: u64 = away.iter().map(|r| r.end.saturating_sub(r.start)).sum();
+            event!("store.remote.ask", ranges: u64 = away.len(), bytes: u64);
+        }
         // of one view's asks the newest is fetched first: the last range is asked for first
         for range in ranges.iter().rev() {
             let end = range.end.min(len);
@@ -196,16 +227,19 @@ impl StoreFile for RemoteStoreFile {
         self.file.is_here(range)
     }
 
-    /// For the view the thread reads for, else for one of their own that the answer holds.
+    /// For the view the thread reads for, else for one of their own that the answer holds. What the view asked for
+    /// before and did not get yet is not asked for again.
     fn bring_exact(&self, ranges: &[Range<u64>]) -> Option<Box<dyn Any + Send + Sync>> {
-        let view = self.files.view().unwrap_or_else(|| self.files.folder.view());
+        let view = self.files.view().unwrap_or_else(|| self.files.new_view());
         let len = self.file.status().len;
         let inside = ranges.iter().filter(|r| r.start < r.end && r.end <= len);
-        let ranges: Vec<Range<u64>> = inside.cloned().collect();
-        let bytes: u64 = ranges.iter().map(|r| r.end.saturating_sub(r.start)).sum();
-        event!("store.remote.ask", ranges: u64 = ranges.len(), bytes: u64);
+        let told = view.looked();
+        let new = self.wanted(&view, &inside.cloned().collect::<Vec<_>>(), told);
         // an error is no answer to anybody here: the read that needs the bytes meets it too, and tells it
-        self.file.ask_ranges(&view, &ranges).ok()?;
+        if !new.is_empty() && self.file.ask_ranges(view.view(), &new).is_err() {
+            view.unwant(self.no, &new);
+            return None;
+        }
         Some(Box::new((self.file.clone(), view)))
     }
 }

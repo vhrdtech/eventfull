@@ -28,7 +28,7 @@ use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window
 
 use super::layout::{Common, DecodersRef, LaneAsk, LaneBody, LaneFrame, LayerBins, lay_out_lane};
 use super::reads::filter::FilteredLane;
-use super::reads::{Edge, LaneError, Readers, Runs};
+use super::reads::{Edge, LaneError, Readers, Runs, WaitsFor};
 use super::refine::{REFINE_BYTES_PER_VIEW, Refine, coarse_of};
 use super::routes::Routes;
 use super::shade::{Filtered, ShadeOn};
@@ -426,6 +426,8 @@ pub struct LaneReader {
     /// What is kept beside each lane's body over files of another PC, by its track and [address], with the frame it was
     /// laid out in.
     remotes: BTreeMap<(LaneTrack, usize), (u64, RemoteLane)>,
+    /// What each such body that is not whole was last asked for, and what it lacks, by the same key.
+    away: BTreeMap<(LaneTrack, usize), (Stamp, Lacking)>,
     /// What makes the coarse blocks of each such body exact, kept as [Self::remotes] is.
     refines: BTreeMap<(LaneTrack, usize), (u64, Refine)>,
     refine_bytes: u64,
@@ -439,6 +441,8 @@ pub struct LaneReader {
     missed: Option<Missed>,
     /// What had come when the runs were opened.
     came: Came,
+    /// [FrameReads::answered] and what had come at the last look at the store.
+    heard: (u64, Came),
     /// Bodies laid out so far.
     #[cfg(test)]
     laid_out: u64,
@@ -486,6 +490,7 @@ impl LaneReader {
             turns: Turns::default(),
             pending: false,
             remotes: BTreeMap::new(),
+            away: BTreeMap::new(),
             refines: BTreeMap::new(),
             refine_bytes: REFINE_BYTES_PER_VIEW,
             lacking: None,
@@ -493,6 +498,7 @@ impl LaneReader {
             front: BTreeSet::new(),
             missed: None,
             came,
+            heard: (0, came),
             #[cfg(test)]
             laid_out: 0,
             #[cfg(test)]
@@ -724,6 +730,20 @@ impl LaneReader {
             stamp.frame = self.frame;
             return Ok(Laid::Kept);
         }
+        let key = (ask.track, was.unwrap_or_default());
+        if let Some((stamp, lacking)) = self.away.get_mut(&key)
+            && stamp.holds((ask, value), (&seen, frame.decoders), (&self.clock, axis))
+        {
+            stamp.frame = self.frame;
+            self.lacking = Some(lacking.clone());
+            if let Some((frame, _)) = self.remotes.get_mut(&key) {
+                *frame = self.frame;
+            }
+            // its runs go on being opened before the others
+            self.waits_of(ask.track, axis);
+            return Ok(Laid::Kept);
+        }
+        self.away.remove(&key);
         let moved_on = |(_, s): &(usize, &mut Stamp)| turn == Turn::MayWait && s.moved_on((ask, value), (&seen, frame.decoders));
         match was.and_then(|at| Some((at, self.stamps.get_mut(&at)?))).filter(moved_on) {
             Some((at, stamp)) if !self.turns.take(at, self.frame) => {
@@ -751,15 +771,28 @@ impl LaneReader {
             let opened = self.epoch.with_dependent(|_, readers| readers.away());
             let clock = self.clock.clone();
             let waits = self.waits_of(ask.track, axis);
+            remote.wait_for(self.waits_for(ask.track), BTreeSet::new());
+            remote.begin_reads();
             let mut behind = false;
             let laid = remote.lay_out((axis, &clock), body, (opened, waits), &mut |on, body, _| {
                 behind = self.lay_out_anew((ask, value), (frame, on), width, body)?;
                 Ok(())
             });
-            self.missed = self.missed.max(remote.view().take_missed());
+            self.missed = self.missed.max(remote.missed());
             self.remotes.insert((ask.track, address(body).unwrap_or_default()), (self.frame, remote));
             if let Some(away) = laid? {
-                self.lacking = Some(away.body_lacks());
+                let lacking = away.body_lacks();
+                let stamp = Stamp {
+                    ask: *ask,
+                    value: value.clone(),
+                    decoders: frame.decoders.clone(),
+                    seen,
+                    behind_edge: true,
+                    pending: false,
+                    frame: self.frame,
+                };
+                self.away.insert((ask.track, address(body).unwrap_or_default()), (stamp, lacking.clone()));
+                self.lacking = Some(lacking);
                 return Ok(Laid::Kept);
             }
             behind
@@ -834,6 +867,14 @@ impl LaneReader {
             read(filtered, EventLayers::Many(&[]))
         };
         self.pending |= filtered.is_looking();
+    }
+
+    /// What of lane `lane` is not open yet.
+    fn waits_for(&self, lane: LaneTrack) -> WaitsFor {
+        let Some(facts) = self.tracks.stored(lane) else {
+            return WaitsFor::default();
+        };
+        self.epoch.with_dependent(|_, readers| readers.waits_for(facts, lane.run))
     }
 
     /// The stretches of lane `lane` on `axis` whose runs are not open yet: they are opened before the others.
@@ -966,6 +1007,7 @@ impl LaneReader {
         let is_old = |asked: u64| frame.saturating_sub(asked) > FRAMES_UNASKED_MAX;
         self.stamps.retain(|_, s| !is_old(s.frame));
         self.remotes.retain(|_, (frame, _)| !is_old(*frame));
+        self.away.retain(|_, (s, _)| !is_old(s.frame));
         self.refines.retain(|_, (frame, _)| !is_old(*frame));
         let before = self.asked.len();
         self.asked.retain(|_, a| !is_old(a.frame));
@@ -987,6 +1029,8 @@ impl LaneReader {
     fn take_changes(&mut self) {
         let changes = self.sub.take();
         let came = self.store.came();
+        let answered = self.reads.answered();
+        let (was_answered, was_come) = core::mem::replace(&mut self.heard, (answered, came));
         self.reads.opener().begin();
         self.missed = self.missed.max(self.reads.take_missed());
         // what a read made of bytes that were not here is not kept once some came
@@ -1002,6 +1046,11 @@ impl LaneReader {
         self.revision += 1;
         let revision = self.revision;
         let touched = moved || self.epoch.borrow_owner().touched(&changes);
+        if !self.store.is_file_system() && !touched && changes.is_empty() {
+            let besides = answered != was_answered || was_come.may_read_on(came, Some(Missed::Opening));
+            self.take_arrivals(besides);
+            return;
+        }
         if touched || again {
             if moved {
                 self.read_numbers_again(|numbers, facts| numbers.run != facts.run);
@@ -1027,6 +1076,35 @@ impl LaneReader {
         for asked in self.asked.values_mut().filter(|a| written.contains(&a.of.track)) {
             asked.revision = revision;
         }
+    }
+
+    /// Has the lanes that lacked something that came laid out again, where nothing but bytes of another PC came or a run
+    /// opened. `besides` the lanes' own reads, something may be found that was not.
+    fn take_arrivals(&mut self, besides: bool) {
+        let mut due: BTreeSet<LaneTrack> = BTreeSet::new();
+        due.extend(self.remotes.iter().filter(|(_, (_, lane))| lane.is_answered()).map(|((t, _), _)| *t));
+        due.extend(self.refines.iter().filter(|(_, (_, refine))| refine.may_show_any()).map(|((t, _), _)| *t));
+        let Self { store, epoch, reads, asked, tracks, .. } = self;
+        for lane in asked.keys() {
+            let Some(facts) = tracks.stored(*lane) else { continue };
+            if reads.read(|| epoch.with_dependent_mut(|_, readers| readers.late_came(store, facts))) {
+                due.insert(*lane);
+            }
+        }
+        if due.is_empty() && !besides {
+            return;
+        }
+        self.open_asked();
+        self.reads.opener().let_go();
+        if besides {
+            for ((lane, body), (_, remote)) in &self.remotes {
+                if remote.may_show_opened(&self.waits_for(*lane), self.away.contains_key(&(*lane, *body))) {
+                    due.insert(*lane);
+                }
+            }
+        }
+        let revision = self.revision;
+        self.asked.iter_mut().filter(|(t, _)| due.contains(t)).for_each(|(_, a)| a.revision = revision);
     }
 
     /// Reads the numbers again of the tracks that had none, where `changes` say that their run may define more types now.

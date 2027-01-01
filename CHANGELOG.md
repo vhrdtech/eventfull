@@ -15,6 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - The bench `remote-look` takes `RUNS=`: a gathered project of many runs, each step measured apart (CORE-247).
+- `ReadView::answered` and `SourceView::answered` tell whether something a view lacked came; an own `SourceView` adds it (CORE-247).
 - `Store::read_joined` and `Store::late`: an events track of a run read with its late items in place (CORE-278).
 - `StoreOptions::late_index_bytes_max`: most memory for the times of late items, 256 MiB by default; literals set it (CORE-278).
 - `LaneState::LateLeft` and a lane's light say which late items are not shown and why; matches add it (TL-388).
@@ -154,13 +155,17 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
-- A late item at the left edge of a view has its own number, no longer that of an item before it (CORE-278).
+- A late item at the left edge of a view keeps its own number (CORE-278).
 - A zoomed-out view that starts inside items of a reopened run no longer misses those not yet sealed (CORE-81).
 - A project or stream file whose older end was lost with a sector opens to write again (CORE-273).
 - A run reopened after such a loss goes on where its item numbers are proven, else `RunRefused::EndLost` (CORE-273).
 - An entry written after a lost sector no longer takes the place of a lost entry (CORE-19).
 - An edit that the project's writer refuses is told as an error; it was called written (CORE-273).
 - A run whose keys leave its close entry no room refuses to close; the entry was lost silently (CORE-163).
+- A lane that waits for another PC asks for each missing range once, no more at every answer (CORE-247, TL-378).
+- Bytes that come from another PC lay out only the lanes that lacked them, no longer every lane (TL-378).
+- A value range read whole as bytes came no longer starts again from the first samples (TL-383).
+- An events lane asks another PC for both ends of its window at once, not one after the other (TL-378).
 - Lanes and rows of icons draw tracks on another clock through its map to the view's (TL-391).
 - A keep rule no longer covers items still open as it is set, late ones or before a close (CORE-277).
 - zbus 6.12 replaces 6.11, whose deadlock could stop the sound card reservation from answering other programs (AUD-10).

@@ -29,6 +29,8 @@ use eventfull_view::series::SeriesLane;
 use crate::small::Nobody;
 use crate::widget::{SIZE, State, harness_of, harness_sized, lane_frames, state, state_of};
 
+mod asks;
+
 /// Samples of the lane tested: 100 s at 10 kHz, two bytes each.
 const SAMPLES: usize = 1_000_000;
 /// Two windows far apart in it, start and span in seconds, each narrow enough to read the samples themselves.

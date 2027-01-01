@@ -47,6 +47,9 @@ pub enum Missed {
 pub trait SourceView: Any + Send + Sync {
     /// The view shows something else now ([ReadView::renew]).
     fn renew(&self);
+
+    /// [ReadView::answered] of these files.
+    fn answered(&self) -> u64;
 }
 
 /// For whom a thread reads.
@@ -135,6 +138,17 @@ impl ReadView {
         for view in asked {
             view.renew();
         }
+    }
+
+    /// Moves each time a read inside the view that lacked bytes may find more than it did: something the view asked for
+    /// came or is not given any more, or the link or the list of files changed. Bytes that came for others alone do not
+    /// move it.
+    ///
+    /// It has moved by the time [StoreFiles::on_arrival](super::StoreFiles::on_arrival) tells. Taken before a read, it says
+    /// later whether the read is worth making again; a run that opened does not move it ([Missed::Opening]).
+    pub fn answered(&self) -> u64 {
+        let asked = self.0.asked.held("no panic holds a view's files");
+        asked.iter().fold(0, |sum, (_, v)| sum.wrapping_add(v.answered()))
     }
 
     /// The view this thread reads for; None where its reads wait. What an implementation of

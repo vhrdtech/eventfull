@@ -1033,14 +1033,14 @@ fn layout_held(
     let tpp = axis.s_per_px() / per_tick;
     // the items starting in the window, and the one before it, whose glyph may reach in
     let leaf_window = ticks_of(AWAY_LEAF_PX, tpp);
-    let (o_lo, o_hi) = (layers.bounds(lo.0, leaf_window)?.start, layers.bounds(hi.0, leaf_window)?.end);
     // and the items a bar in the window takes a share of, so a pan that brings their cell in changes no bar
     #[expect(clippy::cast_possible_truncation, reason = "a reach of ticks from a drawn scale, saturated")]
     let reach = (BAR_REACH_PX * tpp).ceil() as i64;
-    let near = (
-        layers.bounds(lo.0.saturating_sub(reach), leaf_window)?.start,
-        layers.bounds(hi.0.saturating_add(reach), leaf_window)?.end,
-    );
+    // all four before the first that fails: over another PC each asks for what it lacks, and they come together
+    let at = [lo.0, hi.0, lo.0.saturating_sub(reach), hi.0.saturating_add(reach)];
+    let [at_lo, at_hi, before, after] = at.map(|t| layers.bounds(t, leaf_window));
+    let (o_lo, o_hi) = (at_lo?.start, at_hi?.end);
+    let near = (before?.start, after?.end);
     let from = near.0.min(if o_lo > first { o_lo - 1 } else { o_lo });
     let want = from..near.1.max(from + 1);
     let s = &mut lane.scratch;

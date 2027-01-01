@@ -1,7 +1,7 @@
 //! What a track's numbers say of an orientation (TL-389): its convention, kept with the project or told by the numbers'
 //! names, and the icons that draw it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use eventfull_core::{PathValueOwned, RunId, TrackId};
@@ -164,6 +164,13 @@ pub(crate) struct Kept {
 }
 
 impl Kept {
+    /// Has what is kept of `tracks` read again.
+    pub(crate) fn forget(&mut self, tracks: &BTreeSet<TrackId>) {
+        self.of.retain(|t, _| !tracks.contains(&t.track));
+        self.offered.retain(|t, _| !tracks.contains(&t.track));
+        self.fields.retain(|(_, t), _| !tracks.contains(t));
+    }
+
     /// The map from clock `from` to `to` for the data of `run`; none where the clocks have none.
     pub(crate) fn map(&mut self, graph: &Arc<ClockGraph>, run: RunId, (from, to): (ClockKey, ClockKey)) -> Option<Arc<ClockMap>> {
         if !self.graph.as_ref().is_some_and(|g| Arc::ptr_eq(g, graph)) {
