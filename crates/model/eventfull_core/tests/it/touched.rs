@@ -23,6 +23,12 @@ fn item_id(n: u64) -> EntryRef {
     EntryRef::Project(ProjectRef { project: PROJECT, ordinal: 2000 + n })
 }
 
+/// The id of a new item that the project's entry `ordinal` puts first of its edits.
+fn new_item_id(ordinal: u64) -> EntryRef {
+    let at = EntryRef::Project(ProjectRef { project: PROJECT, ordinal });
+    at.item_id(0).expect("an early entry's first edit")
+}
+
 /// Item `n`, anchored at tick 1 on each of `on`; a reply when it has a `parent`.
 fn item(n: u64, on: &[OnOwned], parent: Option<u64>) -> UserItemOwned {
     UserItemOwned {
@@ -96,7 +102,11 @@ fn a_put_a_withdrawal_showing_and_hiding_name_the_tracks_of_their_puts() {
         (show(vec![new], vec![old]), named(&[5, 6, 7])),
         (
             ShowPutsOwned {
-                items: vec![ItemEditOwned::Put(item(1, &[on_track(9)], None))],
+                // the project's first entry
+                items: vec![ItemEditOwned::Put(UserItemOwned {
+                    id: new_item_id(0),
+                    ..item(1, &[on_track(9)], None)
+                })],
                 paths: vec![put_path("data/a", 1)],
                 ..show(vec![new], Vec::new())
             },
@@ -148,8 +158,9 @@ fn a_user_item_names_the_tracks_it_was_on_and_is_on() {
     touches(&mut m.clone(), &put(4, &[on_track(6)], None), &named(&[6]));
     touches(&mut m.clone(), &CallOwned::DeleteItem(DeleteItem { id: item_id(1) }), &named(&[5]));
     touches(&mut m.clone(), &CallOwned::DeleteItem(DeleteItem { id: item_id(4) }), &TouchedTracks::NONE);
+    // the project's entry after the four above
     let edits = vec![
-        ItemEditOwned::Put(item(5, &[on_track(8)], None)),
+        ItemEditOwned::Put(UserItemOwned { id: new_item_id(4), ..item(5, &[on_track(8)], None) }),
         ItemEditOwned::Delete(DeleteItem { id: item_id(3) }),
     ];
     touches(&mut m, &CallOwned::EditItems(EditItemsOwned { edits }), &named(&[5, 7, 8]));
@@ -183,6 +194,29 @@ fn what_is_no_track_s_names_none_and_what_may_be_any_track_s_all() {
         to_run: None,
     };
     touches(&mut m, &CallOwned::PutMapSegment(map), &TouchedTracks::All);
+}
+
+/// An undo of a redo whose edit a revert took back meanwhile finds the state as it wants it: it changes nothing.
+#[test]
+fn an_undo_that_finds_nothing_to_change_names_none() {
+    let mut m = begun();
+    let map = PutMapSegment {
+        from: ClockKey(1),
+        to: ClockKey(9),
+        segment: segment(),
+        one_way: false,
+        from_run: None,
+        to_run: None,
+    };
+    let edit = touches(&mut m, &CallOwned::PutMapSegment(map), &TouchedTracks::All);
+    let undo = touches(&mut m, &CallOwned::Undo(Undo { of: edit }), &TouchedTracks::All);
+    let redo = touches(&mut m, &CallOwned::Redo(Redo { of: undo }), &TouchedTracks::All);
+    touches(&mut m, &CallOwned::Revert(Revert { of: edit }), &TouchedTracks::All);
+    let before = m.state.clone();
+    let (_, inverse, touched) = apply(&mut m, &CallOwned::Undo(Undo { of: redo }));
+    assert_eq!(inverse, [] as [CallOwned; 0]);
+    assert_eq!(m.state, before);
+    assert_eq!(touched, Touched::default());
 }
 
 #[test]
@@ -234,14 +268,18 @@ fn said_of(m: &ProjectModel, track: TrackId) -> Vec<String> {
             said.push(format!("{run:?} ended {ended:?} hidden {} removed {}", r.hidden, r.removed));
         }
         let holes = (r.pruned.get(&track), r.gaps.get(&track), r.open_gaps.get(&track), r.evicted.get(&track));
-        said.push(format!("{run:?} holes {holes:?}"));
+        if holes != (None, None, None, None) {
+            said.push(format!("{run:?} holes {holes:?}"));
+        }
         let keep = (
             r.keep.rules.get(&track),
             r.keep.holes.get(&track),
             r.keep.not_kept.get(&track),
             r.keep.judges.get(&track),
         );
-        said.push(format!("{run:?} keep {keep:?}"));
+        if keep != (None, None, None, None) {
+            said.push(format!("{run:?} keep {keep:?}"));
+        }
         let kept = r.keep.kept.iter().filter(|(_, k)| k.spans.iter().any(|s| s.track == track));
         said.extend(kept.map(|(at, k)| format!("kept {at:?} {k:?}")));
     }
@@ -334,8 +372,8 @@ fn a_put_from_another_project_names_every_track_the_run_has() {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
 
-    /// After any calls, each entry names every track of which the project says something else than before it, and all
-    /// of them only where it changed a map between clocks.
+    /// After any calls, each entry names every track of which the project says something else than before it; all of
+    /// them where it changed a map between clocks, and only for an entry about one.
     #[test]
     fn a_track_that_changed_is_named(
         calls in prop::collection::vec(any::<(u8, u8, u8, u8, i8, i8)>(), 1..80),
@@ -354,6 +392,7 @@ proptest! {
                 _ => item_call_of(raw),
             };
             let before = TRACKS.map(|t| said_of(&m, TrackId(t)));
+            let segments = m.state.segments.clone();
             let Ok((at, inverse)) = m.apply(Tick(0), ACTOR, &call) else {
                 continue;
             };
@@ -378,7 +417,9 @@ proptest! {
                 }
                 _ => false,
             };
-            prop_assert_eq!(touched == TouchedTracks::All, is_map, "{:?}", call);
+            let is_all = touched == TouchedTracks::All;
+            prop_assert!(is_all || segments == m.state.segments, "{:?} moved a clock map", call);
+            prop_assert!(is_map || !is_all, "{:?} is about no clock map", call);
             maps.insert(at, is_map);
             made.push(at);
         }

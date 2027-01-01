@@ -118,7 +118,9 @@ impl ProjectModel {
         if call.of().is_some()
             && let Some((_, applied)) = self.turns.applied_by(at).and_then(|from| self.call_and_inverse(from))
         {
-            applied.iter().for_each(|c| g.call(c));
+            for c in applied {
+                g.call(c);
+            }
         }
         for c in inverse {
             g.call(c);
