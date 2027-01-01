@@ -85,6 +85,7 @@ fn by_place(again: Option<StreamAgain>) -> (Option<ChainAt>, Option<ChainAt>) {
 /// not be taken back (a stream file that doesn't read, an events track whose logged items don't go back in) is left
 /// as a hole and returned; the rest is recovered.
 pub(crate) fn recover(project: &Arc<ProjectInner>, id: RunId) -> Result<Vec<StoreError>, StoreError> {
+    project.was_left(id);
     let verdicts = project.path().map_or_else(VerdictTable::new, VerdictTable::of_project);
     let Some(taken) = take(project, id, recovery_options(project, id), verdicts, Retake::Recover)? else {
         end_by_entries(project, id)?;

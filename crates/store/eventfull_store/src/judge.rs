@@ -13,6 +13,7 @@ use exact_units::{Bytes, Rounding};
 use crate::error::{Refused, RunRefused, StoreError};
 use crate::keep_around::AroundNow;
 use crate::keep_hole::KeepHole;
+use crate::project::judge_marks::Output;
 use crate::project::judges::{JudgeMark, NoJudge};
 use crate::store::{Inner, Store};
 
@@ -36,7 +37,7 @@ pub struct Judge {
     clocks: Option<(ClockKey, ClockKey)>,
     mark: Option<Tick>,
     /// The tracks it writes
-    makes: Vec<(RunId, TrackId)>,
+    makes: Vec<Output>,
 }
 
 /// A stretch of one track to keep ([Store::keep]).
@@ -134,6 +135,9 @@ impl Judge {
     /// what was handed to that track before them is in files. So a stop never loses an output whose input went already. Call it
     /// before the first mark, for each track it writes.
     ///
+    /// A run of an output that is left without a close, or aborted with a handle out, may have lost what it was handed: no mark made
+    /// after that counts. Drop the judge and begin again under its name, which reads on from the last mark that counted.
+    ///
     /// What a judge makes elsewhere it brings to the disk itself before it moves its mark.
     ///
     /// # Errors
@@ -144,20 +148,23 @@ impl Judge {
         let Some(inner) = self.store.upgrade() else {
             return Err(StoreError::Refused(Refused::ProjectClosed));
         };
-        inner.project.inner().check_makes((run, track))?;
-        if !self.makes.contains(&(run, track)) {
+        let output = inner.project.inner().check_makes((run, track))?;
+        if !self.makes.iter().any(|o| o.is_of((run, track))) {
             if self.makes.len() >= JUDGE_OUTPUTS_MAX {
                 let why = NoJudge::TooManyOutputs { max: JUDGE_OUTPUTS_MAX };
                 return Err(StoreError::Refused(Refused::NoJudge { track: self.at.1, why }));
             }
-            self.makes.push((run, track));
+            self.makes.push(output);
         }
         Ok(())
     }
 
-    /// What it writes from now on it writes anew, in another run: what it [made](Self::makes) before is closed, and no mark to come
-    /// waits for it.
+    /// What it writes from now on it writes in another run: marks to come wait for what it [made](Self::makes) before, and for no more
+    /// of it. Where that is lost none counts, until a judge of its name begins again.
     pub(crate) fn makes_anew(&mut self) {
+        if let Some(inner) = self.store.upgrade() {
+            inner.project.inner().judge_makes_anew(self.at, (self.handle, &self.makes));
+        }
         self.makes.clear();
     }
 

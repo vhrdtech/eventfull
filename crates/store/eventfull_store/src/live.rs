@@ -1959,6 +1959,8 @@ pub struct LiveRun {
     writer_moves: AtomicU64,
     /// Its writer went without closing it ([Self::leave])
     left: AtomicBool,
+    /// Its writer closed it, and all it was handed is in files
+    whole: AtomicBool,
 }
 
 /// How far a run's writer said it has written.
@@ -2082,6 +2084,7 @@ impl LiveRun {
             covered: Mutex::new(marks.lock("live.covered"), Default::default()),
             writer_moves: AtomicU64::new(0),
             left: AtomicBool::new(false),
+            whole: AtomicBool::new(false),
             stopped: std::sync::OnceLock::new(),
         })
     }
@@ -2271,6 +2274,16 @@ impl LiveRun {
     /// One refused so may still be in the run, as its item may have come before the reader's look.
     pub(crate) fn is_left(&self) -> bool {
         self.left.load(Ordering::Acquire)
+    }
+
+    /// The run is closed and all it was handed is in files.
+    pub(crate) fn end_whole(&self) {
+        self.whole.store(true, Ordering::Release);
+    }
+
+    /// Whether [Self::end_whole] was said.
+    pub(crate) fn is_whole(&self) -> bool {
+        self.whole.load(Ordering::Acquire)
     }
 
     /// A keep rule stops the run, if none did before: each later call that takes data is refused.

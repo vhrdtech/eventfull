@@ -2211,6 +2211,8 @@ checked against the code on 3 Dec 2026.
   - Marks are kept over a restart in a project file, core wire `w4.27`. A saved judge counts as hung until one of its name begins;
     `Store::let_judge_go` lets one go whose module is no more. At most 64 marks a judge wait for a sync.
   - `Judge::makes` names a track a judge writes: its mark is saved only once what it wrote there up to the mark is on the disk.
+    Marks count in order. One whose output run was left without a close never counts, nor does a later one; the next judge of the
+    name makes it again.
   - Open: with `KeepOnDisk::KeptWhileRecording` the whole window lies on the disk. `Store::set_keep_rule` says so
     (`KeepRuleSet::writes_window`). `KeepOnDisk::Nothing` is refused in a project file (`NoKeepRule::NothingOnDisk`).
   - Open: a spill of a memory project copies such a track into the project file, which keeps all of it from then on.

@@ -6,9 +6,14 @@
 //! each of them is handed over is noted ([Made]); the mark counts once that much of them is in files, and is written down once
 //! those files are synced.
 //!
+//! A run left without a close loses what it was not through with, and nothing tells which part. So what was handed to it never
+//! counts as in files, and no later mark of the judge counts past it: one of its name that begins again makes it anew. A project
+//! counts for that how often each run was left ([ProjectInner::was_left]).
+//!
 //! Marks are written as a judge begins and finishes, before each batch of pieces they let go, and as the run closes. What a stop
 //! leaves unwritten is read by the judge again.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Weak};
 
 use eventfull_core::{CallOwned, JudgeMarksOwned, MarkOfJudgeOwned, RunId, TrackId};
@@ -22,47 +27,88 @@ use crate::error::{Refused, RunRefused, StoreError, io};
 use crate::live::LiveRun;
 use crate::sink::RunTapes;
 
+/// A track that a judge writes, from when it said so.
+#[derive(Debug, Clone)]
+pub(crate) struct Output {
+    run: RunId,
+    track: TrackId,
+    /// How often its run had been left then
+    left: u64,
+}
+
+impl Output {
+    pub(crate) fn is_of(&self, of: (RunId, TrackId)) -> bool {
+        (self.run, self.track) == of
+    }
+}
+
 /// How far a track that a judge writes was handed over when its mark moved.
 #[derive(Debug, Clone)]
 pub(crate) struct Made {
     run: RunId,
     track: TrackId,
+    /// The run it was declared of, which `run` may take the late items of, and how often that had been left
+    of: (RunId, u64),
     /// One past the last item; of a bank of digital signals the tick it is known to
     to: i64,
+    /// The run as it was written then; none once it was not
     live: Weak<LiveRun>,
 }
 
 impl Made {
-    pub(super) fn is_same_track(&self, other: &Self) -> bool {
-        (self.run, self.track) == (other.run, other.track)
+    /// Whether it was declared of run `run`.
+    pub(super) fn is_of_run(&self, run: RunId) -> bool {
+        self.of.0 == run
+    }
+
+    /// The track it is of.
+    pub(super) fn track(&self) -> (RunId, TrackId) {
+        (self.run, self.track)
     }
 
     /// Whether its run is still written in this process.
     pub(super) fn is_written(&self) -> bool {
-        self.live.upgrade().is_some_and(|l| !l.is_left())
+        self.live.upgrade().is_some_and(|l| !l.is_left() && !l.is_whole())
+    }
+
+    /// Whether what it names is part of what `later` names.
+    pub(super) fn is_in(&self, later: &Self) -> bool {
+        self.track() == later.track() && self.of == later.of && Weak::ptr_eq(&self.live, &later.live) && self.to <= later.to
     }
 }
 
+const LEFT_HELD: &str = "no panic holds how often runs were left";
+
 impl ProjectInner {
-    /// How far each of `tracks` is handed over now, with the late items of its run.
-    pub(crate) fn made_now(&self, tracks: &[(RunId, TrackId)]) -> Vec<Made> {
+    /// How far each of `outputs` is handed over now, with the late items of its run. One that nothing writes now is named as a
+    /// whole, unless all of it is in files.
+    pub(crate) fn made_now(&self, outputs: &[Output]) -> Vec<Made> {
         let mut made = Vec::new();
-        for (run, track) in tracks {
-            let Some(shared) = self.writer_of(*run) else { continue };
+        for Output { run, track, left } in outputs {
+            let of = (*run, *left);
+            let Some(shared) = self.writer_of(*run) else {
+                let all = Made { run: *run, track: *track, of, to: i64::MAX, live: Weak::new() };
+                if !self.is_in_files(&all) {
+                    made.push(all);
+                }
+                continue;
+            };
             for s in [Some(Arc::clone(&shared)), shared.backfill_now()].into_iter().flatten() {
                 if let Some(to) = s.live.handed_to(*track) {
-                    made.push(Made { run: s.id, track: *track, to, live: Arc::downgrade(&s.live) });
+                    made.push(Made { run: s.id, track: *track, of, to, live: Arc::downgrade(&s.live) });
                 }
             }
         }
         made
     }
 
-    /// Refuse track `track` of run `run` as one that a judge makes, unless this process writes it.
-    pub(crate) fn check_makes(&self, (run, track): (RunId, TrackId)) -> Result<(), StoreError> {
+    /// Track `track` of run `run` as one that a judge makes; refused unless this process writes it.
+    pub(crate) fn check_makes(&self, (run, track): (RunId, TrackId)) -> Result<Output, StoreError> {
+        // before the look at its writer: one left in between counts
+        let left = self.times_left(run);
         let writes = self.writer_of(run).is_some_and(|s| s.live.handed_to(track).is_some());
         if writes {
-            Ok(())
+            Ok(Output { run, track, left })
         } else {
             Err(StoreError::Runs(RunRefused::NoTrack { run, track }))
         }
@@ -70,16 +116,39 @@ impl ProjectInner {
 
     fn writer_of(&self, run: RunId) -> Option<Arc<crate::write::Shared>> {
         let writers = self.writers.held("no panic holds the project's list of writers");
-        writers.iter().filter_map(Weak::upgrade).find(|s| s.id == run)
+        // the newest first: a handle may hold the writer of an earlier session still
+        let of_run = writers.iter().rev().filter_map(Weak::upgrade).find(|s| s.id == run);
+        of_run.filter(|s| !s.live.is_left() && !s.live.is_whole())
     }
 
-    /// Whether what `made` names is in files: of a run closed since all is, of one left without a close nothing is known.
+    /// Run `run` was left before all it was handed was in files: by a writer that went without a close, a close that failed, or
+    /// one that left a handle out.
+    pub(crate) fn was_left(&self, run: RunId) {
+        *self.left.held(LEFT_HELD).entry(run).or_default() += 1;
+    }
+
+    fn times_left(&self, run: RunId) -> u64 {
+        self.left.held(LEFT_HELD).get(&run).copied().unwrap_or(0)
+    }
+
+    /// Whether what `made` names is in files: of a run closed since all is, of one left nothing is known.
     fn is_in_files(&self, made: &Made) -> bool {
-        match made.live.upgrade().filter(|l| !l.is_left()) {
+        let (run, left) = made.of;
+        if self.times_left(run) != left {
+            return false;
+        }
+        match made.live.upgrade().filter(|l| !l.is_whole()) {
             Some(live) => live.in_files_to(made.track).is_some_and(|to| to >= made.to),
-            None => self
-                .run(made.run)
-                .is_some_and(|r| !r.recovered && !r.aborted && r.last_closed.is_some_and(|c| c >= r.opened)),
+            // nobody deletes the run of a writer, so one that is gone was closed before
+            None => self.with_run(run, |r| r.is_closed() || r.closes > 0 && self.writer_of(run).is_some()) != Some(false),
+        }
+    }
+
+    /// Let the marks that wait for what run `run` was handed count as far as that is in files: it ends.
+    pub(crate) fn settle_waiting_for(&self, run: RunId) {
+        let keys = self.own_chains().judges_waiting_for(run);
+        for key in keys {
+            self.settle_marks(key);
         }
     }
 
@@ -87,9 +156,16 @@ impl ProjectInner {
     pub(super) fn settle_marks(&self, key: OwnKey) {
         // asked for at each chunk: nothing is copied while no mark waits
         let waits = self.own_chains().change_judges(key, |j| j.waiting()).unwrap_or_default();
+        // a mark counts only once those before it do: what they wait for may be lost
+        let mut held = BTreeSet::new();
         for (handle, tick, made) in waits {
+            if held.contains(&handle) {
+                continue;
+            }
             if made.iter().all(|m| self.is_in_files(m)) {
                 self.own_chains().change_judges(key, |j| j.settle(handle, tick));
+            } else {
+                held.insert(handle);
             }
         }
     }

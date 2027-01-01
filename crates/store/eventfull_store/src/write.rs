@@ -1680,6 +1680,25 @@ impl Shared {
     /// [Self::end], with the first failure of a track beside what the closed run is. An error alone says that the run
     /// is not closed: refused with nothing changed, or its end not written.
     fn end_whole(&self, how: Ending<'_>) -> Result<(RunClosed, Option<StoreError>), StoreError> {
+        let mut is_whole = true;
+        let done = self.end_tracks(how, &mut is_whole);
+        if !self.closed.load(Ordering::Acquire) {
+            return done;
+        }
+        let project = Arc::clone(self.core().project.project());
+        if is_whole && matches!(done, Ok((_, None))) {
+            self.live.end_whole();
+        }
+        // marks of judges that wait for this run: what of it is in files is known while it is here
+        project.settle_waiting_for(self.id);
+        if !self.live.is_whole() {
+            project.was_left(self.id);
+        }
+        done
+    }
+
+    /// [Self::end_whole]; `is_whole` turns false for a track whose handle is out or dead, whose last items go with it.
+    fn end_tracks(&self, how: Ending<'_>, is_whole: &mut bool) -> Result<(RunClosed, Option<StoreError>), StoreError> {
         let _ending = self.ending.held("no panic holds a run's end");
         self.check_open()?;
         if self.options.lineage.is_some() {
@@ -1731,7 +1750,7 @@ impl Shared {
                 Some(Parked::Grid(mut t)) => {
                     failed.of(t.complete());
                 }
-                Some(Parked::Dead) | None => {}
+                Some(Parked::Dead) | None => *is_whole = false,
             }
         }
         let mut streams = BTreeMap::new();

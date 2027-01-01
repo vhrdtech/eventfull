@@ -490,6 +490,11 @@ impl OwnChains {
         self.chains.get_mut(&of).map(|c| change(Arc::make_mut(&mut c.judges)))
     }
 
+    /// The tracks with a judge whose mark waits for what run `run` was handed.
+    pub(super) fn judges_waiting_for(&self, run: RunId) -> Vec<OwnKey> {
+        self.chains.iter().filter(|(_, c)| c.judges.wait_for(run)).map(|(key, _)| *key).collect()
+    }
+
     /// The judges of the track `key` as they may be written down; None for a track in no chain of its own.
     pub(super) fn judges_to_write(&self, key: OwnKey) -> Option<Vec<MarkOfJudgeOwned>> {
         self.chains.get(&self.judged_as(key)).map(|c| c.judges.to_write())
