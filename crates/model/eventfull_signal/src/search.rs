@@ -107,7 +107,7 @@ fn last_of(signal: &(impl SignalRead + ?Sized), range: TickSpan) -> Result<Optio
 }
 
 /// [SignalRead::next_change], by reading on.
-pub(crate) fn next_change(signal: &(impl SignalRead + ?Sized), after: Tick) -> Result<Edge, ReadError> {
+pub fn next_change(signal: &(impl SignalRead + ?Sized), after: Tick) -> Result<Edge, ReadError> {
     // from the tick itself: it may lie in a gap
     let mut steps = signal.changes(span(after, LAST), Repeats::Last)?;
     loop {
@@ -133,7 +133,7 @@ pub(crate) fn next_change(signal: &(impl SignalRead + ?Sized), after: Tick) -> R
 }
 
 /// [SignalRead::prev_change], by reading ever longer stretches before the tick.
-pub(crate) fn prev_change(signal: &(impl SignalRead + ?Sized), before: Tick) -> Result<Edge, ReadError> {
+pub fn prev_change(signal: &(impl SignalRead + ?Sized), before: Tick) -> Result<Edge, ReadError> {
     let before = before.min(signal.known_to());
     let mut width: i64 = 1;
     loop {

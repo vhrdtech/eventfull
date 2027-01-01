@@ -65,7 +65,7 @@ impl Ruler {
     }
 
     /// The first sample at `tick` or later; the stretch's end where none is.
-    fn first_from(&self, tick: i64) -> u64 {
+    pub(crate) fn first_from(&self, tick: i64) -> u64 {
         let (mut low, mut high) = (self.first, self.end);
         while low < high {
             let middle = low + (high - low) / 2;
@@ -81,45 +81,58 @@ impl Ruler {
 
 /// The ticks of a series' samples: its stretches in order, none empty.
 #[derive(Debug, Clone)]
-pub(crate) struct Stretches(Vec<Ruler>);
+pub(crate) struct Stretches {
+    rulers: Vec<Ruler>,
+    period: exact_units::Ratio64,
+}
 
 impl Stretches {
     /// None where a sample's tick doesn't fit.
     pub(crate) fn new(timeline: &SeriesTimeline) -> Option<Self> {
         let period = timeline.period();
-        timeline.stretches().iter().map(|s| Ruler::new(*s, period)).collect::<Option<_>>().map(Self)
+        timeline
+            .stretches()
+            .iter()
+            .map(|s| Ruler::new(*s, period))
+            .collect::<Option<_>>()
+            .map(|rulers| Self { rulers, period })
+    }
+
+    /// Ticks from one sample to the next.
+    pub(crate) fn period(&self) -> exact_units::Ratio64 {
+        self.period
     }
 
     /// The stretches that hold samples from `item` on.
     pub(crate) fn from(&self, item: u64) -> &[Ruler] {
-        self.0.get(self.0.partition_point(|r| r.end <= item)..).unwrap_or_default()
+        self.rulers.get(self.rulers.partition_point(|r| r.end <= item)..).unwrap_or_default()
     }
 
     /// The first sample at `tick` or later; one past the last where none is.
     pub(crate) fn first_from(&self, tick: i64) -> u64 {
-        let at = self.0.partition_point(|r| r.last_tick < tick);
-        self.0.get(at).map_or_else(|| self.end(), |r| r.first_from(tick))
+        let at = self.rulers.partition_point(|r| r.last_tick < tick);
+        self.rulers.get(at).map_or_else(|| self.end(), |r| r.first_from(tick))
     }
 
     /// The last sample held before sample `item`, with its stretch.
     pub(crate) fn before(&self, item: u64) -> Option<(u64, Ruler)> {
-        let at = self.0.partition_point(|r| r.first < item).checked_sub(1)?;
-        let ruler = *self.0.get(at)?;
+        let at = self.rulers.partition_point(|r| r.first < item).checked_sub(1)?;
+        let ruler = *self.rulers.get(at)?;
         Some((item.min(ruler.end) - 1, ruler))
     }
 
     /// The first sample held.
     pub(crate) fn first(&self) -> Option<u64> {
-        self.0.first().map(|r| r.first)
+        self.rulers.first().map(|r| r.first)
     }
 
     /// One past the last sample held.
     pub(crate) fn end(&self) -> u64 {
-        self.0.last().map_or(0, |r| r.end)
+        self.rulers.last().map_or(0, |r| r.end)
     }
 
     /// The tick of the last sample.
     pub(crate) fn last_tick(&self) -> Option<i64> {
-        self.0.last().map(|r| r.last_tick)
+        self.rulers.last().map(|r| r.last_tick)
     }
 }

@@ -63,7 +63,7 @@ mod window;
 
 use eventfull_time::Tick;
 
-pub use columns::{Column, ColumnsBuf, ColumnsFill};
+pub use columns::{Column, ColumnsBuf, ColumnsFill, by_changes as columns_by_changes};
 pub use counts::Wire;
 pub use facts::{Fact, FactBuf, Facts, Steps, known_part};
 pub use joined::{JoinError, joined, joined_mapped};
@@ -74,6 +74,7 @@ pub use planes::{Changes, ChangesBuf, Levels, LevelsBuf, Strength};
 pub use read::{
     At, Cause, Edge, GapCause, ReadError, Repeats, SIGNAL_WIDTH_MAX, SignalCursor, SignalInfo, SignalRead, Step, column_bounds,
 };
+pub use search::{next_change as next_change_by_changes, prev_change as prev_change_by_changes};
 
 /// The first tick there is.
 const FIRST: Tick = Tick(i64::MIN);

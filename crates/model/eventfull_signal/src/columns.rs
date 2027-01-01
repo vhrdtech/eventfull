@@ -7,7 +7,7 @@ use eventfull_time::Tick;
 use crate::bits::Place;
 use crate::planes::ChangesBuf;
 use crate::search::span;
-use crate::{LevelSet, Levels, LevelsBuf, ReadError, Repeats, SignalInfo, SignalRead, Step};
+use crate::{LevelSet, Levels, LevelsBuf, ReadError, Repeats, SignalCursor, SignalInfo, SignalRead, Step};
 
 /// What a signal did in one column.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -156,6 +156,8 @@ pub struct ColumnsFill<'a> {
     column: Column,
     first: LevelsBuf,
     is_first_known: bool,
+    /// The levels just before the column are left out for good
+    is_first_left_out: bool,
     level: LevelsBuf,
     is_known: bool,
     /// Changes were passed whose last level was not said
@@ -176,6 +178,7 @@ impl<'a> ColumnsFill<'a> {
             column: Column::default(),
             first: LevelsBuf::zeros(words),
             is_first_known: false,
+            is_first_left_out: false,
             level: LevelsBuf::zeros(words),
             is_known: false,
             is_passed: false,
@@ -193,7 +196,7 @@ impl<'a> ColumnsFill<'a> {
         self.is_known = true;
         self.is_passed = false;
         self.column.seen = self.column.seen.union(level.seen(self.width));
-        if !self.is_first_known {
+        if !self.is_first_known && !self.is_first_left_out {
             self.first.set(level);
             self.is_first_known = true;
         }
@@ -212,6 +215,45 @@ impl<'a> ColumnsFill<'a> {
         self.column.changed = true;
         self.column.seen = self.column.seen.union(seen);
         self.is_passed = true;
+    }
+
+    /// Changes on both sides of the end of the column open, whose levels just there are not said: the column closes, the
+    /// next one changed and had the levels of `after`. [Self::pass] told of those before.
+    pub fn pass_end(&mut self, after: LevelSet) {
+        debug_assert!(self.is_passed, "the changes before the end are passed first");
+        let first = self.is_first_known.then(|| self.first.levels());
+        self.out.push(self.column, first, None);
+        self.at += 1;
+        self.column = Column { changed: true, gap: false, seen: after };
+        self.is_first_known = false;
+        self.is_first_left_out = true;
+    }
+
+    /// Take the steps of `steps` to their end: a read over the next part of the bounds' range.
+    ///
+    /// # Errors
+    ///
+    /// Those of the read; the columns are then of no use.
+    pub fn take(&mut self, steps: &mut dyn SignalCursor) -> Result<(), ReadError> {
+        loop {
+            match steps.next()? {
+                Step::Start { level: Some(level), .. } => self.state(level),
+                // a read of no tick tells of no gap
+                Step::Start { level: None, .. } => self.begin_unknown(),
+                Step::Changes(changes) => {
+                    for (tick, level) in changes.iter() {
+                        self.change(Tick(tick), level);
+                    }
+                }
+                Step::Gap { span, then, .. } => {
+                    self.lose(span);
+                    if let Some(level) = then {
+                        self.state(level);
+                    }
+                }
+                Step::Held(_) | Step::End(_) => return Ok(()),
+            }
+        }
     }
 
     /// Whether changes were passed whose last level was not said.
@@ -250,6 +292,7 @@ impl<'a> ColumnsFill<'a> {
         self.at += 1;
         self.column = Column { gap: !self.is_known, ..Column::default() };
         self.is_first_known = self.is_known;
+        self.is_first_left_out = false;
         if self.is_known {
             self.first.set(self.level.levels());
             self.column.seen = self.level.levels().seen(self.width);
@@ -278,32 +321,12 @@ impl<'a> ColumnsFill<'a> {
 }
 
 /// [SignalRead::columns] by reading every change.
-pub(crate) fn by_changes(signal: &(impl SignalRead + ?Sized), bounds: &[Tick], out: &mut ColumnsBuf) -> Result<(), ReadError> {
+pub fn by_changes(signal: &(impl SignalRead + ?Sized), bounds: &[Tick], out: &mut ColumnsBuf) -> Result<(), ReadError> {
     let mut fill = ColumnsFill::new(signal, bounds, out);
     let (Some(start), Some(end)) = (bounds.first(), bounds.last()) else {
         return Ok(());
     };
-    let mut steps = signal.changes(span(*start, *end), Repeats::Last)?;
-    loop {
-        match steps.next()? {
-            Step::Start { level: Some(level), .. } => fill.state(level),
-            // a read of no tick tells of no gap
-            Step::Start { level: None, .. } => fill.begin_unknown(),
-            Step::Changes(changes) => {
-                for (tick, level) in changes.iter() {
-                    fill.change(Tick(tick), level);
-                }
-            }
-            Step::Gap { span, then, .. } => {
-                fill.lose(span);
-                if let Some(level) = then {
-                    fill.state(level);
-                }
-            }
-            Step::Held(_) | Step::End(_) => break,
-        }
-    }
-    drop(steps);
+    fill.take(&mut *signal.changes(span(*start, *end), Repeats::Last)?)?;
     fill.finish();
     Ok(())
 }

@@ -32,6 +32,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `RunWriter::add_bank_track` writes a bank of digital signals: changes per signal, gaps, pauses, open changes seen live (CORE-284).
 - `RunReader::bank` and `RunSignals::bank` read a bank, live or closed, its signals as `SignalRead` (CORE-284).
 - `ColumnsFill` in `eventfull_signal` builds columns from a source's own overview; `FactBuf::new` and `ChangesBuf::clear` are public (CORE-284).
+- A series of bits read as a signal answers columns and the next and previous change from its bit summaries (CORE-276).
+- `BankSignals::def`: what a bank's definition says: names, scopes, widths; its signals now say how early a change may lie (CORE-284).
+- `ColumnsFill::pass_end` and `take`, `columns_by_changes`, `next_change_by_changes`, `prev_change_by_changes` in `eventfull_signal` (CORE-276).
 - `ChainReader::visit_bits` gives a series' packed bits in place; `Store::may_grow` says whether a run may get more data (CORE-274).
 - `eventfull_camera_in`: a camera input contract with cameras, formats, controls, marked frames, typed refusals and a fake camera (CAM-1).
 - `eventfull_camera_v4l2`: cameras on 64-bit Linux through Video4Linux, not yet run on a real camera (CAM-2).

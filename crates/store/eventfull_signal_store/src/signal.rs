@@ -6,13 +6,17 @@ use std::ops::{ControlFlow, Range};
 use std::sync::Arc;
 
 use eventfull_core::{ClockKey, RunId, TrackId, TrackKindOwned};
-use eventfull_signal::{Alphabet, GapCause, ReadError, Repeats, SIGNAL_WIDTH_MAX, SignalCursor, SignalInfo, SignalRead, Steps, Wire};
-use eventfull_store::{BitsPart, HeldRun, Store, StoreError};
+use eventfull_signal::{
+    Alphabet, ColumnsBuf, Edge, GapCause, ReadError, Repeats, SIGNAL_WIDTH_MAX, SignalCursor, SignalInfo, SignalRead, Steps, Wire,
+};
+use eventfull_store::{BitsPart, ChainReader, HeldRun, ProjectPieces, Store, StoreError};
 use eventfull_time::{Tick, TickSpan, Ticks};
 use exact_units::{Count, Index};
+use ww_tape::bank::LevelsDefOwned;
 use ww_tape::{Element, ElementDesc, ItemsOwned};
 
 use crate::bank::{BankSignal, HeldBank, alphabet_of};
+use crate::nodes;
 use crate::samples::{SampleFacts, read_error};
 use crate::stretches::Stretches;
 use crate::words::Channels;
@@ -177,7 +181,7 @@ impl RunSignals {
             run: Arc::clone(&self.run),
             is_ended: self.is_ended,
         };
-        Ok(BankSignals { clock, held: Arc::new(held) })
+        Ok(BankSignals { clock, track, held: Arc::new(held) })
     }
 }
 
@@ -185,10 +189,21 @@ impl RunSignals {
 #[derive(Debug, Clone)]
 pub struct BankSignals {
     clock: ClockKey,
+    track: TrackId,
     held: Arc<HeldBank>,
 }
 
 impl BankSignals {
+    /// What the bank's definition says of its signals: widths, names and the scopes they stand in.
+    ///
+    /// None where the run no longer describes the track.
+    pub fn def(&self) -> Option<&LevelsDefOwned> {
+        match &self.held.run.chain_of(self.track).described().track_by_id(self.track)?.kind {
+            TrackKindOwned::Levels(def) => Some(def),
+            _ => None,
+        }
+    }
+
     /// How many signals it has.
     pub fn count(&self) -> Count<BankSignal, u32> {
         Count::new(u32::try_from(self.held.bank.shape().signals().len()).unwrap_or(u32::MAX))
@@ -203,7 +218,7 @@ impl BankSignals {
             width,
             alphabet: alphabet_of(of.alphabet),
             clock: self.clock,
-            early: Ticks(0),
+            early: Ticks(i64::try_from(self.def().map_or(0, |d| d.early)).unwrap_or(i64::MAX)),
         };
         Ok(BankSignal { info, signal, held: Arc::clone(&self.held) })
     }
@@ -249,6 +264,15 @@ impl SeriesSignal {
         self.info.words()
     }
 
+    /// The chain that holds the series.
+    pub(crate) fn chain(&self) -> &ChainReader<ProjectPieces> {
+        self.held.run.chain_of(self.track)
+    }
+
+    pub(crate) fn track(&self) -> TrackId {
+        self.track
+    }
+
     /// The samples `items` to `f`, as [ChainReader::visit_bits](eventfull_store::ChainReader::visit_bits) gives them.
     pub(crate) fn visit(&self, items: Range<u64>, f: &mut dyn FnMut(BitsPart<'_>) -> ControlFlow<()>) -> Result<(), ReadError> {
         self.held.run.chain_of(self.track).visit_bits(self.track, items, f).map_err(read_error)
@@ -290,6 +314,18 @@ impl SignalRead for SeriesSignal {
 
     fn changes(&self, range: TickSpan, repeats: Repeats) -> Result<Box<dyn SignalCursor + '_>, ReadError> {
         Ok(Box::new(Steps::new(self, range, repeats, SampleFacts::new(self, range))))
+    }
+
+    fn columns(&self, bounds: &[Tick], out: &mut ColumnsBuf) -> Result<(), ReadError> {
+        nodes::columns(self, bounds, out)
+    }
+
+    fn next_change(&self, after: Tick) -> Result<Edge, ReadError> {
+        nodes::next_change(self, after)
+    }
+
+    fn prev_change(&self, before: Tick) -> Result<Edge, ReadError> {
+        nodes::prev_change(self, before)
     }
 
     fn picked(&self, wires: &[Index<Wire, u32>]) -> Option<Arc<dyn SignalRead>> {

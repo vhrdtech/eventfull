@@ -10,11 +10,16 @@
 mod away;
 mod banks;
 mod in_banks;
+mod nodes;
 mod series;
 mod written;
 
 mod of_series {
     eventfull_signal_testkit::signal_promises!(crate::written::SeriesMaker::default());
+}
+
+mod of_summed_series {
+    eventfull_signal_testkit::signal_promises!(crate::written::SeriesMaker::summed());
 }
 
 mod of_joined_series {

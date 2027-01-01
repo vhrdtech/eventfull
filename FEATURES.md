@@ -2061,9 +2061,12 @@ checked against the code on 3 Dec 2026.
     signals, joins and maps.
 - 📋 **CORE-275 signal-over-layers**
   - A signal over what the timeline shows of a track, its layers merged, beside the signal of one run (CORE-274).
-- 📋 **CORE-276 signal-summaries**
-  - `columns`, `next_change` and `prev_change` of a series of bits answered from its stored bit summaries (CORE-274), so a
-    picture of a whole recording reads nodes instead of every sample.
+- ✅ **CORE-276 signal-summaries**
+  - `columns`, `next_change` and `prev_change` of a series of bits are answered from its stored bit summaries (CORE-274,
+    `eventfull_signal_store/src/nodes.rs`): a picture of a whole recording reads nodes, and samples only where no node fits.
+  - A column may also tell of a change taken back within one tick. A damaged chunk that no read has checked yet counts as its
+    writer summarised it (`ChunkChecks::Overview`); once found damaged it is a gap.
+  - Tested: `tests/it/nodes.rs`, against the answers by every sample over random series with gaps.
 - 🚧 **CORE-284 signal-banks**
   - A track holds a bank of digital signals: ww_tape's levels chunks (its TRACK-20), each with the changes of every signal over a
     stretch of time and a directory of them.
