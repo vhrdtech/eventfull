@@ -236,3 +236,11 @@ fn a_decoder_gets_only_the_signals_it_picked() {
     assert_eq!(logged(&given), expected);
     assert_eq!(settled(&copied(given.track("Copy"))), settled(&expected), "of the others nothing is known");
 }
+
+#[test]
+fn a_bank_that_comes_out_can_be_off() {
+    let recording = recorded(6);
+    let given = check_pipeline(&module(), "logic", &NoSettings {}, (&recording, &[1]), &[true, false], Some(PROGRAM));
+    assert_eq!(logged(&given), in_process(&recording, &ALL), "the steps come all the same");
+    assert!(given.tracks.iter().all(|track| track.signals.is_empty()), "no bank comes out");
+}
