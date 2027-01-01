@@ -2079,6 +2079,10 @@ checked against the code on 3 Dec 2026.
   - `Dropped` names the rule, the items, ticks and bytes, and the reason with its limit: past the window, unjudged (with the judges
     that were behind), the budget full, or let go for newer stretches. It is refused for data the rule does not cover, a reason the
     rule does not give, a held stretch and data gone already.
+  - A bank's chunks without a change (CORE-284) go as any other. A span then holds ticks and no item, a hole of such spans alone has
+    `HoleKey::from`, and several may lie at one item number. Spans that follow each other join into one hole, across changes too.
+  - Chunks without a change from before a rule have the number the rule starts at, and stay: the writer cuts a piece there, and the
+    entries alone do not tell them apart.
   - Holes are in order and apart by item number alone; in ticks they may overlap, as late items go in any order of tick. A tick
     in several holes is answered by the one that starts last. Holes join only where no ticks lie between them.
   - A track's holes are found by item and by tick (`Holes`) without a pass over all of them: `eventfull_benchmarks keep-rules holes`.

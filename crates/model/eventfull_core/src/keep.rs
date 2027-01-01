@@ -129,6 +129,9 @@ pub struct SetKeepRule {
 
 /// The newest rule of track `track` covers the items or samples numbered from `next` on. Its writer says so once it has cut a
 /// piece there, the first one written under the rule. Nothing undoes it.
+///
+/// A stretch without an item that ends at `next` has that number too, recorded before the rule or after it: this can't tell
+/// which. The writer can, as it cuts there, and lets none from before go.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
 pub struct KeepRuleFrom {
     pub run: RunId,
@@ -211,16 +214,18 @@ pub struct Dropped<'i> {
     /// The entry that put the rule in force: its [SetKeepRule], or the undo or redo of one.
     pub rule: FactRef,
     /// In order and apart by item number, at most [DROPPED_SPANS_MAX](crate::DROPPED_SPANS_MAX). Those of late items may
-    /// overlap in ticks and come in any order of them; those of an ordered track are in order of both.
+    /// overlap in ticks and come in any order of them; those of an ordered track are in order of both. One without an item and
+    /// its neighbour at the same number never overlap, and come in order of tick.
     pub spans: RefVec<'i, DroppedSpan>,
     pub why: DropWhy<'i>,
 }
 
-/// One stretch gone: the items or samples numbered `first` up to `end`, not with it.
+/// One stretch gone: the items or samples numbered `first` up to `end`, not with it. Without an item the two are equal, the
+/// number of the next one: a stretch of a bank of digital signals in which no level changed.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
 pub struct DroppedSpan {
     /// Where they started: from the first up to the next one still there, or to past the last. Of late items from the
-    /// earliest start to past the latest: an item still there may start in between.
+    /// earliest start to past the latest: an item still there may start in between. Never empty without an item.
     pub span: TickSpan,
     pub first: u64,
     pub end: u64,
@@ -326,7 +331,7 @@ pub enum KeepRefusal {
     Held { by: FactRef },
     /// An item from `first` on is gone already.
     AlreadyGone { first: u64 },
-    /// The spans of the call are not in order and apart by item number, or one of them holds nothing.
+    /// The spans of the call are not in order and apart by item number, or one of them holds neither an item nor a tick.
     BadSpans,
     /// The run has [KEPT_STRETCHES_MAX](crate::KEPT_STRETCHES_MAX) kept stretches, each with data.
     TooManyKept,

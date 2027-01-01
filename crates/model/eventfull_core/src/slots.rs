@@ -129,12 +129,14 @@ pub struct RunTrackKey {
     pub track: TrackId,
 }
 
-/// The hole of track `track` of run `run` whose first item is `first`.
+/// The hole of track `track` of run `run` whose first item is `first`; of one without an item, `from` is its first tick, as
+/// several may lie before one item.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
 pub struct HoleKey {
     pub run: RunId,
     pub track: TrackId,
     pub first: u64,
+    pub from: Option<Tick>,
 }
 
 /// The manual map segment of clocks `from` to `to` starting at `a0`.

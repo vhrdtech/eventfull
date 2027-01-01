@@ -10,6 +10,7 @@
     reason = "an item's and an entry's place in lists this check made itself"
 )]
 
+use std::ops::Range;
 use std::path::PathBuf;
 
 use eventfull_core::{
@@ -24,8 +25,11 @@ use exact_units::{Bytes as ByteCount, Nanos};
 use crate::drive::{host, options, record, track_def};
 use crate::ops::Bytes;
 
-/// Items of the track, one per tick from tick 0.
+/// Items of the track, one each [CELLS] ticks: before each lie two ticks that may go without an item.
 pub const KEEP_ITEMS: u8 = 64;
+
+/// Ticks from one item to the next. Each is a cell of the model: two without an item, then the item.
+const CELLS: u8 = 3;
 
 /// Most operations [decode_keeps] makes from one input.
 pub const KEEP_OPS_MAX: usize = 64;
@@ -68,6 +72,11 @@ pub enum KeepOp {
         count: u8,
         unjudged: bool,
     },
+    /// Say that the first or the `second` tick before item `next` is gone, where no item started, by the first rule over it.
+    Quiet {
+        next: u8,
+        second: bool,
+    },
     Undo,
     Redo,
     /// End the piece being written.
@@ -82,7 +91,7 @@ pub fn decode_keeps(bytes: &[u8]) -> Vec<KeepOp> {
     let mut r = Bytes(bytes);
     let mut ops = Vec::new();
     while !r.0.is_empty() && ops.len() < KEEP_OPS_MAX {
-        ops.push(match r.byte() % 11 {
+        ops.push(match r.byte() % 12 {
             0 => KeepOp::Rule { window: r.byte() },
             1 => KeepOp::From { next: r.byte() },
             2 => KeepOp::Keep { first: r.byte(), count: r.byte() },
@@ -93,7 +102,8 @@ pub fn decode_keeps(bytes: &[u8]) -> Vec<KeepOp> {
             7 => KeepOp::Redo,
             8 => KeepOp::Cut,
             9 => KeepOp::Compact,
-            _ => KeepOp::Open,
+            10 => KeepOp::Open,
+            _ => KeepOp::Quiet { next: r.byte(), second: r.byte() % 2 == 1 },
         });
     }
     ops
@@ -115,6 +125,7 @@ pub fn encode_keeps(ops: &[KeepOp]) -> Vec<u8> {
             KeepOp::Cut => out.push(8),
             KeepOp::Compact => out.push(9),
             KeepOp::Open => out.push(10),
+            KeepOp::Quiet { next, second } => out.extend([11, next, u8::from(second)]),
         }
     }
     out
@@ -135,7 +146,10 @@ pub struct KeepLook {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HoleLook {
     pub first: u64,
+    /// That of the first for a hole without an item
     pub end: u64,
+    /// Its ticks: from the first up to the last, not with it
+    pub ticks: (i64, i64),
     /// The place of its rule among all the calls that put one in force.
     pub rule: usize,
     pub unjudged: bool,
@@ -199,7 +213,7 @@ struct Model {
     /// Calls that put a rule in force
     set: usize,
     kept: Vec<(u8, u8, bool)>,
-    /// By which rule each item went, and whether unjudged
+    /// By which rule each tick went, and whether unjudged
     gone: Vec<Option<(usize, bool)>>,
     not_kept: u64,
     done: Vec<Edit>,
@@ -241,7 +255,8 @@ impl Model {
 
     fn starts(&mut self, next: u8) -> bool {
         let covered = self.rules.iter().filter_map(|r| r.2).any(|n| n > next);
-        let gone = self.gone[usize::from(next)..].iter().any(Option::is_some);
+        // one without an item has the number of the next, which the rule may still cover
+        let gone = self.gone[item_at(next)..].iter().any(Option::is_some);
         match self.rules.last_mut() {
             Some(rule) if rule.2.is_none() && !covered && !gone => rule.2 = Some(next),
             _ => return false,
@@ -249,24 +264,36 @@ impl Model {
         true
     }
 
-    fn drops(&mut self, first: u8, end: u8, unjudged: bool) -> bool {
+    /// The ticks `cells` go, `first` the number of the first item in them or behind them.
+    fn drops(&mut self, first: u8, cells: Range<usize>, unjudged: bool) -> bool {
         let Some((rule, _)) = self.over(first) else { return false };
-        let held = self.kept.iter().any(|(a, b, held)| *held && *a < end && first < *b);
-        let items = &mut self.gone[usize::from(first)..usize::from(end)];
-        if held || items.iter().any(Option::is_some) {
+        let kept = |(a, b): (u8, u8)| cells_before(a)..cells_before(b);
+        let meets = |k: Range<usize>| k.start < cells.end && cells.start < k.end;
+        let held = self.kept.iter().any(|(a, b, held)| *held && meets(kept((*a, *b))));
+        let ticks = &mut self.gone[cells];
+        if held || ticks.iter().any(Option::is_some) {
             return false;
         }
-        items.fill(Some((rule, unjudged)));
+        ticks.fill(Some((rule, unjudged)));
         true
     }
 
     fn look(&self) -> KeepLook {
         let mut holes: Vec<HoleLook> = Vec::new();
-        for (n, by) in (0u64..).zip(&self.gone) {
+        for (tick, by) in (0i64..).zip(&self.gone) {
             let Some((rule, unjudged)) = *by else { continue };
+            let number = |tick: i64| u64::try_from(tick / i64::from(CELLS)).expect("not before the first");
             match holes.last_mut() {
-                Some(h) if h.end == n && (h.rule, h.unjudged) == (rule, unjudged) => h.end = n + 1,
-                _ => holes.push(HoleLook { first: n, end: n + 1, rule, unjudged }),
+                Some(h) if h.ticks.1 == tick && (h.rule, h.unjudged) == (rule, unjudged) => {
+                    (h.end, h.ticks.1) = (number(tick + 1), tick + 1);
+                }
+                _ => holes.push(HoleLook {
+                    first: number(tick),
+                    end: number(tick + 1),
+                    ticks: (tick, tick + 1),
+                    rule,
+                    unjudged,
+                }),
             }
         }
         KeepLook {
@@ -305,8 +332,35 @@ fn window_of(rule: &KeepRule) -> u8 {
     u8::try_from(window).unwrap_or(u8::MAX)
 }
 
-fn span(first: u8, end: u8) -> TickSpan {
-    TickSpan::new(Tick(first.into()), Tick(end.into())).expect("in order")
+fn span(cells: &Range<usize>) -> TickSpan {
+    let at = |cell: usize| Tick(i64::try_from(cell).expect("few"));
+    TickSpan::new(at(cells.start), at(cells.end)).expect("in order")
+}
+
+/// The cells before those of item `n`.
+fn cells_before(n: u8) -> usize {
+    usize::from(n) * usize::from(CELLS)
+}
+
+/// The tick of item `n`.
+fn item_at(n: u8) -> usize {
+    cells_before(n) + 2
+}
+
+/// The ticks a [KeepOp::Drop] or a [KeepOp::Quiet] says are gone, with the numbers of its items.
+fn goes(op: KeepOp) -> Option<((u8, u8), Range<usize>, bool)> {
+    match op {
+        KeepOp::Drop { first, count, unjudged } => {
+            let (first, end) = items(first, count);
+            Some(((first, end), item_at(first)..cells_before(end), unjudged))
+        }
+        KeepOp::Quiet { next, second } => {
+            let next = next % KEEP_ITEMS;
+            let at = cells_before(next) + usize::from(second);
+            Some(((next, next), at..at + 1, false))
+        }
+        _ => None,
+    }
 }
 
 /// `count` items from `first` on, at least one, all of the track's.
@@ -333,7 +387,8 @@ impl Project {
         let def = track_def(0, 0, (writer.next_track_number().map_err(failed)?, clock), false);
         let mut events = writer.add_events_track(&def).map_err(failed)?;
         for n in 0..KEEP_ITEMS {
-            events.push(Tick(n.into()), Tick(n.into()), 0, &[n]).map_err(failed)?;
+            let at = span(&(item_at(n)..item_at(n))).start();
+            events.push(at, at, 0, &[n]).map_err(failed)?;
         }
         drop(events);
         let (run, track) = (writer.id(), eventfull_store::describe::track_def_id(&def));
@@ -360,7 +415,8 @@ impl Project {
             KeepOp::From { next } => (WRITER, CallOwned::KeepRuleFrom(KeepRuleFrom { run, track, next: next.into() })),
             KeepOp::Keep { first, count } => {
                 let (first, end) = items(first, count);
-                let spans = vec![KeptSpan { track, span: span(first, end) }];
+                let span = span(&(cells_before(first)..cells_before(end)));
+                let spans = vec![KeptSpan { track, span }];
                 let kept = KeptStretchOwned {
                     run,
                     spans,
@@ -375,11 +431,11 @@ impl Project {
             KeepOp::NotKept { count } => {
                 let by = NamedByOwned::Judge(JUDGE.into());
                 let why = NotKeptWhy::BudgetFull;
-                let span = span(0, 1);
+                let span = span(&(0..1));
                 (WRITER, CallOwned::NotKept(NotKeptOwned { run, track, by, why, count: count.into(), span }))
             }
-            KeepOp::Drop { first, count, unjudged } => {
-                let (first, end) = items(first, count);
+            KeepOp::Drop { .. } | KeepOp::Quiet { .. } => {
+                let ((first, end), cells, unjudged) = goes(op)?;
                 let over = model.over(first).map(|(set, window)| (self.rules[set], window));
                 // no rule covers the item: named by the newest, or by an entry that is none
                 let newest = self.rules.last().copied().unwrap_or(FactRef { run, ordinal: 0 });
@@ -390,7 +446,7 @@ impl Project {
                     DropWhyOwned::PastWindow(rule_of(window).window)
                 };
                 let gone = DroppedSpan {
-                    span: span(first, end),
+                    span: span(&cells),
                     first: first.into(),
                     end: end.into(),
                     bytes: ByteCount::new(u64::from(end - first)),
@@ -425,7 +481,8 @@ impl Project {
         let empty = KeepState::default();
         let keep = state.runs.get(&self.run).map_or(&empty, |r| &r.keep);
         let rules = keep.rules.get(&self.track).into_iter().flatten();
-        let spans = |k: &[KeptSpan]| k.first().map_or((0, 0), |s| (s.span.start().0, s.span.end().0));
+        let item = |t: Tick| t.0 / i64::from(CELLS);
+        let spans = |k: &[KeptSpan]| k.first().map_or((0, 0), |s| (item(s.span.start()), item(s.span.end())));
         let holes = keep.holes.get(&self.track).into_iter().flat_map(|h| h.iter());
         KeepLook {
             rules: rules.map(|r| (window_of(&r.rule), r.next)).collect(),
@@ -434,6 +491,7 @@ impl Project {
                 .map(|h| HoleLook {
                     first: h.gone.first,
                     end: h.gone.end,
+                    ticks: (h.gone.span.start().0, h.gone.span.end().0),
                     rule: self.rules.iter().position(|r| *r == h.rule).unwrap_or(usize::MAX),
                     unjudged: matches!(h.why, DropWhyOwned::Unjudged(_)),
                 })
@@ -473,9 +531,8 @@ fn apply(model: &mut Model, op: KeepOp) -> bool {
         }
         KeepOp::Hold { nth, held } => model.edit(Edit::Hold { place: nth.into(), held }),
         KeepOp::NotKept { count } => model.not_kept += u64::from(count),
-        KeepOp::Drop { first, count, unjudged } => {
-            let (first, end) = items(first, count);
-            return model.drops(first, end, unjudged);
+        KeepOp::Drop { .. } | KeepOp::Quiet { .. } => {
+            return goes(op).is_some_and(|((first, _), cells, unjudged)| model.drops(first, cells, unjudged));
         }
         KeepOp::Undo => {
             let Some(edit) = model.done.pop() else { return false };
@@ -494,7 +551,7 @@ fn apply(model: &mut Model, op: KeepOp) -> bool {
 
 /// Apply `ops` to a track of a project file and to the model; the first operation after which they differ.
 pub fn check_keeps(ops: &[KeepOp]) -> Result<KeepsSeen, KeepsMismatch> {
-    let mut model = Model { gone: vec![None; KEEP_ITEMS.into()], ..Model::default() };
+    let mut model = Model { gone: vec![None; cells_before(KEEP_ITEMS)], ..Model::default() };
     let mut project = Project::new()?;
     let mut seen = KeepsSeen::default();
     for op in ops {
@@ -524,7 +581,7 @@ pub fn check_keeps(ops: &[KeepOp]) -> Result<KeepsSeen, KeepsMismatch> {
                 project.kept.push(fact(at));
             }
         }
-        seen.drops += usize::from(taken && matches!(op, KeepOp::Drop { .. }));
+        seen.drops += usize::from(taken && matches!(op, KeepOp::Drop { .. } | KeepOp::Quiet { .. }));
         seen.turned += usize::from(taken && matches!(op, KeepOp::Undo | KeepOp::Redo));
         seen.refused += usize::from(!taken);
         let (of_model, of_store) = (model.look(), project.look());

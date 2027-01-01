@@ -624,7 +624,7 @@ fn a_bad_slot_of_keep_rules_is_left_out() {
     let (mut m, by) = ruled(rule(1), 0);
     apply(&mut m, &dropped(by, vec![gone(0, 5), gone(10, 20)], past(rule(1))));
     let [first, second] = holes(&m).try_into().expect("two holes");
-    let key = |track, first| SlotKey::Hole(HoleKey { run: run(R), track, first });
+    let key = |track, first| SlotKey::Hole(HoleKey { run: run(R), track, first, from: None });
     let rules = SlotKey::KeepRules(RunTrackKey { run: run(R), track: T });
     let nothing = HoleOwned { gone: gone(30, 30), ..first.clone() };
     let bad = [
@@ -779,4 +779,124 @@ proptest! {
         }
         assert_carried(&m);
     }
+}
+
+/// Ticks `a` to `b` without an item, before item `next`.
+fn quiet(next: u64, (a, b): (i64, i64)) -> DroppedSpan {
+    DroppedSpan { bytes: Bytes::new(1), ..late((next, next), (a, b)) }
+}
+
+/// Each hole of [T]: its item numbers and its ticks.
+fn told(m: &ProjectModel) -> Vec<(u64, u64, i64, i64)> {
+    let of = |h: HoleOwned| (h.gone.first, h.gone.end, h.gone.span.start().0, h.gone.span.end().0);
+    holes(m).into_iter().map(of).collect()
+}
+
+/// Stretches without an item that follow each other are one hole, with the items before and after them too.
+#[test]
+fn stretches_without_an_item_grow_one_hole() {
+    let (mut m, by) = ruled(rule(1), 0);
+    let of = |spans: &[DroppedSpan]| dropped(by, spans.to_vec(), past(rule(1)));
+    for i in 0..1000 {
+        apply(&mut m, &of(&[quiet(0, (i * 10, i * 10 + 10))]));
+    }
+    assert_eq!(told(&m), [(0, 0, 0, 10_000)]);
+    let spans = [
+        late((0, 3), (10_000, 10_010)),
+        quiet(3, (10_010, 10_020)),
+        quiet(3, (10_020, 10_030)),
+        late((3, 4), (10_030, 10_040)),
+    ];
+    apply(&mut m, &of(&spans));
+    assert_eq!(told(&m), [(0, 4, 0, 10_040)]);
+    assert_eq!(state(&m).holes[&T].at_item(3).map(|h| h.gone.end), Some(4));
+    assert_carried(&m);
+}
+
+/// Several stretches without an item at one number stay apart where something lies between them, whatever order they go in, and
+/// one that fills the gap joins all.
+#[test]
+fn stretches_without_an_item_lie_apart_at_one_number() {
+    let first = [
+        quiet(4, (40, 50)),
+        quiet(4, (60, 70)),
+        quiet(4, (80, 90)),
+        late((4, 6), (100, 120)),
+        late((2, 4), (20, 30)),
+    ];
+    for order in [[0, 1, 2, 3, 4], [4, 3, 2, 1, 0], [3, 1, 4, 0, 2]] {
+        let (mut m, by) = ruled(rule(1), 0);
+        let of = |s: DroppedSpan| dropped(by, vec![s], past(rule(1)));
+        for i in order {
+            apply(&mut m, &of(first[i]));
+        }
+        let apart = [(2, 4, 20, 30), (4, 4, 40, 50), (4, 4, 60, 70), (4, 4, 80, 90), (4, 6, 100, 120)];
+        assert_eq!(told(&m), apart, "{order:?}");
+        let ticks = [45, 55, 65, 110].map(|t| state(&m).holes[&T].at_tick(Tick(t)).map(|h| h.gone.span.start().0));
+        assert_eq!(ticks, [Some(40), None, Some(60), Some(100)]);
+        assert_eq!([3, 4, 6].map(|n| state(&m).holes[&T].at_item(n).map(|h| h.gone.first)), [Some(2), Some(4), None]);
+        assert_carried(&m);
+        // the stretch kept between two holds
+        let mut kept = m.clone();
+        let by_stretch = apply(&mut kept, &keep(72, 75));
+        assert_eq!(refusal(&kept, &of(quiet(4, (70, 80)))), KeepRefusal::Held { by: by_stretch });
+        for s in [quiet(4, (30, 40)), quiet(4, (70, 80)), quiet(4, (50, 60)), quiet(4, (90, 100))] {
+            apply(&mut m, &of(s));
+        }
+        assert_eq!(told(&m), [(2, 6, 20, 120)], "{order:?}");
+        assert_carried(&m);
+    }
+}
+
+/// A stretch without an item has ticks of its own, which went once, and a number in no hole.
+#[test]
+fn a_stretch_without_an_item_is_checked() {
+    let (mut m, by) = ruled(rule(1), 4);
+    let of = |spans: &[DroppedSpan]| dropped(by, spans.to_vec(), past(rule(1)));
+    apply(&mut m, &of(&[late((4, 8), (40, 80)), quiet(8, (80, 90))]));
+    let bad = [
+        vec![quiet(9, (95, 95))],
+        vec![quiet(9, (95, 97)), quiet(9, (96, 99))],
+        vec![quiet(9, (98, 99)), quiet(9, (95, 97))],
+        vec![quiet(9, (95, 99)), late((9, 10), (98, 100))],
+        vec![late((9, 11), (95, 99)), quiet(10, (99, 100))],
+        vec![DroppedSpan { end: 8, ..quiet(9, (95, 99)) }],
+    ];
+    for spans in bad {
+        assert_eq!(refusal(&m, &of(&spans)), KeepRefusal::BadSpans, "{spans:?}");
+    }
+    assert_eq!(refusal(&m, &of(&[quiet(3, (30, 31))])), KeepRefusal::NotCovered { first: 3 });
+    for s in [
+        quiet(6, (100, 110)),
+        quiet(8, (85, 95)),
+        quiet(8, (70, 75)),
+        quiet(4, (45, 50)),
+        late((8, 9), (85, 95)),
+    ] {
+        let first = s.first;
+        let taken = try_apply(&mut m.clone(), 0, &of(&[s]));
+        if s.first == s.end {
+            assert_eq!(refusal(&m, &of(&[s])), KeepRefusal::AlreadyGone { first }, "{s:?}");
+        } else {
+            assert!(taken.is_ok(), "an item has a number of its own: {taken:?}");
+        }
+    }
+    apply(&mut m, &of(&[quiet(8, (90, 100)), late((8, 9), (100, 101))]));
+    assert_eq!(told(&m), [(4, 9, 40, 101)]);
+}
+
+/// Past the limit of holes one without an item joins the one it touches, whatever the reason of either.
+#[test]
+fn a_stretch_without_an_item_counts_as_a_hole() {
+    let (mut m, by) = ruled(rule(1), 0);
+    let max = i64::try_from(HOLES_MAX).expect("few");
+    for i in 0..max {
+        apply(&mut m, &dropped(by, vec![quiet(0, (i * 10, i * 10 + 5))], past(rule(1))));
+    }
+    assert_eq!(holes(&m).len(), HOLES_MAX);
+    let last = max * 10 - 5;
+    apply(&mut m, &dropped(by, vec![quiet(0, (last, last + 5))], unjudged(&["uds"])));
+    assert_eq!(holes(&m).len(), HOLES_MAX);
+    assert_eq!(holes(&m).last().map(|h| h.also.len()), Some(1));
+    assert_carried(&m);
 }
