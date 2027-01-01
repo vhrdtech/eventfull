@@ -677,3 +677,30 @@ fn a_live_cut_of_128_item_blocks_parses_no_chunk() {
     };
     assert_eq!(unread(&cuts[0]), unread(&files), "the files' cut");
 }
+
+/// An overview of a range inside items of a run written on gives each once: those in the chunk of the session before, which
+/// has no leaf nodes here, and those still open.
+#[test]
+fn an_overview_of_a_reopened_run_gives_open_items_reaching_in() {
+    use eventfull_store::{ChunkChecks, Segment};
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = common::W::create(root.path(), &common::run_record(22), options(8, 0)).expect("create");
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let def = EventsDef { ends: eventfull_core::Ends::Spans, flags: true };
+    w.add_events_track(&common::track(1, 1, "rx", "a", def)).expect("track");
+    w.push(1, Tick(10), Tick(13), 1, b"before").expect("push");
+    let done = w.close(CloseAs::Closed).expect("close");
+    let w = common::InProject::reopen(root.path(), done.id, options(8, 0)).expect("reopen");
+    let mut h = w.events(w.track_number(track_id()).expect("the track")).expect("its handle");
+    h.push(Tick(10), Tick(13), 1, b"after").expect("push");
+    let snap = w.live().snapshot();
+    let track = &snap.tracks[&track_id()];
+    assert_eq!(track.sealed.items(), 1, "one sealed before, one open");
+    let at = eventfull_time::TickSpan::new(Tick(12), Tick(12)).expect("an instant");
+    for window in [1, 5, 1 << 20] {
+        let reads = track.reads(cache()).expect("reads").with_checks(ChunkChecks::Overview);
+        let got: Vec<_> = reads.segments(at, window).expect("segments").collect::<Result<_, _>>().expect("segments");
+        let given: Vec<u64> = got.iter().flat_map(Segment::ordinals).collect();
+        assert_eq!(given, [0, 1], "window {window}: {got:?}");
+    }
+}

@@ -490,7 +490,8 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-81 segments-from-summaries**
   - `EventReads::segments` answers zoomed out from block summaries, reading no chunk; cuts nest across windows.
   - Where: `eventfull_store/src/read/segments.rs`, `read/pyramid.rs`, `read/chunk.rs`.
-  - Tested: `tests/it/segments.rs`, `read/events/tests.rs`, `live.rs` (`the_cache_counts_block_sums`).
+  - Tested: `tests/it/segments.rs`, `read/events/tests.rs`, `live.rs` (`the_cache_counts_block_sums`,
+    `an_overview_of_a_reopened_run_gives_open_items_reaching_in`), and a seed of `eventfull_store_ops`.
 - ✅ **CORE-82 open-chunk-reparse-check**
   - The open items' read path is inlined again (`ItemsIter::next`, `open_item`), back near v0.12.17's per-item cost.
   - Where: `eventfull_store/src/read/events/mod.rs`; bench `read-path`.

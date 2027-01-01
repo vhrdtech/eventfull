@@ -983,7 +983,9 @@ impl<'w> Segments<'w, '_> {
                 self.visits += looked;
                 let unit = unit?;
                 if let Some(ci) = unit {
-                    if chunks.len() > 1 {
+                    // the open items and lost ones are of no chunk: a block over them too is cut
+                    let past = self.reads.chunk_entry(ci)?.map_or(end, |e| e.end_item());
+                    if chunks.len() > 1 || past < end {
                         // passed over when the chunks' entries say nothing reaches in
                         if self.reads.known_end(first..end, &|_| Ok(false), true)?.is_some_and(|e| e > self.from) {
                             halves(&mut self.stack);
@@ -991,7 +993,7 @@ impl<'w> Segments<'w, '_> {
                         continue;
                     }
                     let unit = self.unit(ci, first)?;
-                    self.units_done = self.reads.chunk_entry(ci)?.map_or(end, |e| e.end_item());
+                    self.units_done = past;
                     match unit.filter(|g| g.end() > self.from) {
                         Some(g) => return Ok(Some(g)),
                         None => continue,
