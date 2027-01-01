@@ -48,7 +48,7 @@ pub use unsaved::{
     PUSH_ITEMS_MAX, UNSAVED_OPS_MAX, UNSAVED_RUNS_MAX, UNSAVED_TRACKS, UnsavedMismatch, UnsavedOp, UnsavedSeen, check_unsaved,
     decode_unsaved, encode_unsaved,
 };
-pub use windows::{KeptMax, WINDOW_PUSH_MAX, WindowMismatch, WindowOp, WindowsSeen, check_windows};
+pub use windows::{JUDGES, KeptMax, WINDOW_PUSH_MAX, WaitMax, WindowMismatch, WindowOp, WindowsSeen, check_windows};
 
 /// Apply `ops` to the model, a memory store and a file store in step, each operation to all three; the first read
 /// or call where a store differs from the model.

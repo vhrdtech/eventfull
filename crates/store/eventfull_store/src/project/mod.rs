@@ -3005,6 +3005,7 @@ mod gather;
 mod held;
 mod history;
 pub mod hook;
+pub(crate) mod judges;
 pub(crate) mod keep_apply;
 pub(crate) mod keep_window;
 mod lost_places;

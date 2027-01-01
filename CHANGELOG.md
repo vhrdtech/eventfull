@@ -62,6 +62,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `KeepRule::kept_max` is enforced: further stretches are not kept, or the oldest go, as the rule says (CORE-277).
 - `dropped_between` of `ChainReader`, `EventReads`, `TrackSnapshot` and `EventCount` tells the holes between held items (CORE-277).
 - `KeepState::held_by`: the ticks each kept stretch holds of a track, and what asked for it (CORE-277).
+- `Store::add_judge`: data past a keep rule's window goes once every judge of its track passed it (CORE-277).
+- A judge behind by `KeepRule::wait_max`: the oldest data goes as `Unjudged` or the run stops, by the rule (CORE-277).
+- `Store::keep` keeps a stretch and tells what of it was gone; `Store::keep_now` tells what a track holds (CORE-277).
+- `Store::take_judge_notices`: judges that hold data, let it go unseen or stopped a run, each told once (CORE-277).
 - `Now::utc`, `Linked::with_opens`: a source built into the app gets the time of day and what was opened (MOD-30).
 - A project on another PC fetches exact ranges, many in one request: its first look needs far fewer bytes (CORE-247).
 - `StoreFile::bring_exact` asks for named ranges in one request; `StoreFile::is_here` says whether bytes are here (CORE-247).
@@ -116,6 +120,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A project states core wire `w4.24` once a track had a keep rule; older builds refuse it (CORE-277).
 - **Breaking:** `PieceSources` has `held`, `Rescanned` and `EventCount` a field `dropped_between`: pieces may lack between others (CORE-277).
 - **Breaking:** `Gone` has the variant `KeepRule`; exhaustive matches add it (CORE-277).
+- **Breaking:** `StoreError::NoRoute`, `Refused::NoJudge` and `Refused::StoppedForJudge` are new; exhaustive matches add them (CORE-277).
 - A chain read from a file counts what a keep rule let go of as dropped, not as lost (CORE-277).
 - A spread counts samples and items that a keep rule let go of as dropped (AX-37, CORE-277).
 - **Breaking:** `menu_entries` takes `AppRuns`: pass `AppRuns::default().with_calls()` with a host for calls, else the default (MOD-31).

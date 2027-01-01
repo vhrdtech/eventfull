@@ -843,6 +843,12 @@ impl Shared {
     pub fn check_data(&self) -> Result<(), StoreError> {
         self.check_open()?;
         self.check_left()?;
+        if let Some(s) = self.live.stopped() {
+            return Err(StoreError::Refused(Refused::StoppedForJudge {
+                track: s.track,
+                wait_max: exact_units::Bytes::new(s.wait_max),
+            }));
+        }
         self.project.check_room()
     }
 
@@ -1572,7 +1578,6 @@ impl Shared {
     /// [Self::end], with the first failure of a track beside what the closed run is. An error alone says that the run
     /// is not closed: refused with nothing changed, or its end not written.
     fn end_whole(&self, how: Ending<'_>) -> Result<(RunClosed, Option<StoreError>), StoreError> {
-        let close = how.close();
         let _ending = self.ending.held("no panic holds a run's end");
         self.check_open()?;
         if self.options.lineage.is_some() {
@@ -1592,6 +1597,10 @@ impl Shared {
                 return Err(StoreError::Refused(Refused::TrackHeld { number: *held }));
             }
         }
+        // what a keep rule stopped is no run that ended whole
+        let stopped = self.live.stopped().filter(|_| how == Ending::Closed).map(crate::live::Stopped::reason);
+        let how = stopped.as_deref().map_or(how, Ending::Aborted);
+        let close = how.close();
         // a handle out from here on refuses its next call
         self.closed.store(true, Ordering::Release);
         let mut failed = FirstError::default();
@@ -2189,7 +2198,8 @@ impl RunWriter {
     /// Seal everything and close every chain as `how` says. The writer refuses every call after.
     ///
     /// [CloseAs::Closed] is refused with [Refused::TrackHeld] while a handle is out, and nothing changes: drop the
-    /// handles and call again, or close [CloseAs::Aborted]. Aborted, handles still out keep only what they sealed (a
+    /// handles and call again, or close [CloseAs::Aborted]. A run that a keep rule stopped ([Refused::StoppedForJudge]) is
+    /// aborted either way, with that as the reason. Aborted, handles still out keep only what they sealed (a
     /// series with a chain of its own leaves it unclosed) and refuse every later call with [Refused::Closed].
     ///
     /// A track that fails to seal keeps no other, nor the run, from closing: the run is closed without what that

@@ -4,6 +4,10 @@
 //! A piece is past the window when each rule over it lets it go: the items after it fill the window's bytes, or its newest item
 //! is older than the window's age, counted back from the track's newest item. So an idle track loses nothing.
 //!
+//! A piece past the window that a judge ([super::judges]) has not passed waits for it, unless a kept stretch has it. At more than
+//! [KeepRule::wait_max](eventfull_core::KeepRule::wait_max) of such bytes the oldest go unjudged, or the run stops recording,
+//! as the rule in force says.
+//!
 //! Of the pieces past the window those go that no kept stretch touches, wherever they lie. The others stay, up to
 //! [KeepRule::kept_max](eventfull_core::KeepRule::kept_max): past it the newest or the oldest of them go, as the rule in
 //! force says. That is decided by pieces, so a stretch at the edge may be kept in part. A stretch let go holds its pieces
@@ -11,14 +15,15 @@
 //!
 //! Due pieces go in batches ([Keeping::batch]): once there are [DROP_BATCH_PIECES] of them, once one more could pass a quarter
 //! of the window's bytes, or [DROP_BATCH_TIME] after the first came due. So a track holds at most its window, what is kept, the
-//! piece partly in the window, one batch, the piece being written and the open chunk.
+//! piece partly in the window, what waits for a judge, one batch, the piece being written and the open chunk.
 
 use std::collections::{BTreeMap, VecDeque};
 
-use eventfull_core::{DROP_BATCH_PIECES, DROP_BATCH_TIME, FactRef, KeepRule, KeepWindow, OnKeptFull, RuleSince};
+use eventfull_core::{DROP_BATCH_PIECES, DROP_BATCH_TIME, FactRef, KeepRule, KeepWindow, OnHungJudge, OnKeptFull, RuleSince};
 use eventfull_time::{Clock, Tick, TickSpan};
 use exact_units::{Bytes, Rounding};
 
+use super::judges::Judges;
 use super::keep_apply::dropped_span;
 use super::own_chains::{Items, OwnPiece, join_span};
 
@@ -50,6 +55,8 @@ pub(crate) struct Keeping {
     /// The wall time at which the oldest piece due was seen so
     due_since: Option<Tick>,
     settled: Settled,
+    /// Bytes past the window that wait for a judge, those that go unjudged next among them
+    waiting: u64,
 }
 
 /// Ticks that a stretch held until the track had `written` bytes and `newest` as its newest start.
@@ -86,6 +93,18 @@ pub(crate) enum Why {
     KeptFull,
     /// It was kept, and newer pieces take its place
     LetGo,
+    /// More waits for a judge than may
+    Unjudged,
+}
+
+/// How much of a track waits for a judge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Waits {
+    pub bytes: u64,
+    /// Of the rule in force
+    pub max: u64,
+    /// More waits than may, and the rule says to stop the run then
+    pub stops: bool,
 }
 
 /// A piece to go, by which rule and why.
@@ -105,6 +124,8 @@ pub(crate) struct Past {
     pub oldest: Option<TickSpan>,
     /// Bytes that no rule covers
     pub without_rule: u64,
+    /// Bytes of pieces that wait for a judge
+    pub waiting: u64,
 }
 
 /// The pieces of a track and how far it is written.
@@ -114,6 +135,7 @@ pub(crate) struct Held<'a> {
     /// Bytes of [Self::pieces]
     pub bytes: u64,
     pub reached: Reached,
+    pub judges: &'a Judges,
 }
 
 impl Keeping {
@@ -232,9 +254,16 @@ impl Keeping {
         next.is_some_and(|h| h.overlaps(span)) || self.let_go.iter().any(|l| l.span.overlaps(span))
     }
 
+    /// Whether a judge has not passed `piece` yet.
+    fn waits(piece: &OwnPiece, judges: &Judges) -> bool {
+        let span = piece.items.and_then(|i| dropped_span(i, piece.bytes, piece.next_start)).map(|s| s.span);
+        span.is_some_and(|s| !judges.have_passed(s.end()))
+    }
+
     /// The pieces to go, oldest first. The one being written is never among them.
     fn due<'a>(&mut self, held: &Held<'a>, newest: i64) -> Vec<(&'a OwnPiece, FactRef, Why)> {
         let now = held.reached;
+        self.waiting = 0;
         let over: Vec<bool> = self.let_go.iter().map(|l| self.is_over(l.at, now)).collect();
         if over.contains(&true) {
             let mut over = over.into_iter();
@@ -249,7 +278,7 @@ impl Keeping {
         let mut settled = self.settled;
         let mut is_settled = self.let_go.is_empty();
         let (mut after, mut kept) = (held.bytes.saturating_sub(settled.bytes), settled.kept);
-        let (mut due, mut kept_pieces) = (Vec::new(), Vec::new());
+        let (mut due, mut kept_pieces, mut waiting) = (Vec::new(), Vec::new(), Vec::new());
         let from = held.pieces.partition_point(|p| p.seq < settled.seq);
         for p in held.pieces.iter().skip(from).take_while(|p| p.finished.is_some()) {
             after = after.saturating_sub(p.bytes);
@@ -262,7 +291,12 @@ impl Keeping {
             let mut stays = by.is_none() && p.items.is_none_or(|items| self.over(p, items).is_empty());
             if let Some(by) = by {
                 if !self.is_kept(p) {
-                    due.push((p, by, Why::PastWindow));
+                    if Self::waits(p, held.judges) {
+                        self.waiting += p.bytes;
+                        waiting.push(p);
+                    } else {
+                        due.push((p, by, Why::PastWindow));
+                    }
                 } else if kept + p.bytes > kept_max && !keep_newest {
                     due.push((p, in_force.by, Why::KeptFull));
                 } else {
@@ -289,6 +323,15 @@ impl Keeping {
             due.push((p, in_force.by, Why::LetGo));
             settled = Settled::default();
         }
+        let mut left = self.waiting;
+        let drops = in_force.rule.hung == OnHungJudge::DropAndTell;
+        for p in waiting.into_iter().filter(|_| drops) {
+            if left <= in_force.rule.wait_max.get() {
+                break;
+            }
+            left -= p.bytes;
+            due.push((p, in_force.by, Why::Unjudged));
+        }
         due.sort_by_key(|(p, ..)| p.seq);
         self.settled = settled;
         due
@@ -298,6 +341,7 @@ impl Keeping {
     pub(crate) fn batch<'a>(&'a mut self, held: &Held<'a>, now: Tick) -> Vec<Goes<'a>> {
         // most tracks have no rule, and a chunk asks here each time
         let Some(newest) = held.reached.newest.filter(|_| !self.rules.is_empty()) else {
+            self.waiting = 0;
             return Vec::new();
         };
         let mut due = self.due(held, newest);
@@ -340,6 +384,17 @@ impl Keeping {
         more || count >= DROP_BATCH_PIECES || (count > 0 && bytes + largest > max)
     }
 
+    /// How much waits for a judge, as of the last look at what is due; None without a rule.
+    pub(crate) fn waits_now(&self) -> Option<Waits> {
+        let rule = self.in_force()?;
+        let (bytes, max) = (self.waiting, rule.wait_max.get());
+        Some(Waits {
+            bytes,
+            max,
+            stops: rule.hung == OnHungJudge::StopRecording && bytes > max,
+        })
+    }
+
     /// What is held past the window of the rule in force; none without a rule.
     pub(crate) fn past(&self, held: &Held<'_>) -> Option<Past> {
         let (rule, newest) = (self.rules.last()?, held.reached.newest?);
@@ -349,12 +404,16 @@ impl Keeping {
             let Some(items) = p.items else { continue };
             if self.over(p, items).is_empty() {
                 past.without_rule += if self.lets_go(rule, items, after, newest) { p.bytes } else { 0 };
-            } else if self.goes(p, after, newest).is_some() && self.is_kept(p) {
+            } else if self.goes(p, after, newest).is_none() {
+                // a rule keeps it
+            } else if self.is_kept(p) {
                 past.kept += p.bytes;
                 past.oldest = past.oldest.or_else(|| Some(dropped_span(items, p.bytes, p.next_start)?.span));
+            } else if Self::waits(p, held.judges) {
+                past.waiting += p.bytes;
             }
         }
-        (past.kept > 0 || past.without_rule > 0).then_some(past)
+        Some(past)
     }
 
     /// The rule in force.
