@@ -69,7 +69,6 @@ impl Took {
                 let tick = self.marks.get(&track).copied().unwrap_or(i64::MIN);
                 pieces = vec![Piece::Level { tick, level: None }];
             }
-            News::Levels(_) if !self.tracks.contains_key(&track) => pieces.insert(0, Piece::Level { tick: i64::MIN, level: None }),
             _ => {}
         }
         if let Some(until) = self.marks.get(&track) {
@@ -82,6 +81,10 @@ impl Took {
                 };
                 assert!(at.is_none_or(|at| at >= *until), "track {track} was complete up to {until}, then came {piece:?}");
             }
+        }
+        // before its first levels a bank is not known, also where a mark came first
+        if matches!(news, News::Levels(_)) && !self.tracks.contains_key(&track) {
+            pieces.insert(0, Piece::Level { tick: i64::MIN, level: None });
         }
         if pieces.is_empty() {
             return;
