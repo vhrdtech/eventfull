@@ -7,7 +7,7 @@ use std::sync::Arc;
 use eventfull_datagen::can::{Fault, Frame};
 use eventfull_samples::EventsRun;
 use eventfull_samples::can::{DATA_FROM, frame_of, message};
-use eventfull_store::EventReads;
+use eventfull_store::JoinedReads;
 use eventfull_view::decode::{Decoder, Decoders, Direction, ItemType, Packet, Tooltip, TrackDecoder};
 use eventfull_view::events::{BIN_PX, CountScale, LEVEL_MIN};
 use eventfull_view::packets::{self, ELLIPSIS, PacketLane, PacketLaneInput, ROW_PX, RowRule};
@@ -82,7 +82,7 @@ pub(crate) fn lane(run: &EventsRun, a: &TimeAxis, across: f64, (rows, selected):
 
 /// Lays out the packet lane of `run` over `a` into `lane`, keeping its room.
 pub(crate) fn lay_out(
-    (run, reads, decoder): (&EventsRun, &EventReads<'_>, &TrackDecoder),
+    (run, reads, decoder): (&EventsRun, &JoinedReads<'_>, &TrackDecoder),
     a: &TimeAxis,
     across: f64,
     (rows, selected): (RowRule, Option<u64>),

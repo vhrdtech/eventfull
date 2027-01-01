@@ -65,6 +65,7 @@ mod further;
 mod grid;
 pub(crate) mod group_sums;
 pub mod held;
+pub(crate) mod joined;
 pub(crate) mod kept;
 mod keyed;
 pub(crate) mod known;
@@ -111,6 +112,10 @@ pub use explain::{
 pub use grid::{GridBlocks, GridCells, GridIndex, GridNode, GridShape, GridStretch, GridValues, GridVisit};
 pub use group_sums::{GROUP_SUMS_BYTES_MAX, GroupSumsStats};
 pub use held::{Held, Numbered};
+pub use joined::{
+    JoinedItems, JoinedReads, JoinedRun, JoinedSegments, JoinedTimes, LATE_INDEX_BYTES_DEFAULT, LATE_ITEMS_FRAME_MAX, LATE_ITEMS_MAX, Late,
+    LateRead, LateSeen,
+};
 pub use keyed::{KeyAt, KeyValue, KeysAt};
 pub use layout_report::{
     BytePlace, ColumnBytes, LAYOUT_BUCKETS_MAX, LAYOUT_SPANS_MAX, LayoutBucket, LayoutFold, LayoutPart, LayoutSpan, LayoutSpans, SpanKind,
@@ -1605,6 +1610,33 @@ impl<P: PieceSources> ChainReader<P> {
         Ok(Ok(items))
     }
 
+    /// Reads of chunk `c` of events track `track` alone, as [Self::event_reads] reads each of a track whose chunks follow
+    /// each other: for a track whose chunks overlap.
+    pub(crate) fn chunk_reads(&self, track: TrackId, c: &ChunkRef) -> Result<EventReads<'_>, StoreError>
+    where
+        P: Sync,
+    {
+        let c = *c;
+        let fetch: events::Fetch<'_, usize> = Box::new(move |_, copy, _keep| match copy {
+            Copy::Other | Copy::OtherToo => self.other_block(track, &c, copy),
+            Copy::Any | Copy::Fresh | Copy::Backing => self.chunk_block(&c),
+        });
+        let prefix: events::FetchPrefix<'_, usize> = Box::new(move |_, n, buf| self.chunk_prefix(&c, n, buf));
+        let mut access = Access::new(fetch).with_prefix(prefix);
+        if self.cache.is_some() {
+            access = access.with_key(Box::new(move |_| self.cached(&c).map(|(_, key)| key)));
+        }
+        let verdicts = self.verdicts.track_in(self.run, self.generation, track);
+        let dir = Directory::build(verdicts, vec![self.entry(&c)]);
+        dir.checked(track)?;
+        let open = OpenItems { chunk: Arc::default(), first: 0, suspect: Vec::new() };
+        let reads = EventReads::new(track, EventDir::Whole { dir: Arc::new(dir), access }, open, self.mode == ReadMode::Salvage)?;
+        Ok(match &self.cache {
+            Some((cache, _)) => reads.with_kept(Arc::clone(cache)),
+            None => reads,
+        })
+    }
+
     /// Drop what was made of the records and the puts: they changed.
     fn records_changed(&mut self) {
         self.state_reads.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).changed();
@@ -2183,6 +2215,16 @@ fn read_samples<T: Sample>(
     out: &mut Vec<T>,
 ) -> Result<Option<bool>, StoreError> {
     crate::read_times::parse(chunk.marks(), || (read_samples_untimed(chunk, mode, shape, span, out), span.1))
+}
+
+/// Every sample of series chunk `chunk`, checked whole, decoded into `out`; None for a chunk without a samples column.
+pub(crate) fn whole_samples<T: Sample>(
+    chunk: &ParsedChunk,
+    shape: (SampleShape, usize),
+    out: &mut Vec<T>,
+) -> Result<Option<()>, StoreError> {
+    let Some(head) = chunk.head() else { return Ok(None) };
+    Ok(read_samples(chunk, ReadMode::Prefix, shape, (0, u64::from(head.count)), out)?.map(|_| ()))
 }
 
 /// [read_samples] without counting its time.

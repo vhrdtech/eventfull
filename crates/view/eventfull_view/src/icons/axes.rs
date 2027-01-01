@@ -8,8 +8,10 @@ use eventfull_orientation::Turn;
 use super::{IconPainter, IconPoint, IconRect, IconStroke, IconStyle};
 
 /// Where the eye is, seen from the thing in the world's axes: Z up, X to the right and a little nearer. Of length 1.
-const EYE: [f64; 3] = [0.451_052, -0.751_754, 0.481_123];
-/// The world's directions that point right and up on screen, at right angles to [EYE].
+///
+/// A painter that draws a model looks at it from there too, without perspective, up being Z (TL-390).
+pub const MODEL_EYE: [f64; 3] = [0.451_052, -0.751_754, 0.481_123];
+/// The world's directions that point right and up on screen, at right angles to [MODEL_EYE].
 const RIGHT: [f64; 3] = [0.857_493, 0.514_496, 0.0];
 const UP: [f64; 3] = [-0.247_536, 0.412_560, 0.876_665];
 /// The length of an axis, as a share of half the square's side: the marks at the ends have the rest.
@@ -38,7 +40,7 @@ pub fn paint_axes<P: IconPainter + ?Sized>(painter: &mut P, turn: Turn, rect: Ic
         .into_iter()
         .zip(style.axes)
         .enumerate()
-        .map(|(k, (tip, colour))| (k, tip, colour, dot(tip, EYE)))
+        .map(|(k, (tip, colour))| (k, tip, colour, dot(tip, MODEL_EYE)))
         .collect::<Vec<_>>();
     // the farthest first, so what is nearer lies over it
     axes.sort_by(|a, b| a.3.total_cmp(&b.3));

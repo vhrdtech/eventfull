@@ -65,7 +65,7 @@ impl ItemName {
     }
 
     /// Its ordinal as the read that gave it saw it: final for a sealed item.
-    pub(crate) fn ordinal(&self) -> u64 {
+    pub fn ordinal(&self) -> u64 {
         match self {
             Self::Sealed(r) => r.ordinal,
             Self::Provisional(p) => p.ordinal,

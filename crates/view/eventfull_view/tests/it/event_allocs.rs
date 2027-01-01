@@ -4,7 +4,7 @@
 
 use eventfull_samples::EventsRun;
 use eventfull_samples::can::{frame2_zooms, write_labels_of};
-use eventfull_store::EventReads;
+use eventfull_store::JoinedReads;
 use eventfull_view::events::{self, CountScale, EventLane, EventLaneInput, FlagTable, Glyph, GroupShape, LabelKind, Severity};
 use eventfull_view::{Orientation, Texts, TimeAxis};
 use exact_units::Magnitude;
@@ -22,7 +22,7 @@ struct Look<'a> {
 
 /// The lane of `run` over `a` into `lane` from `reads`, its decoder naming CAN frames as the gallery's does; the
 /// allocations of the layout, the store reads and the decoder's together.
-fn lay_out(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis, look: Look<'_>, lane: &mut EventLane) -> u64 {
+fn lay_out(reads: &JoinedReads<'_>, run: &EventsRun, a: &TimeAxis, look: Look<'_>, lane: &mut EventLane) -> u64 {
     let decoder = |ordinal: u64, _: u32, out: &mut Texts| {
         write_labels_of(reads, ordinal, |t| out.list_fmt(t)).expect("a payload read");
     };

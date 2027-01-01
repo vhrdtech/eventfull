@@ -26,6 +26,7 @@ mod head_extras;
 mod head_facts;
 mod heads;
 mod hidden;
+mod highlight;
 mod hover;
 mod hovered;
 mod info;
@@ -62,6 +63,7 @@ mod tape;
 mod thing;
 mod time_pin;
 mod transport;
+pub(crate) mod turns;
 mod under;
 mod unhide;
 mod unrecorded;
@@ -130,6 +132,7 @@ pub use settings::{
 pub use shape::{SelectionActions, menu_labels as selection_menu_labels};
 pub use sources::{BADGE_LABEL, ColourHook, OPEN_ALONE_LABEL, OpenedProject, PEEK_EXTRA_LABEL, PEEK_INSTEAD_LABEL, PEEK_TOP_LABEL};
 pub use transport::{Click, CursorMove};
+use turns::TurnPointed;
 pub use under::{UNDER_ITEMS_MAX, Under, UnderItem, UnderTrack, UnderValues};
 pub use unrecorded::ComputedOver;
 pub use unsaved::{DISCARD_LABEL, SAVE_LABEL, UNSAVED_TIP, UnsavedChosen};
@@ -140,6 +143,7 @@ use crate::card::ItemsCard;
 use crate::head::{HeadIcon, HeadState};
 use crate::kept::Kept;
 use crate::lane_view::{COMMENTS_VIEW, ViewHit};
+use crate::models::ModelProvider;
 use crate::surface::{Beside, Body, Layer, Surface, SurfaceProvider};
 use crate::theme::Theme;
 use crate::window::sweep::{Copied, Swept};
@@ -306,7 +310,12 @@ pub struct Timeline {
     kept: Kept,
     /// The card under the pointer (TL-182).
     popup: hover::HoverPopup,
+    /// The card beside the playhead while a hand drags it over orientations (TL-390), and whether one does.
+    playhead_popup: hover::HoverPopup,
+    dragging_playhead: bool,
     things: thing::ThingPopup,
+    /// The items another view marked, as the lanes number them.
+    highlights: highlight::Highlights,
     /// The cards pinned (TL-352).
     pinned: pinned::Pinned,
     /// How long an item alone must be drawn for the pointer to pick it alone, in points, as the layout said this frame
@@ -352,7 +361,7 @@ pub struct Timeline {
     /// A chip's value, kept for its room.
     readout: String,
     /// The selected item: its packet row grows its card.
-    selected: Option<(LaneTrack, u64)>,
+    selected: Option<(LaneTrack, ItemRef)>,
     /// What a plain drag on the lanes does (IX-2).
     lane_drag: LaneDrag,
     /// The shape tools, the selection menu's host entries and a play of the selection (TL-207).
@@ -466,7 +475,10 @@ impl Timeline {
             sweep: None,
             kept: Kept::default(),
             popup: hover::HoverPopup::default(),
+            playhead_popup: hover::HoverPopup::default(),
+            dragging_playhead: false,
             things: thing::ThingPopup::default(),
+            highlights: highlight::Highlights::default(),
             pinned: pinned::Pinned::default(),
             pick_min_px: f64::from(eventfull_view::events::PICK_MIN_PX_DEFAULT),
             torch_px: f64::from(crate::theme::Sizes::DEFAULT.torch_px),
@@ -605,7 +617,7 @@ impl Timeline {
         self.list_layout.reads().read(|| {
             e.editor.set_clock(view.clock().key());
             e.editor.refresh(&self.store);
-            let target = edit::target(view, hovered_item(&self.shown, &self.request));
+            let target = edit_target(view, &self.shown, &self.request);
             e.command(ctx, &self.store, command, &target)
         })
     }
@@ -951,8 +963,8 @@ impl Timeline {
         self.request.decoders = DecodersRef(decoders);
     }
 
-    /// The selected item, its track and ordinal: its packet row is outlined and grows its card (E14).
-    pub fn selected(&self) -> Option<(LaneTrack, u64)> {
+    /// The selected item and its lane: its packet row is outlined and grows its card (E14).
+    pub fn selected(&self) -> Option<(LaneTrack, ItemRef)> {
         self.selected
     }
 
@@ -983,8 +995,8 @@ impl Timeline {
         self.scroll_by += points;
     }
 
-    /// Selects item `ordinal` of `track`, or nothing, from the next frame on; a click on a packet row does the same.
-    pub fn set_selected(&mut self, selected: Option<(LaneTrack, u64)>) {
+    /// Selects an item on its lane, or nothing, from the next frame on; a click on a packet row does the same.
+    pub fn set_selected(&mut self, selected: Option<(LaneTrack, ItemRef)>) {
         self.selected = selected;
     }
 
@@ -1191,7 +1203,7 @@ impl Timeline {
         (ui, rect): (&mut Ui, Rect),
         theme: &Theme,
         (view, layout, frame): (&mut ViewState, &mut LayoutOwned, &Frame<'_>),
-        (provider, head_extras): (Option<&mut dyn SurfaceProvider>, Option<&mut dyn HeadExtras>),
+        (mut provider, head_extras): (Option<&mut dyn SurfaceProvider>, Option<&mut dyn HeadExtras>),
     ) -> Result<TimelineResponse, WindowError> {
         self.list_layout.keep_apart(&layout.apart());
         self.list_layout.set_pinned(&self.pinned_runs());
@@ -1311,6 +1323,7 @@ impl Timeline {
             ui.ctx().request_repaint();
         }
         self.request.pixels_per_point = ui.ctx().pixels_per_point();
+        self.number_highlight(view.highlight());
         self.ask((&a, &axis), (view, frame.run, layout), (theme, dt), pointer.as_ref());
         if !self.still {
             // what a new list holds may move the next frame: a lane's size by its kind, the mark under the pointer
@@ -1377,7 +1390,7 @@ impl Timeline {
             theme,
             list: &self.shown,
             kept: &self.kept,
-            provider,
+            provider: provider.as_deref_mut().map(|p| p as &mut dyn SurfaceProvider),
             reserved: None,
             layers: &self.layers,
             colours: &self.colours,
@@ -1401,7 +1414,7 @@ impl Timeline {
             cursor: cursor.filter(|_| view.transport().playing().is_none()),
             calm: &self.calm,
             pace,
-            highlight: view.highlight().cloned(),
+            highlights: &self.highlights.lanes,
             expected: &self.expected,
             pictures: &mut self.pictures,
             tiling: pictures::Tiling {
@@ -1420,6 +1433,7 @@ impl Timeline {
         // egui counts a widget hovered only above the topmost one that takes clicks or drags: the window's lanes
         let area = ui.allocate_rect(rect, Sense::hover());
         content.finish(&ui.painter().with_clip_rect(lanes_area), w.sweep.as_ref());
+        self.note_playhead_drag(ui.ctx(), w.scrubbed);
         let shown = &self.shown.lanes;
         self.kept.retain(|t| matches!(shown.get(&t), Some(LaneBody::Heatmap(_))));
         self.keep_scroll(&a);
@@ -1618,7 +1632,16 @@ impl Timeline {
         let over = (over_view.as_ref(), over_zero.as_ref(), over_blank.as_ref());
         let lane = w.hover.as_ref().and_then(|h| lane_under(rect.min, &a, h));
         let marked = logweaver_marks::span!(Level::Debug, "timeline.paint.cards");
-        let on_card = self.hover_card((&area, lane, a.scroll.offset), theme, view, (FloatSecs::of(axis.s_per_px()), over, values));
+        let turn = w.hover.as_ref().and_then(|h| self.turn_pointed(&a, view, h));
+        let models = provider.as_deref_mut().and_then(|p| p.models());
+        let on = (&area, lane, a.scroll.offset);
+        let on_card = self.hover_card(on, theme, view, (FloatSecs::of(axis.s_per_px()), over, (values, turn)), models);
+        let models = provider.as_deref_mut().and_then(|p| p.models());
+        self.playhead_card((ui, theme), (rect.min, &a, &axis), view, models);
+        // the icons' and the cards' models, all in one go
+        if let Some(models) = provider.and_then(|p| p.models()) {
+            models.draw();
+        }
         let drawn = thing::Drawn {
             origin: rect.min,
             a: &a,
@@ -1792,32 +1815,40 @@ impl Timeline {
 
     /// The card under the pointer (TL-182): a view lane's hit, else the hovered items once the layout read them, else
     /// a row's mark of zero past its range (TL-308) or a stretch without data (TL-325), else what a lane of `values` holds
-    /// there (TL-350). The host's entry chosen on it (TL-363).
+    /// there (TL-350). An orientation's lane shows its thing turned, before all but the first over its icons (TL-390). The host's
+    /// entry chosen on it (TL-363).
     fn hover_card(
         &mut self,
         (area, lane, scroll): (&egui::Response, Option<(Rect, Orientation)>, f32),
         theme: &Theme,
         view: &ViewState,
-        (point, (over_view, over_zero, over_blank), values): (FloatSecs, Over<'_>, Option<LanePointed>),
+        (point, (over_view, over_zero, over_blank), (values, turn)): (FloatSecs, Over<'_>, (Option<LanePointed>, Option<TurnPointed>)),
+        models: Option<&mut dyn ModelProvider>,
     ) -> Option<LaneActionChosen> {
         let reached = self.pair.as_ref().and_then(|p| self.lane_rect(p.reaches?));
         let Self { id, shown, request, popup, pair, pinned, .. } = self;
         let pair_of = |lane, item| pair.as_ref().filter(|p| p.is_over(lane, item));
         let h = &shown.hovered;
         let clock = view.clock();
+        // a turn is read in the frame that asks for it: one that is not there is not waited for
+        let turns_none = turn.is_none() && turns::asks_pointer(request);
         let read = h.read_for(request.hover.as_ref()).filter(|_| !h.items.is_empty() && !pinned.waits());
         let under = if let Some((id, hit)) = over_view.filter(|(_, h)| !h.title.is_empty()) {
             hover::Under::View(id, hit)
         } else if let Some(p) = read.and_then(|a| pair_of(a.track, Some(a.lone()?))) {
             hover::Under::Pair(p)
+        } else if let Some(t) = turn.as_ref().filter(|t| t.on_icons && pair_of(t.track, None).is_none()) {
+            hover::Under::Lane(t.track, &t.card, Some(&t.turn))
         } else if let Some(a) = read {
             let mark = match shown.lanes.get(&a.track) {
                 Some(LaneBody::Events(lane)) => lane.marks.iter().find(|m| m.ordinals.start == a.ordinals.start),
                 _ => None,
             };
+            let own = shown.own_clock(request, a.track);
             let card = ItemsCard {
-                clock,
-                cursor: view.cursor(),
+                clock: own.map_or(clock, |o| &o.clock),
+                // the view's cursor has no tick on a clock without a map
+                cursor: view.cursor().filter(|_| own.is_none()),
                 point: Some(point),
                 count: a.ordinals.end - a.ordinals.start,
                 group: h.group.as_ref(),
@@ -1836,8 +1867,12 @@ impl Timeline {
         } else if let Some(p) = request.pointed.and_then(|(track, _)| pair_of(track, None)) {
             hover::Under::Pair(p)
         } else if let Some((track, card)) = &values {
-            hover::Under::Lane(*track, card)
-        } else if request.hover.is_some() || request.pointed.is_some() {
+            let turned = turn.as_ref().filter(|t| t.track == *track).map(|t| &t.turn);
+            hover::Under::Lane(*track, card, turned)
+        } else if let Some(t) = &turn {
+            // a lane of data on a clock of its own shows no values
+            hover::Under::Lane(t.track, &t.card, Some(&t.turn))
+        } else if request.hover.is_some() || (request.pointed.is_some() && !turns_none) {
             hover::Under::Pending
         } else {
             hover::Under::Nothing
@@ -1845,6 +1880,7 @@ impl Timeline {
         let scene = hover::Scene {
             theme,
             clock,
+            own: &shown.clocks,
             point: Some(point),
             stand: hover::Stand { visible: view.window().visible(clock).ok(), scroll },
             gliding: view.gliding(),
@@ -1855,7 +1891,7 @@ impl Timeline {
             (hover::Under::Pair(_), Some(to)) => lane.map(|(rect, o)| (rect.union(to), o)),
             _ => lane,
         };
-        popup.frame((area, id.key("hover-card")), scene, (lane, under))
+        popup.frame((area, id.key("hover-card"), models), scene, (lane, under))
     }
 
     fn edit_keys(&mut self, ui: &Ui, view: &ViewState) -> Option<EditEvent> {
@@ -1865,7 +1901,7 @@ impl Timeline {
         if !self.standing.keys {
             return None;
         }
-        let target = edit::target(view, hovered_item(&self.shown, &self.request));
+        let target = edit_target(view, &self.shown, &self.request);
         e.keys(ui, &self.store, &target)
     }
 
@@ -1876,8 +1912,7 @@ impl Timeline {
         c.refresh(&self.store, view, &self.shown.tracks);
         let asked = self.editing.as_mut().is_some_and(|e| core::mem::take(&mut e.compose_asked));
         if c.take_compose_asked() || asked {
-            let hovered =
-                hovered_item(&self.shown, &self.request).map(|(lane, run, i)| ItemRef { run, track: lane.track, ordinal: i.ordinal });
+            let hovered = hovered_item(&self.shown, &self.request).map(|(item, _)| item);
             c.compose(view, hovered);
         }
         c.take_spans(view, &self.shown.tracks, &self.shown.spans);
@@ -1919,7 +1954,11 @@ impl Timeline {
         let Some(items) = lane.at(along).filter(|o| o.end - o.start == 1) else {
             return;
         };
-        let item = (track, items.start);
+        let by = (&self.request, &*self.shown.tracks);
+        let Some(item) = self.list_layout.named(&self.store, by, (track, &items)).pop() else {
+            return;
+        };
+        let item = (track, item);
         self.selected = (self.selected != Some(item)).then_some(item);
     }
 
@@ -2108,7 +2147,9 @@ impl Timeline {
         let empty = pointer.filter(|_| under.is_none()).and_then(|p| self.empty_ask(a, (view, axis), p));
         let hover = under.or_else(|| self.pin_ask(view));
         let pointed = pointer.and_then(|p| self.pointed(a, (view, axis), p));
+        let turned = self.turns_asked(a, view, pointer);
         let r = &mut self.request;
+        r.turned = turned;
         r.pointed = pointed;
         r.pointed_beside.clear();
         if let (Some((track, _)), Some(host)) = (pointed, pointer.and_then(|p| host_under(a, p))) {
@@ -2482,8 +2523,8 @@ struct Content<'a, 'p> {
     calm: &'a calm::Calm<LaneTrack>,
     /// What a host's lane takes to calm its own.
     pace: calm::Pace,
-    /// The items another view marked (AX-2): their track's lane outlines their marks.
-    highlight: Option<Highlight>,
+    /// The items another view marked (AX-2) by lane, as the lane numbers them: it outlines their marks.
+    highlights: &'a BTreeMap<LaneTrack, Highlight>,
     /// The lanes the host expects before their tracks are in the store (TL-171).
     expected: &'a expected::Expected,
     /// The picture lanes, tiled as they are drawn (TL-38).
@@ -2537,7 +2578,8 @@ impl Content<'_, '_> {
                 if let Some(p) = self.provider.as_deref_mut() {
                     p.surface(self.theme, &surface);
                 }
-                crate::surface::paint_texts(painter, self.theme, &surface);
+                let models = self.provider.as_deref_mut().and_then(|p| p.models());
+                crate::surface::paint_texts_in(painter, self.theme, &surface, (None, &mut Beside::default()), models);
             }
             Some(LaneBody::Failed(e)) => failed(&painter.with_clip_rect(clip), self.theme, row, e),
             _ => {}
@@ -2627,13 +2669,28 @@ fn pointed_values<'a>(shown: &'a DrawList, request: &Request) -> Option<(LaneTra
     Some((track, v.tick, lane.list(v.texts)))
 }
 
-/// The item under the pointer as the layout read it, of a group the one at the pointer: its track, its run and its
-/// times; none while the read answers for another mark than the pointer is on.
-fn hovered_item<'a>(shown: &'a DrawList, request: &Request) -> Option<(LaneTrack, eventfull_core::RunId, &'a ItemTimes)> {
+/// The item under the pointer as the layout read it, of a group the one at the pointer, and its times; none while the read
+/// answers for another mark than the pointer is on.
+fn hovered_item<'a>(shown: &'a DrawList, request: &Request) -> Option<(ItemRef, &'a ItemTimes)> {
     let h = &shown.hovered;
     let ask = h.read_for(request.hover.as_ref())?;
-    let item = h.items.iter().find(|i| i.ordinal == h.near).or(h.items.first())?;
-    Some((ask.track, shown.tracks.get(ask.track)?.run, item))
+    let times = h.items.iter().find(|i| i.ordinal == h.near).or(h.items.first())?;
+    let (run, ordinal) = h.item?;
+    Some((ItemRef { run, track: ask.track.track, ordinal }, times))
+}
+
+/// Where a key's edit lands this frame, an item in a lane group on a clock of its own where it is drawn on the view's.
+fn edit_target(view: &ViewState, shown: &DrawList, request: &Request) -> eventfull_view::edit::Target {
+    let item = hovered_item(shown, request).and_then(|(item, i)| {
+        let lane = shown.hovered.read_for(request.hover.as_ref())?.track;
+        let span = TickSpan::new(Tick(i.start), Tick(i.end.max(i.start)))?;
+        let span = match shown.own_clock(request, lane) {
+            Some(own) => own.on_view(request, span)?,
+            None => span,
+        };
+        Some((item, span))
+    });
+    edit::target(view, item)
 }
 
 impl LaneContent for Content<'_, '_> {
@@ -2757,9 +2814,7 @@ impl Content<'_, '_> {
     /// The axis of the lane group on clock `key`, as long as `main`: its own time from its own origin (TL-23).
     fn own_axis(&self, key: ClockKey, main: &TimeAxis) -> Option<(&eventfull_time::Clock, TimeAxis)> {
         let own = self.list.clocks.iter().find(|c| c.clock.key() == key)?;
-        let vp = Viewport::new(main.len_px())?;
-        let axis = TimeAxis::new(&own.clock, own.window, vp, NO_SPANS, eventfull_view::IdleMode::Folded).ok()?;
-        Some((&own.clock, axis))
+        Some((&own.clock, own.axis(main)?))
     }
 
     /// Draws the comb of the lane group on clock `key` in `rect`: its own time from its own origin (TL-23).
@@ -2837,10 +2892,7 @@ impl Content<'_, '_> {
             LaneBody::Empty => return,
         };
         let clip = rect.intersect(painter.clip_rect());
-        let highlight = self
-            .highlight
-            .as_ref()
-            .filter(|h| h.track == track.track && self.list.tracks.get(track).is_some_and(|f| f.run == h.run));
+        let highlight = self.highlights.get(&track);
         let mut surface = Surface {
             track,
             rect,
@@ -2861,7 +2913,8 @@ impl Content<'_, '_> {
             p.surface(self.theme, &surface);
             surface.clip = clip;
         }
-        crate::surface::paint_texts_in(painter, self.theme, &surface, (tape.as_ref(), beside));
+        let models = self.provider.as_deref_mut().and_then(|p| p.models());
+        crate::surface::paint_texts_in(painter, self.theme, &surface, (tape.as_ref(), beside), models);
     }
 }
 

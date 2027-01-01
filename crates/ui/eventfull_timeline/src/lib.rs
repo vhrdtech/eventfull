@@ -24,6 +24,7 @@ pub mod kept;
 pub mod lane;
 pub mod lane_view;
 pub mod marks;
+pub mod models;
 pub mod overlay;
 pub mod packets;
 mod pair_card;

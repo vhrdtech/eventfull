@@ -3,7 +3,7 @@
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use eventfull_core::{RunId, TrackId};
-use eventfull_store::Store;
+use eventfull_store::{LateRead, Store};
 use exact_units::Magnitude;
 use ww_self::ApiBundleOwned;
 use ww_version::FullVersionOwned;
@@ -235,6 +235,13 @@ fn count(
     let woken = Arc::clone(shared);
     changes.on_change(move || woken.change(|m| m.changed = true));
     let mut held = store.read_run(run)?;
+    let late = |counter: &Counter| {
+        if counter.is_of_items() {
+            store.late(run, track, LateRead::Whole)
+        } else {
+            Ok(None)
+        }
+    };
     let counter = counter.insert(Counter::new(held.chain_of(track), track, what, resolve)?);
     // how far the last report of a track being written was
     let mut told = None;
@@ -252,7 +259,8 @@ fn count(
             if shared.is_cancelled() {
                 return Ok(State::Cancelled);
             }
-            if counter.read_piece(held.chain_of(track), open)?.is_whole() {
+            let chain = held.chain_of(track);
+            if counter.read_piece(chain, open)?.is_whole() && counter.read_late((chain, run), late(counter)?.as_ref(), open)? {
                 break;
             }
             if shared.is_awaited() {

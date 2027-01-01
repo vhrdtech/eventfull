@@ -18,21 +18,23 @@
 //! and the property test `tests/it/dropping.rs`.
 //!
 //! Keep rules of a track being written (CORE-277) have [KeepOp] and [check_keeps], and the property test
-//! `tests/it/keeps.rs`.
+//! `tests/it/keeps.rs`; a rule at work on a memory project's track has [WindowOp] and [check_windows], and `tests/it/windows.rs`.
 //!
 //! A bank of digital signals (CORE-284) has [BankOp] and [check_banks], and the property test `tests/it/banks.rs`.
 
 mod banks;
 mod drive;
 mod dropping;
+mod joined;
 mod keeps;
 mod marks;
 mod model;
 mod ops;
 mod shows;
 mod unsaved;
+mod windows;
 
-pub use banks::{BANK_SIGNALS, BankOp, BanksMismatch, Said, check_banks};
+pub use banks::{BANK_SIGNALS, BankOp, BanksMismatch, Said, check_banks, check_banks_seen};
 pub use drive::{Backing, Mismatch};
 pub use dropping::{
     DROPPING_OPS_MAX, DROPPING_TRACKS, DroppingMismatch, DroppingOp, DroppingSeen, check_dropping, decode_dropping, encode_dropping,
@@ -46,6 +48,7 @@ pub use unsaved::{
     PUSH_ITEMS_MAX, UNSAVED_OPS_MAX, UNSAVED_RUNS_MAX, UNSAVED_TRACKS, UnsavedMismatch, UnsavedOp, UnsavedSeen, check_unsaved,
     decode_unsaved, encode_unsaved,
 };
+pub use windows::{WINDOW_PUSH_MAX, WindowMismatch, WindowOp, WindowsSeen, check_windows};
 
 /// Apply `ops` to the model, a memory store and a file store in step, each operation to all three; the first read
 /// or call where a store differs from the model.

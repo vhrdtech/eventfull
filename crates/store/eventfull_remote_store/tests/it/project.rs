@@ -119,6 +119,20 @@ pub fn noise(seed: u64, len: usize) -> Vec<u8> {
     (0..len.div_ceil(8)).flat_map(next).take(len).collect()
 }
 
+/// Begin a run in `store` that holds the packets alone.
+pub fn begin_packets(store: &Store, options: RunOptions) -> (StoreWriter, EventsWriter) {
+    let mut writer = store.begin_run(&record(1), options).expect("begin");
+    writer.add_clock(&clock()).expect("clock");
+    let own = EventsOptions { window: None, chain: EventsChain::Own };
+    let packets = writer.add_events_track_with(&packets(), own).expect("packets");
+    (writer, packets)
+}
+
+fn clock() -> Clock {
+    let clock = Clock::with_tick_resolution(ClockKey(0x5ec), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "host".into());
+    clock.expect("a clock")
+}
+
 /// A run being written.
 pub struct Writing {
     writer: StoreWriter,
@@ -134,8 +148,7 @@ impl Writing {
     pub fn begin(store: &Store, seed: u64) -> Self {
         let options = RunOptions { chunk_items: 64, window: 0, ..RunOptions::deterministic() };
         let mut writer = store.begin_run(&record(seed), options).expect("begin");
-        let clock = Clock::with_tick_resolution(ClockKey(0x5ec), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "host".into());
-        writer.add_clock(&clock.expect("a clock")).expect("clock");
+        writer.add_clock(&clock()).expect("clock");
         let own = EventsOptions { window: None, chain: EventsChain::Own };
         let packets = writer.add_events_track_with(&packets(), own).expect("packets");
         let notes = writer.add_events_track(&notes()).expect("notes");

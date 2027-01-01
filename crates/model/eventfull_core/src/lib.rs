@@ -16,6 +16,8 @@ mod hints;
 mod ids;
 mod keep;
 #[cfg(feature = "std")]
+mod keep_holes;
+#[cfg(feature = "std")]
 mod keep_state;
 #[cfg(feature = "std")]
 mod layers;
@@ -127,6 +129,8 @@ pub use ids::TrackIdentityOwned;
 pub use keep::{
     DropWhyOwned, DroppedOwned, HoleOwned, KeptNowOwned, KeptStretchOwned, NamedByOwned, NotKeptCountOwned, NotKeptOwned, UnjudgedOwned,
 };
+#[cfg(feature = "std")]
+pub use keep_holes::Holes;
 #[cfg(feature = "std")]
 pub use keep_state::KeepState;
 #[cfg(feature = "std")]

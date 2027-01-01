@@ -18,7 +18,7 @@ use egui::{
     Align, Align2, CursorIcon, Id, LayerId, Order, Pos2, Rect, Response, Role, ScrollArea, Sense, Shape, Stroke, Ui, Vec2, WidgetInfo,
     pos2, vec2,
 };
-use eventfull_core::RunId;
+use eventfull_core::{ItemRef, RunId};
 use eventfull_store::{ItemTimes, LaneTrack};
 use eventfull_time::{Clock, ClockKey, FloatSecs, Rounding, Tick, TickSpan};
 use eventfull_view::absence::Absence;
@@ -36,6 +36,7 @@ use eventfull_view::{CardAct, Orientation, TimeAxis, ViewState};
 use self::items::{ItemList, Line, Read};
 use super::hover::Told;
 use super::hovered::{HoverAsk, Hovered};
+use super::list::OwnClock;
 use super::{Timeline, layers};
 use crate::card::{self, Card, items_text};
 use crate::cut::fit;
@@ -157,7 +158,12 @@ struct Pin {
     run: Option<RunId>,
     /// The clock its ticks count.
     clock: Clock,
+    /// Its items on the lane as it numbered them at [Self::seen]
     ordinals: Range<u64>,
+    /// The first and the last of them, by the runs that hold them: a late item before them moves their numbers.
+    ends: Option<(ItemRef, ItemRef)>,
+    /// The count of the store's changes when they were numbered.
+    seen: u64,
     /// The digits its values are written with, also once its lane is out of view.
     digits: Digits,
     /// From its first item's start to its latest end.
@@ -385,12 +391,10 @@ impl Timeline {
     fn pin_wanted(&mut self, ui: &Ui, view: &ViewState) {
         let Some(since) = self.pinned.wanted else { return };
         let ctx = ui.ctx();
-        let hovered = &self.shown.hovered;
-        match hovered.read_for(self.request.hover.as_ref()) {
+        match self.shown.hovered.read_for(self.request.hover.as_ref()).cloned() {
             Some(ask) => {
-                let ask = ask.clone();
                 self.pinned.wanted = None;
-                if !hovered.items.is_empty() {
+                if !self.shown.hovered.items.is_empty() {
                     self.pin(ui, &ask, view);
                 }
                 ctx.request_repaint();
@@ -406,14 +410,14 @@ impl Timeline {
     }
 
     /// The selected item as what is hovered, while a pin waits and nothing is under the pointer.
-    pub(super) fn pin_ask(&self, view: &ViewState) -> Option<HoverAsk> {
+    pub(super) fn pin_ask(&mut self, view: &ViewState) -> Option<HoverAsk> {
         self.pinned.wanted?;
-        let (track, ordinal) = match view.selection().items() {
-            [item] => {
-                let part = self.shown.tracks.parts(item.track).find(|f| f.run == item.run)?;
-                (part.lane(), item.ordinal)
-            }
-            _ => self.selected?,
+        let by = (&self.request, &*self.shown.tracks);
+        let (track, ordinal) = if let [item] = view.selection().items() {
+            self.list_layout.lane_of(&self.store, by, item)?
+        } else {
+            let (lane, item) = self.selected?;
+            (lane, self.list_layout.ordinal_of(&self.store, by, lane, &item)?)
         };
         Some(HoverAsk::new(track, (ordinal..ordinal.saturating_add(1), true), 0.0))
     }
@@ -435,6 +439,7 @@ impl Timeline {
         }
         let spans = || h.items.iter().zip(h.shown.iter().copied().chain(core::iter::repeat(None)));
         let digits = self.request.digits_of(ask.track);
+        let clock = self.shown.own_clock(&self.request, ask.track).map_or(view.clock(), |o| &o.clock).clone();
         let mut span = match &told {
             Some(t) => t.time,
             None => spans().next().and_then(|(it, shown)| span_of(it, shown)),
@@ -444,9 +449,11 @@ impl Timeline {
             (Some(lone), None, Some(Tick(first.start)))
         } else {
             let end = ordinals.end;
-            let last =
-                self.list_layout
-                    .items(&self.store, (&self.request, &self.shown.tracks), (ask.track, end.saturating_sub(1)..end, digits));
+            let last = self.list_layout.items(
+                &self.store,
+                (&self.request, &self.shown.tracks, &clock),
+                (ask.track, end.saturating_sub(1)..end, digits),
+            );
             let at = last.items.first().map(|i| Tick(i.start));
             match last.items.first() {
                 // one item of the group has the card it has alone
@@ -460,6 +467,7 @@ impl Timeline {
                 }
             }
         };
+        let ends = self.ends_of(ask.track, &ordinals);
         let mark = match self.shown.lanes.get(&ask.track) {
             Some(LaneBody::Events(lane)) => lane.marks.iter().find(|m| m.ordinals.start == ask.ordinals.start),
             _ => None,
@@ -474,7 +482,9 @@ impl Timeline {
             number: self.pinned.made,
             track: ask.track,
             run: self.shown.tracks.get(ask.track).map(|f| f.run),
-            clock: view.clock().clone(),
+            clock,
+            ends,
+            seen: self.list_layout.changes(),
             ordinals,
             digits,
             span,
@@ -497,6 +507,33 @@ impl Timeline {
         self.pinned.cards.push(pin);
     }
 
+    /// The first and the last of the items `ordinals` of `lane`, by the runs that hold them.
+    fn ends_of(&mut self, lane: LaneTrack, ordinals: &Range<u64>) -> Option<(ItemRef, ItemRef)> {
+        let by = (&self.request, &*self.shown.tracks);
+        let mut at = |o: u64| self.list_layout.named(&self.store, by, (lane, &(o..o.saturating_add(1)))).pop();
+        Some((at(ordinals.start)?, at(ordinals.end.checked_sub(1)?)?))
+    }
+
+    /// Takes the numbers the items of `p` have on their lane now, once the store changed.
+    fn number_again(&mut self, p: &mut Pin) {
+        let seen = self.list_layout.changes();
+        let Some((first, last)) = p.ends.filter(|_| core::mem::replace(&mut p.seen, seen) != seen) else {
+            return;
+        };
+        let by = (&self.request, &*self.shown.tracks);
+        let mut at = |item: &ItemRef| self.list_layout.ordinal_of(&self.store, by, p.track, item);
+        let (Some(first), Some(last)) = (at(&first), at(&last)) else {
+            return;
+        };
+        let ordinals = first..last.saturating_add(1);
+        if ordinals != p.ordinals {
+            if let Some(list) = &mut p.list {
+                list.number_again(ordinals.clone());
+            }
+            (p.ordinals, p.sought) = (ordinals, None);
+        }
+    }
+
     /// The egui id of the card numbered `number`.
     fn card_id(&self, number: u64) -> Id {
         self.id.key("pinned-card").with(number)
@@ -517,6 +554,7 @@ impl Timeline {
         let mut go = self.pinned.go.take();
         let mut texts: Vec<Rect> = Vec::new();
         for p in &mut cards {
+            self.number_again(p);
             let target = self.target_of(p, (a, axis, origin), view);
             p.gone = self.gone(p);
             if p.at.is_none() {
@@ -526,14 +564,14 @@ impl Timeline {
             let cursor = view.cursor().filter(|_| p.clock.key() == view.clock().key());
             let id = self.card_id(p.number);
             let ink = self.colours.get(&p.track).map_or(theme.colors.ink3, |hue| theme.colors.lane(hue.colour));
-            let (track, run, digits) = (p.track, p.run, p.digits);
+            let (track, run, digits, clock) = (p.track, p.run, p.digits, p.clock.clone());
             let mut read = |ordinals| {
                 let tracks = &self.shown.tracks;
                 // another run's items have ordinals of their own
                 if tracks.get(track).map(|f| f.run) != run {
                     return Hovered::default();
                 }
-                self.list_layout.items(&self.store, (&self.request, tracks), (track, ordinals, digits))
+                self.list_layout.items(&self.store, (&self.request, tracks, &clock), (track, ordinals, digits))
             };
             let asked = show(ui, (id, theme, ink), (p, &mut read), (cursor, there));
             // a card under the pointer lies under the pinned ones
@@ -582,8 +620,16 @@ impl Timeline {
         }
     }
 
-    /// `span` of `p` on the view's clock; none where no map leads there.
+    /// The clock of `p` where it is that of its lane's group, without a map to the view's.
+    fn own_of(&self, p: &Pin) -> Option<&OwnClock> {
+        self.shown.own_clock(&self.request, p.track).filter(|o| o.clock.key() == p.clock.key())
+    }
+
+    /// `span` of `p` on the view's clock; none where no map leads there and no group draws it beside the view's time.
     fn on_view(&self, p: &Pin, span: TickSpan, view: &ViewState) -> Option<TickSpan> {
+        if let Some(own) = self.own_of(p) {
+            return own.on_view(&self.request, span);
+        }
         let to = view.clock().key();
         TickSpan::new(self.mapped(p, to, span.start())?, self.mapped(p, to, span.end())?)
     }
@@ -616,9 +662,15 @@ impl Timeline {
     /// Where the item of `p` is drawn; none while its lane is not shown or its clock has no place in the view.
     fn target_of(&self, p: &Pin, (a, axis, origin): (&Arrangement, &TimeAxis, Pos2), view: &ViewState) -> Option<Target> {
         let slot = self.slot_of(p.track, a)?;
-        let span = self.on_view(p, p.span()?, view)?;
-        let from = axis.offset_of(view.clock(), span.start())?;
-        let to = axis.offset_of(view.clock(), span.end())?;
+        let (own, own_axis);
+        let (axis, clock, span) = if let Some(o) = self.own_of(p) {
+            (own, own_axis) = (o, o.axis(axis)?);
+            (&own_axis, &own.clock, p.span()?)
+        } else {
+            (axis, view.clock(), self.on_view(p, p.span()?, view)?)
+        };
+        let from = axis.offset_of(clock, span.start())?;
+        let to = axis.offset_of(clock, span.end())?;
         let (before, after) = match a.orientation {
             Orientation::Horizontal => (PastEdge::Left, PastEdge::Right),
             Orientation::Vertical => (PastEdge::Top, PastEdge::Bottom),
@@ -667,13 +719,15 @@ impl Timeline {
         let Some(facts) = self.shown.tracks.get(p.track) else {
             return Some(Absence::Hole(HoleKind::Missing).word());
         };
-        let evicted = self.store.evicted(p.run?, p.track.track);
+        let run = p.run?;
+        let mut gone: Vec<TickSpan> = self.store.evicted(run, p.track.track).iter().map(|e| e.span).collect();
+        gone.extend(self.store.dropped_by_rules(run, p.track.track).iter().map(|h| h.span));
         // most runs drop nothing: no map is looked up for them
-        if evicted.is_empty() {
+        if gone.is_empty() {
             return None;
         }
         let at = self.mapped(p, facts.clock, p.last?)?;
-        let dropped = evicted.iter().any(|e| e.span.start() <= at && at < e.span.end());
+        let dropped = gone.iter().any(|s| s.start() <= at && at < s.end());
         dropped.then(|| Absence::Hole(HoleKind::Evicted).word())
     }
 }
@@ -1092,6 +1146,8 @@ mod tests {
             run: None,
             clock: Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Free, rate, "t".to_owned()).expect("a clock"),
             ordinals: 0..count,
+            ends: None,
+            seen: 0,
             digits: Digits::DEFAULT,
             span: TickSpan::new(at, at),
             last: Some(at),

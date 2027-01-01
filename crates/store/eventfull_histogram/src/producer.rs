@@ -5,9 +5,9 @@ use std::num::NonZeroU32;
 
 use eventfull_core::{ClockSpan, RunId, TrackId};
 use eventfull_field::{Field, FieldError, Reading};
-use eventfull_follow::{Cause, EventsInput, EventsProducer, InputError, Progress};
+use eventfull_follow::{Cause, EventsInput, EventsProducer, InputError, InputReads, LateInput, Progress};
 use eventfull_rate::{CountSink, Counter};
-use eventfull_store::{ChainReader, CloseAs, GridWriter, PieceSources, RunClosed, RunOptions, Store, StoreWriter};
+use eventfull_store::{ChainReader, CloseAs, GridWriter, PieceSources, RunClosed, RunOptions, Store, StoreWriter, describe};
 use eventfull_time::{Clock, Tick};
 use exact_units::Ratio64;
 use ww_self::signature::Resolve;
@@ -33,7 +33,7 @@ const PUSH_CELLS_MAX: usize = 1 << 16;
 /// waits on it. A window is written once an item starts at or after its end; [Self::finish] writes the rest, through
 /// the span's last window or the last item's.
 pub struct Producer {
-    input: TrackId,
+    late: LateInput,
     counter: Counter,
     field: Field,
     settings: SettingsOwned,
@@ -139,7 +139,7 @@ impl EventsProducer for Producer {
         // at most 2^62: a window is at most 2^63 ticks
         let middle = (windows.window() / 2).cast_signed();
         Ok(Self {
-            input,
+            late: LateInput::begin(store, (input_run, input)),
             counter: Counter::of_channels(windows, settings.span, bins),
             field,
             settings: settings.clone(),
@@ -172,16 +172,19 @@ impl EventsProducer for Producer {
         self.grid.written
     }
 
+    fn late_left(&self) -> u64 {
+        self.late.left()
+    }
+
     /// Writes every window they close.
     fn catch_up_by<P: PieceSources + Sync>(&mut self, reader: &ChainReader<P>, items_max: u64) -> Result<Progress, Error> {
-        let sealed = reader.sealed_end(self.input)?.items;
-        let reads = reader.event_reads(self.input)?;
+        let InputReads { reads, end, sealed } = self.late.reads(&self.grid.run, reader)?;
         // items a run kept in memory dropped are gone: on from the first held
-        self.next = self.next.max(reads.first_ordinal().unwrap_or(self.next));
-        let end = sealed.min(self.next.saturating_add(items_max));
+        self.next = self.next.max(reads.first().unwrap_or(self.next));
+        let end = end.min(self.next.saturating_add(items_max));
         while self.next < end {
             let batch = self.next..end.min(self.next.saturating_add(READ_ITEMS));
-            for item in reads.iter_items(batch.clone()) {
+            for item in reads.iter_items(batch.clone())? {
                 let item = item?;
                 let bin = match self.field.read(&item.payload) {
                     Reading::Number(v) => {
@@ -200,6 +203,7 @@ impl EventsProducer for Producer {
             }
             self.next = batch.end;
         }
+        self.late.count(&self.grid.run)?;
         Ok(Progress { sealed, read: self.next })
     }
 
@@ -213,6 +217,8 @@ impl EventsProducer for Producer {
         self.counter.finish(&mut self.grid)?;
         self.grid.writer.seal()?;
         drop(self.grid.writer);
+        self.late.count(&self.grid.run)?;
+        self.late.note_left(&self.grid.run, describe::track_def_id(&self.grid.def))?;
         Ok(self.grid.run.close(CloseAs::Closed)?)
     }
 }

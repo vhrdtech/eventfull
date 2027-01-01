@@ -9,17 +9,28 @@ use exact_units::Bytes;
 use crate::entry::{CallOwned, EntryRef, FactRef};
 use crate::ids::{RunId, TrackId};
 use crate::keep::{
-    DROPPED_SPANS_MAX, DropWhyOwned, DroppedOwned, DroppedSpan, HOLES_MAX, HoldKept, HoleOwned, JUDGES_MAX, KEEP_NAME_BYTES_MAX,
-    KEEP_RULES_MAX, KEEP_WHY_BYTES_MAX, KEPT_SPANS_MAX, KEPT_STRETCHES_MAX, KeepOnDisk, KeepRefusal, KeepRule, KeepRuleFrom, KeepSetting,
-    KeptNowOwned, KeptSpan, KeptStretchOwned, NOT_KEPT_COUNTS_MAX, NamedByOwned, NotKeptCountOwned, NotKeptOwned, NotKeptWhy, OnHungJudge,
-    OnKeptFull, RuleSince, SetKeepRule,
+    DROPPED_SPANS_MAX, DropWhyOwned, DroppedOwned, DroppedSpan, HoldKept, HoleOwned, JUDGES_MAX, KEEP_NAME_BYTES_MAX, KEEP_RULES_MAX,
+    KEEP_WHY_BYTES_MAX, KEPT_SPANS_MAX, KEPT_STRETCHES_MAX, KeepOnDisk, KeepRefusal, KeepRule, KeepRuleFrom, KeepSetting, KeptNowOwned,
+    KeptSpan, KeptStretchOwned, NOT_KEPT_COUNTS_MAX, NamedByOwned, NotKeptCountOwned, NotKeptOwned, NotKeptWhy, OnHungJudge, OnKeptFull,
+    RuleSince, SetKeepRule,
 };
+use crate::keep_holes::{HoleAt, Holes, joined};
 use crate::model::{Applied, ProjectModel, RunState};
 use crate::project::{Missing, Refusal, UserRefusal};
-use crate::slots::{HoleKey, KeepRulesSlotOwned, NotKeptSlotOwned, RunTrackKey, SlotKey, SlotOwned};
-use eventfull_time::TickSpan;
+use crate::slots::{KeepRulesSlotOwned, NotKeptSlotOwned, RunTrackKey, SlotKey, SlotOwned};
+use eventfull_time::{Tick, TickSpan};
 
 /// What keep rules did to a run ([SetKeepRule]): empty for a run whose tracks never had one.
+///
+/// What went is in order and apart by item number alone; stretches without an item, which have the number of the next one, are
+/// apart by their ticks. Nothing here promises an order of ticks: holes may overlap in time,
+/// and a hole does not say that no item at its ticks is left. For an ordered track its writer gives spans in order of tick
+/// that follow each other, which makes both true there. Late items, in a backfill run, have neither.
+///
+/// So this state alone never says that a kept stretch holds nothing any more: late items at its ticks may be left. A writer that
+/// needs the place of one ([KEPT_STRETCHES_MAX]) looks at the late items it holds too, and names the one that
+/// gives way ([KeptStretch::instead_of](crate::KeptStretch::instead_of)). Without a name the oldest by the ticks alone goes, and
+/// a late item kept by it with it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KeepState {
     /// The rules of each track that data still there may be under, oldest first: the last is in force. None for a track
@@ -27,8 +38,8 @@ pub struct KeepState {
     pub rules: BTreeMap<TrackId, Vec<RuleSince>>,
     /// The kept stretches, those let go too, by the entry that named them.
     pub kept: BTreeMap<FactRef, KeptNowOwned>,
-    /// What is gone of each track, by the number of its first item.
-    pub holes: BTreeMap<TrackId, BTreeMap<u64, HoleOwned>>,
+    /// What is gone of each track.
+    pub holes: BTreeMap<TrackId, Holes>,
     /// What was asked for and not kept of each track.
     pub not_kept: BTreeMap<TrackId, Vec<NotKeptCountOwned>>,
 }
@@ -56,14 +67,7 @@ impl KeepState {
     pub fn held(&self, track: TrackId) -> Vec<TickSpan> {
         let mut spans: Vec<TickSpan> = self.held_of(track).map(|(_, span)| span).collect();
         spans.sort_by_key(|s| (s.start(), s.end()));
-        let mut joined: Vec<TickSpan> = Vec::new();
-        for s in spans {
-            match joined.last_mut() {
-                Some(last) if s.start() <= last.end() => *last = last.hull(s),
-                _ => joined.push(s),
-            }
-        }
-        joined
+        joined(spans)
     }
 
     fn held_of(&self, track: TrackId) -> impl Iterator<Item = (FactRef, TickSpan)> + '_ {
@@ -71,94 +75,73 @@ impl KeepState {
         held.flat_map(move |(at, k)| k.spans.iter().filter(move |s| s.track == track).map(|s| (*at, s.span)))
     }
 
-    /// The hole of `track` that item `number` lies in.
-    pub fn hole_at(&self, track: TrackId, number: u64) -> Option<&HoleOwned> {
-        let (_, hole) = self.holes.get(&track)?.range(..=number).next_back()?;
-        (number < hole.gone.end).then_some(hole)
+    /// The kept stretches whose data is all gone, by their ticks, oldest first: only of an ordered track does that say that no
+    /// item in one is left.
+    pub fn gone_by_ticks(&self) -> impl Iterator<Item = (FactRef, &KeptNowOwned)> + '_ {
+        self.kept.iter().filter(|(_, k)| self.is_gone(k)).map(|(at, k)| (*at, k))
     }
 
-    /// The ticks of `track` that are gone, in order: holes with nothing between them joined, whatever their reasons.
-    pub fn gone(&self, track: TrackId) -> Vec<TickSpan> {
-        let mut joined: Vec<DroppedSpan> = Vec::new();
-        for hole in self.holes.get(&track).into_iter().flat_map(|h| h.values()).map(|h| h.gone) {
-            match joined.last_mut() {
-                Some(last) if last.end == hole.first => (last.end, last.span) = (hole.end, last.span.hull(hole.span)),
-                _ => joined.push(hole),
-            }
-        }
-        joined.into_iter().map(|g| g.span).collect()
+    fn is_gone(&self, kept: &KeptNowOwned) -> bool {
+        let gone = |s: &KeptSpan| self.holes.get(&s.track).is_some_and(|h| h.covers(s.span));
+        kept.spans.iter().all(gone)
     }
 
-    /// The oldest kept stretch whose data is all gone.
-    fn oldest_gone(&self) -> Option<FactRef> {
-        let gone: BTreeMap<TrackId, Vec<TickSpan>> = self.holes.keys().map(|t| (*t, self.gone(*t))).collect();
-        let is_gone = |s: &KeptSpan| {
-            let spans = gone.get(&s.track).map_or(&[][..], Vec::as_slice);
-            let from = spans.partition_point(|g| g.end() < s.span.start());
-            let near = spans.iter().skip(from).take_while(|g| g.start() <= s.span.start());
-            near.into_iter().any(|g| g.contains(s.span.start()) && s.span.end() <= g.end())
-        };
-        let mut kept = self.kept.iter();
-        kept.find(|(_, k)| k.spans.iter().all(is_gone)).map(|(at, _)| *at)
-    }
-
-    /// A kept stretch that holds data of one of `spans` of `track`, which are in order.
-    fn holder(&self, track: TrackId, spans: &[DroppedSpan]) -> Option<FactRef> {
-        self.held_of(track).find_map(|(at, held)| {
-            let from = spans.partition_point(|s| s.span.end() < held.start());
-            let near = spans.iter().skip(from).take_while(|s| s.span.start() <= held.end());
-            near.into_iter().any(|s| s.span.overlaps(held)).then_some(at)
-        })
-    }
-
-    /// Whether the numbers and the ticks of `s` lie between the holes of `track`, in one order.
-    fn fits(&self, track: TrackId, s: &DroppedSpan) -> bool {
-        let Some(holes) = self.holes.get(&track) else { return true };
-        let before = holes.range(..s.first).next_back().map(|(_, h)| h.gone);
-        let after = holes.range(s.first..).next().map(|(_, h)| h.gone);
-        before.is_none_or(|b| b.end <= s.first && b.span.end() <= s.span.start())
-            && after.is_none_or(|a| s.end <= a.first && s.span.end() <= a.span.start())
-    }
-
-    /// Add `new` to the holes of `track`, joined to those it touches; the first numbers of the holes that changed or went.
-    fn add_hole(&mut self, track: TrackId, mut new: HoleOwned) -> Vec<u64> {
-        let holes = self.holes.entry(track).or_default();
-        let mut changed = Vec::new();
-        let before = holes.range(..new.gone.first).next_back().filter(|(_, h)| h.gone.end == new.gone.first);
-        let after = holes.get_key_value(&new.gone.end);
-        let near: Vec<u64> = before.into_iter().chain(after).map(|(first, _)| *first).collect();
-        for first in near {
-            let many = holes.len() >= HOLES_MAX;
-            let Some(near) = holes.get(&first) else { continue };
-            let Some(joined) = join(near, &new, many) else { continue };
-            holes.remove(&first);
-            changed.push(first);
-            new = joined;
-        }
-        changed.push(new.gone.first);
-        holes.insert(new.gone.first, new);
-        changed
+    /// The oldest kept stretch that holds data of one of `spans` of `track`, which are in any order of tick.
+    pub fn holder(&self, track: TrackId, spans: &[DroppedSpan]) -> Option<FactRef> {
+        let going = Going::new(spans);
+        self.held_of(track).find_map(|(at, held)| going.meets(held).then_some(at))
     }
 
     /// Take a hole of `track` as a file has it; none where it holds nothing or lies across another.
     pub(crate) fn take_hole(&mut self, track: TrackId, hole: HoleOwned) -> Option<()> {
-        if hole.gone.first >= hole.gone.end || !self.fits(track, &hole.gone) {
+        let taken = |h: &Holes| !h.is_free(&hole.gone);
+        if !holds_any(&hole.gone) || self.holes.get(&track).is_some_and(taken) {
             return None;
         }
-        self.holes.entry(track).or_default().insert(hole.gone.first, hole);
+        self.holes.entry(track).or_default().put(hole);
         Some(())
     }
 }
 
-/// `a` and `b`, which touch, as one hole; none for two of other rules or reasons, unless there are `many`.
-fn join(a: &HoleOwned, b: &HoleOwned, many: bool) -> Option<HoleOwned> {
+/// The ticks of spans that are to go, for a search in order of tick whatever theirs is.
+struct Going {
+    /// Those with a tick, joined
+    spans: Vec<TickSpan>,
+    /// Those without one: their items share a tick with an item still there
+    instants: Vec<Tick>,
+}
+
+impl Going {
+    fn new(spans: &[DroppedSpan]) -> Self {
+        let (mut instants, mut spans): (Vec<TickSpan>, Vec<TickSpan>) = spans.iter().map(|s| s.span).partition(|s| s.is_instant());
+        spans.sort_by_key(|s| s.start());
+        instants.sort_by_key(|s| s.start());
+        Self {
+            spans: joined(spans),
+            instants: instants.into_iter().map(TickSpan::start).collect(),
+        }
+    }
+
+    /// Whether one of them overlaps `held`.
+    fn meets(&self, held: TickSpan) -> bool {
+        let span = self.spans.get(self.spans.partition_point(|s| s.end() <= held.start()));
+        let instant = self.instants.get(self.instants.partition_point(|t| *t < held.start()));
+        span.is_some_and(|s| s.overlaps(held)) || instant.is_some_and(|t| TickSpan::instant(*t).overlaps(held))
+    }
+}
+
+/// `a` and `b`, the item numbers of which touch, as one hole; none for two of other rules or reasons, unless there are
+/// `many`. None too where ticks lie between them: the hole would tell of ticks at which nothing went.
+pub(crate) fn join(a: &HoleOwned, b: &HoleOwned, many: bool) -> Option<HoleOwned> {
+    if a.gone.span.end() < b.gone.span.start() || b.gone.span.end() < a.gone.span.start() {
+        return None;
+    }
     let same = if a.rule == b.rule { why_of_both(&a.why, &b.why) } else { None };
-    let (first, last) = if a.gone.first <= b.gone.first { (a, b) } else { (b, a) };
     let mut hole = HoleOwned {
         gone: DroppedSpan {
-            span: first.gone.span.hull(last.gone.span),
-            first: first.gone.first,
-            end: last.gone.end,
+            span: a.gone.span.hull(b.gone.span),
+            first: a.gone.first.min(b.gone.first),
+            end: a.gone.end.max(b.gone.end),
             bytes: saturating_sum(a.gone.bytes, b.gone.bytes),
         },
         rule: a.rule.max(b.rule),
@@ -265,11 +248,21 @@ fn gives(rule: &KeepRule, why: &DropWhyOwned) -> Result<bool, KeepRefusal> {
     })
 }
 
+/// Whether `span` has an item, or ticks without one.
+fn holds_any(span: &DroppedSpan) -> bool {
+    span.first < span.end || (span.first == span.end && !span.span.is_instant())
+}
+
 fn check_spans(spans: &[DroppedSpan]) -> Result<(), KeepRefusal> {
-    if spans.len() > DROPPED_SPANS_MAX || spans.is_empty() || spans.iter().any(|s| s.first >= s.end) {
+    if spans.len() > DROPPED_SPANS_MAX || spans.is_empty() || !spans.iter().all(holds_any) {
         return Err(KeepRefusal::BadSpans);
     }
-    let apart = |w: &[DroppedSpan]| matches!(w, [a, b] if a.end <= b.first && a.span.end() <= b.span.start());
+    let apart = |w: &[DroppedSpan]| {
+        let [a, b] = w else { return false };
+        // one without an item has the number of its neighbour: their ticks tell them apart
+        let by_ticks = a.end == b.first && (a.first == a.end || b.first == b.end);
+        a.end <= b.first && (!by_ticks || a.span.end() <= b.span.start())
+    };
     if spans.windows(2).all(apart) {
         Ok(())
     } else {
@@ -359,7 +352,7 @@ impl ProjectModel {
 
     fn keep_rule_from(&mut self, f: &KeepRuleFrom) -> Applied {
         let keep = &mut self.run_written(f.run, f.track)?.keep;
-        let gone = keep.holes.get(&f.track).and_then(|h| h.last_key_value()).map_or(0, |(_, h)| h.gone.end);
+        let gone = keep.holes.get(&f.track).and_then(Holes::last).map_or(0, |h| h.gone.end);
         let rules = keep.rules.get_mut(&f.track).map_or(&mut [][..], Vec::as_mut_slice);
         let covered = rules.iter().filter_map(|r| r.next).max().unwrap_or(0);
         match rules.last_mut() {
@@ -383,7 +376,10 @@ impl ProjectModel {
         let keep = &mut self.run_with_data(k.run, k.spans.iter().map(|s| s.track))?.keep;
         let mut place = None;
         if keep.kept.len() >= KEPT_STRETCHES_MAX {
-            place = keep.oldest_gone();
+            place = match k.instead_of {
+                Some(of) => keep.kept.get(&of).filter(|k| keep.is_gone(k)).map(|_| of),
+                None => keep.gone_by_ticks().next().map(|(of, _)| of),
+            };
             let Some(of) = place else {
                 return Err(no(KeepRefusal::TooManyKept));
             };
@@ -470,7 +466,8 @@ impl ProjectModel {
         if !gives(&rule.rule, &d.why).map_err(no)? {
             return Err(no(KeepRefusal::NotByRule { rule: d.rule }));
         }
-        if let Some(s) = d.spans.iter().find(|s| !keep.fits(d.track, s)) {
+        let holes = keep.holes.get(&d.track);
+        if let Some(s) = d.spans.iter().find(|s| holes.is_some_and(|h| !h.is_free(s))) {
             return Err(no(KeepRefusal::AlreadyGone { first: s.first }));
         }
         // a full budget is what lets go of data that a stretch names
@@ -488,9 +485,9 @@ impl ProjectModel {
                 from: wall,
                 to: wall,
             };
-            changed.extend(keep.add_hole(d.track, hole));
+            changed.extend(keep.holes.entry(d.track).or_default().add(hole));
         }
-        let key = |first| SlotKey::Hole(HoleKey { run: d.run, track: d.track, first });
+        let key = |at: HoleAt| SlotKey::Hole(at.key(d.run, d.track));
         self.keep_slots.extend(changed.into_iter().map(key));
         Ok(Vec::new())
     }
@@ -504,7 +501,7 @@ impl ProjectModel {
                 SlotOwned::KeepRules(KeepRulesSlotOwned { rules })
             }
             SlotKey::KeptStretch(at) => SlotOwned::KeptStretch(keep.kept.get(&at)?.clone()),
-            SlotKey::Hole(k) => SlotOwned::Hole(keep.holes.get(&k.track)?.get(&k.first)?.clone()),
+            SlotKey::Hole(k) => SlotOwned::Hole(keep.holes.get(&k.track)?.get(HoleAt::of_key(&k))?.clone()),
             SlotKey::NotKept(k) => {
                 let counts = keep.not_kept.get(&k.track)?.clone();
                 SlotOwned::NotKept(NotKeptSlotOwned { counts })
@@ -529,7 +526,7 @@ impl ProjectModel {
         match (key, slot) {
             (SlotKey::KeepRules(k), SlotOwned::KeepRules(r)) if !r.rules.is_empty() => _ = keep.rules.insert(k.track, r.rules),
             (SlotKey::KeptStretch(at), SlotOwned::KeptStretch(kept)) => _ = keep.kept.insert(at, kept),
-            (SlotKey::Hole(k), SlotOwned::Hole(h)) if h.gone.first == k.first => keep.take_hole(k.track, h)?,
+            (SlotKey::Hole(k), SlotOwned::Hole(h)) if HoleAt::of(&h.gone) == HoleAt::of_key(&k) => keep.take_hole(k.track, h)?,
             (SlotKey::NotKept(k), SlotOwned::NotKept(n)) => _ = keep.not_kept.insert(k.track, n.counts),
             _ => return None,
         }
@@ -545,7 +542,7 @@ impl ProjectModel {
             keys.extend(r.keep.kept.keys().map(|at| SlotKey::KeptStretch(*at)));
             keys.extend(r.keep.not_kept.keys().map(|t| SlotKey::NotKept(of(t))));
             for (track, holes) in &r.keep.holes {
-                keys.extend(holes.keys().map(|first| SlotKey::Hole(HoleKey { run: *run, track: *track, first: *first })));
+                keys.extend(holes.iter().map(|h| SlotKey::Hole(HoleAt::of(&h.gone).key(*run, *track))));
             }
         }
         keys

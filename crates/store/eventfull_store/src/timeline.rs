@@ -42,7 +42,7 @@
 //! are no longer current, [Timeline::join] matches the items of one track in two runs ([lineage](crate::lineage)).
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, OnceLock, Weak};
 
@@ -56,6 +56,7 @@ use crate::clock_names::ClockNames;
 use crate::error::{Refused, StoreError};
 use crate::files::away::{apart, whole};
 use crate::item_name::{ItemName, ProvisionalItem};
+use crate::keep_hole::{Gone, KeepHole};
 use crate::kept_timeline::KeptTracks;
 use crate::merge::{Engine, Out, Owned, PartStream, ReadStats, owners};
 use crate::parts::{Need, RunIndex, Source, Stamp};
@@ -205,6 +206,10 @@ pub enum HoleWhy {
     /// A memory bound dropped the layer's run's items here ([MemoryBound::dropping](crate::MemoryBound::dropping)): the
     /// whole stretch dropped, the bound and the wall times of its first and last drop. The layer still owns the ticks.
     Evicted(Eviction),
+    /// A keep rule of the track let go of items that started here, of the layer's run or of its backfill run
+    /// ([Store::dropped_by_rules](crate::Store::dropped_by_rules)): which rule, and why. The layer still owns the ticks. Late
+    /// items go by their own numbers, so where a backfill run's went, items of the layer's run may still be there.
+    Dropped(KeepHole),
 }
 
 /// Items and holes of one step of a [Cursor], each in order of start.
@@ -241,6 +246,8 @@ pub(crate) struct RunAt {
     open_gap: Option<TickSpan>,
     /// The stretches of the track a memory bound dropped, as its entries say: in order, apart
     evicted: Vec<Eviction>,
+    /// The stretches keep rules let go of, of the run and its backfill runs, each run's in order of item number
+    dropped: Vec<(RunId, KeepHole)>,
     /// The ticks of what the run covers that its record's covered parts leave out, on its covered range's clock: in
     /// order, apart
     covers_gaps: Vec<TickSpan>,
@@ -251,7 +258,27 @@ pub(crate) struct RunAt {
     routes: Vec<(ClockKey, Arc<ClockMap>)>,
 }
 
+/// The ids the backfill runs of run `run`, of record `record`, have: the first its own, the next that one's.
+pub(crate) fn backfill_ids(run: RunId, mut record: RunRecordOwned) -> Vec<RunId> {
+    let mut ids = Vec::with_capacity(usize::from(NESTED_BACKFILL_DEPTH_MAX));
+    let mut parent = run;
+    for _ in 0..NESTED_BACKFILL_DEPTH_MAX {
+        record = backfill_run(&record, parent);
+        let Some(id) = crate::write::run_id(&record, run.nonce) else {
+            break;
+        };
+        ids.push(id);
+        parent = id;
+    }
+    ids
+}
+
 impl RunAt {
+    /// Where the run's items of the track are read from: its own, then its backfill runs' in order.
+    pub(crate) fn sources(&self) -> &[Source] {
+        &self.sources
+    }
+
     fn missing(run: RunId, why: Missing) -> Self {
         Self {
             run,
@@ -264,6 +291,7 @@ impl RunAt {
             gaps: Vec::new(),
             open_gap: None,
             evicted: Vec::new(),
+            dropped: Vec::new(),
             covers_gaps: Vec::new(),
             recorded: Vec::new(),
             routes: Vec::new(),
@@ -291,6 +319,11 @@ impl RunAt {
                 e.span = span.unwrap_or(e.span);
                 span.is_some()
             });
+            self.dropped.retain_mut(|(_, h)| {
+                let span = crate::placed::span_on(&m, h.span);
+                h.span = span.unwrap_or(h.span);
+                span.is_some()
+            });
         }
         let covers = self.record.as_ref().and_then(|r| r.covers);
         if let Some(m) = covers.and_then(|c| self.map_from(c.clock)).cloned() {
@@ -305,7 +338,7 @@ impl RunAt {
 
     /// Whether the run reads the same while it is closed: whole, with no map from another clock and no items dropped.
     fn is_settled(&self) -> bool {
-        matches!(self.state, TrackState::Present | TrackState::Pruned) && self.routes.is_empty() && self.evicted.is_empty()
+        matches!(self.state, TrackState::Present | TrackState::Pruned) && self.routes.is_empty() && self.lost().next().is_none()
     }
 
     /// Whether the run gives the track's items from chunks or a snapshot: an events track.
@@ -357,14 +390,25 @@ impl RunAt {
         self.open_gap = TickSpan::new(from, Tick(end)).filter(|g| !g.is_instant());
     }
 
-    /// The span the run's items of the track take on the track's clock: of every source together, and the stretches
-    /// a memory bound dropped.
-    pub(crate) fn extent(&self) -> Option<TickSpan> {
-        let evicted = self.evicted.iter().map(|e| e.span);
-        self.held_extent().into_iter().chain(evicted).reduce(TickSpan::hull)
+    /// The stretches a memory bound dropped and those keep rules let go of, each with the run that lost it.
+    fn lost(&self) -> impl Iterator<Item = (RunId, TickSpan, HoleWhy)> + '_ {
+        let evicted = self.evicted.iter().map(|e| (self.run, e.span, HoleWhy::Evicted(*e)));
+        evicted.chain(self.dropped.iter().map(|(run, h)| (*run, h.span, HoleWhy::Dropped(*h))))
     }
 
-    /// [Self::extent] without what a memory bound dropped.
+    /// The item numbers keep rules let go of, of the track in run `run`.
+    pub(crate) fn gone_of(&self, run: RunId) -> Gone {
+        Gone::of(self.dropped.iter().filter(|(r, _)| *r == run).map(|(_, h)| h))
+    }
+
+    /// The span the run's items of the track take on the track's clock: of every source together, and the stretches
+    /// a memory bound dropped or a keep rule let go of.
+    pub(crate) fn extent(&self) -> Option<TickSpan> {
+        let lost = self.lost().map(|(_, span, _)| span);
+        self.held_extent().into_iter().chain(lost).reduce(TickSpan::hull)
+    }
+
+    /// [Self::extent] without what was dropped.
     fn held_extent(&self) -> Option<TickSpan> {
         let series = self.series.as_ref().and_then(|s| s.extent);
         let own = self
@@ -380,15 +424,15 @@ impl RunAt {
         }
     }
 
-    /// Push an [Evicted](HoleWhy::Evicted) hole for each stretch the run lost to a memory bound within `owned`, ticks
+    /// Push a hole for each stretch the run lost to a memory bound or a keep rule within `owned`, ticks
     /// its layer owns, and `range` (an instant one takes the stretches holding its tick). None for a run giving
     /// nothing: its hole says so already.
-    pub(crate) fn evicted_holes(&self, owned: TickSpan, range: Option<TickSpan>, holes: &mut Vec<Hole>) {
+    pub(crate) fn lost_holes(&self, owned: TickSpan, range: Option<TickSpan>, holes: &mut Vec<Hole>) {
         if !self.state.gives() {
             return;
         }
-        for e in &self.evicted {
-            let Some(span) = e.span.intersect(owned) else { continue };
+        for (run, span, why) in self.lost() {
+            let Some(span) = span.intersect(owned) else { continue };
             let span = match range {
                 Some(q) if q.is_instant() => {
                     if !span.contains(q.start()) {
@@ -403,7 +447,7 @@ impl RunAt {
                 None if span.is_instant() => continue,
                 None => span,
             };
-            holes.push(Hole { layer: self.run, run: self.run, span, why: HoleWhy::Evicted(*e) });
+            holes.push(Hole { layer: self.run, run, span, why });
         }
     }
 }
@@ -515,7 +559,7 @@ impl TimelineTrack {
                     holes.push(Hole { layer: r.run, run, span, why });
                 }
             }
-            r.evicted_holes(o.span, range, holes);
+            r.lost_holes(o.span, range, holes);
         }
     }
 
@@ -553,7 +597,7 @@ impl TimelineTrack {
         for (slot, r) in self.runs.iter().enumerate().filter(|(_, r)| r.state.gives()) {
             for s in &r.sources {
                 streams.push(s.stream(slot, range, Arc::clone(&self.owned), r.route().cloned()));
-                sources.push((s.run(), r.run));
+                sources.push((s.run(), r.run, r.gone_of(s.run())));
             }
         }
         let holes = self.holes(range);
@@ -644,8 +688,8 @@ impl TimelineTrack {
 pub struct Cursor {
     track: Arc<TimelineTrack>,
     engine: Engine<Box<dyn PartStream>>,
-    /// Each stream's run and its layer's run
-    sources: Vec<(RunId, RunId)>,
+    /// Each stream's run and its layer's run, and the numbers of its items that are gone
+    sources: Vec<(RunId, RunId, Gone)>,
     /// Holes of missing and partial layers, by start, each handed out before the first item starting after it
     holes: std::collections::VecDeque<Hole>,
     /// What the engine gave and is not handed out yet
@@ -693,7 +737,11 @@ impl Cursor {
             }
             match self.peeked.take() {
                 Some(Out::Item { source, item, open, own }) => {
-                    let (run, layer) = *self.sources.get(source).expect("streams name sources");
+                    let (run, layer, gone) = self.sources.get(source).expect("streams name sources");
+                    if open.is_none() && gone.has(item.ordinal) {
+                        continue;
+                    }
+                    let (run, layer) = (*run, *layer);
                     let track = self.track.id;
                     let name = match open {
                         None => ItemName::Sealed(ItemRef { run, track, ordinal: item.ordinal }),
@@ -706,7 +754,7 @@ impl Cursor {
                     b.items.push(TimelineItem { name, layer, start, end, flags, payload, suspect });
                 }
                 Some(Out::Damaged { source, spans, damage }) => {
-                    let (run, layer) = *self.sources.get(source).expect("streams name sources");
+                    let (run, layer, _) = *self.sources.get(source).expect("streams name sources");
                     b.holes
                         .extend(spans.into_iter().map(|span| Hole { layer, run, span, why: HoleWhy::Damaged(damage) }));
                 }
@@ -1046,13 +1094,13 @@ impl Timeline {
     }
 
     /// The holes of run `run` alone on `track` its entries say, ticks of the run's clock, in order: where it recorded
-    /// nothing, a state's value unknown there ([HoleWhy::Gap]), and where a memory bound dropped its items. For a
+    /// nothing, a state's value unknown there ([HoleWhy::Gap]), and where its items were dropped. For a
     /// track no put shows, whose [TimelineTrack::holes] there are none.
     pub fn run_holes(&self, run: RunId, track: TrackId) -> Result<Vec<Hole>, StoreError> {
         let at = self.run_at(run, track)?;
         let gaps = at.gaps_in(at.clock, every_tick(), false).into_iter();
         let mut holes: Vec<Hole> = gaps.map(|span| Hole { layer: run, run, span, why: HoleWhy::Gap }).collect();
-        at.evicted_holes(every_tick(), None, &mut holes);
+        at.lost_holes(every_tick(), None, &mut holes);
         holes.sort_by_key(|h| h.span.start());
         Ok(holes)
     }
@@ -1124,6 +1172,7 @@ impl Timeline {
             gaps,
             open_gap: None,
             evicted: self.inner.evicted(run, track),
+            dropped: Vec::new(),
             covers_gaps: Vec::new(),
             recorded: Vec::new(),
             routes: Vec::new(),
@@ -1180,9 +1229,15 @@ impl Timeline {
             }
             self.add_backfills(&mut at, track)?;
         }
+        // after the sources: an entry comes before its bytes go, so whatever a source lacks is in a hole by now. What it still
+        // has of one is left out by its numbers
+        let runs: BTreeSet<RunId> = at.sources.iter().map(Source::run).chain([run]).collect();
+        for r in runs {
+            at.dropped.extend(self.inner.dropped_by_rules(r, track).into_iter().map(|h| (r, h)));
+        }
         // a track the run's entries name and no block defines holds no data: present and empty
         // a memory-only track whose every piece was dropped holds its evicted hole still
-        let added = || self.inner.run_state(run).is_some_and(|r| r.tracks.contains(&track)) || !at.evicted.is_empty();
+        let added = || self.inner.run_state(run).is_some_and(|r| r.tracks.contains(&track)) || at.lost().next().is_some();
         if at.sources.is_empty() && at.series.is_none() && at.apart.is_none() && at.state.gives() && !added() {
             at.state = TrackState::Missing(Missing::NoTrack);
         }
@@ -1215,19 +1270,9 @@ impl Timeline {
 
     /// [Self::add_backfills] from run `after` of `at`'s chain, of record `record`, on: those of its backfill runs this
     /// process doesn't write.
-    fn add_backfills_after(&self, at: &mut RunAt, track: TrackId, (after, mut record): (RunId, RunRecordOwned)) -> Result<(), StoreError> {
-        let mut ids = Vec::with_capacity(usize::from(NESTED_BACKFILL_DEPTH_MAX));
+    fn add_backfills_after(&self, at: &mut RunAt, track: TrackId, (after, record): (RunId, RunRecordOwned)) -> Result<(), StoreError> {
         let mut parent = after;
-        for _ in 0..NESTED_BACKFILL_DEPTH_MAX {
-            record = backfill_run(&record, parent);
-            let Some(id) = crate::write::run_id(&record, at.run.nonce) else {
-                break;
-            };
-            ids.push(id);
-            parent = id;
-        }
-        let mut parent = after;
-        for id in ids {
+        for id in backfill_ids(after, record) {
             if self.inner.live_of(id).is_some() {
                 break;
             }
@@ -1275,19 +1320,28 @@ impl Timeline {
     fn add_chain(at: &mut RunAt, id: RunId, track: TrackId, index: &Arc<RunIndex>) {
         // the stream file the run's description names for the track: gone, or there and not read
         let stream = eventfull_core::ChainRef::Stream(track);
+        // a backfill run that gives nothing leaves the run's own items
+        let is_backfill = id != at.run;
+        let nothing = |why| {
+            if is_backfill {
+                TrackState::Partial { backfill: id, why }
+            } else {
+                TrackState::Missing(why)
+            }
+        };
         if index.reader.missing.contains(&stream) {
-            at.state = TrackState::Missing(Missing::Gone);
+            at.state = nothing(Missing::Gone);
             return;
         }
         if index.reader.failed.iter().any(|(c, _)| *c == stream) {
-            at.state = TrackState::Missing(Missing::Unreadable);
+            at.state = nothing(Missing::Unreadable);
             return;
         }
         let chain = index.reader.chain_of(track);
         let Some(def) = chain.described().track_by_id(track) else {
             if chain.has_chunks(track) {
                 let Ok(order) = index.order(track) else {
-                    at.state = TrackState::Missing(Missing::Unreadable);
+                    at.state = nothing(Missing::Unreadable);
                     return;
                 };
                 at.sources.push(Source::Chain {
@@ -1334,12 +1388,12 @@ impl Timeline {
             Ok(Some(part)) => (None, Arc::from(part.suspect.as_slice()), Some(Arc::new(part))),
             Ok(None) => (chain.unsealed(track).map(|(first, o)| (first, Arc::new(o))), Arc::from([]), None),
             Err(_) => {
-                at.state = TrackState::Missing(Missing::Unreadable);
+                at.state = nothing(Missing::Unreadable);
                 return;
             }
         };
         let Ok(order) = index.order(track) else {
-            at.state = TrackState::Missing(Missing::Unreadable);
+            at.state = nothing(Missing::Unreadable);
             return;
         };
         at.sources.push(Source::Chain {
@@ -1592,7 +1646,7 @@ impl Inner {
     /// another PC change too as they are listed, where a closed run was opened short ([crate::short]).
     pub(crate) fn run_stamp(&self, id: RunId) -> Stamp {
         let compacts = self.project.inner().compacts();
-        let dropped = self.project.inner().memory_tracks().dropped_of(id) + self.unsaved_dropped(id);
+        let dropped = self.project.inner().pieces_dropped(id) + self.unsaved_dropped(id);
         let is_changing = self.is_changing(id);
         self.short.look(&*self.options.files);
         let renewals = self.short.renewals(id);

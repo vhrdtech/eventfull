@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use eventfull_datagen::can::busy;
 use eventfull_samples::can::{FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, item, stream};
-use eventfull_store::EventReads;
+use eventfull_store::JoinedReads;
 use eventfull_time::{AxisAnchor, Clock, FloatSecs};
 use eventfull_view::events::{BinCache, BinStats, CountScale, EventLane, EventLaneInput, FlagMasks, FlagTable, GroupGlyph, layout_into};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
@@ -72,7 +72,7 @@ struct Frame {
 
 impl Frame {
     /// Lays every lane out over `axis`, from its cache when `cached`.
-    fn lay_out(&mut self, reads: &EventReads<'_>, input: &EventLaneInput<'_>, cached: bool) {
+    fn lay_out(&mut self, reads: &JoinedReads<'_>, input: &EventLaneInput<'_>, cached: bool) {
         for (cache, lane) in self.caches.iter_mut().zip(&mut self.lanes) {
             let bins = cached.then_some(cache);
             std::hint::black_box(layout_into(reads, input, bins, lane).ok());

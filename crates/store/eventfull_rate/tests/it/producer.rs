@@ -421,3 +421,77 @@ fn a_rate_of_an_input_without_items_leaves_its_empty_track() {
     assert_eq!((&kept.label, &kept.kind), (&def.label, &def.kind));
     assert_eq!(reader.chain_of(track).sealed_end(track).expect("its end").items, 0);
 }
+
+/// Items by their start and value.
+type Timed = Vec<(i64, f32)>;
+
+/// The items every seventh of which comes last, past the reorder window: those in time, then the late ones.
+fn with_late(items: &[(i64, f32)]) -> (Timed, Timed) {
+    let late = |k: usize| k % 7 == 3;
+    let part = |of: bool| items.iter().enumerate().filter(|(k, _)| late(*k) == of).map(|(_, i)| *i).collect();
+    (part(false), part(true))
+}
+
+/// The late items of a closed input are counted in their windows, with a filter and without.
+#[test]
+fn a_closed_input_counts_its_late_items() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("p.wwt");
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("store");
+    let (mut w, mut e, input) = write_input(&store);
+    let (own, late) = with_late(&input.items);
+    push(&mut e, &own);
+    push(&mut e, &late);
+    drop(e);
+    assert!(w.close(CloseAs::Closed).expect("input closed").backfill.is_some(), "some came late");
+    let reader = RunReader::open(&path, input.id, ReadMode::Prefix).expect("input read");
+    let chain = reader.chain_of(input.track);
+    let results = [settings(), peak_over(0.5)].map(|s| {
+        let mut p = Producer::begin(&store, (input.id, chain, input.track), &s, RunOptions::deterministic(), &resolve).expect("producer");
+        while p.catch_up_by(chain, 60).expect("caught up").lag() > 0 {}
+        assert_eq!(p.late_left(), 0);
+        let (run, def) = (p.run().id(), p.def().clone());
+        p.finish().expect("closed");
+        assert!(store.described(run).expect("described").track_notes.is_empty(), "nothing is left out");
+        (run, def, s)
+    });
+    store.close().expect("store closed");
+    for (run, def, s) in results {
+        let level = s.filter.as_ref().and_then(|f| f.above).unwrap_or(-1.0);
+        assert_eq!(read_back(&path, run, &def), expected(&input.items, &s, |p| f64::from(p) > level));
+    }
+}
+
+/// Late items that come while the counts are made are left out, counted, and noted in the result's run.
+#[test]
+fn a_live_input_says_how_many_late_items_are_not_counted() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("p.wwt");
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("store");
+    let (mut w, mut e, input) = write_input(&store);
+    let (own, late) = with_late(&input.items);
+    push(&mut e, &own);
+    e.seal().expect("sealed");
+    store.project().flush().expect("placed");
+    let reader = RunReader::open(&path, input.id, ReadMode::Prefix).expect("input read");
+    let chain = reader.chain_of(input.track);
+    let mut p =
+        Producer::begin(&store, (input.id, chain, input.track), &settings(), RunOptions::deterministic(), &resolve).expect("producer");
+    p.catch_up(chain).expect("caught up");
+    assert_eq!(p.late_left(), 0);
+    push(&mut e, &late);
+    drop(e);
+    w.close(CloseAs::Closed).expect("input closed");
+    let reader = RunReader::open(&path, input.id, ReadMode::Prefix).expect("input read again");
+    p.catch_up(reader.chain_of(input.track)).expect("caught up");
+    assert_eq!(p.late_left(), late.len() as u64);
+    let (run, def) = (p.run().id(), p.def().clone());
+    p.finish().expect("closed");
+    let described = store.described(run).expect("described");
+    let notes: Vec<_> = described.track_notes.values().collect();
+    let [note] = notes.as_slice() else { panic!("one note: {notes:?}") };
+    assert!(note.text.starts_with(&format!("{} late items of the input left out", late.len())), "{}", note.text);
+    assert_eq!(note.span.start(), Tick(late[0].0), "from the first of them");
+    store.close().expect("store closed");
+    assert_eq!(read_back(&path, run, &def), expected(&own, &settings(), |_| true));
+}

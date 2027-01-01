@@ -330,6 +330,7 @@ fn word_of(state: HeadState) -> &'static str {
     match state {
         HeadState::Live => "being written",
         HeadState::Missing => "data missing",
+        HeadState::LateLeft => "late items left out",
         HeadState::Failed | HeadState::Computing(_) | HeadState::Waiting | HeadState::Stale | HeadState::Unsaved | HeadState::NoData => {
             DASH
         }

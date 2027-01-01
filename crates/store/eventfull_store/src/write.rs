@@ -68,6 +68,9 @@ use crate::input::{InputOptions, InputReader, InputRefused, InputSource, LINEAGE
 use crate::live::{LiveRun, LogAt};
 use crate::livelog::{LIVE_LOG_TRACK, LiveLog, LogWriter};
 use crate::marks::Marks;
+use crate::pieces_writer::PiecesWriter;
+use crate::project::own_chains::OwnAsk;
+use crate::project::own_copy::SentAs;
 use crate::project::run::{Sends, TrackOut};
 use crate::project::{MemoryHeld, Outlasts, ProjectOptions};
 use crate::series_writer::{SeriesTrack, SeriesWriter};
@@ -336,6 +339,9 @@ pub enum EventsChain {
     /// The shared chain, the project file, with the other events tracks and the slow series.
     #[default]
     Shared,
+    /// A chain of pieces of its own in a memory project, as [SeriesChain::Pieces]: what a keep rule asks for. A state track is
+    /// refused it.
+    Pieces,
     /// A stream file of its own, `<name>.files/<run>-<track>.wwt`: its chunk payloads aligned to 4 KiB, written by
     /// its handle's thread, read in place; one more open file while written, counted in
     /// [RunOptions::own_chains_max]. What bulk items take (a media packet track): the project file stays small, and
@@ -360,6 +366,15 @@ pub enum SeriesChain {
     /// What a run's files hold makes it again, if anything: a process that opens the file later finds no trace of it.
     /// A memory project keeps every track in memory: the track goes to its pieces.
     Memory,
+    /// A chain of pieces of its own in a memory project (CORE-277): one that holds nothing of another track, so a keep rule
+    /// ([SetKeepRule](eventfull_core::SetKeepRule)) can let go of the track's oldest pieces and leave every other track whole.
+    /// A rule is refused for a track of a memory project without one.
+    ///
+    /// The project's entries, bound and readers take the track as any other. Each of its pieces carries the definitions the
+    /// track needs, about 125 KB for one of a small bundle. The track costs that per piece, so ask for it only where a rule
+    /// may be set. A project spilled or saved to a file keeps it with the others from then on: a new track goes to the shared
+    /// chain there. Refused in a project of a file ([Refused::NotInProject]).
+    Pieces,
 }
 
 /// 64 bits no other writer is likely to pick: std's per-process random hash keys over the time and process id; in a
@@ -1212,7 +1227,7 @@ impl Shared {
         };
         let scope = Scope::Memory(number);
         let made = Chain::create_memory(
-            (tapes, self.marks()),
+            crate::sink::MemTapes::new(tapes, self.marks()),
             (scope, def.number, self.producer()),
             (self.id, id),
             &self.options,
@@ -1237,6 +1252,82 @@ impl Shared {
             return Err(e);
         }
         Ok(chain)
+    }
+
+    /// Whether a track asked to be in pieces of its own goes there: false once a memory project lies in a file. Refused in a
+    /// project of a file.
+    pub(crate) fn takes_pieces(&self) -> Result<bool, StoreError> {
+        let project = Arc::clone(self.core().project.project());
+        let ring = project
+            .ring()
+            .ok_or(StoreError::Refused(Refused::NotInProject { what: "a track in pieces of its own" }))?;
+        Ok(ring.tapes.file().is_none())
+    }
+
+    /// Add track `def`, with the store's `note`, to the run in a chain of pieces of its own (CORE-277), its items sent as `sends`
+    /// says once the project lies in a file: defined in the project as any track, its definition put in its own chain at once
+    /// too. The chain, what its writer keeps of it and where its pieces are. Refused before the track is added, the chain is let
+    /// go; refused after, the run keeps the track as dead.
+    pub(crate) fn add_pieces_track(
+        &self,
+        def: &TrackDefOwned,
+        note: Option<StoreNote>,
+        sends: Sends,
+    ) -> Result<(Chain, PiecesWriter, crate::live::MemoryHome), StoreError> {
+        let number = def.number.get();
+        let id = self.check_track(def)?;
+        let key = (self.id, id);
+        let (project, clock, late_of) = {
+            let core = self.core();
+            let clock = (def.clock.get() as usize).checked_sub(1).and_then(|i| core.clocks.get(i).cloned());
+            (Arc::clone(core.project.project()), clock, core.describe.backfill_of())
+        };
+        let not_there = || StoreError::Refused(Refused::NotInProject { what: "a track in pieces of its own" });
+        let ask = OwnAsk { key, live: &self.live, late_of, clock, marks: self.marks() };
+        let (home, told) = project.ring().ok_or_else(not_there)?.add_own(ask)?;
+        let scope = Scope::Pieces(number);
+        let piece_bytes = told.piece_bytes();
+        let made =
+            Chain::create_memory(home.tapes.clone(), (scope, def.number, self.producer()), (self.id, id), &self.options, piece_bytes);
+        let added = made.and_then(|mut chain| {
+            // the size its rules ask for, whatever the run's
+            chain.set_piece_bytes(piece_bytes);
+            let mut core = self.core();
+            self.add_track(&mut core, def, scope, note).map(|_| (chain, core))
+        });
+        let (mut chain, mut core) = match added {
+            Ok(a) => a,
+            Err(e) => {
+                if let Some(mut ring) = project.ring() {
+                    ring.remove_own(key);
+                }
+                return Err(e);
+            }
+        };
+        let synced = core
+            .add_to_project(def, id, sends)
+            .map(|out| SentAs {
+                number: out.number(),
+                sends,
+                shape: crate::series::series_shape(def),
+            })
+            .map(|sent_as| project.ring().into_iter().for_each(|mut r| r.own_sent_as(key, sent_as)))
+            .and_then(|()| chain.sync(&core.describe))
+            .and_then(|()| chain.put_definitions(&[ww_tape::TrackNum::new(number)]));
+        drop(core);
+        if let Err(e) = synced.and_then(|()| project.own_wrote(key, chain.seq(), None)) {
+            self.park(number, Parked::Dead);
+            return Err(e);
+        }
+        project.take_rules(key);
+        // a spill meanwhile passed over the track
+        if !self.takes_pieces()?
+            && let Err(e) = crate::project::own_copy::move_all(&project)
+        {
+            self.park(number, Parked::Dead);
+            return Err(e);
+        }
+        Ok((chain, PiecesWriter::new(project, key, told, piece_bytes), home))
     }
 
     /// A chunk whose items start from `first` to `last` tick was written to the memory chain of track `id`: the oldest
@@ -1437,6 +1528,8 @@ impl Shared {
         if let Some(b) = self.backfill_now() {
             b.tick()?;
         }
+        let project = Arc::clone(self.core().project.project());
+        project.drop_due_of(self.id)?;
         let Some(log) = self.log_at() else {
             return Ok(());
         };
@@ -2124,6 +2217,22 @@ mod tests {
     use shrink_wrap::prelude::UNib32;
     use ww_tape::DimensionOwned;
     use ww_version::{FullVersionOwned, VersionOwned};
+
+    /// A track that was to be in pieces of its own when a spill came between goes into the file as it is added.
+    #[test]
+    fn a_track_added_after_a_spill_passed_over_it_moves_too() {
+        let root = tempfile::tempdir().expect("scratch");
+        let bound = crate::MemoryBound::keeping(1 << 30, 1 << 29);
+        let store = crate::Store::memory(crate::StoreOptions::deterministic(), bound).expect("memory");
+        let options = crate::RunOptions::deterministic();
+        let (w, _track) = crate::store::tests::live_writer_in(&store, options, crate::EventsChain::Shared);
+        store.spill(&root.path().join("p.wwt")).expect("moved");
+        let def = crate::store::tests::instants_track(2, "late");
+        let shared = &w.writer.shared;
+        assert!(!shared.takes_pieces().expect("a memory project"), "asked now, it goes to the shared chain");
+        drop(shared.add_pieces_track(&def, None, Sends::Unordered).expect("added"));
+        assert!(!store.project().inner().has_own_chains(), "none is left in memory");
+    }
 
     fn record() -> RunRecordOwned {
         RunRecordOwned {

@@ -75,6 +75,9 @@ pub struct StoreOptions {
     /// [Store::item_straightened]: past it, the least recently used chunk is let go. One chunk larger than this is
     /// kept alone.
     pub origin_cache_bytes_max: usize,
+    /// Most bytes the times of late items take, of all tracks read together ([Store::late](crate::Store::late)): those of
+    /// tracks no reader holds are let go first. A track they leave no room for is read without its late items, which says so.
+    pub late_index_bytes_max: usize,
     /// Most bytes of the sums of 128-item blocks kept apart from the chunk bodies (`read/group_sums.rs`), at
     /// most [GROUP_SUMS_BYTES_MAX](crate::GROUP_SUMS_BYTES_MAX).
     pub group_sums_bytes_max: usize,
@@ -112,6 +115,7 @@ impl StoreOptions {
             open_files_max: OPEN_FILES_MAX,
             read_alloc_bytes_max: crate::merge::READ_ALLOC_BYTES_MAX_DEFAULT,
             origin_cache_bytes_max: crate::origin::ORIGIN_CACHE_BYTES_DEFAULT,
+            late_index_bytes_max: crate::read::LATE_INDEX_BYTES_DEFAULT,
             group_sums_bytes_max: crate::GROUP_SUMS_BYTES_MAX,
             index_pages_bytes_max: crate::INDEX_PAGES_BYTES_DEFAULT,
             references_max: crate::references::REFERENCES_MAX_DEFAULT,
@@ -272,6 +276,10 @@ pub(crate) struct Inner {
     holds: Mutex<crate::parts::RunHolds>,
     /// Decoded chunks of origin tracks, at most [StoreOptions::origin_cache_bytes_max] bytes
     origin_cache: Mutex<crate::origin::OriginCache>,
+    /// The times of late items, by run and track ([crate::read::joined])
+    pub(crate) late: Mutex<crate::read::joined::LateKept>,
+    /// The thread that reads them for frames
+    pub(crate) late_fills: crate::read::joined::LateFills,
     /// Run records as read or begun: a run id is its record's hash, so one id never names two records
     records: Mutex<BTreeMap<RunId, RunRecordOwned>>,
     /// Backfill runs and the run each is the backfill run of, as read or begun
@@ -640,6 +648,8 @@ impl Inner {
             cursors: crate::readers::Cursors::new(marks),
             holds: Mutex::new(marks.lock("store.holds"), Default::default()),
             origin_cache: Mutex::new(marks.lock("store.origin_cache"), Default::default()),
+            late: Mutex::new(marks.lock("store.late"), Default::default()),
+            late_fills: crate::read::joined::LateFills::new(marks),
             records: Mutex::new(marks.lock("store.records"), Default::default()),
             backfills: Mutex::new(marks.lock("store.backfills"), Default::default()),
             run_clocks: Mutex::new(marks.lock("store.run_clocks"), Default::default()),
@@ -826,8 +836,12 @@ impl Inner {
             return RunReader::open_project_streams(&self.stream_files(id, path), id, which)
                 .map(|r| r.with_heads(&heads).with_memory(memory, &self.cache));
         }
-        let tapes = project.ring().expect("a project without a file is kept in memory").tapes.clone();
-        RunReader::open_memory(tapes, id, ReadMode::Prefix, (&self.files, &self.cache), &self.verdicts).map(|r| r.with_heads(&heads))
+        let (tapes, own) = {
+            let ring = project.ring().expect("a project without a file is kept in memory");
+            (ring.tapes.clone(), ring.own().pieces_of(id))
+        };
+        RunReader::open_memory(tapes, id, ReadMode::Prefix, (&self.files, &self.cache), &self.verdicts)
+            .map(|r| r.with_heads(&heads).with_memory(own, &self.cache))
     }
 }
 
@@ -1643,6 +1657,7 @@ impl Store {
     pub fn close_told(&self) -> Result<crate::ProjectClosed, StoreError> {
         self.stop_watcher();
         self.inner.opens.stop();
+        self.inner.late_fills.stop();
         let unsaved = self.inner.close_unsaved();
         let closed = self.inner.project.inner().close_told()?;
         unsaved.map(|()| closed)
@@ -1664,6 +1679,7 @@ impl Drop for Store {
     fn drop(&mut self) {
         self.stop_watcher();
         self.inner.opens.stop();
+        self.inner.late_fills.stop();
     }
 }
 
@@ -2416,6 +2432,13 @@ impl HeldRelations {
     }
 }
 
+impl HeldRun {
+    /// The run it reads.
+    pub fn run_id(&self) -> RunId {
+        self.run
+    }
+}
+
 impl core::fmt::Debug for HeldRun {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("HeldRun").field("run", &self.run).finish_non_exhaustive()
@@ -3071,8 +3094,8 @@ impl Subscription {
                     }
                 }
                 Entry::Followed(s, _) => versions.extend(s.tracks.values().map(|t| (t.id, t.version))),
-                // a closed run's memory-only tracks change as their bound drops their oldest pieces
-                Entry::Closed => inner.project.inner().memory_tracks().drops_of(run, &mut versions),
+                // a closed run's tracks in memory chains of their own change as their bound drops their oldest pieces
+                Entry::Closed => inner.project.inner().drops_of(run, &mut versions),
                 Entry::Claimed | Entry::Taken => {}
             }
             for (track, version) in &versions {
@@ -3183,7 +3206,7 @@ pub(crate) mod tests {
     }
 
     /// Events track `name` of instants, under `number`, on clock 1.
-    fn instants_track(number: u32, name: &str) -> ww_tape::TrackDefOwned {
+    pub(crate) fn instants_track(number: u32, name: &str) -> ww_tape::TrackDefOwned {
         use eventfull_core::EventsDef;
         use shrink_wrap::prelude::UNib32;
         use ww_version::{FullVersionOwned, VersionOwned};
@@ -3211,6 +3234,15 @@ pub(crate) mod tests {
 
     /// A run of `store` being written, with one events track of instants on a clock of 1 ns ticks.
     pub(crate) fn live_writer(store: &Store, options: RunOptions) -> (StoreWriter, std::rc::Rc<std::cell::RefCell<crate::EventsWriter>>) {
+        live_writer_in(store, options, crate::EventsChain::Shared)
+    }
+
+    /// [live_writer] of a track in `chain`.
+    pub(crate) fn live_writer_in(
+        store: &Store,
+        options: RunOptions,
+        chain: crate::EventsChain,
+    ) -> (StoreWriter, std::rc::Rc<std::cell::RefCell<crate::EventsWriter>>) {
         let mut writer = store.begin_run(&record("poll-test"), options).expect("run");
         let clock = Clock::with_tick_resolution(
             ClockKey(1),
@@ -3220,7 +3252,7 @@ pub(crate) mod tests {
         );
         writer.add_clock(&clock.expect("clock")).expect("clock added");
         let track = writer
-            .add_events_track_with(&instants_track(1, "rx"), crate::EventsOptions { window: Some(0), ..Default::default() })
+            .add_events_track_with(&instants_track(1, "rx"), crate::EventsOptions { window: Some(0), chain })
             .expect("track");
         (writer, std::rc::Rc::new(std::cell::RefCell::new(track)))
     }

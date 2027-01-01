@@ -165,8 +165,8 @@ fn a_closed_file_alone_shows_line_details_and_severity() {
     let reader = store.read_run(project.run).expect("reads");
     let d = Decoders::default().for_run_def(def(&described, 1), RunAt::new(project.run, &reader));
     let track: TrackId = eventfull_store::describe::track_def_id(def(&described, 1));
-    let reads = reader.chain_of(track).event_reads(track).expect("events");
-    let items: Vec<Vec<u8>> = reads.iter_items(0..3).map(|item| item.expect("an item").payload.clone()).collect();
+    let reads = eventfull_store::JoinedReads::alone(&reader, track).expect("events");
+    let items: Vec<Vec<u8>> = reads.own().iter_items(0..3).map(|item| item.expect("an item").payload.clone()).collect();
     let items: [Vec<u8>; 3] = items.try_into().expect("three items");
     shows_all(&d, &items);
     assert!(!d.keyed(), "one row for all, not one for each key");
@@ -319,7 +319,7 @@ fn lane(project: &Project, span_s: f64) -> EventLane {
     let def = def(&described, 1);
     let d = Decoders::default().for_run_def(def, RunAt::new(project.run, &reader));
     let track = eventfull_store::describe::track_def_id(def);
-    let reads = reader.chain_of(track).event_reads(track).expect("events");
+    let reads = eventfull_store::JoinedReads::alone(&reader, track).expect("events");
     let clock = ns_clock().expect("a clock");
     let axis = axis(&clock, -1e-6, span_s, 1000.0);
     let look = |ordinal: u64, flags: u32, out: &mut Texts| {

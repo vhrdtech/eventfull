@@ -2,7 +2,7 @@
 //! changes no read count of the lane, says the levels that answered and the chunks of the window, and is empty off.
 
 use eventfull_samples::EventsRun;
-use eventfull_store::{Answered, EventReads, ReadCounters};
+use eventfull_store::{Answered, JoinedReads, ReadCounters};
 use eventfull_time::{Rounding, TickSpan};
 use eventfull_view::events::{self, CountScale, EventLane, EventLaneInput, FlagTable, GroupGlyph};
 use eventfull_view::overlay::{self, BandKind, LaneCost, LaneFacts, LaneOverlay, LineKind, OverlayInput, OverlaySettings};
@@ -12,7 +12,7 @@ use crate::events::{axis, can, frame2};
 
 const LEN_PX: f64 = 1320.0;
 
-fn layout_lane(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis, flags: &FlagTable, explain: bool) -> EventLane {
+fn layout_lane(reads: &JoinedReads<'_>, run: &EventsRun, a: &TimeAxis, flags: &FlagTable, explain: bool) -> EventLane {
     let none = |_: u64, _: u32, _: &mut eventfull_view::Texts| {};
     let input = EventLaneInput {
         axis: a,
@@ -42,16 +42,16 @@ fn ticks(run: &EventsRun, a: &TimeAxis) -> TickSpan {
 }
 
 /// One frame: the lane, and with the overlay on its explain and overlay; what the reads counted over it.
-fn frame(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis, settings: OverlaySettings) -> (EventLane, LaneOverlay, ReadCounters) {
-    let before = reads.counters();
+fn frame(reads: &JoinedReads<'_>, run: &EventsRun, a: &TimeAxis, settings: OverlaySettings) -> (EventLane, LaneOverlay, ReadCounters) {
+    let before = reads.own().counters();
     let r = layout_lane(reads, run, a, &can(), settings.on);
     let cost = LaneCost {
         layout_time: None,
-        reads: Some(reads.counters().since(&before)),
+        reads: Some(reads.own().counters().since(&before)),
         stamp: None,
     };
     let o = if settings.on {
-        let explain = reads.explain(ticks(run, a), LEN_PX as usize);
+        let explain = reads.own().explain(ticks(run, a), LEN_PX as usize);
         overlay::layout(&OverlayInput {
             axis: a,
             clock: run.clock(),
@@ -64,7 +64,7 @@ fn frame(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis, settings: Overla
     } else {
         LaneOverlay::default()
     };
-    (r, o, reads.counters().since(&before))
+    (r, o, reads.own().counters().since(&before))
 }
 
 /// Cold and warm, at three zooms, a frame with the overlay on reads exactly what the same frame off reads, and
@@ -77,8 +77,8 @@ fn the_overlay_changes_no_read_count_of_the_lane() {
         let a = axis(run.clock(), start, span, LEN_PX);
         // two readers: reads of one share the chunks its cache keeps
         let (off_reader, with_reader) = (run.reopen().expect("a reader"), run.reopen().expect("a reader"));
-        let off_reads = off_reader.event_reads(run.track()).expect("reads");
-        let with_reads = with_reader.event_reads(run.track()).expect("reads");
+        let off_reads = JoinedReads::new(run.run(), off_reader.event_reads(run.track()).expect("reads"), None);
+        let with_reads = JoinedReads::new(run.run(), with_reader.event_reads(run.track()).expect("reads"), None);
         let (r0, _, cold_off) = frame(&off_reads, run, &a, OverlaySettings::default());
         let (r1, o1, cold_on) = frame(&with_reads, run, &a, on);
         // off, the lane builds nothing for the overlay; on, its cells and levels, and nothing else differs
@@ -114,7 +114,7 @@ fn the_overlay_says_what_answered_the_lane() {
         .filter_map(|b| if let BandKind::Level(l) = b.kind { Some(l) } else { None })
         .collect();
     assert!(!levels.is_empty(), "{o:?}");
-    let explain = reads.explain(ticks(run, &a), LEN_PX as usize);
+    let explain = reads.own().explain(ticks(run, &a), LEN_PX as usize);
     let chunks = o.texts.iter().find(|t| t.starts_with("chunks ")).expect("a line of chunks");
     assert!(chunks.starts_with(&format!("chunks {}", events::group_digits(explain.total as u64))), "{chunks}");
     let lines = o.lines.iter().filter(|l| l.kind != LineKind::Cell).count();
@@ -163,12 +163,12 @@ fn over_many_frames_the_overlay_reads_nothing() {
     for (start, span) in windows {
         let a = axis(run.clock(), start, span, LEN_PX);
         let r = layout_lane(&reads, run, &a, &can(), true);
-        let before = reads.counters();
-        let o = overlay::events(&reads, &r, (&a, run.clock()), on, LaneCost::default());
-        assert_eq!(reads.counters(), before, "{start} {span}: the overlay read");
+        let before = reads.own().counters();
+        let o = overlay::events(reads.own(), &r, (&a, run.clock()), on, LaneCost::default());
+        assert_eq!(reads.own().counters(), before, "{start} {span}: the overlay read");
         assert_eq!(
-            reads.explain(ticks(run, &a), LEN_PX as usize),
-            reads.explain(ticks(run, &a), LEN_PX as usize),
+            reads.own().explain(ticks(run, &a), LEN_PX as usize),
+            reads.own().explain(ticks(run, &a), LEN_PX as usize),
             "{start} {span}"
         );
         assert_ne!(o.texts, [] as [std::string::String; 0]);
@@ -210,7 +210,7 @@ fn a_one_point_pan_moves_the_overlay_one_point() {
         for k in 0..40 {
             let a = axis(run.clock(), base + f64::from(k) * span / LEN_PX, span, LEN_PX);
             let r = layout_lane(&reads, run, &a, &can(), true);
-            let o = overlay::events(&reads, &r, (&a, run.clock()), parts, LaneCost::default());
+            let o = overlay::events(reads.own(), &r, (&a, run.clock()), parts, LaneCost::default());
             if let Some(p) = &prev {
                 let hidden = |x: &LaneOverlay| x.texts.iter().any(|t| t.contains("hidden"));
                 if hidden(p) == hidden(&o) {

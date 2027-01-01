@@ -195,6 +195,10 @@ impl BankMaker {
         Self { cut, chain: BankChain::Own, ..Self::default() }
     }
 
+    pub fn pieces(cut: i64) -> Self {
+        Self { cut, chain: BankChain::Pieces, ..Self::default() }
+    }
+
     pub fn restarted(cut: i64) -> Self {
         Self { cut, restarts: true, ..Self::default() }
     }
@@ -263,7 +267,7 @@ impl Maker for BankMaker {
     fn make(&self, model: &Model) -> Arc<dyn SignalRead> {
         let place = match self.chain {
             BankChain::Own => Place::file(),
-            BankChain::Shared => Place::Memory(MemoryBound::dropping(1 << 30)),
+            BankChain::Shared | BankChain::Pieces => Place::Memory(MemoryBound::dropping(1 << 30)),
         };
         let signals = [
             (1, Alphabet::Two),

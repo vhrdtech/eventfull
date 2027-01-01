@@ -56,6 +56,13 @@ pub enum Mismatch {
         got: Vec<Item>,
         want: Vec<Item>,
     },
+    /// The joined read of a run and its backfill runs gave other than the timeline's read.
+    Joined {
+        backing: Backing,
+        run: usize,
+        track: usize,
+        why: String,
+    },
     /// A compact of named runs did other than the model, or freed less than was told.
     Compact { backing: Backing, why: String },
     /// A read gave items out of order of start, or a hole.
@@ -424,6 +431,13 @@ impl Driver {
                         track,
                         why: "out of order of start".into(),
                     });
+                }
+                let named = read
+                    .items
+                    .iter()
+                    .map(|i| (i.name.run(), i.name.ordinal(), i.start, i.end, i.flags, i.payload.clone()));
+                if let Some(why) = crate::joined::differs(&self.store, r.id, *id, &named.collect::<Vec<_>>()).map_err(err)? {
+                    return Err(Mismatch::Joined { backing, run, track, why });
                 }
                 let mut got: Vec<Item> = read.items.into_iter().map(|i| (i.start, i.end, i.flags, i.payload)).collect();
                 got.sort();

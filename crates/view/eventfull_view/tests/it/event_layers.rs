@@ -3,7 +3,7 @@
 
 use eventfull_core::RunId;
 use eventfull_samples::store::{CHUNK, SampleStore};
-use eventfull_store::{EventReads, HeldRun, TimelineTrack};
+use eventfull_store::{HeldRun, JoinedReads, TimelineTrack};
 use eventfull_time::{Clock, Tick, TickSpan};
 use eventfull_view::Texts;
 use eventfull_view::events::{self, BinCache, CountScale, EventLane, EventLaneInput, EventLayer, EventLayers, GroupGlyph};
@@ -27,8 +27,8 @@ pub(crate) fn held(s: &SampleStore, owned: &[(RunId, TickSpan)]) -> Vec<HeldRun>
 }
 
 /// The reads of track `t` in `run`.
-pub(crate) fn reads_of<'r>(run: &'r HeldRun, t: &TimelineTrack) -> EventReads<'r> {
-    run.chain_of(t.id).event_reads(t.id).expect("event reads")
+pub(crate) fn reads_of<'r>(run: &'r HeldRun, t: &TimelineTrack) -> JoinedReads<'r> {
+    eventfull_store::JoinedReads::alone(run, t.id).expect("event reads")
 }
 
 /// The lane of `layers` over `a`, its glyphs' items counted; and what a warm frame allocates.

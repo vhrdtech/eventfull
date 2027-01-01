@@ -588,6 +588,7 @@ eventfull_table_program = { layer = "modules", desc = "The main of a step or rea
 
 # --- ui
 eventfull_gpu = { layer = "ui", wasm = true, desc = "The timeline's lane bodies drawn on the GPU: a surface provider on ve_gpu's wgpu batch", deps = [
+    "eventfull_orientation",
     "eventfull_picture",
     "eventfull_timeline",
     "eventfull_view",
@@ -1029,6 +1030,7 @@ ve_alloc_count = { git = "https://github.com/vhrdtech/vhrd_egui", role = "store"
 ve_chart = { git = "https://github.com/vhrdtech/vhrd_egui", role = "model" }
 ve_chart_ui = { git = "https://github.com/vhrdtech/vhrd_egui", role = "ui" }
 ve_gpu = { git = "https://github.com/vhrdtech/vhrd_egui", role = "ui" }
+ve_view3d = { git = "https://github.com/vhrdtech/vhrd_egui", role = "ui" }
 ve_theme = { git = "https://github.com/vhrdtech/vhrd_egui", role = "ui" }
 ve_dash = { git = "https://github.com/vhrdtech/vhrd_egui", role = "ui" }
 egui_tabular = { git = "https://github.com/romixlab/egui_tabular", role = "ui" }

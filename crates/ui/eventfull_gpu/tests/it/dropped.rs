@@ -32,7 +32,8 @@ fn lanes(ui: &Ui, live: &LiveSeries, theme: &Theme) -> Option<(f64, f64)> {
     let axis =
         TimeAxis::new(&clock, w, Viewport::new(f64::from(LEN_PX)).expect("a length"), NO_SPANS, IdleMode::TrueTime).expect("an axis");
     let r = live.memory_reader().expect("in memory").expect("a reader");
-    let reads = r.event_reads(live.events()).expect("reads");
+    let run = eventfull_core::RunId { record: [0; 16], nonce: 0 };
+    let reads = eventfull_store::JoinedReads::new(run, r.event_reads(live.events()).expect("reads"), None);
     let (flags, width, look) = (
         FlagTable::default(),
         |s: &str| s.len() as f64 * 7.0,

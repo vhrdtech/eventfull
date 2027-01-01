@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use eventfull_core::{KeepRule, KeepWindow};
 use eventfull_signal::{Alphabet, Column, ColumnsBuf, GapCause, Level, LevelSet, Repeats, SignalRead, column_bounds};
 use eventfull_signal_store::{BankSignal, OpenError, RunSignals};
 use eventfull_signal_testkit::{Event, Random, steps_of};
@@ -9,7 +10,7 @@ use eventfull_store::{
     BankOptions, BankRefused, CloseAs, MEMORY_BYTES_MIN, MemoryBound, Refused, RunOptions, Store, StoreError, StoreOptions,
 };
 use eventfull_time::{ClockKey, Tick, TickSpan};
-use exact_units::Index;
+use exact_units::{Bytes, Index, Nanos};
 use ww_tape::levels::{GapCause as TapeCause, Planes};
 
 use crate::in_banks::{BANK, Banked};
@@ -333,5 +334,33 @@ impl Banked {
             panic!("a bank in a file")
         };
         Store::open_read(&dir.path().join("p.wwt"), StoreOptions::deterministic(), eventfull_store::Follow::OnRefresh).expect("it opens")
+    }
+}
+
+/// What a keep rule let go of reads as dropped, never as lost: where signals changed and where none did.
+#[test]
+fn chunks_a_keep_rule_let_go_of_are_a_gap_that_says_so() {
+    for changes in [true, false] {
+        let options = BankOptions {
+            chain: eventfull_store::BankChain::Pieces,
+            ..BankOptions::default()
+        };
+        let mut w = Banked::begin(Place::Memory(MemoryBound::keeping(1 << 30, 1 << 29)), &[WIRE; 2], 0, options);
+        // a tick is a nanosecond
+        let window = KeepWindow { age: Some(Nanos::new(500)), bytes: None };
+        let rule = KeepRule::new(window, Bytes::new(1), Bytes::new(1 << 20));
+        w.store.set_keep_rule(None, (w.run, w.track), rule).expect("a rule");
+        for chunk in 0..1_000 {
+            if changes || chunk == 0 {
+                w.bank().push(0, &[chunk * 10 + 1], Planes::of_value(&[chunk as u64 & 1])).expect("in order");
+            }
+            w.bank().advance(Tick(chunk * 10 + 10)).expect("in order");
+            w.bank().seal().expect("a chunk");
+        }
+        let holes = w.store.dropped_by_rules(w.run, w.track);
+        assert_eq!(holes.len(), 1, "{holes:?}");
+        let first = holes[0].span.end().0;
+        assert!(first > 1_000, "{holes:?}");
+        assert_eq!(gaps(&w.signal(0), 1), [(1, first, GapCause::Dropped)], "changes: {changes}");
     }
 }

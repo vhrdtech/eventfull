@@ -1,25 +1,30 @@
 //! A bank of digital signals (CORE-284) as data: levels, gaps and pauses ([BankOp]), checked by [check_banks] on a memory
-//! store and a file store, the bank in the project file and in a stream file of its own.
+//! store and a file store, the bank in the project file, in a stream file and in pieces of its own, there with a keep rule too.
 //!
 //! What it holds whatever the operations:
 //! - every read gives each change, gap and level said anew before the tick passed once, in order;
 //! - a copy of the files taken at any moment, as a kill leaves them, opens and gives all of that before some tick, which is
 //!   no earlier than the last seal's;
+//! - a keep rule lets go of the oldest alone, which its entries name, and every read gives the rest;
 //! - a close, a compact, a reopen and a spill change nothing of it, and the file's state is what its entries make.
 
 use std::path::{Path, PathBuf};
 
-use eventfull_core::{RunId, TrackId};
+use eventfull_core::{KeepRule, KeepWindow, RunId, TrackId};
 use eventfull_store::{
     Aborted, BankChain, BankOptions, BankWriter, CloseAs, Instants, MemoryBound, Refused, RunReader, Store, StoreError, StoreOptions,
     StoreWriter,
 };
 use eventfull_time::Tick;
+use exact_units::{Bytes, Nanos};
 use shrink_wrap::prelude::UNib32;
 use ww_tape::bank::{LevelsDefOwned, SignalDefOwned, SignalLevels};
 use ww_tape::levels::{GapCause, LevelBuf, StretchBuf};
 
 use crate::drive::{Backing, host, options, record, track_def};
+
+/// The window of the keep rule, in ticks of the bank.
+const WINDOW_TICKS: u64 = 6;
 
 /// Signals of the bank.
 pub const BANK_SIGNALS: usize = 3;
@@ -52,6 +57,8 @@ pub enum BankOp {
     Reopen { skip: u8, compact: bool },
     /// Move the memory store to a new file; a file store does nothing.
     Spill,
+    /// Pass up to 64 stretches of 4 ticks in which nothing changes, each written as a chunk.
+    Quiet { chunks: u8 },
     /// Read the bank and check it.
     Read,
     /// Copy the files as they are, open the copy and check it.
@@ -157,6 +164,7 @@ impl BankModel {
 struct Check {
     model: BankModel,
     backing: Backing,
+    is_ruled: bool,
     bank: Option<BankWriter>,
     writer: Option<StoreWriter>,
     store: Store,
@@ -171,19 +179,28 @@ struct Check {
 
 /// Apply `ops` to a bank of a memory store and of a file store, its chunks in either chain.
 pub fn check_banks(ops: &[BankOp]) -> Result<(), BanksMismatch> {
-    for (backing, chain) in [
-        (Backing::Memory, BankChain::Shared),
-        (Backing::File, BankChain::Shared),
-        (Backing::File, BankChain::Own),
+    check_banks_seen(ops).map(drop)
+}
+
+/// [check_banks], and up to which tick the keep rule let go.
+pub fn check_banks_seen(ops: &[BankOp]) -> Result<i64, BanksMismatch> {
+    let mut gone = 0;
+    for (backing, chain, is_ruled) in [
+        (Backing::Memory, BankChain::Shared, false),
+        (Backing::File, BankChain::Shared, false),
+        (Backing::File, BankChain::Own, false),
+        (Backing::Memory, BankChain::Pieces, false),
+        (Backing::Memory, BankChain::Pieces, true),
     ] {
-        let mut c = Check::new(backing, chain)?;
+        let mut c = Check::new(backing, chain, is_ruled)?;
         for op in ops {
             c.apply(op)?;
         }
         c.kill()?;
+        gone = gone.max(c.gone_to(&c.store));
         c.finish()?;
     }
-    Ok(())
+    Ok(gone)
 }
 
 fn def((number, clock): (u32, u32)) -> ww_tape::TrackDefOwned {
@@ -217,7 +234,7 @@ fn written(chain: BankChain) -> BankOptions {
 }
 
 impl Check {
-    fn new(backing: Backing, chain: BankChain) -> Result<Self, BanksMismatch> {
+    fn new(backing: Backing, chain: BankChain, is_ruled: bool) -> Result<Self, BanksMismatch> {
         let dir = tempfile::tempdir().map_err(BanksMismatch::Scratch)?;
         let (store, file) = match backing {
             Backing::File => {
@@ -236,9 +253,16 @@ impl Check {
         let bank = writer.add_bank_track(&def, Tick(0), written(chain)).map_err(refused("track"))?;
         let track = eventfull_store::describe::track_def_id(&def);
         store.put(writer.id(), &[track], None, Aborted::Allow).map_err(refused("put"))?;
+        if is_ruled {
+            // a tick of the clock is a nanosecond
+            let window = KeepWindow { age: Some(Nanos::new(WINDOW_TICKS)), bytes: None };
+            let rule = KeepRule::new(window, Bytes::new(1), Bytes::new(1 << 20));
+            store.set_keep_rule(None, (writer.id(), track), rule).map_err(refused("rule"))?;
+        }
         Ok(Self {
             model: BankModel::default(),
             backing,
+            is_ruled,
             bank: Some(bank),
             run: writer.id(),
             writer: Some(writer),
@@ -296,6 +320,16 @@ impl Check {
             BankOp::Cut => self.store.cut().map_err(refused("cut")),
             BankOp::Reopen { skip, compact } => self.reopen(skip, compact),
             BankOp::Spill => self.spill(),
+            BankOp::Quiet { chunks } => {
+                for _ in 0..=chunks % 64 {
+                    let to = self.model.known_to + 4;
+                    self.model.pass(to);
+                    self.model.seal(to);
+                    self.bank().advance(Tick(to)).map_err(refused("advance"))?;
+                    self.bank().seal().map_err(refused("seal"))?;
+                }
+                Ok(())
+            }
             BankOp::Read => self.read(),
             BankOp::Kill => self.kill(),
         }
@@ -350,7 +384,7 @@ impl Check {
 
     fn read(&self) -> Result<(), BanksMismatch> {
         let run = self.store.read_run(self.run).map_err(refused("read"))?;
-        let known_to = self.told("read", &run)?;
+        let known_to = self.told("read", (&self.store, &run))?;
         if known_to != self.model.told_to() {
             return Err(differs("read", format!("known to {known_to}, not {}", self.model.told_to())));
         }
@@ -368,7 +402,7 @@ impl Check {
         let store = Store::open(&to.join(file.file_name().expect("a file")), StoreOptions::deterministic());
         let store = store.map_err(refused("open a copy"))?;
         let run = store.read_run(self.run).map_err(refused("read a copy"))?;
-        let known_to = self.told("copy", &run)?;
+        let known_to = self.told("copy", (&store, &run))?;
         if self.model.sealed_to.is_some_and(|sealed| known_to < sealed) {
             return Err(differs("copy", format!("known to {known_to}, sealed to {:?}", self.model.sealed_to)));
         }
@@ -377,16 +411,30 @@ impl Check {
     }
 
     /// Hold what `run` tells of the bank against the model, up to the tick it is known to, which is given back.
-    fn told(&self, at: &'static str, run: &RunReader) -> Result<i64, BanksMismatch> {
+    fn told(&self, at: &'static str, (store, run): (&Store, &RunReader)) -> Result<i64, BanksMismatch> {
         let bank = run.bank(self.track).map_err(refused(at))?;
+        let gone = self.gone_to(store);
+        let holes = store.dropped_by_rules(self.run, self.track);
+        if holes.len() > 1 || (gone > 0 && !self.is_ruled) {
+            return Err(differs(at, format!("more than the oldest went: {holes:?}")));
+        }
+        if bank.chunks().first().is_some_and(|c| c.first_tick < gone) {
+            return Err(differs(at, format!("a chunk before tick {gone}, where a hole ends")));
+        }
         for signal in 0..BANK_SIGNALS {
             let got = said(run, &bank, signal as u32).map_err(|why| differs(at, why))?;
             let want = self.model.before(signal, bank.known_to());
+            let want = if gone > 0 { from(&want, gone) } else { want };
             if got != want {
                 return Err(BanksMismatch::Said { at, signal, got, want });
             }
         }
         Ok(bank.known_to())
+    }
+
+    /// The tick before which a keep rule let all go, as the entries of `store` say; 0 where none did.
+    fn gone_to(&self, store: &Store) -> i64 {
+        store.dropped_by_rules(self.run, self.track).last().map_or(0, |h| h.span.end().0)
     }
 
     fn finish(mut self) -> Result<(), BanksMismatch> {
@@ -460,6 +508,13 @@ fn said(run: &RunReader, bank: &eventfull_store::BankReader, signal: u32) -> Res
     }
     said.retain(|(t, _)| *t < bank.known_to());
     Ok(said)
+}
+
+/// What is left of `said` from tick `at` on: what the signal was up to there, as the chunk there begins with it, then the rest.
+fn from(said: &[Said], at: i64) -> Vec<Said> {
+    let (gone, rest) = said.split_at(said.partition_point(|(t, _)| *t < at));
+    let there = gone.last().and_then(|(_, v)| *v);
+    there.map(|v| (at, Some(v))).into_iter().chain(rest.iter().copied()).collect()
 }
 
 fn differs(at: &'static str, why: String) -> BanksMismatch {

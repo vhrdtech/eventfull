@@ -354,3 +354,44 @@ fn a_record_from_before_the_low_end_on_top_reads_rising_and_one_after_keeps_it()
     let bytes = on_top.to_ww_bytes_owned().expect("encoded");
     assert_eq!(SettingsOwned::from_ww_bytes_owned(&bytes).expect("read"), on_top, "kept");
 }
+
+/// The late frames of a closed input are counted in their windows; those that come while the grid is made are left out,
+/// counted, and noted in its run.
+#[test]
+fn late_frames_are_counted_or_said() {
+    let late_of = |frames: &[Frame], late: bool| -> Vec<Frame> {
+        frames.iter().enumerate().filter(|(k, _)| (k % 5 == 2) == late).map(|(_, f)| f.clone()).collect()
+    };
+    for is_live in [false, true] {
+        let root = tempfile::tempdir().expect("scratch");
+        let path = root.path().join("p.wwt");
+        let store = Store::open(&path, StoreOptions::deterministic()).expect("store");
+        let (mut w, mut e, input) = eventfull_samples::frames::begin(&store).expect("the input");
+        let (own, late) = (late_of(&input.frames, false), late_of(&input.frames, true));
+        push(&mut e, &own).expect("pushed");
+        let begin = |chain: &_| {
+            Producer::begin(&store, (input.id, chain, input.track), &settings(), RunOptions::deterministic(), &no_resolve)
+                .expect("producer")
+        };
+        let read = || RunReader::open(&path, input.id, ReadMode::Prefix).expect("input read");
+        let mut p = is_live.then(|| {
+            e.seal().expect("sealed");
+            store.project().flush().expect("placed");
+            begin(read().chain_of(input.track))
+        });
+        push(&mut e, &late).expect("pushed");
+        drop(e);
+        w.close(CloseAs::Closed).expect("closed");
+        let reader = read();
+        let chain = reader.chain_of(input.track);
+        let mut p = p.take().unwrap_or_else(|| begin(chain));
+        while p.catch_up_by(chain, 70).expect("caught up").lag() > 0 {}
+        assert_eq!(p.late_left(), if is_live { late.len() as u64 } else { 0 });
+        let (run, track) = (p.run().id(), p.track());
+        p.finish().expect("closed");
+        assert_eq!(store.described(run).expect("described").track_notes.len(), usize::from(is_live));
+        store.close().expect("store closed");
+        let counted = if is_live { &own } else { &input.frames };
+        assert_eq!(read_grid(&path, run, track), expected(counted, &settings()));
+    }
+}

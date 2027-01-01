@@ -20,7 +20,8 @@ use egui::{Context, FontId};
 use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_store::LaneTrack;
 use eventfull_store::{
-    Apart, Came, Catalogue, FieldFacts, LayerPlace, Missed, ReadView, RunOpener, Store, Subscription, TrackFacts, TrackShape, Tracks,
+    Apart, Came, Catalogue, FieldFacts, LayerPlace, Missed, ReadView, RunOpener, Store, StoreError, Subscription, TrackFacts, TrackShape,
+    Tracks,
 };
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, Tick, TickSpan};
 use eventfull_view::decode::{Decoders, LayerDecoders};
@@ -39,6 +40,7 @@ use eventfull_view::{
 
 use self::away::{AwayLane, RemoteLane, Remotes, Waits};
 use self::filters::FilterAsk;
+use self::turns::{TurnAsk, TurnRead};
 use super::applies::LaneKind;
 use super::clips::ClipAsk;
 use super::convert::{self, ConvertAsk, Converted};
@@ -66,6 +68,7 @@ use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
 
 pub(crate) mod away;
 pub(crate) mod filters;
+pub(crate) mod turns;
 
 /// What one list may spend building bins from the store over all its lanes, in items walked (TL-94), and what each
 /// lane whose bins are built on the pool before the list may (TL-181).
@@ -119,6 +122,9 @@ pub(crate) struct Request {
     /// The series lane under the pointer and the tick of the view's clock there, for its channels' values in a
     /// tooltip (TL-131).
     pub pointed: Option<(LaneTrack, eventfull_time::Tick)>,
+    /// The orientations a card shows turned (TL-390): the one under the pointer, and the one beside the playhead while a hand
+    /// drags it.
+    pub turned: [Option<TurnAsk>; 2],
     /// The other tracks drawn in that lane, read at the same tick for the same card (TL-350).
     pub pointed_beside: Vec<LaneTrack>,
     /// What decodes the items of event lanes.
@@ -126,7 +132,7 @@ pub(crate) struct Request {
     /// How many answers they had when the frame was built: one more lays the lanes out again (TL-375).
     pub answered: u64,
     /// The selected item: its packet row is outlined and its card laid out.
-    pub selected: Option<(LaneTrack, u64)>,
+    pub selected: Option<(LaneTrack, ItemRef)>,
     /// The step along the lane under the pointer, for where its jump buttons go (TL-27).
     pub jump: Option<JumpAsk>,
     /// The point of an event lane under the pointer where no item is, for the items on both sides of it (TL-325).
@@ -205,6 +211,7 @@ impl Request {
         self.menus.clone_from(&other.menus);
         self.hover.clone_from(&other.hover);
         self.pointed = other.pointed;
+        self.turned = other.turned;
         self.pointed_beside.clone_from(&other.pointed_beside);
         if self.decoders != other.decoders {
             self.decoders.clone_from(&other.decoders);
@@ -263,6 +270,8 @@ pub(crate) struct DrawList {
     pub icon_rows: BTreeMap<LaneTrack, LaneBody>,
     /// The items under the pointer.
     pub hovered: Hovered,
+    /// How the things of [Request::turned] stand there (TL-390).
+    pub turns: [TurnRead; 2],
     /// The window of each lane group on a clock of its own that the request asked for (TL-23).
     pub clocks: Vec<OwnClock>,
     /// A lane's bins were not all built within the list's budget: the next frame lays the request out again (TL-94).
@@ -362,7 +371,27 @@ pub(crate) struct OwnClock {
     pub window: Window,
 }
 
+impl OwnClock {
+    /// Its axis, as long as `main`.
+    pub(crate) fn axis(&self, main: &TimeAxis) -> Option<TimeAxis> {
+        let vp = Viewport::new(main.len_px())?;
+        TimeAxis::new(&self.clock, self.window, vp, NO_SPANS, IdleMode::Folded).ok()
+    }
+
+    /// `span` of its clock on the view's, as many seconds into the window `r` was laid out over: where it is drawn.
+    pub(crate) fn on_view(&self, r: &Request, span: TickSpan) -> Option<TickSpan> {
+        let step = StepClock::Own { view: (&r.clock, r.window), lane: (&self.clock, self.window) };
+        TickSpan::new(Tick(step.on_view(span.start().0)?), Tick(step.on_view(span.end().0)?))
+    }
+}
+
 impl DrawList {
+    /// The clock the lane of `track` counts as `r` laid it out, where its group has one of its own; none on the view's.
+    pub(crate) fn own_clock(&self, r: &Request, track: LaneTrack) -> Option<&OwnClock> {
+        let key = r.lanes.iter().find(|l| l.track == track)?.clock?;
+        self.clocks.iter().find(|c| c.clock.key() == key)
+    }
+
     /// The body of track `track`'s first lane: its merged lane where shown, else its first project's own (TRK-21).
     pub(crate) fn track_body(&self, track: TrackId) -> Option<&LaneBody> {
         self.lanes.range(LaneTrack::of(track)..).next().filter(|(l, _)| l.track == track).map(|(_, b)| b)
@@ -374,6 +403,7 @@ impl DrawList {
             lanes: BTreeMap::new(),
             icon_rows: BTreeMap::new(),
             hovered: Hovered::default(),
+            turns: Default::default(),
             clocks: Vec::new(),
             pending: false,
             range_waits: false,
@@ -859,18 +889,79 @@ impl ListLayout {
         });
     }
 
-    /// Reads the items `ordinals` of `track` with their decoded lines as `r` decodes them,
-    /// [TOOLTIP_ITEMS_MAX](eventfull_view::decode::TOOLTIP_ITEMS_MAX) at most from the first, values with `digits`; none
-    /// when they do not read.
-    pub(crate) fn items(
+    /// What `f` makes of the layers `lane` is laid out from, as `r` asks for it; None where they do not read.
+    pub(crate) fn with_layers<R>(
         &mut self,
         store: &Store,
         (r, tracks): (&Request, &Tracks),
+        lane: LaneTrack,
+        f: impl FnOnce(EventLayers<'_, '_>) -> Result<R, StoreError>,
+    ) -> Option<R> {
+        let facts = tracks.stored(lane).filter(|f| matches!(f.kind, TrackShape::Events { .. }))?;
+        let instead = r.instead.iter().find(|(t, _)| *t == lane).map(|(_, run)| *run);
+        let (reads, epoch) = (self.reads(), &mut self.epoch);
+        reads
+            .read(|| epoch.with_dependent_mut(|_, readers| readers.with_layers(store, (facts, lane.run.or(instead)), f)))
+            .ok()?
+            .ok()
+    }
+
+    /// The items at the ordinals `ordinals` of `lane` by the runs that hold them, in no order; none where they do not read.
+    pub(crate) fn named(
+        &mut self,
+        store: &Store,
+        (r, tracks): (&Request, &Tracks),
+        (lane, ordinals): (LaneTrack, &core::ops::Range<u64>),
+    ) -> Vec<ItemRef> {
+        let items = self.with_layers(store, (r, tracks), lane, |layers| layers.items(ordinals)).unwrap_or_default();
+        items.into_iter().map(|(run, ordinal)| ItemRef { run, track: lane.track, ordinal }).collect()
+    }
+
+    /// The item at the ordinal `o` of `lane` by the run that holds it; None where it does not read.
+    pub(crate) fn named_at(&mut self, store: &Store, by: (&Request, &Tracks), (lane, o): (LaneTrack, u64)) -> Option<ItemRef> {
+        let (run, ordinal) = self.with_layers(store, by, lane, |layers| layers.item(o))??;
+        Some(ItemRef { run, track: lane.track, ordinal })
+    }
+
+    /// The late item that the mark of one item with `ordinals` of `lane` shows ([EventLayers::unplaced]).
+    pub(crate) fn unplaced(
+        &mut self,
+        store: &Store,
+        (r, tracks): (&Request, &Tracks),
+        (lane, ordinals): (LaneTrack, &core::ops::Range<u64>),
+    ) -> Option<ItemRef> {
+        let (run, ordinal) = self.with_layers(store, (r, tracks), lane, |layers| layers.unplaced(ordinals))??;
+        Some(ItemRef { run, track: lane.track, ordinal })
+    }
+
+    /// The ordinal of `item` on `lane`; None where the lane does not show it.
+    pub(crate) fn ordinal_of(&mut self, store: &Store, by: (&Request, &Tracks), lane: LaneTrack, item: &ItemRef) -> Option<u64> {
+        if lane.track != item.track {
+            return None;
+        }
+        self.with_layers(store, by, lane, |layers| layers.ordinal_of(item.run, item.ordinal))?
+    }
+
+    /// The lane that shows `item` and its ordinal there.
+    pub(crate) fn lane_of(&mut self, store: &Store, (r, tracks): (&Request, &Tracks), item: &ItemRef) -> Option<(LaneTrack, u64)> {
+        tracks
+            .parts(item.track)
+            .map(TrackFacts::lane)
+            .find_map(|lane| Some((lane, self.ordinal_of(store, (r, tracks), lane, item)?)))
+    }
+
+    /// Reads the items `ordinals` of `track` with their decoded lines as `r` decodes them,
+    /// [TOOLTIP_ITEMS_MAX](eventfull_view::decode::TOOLTIP_ITEMS_MAX) at most from the first, values with `digits`; none
+    /// when they do not read. Their times are on `clock`.
+    pub(crate) fn items(
+        &mut self,
+        store: &Store,
+        (r, tracks, clock): (&Request, &Tracks, &Clock),
         (track, ordinals, digits): (LaneTrack, core::ops::Range<u64>, Digits),
     ) -> Hovered {
         let mut out = Hovered::default();
         let ask = HoverAsk::new(track, (ordinals, false), 0.0);
-        let at = place_of(tracks, track, &r.clock, &mut self.routes).ok().map(HoverAt::Named);
+        let at = place_of(tracks, track, clock, &mut self.routes).ok().map(HoverAt::Named);
         let reads = self.reads();
         let epoch = &mut self.epoch;
         reads.read(|| {
@@ -944,6 +1035,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     list.easing = false;
     list.jump = None;
     readers.pin(&r.edges, r.end, r.clock.key());
+    readers.look_at(r.clock.key(), r.window.visible(&r.clock).ok());
     readers.follow(r.lanes.iter().map(|a| (a.track, a.follow)));
     convert::convert(store, (readers, tracks), (r.convert.as_ref(), r.clock.key()), &mut list.converted);
     convert::item_spans(store, (readers, tracks), &r.spans, &mut list.spans);
@@ -1109,6 +1201,8 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         list.range_waits |= is_range_waiting(body);
     }
     offer_numbers(store, readers, tracks, r, list);
+    let axes = turns::Axes { main: axis, own, clocks: &list.clocks, routes };
+    turns::read(store, readers, (&common, axes), r, &mut list.turns);
     statuses(store, (readers, tracks), r, &mut list.statuses);
     let found = tape.find(store, (readers, tracks), routes, r.clock.key());
     list.tape = tape::laid(found, axis, &r.clock);

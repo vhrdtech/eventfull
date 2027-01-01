@@ -448,7 +448,7 @@ fn the_cost_follows_the_pixels() {
 
 /// Every item of `reads` starting in ticks `window` (both ends in) is in a glyph of `r` and none is counted twice: the normal
 /// glyphs' ordinals never overlap, and the counts add up to at most the items the glyphs hold.
-fn counted_once(r: &EventLane, reads: &eventfull_store::EventReads<'_>, window: std::ops::Range<i64>, at: &str) {
+fn counted_once(r: &EventLane, reads: &eventfull_store::JoinedReads<'_>, window: std::ops::Range<i64>, at: &str) {
     let normal = r.marks.get(..r.errors_from).unwrap_or_default();
     for w in normal.windows(2) {
         if let [p, q] = w {

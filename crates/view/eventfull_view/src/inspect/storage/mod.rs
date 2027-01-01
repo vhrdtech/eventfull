@@ -337,8 +337,10 @@ fn strip(
     };
     strip.pruned = chain.is_pruned();
     let evicted = store.evicted(run, track);
-    strip.dropped = evicted.iter().map(|e| place.ticks((e.span.start().0, e.span.end().0))).collect();
-    if let Some(d) = chain.dropped(track)?.filter(|_| evicted.is_empty()) {
+    let ruled = store.dropped_by_rules(run, track);
+    let spans = evicted.iter().map(|e| e.span).chain(ruled.iter().map(|h| h.span));
+    strip.dropped = spans.map(|s| place.ticks((s.start().0, s.end().0))).collect();
+    if let Some(d) = chain.dropped(track)?.filter(|_| strip.dropped.is_empty()) {
         strip
             .dropped
             .push(place.ticks((d.last_tick_dropped, d.first_tick_held.unwrap_or(d.last_tick_dropped))));

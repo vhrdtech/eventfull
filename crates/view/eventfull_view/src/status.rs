@@ -11,6 +11,8 @@ use core::num::NonZeroU64;
 
 use eventfull_store::{RunProgress, Stale};
 
+use crate::LateLeft;
+
 /// How far a computation has come.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Progress {
@@ -50,6 +52,8 @@ pub enum LaneState {
         /// Why, as the host says it.
         reason: String,
     },
+    /// Late items of the track are not among those shown (TL-388).
+    LateLeft(LateLeft),
     /// A derived run of the track is being written.
     Computing {
         /// How far it has come; none when not known.
@@ -81,6 +85,8 @@ pub enum LaneState {
 pub enum StateKind {
     /// [LaneState::Failed].
     Failed,
+    /// [LaneState::LateLeft].
+    LateLeft,
     /// [LaneState::Computing].
     Computing,
     /// [LaneState::Waiting].
@@ -97,8 +103,9 @@ pub enum StateKind {
 
 impl StateKind {
     /// Every kind, most pressing first.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Failed,
+        Self::LateLeft,
         Self::Computing,
         Self::Waiting,
         Self::Live,
@@ -111,6 +118,7 @@ impl StateKind {
     pub fn word(self) -> &'static str {
         match self {
             Self::Failed => "failed",
+            Self::LateLeft => "late items left out",
             Self::Computing => "computing",
             Self::Waiting => "waiting",
             Self::Live => "live",
@@ -126,6 +134,7 @@ impl LaneState {
     pub fn kind(&self) -> StateKind {
         match self {
             Self::Failed { .. } => StateKind::Failed,
+            Self::LateLeft(_) => StateKind::LateLeft,
             Self::Computing { .. } => StateKind::Computing,
             Self::Waiting { .. } => StateKind::Waiting,
             Self::Live => StateKind::Live,
@@ -140,6 +149,7 @@ impl LaneState {
         let word = self.kind().word();
         match self {
             Self::Failed { reason } => format!("{word}: {reason}"),
+            Self::LateLeft(left) => format!("{word}: {left}"),
             Self::Computing { progress: Some(p) } => format!("{word}: {} %", p.percent()),
             Self::Computing { progress: None } => format!("{word}: how far is not known"),
             Self::Waiting { device, since } => format!("{word}: for {device} since {since}"),
@@ -233,6 +243,8 @@ pub struct StoreFacts {
     pub stale: Vec<StaleCause>,
     /// Its run is kept in RAM only (CORE-188).
     pub unsaved: bool,
+    /// Its late items that are not shown, and why.
+    pub late: Option<LateLeft>,
 }
 
 impl StoreFacts {
@@ -253,6 +265,7 @@ impl StoreFacts {
         if !self.stale.is_empty() {
             out.push(LaneState::Stale { causes: self.stale.clone() });
         }
+        out.extend(self.late.map(LaneState::LateLeft));
         if self.unsaved {
             out.push(LaneState::Unsaved);
         }

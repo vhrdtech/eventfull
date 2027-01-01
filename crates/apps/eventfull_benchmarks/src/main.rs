@@ -28,6 +28,8 @@
 //! - `memory-run [--writer] [BOUND_MIB [perf|high]]`: a self-perf recording kept in memory at a bound (32 MiB) and a
 //!   rate (self-perf's): a follow's time at a drop, at a cut and else, and the resident set until it is flat, also
 //!   with a reader that stops following (`--writer`: the writer alone).
+//! - `keep-rules [holes|late|push]`: questions over up to 100 000 holes that keep rules left, ns each, entry bytes of late items, and MB/s of samples
+//!   pushed into a project in memory.
 //! - `summary-kernel`: a single-pass summary kernel for complex i16 nodes against ww_tape's `SeriesSummaries::push`.
 //! - `repeating`: the store's repeat finder on 10 M items at depth 4 and 64, against the time budgets its tests had.
 //! - `bank [SCRATCH]`: a simulation of 10,000 signals as a bank of digital signals (CORE-284): time to write a change,
@@ -42,7 +44,8 @@
 //! - `view-bins [EVENTS [LANES]]`: a frame of 100 event lanes over a 10 M event track at full zoom-out from the view
 //!   cache of bins (TL-91): first build, warm, against the store's segments, a pan and a zoom.
 //! - `widget [SCRATCH [EVENTS [HOURS]]]`: the timeline widget over a store (TL-92), headless: a 10 M event track and a
-//!   10 h series panned, 100 visible tracks at full zoom-out, 5000 plain series in a live run; first build, the frame and its layout, allocations (`CASE=` names one case).
+//!   10 h series panned, 100 visible tracks at full zoom-out, 5000 plain series in a live run, 60 event tracks
+//!   being written; first build, the frame and its layout, allocations (`CASE=` names one case).
 //! - `dataset-plot`: a plot of a table of a million rows and a map of a grid of 4096 by 4096 cells (DATA-3, DATA-4):
 //!   the whole read, zooms, and the layout alone.
 //! - `paths-open [SCRATCH]`: a project of up to a million paths, opened, listed, edited (CORE-236).
@@ -111,6 +114,8 @@ mod gpu_lanes;
 mod heatmap_lane;
 mod history;
 mod inputs;
+mod keep_rules;
+mod late_items;
 mod lineage;
 mod live;
 mod live_stream;
@@ -572,6 +577,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             series_sweep::run(Path::new(args.get(2).map_or(".", String::as_str)), hours_arg(args.get(3))?)?;
         }
         Some("selfperf") => selfperf::run(args.get(2).map_or(".", String::as_str))?,
+        Some("keep-rules") => keep_rules::run(args.get(2).map(String::as_str))?,
         Some("memory-run") => {
             let writer = args.get(2).map(String::as_str) == Some("--writer");
             let rest = args.get(2 + usize::from(writer)..).unwrap_or_default();
@@ -609,6 +615,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("lineage") => lineage::run(args.get(2).map_or(".", String::as_str))?,
         Some("relations") => relations::run(args.get(2).map_or(".", String::as_str))?,
         Some("state-at") => state_at::run(args.get(2).map_or(".", String::as_str))?,
+        Some("late-items") => late_items::run(args.get(2).map_or(".", String::as_str))?,
         Some("store-overlap") => store_overlap::run(args.get(2).map_or(".", String::as_str))?,
         Some("live") => live::run(args.get(2).map(|s| s.parse()).transpose()?.unwrap_or(64)),
         Some("run") => {

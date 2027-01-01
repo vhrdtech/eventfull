@@ -90,6 +90,9 @@ struct PerfLane {
     series: Option<(SeriesTrack, &'static str)>,
 }
 
+/// The run of a chain read by itself: nothing on this page names an item by it.
+const NO_RUN: eventfull_core::RunId = eventfull_core::RunId { record: [0; 16], nonce: 0 };
+
 /// The self-performance run as read so far: opened once, then followed in place at each flush.
 struct PerfLanes {
     chain: ChainReader<MemoryChain>,
@@ -375,7 +378,8 @@ fn perf_lane(
         g.paint_lane(painter, body, vo, Body::Series(&r));
         laid
     } else {
-        let reads = perf.chain.event_reads(lane.track).map_err(|e| e.to_string())?;
+        let own = perf.chain.event_reads(lane.track).map_err(|e| e.to_string())?;
+        let reads = eventfull_store::JoinedReads::new(NO_RUN, own, None);
         let r = event_lane(painter, theme, (&band.axis, &band.clock), body, vo, hitch_flags(), &reads).map_err(|e| e.to_string())?;
         let laid = host.now();
         g.paint_lane(painter, body, vo, Body::Events(&r));
@@ -392,7 +396,7 @@ fn event_lane(
     body: Rect,
     vo: eventfull_view::Orientation,
     flags: &FlagTable,
-    reads: &eventfull_store::EventReads<'_>,
+    reads: &eventfull_store::JoinedReads<'_>,
 ) -> Result<eventfull_view::events::EventLane, eventfull_view::events::EventLaneError> {
     let width = events::label_width(painter, theme);
     let across_px = f64::from(match vo {

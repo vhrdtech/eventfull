@@ -24,6 +24,9 @@ impl Store {
     /// The pieces written from then on, after a compact and a later spill too, are cut as those of a project file
     /// ([ProjectOptions::cut](crate::ProjectOptions::cut)), no longer at the small size of a store in memory.
     ///
+    /// A track in pieces of its own ([EventsChain::Pieces](crate::EventsChain::Pieces)) follows into the project's pieces, chunk
+    /// by chunk, its readers and its writer going on meanwhile. No keep rule lets go of anything from then on.
+    ///
     /// The file is compacted while the store writes it ([Store::compact], [Store::compact_runs]).
     ///
     /// A store spilled before moves the file it spilled to last to `to`: renamed where both are on one file system,
@@ -36,6 +39,10 @@ impl Store {
     /// store goes on where it was, in memory or in the file it spilled to last, one that dropped dropping again: runs go on
     /// being written, and a later spill may succeed. Only a store whose writer had stopped before takes no more writes.
     ///
+    /// The room for the tracks in pieces of their own is tried before anything moves. An error after the move, from a disk that
+    /// filled up meanwhile, leaves those not in the file yet in memory, whole and readable for as long as the store is open. The
+    /// store takes no more writes then, as one of a file on a full disk.
+    ///
     /// Once this returned the store writes to `to`: a disk that fills up then fails the writes, as in a store of a file.
     pub fn spill(&self, to: &Path) -> Result<(), StoreError> {
         self.spill_by(to, crate::project::spill::rename)
@@ -46,8 +53,15 @@ impl Store {
         if self.is_read_only() {
             return Err(StoreError::Refused(Refused::ReadOnly));
         }
-        self.inner.project.inner().spill(to, rename)?;
+        let project = self.inner.project.inner();
+        // one whose last tracks did not get there yet goes on where that ended
+        let goes_on = self.spilled_to().is_some_and(|now| now == to) && project.has_own_chains();
+        if !goes_on {
+            project.spill(to, rename)?;
+        }
+        let moved = crate::project::own_copy::move_all(project);
         self.inner.raise();
+        moved?;
         Ok(())
     }
 
@@ -155,6 +169,39 @@ mod tests {
         let r = opened.read_run(run).expect("read");
         let starts: Vec<i64> = r.chain_of(id).items(id, None).expect("items").items.iter().map(|i| i.start).collect();
         assert_eq!(starts, (0..400).collect::<Vec<_>>(), "every item, from the copy");
+    }
+
+    /// A disk that fills up after the writer moved leaves a track in pieces of its own whole in memory, readable, and the store
+    /// says that it writes no more.
+    #[cfg(unix)]
+    #[test]
+    fn a_track_that_found_no_room_stays_whole_in_memory() {
+        let root = tempfile::tempdir().expect("scratch");
+        let path = root.path().join("p.wwt");
+        let store = Store::memory(StoreOptions::deterministic(), MemoryBound::keeping(1 << 30, 1 << 29)).expect("memory");
+        let (mut w, track) = crate::store::tests::live_writer_in(&store, RunOptions::deterministic(), crate::EventsChain::Pieces);
+        for i in 0..5000i64 {
+            track.borrow_mut().push(Tick(i), Tick(i), 0, &[7; 1000]).expect("push");
+        }
+        let (id, run) = (track.borrow().id(), w.id());
+        store.set_current(run).expect("current");
+        let starts = |store: &Store| -> Vec<i64> {
+            let t = store.timeline().expect("timeline").track(id).expect("track");
+            t.items(None).expect("items").items.iter().map(|i| i.start).collect()
+        };
+        let project = store.project().inner();
+        project.spill(&path, crate::project::spill::rename).expect("the project moved");
+        let len = std::fs::metadata(&path).expect("the file").len();
+        let full = eventfull_testfork::FileSizeMax::set(len + (1 << 20));
+        crate::project::own_copy::move_all(project).expect_err("no room for the track");
+        drop(full);
+        assert_eq!(starts(&store), (0..5000).collect::<Vec<_>>(), "whole in memory");
+        assert!(project.has_own_chains());
+        assert!(store.compact().is_err(), "not while its track is in memory");
+        assert!(matches!(store.spill(&path), Err(StoreError::Mux(_))), "its writer stopped");
+        let closed = w.close(CloseAs::Closed);
+        assert!(closed.is_err(), "{closed:?}");
+        assert_eq!(starts(&store), (0..5000).collect::<Vec<_>>(), "and stays so");
     }
 
     /// A piece left in memory, as by a spill that could not let go of it, is in no file: a compact is refused by name, and the

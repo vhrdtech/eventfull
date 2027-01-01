@@ -418,6 +418,39 @@ checked against the code on 3 Dec 2026.
   - `Store::straighten` writes a closed run and its backfill run as one ordered run; origin tracks map ordinals.
   - Where: `eventfull_store/src/merge.rs`, `parts.rs`, `straighten.rs`, `origin.rs`, `events.rs`.
   - Tested: `tests/it/timeline.rs`, `tests/it/straighten.rs`; bench `store-overlap`.
+- ✅ **CORE-278 late-items-read-in-place**
+  - `Store::read_joined` reads an events track of a run with its late items in place, in the timeline's order: by start, the run's
+    own item before a late one of the same start. An item keeps the run and number it has.
+  - Late items lie in the order they came, so their times are read once into an index of at most 28 bytes an item, its sums
+    aside. No payload is read. `Store::late` reads a few chunks a call, those in view first, and counts the rest.
+  - `Late` says what is not joined: items still to be read, chunks that do not read, a backfill run that is gone, too many.
+  - Limits: `LATE_ITEMS_MAX` (4 Mi) a track; `StoreOptions::late_index_bytes_max` (256 MiB) for all tracks read together.
+    Tracks no reader holds go first. Past a limit no late item is joined; `Store::straighten` writes the run in order.
+  - Zoomed out, a late item joins the group of the run it falls into, or groups with its neighbours on a grid of ticks: no
+    summary of the run is cut anew. A track without late items is read as before.
+  - A state or keyed track keeps a late put in its run, read by tick. A series refuses a late stretch: its producer gets the
+    error, and nothing of it is stored or counted. So does a signal bank (CORE-284) a change before its last one or its
+    `advance`. A dataset's ticks are its rows, written in order: none comes late.
+  - Lanes (TL-388), the table (AX-1), counts (AX-37), charts (AX-44), questions about a run (QRY-1) and producers (CORE-279)
+    read this way; exports read the timeline (CORE-222), which has late items.
+  - Over another PC (CORE-247) places come from the item tree and the index of late items: no chunk of the run is read for
+    them. A leaf block whose times are not here counts the late items in it. One that reaches past its block is a group of
+    one whose places are all those it may have; `JoinedReads::unplaced` names it. The late items' own times are asked for
+    in one request for every backfill run, 64 chunks a turn while some are in view, then 1,024.
+  - Where: `eventfull_store/src/read/joined/`, `near.rs` for another PC.
+  - Tested: `tests/it/joined.rs`; property test over `eventfull_store_ops` against the timeline's read; bench `late-items`.
+- ✅ **CORE-279 producers-take-late-items**
+  - A producer over an events track that is closed reads its late items in place: rate, histogram and filter are exact.
+  - Over a track still written, the filter copies a late item on as it comes; past the result's own window it is a late item
+    there. Rate and histogram do not go back: they count what they leave out (`EventsProducer::late_left`) and note it on the
+    result's track. Made again over the closed track, they are whole.
+  - The run cursor and the feed count late items and do not send them, as before (FEED-4, FEED-5).
+  - Where: `eventfull_follow/src/late.rs` (`LateInput`).
+  - Tested: `eventfull_filter/tests/it/main.rs`, `eventfull_rate/tests/it/producer.rs`, `eventfull_histogram/tests/it/main.rs`.
+- 📋 **CORE-280 late-items-amend-a-result**
+  - A result made while its input was written will be amended by a run of its own over the windows late items fall into, put
+    over the result there. The first result stays as it was written.
+  - Until then a result that leaves late items out says how many (CORE-279), and a run over the closed input is exact.
 - ✅ **CORE-72 store-on-ww-tape-writer**
   - eventfull_store writes through ww_tape: the project file by one `TapeMux` (CORE-121), each stream file as a
     `PieceChain`.
@@ -2069,7 +2102,18 @@ checked against the code on 3 Dec 2026.
   - 📋 Summaries of a bank's own stream file used by `columns`, for runs of many thousand chunks.
 - 🚧 **CORE-277 keep-rules**
   - A track can have a rule by which its old data goes while the run is written, and stretches kept all the same. Setting the rule
-    is the permission to remove; no track has one by default. So far the contract: entries, state and refusals. Nothing is removed yet.
+    is the permission to remove; no track has one by default. A memory project applies the window; a project file keeps a rule and
+    removes nothing yet.
+  - A track to have a rule is added in pieces of its own (`EventsChain::Pieces`, `SeriesChain::Pieces`,
+    `BankChain::Pieces`). A rule on a track in the shared chain, a state track or a grid is refused with its reason (`NoKeepRule`).
+  - A piece is a 32nd of the window, 1 to 4 MiB, and never longer than its age. It goes once every rule over it lets it go: the
+    entry first, then readers are told, then its bytes are freed. A closed run lets go of nothing.
+  - A track's bytes stay below the window, a batch and two pieces, its definitions counted. Late items have the same bound once more.
+  - What went reads as a hole with its rule and reason (`HoleWhy::Dropped`), at every open the same, also zoomed out.
+  - `Store::spill` copies such a track into the file, `Store::write_file_bytes` into the bytes written: the same item numbers, holes
+    and summaries. A failed copy leaves the track whole in memory.
+  - `Store::set_keep_rule` says at once what keeps a new rule from letting anything go, `Store::held_past_rule` how many bytes a track
+    holds past its rule and why.
   - `SetKeepRule` has the window (an age, bytes, or both: the first reached), the most bytes that wait for a judge and the most that
     are kept. Its four settings: a judge that hangs (drop and tell, or stop recording), a full budget (keep the first, or the
     newest), a thin overview of what went, and what is written to disk (kept stretches while the session is recorded, nothing, the window).
@@ -2080,6 +2124,13 @@ checked against the code on 3 Dec 2026.
   - `Dropped` names the rule, the items, ticks and bytes, and the reason with its limit: past the window, unjudged (with the judges
     that were behind), the budget full, or let go for newer stretches. It is refused for data the rule does not cover, a reason the
     rule does not give, a held stretch and data gone already.
+  - A bank's chunks without a change (CORE-284) go as any other. A span then holds ticks and no item, a hole of such spans alone has
+    `HoleKey::from`, and several may lie at one item number. Spans that follow each other join into one hole, across changes too.
+  - Chunks without a change from before a rule have the number the rule starts at, and stay: the writer cuts a piece there, and the
+    entries alone do not tell them apart.
+  - Holes are in order and apart by item number alone; in ticks they may overlap, as late items go in any order of tick. A tick
+    in several holes is answered by the one that starts last. Holes join only where no ticks lie between them.
+  - A track's holes are found by item and by tick (`Holes`) without a pass over all of them: `eventfull_benchmarks keep-rules holes`.
   - `Dropped` is written and safe before the bytes go. From then on those bytes are never read again, also where a kill left them in
     the file: each open shows the same hole.
   - Bounded: the state joins neighbouring holes of one rule and one reason, so a million drops are one hole; it has at most 4096
@@ -2087,12 +2138,20 @@ checked against the code on 3 Dec 2026.
     A writer makes one entry a track for 8 pieces or 10 s at most (`DROP_BATCH_PIECES`, `DROP_BATCH_TIME`).
   - Saved, core wire `w4.24`, with slots `KeepRules`, `KeptStretch`, `Hole` and `NotKept`. A project without a rule is written as before.
     An older build refuses one that had a rule (`Refused::WireLine`): it would record on without it and take holes for lost data.
-  - Open: a rule is not applied by a writer, holes are not read as such, and no lane shows any of it.
-  - Open: the writer has to hold to `DROP_BATCH_PIECES` and `DROP_BATCH_TIME`, which the model does not enforce. A test of the writer
-    proves it.
-  - Open: whether a kept stretch holds data to drop is a search over all of the run's, up to 4096. The writer asks once a batch.
-  - Where: `eventfull_core/src/keep.rs`, `keep_state.rs`; `eventfull_store/src/check/`.
-  - Tested: `eventfull_core/tests/it/keeps.rs`; `eventfull_store_ops` `KeepOp` against a model (CORE-129).
+  - An entry of late items takes 559 bytes: 4.7 MiB a day at one each 10 s. A small window at a higher rate writes one for each
+    piece of 1 MiB, 0.05 % of the bytes that go (`eventfull_benchmarks keep-rules late`).
+  - Open: pieces go from the front only. A kept stretch, or data from before the rule, keeps all that came after it, and `kept_max`
+    is not enforced: only the project's bound is. `Store::held_past_rule` tells it.
+  - Open: the overview is not kept, judges are not asked, and a project file applies no rule.
+  - Open: no rule for state tracks, keyed tracks and grids.
+  - Open: no control of the timeline sets a rule.
+  - Whether a kept stretch holds data to drop is a search over all of the run's, up to 4096. The writer asks once a batch.
+  - At 4096 kept stretches a new one takes the place of the oldest that holds nothing. The writer names it, as only it knows whether a
+    late item is left there (`KeptStretch::instead_of`). With none the new one is refused, and `NotKept` counts it.
+  - Where: `eventfull_core/src/keep.rs`, `keep_state.rs`, `keep_holes.rs`; `eventfull_store/src/check/`,
+    `keep_hole.rs`, `pieces_writer.rs`, `project/own_chains.rs`, `keep_window.rs`, `keep_apply.rs`, `own_copy.rs`.
+  - Tested: `eventfull_core/tests/it/keeps.rs`; `eventfull_store_ops` `KeepOp` against a model (CORE-129);
+    `eventfull_store/tests/it/keep_window.rs`, `keep_banks.rs`; `BankOp` under a rule.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.
@@ -2284,14 +2343,21 @@ checked against the code on 3 Dec 2026.
   - Measured (`gpu-lanes 60 --any`, llvmpipe, a busy PC): ten dense lanes of 1000 instances take 0.38 ms of UI time a frame
     with a filter and 0.36 ms without, with the same draws and bytes. A new layout or result costs 0.27 ms more a lane of
     1000 instances over 2 M items of which half match, and 0.04 ms a lane of 200.
-  - A backfill run has numbers and a judge of its own. Its items count only once lanes draw them (TL-388).
+  - A backfill run has numbers and a judge of its own; the lane counts and dims its items with the run's (TL-388).
   - Open: a judge of series by a condition on their numbers, whole summary nodes at a time.
-- 🐛 **TL-388 late-items-not-drawn**
-  - An item that comes past the reorder window goes to the run's backfill run (CORE-48). A timeline lane reads its layer's
-    run alone, so it neither draws nor counts such an item, nor says that one is missing.
-  - The instance table reads one run too. The store's timeline and what `ef` reads through it merge both.
-  - Where: `eventfull_timeline/src/lane/reads/mod.rs` (`Readers::reads`); `eventfull_view/src/table/read.rs`.
-  - Tested: `eventfull_timeline/tests/ui/filter.rs` (`a_lane_draws_its_late_items`, ignored).
+- ✅ **TL-388 late-items-not-drawn**
+  - An item that comes past the reorder window lies in the run's backfill run (CORE-48). Every lane of events reads both as one
+    (CORE-278): marks, spans, packet rows, icons, groups and bins, jumps, hover, selection, counts, filters and small lanes.
+  - A selection, a comment and a pin name the item by its own run and number, so they stay over a close and a reopened run. A
+    late item moves the places after it; what a lane keeps by place is dropped from there on.
+  - A lane that leaves late items out says so in its light: how many, whether they are too many, unreadable or still being read,
+    and what shows them (`LaneState::LateLeft`). More than `LATE_ITEMS_FRAME_MAX` are read beside the thread that draws.
+  - State and keyed tracks keep a late put in the run; a series refuses it (CORE-278).
+  - The instance table, the histogram and a track's figures read both runs too.
+  - Orientation icons (TL-389) read the late items of their own and of other tracks; a lane says which other track leaves some out.
+  - Where: `eventfull_view/src/events/`, `filter/late.rs`, `late.rs`; `eventfull_timeline/src/lane/reads/`,
+    `widget/highlight.rs`.
+  - Tested: `eventfull_timeline/tests/ui/late.rs`, `filter.rs`; the reads by `eventfull_store/tests/it/joined.rs`.
 - 📋 **TL-29 rollback-slider**
   - A handle will set a virtual capture end that hides later data, with pause, resume and a switch back to real time.
   - Open: the data processing behind it.
@@ -4075,7 +4141,32 @@ checked against the code on 3 Dec 2026.
   - `IconPainter::model` draws the thing by its name. Without a model it draws three axes: an arrow with a tail for the nose, a ring for the left, a crossbar for the top.
   - A field's path names a place in an array, a tuple or a struct of unnamed fields (`q.0`), as filters and analyses take it too. Arrays of at most `ELEMENTS_LISTED_MAX` elements are listed (`eventfull_field/src/field/mod.rs`).
   - Where: `eventfull_orientation`; `eventfull_view/src/icons/orientation.rs`, `axes.rs`; `eventfull_timeline/src/lane/orientation.rs`, `widget/lane_menu/turns.rs`; gallery page A tumbling body; `eventfull_samples/src/attitude.rs`.
-  - Tested: `eventfull_orientation/tests/it/`; view `tests/it/orientation_icons.rs`; timeline `tests/ui/orientation.rs`. Open: a 3D model drawn on the GPU; only the first of several orientations of a track is drawn and changed.
+  - Tested: `eventfull_orientation/tests/it/`; view `tests/it/orientation_icons.rs`; timeline `tests/ui/orientation.rs`. Open: only the first of several orientations of a track is drawn and changed. The 3D model is TL-390.
+- ✅ **TL-390 orientation-models**
+  - An orientation's icon is a shaded 3D model, turned as the track says and looked at from where the axes are. A painter without a GPU still draws the three axes.
+  - The built-in model tells its sides by shape and by colour: a long nose, a fin on top, an orange left side, a violet right one.
+  - An app hands in its own with `GpuLanes::set_model(name, model)`, from triangles and edges in memory (`Model`, `Scene`, `Mesh`). The name is the track's label, with the orientation's own name after a dot where it has one. A name without a model shows the built-in one. A model with nothing to draw or a broken mesh is refused, and the name keeps what it showed.
+  - Over an orientation's icons the hover card shows the thing 160 points large as it stands at the pointer, in the same frame. A series lane drawn as data shows it below its values. A series turns the shorter way between samples where the lane's readout interpolates; an item's turn holds until the next.
+  - Numbers that say no turn draw as in the lane, with the reason in words below.
+  - A track on another clock is read at its own tick there: through its map to the view's clock, or on the axis of its lane group. The card's time is on the view's clock, or on the group's own. In a hole of the map there is no model.
+  - While a hand drags the playhead, the same card stands beside it at the first orientation lane in sight; not while it plays. The pointer's card goes first.
+  - All new pictures of a frame go in one pass per page and model. A picture is kept by its model, turn and size, so a frame at rest draws and uploads nothing, and turns alone upload no triangles (`GpuLanes::model_stats`). The kept pictures take at most `MODEL_BYTES_MAX`, 64 MB; past it the rest of a frame shows the axes.
+  - After a lost graphics device the app makes new `GpuLanes` and hands in the same `Model` again.
+  - Where: `eventfull_gpu/src/models.rs`; `eventfull_timeline/src/models.rs` (`ModelProvider`), `widget/turns.rs`, `widget/list/turns.rs`, `card/lane.rs`; `eventfull_view/src/icons/lane.rs` (`IconLane::only`); gallery page A tumbling body.
+  - Tested: `eventfull_gpu/tests/it/models.rs`; timeline `tests/ui/orientation_card.rs`.
+- 🐛 **TL-391 mapped-icons-missing**
+  - A lane in the view's group whose track is on another clock with a map to the view's draws no icons (TL-162, TL-203), and its icon row (TL-186) is empty. `lay_out_icons` passes no route, and `IconLane::place` finds no tick of that clock on the axis. The lane's head says so. The card over an orientation works there (TL-390).
+  - Where: `eventfull_timeline/src/lane/layout.rs` (`lay_out_icons`), `eventfull_view/src/icons/lane.rs`; ignored test `through_a_clock_map_a_lane_draws_its_icons` in timeline `tests/ui/orientation_card.rs`.
+- ✅ **TL-392 own-clock-card-time**
+  - In a lane group on a clock of its own (TL-23), the card over an item or a group and the pinned card (TL-352) state times on that clock: 7 s of a 1 MHz clock reads as 7 s. They state no distance from the cursor, which has no tick on that clock.
+  - A pin's line leads to the item where the group draws it, and Go to brings it back. A flag or marker put on an item there is anchored to the item, its tick where the item is drawn on the view's clock.
+  - Where: `eventfull_timeline/src/widget/list/mod.rs` (`OwnClock`, `DrawList::own_clock`), `widget/mod.rs` (`hover_card`, `edit_target`), `widget/hover.rs`, `widget/pinned/mod.rs` (`own_of`).
+  - Tested: timeline `tests/ui/own_clock.rs`.
+- ✅ **TL-393 refine-budget-test-flake**
+  - The budget of a view (TL-378) was never passed: 348,160 of 400,000 bytes. The test also counted chunks that the lane had asked for in the harness' first window, 0 to 2 s, before the test set its own. A view that jumps drops such an ask, but a busy PC had already sent it.
+  - `a_coarse_block_says_so_and_becomes_exact` had the same fault, and a busy PC could make its blocks exact before its first look.
+  - Now the tests open in their own window (`Both::far_in`), and the link stands still until the coarse picture was looked at.
+  - Where: `eventfull_timeline/tests/ui/remote.rs`.
 - ✅ **TL-203 event-icons**
   - An events track of no states draws as icons (TL-162) and as icons and data (TL-186): an icon at each item's start, a span's or an instant's, drawn by the renderer registered for its label or item type, else the state's swatch. A donation's coin sits at the donation.
   - Icons never overlap: an item starting within an icon's side and gap after the icon before it takes none of its own; that icon counts it (`Icon::folded`) and shows a faint second frame behind it. The lane reads one item per icon, at most `ICONS_MAX`, however many the window holds.
@@ -4750,6 +4841,7 @@ checked against the code on 3 Dec 2026.
   - The first picture of dense events comes from the summaries: a block of 2048 items up to 32 points wide is drawn evenly
     over its length while its times are not here. It is coarse: a quiet wash and the word `coarse` lie over it, an error
     mark spans all of it, and `EventLane::coarse`, `Timeline::lane_coarse` and `SmallLaneAnswer::coarse` name it.
+  - Late items (TL-388) count in the coarse block they start in. A click names them by their own run before it is exact.
   - Jumps, snaps, the card and exports read the exact chunk, never a place inside a coarse block.
   - Once the view stands still its coarse blocks become exact by themselves, up to `TimelineOptions::refine_bytes` a view
     (4 MiB; 0 for none): errors first, then unknown flags, warnings, and the nearest to the pointer.
@@ -5667,6 +5759,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     (`Decoder::about`; a burst's by `burst_about`).
   - Where: `eventfull_view/src/table/` (`EventTable`, `read_table`, `Decoder::cells`); `eventfull_table` (egui_tabular).
   - Tested: `eventfull_view/tests/it/table.rs`; `eventfull_table/tests/it/table.rs` (sort, select, zoom, hover, snapshot).
+  - A late item has its row in order of time, under its own run and number; the line above the table says which it leaves out.
   - Open: TBL-1 (growing tables, filters, mixed tracks).
 - ✅ **AX-2 distribution-histogram**
   - A histogram of one number of any events track's items: a field a decoder lists (`TrackDecoder::numbers`, by
@@ -5974,6 +6067,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     grows: least, most, mean and rms of samples, items that start in each. Beside it: how long items are and how quiet
     it is between them, the largest sample with those around it, samples at the element's limits, and a grid's mean
     and most at each place of each axis (`PLACES_MAX`, 8192) with the axis against time.
+  - Late items (CORE-278) are counted after the run's own (`Counter::read_late`). Once the run is closed the quiet is that
+    between all items; while it is written it leaves the late ones out.
   - A bool field counts as 0 or 1, an optional one where it holds a value.
   - `eventfull_field::numbers_of` lists the fields to count, each with its unit. A number of `exact_units` that a file
     keeps by name alone is read by that name, so no item type needs a resolver.
@@ -6010,6 +6105,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - `read_bus`: the frames of a track of spans by address or message id.
   - Each read takes sealed items up to a named limit (`EDGES_MAX`, `MESSAGES_MAX`, `FRAMES_MAX`, `PARTNERS_MAX`,
     `OWNERS_MAX`) and says in `left` how many it left out. It blocks, so a view calls it on a worker thread.
+  - Each read takes a `JoinedRun`, so a late item lies where its time puts it; `ItemAt` names the run that holds it.
   - `Field::in_words` reads a field as words: a text, an enum's variant, a number.
   - Where: `eventfull_chart_inputs/src/exchange.rs`, `pairs.rs`, `words.rs`, `edges.rs`, `bus.rs`, `take.rs`;
     `eventfull_field/src/field/mod.rs`.
@@ -6209,7 +6305,7 @@ the same name was dropped (see below).
     runs, one run, made-from with the reason a result is stale, layers, clocks, storage, items, stats, check.
     `ef` prints the answers as tables or `--json`; `ef mcp PATH...` serves them to agents.
   - It only reads: no lock, no byte changed, also while another program writes. Reads, lists and texts are bounded; a cut
-    list gives a cursor. An agent reaches only the paths named at the start, and texts of a file are marked as data.
+    list gives a cursor. A run named is read with its late items in place, each under the run that holds it. An agent reaches only the paths named at the start, and texts of a file are marked as data.
   - Where: `eventfull_query/src/`, `eventfull_query_mcp/src/`, `eventfull_project_args/src/`, `eventfull_project_cli/src/`.
   - Tested: `eventfull_query/tests/it/`, `eventfull_query_mcp/tests/it/`, `eventfull_project_cli/tests/it/asks.rs`.
 - ✅ **QRY-2 range-analysis**

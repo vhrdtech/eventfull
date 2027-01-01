@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use eventfull_core::{RunId, TrackId};
+use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_store::{LaneTrack, Store, StoreError, TrackFacts, TrackShape, Tracks};
 use eventfull_time::{Clock, ClockKey, ClockMap, Tick};
 use eventfull_view::decode::{Decoders, ItemLooks, LaneDecoder, LayerDecoders};
@@ -184,7 +184,7 @@ pub(crate) struct LaneFrame<'a> {
     /// What decodes the items of event lanes.
     pub decoders: &'a DecodersRef,
     /// The selected item: its packet row is outlined.
-    pub selected: Option<(LaneTrack, u64)>,
+    pub selected: Option<(LaneTrack, ItemRef)>,
     /// The most points a frame of the last few moved a time on screen; 0 at rest (TL-197).
     pub moved_px: f64,
     /// A lane shown as its hidden layer of one run, by host (TRK-23).
@@ -536,6 +536,27 @@ pub(crate) fn lay_out_icon_row(
     lay_out_icons(store, readers, (c, axis, clock), lane, row)
 }
 
+/// Lays out one icon of `lane`'s track into `body`, what it shows with the cursor at `tick` of its clock (TL-390).
+pub(crate) fn lay_out_icon_at(
+    store: &Store,
+    readers: &mut Readers,
+    along: (&Common<'_>, &TimeAxis, &Clock),
+    lane: IconAsk<'_>,
+    tick: Tick,
+    body: &mut LaneBody,
+) -> Result<(), LaneError> {
+    if !matches!(body, LaneBody::Icons(_)) {
+        *body = LaneBody::Icons(Box::default());
+    }
+    if let LaneBody::Icons(alone) = body {
+        alone.only = Some(tick);
+    }
+    lay_out_icons(store, readers, along, lane, body)
+}
+
+/// Why a lane drawn through a clock map has no icons.
+const ICONS_OTHER_CLOCK: &str = "clock map: no icons";
+
 /// Lays out the icon lane of `facts`, a series or an events track, `across_px` thick, into `body` (TL-162, TL-203): its renderer
 /// the one the frame's decoders give it, a series on the shared range `value` read on that range.
 fn lay_out_icons(
@@ -614,11 +635,17 @@ fn lay_out_icons(
             }
             _ => read_states(store, readers, of, |layers, states| lane.read_input_states(k, layers, at, states))?,
         }
+        // the lane's light tells of its own track alone
+        lost = lost.or_else(|| Some(format!("{}: {}", f.label, readers.late_left(f.lane())?)));
     }
     if !lane.renderer.as_ref().is_some_and(|r| Arc::ptr_eq(r, &renderer)) {
         lane.renderer = Some(renderer);
     }
     lane.take_note();
+    // TODO(TL-391): read the track's ticks through its route to the axis' clock
+    if facts.clock != axis.anchor().clock && lane.only.is_none() {
+        lost = Some(ICONS_OTHER_CLOCK.to_owned());
+    }
     if lost.is_some() {
         lane.note = lost;
     }
@@ -753,7 +780,10 @@ fn lay_out_packets(
         scale: ask.scale,
         rows,
         width: c.width,
-        selected: c.frame.selected.filter(|(t, _)| *t == facts.lane()).map(|(_, o)| o),
+        selected: match c.frame.selected.filter(|(t, _)| *t == facts.lane()) {
+            Some((_, i)) => EventLayers::Many(reads).ordinal_of(i.run, i.ordinal)?,
+            None => None,
+        },
     };
     let caches = bins.entry(facts.lane()).or_default().caches(runs, *budget);
     let laid = eventfull_view::packets::layout_layers_into(reads, &input, &*decoders, caches, lane);

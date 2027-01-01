@@ -73,8 +73,8 @@ fn a_click_snaps_the_cursor_to_a_track_s_nearest_item() {
     let starts: Vec<i64> = {
         let s = &h.state().sample;
         let run = s.store.read_run(s.run).expect("the run reads");
-        let reads = run.chain_of(track).event_reads(track).expect("event reads");
-        reads.iter_times(0..reads.end_ordinal()).map(|t| t.expect("an item reads").start).collect()
+        let reads = eventfull_store::JoinedReads::alone(&run, track).expect("event reads");
+        reads.own().iter_times(0..reads.end()).map(|t| t.expect("an item reads").start).collect()
     };
     h.state_mut().layout.cursor_snap = CursorSnap::Samples { track };
     let before = h.state().view.cursor();

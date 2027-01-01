@@ -1265,7 +1265,7 @@ impl<'a> EventReads<'a> {
 
     /// The start of the first item at or after ordinal `o`, known without reading a chunk where it is a chunk's first
     /// item, an open item or a leaf node's first; None when no item is there.
-    fn first_start_from(&self, o: u64) -> Result<Option<i64>, StoreError> {
+    pub(super) fn first_start_from(&self, o: u64) -> Result<Option<i64>, StoreError> {
         let Some(o) = self.next_held(o)? else { return Ok(None) };
         if let Some(at) = self.open_index(o) {
             return self.open.start(at);
@@ -1279,6 +1279,11 @@ impl<'a> EventReads<'a> {
             Some(n) if n.first_item == o => Ok(Some(n.summary.first_start)),
             _ => self.start(o),
         }
+    }
+
+    /// Where the leaf node whose first item is `o` starts; None when none begins there.
+    pub(super) fn leaf_start(&self, o: u64) -> Option<i64> {
+        self.dir.nodes().holding(o).filter(|n| n.first_item == o).map(|n| n.summary.first_start)
     }
 
     /// The ordinals of the units ([Self::leaf_from]) holding an item that starts in `range` (an instant range: at its
@@ -1482,7 +1487,7 @@ impl<'a> EventReads<'a> {
         self.items_iter(ordinals)
     }
 
-    fn items_iter(&self, ordinals: Range<u64>) -> ItemsIter<'_, 'a> {
+    pub(super) fn items_iter(&self, ordinals: Range<u64>) -> ItemsIter<'_, 'a> {
         ItemsIter {
             reads: self,
             front: ordinals.start,
@@ -2085,7 +2090,7 @@ pub const ITEMS_BATCH: u64 = 1024;
 pub const ITEMS_BATCH_FIRST: u64 = 16;
 
 /// Items of a range either way, see [EventReads::iter_items].
-struct ItemsIter<'r, 'a> {
+pub struct ItemsIter<'r, 'a> {
     reads: &'r EventReads<'a>,
     /// The next ordinal not decoded from the front, and past the next from the back
     front: u64,

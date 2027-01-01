@@ -7,7 +7,7 @@ use std::fmt;
 
 use eventfull_datagen::Rng;
 use eventfull_datagen::can::{Fault, Frame, IDS, busy, traffic};
-use eventfull_store::{EventReads, StoreError};
+use eventfull_store::{JoinedReads, StoreError};
 use eventfull_time::{FloatSecs, Tick};
 
 use crate::{EventsRun, Item, SampleError, events_run, ns_clock};
@@ -169,13 +169,13 @@ impl fmt::Display for Shown<'_> {
 }
 
 /// The name of item `ordinal` of `reads`, a track [run] wrote; "?" for an item without a payload.
-pub fn name_of(reads: &EventReads<'_>, ordinal: u64) -> Result<Named, StoreError> {
-    Ok(name(&reads.payload(ordinal)?.unwrap_or_default()))
+pub fn name_of(reads: &JoinedReads<'_>, ordinal: u64) -> Result<Named, StoreError> {
+    Ok(name(&reads.with_payload(ordinal, <[u8]>::to_vec)?.unwrap_or_default()))
 }
 
 /// Gives each label of item `ordinal` of `reads` to `label`, as [name_of] names it, reading its payload in place and
 /// allocating nothing.
-pub fn write_labels_of(reads: &EventReads<'_>, ordinal: u64, mut label: impl FnMut(fmt::Arguments<'_>)) -> Result<(), StoreError> {
+pub fn write_labels_of(reads: &JoinedReads<'_>, ordinal: u64, mut label: impl FnMut(fmt::Arguments<'_>)) -> Result<(), StoreError> {
     if reads.with_payload(ordinal, |p| write_labels(p, &mut label))?.is_none() {
         write_labels(&[], label);
     }

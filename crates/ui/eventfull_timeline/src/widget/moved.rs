@@ -23,6 +23,7 @@ impl Timeline {
         self.inspector.moved();
         // the new context counts its time from its own start
         self.popup = super::hover::HoverPopup::default();
+        self.playhead_popup = super::hover::HoverPopup::default();
         self.things = super::thing::ThingPopup::default();
         self.hidden.moved();
         self.pinned.moved(ctx);

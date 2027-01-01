@@ -247,6 +247,8 @@ on the UI thread; the worker's warm list allocates nothing (`eventfull_timeline`
 frame, still, growing and panned. Its first frame takes about 1 s, of it the lanes' layout 93 to 143 ms (build-1 at a
 load of 12 to 17, 31 Dec 2026). What is read once a lane, such as the tracks beside it, shows in that layout.
 
+`CASE=live-many` draws 60 events tracks being written, a run each: panned, still and growing by 4 items a track a frame.
+
 ## Ruler
 
 `ruler` times the time ruler's layout (eventfull_view, frame 12) per frame, against a budget of 0.2 ms. The cases are:

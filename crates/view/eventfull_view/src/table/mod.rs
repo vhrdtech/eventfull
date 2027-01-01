@@ -23,7 +23,7 @@ use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
 use crate::decode::{CellValue, Cells};
 use crate::series::Digits;
 use crate::time_text::{clock_time, duration_on};
-use crate::{FIT_MARGIN_DEFAULT, Window};
+use crate::{FIT_MARGIN_DEFAULT, LateLeft, Window};
 use form::Form;
 
 pub use read::{TableError, read_table};
@@ -152,8 +152,16 @@ pub struct EventTable {
     clock: Clock,
     /// Seconds per tick of the clock.
     per_tick: Option<f64>,
-    /// By row, in time order.
+    /// By row, in time order: the event's number in its run.
     ordinals: Vec<u64>,
+    /// The rows of late events, and the backfill run that holds each.
+    late: BTreeMap<u32, RunId>,
+    /// Those rows by event; empty as [Self::own_rows] without late ones.
+    late_rows: BTreeMap<(RunId, u64), u32>,
+    /// The rows of the run's own events, ascending.
+    own_rows: Vec<u32>,
+    /// Late events of the track that are no rows, and why.
+    late_left: Option<LateLeft>,
     starts: Vec<i64>,
     ends: Vec<i64>,
     fields: Vec<Field>,
@@ -190,6 +198,10 @@ impl EventTableBuilder {
                 clock,
                 per_tick,
                 ordinals: Vec::new(),
+                late: BTreeMap::new(),
+                late_rows: BTreeMap::new(),
+                own_rows: Vec::new(),
+                late_left: None,
                 starts: Vec::new(),
                 ends: Vec::new(),
                 fields: Vec::new(),
@@ -204,7 +216,13 @@ impl EventTableBuilder {
 
     /// Adds event `ordinal` from `start` to `end` with fields `cells`; false, adding nothing, once it holds
     /// [ROWS_MAX] rows. Events come in time order: by start, as a track holds them.
-    pub fn push(&mut self, ordinal: u64, (start, end): (Tick, Tick), cells: &Cells) -> bool {
+    pub fn push(&mut self, ordinal: u64, span: (Tick, Tick), cells: &Cells) -> bool {
+        self.push_item((self.table.run, ordinal), span, cells)
+    }
+
+    /// Adds event `ordinal` of `run`, the table's or one of its backfill runs for an event that came late, as
+    /// [Self::push] does.
+    pub fn push_item(&mut self, (run, ordinal): (RunId, u64), (start, end): (Tick, Tick), cells: &Cells) -> bool {
         let t = &mut self.table;
         t.events += 1;
         if t.ordinals.len() >= ROWS_MAX {
@@ -212,6 +230,10 @@ impl EventTableBuilder {
         }
         let row = t.ordinals.len();
         t.ordinals.push(ordinal);
+        if run != t.run {
+            t.late.insert(row_u32(row), run);
+            t.late_rows.insert((run, ordinal), row_u32(row));
+        }
         t.starts.push(start.0);
         t.ends.push(end.0.max(start.0));
         for f in &mut t.fields {
@@ -271,6 +293,11 @@ impl EventTableBuilder {
         self.table.events += n;
     }
 
+    /// Says which late events of the track are no rows, and why.
+    pub fn late_left(&mut self, left: Option<LateLeft>) {
+        self.table.late_left = left;
+    }
+
     /// Says what each field measures: `about` of its name, a [Decoder::about](crate::decode::Decoder::about).
     pub fn describe<'d>(&mut self, about: impl Fn(&str) -> Option<&'d str>) {
         for f in &mut self.table.fields {
@@ -284,6 +311,9 @@ impl EventTableBuilder {
         let digits = table.digits.readout();
         for f in &mut table.fields {
             f.form = Form::of(&f.values, f.unit.as_deref().unwrap_or_default(), digits);
+        }
+        if !table.late.is_empty() {
+            table.own_rows = (0..row_u32(table.ordinals.len())).filter(|r| !table.late.contains_key(r)).collect();
         }
         table
     }
@@ -324,6 +354,12 @@ impl EventTable {
     /// were not held.
     pub fn events(&self) -> u64 {
         self.events
+    }
+
+    /// Late events of the track that are no rows, and why: [Self::events] does not count them. None where every late
+    /// event is one.
+    pub fn late_left(&self) -> Option<LateLeft> {
+        self.late_left
     }
 
     /// Fields first seen past [FIELDS_MAX], left out.
@@ -450,7 +486,7 @@ impl EventTable {
         let span = TickSpan::new(Tick(*self.starts.get(r)?), Tick(*self.ends.get(r)?))?;
         Some(Row {
             item: ItemRef {
-                run: self.run,
+                run: u32::try_from(r).ok().and_then(|r| self.late.get(&r)).copied().unwrap_or(self.run),
                 track: self.track,
                 ordinal: *self.ordinals.get(r)?,
             },
@@ -460,10 +496,18 @@ impl EventTable {
 
     /// The row of event `item`; None when it is not a row of this table.
     pub fn index_of(&self, item: &ItemRef) -> Option<usize> {
-        if item.run != self.run || item.track != self.track {
+        if item.track != self.track {
             return None;
         }
-        self.ordinals.binary_search(&item.ordinal).ok()
+        if item.run != self.run {
+            return self.late_rows.get(&(item.run, item.ordinal)).map(|&r| r as usize);
+        }
+        if self.late.is_empty() {
+            return self.ordinals.binary_search(&item.ordinal).ok();
+        }
+        let ordinal = |r: &u32| self.ordinals.get(*r as usize).copied().unwrap_or(u64::MAX);
+        let at = self.own_rows.binary_search_by_key(&item.ordinal, ordinal).ok()?;
+        self.own_rows.get(at).map(|&r| r as usize)
     }
 
     /// The value in `column` of row `r`: a time column's seconds as a number, a field's cell as its decoder gave it;

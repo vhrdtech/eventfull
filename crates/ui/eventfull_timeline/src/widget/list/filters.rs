@@ -52,28 +52,34 @@ pub(super) fn filter(
     for ask in &r.filters {
         let lane = (&lane_of((r, tracks), ask.track), ask.is_over);
         let held = list.filters.remove(&ask.track);
+        let mut is_done = false;
         let filtered = match held {
             Some(mut f) => {
                 let is_kept = list.away.contains_key(&ask.track);
                 if !f.is_of(&ask.filter) {
                     f.set(&ask.filter);
                     f.renew(store, readers, lane);
-                } else if !is_kept {
+                } else if is_kept {
+                    is_done = !f.go_on();
+                } else {
                     f.renew(store, readers, lane);
                 }
                 f
             }
             None => Filtered::read(store, readers, lane, ask.filter.clone()),
         };
+        // late items it did not come to yet: the next frame looks at some more
+        list.pending |= !is_done && filtered.is_looking();
         list.filters.insert(ask.track, filtered);
         if let Some(on) = r.lanes.iter().find(|a| a.track == ask.track) {
-            shade((r, tracks, axis), (own, routes, bins), on, list);
+            shade((store, readers), (r, tracks, axis), (own, routes, bins), on, list);
         }
     }
 }
 
 /// Reads the verdicts of the lane `ask` asks for as `list` holds it.
 fn shade(
+    (store, readers): (&Store, &mut Readers),
     (r, tracks, main): (&Request, &Tracks, &TimeAxis),
     (own, routes, bins): (&[OwnAxis], &mut Routes, &BTreeMap<LaneTrack, LayerBins>),
     ask: &LaneAsk,
@@ -95,16 +101,28 @@ fn shade(
         map: routes.get(tracks.clock_graph(), facts.run, facts.clock, to).ok().flatten(),
         rows: bins.get(&ask.track).map(|b| &b.rows),
     };
-    let into = |f: &Filtered, body: Option<&LaneBody>, mut out: Shading| {
-        f.shade(body.unwrap_or(&LaneBody::Empty), on, &mut out);
-        out
-    };
     let (body, icons) = (core::mem::take(&mut f.body), core::mem::take(&mut f.icons));
-    f.body = into(f, lanes.get(&ask.track), body);
-    f.icons = into(f, icon_rows.get(&ask.track), icons);
     let mut kept = core::mem::take(&mut f.pieces).into_iter();
     let pieces = away.get(&ask.track).map_or(&[][..], |a| a.parts.as_slice());
-    f.pieces = pieces.iter().map(|(_, _, body)| into(f, Some(body), kept.next().unwrap_or_default())).collect();
+    let read = |f: &Filtered, layers: EventLayers<'_, '_>| {
+        let into = |body: Option<&LaneBody>, mut out: Shading| {
+            f.shade(body.unwrap_or(&LaneBody::Empty), layers, on, &mut out);
+            out
+        };
+        let body = into(lanes.get(&ask.track), body);
+        let icons = into(icon_rows.get(&ask.track), icons);
+        let pieces = pieces.iter().map(|(_, _, body)| into(Some(body), kept.next().unwrap_or_default())).collect();
+        (body, icons, pieces)
+    };
+    let lane = lane_of((r, tracks), ask.track);
+    let alone = lane.track.run.or(lane.instead);
+    // a lane that does not read is drawn as one without a filter
+    let shaded = if f.is_of_items() {
+        readers.with_layers(store, (facts, alone), |layers| read(f, layers)).unwrap_or_default()
+    } else {
+        read(f, EventLayers::Many(&[]))
+    };
+    (f.body, f.icons, f.pieces) = shaded;
 }
 
 /// The matches of the filter of `track` on both sides of `step`; None without a filter in `r`.
@@ -126,19 +144,18 @@ fn find(
     step: &Result<Step<'_>, String>,
 ) -> Result<MatchEnds, NoMatch> {
     let step = step.as_ref().map_err(|e| NoMatch::Unread(e.clone()))?;
-    let filtered = Filtered::read(store, readers, (lane, ask.is_over), ask.filter.clone());
+    let mut filtered = Filtered::read(store, readers, (lane, ask.is_over), ask.filter.clone());
+    // asked once, not in every frame
+    while filtered.go_on() {}
     let by = filtered.taken().map_err(NoMatch::Refused)?;
     let LaneParts::Items(_) = by.0 else {
         return Ok(stretch_matches(by, step));
     };
     let failed = |e| NoMatch::Unread(said(&e));
     let facts = lane.tracks.stored(lane.track).ok_or(NoMatch::NoFilter)?;
-    let alone = readers.lone_layer(store, facts, lane.track.run.or(lane.instead)).map_err(failed)?;
-    let layers = match &alone {
-        Some(layer) => core::slice::from_ref(layer),
-        None => readers.reads(store, facts).map_err(failed)?,
-    };
-    item_matches(EventLayers::Many(layers), by, step).map_err(|e| failed(e.into()))
+    let alone = lane.track.run.or(lane.instead);
+    let found = readers.with_layers(store, (facts, alone), |layers| item_matches(filtered.items(layers), step));
+    found.map_err(failed)?.map_err(|e| failed(e.into()))
 }
 
 impl ListLayout {

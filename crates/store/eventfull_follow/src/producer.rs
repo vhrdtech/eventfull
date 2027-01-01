@@ -79,6 +79,11 @@ pub trait EventsProducer: Sized {
     /// Items written so far: windows, events.
     fn written(&self) -> u64;
 
+    /// Late items of the input the result leaves out, as far as they are known: those that came past the reorder window
+    /// of an input still written when the producer began, or do not read ([LateInput](crate::LateInput)). A host says it
+    /// where it shows the result; the result's run notes it when it is finished.
+    fn late_left(&self) -> u64;
+
     /// [Self::catch_up] of at most `items_max` of the input's items, so a caller can report progress or stop between
     /// batches; [Progress::lag] says what is left.
     ///

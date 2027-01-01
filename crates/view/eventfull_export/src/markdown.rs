@@ -129,7 +129,8 @@ impl Page<'_> {
         Ok(())
     }
 
-    /// A line per item from `first`, as the track's decoder labels it.
+    /// A line per item from `first`, as the track's decoder labels it. The anchor names items of one run by their numbers,
+    /// a late one as an item of its backfill run, so that run is read alone.
     fn items(&mut self, first: eventfull_core::ItemRef, count: u64) -> Result<(), StoreError> {
         let described = self.store.described(first.run)?;
         let Some(def) = described.track_by_id(first.track) else {

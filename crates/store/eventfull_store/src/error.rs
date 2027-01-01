@@ -293,6 +293,11 @@ pub enum Refused {
     /// its items are puts, in no chunk. A put by key on a track that is not keyed, and an item pushed without a key
     /// on a keyed one.
     WrongKind { number: u32 },
+    /// Track `track` takes no keep rule here, and why.
+    NoKeepRule {
+        track: eventfull_core::TrackId,
+        why: crate::NoKeepRule,
+    },
     /// The run holds no track with this id.
     UnknownTrackId { id: eventfull_core::TrackId },
     /// The producer gave this track hints before: a track's hints are written once.

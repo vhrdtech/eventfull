@@ -12,10 +12,14 @@
 //! then holds the items of about [CELL_PX](super::CELL_PX) points, and the lane reads about the items it shows, not
 //! the 2048 of a leaf block and their chunks. A dense block, of [BINS_FROM_ITEMS_PER_PX] items a point or more, is not
 //! cut below a leaf: the lane reads its bins. A burst stays whole: its halves do not stand apart.
+//!
+//! Items that came late (TL-388) lie in the block of the run's item before them. Where a block holds more of them than a
+//! leaf block does items, or none but its first item is the run's, it is cut on by time instead: at the tick between its
+//! first and its last start that the most powers of two divide, which its items alone decide.
 
 use std::ops::Range;
 
-use eventfull_store::{EventSummary, LEAF_ITEMS, StoreError};
+use eventfull_store::{EventSummary, JoinedReads, LEAF_ITEMS, StoreError};
 
 use super::layer_reads::LayerReads;
 use super::layers::{EventLayers, Part};
@@ -29,8 +33,16 @@ pub(super) struct Cell {
     pub last_start: i64,
 }
 
-/// A block of the item tree still to look at, with the extent of its items where its parent read it: no flags.
-pub(super) type Block = (Range<u64>, Option<EventSummary>);
+/// A block still to look at.
+#[derive(Debug, Clone)]
+pub(super) struct Block {
+    /// The run's ordinals it is a block of in the item tree; None for a part cut by time.
+    own: Option<Range<u64>>,
+    /// The places the layer shows of it.
+    places: Range<u64>,
+    /// The extent of its items where its parent read it: no flags.
+    known: Option<EventSummary>,
+}
 
 /// The summaries of a block's two halves, earlier first; none for a half holding no item.
 type Halves = (Option<EventSummary>, Option<EventSummary>);
@@ -59,38 +71,78 @@ pub(super) fn cells(
     if want.is_empty() {
         return Ok(());
     }
-    // the ordinals of `b` the layer holds, whatever the window
-    let held = |b: &Range<u64>| Some(b.start.max(own.start)..b.end.min(own.end)).filter(|h| !h.is_empty());
-    let meets = |h: &Range<u64>| h.end > want.start && h.start < want.end;
-    let root: Range<u64> = 0..reads.end_ordinal().next_power_of_two().max(LEAF_ITEMS);
-    stack.push((root, None));
-    while let Some((b, known)) = stack.pop() {
-        let Some(h) = held(&b).filter(|h| meets(h)) else { continue };
-        let s = match known {
+    let run = reads.run_reads();
+    let root = 0..run.own().end_ordinal().next_power_of_two().max(LEAF_ITEMS);
+    stack.push(Block { own: Some(root), places: own.clone(), known: None });
+    while let Some(b) = stack.pop() {
+        if b.places.is_empty() || b.places.end <= want.start || b.places.start >= want.end {
+            continue;
+        }
+        let s = match b.known {
             Some(s) => s,
-            None => match reads.extent(h.clone())? {
+            None => match reads.extent(b.places.clone())? {
                 Some(s) => s,
                 None => continue,
             },
         };
-        let size = b.end - b.start;
-        let mid = b.start + size / 2;
-        let halves = match cut(s, size, grid.tpp) {
-            Cut::Keep => None,
-            Cut::Split => Some([(mid..b.end, None), (b.start..mid, None)]),
-            Cut::WhereApart => apart(reads, (held(&(b.start..mid)), held(&(mid..b.end))), grid)?
-                .map(|(earlier, later)| [(mid..b.end, later), (b.start..mid, earlier)]),
+        let kind = cut(s, &b, grid.tpp);
+        let two = if kind == Cut::Keep { None } else { halves(run, &b, s)? };
+        let halves = match (kind, two) {
+            (Cut::WhereApart, Some([earlier, later])) => apart(reads, (&earlier.places, &later.places), grid)?
+                .map(|(e, l)| [Block { known: e, ..earlier }, Block { known: l, ..later }]),
+            (_, two) => two,
         };
         match halves {
-            Some(two) => stack.extend(two),
+            Some([earlier, later]) => stack.extend([later, earlier]),
             None => out.push(Cell {
-                ordinals: part.lane(h.start)..part.lane(h.end),
+                ordinals: part.lane(b.places.start)..part.lane(b.places.end),
                 first_start: s.first_start,
                 last_start: s.last_start,
             }),
         }
     }
     Ok(())
+}
+
+/// The two halves of block `b`, whose items `s` sums: of the item tree while the run's items cut it, else by time. None
+/// where all its items start at one tick.
+fn halves(run: &JoinedReads<'_>, b: &Block, s: EventSummary) -> Result<Option<[Block; 2]>, StoreError> {
+    let (at, own) = match b.own.as_ref().filter(|o| !by_time(o, &b.places)) {
+        Some(o) => {
+            let mid = o.start + (o.end - o.start) / 2;
+            (run.own_place(mid)?, Some((o.start..mid, mid..o.end)))
+        }
+        None if s.last_start <= s.first_start => return Ok(None),
+        // `s` is on the track's clock where the layer has a place: its run's own ticks cut it
+        None => {
+            let ticks = (run.start(b.places.start)?, run.start(b.places.end - 1)?);
+            let (Some(first), Some(last)) = ticks else { return Ok(None) };
+            if last <= first {
+                return Ok(None);
+            }
+            (run.lower_bound(roundest(first, last))?, None)
+        }
+    };
+    let at = at.clamp(b.places.start, b.places.end);
+    let (a, z) = own.unzip();
+    Ok(Some([
+        Block { own: a, places: b.places.start..at, known: None },
+        Block { own: z, places: at..b.places.end, known: None },
+    ]))
+}
+
+/// Whether the block of the run's ordinals `own`, `places` with its late items, is cut by time from here on.
+fn by_time(own: &Range<u64>, places: &Range<u64>) -> bool {
+    let (own, all) = (own.end - own.start, places.end - places.start);
+    all > own && (own <= 1 || (own <= LEAF_ITEMS && all > LEAF_ITEMS))
+}
+
+/// The tick after `first` up to `last` that the most powers of two divide.
+fn roundest(first: i64, last: i64) -> i64 {
+    debug_assert!(first < last, "ticks apart");
+    // the highest bit the two differ in is set in `last` alone: `last` with the bits below it cleared
+    let differ = 63 - (first ^ last).leading_zeros().min(63);
+    if (first ^ last) < 0 { 0 } else { last >> differ << differ }
 }
 
 /// How a block is cut.
@@ -104,9 +156,11 @@ enum Cut {
     WhereApart,
 }
 
-/// How a block of `size` ordinals whose items `s` sums is cut at `tpp` ticks a point.
+/// How block `b` whose items `s` sums is cut at `tpp` ticks a point.
 #[expect(clippy::cast_precision_loss, reason = "spans of ticks and counts against a drawn scale")]
-fn cut(s: EventSummary, size: u64, tpp: f64) -> Cut {
+fn cut(s: EventSummary, b: &Block, tpp: f64) -> Cut {
+    // a block of the item tree counts as large as it is, whatever the layer shows of it
+    let size = (b.places.end - b.places.start).max(b.own.as_ref().map_or(0, |o| o.end - o.start));
     let span = s.last_start.saturating_sub(s.first_start) as f64;
     if size <= 1 || span <= CELL_PX * tpp {
         Cut::Keep
@@ -119,14 +173,10 @@ fn cut(s: EventSummary, size: u64, tpp: f64) -> Cut {
     }
 }
 
-/// The summaries of a block's halves, its layer's ordinals in each, where they stand apart on `grid`: none where they
+/// The summaries of a block's halves, the places its layer shows of each, where they stand apart on `grid`: none where they
 /// do not, or where a half does not read (a damaged chunk keeps the block whole). A half holding no item is none.
-fn apart(
-    reads: LayerReads<'_, '_>,
-    (earlier, later): (Option<Range<u64>>, Option<Range<u64>>),
-    grid: Grid,
-) -> Result<Option<Halves>, StoreError> {
-    let node = |h: Option<Range<u64>>| h.map_or(Ok(None), |h| reads.extent(h));
+fn apart(reads: LayerReads<'_, '_>, (earlier, later): (&Range<u64>, &Range<u64>), grid: Grid) -> Result<Option<Halves>, StoreError> {
+    let node = |h: &Range<u64>| if h.is_empty() { Ok(None) } else { reads.extent(h.clone()) };
     let (e, l) = match (node(earlier), node(later)) {
         (Ok(e), Ok(l)) => (e, l),
         (Err(StoreError::Damaged(_)), _) | (_, Err(StoreError::Damaged(_))) => return Ok(None),
@@ -154,14 +204,39 @@ pub(super) fn start_at(layers: EventLayers<'_, '_>, at: u64) -> Result<Option<i6
         }
         let o = p.run(at.max(p.base));
         // over another PC the first item of a leaf block is the block's first start, no chunk read
-        let first = if p.reads.may_be_away() && o.is_multiple_of(LEAF_ITEMS) {
-            p.reads.extent(o..(o + LEAF_ITEMS).min(p.own.end))?
+        let leaf = if p.reads.may_be_away() {
+            p.reads.run_reads().leaf_at(o)?
         } else {
-            p.reads.node(o..o + 1)?
+            None
+        };
+        let first = match leaf {
+            Some(leaf) => p.reads.extent(o..leaf.end.min(p.own.end))?,
+            None => p.reads.node(o..o + 1)?,
         };
         if let Some(s) = first {
             return Ok(Some(s.first_start));
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_roundest_tick_lies_after_the_first_start() {
+        for (first, last, at) in [
+            (0, 1, 1),
+            (5, 9, 8),
+            (7, 8, 8),
+            (-9, -5, -8),
+            (-3, 4, 0),
+            (-1, 0, 0),
+            (1000, 1023, 1008),
+            (i64::MIN, i64::MAX, 0),
+        ] {
+            assert_eq!(roundest(first, last), at, "{first}..={last}");
+        }
+    }
 }

@@ -5,7 +5,7 @@ use std::path::Path;
 
 use eventfull_samples::store::SampleStore;
 use eventfull_store::files::MovedFiles;
-use eventfull_store::{EventReads, Follow, Store, StoreOptions};
+use eventfull_store::{Follow, JoinedReads, Store, StoreOptions};
 use eventfull_time::Tick;
 use eventfull_view::Orientation;
 use eventfull_view::events::{self, CountScale, EventLane, EventLaneInput, GroupGlyph, Mark, Severity};
@@ -19,7 +19,7 @@ const ERROR_AT: i64 = 30 * 2048 + 1024;
 /// Points of the lane: a block of 2048 items is 10 of them.
 const LEN_PX: f64 = 3000.0;
 
-fn lane(reads: &EventReads<'_>) -> EventLane {
+fn lane(reads: &JoinedReads<'_>) -> EventLane {
     let clock = eventfull_samples::ns_clock().expect("a clock");
     let axis = axis(&clock, 0.0, ITEMS as f64 * 1e-4, LEN_PX);
     let input = EventLaneInput {
@@ -61,12 +61,12 @@ fn an_error_is_over_its_whole_block_until_its_place_is_known() {
     let path = shown.join(near.project_path().file_name().expect("a name"));
     let far = Store::open_read(&path, options, Follow::OnRefresh).expect("the project");
     let run = far.project().state().runs.keys().copied().find_map(|run| {
-        let opened = far.opened_run(run).ok()?;
+        let opened = far.read_run(run).ok()?;
         opened.chain_of(track).event_reads(track).ok().filter(|r| r.end_ordinal() > 0)?;
         Some(opened)
     });
     let run = run.expect("the run of the track");
-    let reads = run.chain_of(track).event_reads(track).expect("reads");
+    let reads = JoinedReads::alone(&run, track).expect("reads");
 
     files.set_far(true);
     let coarse = lane(&reads);

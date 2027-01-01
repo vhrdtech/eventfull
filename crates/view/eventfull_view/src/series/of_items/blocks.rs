@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hash, Hasher as _};
 use std::sync::Arc;
 
-use eventfull_store::{ItemTimes, StoreError};
+use eventfull_store::{ItemTimes, LateSeen, StoreError};
 
 use crate::decode::{LayerDecoders, NumberField};
 use crate::events::{LayerReads, Part};
@@ -105,7 +105,9 @@ struct Single {
 pub struct NumberBlocks {
     summaries: ByKey<Summary>,
     items: ByKey<Items>,
-    /// By layer and ordinal.
+    /// The late items the blocks hold, by layer; empty while none came.
+    late: HashMap<usize, LateSeen>,
+    /// By layer and place.
     singles: ByKey<Single>,
     /// The least and the greatest number read so far.
     known: Option<(f64, f64)>,
@@ -146,7 +148,21 @@ impl NumberBlocks {
         (self.left, self.pending) = (Self::READ_ITEMS_MAX, false);
     }
 
-    /// The number of the item at the run's ordinal `o` of `reads`; None for an ordinal the run lacks, and where this
+    /// The place of the run of layer `index` past the last item that keeps it; the blocks an item that came late moved let
+    /// go first (TL-388).
+    pub(super) fn settled_end(&mut self, index: usize, reads: LayerReads<'_, '_>) -> Result<u64, StoreError> {
+        let run = reads.run_reads();
+        if (run.has_late() || !self.late.is_empty())
+            && let Some(from) = self.late.entry(index).or_default().changed_place(run)?
+        {
+            let first = from / BLOCK_ITEMS;
+            self.items.retain(|(i, k), _| *i != index || *k < first);
+            self.summaries.retain(|(i, k), _| *i != index || *k < first);
+        }
+        run.settled_end()
+    }
+
+    /// The number of the item at the run's place `o` of `reads`; None for a place the run has no item at, and where this
     /// layout may decode no more.
     pub(super) fn item(
         &mut self,
@@ -154,7 +170,7 @@ impl NumberBlocks {
         (index, reads): (usize, LayerReads<'_, '_>),
         o: u64,
     ) -> Result<Option<Item>, StoreError> {
-        if o < reads.open_first()
+        if o < self.settled_end(index, reads)?
             && let Some(items) = self.items.get(&(index, o / BLOCK_ITEMS))
         {
             let at = usize::try_from(o % BLOCK_ITEMS).unwrap_or(usize::MAX);

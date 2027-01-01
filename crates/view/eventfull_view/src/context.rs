@@ -1,10 +1,13 @@
 //! The shared view context (API-1): what linked views, the host and agents read and write together.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use eventfull_core::{ItemRef, RunId, TrackId};
+use eventfull_store::StoreError;
 use eventfull_time::{ClockKey, Tick};
 
+use crate::events::EventLayers;
 use crate::running::{Playhead, RunningPlay};
 use crate::selection::Selection;
 use crate::window::{Window, WindowError};
@@ -44,6 +47,8 @@ pub struct Highlight {
     pub track: TrackId,
     /// The items' ordinals, as an [ItemRef] of the track names them, ascending.
     ordinals: Arc<[u64]>,
+    /// Late items of the track: each backfill run that holds some, and their ordinals there, ascending.
+    late: Arc<[(RunId, Vec<u64>)]>,
 }
 
 impl Highlight {
@@ -51,7 +56,46 @@ impl Highlight {
     pub fn new((run, track): (RunId, TrackId), mut ordinals: Vec<u64>) -> Self {
         ordinals.sort_unstable();
         ordinals.dedup();
-        Self { run, track, ordinals: ordinals.into() }
+        Self { run, track, ordinals: ordinals.into(), late: Arc::default() }
+    }
+
+    /// The items `items` of `track`, each by the run that holds it, in any order: those of `run` and late ones of its
+    /// backfill runs.
+    pub fn of_items((run, track): (RunId, TrackId), items: impl IntoIterator<Item = (RunId, u64)>) -> Self {
+        let mut own = Vec::new();
+        let mut late: BTreeMap<RunId, Vec<u64>> = BTreeMap::new();
+        for (r, ordinal) in items {
+            if r == run {
+                own.push(ordinal);
+            } else {
+                late.entry(r).or_default().push(ordinal);
+            }
+        }
+        for ordinals in late.values_mut() {
+            ordinals.sort_unstable();
+            ordinals.dedup();
+        }
+        Self { late: late.into_iter().collect(), ..Self::new((run, track), own) }
+    }
+
+    /// The late items marked: each backfill run that holds some, and their ordinals there, ascending.
+    pub fn late(&self) -> &[(RunId, Vec<u64>)] {
+        &self.late
+    }
+
+    /// The same items by the numbers a lane of `layers` gives them, those it does not show left out.
+    ///
+    /// # Errors
+    ///
+    /// The store failed a read.
+    pub fn on_lane(&self, layers: EventLayers<'_, '_>) -> Result<Self, StoreError> {
+        let own = self.ordinals.iter().map(|&o| (self.run, o));
+        let late = self.late.iter().flat_map(|(run, ordinals)| ordinals.iter().map(|&o| (*run, o)));
+        let mut ordinals = Vec::with_capacity(self.ordinals.len());
+        for (run, ordinal) in own.chain(late) {
+            ordinals.extend(layers.ordinal_of(run, ordinal)?);
+        }
+        Ok(Self::new((self.run, self.track), ordinals))
     }
 
     /// The items' ordinals, ascending.

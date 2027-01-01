@@ -23,7 +23,7 @@ use crate::common::{self, project_path};
 const BANK: u32 = 1;
 
 /// A bank of `signals` wires.
-fn def(signals: usize) -> TrackDefOwned {
+pub(crate) fn def(signals: usize) -> TrackDefOwned {
     let signal = SignalDefOwned {
         width: UNib32(1),
         levels: SignalLevels::Two,

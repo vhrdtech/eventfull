@@ -55,7 +55,7 @@ fn decoders() -> Decoders {
 }
 
 /// Frame 2's lane at zoom `z` (0 to 4), labelled through `lane`.
-fn layout(z: usize, lane: &LaneDecoder<'_, '_>, reads: &eventfull_store::EventReads<'_>, out: &mut EventLane) {
+fn layout(z: usize, lane: &LaneDecoder<'_, '_>, reads: &eventfull_store::JoinedReads<'_>, out: &mut EventLane) {
     let zoom = *frame2_zooms(2).get(z).expect("zooms 0 to 4");
     let a = axis(frame2().clock(), zoom.start.get(), zoom.span.get(), PANEL_PX);
     let flags = can();
@@ -93,7 +93,7 @@ fn registered_decoder_labels_the_lane() {
     assert!(!items.is_empty(), "frames alone at 1.4 ms are labelled");
     for l in items {
         let m = out.marks.iter().find(|m| m.along0 <= l.reach.1 && l.reach.0 <= m.along1).expect("the label's mark");
-        let named = name(&reads.payload(m.ordinals.start).expect("a read").expect("a payload"));
+        let named = name(&reads.own().payload(m.ordinals.start).expect("a read").expect("a payload"));
         assert!(named.labels.iter().any(|t| t == out.text(l)), "{:?} is one of {:?}", out.text(l), named.labels);
     }
 }
@@ -110,7 +110,7 @@ fn category_comes_from_the_payload() {
         let written = ((flags >> CATEGORY_SHIFT) & mask) as u8;
         assert_eq!(lane.category(ordinal).expect("a read"), Some(written), "item {ordinal}");
     }
-    assert_eq!(lane.category(reads.end_ordinal()).expect("a read"), None, "past the end");
+    assert_eq!(lane.category(reads.end()).expect("a read"), None, "past the end");
 }
 
 #[test]
@@ -141,7 +141,7 @@ fn group_tooltip_lists_the_items_near_one() {
         assert_eq!(tip.more(), end - start - max);
         for (k, item) in tip.items().enumerate() {
             assert_eq!(item.ordinal(), first + k as u64, "near {near} of {start}..{end}");
-            let named = name(&reads.payload(item.ordinal()).expect("a read").expect("a payload"));
+            let named = name(&reads.own().payload(item.ordinal()).expect("a read").expect("a payload"));
             let lines: Vec<_> = item.lines().collect();
             assert_eq!(lines.first().map(|l| l.1), named.labels.first().map(String::as_str), "{lines:?}");
         }
@@ -159,7 +159,7 @@ fn unregistered_type_falls_back_to_hex() {
     let lane = LaneDecoder::new(&track, &reads);
     let mut texts = Texts::default();
     lane.look(0, 0, &mut texts);
-    let payload = reads.payload(0).expect("a read").expect("a payload");
+    let payload = reads.own().payload(0).expect("a read").expect("a payload");
     let want = format!("{} B", payload.len());
     assert_eq!(texts.list(texts.list_since(0)).last(), Some(want.as_str()));
 }

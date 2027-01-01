@@ -43,10 +43,13 @@ use ve_theme::menu::LinkButton;
 
 use crate::card::value::{area_of, edge};
 use crate::card::{self, ItemsCard};
+use crate::models::ModelProvider;
 use crate::theme::{Motion, Theme};
 use crate::widget::heads::{LaneAction, LaneActionChosen};
 use crate::widget::hovered::ItemsSubject;
+use crate::widget::list::OwnClock;
 use crate::widget::pair::PairOver;
+use crate::widget::turns::TurnCard;
 
 /// What is under the pointer this frame.
 pub(crate) enum Under<'a> {
@@ -57,7 +60,8 @@ pub(crate) enum Under<'a> {
     /// The items of an event lane's mark, read, which mark it is and which of its items the card tells.
     Items((ItemsSubject, Range<u64>), ItemsCard<'a>),
     /// What a lane of values holds at the pointer: its track and the card, its ticks on the scene's clock.
-    Lane(LaneTrack, &'a LaneCard),
+    /// How the thing it draws stands there, for the lane of an orientation (TL-390).
+    Lane(LaneTrack, &'a LaneCard, Option<&'a TurnCard>),
     /// What a view lane's hit names (TL-202): the view's id, then the card's title and lines.
     View(&'a str, &'a crate::lane_view::ViewHit),
     /// A stretch of a lane without data (TL-325).
@@ -92,7 +96,7 @@ impl Under<'_> {
         match self {
             Self::Nothing | Self::Pending => None,
             Self::Items((mark, _), _) => Some(Subject::Items(*mark)),
-            Self::Lane(track, _) => Some(Subject::Lane(*track)),
+            Self::Lane(track, ..) => Some(Subject::Lane(*track)),
             Self::View(id, hit) => Some(Subject::View((*id).to_owned(), hit.title.clone())),
             Self::NoData(hit) => Some(Subject::NoData(hit.track, hit.card.title, hit.stretch)),
             Self::Pair(p) => Some(Subject::Pair(p.lane, p.item)),
@@ -115,6 +119,8 @@ pub(crate) struct Scene<'a> {
     pub theme: &'a Theme,
     /// The clock the times are on.
     pub clock: &'a Clock,
+    /// The lane groups on clocks of their own, as laid out.
+    pub own: &'a [OwnClock],
     /// What a point covers, the times' precision.
     pub point: Option<FloatSecs>,
     pub stand: Stand,
@@ -194,6 +200,8 @@ enum Subject {
 struct Items {
     /// The items it tells: all of the mark's, or those of a wide group at the pointer.
     lit: Range<u64>,
+    /// The clock their ticks count where it is not the view's: their lane group's own.
+    clock: Option<Box<Clock>>,
     cursor: Option<Tick>,
     count: u64,
     group: Option<GroupCard>,
@@ -211,7 +219,7 @@ enum Content {
     #[default]
     Empty,
     Items(Box<Items>),
-    Lane(Box<LaneCard>),
+    Lane(Box<LaneCard>, Option<TurnCard>),
     View {
         title: String,
         lines: Vec<String>,
@@ -275,10 +283,10 @@ impl HoverPopup {
     }
 
     /// Shows the card, egui's area `card`, over `area`, the timeline's response, for what is `under` the pointer in `lane`.
-    /// The host's entry clicked on it.
+    /// A turned model on it is drawn by `models`. The host's entry clicked on it.
     pub(crate) fn frame(
         &mut self,
-        (area, card): (&egui::Response, Id),
+        (area, card, models): (&egui::Response, Id, Option<&mut dyn ModelProvider>),
         scene: Scene<'_>,
         (lane, under): (Option<(Rect, Orientation)>, Under<'_>),
     ) -> Option<LaneActionChosen> {
@@ -288,7 +296,7 @@ impl HoverPopup {
         let moved = self.stand.replace(scene.stand).is_some_and(|s| s != scene.stand);
         if !input.wheeled && !input.dragged && !scene.gliding && input.pointer.is_some_and(|p| self.takes(p)) {
             self.over = input.now;
-            let chosen = self.show((ctx, card), scene);
+            let chosen = self.show((ctx, card, models), scene);
             if chosen.is_some() {
                 self.close();
                 self.away = input.now;
@@ -326,10 +334,14 @@ impl HoverPopup {
         let read = under.subject().is_some();
         if let Some(wait) = self.held(&under, (&input, pointer), scene) {
             self.over = input.now;
+            // texts change rarely, to be read; a model turns with every frame
+            if under.subject() == self.subject {
+                self.take_turn(&under);
+            }
             if wait.get() > 0.0 {
                 repaint_after(ctx, wait);
             }
-        } else if self.take(&under, pointer) {
+        } else if self.take(&under, pointer, scene.clock) {
             // what is not read yet leaves the card as and where it is
             if read {
                 self.taken = Some((input.now, pointer, scene.stand));
@@ -344,7 +356,31 @@ impl HoverPopup {
             }
             repaint_after(ctx, left);
         }
-        self.show((ctx, card), scene)
+        self.show((ctx, card, models), scene)
+    }
+
+    /// Shows the card for what is `under` the point `at` in `lane`, wherever the pointer is.
+    pub(crate) fn stand_at(
+        &mut self,
+        on: (&egui::Context, Id, Option<&mut dyn ModelProvider>),
+        scene: Scene<'_>,
+        (lane, at): ((Rect, Orientation), Pos2),
+        under: &Under<'_>,
+    ) {
+        self.open = true;
+        if let Some(subject) = under.subject() {
+            self.take_subject(subject);
+        }
+        (self.lane, self.at) = (Some(lane), at);
+        self.take_content(under, scene.clock);
+        self.show(on, scene);
+    }
+
+    /// Takes the card down.
+    pub(crate) fn put_away(&mut self) {
+        if self.open {
+            self.close();
+        }
     }
 
     /// The host's entries on the card.
@@ -400,18 +436,30 @@ impl HoverPopup {
             let left = still(&scene.theme.motion) - self.rested(input);
             let on_lane = self.lane.is_some_and(|(r, _)| r.contains(pointer));
             let slides = scene.moving && on_lane && subject != self.subject && matches!(self.subject, Some(Subject::Items(_)));
-            return (slides && left.get() > 0.0 && self.item_in(scene.stand.visible?)).then_some(left);
+            return (slides && left.get() > 0.0 && self.item_in(scene)).then_some(left);
         }
         if subject.is_some() && subject == self.subject {
             let left = secs(scene.theme.motion.card_update) - (input.now - at);
             return (left.get() > 0.0).then_some(left);
         }
         // the lanes scrolled on under the pointer: the card keeps its item while that is in the window
-        (stand != scene.stand && self.item_in(scene.stand.visible?)).then_some(FloatSecs::of(0.0))
+        (stand != scene.stand && self.item_in(scene)).then_some(FloatSecs::of(0.0))
     }
 
-    /// Whether the item or the group the card is about is in `visible`.
-    fn item_in(&self, visible: TickSpan) -> bool {
+    /// Whether the item or the group the card is about is in the window of `scene`.
+    fn item_in(&self, scene: Scene<'_>) -> bool {
+        let own = match &self.content {
+            Content::Items(it) => it.clock.as_deref(),
+            _ => None,
+        };
+        let visible = match own {
+            Some(on) => {
+                let own = scene.own.iter().find(|o| o.clock.key() == on.key());
+                own.and_then(|o| o.window.visible(&o.clock).ok())
+            }
+            None => scene.stand.visible,
+        };
+        let Some(visible) = visible else { return false };
         if let Content::Pair(p) = &self.content
             && let PairTime::Item(t) = p.time
         {
@@ -430,7 +478,7 @@ impl HoverPopup {
 
     /// Takes what is `under` the `pointer` as the content; false where there is nothing. What is not read yet leaves the
     /// content as it is.
-    fn take(&mut self, under: &Under<'_>, pointer: Pos2) -> bool {
+    fn take(&mut self, under: &Under<'_>, pointer: Pos2, view: &Clock) -> bool {
         let subject = under.subject();
         let follows = match under {
             Under::Lane(..) | Under::Pair(PairOver { item: None, .. }) => true,
@@ -442,19 +490,20 @@ impl HoverPopup {
         {
             self.at = pointer;
         }
-        self.take_content(under);
+        self.take_content(under, view);
         !matches!(under, Under::Nothing)
     }
 
-    /// Takes what `under` shows as the content, copying only what changed.
-    fn take_content(&mut self, under: &Under<'_>) {
+    /// Takes what `under` shows as the content, copying only what changed; `view` is the view's clock.
+    fn take_content(&mut self, under: &Under<'_>, view: &Clock) {
         match under {
             Under::Nothing | Under::Pending => {}
-            Under::Items((_, lit), card) => self.take_items(lit, card),
-            Under::Lane(_, card) => {
-                if !matches!(&self.content, Content::Lane(kept) if **kept == **card) {
-                    self.content = Content::Lane(Box::new((*card).clone()));
+            Under::Items((_, lit), card) => self.take_items(lit, card, view),
+            Under::Lane(_, card, turn) => {
+                if !matches!(&self.content, Content::Lane(kept, _) if **kept == **card) {
+                    self.content = Content::Lane(Box::new((*card).clone()), turn.cloned());
                 }
+                self.take_turn(under);
             }
             Under::View(_, hit) => {
                 if !matches!(&self.content, Content::View { title, lines } if *title == hit.title && *lines == hit.lines) {
@@ -474,6 +523,15 @@ impl HoverPopup {
         }
     }
 
+    /// Takes the turn of the lane `under` the pointer alone: the card's texts stay.
+    fn take_turn(&mut self, under: &Under<'_>) {
+        if let (Content::Lane(_, kept), Under::Lane(_, _, turn)) = (&mut self.content, under)
+            && kept.as_ref() != *turn
+        {
+            *kept = turn.cloned();
+        }
+    }
+
     /// Forgets the card's size when `subject` is not what it was about; whether it is not.
     fn take_subject(&mut self, subject: Subject) -> bool {
         let new = self.subject.as_ref() != Some(&subject);
@@ -486,11 +544,12 @@ impl HoverPopup {
         new
     }
 
-    /// Takes `card` as the content, copying only what changed.
-    fn take_items(&mut self, lit: &Range<u64>, card: &ItemsCard<'_>) {
+    /// Takes `card` as the content, copying only what changed; `view` is the view's clock.
+    fn take_items(&mut self, lit: &Range<u64>, card: &ItemsCard<'_>, view: &Clock) {
         if !matches!(self.content, Content::Items(_)) {
             self.content = Content::Items(Box::new(Items {
                 lit: 0..0,
+                clock: None,
                 cursor: None,
                 count: 0,
                 group: None,
@@ -504,6 +563,10 @@ impl HoverPopup {
         }
         let Content::Items(it) = &mut self.content else { return };
         it.lit.clone_from(lit);
+        let own = Some(card.clock).filter(|c| c.key() != view.key());
+        if it.clock.as_deref() != own {
+            it.clock = own.cloned().map(Box::new);
+        }
         (it.cursor, it.count, it.near) = (card.cursor, card.count, card.near);
         if it.group.as_ref() != card.group {
             it.group = card.group.cloned();
@@ -529,7 +592,11 @@ impl HoverPopup {
     }
 
     /// Draws the card where [place] puts it; the host's entry clicked on it.
-    fn show(&mut self, (ctx, card): (&egui::Context, Id), Scene { theme, clock, point, .. }: Scene<'_>) -> Option<LaneActionChosen> {
+    fn show(
+        &mut self,
+        (ctx, card, models): (&egui::Context, Id, Option<&mut dyn ModelProvider>),
+        Scene { theme, clock, point, .. }: Scene<'_>,
+    ) -> Option<LaneActionChosen> {
         let (lane, orientation) = self.lane?;
         let screen = ctx.content_rect();
         let placed = place(&CardAsk {
@@ -557,7 +624,7 @@ impl HoverPopup {
                     .show(ui, |ui| {
                         ui.set_min_size(size);
                         crate::theme::compact(ui);
-                        let chosen = draw(ui, (theme, clock, point), content);
+                        let chosen = draw(ui, (theme, clock, point), content, models);
                         (ui.min_rect().size(), chosen)
                     })
                     .inner
@@ -590,13 +657,18 @@ pub(super) fn repaint_after(ctx: &egui::Context, wait: FloatSecs) {
     ctx.request_repaint_after_secs(wait.get() as f32);
 }
 
-/// Draws `content` in the card; the host's entry clicked there.
-fn draw(ui: &mut egui::Ui, (theme, clock, point): (&Theme, &Clock, Option<FloatSecs>), content: &Content) -> Option<LaneActionChosen> {
+/// Draws `content` in the card, a turned model by `models`; the host's entry clicked there.
+fn draw(
+    ui: &mut egui::Ui,
+    (theme, clock, point): (&Theme, &Clock, Option<FloatSecs>),
+    content: &Content,
+    models: Option<&mut dyn ModelProvider>,
+) -> Option<LaneActionChosen> {
     match content {
         Content::Empty => {}
         Content::Items(it) => {
             let card = ItemsCard {
-                clock,
+                clock: it.clock.as_deref().unwrap_or(clock),
                 cursor: it.cursor,
                 point,
                 count: it.count,
@@ -610,7 +682,10 @@ fn draw(ui: &mut egui::Ui, (theme, clock, point): (&Theme, &Clock, Option<FloatS
             };
             card::items(ui, theme, &card);
         }
-        Content::Lane(card) => card::lane::lane(ui, theme, card, CardClock { clock, point }),
+        Content::Lane(card, turn) => {
+            let clock = turn.as_ref().and_then(|t| t.clock.as_deref()).unwrap_or(clock);
+            card::lane::lane_turned(ui, theme, (card, turn.as_ref()), CardClock { clock, point }, models);
+        }
         Content::View { title, lines } => {
             let mut c = card::Card::new(ui, theme);
             c.title(title, eventfull_view::card::Mark::None, "");

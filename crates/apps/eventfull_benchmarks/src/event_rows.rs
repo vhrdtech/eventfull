@@ -16,7 +16,7 @@ use eventfull_sample_decoders::piece_label;
 use eventfull_samples::EventsRun;
 use eventfull_samples::can::{item, stream, write_labels_of};
 use eventfull_samples::pieces;
-use eventfull_store::{EventReads, StoreError};
+use eventfull_store::{JoinedReads, StoreError};
 use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_view::events::{
     CountScale, EventLane, EventLaneInput, EventLayers, FlagTable, GroupGlyph, KeyOf, Keyed, LaneRows, ROW_PX, ROWS_WALK_DEFAULT, RowIndex,
@@ -117,7 +117,7 @@ fn pieces_track() -> Res<()> {
 }
 
 /// The windows of [ITEMS_PER_PX] the track of `reads` holds, each at a random start of a fixed seed.
-fn windows(run: &EventsRun, reads: &EventReads<'_>) -> Res<Vec<(f64, f64, TimeAxis)>> {
+fn windows(run: &EventsRun, reads: &JoinedReads<'_>) -> Res<Vec<(f64, f64, TimeAxis)>> {
     let clock = run.clock();
     let last = reads.len().checked_sub(1).ok_or("an empty track")?;
     let end_s = reads.get(last)?.ok_or("the last item")?.start as f64 / 1e9;
@@ -140,7 +140,7 @@ fn windows(run: &EventsRun, reads: &EventReads<'_>) -> Res<Vec<(f64, f64, TimeAx
 
 /// The median of warm layouts of the lane of `reads` over `axis` on `clock` in `rows`, and the lane.
 fn timed(
-    reads: &EventReads<'_>,
+    reads: &JoinedReads<'_>,
     (axis, clock): (&TimeAxis, &eventfull_time::Clock),
     look: &dyn Fn(u64, u32, &mut Texts),
     rows: Option<LaneRows<'_>>,
@@ -199,7 +199,7 @@ impl std::fmt::Display for Walk {
 }
 
 /// Walks the track of `reads` into rows, by `key` where given, else packed.
-fn walk_all(reads: &EventReads<'_>, key: Option<KeyOf<'_>>) -> Res<Walk> {
+fn walk_all(reads: &JoinedReads<'_>, key: Option<KeyOf<'_>>) -> Res<Walk> {
     let mut index = RowIndex::default();
     index.want();
     let (mut calls, mut total, mut slowest) = (0, Duration::ZERO, Duration::ZERO);

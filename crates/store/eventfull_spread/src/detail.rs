@@ -1,5 +1,7 @@
 //! What is counted beside the spreads, by the kind of track: [Detail].
 
+use eventfull_store::{JoinedReads, StoreError};
+
 use crate::columns::{Columns, Fold as _, Mean, Starts, Stat};
 use crate::spread::Spread;
 
@@ -55,16 +57,27 @@ impl Items {
         self.broken = true;
     }
 
-    /// Take in an item from tick `start` to `end`; the column of each of its fields.
+    /// Count `items` late items that do not read: the order of the others is known.
+    pub(crate) fn lose(&mut self, items: u64) {
+        self.unread += items;
+    }
+
+    /// Take in an item from tick `start` to `end` that comes after those before it; the column of each of its fields.
     #[expect(clippy::cast_precision_loss, reason = "a length past 2^53 ticks, rounded")]
     pub(crate) fn add(&mut self, start: i64, end: i64) -> &mut [Stat] {
-        self.lengths.add((i128::from(end) - i128::from(start)) as f64);
         if let Some(last) = self.end
             && !self.broken
         {
             self.quiet.add((i128::from(start) - i128::from(last)).max(0) as f64);
         }
         self.broken = false;
+        self.add_late(start, end)
+    }
+
+    /// Take in a late item, which lies anywhere among the others: the quiet around it is not known here.
+    #[expect(clippy::cast_precision_loss, reason = "a length past 2^53 ticks, rounded")]
+    pub(crate) fn add_late(&mut self, start: i64, end: i64) -> &mut [Stat] {
+        self.lengths.add((i128::from(end) - i128::from(start)) as f64);
         self.end = Some(self.end.map_or(end, |last| last.max(end)));
         if let Some(column) = self.starts.at(start).first_mut() {
             column.add(end);
@@ -78,7 +91,8 @@ impl Items {
     }
 
     /// How long it is quiet before each item but the first, in ticks: from the latest end before it to its start, 0
-    /// where they overlap. An item after some that were not read has none.
+    /// where they overlap. An item after some that were not read has none. The late items of a run still written are left
+    /// out of it until the run is closed.
     pub fn quiet(&self) -> &Spread {
         &self.quiet
     }
@@ -101,6 +115,65 @@ impl Items {
     /// Items that did not read, so nothing here counts them.
     pub fn unread(&self) -> u64 {
         self.unread
+    }
+}
+
+/// The quiet between items counted anew over all of them in order: once late items came between those counted.
+#[derive(Debug, Default)]
+pub(crate) struct Quiet {
+    /// The next place to look at
+    at: u64,
+    spread: Spread,
+    /// The latest end so far; None before the first item and after some that do not read
+    end: Option<i64>,
+}
+
+impl Quiet {
+    /// Look at the next `places` places of `reads`; the whole once done.
+    pub(crate) fn read_piece(&mut self, reads: &JoinedReads<'_>, places: u64) -> Result<Option<Spread>, StoreError> {
+        let to = reads.end().min(self.at.saturating_add(places));
+        while self.at < to {
+            let read = reads.iter_times(self.at..to).and_then(|times| {
+                for t in times {
+                    let t = t?;
+                    self.at = t.ordinal;
+                    self.add(t.start, t.end);
+                    self.at += 1;
+                }
+                self.at = to;
+                Ok(())
+            });
+            match read {
+                Ok(()) => {}
+                Err(StoreError::Damaged(_)) => self.pass_damaged(reads, to)?,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok((self.at >= reads.end()).then(|| core::mem::take(&mut self.spread)))
+    }
+
+    /// Look at the places up to `to` one by one, until one past the damage reads.
+    fn pass_damaged(&mut self, reads: &JoinedReads<'_>, to: u64) -> Result<(), StoreError> {
+        let mut is_past = false;
+        while self.at < to {
+            match reads.times(self.at) {
+                Ok(Some(_)) if is_past => return Ok(()),
+                Ok(Some(t)) => self.add(t.start, t.end),
+                Ok(None) => {}
+                Err(StoreError::Damaged(_)) => (self.end, is_past) = (None, true),
+                Err(e) => return Err(e),
+            }
+            self.at += 1;
+        }
+        Ok(())
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "a length past 2^53 ticks, rounded")]
+    fn add(&mut self, start: i64, end: i64) {
+        if let Some(last) = self.end {
+            self.spread.add((i128::from(start) - i128::from(last)).max(0) as f64);
+        }
+        self.end = Some(self.end.map_or(end, |last| last.max(end)));
     }
 }
 

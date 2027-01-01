@@ -189,6 +189,13 @@ impl BankReader {
         &self.chunks
     }
 
+    /// Leave out the chunks that begin in one of `holes`, which a keep rule let go of ([Store::dropped_by_rules](crate::Store::dropped_by_rules)):
+    /// their bytes may still be there.
+    pub fn leave_out(&mut self, holes: &[crate::KeepHole]) {
+        let is_gone = |c: &ChunkRef| holes.iter().any(|h| h.span.contains(eventfull_time::Tick(c.first_tick)));
+        self.chunks.retain(|c| !is_gone(c));
+    }
+
     /// The changes of its writer in this process that no chunk of [Self::chunks] holds; None for a bank not written here.
     pub fn open(&self) -> Option<&OpenBank> {
         self.open.as_deref()

@@ -8,11 +8,9 @@ mod edges;
 mod exchange;
 mod steps;
 
-use std::path::PathBuf;
-
 use eventfull_core::{EventsDef, ProducerOwned, RunId, RunRecordOwned, TrackId};
 use eventfull_datagen::named::{self, HeldOwned, NamedValueOwned, SheetOwned};
-use eventfull_store::{CloseAs, EventsWriter, ReadMode, RunOptions, RunReader, Store, StoreOptions};
+use eventfull_store::{CloseAs, EventsWriter, JoinedRun, RunOptions, Store, StoreOptions};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::*;
@@ -75,9 +73,14 @@ fn track_def(key: u64, ends: Ends) -> TrackDefOwned {
     }
 }
 
-/// Writes `items` to `events`.
+/// Writes `items` to `events`, one that starts before the item before it as a late one: past a sealed chunk.
 fn push(events: &mut EventsWriter, items: &[Item]) {
+    let mut last = i64::MIN;
     for (row, ([start, end], values)) in items.iter().enumerate() {
+        if *start < last {
+            events.seal().expect("sealed");
+        }
+        last = *start;
         let named = |(name, value): &(&str, HeldOwned)| NamedValueOwned { name: (*name).into(), value: value.clone() };
         let sheet = SheetOwned {
             row: u16::try_from(row).expect("few items"),
@@ -91,7 +94,7 @@ fn push(events: &mut EventsWriter, items: &[Item]) {
 /// A project of one closed run, a track for each list of items.
 struct Made {
     _root: tempfile::TempDir,
-    path: PathBuf,
+    store: Store,
     run: RunId,
     tracks: Vec<TrackId>,
 }
@@ -114,12 +117,11 @@ impl Made {
         }
         let id = run.id();
         run.close(CloseAs::Closed).expect("closed");
-        store.close().expect("store closed");
-        Self { _root: root, path, run: id, tracks: ids }
+        Self { _root: root, store, run: id, tracks: ids }
     }
 
-    fn reader(&self) -> RunReader {
-        RunReader::open(&self.path, self.run, ReadMode::Prefix).expect("read")
+    fn joined(&self) -> JoinedRun {
+        self.store.read_joined(self.run).expect("read")
     }
 }
 

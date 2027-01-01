@@ -40,6 +40,7 @@ mod held_open;
 pub mod input;
 pub mod item_name;
 mod join;
+mod keep_hole;
 mod kept_timeline;
 mod kinds;
 pub mod layout;
@@ -57,6 +58,7 @@ pub mod origin;
 pub(crate) mod parts;
 pub mod paths;
 mod piece_place;
+mod pieces_writer;
 mod placed;
 pub mod project;
 pub mod read;
@@ -121,6 +123,7 @@ pub use input::{
     InputOptions, InputReader, InputRefused, InputSource, LineageOptions, ReaderLineage, ReadsAfter, RunLineage, lineage_now, run_lineage,
 };
 pub use item_name::{ItemName, ProvisionalItem, Resolved};
+pub use keep_hole::{KeepHole, KeepHoleWhy};
 pub use lineage::{JoinBatch, JoinCursor, RunProgress, Stale, StaleInput};
 pub use live::{
     CHUNK_TIMES_BYTES_DEFAULT, ChunkCache, ChunkList, ChunkLoc, Count, Dropped, FolderPieces, ItemCounts, LiveRun, LiveTrack, MemoryHome,
@@ -141,6 +144,7 @@ pub use paths::{
 pub use placed::LayerPlace;
 pub use project::blob_parts::{BLOB_PART_BYTES, BlobReader, BlobWriter};
 pub use project::hook::{CallHook, HookVerdict};
+pub use project::keep_apply::{HeldPastRule, KeepRuleSet, KeptBy, NoKeepRule};
 pub use project::memory::DroppedOf;
 pub use project::runs_to_remove::RunNeeded;
 pub use project::{
@@ -169,6 +173,10 @@ pub use read::{
 };
 pub use read::{GROUP_SUMS_BYTES_MAX, GroupSumsStats, INDEX_PAGES_BYTES_DEFAULT, KeyAt, KeyValue, KeysAt, NumberBufs, zero_of};
 pub use read::{GridBlocks, GridCells, GridIndex, GridNode, GridShape, GridStretch, GridValues, GridVisit};
+pub use read::{
+    JoinedItems, JoinedReads, JoinedRun, JoinedSegments, JoinedTimes, LATE_INDEX_BYTES_DEFAULT, LATE_ITEMS_FRAME_MAX, LATE_ITEMS_MAX, Late,
+    LateRead, LateSeen,
+};
 pub use read_times::{Counting, OtherClock, ReadTimes, count_read_times, counts_read_times};
 pub use readers::{Behind, Pressure, ReaderStats, TrackLag};
 pub use references::{Finder, Found, Held, Looked, MissingReferences, ReferenceError, ReferenceInfo, SourceStore};

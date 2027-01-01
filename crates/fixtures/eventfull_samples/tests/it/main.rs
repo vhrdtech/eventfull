@@ -14,7 +14,7 @@ fn frame2_run_reads_back() {
     assert_eq!(segs.len(), 83_671);
     assert_eq!(segs.iter().filter(|s| s.flags().is_some_and(|f| f & FLAG_ERROR != 0)).count(), 4);
     let first = segs.first().expect("a frame").ordinals().start;
-    let p = reads.payload(first).expect("read").expect("a payload");
+    let p = reads.own().payload(first).expect("read").expect("a payload");
     assert!(name(&p).labels.first().expect("a label").starts_with("0x"));
 }
 
