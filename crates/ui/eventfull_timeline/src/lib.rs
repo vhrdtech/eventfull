@@ -34,6 +34,7 @@ pub mod pictures;
 pub mod ruler;
 mod scale_texts;
 pub mod series;
+pub mod signals;
 pub mod small;
 pub mod surface;
 mod tape;

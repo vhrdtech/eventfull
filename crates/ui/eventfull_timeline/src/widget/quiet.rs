@@ -7,7 +7,7 @@
 //! quiet too. The last stretch of a run being written reaches on past its end unless its put has a range: the live edge
 //! never folds, and a producer's run shown over its input's span keeps the folds after it. A track no put shows is its
 //! run alone, whose start is not looked up: it holds every tick, so nothing folds. A track on a clock with no map to the
-//! view's draws on its own axis and is left out.
+//! view's draws on its own axis and is left out. Banks of digital signals count as tracks do ([super::bank_reach]).
 
 use std::sync::Arc;
 
@@ -15,6 +15,7 @@ use eventfull_store::{LaneTrack, LayerPlace, TrackFacts, Tracks};
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::{LaneEdges, LayoutOwned, Spans};
 
+use super::bank_reach::{BankData, BankReach};
 use crate::lane::reads::{Reach, Runs};
 use crate::lane::routes::Routes;
 
@@ -30,6 +31,8 @@ pub(crate) struct Quiet {
     data: Option<Data>,
     /// Where each lane has data, found with the quiet stretches (TL-359).
     lanes: Vec<(LaneTrack, Spans)>,
+    /// The banks of digital signals as they were then, and where each has data
+    banks: (Vec<BankData>, Vec<Spans>),
     merged: Merged,
 }
 
@@ -68,6 +71,7 @@ struct Found {
     quiet: Spans,
     data: Option<Data>,
     lanes: Vec<(LaneTrack, Spans)>,
+    banks: Vec<Spans>,
 }
 
 impl Quiet {
@@ -76,10 +80,12 @@ impl Quiet {
         self.due = true;
     }
 
-    /// The quiet stretches of `tracks` on the view's clock `to`, found again when the runs or the clock changed.
-    pub(crate) fn spans(&mut self, (runs, tracks): (&Runs, &Tracks), routes: &mut Routes, to: ClockKey) -> &Arc<Spans> {
-        if self.due || self.on != Some(to) {
-            let found = find((runs, tracks), routes, to);
+    /// The quiet stretches of `tracks` and `banks` on the view's clock `to`, found again when the runs, the banks or the
+    /// clock changed.
+    pub(crate) fn spans(&mut self, (runs, tracks, banks): (&Runs, &Tracks, &[BankData]), routes: &mut Routes, to: ClockKey) -> &Arc<Spans> {
+        if self.due || self.on != Some(to) || self.banks.0 != banks {
+            let found = find((runs, tracks, banks), routes, to);
+            self.banks = (banks.to_vec(), found.banks);
             self.data = found.data;
             self.lanes = found.lanes;
             self.merged.due = true;
@@ -108,12 +114,15 @@ impl Quiet {
         };
         let merged = &mut self.merged;
         // the run grows each frame while it is written: it counts only where it stands for the lanes
-        let known = !picked.is_empty() || self.lanes.iter().any(|(lane, s)| of.contains(lane) && !s.is_empty());
+        let banks = if picked.is_empty() { self.banks.1.as_slice() } else { &[] };
+        let known = !picked.is_empty()
+            || banks.iter().any(|s| !s.is_empty())
+            || self.lanes.iter().any(|(lane, s)| of.contains(lane) && !s.is_empty());
         let run = run.filter(|_| !known);
         if merged.due || merged.of != of || merged.run != run {
             let run_span = Spans::new(run);
             let on = self.lanes.iter().filter(|(lane, _)| of.contains(lane)).map(|(_, s)| s);
-            let on = on.chain(std::iter::once(&run_span));
+            let on = on.chain(banks).chain(std::iter::once(&run_span));
             let spans: Spans = on.clone().flat_map(|s| s.as_slice().iter().copied()).collect();
             let edges = LaneEdges::new(on, &spans);
             if edges != *merged.edges {
@@ -138,8 +147,9 @@ impl Quiet {
 
 /// Where no track of `tracks` has data on clock `to`, between the first data and the last, and the span between the
 /// two; where each track has data. While a track's extent is not known, only the last.
-fn find((runs, tracks): (&Runs, &Tracks), routes: &mut Routes, to: ClockKey) -> Found {
+fn find((runs, tracks, banks): (&Runs, &Tracks, &[BankData]), routes: &mut Routes, to: ClockKey) -> Found {
     let (mut lanes, mut data, mut reach) = (Vec::new(), None, Vec::new());
+    let mut in_banks = Vec::new();
     // whether every track's extent is known: only then what no track covers is quiet
     let mut known = true;
     // rows of a table are no time: they neither fill a quiet stretch nor leave one unknown (DATA-2)
@@ -153,23 +163,43 @@ fn find((runs, tracks): (&Runs, &Tracks), routes: &mut Routes, to: ClockKey) -> 
         };
         let place = map.map(|m| LayerPlace::new(Arc::clone(m)));
         recorded((runs, f), &mut reach);
-        let mut stretches = Vec::with_capacity(reach.len());
-        for (span, open) in reach.iter().filter_map(|r| on_view(r, place.as_ref())) {
-            // one with no end says where its data starts only
-            let found = Data {
-                span: if open { TickSpan::instant(span.start()) } else { span },
-                open,
-            };
-            data = Some(data.map_or(found, |d: Data| d.and(found)));
-            stretches.push(span);
-        }
-        lanes.push((f.lane(), Spans::new(stretches)));
+        lanes.push((f.lane(), stretches_on(&reach, place.as_ref(), &mut data)));
+    }
+    for bank in banks {
+        let reach = match bank.reach {
+            BankReach::At(reach) => reach,
+            BankReach::Nothing => continue,
+            BankReach::NotKnown => {
+                known = false;
+                continue;
+            }
+        };
+        let Ok(map) = routes.get(tracks.clock_graph(), bank.run, bank.clock, to) else {
+            continue;
+        };
+        let place = map.map(|m| LayerPlace::new(Arc::clone(m)));
+        in_banks.push(stretches_on(&[reach], place.as_ref(), &mut data));
     }
     if !known {
-        return Found { lanes, ..Found::default() };
+        return Found { lanes, banks: in_banks, ..Found::default() };
     }
-    let every = lanes.iter().flat_map(|(_, s)| s.as_slice().iter().copied());
-    Found { quiet: Spans::new(every).between(), data, lanes }
+    let every = lanes.iter().map(|(_, s)| s).chain(&in_banks).flat_map(|s| s.as_slice().iter().copied());
+    Found { quiet: Spans::new(every).between(), data, lanes, banks: in_banks }
+}
+
+/// The stretches `reach` of a track on the view's clock, through `place` where it counts another; `data` covers them then.
+fn stretches_on(reach: &[Reach], place: Option<&LayerPlace>, data: &mut Option<Data>) -> Spans {
+    let mut stretches = Vec::with_capacity(reach.len());
+    for (span, open) in reach.iter().filter_map(|r| on_view(r, place)) {
+        // one with no end says where its data starts only
+        let found = Data {
+            span: if open { TickSpan::instant(span.start()) } else { span },
+            open,
+        };
+        *data = Some(data.map_or(found, |d: Data| d.and(found)));
+        stretches.push(span);
+    }
+    Spans::new(stretches)
 }
 
 /// Fills `out` with how far the stretches of `facts`' track reach ([Runs::reach]); none where no layer owns a tick yet.

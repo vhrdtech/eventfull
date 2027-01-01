@@ -235,8 +235,8 @@ impl Tile {
         room.bounds.clear();
         let first = place.from().saturating_sub(step);
         room.bounds.push(Tick(first));
-        for i in 0..=TILE_COLUMNS + 1 {
-            room.bounds.push(Tick(place.from().saturating_add(step.saturating_mul(i as i64))));
+        for i in (0..).take(TILE_COLUMNS + 2) {
+            room.bounds.push(Tick(place.from().saturating_add(step.saturating_mul(i))));
         }
         of.signal.columns(&room.bounds, &mut room.columns)?;
         let width = of.signal.info().width.get();

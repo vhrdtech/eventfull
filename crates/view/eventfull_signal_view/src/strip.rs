@@ -62,7 +62,7 @@ struct Cells {
 
 impl Cells {
     fn range(&self) -> Range<i64> {
-        let end = self.first.saturating_add(self.cells.len() as i64);
+        let end = self.first.saturating_add(i64::try_from(self.cells.len()).unwrap_or(i64::MAX));
         self.first << self.shift..end.saturating_mul(1 << self.shift)
     }
 }
@@ -98,6 +98,11 @@ impl ScopeStrip {
     /// Whether the picture has every signal as it was told: another layout would read nothing.
     pub fn is_whole(&self, signals: usize) -> bool {
         self.making.is_none() && self.shown.signals >= signals && !self.is_away
+    }
+
+    /// Whether a signal is still on its way from another place: laid out again later it may be there.
+    pub fn is_away(&self) -> bool {
+        self.is_away
     }
 
     /// How many signals do not read.
@@ -137,7 +142,7 @@ impl ScopeStrip {
         let step = 1_i64 << into.shift;
         self.bounds.clear();
         self.bounds
-            .extend((0..=into.cells.len()).map(|i| Tick(into.first.saturating_add(i as i64).saturating_mul(step))));
+            .extend((0..).take(into.cells.len() + 1).map(|i| Tick(into.first.saturating_add(i).saturating_mul(step))));
         for _ in 0..view.reads_max {
             if into.signals >= view.signals {
                 break;
@@ -167,16 +172,16 @@ impl ScopeStrip {
         let from = usize::try_from((ticks.start >> shift) - first).unwrap_or(0);
         let to = usize::try_from(((ticks.end - 1) >> shift) - first + 1).unwrap_or(0).min(cells.len());
         let begun = self.runs.len();
-        let along = |cell: usize| {
-            let tick = Tick((first + cell as i64) << shift);
+        let along = |cell: i64| {
+            let tick = Tick(cell << shift);
             let offset = view.axis.offset_of(view.clock, tick)?;
             Some(piece.along(offset).clamp(piece.along0, piece.along1))
         };
-        for i in from..to {
-            let Some(cell) = cells.get(i).filter(|c| c.is_known || c.has_gap) else {
+        for (cell, at) in cells.iter().zip(first..).take(to).skip(from) {
+            if !cell.is_known && !cell.has_gap {
                 continue;
-            };
-            let (Some(along0), Some(along1)) = (along(i), along(i + 1)) else {
+            }
+            let (Some(along0), Some(along1)) = (along(at), along(at + 1)) else {
                 continue;
             };
             let Cell { is_changed, is_unknown, has_gap, .. } = *cell;

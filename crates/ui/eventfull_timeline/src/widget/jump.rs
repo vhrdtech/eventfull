@@ -34,6 +34,8 @@ pub(super) enum End {
 /// The lane under the pointer, as its jumps need it.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct JumpLane {
+    /// Tells its buttons from other lanes'.
+    pub id: egui::Id,
     /// The track its pointer reads: an overlay's active layer.
     pub track: LaneTrack,
     /// Its body on screen.
@@ -64,6 +66,8 @@ pub(super) enum StopKind {
     Sample,
     /// The time steps of a heat map.
     Column,
+    /// The changes of a digital signal, and the ends of where it is not known.
+    Change,
 }
 
 impl StopKind {
@@ -84,6 +88,7 @@ impl StopKind {
             Self::Span => "start or end",
             Self::Sample => "sample",
             Self::Column => "column",
+            Self::Change => "change",
         }
     }
 
@@ -137,7 +142,7 @@ pub(super) fn frame(
             continue;
         }
         let r = button_rect(lane.body, o, (steps, end));
-        let id = ui.scope_id().with(("eventfull-lane-jump", lane.track, steps == Steps::Matches, end == End::After));
+        let id = ui.scope_id().with(("eventfull-lane-jump", lane.id, steps == Steps::Matches, end == End::After));
         let resp = ui.interact(r, id, Sense::click());
         let enabled = target.is_ok();
         let coarse = answer.and_then(|j| j.ends.as_ref().ok()).is_some_and(|n| n.coarse);

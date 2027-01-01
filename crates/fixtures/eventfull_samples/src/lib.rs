@@ -4,6 +4,7 @@
 //! - [can]: frame 2's CAN run of the UI design and a decoder that names its frames.
 //! - [series]: frame 4's phase currents and microphone level, and a long run of the currents for the bench.
 //! - [grid]: a microphone's spectrogram as a grid track, for the heat-map lane.
+//! - [logic]: a small design as a bank of digital signals (TL-394).
 //! - [matched]: what a search of the lanes of every kind found so far (TL-387).
 //! - [sound]: a long sound file's spectrogram being computed a batch at a time.
 //! - [store]: a store holding a closed run and runs being written, for the timeline over a store.
@@ -41,6 +42,7 @@ pub mod hosts;
 mod imported;
 pub mod kinds;
 pub mod live_sound;
+pub mod logic;
 pub mod matched;
 pub mod media;
 pub mod pieces;

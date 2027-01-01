@@ -17,6 +17,7 @@ use crate::lane::layout::LaneBody;
 use crate::lane_view::COMMENTS_VIEW;
 use crate::theme::Theme;
 use crate::widget::applies::NO_ICON_WHY;
+use crate::widget::banks::{ROWS_MAX, SCOPE_SIGNALS_MAX, SIGNALS_MAX, ScopeFacts};
 use crate::widget::expected::NO_DATA;
 use crate::widget::head::NO_ICON;
 use crate::widget::head_facts::HeadFacts;
@@ -71,7 +72,9 @@ impl Timeline {
         if covered {
             return None;
         }
-        self.group_thing(ui, theme, (p, drawn)).or_else(|| self.strip_thing(theme, (p, drawn)))
+        self.group_thing(ui, theme, (p, drawn))
+            .or_else(|| self.strip_thing(theme, (p, drawn)))
+            .or_else(|| self.scope_thing((p, drawn)))
     }
 
     /// Whether a button of a head lies at `p`: each has a tooltip of its own.
@@ -239,6 +242,10 @@ impl Timeline {
         if all.len() > GROUP_LANES_MAX {
             lines.push(more(theme, format!("{} more", all.len() - GROUP_LANES_MAX)));
         }
+        let scope = self.banks.facts(&g.key).filter(|_| g.collapsed);
+        let count = scope.map_or(count, |s| count + s.signals);
+        let mut text = scope.map(scope_text).unwrap_or_default();
+        text.extend(left_text(self.banks.left_out(&g.key)));
         let (icon, does) = if g.collapsed {
             (HeadIcon::Unfold, "opens the group")
         } else {
@@ -250,6 +257,7 @@ impl Timeline {
             card: ThingCard {
                 lead: Lead::Icon(icon, theme.colors.ink3),
                 title: g.label.clone(),
+                text,
                 key: Some((lanes_text(count), Tone::Plain)),
                 lines,
                 foot: Some(("click", does.to_owned())),
@@ -293,6 +301,31 @@ impl Timeline {
         })
     }
 
+    /// The row of a folded scope of signals at `p` (TL-394): how many it has and what the row tells of them.
+    fn scope_thing(&self, (p, drawn): (Pos2, Drawn<'_>)) -> Option<Thing> {
+        let Drawn { origin, a, .. } = drawn;
+        a.visible_slots().find_map(|(_, slot)| {
+            let SlotKind::Group { key, label, collapsed: true, .. } = &slot.kind else {
+                return None;
+            };
+            let row = window::rect(origin, slot.body).intersect(window::rect(origin, a.clip_of(slot)));
+            let facts = self.banks.facts(key).filter(|_| row.contains(p))?;
+            let mut text = vec!["A block where a signal changes, marked below where one is unknown or has a gap.".to_owned()];
+            text.extend(scope_text(facts));
+            Some(Thing {
+                id: Id::unique(("eventfull-thing-scope", key)),
+                near: Near::Lane(area_of(row)),
+                card: ThingCard {
+                    title: label.clone(),
+                    key: Some((lanes_text(facts.signals), Tone::Plain)),
+                    text,
+                    foot: Some(("click", "opens the group".to_owned())),
+                    ..ThingCard::default()
+                },
+            })
+        })
+    }
+
     /// What `t`'s lane reads at the cursor, `along` the axis, as its head would say it.
     fn value_at(&self, t: LaneTrack, along: Option<f64>) -> String {
         let marks = self.shown.unrecorded.get(&t).map_or(&[][..], Vec::as_slice);
@@ -311,6 +344,26 @@ fn more(theme: &Theme, name: String) -> Line {
         value: String::new(),
         ink: theme.colors.ink3,
     }
+}
+
+/// What limits the row of a folded scope, in words.
+fn scope_text(facts: ScopeFacts) -> Vec<String> {
+    let mut out = Vec::new();
+    if facts.is_overfull {
+        out.push(format!("Folded for room: at most {ROWS_MAX} signals are open at once. Opening it folds others."));
+    }
+    if facts.left > 0 {
+        out.push(format!("Its row tells of the first {SCOPE_SIGNALS_MAX} signals, not of the other {}.", facts.left));
+    }
+    if facts.failed > 0 {
+        out.push(format!("{} of its signals do not read.", facts.failed));
+    }
+    out
+}
+
+/// That a bank has `left` signals without a lane, in words.
+fn left_text(left: usize) -> Option<String> {
+    (left > 0).then(|| format!("{left} more signals of the bank have no lane: it has over {SIGNALS_MAX}."))
 }
 
 /// `n` lanes in words.

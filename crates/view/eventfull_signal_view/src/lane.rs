@@ -75,6 +75,13 @@ pub struct LogicMark {
     pub kind: MarkKind,
 }
 
+/// What the rows are at the cursor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LogicCursor {
+    /// Where the cursor is along the axis, in points.
+    pub along: f64,
+}
+
 /// Where the value of a piece is, before it is known to fit.
 #[derive(Debug, Clone, Copy, Default)]
 struct Held {
@@ -89,6 +96,9 @@ pub struct LogicLane {
     pieces: Vec<LogicPiece>,
     marks: Vec<LogicMark>,
     texts: Texts,
+    cursor: Option<LogicCursor>,
+    /// Each row's state at the cursor, in the texts; empty where it has none
+    at_cursor: Vec<Text>,
     /// The values of the row being laid out
     held: Vec<Held>,
     /// The marks of the row being laid out
@@ -120,6 +130,25 @@ impl LogicLane {
         &self.texts
     }
 
+    /// The cursor, where [Self::tell_cursor] told of it since the last layout.
+    pub fn cursor(&self) -> Option<LogicCursor> {
+        self.cursor
+    }
+
+    /// What row `row` is at the cursor, as [Self::tell_cursor] found it: empty where its signal is not known there.
+    pub fn at_cursor(&self, row: usize) -> &str {
+        self.at_cursor.get(row).map_or("", |t| self.texts.get(*t))
+    }
+
+    /// Takes what each of `rows` is settled at on `tick`, `along` the axis. A row is asked once for a tick.
+    pub fn tell_cursor(&mut self, tick: Tick, along: f64, rows: &mut [LogicRow]) {
+        self.at_cursor.clear();
+        for row in rows {
+            self.at_cursor.push(self.texts.push(row.state_at(tick)));
+        }
+        self.cursor = Some(LogicCursor { along });
+    }
+
     /// Whether a part is still on its way from another place: laid out again later it may be there.
     pub fn is_away(&self) -> bool {
         self.is_away
@@ -143,6 +172,8 @@ impl LogicLane {
         self.pieces.clear();
         self.marks.clear();
         self.texts.clear();
+        self.at_cursor.clear();
+        self.cursor = None;
         self.used += 1;
         (self.is_away, self.is_failed) = (false, false);
         self.place_rows(view.across_px, rows);

@@ -3,11 +3,11 @@
 use std::fmt;
 use std::sync::Arc;
 
-use eventfull_signal::{ReadError, SignalRead};
+use eventfull_signal::{LevelsBuf, ReadError, SignalRead};
 use eventfull_time::Tick;
 
-use crate::ValueStyle;
 use crate::tile::{self, Place, Room, Source, Tile};
+use crate::{Told, ValueStyle, at_tick};
 
 /// Tiles a row keeps besides those the last layout used: a pan back reads nothing.
 const SPARE_TILES_MAX: usize = 8;
@@ -31,6 +31,16 @@ pub struct LogicRow {
     begins: Option<i64>,
     /// How far it was told when a read failed: it is not read again before more is
     failed: Option<(Tick, ReadError)>,
+    /// Its state at the cursor's tick, as it was told up to the second one
+    state: State,
+}
+
+/// What a row is at a tick, as text.
+#[derive(Default)]
+struct State {
+    at: Option<(Tick, Tick)>,
+    text: String,
+    levels: LevelsBuf,
 }
 
 impl fmt::Debug for LogicRow {
@@ -54,6 +64,7 @@ impl LogicRow {
             tiles: Vec::new(),
             begins: None,
             failed: None,
+            state: State::default(),
         }
     }
 
@@ -103,6 +114,26 @@ impl LogicRow {
         self.tiles.clear();
         self.begins = None;
         self.failed = None;
+        self.state.at = None;
+    }
+
+    /// What it is settled at on `tick`, as text; empty where it is not known or does not read. A tick asked again is not
+    /// read again.
+    pub fn state_at(&mut self, tick: Tick) -> &str {
+        let asked = Some((tick, self.signal.known_to()));
+        let Self { signal, style, state, .. } = self;
+        if state.at != asked {
+            state.text.clear();
+            let told = at_tick(&**signal, tick, &mut state.levels);
+            // what is still on its way is asked again
+            state.at = asked.filter(|_| !told.as_ref().is_err_and(ReadError::is_away));
+            if let Ok(Told::Level { .. }) = told
+                && style.write(&mut state.text, state.levels.levels(), signal.info().width.get()).is_err()
+            {
+                state.text.clear();
+            }
+        }
+        &state.text
     }
 
     /// Why the last read gave nothing; None where it did.

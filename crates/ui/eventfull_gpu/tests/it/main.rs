@@ -15,6 +15,7 @@ mod filter;
 mod holes;
 mod hover;
 mod live;
+mod logic;
 mod models;
 mod overlay;
 mod packets;
@@ -116,6 +117,10 @@ pub(crate) fn paint_coloured(
         Body::Events(lane) => eventfull_timeline::events::paint_texts(p, (body, o), theme, lane, None),
         Body::Series(lane) => {
             eventfull_timeline::series::paint_over(p, body, o, theme, lane);
+            Vec::new()
+        }
+        Body::Logic(lane) => {
+            eventfull_timeline::logic::paint_texts(p, (body, o), theme, lane);
             Vec::new()
         }
         Body::Packets(lane) => {

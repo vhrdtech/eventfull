@@ -153,7 +153,7 @@ fn check(signal: &MemorySignal, row: &mut LogicRow, (from, ticks, len_px): (i64,
     let px_of = |t: i64| (t - from) as f64 * len_px / ticks as f64;
     let (width, mut buf) = (signal.info().width.get(), LevelsBuf::default());
     for piece in lane.pieces().iter().filter(|p| p.look.is_level() && p.along1 - p.along0 > 3.0) {
-        for along in [piece.along0 + 1.2, (piece.along0 + piece.along1) / 2.0, piece.along1 - 1.2] {
+        for along in [piece.along0 + 1.2, f64::midpoint(piece.along0, piece.along1), piece.along1 - 1.2] {
             let tick = from + (along * ticks as f64 / len_px) as i64;
             let told = at_tick(signal, Tick(tick), &mut buf).expect("it reads");
             assert!(matches!(told, Told::Level { .. }), "{told:?} at {tick} under {piece:?}");
@@ -297,5 +297,5 @@ fn another_style_writes_the_values_anew() {
 }
 
 fn value(lane: &LogicLane) -> String {
-    lane.pieces().first().map(|p| lane.texts().get(p.value).to_string()).unwrap_or_default()
+    lane.pieces().first().map(|p| lane.texts().get(p.value).to_owned()).unwrap_or_default()
 }

@@ -186,6 +186,7 @@ fn view_lanes_take_their_places_among_the_lanes() {
         clock: ClockKey(clock),
         pinned,
         after: after.map(TrackId),
+        ..ViewInfo::new("", ClockKey(clock))
     };
     let views = [
         view("notes", 1, true, None),
@@ -225,6 +226,45 @@ fn view_lanes_take_their_places_among_the_lanes() {
     assert_eq!(lanes.hidden_views, ["hidden"]);
     assert_eq!(main.iter().filter(|l| l.contains("vnotes")).count(), 1, "a view listed twice counts once");
     assert_eq!(main.len() + after.get(1).map_or(0, Vec::len), before.iter().map(Vec::len).sum::<usize>() + 5);
+}
+
+/// View lanes with a path (TL-394): in groups made for it or already there, past what these hold; a folded group shows
+/// its head alone.
+#[test]
+fn view_lanes_stand_in_the_groups_of_their_path() {
+    let view = |id: &str, clock: u64, path: &[&str]| ViewInfo {
+        path: path.iter().map(|s| (*s).to_owned()).collect(),
+        own_group: true,
+        ..ViewInfo::new(id, ClockKey(clock))
+    };
+    let views = [
+        view("clk", 1, &["bank"]),
+        view("a", 1, &["bank", "cpu"]),
+        view("b", 1, &["bank", "cpu"]),
+        view("rst", 1, &["bank"]),
+        view("c", 1, &["bank", "mem"]),
+        view("far", 9, &["bank"]),
+    ];
+    let placed = |layout: &LayoutOwned| {
+        let mut lanes = build(&tracks(), layout, ClockKey(1), has_path);
+        let before = lines(&lanes);
+        lanes.place_views(&views, layout, ClockKey(1));
+        let after = lines(&lanes);
+        let main = after.first().expect("the main lane group");
+        let own = before.first().map_or(0, Vec::len);
+        assert_eq!(main.get(..own), before.first().map(Vec::as_slice), "the tracks' lanes stay");
+        (main.get(own..).expect("the views' lanes").to_vec(), after.last().cloned().expect("a lane group"))
+    };
+    let mut layout = LayoutOwned::new("x");
+    let far = vec!["0+bank".to_owned(), "1vfar".to_owned()];
+    let all = ["0+bank", "1vclk", "1+cpu", "2va", "2vb", "1vrst", "1+mem", "2vc"];
+    assert_eq!(placed(&layout), (all.map(str::to_owned).to_vec(), far.clone()), "a clock without a group gets one");
+    let key = |path: &[&str]| GroupKeyOwned::Path { segments: path.iter().map(|s| (*s).to_owned()).collect() };
+    layout.set_collapsed(&key(&["bank", "cpu"]), true);
+    let folded = ["0+bank", "1vclk", "1-cpu", "1vrst", "1+mem", "2vc"];
+    assert_eq!(placed(&layout), (folded.map(str::to_owned).to_vec(), far));
+    layout.set_collapsed(&key(&["bank"]), true);
+    assert_eq!(placed(&layout), (vec!["0-bank".to_owned()], vec!["0-bank".to_owned()]));
 }
 
 /// View lanes a person's group names (TL-202): first among its lanes in the group's order, pinned or not, gone while

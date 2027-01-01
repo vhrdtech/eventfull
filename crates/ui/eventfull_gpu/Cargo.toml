@@ -37,6 +37,9 @@ eventfull_headless = { workspace = true }
 eventfull_image = { workspace = true }
 eventfull_sample_decoders = { workspace = true }
 eventfull_samples = { workspace = true }
+# the signals of a run that the lanes draw (tests/it/logic.rs)
+eventfull_signal = { workspace = true }
+eventfull_signal_store = { workspace = true }
 eventfull_store = { workspace = true }
 eventfull_time = { workspace = true }
 egui_kittest = { workspace = true, features = ["snapshot"] }

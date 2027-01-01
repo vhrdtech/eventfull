@@ -947,6 +947,7 @@ eventfull_gallery = { layer = "apps", desc = "The gallery's frame: eventfull's U
     "eventfull_sample_decoders",
     "eventfull_samples",
     "eventfull_selfperf",
+    "eventfull_signal_view",
     "eventfull_store",
     "eventfull_time",
     "eventfull_timeline",

@@ -261,6 +261,15 @@ pub enum Entry {
     },
 }
 
+impl Entry {
+    /// The groups and hang levels around it.
+    pub fn depth(&self) -> u8 {
+        match self {
+            Self::Group { depth, .. } | Self::View { depth, .. } | Self::Track { depth, .. } => *depth,
+        }
+    }
+}
+
 /// A lane group: tracks drawn on one time axis.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaneGroup {
@@ -301,12 +310,25 @@ pub struct ViewInfo {
     /// The track whose first lane, with what hangs under it, it follows; none, or that lane not listed: the start of its
     /// lane group.
     pub after: Option<TrackId>,
+    /// The groups it stands in, the outermost first, as the segments of a track's path ([GroupKeyOwned::Path]): past the
+    /// lanes of a group that is there, else in one made at the end of its lane group. Empty for none. A group counts
+    /// before [Self::after].
+    pub path: Vec<String>,
+    /// Where no lane group has its clock, one is made for it, past the others; false: it goes to the main one.
+    pub own_group: bool,
 }
 
 impl ViewInfo {
     /// A view lane `id` on `clock`, not pinned, at the start of its lane group.
     pub fn new(id: impl Into<String>, clock: ClockKey) -> Self {
-        Self { id: id.into(), clock, pinned: false, after: None }
+        Self {
+            id: id.into(),
+            clock,
+            pinned: false,
+            after: None,
+            path: Vec::new(),
+            own_group: false,
+        }
     }
 }
 
@@ -315,10 +337,13 @@ impl Lanes {
     /// one in [Self::hidden_views]; one a person's group names ([crate::layout::GroupDef::views]) first among that
     /// group's lanes, after the group's views placed before it, and nowhere while the group is folded; a pinned one at
     /// the start of its lane group's pinned lanes in the order given; another after its [ViewInfo::after] lane or at the
-    /// start of its lane group's entries. A view listed twice counts once.
+    /// start of its lane group's entries. One with a [ViewInfo::path] stands in the groups of it, and nowhere while one of
+    /// them is folded; their heads stand all the same. A view listed twice counts once.
     pub fn place_views(&mut self, views: &[ViewInfo], layout: &LayoutOwned, reference: ClockKey) {
         let mut seen = BTreeSet::new();
         let mut pins: Vec<(usize, Entry)> = Vec::new();
+        // where the next view of the same path goes: views of a path mostly come one after the other
+        let mut next: Option<(usize, &[String], PathEnd)> = None;
         for v in views.iter().filter(|v| seen.insert(v.id.as_str())) {
             let def = layout.view(&v.id);
             if def.is_some_and(|d| d.hidden) {
@@ -329,10 +354,19 @@ impl Lanes {
                 .groups
                 .iter()
                 .position(|g| g.clock == v.clock)
-                .or_else(|| self.groups.iter().position(|g| g.main));
+                .or_else(|| self.groups.iter().position(|g| g.main && !v.own_group));
             let g = if let Some(g) = found {
                 g
+            } else if v.own_group && v.clock != reference {
+                self.groups.push(LaneGroup {
+                    clock: v.clock,
+                    main: false,
+                    pinned: Vec::new(),
+                    entries: Vec::new(),
+                });
+                self.groups.len() - 1
             } else {
+                next = None;
                 let main = LaneGroup {
                     clock: reference,
                     main: true,
@@ -348,6 +382,7 @@ impl Lanes {
                 if let Some(group) = self.groups.get_mut(g) {
                     group.place_in_group(layout, member, entry(1));
                 }
+                next = None;
                 continue;
             }
             if def.and_then(|d| d.pinned).unwrap_or(v.pinned) {
@@ -355,6 +390,19 @@ impl Lanes {
                 continue;
             }
             let Some(group) = self.groups.get_mut(g) else { continue };
+            if !v.path.is_empty() {
+                let mut end = match next.take() {
+                    Some((h, path, end)) if h == g && path == v.path => end,
+                    _ => group.path_end(layout, &v.path),
+                };
+                if let PathEnd::Open { at, depth } = &mut end {
+                    group.entries.insert(*at, entry(*depth));
+                    *at += 1;
+                }
+                next = Some((g, &v.path, end));
+                continue;
+            }
+            next = None;
             let (at, depth) = v.after.and_then(|t| after(&group.entries, t)).unwrap_or((0, 0));
             group.entries.insert(at, entry(depth));
         }
@@ -366,7 +414,43 @@ impl Lanes {
     }
 }
 
+/// Where a view of a path goes.
+#[derive(Debug, Clone, Copy)]
+enum PathEnd {
+    /// At this entry, in a group of open ones.
+    Open { at: usize, depth: u8 },
+    /// Nowhere: one of the groups is folded.
+    Folded,
+}
+
 impl LaneGroup {
+    /// Finds the groups of `path`, the outermost first, and makes the heads of those that are not there, each past what
+    /// the one around it holds: where the next lane of the innermost goes.
+    fn path_end(&mut self, layout: &LayoutOwned, path: &[String]) -> PathEnd {
+        let (mut from, mut to) = (0, self.entries.len());
+        let mut depth = 0;
+        for (i, label) in path.iter().enumerate() {
+            let segments = path.get(..=i).unwrap_or_default();
+            let is_it = |e: &Entry| matches!(e, Entry::Group { key: GroupKeyOwned::Path { segments: s }, .. } if s == segments);
+            let found = self.entries.get(from..to).and_then(|inside| inside.iter().position(is_it)).map(|k| from + k);
+            let head = found.unwrap_or_else(|| {
+                let key = GroupKeyOwned::Path { segments: segments.to_vec() };
+                let collapsed = layout.is_collapsed(&key);
+                let entry = Entry::Group { key, label: label.clone(), depth, collapsed, members: Vec::new() };
+                self.entries.insert(to, entry);
+                to += 1;
+                to - 1
+            });
+            let Some(Entry::Group { depth: own, collapsed: false, .. }) = self.entries.get(head) else {
+                return PathEnd::Folded;
+            };
+            let own = *own;
+            let inside = self.entries.iter().take(to).skip(head + 1).take_while(|e| e.depth() > own).count();
+            (from, to, depth) = (head + 1, head + 1 + inside, own.saturating_add(1));
+        }
+        PathEnd::Open { at: to, depth }
+    }
+
     /// Puts view lane `entry` among the lanes of `layout`'s group `member`, its views in the group's order. Where
     /// none of the group's tracks made its head here, the head goes after the heads of the groups before it. Nothing
     /// of the view shows while the group is folded.

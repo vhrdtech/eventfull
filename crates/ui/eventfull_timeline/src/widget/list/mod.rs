@@ -42,6 +42,7 @@ use self::away::{AwayLane, RemoteLane, Remotes, Waits};
 use self::filters::FilterAsk;
 use self::turns::{TurnAsk, TurnRead};
 use super::applies::LaneKind;
+use super::bank_reach::BankData;
 use super::clips::ClipAsk;
 use super::convert::{self, ConvertAsk, Converted};
 use super::hovered::{HoverAsk, HoverAt, HoverAxis, Hovered, hover, place_of};
@@ -111,6 +112,8 @@ pub(crate) struct Request {
     pub font: (FontId, f64),
     /// The visible lanes, in paint order.
     pub lanes: Vec<LaneAsk>,
+    /// The clocks without a map to the view's that view lanes count (TL-394), each with its first tick there.
+    pub own_clocks: Vec<(Clock, Tick)>,
     /// The tracks of the folded groups on screen, for the state each group's light shows (TL-313).
     pub folded: Vec<LaneTrack>,
     /// The tracks an inspector window is open for, in sight or not, for the state it shows (TL-370).
@@ -196,6 +199,9 @@ impl Request {
         self.to_now = other.to_now;
         if self.edges != other.edges {
             self.edges.clone_from(&other.edges);
+        }
+        if self.own_clocks != other.own_clocks {
+            self.own_clocks.clone_from(&other.own_clocks);
         }
         self.along_px = other.along_px;
         self.pixels_per_point = other.pixels_per_point;
@@ -728,10 +734,10 @@ impl ListLayout {
         self.changes
     }
 
-    /// Where no track of the catalogue has data on the view's clock `to` (TL-50), found again only after a change of
-    /// the store's timeline or of `to`.
-    pub(crate) fn quiet(&mut self, to: ClockKey) -> &Arc<Spans> {
-        self.quiet.spans((self.epoch.borrow_owner(), self.catalogue.tracks()), &mut self.routes, to)
+    /// Where no track of the catalogue and none of `banks` has data on the view's clock `to` (TL-50), found again only
+    /// after a change of the store's timeline, of `banks` or of `to`.
+    pub(in crate::widget) fn quiet(&mut self, to: ClockKey, banks: &[BankData]) -> &Arc<Spans> {
+        self.quiet.spans((self.epoch.borrow_owner(), self.catalogue.tracks(), banks), &mut self.routes, to)
     }
 
     /// The stretches where a lane of `picked`, else a lane `layout` shows, has data (TL-359), and where any one of
@@ -1695,7 +1701,8 @@ fn own_axes(
     own: &mut Vec<OwnAxis>,
     out: &mut Vec<OwnClock>,
 ) {
-    own.retain(|o| r.lanes.iter().any(|a| a.clock == Some(o.key)));
+    let is_of_view = |key: ClockKey| r.own_clocks.iter().any(|(c, _)| c.key() == key);
+    own.retain(|o| r.lanes.iter().any(|a| a.clock == Some(o.key)) || is_of_view(o.key));
     out.retain(|c| own.iter().any(|o| o.key == c.clock.key()));
     let main_off = r.origin.and_then(|t| r.window.offset_of(&r.clock, t).ok()).unwrap_or(FloatSecs::of(0.0));
     for ask in &r.lanes {
@@ -1706,7 +1713,8 @@ fn own_axes(
         });
         let Some(o) = own.get_mut(at) else { continue };
         if o.origin.is_none() {
-            o.origin = first_tick(store, readers, tracks, (&r.lanes, key));
+            let of_views = r.own_clocks.iter().find(|(c, _)| c.key() == key).map(|(_, t)| *t);
+            o.origin = first_tick(store, readers, tracks, (&r.lanes, key)).into_iter().chain(of_views).min();
         }
         let Some(facts) = tracks.get(ask.track) else { continue };
         let Ok(described) = readers.described(store, facts.run) else {
@@ -1715,27 +1723,46 @@ fn own_axes(
         let Some(clock) = described.clocks.values().find(|k| k.key() == key) else {
             continue;
         };
-        let anchor = AxisAnchor::new(key, o.origin.unwrap_or(Tick(0)));
-        let Ok(window) = Window::new(anchor, r.window.start() - main_off, r.window.span()) else {
-            o.axis = None;
+        own_axis(o, clock, (r, main_off, vp), out);
+    }
+    for (clock, start) in &r.own_clocks {
+        // a track's lane of the group laid it out above
+        if r.lanes.iter().any(|a| a.clock == Some(clock.key())) {
             continue;
-        };
-        let renewed = match &mut o.axis {
-            Some(a) => a.renew(clock, window, vp, NO_SPANS, IdleMode::Folded).is_ok(),
-            None => TimeAxis::new(clock, window, vp, NO_SPANS, IdleMode::Folded).map(|a| o.axis = Some(a)).is_ok(),
-        };
-        if !renewed {
-            o.axis = None;
         }
-        match out.iter_mut().find(|c| c.clock.key() == key) {
-            Some(c) => {
-                if c.clock != *clock {
-                    c.clock.clone_from(clock);
-                }
-                c.window = window;
+        let at = own.iter().position(|o| o.key == clock.key()).unwrap_or_else(|| {
+            own.push(OwnAxis { key: clock.key(), origin: None, axis: None });
+            own.len() - 1
+        });
+        let Some(o) = own.get_mut(at) else { continue };
+        o.origin = Some(*start);
+        own_axis(o, clock, (r, main_off, vp), out);
+    }
+}
+
+/// Lays out the axis of the group `o` on its clock for the window of `r`, which starts `main_off` from the run's start,
+/// and lists its window in `out`.
+fn own_axis(o: &mut OwnAxis, clock: &Clock, (r, main_off, vp): (&Request, FloatSecs, Viewport), out: &mut Vec<OwnClock>) {
+    let anchor = AxisAnchor::new(o.key, o.origin.unwrap_or(Tick(0)));
+    let Ok(window) = Window::new(anchor, r.window.start() - main_off, r.window.span()) else {
+        o.axis = None;
+        return;
+    };
+    let renewed = match &mut o.axis {
+        Some(a) => a.renew(clock, window, vp, NO_SPANS, IdleMode::Folded).is_ok(),
+        None => TimeAxis::new(clock, window, vp, NO_SPANS, IdleMode::Folded).map(|a| o.axis = Some(a)).is_ok(),
+    };
+    if !renewed {
+        o.axis = None;
+    }
+    match out.iter_mut().find(|c| c.clock.key() == o.key) {
+        Some(c) => {
+            if c.clock != *clock {
+                c.clock.clone_from(clock);
             }
-            None => out.push(OwnClock { clock: clock.clone(), window }),
+            c.window = window;
         }
+        None => out.push(OwnClock { clock: clock.clone(), window }),
     }
 }
 

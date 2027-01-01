@@ -4,7 +4,7 @@ use eventfull_signal::{GapCause, LevelsBuf, MemorySignal};
 use eventfull_signal_view::{Told, at_tick, neighbours};
 use eventfull_time::{Tick, TickSpan, Ticks};
 
-use crate::model::{info, levels};
+use crate::model::{axis, info, lay_out, levels, row, signal};
 
 /// 1 from 100, 0 at 200, lost from 300 to 400, then 1, 0 at 500, told up to 600.
 fn told() -> MemorySignal {
@@ -49,4 +49,18 @@ fn jumps_stop_at_changes_and_the_ends_of_gaps() {
     assert_eq!(stops(600, false), [500, 400, 300, 200, 100]);
     let far = neighbours(&signal, Tick(200), Ticks(150)).expect("it reads");
     assert_eq!((far.before, far.after), (None, Some(Tick(400))), "stops nearer than the gap are passed");
+}
+
+#[test]
+fn a_lane_says_what_its_rows_are_at_the_cursor() {
+    let mut rows = [
+        row(signal("0", &[(50, "1"), (50, "Z")], 100)),
+        row(signal("0000", &[(40, "1010")], 60)),
+    ];
+    let mut lane = lay_out(&mut rows, &axis(0, 100, 1_000.0));
+    assert!(lane.cursor().is_none());
+    lane.tell_cursor(Tick(50), 500.0, &mut rows);
+    assert_eq!((lane.at_cursor(0), lane.at_cursor(1)), ("Z", "A"), "the settled level of the tick");
+    lane.tell_cursor(Tick(70), 700.0, &mut rows);
+    assert_eq!((lane.at_cursor(0), lane.at_cursor(1)), ("Z", ""), "the second is not told so far");
 }
