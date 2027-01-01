@@ -405,7 +405,7 @@ impl ChangesBuf {
     }
 
     /// Let every change go, and every plane but `value`.
-    pub(crate) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.ticks.clear();
         self.planes_mut().for_each(Vec::clear);
     }

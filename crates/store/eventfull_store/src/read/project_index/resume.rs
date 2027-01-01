@@ -1,6 +1,7 @@
 //! Where the blocks lie that an open to write reads of a project file, by its index: what it holds before ww_tape's
 //! resume asks for them ([crate::held_open]).
 
+use crate::kinds::is_chunk;
 use crate::marks::Marks;
 use crate::read::shared_pages::read_entries;
 use std::collections::BTreeMap;
@@ -11,7 +12,7 @@ use ww_tape::{BlockKind, ByteSource, IndexPage, PieceInfo, Slot};
 
 use super::{PieceFound, ProjectIndex};
 
-/// Bytes of a series chunk an open to write reads ahead: its head, about.
+/// Bytes of a series or levels chunk an open to write reads ahead: its head, about.
 const CHUNK_HEAD_BYTES: u32 = 4 << 10;
 
 impl ProjectIndex {
@@ -70,7 +71,7 @@ impl ProjectIndex {
                 let Ok(entries) = self.pages.read(src, info, page, Marks::On) else {
                     continue;
                 };
-                for e in entries.iter().filter(|e| matches!(e.kind, BlockKind::Events | BlockKind::Series) && !e.repeat) {
+                for e in entries.iter().filter(|e| is_chunk(e.kind) && !e.repeat) {
                     let of_track = last.entry((e.track_id, e.track(), e.tile)).or_insert(*e);
                     if of_track.offset < e.offset {
                         *of_track = *e;
@@ -80,7 +81,7 @@ impl ProjectIndex {
             for e in last.values() {
                 take(
                     e,
-                    if e.kind == BlockKind::Series {
+                    if matches!(e.kind, BlockKind::Series | BlockKind::Levels) {
                         e.len.min(CHUNK_HEAD_BYTES)
                     } else {
                         e.len

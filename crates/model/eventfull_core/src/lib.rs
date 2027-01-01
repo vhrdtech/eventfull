@@ -184,7 +184,7 @@ pub const VERSION: WireVersion = ww_api::wire_version!();
 ///
 /// A project that holds blobs ([Call::PutBlob]) states [WIRE_OF_OWNED_CLOCKS] on its project track, one with paths
 /// ([Call::EditPaths]) [WIRE_OF_PATHS], one with a withheld put or a [Call::ShowPuts] [WIRE_OF_WITHHELD_PUTS], one with a
-/// keep rule or what one left [WIRE_OF_KEEP_RULES]. One that
+/// keep rule or what one left [WIRE_OF_KEEP_RULES], one with a bank of digital signals [WIRE_OF_BANKS]. One that
 /// never did stays readable by a build of this version. A later revision that older readers can't take moves this up, or is stated as blobs are.
 pub const WIRE_WITHOUT_BLOBS: WireVersion = WireVersion::new(4, 16);
 
@@ -219,6 +219,12 @@ pub const WIRE_OF_WITHHELD_PUTS: WireVersion = WireVersion::new(4, 22);
 ///
 /// A build before it would take what a rule dropped for lost, and record on without the rule.
 pub const WIRE_OF_KEEP_RULES: WireVersion = WireVersion::new(4, 24);
+
+/// The wire version a project states from its first bank of digital signals on, a track of kind
+/// [Levels](TrackKindOwned::Levels).
+///
+/// No type of this crate changed with it. A build before it knows no such track and would leave its data out without a word.
+pub const WIRE_OF_BANKS: WireVersion = WireVersion::new(4, 25);
 
 // SNAPSHOT_BUNDLE, this crate's API bundle from its saved snapshot (what a file's describe carries so a reader knows
 // eventfull's types without this crate), and SNAPSHOT_API_HASH, its ApiHash, as `ww_tape`'s `Describe::Bundle` and

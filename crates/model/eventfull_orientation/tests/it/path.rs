@@ -3,7 +3,7 @@
 use eventfull_core::{PathContentOwned, PathEditOwned, PathValueOwned, TrackId};
 use eventfull_orientation::{
     AngleUnit, Axis, ConventionError, Direction, FIELD_BYTES_MAX, FormOwned, NAME_BYTES_MAX, ORIENTATIONS_MAX, OrientationOwned,
-    SourceOwned, TrackOrientationsOwned, Turn, VERSION, path_of,
+    SourceOwned, TrackOrientationsOwned, Turn, VERSION, WIRE_OF_CONVENTIONS, path_of,
 };
 use shrink_wrap::prelude::*;
 
@@ -45,6 +45,15 @@ fn a_convention_reads_back_from_its_path() {
         ],
     };
     assert_eq!(TrackOrientationsOwned::read(&value(&of)), Ok(of));
+}
+
+#[test]
+fn a_convention_states_the_oldest_wire_that_reads_it() {
+    let PathContentOwned::Typed(item) = value(&TrackOrientationsOwned::one(wxyz())).content else {
+        panic!("a typed value");
+    };
+    assert_eq!(item.ty.wire, Some(WIRE_OF_CONVENTIONS), "a build of w1.0 takes it");
+    assert!(WIRE_OF_CONVENTIONS < VERSION, "{VERSION:?} only follows the core's");
 }
 
 /// A name for people, a way to break a convention, and why it is refused.

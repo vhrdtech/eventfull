@@ -883,7 +883,15 @@ fn copy(
             BlockKind::Index | BlockKind::Close | BlockKind::Tail | BlockKind::AppendHead | BlockKind::CloseSummary | BlockKind::Parity => {
                 is_own = true;
             }
-            _ => {
+            BlockKind::Events
+            | BlockKind::Series
+            | BlockKind::Levels
+            | BlockKind::Records
+            | BlockKind::CodedRecords
+            | BlockKind::KeyedPuts
+            | BlockKind::Summary
+            | BlockKind::TileSummary
+            | BlockKind::Other(_) => {
                 if let Some(kept) = removed.kept(&block, &mut buf)?
                     && !slots.held(&block, &defs, &kept, carried)?
                 {

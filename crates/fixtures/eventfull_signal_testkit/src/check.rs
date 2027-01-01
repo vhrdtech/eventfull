@@ -180,23 +180,24 @@ fn check_levels(
     context: &InColumn<'_>,
 ) {
     let is_gap = column.gap;
-    let changes: Vec<Value> = model
-        .read(from, to, Repeats::Last)
-        .into_iter()
-        .filter_map(|e| if let Event::Change { level, .. } = e { Some(level) } else { None })
-        .collect();
+    let changes = |repeats| -> Vec<Value> {
+        let events = model.read(from, to, repeats).into_iter();
+        events
+            .filter_map(|e| if let Event::Change { level, .. } = e { Some(level) } else { None })
+            .collect()
+    };
     let before = model.level_before(from);
-    let mut seen = LevelSet::EMPTY;
-    for level in before.iter().chain(&changes).flatten() {
-        seen = seen.with(*level);
-    }
+    let levels_in = |changes: &[Value]| before.iter().chain(changes).flatten().fold(LevelSet::EMPTY, |seen, level| seen.with(*level));
+    // a reader may count what was within one tick, or leave it out
+    let (changes, each) = (changes(Repeats::Last), changes(Repeats::All));
+    let (seen, seen_of_each) = (levels_in(&changes), levels_in(&each));
     assert!(column.changed || changes.is_empty(), "{context}: a change left out");
     assert_eq!(column.seen.union(seen), column.seen, "{context}: a level left out");
     if !is_gap {
-        assert_eq!(column.changed, !changes.is_empty(), "{context}: changed");
-        assert_eq!(column.seen, seen, "{context}: seen");
+        assert!(!column.changed || !each.is_empty(), "{context}: changed");
+        assert_eq!(column.seen.union(seen_of_each), seen_of_each, "{context}: a level it never had");
     }
-    let may_leave_out = is_gap || !changes.is_empty();
+    let may_leave_out = is_gap || column.changed;
     for (told, level) in [(ends.0, before), (ends.1, model.level_before(to))] {
         match told {
             Some(told) if !is_gap => assert_eq!(told, levels_of(&level.expect("known")).levels(), "{context}: ends"),

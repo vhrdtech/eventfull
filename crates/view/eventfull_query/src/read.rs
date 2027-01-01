@@ -376,7 +376,12 @@ impl Holding {
             TrackKindOwned::Series(_) => Err(QueryError::Nothing(
                 "a grid's cells are not read one at a time; ask \"stats\" or \"histogram\" for what they hold".to_owned(),
             )),
-            _ => Err(QueryError::Nothing("the track's kind holds nothing this program reads".to_owned())),
+            TrackKindOwned::Levels(_) => Err(QueryError::Nothing(
+                "the changes of a bank of digital signals are not read one at a time; ask \"track\" for how many it holds".to_owned(),
+            )),
+            TrackKindOwned::Bytes | TrackKindOwned::Unknown(_) => {
+                Err(QueryError::Nothing("the track's kind holds nothing this program reads".to_owned()))
+            }
         }
     }
 

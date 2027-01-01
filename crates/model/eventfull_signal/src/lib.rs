@@ -63,7 +63,7 @@ mod window;
 
 use eventfull_time::Tick;
 
-pub use columns::{Column, ColumnsBuf};
+pub use columns::{Column, ColumnsBuf, ColumnsFill};
 pub use counts::Wire;
 pub use facts::{Fact, FactBuf, Facts, Steps, known_part};
 pub use joined::{JoinError, joined, joined_mapped};

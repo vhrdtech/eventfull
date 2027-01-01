@@ -194,6 +194,10 @@ pub enum CodecError {
     Overview(ww_tape::OverviewError),
     /// A grid's open time steps make no overview.
     OpenOverview(ww_tape_summary::overview::OverviewError),
+    /// The changes of a bank of digital signals don't go into a chunk.
+    Levels(ww_tape::levels::LevelsPushError),
+    /// A chunk of a bank of digital signals doesn't read back as it was made.
+    LevelsRead(ww_tape::levels::LevelsReadError),
 }
 
 impl From<CodecError> for StoreError {
@@ -326,6 +330,8 @@ pub enum Refused {
     /// [SeriesWriter::restart]: crate::SeriesWriter::restart
     /// [SeriesWriter::continue_grid]: crate::SeriesWriter::continue_grid
     NeedsTime { track: u32 },
+    /// A call of the handle of bank `track` of digital signals ([BankWriter](crate::BankWriter)); nothing of it was taken.
+    Bank { track: u32, why: crate::bank::BankRefused },
     /// A gap starting before `end`, where the sealed items of track `track` end
     /// ([EventsWriter::gap_over](crate::EventsWriter::gap_over)).
     GapOverItems { track: u32, end: i64 },
@@ -654,6 +660,7 @@ impl core::fmt::Display for StoreError {
             Self::Refused(Refused::EntryTooLong { bytes, bytes_max }) => {
                 write!(f, "refused: the change and what undoes it take {bytes} bytes, one entry takes {bytes_max}")
             }
+            Self::Refused(Refused::Bank { track, why }) => write!(f, "refused, bank {track}: {why}"),
             Self::Refused(r) => write!(f, "refused: {r:?}"),
             Self::Runs(r) => write!(f, "refused: {r:?}"),
             Self::Damaged(d) => write!(f, "a chunk doesn't read: {} bytes at {} of source {}", d.len, d.offset, d.source),

@@ -83,6 +83,8 @@ pub(crate) enum Sends {
     State,
     /// Chunks of samples, with the leaves of its summaries when it keeps them
     Series { summaries: bool },
+    /// Chunks of a bank of digital signals, which has no summaries here
+    Levels,
 }
 
 /// What a track's writer sends through: chunks, or the puts of a state track.
@@ -350,7 +352,7 @@ impl ProjectRun {
                 handle: mux.state(number).map_err(StoreError::Mux)?,
                 current: None,
             },
-            Sends::Unordered | Sends::Series { summaries: false } => {
+            Sends::Unordered | Sends::Levels | Sends::Series { summaries: false } => {
                 To::Chunks { sender: mux.chunks(number).map_err(StoreError::Mux)?, runs: None }
             }
             Sends::Series { summaries: true } => To::Chunks {
@@ -737,7 +739,8 @@ impl TrackOut {
         })?;
         if let Some(mut ring) = self.project.ring() {
             let items = u64::from(head.count);
-            ring.placed(at.piece, (self.run, head.track_id.get()), (head.first_tick, head.last_tick), items)?;
+            let ticks = (head.first_tick, crate::kinds::last_said(head.kind, head.last_tick, head.latest_end));
+            ring.placed(at.piece, (self.run, head.track_id.get()), ticks, items)?;
         }
         self.project.place_puts()?;
         self.project.write_evicted()?;

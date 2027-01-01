@@ -567,7 +567,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
                 let block = super::grid::GridBlock { piece: pos, start, entry: e, head };
                 added.grids.entry(e.track_id.get()).or_default().blocks.push(block);
             }
-            BlockKind::Events | BlockKind::Series => {
+            BlockKind::Events | BlockKind::Series | BlockKind::Levels => {
                 // a grid's overview chunks (level above 0) are not the track's items
                 if let Some(e) =
                     IndexEntry::of_block(piece_offset, &block).filter(|e| e.level == 0 && self.described.lists_chunks(e.number))
@@ -583,7 +583,16 @@ impl<P: PieceSources + Clone> ChainReader<P> {
                     added.summaries.entry((e.track_id.get(), e.level)).or_default().push(chunk_ref(pos, start, &e));
                 }
             }
-            _ => {}
+            // what the writer keeps of a piece itself
+            BlockKind::TileSummary
+            | BlockKind::KeyedPuts
+            | BlockKind::Parity
+            | BlockKind::Index
+            | BlockKind::Tail
+            | BlockKind::PieceHead
+            | BlockKind::AppendHead
+            | BlockKind::CloseSummary
+            | BlockKind::Other(_) => {}
         }
         Ok(())
     }
@@ -1119,12 +1128,15 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             let old = list.len();
             let mut inside = false;
             for c in new {
-                if list.last().is_none_or(|l| c.first_item > l.first_item) {
+                let place = |c: &ChunkRef| (c.first_item, c.first_tick);
+                if list.last().is_none_or(|l| place(&c) > place(l) && !c.is_same(l)) {
                     list.push(c);
                     continue;
                 }
                 // the same chunk found again: the first one stays
-                if let Err(p) = list.binary_search_by_key(&c.first_item, |l| l.first_item) {
+                let p = list.partition_point(|l| place(l) < place(&c));
+                let is_held = [p.checked_sub(1), Some(p)].into_iter().flatten().any(|n| list.get(n).is_some_and(|l| c.is_same(l)));
+                if !is_held {
                     list.insert(p, c);
                     inside = true;
                 }
