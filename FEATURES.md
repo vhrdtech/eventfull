@@ -2073,13 +2073,18 @@ checked against the code on 3 Dec 2026.
     them, and the check names them.
   - In a folder an open after a lost end, the last one included, starts a new piece that holds the whole state, on the disk
     before the open returns: the hurt piece may not prove its state once the next close names the lost bytes.
-  - Still refused: a newer writer that was killed, whose file reads only up to the loss, and entries
-    that may be lost with the end when nothing behind them states a place (`Refused::Hole`).
+  - A newer writer that was killed leaves no index that leads past the loss, so a reader stops there. In a project file an open to
+    write finds the blocks behind it, places an end after them that leads a reader there, and goes on from the newest state.
+  - Still refused: such a writer in a folder, where an end that names the loss leaves no later piece that holds the state alone
+    (the older ones may be trimmed); and entries that may be lost with the end when nothing behind them states a place (`Refused::Hole`).
+  - An open to write that is refused changes no file, however often it is tried. What the resume repairs (a torn end cut off, an
+    end placed, a piece begun) is held in memory, and the open reads through it. It is written once nothing refuses any more.
   - A second end lost in the same project leaves its state unproven: a trim is refused (`StateNotHeld`) and keeps every piece.
     With the older pieces trimmed before, such a project no longer opens.
-  - Where: `eventfull_store/src/project/mod.rs` (`open`), `next_item.rs`, `lost_places.rs`; ww_tape's WRITE-2.
+  - Where: `eventfull_store/src/project/mod.rs` (`open`), `next_item.rs`, `lost_places.rs`, `staged.rs`
+    (`Staging`: the writes held back); ww_tape's WRITE-2.
   - Tested: `eventfull_store/tests/it/lost_sector.rs` (each sector of an older end, in a file, a folder and a stream file),
-    `state_kills.rs` (`OlderEndLost` among every short sequence of acts).
+    `state_kills.rs` (`OlderEndLost` among every short sequence of acts), `refused_open.rs` (every repair with every refusal).
 - ✅ **CORE-274 signal-read**
   - One interface to read digital signals of 1 to 65535 wires, `SignalRead`: level changes in batches of columns, the level at
     a tick, the next and the last change, columns for drawing. Levels of 2, 4 or 9 kinds; the clean case is one bit a wire.

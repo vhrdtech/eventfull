@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use ww_tape::ByteSource;
 use ww_tape::sink::TapeSink;
-use ww_tape_fs::{FileSink, FileSource, FsError};
+use ww_tape_fs::{FileSource, FsError};
 
 use crate::file_hold::Hold;
 use crate::files::FileSystem;
@@ -22,6 +22,7 @@ use crate::marks::Marks;
 use crate::read::project_index::{self, ProjectIndex};
 use crate::read_times::ReadEnd;
 use crate::sources::{OPEN_FILES_MAX, OpenFiles, PieceFile, PieceFiles, PieceSources};
+use crate::staged::{FileTape, StagedRead};
 use crate::sync::Mutex;
 use crate::verdicts::PieceId;
 
@@ -141,17 +142,45 @@ impl HeldOpen {
     }
 }
 
+/// Where a [ReadFile] takes its bytes.
+#[derive(Debug)]
+pub(crate) enum ReadFrom {
+    File(FileSource),
+    /// The file as an open to write would leave it
+    Staged(StagedRead),
+}
+
+impl ByteSource for ReadFrom {
+    type Error = FsError;
+
+    fn size(&self) -> Result<u64, FsError> {
+        match self {
+            Self::File(s) => s.size(),
+            Self::Staged(s) => s.size(),
+        }
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), FsError> {
+        match self {
+            Self::File(s) => s.read_at(offset, buf),
+            Self::Staged(s) => s.read_at(offset, buf),
+        }
+    }
+}
+
 /// A piece file only read, its reads counted; the one an open holds is read from there.
 #[derive(Debug)]
 pub(crate) struct ReadFile {
-    source: FileSource,
+    source: ReadFrom,
     held: Option<Arc<PieceFile>>,
     read_to: ReadEnd,
 }
 
 impl ReadFile {
     /// `source`, the file at `path`, read through `held` when that holds it.
-    pub(crate) fn new(source: FileSource, path: &Path, (held, marks): (Option<&HeldOpen>, Marks)) -> Self {
+    pub(crate) fn new(source: ReadFrom, path: &Path, (held, marks): (Option<&HeldOpen>, Marks)) -> Self {
+        // the file held is as it is on the disk
+        let held = held.filter(|_| matches!(source, ReadFrom::File(_)));
         Self {
             source,
             held: held.and_then(|h| h.hold(path)),
@@ -178,7 +207,7 @@ impl ByteSource for ReadFile {
 /// A piece file being written, its reads counted ([ReadTimes](crate::ReadTimes)) and those of an open to write served
 /// from the [HeldOpen].
 pub(crate) struct WriteFile {
-    sink: FileSink,
+    sink: FileTape,
     held: Option<HeldOpen>,
     /// Where the bytes end that were there at the open and no cut took: they never change under the writer's lock
     unchanged_to: u64,
@@ -187,13 +216,13 @@ pub(crate) struct WriteFile {
 
 impl WriteFile {
     /// `sink`, nothing held for it.
-    pub(crate) fn new(sink: FileSink, marks: Marks) -> Self {
+    pub(crate) fn new(sink: FileTape, marks: Marks) -> Self {
         let read_to = ReadEnd::new(sink.path(), marks);
         Self { sink, held: None, unchanged_to: 0, read_to }
     }
 
     /// `sink`, just locked: read through `held` when that holds it.
-    pub(crate) fn held(sink: FileSink, held: &HeldOpen) -> Result<Self, FsError> {
+    pub(crate) fn held(sink: FileTape, held: &HeldOpen) -> Result<Self, FsError> {
         if held.hold(sink.path()).is_none() {
             return Ok(Self::new(sink, held.marks()));
         }

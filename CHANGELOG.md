@@ -195,6 +195,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- An open to write that is refused changes no byte of the project's files (CORE-273).
+- A project file with an older end lost and its newest writer killed opens to write (CORE-273).
 - Markdown export of a thread over a stretch of items lists the late items among them, marked (CORE-278).
 - A bank's chunk for its own stream file is checked before it is written, never left there refused (CORE-284).
 - A late item at the left edge of a view keeps its own number (CORE-278).

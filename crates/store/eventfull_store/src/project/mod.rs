@@ -46,6 +46,7 @@ use crate::read::project_index::{self, ProjectIndex};
 use crate::read::{ChainReader, ReadMode};
 use crate::sink::{MemTapes, RunTapes};
 use crate::sources::{OpenFiles, PieceFiles, PieceSources, open_files_over};
+use crate::staged::Staging;
 use crate::sync::{Mutex, RwLock};
 use crate::write::WallClock;
 pub(crate) use attachments::project_values;
@@ -578,8 +579,6 @@ impl ProjectFile {
         let foreign = inner.foreign_runs();
         let own = |run: &RunId| !foreign.contains(run);
         let mut holes = resume::recover_unclosed(&inner, &foreign);
-        // a compact killed before its rename left its part file, the project as it was
-        compact::remove_part(path)?;
         if let Some(files) = inner.files_dir() {
             // a compact's entry written, its runs' stream files still there: the crash came before their removal
             let removed: Vec<RunId> = inner.state().runs.iter().filter(|(id, r)| r.removed && own(id)).map(|(id, _)| *id).collect();
@@ -1043,28 +1042,67 @@ impl ProjectInner {
     fn open(path: &Path, options: ProjectOptions, base: Option<ProjectId>, resolver: Option<Arc<dyn Resolve>>) -> Result<Self, StoreError> {
         // the first piece's head never changes once written: read before the lock, the entries after it
         let id = file_project(path)?;
-        let held = HeldOpen::new(&newest_piece_file(path)?, options.marks);
-        let (tapes, each) = match home_at(&FileSystem::shared(), path, options.marks) {
-            Home::Pieces(_) => (RunTapes::folder(path, last_label(path)?, options.marks), PieceTapes::Each),
-            _ => (RunTapes::file(path, options.marks), PieceTapes::One),
+        let staging = Staging::new(options.marks);
+        let project = Self::open_staged(path, (id, options), (base, resolver), &staging)?;
+        // a compact killed before its rename left its part file, the project as it was
+        compact::remove_part(path)?;
+        staging.settle().map_err(crate::error::fs_err)?;
+        Ok(project)
+    }
+
+    /// [Self::open] of project `id`, what it changes in the files held in `staging`: refused, it changed nothing.
+    fn open_staged(
+        path: &Path,
+        (id, options): (ProjectId, ProjectOptions),
+        (base, resolver): (Option<ProjectId>, Option<Arc<dyn Resolve>>),
+        staging: &Staging,
+    ) -> Result<Self, StoreError> {
+        let held = HeldOpen::new(&newest_piece_file(&FileSystem, path)?, options.marks);
+        let each = if path.is_dir() { PieceTapes::Each } else { PieceTapes::One };
+        let tapes = || -> Result<RunTapes, StoreError> {
+            let tapes = match each {
+                PieceTapes::Each => RunTapes::folder(path, last_label(path)?, options.marks),
+                PieceTapes::One => RunTapes::file(path, options.marks),
+            };
+            Ok(tapes.staged(staging))
         };
-        let (mut mux, mut resumed) =
-            TapeMux::resume(tapes.held(held.clone()), id.to_tape(), 0, options.chain(each), options.mux).map_err(StoreError::Mux)?;
-        // a file the resume cut is read anew, the bytes held let go
-        let held = held.take();
+        let resume = |tapes| TapeMux::resume(tapes, id.to_tape(), 0, options.chain(each), options.mux).map_err(StoreError::Mux);
+        let open_newest = |files: &Arc<dyn StoreFiles>| {
+            OpenFiles::marking(Arc::clone(files), std::num::NonZeroUsize::MIN, options.marks).get(&newest_piece_file(&**files, path)?)
+        };
+        let (mut mux, mut resumed) = resume(tapes()?.held(held.clone()))?;
+        // behind it lies what this open placed, which proves nothing of what was lost
+        let mut kept = u64::MAX;
+        let is_file = matches!(each, PieceTapes::One);
+        if is_file && !resumed.lost_ends.is_empty() && lost_places::ends_before(&resumed, &*open_newest(&staging.files())?)? {
+            // the index that led a reader past the lost end went with the torn one: an end placed now leads it there. Not in a
+            // folder: that end names the lost bytes, so no later piece would hold the state alone, and the older ones may be gone
+            kept = resumed.kept_bytes;
+            torn_piece::hold_definitions(&mux, &resumed, None, &*open_newest(&staging.files())?);
+            mux.close().map_err(StoreError::Mux)?;
+            let before = resumed;
+            (mux, resumed) = resume(tapes()?)?;
+            lost_places::take_losses(&mut resumed, before);
+        }
+        // a file the resume changes is read anew as it would be, the bytes held let go
+        let held = held.take().filter(|_| !staging.is_changed());
+        let is_end_lost = resumed.lost_close.is_some() || !resumed.lost_ends.is_empty();
+        let files = if staging.is_changed() || is_end_lost {
+            staging.files()
+        } else {
+            FileSystem::shared()
+        };
         let open = held.as_ref().map_or_else(
-            || OpenFiles::marking(FileSystem::shared(), crate::sources::OPEN_FILES_MAX, options.marks),
+            || OpenFiles::marking(Arc::clone(&files), crate::sources::OPEN_FILES_MAX, options.marks),
             |h| Arc::clone(&h.open),
         );
         if torn_piece::is_torn(&resumed) {
             // before anything is written
-            torn_piece::hold_definitions(&mux, &resumed, None, &*open.get(&newest_piece_file(path)?)?);
+            torn_piece::hold_definitions(&mux, &resumed, None, &*open.get(&newest_piece_file(&*files, path)?)?);
         }
         let mut read = whole(read_entries(path, base, resolver.as_deref(), ReadFor::Writing, &open)?)?;
         drop(held);
-        if (resumed.lost_close.is_some() || !resumed.lost_ends.is_empty())
-            && let Some(known) = read.as_mut().and_then(|r| r.known.as_mut())
-        {
+        if is_end_lost && let Some(known) = read.as_mut().and_then(|r| r.known.as_mut()) {
             // a reader finds the slots before a lost end by a scan, the mux doesn't: a cut would carry none of them
             known.behind = true;
         }
@@ -1073,21 +1111,16 @@ impl ProjectInner {
             // the slots a cut put first are torn, and damage in the piece before keeps the mux from putting them again: it
             // refuses every write. A close ends the piece without them, and the next write puts all
             mux.close().map_err(StoreError::Mux)?;
-            let tapes = RunTapes::folder(path, last_label(path)?, options.marks);
-            (mux, resumed) = TapeMux::resume(tapes, id.to_tape(), 0, options.chain(each), options.mux).map_err(StoreError::Mux)?;
+            (mux, resumed) = resume(tapes()?)?;
         }
+        let files = if staging.is_changed() { staging.files() } else { files };
         if let Some(read) = &mut read {
-            lost_places::pass_over(read, &resumed, &*open.get(&newest_piece_file(path)?)?)?;
+            lost_places::pass_over(read, (&resumed, kept), &*open_newest(&files)?)?;
         }
+        let home = home_at(&files, path, options.marks);
         let Some(read) = read else {
             // torn before its first entry was whole: the project was never made, its create is made now
-            let mut project = Self::start(
-                home_at(&FileSystem::shared(), path, options.marks),
-                id,
-                options,
-                mux,
-                (ProjectModel::new(id), state::Known::default(), None),
-            )?;
+            let mut project = Self::start(home, id, options, mux, (ProjectModel::new(id), state::Known::default(), None))?;
             project.resolver = resolver;
             project.call(CallOwned::Create(CreateOwned {
                 project: id,
@@ -1096,7 +1129,7 @@ impl ProjectInner {
             }))?;
             return Ok(project);
         };
-        let mut project = Self::opened(home_at(&FileSystem::shared(), path, options.marks), id, options, mux, read, (base, resolver))?;
+        let mut project = Self::opened(home, id, options, mux, read, (base, resolver))?;
         let is_piece_hurt = (resumed.lost_close.is_some() || !resumed.lost_ends.is_empty()) && matches!(each, PieceTapes::Each);
         if !resumed.items_unproven.is_empty() {
             project.unproven = Some((resumed.numbers, resumed.items_unproven.into_iter().collect()));
@@ -2821,12 +2854,12 @@ fn first_piece_file(files: &dyn StoreFiles, path: &Path) -> Result<PathBuf, Stor
     files.into_iter().next().map(|f| f.path).ok_or(StoreError::Refused(Refused::NotAProject))
 }
 
-/// The file holding the newest piece of the project at `path`: its file, or the last piece file of its folder.
-fn newest_piece_file(path: &Path) -> Result<PathBuf, StoreError> {
-    if !path.is_dir() {
+/// The file holding the newest piece of the project at `path` of `files`: its file, or the last piece file of its folder.
+fn newest_piece_file(files: &dyn StoreFiles, path: &Path) -> Result<PathBuf, StoreError> {
+    if !files.is_dir(path) {
         return Ok(path.to_path_buf());
     }
-    let files = ww_tape_fs::chain::piece_files(path).map_err(crate::error::fs_err)?;
+    let files = files.pieces(path).map_err(crate::error::fs_err)?;
     files.into_iter().next_back().map(|f| f.path).ok_or(StoreError::Refused(Refused::NotAProject))
 }
 
