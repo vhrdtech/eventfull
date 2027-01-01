@@ -494,7 +494,7 @@ fn write_events(root: &Path, chain: EventsChain) -> RunClosed {
 fn events_chain(r: &RunReader, chain: EventsChain) -> &ChainReader<ProjectPieces> {
     match chain {
         EventsChain::Own => &r.streams[&id(&ticks())],
-        EventsChain::Shared => &r.events,
+        EventsChain::Shared | EventsChain::Pieces => &r.events,
     }
 }
 
@@ -618,7 +618,7 @@ fn a_relation_lookup_reads_only_the_pages_that_can_hold_its_answer() {
         fn pick(r: &RunReader, chain: EventsChain, track: eventfull_core::TrackId) -> &ChainReader<ProjectPieces> {
             match chain {
                 EventsChain::Own => &r.streams[&track],
-                EventsChain::Shared => &r.events,
+                EventsChain::Shared | EventsChain::Pieces => &r.events,
             }
         }
         let walked = open(root.path(), &done, ReadMode::Salvage);

@@ -3,6 +3,7 @@
 #![expect(clippy::indexing_slicing, reason = "runs, tracks and entries the test made itself")]
 
 use eventfull_core::*;
+use eventfull_time::TickSpan;
 use exact_units::{Bytes, Nanos};
 use proptest::prelude::*;
 use shrink_wrap::prelude::*;
@@ -98,6 +99,7 @@ fn keep_by(by: NamedByOwned, spans: &[(TrackId, i64, i64)]) -> CallOwned {
         by,
         item: Some(ItemRef { run: run(R), track: U, ordinal: 7 }),
         why: Some("a missed reply".into()),
+        instead_of: None,
     })
 }
 
@@ -114,7 +116,21 @@ fn state(m: &ProjectModel) -> &KeepState {
 }
 
 fn holes(m: &ProjectModel) -> Vec<HoleOwned> {
-    state(m).holes.get(&T).map(|h| h.values().cloned().collect()).unwrap_or_default()
+    state(m).holes.get(&T).map(|h| h.iter().cloned().collect()).unwrap_or_default()
+}
+
+/// Items `first` up to `end` that started in ticks `a` to `b`, a byte each: of a track in no order of tick.
+fn late((first, end): (u64, u64), (a, b): (i64, i64)) -> DroppedSpan {
+    DroppedSpan { span: span(a, b), ..gone(first, end) }
+}
+
+/// The ticks of [T] in a hole.
+fn ticks_gone(m: &ProjectModel) -> Vec<TickSpan> {
+    state(m).holes.get(&T).map(|h| h.ticks_in(span(i64::MIN, i64::MAX))).unwrap_or_default()
+}
+
+fn at_tick(m: &ProjectModel, tick: i64) -> Option<u64> {
+    state(m).holes.get(&T)?.at_tick(Tick(tick)).map(|h| h.gone.first)
 }
 
 fn next_of(m: &ProjectModel) -> Vec<Option<u64>> {
@@ -274,6 +290,11 @@ fn kept_stretches_join_when_read() {
     apply(&mut m, &hold(a, false));
     assert_eq!(state(&m).held(T), [span(15, 20), span(30, 40)]);
     assert_eq!(state(&m).held(U), []);
+    // an instant at the end of another is a tick more; one at a start or inside is none
+    apply(&mut m, &hand(&[(U, 10, 20), (U, 20, 20), (U, 10, 10), (U, 15, 15)]));
+    assert_eq!(state(&m).held(U), [span(10, 20), span(20, 20)]);
+    apply(&mut m, &hand(&[(U, 20, 25)]));
+    assert_eq!(state(&m).held(U), [span(10, 25)]);
     assert_carried(&m);
 }
 
@@ -366,9 +387,10 @@ fn holes_join_by_rule_and_reason() {
     ];
     assert_eq!(seen, want);
     assert_eq!(got[1].why, unjudged(&["uds", "nrc"]), "every judge that was behind");
-    assert_eq!(state(&m).hole_at(T, 49).map(|h| h.gone.first), Some(30));
-    assert_eq!(state(&m).hole_at(T, 50), None);
-    assert_eq!(state(&m).gone(T), [span(0, 50), span(60, 70)]);
+    let track = &state(&m).holes[&T];
+    assert_eq!(track.at_item(49).map(|h| h.gone.first), Some(30));
+    assert_eq!(track.at_item(50), None);
+    assert_eq!(ticks_gone(&m), [span(0, 50), span(60, 70)]);
     assert_carried(&m);
 }
 
@@ -451,6 +473,18 @@ fn kept_stretches_have_a_limit() {
     apply(&mut m, &dropped(by, vec![gone(0, 9), gone(20, 25)], let_go));
     apply(&mut m, &hold(second, false));
     apply(&mut m, &dropped(by, vec![gone(25, 40)], past(newest(1))));
+    let instead = |of| {
+        let mut named = more.clone();
+        let CallOwned::KeptStretch(k) = &mut named else {
+            unreachable!("a stretch")
+        };
+        k.instead_of = Some(of);
+        named
+    };
+    assert_eq!(refusal(&m, &instead(first)), KeepRefusal::TooManyKept, "one that still holds data never gives way");
+    let mut other = m.clone();
+    let at = apply(&mut other, &instead(second));
+    assert!(state(&other).kept.contains_key(&at) && !state(&other).kept.contains_key(&second));
     let at = apply(&mut m, &more);
     let kept = &state(&m).kept;
     assert_eq!(kept.len(), KEPT_STRETCHES_MAX);
@@ -459,13 +493,138 @@ fn kept_stretches_have_a_limit() {
     assert_eq!(refusal(&m, &keep(1, 2)), KeepRefusal::TooManyKept);
 }
 
+/// Late items go under their own ticks, before those of a hole made earlier and over them, and are found by both.
+#[test]
+fn late_items_go_in_any_order_of_tick() {
+    let (mut m, by) = ruled(rule(1), 0);
+    apply(&mut m, &dropped(by, vec![late((0, 5), (100, 200))], past(rule(1))));
+    apply(
+        &mut m,
+        &dropped(
+            by,
+            vec![late((5, 7), (50, 60)), late((7, 9), (150, 300)), late((9, 10), (150, 160))],
+            unjudged(&["uds"]),
+        ),
+    );
+    let firsts: Vec<_> = holes(&m).iter().map(|h| (h.gone.first, h.gone.end)).collect();
+    assert_eq!(firsts, [(0, 5), (5, 7), (7, 10)], "in order of number; the last two overlap and join");
+    assert_eq!(ticks_gone(&m), [span(50, 60), span(100, 300)]);
+    let track = &state(&m).holes[&T];
+    assert_eq!((track.at_item(6).map(|h| h.gone.first), track.at_item(10)), (Some(5), None));
+    assert_eq!([49, 50, 59, 60, 99].map(|t| at_tick(&m, t)), [None, Some(5), Some(5), None, None]);
+    let over: Vec<_> = track.over(span(55, 160)).map(|h| h.gone.first).collect();
+    assert_eq!(over, [5, 0, 7], "in order of tick");
+    for spans in [
+        vec![late((9, 11), (400, 500))],
+        vec![late((10, 11), (0, 1)), late((4, 5), (500, 501))],
+    ] {
+        let of = dropped(by, spans, past(rule(1)));
+        assert!(
+            matches!(refusal(&m, &of), KeepRefusal::AlreadyGone { .. } | KeepRefusal::BadSpans),
+            "numbers stay apart: {of:?}"
+        );
+    }
+    assert_carried(&m);
+}
+
+/// Of several holes over a tick the one that starts last answers, of those that start together the one of higher numbers.
+#[test]
+fn a_tick_in_several_holes_has_one_answer() {
+    let (m, by) = ruled(rule(1), 0);
+    let spans = [((0, 1), (0, 100)), ((2, 3), (20, 40)), ((4, 5), (20, 30)), ((6, 7), (10, 90))];
+    for order in [[0, 1, 2, 3], [3, 2, 1, 0], [2, 0, 3, 1]] {
+        let mut m = m.clone();
+        for i in order {
+            let (numbers, ticks) = spans[i];
+            apply(&mut m, &dropped(by, vec![late(numbers, ticks)], past(rule(1))));
+        }
+        let got = [5, 10, 25, 35, 40, 95, 100].map(|t| at_tick(&m, t));
+        assert_eq!(got, [Some(0), Some(6), Some(4), Some(2), Some(6), Some(0), None], "{order:?}");
+        assert_carried(&m);
+    }
+}
+
+/// What a kept stretch holds and what no rule covers stays, whatever the order of ticks and of the entries.
+#[test]
+fn late_items_kept_or_not_covered_are_refused() {
+    let (mut m, by) = ruled(rule(1), 10);
+    let of = |spans: &[DroppedSpan]| dropped(by, spans.to_vec(), past(rule(1)));
+    let far = late((10, 12), (500, 600));
+    let on_it = [
+        late((12, 13), (0, 55)),
+        late((12, 13), (59, 90)),
+        late((12, 13), (0, 90)),
+        late((12, 13), (55, 55)),
+    ];
+    let beside = [late((12, 13), (0, 50)), late((12, 13), (60, 90)), late((12, 13), (60, 60))];
+    // the stretch before any drop
+    let mut first = m.clone();
+    let kept = apply(&mut first, &keep(50, 60));
+    // and after one over its ticks
+    apply(&mut m, &of(&[far, late((20, 21), (40, 70))]));
+    let mut second = m;
+    let again = apply(&mut second, &keep(50, 60));
+    for s in on_it {
+        assert_eq!(refusal(&first, &of(&[far, s])), KeepRefusal::Held { by: kept }, "{s:?}");
+        assert_eq!(
+            refusal(&first, &of(&[s, DroppedSpan { first: 13, end: 14, ..far }])),
+            KeepRefusal::Held { by: kept },
+            "{s:?}"
+        );
+        assert_eq!(refusal(&second, &of(&[s])), KeepRefusal::Held { by: again }, "{s:?}");
+    }
+    for s in beside {
+        apply(&mut first.clone(), &of(&[far, s]));
+        apply(&mut second.clone(), &of(&[s]));
+    }
+    let before = late((9, 10), (1000, 1001));
+    assert_eq!(
+        refusal(&first, &of(&[before, far])),
+        KeepRefusal::NotCovered { first: 9 },
+        "newer ticks, older number"
+    );
+    assert_eq!(refusal(&first, &of(&[far, before])), KeepRefusal::BadSpans);
+}
+
+/// Holes with ticks between them stay apart, though no item number is: a stretch kept there is not taken for gone.
+#[test]
+fn a_hole_never_tells_of_ticks_between_what_went() {
+    let (mut m, by) = ruled(rule(1), 0);
+    let n = HOLES_MAX as u64 + 10;
+    for i in 0..n {
+        let at = i.cast_signed() * 10;
+        apply(&mut m, &dropped(by, vec![late((i, i + 1), (at, at + 5))], past(rule(1))));
+    }
+    assert_eq!(holes(&m).len() as u64, n, "also past the limit");
+    assert_eq!((at_tick(&m, 7), at_tick(&m, 10)), (None, Some(1)));
+    assert_carried(&m);
+}
+
+/// The search by tick against every hole looked at, for any holes put in in any order.
+fn assert_found(holes: &Holes) {
+    let all: Vec<_> = holes.iter().map(|h| h.gone).collect();
+    assert!(all.windows(2).all(|w| w[0].end <= w[1].first), "{all:?}");
+    for t in -1..50 {
+        let over = all.iter().filter(|g| g.span.contains(Tick(t)));
+        let want = over.max_by_key(|g| (g.span.start(), g.first)).map(|g| g.first);
+        assert_eq!(holes.at_tick(Tick(t)).map(|h| h.gone.first), want, "tick {t} of {all:?}");
+        let range = span(t, t + 4);
+        let mut want: Vec<_> = all.iter().filter(|g| g.span.overlaps(range)).collect();
+        want.sort_by_key(|g| (g.span.start(), g.first));
+        assert!(holes.over(range).map(|h| &h.gone).eq(want), "{range:?} of {all:?}");
+        let ticks = |spans: &[TickSpan]| (t..t + 4).filter(|t| spans.iter().any(|s| s.contains(Tick(*t)))).collect::<Vec<_>>();
+        let spans: Vec<_> = all.iter().map(|g| g.span).collect();
+        assert_eq!(ticks(&holes.ticks_in(range)), ticks(&spans), "{range:?} of {all:?}");
+    }
+}
+
 /// A damaged slot of keep rules is left out: a value under another's key, holes over each other, a hole of nothing.
 #[test]
 fn a_bad_slot_of_keep_rules_is_left_out() {
     let (mut m, by) = ruled(rule(1), 0);
     apply(&mut m, &dropped(by, vec![gone(0, 5), gone(10, 20)], past(rule(1))));
     let [first, second] = holes(&m).try_into().expect("two holes");
-    let key = |track, first| SlotKey::Hole(HoleKey { run: run(R), track, first });
+    let key = |track, first| SlotKey::Hole(HoleKey { run: run(R), track, first, from: None });
     let rules = SlotKey::KeepRules(RunTrackKey { run: run(R), track: T });
     let nothing = HoleOwned { gone: gone(30, 30), ..first.clone() };
     let bad = [
@@ -518,22 +677,33 @@ pub(crate) fn keep_call_of(m: &ProjectModel, (kind, a, b, c, x, y): (u8, u8, u8,
         KeepRule { hung: OnHungJudge::StopRecording, ..newest(2) },
     ];
     let one = rules[usize::from(c % 4)];
-    let end = keep.holes.get(&track).and_then(|h| h.last_key_value()).map_or(0, |(_, h)| h.gone.end);
-    let first = end + u64::from(x.unsigned_abs() % 3);
+    let end = keep.holes.get(&track).and_then(Holes::last).map_or(0, |h| h.gone.end);
+    // mostly behind what is gone, else in it or in what an earlier drop left
+    let first = if a % 3 == 1 {
+        u64::from(a) % (end + 1)
+    } else {
+        end + u64::from(x.unsigned_abs() % 3)
+    };
     let name = if c % 2 == 0 { "uds" } else { "nrc" };
     let by = match y % 3 {
         0 => NamedByOwned::Hand,
         1 => NamedByOwned::Judge(name.into()),
         _ => NamedByOwned::Trigger(name.into()),
     };
-    let spans = vec![gone(first, first + 1 + u64::from(c % 3))];
+    // on track 7 in any order of tick, over each other, some without a tick
+    let place = |n: u64| match track.0 {
+        7 => (i64::from(y.unsigned_abs() % 40), i64::from(y.unsigned_abs() % 40) + i64::from(x.unsigned_abs() % 7)),
+        _ => (n.cast_signed(), n.cast_signed() + 1),
+    };
+    let numbers = first..first + 1 + u64::from(c % 3);
+    let spans = numbers.map(|n| late((n, n + 1), place(n * u64::from(1 + b % 2)))).collect();
     match kind % 8 {
         0 => CallOwned::SetKeepRule(SetKeepRule { run: r, track, rule: (y % 4 != 0).then_some(one) }),
         1 | 2 => CallOwned::KeepRuleFrom(KeepRuleFrom { run: r, track, next: first }),
         3 => {
             let start = i64::from(x.unsigned_abs() % 40);
             let spans = vec![KeptSpan { track, span: span(start, start + i64::from(c % 5)) }];
-            CallOwned::KeptStretch(KeptStretchOwned { run: r, spans, by, item: None, why: None })
+            CallOwned::KeptStretch(KeptStretchOwned { run: r, spans, by, item: None, why: None, instead_of: None })
         }
         4 => {
             let of = keep.kept.keys().nth(usize::from(c) % keep.kept.len().max(1));
@@ -559,6 +729,23 @@ pub(crate) fn keep_call_of(m: &ProjectModel, (kind, a, b, c, x, y): (u8, u8, u8,
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
+    /// More holes than one block of the search has, in any order of number and tick.
+    #[test]
+    fn holes_are_found_by_tick(
+        order in Just((0..700_u64).collect::<Vec<_>>()).prop_shuffle(),
+        ticks in prop::collection::vec((0..48_i64, 0..9_i64), 700),
+    ) {
+        let (mut m, by) = ruled(rule(1), 0);
+        for (i, n) in order.into_iter().enumerate() {
+            let (at, len) = ticks[i];
+            // every third number stays
+            let first = n + n / 2;
+            apply(&mut m, &dropped(by, vec![late((first, first + 1), (at, at + len))], past(rule(1))));
+        }
+        assert_found(&state(&m).holes[&T]);
+        assert_carried(&m);
+    }
+
     /// After any calls: each edit is undone and redone, no hole lies in another or in a held stretch gone for its age, and
     /// the slots carry all of it.
     #[test]
@@ -574,10 +761,12 @@ proptest! {
                 continue;
             };
             for r in m.state.runs.values() {
-                for holes in r.keep.holes.values() {
-                    let ends: Vec<_> = holes.values().map(|h| (h.gone.first, h.gone.end)).collect();
-                    prop_assert!(ends.windows(2).all(|w| w[0].1 <= w[1].0), "{:?}", ends);
-                }
+                r.keep.holes.values().for_each(assert_found);
+            }
+            if let CallOwned::Dropped(d) = &call && matches!(d.why, DropWhyOwned::PastWindow(_) | DropWhyOwned::Unjudged(_)) {
+                let held = before.state.runs[&d.run].keep.held(d.track);
+                let meets = |s: &DroppedSpan| held.iter().any(|h| h.overlaps(s.span));
+                prop_assert!(!d.spans.iter().any(meets), "{:?} of {:?}", d, held);
             }
             if inverse.is_empty() {
                 continue;
@@ -590,4 +779,124 @@ proptest! {
         }
         assert_carried(&m);
     }
+}
+
+/// Ticks `a` to `b` without an item, before item `next`.
+fn quiet(next: u64, (a, b): (i64, i64)) -> DroppedSpan {
+    DroppedSpan { bytes: Bytes::new(1), ..late((next, next), (a, b)) }
+}
+
+/// Each hole of [T]: its item numbers and its ticks.
+fn told(m: &ProjectModel) -> Vec<(u64, u64, i64, i64)> {
+    let of = |h: HoleOwned| (h.gone.first, h.gone.end, h.gone.span.start().0, h.gone.span.end().0);
+    holes(m).into_iter().map(of).collect()
+}
+
+/// Stretches without an item that follow each other are one hole, with the items before and after them too.
+#[test]
+fn stretches_without_an_item_grow_one_hole() {
+    let (mut m, by) = ruled(rule(1), 0);
+    let of = |spans: &[DroppedSpan]| dropped(by, spans.to_vec(), past(rule(1)));
+    for i in 0..1000 {
+        apply(&mut m, &of(&[quiet(0, (i * 10, i * 10 + 10))]));
+    }
+    assert_eq!(told(&m), [(0, 0, 0, 10_000)]);
+    let spans = [
+        late((0, 3), (10_000, 10_010)),
+        quiet(3, (10_010, 10_020)),
+        quiet(3, (10_020, 10_030)),
+        late((3, 4), (10_030, 10_040)),
+    ];
+    apply(&mut m, &of(&spans));
+    assert_eq!(told(&m), [(0, 4, 0, 10_040)]);
+    assert_eq!(state(&m).holes[&T].at_item(3).map(|h| h.gone.end), Some(4));
+    assert_carried(&m);
+}
+
+/// Several stretches without an item at one number stay apart where something lies between them, whatever order they go in, and
+/// one that fills the gap joins all.
+#[test]
+fn stretches_without_an_item_lie_apart_at_one_number() {
+    let first = [
+        quiet(4, (40, 50)),
+        quiet(4, (60, 70)),
+        quiet(4, (80, 90)),
+        late((4, 6), (100, 120)),
+        late((2, 4), (20, 30)),
+    ];
+    for order in [[0, 1, 2, 3, 4], [4, 3, 2, 1, 0], [3, 1, 4, 0, 2]] {
+        let (mut m, by) = ruled(rule(1), 0);
+        let of = |s: DroppedSpan| dropped(by, vec![s], past(rule(1)));
+        for i in order {
+            apply(&mut m, &of(first[i]));
+        }
+        let apart = [(2, 4, 20, 30), (4, 4, 40, 50), (4, 4, 60, 70), (4, 4, 80, 90), (4, 6, 100, 120)];
+        assert_eq!(told(&m), apart, "{order:?}");
+        let ticks = [45, 55, 65, 110].map(|t| state(&m).holes[&T].at_tick(Tick(t)).map(|h| h.gone.span.start().0));
+        assert_eq!(ticks, [Some(40), None, Some(60), Some(100)]);
+        assert_eq!([3, 4, 6].map(|n| state(&m).holes[&T].at_item(n).map(|h| h.gone.first)), [Some(2), Some(4), None]);
+        assert_carried(&m);
+        // the stretch kept between two holds
+        let mut kept = m.clone();
+        let by_stretch = apply(&mut kept, &keep(72, 75));
+        assert_eq!(refusal(&kept, &of(quiet(4, (70, 80)))), KeepRefusal::Held { by: by_stretch });
+        for s in [quiet(4, (30, 40)), quiet(4, (70, 80)), quiet(4, (50, 60)), quiet(4, (90, 100))] {
+            apply(&mut m, &of(s));
+        }
+        assert_eq!(told(&m), [(2, 6, 20, 120)], "{order:?}");
+        assert_carried(&m);
+    }
+}
+
+/// A stretch without an item has ticks of its own, which went once, and a number in no hole.
+#[test]
+fn a_stretch_without_an_item_is_checked() {
+    let (mut m, by) = ruled(rule(1), 4);
+    let of = |spans: &[DroppedSpan]| dropped(by, spans.to_vec(), past(rule(1)));
+    apply(&mut m, &of(&[late((4, 8), (40, 80)), quiet(8, (80, 90))]));
+    let bad = [
+        vec![quiet(9, (95, 95))],
+        vec![quiet(9, (95, 97)), quiet(9, (96, 99))],
+        vec![quiet(9, (98, 99)), quiet(9, (95, 97))],
+        vec![quiet(9, (95, 99)), late((9, 10), (98, 100))],
+        vec![late((9, 11), (95, 99)), quiet(10, (99, 100))],
+        vec![DroppedSpan { end: 8, ..quiet(9, (95, 99)) }],
+    ];
+    for spans in bad {
+        assert_eq!(refusal(&m, &of(&spans)), KeepRefusal::BadSpans, "{spans:?}");
+    }
+    assert_eq!(refusal(&m, &of(&[quiet(3, (30, 31))])), KeepRefusal::NotCovered { first: 3 });
+    for s in [
+        quiet(6, (100, 110)),
+        quiet(8, (85, 95)),
+        quiet(8, (70, 75)),
+        quiet(4, (45, 50)),
+        late((8, 9), (85, 95)),
+    ] {
+        let first = s.first;
+        let taken = try_apply(&mut m.clone(), 0, &of(&[s]));
+        if s.first == s.end {
+            assert_eq!(refusal(&m, &of(&[s])), KeepRefusal::AlreadyGone { first }, "{s:?}");
+        } else {
+            assert!(taken.is_ok(), "an item has a number of its own: {taken:?}");
+        }
+    }
+    apply(&mut m, &of(&[quiet(8, (90, 100)), late((8, 9), (100, 101))]));
+    assert_eq!(told(&m), [(4, 9, 40, 101)]);
+}
+
+/// Past the limit of holes one without an item joins the one it touches, whatever the reason of either.
+#[test]
+fn a_stretch_without_an_item_counts_as_a_hole() {
+    let (mut m, by) = ruled(rule(1), 0);
+    let max = i64::try_from(HOLES_MAX).expect("few");
+    for i in 0..max {
+        apply(&mut m, &dropped(by, vec![quiet(0, (i * 10, i * 10 + 5))], past(rule(1))));
+    }
+    assert_eq!(holes(&m).len(), HOLES_MAX);
+    let last = max * 10 - 5;
+    apply(&mut m, &dropped(by, vec![quiet(0, (last, last + 5))], unjudged(&["uds"])));
+    assert_eq!(holes(&m).len(), HOLES_MAX);
+    assert_eq!(holes(&m).last().map(|h| h.also.len()), Some(1));
+    assert_carried(&m);
 }

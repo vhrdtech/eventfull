@@ -6,7 +6,7 @@
 //! Holes of one kind closer than [HOLE_JOIN_PX] are one mark: a lane draws a bounded number of them however many the
 //! track holds.
 
-use eventfull_store::{Hole, HoleWhy, Missed, Missing};
+use eventfull_store::{Hole, HoleWhy, KeepHoleWhy, Missed, Missing};
 use eventfull_time::{FloatSecs, Tick, TickSpan};
 
 use crate::axis::TimeAxis;
@@ -27,7 +27,7 @@ pub enum HoleKind {
     Pruned,
     /// The run recorded nothing here.
     Gap,
-    /// A memory bound dropped the data.
+    /// The data was dropped: by a memory bound, or by the track's keep rule.
     Evicted,
 }
 
@@ -43,7 +43,7 @@ impl HoleKind {
             HoleWhy::Damaged(_) => Self::Damaged,
             HoleWhy::Pruned => Self::Pruned,
             HoleWhy::Gap => Self::Gap,
-            HoleWhy::Evicted(_) => Self::Evicted,
+            HoleWhy::Evicted(_) | HoleWhy::Dropped(_) => Self::Evicted,
         }
     }
 
@@ -125,6 +125,14 @@ pub fn why_text(why: &HoleWhy) -> String {
         HoleWhy::Pruned => "Its items were removed; their summaries remain.".to_owned(),
         HoleWhy::Gap => "The run recorded nothing here.".to_owned(),
         HoleWhy::Evicted(_) => "The oldest data was dropped to stay within the memory bound.".to_owned(),
+        HoleWhy::Dropped(h) => match h.why {
+            KeepHoleWhy::PastWindow(_) => "The track's keep rule let it go: it was past the window.",
+            KeepHoleWhy::Unjudged(_) => "The track's keep rule let it go before every judge had looked at it.",
+            KeepHoleWhy::KeptFull(_) => "It was to be kept, but the track's keep rule had no room left for that.",
+            KeepHoleWhy::LetGo(_) => "It was kept, and the track's keep rule let it go for something newer.",
+            _ => "The track's keep rule let it go.",
+        }
+        .to_owned(),
     }
 }
 

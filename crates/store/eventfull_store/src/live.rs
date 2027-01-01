@@ -32,6 +32,7 @@ use crate::marks::Marks;
 use crate::notify::{Attached, Notify, TrackWaits, WaitsEnded};
 use crate::open_series::{AnyFrames, OpenSeries};
 use crate::parts::ChunkOrder;
+use crate::project::run::Placed;
 use crate::read::check::read_checked;
 use crate::read::group_sums::ChunkSums;
 use crate::read::kept::Kept;
@@ -165,6 +166,14 @@ impl PieceHome {
         match self {
             Self::File(path) => Some(path),
             Self::Folder(_) | Self::Memory(_) => None,
+        }
+    }
+
+    /// The first piece held of a chain that one track has to itself here: always the first for a stream file, which keeps all.
+    pub(crate) fn first_piece(&self) -> Arc<AtomicU64> {
+        match self {
+            Self::Memory(home) => Arc::clone(&home.first_piece),
+            Self::File(_) | Self::Folder(_) => Arc::default(),
         }
     }
 }
@@ -543,6 +552,20 @@ impl ChunkList {
         if self.segments.is_empty() {
             self.last = None;
         }
+    }
+
+    /// The chunks lie elsewhere now, each where `placed` says by its first item: the same items in the same chunks.
+    pub(crate) fn relocate(&mut self, placed: &BTreeMap<u64, (Placed, u32)>) {
+        let old = std::mem::replace(self, Self::new(Arc::clone(self.dir.verdicts())));
+        for c in old.iter() {
+            let Some((at, len)) = placed.get(&c.first_item) else { continue };
+            let piece = Arc::clone(&at.piece);
+            self.push(ChunkLoc { piece, offset: at.offset, unit: at.unit, len: *len, ..c.clone() }, None);
+        }
+        if let Some(last_tick) = old.dropped_last_tick() {
+            Arc::make_mut(&mut self.dir).set_dropped(old.dropped_end(), last_tick);
+        }
+        self.end_item = old.end_item;
     }
 
     /// Items in the sealed chunks, held or dropped: the ordinal of the first item after them.
@@ -1052,7 +1075,8 @@ pub struct LiveTrack {
     notify: Arc<Notify>,
     /// Tasks waiting for its counts
     pub(crate) waits: TrackWaits,
-    /// Its run's first piece held: chunks in pieces before it were dropped ([LiveRun::drop_pieces_before])
+    /// The first piece held of the chain it is in: chunks in pieces before it were dropped ([LiveRun::drop_pieces_before],
+    /// [LiveRun::drop_own_pieces])
     first_piece: Arc<AtomicU64>,
     /// Its run's live log, written up to this sequence number
     log_written: Arc<AtomicU64>,
@@ -1061,7 +1085,7 @@ pub struct LiveTrack {
 }
 
 /// How a live track's open items become final.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct TrackRules {
     /// The reorder window W: a seal takes only open items past which W later ones exist
     pub window: u32,
@@ -1073,6 +1097,8 @@ pub(crate) struct TrackRules {
     /// Its open items may go to the live log when it is slow: false for a track of a stream file of its own, whose
     /// items are in the files once sealed only
     pub logs: bool,
+    /// The first piece held of its own chain; None for a track in its run's
+    pub first_piece: Option<Arc<AtomicU64>>,
 }
 
 impl TrackRules {
@@ -1115,7 +1141,7 @@ impl LiveTrack {
         let (start, _, _, payload) = item;
         let mut s = self.lock();
         self.check_values(&s, start, values)?;
-        let rules = self.rules;
+        let rules = &self.rules;
         let mut seq = if rules.puts { s.puts() } else { NOT_LOGGED };
         if let Some(log) = log {
             if s.logged {
@@ -2029,8 +2055,28 @@ impl LiveRun {
     /// [StoreError::NoLongerHeld].
     pub(crate) fn drop_pieces_before(&self, seq: u64) {
         self.first_piece.fetch_max(seq, Ordering::AcqRel);
-        for t in self.tracks() {
+        // a track in a chain of its own numbers its pieces otherwise
+        for t in self.tracks().iter().filter(|t| Arc::ptr_eq(&t.first_piece, &self.first_piece)) {
             t.drop_pieces_before(seq);
+        }
+    }
+
+    /// The pieces before `seq` of the chain that track `id` has to itself were dropped, as [Self::drop_pieces_before] says.
+    pub(crate) fn drop_own_pieces(&self, id: TrackId, seq: u64) {
+        match self.track(id) {
+            Some(t) => t.drop_pieces_before(seq),
+            None => self.series_changed(id),
+        }
+    }
+
+    /// The chunks of track `id` in a chain of its own are in the project's chain now, each where `placed` says by its first item.
+    pub(crate) fn own_moved(&self, id: TrackId, placed: &BTreeMap<u64, (Placed, u32)>) {
+        match self.track(id) {
+            Some(t) => {
+                t.lock().sealed.relocate(placed);
+                t.notify.raise();
+            }
+            None => self.series_changed(id),
         }
     }
 
@@ -2105,6 +2151,7 @@ impl LiveRun {
         rules: TrackRules,
         sealed: ChunkList,
     ) -> Arc<LiveTrack> {
+        let first_piece = rules.first_piece.clone().unwrap_or_else(|| Arc::clone(&self.first_piece));
         let t = Arc::new(LiveTrack {
             stored: StoredValues::of(&def),
             def,
@@ -2113,7 +2160,7 @@ impl LiveRun {
             kind,
             rules,
             log_written: Arc::clone(&self.log_written),
-            first_piece: Arc::clone(&self.first_piece),
+            first_piece,
             memory: self.memory,
             waits: TrackWaits::new(self.verdicts.marks()),
             state: Mutex::new(self.verdicts.marks().lock("live.track"), TrackState::new(sealed)),
@@ -2179,6 +2226,22 @@ impl LiveRun {
     /// Series track `id`'s open frames are `frames`, from now on.
     pub(crate) fn add_series(&self, id: TrackId, frames: Arc<dyn AnyFrames>) {
         self.series_open.held("no panic holds the series' open frames").insert(id, frames);
+    }
+
+    /// The first and the last start of the items of events track `id` in no chunk yet, those being sealed too.
+    pub(crate) fn open_starts(&self, id: TrackId) -> Option<(i64, i64)> {
+        self.track(id)?.with_open(|o| Some((*o.starts.iter().min()?, *o.starts.iter().max()?)))
+    }
+
+    /// Whether track `id` has items in no chunk yet, or a bank ticks it is known over.
+    pub(crate) fn has_open(&self, id: TrackId) -> bool {
+        let bank = self.banks.held("no panic holds the banks' open changes").get(&id).map(Arc::clone);
+        self.track(id).is_some_and(|t| t.with_open(|o| !o.starts.is_empty()))
+            || self.series_open_of(id).is_some()
+            || bank.is_some_and(|b| {
+                let open = b.open();
+                !open.is_empty() || open.known_to() > open.start()
+            })
     }
 
     /// The open changes of bank `id` are `bank`'s, from now on.
@@ -2749,7 +2812,13 @@ mod tests {
             EventsDef::INSTANTS,
             TrackId(1),
             None,
-            TrackRules { window: 0, ordered: false, puts: false, logs: true },
+            TrackRules {
+                window: 0,
+                ordered: false,
+                puts: false,
+                logs: true,
+                first_piece: None,
+            },
         );
         (run, t)
     }
@@ -2872,7 +2941,13 @@ mod tests {
             EventsDef::INSTANTS,
             TrackId(1),
             None,
-            TrackRules { window: 0, ordered: false, puts: false, logs: true },
+            TrackRules {
+                window: 0,
+                ordered: false,
+                puts: false,
+                logs: true,
+                first_piece: None,
+            },
         );
         let log = Mutex::new(Marks::On.lock("log"), LogWriter::default());
         let at = |ms| LogAt {
@@ -2907,7 +2982,13 @@ mod tests {
             EventsDef::INSTANTS,
             TrackId(1),
             None,
-            TrackRules { window: 0, ordered: true, puts: false, logs: true },
+            TrackRules {
+                window: 0,
+                ordered: true,
+                puts: false,
+                logs: true,
+                first_piece: None,
+            },
         );
         let log = Mutex::new(Marks::On.lock("log"), LogWriter::default());
         let at = |ms| LogAt {

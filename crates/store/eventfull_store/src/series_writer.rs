@@ -27,6 +27,8 @@ use ww_tape_summary::SeriesStart;
 use crate::chain::{Chain, ClosedPiece};
 use crate::describe::{DescribeState, Scope};
 use crate::error::{CodecError, ItemRule, Refused, StoreError};
+use crate::pieces_writer::PiecesWriter;
+use crate::project::own_chains::{Gate, Items, OwnTold};
 use crate::project::run::{Sends, TrackOut};
 use crate::run_ends::NotedSeries;
 use crate::series::{AnyOpen, AnySummaries, FLAG_RUNS_MAX, SealAt, SeriesOpen, default_codec, series_buf};
@@ -94,9 +96,11 @@ fn series_err(e: SeriesError) -> StoreError {
     StoreError::Codec(CodecError::Series(e))
 }
 
-/// Where a reopened series' chunks go: its stream file, taken again, or the project file through the mux.
+/// Where a reopened series' chunks go: its stream file or its own pieces in memory, taken again, or the project file through the
+/// mux.
 pub(crate) enum Retaken {
     Own(Box<Chain>),
+    Pieces(Box<(Chain, PiecesWriter)>),
     Out(Box<TrackOut>),
 }
 
@@ -104,8 +108,23 @@ pub(crate) enum Retaken {
 struct Own {
     chain: Chain,
     summaries: Box<dyn AnySummaries>,
-    /// The chain is kept in memory only ([SeriesChain::Memory])
-    memory: bool,
+    of: OwnOf,
+}
+
+/// What the chain of a series of its own is.
+enum OwnOf {
+    /// A stream file
+    File,
+    /// Kept in memory only, beside the project file ([SeriesChain::Memory])
+    Beside,
+    /// Pieces of a memory project ([SeriesChain::Pieces])
+    Pieces(PiecesWriter),
+}
+
+impl OwnOf {
+    fn pieces(&mut self) -> Option<&mut PiecesWriter> {
+        if let Self::Pieces(p) = self { Some(p) } else { None }
+    }
 }
 
 /// Where a series' chunks go.
@@ -117,6 +136,8 @@ enum Place {
     Own,
     /// A memory chain of its own, beside the project file
     Memory,
+    /// Pieces of its own in a memory project
+    Pieces,
 }
 
 /// One series track's writer: what its handle holds, and the run while no handle does.
@@ -160,7 +181,7 @@ impl SeriesTrack {
             return Err(StoreError::Refused(Refused::WrongKind { number: def.number.get() }));
         };
         let shape = crate::series::series_shape(def).ok_or(series_err(ww_tape::SeriesError::Def("a series' items are numbers")))?;
-        let own = matches!(place, Retaken::Own(_));
+        let own = matches!(place, Retaken::Own(_) | Retaken::Pieces(_));
         let codec = if own { Codec::RAW } else { default_codec(shape.element) };
         let (open, mut summaries) = series_buf(shape, series.summaries, (shared.options.summary_block_bytes, shared.marks()))
             .ok_or(series_err(ww_tape::SeriesError::Def("an element this writer doesn't know")))?;
@@ -196,13 +217,16 @@ impl SeriesTrack {
         };
         t.open.restart(next_index, grid);
         shared.live.add_series(eventfull_core::TrackId(t.id), t.open.frames());
-        match place {
-            Retaken::Own(chain) => {
-                summaries.begin(SeriesStart { track_number: chain.track(), ..t.start_at(next_index) })?;
-                t.own = Some(Own { chain: *chain, summaries, memory: false });
+        let (chain, of) = match place {
+            Retaken::Own(chain) => (*chain, OwnOf::File),
+            Retaken::Pieces(own) => (own.0, OwnOf::Pieces(own.1)),
+            Retaken::Out(out) => {
+                t.out = Some(*out);
+                return Ok(Box::new(t));
             }
-            Retaken::Out(out) => t.out = Some(*out),
-        }
+        };
+        summaries.begin(SeriesStart { track_number: chain.track(), ..t.start_at(next_index) })?;
+        t.own = Some(Own { chain, summaries, of });
         Ok(Box::new(t))
     }
 
@@ -226,18 +250,30 @@ impl SeriesTrack {
         }
     }
 
-    /// Before a chunk or a new grid of the own chain: a cut when due (summaries ended in the old piece, started in the
-    /// new), then what the run added since the chain last took it. Every cut of an own chain is made here.
-    fn before_own_chunk(&mut self, shared: &Shared) -> Result<(), StoreError> {
+    /// Before a new grid of the own chain, or a chunk whose samples lie from the first to the last of `ticks`: a cut when due
+    /// (summaries ended in the old piece, started in the new), then what the run added since the chain last took it. Every cut
+    /// of an own chain is made here.
+    fn before_own_chunk(&mut self, shared: &Shared, ticks: Option<(i64, i64)>) -> Result<(), StoreError> {
         let next = self.start_at(self.next_index);
         let own = self.own.as_mut().expect("called for a series with its own chain");
-        if own.chain.cut_due(Some(own.chain.track().get()), shared.describe_len.load(Ordering::Acquire)) {
+        let of_rules = match (own.of.pieces(), ticks) {
+            (Some(p), Some(ticks)) => p.cut_due(&mut own.chain, ticks),
+            _ => false,
+        };
+        if of_rules || own.chain.cut_due(Some(own.chain.track().get()), shared.describe_len.load(Ordering::Acquire)) {
             own.summaries.restart(&mut own.chain.out()?, None)?;
             own.chain.cut()?;
             shared.sync_stream(&mut own.chain)?;
             own.summaries.restart(&mut own.chain.out()?, Some(next))?;
+            if let Some(p) = own.of.pieces() {
+                p.cut();
+            }
         }
-        shared.sync_stream(&mut own.chain)
+        shared.sync_stream(&mut own.chain)?;
+        match (own.of.pieces(), ticks) {
+            (Some(p), Some((first, _))) => p.before_chunk(self.next_index, first),
+            _ => Ok(()),
+        }
     }
 
     /// Refused when the last of `frames` more frames has no tick: past the last tick, no seal could write them.
@@ -263,6 +299,13 @@ impl SeriesTrack {
             return Err(bad(ItemRule::NotWholeFrames));
         }
         self.check_room((values.len() / lanes) as u64)?;
+        if self.own.as_mut().and_then(|o| o.of.pieces()).is_some_and(PiecesWriter::rules_changed) {
+            // recorded before the rule: it does not cover them
+            self.seal(shared)?;
+            if let Some(p) = self.own.as_mut().and_then(|o| o.of.pieces()) {
+                p.cover_after(None);
+            }
+        }
         let mut rest = values;
         while !rest.is_empty() {
             if self.open.flag_runs() >= FLAG_RUNS_MAX {
@@ -297,6 +340,9 @@ impl SeriesTrack {
             .grid
             .chunk_ticks(self.period, ww_tape::ItemNum::new(self.next_index), count)
             .map_err(series_err)?;
+        let told = self.told();
+        let mut gate = told.as_ref().map(|t| t.gate());
+        self.pass(gate.as_deref_mut());
         let at = SealAt {
             track_id: self.id,
             track_number: self.number_written().get(),
@@ -311,13 +357,18 @@ impl SeriesTrack {
         if let Some(out) = self.out.as_mut() {
             chunk.send(out, self.open.as_ref())?;
         } else {
-            self.before_own_chunk(shared)?;
+            self.before_own_chunk(shared, Some((first_tick, last_tick)))?;
             let own = self.own.as_mut().expect("a series sends to the project file or to its stream file");
             let mut out = own.chain.out()?;
             chunk.write(&mut out, self.open.as_ref())?;
             own.summaries.push(&mut out, self.open.as_ref())?;
-            if own.memory {
-                shared.memory_wrote(self.id, (first_tick, last_tick))?;
+            match &mut own.of {
+                OwnOf::File => {}
+                OwnOf::Beside => shared.memory_wrote(self.id, (first_tick, last_tick))?,
+                OwnOf::Pieces(p) => {
+                    let end = self.next_index + frames;
+                    p.wrote(own.chain.seq(), Items { first: self.next_index, end, starts: (first_tick, last_tick) })?;
+                }
             }
         }
         self.noted.sealed(self.next_index, count, self.grid);
@@ -326,6 +377,23 @@ impl SeriesTrack {
         self.open.restart(self.next_index, self.grid);
         shared.live.series_changed(eventfull_core::TrackId(self.id));
         Ok(())
+    }
+
+    /// What the chain of a series in pieces of its own shares with who moves it.
+    fn told(&self) -> Option<Arc<OwnTold>> {
+        match &self.own.as_ref()?.of {
+            OwnOf::Pieces(p) => Some(p.told()),
+            OwnOf::File | OwnOf::Beside => None,
+        }
+    }
+
+    /// Go on in the project's chain where `gate` says that it took over the chunks written so far, as the project moved to a
+    /// file.
+    fn pass(&mut self, gate: Option<&mut Gate>) {
+        if let Some(out) = gate.and_then(Gate::take) {
+            self.own = None;
+            self.out = Some(*out);
+        }
     }
 
     /// Seal, then go on with the grid `make` gives from the current one and the next index. A new grid starts more
@@ -374,9 +442,12 @@ impl SeriesTrack {
         self.grid_from = first_item;
         self.open.restart(first_item, g);
         let start = self.start_at(first_item);
+        let told = self.told();
+        let mut gate = told.as_ref().map(|t| t.gate());
+        self.pass(gate.as_deref_mut());
         // the project's mux takes the grid from each chunk's head
         if self.own.is_some() {
-            self.before_own_chunk(shared)?;
+            self.before_own_chunk(shared, None)?;
             let own = self.own.as_mut().expect("checked above");
             own.summaries.set_grid(&mut own.chain.out()?, g, start)?;
         }
@@ -392,24 +463,33 @@ impl SeriesTrack {
         self.noted.end(eventfull_core::TrackId(self.id))
     }
 
-    /// Whether the series is in a memory chain of its own ([SeriesChain::Memory]).
+    /// Whether the series is in a memory chain of its own beside the project file ([SeriesChain::Memory]).
     pub fn is_memory(&self) -> bool {
-        self.own.as_ref().is_some_and(|o| o.memory)
+        self.own.as_ref().is_some_and(|o| matches!(o.of, OwnOf::Beside))
     }
 
     /// Close the stream file for `close`: summaries ended, what the run added since it last took it, the close. None
-    /// for a series in the project file, which ends with it.
+    /// for a series in the project's own chain or pieces, which end with it.
     pub fn finish_own(self: Box<Self>, describe: &DescribeState, close: CloseReason) -> Result<Option<Vec<ClosedPiece>>, StoreError> {
+        let told = self.told();
+        let gate = told.as_ref().map(|t| t.gate());
         let Some(mut own) = self.own else {
             return Ok(None);
         };
+        if gate.as_ref().is_some_and(|g| matches!(**g, Gate::Moved(_))) {
+            return Ok(None);
+        }
         if own.chain.close_cut_due() {
             own.chain.cut()?;
         }
         own.summaries.restart(&mut own.chain.out()?, None)?;
         own.chain.sync(describe)?;
         own.chain.declare()?;
-        own.chain.close(close).map(Some)
+        let pieces = own.chain.close(close)?;
+        if let OwnOf::Pieces(p) = &own.of {
+            return p.closed().map(|()| None);
+        }
+        Ok(Some(pieces))
     }
 }
 
@@ -485,7 +565,7 @@ impl SeriesWriter {
         let frame_bits = u64::from(shape.element.container_bits()) * shape.lanes().map_or(1, u64::from);
         // a memory chain's chunk is small: the bound counts it once sealed and drops in steps of it
         let chunk_bytes = shared.options.chunk_bytes as u64;
-        let chunk_bytes = if place == Place::Memory {
+        let chunk_bytes = if matches!(place, Place::Memory | Place::Pieces) {
             chunk_bytes.min(crate::project::MEMORY_CHUNK_BYTES_MAX)
         } else {
             chunk_bytes
@@ -525,11 +605,15 @@ impl SeriesWriter {
     ) -> Result<Self, StoreError> {
         let (id, number, shape) = (t.id, t.number, t.shape);
         let note = shape.element.scalar().is_float().then_some(StoreNote::FloatSeries { track: TrackId(id) });
-        let own_chain = if place == Place::Own {
+        let own_chain = if place == Place::Pieces {
+            let sends = Sends::Series { summaries: def_summaries(def) };
+            let (chain, pieces, _) = shared.add_pieces_track(def, note, sends)?;
+            Some((chain, OwnOf::Pieces(pieces)))
+        } else if place == Place::Own {
             // its definition put at once: a reader knows the series before its first chunk, its open frames with it
-            Some(shared.add_stream_track(def, note)?.0)
+            Some((shared.add_stream_track(def, note)?.0, OwnOf::File))
         } else if place == Place::Memory {
-            Some(shared.add_memory_track(def, note)?)
+            Some((shared.add_memory_track(def, note)?, OwnOf::Beside))
         } else {
             let mut core = shared.core();
             shared.add_track(&mut core, def, Scope::Shared, note)?;
@@ -545,8 +629,8 @@ impl SeriesWriter {
             }
             None
         };
-        if let Some(chain) = own_chain {
-            t.own = Some(Own { chain, summaries, memory: place == Place::Memory });
+        if let Some((chain, of)) = own_chain {
+            t.own = Some(Own { chain, summaries, of });
         }
         shared.live.add_series(TrackId(id), t.open.frames());
         Ok(Self::new(Arc::clone(shared), Box::new(t)))
@@ -563,6 +647,7 @@ impl SeriesWriter {
                 Ok(if in_memory { Place::Shared } else { Place::Memory })
             }
             SeriesChain::Own => shared.reserve_stream().map(own),
+            SeriesChain::Pieces => shared.takes_pieces().map(|takes| if takes { Place::Pieces } else { Place::Shared }),
             SeriesChain::Shared => Ok(Place::Shared),
         }
     }

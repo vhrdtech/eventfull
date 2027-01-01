@@ -40,21 +40,61 @@ impl ProjectInner {
     /// Write the bytes of the project file that the pieces of a memory project make as of now to `to`; see the
     /// [module docs](self). How many were written.
     pub(crate) fn write_file_bytes(&self, to: &mut dyn Write) -> Result<u64, StoreError> {
+        // what the bytes tell of the tracks in chains of their own is what is copied of them
+        let _paused = Paused::new(self);
+        let mut pieces = self.pieces_now()?;
+        let own = self.ring().map_or_else(Vec::new, |r| r.own().to_copy());
+        if !own.is_empty()
+            && let Some(last) = pieces.pop()
+        {
+            pieces.extend(self.with_own(last, &own)?);
+        }
         let mut written = 0;
         // each piece is let go once written: one the bound drops meanwhile is freed then
-        for (seq, piece, len) in self.pieces_now()? {
+        for (seq, piece, len) in pieces {
             let sink = |chunk: &[u8]| to.write_all(chunk).map_err(StoreError::Output);
-            match piece {
-                Found::Memory(piece) => copy_piece(&piece, 0..len, sink)?,
-                Found::Spilled(file) => {
-                    let piece = SpillSink::closed(&file, seq).expect("a piece found in a spill file stays there");
-                    copy_piece(&piece, 0..len, sink)?;
-                }
-            }
+            copy_found(&piece, (seq, len), sink)?;
             written += len;
         }
         to.flush().map_err(StoreError::Output)?;
         Ok(written)
+    }
+
+    /// The project's last piece `last` with the tracks `own`, each in a chain of its own, after it: that piece and those after
+    /// it, written by another writer on a copy, so the project knows nothing of it. Refused where the project's bound has no
+    /// room for the copies.
+    fn with_own(&self, (seq, piece, len): (u64, Found, u64), own: &[OwnCopy]) -> Result<Vec<(u64, Found, u64)>, StoreError> {
+        let bound = self
+            .memory_bound()
+            .ok_or(StoreError::Refused(Refused::Layout { what: "the bytes of a memory store" }))?;
+        let held = self.ring().map_or(Ok(0), |r| r.bytes_held())?;
+        let copies = own.iter().map(|(.., bytes)| *bytes).fold(len, u64::saturating_add);
+        let bytes = held.saturating_add(copies);
+        if bytes > bound.bytes_max {
+            return Err(StoreError::Refused(Refused::AboveMemoryBound { bytes, bytes_max: bound.bytes_max }));
+        }
+        let mut last = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+        copy_found(&piece, (seq, len), |chunk| {
+            last.extend_from_slice(chunk);
+            Ok(())
+        })?;
+        let memory = MemPieces::new();
+        keep(&memory, seq, &last, false)?;
+        drop(last);
+        let tapes = MemTapes::new(memory, self.options.marks);
+        let chain = super::memory_chain_options(&self.options, bound);
+        let (mux, resumed) =
+            TapeMux::resume(RunTapes::Memory(tapes.clone()), self.id.to_tape(), 0, chain, self.options.mux).map_err(StoreError::Mux)?;
+        let numbers: Vec<_> = own.iter().map(|(.., sent_as, _)| sent_as.number).collect();
+        let copied = tapes.memory.get(&seq).map_err(StoreError::read)?;
+        if !copied.map_or(Ok(false), |p| super::torn_piece::hold_tracks(&mux, (&resumed, bound), &p, &numbers))? {
+            return Err(StoreError::Refused(Refused::Layout { what: "the definitions of the newest piece" }));
+        }
+        for (key, chain, sent_as, _) in own {
+            super::own_copy::send_all(&mux, chain, *key, *sent_as)?;
+        }
+        mux.close().map_err(StoreError::Mux)?;
+        list(&tapes)
     }
 
     /// The pieces held as of one moment, each with its seq and its bytes then: after every unit sent before, with an
@@ -113,6 +153,43 @@ impl ProjectInner {
             moving: Mutex::new(options.marks.lock("project.moving"), ()),
         };
         Self::opened(home, id, options, mux, read, (None, Some(resolver)))
+    }
+}
+
+/// A track in a chain of its own: its key, its pieces, how its chunks are sent, its bytes.
+type OwnCopy = (super::own_chains::OwnKey, MemTapes, super::own_copy::SentAs, u64);
+
+/// The tracks in chains of their own let go of nothing while this lives.
+struct Paused<'a>(&'a ProjectInner);
+
+impl<'a> Paused<'a> {
+    fn new(project: &'a ProjectInner) -> Self {
+        if let Some(mut ring) = project.ring() {
+            ring.own_mut().pause();
+        }
+        Self(project)
+    }
+}
+
+impl Drop for Paused<'_> {
+    fn drop(&mut self) {
+        // a panic may have poisoned the lock, and a second one would abort the process
+        if !std::thread::panicking()
+            && let Some(mut ring) = self.0.ring()
+        {
+            ring.own_mut().resume();
+        }
+    }
+}
+
+/// Give `sink` the first `len` bytes of piece `seq`, found as `piece`.
+fn copy_found(piece: &Found, (seq, len): (u64, u64), sink: impl FnMut(&[u8]) -> Result<(), StoreError>) -> Result<(), StoreError> {
+    match piece {
+        Found::Memory(piece) => copy_piece(piece, 0..len, sink),
+        Found::Spilled(file) => {
+            let piece = SpillSink::closed(file, seq).expect("a piece found in a spill file stays there");
+            copy_piece(&piece, 0..len, sink)
+        }
     }
 }
 

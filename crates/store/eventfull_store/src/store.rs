@@ -836,8 +836,12 @@ impl Inner {
             return RunReader::open_project_streams(&self.stream_files(id, path), id, which)
                 .map(|r| r.with_heads(&heads).with_memory(memory, &self.cache));
         }
-        let tapes = project.ring().expect("a project without a file is kept in memory").tapes.clone();
-        RunReader::open_memory(tapes, id, ReadMode::Prefix, (&self.files, &self.cache), &self.verdicts).map(|r| r.with_heads(&heads))
+        let (tapes, own) = {
+            let ring = project.ring().expect("a project without a file is kept in memory");
+            (ring.tapes.clone(), ring.own().pieces_of(id))
+        };
+        RunReader::open_memory(tapes, id, ReadMode::Prefix, (&self.files, &self.cache), &self.verdicts)
+            .map(|r| r.with_heads(&heads).with_memory(own, &self.cache))
     }
 }
 
@@ -3090,8 +3094,8 @@ impl Subscription {
                     }
                 }
                 Entry::Followed(s, _) => versions.extend(s.tracks.values().map(|t| (t.id, t.version))),
-                // a closed run's memory-only tracks change as their bound drops their oldest pieces
-                Entry::Closed => inner.project.inner().memory_tracks().drops_of(run, &mut versions),
+                // a closed run's tracks in memory chains of their own change as their bound drops their oldest pieces
+                Entry::Closed => inner.project.inner().drops_of(run, &mut versions),
                 Entry::Claimed | Entry::Taken => {}
             }
             for (track, version) in &versions {
@@ -3202,7 +3206,7 @@ pub(crate) mod tests {
     }
 
     /// Events track `name` of instants, under `number`, on clock 1.
-    fn instants_track(number: u32, name: &str) -> ww_tape::TrackDefOwned {
+    pub(crate) fn instants_track(number: u32, name: &str) -> ww_tape::TrackDefOwned {
         use eventfull_core::EventsDef;
         use shrink_wrap::prelude::UNib32;
         use ww_version::{FullVersionOwned, VersionOwned};
@@ -3230,6 +3234,15 @@ pub(crate) mod tests {
 
     /// A run of `store` being written, with one events track of instants on a clock of 1 ns ticks.
     pub(crate) fn live_writer(store: &Store, options: RunOptions) -> (StoreWriter, std::rc::Rc<std::cell::RefCell<crate::EventsWriter>>) {
+        live_writer_in(store, options, crate::EventsChain::Shared)
+    }
+
+    /// [live_writer] of a track in `chain`.
+    pub(crate) fn live_writer_in(
+        store: &Store,
+        options: RunOptions,
+        chain: crate::EventsChain,
+    ) -> (StoreWriter, std::rc::Rc<std::cell::RefCell<crate::EventsWriter>>) {
         let mut writer = store.begin_run(&record("poll-test"), options).expect("run");
         let clock = Clock::with_tick_resolution(
             ClockKey(1),
@@ -3239,7 +3252,7 @@ pub(crate) mod tests {
         );
         writer.add_clock(&clock.expect("clock")).expect("clock added");
         let track = writer
-            .add_events_track_with(&instants_track(1, "rx"), crate::EventsOptions { window: Some(0), ..Default::default() })
+            .add_events_track_with(&instants_track(1, "rx"), crate::EventsOptions { window: Some(0), chain })
             .expect("track");
         (writer, std::rc::Rc::new(std::cell::RefCell::new(track)))
     }

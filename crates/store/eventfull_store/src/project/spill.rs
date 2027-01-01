@@ -20,6 +20,10 @@
 //! first spill does, but makes no cut: that would write to the old file, whose disk may be the full one. The old file is the
 //! caller's to remove once the spill returns.
 //!
+//! A track in a chain of its own ([super::own_chains]) follows once the writer is in the file: its chunks are sent there through
+//! the writer ([super::own_copy]). The disk's room for them is tried before the move, with their bytes written past the file's
+//! end and taken back.
+//!
 //! A project that drops its oldest pieces moves the pieces it still holds and keeps every piece from then on: it
 //! lies on disk. What it dropped before stays dropped, an [Evicted](eventfull_core::Call::Evicted) entry each, read as
 //! evicted holes; a cut carries every live slot into the next piece, so the file opens without its first pieces.
@@ -56,6 +60,25 @@ impl ProjectInner {
             return Err(StoreError::Refused(Refused::Layout { what: "a spill" }));
         };
         let before = self.ring().map(|r| r.bound()).ok_or(StoreError::Refused(Refused::Layout { what: "a spill" }))?;
+        // a file lets go of nothing: no rule and no bound takes a piece from here on
+        let pause = |paused: bool| {
+            if let Some(mut ring) = self.ring() {
+                if paused { ring.own_mut().pause() } else { ring.own_mut().resume() }
+            }
+        };
+        let was_in_file = self.ring().is_some_and(|r| r.tapes.file().is_some());
+        if !was_in_file {
+            pause(true);
+        }
+        let moved = self.spill_paused(to, (before, rename));
+        if moved.is_err() && !was_in_file && self.ring().is_some_and(|r| r.tapes.file().is_none()) {
+            pause(false);
+        }
+        moved
+    }
+
+    /// [Self::spill] of a project bounded by `before`, the chains of single tracks letting go of nothing.
+    fn spill_paused(&self, to: &Path, (before, rename): (super::MemoryBound, Rename)) -> Result<(), StoreError> {
         if before.keeps() {
             return self.move_pieces(to, rename);
         }
@@ -121,6 +144,9 @@ impl ProjectInner {
         file.sync().map_err(write_err("syncing the file a project spills to"))?;
         // what was written during the sync, so that the writer waits for little
         copying.rounds()?;
+        // the tracks in chains of their own follow through the writer: a disk without room for them is to say so now
+        let own = self.ring().map_or(Ok(Vec::new()), |r| r.own().pieces())?;
+        file.check_room(&own)?;
         copying.finish()?;
         for seq in file.seqs() {
             tapes.memory.remove(&seq).map_err(super::memory::mem_err("letting go of a spilled piece"))?;
@@ -148,11 +174,16 @@ pub(super) struct WholeFile<'a> {
 
 impl ProjectInner {
     /// The guard of who moves the pieces of a memory project; None for one of a file.
-    fn moving(&self) -> Option<MutexGuard<'_, ()>> {
+    pub(super) fn moving(&self) -> Option<MutexGuard<'_, ()>> {
         match &self.home {
             Home::File(_) | Home::Pieces(_) => None,
             Home::Memory { moving, .. } => Some(moving.held("a move of the pieces that panicked leaves them in no state to trust")),
         }
+    }
+
+    /// Whether a track is in a chain of its own in memory.
+    pub(crate) fn has_own_chains(&self) -> bool {
+        self.ring().is_some_and(|r| !r.own().keys().is_empty())
     }
 
     /// The one file the project lies in, for `what`: its own, or the one a memory project spilled to. Refused for a memory
@@ -162,6 +193,10 @@ impl ProjectInner {
             return Ok(WholeFile { path: path.clone(), spilled: None, _moving: None });
         }
         let moving = self.moving();
+        // a track in a chain of its own that did not get into the file yet
+        if self.has_own_chains() {
+            return Err(StoreError::Refused(Refused::InMemory { what }));
+        }
         let file = self.ring().map_or(Ok(None), |r| r.tapes.whole_file())?;
         let file = file.ok_or(StoreError::Refused(Refused::InMemory { what }))?;
         Ok(WholeFile { path: file.path(), spilled: Some(file), _moving: moving })

@@ -719,13 +719,15 @@ impl Timeline {
         let Some(facts) = self.shown.tracks.get(p.track) else {
             return Some(Absence::Hole(HoleKind::Missing).word());
         };
-        let evicted = self.store.evicted(p.run?, p.track.track);
+        let run = p.run?;
+        let mut gone: Vec<TickSpan> = self.store.evicted(run, p.track.track).iter().map(|e| e.span).collect();
+        gone.extend(self.store.dropped_by_rules(run, p.track.track).iter().map(|h| h.span));
         // most runs drop nothing: no map is looked up for them
-        if evicted.is_empty() {
+        if gone.is_empty() {
             return None;
         }
         let at = self.mapped(p, facts.clock, p.last?)?;
-        let dropped = evicted.iter().any(|e| e.span.start() <= at && at < e.span.end());
+        let dropped = gone.iter().any(|s| s.start() <= at && at < s.end());
         dropped.then(|| Absence::Hole(HoleKind::Evicted).word())
     }
 }

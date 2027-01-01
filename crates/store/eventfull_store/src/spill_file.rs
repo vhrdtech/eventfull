@@ -224,6 +224,27 @@ impl SpillFile {
         start.map_or(Ok(()), |start| self.with_sink(|s| s.truncate(start)))
     }
 
+    /// Refused where the disk has no room for `pieces` too, and one of them once more: their bytes are written after the file's
+    /// last, synced and taken back. For a file nobody writes to meanwhile.
+    pub(crate) fn check_room<B>(&self, pieces: &[B]) -> Result<(), StoreError>
+    where
+        B: ByteSource,
+        B::Error: std::error::Error + Send + Sync + 'static,
+    {
+        if pieces.is_empty() {
+            return Ok(());
+        }
+        let what = "trying a disk's room for the tracks in pieces of their own";
+        let end = self.len().map_err(write_err(what))?;
+        let written = pieces.iter().chain(pieces.last()).try_for_each(|p| {
+            let len = p.size().map_err(StoreError::read)?;
+            self.copy(p, 0..len)
+        });
+        let synced = written.and_then(|()| self.sync().map_err(write_err(what)));
+        self.with_sink(|s| s.truncate(end)).map_err(write_err(what))?;
+        synced
+    }
+
     /// Make every byte written durable.
     pub(crate) fn sync(&self) -> Result<(), FsError> {
         self.with_sink(|s| s.sync())

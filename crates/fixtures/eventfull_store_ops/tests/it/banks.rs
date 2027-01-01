@@ -1,6 +1,6 @@
 //! A bank of digital signals: random levels, gaps, pauses, chunks, kills, closes, compacts and spills.
 
-use eventfull_store_ops::{BankOp, check_banks};
+use eventfull_store_ops::{BankOp, check_banks, check_banks_seen};
 use proptest::prelude::*;
 
 /// One random operation: levels most often, many of them at one tick with another.
@@ -15,6 +15,7 @@ fn op() -> impl Strategy<Value = BankOp> {
         1 => Just(BankOp::Cut),
         1 => (0u8..4, any::<bool>()).prop_map(|(skip, compact)| BankOp::Reopen { skip, compact }),
         1 => Just(BankOp::Spill),
+        2 => any::<u8>().prop_map(|chunks| BankOp::Quiet { chunks }),
         3 => Just(BankOp::Read),
         1 => Just(BankOp::Kill),
     ]
@@ -52,6 +53,7 @@ fn every_operation_leaves_a_bank_whole() {
         BankOp::Restart { skip: 0 },
         BankOp::Restart { skip: 9 },
         BankOp::Cut,
+        BankOp::Quiet { chunks: 63 },
         BankOp::Reopen { skip: 0, compact: false },
         BankOp::Spill,
         BankOp::Reopen { skip: 3, compact: true },
@@ -60,5 +62,6 @@ fn every_operation_leaves_a_bank_whole() {
     .into_iter()
     .flat_map(around)
     .collect();
-    check_banks(&ops).expect("as the model");
+    let gone = check_banks_seen(&ops).expect("as the model");
+    assert!(gone > 100, "the rule let go of something: {gone}");
 }

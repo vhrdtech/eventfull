@@ -12,6 +12,7 @@ fn op() -> impl Strategy<Value = KeepOp> {
         3 => (any::<u8>(), any::<bool>()).prop_map(|(nth, held)| KeepOp::Hold { nth, held }),
         2 => (0u8..4).prop_map(|count| KeepOp::NotKept { count }),
         16 => (first(), 0u8..8, any::<bool>()).prop_map(|(first, count, unjudged)| KeepOp::Drop { first, count, unjudged }),
+        8 => (first(), any::<bool>()).prop_map(|(next, second)| KeepOp::Quiet { next, second }),
         4 => Just(KeepOp::Undo),
         3 => Just(KeepOp::Redo),
         2 => Just(KeepOp::Cut),
@@ -62,6 +63,13 @@ fn every_keep_operation() -> Vec<KeepOp> {
         KeepOp::Undo,
         // the undone rule still holds for what was recorded under it, beside the one before it
         drop(24, 26, false),
+        // two ticks without an item before item 30, then the one before item 26, which joins what went
+        KeepOp::Quiet { next: 30, second: true },
+        KeepOp::Quiet { next: 30, second: false },
+        KeepOp::Quiet { next: 26, second: false },
+        // refused: gone already
+        KeepOp::Quiet { next: 25, second: true },
+        KeepOp::Open,
         KeepOp::Rule { window: 0 },
         KeepOp::Compact,
     ]
@@ -74,7 +82,7 @@ fn every_keep_operation_does_what_the_model_says() {
     assert!(seen.drops >= 6 && seen.refused >= 4, "{seen:?}");
     assert_eq!(
         KeepsSeen { drops: 0, refused: 0, ..seen },
-        KeepsSeen { holes: 4, turned: 3, ..KeepsSeen::default() }
+        KeepsSeen { holes: 7, turned: 3, ..KeepsSeen::default() }
     );
 }
 

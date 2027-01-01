@@ -45,6 +45,30 @@ fn every_kind() -> Vec<Hole> {
     ]
 }
 
+/// What a keep rule let go of is drawn as dropped data, and its card names the rule's window.
+#[test]
+fn a_hole_of_a_keep_rule_says_its_window() {
+    let window = eventfull_core::KeepWindow {
+        age: Some(exact_units::Nanos::new(600 * S.unsigned_abs())),
+        bytes: Some(exact_units::Bytes::new(300_000_000)),
+    };
+    let span = TickSpan::new(Tick(S), Tick(2 * S)).expect("ordered");
+    let why = HoleWhy::Dropped(eventfull_store::KeepHole {
+        span,
+        items: (0, 10),
+        bytes: exact_units::Bytes::new(1_000),
+        rule: eventfull_core::FactRef { run: hole(0, 1, HoleWhy::Gap).run, ordinal: 3 },
+        why: eventfull_store::KeepHoleWhy::PastWindow(window),
+        from: Tick(0),
+        to: Tick(0),
+    });
+    assert_eq!(HoleKind::of(&why), HoleKind::Evicted);
+    let mark = HoleMark { along: (0.0, 1.0), span, hole: hole(S, 2 * S, why), joined: 0 };
+    let card = eventfull_view::no_data::NoDataCard::hole(&mark, false);
+    let rows: Vec<String> = card.rows.iter().map(|r| format!("{} {} {}", r.name, r.value, r.unit)).collect();
+    assert_eq!(rows, ["keeps 10 min ", "limit 300 MB"], "{card:?}");
+}
+
 /// The marks of `holes` on an event lane over `axis`.
 fn marks(holes: &[Hole], clock: &Clock, axis: &TimeAxis) -> Vec<HoleMark> {
     let width = |s: &str| s.len() as f64 * 7.0;

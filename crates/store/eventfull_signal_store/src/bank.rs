@@ -21,7 +21,7 @@ use crate::samples::{gap, read_error};
 pub(crate) struct HeldBank {
     pub(crate) run: Arc<HeldRun>,
     pub(crate) bank: BankReader,
-    /// What a memory bound dropped, in order
+    /// What a memory bound or a keep rule dropped, in order
     pub(crate) dropped: Vec<TickSpan>,
     /// Where the source recorded nothing, in order
     pub(crate) paused: Vec<TickSpan>,

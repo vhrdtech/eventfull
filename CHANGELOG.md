@@ -50,7 +50,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Openers`, `Opener` and `Job::with_openers`: the app opens what a source names, once the person agreed to its values (MOD-30).
 - `PermissionKind::Opener` and `Grants::openers`: a module asks for what the app opens; off until granted (MOD-30).
 - `GapCause::SourceLost` and `SourceLostUncounted`: what a live source lost, kept in the run as `LeftOutCause` (MOD-30).
-- `SetKeepRule`, `KeptStretch` and `Dropped`: the contract of rules by which a track's old data goes; nothing is removed yet (CORE-277).
+- `SetKeepRule`, `KeptStretch` and `Dropped`: rules by which a track's old data goes; a memory store applies the window (CORE-277).
+- `EventsChain::Pieces`, `SeriesChain::Pieces` and `BankChain::Pieces` give a memory store's track its own pieces, as keep rules need (CORE-277).
+- A keep rule lets go of a bank's chunks without changes; `DroppedSpan` may hold ticks without items (CORE-277).
+- `Store::set_keep_rule` sets a rule and says what keeps it from taking effect; `Store::held_past_rule` lists such tracks (CORE-277).
+- `Store::dropped_by_rules` and `HoleWhy::Dropped` tell what a rule let go of, with the rule and the reason (CORE-277).
+- `KeptStretch::instead_of` names the stretch that gives its place at 4096 of them; a late item keeps its own (CORE-277).
+- `Holes`: a track's holes found by item number or by tick; holes of late items may overlap in time (CORE-277).
 - `RunState::keep` tells a run's rules, kept stretches, holes with their reasons, and what was not kept (CORE-277).
 - `Now::utc`, `Linked::with_opens`: a source built into the app gets the time of day and what was opened (MOD-30).
 - A project on another PC fetches exact ranges, many in one request: its first look needs far fewer bytes (CORE-247).
@@ -94,6 +100,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** ww_tape 0.37.0, wire `w2.2`; matches over `TrackKind` and `BlockKind` need an arm for `Levels` (CORE-63).
 - wire_weaver 0.33.2 (bd5c79be94), exact_units 0.3.4 and ww_base 818ca930: an app locks the same (CORE-63).
 - **Breaking:** `Call`, `SlotKey`, `Slot` and `UserRefusal` have variants for keep rules, `RunState` a field; exhaustive matches add them (CORE-277).
+- **Breaking:** `HoleWhy`, `EventsChain`, `SeriesChain` and `Refused` have variants for keep rules; exhaustive matches add them (CORE-277).
 - A project states core wire `w4.25` once it had a bank of digital signals; older builds refuse it (CORE-284).
 - `eventfull_orientation` is wire `w1.1`; its values state `WIRE_OF_CONVENTIONS`, so older builds read them (TL-389).
 - **Breaking:** `Refused::Bank`, `CodecError::Levels` and `CodecError::LevelsRead` are new; exhaustive matches add them (CORE-284).

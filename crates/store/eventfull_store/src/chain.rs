@@ -78,7 +78,7 @@ pub(crate) fn chain_options(scope: Scope, options: &RunOptions, producer: &str) 
         writer: options.outlasts.applied(WriterOptions {
             sync: options.sync,
             index: options.index,
-            layout: if let Scope::Stream(_) | Scope::Memory(_) = scope {
+            layout: if let Scope::Stream(_) | Scope::Memory(_) | Scope::Pieces(_) = scope {
                 Layout::ALIGNED
             } else {
                 Layout::UNALIGNED
@@ -139,20 +139,40 @@ impl Chain {
     /// Start the memory chain of series track `number` of run `id` in `tapes`, a memory tape per piece, its pieces
     /// named for `producer` and cut at `piece_bytes` at most: the track id is the chain's number, as a stream file's.
     pub(crate) fn create_memory(
-        (tapes, marks): (ww_tape::sink::MemPieces, Marks),
+        tapes: crate::sink::MemTapes,
         (scope, track, producer): (Scope, TrackNum, &str),
         (id, number): (RunId, u64),
         options: &RunOptions,
         piece_bytes: u64,
     ) -> Result<Self, StoreError> {
+        let chain = Self::memory_options((scope, producer), options, piece_bytes);
+        let pieces = PieceChain::create_on(RunTapes::Memory(tapes), id.to_tape(), number, &[], chain)?;
+        Ok(Self::with((scope, track), Some(pieces), options))
+    }
+
+    /// Take the memory chain that [Self::create_memory] made with the same arguments again, its writer closed: its last piece
+    /// goes on after its last whole block.
+    pub(crate) fn resume_memory(
+        tapes: crate::sink::MemTapes,
+        (scope, track, producer): (Scope, TrackNum, &str),
+        (id, number): (RunId, u64),
+        options: &RunOptions,
+        piece_bytes: u64,
+    ) -> Result<Self, StoreError> {
+        let chain = Self::memory_options((scope, producer), options, piece_bytes);
+        let (pieces, _) = PieceChain::resume_on(RunTapes::Memory(tapes), id.to_tape(), number, chain)?;
+        Ok(Self::with((scope, track), Some(pieces), options))
+    }
+
+    /// How a memory chain cuts its pieces, at `piece_bytes` at the latest.
+    fn memory_options((scope, producer): (Scope, &str), options: &RunOptions, piece_bytes: u64) -> ChainOptions {
         let mut chain = chain_options(scope, options, producer);
         chain.tapes = ww_tape::PieceTapes::Each;
         chain.writer.near = memory_near_policy();
         // 0 asks for no cut by size; a memory chain still cuts where the bound's piece ends
         let bytes = chain.cut.bytes.get();
         chain.cut.bytes = exact_units::Bytes::new(if bytes == 0 { piece_bytes } else { bytes.min(piece_bytes) });
-        let pieces = PieceChain::create_on(RunTapes::Memory(crate::sink::MemTapes::new(tapes, marks)), id.to_tape(), number, &[], chain)?;
-        Ok(Self::with((scope, track), Some(pieces), options))
+        chain
     }
 
     /// Take the stream file at `path` of series track `number` of run `id` again, its writer stopped without closing
@@ -167,6 +187,15 @@ impl Chain {
         let tapes = RunTapes::file(path, marks);
         let (pieces, _) = PieceChain::resume_on(tapes, id.to_tape(), number, chain_options(scope, options, producer))?;
         Ok(Self::with((scope, track), Some(pieces), options))
+    }
+
+    /// Cut pieces at `bytes`, past the definitions each starts with, from the next chunk on.
+    pub(crate) fn set_piece_bytes(&mut self, bytes: u64) {
+        if let Some(pieces) = self.pieces.as_mut() {
+            let mut cut = pieces.cut_policy();
+            cut.bytes = exact_units::Bytes::new(bytes);
+            pieces.set_cut_policy(cut);
+        }
     }
 
     /// The number the chain's files give its track: its chunks and summaries are written under it.
@@ -263,7 +292,7 @@ impl Chain {
     /// Give the chain's one track, where `defs` define it, its number in the chain's files. The live log's track, which every
     /// chain defines too, keeps its own.
     fn number_track(&self, defs: &mut [Vec<u8>]) -> Result<(), StoreError> {
-        let (Scope::Stream(own) | Scope::Memory(own)) = self.scope else {
+        let (Scope::Stream(own) | Scope::Memory(own) | Scope::Pieces(own)) = self.scope else {
             return Ok(());
         };
         if own == self.track.get() {
