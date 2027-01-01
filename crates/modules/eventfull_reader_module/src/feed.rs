@@ -2,15 +2,17 @@
 
 use std::collections::BTreeMap;
 use std::error::Error as _;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use eventfull_feed::{Carrier, EventItems, FeedWriter, SampleValues, TrackForm, TrackShape, WriteError, WriteItems as _};
+use eventfull_feed::{Carrier, EventItems, FeedWriter, LevelsBatch, SampleValues, TrackForm, TrackShape, WriteError, WriteItems as _};
 use eventfull_feed_api::{AttachOwned, EndOwned, Gap, GapCause, HowOwned};
 use eventfull_module_kit::{ItemType, Result, failed};
 use eventfull_reader_api::{JobCheck, RecordingOwned};
 use eventfull_table_api::JobErrorOwned;
 use eventfull_time::{Clock, Tick};
 use shrink_wrap::prelude::*;
+use ww_tape::levels::BankShape;
 use ww_tape::{DescribeOwned, ItemNum, ItemsOwned, SeriesGrid, TrackDefOwned, TrackKindOwned, TrackNum};
 
 use crate::job::fault;
@@ -27,10 +29,23 @@ pub(crate) enum Written {
     Samples(SampleValues),
     /// Items, and the type the author has for them.
     Items(Box<EventItems>, Option<Box<ItemType>>),
-    /// So many are lost.
+    /// What the signals of a bank do.
+    Levels(Box<LevelsBatch>),
+    /// The signals of a bank stay as they are up to there.
+    Mark(Tick),
+    /// So many are lost. Of a bank: its signals are not known, and the count says nothing.
     Gap(u64),
     /// The next sample is here.
     Start(Tick),
+}
+
+/// What a track holds, as far as what is written for it depends on it.
+#[derive(Debug, Clone)]
+pub(crate) enum Holds {
+    /// The numbers of a sample; 1 for a track of items.
+    Numbers(usize),
+    /// Digital signals.
+    Bank(Arc<BankShape>),
 }
 
 /// A track that is wanted, as it was found.
@@ -54,9 +69,6 @@ impl Track {
         let record = DescribeOwned::Track(def.clone()).to_ww_bytes_owned();
         let record = record.map_err(|e| faulty(&format!("track {number} cannot be written: {e:?}")))?;
         let form = TrackForm::read(&record).map_err(|e| faulty(&e.to_string()))?;
-        if matches!(form.shape, TrackShape::Levels(_)) {
-            return Err(faulty(&format!("track {number} is a bank of digital signals, which no recording has yet")));
-        }
         let scale = match &def.kind {
             TrackKindOwned::Series(grid) => grid.scale,
             _ => ww_tape::Magnitude::ONE,
@@ -71,8 +83,28 @@ impl Track {
         })
     }
 
+    pub fn holds(&self) -> Holds {
+        match &self.form.shape {
+            TrackShape::Levels(shape) => Holds::Bank(Arc::clone(shape)),
+            TrackShape::Series { .. } | TrackShape::Events { .. } => Holds::Numbers(self.lanes()),
+        }
+    }
+
+    /// Whether `what` is something that the track takes: changes for a bank, samples or items for any other.
+    fn takes(&self, what: &Written) -> Result<()> {
+        let is_bank = matches!(self.form.shape, TrackShape::Levels(_));
+        let number = self.def.number.get();
+        match what {
+            Written::Levels(_) | Written::Mark(_) if !is_bank => Err(faulty(&format!("track {number} is no bank of digital signals"))),
+            Written::Samples(_) | Written::Items(..) | Written::Start(_) if is_bank => {
+                Err(faulty(&format!("track {number} is a bank of digital signals, which has changes only")))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// The numbers of a sample; 1 for a track of items.
-    pub fn lanes(&self) -> usize {
+    fn lanes(&self) -> usize {
         match &self.form.shape {
             TrackShape::Series { shape, .. } => shape.lanes().and_then(|lanes| usize::try_from(lanes).ok()).unwrap_or(1),
             TrackShape::Events { .. } | TrackShape::Levels(_) => 1,
@@ -216,8 +248,18 @@ impl Feed {
         let Some(track) = self.tracks.get_mut(&number) else {
             return Err(faulty(&format!("recording {} has no track {}", self.recording, number.get())));
         };
+        track.takes(&what)?;
         let first = track.next;
         let (count, last) = match what {
+            Written::Levels(mut batch) => {
+                batch.first_item = first;
+                let count = batch.len() as u64;
+                check.levels(number, first, count, (batch.from, batch.to)).map_err(fault)?;
+                track.next = first.checked_add(count).ok_or_else(|| faulty("a track has too many changes"))?;
+                self.unsent = self.unsent.saturating_add(batch.size());
+                return self.writer.push_levels(&batch).map_err(|e| self.told(&e));
+            }
+            Written::Mark(until) => return self.writer.mark(number, until).map_err(|e| self.told(&e)),
             Written::Samples(values) => {
                 self.unsent = self.unsent.saturating_add(values.len().saturating_mul(size_of::<u64>()));
                 let count = track.push_samples(&mut self.writer, &values)?;
@@ -234,6 +276,12 @@ impl Feed {
             }
             Written::Gap(0) => return Ok(()),
             Written::Gap(items) => {
+                // nobody knows how many changes of a bank are lost
+                let items = if matches!(track.form.shape, TrackShape::Levels(_)) {
+                    0
+                } else {
+                    items
+                };
                 let gap = Gap {
                     track: number,
                     first_item: first,

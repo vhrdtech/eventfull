@@ -3614,6 +3614,7 @@ dependencies = [
  "eventfull_module_api",
  "eventfull_module_kit",
  "eventfull_reader_api",
+ "eventfull_signal",
  "eventfull_table_api",
  "eventfull_time",
  "exact_units",

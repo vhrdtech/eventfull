@@ -556,6 +556,7 @@ eventfull_reader_module = { layer = "modules", wasm = true, desc = "The author's
     "eventfull_module_api",
     "eventfull_module_kit",
     "eventfull_reader_api",
+    "eventfull_signal",
     "eventfull_table_api",
     "eventfull_time",
 ] }

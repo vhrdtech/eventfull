@@ -18,6 +18,8 @@ eventfull_module_api = { workspace = true, features = ["local"] }
 # settings, jobs, the module's own description and works, as every kit has them
 eventfull_module_kit = { workspace = true }
 eventfull_reader_api = { workspace = true, features = ["local"] }
+# the levels of digital signals
+eventfull_signal = { workspace = true }
 eventfull_table_api = { workspace = true, features = ["std"] }
 eventfull_time = { workspace = true, features = ["std"] }
 # how much of a work is done
