@@ -40,11 +40,13 @@ use eventfull_feed::{CutLimits, CutPart, Cutter, EventBatch, EventItems, LevelsB
 use eventfull_feed_api::{
     BlockPartOwned, DefinePartOwned, EndOwned, FrameOwned, Gap, GapCause, HowOwned, Input, Late, Limits, Mark, RunId,
 };
+use eventfull_signal::{GapCause as LevelsGap, Levels, LevelsBuf};
 use eventfull_time::{Rate, Tick};
 use exact_units::{Count, Fixed, MagnitudeOf};
 use shrink_wrap::prelude::UNib32;
 use shrink_wrap::{DeserializeShrinkWrapOwned as _, SerializeShrinkWrapOwned as _};
 use ww_tape::chunk::{Column, chunk_len, write_chunk};
+use ww_tape::levels::LevelBuf;
 use ww_tape::payloads::{EncodedPayloads, PayloadCodec};
 use ww_tape::samples::{Scalar, encode, max_encoded_len};
 use ww_tape::times::EncodedTimes;
@@ -657,10 +659,75 @@ fn assert_cut_again(track: u32, first: u64, news: &[News]) {
         }
     }
     let again = through(track, first, blocks.iter().map(|block| &**block)).expect("blocks that were just cut");
+    if track == BANK {
+        // a change to the level that is there already is none, and goes into no block
+        let did = Did::of(news);
+        assert_eq!(Did::of(&again), did, "what the bank does after another feed");
+        assert_eq!(items_of(&again), did.items(), "the count of its changes");
+        return;
+    }
     if again.len() == 1 {
         assert_eq!(again, news, "the items after another feed");
     }
     assert_eq!(items_of(&again), items_of(news), "the count of the items after another feed");
+}
+
+/// From when on a signal has a level, or why it is not known from there.
+type Change = (i64, Result<LevelsBuf, LevelsGap>);
+
+/// What a bank does: the levels at its start, and the changes of each signal.
+#[derive(Debug, Default, PartialEq)]
+struct Did {
+    start: Vec<Option<LevelsBuf>>,
+    changes: BTreeMap<u32, Vec<Change>>,
+}
+
+impl Did {
+    /// What `news` say, batches that follow each other. What changes nothing is not in it.
+    fn of(news: &[News]) -> Self {
+        let mut did = Self::default();
+        let mut now = Vec::new();
+        for news in news {
+            let News::Levels(batch) = news else {
+                panic!("the track is a bank: {news:?}")
+            };
+            let mut room = LevelBuf::default();
+            let signals = (0..).zip(batch.start.shape().signals());
+            let start: Vec<_> = signals.map(|(signal, _)| batch.start.level(signal, &mut room).map(held)).collect();
+            if did.start.is_empty() {
+                did.start.clone_from(&start);
+                now = start;
+            } else {
+                assert_eq!(start, now, "a batch starts with the levels at the end of the one before it");
+            }
+            for run in &batch.runs {
+                let signal = usize::try_from(run.signal).expect("small");
+                let now = now.get_mut(signal).expect("a signal of the bank");
+                let changes = run.changes.changes();
+                let levels = changes.iter().map(|(tick, level)| (tick, Ok(held(level))));
+                for (tick, level) in levels.chain(run.gap.map(|(at, cause)| (at.0, Err(cause)))) {
+                    let after = level.as_ref().ok().cloned();
+                    if *now != after {
+                        *now = after;
+                        did.changes.entry(run.signal).or_default().push((tick, level));
+                    }
+                }
+            }
+        }
+        did
+    }
+
+    /// The items that it takes.
+    fn items(&self) -> u64 {
+        let count = self.changes.values().flatten().filter(|(_, level)| level.is_ok()).count();
+        u64::try_from(count).expect("a count of items in memory")
+    }
+}
+
+fn held(level: Levels<'_>) -> LevelsBuf {
+    let mut held = LevelsBuf::default();
+    held.set(level);
+    held
 }
 
 /// A change of a [Chunk].

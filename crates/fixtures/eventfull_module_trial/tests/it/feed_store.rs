@@ -320,7 +320,9 @@ fn banks() -> Vec<Seed> {
     let gap_at_the_end = [levels(TickAt::Tens(1), 1, Loses::No), gone, Step::Break, mark(TickAt::Far), end(1)];
     let many = [levels(TickAt::Min, 4, Loses::No), Step::Repeat { last: 1, times: 64 }, Step::Reopen];
     let many_again = [begin.as_slice(), &[levels(TickAt::Tens(1), 1, Loses::No)]].concat();
+    let mark_first = [mark(TickAt::Tens(1)), levels(TickAt::Tens(2), 2, Loses::No), end(1)];
     vec![
+        seed("bank-mark-first", Sink::Takes, [begin.as_slice(), &mark_first].concat()),
         seed("bank", Sink::Takes, [begin.as_slice(), &all].concat()),
         seed("bank-ends-of-time", Sink::Takes, [begin.as_slice(), &ends_of_time].concat()),
         seed("bank-gap-at-the-end", Sink::Takes, [begin.as_slice(), &gap_at_the_end].concat()),
