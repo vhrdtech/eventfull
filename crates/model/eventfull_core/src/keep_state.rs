@@ -9,15 +9,15 @@ use exact_units::Bytes;
 use crate::entry::{CallOwned, EntryRef, FactRef};
 use crate::ids::{RunId, TrackId};
 use crate::keep::{
-    DROPPED_SPANS_MAX, DropWhyOwned, DroppedOwned, DroppedSpan, HoldKept, HoleOwned, JUDGES_MAX, KEEP_NAME_BYTES_MAX, KEEP_RULES_MAX,
-    KEEP_WHY_BYTES_MAX, KEPT_SPANS_MAX, KEPT_STRETCHES_MAX, KeepOnDisk, KeepRefusal, KeepRule, KeepRuleFrom, KeepSetting, KeptNowOwned,
-    KeptSpan, KeptStretchOwned, NOT_KEPT_COUNTS_MAX, NamedByOwned, NotKeptCountOwned, NotKeptOwned, NotKeptWhy, OnHungJudge, OnKeptFull,
-    RuleSince, SetKeepRule,
+    DROPPED_SPANS_MAX, DropWhyOwned, DroppedOwned, DroppedSpan, HoldKept, HoleOwned, JUDGES_MAX, JudgeMarksOwned, KEEP_NAME_BYTES_MAX,
+    KEEP_RULES_MAX, KEEP_WHY_BYTES_MAX, KEPT_SPANS_MAX, KEPT_STRETCHES_MAX, KeepOnDisk, KeepRefusal, KeepRule, KeepRuleFrom, KeepSetting,
+    KeptNowOwned, KeptSpan, KeptStretchOwned, MarkOfJudgeOwned, NOT_KEPT_COUNTS_MAX, NamedByOwned, NotKeptCountOwned, NotKeptOwned,
+    NotKeptWhy, OnHungJudge, OnKeptFull, RuleSince, SetKeepRule,
 };
 use crate::keep_holes::{HoleAt, Holes, joined};
 use crate::model::{Applied, ProjectModel, RunState};
 use crate::project::{Missing, Refusal, UserRefusal};
-use crate::slots::{KeepRulesSlotOwned, NotKeptSlotOwned, RunTrackKey, SlotKey, SlotOwned};
+use crate::slots::{JudgesSlotOwned, KeepRulesSlotOwned, NotKeptSlotOwned, RunTrackKey, SlotKey, SlotOwned};
 use eventfull_time::{Tick, TickSpan};
 
 /// What keep rules did to a run ([SetKeepRule]): empty for a run whose tracks never had one.
@@ -42,12 +42,15 @@ pub struct KeepState {
     pub holes: BTreeMap<TrackId, Holes>,
     /// What was asked for and not kept of each track.
     pub not_kept: BTreeMap<TrackId, Vec<NotKeptCountOwned>>,
+    /// How far the judges of each track got when it was last written down. None for a track without one.
+    pub judges: BTreeMap<TrackId, Vec<MarkOfJudgeOwned>>,
 }
 
 impl KeepState {
     /// Whether no call of keep rules changed the run.
     pub fn is_empty(&self) -> bool {
-        self.rules.is_empty() && self.kept.is_empty() && self.holes.is_empty() && self.not_kept.is_empty()
+        let nothing_gone = self.holes.is_empty() && self.not_kept.is_empty();
+        self.rules.is_empty() && self.kept.is_empty() && nothing_gone && self.judges.is_empty()
     }
 
     /// The rule of `track` in force.
@@ -227,9 +230,18 @@ fn check_by(by: &NamedByOwned) -> Result<(), KeepRefusal> {
     }
 }
 
+/// Whether `judges` names some, each once and by a name one may have.
 fn check_judges(judges: &[String]) -> Result<(), KeepRefusal> {
+    if judges.is_empty() {
+        return Err(KeepRefusal::BadText);
+    }
+    let names: Vec<&str> = judges.iter().map(String::as_str).collect();
+    check_names(&names)
+}
+
+fn check_names(judges: &[&str]) -> Result<(), KeepRefusal> {
     let again = judges.iter().enumerate().any(|(i, j)| judges.iter().skip(i + 1).any(|k| k == j));
-    if judges.is_empty() || judges.len() > JUDGES_MAX || again {
+    if judges.len() > JUDGES_MAX || again {
         return Err(KeepRefusal::BadText);
     }
     judges.iter().try_for_each(|j| check_name(j))
@@ -277,12 +289,17 @@ impl CallOwned {
         matches!(
             self,
             Self::SetKeepRule(_) | Self::KeepRuleFrom(_) | Self::KeptStretch(_) | Self::HoldKept(_) | Self::NotKept(_) | Self::Dropped(_)
-        )
+        ) || self.is_of_judges()
+    }
+
+    /// Whether this tells the marks of judges, which a reader of the first keep rules would lose.
+    pub(crate) fn is_of_judges(&self) -> bool {
+        matches!(self, Self::JudgeMarks(_))
     }
 
     /// Whether the state tells all that this call says and nothing undoes it: a run makes them for as long as it is written.
     pub(crate) fn is_told_by_state(&self) -> bool {
-        matches!(self, Self::Dropped(_) | Self::NotKept(_))
+        matches!(self, Self::Dropped(_) | Self::NotKept(_) | Self::JudgeMarks(_))
     }
 }
 
@@ -297,6 +314,7 @@ impl ProjectModel {
             CallOwned::HoldKept(h) => self.hold_kept(h),
             CallOwned::NotKept(n) => self.not_kept(n),
             CallOwned::Dropped(d) => self.dropped(d),
+            CallOwned::JudgeMarks(j) => self.judge_marks(j),
             _ => return None,
         })
     }
@@ -456,6 +474,19 @@ impl ProjectModel {
         Ok(Vec::new())
     }
 
+    fn judge_marks(&mut self, j: &JudgeMarksOwned) -> Applied {
+        let names: Vec<&str> = j.judges.iter().map(|j| j.name.as_str()).collect();
+        check_names(&names).map_err(no)?;
+        let keep = &mut self.run_with_data(j.run, [j.track])?.keep;
+        if j.judges.is_empty() {
+            keep.judges.remove(&j.track);
+        } else {
+            keep.judges.insert(j.track, j.judges.clone());
+        }
+        self.keep_slots.push(SlotKey::Judges(RunTrackKey { run: j.run, track: j.track }));
+        Ok(Vec::new())
+    }
+
     /// Data gone by a rule. Refused unless the rule covers it and gives the reason, and nothing keeps it.
     fn dropped(&mut self, d: &DroppedOwned) -> Applied {
         let (_, wall) = self.turned_by_now();
@@ -507,6 +538,10 @@ impl ProjectModel {
                 let counts = keep.not_kept.get(&k.track)?.clone();
                 SlotOwned::NotKept(NotKeptSlotOwned { counts })
             }
+            SlotKey::Judges(k) => {
+                let judges = keep.judges.get(&k.track)?.clone();
+                SlotOwned::Judges(JudgesSlotOwned { judges })
+            }
             _ => return None,
         })
     }
@@ -519,6 +554,7 @@ impl ProjectModel {
                 | (SlotKey::KeptStretch(_), SlotOwned::KeptStretch(_))
                 | (SlotKey::Hole(_), SlotOwned::Hole(_))
                 | (SlotKey::NotKept(_), SlotOwned::NotKept(_))
+                | (SlotKey::Judges(_), SlotOwned::Judges(_))
         );
         if !is_of_keep_rules {
             return None;
@@ -529,6 +565,7 @@ impl ProjectModel {
             (SlotKey::KeptStretch(at), SlotOwned::KeptStretch(kept)) => _ = keep.kept.insert(at, kept),
             (SlotKey::Hole(k), SlotOwned::Hole(h)) if HoleAt::of(&h.gone) == HoleAt::of_key(&k) => keep.take_hole(k.track, h)?,
             (SlotKey::NotKept(k), SlotOwned::NotKept(n)) => _ = keep.not_kept.insert(k.track, n.counts),
+            (SlotKey::Judges(k), SlotOwned::Judges(j)) if !j.judges.is_empty() => _ = keep.judges.insert(k.track, j.judges),
             _ => return None,
         }
         Some(())
@@ -542,6 +579,7 @@ impl ProjectModel {
             keys.extend(r.keep.rules.keys().map(|t| SlotKey::KeepRules(of(t))));
             keys.extend(r.keep.kept.keys().map(|at| SlotKey::KeptStretch(*at)));
             keys.extend(r.keep.not_kept.keys().map(|t| SlotKey::NotKept(of(t))));
+            keys.extend(r.keep.judges.keys().map(|t| SlotKey::Judges(of(t))));
             for (track, holes) in &r.keep.holes {
                 keys.extend(holes.iter().map(|h| SlotKey::Hole(HoleAt::of(&h.gone).key(*run, *track))));
             }
@@ -555,6 +593,12 @@ impl ProjectModel {
             return None;
         }
         self.state.runs.get(&run).map(|r| &r.keep)
+    }
+
+    /// Whether the marks of judges of a run of the project's own are kept.
+    pub(crate) fn has_judges(&self) -> bool {
+        let own = |run: &RunId| !self.contributed.runs.contains(run);
+        self.state.runs.iter().any(|(run, r)| !r.keep.judges.is_empty() && own(run))
     }
 
     /// Whether a run of the project's own has anything of keep rules.

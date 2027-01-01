@@ -618,6 +618,28 @@ fn assert_found(holes: &Holes) {
     }
 }
 
+/// The newest marks of a track's judges stand for all before them, closed runs too, and go with the last judge.
+#[test]
+fn judges_marks_are_carried_in_place_of_those_before() {
+    let marks = |judges: &[(&str, Option<i64>)]| {
+        let judges = judges.iter().map(|(name, at)| MarkOfJudgeOwned { name: (*name).into(), mark: at.map(Tick) });
+        CallOwned::JudgeMarks(JudgeMarksOwned { run: run(R), track: T, judges: judges.collect() })
+    };
+    let (mut m, _) = ruled(rule(1), 0);
+    assert_eq!(m.wire(), WIRE_OF_KEEP_RULES);
+    apply(&mut m, &marks(&[("uds", Some(5)), ("nrc", None)]));
+    assert_eq!((m.wire(), marks(&[]).wire()), (WIRE_OF_KEEP_FOLDERS, WIRE_OF_KEEP_FOLDERS));
+    assert!(!reads_wire(WIRE_OF_BANKS, Some(m.wire())), "a build before it would lose them");
+    apply(&mut m, &marks(&[("uds", Some(9))]));
+    assert_eq!(state(&m).judges[&T], [MarkOfJudgeOwned { name: "uds".into(), mark: Some(Tick(9)) }]);
+    assert_carried(&m);
+    assert_eq!(refusal(&m, &marks(&[("uds", None), ("uds", None)])), KeepRefusal::BadText);
+    assert_eq!(refusal(&m, &marks(&[("", None)])), KeepRefusal::BadText);
+    apply(&mut m, &marks(&[]));
+    assert!(state(&m).judges.is_empty(), "the last one finished");
+    assert_carried(&m);
+}
+
 /// A damaged slot of keep rules is left out: a value under another's key, holes over each other, a hole of nothing.
 #[test]
 fn a_bad_slot_of_keep_rules_is_left_out() {
@@ -697,7 +719,7 @@ pub(crate) fn keep_call_of(m: &ProjectModel, (kind, a, b, c, x, y): (u8, u8, u8,
     };
     let numbers = first..first + 1 + u64::from(c % 3);
     let spans = numbers.map(|n| late((n, n + 1), place(n * u64::from(1 + b % 2)))).collect();
-    match kind % 8 {
+    match kind % 9 {
         0 => CallOwned::SetKeepRule(SetKeepRule { run: r, track, rule: (y % 4 != 0).then_some(one) }),
         1 | 2 => CallOwned::KeepRuleFrom(KeepRuleFrom { run: r, track, next: first }),
         3 => {
@@ -712,6 +734,11 @@ pub(crate) fn keep_call_of(m: &ProjectModel, (kind, a, b, c, x, y): (u8, u8, u8,
         5 => {
             let why = if x % 2 == 0 { NotKeptWhy::BudgetFull } else { NotKeptWhy::TooMany };
             CallOwned::NotKept(NotKeptOwned { run: r, track, by, why, count: c.into(), span: span(0, 5) })
+        }
+        8 => {
+            let marks = [("uds", x), ("nrc", y)].into_iter().take(usize::from(c % 3));
+            let judges = marks.map(|(name, at)| MarkOfJudgeOwned { name: name.into(), mark: (at >= 0).then_some(Tick(at.into())) });
+            CallOwned::JudgeMarks(JudgeMarksOwned { run: r, track, judges: judges.collect() })
         }
         _ => {
             let over = keep.rules_over(track, first).first();

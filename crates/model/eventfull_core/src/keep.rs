@@ -206,6 +206,25 @@ pub enum NotKeptWhy {
     Gone,
 }
 
+/// How far each judge of a track got, in place of what an earlier one says of the track. Nothing undoes it.
+///
+/// What a judge made up to its mark, and the stretches it named there, are in the files before this is.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct JudgeMarks<'i> {
+    pub run: RunId,
+    pub track: TrackId,
+    /// Each name once, at most [JUDGES_MAX](crate::JUDGES_MAX); none once every one finished.
+    pub judges: RefVec<'i, MarkOfJudge<'i>>,
+}
+
+/// How far one judge got.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct MarkOfJudge<'i> {
+    pub name: &'i str,
+    /// The tick of the track's clock before which it names nothing more; none until it said so.
+    pub mark: Option<Tick>,
+}
+
 /// Data of track `track` of run `run` that goes by rule `rule`, for the reason `why`. Nothing undoes it.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct Dropped<'i> {
