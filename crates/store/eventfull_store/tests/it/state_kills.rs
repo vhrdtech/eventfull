@@ -32,6 +32,8 @@ enum Act {
     Close,
     /// Closed, and the close's record lost on disk, the tail after it whole
     CloseLost,
+    /// Closed, opened again, an edit made and closed, and the older close and its tail lost on disk
+    OlderEndLost,
     /// The writer killed, all it wrote on disk
     Kill,
     /// The writer killed and the newest piece torn, this share of 65536 of what may be lost kept
@@ -54,6 +56,13 @@ struct Killed {
     synced: u64,
     /// Edits made in all
     edits: u8,
+    /// An end was lost: the pieces after it say that bytes were met nothing explains
+    is_end_lost: bool,
+    /// An older end was lost after another end was: nothing proves that no put went with it, so the pieces from it on may not
+    /// hold the state alone
+    is_doubted: bool,
+    /// Older pieces were removed
+    is_trimmed: bool,
 }
 
 fn options() -> StoreOptions {
@@ -93,6 +102,31 @@ fn lose_close(piece: &Path) {
     std::fs::write(piece, bytes).expect("written");
 }
 
+/// The bytes of the close, and of its tail, with `behind` more closes after it in the piece file `piece` lost: zeros.
+fn lose_older_end(piece: &Path, behind: usize) {
+    let mut bytes = std::fs::read(piece).expect("the piece");
+    let mut ends = Vec::new();
+    let mut blocks = FileBlocks::with_recovery(&bytes[..], Recovery::Resync);
+    while let Some(block) = blocks.next_block() {
+        let Ok(block) = block else { continue };
+        let (kind, len) = (block.kind, block.bytes().len());
+        let at = usize::try_from(blocks.offset()).expect("in memory");
+        match kind {
+            BlockKind::Close => ends.push(at..at + len),
+            // a tail whose close is lost ends nothing
+            BlockKind::Tail => {
+                if let Some(end) = ends.last_mut().filter(|e: &&mut std::ops::Range<usize>| e.end == at) {
+                    end.end = at + len;
+                }
+            }
+            _ => {}
+        }
+    }
+    let older = ends.len().checked_sub(behind + 1).expect("an older end");
+    bytes[ends[older].clone()].fill(0);
+    std::fs::write(piece, bytes).expect("written");
+}
+
 impl Killed {
     fn new() -> Self {
         let root = tempfile::tempdir().expect("scratch");
@@ -104,6 +138,9 @@ impl Killed {
             kept: 0,
             synced: 0,
             edits: 0,
+            is_end_lost: false,
+            is_doubted: false,
+            is_trimmed: false,
         };
         new.open();
         new.store().project().sync().expect("synced");
@@ -194,16 +231,47 @@ impl Killed {
             Act::CloseLost => {
                 self.store.take().expect("open").close().expect("closed");
                 lose_close(&pieces(&self.folder()).pop().expect("a piece"));
+                self.is_end_lost = true;
+                let held = pieces(&self.folder()).len();
                 (self.kept, self.synced) = (self.states.len() - 1, self.newest_len());
                 self.open();
+                if pieces(&self.folder()).len() > held {
+                    // after a second lost close the open goes on in a piece of its own, which the disk holds
+                    self.synced = self.newest_len();
+                }
+            }
+            Act::OlderEndLost => {
+                self.store.take().expect("open").close().expect("closed");
+                self.open();
+                self.edit(false);
+                self.store.take().expect("open").close().expect("closed");
+                lose_older_end(&pieces(&self.folder()).pop().expect("a piece"), 1);
+                self.is_doubted |= core::mem::replace(&mut self.is_end_lost, true);
+                match Store::open(&self.folder(), options()) {
+                    Ok(store) => self.store = Some(store),
+                    // the pieces that would prove the state are gone: refused at once, not after more is written
+                    Err(StoreError::Refused(Refused::StateNotHeld)) if self.is_doubted && self.is_trimmed => return,
+                    Err(e) => panic!("the project opens to write: {e:?}"),
+                }
+                // the open went on in a piece of its own, which the disk holds
+                (self.kept, self.synced) = (self.states.len() - 1, self.newest_len());
             }
             Act::Kill => self.kill(None),
             Act::Torn(share) => self.kill(Some(share)),
             Act::Trim => {
                 let project = self.store().project();
                 let newest = project.pieces().expect("listed").last().expect("a piece").seq;
-                assert!(project.trim(newest).expect("trimmed").left.is_none(), "every file before the newest goes");
+                let is_gone = match project.trim(newest) {
+                    Ok(trimmed) => {
+                        assert!(trimmed.left.is_none(), "every file before the newest goes");
+                        true
+                    }
+                    // every piece stays, which the check then reads
+                    Err(StoreError::Refused(Refused::StateNotHeld)) if self.is_doubted => false,
+                    Err(e) => panic!("trimmed: {e:?}"),
+                };
                 project.sync().expect("synced");
+                self.is_trimmed |= is_gone;
                 (self.kept, self.synced) = (self.states.len() - 1, self.newest_len());
             }
         }
@@ -224,7 +292,11 @@ impl Killed {
         let alone = tempfile::tempdir_in(self.root.path()).expect("scratch");
         let folder = alone.path().join("p");
         copy(&[newest], &folder);
-        assert_eq!(paths(&folder), *want, "the newest piece alone");
+        match ProjectFile::read_state(&folder) {
+            Ok(state) => assert_eq!(state.paths.into_iter().collect::<Paths>(), *want, "the newest piece alone"),
+            Err(StoreError::Refused(Refused::StateNotHeld)) if self.is_doubted => {}
+            Err(e) => panic!("the newest piece alone: {e:?}"),
+        }
     }
 }
 
@@ -244,12 +316,23 @@ fn run(acts: &[Act]) {
     for (i, act) in acts.iter().enumerate() {
         told.1 = i;
         project.act(*act);
+        if project.store.is_none() {
+            break;
+        }
     }
 }
 
 /// Every sequence of `STATE_KILLS_LEN` acts after an edit, 4 by default, the first of them `first`.
 fn every_sequence(first: Act) {
-    const ACTS: [Act; 6] = [Act::Edit, Act::Cut, Act::Kill, Act::Close, Act::CloseLost, Act::Trim];
+    const ACTS: [Act; 7] = [
+        Act::Edit,
+        Act::Cut,
+        Act::Kill,
+        Act::Close,
+        Act::CloseLost,
+        Act::OlderEndLost,
+        Act::Trim,
+    ];
     let len: u32 = std::env::var("STATE_KILLS_LEN").map_or(4, |n| n.parse().expect("a number of acts"));
     for n in 0..ACTS.len().pow(len - 1) {
         let mut acts = vec![Act::Edit, first];
@@ -285,6 +368,64 @@ fn every_short_sequence_after_a_close_keeps_the_state() {
 #[test]
 fn every_short_sequence_after_a_lost_close_keeps_the_state() {
     every_sequence(Act::CloseLost);
+}
+
+#[test]
+fn every_short_sequence_after_a_lost_older_end_keeps_the_state() {
+    every_sequence(Act::OlderEndLost);
+}
+
+/// Older ends lost one after the other, the last close lost too, the older pieces gone.
+#[test]
+fn several_lost_ends_keep_the_state() {
+    use Act::{Close, CloseLost, Cut, Edit, Kill, OlderEndLost, Several, Torn, Trim};
+    run(&[Several, OlderEndLost, Cut, Trim, Edit, Kill]);
+    run(&[Several, OlderEndLost, OlderEndLost, Several, Kill, Cut, Trim]);
+    run(&[Several, OlderEndLost, CloseLost, Edit, Cut, Trim]);
+    // the close after the first loss covers it, so the open that meets the second isn't told of it
+    run(&[
+        Cut,
+        Several,
+        Torn(44376),
+        Trim,
+        OlderEndLost,
+        Kill,
+        Several,
+        Torn(10242),
+        CloseLost,
+        Close,
+        Several,
+        Cut,
+    ]);
+    run(&[Edit, Torn(34303), OlderEndLost, Edit, CloseLost, Close, Cut]);
+}
+
+/// An older end lost and the newer writer killed: the file reads up to the hole, so a write would start from an older state.
+/// The open to write is refused, and an open to read gives the state as of the hole.
+#[test]
+fn an_older_end_lost_under_a_killed_writer_is_refused() {
+    let mut project = Killed::new();
+    project.act(Act::Several);
+    let at_close = project.states.last().expect("a state").clone();
+    project.act(Act::Close);
+    project.edit(false);
+    project.store().project().flush().expect("flushed");
+    let folder = project.root.path().join("killed");
+    copy(&pieces(&project.folder()), &folder);
+    lose_older_end(&pieces(&folder).pop().expect("a piece"), 0);
+    let refused = Store::open(&folder, options());
+    assert!(matches!(&refused, Err(e) if e.is_damaged_end()), "{refused:?}");
+    assert_eq!(paths(&folder), at_close, "it reads up to the hole");
+}
+
+/// The first blocks of the piece cut after an older end was lost, torn: the project takes edits all the same.
+#[test]
+fn a_piece_torn_after_a_lost_older_end_takes_edits() {
+    use Act::{Close, Cut, Edit, OlderEndLost, Several, Torn, Trim};
+    for share in [0, 8_000, 16_349, 28_350, 40_000] {
+        run(&[OlderEndLost, Cut, Torn(share), Edit, Cut, Several, Trim]);
+    }
+    run(&[OlderEndLost, Cut, Torn(16349), Close, Edit, Cut, Several, Close, Trim, Edit]);
 }
 
 /// A kill in the first blocks of a piece, then a close with nothing written: the piece holds the state again before the
@@ -367,6 +508,7 @@ fn act() -> impl Strategy<Value = Act> {
         3 => Just(Act::Cut),
         1 => Just(Act::Close),
         1 => Just(Act::CloseLost),
+        1 => Just(Act::OlderEndLost),
         1 => Just(Act::Kill),
         3 => any::<u16>().prop_map(Act::Torn),
         1 => Just(Act::Trim),

@@ -89,7 +89,7 @@ impl ToldLogs {
                 records.send(run.block(marks)?).map_err(StoreError::Mux)?;
             }
         }
-        mux.flush().map_err(StoreError::Mux)
+        records.flush().map_err(StoreError::Mux)
     }
 }
 

@@ -461,6 +461,16 @@ pub(super) fn applied_at_end<P: PieceSources>(r: &ChainReader<P>) -> Result<Opti
     Ok(at_end.and_then(|k| k.value).and_then(|v| applied_by(&v.value)))
 }
 
+/// Whether the open whose first entry is at place `place` passed over places before it: the head slot in force there counts
+/// fewer entries. False when that slot is not known for certain.
+pub(super) fn is_passed_over<P: PieceSources>(r: &ChainReader<P>, place: u64) -> Result<bool, StoreError> {
+    let Some(before) = place.checked_sub(1) else { return Ok(false) };
+    let head = SlotKey::Head.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+    let slot = r.key_at(state_id(), &head, Tick(read_ticks(before)?))?.filter(|k| k.whole);
+    let applied = slot.and_then(|k| k.value).and_then(|v| applied_by(&v.value));
+    Ok(applied.is_some_and(|at| at < place))
+}
+
 /// The place the head slot of bytes `slot` states; None for another slot, or one that doesn't read.
 fn applied_by(slot: &[u8]) -> Option<u64> {
     match SlotOwned::from_ww_bytes_owned(slot) {

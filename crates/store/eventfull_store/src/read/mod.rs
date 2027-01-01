@@ -1322,6 +1322,11 @@ impl<P: PieceSources> ChainReader<P> {
         self.damage.iter().chain(late.iter()).copied().collect()
     }
 
+    /// Whether bytes that may have held data don't read, as far as a read met them.
+    pub(crate) fn has_lost_data(&self) -> bool {
+        !self.data_damage().is_empty() || self.stretches.iter().any(|s| !s.is_index_alone())
+    }
+
     /// The bytes of indexes and closes that don't read, no data among them, as far as a read met them: what they listed
     /// was found without them, and nothing is missing for them. A compact writes the indexes again.
     pub fn index_damage(&self) -> Vec<Damage> {
@@ -1486,7 +1491,7 @@ impl<P: PieceSources> ChainReader<P> {
         let pages: Vec<chunk_list::PageKey> = self.bad_pages.held("no panic holds the bad pages").iter().copied().collect();
         let cut = self.pieces.last().and_then(|(p, _)| self.piece_info(p)).is_some_and(|p| p.cut.is_some());
         if pages.is_empty() && self.stretches.is_empty() && !cut {
-            return Ok(EndTold { named: None, is_lost: false });
+            return Ok(EndTold { named: None, is_lost: false, is_lost_after_chunk: false });
         }
         let tree: Vec<&ChunkRef> = if self.is_series(track) {
             Vec::new()
@@ -1497,11 +1502,16 @@ impl<P: PieceSources> ChainReader<P> {
         let pages = pages.into_iter().filter(|(id, ..)| *id == track.0).filter_map(of_page);
         let named = tree.iter().map(|c| c.end_item()).chain(self.named_end.get(&track.0).copied()).chain(pages).max();
         let place = |c: &ChunkRef| self.pieces.get(c.piece).map(|p| (p.source, c.offset));
-        let after = last.into_iter().chain(tree).filter_map(place).max();
-        let is_after = |s: &&LostStretch| after.is_none_or(|a| (s.at.source, s.at.offset) > a);
+        let chunk = last.and_then(place);
+        let block = tree.into_iter().filter_map(place).chain(chunk).max();
+        let lost_after = |after: Option<(usize, u64)>| {
+            let is_after = |s: &&LostStretch| after.is_none_or(|a| (s.at.source, s.at.offset) > a);
+            cut || self.stretches.iter().filter(is_after).any(|s| !s.is_index_alone())
+        };
         Ok(EndTold {
             named,
-            is_lost: cut || self.stretches.iter().filter(is_after).any(|s| !s.is_index_alone()),
+            is_lost: lost_after(block),
+            is_lost_after_chunk: lost_after(chunk),
         })
     }
 
@@ -2407,6 +2417,9 @@ pub(crate) struct EndTold {
     pub named: Option<u64>,
     /// Data was lost after the last of the track's blocks that read: items of it may have been there
     pub is_lost: bool,
+    /// Data was lost after the last of the track's chunks that read. A tree block behind it names no end for certain: one
+    /// written while the run went on stops short of the newest items
+    pub is_lost_after_chunk: bool,
 }
 
 /// Take `end` as the end of track `track`'s items in `ends` when it is further.

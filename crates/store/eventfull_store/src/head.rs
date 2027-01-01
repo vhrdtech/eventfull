@@ -141,7 +141,7 @@ pub(crate) fn prepare(
     head: &TrackHeadOwned,
 ) -> Result<Pending, StoreError> {
     let bytes = head.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-    let values = mux.bytes(track, ww_tape::bytes_track::BytesOptions::default()).map_err(StoreError::Mux)?;
+    let values = crate::project::project_values(mux, track, ww_tape::bytes_track::BytesOptions::default()).map_err(StoreError::Mux)?;
     let at = HeadRef {
         value: values.next_part().get(),
         len: bytes.len() as u64,

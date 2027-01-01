@@ -1,16 +1,23 @@
 //! A sector lost anywhere in the files of a project closed twice (CORE-19): it opens, tells what is damaged, reads the
 //! rest, and takes no item under the number of a lost one.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use eventfull_core::{RunId, TrackId};
+use eventfull_core::{EntryOwned, RunId, TrackId};
 use eventfull_store::check::{Check, Verdict, check};
-use eventfull_store::{CloseAs, EntriesLost, Follow, Refused, RunOptions, RunRefused, SeriesChain, Store, StoreError, StoreOptions};
+use eventfull_store::{
+    BankChain, BankOptions, CloseAs, EntriesLost, Follow, ProjectLayout, ProjectOptions, Refused, RunOptions, RunReader, RunRefused,
+    SeriesChain, Store, StoreError, StoreOptions,
+};
 use eventfull_time::Tick;
 use exact_units::Magnitude;
-use ww_tape::{BlockKind, ElementDesc, FileBlocks, SampleShape, TapeReader, TrackDefOwned};
+use shrink_wrap::DeserializeShrinkWrapOwned;
+use shrink_wrap::prelude::UNib32;
+use ww_tape::bank::{LevelsDefOwned, SignalDefOwned, SignalLevels};
+use ww_tape::levels::GapCause;
+use ww_tape::{BlockKind, ElementDesc, FileBlocks, RecordTrack, Recovery, SampleShape, TapeReader, TrackDefOwned, TrackKindOwned};
 
 use crate::common::{self, project_path};
 use crate::prune::notes;
@@ -31,6 +38,44 @@ fn id(def: &TrackDefOwned) -> TrackId {
 fn streamed() -> TrackDefOwned {
     let shape = SampleShape::scalar(ElementDesc::of(ww_tape::Element::I32));
     series_track(11, 1, "adc.streamed", shape, period_48k(), Magnitude::pow10(-3))
+}
+
+/// Banks of one wire, in the project file and in a stream file: their numbers.
+const BANKS: [(u32, BankChain); 2] = [(12, BankChain::Shared), (13, BankChain::Own)];
+/// Changes of each bank, a chunk for every [CHUNK_CHANGES] of them
+const CHANGES: u64 = 400;
+const CHUNK_CHANGES: u64 = 50;
+
+fn bank(number: u32) -> TrackDefOwned {
+    let wire = SignalDefOwned {
+        width: UNib32(1),
+        levels: SignalLevels::Two,
+        type_name: String::new(),
+        value_names: UNib32(0),
+    };
+    let levels = LevelsDefOwned {
+        signals: vec![wire],
+        scopes: Vec::new(),
+        names: Vec::new(),
+        value_names: Vec::new(),
+        early: 0,
+    };
+    TrackDefOwned {
+        items: ww_tape::ItemsOwned::RawBytes,
+        kind: TrackKindOwned::Levels(levels),
+        relations: Vec::new(),
+        ..common::track(
+            number,
+            1,
+            &format!("bank.{number}"),
+            "bank",
+            ww_tape::EventsDef { ends: eventfull_core::Ends::Spans, flags: true },
+        )
+    }
+}
+
+fn bank_options(chain: BankChain) -> BankOptions {
+    BankOptions { chain, ..BankOptions::default() }
 }
 
 fn options() -> RunOptions {
@@ -70,15 +115,28 @@ fn begin(store: &Store, seed: u64, pad: usize) -> RunId {
     }
     w.push_samples(10, &samples(seed)).expect("samples");
     w.push_samples(11, &samples(seed)).expect("samples");
+    for (number, chain) in BANKS {
+        let mut b = w.add_bank_track(&bank(number), Tick(0), bank_options(chain)).expect("a bank");
+        b.push_word(0, Tick(0), 0).expect("its first level");
+        for n in 1..=CHANGES {
+            b.push_word(0, Tick(n.cast_signed()), n & 1).expect("a change");
+            if n % CHUNK_CHANGES == 0 {
+                b.advance(Tick(n.cast_signed() + 1)).expect("in order");
+                b.seal().expect("a chunk");
+            }
+        }
+    }
     let run = w.id();
     w.close(CloseAs::Closed).expect("close");
     run
 }
 
-/// A project of four runs closed twice: its file, its bytes and its runs with their seeds.
+/// A project of four runs closed twice: its path, its file, the bytes of that and its runs with their seeds.
 struct Twice {
     root: tempfile::TempDir,
     path: PathBuf,
+    /// The project's file, [Self::path] itself but in a folder of pieces
+    file: PathBuf,
     bytes: Vec<u8>,
     runs: Vec<(RunId, u64)>,
 }
@@ -90,16 +148,22 @@ impl Twice {
 
     /// With `pad` bytes more in each run's record, so that the blocks behind lie elsewhere.
     fn padded(pad: usize) -> Self {
+        Self::laid_out(ProjectLayout::default(), pad)
+    }
+
+    /// [Self::padded], the project's file laid out as `layout`.
+    fn laid_out(layout: ProjectLayout, pad: usize) -> Self {
         let root = tempfile::tempdir().expect("scratch");
         let path = project_path(root.path());
         let mut runs = Vec::new();
         for round in 0..2 {
-            let store = Store::open(&path, StoreOptions::deterministic()).expect("open");
+            let store = Store::open(&path, laid_out(layout)).expect("open");
             runs.extend((1..3).map(|n| round * 10 + n).map(|seed| (begin(&store, seed, pad), seed)));
             store.close().expect("close");
         }
-        let bytes = std::fs::read(&path).expect("read");
-        Self { root, path, bytes, runs }
+        let file = newest_file(&path);
+        let bytes = std::fs::read(&file).expect("read");
+        Self { root, path, file, bytes, runs }
     }
 
     /// The project with `bytes` in place of those of `file`, one of its files, in a folder of its own.
@@ -115,6 +179,20 @@ impl Twice {
         let path = to.path().join(self.path.strip_prefix(self.root.path()).expect("within"));
         (to, path)
     }
+}
+
+/// Options of a store that lays a new project out as `layout`.
+fn laid_out(layout: ProjectLayout) -> StoreOptions {
+    StoreOptions::new(ProjectOptions { layout, ..ProjectOptions::deterministic() })
+}
+
+/// The file the project at `path` goes on in: itself, or the newest piece of its folder.
+fn newest_file(path: &Path) -> PathBuf {
+    if path.is_dir() {
+        let pieces = ww_tape_fs::chain::piece_files(path).expect("listed");
+        return pieces.into_iter().next_back().expect("a piece").path;
+    }
+    path.to_path_buf()
 }
 
 /// Every file under `folder`, but locks.
@@ -163,8 +241,51 @@ fn blocks(bytes: &[u8]) -> Vec<(Range<usize>, BlockKind)> {
 struct Reads {
     items: u64,
     series: [u64; 2],
-    /// Items and samples past those first written
-    new: [u64; 3],
+    banks: [u64; 2],
+    /// Items, samples and changes past those first written
+    new: [u64; 5],
+}
+
+/// Count into `out` the samples of the series of run `r` made with `seed`, each the one written under its number.
+fn read_series((run, r): (RunId, &RunReader), seed: u64, out: &mut Reads) {
+    for (k, def) in [voltage(), streamed()].iter().enumerate() {
+        let chain = r.chain_of(id(def));
+        let Ok(read) = chain.samples::<i32>(id(def), None) else {
+            continue;
+        };
+        let truth = samples(seed);
+        for (n, v) in read.runs.iter().flat_map(|r| (r.first_index..).zip(&r.values)) {
+            match truth.get(n as usize) {
+                Some(t) => assert_eq!(v, t, "{run:?} series {k} sample {n}"),
+                None => out.new[k + 1] += 1,
+            }
+            out.series[k] += 1;
+        }
+        let (timeline, _) = chain.series_timeline(id(def)).expect("timeline");
+        for s in timeline.stretches() {
+            assert_eq!(
+                (s.grid.grid_index, s.grid.grid_tick),
+                (0, 0),
+                "{run:?} series {k}: samples lie where they were taken"
+            );
+        }
+    }
+}
+
+/// Count into `out` the changes of the banks of run `r`, each number once and those first written before those written on.
+fn read_banks((run, r): (RunId, &RunReader), out: &mut Reads) {
+    for (k, (number, _)) in BANKS.iter().enumerate() {
+        let Ok(bank) = r.bank(id(&bank(*number))) else { continue };
+        let mut taken = BTreeSet::new();
+        for c in bank.chunks() {
+            let is_new = c.first_tick > CHANGES.cast_signed() + 1;
+            for n in c.first_item..c.end_item() {
+                assert!(taken.insert(n), "{run:?} bank {number}: two changes number {n}");
+                assert_eq!(n >= CHANGES, is_new, "{run:?} bank {number}: change {n} at {}", c.first_tick);
+            }
+            *(if is_new { &mut out.new[k + 3] } else { &mut out.banks[k] }) += c.count;
+        }
+    }
 }
 
 fn reads(store: &Store, (run, seed): (RunId, u64)) -> Option<Reads> {
@@ -188,32 +309,17 @@ fn reads(store: &Store, (run, seed): (RunId, u64)) -> Option<Reads> {
             }
         }
     }
-    for (k, def) in [voltage(), streamed()].iter().enumerate() {
-        let chain = r.chain_of(id(def));
-        let Ok(read) = chain.samples::<i32>(id(def), None) else {
-            continue;
-        };
-        let truth = samples(seed);
-        for (n, v) in read.runs.iter().flat_map(|r| (r.first_index..).zip(&r.values)) {
-            match truth.get(n as usize) {
-                Some(t) => assert_eq!(v, t, "{run:?} series {k} sample {n}"),
-                None => out.new[k + 1] += 1,
-            }
-            out.series[k] += 1;
-        }
-        let (timeline, _) = chain.series_timeline(id(def)).expect("timeline");
-        for s in timeline.stretches() {
-            assert_eq!(
-                (s.grid.grid_index, s.grid.grid_tick),
-                (0, 0),
-                "{run:?} series {k}: samples lie where they were taken"
-            );
-        }
-    }
+    read_series((run, &r), seed, &mut out);
+    read_banks((run, &r), &mut out);
     Some(out)
 }
 
-const WHOLE: Reads = Reads { items: ITEMS, series: [SAMPLES; 2], new: [0; 3] };
+const WHOLE: Reads = Reads {
+    items: ITEMS,
+    series: [SAMPLES; 2],
+    banks: [CHANGES; 2],
+    new: [0; 5],
+};
 
 /// Reopen `run` and write an item and samples on: false where the store refuses, for want of the end of a track.
 fn write_on(store: &Store, run: RunId) -> bool {
@@ -232,6 +338,18 @@ fn write_on(store: &Store, run: RunId) -> bool {
         let mut s = w.series(n).expect("the series again");
         s.continue_grid().expect("a grid");
         s.push_samples(&[7_i32; 5]).expect("samples");
+    }
+    for (number, chain) in BANKS {
+        let Some(mut b) = w.track_number(id(&bank(number))).and_then(|n| w.bank(n)) else {
+            continue;
+        };
+        b.set_options(bank_options(chain));
+        let from = (b.known_to().0 + 1).max(1_000_000);
+        b.restart(Tick(from), GapCause::NOT_RECORDED).expect("the bank again");
+        for n in 0..4_u64 {
+            b.push_word(0, Tick(from + n.cast_signed()), n & 1).expect("a change");
+        }
+        b.advance(Tick(from + 10)).expect("in order");
     }
     w.close(CloseAs::Closed).expect("close");
     true
@@ -330,17 +448,227 @@ fn is_older_end(kinds: &[(Range<usize>, BlockKind)], sector: &Range<usize>) -> b
     kinds.windows(3).any(end)
 }
 
-/// The close and the tail of an earlier writer lost in one sector: the project opens to write all the same.
-#[test]
-#[ignore = "CORE-273: a resume goes on behind a lost close only where its tail reads"]
-fn a_project_whose_older_end_is_lost_opens_to_write() {
-    for twice in (0..PADS).map(|n| Twice::padded(n * PAD_STEP)) {
-        let kinds = blocks(&twice.bytes);
-        for (sector, hurt) in sectors(&twice.bytes).filter(|(s, _)| is_older_end(&kinds, s)) {
-            let (_root, path) = twice.with(&twice.path, &hurt);
-            Store::open(&path, StoreOptions::deterministic()).unwrap_or_else(|e| panic!("{sector:?}: {e:?}"));
+/// The entries in the blocks of `bytes` that read, as written.
+fn entries(bytes: &[u8]) -> Vec<EntryOwned> {
+    let (mut found, mut buf) = (Vec::new(), Vec::new());
+    let mut blocks = FileBlocks::with_recovery(bytes, Recovery::Resync);
+    while let Some(block) = blocks.next_block() {
+        let Ok(block) = block else { continue };
+        if !block.kind.holds_records() {
+            continue;
+        }
+        let Ok(block) = block.decode(&mut buf) else { continue };
+        for r in block.records() {
+            let r = r.expect("a record");
+            if let (RecordTrack::Data(_), Ok(e)) = (r.track, EntryOwned::from_ww_bytes_owned(r.item)) {
+                found.push(e);
+            }
         }
     }
+    found
+}
+
+/// No entry in `after`, the project file `before` hurt and written on, takes the place of one of `before`: the lost ones too.
+/// How many were written on.
+fn takes_no_place_twice(before: &[u8], after: &[u8], what: &str) -> usize {
+    let first: BTreeMap<u64, EntryOwned> = entries(before).into_iter().filter_map(|e| Some((e.place?, e))).collect();
+    let mut taken = BTreeSet::new();
+    for e in entries(after) {
+        let Some(place) = e.place else { continue };
+        if let Some(old) = first.get(&place) {
+            assert_eq!(*old, e, "{what}: another entry has place {place}");
+        } else {
+            assert!(taken.insert(place), "{what}: two entries at place {place}");
+        }
+    }
+    taken.len()
+}
+
+/// The close and the tail of an earlier writer lost in one sector, wherever blocks lie, of a project closed twice: it opens
+/// to write, each run is written on or refused, and nothing gets the number or the place of another.
+#[test]
+fn a_project_whose_older_end_is_lost_opens_to_write() {
+    lose_older_ends(ProjectLayout::File, false);
+    lose_older_ends(ProjectLayout::Pieces, false);
+}
+
+/// As [a_project_whose_older_end_is_lost_opens_to_write], the runs written on by the second writer after the loss: what the
+/// first could not prove of a track's end stays unproven.
+#[test]
+fn a_second_open_after_a_lost_older_end_gives_no_number_twice() {
+    lose_older_ends(ProjectLayout::File, true);
+    lose_older_ends(ProjectLayout::Pieces, true);
+}
+
+/// Lose the older end of projects laid out as `layout`, write on once it was opened and closed `again`, and read it all.
+fn lose_older_ends(layout: ProjectLayout, again: bool) {
+    let (mut opened, mut taken, mut refused) = (0, 0, 0);
+    for twice in (0..PADS).map(|n| Twice::laid_out(layout, n * PAD_STEP)) {
+        let kinds = blocks(&twice.bytes);
+        for (sector, hurt) in sectors(&twice.bytes).filter(|(s, _)| is_older_end(&kinds, s)) {
+            let what = format!("{layout:?} {} {sector:?}", twice.bytes.len());
+            let (_root, path) = twice.with(&twice.file, &hurt);
+            let open = || Store::open(&path, laid_out(layout)).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            let mut store = open();
+            opened += 1;
+            let before: Vec<_> = twice.runs.iter().map(|r| reads(&store, *r)).collect();
+            if again {
+                store.close().expect("close");
+                store = open();
+            }
+            let on: Vec<bool> = twice.runs.iter().map(|(run, _)| write_on(&store, *run)).collect();
+            begin(&store, 90, 0);
+            store.close().expect("close");
+            // the piece with the loss, and the one a folder goes on in
+            let files = BTreeSet::from([path.join(twice.file.file_name().expect("a name")), newest_file(&path)]);
+            let written: Vec<u8> = (files.iter().filter(|f| f.is_file())).flat_map(|f| std::fs::read(f).expect("read")).collect();
+            assert!(takes_no_place_twice(&twice.bytes, &written, &what) > 0, "{what}: entries were written on");
+            let store = open();
+            for ((run, before), on) in twice.runs.iter().zip(before).zip(on) {
+                let after = reads(&store, *run);
+                if on {
+                    taken += 1;
+                    let new = after.as_ref().map(|a| a.new);
+                    assert!(
+                        new.is_some_and(|n| n.iter().all(|n| *n > 0)),
+                        "{what} {run:?}: what was written on reads: {after:?}"
+                    );
+                } else {
+                    refused += 1;
+                    assert_eq!(after, before, "{what} {run:?}: refused, and it still reads");
+                }
+            }
+        }
+    }
+    assert!(opened >= PADS, "{opened} opened");
+    assert!(taken > refused, "{taken} written on, {refused} refused");
+}
+
+/// Where the last end of the file of blocks `kinds` starts: its last index, close and tail.
+fn last_end(kinds: &[(Range<usize>, BlockKind)]) -> usize {
+    let is_end =
+        |k: &&(Range<usize>, BlockKind)| matches!(k.1, BlockKind::Index | BlockKind::Close | BlockKind::Tail | BlockKind::CloseSummary);
+    kinds.iter().rev().take_while(is_end).last().expect("an end").0.start
+}
+
+/// Pages lost from any block of the older writer up to its end's: with all the newer one wrote whole, with its entries lost too,
+/// and with it killed after any of its first blocks. The project opens to write and gives no place of a lost entry again, or
+/// refuses; an open to read still reads it.
+#[test]
+fn entries_lost_with_an_older_end_keep_their_places() {
+    let twice = Twice::new();
+    let kinds = blocks(&twice.bytes);
+    let end = kinds
+        .windows(2)
+        .position(|w| w[0].1 == BlockKind::Close && w[1].1 == BlockKind::Tail)
+        .expect("an end")
+        + 1;
+    let hole_end = kinds[end].0.end;
+    let mut behind: Vec<(String, Vec<u8>)> = vec![("whole".into(), twice.bytes.clone())];
+    for (what, kind) in [("entries", BlockKind::Records), ("slots", BlockKind::KeyedPuts)] {
+        let mut hurt = behind.last().expect("one").1.clone();
+        for (at, _) in kinds[end + 1..].iter().filter(|k| k.1 == kind) {
+            hurt[at.start.midpoint(at.end)] ^= 0x55;
+        }
+        behind.push((format!("without {what}"), hurt));
+    }
+    let killed = kinds[end + 1..].iter().take(8).map(|k| k.0.end);
+    behind.extend(killed.map(|len| (format!("killed at {len}"), twice.bytes[..len].to_vec())));
+    let mut opened = BTreeMap::<&str, usize>::new();
+    for (from, _) in &kinds[end.saturating_sub(24)..end] {
+        for (state, bytes) in &behind {
+            let what = format!("{}..{hole_end}, {state}", from.start);
+            let mut hurt = bytes.clone();
+            hurt[from.start..hole_end].fill(0);
+            let (_root, path) = twice.with(&twice.path, &hurt);
+            let store = match Store::open(&path, StoreOptions::deterministic()) {
+                Ok(store) => store,
+                Err(e) => {
+                    assert!(e.is_damaged_end(), "{what}: {e:?}");
+                    let kept = std::fs::read(&path).expect("read");
+                    assert!(hurt.starts_with(&kept), "{what}: a refused open writes nothing");
+                    let read = Store::open_read(&path, StoreOptions::deterministic(), Follow::OnRefresh);
+                    read.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    continue;
+                }
+            };
+            *opened.entry(state).or_default() += 1;
+            begin(&store, 90, 0);
+            store.close().expect("close");
+            let written = std::fs::read(&path).expect("read");
+            assert!(takes_no_place_twice(&twice.bytes, &written, &what) > 0, "{what}: entries were written on");
+            Store::open(&path, StoreOptions::deterministic()).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        }
+    }
+    assert_eq!(opened.get("whole"), Some(&24), "{opened:?}");
+    assert!(opened.len() < behind.len(), "none refused: {opened:?}");
+}
+
+/// Each sector of the older end of a stream file lost, its track written on after: the run goes on or is refused, with nothing
+/// written then, and no sample lies where another was.
+#[test]
+fn a_stream_whose_older_end_is_lost_is_written_on() {
+    let twice = Twice::new();
+    let (run, seed) = twice.runs[0];
+    let store = Store::open(&twice.path, StoreOptions::deterministic()).expect("open");
+    assert!(write_on(&store, run), "whole, and written on");
+    store.close().expect("close");
+    let whole = {
+        let store = Store::open(&twice.path, StoreOptions::deterministic()).expect("open");
+        reads(&store, (run, seed)).expect("reads")
+    };
+    assert_eq!(whole.new[2], 5, "samples written on");
+    let own = files(twice.root.path()).into_iter().filter(|f| *f != twice.path);
+    let is_twice = |f: &PathBuf| {
+        let kinds = blocks(&std::fs::read(f).expect("read"));
+        kinds.iter().filter(|k| k.1 == BlockKind::Close).count() == 2
+    };
+    let file = own.into_iter().find(is_twice).expect("a stream file closed twice");
+    let bytes = std::fs::read(&file).expect("read");
+    let kinds = blocks(&bytes);
+    let close = kinds.iter().find(|k| k.1 == BlockKind::Close).expect("a close").0.clone();
+    let tail = kinds.iter().find(|k| k.1 == BlockKind::Tail).expect("a tail").0.clone();
+    let (mut taken, mut refused) = (0, 0);
+    for step in 0..SECTOR / 512 {
+        // a sector at every multiple of 512 that takes the whole end
+        let Some(at) = (tail.end + step * 512).checked_sub(SECTOR) else {
+            continue;
+        };
+        if at > close.start || at < kinds[1].0.start {
+            continue;
+        }
+        for len in [bytes.len(), last_end(&kinds)] {
+            let what = format!("{at} of {len}");
+            let mut hurt = bytes[..len].to_vec();
+            let to = (at + SECTOR).min(len);
+            hurt[at..to].fill(0);
+            let (_root, path) = twice.with(&file, &hurt);
+            let there = path
+                .parent()
+                .expect("a folder")
+                .join(file.strip_prefix(twice.path.parent().expect("a folder")).expect("within"));
+            let store = Store::open(&path, StoreOptions::deterministic()).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            let before = reads(&store, (run, seed));
+            let project = std::fs::read(&path).expect("read");
+            let on = write_on(&store, run);
+            if on {
+                taken += 1;
+            } else {
+                refused += 1;
+                store.project().flush().expect("flushed");
+                assert_eq!(std::fs::read(&path).expect("read"), project, "{what}: a refused reopen writes nothing");
+                assert_eq!(std::fs::read(&there).expect("read"), hurt, "{what}: nor into the stream file");
+            }
+            store.close().expect("close");
+            let store = Store::open(&path, StoreOptions::deterministic()).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            let after = reads(&store, (run, seed));
+            if !on {
+                assert_eq!(after, before, "{what}: refused, and it still reads");
+            }
+        }
+    }
+    assert!(taken + refused > 0, "no sector takes the end");
+    assert!(taken > 0, "{refused} refused, none written on");
 }
 
 /// Bytes the blocks of the layouts tried lie apart by, and how many layouts: an index, a close and what follows it lie in
@@ -349,7 +677,7 @@ const PAD_STEP: usize = 251;
 const PADS: usize = 16;
 
 /// A sector lost at any place but the first of the project file, which names the project: it opens. With only an index or a
-/// close there, all reads, the open tells of it, and a check calls the project damaged and repairable. Not to write where CORE-273 says.
+/// close there, all reads, the open tells of it, and a check calls the project damaged and repairable.
 #[test]
 fn a_lost_sector_closes_no_project() {
     lose_each_sector(&Twice::new(), |_| true);
@@ -375,15 +703,15 @@ fn lose_each_sector(twice: &Twice, which: impl Fn(&[BlockKind]) -> bool) {
             continue;
         }
         indexes += usize::from(hit.iter().all(|k| is_structure(*k)));
-        whole += lose(twice, &sector, &hurt, &hit, is_older_end(&kinds, &sector));
+        whole += lose(twice, &sector, &hurt, &hit);
     }
     assert!(indexes > 0, "no sector holds an index alone");
     assert!(whole > 0, "no run reads whole");
 }
 
-/// The project of `twice` with `sector` of its file lost, as `hurt`: it opens and tells what the blocks `hit` held. With
-/// `older_end` lost it opens to read alone (CORE-273). How many runs read whole.
-fn lose(twice: &Twice, sector: &Range<usize>, hurt: &[u8], hit: &[BlockKind], older_end: bool) -> usize {
+/// The project of `twice` with `sector` of its file lost, as `hurt`: it opens and tells what the blocks `hit` held. How many
+/// runs read whole.
+fn lose(twice: &Twice, sector: &Range<usize>, hurt: &[u8], hit: &[BlockKind]) -> usize {
     let (_root, path) = twice.with(&twice.path, hurt);
     let checked = check(&path, &StoreOptions::deterministic());
     let store = Store::open_read(&path, StoreOptions::deterministic(), Follow::OnRefresh);
@@ -396,11 +724,6 @@ fn lose(twice: &Twice, sector: &Range<usize>, hurt: &[u8], hit: &[BlockKind], ol
     let got: Vec<_> = twice.runs.iter().map(|r| reads(&store, *r)).collect();
     let whole = got.iter().filter(|g| g.as_ref() == Some(&WHOLE)).count();
     let writes = Store::open(&path, StoreOptions::deterministic());
-    if older_end && let Err(e) = &writes {
-        assert!(format!("{e:?}").contains("GoodBlockAfterCut"), "{sector:?}: {e:?}");
-        assert_eq!(whole, got.len(), "{sector:?}: {got:?}");
-        return whole;
-    }
     // what lies behind the damage is found by an open to read as by one to write
     let writes = writes.unwrap_or_else(|e| panic!("{sector:?}: {e:?}"));
     assert_eq!(writes.project().state().runs.len(), store.project().state().runs.len(), "{sector:?}");
@@ -471,6 +794,10 @@ fn a_run_written_on_gives_no_number_twice() {
             let before: Vec<_> = twice.runs.iter().map(|r| reads(&store, *r)).collect();
             let on: Vec<bool> = twice.runs.iter().map(|(run, _)| write_on(&store, *run)).collect();
             store.close().expect("close");
+            if file == twice.path {
+                let written = std::fs::read(&path).expect("read");
+                takes_no_place_twice(&twice.bytes, &written, &format!("{sector:?}"));
+            }
             let store = Store::open(&path, StoreOptions::deterministic()).unwrap_or_else(|e| panic!("{file:?} {sector:?}: {e:?}"));
             for ((run, before), on) in twice.runs.iter().zip(before).zip(on) {
                 let after = reads(&store, *run);
