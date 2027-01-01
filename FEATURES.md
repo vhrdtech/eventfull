@@ -1664,6 +1664,8 @@ checked against the code on 3 Dec 2026.
     last, and 4 times what it writes, so a file grows by a quarter at most. With a run open it does nothing.
   - `ProjectFile::gather_at` does it for a project nothing writes, `ProjectFile::gather` for an open one. Both say when
     nothing is gained and wait for no one. A project written before gains by either, or at its next close after a write.
+  - Either also gathers a project whose newest piece an older build gathered, without that word: once, and then it has the word. A
+    project of 400 short runs takes 1.7 MB to open, 2.2 MB before; below 100 runs nothing is saved. A close doesn't by itself.
   - The entries before stay in the file. The first undo, redo, revert or `call_of` that needs one reads them all, once. In a
     project open to read `undo_next` and `redo_next` read none: they say what the entries held give.
   - An undo of an entry from before the gather makes the next opening read the whole file, until the next close gathers again.

@@ -767,6 +767,88 @@ fn a_gather_killed_at_any_step_leaves_the_state() {
     }
 }
 
+/// The bytes an open to read of the project at `path` takes, no run opened.
+fn bytes_of_open(path: &Path) -> u64 {
+    let files = Arc::new(Counted::default());
+    let options = StoreOptions { files: files.clone(), ..StoreOptions::deterministic() };
+    let store = Store::open_read(path, options, Follow::OnRefresh).expect("a store");
+    assert!(store.follow_damage().is_empty(), "{:?}", store.follow_damage());
+    files.bytes()
+}
+
+/// Options by which nothing is gained of what an opening passes over.
+fn nothing_gained() -> ProjectOptions {
+    ProjectOptions {
+        gather: GatherOptions {
+            bytes_min: Bytes::new(0),
+            times_min: 1_000_000,
+            ..Default::default()
+        },
+        ..ProjectOptions::deterministic()
+    }
+}
+
+/// A project of 150 short runs in a folder of its own, gathered by an older build (753292bbc85, core wire w4.25): its newest piece holds every
+/// definition and doesn't say so.
+fn gathered_by_an_older_build() -> (tempfile::TempDir, PathBuf) {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/w4_25_gathered/p.wwt");
+    let root = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(root.path());
+    std::fs::copy(fixture, &path).expect("copied");
+    (root, path)
+}
+
+/// A way to ask for a gather of the project at a path.
+type Ask = fn(&Path, ProjectOptions) -> Gathered;
+
+fn ask_closed(path: &Path, options: ProjectOptions) -> Gathered {
+    ProjectFile::gather_at(path, options).expect("asked")
+}
+
+fn ask_open(path: &Path, options: ProjectOptions) -> Gathered {
+    let project = ProjectFile::open(path, options).expect("opened");
+    let done = project.gather().expect("asked");
+    project.close().expect("closed");
+    done
+}
+
+/// The project of an older build is gathered once more when asked for, closed or open: its newest piece says that it holds every
+/// definition, an opening reads less, and nothing of the project is another. Asked again, nothing is written.
+#[test]
+fn a_gather_asked_for_says_what_an_older_build_did_not() {
+    let asks: [Ask; 2] = [ask_closed, ask_open];
+    for (options, ask) in [always(), nothing_gained()].iter().flat_map(|o| asks.map(|ask| (o, ask))) {
+        let (_root, path) = gathered_by_an_older_build();
+        assert!(said(&path).iter().all(|(says, _)| !says), "the older form");
+        let runs: Vec<RunId> = ProjectFile::read_state(&path).expect("the state").runs.keys().copied().collect();
+        assert_eq!(runs.len(), 150);
+        let (before, tells) = (bytes_of_open(&unread(&path, "before.wwt")), told(&path, &runs));
+
+        assert_eq!(ask(&path, options.clone()), Gathered::Done);
+        assert!(said(&path).pop().expect("a piece").0, "the newest piece says so");
+        let after = bytes_of_open(&unread(&path, "after.wwt"));
+        assert!(after < before, "an opening reads {after} bytes, {before} before");
+        assert_told(&told(&path, &runs), &tells, "gathered again");
+
+        let bytes = std::fs::read(&path).expect("the file");
+        for ask in asks {
+            assert_eq!(ask(&path, options.clone()), Gathered::NothingToDo);
+        }
+        assert!(std::fs::read(&path).expect("the file") == bytes, "once only");
+    }
+}
+
+/// The close of such a project gathers by what it gains alone, as before.
+#[test]
+fn a_close_says_nothing_an_older_build_did_not() {
+    let (_root, path) = gathered_by_an_older_build();
+    let project = ProjectFile::open(&path, nothing_gained()).expect("opened");
+    edit(&project, 2);
+    let closed = project.close_told().expect("closed");
+    assert_eq!(closed.gathered.expect("asked").expect("not failed"), Gathered::NothingToDo);
+    assert!(said(&path).iter().all(|(says, _)| !says));
+}
+
 #[test]
 fn a_gather_that_gains_nothing_leaves_the_bytes_as_they_were() {
     let root = tempfile::tempdir().expect("scratch");

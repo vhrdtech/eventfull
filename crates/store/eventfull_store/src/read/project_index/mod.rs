@@ -87,6 +87,8 @@ pub(crate) struct ProjectIndex {
     pages: Arc<SharedPages>,
     /// The record blocks of the pieces before the newest are left out ([tail])
     is_tail: bool,
+    /// The newest piece of such an index says that it holds every definition of those before it
+    is_word_taken: bool,
     /// Where an opening starts by such an index: read once for all that ask
     start: Option<crate::project::Start>,
     /// Of a tail, the runs whose logs in the pieces before may hold items that no chunk does
@@ -318,6 +320,7 @@ impl ProjectIndex {
             from,
             pages: Arc::default(),
             is_tail: false,
+            is_word_taken: false,
             start: None,
             untold: BTreeSet::new(),
             whole: std::sync::OnceLock::new(),
@@ -1392,6 +1395,7 @@ mod tests {
             from: WalkStart::LetGo,
             pages: Arc::default(),
             is_tail: false,
+            is_word_taken: false,
             start: None,
             untold: BTreeSet::new(),
             whole: std::sync::OnceLock::new(),

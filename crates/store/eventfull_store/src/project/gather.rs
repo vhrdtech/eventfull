@@ -113,8 +113,9 @@ pub(super) enum Tail {
     /// The next opening reads the whole file
     #[default]
     Whole,
-    /// It reads from the piece of seq `piece` on, whose first entry is at `place`, while that is the newest
-    From { piece: u64, place: u64 },
+    /// It reads from the piece of seq `piece` on, whose first entry is at `place`, while that is the newest; the definitions of
+    /// the pieces before it too, unless it `says_all`: that it holds them
+    From { piece: u64, place: u64, says_all: bool },
     /// It reads the whole file whatever is gathered: something in it is damaged or lost
     Never,
 }
@@ -125,7 +126,8 @@ impl Tail {
     pub(super) fn after_copy(self, newest: u64, tail: Option<u64>) -> Self {
         match (self, tail) {
             (Self::Never, _) => Self::Never,
-            (Self::From { piece, place }, Some(tail)) if piece == newest => Self::From { piece: tail, place },
+            // the word names the piece it was written in
+            (Self::From { piece, place, .. }, Some(tail)) if piece == newest => Self::From { piece: tail, place, says_all: false },
             _ => Self::Whole,
         }
     }
@@ -149,7 +151,9 @@ impl Gain {
         let slots = read.known.as_ref().map_or(0, |k| k.keys.values().copied().fold(0, u64::saturating_add));
         let tail = match (seq, index.first_place()) {
             _ if !read.lost.is_empty() || !index.damage().is_empty() => Tail::Never,
-            (Some(piece), Some(place)) if index.is_tail() && index.names_most() => Tail::From { piece, place },
+            (Some(piece), Some(place)) if index.is_tail() && index.names_most() => {
+                Tail::From { piece, place, says_all: index.is_word_taken() }
+            }
             _ => Tail::Whole,
         };
         let from = if matches!(tail, Tail::From { .. }) { newest.start } else { 0 };
@@ -208,6 +212,11 @@ impl InForce {
     /// These, after more were put that could not be read.
     fn outdated(self) -> Self {
         Self { is_newest: false, ..self }
+    }
+
+    /// Whether a piece these are put in holds every definition of the whole file that `logs` were read by.
+    fn holds_all(&self, logs: &ToldLogs) -> bool {
+        self.is_newest && logs.index().is_all_in(self.held.values().map(Vec::as_slice))
     }
 
     fn bytes(&self) -> u64 {
@@ -368,26 +377,28 @@ fn definitions_block(items: &[Vec<u8>]) -> Result<Vec<u8>, StoreError> {
 impl ProjectInner {
     /// Put what an opening needs in the piece `mux` has just begun, the newest of the project file at `path`. Last, that the piece
     /// holds every definition of those before it, where it does: an opening then leaves these unread, and a piece cut short
-    /// before that says nothing.
-    fn put_gathered(&self, mux: &TapeMux<RunTapes>, path: &Path, (in_force, logs): (&InForce, &ToldLogs)) -> Result<(), StoreError> {
+    /// before that says nothing. Whether it was said.
+    fn put_gathered(&self, mux: &TapeMux<RunTapes>, path: &Path, (in_force, logs): (&InForce, &ToldLogs)) -> Result<bool, StoreError> {
         mux.flush().map_err(StoreError::Mux)?;
         let begun = mux.watch().get();
         let id = newest_id((path, &self.open_files()), begun.piece, begun.piece_bytes)?;
         in_force.put(mux)?;
         logs.put(mux)?;
-        let holds_all = || in_force.is_newest && logs.index().is_all_in(in_force.held.values().map(Vec::as_slice));
-        let Some(id) = id.filter(|_| mux.watch().get().piece == begun.piece && holds_all()) else {
-            return Ok(());
+        let Some(id) = id.filter(|_| mux.watch().get().piece == begun.piece && in_force.holds_all(logs)) else {
+            return Ok(false);
         };
         let said = definitions_block(&[gathered_record(id)?])?;
         let relay = mux.relay(RelayMode::Relay);
         relay.send(said).map_err(StoreError::Mux)?;
-        relay.flush().map_err(StoreError::Mux)
+        relay.flush().map_err(StoreError::Mux)?;
+        Ok(true)
     }
 
     /// Gather what an opening needs in a new piece where that saves enough, under the model's lock. Nothing is written
     /// otherwise. `began` is set once all written before is safe and the gather starts to write. One that is `asked`
-    /// for also runs where all it gains is the ends of runs that state none ([super::ends]), and states them all.
+    /// for also runs where all it gains is the ends of runs that state none ([super::ends]), and states them all, and where the
+    /// newest piece could say that it holds every definition and doesn't, as the piece of an older build's gather: once, since
+    /// the piece it makes says so.
     fn gather(&self, began: &mut bool, asked: bool) -> Result<Gathered, StoreError> {
         let Home::File(path) = &self.home else {
             return Ok(Gathered::NothingToDo);
@@ -430,6 +441,8 @@ impl ProjectInner {
         }
         let logs = ToldLogs::read(path, &self.open_files(), &w.model, w.tail)?;
         due = due && bounds.is_due(passed, held.saturating_add(logs.bytes()));
+        let is_unsaid = stands && matches!(w.tail, Tail::From { says_all: false, .. });
+        due = due || (asked && is_unsaid && in_force.holds_all(&logs));
         // the runs an older build closed, which state no end of their tracks: read once each
         // a gather that is due defines the tracks only their stream files define, so their ends count too
         let undefined = (!due).then_some(&w.only_in_streams);
@@ -490,7 +503,7 @@ impl ProjectInner {
         }
         let tracks = events_tracks(in_force.blocks.iter().flatten(), &scattered_of);
         let mut place = w.model.next_place() + u64::from(!w.opened);
-        let (mut written, mut reached) = (0, Vec::new());
+        let (mut written, mut reached, mut says_all) = (0, Vec::new(), false);
         self.cut_locked(&mux, &mut w, |mux| {
             // the pieces before this one are closed now: their scattered tracks go first, in a piece of their own
             mux.flush().map_err(StoreError::Mux)?;
@@ -504,15 +517,19 @@ impl ProjectInner {
             if written > 0 {
                 return Ok(());
             }
-            self.put_gathered(mux, path, (&in_force, &logs))
+            says_all = self.put_gathered(mux, path, (&in_force, &logs))?;
+            Ok(())
         })?;
         w.together_looked.extend(reached);
         if written > 0 {
             // every opening reads the newest piece's index: the chunks written again stay out of it
             place = w.model.next_place();
-            self.cut_locked(&mux, &mut w, |mux| self.put_gathered(mux, path, (&in_force, &logs)))?;
+            self.cut_locked(&mux, &mut w, |mux| {
+                says_all = self.put_gathered(mux, path, (&in_force, &logs))?;
+                Ok(())
+            })?;
         }
-        w.tail = Tail::From { piece: mux.watch().get().piece, place };
+        w.tail = Tail::From { piece: mux.watch().get().piece, place, says_all };
         Ok(Gathered::Done)
     }
 
@@ -568,6 +585,9 @@ impl ProjectFile {
     /// [Self::gather] of the project at `path`, which nothing in this process has open: for an app to call after its work,
     /// so that a project another PC opens reads few blocks. It never waits, neither for a reader nor for a writer.
     ///
+    /// A project an older build gathered gains by one more: its newest piece then says that it holds every definition, and an
+    /// opening reads those of the older pieces no longer. Asked again, there is nothing to do.
+    ///
     /// Where nothing is gained it only reads what an opening reads, and leaves the file's bytes as they were. A project in
     /// a folder of pieces is opened from its newest piece file already.
     ///
@@ -599,7 +619,9 @@ impl ProjectFile {
                 return Ok(Gathered::NothingToDo);
             };
             let lacking = !super::ends::lacking(in_force.blocks.iter().flatten(), &closed, None).is_empty();
-            if !lacking && !in_force.has_scattered((path, &open), &closed, &options.gather)? {
+            // or whose newest piece doesn't say that it holds every definition: what it reads more tells whether one could
+            let is_unsaid = read.gain.is_some_and(|gain| matches!(gain.tail, Tail::From { says_all: false, .. }));
+            if !lacking && !is_unsaid && !in_force.has_scattered((path, &open), &closed, &options.gather)? {
                 return Ok(Gathered::NothingToDo);
             }
         }

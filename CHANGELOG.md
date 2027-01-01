@@ -195,6 +195,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- `gather` and `gather_at` gather once more a project an older build gathered, so its opening reads less (CORE-248).
 - An open to write that is refused changes no byte of the project's files (CORE-273).
 - A project file with an older end lost and its newest writer killed opens to write (CORE-273).
 - Markdown export of a thread over a stretch of items lists the late items among them, marked (CORE-278).
