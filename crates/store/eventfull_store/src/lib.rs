@@ -39,6 +39,7 @@ mod held_open;
 pub mod input;
 pub mod item_name;
 mod join;
+mod keep_hole;
 mod kept_timeline;
 pub mod layout;
 pub mod lineage;
@@ -55,6 +56,7 @@ pub mod origin;
 pub(crate) mod parts;
 pub mod paths;
 mod piece_place;
+mod pieces_writer;
 mod placed;
 pub mod project;
 pub mod read;
@@ -117,6 +119,7 @@ pub use input::{
     InputOptions, InputReader, InputRefused, InputSource, LineageOptions, ReaderLineage, ReadsAfter, RunLineage, lineage_now, run_lineage,
 };
 pub use item_name::{ItemName, ProvisionalItem, Resolved};
+pub use keep_hole::{KeepHole, KeepHoleWhy};
 pub use lineage::{JoinBatch, JoinCursor, RunProgress, Stale, StaleInput};
 pub use live::{
     CHUNK_TIMES_BYTES_DEFAULT, ChunkCache, ChunkList, ChunkLoc, Count, Dropped, FolderPieces, ItemCounts, LiveRun, LiveTrack, MemoryHome,
@@ -137,6 +140,7 @@ pub use paths::{
 pub use placed::LayerPlace;
 pub use project::blob_parts::{BLOB_PART_BYTES, BlobReader, BlobWriter};
 pub use project::hook::{CallHook, HookVerdict};
+pub use project::keep_apply::{HeldPastRule, KeepRuleSet, KeptBy, NoKeepRule};
 pub use project::memory::DroppedOf;
 pub use project::runs_to_remove::RunNeeded;
 pub use project::{

@@ -1600,6 +1600,11 @@ impl ProjectInner {
             CallOwned::PutBlob(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "Store::put_attachment" })),
             _ => {}
         }
+        self.check_keep_call(w, &call)?;
+        let call = match call {
+            CallOwned::KeptStretch(kept) => CallOwned::KeptStretch(self.with_a_place(mux, w, kept)?),
+            call => call,
+        };
         self.history_for(mux, w, &call)?;
         w.model.check_attachments(&call).map_err(StoreError::Project)?;
         let copies = self.attachments_to_copy(mux, w, actor, &call)?;
@@ -1873,6 +1878,7 @@ impl ProjectInner {
         self.path_watches.tell(&w.model, at, &entry.inverse);
         self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
         self.paths_need(&w.model, &entry.call)?;
+        self.keep_call_made(&w.model, &entry.call);
         self.trim_memory()?;
         self.write_evicted_locked(mux, w)?;
         Ok(at)
@@ -2927,6 +2933,8 @@ mod gather;
 mod held;
 mod history;
 pub mod hook;
+pub(crate) mod keep_apply;
+pub(crate) mod keep_window;
 mod next_item;
 mod together;
 mod torn_piece;
@@ -2934,6 +2942,8 @@ pub use compact::COMPACT_ADJUSTED;
 pub(crate) mod memory;
 pub(crate) mod memory_tracks;
 pub(crate) mod old_cuts;
+pub(crate) mod own_chains;
+pub(crate) mod own_copy;
 mod pieces;
 pub(crate) mod state;
 pub use memory_tracks::MEMORY_TRACKS_BYTES_DEFAULT;

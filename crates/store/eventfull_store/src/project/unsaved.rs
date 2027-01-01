@@ -42,6 +42,21 @@ impl ProjectInner {
         self.ring().map(|r| r.dropped_of(run)).unwrap_or_default()
     }
 
+    /// The pieces that went of each track of run `run` in a memory chain of its own, whatever bound or rule let them go: a reader
+    /// of the run reads it again when they change.
+    pub(crate) fn drops_of(&self, run: RunId, out: &mut Vec<(TrackId, u64)>) {
+        self.memory_tracks().drops_of(run, out);
+        if let Some(ring) = self.ring() {
+            out.extend(ring.own().of_run(run).map(|(track, c)| (track, c.dropped())));
+        }
+    }
+
+    /// All the pieces that [Self::drops_of] counts.
+    pub(crate) fn pieces_dropped(&self, run: RunId) -> u64 {
+        let own = self.ring().map_or(0, |r| r.own().changes_of(run));
+        self.memory_tracks().dropped_of(run) + own
+    }
+
     /// The bound the memory project shares with others now, if any.
     pub(crate) fn shared_bound(&self) -> Option<Arc<SharedBound>> {
         self.shared_bound.reading("no panic holds the shared bound").clone()

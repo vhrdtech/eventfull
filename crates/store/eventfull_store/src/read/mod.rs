@@ -2132,6 +2132,16 @@ fn read_samples<T: Sample>(
     crate::read_times::parse(chunk.marks(), || (read_samples_untimed(chunk, mode, shape, span, out), span.1))
 }
 
+/// Every sample of series chunk `chunk`, checked whole, decoded into `out`; None for a chunk without a samples column.
+pub(crate) fn whole_samples<T: Sample>(
+    chunk: &ParsedChunk,
+    shape: (SampleShape, usize),
+    out: &mut Vec<T>,
+) -> Result<Option<()>, StoreError> {
+    let Some(head) = chunk.head() else { return Ok(None) };
+    Ok(read_samples(chunk, ReadMode::Prefix, shape, (0, u64::from(head.count)), out)?.map(|_| ()))
+}
+
 /// [read_samples] without counting its time.
 fn read_samples_untimed<T: Sample>(
     chunk: &ParsedChunk,

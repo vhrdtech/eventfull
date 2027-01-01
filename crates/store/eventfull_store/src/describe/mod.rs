@@ -234,6 +234,9 @@ pub(crate) enum Scope {
     Shared,
     Stream(u32),
     Memory(u32),
+    /// A memory chain of a memory project that holds one track, which the project's own pieces define: its manifest names the
+    /// track with those of the shared chain, whose it is once the project is a file
+    Pieces(u32),
 }
 
 /// How much of a [DescribeState] a chain or a reader took. It only grows, so of two the greater took more.
@@ -689,6 +692,11 @@ impl DescribeState {
         self.tracks.values().filter_map(decoded).collect()
     }
 
+    /// The run whose late items this one holds, as the store's note says; None for a run that is no backfill run.
+    pub(crate) fn backfill_of(&self) -> Option<RunId> {
+        self.notes.iter().find_map(|n| if let StoreNote::Backfill { of } = n { Some(*of) } else { None })
+    }
+
     /// Whether eventfull wrote track `id` about another track of the run ([Described::own_tracks]).
     pub(crate) fn is_own(&self, id: TrackId) -> bool {
         self.notes.iter().any(|n| own_track(n) == Some(id))
@@ -733,7 +741,7 @@ impl DescribeState {
             }
             // its chain is the store's in memory: the files' manifest never names it
             Scope::Memory(_) => {}
-            Scope::Shared => {
+            Scope::Shared | Scope::Pieces(_) => {
                 self.manifest.entry(ChainRef::Shared).or_default().push(id);
                 self.added.push(Added::InShared(id));
             }
@@ -808,6 +816,13 @@ impl DescribeState {
         let manifest = self.manifest.iter().map(|(c, t)| (*c, if scope == Scope::Shared { t.clone() } else { Vec::new() }));
         out.extend(self.describe_records(&self.notes, manifest)?);
         Ok(out)
+    }
+
+    /// Track `number`, which a run taken up again lists in the shared chain, is in memory pieces of its own.
+    pub(crate) fn in_pieces(&mut self, number: u32) {
+        if let Some((scope, _)) = self.tracks.get_mut(&number) {
+            *scope = Scope::Pieces(number);
+        }
     }
 
     /// The tracks in the run's shared chain, which its project file defines.

@@ -2017,7 +2017,18 @@ checked against the code on 3 Dec 2026.
     picture of a whole recording reads nodes instead of every sample.
 - 🚧 **CORE-277 keep-rules**
   - A track can have a rule by which its old data goes while the run is written, and stretches kept all the same. Setting the rule
-    is the permission to remove; no track has one by default. So far the contract: entries, state and refusals. Nothing is removed yet.
+    is the permission to remove; no track has one by default. A memory project applies the window; a project file keeps a rule and
+    removes nothing yet.
+  - A track to have a rule is added in pieces of its own (`EventsChain::Pieces`, `SeriesChain::Pieces`). A rule on a track in the
+    shared chain, a state track or a grid is refused with its reason (`NoKeepRule`).
+  - A piece is a 32nd of the window, 1 to 4 MiB, and never longer than its age. It goes once every rule over it lets it go: the
+    entry first, then readers are told, then its bytes are freed. A closed run lets go of nothing.
+  - A track's bytes stay below the window, a batch and two pieces, its definitions counted. Late items have the same bound once more.
+  - What went reads as a hole with its rule and reason (`HoleWhy::Dropped`), at every open the same, also zoomed out.
+  - `Store::spill` copies such a track into the file, `Store::write_file_bytes` into the bytes written: the same item numbers, holes
+    and summaries. A failed copy leaves the track whole in memory.
+  - `Store::set_keep_rule` says at once what keeps a new rule from letting anything go, `Store::held_past_rule` how many bytes a track
+    holds past its rule and why.
   - `SetKeepRule` has the window (an age, bytes, or both: the first reached), the most bytes that wait for a judge and the most that
     are kept. Its four settings: a judge that hangs (drop and tell, or stop recording), a full budget (keep the first, or the
     newest), a thin overview of what went, and what is written to disk (kept stretches while the session is recorded, nothing, the window).
@@ -2038,14 +2049,20 @@ checked against the code on 3 Dec 2026.
     A writer makes one entry a track for 8 pieces or 10 s at most (`DROP_BATCH_PIECES`, `DROP_BATCH_TIME`).
   - Saved, core wire `w4.24`, with slots `KeepRules`, `KeptStretch`, `Hole` and `NotKept`. A project without a rule is written as before.
     An older build refuses one that had a rule (`Refused::WireLine`): it would record on without it and take holes for lost data.
-  - Open: a rule is not applied by a writer, holes are not read as such, and no lane shows any of it.
-  - Open: the writer has to hold to `DROP_BATCH_PIECES` and `DROP_BATCH_TIME`, which the model does not enforce. A test of the writer
-    proves it.
-  - Open: whether a kept stretch holds data to drop is a search over all of the run's, up to 4096. The writer asks once a batch.
-  - Open: at 4096 kept stretches a new one takes the place of the oldest whose ticks are all in holes. In a track of late items one
-    may still be there at such a tick, and nothing keeps it any more.
-  - Where: `eventfull_core/src/keep.rs`, `keep_state.rs`, `keep_holes.rs`; `eventfull_store/src/check/`.
-  - Tested: `eventfull_core/tests/it/keeps.rs`; `eventfull_store_ops` `KeepOp` against a model (CORE-129).
+  - An entry of late items takes 559 bytes: 4.7 MiB a day at one each 10 s. A small window at a higher rate writes one for each
+    piece of 1 MiB, 0.05 % of the bytes that go (`eventfull_benchmarks keep-rules late`).
+  - Open: pieces go from the front only. A kept stretch, or data from before the rule, keeps all that came after it, and `kept_max`
+    is not enforced: only the project's bound is. `Store::held_past_rule` tells it.
+  - Open: the overview is not kept, judges are not asked, and a project file applies no rule.
+  - Open: no rule for state tracks, keyed tracks and grids.
+  - Open: no control of the timeline sets a rule.
+  - Whether a kept stretch holds data to drop is a search over all of the run's, up to 4096. The writer asks once a batch.
+  - At 4096 kept stretches a new one takes the place of the oldest that holds nothing. The writer names it, as only it knows whether a
+    late item is left there (`KeptStretch::instead_of`). With none the new one is refused, and `NotKept` counts it.
+  - Where: `eventfull_core/src/keep.rs`, `keep_state.rs`, `keep_holes.rs`; `eventfull_store/src/check/`,
+    `keep_hole.rs`, `pieces_writer.rs`, `project/own_chains.rs`, `keep_window.rs`, `keep_apply.rs`, `own_copy.rs`.
+  - Tested: `eventfull_core/tests/it/keeps.rs`; `eventfull_store_ops` `KeepOp` against a model (CORE-129);
+    `eventfull_store/tests/it/keep_window.rs`.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

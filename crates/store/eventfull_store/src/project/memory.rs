@@ -12,8 +12,10 @@ use ww_tape::sink::MemError;
 #[cfg(test)]
 use ww_tape::sink::MemPieces;
 
+use super::own_chains::{Items, OwnAsk, OwnChains, OwnKey, OwnTold};
+use super::own_copy::SentAs;
 use crate::error::StoreError;
-use crate::live::LiveRun;
+use crate::live::{LiveRun, MemoryHome};
 use crate::sink::{MemTapes, SinkError};
 
 /// The bound of a memory project ([ProjectFile::memory](crate::ProjectFile::memory)).
@@ -44,6 +46,10 @@ use crate::sink::{MemTapes, SinkError};
 ///
 /// The pieces of memory-only tracks ([SeriesChain::Memory](crate::SeriesChain::Memory)) are not among them: their own bound
 /// drops the oldest whatever a path names, so a table with a column on such a track loses its first rows.
+///
+/// The pieces of a track in a chain of its own ([SeriesChain::Pieces](crate::SeriesChain::Pieces),
+/// [EventsChain::Pieces](crate::EventsChain::Pieces)) are among them: the oldest finished piece of any chain goes first. A keep
+/// rule of such a track lets go of its pieces before, and the bound stands above it.
 ///
 /// Each piece carries the project's state, which the bound counts in each: so the state takes at most a quarter of the bound,
 /// or [ProjectOptions::state_bytes_max](crate::ProjectOptions::state_bytes_max) where that is less. A call that adds to it
@@ -136,14 +142,14 @@ impl Default for MemoryBound {
 /// What a memory project holds now and what its bound dropped ([RunWriter::memory_held](crate::RunWriter::memory_held)).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MemoryHeld {
-    /// Bytes of the pieces held, the one being written too. A state track's puts count once they are placed, which
-    /// [ProjectFile::flush](crate::ProjectFile::flush) waits for.
+    /// Bytes of the pieces held, those being written too, and those of tracks in chains of their own. A state track's
+    /// puts count once they are placed, which [ProjectFile::flush](crate::ProjectFile::flush) waits for.
     pub bytes: u64,
     /// Pieces held.
     pub pieces: u64,
-    /// The seq of the oldest piece held: pieces before it were dropped.
+    /// The seq of the oldest piece held of the shared chain: pieces before it were dropped.
     pub first_piece: u64,
-    /// Pieces dropped, oldest first, since the project started.
+    /// Pieces dropped, oldest first, since the project started: past its bound, not by a keep rule.
     pub dropped_pieces: u64,
     /// Bytes of the pieces dropped.
     pub dropped_bytes: u64,
@@ -202,6 +208,11 @@ pub(crate) struct InPiece {
 }
 
 impl InPiece {
+    /// `chunks` chunks of `items` items, started from the first to the last of `starts`.
+    pub(super) fn of((first, last): (i64, i64), items: u64, chunks: u64) -> Self {
+        Self { first, last, items, chunks }
+    }
+
     fn join(&mut self, other: Self) {
         self.first = self.first.min(other.first);
         self.last = self.last.max(other.last);
@@ -258,6 +269,12 @@ pub(crate) struct Ring {
     newest: Option<u64>,
     /// A piece was cut since the last [Ring::take_cut]
     cut: bool,
+    /// The tracks in chains of their own: the bound counts their pieces with these
+    own: OwnChains,
+    /// Pieces finished so far, of every chain: what the next one finished gets
+    finished: u64,
+    /// The pieces held that were seen finished, by seq, each with its number among those
+    finished_as: BTreeMap<u64, u64>,
 }
 
 pub(crate) fn mem_err(what: &'static str) -> impl FnOnce(MemError) -> StoreError {
@@ -283,6 +300,9 @@ impl Ring {
             lives: Vec::new(),
             newest: None,
             cut: false,
+            own: OwnChains::new(bound.piece_bytes_max()),
+            finished: 0,
+            finished_as: BTreeMap::new(),
         }
     }
 
@@ -334,20 +354,39 @@ impl Ring {
     /// it stay.
     fn needed_from(&self) -> Option<(u64, RunId, &str)> {
         self.starts.iter().find_map(|(seq, starts)| {
-            let needed = starts
-                .keys()
-                .find_map(|(run, _)| self.needed.get_key_value(run).or_else(|| self.held_for.get_key_value(run)));
-            needed.map(|(run, path)| (*seq, *run, path.as_str()))
+            let needed = starts.keys().find_map(|(run, _)| self.path_of(*run));
+            needed.map(|(run, path)| (*seq, run, path))
         })
+    }
+
+    /// The path that needs run `run`, with the run; None where none does.
+    fn path_of(&self, run: RunId) -> Option<(RunId, &str)> {
+        let path = self.needed.get(&run).or_else(|| self.held_for.get(&run))?;
+        Some((run, path.as_str()))
     }
 
     /// What the paths keep from being dropped; None for a project kept whole, or while they need no piece held.
     pub(crate) fn kept(&self) -> Result<Option<MemoryKept>, StoreError> {
-        let Some((from, run, path)) = self.needed_from().filter(|_| self.when_full == WhenFull::DropOldest) else {
+        if self.when_full != WhenFull::DropOldest {
+            return Ok(None);
+        }
+        let from = self.needed_from();
+        let mut own = 0;
+        let mut of_own = None;
+        for (run, bytes) in self.own.bytes_by_run() {
+            if let Some((run, path)) = self.path_of(run) {
+                own += bytes;
+                of_own = of_own.or(Some((run, path)));
+            }
+        }
+        let Some((run, path)) = from.map(|(_, run, path)| (run, path)).or(of_own) else {
             return Ok(None);
         };
-        let (keys, sizes) = self.sizes()?;
-        let bytes: u64 = keys.iter().zip(&sizes).filter(|(seq, _)| **seq >= from).map(|(_, size)| *size).sum();
+        let mut bytes = own;
+        if let Some((from, ..)) = from {
+            let (keys, sizes) = self.sizes()?;
+            bytes += keys.iter().zip(&sizes).filter(|(seq, _)| **seq >= from).map(|(_, size)| *size).sum::<u64>();
+        }
         let bytes_max = self.bytes_max;
         Ok(Some(MemoryKept {
             run,
@@ -379,7 +418,7 @@ impl Ring {
             place_in(f, (run, track), (first, last), items);
         }
         if cut || self.newest.is_none_or(|n| n < seq) {
-            (self.newest, self.cut) = (Some(seq), true);
+            self.saw_cut(seq)?;
             self.trim()
         } else {
             Ok(())
@@ -390,9 +429,23 @@ impl Ring {
     /// the oldest pieces past the bound are dropped. A run of puts alone is bounded as a run of chunks is.
     pub(crate) fn wrote(&mut self) -> Result<(), StoreError> {
         let newest = self.newest_now()?;
-        if newest.is_some_and(|n| self.newest.is_none_or(|seen| seen < n)) {
-            (self.newest, self.cut) = (newest, true);
+        if let Some(n) = newest.filter(|n| self.newest.is_none_or(|seen| seen < *n)) {
+            self.saw_cut(n)?;
             return self.trim();
+        }
+        Ok(())
+    }
+
+    /// Piece `seq` is written now: those before it are finished.
+    fn saw_cut(&mut self, seq: u64) -> Result<(), StoreError> {
+        (self.newest, self.cut) = (Some(seq), true);
+        if self.when_full == WhenFull::DropOldest {
+            for k in self.tapes.memory.keys().map_err(mem_err("listing the pieces"))? {
+                if k < seq && !self.finished_as.contains_key(&k) {
+                    self.finished_as.insert(k, self.finished);
+                    self.finished += 1;
+                }
+            }
         }
         Ok(())
     }
@@ -432,7 +485,7 @@ impl Ring {
     /// spill took pieces out of memory.
     pub(crate) fn recount(&mut self) -> Result<(), StoreError> {
         if let WhenFull::Keep { warn_bytes } = self.when_full {
-            let held: u64 = self.sizes()?.1.iter().sum();
+            let held = self.bytes_held()?;
             self.warned = held > warn_bytes;
             self.full.store(held >= self.bytes_max, Ordering::Release);
         }
@@ -456,11 +509,14 @@ impl Ring {
     /// more than it together. Returns the bytes it held; 0 when only the piece being written is left, or pieces the paths
     /// need.
     pub(crate) fn drop_oldest(&mut self) -> Result<u64, StoreError> {
-        let (_, sizes) = self.sizes()?;
-        let held: u64 = sizes.iter().sum();
+        let held = self.bytes()?;
         self.trim_to(held.saturating_sub(1))?;
-        let (_, after) = self.sizes()?;
-        Ok(held - after.iter().sum::<u64>())
+        Ok(held - self.bytes()?)
+    }
+
+    /// Bytes of every piece, those of the tracks in chains of their own too.
+    fn bytes(&self) -> Result<u64, StoreError> {
+        Ok(self.sizes()?.1.iter().sum::<u64>() + self.own.bytes())
     }
 
     /// Bytes the pieces may hold from now on, the oldest dropped at once past them when they drop
@@ -476,6 +532,7 @@ impl Ring {
         self.tapes = tapes;
         // the pieces are numbered anew
         self.starts.clear();
+        self.finished_as.clear();
         (self.newest, self.cut) = (None, false);
         self.recount()
     }
@@ -500,7 +557,13 @@ impl Ring {
     pub(crate) fn set_bound(&mut self, bound: MemoryBound) -> Result<(), StoreError> {
         self.bytes_max = bound.bytes_max;
         self.when_full = bound.when_full;
+        self.own.set_piece_bytes(bound.piece_bytes_max());
         self.trim()
+    }
+
+    /// The bytes the pieces hold in memory, those of single tracks with them.
+    pub(crate) fn bytes_held(&self) -> Result<u64, StoreError> {
+        Ok(self.sizes()?.1.iter().sum::<u64>() + self.own.bytes())
     }
 
     /// The bytes the pieces may hold.
@@ -516,47 +579,52 @@ impl Ring {
     /// Drop the oldest finished pieces while the pieces hold more than `limit`; the one being written stays, and those
     /// from the first the paths need on.
     fn trim_to(&mut self, limit: u64) -> Result<(), StoreError> {
-        self.drop_front(|held, _| held > limit)
-    }
-
-    /// Drop the oldest finished pieces whose items all belong to run `run` and start before `tick`, up to the first that
-    /// holds another; pieces of no item among them go too. Nothing of a project kept whole.
-    pub(crate) fn drop_before(&mut self, run: RunId, tick: i64) -> Result<(), StoreError> {
-        if self.when_full != WhenFull::DropOldest {
-            return Ok(());
+        if self.own.is_empty() {
+            return self.drop_front(usize::MAX, |held, _| held > limit);
         }
-        self.drop_front(|_, starts| starts.is_none_or(|s| s.iter().all(|((r, _), p)| *r == run && p.last < tick)))
+        while self.bytes()? > limit {
+            // the oldest finished of both kinds, whichever chain it is in
+            let (keys, _) = self.sizes()?;
+            let needed = self.needed_from().map(|(seq, ..)| seq);
+            let front = keys.first().filter(|k| keys.len() > 1 && needed.is_none_or(|from| **k < from));
+            // one not seen finished yet is newer than all that were
+            let front = front.map(|k| self.finished_as.get(k).copied().unwrap_or(u64::MAX));
+            let own = self.own.oldest(|run| self.path_of(run).is_none());
+            match (front, own) {
+                (None, None) => break,
+                (front, Some((at, key))) if front.is_none_or(|f| at < f) => self.evict_own(key, 1)?,
+                _ => self.drop_front(1, |_, _| true)?,
+            }
+        }
+        Ok(())
     }
 
-    /// Drop the oldest finished pieces while `goes` says so of the bytes held and of what the oldest piece holds; the one
-    /// being written stays, and those from the first the paths need on.
-    fn drop_front(&mut self, goes: impl Fn(u64, Option<&Starts>) -> bool) -> Result<(), StoreError> {
-        let (keys, sizes) = self.sizes()?;
-        let mut held: u64 = sizes.iter().sum();
-        let mut first = None;
+    /// Drop the `count` oldest pieces of the track `key` in a chain of its own past the bound.
+    fn evict_own(&mut self, key: OwnKey, count: usize) -> Result<(), StoreError> {
+        let Some(chain) = self.own.get_mut(key) else { return Ok(()) };
+        let gone = chain.let_go(TrackId(key.1), count)?;
         let mut dropped = Starts::new();
-        let needed = self.needed_from().map(|(seq, ..)| seq);
-        for (k, size) in keys.iter().zip(&sizes).take(keys.len().saturating_sub(1)) {
-            let starts = self.starts.iter().find(|(seq, _)| seq == k).map(|(_, s)| s);
-            if !goes(held, starts) || needed.is_some_and(|from| *k >= from) {
-                break;
-            }
-            if self.tapes.memory.remove(k).map_err(mem_err("dropping a piece"))? {
-                held -= size;
-                self.dropped_pieces += 1;
-                self.dropped_bytes += size;
-                first = Some(k + 1);
-            }
-            while self.starts.front().is_some_and(|(seq, _)| seq <= k) {
-                let Some((_, starts)) = self.starts.pop_front() else { break };
-                for (key, placed) in starts {
-                    let count = self.dropped.entry(key).or_default();
-                    count.items = count.items.saturating_add(placed.items);
-                    count.chunks = count.chunks.saturating_add(placed.chunks);
-                    dropped.entry(key).and_modify(|p| p.join(placed)).or_insert(placed);
-                }
+        for p in &gone {
+            self.dropped_pieces += 1;
+            self.dropped_bytes += p.bytes;
+            if let Some(placed) = p.placed() {
+                self.count_dropped(key, placed, &mut dropped);
             }
         }
+        self.note_evicted(dropped);
+        Ok(())
+    }
+
+    /// Count what `placed` says of track `key` as dropped, and join it to `dropped`.
+    fn count_dropped(&mut self, key: OwnKey, placed: InPiece, dropped: &mut Starts) {
+        let count = self.dropped.entry(key).or_default();
+        count.items = count.items.saturating_add(placed.items);
+        count.chunks = count.chunks.saturating_add(placed.chunks);
+        dropped.entry(key).and_modify(|p| p.join(placed)).or_insert(placed);
+    }
+
+    /// Say what pieces that are gone now held, for the entries of it ([Self::take_evicted]).
+    fn note_evicted(&mut self, dropped: Starts) {
         for ((run, track), InPiece { first: a, last: b, .. }) in dropped {
             // up to the first start held, so the hole meets what is left; past the last start dropped without one
             let past = b.saturating_add(1);
@@ -566,6 +634,52 @@ impl Ring {
                 *e = e.hull(span);
             }
         }
+    }
+
+    /// Drop the oldest finished pieces whose items all belong to run `run` and start before `tick`, up to the first that
+    /// holds another; pieces of no item among them go too. Nothing of a project kept whole.
+    pub(crate) fn drop_before(&mut self, run: RunId, tick: i64) -> Result<(), StoreError> {
+        if self.when_full != WhenFull::DropOldest {
+            return Ok(());
+        }
+        for (key, count) in self.own.before(run, tick) {
+            if self.path_of(run).is_none() {
+                self.evict_own(key, count)?;
+            }
+        }
+        self.drop_front(usize::MAX, |_, starts| {
+            starts.is_none_or(|s| s.iter().all(|((r, _), p)| *r == run && p.last < tick))
+        })
+    }
+
+    /// Drop at most `count` of the oldest finished pieces of the shared chain while `goes` says so of the bytes held
+    /// and of what the oldest piece holds; the one being written stays, and those from the first the paths need on.
+    fn drop_front(&mut self, count: usize, goes: impl Fn(u64, Option<&Starts>) -> bool) -> Result<(), StoreError> {
+        let (keys, sizes) = self.sizes()?;
+        let mut held: u64 = sizes.iter().sum();
+        let mut first = None;
+        let mut dropped = Starts::new();
+        let needed = self.needed_from().map(|(seq, ..)| seq);
+        for (k, size) in keys.iter().zip(&sizes).take(keys.len().saturating_sub(1).min(count)) {
+            let starts = self.starts.iter().find(|(seq, _)| seq == k).map(|(_, s)| s);
+            if !goes(held, starts) || needed.is_some_and(|from| *k >= from) {
+                break;
+            }
+            if self.tapes.memory.remove(k).map_err(mem_err("dropping a piece"))? {
+                held -= size;
+                self.dropped_pieces += 1;
+                self.dropped_bytes += size;
+                first = Some(k + 1);
+                self.finished_as.remove(k);
+            }
+            while self.starts.front().is_some_and(|(seq, _)| seq <= k) {
+                let Some((_, starts)) = self.starts.pop_front() else { break };
+                for (key, placed) in starts {
+                    self.count_dropped(key, placed, &mut dropped);
+                }
+            }
+        }
+        self.note_evicted(dropped);
         if let Some(first) = first {
             self.lives.retain(|l| l.strong_count() > 0);
             for live in self.lives.iter().filter_map(Weak::upgrade) {
@@ -602,8 +716,8 @@ impl Ring {
     pub(crate) fn held(&self) -> Result<MemoryHeld, StoreError> {
         let (keys, sizes) = self.sizes()?;
         Ok(MemoryHeld {
-            bytes: sizes.iter().sum(),
-            pieces: keys.len() as u64,
+            bytes: sizes.iter().sum::<u64>() + self.own.bytes(),
+            pieces: keys.len() as u64 + self.own.count(),
             first_piece: keys.first().copied().unwrap_or(0),
             dropped_pieces: self.dropped_pieces,
             dropped_bytes: self.dropped_bytes,
@@ -620,10 +734,68 @@ impl Ring {
     /// The first tick of track `track` of run `run` in the pieces held, or of any of the run's tracks for None; None
     /// when no piece holds a chunk of it.
     pub(crate) fn first_tick(&self, run: RunId, track: Option<u64>) -> Option<i64> {
-        self.starts.iter().find_map(|(_, f)| match track {
+        let shared = self.starts.iter().find_map(|(_, f)| match track {
             Some(t) => f.get(&(run, t)).map(|s| s.first),
             None => f.iter().filter(|((r, _), _)| *r == run).map(|(_, s)| s.first).min(),
-        })
+        });
+        let of_own = self.own.of_run(run).filter(|(t, _)| track.is_none_or(|of| of == t.0));
+        of_own.filter_map(|(_, c)| c.first_tick()).chain(shared).min()
+    }
+
+    /// Whether track `track` of run `run` is a state track, as readers in the process see it.
+    pub(super) fn is_state(&self, run: RunId, track: TrackId) -> bool {
+        let live = self.lives.iter().filter_map(Weak::upgrade).find(|l| l.run == run);
+        live.and_then(|l| l.track(track)).is_some_and(|t| t.puts().is_some())
+    }
+
+    /// The tracks in chains of their own.
+    pub(crate) fn own(&self) -> &OwnChains {
+        &self.own
+    }
+
+    /// See [OwnChains].
+    pub(super) fn own_mut(&mut self) -> &mut OwnChains {
+        &mut self.own
+    }
+
+    /// A chain of its own for a new track ([OwnChains::add]).
+    pub(crate) fn add_own(&mut self, ask: OwnAsk<'_>) -> Result<(MemoryHome, Arc<OwnTold>), StoreError> {
+        self.own.add(ask)
+    }
+
+    /// The track `key` is in the project, its chunks sent there as `sent_as` says once its chain moves.
+    pub(crate) fn own_sent_as(&mut self, key: OwnKey, sent_as: SentAs) {
+        if let Some(c) = self.own.get_mut(key) {
+            c.sent_as = Some(sent_as);
+        }
+    }
+
+    /// The track `key` was not added after all: its chain goes.
+    pub(crate) fn remove_own(&mut self, key: OwnKey) {
+        self.own.remove(key);
+    }
+
+    /// The writer of the track `key` in a chain of its own wrote into piece `seq`, a chunk of `items` when given: past the
+    /// bound the oldest pieces go, whichever chain they are in.
+    pub(crate) fn own_wrote(&mut self, key: OwnKey, seq: u64, items: Option<Items>) -> Result<(), StoreError> {
+        let Some(chain) = self.own.get_mut(key) else { return Ok(()) };
+        if chain.wrote(seq, items, &mut self.finished)? {
+            self.trim()
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The writer of the track `key` closed its chain.
+    pub(crate) fn own_closed(&mut self, key: OwnKey) -> Result<(), StoreError> {
+        let Some(chain) = self.own.get_mut(key) else { return Ok(()) };
+        chain.closed(&mut self.finished)?;
+        self.trim()
+    }
+
+    /// A rule let go of pieces: whether data is refused, or soon will be, is asked anew.
+    pub(super) fn went(&mut self) -> Result<(), StoreError> {
+        self.trim()
     }
 }
 

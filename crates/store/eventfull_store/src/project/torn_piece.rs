@@ -45,6 +45,22 @@ pub(super) fn hold_definitions<S: ByteSource>(mux: &TapeMux<RunTapes>, resumed: 
     debug_assert!(!matches!(held, Some(Err(_))), "the definitions of a piece are held as they were: {held:?}");
 }
 
+/// Have `mux`, just resumed as `resumed` says on a copy of the piece `src`, hold the definitions of `tracks` too, each under its
+/// number there: they get chunks next. False when one is not held so.
+pub(super) fn hold_tracks<S: ByteSource>(
+    mux: &TapeMux<RunTapes>,
+    (resumed, bound): (&Resumed, MemoryBound),
+    src: &S,
+    tracks: &[TrackNum],
+) -> Result<bool, StoreError> {
+    let blocks = summary_blocks(PROJECT_SUMMARY_BLOCK_BYTES_MAX, Some(bound));
+    let Some(mut held) = Torn::of(resumed, src) else {
+        return Ok(false);
+    };
+    held.tracks.extend(tracks);
+    held.hold(mux, blocks).map_err(StoreError::Mux)
+}
+
 /// Whether the piece `resumed` tells of was left without its end and holds chunks written after its last one.
 pub(super) fn is_torn(resumed: &Resumed) -> bool {
     resumed.entries.iter().any(|e| is_chunk(e.kind))
@@ -77,8 +93,13 @@ struct Torn {
 impl Torn {
     /// Of the last piece of `src`. None where it has its end, or its definitions don't read.
     fn read<S: ByteSource>(resumed: &Resumed, src: S) -> Option<Self> {
+        if is_torn(resumed) { Self::of(resumed, src) } else { None }
+    }
+
+    /// Of the last piece of `src`, with its end or not. None where its definitions don't read.
+    fn of<S: ByteSource>(resumed: &Resumed, src: S) -> Option<Self> {
         // some number may be another track's now
-        if !is_torn(resumed) || resumed.numbers_unread > 0 {
+        if resumed.numbers_unread > 0 {
             return None;
         }
         let t = TapeReader::open(src).ok()?;
@@ -116,7 +137,8 @@ impl Torn {
     }
 
     /// Have `mux` hold them, each under its number in the piece, the summary blocks of series, not of grids, within `blocks`.
-    fn hold(&self, mux: &TapeMux<RunTapes>, blocks: Bytes<u32>) -> Result<(), MuxError<SinkError>> {
+    /// False when one got another number than it has: the rest are not held.
+    fn hold(&self, mux: &TapeMux<RunTapes>, blocks: Bytes<u32>) -> Result<bool, MuxError<SinkError>> {
         let needed: BTreeSet<Slot> = self.tracks.iter().flat_map(|t| self.defs.needs(*t)).collect();
         let decoded: Vec<Describe<'_>> = needed.iter().filter_map(|slot| Describe::from_ww_bytes(self.defs.get(slot)?).ok()).collect();
         let (mut maps, mut others, mut epochs) = (Vec::new(), Vec::new(), Vec::new());
@@ -126,7 +148,7 @@ impl Torn {
                 Describe::Clock(c) if matches!(c.origin, ClockOrigin::Epoch) => epochs.push(c),
                 Describe::Clock(c) => {
                     if mux.define_clock(c.spec())? != c.number {
-                        return Ok(());
+                        return Ok(false);
                     }
                     held.insert(c.number);
                 }
@@ -136,19 +158,22 @@ impl Torn {
             }
         }
         if !hold_epochs(mux, epochs, &maps, held)? {
-            return Ok(());
+            return Ok(false);
         }
         others.extend(maps.into_iter().map(Describe::Map));
         mux.define_all(&others)?;
         for d in &decoded {
             if let Describe::Track(t) = d {
                 let number = mux.define_track(t.spec())?;
+                if number != t.number {
+                    return Ok(false);
+                }
                 if t.series().is_some_and(|s| s.axes.is_empty()) {
                     mux.set_summary_block_bytes(number, crate::write::by_level(blocks))?;
                 }
             }
         }
-        Ok(())
+        Ok(true)
     }
 }
 

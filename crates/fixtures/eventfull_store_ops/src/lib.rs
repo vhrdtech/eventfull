@@ -18,7 +18,7 @@
 //! and the property test `tests/it/dropping.rs`.
 //!
 //! Keep rules of a track being written (CORE-277) have [KeepOp] and [check_keeps], and the property test
-//! `tests/it/keeps.rs`.
+//! `tests/it/keeps.rs`; a rule at work on a memory project's track has [WindowOp] and [check_windows], and `tests/it/windows.rs`.
 
 mod drive;
 mod dropping;
@@ -28,6 +28,7 @@ mod model;
 mod ops;
 mod shows;
 mod unsaved;
+mod windows;
 
 pub use drive::{Backing, Mismatch};
 pub use dropping::{
@@ -42,6 +43,7 @@ pub use unsaved::{
     PUSH_ITEMS_MAX, UNSAVED_OPS_MAX, UNSAVED_RUNS_MAX, UNSAVED_TRACKS, UnsavedMismatch, UnsavedOp, UnsavedSeen, check_unsaved,
     decode_unsaved, encode_unsaved,
 };
+pub use windows::{WINDOW_PUSH_MAX, WindowMismatch, WindowOp, WindowsSeen, check_windows};
 
 /// Apply `ops` to the model, a memory store and a file store in step, each operation to all three; the first read
 /// or call where a store differs from the model.

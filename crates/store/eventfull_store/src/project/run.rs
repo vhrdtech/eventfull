@@ -86,7 +86,7 @@ pub(crate) enum Sends {
 }
 
 /// What a track's writer sends through: chunks, or the puts of a state track.
-enum To {
+pub(super) enum To {
     Chunks {
         sender: ChunkSender<RunTapes>,
         runs: Option<EventRuns>,
@@ -96,6 +96,73 @@ enum To {
         handle: StateHandle<RunTapes>,
         current: Option<Vec<u8>>,
     },
+}
+
+/// A chunk to be sent: its head, its columns, its summary leaves.
+pub(super) type Unsent = (ChunkHead, Vec<(ColumnSpec, Vec<u8>)>, Option<Leaves>);
+
+impl To {
+    /// Where track `number` of `mux` sends what `sends` says, from item `first` on.
+    pub(super) fn of(mux: &TapeMux<RunTapes>, number: TrackNum, sends: Sends, first: u64) -> Result<Self, StoreError> {
+        Ok(match sends {
+            Sends::State => Self::State {
+                handle: mux.state(number).map_err(StoreError::Mux)?,
+                current: None,
+            },
+            Sends::Unordered | Sends::Series { summaries: false } => {
+                Self::Chunks { sender: mux.chunks(number).map_err(StoreError::Mux)?, runs: None }
+            }
+            Sends::Series { summaries: true } => Self::Chunks {
+                sender: mux.summarized_chunks(number).map_err(StoreError::Mux)?,
+                runs: None,
+            },
+            Sends::Events(fields) => {
+                let sender = mux.summarized_chunks(number).map_err(StoreError::Mux)?;
+                let first = ItemNum::new(first);
+                // a track taken again goes on with the item tree the mux holds of it, else a new one from its next item
+                let runs = sender.event_runs(first).unwrap_or_else(|| EventRuns::new(fields, first));
+                Self::Chunks { sender, runs: Some(runs) }
+            }
+        })
+    }
+
+    pub(super) fn number(&self) -> TrackNum {
+        match self {
+            Self::Chunks { sender, .. } => sender.track(),
+            Self::State { handle, .. } => handle.track(),
+        }
+    }
+
+    /// The runs of the item tree's leaves; None for a track without one.
+    pub(super) fn runs(&mut self) -> Option<&mut EventRuns> {
+        match self {
+            Self::Chunks { runs, .. } => runs.as_mut(),
+            Self::State { .. } => None,
+        }
+    }
+
+    /// [TrackOut::sample_leaves].
+    pub(super) fn sample_leaves<S: Scalar + Sample>(
+        &self,
+        first_item: u64,
+        grid: SeriesGrid,
+    ) -> Result<Option<SampleLeaves<S>>, StoreError> {
+        let Self::Chunks { sender, .. } = self else {
+            return Ok(None);
+        };
+        sender
+            .sample_leaves::<S>(ItemNum::new(first_item), grid)
+            .map_err(|e| StoreError::Codec(CodecError::Summary(e)))
+    }
+
+    /// Send a chunk, not waiting for its place.
+    pub(super) fn send(&self, (head, columns, leaves): Unsent) -> Result<(), StoreError> {
+        let Self::Chunks { sender, .. } = self else {
+            return Err(StoreError::Refused(Refused::WrongKind { number: self.number().get() }));
+        };
+        sender.send_placed(head, columns, leaves).map_err(StoreError::Mux)?;
+        Ok(())
+    }
 }
 
 /// Where the pieces of a run of `project` are, readers in the process reading it through `live`: a run in memory is
@@ -344,27 +411,7 @@ impl ProjectRun {
 
     /// What track `number` of the mux sends through as `sends` says, its chunks from item `first` on.
     fn to(&self, number: TrackNum, sends: Sends, first: u64) -> Result<To, StoreError> {
-        let mux = self.project.mux()?;
-        Ok(match sends {
-            Sends::State => To::State {
-                handle: mux.state(number).map_err(StoreError::Mux)?,
-                current: None,
-            },
-            Sends::Unordered | Sends::Series { summaries: false } => {
-                To::Chunks { sender: mux.chunks(number).map_err(StoreError::Mux)?, runs: None }
-            }
-            Sends::Series { summaries: true } => To::Chunks {
-                sender: mux.summarized_chunks(number).map_err(StoreError::Mux)?,
-                runs: None,
-            },
-            Sends::Events(fields) => {
-                let sender = mux.summarized_chunks(number).map_err(StoreError::Mux)?;
-                let first = ItemNum::new(first);
-                // a track taken again goes on with the item tree the mux holds of it, else a new one from its next item
-                let runs = sender.event_runs(first).unwrap_or_else(|| EventRuns::new(fields, first));
-                To::Chunks { sender, runs: Some(runs) }
-            }
-        })
+        To::of(&*self.project.mux()?, number, sends, first)
     }
 
     /// Take track `def` of the run, in the project file already, again: defined as before (the mux gives it the number
@@ -646,10 +693,20 @@ pub(crate) struct Placed {
 impl TrackOut {
     /// The mux's number of the track.
     pub(crate) fn number(&self) -> TrackNum {
-        match &self.to {
-            To::Chunks { sender, .. } => sender.track(),
-            To::State { handle, .. } => handle.track(),
-        }
+        self.to.number()
+    }
+
+    /// Where a track of run `run`, so far in a chain of its own, sends `to` from now on: the memory project `project` lies in a
+    /// file, which drops no piece.
+    pub(super) fn of_own(project: &Arc<ProjectInner>, run: RunId, to: To) -> Result<Self, StoreError> {
+        let ring = project.ring().ok_or(StoreError::Refused(Refused::ProjectClosed))?;
+        let home = PieceHome::Memory(MemoryHome { tapes: ring.tapes.clone(), first_piece: Arc::default() });
+        drop(ring);
+        Ok(Self { to, home, run, project: Arc::clone(project) })
+    }
+
+    pub(super) fn to_mut(&mut self) -> &mut To {
+        &mut self.to
     }
 
     /// Put `item` at `ticks` as the item in force of a state track from then on. The item in force put again changes
@@ -702,12 +759,7 @@ impl TrackOut {
         first_item: u64,
         grid: SeriesGrid,
     ) -> Result<Option<SampleLeaves<S>>, StoreError> {
-        let To::Chunks { sender, .. } = &self.to else {
-            return Ok(None);
-        };
-        sender
-            .sample_leaves::<S>(ItemNum::new(first_item), grid)
-            .map_err(|e| StoreError::Codec(CodecError::Summary(e)))
+        self.to.sample_leaves(first_item, grid)
     }
 
     /// Send a chunk with head `head`, `columns` and its summary `leaves`, and wait until it is placed.

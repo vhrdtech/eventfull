@@ -7,7 +7,7 @@
 
 use core::time::Duration;
 
-use eventfull_store::HoleWhy;
+use eventfull_store::{HoleWhy, KeepHoleWhy};
 use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
 
 use crate::amount::Size;
@@ -15,7 +15,7 @@ use crate::card::{CARD_FIELDS_MAX, CARD_LINES_MAX, CARD_TEXT_LINES_MAX};
 use crate::holes::{HoleKind, HoleMark, why_text};
 use crate::status::{LaneState, LaneStatus, Progress, StaleCause, StateKind, stale_text};
 use crate::tape::Tape;
-use crate::time_text::{clock_time, duration, duration_on};
+use crate::time_text::{clock_time, duration, duration_of, duration_on};
 
 /// How long a read takes before a card says so: a fast disk never shows it.
 pub const READING_SHOWN_AFTER: Duration = Duration::from_millis(300);
@@ -395,17 +395,33 @@ impl NoDataCard<'static> {
             why_text(why)
         };
         let mut rows = Vec::new();
-        if let HoleWhy::Evicted(e) = why {
-            let limit = Size(e.bytes_max.get()).to(3);
-            rows.push(NoDataRow {
-                unit: limit.unit().to_string(),
-                ..NoDataRow::text("limit", limit.value().to_string())
-            });
+        let size = |name, bytes: u64| {
+            let size = Size(bytes).to(3);
+            NoDataRow {
+                unit: size.unit().to_string(),
+                ..NoDataRow::text(name, size.value().to_string())
+            }
+        };
+        match why {
+            HoleWhy::Evicted(e) => rows.push(size("limit", e.bytes_max.get())),
+            HoleWhy::Dropped(h) => match h.why {
+                KeepHoleWhy::PastWindow(w) => {
+                    rows.extend(w.age.map(|age| {
+                        let age = duration_of(i128::from(age.get()), 1_000_000_000).brief();
+                        NoDataRow::text("keeps", age.to_string())
+                    }));
+                    rows.extend(w.bytes.map(|b| size("limit", b.get())));
+                }
+                KeepHoleWhy::Unjudged(b) => rows.push(size("waits for", b.get())),
+                KeepHoleWhy::KeptFull(b) | KeepHoleWhy::LetGo(b) => rows.push(size("kept at most", b.get())),
+                _ => {}
+            },
+            _ => {}
         }
         if mark.joined > 0 {
             rows.push(NoDataRow::text("holes", format!("{}, drawn as one", u64::from(mark.joined) + 1)));
         }
-        debug_assert!(rows.len() <= CARD_FIELDS_MAX, "a hole has two rows at most");
+        debug_assert!(rows.len() <= CARD_FIELDS_MAX, "a hole has three rows at most");
         Self { time: Some(mark.span), rows, ..Self::new(lead, title, text) }
     }
 }

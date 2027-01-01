@@ -304,6 +304,13 @@ impl ParsedChunk {
         self.views().columns.as_ref().map(|c| c.head)
     }
 
+    /// A copy of the chunk's columns as they are stored; None for a block that is not a chunk.
+    pub(crate) fn columns_owned(&self) -> Option<Vec<(ColumnSpec, Vec<u8>)>> {
+        let chunk = &self.views().columns.as_ref()?.chunk;
+        let spec = |c: &ww_tape::chunk::Column<'_>| ColumnSpec { kind: c.kind, codec: c.codec, param: c.param, len: c.bytes.len() };
+        Some(chunk.columns().map(|c| (spec(&c), c.bytes.to_vec())).collect())
+    }
+
     /// The times column; None for a block that is not a chunk.
     pub(crate) fn times(&self) -> Option<Result<&EventTimes<'_>, TimesError>> {
         self.views().columns.as_ref().map(|c| c.times.as_ref().map_err(|e| *e))

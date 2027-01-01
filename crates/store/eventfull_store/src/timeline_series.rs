@@ -285,16 +285,31 @@ fn merge(track: &TimelineTrack, owned: &[Owned], timelines: &[Stretches<'_>]) ->
         if r.state == TrackState::Pruned {
             out.holes.push(Hole { layer: r.run, run: r.run, span: o.span, why: HoleWhy::Pruned });
         }
-        r.evicted_holes(o.span, None, &mut out.holes);
+        r.lost_holes(o.span, None, &mut out.holes);
         let (Some(source), Some(t)) = (source_of.get(o.run).copied().flatten(), placed_at(o.run)) else {
             continue;
         };
         let mut first = true;
-        for (s, period) in t {
+        // what a keep rule let go of is not given back while its bytes are still there
+        let gone = r.gone_of(r.run);
+        let kept = t.iter().flat_map(|(s, period)| {
+            let left = gone.left_of((s.first_item.get(), s.end_item.get())).into_iter();
+            left.map(|(a, b)| {
+                (
+                    SeriesStretch {
+                        first_item: ItemNum::new(a),
+                        end_item: ItemNum::new(b),
+                        grid: s.grid,
+                    },
+                    *period,
+                )
+            })
+        });
+        for (s, period) in kept {
             let all = LayerStretch {
                 source,
-                stretch: *s,
-                period: *period,
+                stretch: s,
+                period,
                 owned: o.span,
                 seam: false,
                 joins: false,

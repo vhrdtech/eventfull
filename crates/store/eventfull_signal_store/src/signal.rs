@@ -5,7 +5,7 @@ use std::fmt;
 use std::ops::{ControlFlow, Range};
 use std::sync::Arc;
 
-use eventfull_core::{Eviction, RunId, TrackId, TrackKindOwned};
+use eventfull_core::{RunId, TrackId, TrackKindOwned};
 use eventfull_signal::{Alphabet, GapCause, ReadError, Repeats, SIGNAL_WIDTH_MAX, SignalCursor, SignalInfo, SignalRead, Steps, Wire};
 use eventfull_store::{BitsPart, HeldRun, Store, StoreError};
 use eventfull_time::{Tick, TickSpan, Ticks};
@@ -127,6 +127,8 @@ impl RunSignals {
             .ok_or(OpenError::Channels { channels })?;
         // the timeline counts the samples of damaged chunks: they are gaps
         let (timeline, _) = chain.series_timeline(track)?;
+        let evicted = store.evicted(self.id, track).into_iter().map(|e| e.span);
+        let dropped = evicted.chain(store.dropped_by_rules(self.id, track).into_iter().map(|h| h.span)).collect();
         Ok(SeriesSignal {
             info,
             track,
@@ -134,7 +136,7 @@ impl RunSignals {
             lanes,
             held: Arc::new(Held {
                 stretches: Stretches::new(&timeline).ok_or(OpenError::Ticks)?,
-                dropped: store.evicted(self.id, track),
+                dropped,
                 run: Arc::clone(&self.run),
                 is_ended: self.is_ended,
             }),
@@ -147,8 +149,8 @@ impl RunSignals {
 struct Held {
     run: Arc<HeldRun>,
     stretches: Stretches,
-    /// What a memory bound dropped
-    dropped: Vec<Eviction>,
+    /// What a memory bound or a keep rule dropped
+    dropped: Vec<TickSpan>,
     is_ended: bool,
 }
 
@@ -187,9 +189,9 @@ impl SeriesSignal {
         self.held.run.chain_of(self.track).visit_bits(self.track, items, f).map_err(read_error)
     }
 
-    /// Whether a memory bound dropped samples at `tick`.
+    /// Whether samples were dropped at `tick`.
     fn is_dropped(&self, tick: i64) -> bool {
-        self.held.dropped.iter().any(|e| e.span.start().0 <= tick && tick < e.span.end().0)
+        self.held.dropped.iter().any(|s| s.start().0 <= tick && tick < s.end().0)
     }
 
     /// Why nothing is known at `tick`, before the first sample held.

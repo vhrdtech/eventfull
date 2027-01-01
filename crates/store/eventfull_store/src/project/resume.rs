@@ -34,10 +34,13 @@ use crate::chain::Chain;
 use crate::describe::{DescribeState, Described, Scope, store_key, track_def_id};
 use crate::error::{Refused, RunRefused, StoreError};
 use crate::events::{EventTrack, EventsOut, OwnEvents};
+use crate::live::MemoryHome;
 use crate::live::{ChunkList, ChunkLoc, LiveRun, PieceHome, PieceLoc, TrackRules};
+use crate::pieces_writer::PiecesWriter;
 use crate::read::{ReadMode, RunReader};
 use crate::relations::StoredValues;
 use crate::series_writer::{Retaken, SeriesTrack, def_summaries};
+use crate::sources::ProjectPieces;
 use crate::verdicts::VerdictTable;
 use crate::write::{Core, Ending, Parked, RunOptions, Shared};
 
@@ -88,7 +91,13 @@ pub(crate) fn recover(project: &Arc<ProjectInner>, id: RunId) -> Result<Vec<Stor
             continue;
         };
         // the window is the writer's, never recorded: a recovered run's open items are sealed by its end alone
-        let rules = TrackRules { window: 0, ordered: false, puts: false, logs: true };
+        let rules = TrackRules {
+            window: 0,
+            ordered: false,
+            puts: false,
+            logs: true,
+            first_piece: None,
+        };
         let live = shared.live.add_track(def.clone(), kind, track, clock_key(&shared, def), rules);
         if let Err(why) = take_open(&live, &items) {
             // the track's logged items are lost; what its chunks hold stays
@@ -171,9 +180,12 @@ pub(crate) fn reopen(
                     let path = crate::layout::stream_file(files, id, track);
                     (chain, path)
                 });
-                let mut sealed = match &stream {
-                    Some((chain, path)) => sealed_list(&shared, (chain, track), (&PieceHome::File(path.clone()), track.0))?,
-                    None => sealed_list(&shared, (&reader.events, track), (&home, crate::write::EVENTS_CHAIN))?,
+                // or pieces of its own in memory
+                let pieces = own_again(&shared, def, reader.streams.get(&track))?.zip(reader.streams.get(&track));
+                let mut sealed = match (&stream, &pieces) {
+                    (Some((chain, path)), _) => sealed_list(&shared, (chain, track), (&PieceHome::File(path.clone()), track.0))?,
+                    (_, Some((own, chain))) => sealed_list(&shared, (chain, track), (&PieceHome::Memory(own.home.clone()), track.0))?,
+                    (None, None) => sealed_list(&shared, (&reader.events, track), (&home, crate::write::EVENTS_CHAIN))?,
                 };
                 // a state track's puts are counted as they are read, by no number of their own
                 if let Some(next) = ends.next_item(track) {
@@ -183,20 +195,23 @@ pub(crate) fn reopen(
                     window: shared.options.window,
                     ordered: !shared.unordered && !state,
                     puts: state,
-                    logs: stream.is_none(),
+                    logs: stream.is_none() && pieces.is_none(),
+                    first_piece: match &pieces {
+                        Some((own, _)) => Some(Arc::clone(&own.home.first_piece)),
+                        None => stream.is_some().then(Arc::default),
+                    },
                 };
-                let own_stream = stream.is_some();
+                let own_stream = stream.is_some() || pieces.is_some();
                 let (next_item, final_last) = (sealed.items(), sealed.last_tick());
                 let live = shared.live.add_track_sealed(def.clone(), kind, track, clock_key(&shared, def), rules, sealed);
                 let out = if let Some((read, path)) = stream {
                     let scope = (Scope::Stream(number), number_in(read, track)?, shared.producer());
                     let mut chain = Chain::resume_stream((&path, shared.marks()), scope, id, track.0, &shared.options)?;
                     chain.sync(&shared.core().describe)?;
-                    let fields = match events_sends(&shared, def) {
-                        Sends::Events(fields) => Some(fields),
-                        _ => None,
-                    };
-                    EventsOut::Own(Box::new(OwnEvents::new(chain, fields, path)))
+                    EventsOut::Own(Box::new(OwnEvents::new(chain, own_fields(&shared, def), PieceHome::File(path), None)))
+                } else if let Some((own, _)) = pieces {
+                    let home = PieceHome::Memory(own.home);
+                    EventsOut::Own(Box::new(OwnEvents::new(own.chain, own_fields(&shared, def), home, Some(own.pieces))))
                 } else {
                     let sends = if state { Sends::State } else { events_sends(&shared, def) };
                     EventsOut::Shared(Box::new(shared.core().project.retake_track(def, sends, next_item)?))
@@ -228,19 +243,9 @@ pub(crate) fn reopen(
             // TODO(CORE-175): a grid of a reopened run takes no more time steps
             TrackKindOwned::Series(ref s) if !s.axes.is_empty() => {}
             TrackKindOwned::Series(_) => {
-                let stream = reader.streams.get(&track);
                 let last = ends.last_stretch(track);
-                let place = if let (Some(read), Some(files)) = (stream, &files) {
-                    let path = crate::layout::stream_file(files, id, track);
-                    let scope = (Scope::Stream(number), number_in(read, track)?, shared.producer());
-                    let mut chain = Chain::resume_stream((&path, shared.marks()), scope, id, track.0, &shared.options)?;
-                    chain.sync(&shared.core().describe)?;
-                    Retaken::Own(Box::new(chain))
-                } else {
-                    let sends = Sends::Series { summaries: def_summaries(def) };
-                    let next = last.map_or(0, |l| l.end_item.get());
-                    Retaken::Out(Box::new(shared.core().project.retake_track(def, sends, next)?))
-                };
+                let next = last.map_or(0, |l| l.end_item.get());
+                let place = series_place(&shared, def, reader.streams.get(&track), next)?;
                 shared.park(number, Parked::Series(SeriesTrack::reopened(&shared, def, last, place)?));
             }
             // a kind a run writer doesn't write: nothing to write on
@@ -248,6 +253,83 @@ pub(crate) fn reopen(
         }
     }
     Ok(shared)
+}
+
+/// Where the chunks of series `def` of the run taken up again go on, its next sample `next`: its stream file, read through
+/// `stream`, the pieces it has to itself in memory, or the project's chain.
+fn series_place(
+    shared: &Shared,
+    def: &TrackDefOwned,
+    stream: Option<&crate::ChainReader<ProjectPieces>>,
+    next: u64,
+) -> Result<Retaken, StoreError> {
+    let track = track_def_id(def);
+    let files = shared.core().project.project().files_dir();
+    if let (Some(read), Some(files)) = (stream, &files) {
+        let path = crate::layout::stream_file(files, shared.id, track);
+        let scope = (Scope::Stream(def.number.get()), number_in(read, track)?, shared.producer());
+        let mut chain = Chain::resume_stream((&path, shared.marks()), scope, shared.id, track.0, &shared.options)?;
+        chain.sync(&shared.core().describe)?;
+        return Ok(Retaken::Own(Box::new(chain)));
+    }
+    if let Some(own) = own_again(shared, def, stream)? {
+        return Ok(Retaken::Pieces(Box::new((own.chain, own.pieces))));
+    }
+    let sends = Sends::Series { summaries: def_summaries(def) };
+    Ok(Retaken::Out(Box::new(shared.core().project.retake_track(def, sends, next)?)))
+}
+
+/// What the item tree of events track `def` with a chain of its own keeps; None for a track without one.
+fn own_fields(shared: &Shared, def: &TrackDefOwned) -> Option<ww_tape_summary::EventFields> {
+    if let Sends::Events(fields) = events_sends(shared, def) {
+        Some(fields)
+    } else {
+        None
+    }
+}
+
+/// The chain of its own of a track of a run taken up again in a memory project.
+struct OwnAgain {
+    chain: Chain,
+    pieces: PiecesWriter,
+    home: MemoryHome,
+}
+
+/// The chain of its own of track `def` of the memory project's run `shared`, taken up again; None for a track in the shared
+/// chain. `read` is a reader of it, which has the track's number there. One whose last piece went by the project's bound is let
+/// go: the track goes on in the shared chain, where nothing of it is held before.
+fn own_again(
+    shared: &Shared,
+    def: &TrackDefOwned,
+    read: Option<&crate::ChainReader<ProjectPieces>>,
+) -> Result<Option<OwnAgain>, StoreError> {
+    let project = Arc::clone(shared.core().project.project());
+    let key = (shared.id, track_def_id(def).0);
+    let again = {
+        let Some(mut ring) = project.ring() else { return Ok(None) };
+        let Some(chain) = ring.own_mut().get_mut(key) else {
+            return Ok(None);
+        };
+        let again = chain.reopened(&shared.live);
+        if again.is_none() {
+            ring.own_mut().moved(key);
+        }
+        again
+    };
+    let Some((home, told, first)) = again else { return Ok(None) };
+    let read = read.ok_or(StoreError::Refused(Refused::UnknownTrackId { id: TrackId(key.1) }))?;
+    project.take_rules(key);
+    let bytes = told.piece_bytes();
+    let scope = (Scope::Pieces(def.number.get()), number_in(read, TrackId(key.1))?, shared.producer());
+    let mut chain = Chain::resume_memory(home.tapes.clone(), scope, key, &shared.options, bytes)?;
+    chain.set_piece_bytes(bytes);
+    {
+        let mut core = shared.core();
+        core.describe.in_pieces(def.number.get());
+        chain.sync(&core.describe)?;
+    }
+    let pieces = PiecesWriter::new(project, key, told, bytes).going_on(first);
+    Ok(Some(OwnAgain { chain, pieces, home }))
 }
 
 /// Take run `id` of `project` again for `how` with `options`: its writer, with no track parked yet. None for a run
@@ -263,9 +345,9 @@ fn take(
     let reader = match (project.path(), project.ring()) {
         (Some(path), _) => RunReader::open_project(path, id, ReadMode::Prefix, (&project.open_files(), &cache), &verdicts, true)?,
         (None, Some(ring)) => {
-            let tapes = ring.tapes.clone();
+            let (tapes, own) = (ring.tapes.clone(), ring.own().pieces_of(id));
             drop(ring);
-            RunReader::open_memory(tapes, id, ReadMode::Prefix, (&project.open_files(), &cache), &verdicts)?
+            RunReader::open_memory(tapes, id, ReadMode::Prefix, (&project.open_files(), &cache), &verdicts)?.with_memory(own, &cache)
         }
         (None, None) => return Err(StoreError::Runs(RunRefused::NotFound { run: id })),
     };
