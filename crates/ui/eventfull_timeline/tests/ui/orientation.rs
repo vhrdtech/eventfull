@@ -4,7 +4,7 @@
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
-use eventfull_core::{PathEditOwned, PutPathOwned, TrackId};
+use eventfull_core::{Actor, ActorId, PathEditOwned, PutPathOwned, TrackId};
 use eventfull_orientation::{FormOwned, OrientationOwned, SourceOwned, TrackOrientationsOwned, Turn, path_of};
 use eventfull_samples::SampleError;
 use eventfull_samples::attitude::{AttitudeTracks, LATE_ITEMS, items, turn_at, write_attitude, write_attitude_late};
@@ -12,6 +12,8 @@ use eventfull_samples::store::SampleStore;
 use eventfull_store::Store;
 use eventfull_time::{Tick, TickSpan};
 use eventfull_timeline::surface::Body;
+use eventfull_view::comments::Written;
+use eventfull_view::edit::{EditError, PathWriter};
 use eventfull_view::icons::{IconLane, IconRecorder, IconRect, IconShape, IconStyle, LaneForm, Rgba};
 
 use crate::widget::{State, harness_of, menu_click, open_menu, over_seconds, settle, state_of};
@@ -140,6 +142,46 @@ fn the_menu_makes_four_numbers_an_orientation_and_an_undo_takes_it_back() {
     settle(&mut h, 8);
     assert_eq!(kept(&h, track), None);
     assert!(icons(&h, track).is_none(), "lines again: no icon fits");
+}
+
+const PERSON: Actor = Actor { id: ActorId(7), session: 1 };
+
+/// A host's writer: under its person, or sent to another process.
+struct Hosts {
+    is_sent: bool,
+}
+
+impl PathWriter for Hosts {
+    fn write(&mut self, store: &Store, edit: PathEditOwned) -> Result<Written, EditError> {
+        if self.is_sent {
+            return Ok(Written::Sent);
+        }
+        Ok(Written::Made(store.edit_paths_as(PERSON, vec![edit])?))
+    }
+}
+
+#[test]
+fn a_hosts_writer_takes_the_choice_and_its_persons_undo_takes_it_back() {
+    let (mut h, tracks) = tumble(|_, _| ());
+    let track = tracks.quaternion;
+    let set = |h: &mut Harness<'_, State>, is_sent| {
+        let t = h.state_mut().timeline.as_mut().expect("timeline");
+        t.set_path_writer(Some(Box::new(Hosts { is_sent })));
+    };
+    set(&mut h, true);
+    open_menu(&mut h, track);
+    menu_click(&mut h, "Orientation");
+    settle(&mut h, 8);
+    assert_eq!(kept(&h, track), None, "sent: the timeline itself writes nothing");
+
+    set(&mut h, false);
+    menu_click(&mut h, "Orientation");
+    settle(&mut h, 8);
+    assert!(kept(&h, track).is_some(), "the host wrote it");
+    let store = h.state().sample.store.clone();
+    store.undo_as(PERSON).expect("the person's own step");
+    settle(&mut h, 8);
+    assert_eq!(kept(&h, track), None);
 }
 
 #[test]

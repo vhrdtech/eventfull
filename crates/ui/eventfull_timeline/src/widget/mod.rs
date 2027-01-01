@@ -419,6 +419,8 @@ pub struct Timeline {
     strips: Vec<usize>,
     /// What the commentary lane's posts go to in place of the editor.
     comment_writer: Option<Box<dyn eventfull_view::comments::CommentWriter>>,
+    /// Where a lane menu's changes of named values go; none puts them through the store (TL-389)
+    path_writer: Option<Box<dyn eventfull_view::edit::PathWriter>>,
     /// What the host adds to a thread's card.
     thread_part: Option<ThreadPart>,
     /// The frame sources the host handed and the picture lanes tiled from them (TL-38).
@@ -537,6 +539,7 @@ impl Timeline {
             views: views::Views::default(),
             strips: Vec::new(),
             comment_writer: None,
+            path_writer: None,
             thread_part: None,
             pictures: pictures::Pictures::default(),
             waveforms: BTreeMap::new(),
@@ -607,6 +610,13 @@ impl Timeline {
         if let Some(e) = &mut self.editing {
             e.writer = writer;
         }
+    }
+
+    /// Gives what a lane's menu changes of the project's named values to `writer` from now on: what a track's numbers mean as
+    /// an orientation (TL-389). None puts them through the store again, under the actor it was opened for. It holds while
+    /// editing is off too.
+    pub fn set_path_writer(&mut self, writer: Option<Box<dyn eventfull_view::edit::PathWriter>>) {
+        self.path_writer = writer;
     }
 
     /// Runs edit `command` as its key would, at the target `view` and the hovered item give: a host's own key or
@@ -1726,7 +1736,8 @@ impl Timeline {
         convention: Option<(LaneTrack, lane_menu::ConventionAsked)>,
     ) -> Option<EditEvent> {
         let locked = lock.and_then(|lock| self.write_sync_lock(lock));
-        let kept = convention.map(|(track, asked)| EditEvent::of_convention(&self.store, track.track, asked));
+        let kept =
+            convention.map(|(track, asked)| EditEvent::of_convention(&self.store, self.path_writer.as_deref_mut(), (track.track, asked)));
         kept.or(locked)
     }
 

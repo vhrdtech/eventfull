@@ -2743,6 +2743,7 @@ checked against the code on 3 Dec 2026.
   - Tested: `draw::tests::a_hatch_anchor_moves_with_its_glyph`; event lane snapshots in `eventfull_gpu/tests/snapshots`.
 - ✅ **TL-75 snapshots-per-host**
   - Snapshot tests render on a CPU rasteriser only (llvmpipe, else lavapipe), so they pass alike on every PC.
+  - A harness waits for its device when it drops, so no test process exits while the rasteriser compiles a shader.
   - Where: `crates/fixtures/eventfull_headless/src/lib.rs` (`cpu_harness`, `gpu_harness`); `.config/nextest.toml`.
 - ✅ **TL-76 overlay-styles**
   - The debug overlay (TL-68) has styles facts, layout and memory (`OverlayStyle`): chunk, pyramid and held-bytes bands
@@ -4141,6 +4142,7 @@ checked against the code on 3 Dec 2026.
   - An icon lane draws a series of 3, 4 or 9 channels, the fields of a struct's items, or three or four tracks beside each other, each read at the icon's tick, through a clock map where one exists. The cursor's icon turns the shorter way between two samples where the lane's readout interpolates.
   - A wrong length is drawn normalised with a mark, and the head tells it. No value, a gap and a length of zero draw a dash. A mirrored matrix, a convention that does not read, names its own track or one not there, and one of a newer version are told, never guessed, and a newer one is never replaced.
   - The lane menu's Orientation button, beside Draw as, puts or removes the convention; off, it says why. Tracks beside a track of one or two channels are looked for only while its menu is open. A group under Look changes it: form, order, each part's number, axes, unit, direction, world up and how the sensor sits. The track's info says it in words.
+  - A host takes the menu's change with `Timeline::set_path_writer` and writes it under its person, whose undo then takes it back. Without one the store's own actor writes it.
   - `IconPainter::model` draws the thing by its name. Without a model it draws three axes: an arrow with a tail for the nose, a ring for the left, a crossbar for the top.
   - A field's path names a place in an array, a tuple or a struct of unnamed fields (`q.0`), as filters and analyses take it too. Arrays of at most `ELEMENTS_LISTED_MAX` elements are listed (`eventfull_field/src/field/mod.rs`).
   - Where: `eventfull_orientation`; `eventfull_view/src/icons/orientation.rs`, `axes.rs`; `eventfull_timeline/src/lane/orientation.rs`, `widget/lane_menu/turns.rs`; gallery page A tumbling body; `eventfull_samples/src/attitude.rs`.
