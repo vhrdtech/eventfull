@@ -1,5 +1,6 @@
 //! What a cutter makes of items: blocks within the limits that hold what was cut.
 
+use crate::TakeOne as _;
 use std::ops::Range;
 
 use eventfull_feed::{CutError, CutLimits, CutPart, Cutter, EventItems, Look, News, Receiver, SampleFlags, SupplyBlock, TrackForm};
@@ -44,7 +45,7 @@ fn read_back(definition: &DescribeOwned, blocks: &[SupplyBlock]) -> Vec<News> {
     let whole = |bytes: &[u8]| (Fixed::new(0), Fixed::new(u32::try_from(bytes.len()).expect("small")), bytes.to_vec());
     for definition in [&made().definitions[0], definition] {
         let (at, len, bytes) = whole(&record(definition));
-        receiver.take(FrameOwned::Define(DefinePartOwned { at, len, bytes })).expect("a definition");
+        receiver.take_one(FrameOwned::Define(DefinePartOwned { at, len, bytes })).expect("a definition");
     }
     let mut next = first;
     let mut out = vec![];
@@ -64,7 +65,7 @@ fn read_back(definition: &DescribeOwned, blocks: &[SupplyBlock]) -> Vec<News> {
                 len,
                 bytes: part.to_vec(),
             };
-            news = receiver.take(FrameOwned::Block(part)).expect("a frame that is taken");
+            news = receiver.take_one(FrameOwned::Block(part)).expect("a frame that is taken");
         }
         out.push(news.expect("its items"));
     }

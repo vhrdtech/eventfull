@@ -6,6 +6,7 @@ mod given;
 mod owner;
 mod resume;
 
+use crate::TakeOne as _;
 use eventfull_feed::{CutLimits, Cutter, EventItems, Fault, Receiver, TrackForm};
 use eventfull_feed_api::{BlockPartOwned, DefinePartOwned, EndOwned, FrameOwned, HowOwned, Input, Limits, RunId};
 use exact_units::Fixed;
@@ -40,7 +41,7 @@ fn defined(limits: Limits, definitions: &[DescribeOwned]) -> Receiver {
     let mut r = Receiver::new(limits);
     r.begin_inputs(&inputs());
     for d in definitions {
-        r.take(define(record(d))).expect("a definition that is right");
+        r.take_one(define(record(d))).expect("a definition that is right");
     }
     r
 }
@@ -109,7 +110,7 @@ fn halves(whole: &BlockPartOwned) -> [BlockPartOwned; 2] {
 }
 
 fn refused(r: &mut Receiver, frame: FrameOwned) -> Fault {
-    r.take(frame).expect_err("a frame that must be refused")
+    r.take_one(frame).expect_err("a frame that must be refused")
 }
 
 /// A block taken apart, to write it again with something changed and its checksums good.

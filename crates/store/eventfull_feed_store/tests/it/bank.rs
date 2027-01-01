@@ -5,14 +5,15 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
+use eventfull_core::{KeepRule, KeepWindow};
 use eventfull_feed::{Begin, LevelsBatch, News, ReadItems as _, Source as _, WriteItems as _};
 use eventfull_feed_api::{Gap, GapCause, HowOwned, Limits, Next, WantedOwned};
 use eventfull_feed_store::{FeedEnd, LevelsRefused, SourceError, StoreReader, StoreSink, StoreSource, StoreTrack};
 use eventfull_store::{
-    BankOptions, BankWriter, Behind, CloseAs, MEMORY_BYTES_MIN, MemoryBound, Pressure, Store, StoreOptions, StoreWriter,
+    BankChain, BankOptions, BankWriter, Behind, CloseAs, MEMORY_BYTES_MIN, MemoryBound, Pressure, Store, StoreOptions, StoreWriter,
 };
 use eventfull_time::Tick;
-use exact_units::Fixed;
+use exact_units::{Bytes, Fixed, Nanos};
 use shrink_wrap::prelude::UNib32;
 use ww_tape::bank::{LevelsDefOwned, SignalDefOwned, SignalLevels};
 use ww_tape::levels::{GapCause as TapeCause, LevelBuf, Planes};
@@ -146,9 +147,13 @@ struct Writing {
 
 impl Writing {
     fn begin(store: &Store) -> Self {
+        Self::begin_with(store, BankOptions::default())
+    }
+
+    fn begin_with(store: &Store, options: BankOptions) -> Self {
         let mut writer = recorder(store, "recorder");
         let def = def(1, "bank");
-        let bank = writer.add_bank_track(&def, Tick(0), BankOptions::default()).expect("a bank");
+        let bank = writer.add_bank_track(&def, Tick(0), options).expect("a bank");
         let track = sent(&writer, NUMBER, &def);
         Self { writer, bank, track, story: Story::default() }
     }
@@ -449,6 +454,44 @@ fn a_bank_whose_start_was_dropped_says_so_and_states_its_levels() {
         panic!("a gap, then levels");
     };
     assert_eq!(batch.start.level(0, &mut LevelBuf::default()).expect("known").value, [1], "it is still high");
+}
+
+#[test]
+fn a_bank_whose_start_a_keep_rule_let_go_of_says_so_and_states_its_levels() {
+    let store = memory();
+    let options = BankOptions { chain: BankChain::Pieces, ..BankOptions::default() };
+    let mut w = Writing::begin_with(&store, options);
+    store.set_current(w.track.run).expect("a run of the store");
+    let window = KeepWindow { age: Some(Nanos::new(1000)), bytes: None };
+    let rule = KeepRule::new(window, Bytes::new(1), Bytes::new(64 << 20));
+    assert_eq!(
+        store.set_keep_rule(None, (w.track.run, w.track.id), rule).expect("a rule").kept_by,
+        None,
+        "it takes effect"
+    );
+    w.push(0, 3, 1);
+    w.push(2, 3, 7);
+    let mut reads = Reads::new(&store, vec![w.track]);
+    // signal 2 counts on, and nothing is read until the start is long gone
+    for chunk in 1..3000 {
+        w.push(2, chunk * 10 + 3, chunk.unsigned_abs() % 200 + 8);
+        w.advance(chunk * 10 + 10);
+        w.bank.seal().expect("a chunk");
+    }
+    let holes = store.dropped_by_rules(w.track.run, w.track.id);
+    let dropped_to = holes.first().expect("the rule let go of the start").span.end();
+    let news = reads.all(DELAY_MAX * 2);
+    let of_bank: Vec<&News> = news.iter().filter(|n| matches!(n, News::Gap(_) | News::Levels(_))).collect();
+    let [News::Gap(gap), News::Levels(batch), ..] = of_bank.as_slice() else {
+        panic!("a gap, then levels: {:?}", of_bank.first());
+    };
+    assert_eq!((gap.cause, gap.items), (GapCause::MemoryLimit, 0), "what the rule let go of is not missing");
+    assert_eq!(batch.from, dropped_to, "what is left begins where the hole ends");
+    let level = |signal| batch.start.level(signal, &mut LevelBuf::default()).map(|l| l.value[0]);
+    assert_eq!(level(0), Some(1), "it went high before the hole and nothing changed it");
+    assert_eq!(level(1), None, "nobody ever said its level");
+    let end = Story::of(&news);
+    assert_eq!((end.level(2), end.known_to), (w.story.level(2), w.story.known_to), "up to the newest");
 }
 
 #[test]

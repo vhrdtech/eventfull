@@ -698,6 +698,7 @@ version = "0.133.0"
 dependencies = [
  "eventfull_feed_api",
  "eventfull_module_api",
+ "eventfull_signal",
  "eventfull_time",
  "exact_units",
  "shrink_wrap",
@@ -728,6 +729,7 @@ dependencies = [
  "eventfull_feed_api",
  "eventfull_look",
  "eventfull_reader_api",
+ "eventfull_signal",
  "eventfull_store",
  "eventfull_time",
  "exact_units",
@@ -869,6 +871,7 @@ dependencies = [
  "eventfull_module_api",
  "eventfull_module_host",
  "eventfull_module_trial_api",
+ "eventfull_signal",
  "eventfull_store",
  "eventfull_testfork",
  "eventfull_time",
@@ -942,6 +945,14 @@ dependencies = [
  "ww_self",
  "ww_tape",
  "ww_version",
+]
+
+[[package]]
+name = "eventfull_signal"
+version = "0.133.0"
+dependencies = [
+ "eventfull_time",
+ "exact_units",
 ]
 
 [[package]]

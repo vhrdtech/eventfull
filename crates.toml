@@ -726,6 +726,7 @@ eventfull_module_trial = { layer = "fixtures", desc = "Tests only: the trial mod
     "eventfull_module_api",
     "eventfull_module_host",
     "eventfull_module_trial_api",
+    "eventfull_signal",
     "eventfull_store",
     "eventfull_testfork",
     "eventfull_time",

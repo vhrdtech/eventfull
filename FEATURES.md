@@ -6910,7 +6910,8 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
   - Fuzz targets `feed-frames`, `feed-blocks` and `feed-store`; their seeds are replayed as tests.
   - `feed-store` sends well-formed random news into the sink of a store with recordings, copies the run twice, reopens, and compares all.
     `just fuzz-feed-store` runs for breadth, without a sanitizer; `just fuzz-feed-store-deep` with one, from a part of the same corpus.
-  - Where: `eventfull_module_trial/src/{untrusted_feed.rs,untrusted_store/}`, `eventfull_module_trial/src/bin/module_feed_hostile.rs`, `fuzz/`.
+  - All three cover banks of digital signals too, with seeds of honest and hostile ones (FEED-11).
+  - Where: `eventfull_module_trial/src/{untrusted_feed.rs,untrusted_bank.rs,untrusted_store/}`, `eventfull_module_trial/src/bin/module_feed_hostile.rs`, `fuzz/`.
   - Tested: `eventfull_module_trial/tests/it/{feed_hostile,feed_lies,feed_store}.rs`.
 - ✅ **FEED-10 feed-whole-path**
   - `module_feed` takes raw IQ and CAN frames, live and recorded, and gives them back, compared item by item.
@@ -6927,6 +6928,10 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
     is known from there to the next block. A mark says that the levels hold.
   - A time nobody has yet, one that goes back, and a hole that no gap tells of are refused by name.
   - What happens at the last tick of a block waits for the next block or mark, as more of that tick may come. Before a gap or an end it comes alone.
+    So one frame can give two news: `Receiver::take` returns them as `Taken`, which the compiler warns about when it is dropped.
+  - The changes a receiver gives are numbered without a hole, also where a source sends a tick again behind a gap after a new link.
+  - A bank whose start went, by the memory limit or a keep rule, begins with a gap and then the levels in force.
+  - A module that does not name `Takes::Signals` gets no bank: the request is refused before anything starts.
   - `Attached::wanted` picks signals of a bank; the source sends only those, the others are not known. At most `WANTED_MAX` over all banks.
   - A bank being written gives its open changes once they waited `delay_max`. `BankCursor` of the store reads it, sealed and open.
   - `StoreSink` writes a bank by its time and keeps no list of its numbers; `StoreReader` gives the same batches in the process.

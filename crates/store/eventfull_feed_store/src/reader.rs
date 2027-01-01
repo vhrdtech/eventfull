@@ -96,12 +96,12 @@ impl StoreReader {
         };
         let place = self.banks.entry(track).or_default();
         let (held, news) = match news {
-            News::Mark(mark) => return place.mark(mark, ItemNum::ZERO),
-            News::Gap(gap) => {
-                let (held, is_new) = place.gap(&gap);
-                (held, is_new.then_some(News::Gap(gap)))
+            News::Mark(mark) => return place.mark(mark),
+            News::Gap(gap) => place.gap(gap),
+            News::End(end) => {
+                let (held, end) = place.end(end);
+                (held, Some(end))
             }
-            News::End(end) => (place.end_here(track, end.items), Some(News::End(end))),
             other => (None, Some(other)),
         };
         let Some(held) = held else { return news };

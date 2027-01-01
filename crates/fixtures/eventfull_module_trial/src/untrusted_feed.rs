@@ -3,8 +3,8 @@
 //! Both start from an honest feed and change it, as random bytes never pass a checksum. What is taken is held against a naive
 //! model of where each track stands, and what is refused must say why.
 //!
-//! [frames]: one byte of flags (bit 0 the output side, else the inputs, bit 1 the limits of [SMALL], else the default ones), then
-//! steps. The honest frames are those of [honest].
+//! [frames]: one byte of flags (bit 0 the output side, else the inputs, bit 1 the limits of [SMALL], else the default ones, bit 2
+//! the bank of [honest_bank] comes too), then steps. The honest frames are those of [honest], and those of the bank before the last.
 //!
 //! | Step | Bytes after it | What it does |
 //! |---|---|---|
@@ -19,7 +19,7 @@
 //!
 //! The fields of a frame: 0 track, 1 item or time, 2 `at`, 3 `len`, 4 how many bytes stay, 5 which byte is flipped.
 //!
-//! [blocks]: one byte of flags (bit 0 the rest is the block itself, bits 1 and 2 the track, bit 3 its columns have ends and flags
+//! [blocks]: one byte of flags (bit 0 the rest is the block itself, bits 1 and 2 the track, 3 for the bank, bit 3 its columns have ends and flags
 //! whatever the track says), then edits of 12 bytes: what, the column, a place (2), a value (8). See `Chunk::edit`. The checksums
 //! are made after the edits, so they are right.
 //!
@@ -44,15 +44,17 @@ use eventfull_time::{Rate, Tick};
 use exact_units::{Count, Fixed, MagnitudeOf};
 use shrink_wrap::prelude::UNib32;
 use shrink_wrap::{DeserializeShrinkWrapOwned as _, SerializeShrinkWrapOwned as _};
-use ww_tape::chunk::{chunk_len, write_chunk};
+use ww_tape::chunk::{Column, chunk_len, write_chunk};
 use ww_tape::payloads::{EncodedPayloads, PayloadCodec};
 use ww_tape::samples::{Scalar, encode, max_encoded_len};
 use ww_tape::times::EncodedTimes;
 use ww_tape::{
-    BlockId, BlockKind, ChunkHead, ClockDefOwned, ClockKey, ClockMapOwned, ClockNum, ClockOrigin, Codec, ColumnKind, ColumnSpec,
+    Block, BlockId, BlockKind, ChunkHead, ClockDefOwned, ClockKey, ClockMapOwned, ClockNum, ClockOrigin, Codec, ColumnKind, ColumnSpec,
     DescribeOwned, ElementDesc, EndMode, Ends, EventsDef, GridDefOwned, ItemNum, ItemsOwned, Magnitude, MapSegment, Ratio64, SampleShape,
     SchemaOwned, Segment, SeriesGrid, SessionTag, TileCoords, TrackDefOwned, TrackKindOwned, TrackNum, TrackRepeat, track_key,
 };
+
+use crate::untrusted_bank::{BANK, bank_def, honest_bank, honest_levels};
 
 /// The track of spans with flags.
 pub const EVENTS: u32 = 1;
@@ -114,7 +116,7 @@ pub fn frames(input: &[u8]) -> Frames {
     let mut input = Bytes(input);
     let flags = input.byte().unwrap_or(0);
     let limits = if flags & 2 == 0 { Limits::DEFAULT } else { SMALL };
-    let mut feed = Feed::new(flags & 1 != 0, limits);
+    let mut feed = Feed::new([flags & 1 != 0, flags & 4 != 0], limits);
     while feed.seen.refused.is_none() && feed.step(&mut input).is_some() {}
     feed.seen.finished = feed.receiver.is_finished();
     if feed.seen.finished {
@@ -129,6 +131,8 @@ struct Feed {
     receiver: Receiver,
     /// The frames come out of a module
     output: bool,
+    /// The bank is one of the tracks
+    with_bank: bool,
     run: RunId,
     model: Model,
     /// The honest frames to come
@@ -139,11 +143,12 @@ struct Feed {
 }
 
 impl Feed {
-    fn new(output: bool, limits: Limits) -> Self {
+    fn new([output, with_bank]: [bool; 2], limits: Limits) -> Self {
         let run = RunId { record: [1; 16], nonce: 0 };
         let mut feed = Self {
             receiver: Receiver::new(limits),
             output,
+            with_bank,
             run,
             model: Model::default(),
             honest: Vec::new().into_iter(),
@@ -213,9 +218,9 @@ impl Feed {
 
     /// Starts the feed or goes on with it: the receiver must say where the model stands.
     fn attach(&mut self) {
-        let told: Vec<(u32, u64)> = if self.output {
+        let told: Vec<(u32, u64, Option<Tick>)> = if self.output {
             let next = self.receiver.begin_output(self.run, &[]);
-            next.iter().map(|n| (n.track.get(), n.item.get())).collect()
+            next.iter().map(|n| (n.track.get(), n.item.get(), n.known_to)).collect()
         } else {
             let input = |n| Input {
                 track: TrackNum::new(n),
@@ -223,18 +228,38 @@ impl Feed {
                 first_item: ItemNum::ZERO,
                 by_module: false,
             };
-            let positions = self.receiver.begin_inputs(&[input(EVENTS), input(IQ)]);
+            let mut inputs = vec![input(EVENTS), input(IQ)];
+            inputs.extend(self.with_bank.then(|| input(BANK)));
+            let positions = self.receiver.begin_inputs(&inputs);
             assert!(positions.iter().all(|p| p.run == self.run), "a position of another run");
-            positions.iter().map(|p| (p.track.get(), p.next_item.get())).collect()
+            positions.iter().map(|p| (p.track.get(), p.next_item.get(), p.known_to)).collect()
         };
         let known: Vec<(u32, u64)> = self.model.tracks.iter().map(|(track, held)| (*track, held.next)).collect();
-        assert_eq!(told, known, "where the receiver goes on, and what it gave");
+        let items: Vec<(u32, u64)> = told.iter().map(|(track, next, _)| (*track, *next)).collect();
+        assert_eq!(items, known, "where the receiver goes on, and what it gave");
+        for (track, _, known_to) in &told {
+            let held = self.model.tracks.get(track).expect("compared just now");
+            let (mark, known_to) = (held.mark.filter(|_| held.is_bank), known_to.map(|to| to.0));
+            // what happened at the last tick was given already where a gap came there
+            let is_there = mark == known_to || mark.and_then(|mark| mark.checked_sub(1)) == known_to;
+            assert!(is_there, "track {track} goes on at {known_to:?} and is known up to {mark:?}");
+        }
         if !self.output {
             self.model.start(EVENTS, 0);
             self.model.start(IQ, 0);
+            if self.with_bank {
+                self.model.start(BANK, 0);
+            }
         }
         let next = [EVENTS, IQ].map(|track| self.model.tracks.get(&track).map_or(0, |held| held.next));
-        self.honest = honest(next).into_iter();
+        let mut frames = honest(next);
+        if self.with_bank {
+            let bank = told.iter().find(|(track, ..)| *track == BANK);
+            let known_to = bank.and_then(|(.., known_to)| known_to.map(|to| to.0));
+            let last = frames.len() - 1;
+            frames.splice(last..last, honest_bank(known_to, bank.map_or(0, |(_, next, _)| *next)));
+        }
+        self.honest = frames.into_iter();
     }
 
     /// Has the receiver take the frame that `bytes` are, if they are one. None when it is refused.
@@ -255,7 +280,7 @@ impl Feed {
         match self.receiver.take(frame) {
             Ok(news) => {
                 self.seen.taken += 1;
-                for news in news.into_iter().chain(self.receiver.waiting()) {
+                for news in news {
                     self.seen.items += self.model.take(&news);
                 }
                 Some(())
@@ -361,6 +386,8 @@ struct Held {
     is_bank: bool,
     /// Its bank had a gap since its last batch
     in_gap: bool,
+    /// Its bank had a batch, and no gap since
+    holds: bool,
     /// Its end came: nothing more may
     ended: bool,
 }
@@ -417,6 +444,7 @@ impl Model {
                 assert_eq!(gap.items == 0, held.is_bank, "a gap of nothing, or a bank's that counts items");
                 assert!(!held.in_gap, "a gap of a bank is said once");
                 held.in_gap = held.is_bank;
+                held.holds = false;
                 held.next = held.next.checked_add(gap.items).expect("a gap ends at an item number");
                 0
             }
@@ -443,12 +471,12 @@ impl Model {
 }
 
 impl Held {
-    /// A bank goes on where it was known up to, or later behind a gap.
+    /// A bank goes on where it was known up to, or later behind a gap and where nothing was known before.
     fn levels(&mut self, batch: &LevelsBatch) -> u64 {
         assert!(self.is_bank, "levels of a track that is no bank");
         assert_eq!(batch.first_item.get(), self.next, "the first change of a batch");
         assert!(batch.from < batch.to, "a batch of no time");
-        let goes_on = |known_to: i64| batch.from.0 == known_to || (self.in_gap && batch.from.0 > known_to);
+        let goes_on = |known_to: i64| batch.from.0 == known_to || (!self.holds && batch.from.0 > known_to);
         assert!(self.mark.is_none_or(goes_on), "a bank leaves a hole nobody spoke of");
         for run in &batch.runs {
             let ticks = run.changes.ticks();
@@ -462,6 +490,7 @@ impl Held {
         self.next = self.next.checked_add(count).expect("change numbers that end");
         self.mark = Some(batch.to.0);
         self.in_gap = false;
+        self.holds = true;
         count
     }
 
@@ -530,6 +559,7 @@ pub fn blocks(input: &[u8]) -> Blocks {
     let track = match (flags >> 1) & 3 {
         1 => IQ,
         2 => INSTANTS,
+        3 => BANK,
         _ => EVENTS,
     };
     let mut seen = Blocks::default();
@@ -570,7 +600,7 @@ fn through<'b>(track: u32, first: u64, blocks: impl IntoIterator<Item = &'b [u8]
     model.start(track, first);
     for definition in definitions(&[track]) {
         for frame in define(&record(&definition)) {
-            if let Some(news) = receiver.take(frame).expect("an honest definition") {
+            for news in receiver.take(frame).expect("an honest definition") {
                 model.take(&news);
             }
         }
@@ -579,7 +609,7 @@ fn through<'b>(track: u32, first: u64, blocks: impl IntoIterator<Item = &'b [u8]
     for block in blocks {
         let next = model.held(TrackNum::new(track)).next;
         for frame in block_parts(track, next, block, place(SMALL.frame.get())) {
-            if let Some(news) = receiver.take(frame).map_err(|fault| said(&fault))? {
+            for news in receiver.take(frame).map_err(|fault| said(&fault))? {
                 model.take(&news);
                 all.push(news);
             }
@@ -593,6 +623,7 @@ fn items_of(news: &[News]) -> u64 {
     let count = |news: &News| match news {
         News::Events(batch) => batch.items.len(),
         News::Samples(batch) => samples(batch),
+        News::Levels(batch) => batch.len(),
         _ => 0,
     };
     news.iter().map(|news| u64::try_from(count(news)).expect("a count of items in memory")).sum()
@@ -611,7 +642,8 @@ fn assert_cut_again(track: u32, first: u64, news: &[News]) {
             cutter.events(&form, batch.first_item, &batch.items)
         }
         [News::Samples(batch)] => cutter.values(&form, (batch.first_item, batch.grid), (&batch.values, &batch.flags), 0),
-        // a block of which parts are missing
+        [News::Levels(batch)] => cutter.levels(&form, batch.clone(), None),
+        // a block of which parts are missing, or of a bank in which no time goes by
         [] => return,
         other => panic!("one block gave {other:?}"),
     };
@@ -668,6 +700,9 @@ impl Chunk {
         if track == IQ {
             return Self::iq();
         }
+        if track == BANK {
+            return Self::levels();
+        }
         Self::events(track, &honest_events(0..ITEMS), ends_and_flags || track == EVENTS)
     }
 
@@ -682,6 +717,34 @@ impl Chunk {
         Self {
             head: times.head.chunk_head(form.id, form.number, ItemNum::ZERO),
             columns,
+            starts_at: 0,
+        }
+    }
+
+    /// The honest bank in one block, taken apart.
+    fn levels() -> Self {
+        let cut = Cutter::new(CutLimits::of(&SMALL)).levels(&form(BANK), honest_levels(), None);
+        let cut = cut.expect("an honest bank goes into blocks");
+        let [CutPart::Block(block)] = cut.as_slice() else {
+            panic!("the honest bank is one block: {cut:?}")
+        };
+        let read = Block::read(&block.bytes).expect("a block that was just cut");
+        let chunk = read.chunk().expect("a chunk of levels");
+        let column = |column: Column<'_>| {
+            let bytes = column.bytes.to_vec();
+            (
+                ColumnSpec {
+                    kind: column.kind,
+                    codec: column.codec,
+                    param: column.param,
+                    len: bytes.len(),
+                },
+                bytes,
+            )
+        };
+        Self {
+            head: chunk.head(),
+            columns: chunk.columns().map(column).collect(),
             starts_at: 0,
         }
     }
@@ -908,7 +971,7 @@ pub fn clock(number: u32, origin: ClockOrigin) -> DescribeOwned {
     })
 }
 
-/// The definition of `track`: [IQ], [EVENTS], and instants without flags for any other.
+/// The definition of `track`: [IQ], [EVENTS], [BANK], and instants without flags for any other.
 pub fn track_def(track: u32) -> TrackDefOwned {
     let (scalar, kind) = match track {
         IQ => {
@@ -925,13 +988,18 @@ pub fn track_def(track: u32) -> TrackDefOwned {
         EVENTS => (Scalar::U8, TrackKindOwned::Events(EventsDef { ends: Ends::Spans, flags: true })),
         _ => (Scalar::U8, TrackKindOwned::Events(EventsDef { ends: Ends::Instants, flags: false })),
     };
+    let (items, kind) = if track == BANK {
+        (ItemsOwned::RawBytes, TrackKindOwned::Levels(bank_def()))
+    } else {
+        (ItemsOwned::Numbers { element: ElementDesc::of_scalar(scalar, 1), unit: None }, kind)
+    };
     let name = format!("track-{track}");
     TrackDefOwned {
         number: TrackNum::new(track),
         key: track_key(0xfeed, &[Segment::Name(&name)]),
         clock: ClockNum::new(1),
         dimensions: vec![],
-        items: ItemsOwned::Numbers { element: ElementDesc::of_scalar(scalar, 1), unit: None },
+        items,
         label: name,
         repeat: TrackRepeat::Stream,
         kind,

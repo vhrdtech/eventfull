@@ -1,5 +1,6 @@
 //! Blocks that lie, and parts out of their place.
 
+use crate::TakeOne as _;
 use eventfull_feed::{EventItems, Fault, News, Place, Wrong};
 use eventfull_feed_api::{Bad, BlockPartOwned, FrameOwned, Gap, GapCause, Late, Limits, Mark, Part};
 use eventfull_time::Tick;
@@ -74,7 +75,7 @@ fn instants(tick: i64, count: usize) -> EventItems {
 fn a_block_with_any_byte_changed_gives_no_item() {
     let good = events(0, 40);
     let mut r = receiver(Limits::DEFAULT);
-    let news = r.take(FrameOwned::Block(good.clone())).expect("the block unchanged");
+    let news = r.take_one(FrameOwned::Block(good.clone())).expect("the block unchanged");
     assert!(matches!(news, Some(News::Events(b)) if b.items.len() == 40), "all its items");
     for i in 0..good.bytes.len() {
         let mut bad = good.clone();
@@ -88,8 +89,12 @@ fn a_block_with_any_byte_changed_gives_no_item() {
 fn a_block_written_again_unchanged_is_taken() {
     for good in [events(0, 40), samples(0, 10, grid_of(0))] {
         let again = Lie::of(&good).block();
-        let news = receiver(Limits::DEFAULT).take(FrameOwned::Block(again)).expect("nothing in it changed");
-        assert_eq!(news, receiver(Limits::DEFAULT).take(FrameOwned::Block(good)).expect("the block"), "the same items");
+        let news = receiver(Limits::DEFAULT).take_one(FrameOwned::Block(again)).expect("nothing in it changed");
+        assert_eq!(
+            news,
+            receiver(Limits::DEFAULT).take_one(FrameOwned::Block(good)).expect("the block"),
+            "the same items"
+        );
     }
 }
 
@@ -143,8 +148,8 @@ fn renumbered(mut block: BlockPartOwned, first: u64) -> BlockPartOwned {
 fn a_block_past_the_last_number_is_refused() {
     let after = |first| {
         let mut r = receiver(Limits::DEFAULT);
-        r.take(gap(0, first)).expect("all the items before");
-        r.take(FrameOwned::Block(renumbered(events(0, 40), first)))
+        r.take_one(gap(0, first)).expect("all the items before");
+        r.take_one(FrameOwned::Block(renumbered(events(0, 40), first)))
     };
     let most = u64::MAX - 40;
     let news = after(most).expect("up to the last number");
@@ -265,7 +270,7 @@ fn the_relations_of_a_block_are_those_of_its_track() {
     assert!(matches!(fault.why, Wrong::Content(_)), "it decreases: {fault}");
     let clock = made().definitions.remove(CLOCK_DEF);
     let news = defined(Limits::DEFAULT, &[clock, plain])
-        .take(FrameOwned::Block(falling))
+        .take_one(FrameOwned::Block(falling))
         .expect("as the track says");
     assert!(matches!(news, Some(News::Events(b)) if b.items.relations == [[7, 9, 8]]), "its values");
 }
@@ -273,7 +278,7 @@ fn the_relations_of_a_block_are_those_of_its_track() {
 #[test]
 fn items_that_start_before_the_last_one_are_refused() {
     let mut r = receiver(Limits::DEFAULT);
-    r.take(FrameOwned::Block(events(0, 40))).expect("a good block");
+    r.take_one(FrameOwned::Block(events(0, 40))).expect("a good block");
     let fault = refused(&mut r, FrameOwned::Block(events(40, 10)));
     assert!(matches!(fault.why, Wrong::Order), "{fault}");
     assert_eq!(fault.item, Some(ItemNum::new(40)), "the first item of the block");
@@ -283,8 +288,8 @@ fn items_that_start_before_the_last_one_are_refused() {
 fn an_item_may_start_with_the_one_before() {
     let mut r = receiver(Limits::DEFAULT);
     let definition = &made().definitions[EVENTS_DEF];
-    r.take(FrameOwned::Block(block_of(definition, 0, &instants(390, 3)))).expect("a good block");
-    let news = r.take(FrameOwned::Block(block_of(definition, 3, &instants(390, 2)))).expect("the same time");
+    r.take_one(FrameOwned::Block(block_of(definition, 0, &instants(390, 3)))).expect("a good block");
+    let news = r.take_one(FrameOwned::Block(block_of(definition, 3, &instants(390, 2)))).expect("the same time");
     assert!(matches!(news, Some(News::Events(b)) if b.items.len() == 2), "both items");
 }
 
@@ -296,7 +301,7 @@ fn a_block_that_unpacks_to_more_than_the_limit_is_refused() {
         let too_large = matches!(fault.why, Wrong::Frame(Bad::TooLarge { part: Part::Block, at_most: 1000, .. }));
         assert!(too_large, "{fault}");
     }
-    let news = receiver(limits).take(FrameOwned::Block(samples(0, 250, grid_of(0)))).expect("just within it");
+    let news = receiver(limits).take_one(FrameOwned::Block(samples(0, 250, grid_of(0)))).expect("just within it");
     assert!(news.is_some(), "250 samples of 4 bytes");
 }
 
@@ -320,7 +325,7 @@ fn flags_that_no_writer_writes_are_refused() {
         let column: Vec<u8> = runs.iter().flatten().flat_map(|n| n.to_le_bytes()).collect();
         Lie::of(&samples(0, 10, grid_of(0))).flagged(&column)
     };
-    let news = receiver(Limits::DEFAULT).take(FrameOwned::Block(block(&[[2, 3, 1], [9, 1, 4]])));
+    let news = receiver(Limits::DEFAULT).take_one(FrameOwned::Block(block(&[[2, 3, 1], [9, 1, 4]])));
     let Ok(Some(News::Samples(batch))) = news else {
         panic!("good flags: {news:?}")
     };
@@ -353,8 +358,8 @@ fn a_new_grid_starts_after_a_gap_in_time() {
     // the last of the first ten samples is at tick 72, and the next would be at 80
     let second = |tick| {
         let mut r = receiver(Limits::DEFAULT);
-        r.take(FrameOwned::Block(samples(0, 10, grid_of(0)))).expect("a good block");
-        r.take(FrameOwned::Block(samples(10, 10, SeriesGrid::start(10, tick, Magnitude::ONE))))
+        r.take_one(FrameOwned::Block(samples(0, 10, grid_of(0)))).expect("a good block");
+        r.take_one(FrameOwned::Block(samples(10, 10, SeriesGrid::start(10, tick, Magnitude::ONE))))
     };
     for tick in [72, 75, 80] {
         let fault = second(tick).expect_err("no gap in time");
@@ -371,20 +376,20 @@ fn a_new_grid_starts_after_a_gap_in_time() {
 fn items_before_a_mark_are_refused() {
     let mark = |until| FrameOwned::Mark(Mark { track: track(EVENTS), until: Tick(until) });
     let mut r = receiver(Limits::DEFAULT);
-    r.take(mark(1)).expect("a mark before any item");
+    r.take_one(mark(1)).expect("a mark before any item");
     let fault = refused(&mut r, FrameOwned::Block(events(0, 10)));
     assert!(matches!(fault.why, Wrong::Order), "{fault}");
     let mut r = receiver(Limits::DEFAULT);
-    r.take(mark(0)).expect("a mark before any item");
-    assert!(r.take(FrameOwned::Block(events(0, 10))).expect("an item at the mark").is_some(), "the items");
+    r.take_one(mark(0)).expect("a mark before any item");
+    assert!(r.take_one(FrameOwned::Block(events(0, 10))).expect("an item at the mark").is_some(), "the items");
 }
 
 #[test]
 fn a_mark_that_goes_back_is_refused() {
     let mark = |until| Mark { track: track(EVENTS), until: Tick(until) };
     let mut r = receiver(Limits::DEFAULT);
-    assert_eq!(r.take(FrameOwned::Mark(mark(9))).expect("a mark"), Some(News::Mark(mark(9))), "it is news");
-    assert_eq!(r.take(FrameOwned::Mark(mark(9))).expect("the same mark"), None, "nothing new");
+    assert_eq!(r.take_one(FrameOwned::Mark(mark(9))).expect("a mark"), Some(News::Mark(mark(9))), "it is news");
+    assert_eq!(r.take_one(FrameOwned::Mark(mark(9))).expect("the same mark"), None, "nothing new");
     let fault = refused(&mut r, FrameOwned::Mark(mark(8)));
     assert!(matches!(fault.why, Wrong::Order), "{fault}");
 }
@@ -403,10 +408,10 @@ fn parts_of_different_tracks_may_mix() {
     let mut r = receiver(Limits::DEFAULT);
     let [a, b] = halves(&events(0, 40));
     let [c, d] = halves(&samples(0, 10, grid_of(0)));
-    assert_eq!(r.take(FrameOwned::Block(a)).expect("a part"), None, "not whole yet");
-    assert_eq!(r.take(FrameOwned::Block(c)).expect("a part"), None, "not whole yet");
-    assert!(matches!(r.take(FrameOwned::Block(b)), Ok(Some(News::Events(_)))), "the events are whole");
-    assert!(matches!(r.take(FrameOwned::Block(d)), Ok(Some(News::Samples(_)))), "the samples are whole");
+    assert_eq!(r.take_one(FrameOwned::Block(a)).expect("a part"), None, "not whole yet");
+    assert_eq!(r.take_one(FrameOwned::Block(c)).expect("a part"), None, "not whole yet");
+    assert!(matches!(r.take_one(FrameOwned::Block(b)), Ok(Some(News::Events(_)))), "the events are whole");
+    assert!(matches!(r.take_one(FrameOwned::Block(d)), Ok(Some(News::Samples(_)))), "the samples are whole");
 }
 
 #[test]
@@ -419,7 +424,7 @@ fn a_part_out_of_place_is_refused() {
         "{fault}"
     );
     let mut r = receiver(Limits::DEFAULT);
-    r.take(FrameOwned::Block(a.clone())).expect("the first part");
+    r.take_one(FrameOwned::Block(a.clone())).expect("the first part");
     let fault = refused(&mut r, FrameOwned::Block(a));
     let again = matches!(fault.why, Wrong::OutOfPlace { what: Place::Byte, expected, got: 0 } if expected == half);
     assert!(again, "the first part twice: {fault}");
@@ -430,7 +435,7 @@ fn a_part_that_says_another_length_is_refused() {
     let [a, mut b] = halves(&events(0, 40));
     b.len = Fixed::new(b.len.get() + 1);
     let mut r = receiver(Limits::DEFAULT);
-    r.take(FrameOwned::Block(a)).expect("the first part");
+    r.take_one(FrameOwned::Block(a)).expect("the first part");
     let fault = refused(&mut r, FrameOwned::Block(b));
     assert!(matches!(fault.why, Wrong::Mismatch("the length its first part said")), "{fault}");
 }
@@ -441,7 +446,7 @@ fn unfinished_blocks_are_bounded_by_what_came() {
     let mut part = events(0, 40);
     part.bytes.truncate(90);
     let mut r = receiver(limits);
-    assert_eq!(r.take(FrameOwned::Block(part)).expect("within the limit"), None, "not whole yet");
+    assert_eq!(r.take_one(FrameOwned::Block(part)).expect("within the limit"), None, "not whole yet");
     // the bytes of all tracks count together
     let mut other = samples(0, 100, grid_of(0));
     other.bytes.truncate(11);
@@ -461,8 +466,8 @@ fn whole_blocks_leave_room_for_the_next() {
         block_of(definition, 43, &instants(390, 3)),
     ] {
         let [a, b] = halves(&whole);
-        r.take(FrameOwned::Block(a)).expect("a part within the limit");
-        assert!(r.take(FrameOwned::Block(b)).expect("the rest").is_some(), "the block is whole");
+        r.take_one(FrameOwned::Block(a)).expect("a part within the limit");
+        assert!(r.take_one(FrameOwned::Block(b)).expect("the rest").is_some(), "the block is whole");
     }
 }
 
@@ -482,8 +487,8 @@ fn gap_of(number: u32, first: u64, items: u64) -> FrameOwned {
 #[test]
 fn a_gap_moves_the_next_item() {
     let mut r = receiver(Limits::DEFAULT);
-    assert!(matches!(r.take(gap(0, 5)), Ok(Some(News::Gap(g))) if g.items == 5), "the gap is news");
-    r.take(FrameOwned::Block(events(5, 10))).expect("the item after the gap");
+    assert!(matches!(r.take_one(gap(0, 5)), Ok(Some(News::Gap(g))) if g.items == 5), "the gap is news");
+    r.take_one(FrameOwned::Block(events(5, 10))).expect("the item after the gap");
     let fault = refused(&mut r, gap(14, 5));
     let place = matches!(fault.why, Wrong::OutOfPlace { what: Place::Item, expected: 15, got: 14 });
     assert!(place, "{fault}");
@@ -493,9 +498,9 @@ fn a_gap_moves_the_next_item() {
 fn samples_go_on_after_a_gap_on_the_grid_from_before_it() {
     let after = |grid| {
         let mut r = receiver(Limits::DEFAULT);
-        r.take(FrameOwned::Block(samples(0, 10, grid_of(0)))).expect("a good block");
-        r.take(gap_of(IQ, 10, 5)).expect("five samples are gone");
-        r.take(FrameOwned::Block(samples(15, 10, grid)))
+        r.take_one(FrameOwned::Block(samples(0, 10, grid_of(0)))).expect("a good block");
+        r.take_one(gap_of(IQ, 10, 5)).expect("five samples are gone");
+        r.take_one(FrameOwned::Block(samples(15, 10, grid)))
     };
     let news = after(grid_of(0)).expect("the grid from before");
     assert!(
@@ -510,7 +515,7 @@ fn samples_go_on_after_a_gap_on_the_grid_from_before_it() {
 #[test]
 fn a_gap_past_the_last_number_is_refused() {
     let mut r = receiver(Limits::DEFAULT);
-    r.take(gap(0, u64::MAX)).expect("up to the last number");
+    r.take_one(gap(0, u64::MAX)).expect("up to the last number");
     let fault = refused(&mut r, gap(u64::MAX, 1));
     assert!(matches!(fault.why, Wrong::Frame(Bad::ItemsOverflow(t)) if t == track(EVENTS)), "{fault}");
     assert_eq!((fault.track, fault.item), (Some(track(EVENTS)), Some(ItemNum::new(u64::MAX))), "both are named");
@@ -521,7 +526,7 @@ fn nothing_of_a_track_comes_inside_its_block() {
     for frame in [gap(0, 5), end(EVENTS, 0)] {
         let mut r = receiver(Limits::DEFAULT);
         let [a, _] = halves(&events(0, 40));
-        r.take(FrameOwned::Block(a)).expect("the first part");
+        r.take_one(FrameOwned::Block(a)).expect("the first part");
         let fault = refused(&mut r, frame);
         assert!(matches!(fault.why, Wrong::Mismatch("the block that had begun")), "{fault}");
     }
@@ -530,7 +535,7 @@ fn nothing_of_a_track_comes_inside_its_block() {
 #[test]
 fn an_end_that_miscounts_is_refused() {
     let mut r = receiver(Limits::DEFAULT);
-    r.take(FrameOwned::Block(events(0, 40))).expect("a good block");
+    r.take_one(FrameOwned::Block(events(0, 40))).expect("a good block");
     let fault = refused(&mut r, end(EVENTS, 41));
     let place = matches!(fault.why, Wrong::OutOfPlace { what: Place::Item, expected: 40, got: 41 });
     assert!(place, "{fault}");
@@ -542,7 +547,7 @@ fn nothing_of_a_track_comes_after_its_end() {
     let late = FrameOwned::Late(Late { track: track(EVENTS), items: 1 });
     for frame in [FrameOwned::Block(events(0, 40)), gap(0, 1), mark, late, end(EVENTS, 0)] {
         let mut r = receiver(Limits::DEFAULT);
-        assert!(matches!(r.take(end(EVENTS, 0)), Ok(Some(News::End(_)))), "the end is news");
+        assert!(matches!(r.take_one(end(EVENTS, 0)), Ok(Some(News::End(_)))), "the end is news");
         let fault = refused(&mut r, frame);
         assert!(matches!(fault.why, Wrong::Ended), "{fault}");
     }

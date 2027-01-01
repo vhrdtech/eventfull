@@ -6,13 +6,19 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use eventfull_core::RunId;
-use eventfull_feed::{EventBatch, EventItems, News, Pump, PumpError, ReadItems, SampleBatch, SampleFlags, SampleValues};
+use eventfull_feed::{
+    BankLevels, EventBatch, EventItems, LevelsBatch, LevelsRun, News, Pump, PumpError, ReadItems, SampleBatch, SampleFlags, SampleValues,
+    TrackForm, TrackShape,
+};
 use eventfull_feed_api::{EndOwned, Gap, GapCause, HowOwned, Input, Late, Mark};
 use eventfull_feed_store::{FeedEnd, FeedNumbers, ItemRefused, SinkError, StoreSink, StoreTrack};
+use eventfull_signal::{GapCause as BankGap, Levels};
 use eventfull_store::Store;
 use eventfull_store::describe::{clock_to_tape, track_def_id};
 use eventfull_time::{ClockKey, Tick};
 use exact_units::Bytes;
+use shrink_wrap::SerializeShrinkWrapOwned as _;
+use ww_tape::levels::LevelBuf;
 use ww_tape::samples::Scalar;
 use ww_tape::{
     ClockDefOwned, ClockMapOwned, ClockNum, DescribeOwned, ElementDesc, ItemNum, Magnitude, MapSegment, Ratio64, SampleShape, SeriesGrid,
@@ -21,7 +27,7 @@ use ww_tape::{
 
 use super::project::{DEVICES, Project, RECORDED_NAME, clock, device, run_of, track_def};
 use super::read::{Maybe, Reader, Took, Written, check, pieces, read_now};
-use super::steps::{Cause, End, Ends, Kind, Many, Owner, Payload, Recording, Said, Segments, Step, TickAt, Whose};
+use super::steps::{Cause, End, Ends, Kind, Loses, Many, Owner, Payload, Recording, Said, Segments, Step, TickAt, Whose};
 
 /// The most a module may write: under what a store in memory holds, and over the 16 MiB of replaced maps that the store
 /// takes.
@@ -77,6 +83,10 @@ struct Going {
     mark: Option<i64>,
     /// The grid of the last samples
     grid: Option<SeriesGrid>,
+    /// The level of the signal of a bank; None where it is not known
+    level: Option<u8>,
+    /// A bank had a gap since its last levels
+    in_gap: bool,
     /// How many items came too late, as said last
     late_items: u64,
     ended: bool,
@@ -269,6 +279,7 @@ impl Module {
                 going.events(at, count, (ends, payload))
             }
             Step::Samples { track, at, count } => self.any(track).filter(|t| t.kind == Kind::Series)?.samples(at, count),
+            Step::Levels { track, at, count, lose } => self.any(track).filter(|t| t.kind == Kind::Bank)?.levels(at, count, lose),
             Step::Gap { track, items, cause } => self.any(track)?.gap(items, cause),
             Step::Mark { track, until } => self.any(track)?.marked(until),
             Step::Late { track, items } => self.any(track)?.late(items),
@@ -304,8 +315,19 @@ impl Module {
                 going.grid = Some(batch.grid);
                 going.last = batch.grid.tick(Ratio64::ONE, ItemNum::new(going.next - 1));
             }
-            News::Levels(batch) => going.next += length(batch.len()),
-            News::Gap(gap) => going.next += gap.items,
+            News::Levels(batch) => {
+                going.next += length(batch.len());
+                going.mark = Some(batch.to.0);
+                going.in_gap = false;
+                let end = batch.levels_at_end();
+                let level = end.level(0, &mut LevelBuf::default()).and_then(|level| level.value.first().copied());
+                going.level = level.map(|level| u8::try_from(level).expect("a level of eight wires"));
+            }
+            News::Gap(gap) => {
+                going.next += gap.items;
+                going.in_gap = going.kind == Kind::Bank;
+                going.level = None;
+            }
             News::Mark(mark) => going.mark = Some(mark.until.0),
             News::Late(late) => going.late_items = late.items,
             News::End(_) => going.ended = true,
@@ -368,6 +390,8 @@ impl Going {
             last: None,
             mark: None,
             grid: None,
+            level: None,
+            in_gap: false,
             late_items: 0,
             ended: false,
         }
@@ -380,10 +404,15 @@ impl Going {
     }
 
     fn gap(&self, items: Many, cause: Cause) -> Option<News> {
+        let is_bank = self.kind == Kind::Bank;
+        if is_bank && self.in_gap {
+            // a receiver says it once
+            return None;
+        }
         Some(News::Gap(Gap {
             track: self.def.number,
             first_item: ItemNum::new(self.next),
-            items: many(items, self.next)?,
+            items: if is_bank { 0 } else { many(items, self.next)? },
             cause: match cause {
                 Cause::FellBehind => GapCause::FellBehind,
                 Cause::Removed => GapCause::Removed,
@@ -445,6 +474,45 @@ impl Going {
         }))
     }
 
+    /// `count` changes of the first signal of a bank, the first at `at` or as early as it goes on. They start where the bank is
+    /// known up to, or at the first change behind a gap.
+    fn levels(&self, at: TickAt, count: u8, lose: Loses) -> Option<News> {
+        self.next.checked_add(u64::from(count))?;
+        let first = self.first_tick(at);
+        // the last tick is none of a bank: nothing could say that it is known
+        let last = first.saturating_add(i64::from(count) - 1).min(i64::MAX - 1);
+        let from = self.mark.filter(|_| !self.in_gap).unwrap_or(first);
+        if last < first || first == i64::MAX {
+            return None;
+        }
+        let TrackShape::Levels(shape) = TrackForm::read(&record(&self.def)).expect("a definition of a bank").shape else {
+            return None;
+        };
+        let mut start = BankLevels::unknown(shape);
+        let level = self.level.map(|level| [u64::from(level)]);
+        start.set(0, level.as_ref().map(|level| Levels::of_bits(level)));
+        let mut run = LevelsRun::new(0, 1);
+        let held = self.level;
+        let mut is = held;
+        for (i, tick) in (0..u64::from(count)).zip(first..=last) {
+            // one that is no level before it
+            let level = small(self.next.wrapping_add(i)) ^ u8::from(is == Some(small(self.next.wrapping_add(i))));
+            run.changes.push(tick, Levels::of_bits(&[u64::from(level)]));
+            is = Some(level);
+        }
+        if lose == Loses::Yes {
+            run.gap = Some((Tick(last), BankGap::Lost));
+        }
+        Some(News::Levels(LevelsBatch {
+            track: self.def.number,
+            first_item: ItemNum::new(self.next),
+            from: Tick(from),
+            to: Tick(last + 1),
+            start,
+            runs: vec![run],
+        }))
+    }
+
     /// Samples on a grid that starts at `at` where that leaves a gap in time, else on the grid before. The grid may have no
     /// tick for the last of them: a sink is told so by no receiver, and must refuse them itself.
     fn samples(&self, at: TickAt, count: u8) -> Option<News> {
@@ -470,6 +538,10 @@ impl Going {
             flags: SampleFlags::default(),
         }))
     }
+}
+
+fn record(def: &TrackDefOwned) -> Vec<u8> {
+    DescribeOwned::Track(def.clone()).to_ww_bytes_owned().expect("a definition has a wire form")
 }
 
 fn define(definition: DescribeOwned) -> News {

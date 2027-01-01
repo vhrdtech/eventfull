@@ -3186,6 +3186,7 @@ dependencies = [
  "eventfull_module_api",
  "eventfull_module_host",
  "eventfull_module_trial_api",
+ "eventfull_signal",
  "eventfull_store",
  "eventfull_testalloc",
  "eventfull_testfork",

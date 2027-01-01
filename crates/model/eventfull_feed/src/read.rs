@@ -9,7 +9,7 @@ use eventfull_feed_api::{Input, Next, Position, RunId};
 use crate::batch::News;
 use crate::carrier::{Broken, Carrier};
 use crate::error::Fault;
-use crate::receiver::Receiver;
+use crate::receiver::{Receiver, Taken};
 
 /// How many frames or news one poll takes at most before other tasks get their turn. Fewer would wake the task more often than
 /// it works, more would hold a thread for longer than a picture on the screen lasts.
@@ -30,6 +30,8 @@ pub trait ReadItems {
 pub struct FeedReader<C> {
     carrier: C,
     receiver: Receiver,
+    /// What the last frame said and nobody took yet, kept over a new link
+    taken: Taken,
 }
 
 /// Why a reader of a feed cannot go on.
@@ -62,7 +64,7 @@ impl Error for ReadError {
 impl<C: Carrier> FeedReader<C> {
     /// Reads from `carrier` through `receiver`, which has begun or is begun by the methods here.
     pub fn new(carrier: C, receiver: Receiver) -> Self {
-        Self { carrier, receiver }
+        Self { carrier, receiver, taken: Taken::default() }
     }
 
     /// The carrier, for the direction the other way.
@@ -103,7 +105,7 @@ impl<C: Carrier> ReadItems for FeedReader<C> {
     type Error = ReadError;
 
     fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<News>, ReadError>> {
-        if let Some(news) = self.receiver.waiting() {
+        if let Some(news) = self.taken.next() {
             return Poll::Ready(Ok(Some(news)));
         }
         if let Some(news) = self.receiver.restarted() {
@@ -114,7 +116,8 @@ impl<C: Carrier> ReadItems for FeedReader<C> {
                 return Poll::Ready(Ok(None));
             }
             let frame = ready!(self.carrier.poll_receive(cx)).map_err(ReadError::Broken)?;
-            if let Some(news) = self.receiver.take(frame).map_err(ReadError::Fault)? {
+            self.taken = self.receiver.take(frame).map_err(ReadError::Fault)?;
+            if let Some(news) = self.taken.next() {
                 return Poll::Ready(Ok(Some(news)));
             }
         }

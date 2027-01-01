@@ -28,6 +28,7 @@ eventfull_module = { workspace = true }
 eventfull_module_api = { workspace = true, features = ["local"] }
 eventfull_module_host = { workspace = true }
 eventfull_module_trial_api = { workspace = true }
+eventfull_signal = { workspace = true }
 eventfull_store = { workspace = true }
 eventfull_time = { workspace = true, features = ["std"] }
 exact_units = { workspace = true, features = ["std", "information"] }

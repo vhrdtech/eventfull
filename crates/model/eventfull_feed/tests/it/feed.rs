@@ -1,5 +1,6 @@
 //! A feed over a link that delays, cuts and breaks gives every item once, in order.
 
+use crate::TakeOne as _;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -191,7 +192,7 @@ fn every_item_arrives_where_little_may_be_unfinished() {
         let Some(frame) = frame.expect("the other side takes each block") else {
             break;
         };
-        if let Some(news) = receiver.take(frame).expect("a frame within the limits") {
+        if let Some(news) = receiver.take_one(frame).expect("a frame within the limits") {
             got.add(news);
         }
     }

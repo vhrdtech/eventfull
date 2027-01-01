@@ -15,6 +15,7 @@ use eventfull_time::Tick;
 use exact_units::{Bytes, Fixed};
 use ww_tape::{ClockMapOwned, ClockNum, DescribeOwned, ItemNum, MapSegment, Ratio64, TrackDefOwned};
 
+use crate::bank::{BANK, definition_of_bank, toggles};
 use crate::made::{EVENTS, IQ, LOST, MadeSource, grid_of, made, track};
 
 /// More than any test holds.
@@ -69,7 +70,10 @@ fn said(news: &News) -> Vec<Said> {
             assert_eq!(ticks.first(), Some(&b.first_tick), "the tick of the first sample of a part");
             ticks.into_iter().map(|tick| Item(b.track.get(), tick)).collect()
         }
-        News::Levels(b) => panic!("these tests have no bank: {b:?}"),
+        News::Levels(b) => {
+            let ticks = b.runs.iter().flat_map(|run| run.changes.ticks());
+            ticks.map(|tick| Item(b.track.get(), *tick)).chain([Until(b.track.get(), b.to.0)]).collect()
+        }
         News::Gap(g) => vec![Lost(g.track.get(), g.first_item.get())],
         News::Mark(m) => vec![Until(m.track.get(), m.until.0)],
         News::Late(_) => vec![],
@@ -247,6 +251,25 @@ fn of_what_is_held_at_the_limit_the_oldest_goes_first() {
     let want: Vec<Said> = older.iter().map(|tick| Item(2, *tick)).collect();
     assert_eq!(all, want, "the older ones go, and then there is room for the others");
     assert_eq!(by.out_of_order(), 100, "track 3 might have brought earlier ones");
+}
+
+#[test]
+fn a_batch_of_a_bank_is_taken_apart_where_another_track_has_items() {
+    let define_bank = News::Define(Box::new(definition_of_bank()));
+    let news = vec![
+        define(2, 1),
+        define_bank,
+        News::Levels(toggles(0, 40, 0, &[4, 12, 30])),
+        events(2, 0, &[5, 15, 35]),
+        end(2, 3),
+        end(BANK, 3),
+    ];
+    let all = after(&mut ordered(PLENTY, news), vec![]);
+    let items: Vec<Said> = all.iter().filter(|s| matches!(s, Item(..))).copied().collect();
+    let want = [Item(BANK, 4), Item(2, 5), Item(BANK, 12), Item(2, 15), Item(BANK, 30), Item(2, 35)];
+    assert_eq!(items, want);
+    let known: Vec<i64> = all.iter().filter_map(|s| if let Until(BANK, to) = s { Some(*to) } else { None }).collect();
+    assert!(known.is_sorted() && known.last() == Some(&40), "its time goes on with each part: {known:?}");
 }
 
 /// A map of clock 2 onto clock 1, whose ticks are 1000 more.

@@ -36,8 +36,8 @@ use eventfull_feed_store::{FeedEnd, FeedNumbers, StoreTrack};
 use eventfull_store::Aborted;
 
 pub use steps::{
-    COUNT_MAX, Cause, DONE_MAX, End, Ends, Kind, LAST_MAX, Many, NUMBERS_MAX, Owner, Payload, Recording, STEPS_MAX, Said, Segments, Step,
-    TickAt, Whose, decode, encode,
+    COUNT_MAX, Cause, DONE_MAX, End, Ends, Kind, LAST_MAX, Loses, Many, NUMBERS_MAX, Owner, Payload, Recording, STEPS_MAX, Said, Segments,
+    Step, TickAt, Whose, decode, encode,
 };
 
 use module::{Module, copy};

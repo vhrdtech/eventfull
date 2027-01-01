@@ -3,6 +3,7 @@
 //! `module_feed_hostile` runs as a program of its own over its pipes. What a lie in frames may take of the memory is asserted
 //! in `feed_lies`, over the same lies.
 
+use crate::TakeOne as _;
 use std::future::poll_fn;
 use std::process::Stdio;
 use std::task::{Context, Poll};
@@ -157,7 +158,7 @@ async fn refusal_after(carrier: &mut HostCarrier, receiver: &mut Receiver) -> (u
         loop {
             match poll_fn(|cx| carrier.poll_receive(cx)).await {
                 Ok(frame) => {
-                    if let Err(fault) = receiver.take(frame) {
+                    if let Err(fault) = receiver.take_one(frame) {
                         return (taken, said(&fault));
                     }
                     taken += 1;
@@ -176,7 +177,7 @@ async fn gone_on(module: &mut Module, lie: FeedLie) -> (HostCarrier, Receiver) {
     let first_items = async {
         loop {
             let frame = poll_fn(|cx| carrier.poll_receive(cx)).await.expect("the link is there");
-            if let Some(News::Events(batch)) = receiver.take(frame).expect("an honest frame") {
+            if let Some(News::Events(batch)) = receiver.take_one(frame).expect("an honest frame") {
                 return batch.items.len();
             }
         }
@@ -341,7 +342,7 @@ async fn counts_of_other_attaches_are_dropped() {
     within(async {
         while !receiver.is_finished() {
             let frame = poll_fn(|cx| carrier.poll_receive(cx)).await.expect("the link is there");
-            receiver.take(frame).expect("an honest frame");
+            receiver.take_one(frame).expect("an honest frame");
         }
         poll_fn(|cx| {
             if let Poll::Ready(Err(broken)) = carrier.poll_ready(cx) {

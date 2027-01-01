@@ -792,7 +792,8 @@ mod tests {
         let mut arrived = EventItems { relations: vec![vec![]; 3], ..EventItems::default() };
         let mut cx = Context::from_waker(Waker::noop());
         while let Poll::Ready(Ok(Some(frame))) = sender.poll_frame(&mut cx, Duration::ZERO) {
-            if let Some(News::Events(batch)) = receiver.take(frame).expect("a frame that a receiver takes") {
+            for news in receiver.take(frame).expect("a frame that a receiver takes") {
+                let News::Events(batch) = news else { continue };
                 arrived.starts.extend(batch.items.starts);
                 arrived.ends.extend(batch.items.ends);
                 arrived.flags.extend(batch.items.flags);

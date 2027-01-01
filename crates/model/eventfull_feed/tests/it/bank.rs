@@ -1,5 +1,6 @@
 //! A bank of digital signals arrives with its levels, and goes on by its time (FEED-11).
 
+use crate::TakeOne as _;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
@@ -23,7 +24,7 @@ use ww_tape::{DescribeOwned, ItemNum, TrackDefOwned, TrackKindOwned, TrackNum};
 use crate::made::{made, record, track};
 
 const RUN: RunId = RunId { record: [5; 16], nonce: 2 };
-const BANK: u32 = 1;
+pub(crate) const BANK: u32 = 1;
 /// The wires of each signal of the bank, and the levels they take
 const SIGNALS: [(u32, SignalLevels); 4] = [
     (1, SignalLevels::Two),
@@ -57,6 +58,11 @@ fn definition(signals: &[(u32, SignalLevels)]) -> DescribeOwned {
         }),
         ..def
     })
+}
+
+/// The definition of the bank that the tests use.
+pub(crate) fn definition_of_bank() -> DescribeOwned {
+    definition(&SIGNALS)
 }
 
 fn definitions() -> [DescribeOwned; 2] {
@@ -360,12 +366,12 @@ fn redefine(r: &mut Receiver) {
     for bytes in definitions().iter().map(record) {
         let len = Fixed::new(u32::try_from(bytes.len()).expect("small"));
         let define = eventfull_feed_api::DefinePartOwned { at: Fixed::new(0), len, bytes };
-        r.take(FrameOwned::Define(define)).expect("a definition that is right");
+        r.take_one(FrameOwned::Define(define)).expect("a definition that is right");
     }
 }
 
 /// A batch in which signal 0 is at the level `first`, then toggles at each of `ticks`.
-fn toggles(from: i64, to: i64, first: u64, ticks: &[i64]) -> LevelsBatch {
+pub(crate) fn toggles(from: i64, to: i64, first: u64, ticks: &[i64]) -> LevelsBatch {
     let mut start = unknown();
     start.set(0, Some(Levels::of_bits(&[first])));
     let mut run = LevelsRun::new(0, 1);
@@ -402,7 +408,7 @@ fn frame(batch: LevelsBatch, first_item: u64) -> BlockPartOwned {
 }
 
 fn take(r: &mut Receiver, batch: LevelsBatch, first_item: u64) -> Result<Option<News>, Fault> {
-    r.take(FrameOwned::Block(frame(batch, first_item)))
+    r.take_one(FrameOwned::Block(frame(batch, first_item)))
 }
 
 fn mark(until: i64) -> FrameOwned {
@@ -430,16 +436,16 @@ fn blocks_that_leave_a_hole_or_go_back_are_refused() {
     assert!(matches!(refused(1, 19), Wrong::Order), "what came before");
     assert!(matches!(refused(2, 20), Wrong::OutOfPlace { .. }), "another number");
     let mut r = defined();
-    r.take(mark(30)).expect("a mark");
+    r.take_one(mark(30)).expect("a mark");
     assert!(
         matches!(take(&mut r, toggles(25, 40, 1, &[]), 1).expect_err("refused").why, Wrong::Order),
         "before the mark"
     );
     let mut r = defined();
-    r.take(FrameOwned::Gap(bank_gap(1, GapCause::SourceLost))).expect("a gap");
+    r.take_one(FrameOwned::Gap(bank_gap(1, GapCause::SourceLost))).expect("a gap");
     take(&mut r, toggles(99, 120, 1, &[]), 1).expect("later, behind a gap");
     let counts = Gap { items: 1, ..bank_gap(1, GapCause::SourceLost) };
-    assert!(matches!(defined().take(FrameOwned::Gap(counts)).expect_err("refused").why, Wrong::Mismatch(_)));
+    assert!(matches!(defined().take_one(FrameOwned::Gap(counts)).expect_err("refused").why, Wrong::Mismatch(_)));
 }
 
 #[test]
@@ -449,7 +455,7 @@ fn hostile_blocks_are_refused() {
     for at in 0..good.bytes.len() {
         let mut bad = good.clone();
         bad.bytes[at] ^= 0x10;
-        receiver(Limits::DEFAULT).take(FrameOwned::Block(bad)).expect_err("a broken block");
+        receiver(Limits::DEFAULT).take_one(FrameOwned::Block(bad)).expect_err("a broken block");
     }
     // a bank of other signals under the same track
     let other = definition(&[(1, SignalLevels::Two), (9, SignalLevels::Two)]);
@@ -465,13 +471,13 @@ fn hostile_blocks_are_refused() {
     };
     let len = Fixed::new(u32::try_from(block.bytes.len()).expect("small"));
     let lie = BlockPartOwned { len, bytes: block.bytes.to_vec(), ..good.clone() };
-    receiver(Limits::DEFAULT).take(FrameOwned::Block(lie)).expect_err("another bank");
+    receiver(Limits::DEFAULT).take_one(FrameOwned::Block(lie)).expect_err("another bank");
     // a small block that unpacks to more than the other side takes
     let ticks: Vec<i64> = (0..30_000).collect();
     let large = frame(toggles(0, 30_000, 0, &ticks), 0);
     assert!(large.bytes.len() < 10_000, "it is {} bytes", large.bytes.len());
     let limits = Limits { unpacked: Fixed::new(1 << 16), ..Limits::DEFAULT };
-    let why = receiver(limits).take(FrameOwned::Block(large)).expect_err("too large").why;
+    let why = receiver(limits).take_one(FrameOwned::Block(large)).expect_err("too large").why;
     assert!(matches!(why, Wrong::Frame(Bad::TooLarge { at_most: 65_536, .. })), "{why:?}");
 }
 
@@ -483,7 +489,7 @@ fn what_happens_where_a_block_ends_waits_for_the_next_one() {
     let next = take(&mut r, toggles(10, 20, 0, &[10, 15]), 2).expect("the next");
     assert_eq!(changes(next), (10, 20, vec![10, 10, 15]), "both blocks' changes at tick 10");
     take(&mut r, toggles(20, 30, 0, &[30]), 4).expect("a block");
-    assert_eq!(changes(r.take(mark(40)).expect("a mark")), (30, 40, vec![30]), "nothing more of tick 30 came");
+    assert_eq!(changes(r.take_one(mark(40)).expect("a mark")), (30, 40, vec![30]), "nothing more of tick 30 came");
     // held back when the link breaks: it comes again
     take(&mut r, toggles(40, 50, 1, &[50]), 5).expect("a block");
     assert_eq!(
@@ -508,21 +514,21 @@ fn what_happens_where_a_block_ends_comes_before_a_gap_or_an_end() {
         r
     };
     let mut r = at_the_end();
-    let held = r.take(FrameOwned::Gap(bank_gap(2, GapCause::SourceLost))).expect("a gap");
-    assert_eq!(changes(held), (10, 11, vec![10]), "the last tick");
-    assert!(matches!(r.waiting(), Some(News::Gap(_))), "then the gap");
-    assert!(r.waiting().is_none(), "once");
+    let mut said = r.take(FrameOwned::Gap(bank_gap(2, GapCause::SourceLost))).expect("a gap");
+    assert_eq!(said.len(), 2, "both at once: a caller cannot take one of them for all");
+    assert_eq!(changes(said.next()), (10, 11, vec![10]), "the last tick");
+    assert!(matches!(said.next(), Some(News::Gap(_))), "then the gap");
+    assert!(said.is_empty(), "once");
     // the source goes on right there: that tick is not given a second time
     let next = take(&mut r, toggles(10, 20, 1, &[12]), 2).expect("a block behind the gap");
     assert_eq!(changes(next), (11, 20, vec![12]));
     // the same change again after a new link
     let mut r = at_the_end();
-    r.take(FrameOwned::Gap(bank_gap(2, GapCause::SourceLost))).expect("a gap");
-    r.waiting();
+    assert_eq!(r.take(FrameOwned::Gap(bank_gap(2, GapCause::SourceLost))).expect("a gap").count(), 2);
     r.begin_output(RUN, &[]);
     redefine(&mut r);
     assert!(take(&mut r, toggles(10, 10, 0, &[10]), 2).expect("it comes again").is_none(), "it was given");
-    let told = r.take(mark(30)).expect("a mark");
+    let told = r.take_one(mark(30)).expect("a mark");
     let Some(News::Levels(batch)) = &told else {
         panic!("the levels behind the gap: {told:?}")
     };
@@ -535,18 +541,19 @@ fn what_happens_where_a_block_ends_comes_before_a_gap_or_an_end() {
         items: ItemNum::new(2),
         how: HowOwned::Finished,
     };
-    assert_eq!(changes(r.take(FrameOwned::End(end)).expect("an end")), (10, 11, vec![10]), "the last tick");
-    assert!(matches!(r.waiting(), Some(News::End(_))), "then the end");
+    let mut said = r.take(FrameOwned::End(end)).expect("an end");
+    assert_eq!(changes(said.next()), (10, 11, vec![10]), "the last tick");
+    assert!(matches!(said.next(), Some(News::End(_))), "then the end");
 }
 
 #[test]
 fn a_gap_is_news_once_and_a_mark_does_not_end_it() {
     let mut r = receiver(Limits::DEFAULT);
     take(&mut r, toggles(0, 10, 0, &[]), 0).expect("a block");
-    let gap = |r: &mut Receiver| r.take(FrameOwned::Gap(bank_gap(0, GapCause::MemoryLimit))).expect("a gap");
+    let gap = |r: &mut Receiver| r.take_one(FrameOwned::Gap(bank_gap(0, GapCause::MemoryLimit))).expect("a gap");
     assert!(matches!(gap(&mut r), Some(News::Gap(_))));
     assert!(gap(&mut r).is_none(), "said already");
-    assert!(matches!(r.take(mark(50)).expect("a mark"), Some(News::Mark(_))));
+    assert!(matches!(r.take_one(mark(50)).expect("a mark"), Some(News::Mark(_))));
     assert!(gap(&mut r).is_none(), "it still is");
     take(&mut r, toggles(70, 80, 0, &[]), 0).expect("its levels are stated again, later");
     assert!(matches!(gap(&mut r), Some(News::Gap(_))), "another one");
@@ -627,7 +634,7 @@ fn a_restart_between_a_mark_and_a_block_loses_nothing() {
     r.begin_inputs(&[input]);
     redefine(&mut r);
     take(&mut r, toggles(0, 10, 0, &[3]), 0).expect("a block");
-    r.take(mark(25)).expect("a mark");
+    r.take_one(mark(25)).expect("a mark");
     let position = Position {
         track: track(BANK),
         run: RUN,
@@ -637,7 +644,7 @@ fn a_restart_between_a_mark_and_a_block_loses_nothing() {
     assert_eq!(r.begin_inputs(&[input]), [position]);
     redefine(&mut r);
     assert_eq!(changes(take(&mut r, toggles(25, 30, 1, &[26]), 1).expect("a block")), (25, 30, vec![26]));
-    r.take(FrameOwned::End(EndOwned {
+    r.take_one(FrameOwned::End(EndOwned {
         track: track(BANK),
         items: ItemNum::new(2),
         how: HowOwned::Finished,
@@ -723,4 +730,35 @@ fn a_batch_that_does_not_fit_is_refused() {
     let counts = Gap { items: 2, ..bank_gap(1, GapCause::Damaged) };
     assert!(matches!(p.writer.gap(counts), Err(WriteError::Track { why: Misuse::Gap, .. })));
     let _: TrackNum = track(BANK);
+}
+
+#[test]
+fn a_tick_sent_again_behind_a_gap_leaves_no_hole_in_the_numbers() {
+    let mut r = receiver(Limits::DEFAULT);
+    take(&mut r, toggles(0, 10, 0, &[4, 10]), 0).expect("a block");
+    let gap = FrameOwned::Gap(bank_gap(2, GapCause::SourceLost));
+    assert_eq!(r.take(gap.clone()).expect("a gap").count(), 2, "the change at tick 10, then the gap");
+    let next = r.begin_output(RUN, &[]);
+    assert_eq!((next[0].item, next[0].known_to), (ItemNum::new(2), Some(Tick(10))), "where it goes on");
+    redefine(&mut r);
+    // the source sends the change at tick 10 again, as its third, and one more
+    let batch = take(&mut r, toggles(10, 20, 0, &[10, 12]), 2).expect("a block behind the gap");
+    let Some(News::Levels(batch)) = batch else {
+        panic!("levels: {batch:?}")
+    };
+    assert_eq!(
+        (batch.first_item, batch.len()),
+        (ItemNum::new(2), 1),
+        "the change at tick 12 follows the two before"
+    );
+    let end = EndOwned {
+        track: track(BANK),
+        items: ItemNum::new(4),
+        how: HowOwned::Finished,
+    };
+    let end = r.take(FrameOwned::End(end)).expect("an end").next();
+    assert!(
+        matches!(&end, Some(News::End(end)) if end.items == ItemNum::new(3)),
+        "three changes were given: {end:?}"
+    );
 }

@@ -58,7 +58,6 @@ impl Reads {
             match self.sender.poll_frame(&mut cx, now) {
                 Poll::Ready(Ok(Some(frame))) => {
                     news.extend(self.receiver.take(frame).expect("a frame a receiver takes"));
-                    news.extend(self.receiver.waiting());
                 }
                 Poll::Ready(Ok(None)) | Poll::Pending => break,
                 Poll::Ready(Err(e)) => panic!("the source failed: {e:?}"),

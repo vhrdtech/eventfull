@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use eventfull_module_trial::untrusted_store::{
-    Cause, End, Ends, Kind, Many, Owner, Payload, Recording, Said, Segments, Step, TickAt, Whose, decode, encode, run,
+    Cause, End, Ends, Kind, Loses, Many, Owner, Payload, Recording, Said, Segments, Step, TickAt, Whose, decode, encode, run,
 };
 use eventfull_store::StoreOptions;
 use eventfull_store::check::{Verdict, check};
@@ -288,9 +288,50 @@ fn honest() -> Vec<Seed> {
     ]
 }
 
+fn levels(at: TickAt, count: u8, lose: Loses) -> Step {
+    Step::Levels { track: 1, at, count, lose }
+}
+
+/// Banks of digital signals, honest, at the ends of the time there is and where a feed goes on.
+fn banks() -> Vec<Seed> {
+    let begin = [own_clock(1), track(1, Kind::Bank)];
+    let gone = Step::Gap { track: 1, items: Many::One, cause: Cause::FellBehind };
+    let mark = |until| Step::Mark { track: 1, until };
+    let all = [
+        levels(TickAt::Tens(1), 3, Loses::No),
+        Step::Read,
+        mark(TickAt::Tens(5)),
+        levels(TickAt::Tens(7), 2, Loses::Yes),
+        Step::Break,
+        gone,
+        Step::Read,
+        levels(TickAt::Tens(20), 4, Loses::No),
+        Step::Break,
+        levels(TickAt::Tens(21), 1, Loses::No),
+        end(1),
+    ];
+    let ends_of_time = [
+        levels(TickAt::Min, 2, Loses::No),
+        Step::Read,
+        levels(TickAt::BeforeMax, 4, Loses::Yes),
+        mark(TickAt::Max),
+        end(1),
+    ];
+    let gap_at_the_end = [levels(TickAt::Tens(1), 1, Loses::No), gone, Step::Break, mark(TickAt::Far), end(1)];
+    let many = [levels(TickAt::Min, 4, Loses::No), Step::Repeat { last: 1, times: 64 }, Step::Reopen];
+    let many_again = [begin.as_slice(), &[levels(TickAt::Tens(1), 1, Loses::No)]].concat();
+    vec![
+        seed("bank", Sink::Takes, [begin.as_slice(), &all].concat()),
+        seed("bank-ends-of-time", Sink::Takes, [begin.as_slice(), &ends_of_time].concat()),
+        seed("bank-gap-at-the-end", Sink::Takes, [begin.as_slice(), &gap_at_the_end].concat()),
+        seed("bank-many-blocks", Sink::Takes, [begin.as_slice(), &many, &many_again].concat()),
+    ]
+}
+
 fn seeds() -> Vec<Seed> {
     findings_of_tracks()
         .into_iter()
+        .chain(banks())
         .chain(findings_of_values())
         .chain([finding_of_a_copy()])
         .chain(honest())

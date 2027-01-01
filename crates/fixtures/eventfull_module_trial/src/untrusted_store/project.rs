@@ -9,6 +9,7 @@ use eventfull_store::describe::track_def_id;
 use eventfull_store::{CloseAs, EventsOptions, MemoryBound, RunOptions, Store, StoreOptions, StoreWriter};
 use eventfull_time::{At, Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Mapped, Rate, Rounding, Tick};
 use shrink_wrap::prelude::UNib32;
+use ww_tape::bank::{LevelsDefOwned, SignalDefOwned, SignalLevels};
 use ww_tape::samples::Scalar;
 use ww_tape::{
     ClockNum, ElementDesc, Ends, EventsDef, GridDefOwned, ItemNum, ItemsOwned, Magnitude, Ratio64, Segment, TrackDefOwned, TrackKindOwned,
@@ -49,8 +50,25 @@ pub(super) fn device(key: ClockKey) -> Clock {
     clock(key, &format!("device {}", key.0), 9)
 }
 
+/// A signal of a byte, and one that no step says anything of.
+fn bank() -> LevelsDefOwned {
+    let signal = |width| SignalDefOwned {
+        width: UNib32(width),
+        levels: SignalLevels::Two,
+        type_name: String::new(),
+        value_names: UNib32(0),
+    };
+    LevelsDefOwned {
+        signals: [8, 1].map(signal).to_vec(),
+        scopes: vec![],
+        names: vec![],
+        value_names: vec![],
+        early: 0,
+    }
+}
+
 pub(super) fn track_def(number: u8, name: &str, clock: u8, kind: Kind) -> TrackDefOwned {
-    let (scalar, kind) = match kind {
+    let (scalar, track_kind) = match kind {
         Kind::Events => (Scalar::U8, TrackKindOwned::Events(EventsDef { ends: Ends::Spans, flags: true })),
         Kind::Series => {
             let grid = GridDefOwned {
@@ -63,16 +81,21 @@ pub(super) fn track_def(number: u8, name: &str, clock: u8, kind: Kind) -> TrackD
             };
             (Scalar::I16, TrackKindOwned::Series(grid))
         }
+        Kind::Bank => (Scalar::U8, TrackKindOwned::Levels(bank())),
+    };
+    let items = match kind {
+        Kind::Bank => ItemsOwned::RawBytes,
+        _ => ItemsOwned::Numbers { element: ElementDesc::of_scalar(scalar, 1), unit: None },
     };
     TrackDefOwned {
         number: TrackNum::new(u32::from(number)),
         key: track_key(0xfeed, &[Segment::Name(name)]),
         clock: ClockNum::new(u32::from(clock)),
         dimensions: vec![],
-        items: ItemsOwned::Numbers { element: ElementDesc::of_scalar(scalar, 1), unit: None },
+        items,
         label: name.into(),
         repeat: TrackRepeat::Stream,
-        kind,
+        kind: track_kind,
         owner: [0; 32],
         relations: vec![],
         defined_twice: false,

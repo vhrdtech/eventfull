@@ -1,8 +1,9 @@
 //! Every lie of a feed is refused by name, and takes no memory before it is (FEED-9).
 
+use crate::TakeOne as _;
 use std::path::Path;
 
-use eventfull_feed::{Fault, News, Place, Receiver, Wrong};
+use eventfull_feed::{Fault, News, Place, Receiver, Taken, Wrong};
 use eventfull_feed_api::{
     Bad, BlockPartOwned, DefinePartOwned, EndOwned, FrameOwned, Gap, GapCause, HowOwned, Input, Late, Limits, Mark, Part, RunId,
 };
@@ -59,7 +60,7 @@ fn tell(receiver: &mut Receiver, definition: &DescribeOwned) -> Result<Option<Ne
 fn take_all(receiver: &mut Receiver, frames: Vec<FrameOwned>) -> Result<Option<News>, Fault> {
     let mut news = None;
     for frame in frames {
-        news = receiver.take(frame)?;
+        news = receiver.take_one(frame)?;
     }
     Ok(news)
 }
@@ -68,11 +69,11 @@ fn take_all(receiver: &mut Receiver, frames: Vec<FrameOwned>) -> Result<Option<N
 fn refused_last(receiver: &mut Receiver, name: &str, mut frames: Vec<FrameOwned>) -> String {
     let last = frames.pop().expect("a frame");
     for (place, frame) in frames.into_iter().enumerate() {
-        if let Err(fault) = receiver.take(frame) {
+        if let Err(fault) = receiver.take_one(frame) {
             panic!("{name}: frame {place} is refused, before the lie: {}", said(&fault));
         }
     }
-    match receiver.take(last) {
+    match receiver.take_one(last) {
         Ok(news) => panic!("{name}: the lie is taken: {news:?}"),
         Err(fault) => said(&fault),
     }
@@ -80,7 +81,7 @@ fn refused_last(receiver: &mut Receiver, name: &str, mut frames: Vec<FrameOwned>
 
 /// Why `receiver` refuses `frame`.
 fn refused(receiver: &mut Receiver, frame: FrameOwned) -> Fault {
-    receiver.take(frame).expect_err("a lie")
+    receiver.take_one(frame).expect_err("a lie")
 }
 
 fn part(track: u32, at: u32, len: u32, bytes: usize) -> FrameOwned {
@@ -189,7 +190,7 @@ fn parts_that_never_end_on_every_track_hold_no_more_than_allowed() {
         let (outcome, bytes) = spent(|| {
             let mut held = 0;
             for part in parts {
-                match receiver.take(part) {
+                match receiver.take_one(part) {
                     Ok(news) => assert_eq!(news, None, "a part gives nothing"),
                     Err(fault) => return (held, Some(fault)),
                 }
@@ -214,7 +215,7 @@ fn a_length_that_is_only_announced_takes_no_memory() {
     let mut receiver = defined(&[EVENTS], Limits::DEFAULT);
     let first = part(EVENTS, 0, Limits::DEFAULT.block.get(), 1);
     let (taken, bytes) = spent(|| receiver.take(first));
-    assert!(matches!(taken, Ok(None)), "{taken:?}");
+    assert!(taken.as_ref().is_ok_and(Taken::is_empty), "{taken:?}");
     assert!(bytes < 4 << 10, "{bytes} bytes for a part of one");
 }
 
@@ -223,7 +224,7 @@ fn parts_out_of_place_are_refused() {
     // the first part has 10 of 100 bytes
     for (at, name) in [(0, "again"), (5, "over it"), (11, "after a hole"), (90, "the last one")] {
         let mut receiver = defined(&[EVENTS], SMALL);
-        assert!(matches!(receiver.take(part(EVENTS, 0, 100, 10)), Ok(None)), "the first part");
+        assert!(matches!(receiver.take_one(part(EVENTS, 0, 100, 10)), Ok(None)), "the first part");
         let fault = refused(&mut receiver, part(EVENTS, at, 100, 10));
         let got = u64::from(at);
         assert!(
@@ -232,7 +233,7 @@ fn parts_out_of_place_are_refused() {
         );
     }
     let mut receiver = defined(&[EVENTS], SMALL);
-    assert!(matches!(receiver.take(part(EVENTS, 0, 100, 10)), Ok(None)), "the first part");
+    assert!(matches!(receiver.take_one(part(EVENTS, 0, 100, 10)), Ok(None)), "the first part");
     let fault = refused(&mut receiver, part(EVENTS, 10, 101, 10));
     assert!(matches!(fault.why, Wrong::Mismatch("the length its first part said")), "{fault:?}");
 }
@@ -307,7 +308,7 @@ fn item_numbers_end_at_the_last_one() {
     let at_the_last = || {
         let mut receiver = defined(&[EVENTS], SMALL);
         assert!(
-            matches!(receiver.take(gap(EVENTS, 0, u64::MAX)), Ok(Some(News::Gap(_)))),
+            matches!(receiver.take_one(gap(EVENTS, 0, u64::MAX)), Ok(Some(News::Gap(_)))),
             "a gap to the last number"
         );
         receiver
@@ -320,7 +321,7 @@ fn item_numbers_end_at_the_last_one() {
         "{fault:?}"
     );
     assert!(
-        matches!(at_the_last().take(end(EVENTS, u64::MAX)), Ok(Some(News::End(_)))),
+        matches!(at_the_last().take_one(end(EVENTS, u64::MAX)), Ok(Some(News::End(_)))),
         "the end at the last number"
     );
 }
@@ -450,10 +451,10 @@ fn ends_and_flags_that_the_track_does_not_have_are_refused() {
 fn a_mark_that_goes_back_is_refused() {
     let mut receiver = defined(&[EVENTS], SMALL);
     for until in [i64::MIN, 0, i64::MAX] {
-        let news = receiver.take(mark(EVENTS, until)).expect("a mark that goes on");
+        let news = receiver.take_one(mark(EVENTS, until)).expect("a mark that goes on");
         assert!(matches!(news, Some(News::Mark(_))), "{until}: {news:?}");
     }
-    assert!(matches!(receiver.take(mark(EVENTS, i64::MAX)), Ok(None)), "the same mark says nothing");
+    assert!(matches!(receiver.take_one(mark(EVENTS, i64::MAX)), Ok(None)), "the same mark says nothing");
     let fault = refused(&mut receiver, mark(EVENTS, i64::MAX - 1));
     assert!(matches!(fault.why, Wrong::Order), "{fault:?}");
 }
@@ -461,7 +462,7 @@ fn a_mark_that_goes_back_is_refused() {
 #[test]
 fn a_late_count_that_goes_back_is_refused() {
     let mut receiver = defined(&[EVENTS], SMALL);
-    let news = receiver.take(late(EVENTS, u64::MAX)).expect("a count");
+    let news = receiver.take_one(late(EVENTS, u64::MAX)).expect("a count");
     assert!(matches!(news, Some(News::Late(_))), "{news:?}");
     let fault = refused(&mut receiver, late(EVENTS, u64::MAX - 1));
     assert!(matches!(fault.why, Wrong::OutOfPlace { what: Place::Late, expected: u64::MAX, .. }), "{fault:?}");
@@ -652,6 +653,14 @@ const SEED_LIES: &[(&str, &str)] = &[
     ("attach-before-item", "track 1 item 32: item 0 came, item 32 was next"),
     ("attach-before-part", "track 1 item 0: the track is not attached or not defined"),
     ("attach-before-part-defined", "track 1 item 0: byte # came, byte 0 was next"),
+    ("bank-after-its-end", "track 4 item 64: it comes after the end"),
+    ("bank-block-before-a-mark", "track 4 item 33: times go back"),
+    ("bank-end-too-few", "track 4 item 64: item 63 came, item 64 was next"),
+    ("bank-gap-counts", "track 4 item 33: it contradicts a gap of a bank, which counts no items"),
+    ("bank-gap-elsewhere", "track 4 item 33: item 0 came, item 33 was next"),
+    ("bank-hole", "track 4 item 0: item 33 came, item 0 was next"),
+    ("bank-mark-back", "track 4 item 33: times go back"),
+    ("bank-mark-last", "track 4 item 33: times go back"),
     ("block-before-definition", "track 1 item 0: the track is not attached or not defined"),
     ("block-too-long", "track 1 item 0: a bad frame: block: 4294967295, at most 65536"),
     ("definition-too-long", "a bad frame: definition: 4294967295, at most 4096"),
@@ -714,6 +723,10 @@ fn the_corpus_of_frames_replays() {
             "honest-resume" => assert_eq!(came, whole(25, 1, 2 * ITEMS), "{name}"),
             "honest-resume-in-a-block" => assert_eq!(came, whole(28, 1, 2 * ITEMS), "{name}"),
             "honest-another-run" => assert_eq!(came, whole(29, 1, 3 * ITEMS), "{name}"),
+            "honest-bank" | "honest-bank-output" => assert_eq!(came, whole(27, 0, 3 * ITEMS), "{name}"),
+            "honest-bank-resume" | "honest-bank-resume-after-a-mark" => assert_eq!(came, whole(39, 1, 3 * ITEMS), "{name}"),
+            // behind a gap the source sends the change at the tick of the gap again, and it is given once
+            "honest-bank-resume-behind-a-gap" | "honest-bank-resume-in-a-block" => assert_eq!(came, whole(40, 1, 3 * ITEMS), "{name}"),
             _ => {}
         }
     }
@@ -721,6 +734,26 @@ fn the_corpus_of_frames_replays() {
 
 /// Each lie among the seeds of the blocks, and what the refusal [says], whole.
 const BLOCK_LIES: &[(&str, &str)] = &[
+    (
+        "bank-column-cut",
+        "track 4 item 0: its content is refused: level frame: a frame of another length than the bank's: a frame of another length than the bank's",
+    ),
+    (
+        "bank-count-huge",
+        "track 4 item 0: its content is refused: changes: 4294967295 read from the file is over 4194304: 4294967295 read from the file is over 4194304",
+    ),
+    (
+        "bank-count-one-less",
+        "track 4 item 0: its content is refused: level directory: stretches that don't add up to the chunk: stretches that don't add up to the chunk",
+    ),
+    (
+        "bank-levels-left-out",
+        "track 4 item 0: its content is refused: no level frame column where one is due",
+    ),
+    (
+        "bank-starts-later",
+        "track 4 item 0: its content is refused: level directory: stretches that don't add up to the chunk: stretches that don't add up to the chunk",
+    ),
     ("count-huge", "track 1 item 0: a bad frame: block: #, at most 262144"),
     (
         "count-iq-huge",

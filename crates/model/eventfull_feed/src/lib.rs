@@ -50,7 +50,7 @@ pub use memory::{LinkOptions, MemoryEnd, MemoryLink};
 pub use pump::{Pump, PumpError, PumpResult};
 pub use queue::{QueueEnd, queue};
 pub use read::{FeedReader, ReadError, ReadItems};
-pub use receiver::Receiver;
+pub use receiver::{Receiver, Taken};
 pub use runs::{RunTrack, Runs, RunsError};
 pub use sender::{SendError, Sender};
 pub use source::{Begin, Source, Supply, SupplyBlock};
