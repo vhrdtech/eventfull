@@ -65,6 +65,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_call_host`: `Ready`, `PersonsYes` and `Caller` check a call, ask the person and make it once (MOD-31).
 - `eventfull_call_testkit`: `check_calls`, `run_call` and `check_stops` test a module's calls (MOD-31).
 - `Program::long_call` in `eventfull_module_client`: a call with reports and a cancel (MOD-31).
+- An orientation's icons are shaded 3D models where `GpuLanes` draws; without a GPU the axes stay (TL-390).
+- `GpuLanes::set_model` shows an app's own model for a track's label; `model_stats` and `model_bytes` count the work (TL-390).
+- The card over an orientation shows its model large, following the pointer or the dragged playhead (TL-390).
+- `SurfaceProvider::models` and `ModelProvider`: a provider draws turned models; the default draws none, so providers need no change (TL-390).
+- `IconLane::only`, `MODEL_EYE` and `paint_pose` in `eventfull_view::icons`: one icon at a tick, for a card (TL-390).
 
 ### Changed
 

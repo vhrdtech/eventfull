@@ -74,13 +74,13 @@ use ww_tape::{Element, ItemsOwned, TrackDefOwned, TrackKindOwned};
 use crate::decode::ItemType;
 use crate::series::{LaneUnit, Wrap, radians_per};
 
-pub use axes::paint_axes;
+pub use axes::{MODEL_EYE, paint_axes};
 pub use defaults::{AngleIcon, DefaultIcon, FlagIcon, GaugeIcon, PointIcon, StateIcon};
 pub use lane::{
     FieldNumbers, ICON_GAP_PX, ICON_MAX_PX, ICON_MIN_PX, ICON_ROOM_MAX_PX, ICONS_MAX, Icon, IconInputs, IconLane, IconLaneInput,
     IconStates, step_ticks,
 };
-pub use orientation::{FieldReads, OrientationIcon, OrientationPart, orientation_parts};
+pub use orientation::{FieldReads, OrientationIcon, OrientationPart, orientation_parts, paint_pose};
 pub use paint::{IconPainter, IconPoint, IconRecorder, IconRect, IconShape, IconStroke, IconStyle, Rgba};
 
 /// How a lane draws its track, saved per lane ([LaneDef::form](crate::LaneDef::form)).

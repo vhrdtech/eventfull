@@ -33,6 +33,7 @@ impl Request {
             menus: Vec::new(),
             hover: None,
             pointed: None,
+            turned: [None; 2],
             pointed_beside: Vec::new(),
             decoders: DecodersRef::default(),
             answered: 0,

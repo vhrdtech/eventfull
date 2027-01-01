@@ -15,12 +15,16 @@
 //! A phosphor beam's light (TL-329) is a [BeamProvider]'s: [GpuLanes] adds its segments into a float texture and shows
 //! it through a tone curve, for the XY view's path.
 //!
+//! An orientation's model (TL-390) is a [ModelProvider]'s: [GpuLanes] draws every icon of a frame and the card's larger one
+//! with ve_view3d into textures it keeps, and an app hands in its own models by name ([GpuLanes::set_model]).
+//!
 //! Drawing needs eframe's wgpu renderer: [GpuLanes::new] and [GpuPictures::new] refuse without its render state, as
 //! under glow.
 
 mod beams;
 mod draw;
 mod events;
+mod models;
 mod packets;
 pub mod pictures;
 mod series;
@@ -30,6 +34,7 @@ use std::fmt;
 use egui::{Rect, Shape, Vec2};
 use egui_wgpu::RenderState;
 use eventfull_timeline::frame::{Frame, PixelGrid};
+use eventfull_timeline::models::ModelProvider;
 use eventfull_timeline::phosphor::{BeamFrame, BeamKept, BeamProvider, GlassFrame};
 use eventfull_timeline::surface::{Body, Surface, SurfaceProvider};
 use eventfull_timeline::theme::Theme;
@@ -37,7 +42,10 @@ use eventfull_view::xy::Beam;
 use ve_gpu::Batch;
 
 pub use beams::BeamStats;
+pub use models::{MODEL_BYTES_MAX, ModelRefused};
 pub use pictures::GpuPictures;
+/// A model for [GpuLanes::set_model]: `Model::new(Scene { meshes, lines })`, from triangles and edges in memory.
+pub use ve_view3d::{Mesh, Model, Scene, Stats as ModelStats};
 
 /// Why there are no lane bodies: the app runs without wgpu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +84,7 @@ pub struct GpuLanes {
     /// again.
     finished: (bool, Rect),
     beams: beams::Beams,
+    models: models::Models,
 }
 
 impl fmt::Debug for GpuLanes {
@@ -103,6 +112,7 @@ impl GpuLanes {
             bounds: Rect::NOTHING,
             finished: (false, Rect::NOTHING),
             beams: beams::Beams::new(render_state),
+            models: models::Models::new(ctx, render_state),
         })
     }
 
@@ -114,6 +124,30 @@ impl GpuLanes {
     /// The phosphor beams whose light is kept on the GPU: those shown in this pass or the one before.
     pub fn beams_kept(&self) -> usize {
         self.beams.len()
+    }
+
+    /// Shows `model` for the orientation called `name` from the next frame on (TL-390); None shows the built-in shape again,
+    /// as every name without a model does.
+    ///
+    /// `name` is the track's label, with the orientation's own name after a dot where it has one. The model's X is its nose, Y
+    /// its left side and Z its top; it is drawn around the middle of its bounds, whatever its size. A model is cheap to clone and
+    /// goes to a graphics device once: lanes made anew after a lost device take the same one again.
+    ///
+    /// # Errors
+    ///
+    /// The model has nothing to draw, or a mesh of it does not hold together. The name keeps what it showed.
+    pub fn set_model(&mut self, name: &str, model: Option<Model>) -> Result<(), ModelRefused> {
+        self.models.set(name, model)
+    }
+
+    /// What the models drew and uploaded since these lanes were made (TL-390).
+    pub fn model_stats(&self) -> ModelStats {
+        self.models.stats()
+    }
+
+    /// The bytes the models' kept pictures take on the GPU, [MODEL_BYTES_MAX] at most.
+    pub fn model_bytes(&self) -> u64 {
+        self.models.bytes()
     }
 
     fn batch(&mut self) -> &mut Batch {
@@ -144,7 +178,8 @@ fn draw(batch: &mut Batch, theme: &Theme, surface: &Surface<'_>, ppp: f32) {
         ),
         Body::Series(lane) => series::draw(batch, (&f, surface.clip), theme, (lane, surface.layer), ppp),
         Body::Packets(lane) => packets::draw(batch, &f, theme, (lane, surface.layer.colour.map(|h| h.colour), surface.filter), ppp),
-        // icons are drawn by their renderers through egui's painter (TL-162), a heat map as egui's texture (TL-223);
+        // icons are drawn by their renderers through egui's painter (TL-162), turned models among them as textures of
+        // [models::Models] (TL-390), a heat map as egui's texture (TL-223);
         // pictures are textures of their own, drawn by GpuPictures (TL-38)
         Body::Icons(_) | Body::Pictures(_) | Body::Heatmap(_) => {}
     }
@@ -224,6 +259,10 @@ impl SurfaceProvider for GpuLanes {
         let shape = (!batch.is_empty()).then(|| batch.paint_moved(bounds.translate(offset), offset));
         let pictures = if pictured { self.pictures.moved(offset) } else { None };
         both(shape, pictures)
+    }
+
+    fn models(&mut self) -> Option<&mut dyn ModelProvider> {
+        Some(&mut self.models)
     }
 }
 

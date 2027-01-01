@@ -4038,7 +4038,18 @@ checked against the code on 3 Dec 2026.
   - `IconPainter::model` draws the thing by its name. Without a model it draws three axes: an arrow with a tail for the nose, a ring for the left, a crossbar for the top.
   - A field's path names a place in an array, a tuple or a struct of unnamed fields (`q.0`), as filters and analyses take it too. Arrays of at most `ELEMENTS_LISTED_MAX` elements are listed (`eventfull_field/src/field/mod.rs`).
   - Where: `eventfull_orientation`; `eventfull_view/src/icons/orientation.rs`, `axes.rs`; `eventfull_timeline/src/lane/orientation.rs`, `widget/lane_menu/turns.rs`; gallery page A tumbling body; `eventfull_samples/src/attitude.rs`.
-  - Tested: `eventfull_orientation/tests/it/`; view `tests/it/orientation_icons.rs`; timeline `tests/ui/orientation.rs`. Open: a 3D model drawn on the GPU; only the first of several orientations of a track is drawn and changed.
+  - Tested: `eventfull_orientation/tests/it/`; view `tests/it/orientation_icons.rs`; timeline `tests/ui/orientation.rs`. Open: only the first of several orientations of a track is drawn and changed. The 3D model is TL-390.
+- ✅ **TL-390 orientation-models**
+  - An orientation's icon is a shaded 3D model, turned as the track says and looked at from where the axes are. A painter without a GPU still draws the three axes.
+  - The built-in model tells its sides by shape and by colour: a long nose, a fin on top, an orange left side, a violet right one.
+  - An app hands in its own with `GpuLanes::set_model(name, model)`, from triangles and edges in memory (`Model`, `Scene`, `Mesh`). The name is the track's label, with the orientation's own name after a dot where it has one. A name without a model shows the built-in one. A model with nothing to draw or a broken mesh is refused, and the name keeps what it showed.
+  - Over an orientation's icons the hover card shows the thing 160 points large as it stands at the pointer, in the same frame. A series lane drawn as data shows it below its values. A series turns the shorter way between samples where the lane's readout interpolates; an item's turn holds until the next.
+  - Numbers that say no turn draw as in the lane, with the reason in words below.
+  - While a hand drags the playhead, the same card stands beside it at the first orientation lane in sight; not while it plays. The pointer's card goes first.
+  - All new pictures of a frame go in one pass per page and model. A picture is kept by its model, turn and size, so a frame at rest draws and uploads nothing, and turns alone upload no triangles (`GpuLanes::model_stats`). The kept pictures take at most `MODEL_BYTES_MAX`, 64 MB; past it the rest of a frame shows the axes.
+  - After a lost graphics device the app makes new `GpuLanes` and hands in the same `Model` again.
+  - Where: `eventfull_gpu/src/models.rs`; `eventfull_timeline/src/models.rs` (`ModelProvider`), `widget/turns.rs`, `widget/list/turns.rs`, `card/lane.rs`; `eventfull_view/src/icons/lane.rs` (`IconLane::only`); gallery page A tumbling body.
+  - Tested: `eventfull_gpu/tests/it/models.rs`; timeline `tests/ui/orientation_card.rs`. Open: a track on a clock of its own shows no larger model.
 - ✅ **TL-203 event-icons**
   - An events track of no states draws as icons (TL-162) and as icons and data (TL-186): an icon at each item's start, a span's or an instant's, drawn by the renderer registered for its label or item type, else the state's swatch. A donation's coin sits at the donation.
   - Icons never overlap: an item starting within an icon's side and gap after the icon before it takes none of its own; that icon counts it (`Icon::folded`) and shows a faint second frame behind it. The lane reads one item per icon, at most `ICONS_MAX`, however many the window holds.

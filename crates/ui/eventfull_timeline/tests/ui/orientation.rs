@@ -8,19 +8,21 @@ use eventfull_core::{PathEditOwned, PutPathOwned, TrackId};
 use eventfull_orientation::{FormOwned, OrientationOwned, SourceOwned, TrackOrientationsOwned, Turn, path_of};
 use eventfull_samples::attitude::{AttitudeTracks, turn_at, write_attitude};
 use eventfull_samples::store::SampleStore;
+use eventfull_time::{Tick, TickSpan};
 use eventfull_timeline::surface::Body;
 use eventfull_view::icons::{IconLane, IconRecorder, IconRect, IconShape, IconStyle, LaneForm, Rgba};
 
 use crate::widget::{State, harness_of, menu_click, open_menu, over_seconds, settle, state_of};
 
 /// Two turns nearer than this, in radians, are one: the numbers are stored as f32.
-const NEAR: f64 = 1e-3;
+pub(crate) const NEAR: f64 = 1e-3;
 
 /// The tumble's lanes over its 10 s, and none of the samples' own.
-fn tumble(change: impl FnOnce(&mut State, &AttitudeTracks)) -> (Harness<'static, State>, AttitudeTracks) {
+pub(crate) fn tumble(change: impl FnOnce(&mut State, &AttitudeTracks)) -> (Harness<'static, State>, AttitudeTracks) {
     let sample = SampleStore::new(2).expect("sample store");
     let tracks = write_attitude(&sample.store).expect("the tumble");
     let mut state = over_seconds(state_of(sample), 10.0);
+    state.run = TickSpan::new(Tick(0), Tick(10_000_000_000));
     for t in state.sample.tracks {
         state.layout.lane_mut(t).hidden = true;
     }

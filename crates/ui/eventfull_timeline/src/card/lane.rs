@@ -10,16 +10,32 @@ use eventfull_view::lane_card::{LaneCard, LaneRow, LaneTime, LaneValue};
 
 use super::{COLUMN_GAP_PX, GLYPH_CORNER_PX, LINE_GAP_PX, Quick, SWATCH_PX, VALUE_GAP_PX, quick_room, small_font, width, with_unit};
 use crate::cut::fit;
+use crate::models::ModelProvider;
 use crate::series::channel_colour;
 use crate::theme::Theme;
+use crate::widget::turns::TurnCard;
 
 /// The mark after the name of the row under the pointer: its width and height, in points.
 const POINTED_PX: (f32, f32) = (4.0, 7.0);
 /// The columns of the values of the samples under a point.
 const SPREAD: [&str; 3] = ["least", "mean", "most"];
 
+/// The side of the turned model in the card, in points (TL-390).
+pub const TURN_PX: f32 = 160.0;
+
 /// Draws `card`, its ticks on `on`'s clock, as wide as [QUICK_WIDTH_PX_MAX](super::QUICK_WIDTH_PX_MAX) at most.
 pub fn lane(ui: &mut Ui, theme: &Theme, card: &LaneCard, on: CardClock<'_>) {
+    lane_turned(ui, theme, (card, None), on, None);
+}
+
+/// [lane] with a thing as `turn` says it stands at the card's time under the texts (TL-390), drawn by `models`.
+pub(crate) fn lane_turned(
+    ui: &mut Ui,
+    theme: &Theme,
+    (card, turn): (&LaneCard, Option<&TurnCard>),
+    on: CardClock<'_>,
+    models: Option<&mut dyn ModelProvider>,
+) {
     Quick::show(ui, theme, |c| {
         let key = card.key.as_ref().map(|k| (with_unit(&k.value, &k.unit), Tone::Plain));
         c.title(&card.title, key, |ui, theme| {
@@ -30,6 +46,14 @@ pub fn lane(ui: &mut Ui, theme: &Theme, card: &LaneCard, on: CardClock<'_>) {
         time(c, card, on);
         distances(c, card, on);
         rows(c, card);
+        if let Some(turn) = turn {
+            c.ui.add_space(LINE_GAP_PX);
+            let (rect, _) = c.ui.allocate_exact_size(vec2(TURN_PX, TURN_PX), Sense::hover());
+            crate::icons::paint_turned(c.ui.painter(), theme, rect, (&turn.model, turn.pose), models);
+            if let Some(why) = turn.why() {
+                c.ui.label(RichText::new(why).font(small_font(theme)).color(theme.colors.ink2));
+            }
+        }
     });
 }
 

@@ -205,7 +205,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -1759,7 +1759,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2970,6 +2970,7 @@ dependencies = [
  "eventfull_datagen",
  "eventfull_headless",
  "eventfull_image",
+ "eventfull_orientation",
  "eventfull_picture",
  "eventfull_sample_decoders",
  "eventfull_samples",
@@ -2983,6 +2984,7 @@ dependencies = [
  "tempfile",
  "ve_alloc_count",
  "ve_gpu",
+ "ve_view3d",
 ]
 
 [[package]]
@@ -4699,6 +4701,16 @@ dependencies = [
  "khronos_api",
  "log",
  "xml-rs",
+]
+
+[[package]]
+name = "glam"
+version = "0.34.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b93da4f759d49f7398a60c73c09a2a417115ca8056950037a3a7a8fa236ae73c"
+dependencies = [
+ "bytemuck",
+ "serde_core",
 ]
 
 [[package]]
@@ -6949,7 +6961,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7715,7 +7727,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8282,6 +8294,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ve_spacemouse"
+version = "0.82.0"
+source = "git+https://github.com/vhrdtech/vhrd_egui#6dd7509248fe410c44f224640658b94dff7daa98"
+dependencies = [
+ "egui",
+ "log",
+ "serde",
+ "toml",
+ "ve_basics",
+ "ve_theme",
+]
+
+[[package]]
 name = "ve_theme"
 version = "0.82.0"
 source = "git+https://github.com/vhrdtech/vhrd_egui#6dd7509248fe410c44f224640658b94dff7daa98"
@@ -8291,6 +8316,21 @@ dependencies = [
  "serde_json",
  "ve_basics",
  "ve_i18n",
+]
+
+[[package]]
+name = "ve_view3d"
+version = "0.82.0"
+source = "git+https://github.com/vhrdtech/vhrd_egui#6dd7509248fe410c44f224640658b94dff7daa98"
+dependencies = [
+ "bytemuck",
+ "egui",
+ "egui-wgpu",
+ "glam",
+ "serde",
+ "ve_gpu",
+ "ve_spacemouse",
+ "ve_theme",
 ]
 
 [[package]]
@@ -8848,7 +8888,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
