@@ -204,8 +204,12 @@ impl BankTake {
             known_to: None,
         };
         match self.ends {
-            BankEnd::Closed => writer.close(CloseAs::Closed).expect("the run closes"),
-            BankEnd::Aborted(why) => writer.close(CloseAs::Aborted { why }).expect("the run aborts"),
+            BankEnd::Closed => {
+                writer.close(CloseAs::Closed).expect("the run closes");
+            }
+            BankEnd::Aborted(why) => {
+                writer.close(CloseAs::Aborted { why }).expect("the run aborts");
+            }
             BankEnd::Cut => drop(writer),
         }
         track

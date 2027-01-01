@@ -1130,5 +1130,5 @@ fn a_host_is_told_that_the_items_under_the_pointer_are_on_their_way() {
     refined(&mut h);
     let came = told(&h).expect("still there");
     assert!(!came.is_reading, "{came:?}");
-    assert!(!came.items.is_empty());
+    assert_ne!(came.items, []);
 }
