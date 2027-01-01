@@ -26,6 +26,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Store::keep_by_hand` keeps stretches of several tracks as one; `Store::hold_kept` lets a stretch go, undoable (TL-395).
 - `eventfull_view::keep` has the texts of a keep rule's sign, settings and kept stretches for an app's own dialog (TL-395).
 - `Store::is_kept_full` tells that kept data of a track went, or was refused, at the limit of its rule (TL-395).
+- `Store::newest_start` tells the newest item of a track, also while an earlier one may still come (TL-395).
 - A lane shows kept stretches as bars; a click goes to the item, a right click lets one go (TL-395).
 - A lane under a keep rule shows where its window ends; its head has a sign with the rule (TL-395).
 - `keep.just_happened` (Shift+K) and `keep.selection` keep data by hand, also from the selection's menu (TL-395).

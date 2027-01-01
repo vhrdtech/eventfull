@@ -1280,12 +1280,12 @@ impl Timeline {
         let first = view.cursor();
         let linked = view.sync();
         let converted = self.take_converted(view);
+        let kept = self.keep_keys(ui, view);
         let blocked = self.transport.blocked(view, frame.run);
         let keyed = transport::keys(ui, view, self.takes_transport_keys(), (blocked.as_deref(), frame.run))?;
         self.unlock_lanes(layout);
         self.pinned_keys(ui, view);
-        let mut edit = self.keys(ui, view);
-        edit = self.keep_keys(ui, view).or(edit);
+        let mut edit = self.keys(ui, view).or(kept);
         let cleared = self.clear_keys(ui, view, layout);
         follow_layout(view, layout);
         let dt = glide(ui.ctx(), view)?;

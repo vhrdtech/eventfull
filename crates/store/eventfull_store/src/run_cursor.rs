@@ -969,6 +969,15 @@ impl RunCursor {
     }
 }
 
+/// Which item of a track is its newest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Upto {
+    /// The last that nothing still to come is put before.
+    Final,
+    /// The last there is.
+    Newest,
+}
+
 impl Store {
     /// The start of the newest final item of `track` of run `run`, written now or closed; None while it has none.
     ///
@@ -980,13 +989,27 @@ impl Store {
     ///
     /// The run is not in the store or does not read, or it does not define the track.
     pub fn newest_final(&self, run: RunId, track: TrackId) -> Result<Option<Tick>, StoreError> {
+        self.newest_of(run, track, Upto::Final)
+    }
+
+    /// The start of the newest item of `track` of run `run`, as [Self::newest_final], an item that one still to come may be
+    /// put before counted too: how far a display shows the track. None while it has none.
+    ///
+    /// # Errors
+    ///
+    /// Those of [Self::newest_final].
+    pub fn newest_start(&self, run: RunId, track: TrackId) -> Result<Option<Tick>, StoreError> {
+        self.newest_of(run, track, Upto::Newest)
+    }
+
+    fn newest_of(&self, run: RunId, track: TrackId, upto: Upto) -> Result<Option<Tick>, StoreError> {
         // the open items before the files, so a seal between leaves none out
         if let Some(live) = self.inner.live_of(run) {
             if let Some(events) = live.track(track) {
                 // nothing comes any more that could move an item once the writer went
-                let left = live.is_left();
+                let all = upto == Upto::Newest || live.is_left();
                 let now = events.snapshot();
-                let end = if left { now.len() } else { now.stable_items() };
+                let end = if all { now.len() } else { now.stable_items() };
                 let open = end.checked_sub(now.sealed_items()).and_then(|open| open.checked_sub(1));
                 let start = match open {
                     Some(at) => usize::try_from(at).ok().and_then(|at| now.open.starts.get(at).copied()),

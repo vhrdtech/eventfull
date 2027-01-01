@@ -97,3 +97,19 @@ fn kept_data_is_full_once_some_was_not_kept() {
     set(&store, run, rx_id(), Some(KeepRule { kept_max: Bytes::new(64 * MIB), ..rule }));
     assert!(!store.is_kept_full(at), "there is room again");
 }
+
+/// The newest item is told while one still to come may be put before it, which the newest final one leaves out.
+#[test]
+fn the_newest_item_counts_before_it_is_final() {
+    let store = memory();
+    let mut w = begin(&store);
+    let run = w.id();
+    let newest = |store: &Store| store.newest_start(run, rx_id()).expect("reads");
+    assert_eq!(newest(&store), None);
+    push(&mut w, 0, 10);
+    assert_eq!(newest(&store), Some(Tick(90)));
+    push(&mut w, 10, 2000);
+    assert_eq!(newest(&store), Some(Tick(19_990)), "after a seal");
+    let newest_final = store.newest_final(run, rx_id()).expect("reads");
+    assert!(newest_final < newest(&store), "{newest_final:?}");
+}
