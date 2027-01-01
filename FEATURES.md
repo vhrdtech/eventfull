@@ -4708,6 +4708,8 @@ checked against the code on 3 Dec 2026.
     spans, the tracks touched, and per track its items (ordinals, ticks, text), each channel's lowest, highest, first and
     last value, and the values at the area's edges. At most `UNDER_ITEMS_MAX` items a track, the rest counted.
   - It reads nothing from the store, so it answers for the frame drawn; a sweep (TL-197) and folds are mapped as drawn.
+  - `Timeline::items_under_pointer` names the items under the pointer, of a group those read nearest it, and says when a
+    read is still out (`widget/hovered.rs`; tested in `hover.rs` and `remote/mod.rs`).
   - Where: `eventfull_timeline/src/widget/under.rs`. Tested: `eventfull_timeline/tests/ui/under.rs`.
   - Open: heat maps, picture lanes and clips are named without their contents.
 

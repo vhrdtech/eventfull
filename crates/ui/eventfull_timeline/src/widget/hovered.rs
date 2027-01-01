@@ -3,7 +3,7 @@
 use core::ops::Range;
 use std::sync::Arc;
 
-use eventfull_core::RunId;
+use eventfull_core::{ItemRef, RunId};
 use eventfull_store::{ItemTimes, LaneTrack, LayerPlace, Store, Tracks};
 use eventfull_time::{Clock, Rounding, Tick, TickSpan};
 use eventfull_view::card::GroupCard;
@@ -13,8 +13,19 @@ use eventfull_view::series::Digits;
 use eventfull_view::{TimeAxis, Window};
 
 use super::list::{OwnAxis, OwnClock, Request};
-use crate::lane::reads::Readers;
+use crate::lane::reads::{LaneError, Readers};
 use crate::lane::routes::Routes;
+
+/// The items under the pointer, as [Timeline::items_under_pointer](super::Timeline::items_under_pointer) tells them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PointedItems {
+    /// The lane they are drawn in.
+    pub lane: LaneTrack,
+    /// Those read, in the lane's order.
+    pub items: Vec<ItemRef>,
+    /// A read is still out: of items not yet listed, of bytes on another PC, or of what a group holds.
+    pub is_reading: bool,
+}
 
 /// Items under the pointer: a mark of an event lane.
 #[derive(Debug, Clone, PartialEq)]
@@ -95,8 +106,11 @@ pub(crate) struct Hovered {
     pub items: Vec<ItemTimes>,
     /// The item nearest the pointer; the first where none is pointed at.
     pub near: u64,
-    /// The run of that item, of the first listed where it did not read, and its ordinal there: what names it for good.
-    pub item: Option<(RunId, u64)>,
+    /// The run of each listed item and its ordinal there, what names it for good, one per [Self::items]; None where it did
+    /// not read.
+    pub names: Vec<Option<(RunId, u64)>>,
+    /// A read of the ask lacked bytes of another PC or waits for a run being opened: a later frame says more.
+    pub away: bool,
     /// Where each shows when its decoder says that is not its start: a packet's presentation tick (TL-142).
     pub shown: Vec<Option<Tick>>,
     /// Their decoded lines.
@@ -110,6 +124,19 @@ pub(crate) struct Hovered {
 }
 
 impl Hovered {
+    /// The name of the item nearest the pointer, of the first listed where that one did not read.
+    pub fn item(&self) -> Option<(RunId, u64)> {
+        let near = self.items.iter().position(|i| i.ordinal == self.near).unwrap_or(0);
+        self.names.get(near).copied().flatten()
+    }
+
+    /// Whether a read about the mark that `now` names is still out: not made yet, short of bytes, or an answer about the
+    /// group on its way.
+    pub fn is_reading(&self, now: &HoverAsk) -> bool {
+        let waits = self.whole.as_ref().is_some_and(|w| w.track == now.track && w.group.waits);
+        self.read_for(Some(now)).is_none() || self.away || waits
+    }
+
     /// What was read when it is about the mark that `now` names: the pointer may have moved over it and its group
     /// may have grown since.
     pub fn read_for(&self, now: Option<&HoverAsk>) -> Option<&HoverAsk> {
@@ -205,6 +232,11 @@ pub(super) enum HoverAt<'a> {
     Named(Option<LayerPlace>),
 }
 
+/// What `read` gave; None where it failed, `away` set where it may succeed later.
+fn read_or_note<T>(read: Result<T, LaneError>, away: &mut bool) -> Option<T> {
+    read.inspect_err(|e| *away |= matches!(e, LaneError::Store(e) if e.is_away())).ok()
+}
+
 /// Reads the items `ask` names into `out`, those nearest the pointer of a group, with their decoded lines as `r`
 /// decodes them, values with `digits`, their times on the clock their lane is drawn on; nothing when they do not read
 /// or have no place there (`at`).
@@ -218,20 +250,23 @@ pub(super) fn hover(
     out.items.clear();
     out.shown.clear();
     out.tooltip.clear();
-    (out.group, out.item) = (None, None);
+    out.names.clear();
+    (out.group, out.away) = (None, false);
     out.ask = ask.cloned();
     let (Some(ask), Some(at)) = (ask, at) else { return };
     let Some(facts) = tracks.stored(ask.track) else { return };
-    let Ok(described) = readers.described(store, facts.run) else {
+    let Some(described) = read_or_note(readers.described(store, facts.run), &mut out.away) else {
         return;
     };
     let Some(clock) = described.clocks.values().find(|k| k.key() == facts.clock).cloned() else {
         return;
     };
-    let Ok(decoders) = readers.decoders(store, facts, (&r.decoders.0, digits)) else {
+    let Some(decoders) = read_or_note(readers.decoders(store, facts, (&r.decoders.0, digits)), &mut out.away) else {
         return;
     };
-    let Ok(layers) = readers.reads(store, facts) else { return };
+    let Some(layers) = read_or_note(readers.reads(store, facts), &mut out.away) else {
+        return;
+    };
     let reads = EventLayers::Many(layers);
     let group = ask.lone().is_none();
     let (place, tick) = match &at {
@@ -251,10 +286,14 @@ pub(super) fn hover(
         None => ask.ordinals.clone(),
     };
     // an item that does not read is left out of the list
-    out.items
-        .extend(listed_near(&out.lit, out.near).filter_map(|o| placed(place, reads.times(o).ok().flatten()?)));
-    let near = out.items.iter().find(|i| i.ordinal == out.near).or(out.items.first());
-    out.item = near.and_then(|i| reads.item(i.ordinal).ok().flatten());
+    for o in listed_near(&out.lit, out.near) {
+        let times = reads.times(o).inspect_err(|e| out.away |= e.is_away()).ok().flatten();
+        out.items.extend(times.and_then(|t| placed(place, t)));
+    }
+    for i in &out.items {
+        let name = reads.item(i.ordinal).inspect_err(|e| out.away |= e.is_away());
+        out.names.push(name.ok().flatten());
+    }
     let lane = LaneDecoder::new(&*decoders, reads);
     let on_axis = |t: Tick| place.map_or(Some(t), |p| p.start(t.0).map(Tick));
     if lane.moves() {

@@ -14,7 +14,7 @@ use eventfull_store::LaneTrack;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::{Motion, Sizes};
-use eventfull_timeline::widget::{AroundLayout, PairOver, Timeline, TimelineOptions};
+use eventfull_timeline::widget::{AroundLayout, PairOver, PointedItems, Timeline, TimelineOptions};
 use eventfull_view::card::{Answered, Judged, Mark, PairCard, Tone};
 use eventfull_view::card_place::{CARD_COLUMN_GAP_PX, CARD_GAP_PX};
 use eventfull_view::colour::LaneColour;
@@ -883,4 +883,54 @@ fn a_linked_item_s_card_lies_off_both_lanes() {
     h.state_mut().timeline.as_mut().expect("timeline").set_pair_card(None);
     size_at(&mut h, at);
     assert!(h.query_by_label("answered by").is_none(), "the item's own card again");
+}
+
+/// The items under the pointer as the host asks for them, a few frames after it moved to `at`.
+fn pointed_at(h: &mut Harness<'_, State>, at: Pos2) -> Option<PointedItems> {
+    h.hover_at(at);
+    for _ in 0..3 {
+        h.step();
+    }
+    h.state().timeline.as_ref().expect("timeline").items_under_pointer()
+}
+
+/// A host is told the item under the pointer by the name a click selects, and nothing over an empty spot.
+#[test]
+fn a_host_is_told_the_item_under_the_pointer() {
+    let (mut h, _, _) = neighbours();
+    let errors = h.state().sample.tracks[1];
+    assert_eq!(h.state().timeline.as_ref().expect("timeline").items_under_pointer(), None, "no pointer yet");
+    let ((a, b), ordinals) = marks(&h, errors)
+        .into_iter()
+        .find(|((a, _), o)| *a > 20.0 && o.end - o.start == 1)
+        .expect("an item alone");
+    let at = at_along(&h, errors, f64::midpoint(a, b));
+    let told = pointed_at(&mut h, at).expect("an item");
+    assert_eq!(told.lane, LaneTrack::of(errors));
+    assert!(!told.is_reading);
+    assert_eq!(told.items.iter().map(|i| (i.track, i.ordinal)).collect::<Vec<_>>(), [(errors, ordinals.start)]);
+    crate::selection::click(&mut h, egui::Modifiers::NONE, at);
+    assert_eq!(h.state().view.selection().items(), told.items, "the name a click gives it");
+
+    let empty = empty_spot(&h);
+    assert_eq!(pointed_at(&mut h, empty), None, "nothing under the pointer");
+}
+
+/// Of a group, a host is told the items that were read: those its card lists.
+#[test]
+fn a_host_is_told_the_items_read_of_a_group() {
+    let (mut h, live) = live_frames();
+    let ((a, b), group) = marks(&h, live.track).into_iter().max_by_key(|(_, o)| o.end - o.start).expect("a mark");
+    assert!(group.end - group.start > 1_000, "a large group: {group:?}");
+    let at = at_along(&h, live.track, f64::midpoint(a, b));
+    let told = pointed_at(&mut h, at).expect("a group");
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let (_, _, listed) = t.hovered().expect("hovered");
+    assert!((1..=16).contains(&listed.len()), "{} items", listed.len());
+    assert!(told.items.iter().all(|i| i.track == live.track));
+    assert_eq!(
+        told.items.iter().map(|i| i.ordinal).collect::<Vec<_>>(),
+        listed.iter().map(|i| i.ordinal).collect::<Vec<_>>()
+    );
+    assert!(!told.is_reading);
 }
