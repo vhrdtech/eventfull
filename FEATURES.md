@@ -2728,6 +2728,7 @@ checked against the code on 3 Dec 2026.
   - Tested: `draw::tests::a_hatch_anchor_moves_with_its_glyph`; event lane snapshots in `eventfull_gpu/tests/snapshots`.
 - ✅ **TL-75 snapshots-per-host**
   - Snapshot tests render on a CPU rasteriser only (llvmpipe, else lavapipe), so they pass alike on every PC.
+  - A harness waits for its device when it drops, so no test process exits while the rasteriser compiles a shader.
   - Where: `crates/fixtures/eventfull_headless/src/lib.rs` (`cpu_harness`, `gpu_harness`); `.config/nextest.toml`.
 - ✅ **TL-76 overlay-styles**
   - The debug overlay (TL-68) has styles facts, layout and memory (`OverlayStyle`): chunk, pyramid and held-bytes bands
