@@ -3,12 +3,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use egui::TexturesDelta;
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state};
-use egui_kittest::{Harness, HarnessBuilder, TestRenderer};
+use egui_kittest::{Harness, HarnessBuilder};
 use egui_wgpu::{RenderState, RendererOptions, wgpu};
 
-/// Longest wait for the device when a harness goes, as egui_kittest waits for a picture.
+/// Longest wait for the device when its last user goes, as egui_kittest waits for a picture.
 const IDLE_WAIT_MAX: Duration = Duration::from_secs(10);
 
 /// A harness that renders on a CPU rasteriser, so a snapshot is the same picture on every PC.
@@ -20,7 +19,7 @@ const IDLE_WAIT_MAX: Duration = Duration::from_secs(10);
 /// it; else another CPU adapter such as lavapipe, which draws every snapshot alike. Without one the harness fails and
 /// says so.
 ///
-/// The harness waits for its device when it drops, as [gpu_harness] does.
+/// Its device is waited for before it goes, as [gpu_harness] says.
 pub fn cpu_harness<State>() -> HarnessBuilder<State> {
     gpu_harness().0
 }
@@ -28,35 +27,29 @@ pub fn cpu_harness<State>() -> HarnessBuilder<State> {
 /// A harness on a CPU rasteriser as [cpu_harness], with the wgpu render state it draws through, for a renderer that
 /// sets itself up in it (`eventfull_gpu::GpuLanes`, which draws the lane bodies).
 ///
-/// When the harness or its builder drops, it waits until the device did all that was submitted: a rasteriser compiles
-/// shaders on threads of its own, and a process that exits meanwhile can crash. What is submitted through the render
-/// state after that is the caller's to wait for.
+/// When the last of the harness and the copies of the render state drops, it waits until the device did all that was
+/// submitted: a rasteriser compiles shaders on threads of its own, and a process that exits meanwhile can crash.
+///
+/// The renderer is egui_kittest's own, so an eframe app built with the harness gets the render state too.
 pub fn gpu_harness<State>() -> (HarnessBuilder<State>, RenderState) {
     let render_state = create_render_state(cpu_setup(), RendererOptions::PREDICTABLE);
-    let renderer = WaitsAtDrop {
-        renderer: WgpuTestRenderer::from_render_state(render_state.clone()),
+    let idle = IdleAtDrop {
         device: render_state.device.clone(),
+        _queue: render_state.queue.clone(),
     };
+    render_state.renderer.write().callback_resources.insert(idle);
+    let renderer = WgpuTestRenderer::from_render_state(render_state.clone());
     (Harness::<State>::builder().renderer(renderer), render_state)
 }
 
-/// egui_kittest's renderer, which leaves its device idle.
-struct WaitsAtDrop {
-    renderer: WgpuTestRenderer,
+/// Waits for its device when it drops. It lies in egui's renderer, which every copy of a render state shares.
+struct IdleAtDrop {
     device: wgpu::Device,
+    /// Held so that the device still has what was submitted to it
+    _queue: wgpu::Queue,
 }
 
-impl TestRenderer for WaitsAtDrop {
-    fn handle_delta(&mut self, delta: &mut TexturesDelta) {
-        self.renderer.handle_delta(delta);
-    }
-
-    fn render(&mut self, ctx: &egui::Context, output: &egui::FullOutput) -> Result<image::RgbaImage, String> {
-        self.renderer.render(ctx, output)
-    }
-}
-
-impl Drop for WaitsAtDrop {
+impl Drop for IdleAtDrop {
     fn drop(&mut self) {
         let wait = wgpu::PollType::Wait { submission_index: None, timeout: Some(IDLE_WAIT_MAX) };
         let waited = self.device.poll(wait);

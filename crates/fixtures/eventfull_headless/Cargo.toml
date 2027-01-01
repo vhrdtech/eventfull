@@ -11,10 +11,8 @@ include.workspace = true
 publish = false
 
 [dependencies]
-egui = { workspace = true }
 egui_kittest = { workspace = true }
 egui-wgpu = { workspace = true }
-image = { workspace = true }
 
 [lints]
 workspace = true

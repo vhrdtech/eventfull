@@ -169,6 +169,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A late item at the left edge of a view keeps its own number (CORE-278).
+- An eframe app built with `eventfull_headless`'s harnesses gets the render state again (TL-75).
 - A zoomed-out view no longer misses open items that reach into it where sealed ones end before it (CORE-81).
 - A zoomed-out view no longer misses open items that reach into it beside one that starts in it (CORE-81).
 - A zoomed-out view that starts inside items of a reopened run no longer misses those not yet sealed (CORE-81).

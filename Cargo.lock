@@ -2996,10 +2996,8 @@ dependencies = [
 name = "eventfull_headless"
 version = "0.133.0"
 dependencies = [
- "egui",
  "egui-wgpu",
  "egui_kittest",
- "image",
 ]
 
 [[package]]
