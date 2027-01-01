@@ -134,6 +134,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `WriteItems::push_levels` is new and required; a writer without banks returns an error (FEED-11).
 - **Breaking:** `Source::taken` takes a `Next`; `SupplyBlock` has `known_to` (FEED-11).
 - **Breaking:** `Receiver::take` returns `Taken`, an iterator of up to two news; take all of them (FEED-11).
+- **Breaking:** `TrackBreach::Kind` and `Time` are new; `JobCheck::levels` takes what comes of a bank, `items` refuses one (DATA-10).
 - **Breaking:** `Takes::Signals` and `Gives::Signals` are new; exhaustive matches add them (FEED-11).
 - **Breaking:** `Work::levels` of `eventfull_pipeline` is new and required; `Pipeline::levels` does nothing by default (FEED-11).
 - **Breaking:** `Held` of `eventfull_pipeline_testkit` has `signals` and `known_to`; literals add them (FEED-11).

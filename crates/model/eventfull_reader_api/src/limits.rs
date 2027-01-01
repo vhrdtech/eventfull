@@ -28,6 +28,8 @@ pub const AXES_MAX: usize = 31;
 pub const PLACES_MAX: usize = 64 << 10;
 /// The recordings of one file.
 pub const RECORDINGS_MAX: usize = 256;
+/// The bytes of one text of a bank of digital signals: the name of a signal or a scope, its kind, the name of a value.
+pub const SIGNAL_TEXT_MAX: usize = 1024;
 /// The bytes of the value that tells programs of a recording.
 pub const ABOUT_BYTES_MAX: usize = 64 << 10;
 /// How many frames ahead of those taken a module may wait for. The feed's window holds no more, as each has a byte.

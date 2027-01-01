@@ -49,6 +49,8 @@ struct Track {
     next: ItemNum,
     /// The number and the time of the last item that came.
     last: Option<(u64, Tick)>,
+    /// Up to where its levels came, of a bank
+    known_to: Option<Tick>,
     ended: bool,
 }
 
@@ -173,14 +175,47 @@ impl Flow {
 
     pub fn items(&mut self, track: TrackNum, first: ItemNum, count: u64, last: Tick) -> Result<(), FeedBreach> {
         self.track(track, |track| {
+            track.takes()?;
+            if track.is_bank() {
+                return Err(TrackBreach::Kind);
+            }
             let end = track.go_on(first, count)?;
             track.last = Some((end, last));
             Ok(())
         })
     }
 
+    pub fn levels(&mut self, track: TrackNum, first: ItemNum, count: u64, (from, to): (Tick, Tick)) -> Result<(), FeedBreach> {
+        self.track(track, |track| {
+            track.takes()?;
+            if !track.is_bank() {
+                return Err(TrackBreach::Kind);
+            }
+            if from >= to || track.known_to.is_some_and(|known_to| from < known_to) {
+                return Err(TrackBreach::Time { from, to });
+            }
+            if count == 0 {
+                // the levels at a time, and that nothing changes after it
+                track.is_next(first)?;
+            } else {
+                track.go_on(first, count)?;
+            }
+            track.known_to = Some(to);
+            Ok(())
+        })
+    }
+
     pub fn gap(&mut self, gap: &Gap) -> Result<(), FeedBreach> {
         self.track(gap.track, |track| {
+            if track.is_bank() {
+                track.takes()?;
+                // nobody knows how many changes are lost
+                return if gap.items == 0 {
+                    track.is_next(gap.first_item)
+                } else {
+                    Err(TrackBreach::Kind)
+                };
+            }
             let end = track.go_on(gap.first_item, gap.items)?;
             if track.keeps_time(end) { Ok(()) } else { Err(TrackBreach::Range) }
         })
@@ -189,9 +224,7 @@ impl Flow {
     pub fn track_ended(&mut self, end: &EndOwned) -> Result<(), FeedBreach> {
         self.track(end.track, |track| {
             track.takes()?;
-            if end.items != track.next {
-                return Err(TrackBreach::Order { item: end.items, next: track.next });
-            }
+            track.is_next(end.items)?;
             if end.how != HowOwned::Finished {
                 return Err(TrackBreach::Unfinished);
             }
@@ -282,8 +315,14 @@ impl Track {
             defined: false,
             next: ItemNum::ZERO,
             last: None,
+            known_to: None,
             ended: false,
         }
+    }
+
+    /// Whether it is a bank of digital signals.
+    const fn is_bank(&self) -> bool {
+        matches!(self.def.kind, TrackKindOwned::Levels(_))
     }
 
     /// Whether something of it may come.
@@ -295,12 +334,19 @@ impl Track {
         }
     }
 
+    /// Whether the item `first` is the next one.
+    fn is_next(&self, first: ItemNum) -> Result<(), TrackBreach> {
+        if first == self.next {
+            Ok(())
+        } else {
+            Err(TrackBreach::Order { item: first, next: self.next })
+        }
+    }
+
     /// Counts `count` items from `first` on, and gives the number of the last one.
     fn go_on(&mut self, first: ItemNum, count: u64) -> Result<u64, TrackBreach> {
         self.takes()?;
-        if first != self.next {
-            return Err(TrackBreach::Order { item: first, next: self.next });
-        }
+        self.is_next(first)?;
         let last = count.checked_sub(1).ok_or(TrackBreach::Empty)?;
         let last = first.checked_add(last).ok_or(TrackBreach::Range)?;
         let next = last.checked_add(1).ok_or(TrackBreach::Range)?;

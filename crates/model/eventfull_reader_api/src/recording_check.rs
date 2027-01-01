@@ -5,15 +5,18 @@ use std::sync::Arc;
 
 use eventfull_feed_api::{BUNDLES_BYTES_MAX, BUNDLES_MAX, BundleOwned, TRACKS_MAX};
 use eventfull_look::{ShowError, Shower, find_stored};
+use eventfull_module_api::misleads;
 use eventfull_table_api::{Breach, NAME_MAX, Tally, What, at_most, require};
 use eventfull_time::Clock;
 use shrink_wrap::prelude::*;
 use ww_self::TypeOwned;
-use ww_tape::{ClockNum, Describe, DescribeOwned, ItemsOwned, TypeRefOwned, TypedItemOwned};
+use ww_tape::bank::LevelsDefOwned;
+use ww_tape::levels::{BankError, BankShape};
+use ww_tape::{ClockNum, Describe, DescribeOwned, ItemsOwned, TrackKind, TrackKindOwned, TypeRefOwned, TypedItemOwned};
 
 use crate::{
-    ABOUT_BYTES_MAX, Amount, DateTime, FoundClockOwned, FoundOwned, FoundTrackOwned, RecordingOwned, StartOwned, WantedOwned,
-    WantedRecordingOwned,
+    ABOUT_BYTES_MAX, Amount, DateTime, FoundClockOwned, FoundOwned, FoundTrackOwned, RecordingOwned, SIGNAL_TEXT_MAX, StartOwned,
+    WantedOwned, WantedRecordingOwned,
 };
 
 /// The nanoseconds of a day.
@@ -130,6 +133,19 @@ impl FoundTrackOwned {
         };
         require(ww_tape::open::check_definition(&describe).is_ok(), unfit)?;
         let Describe::Track(def) = describe else { return Err(unfit) };
+        if let TrackKind::Levels(bank) = &def.kind {
+            // a bank may name levels of a later version, and no change of it would be read
+            BankShape::of(bank).map_err(|error| match error {
+                BankError::Levels { .. } => Breach::Newer(What::Track),
+                _ => unfit,
+            })?;
+        }
+        if let TrackKindOwned::Levels(bank) = &self.def.kind {
+            require(
+                texts(bank).all(|text| text.len() <= SIGNAL_TEXT_MAX && !text.contains(misleads)),
+                Breach::Text(What::Track),
+            )?;
+        }
         Ok(def.id().get())
     }
 
@@ -142,6 +158,14 @@ impl FoundTrackOwned {
         };
         Some(hash)
     }
+}
+
+/// Every text of a bank of digital signals. Any of them may be empty.
+fn texts(bank: &LevelsDefOwned) -> impl Iterator<Item = &String> {
+    let scopes = bank.scopes.iter().flat_map(|scope| [&scope.name, &scope.kind]);
+    let values = bank.value_names.iter().flat_map(|values| &values.names).map(|value| &value.name);
+    let signals = bank.signals.iter().map(|signal| &signal.type_name);
+    signals.chain(scopes).chain(bank.names.iter().map(|name| &name.name)).chain(values)
 }
 
 impl WantedOwned {

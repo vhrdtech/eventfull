@@ -4,7 +4,7 @@ use eventfull_feed_api::{BUNDLES_BYTES_MAX, BUNDLES_MAX, BundleOwned, Feed as _,
 use eventfull_look::{ClassOfOwned, LookOwned, RUN_LOOK_PATH};
 use eventfull_reader_api::{
     ABOUT_BYTES_MAX, Amount, DateTime, FoundClockOwned, FoundOwned, FoundTrackOwned, NextOwned, RECORDINGS_MAX, RecordingOwned, RestOwned,
-    Short, StartOwned, StepOwned, WantedOwned, WantedRecordingOwned,
+    SIGNAL_TEXT_MAX, Short, StartOwned, StepOwned, WantedOwned, WantedRecordingOwned,
 };
 use eventfull_table_api::{Breach, ConditionOwned, ConditionValueOwned, What};
 use eventfull_time::{ClockDefOwned, ClockKey, ClockOrigin, Rate, Tick};
@@ -12,6 +12,7 @@ use exact_units::{Days, Nanos};
 use shrink_wrap::prelude::*;
 use wire_weaver::CallContext;
 use wire_weaver::call::CallError;
+use ww_tape::bank::{LevelsDefOwned, SignalDefOwned, SignalLevels, SignalNameOwned};
 use ww_tape::samples::Scalar;
 use ww_tape::{
     ClockNum, DimensionOwned, ElementDesc, Ends, EventsDef, GridDefOwned, ItemsOwned, Magnitude, MagnitudeOf, Ratio64, TrackDefOwned,
@@ -21,6 +22,8 @@ use ww_tape::{
 pub const SAMPLES: TrackNum = TrackNum::new(1);
 pub const ITEMS: TrackNum = TrackNum::new(2);
 pub const BYTES: TrackNum = TrackNum::new(3);
+/// A bank of two digital signals.
+pub const BANK: TrackNum = TrackNum::new(4);
 /// What the file states of [SAMPLES].
 pub const STATED: u64 = 10;
 
@@ -94,7 +97,29 @@ fn events(number: TrackNum, items: ItemsOwned, amount: Option<Amount>) -> FoundT
     track(number, items, TrackKindOwned::Events(EventsDef { ends: Ends::Instants, flags: false }), amount)
 }
 
-/// Samples whose number the file states, items of a type whose number is an estimate, and items of bytes.
+/// A signal of one wire and one of 70, which has a name.
+fn signals() -> LevelsDefOwned {
+    let signal = |width, levels| SignalDefOwned {
+        width: UNib32(width),
+        levels,
+        type_name: String::new(),
+        value_names: UNib32(0),
+    };
+    LevelsDefOwned {
+        signals: vec![signal(1, SignalLevels::Two), signal(70, SignalLevels::Four)],
+        scopes: vec![],
+        names: vec![SignalNameOwned {
+            signal: UNib32(1),
+            scope: UNib32(0),
+            name: "data".to_owned(),
+            range: None,
+        }],
+        value_names: vec![],
+        early: 0,
+    }
+}
+
+/// Samples whose number the file states, items of a type whose number is an estimate, items of bytes, and a bank.
 pub fn recording() -> RecordingOwned {
     let grid = GridDefOwned {
         channels: UNib32(2),
@@ -123,6 +148,7 @@ pub fn recording() -> RecordingOwned {
             track(SAMPLES, samples, TrackKindOwned::Series(grid), Some(Amount::Stated(STATED))),
             events(ITEMS, ItemsOwned::ShrinkWrap(ty()), Some(Amount::About(5))),
             events(BYTES, ItemsOwned::RawBytes, None),
+            track(BANK, ItemsOwned::RawBytes, TrackKindOwned::Levels(signals()), None),
         ],
     }
 }
@@ -277,6 +303,29 @@ fn a_track_is_told_from_every_other_and_has_a_clock() {
     assert_eq!(disorder, Breach::Unfit(What::Track), "a definition that no run takes");
     let mixed = refused(|recording| recording.tracks[0].def.items = ItemsOwned::RawBytes);
     assert_eq!(mixed, Breach::Unfit(What::Track), "samples that are no numbers");
+}
+
+#[test]
+fn a_bank_has_signals_that_can_be_read_and_names_that_can_be_shown() {
+    let of = |change: fn(&mut LevelsDefOwned)| {
+        refused(|recording| {
+            let TrackKindOwned::Levels(bank) = &mut recording.tracks[3].def.kind else {
+                panic!("the fourth track is a bank");
+            };
+            change(bank);
+        })
+    };
+    let unfit = Breach::Unfit(What::Track);
+    assert_eq!(of(|bank| bank.signals.clear()), unfit, "no signals");
+    assert_eq!(of(|bank| bank.signals[0].width = UNib32(0)), unfit, "no wires");
+    assert_eq!(of(|bank| bank.signals[0].width = UNib32(65_536)), unfit, "too many wires");
+    assert_eq!(of(|bank| bank.signals[0].value_names = UNib32(1)), unfit, "a list that is not there");
+    assert_eq!(of(|bank| bank.names[0].signal = UNib32(2)), unfit, "the name of a signal that is not there");
+    let newer = of(|bank| bank.signals[1].levels = SignalLevels::Unknown(7));
+    assert_eq!(newer, Breach::Newer(What::Track), "levels of a later version");
+    let text = Breach::Text(What::Track);
+    assert_eq!(of(|bank| bank.names[0].name = "a\u{202e}b".to_owned()), text);
+    assert_eq!(of(|bank| bank.signals[0].type_name = "x".repeat(SIGNAL_TEXT_MAX + 1)), text);
 }
 
 #[test]
