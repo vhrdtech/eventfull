@@ -9,10 +9,15 @@
 //! the other order, each stream file up to its end first, then the project file up to its end. A run's close in the
 //! project file ends the follow of its stream files, so their bytes must be in the copy before the close is.
 //!
+//! The piece files of a track's folder go by its keep rule (CORE-277), each after the entry that names it. A copy lets one go only
+//! once it has that entry: the folders are listed before the project file is measured, and a piece that goes after that is
+//! told once more, as the last measure told it. One that no measure told makes the measure begin again, at most [ANEW_MAX] times;
+//! then its folder is told as the last measure told it, all of it.
+//!
 //! A file that ends with a close is let go and looked at again only when it grows: a measure holds open the files
 //! still written, at most [Measure::new]'s `open_max` of them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -51,7 +56,8 @@ pub struct Measured {
     /// The project file; for a project of piece files, each piece file by sequence number.
     pub project: Vec<FileEnd>,
     /// The stream files of the project's folder, by name; of a track in a folder of its own each piece file there, by sequence
-    /// number. One that is missing from a later measure went by the track's keep rule (CORE-277): a copy lets it go too.
+    /// number. One that is missing from a later measure went by the track's keep rule (CORE-277), and the entry that says so is in
+    /// [Self::project]: a copy lets it go too. Until then it is listed with the end told before, though its file is gone.
     pub streams: Vec<FileEnd>,
 }
 
@@ -87,10 +93,48 @@ impl Measure {
     /// Read what each file gained since the last measure: the project file, then the stream files there now. Refused
     /// with [Refused::OwnChainsMax] when more than `open_max` stream files are not closed.
     pub fn measure(&mut self) -> Result<Measured, StoreError> {
-        let project = self.project.measure()?;
+        let mut anew_left = ANEW_MAX;
+        let (project, streams) = loop {
+            self.find_streams()?;
+            for walk in self.streams.values_mut() {
+                walk.look()?;
+            }
+            let project = self.project.measure()?;
+            // those of a run begun meanwhile, which the project file doesn't say anything of yet
+            self.find_streams()?;
+            let mut streams = Vec::with_capacity(self.streams.len());
+            let mut lacks = false;
+            for walk in self.streams.values_mut() {
+                let ends = walk.measure()?;
+                lacks |= walk.lacks;
+                if walk.lacks {
+                    walk.telling.clone_from(&walk.told);
+                    streams.extend(walk.told.values().cloned());
+                } else {
+                    streams.extend(ends);
+                }
+            }
+            if anew_left == 0 || !lacks {
+                break (project, streams);
+            }
+            anew_left -= 1;
+        };
+        let open = self.streams.values().filter(|w| w.chain.is_some()).count();
+        if open > usize::try_from(self.open_max).unwrap_or(usize::MAX) {
+            return Err(StoreError::Refused(Refused::OwnChainsMax { max: self.open_max }));
+        }
+        for walk in self.streams.values_mut().chain([&mut self.project]) {
+            (walk.is_told, walk.replaced) = (walk.is_told || !walk.ends.is_empty(), false);
+            walk.told = std::mem::take(&mut walk.telling);
+        }
+        Ok(Measured { project, streams })
+    }
+
+    /// Take the stream files and folders there that are not known yet.
+    fn find_streams(&mut self) -> Result<(), StoreError> {
         let entries = match self.through.list(&self.files) {
             Ok(entries) => entries.collect::<Result<Vec<_>, _>>().map_err(crate::error::io("listing", &self.files))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(crate::error::io("listing", &self.files)(e)),
         };
         for path in entries {
@@ -109,18 +153,7 @@ impl Measure {
             };
             self.streams.insert(name, Walk::new(Arc::clone(&self.through), path, tapes));
         }
-        let mut streams = Vec::with_capacity(self.streams.len());
-        for walk in self.streams.values_mut() {
-            streams.extend(walk.measure()?);
-        }
-        let open = self.streams.values().filter(|w| w.chain.is_some()).count();
-        if open > usize::try_from(self.open_max).unwrap_or(usize::MAX) {
-            return Err(StoreError::Refused(Refused::OwnChainsMax { max: self.open_max }));
-        }
-        for walk in self.streams.values_mut().chain([&mut self.project]) {
-            (walk.is_told, walk.replaced) = (walk.is_told || !walk.ends.is_empty(), false);
-        }
-        Ok(Measured { project, streams })
+        Ok(())
     }
 }
 
@@ -141,6 +174,13 @@ struct Walk {
     is_told: bool,
     /// Another file took the place of the one measured, and no measure that worked said so yet
     replaced: bool,
+    /// The piece files of a folder before the project file was measured
+    before: BTreeSet<u64>,
+    /// What the last measure that worked told of a folder's piece files there, and what this one tells
+    told: BTreeMap<u64, FileEnd>,
+    telling: BTreeMap<u64, FileEnd>,
+    /// A piece that no measure told went after the project file was measured
+    lacks: bool,
 }
 
 impl Walk {
@@ -156,7 +196,30 @@ impl Walk {
             damaged: false,
             is_told: false,
             replaced: false,
+            before: BTreeSet::new(),
+            told: BTreeMap::new(),
+            telling: BTreeMap::new(),
+            lacks: false,
         }
+    }
+
+    /// Of a folder: note the piece files there, before the project file is measured.
+    fn look(&mut self) -> Result<(), StoreError> {
+        if self.tapes == PieceTapes::Each {
+            self.before = self.files()?.into_iter().map(|(seq, _)| seq).collect();
+        }
+        Ok(())
+    }
+
+    /// The pieces of a folder that went since [Self::look], `there` being those there now, each as the last measure told it.
+    fn went(&mut self, there: &BTreeSet<u64>) -> Vec<(u64, FileEnd)> {
+        // one that came and went since the look has a number behind all that were there, and before one that is there
+        let next = self.before.last().map_or(0, |seq| seq + 1);
+        let came = there.last().map_or(next..next, |last| next..*last);
+        let went = self.before.iter().copied().chain(came).filter(|seq| !there.contains(seq));
+        let all: Vec<(u64, Option<FileEnd>)> = went.map(|seq| (seq, self.told.get(&seq).cloned())).collect();
+        self.lacks = all.iter().any(|(_, told)| told.is_none());
+        all.into_iter().filter_map(|(seq, told)| Some((seq, told?))).collect()
     }
 
     /// Read what the file gained; its ends, all of one file: one replaced while it is read is read anew, at most
@@ -282,24 +345,29 @@ impl Walk {
         })
     }
 
-    fn file_ends(&self) -> Result<Vec<FileEnd>, StoreError> {
+    fn file_ends(&mut self) -> Result<Vec<FileEnd>, StoreError> {
         let files = self.files()?;
+        let there: BTreeSet<u64> = files.iter().map(|(seq, _)| *seq).collect();
         let newest = files.last().map(|(seq, _)| *seq);
         // the walk stops in the newest piece it handed a block of
         let walked = self.ends.keys().next_back().copied();
-        Ok(files
-            .into_iter()
-            .filter_map(|(seq, path)| {
-                let end = *self.ends.get(&seq)?;
-                Some(FileEnd {
-                    path,
-                    end,
-                    // a piece before the newest ended with the tail that named the next
-                    closed: Some(seq) != newest || self.closed,
-                    damaged: Some(seq) == walked && self.damaged,
-                    replaced: self.replaced,
-                })
-            })
-            .collect())
+        let ends = files.into_iter().filter_map(|(seq, path)| {
+            let end = *self.ends.get(&seq)?;
+            let end = FileEnd {
+                path,
+                end,
+                // a piece before the newest ended with the tail that named the next
+                closed: Some(seq) != newest || self.closed,
+                damaged: Some(seq) == walked && self.damaged,
+                replaced: self.replaced,
+            };
+            Some((seq, end))
+        });
+        let mut ends: BTreeMap<u64, FileEnd> = ends.collect();
+        if self.tapes == PieceTapes::Each {
+            self.telling.clone_from(&ends);
+            ends.extend(self.went(&there));
+        }
+        Ok(ends.into_values().collect())
     }
 }
