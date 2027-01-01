@@ -350,7 +350,8 @@ pub(crate) fn lay_out_lane(
         let decoders = &c.frame.decoders.0;
         let turns = readers.orientation(store, (c.tracks, facts), decoders, None)?;
         if turns.icon.is_some() || icons_fit(decoders, facts, IconTrack::of_def(def)) {
-            return lay_out_icons(store, readers, (c, axis, clock), (facts, across_px, value, ask.readout), body);
+            let through = map?.map(|m| LaneMap { map: m, axis_clock: c.frame.clock });
+            return lay_out_icons(store, readers, (c, axis, clock, through), (facts, across_px, value, ask.readout), body);
         }
     }
     match facts.kind {
@@ -518,11 +519,11 @@ pub(crate) type IconAsk<'a> = (&'a TrackFacts, f64, Option<&'a ValueAxisState>, 
 pub(crate) type InputAt<'a> = (Option<Tick>, Option<Tick>, Option<&'a ClockMap>);
 
 /// Lays out the icon row of `facts`' lane drawn as icons and data, `across_px` thick, into `row` (TL-186): an icon lane
-/// where the track draws as icons, else nothing.
+/// where the track draws as icons, else nothing. A track on another clock than its axis' is drawn through `map`.
 pub(crate) fn lay_out_icon_row(
     store: &Store,
     readers: &mut Readers,
-    (c, axis): (&Common<'_>, &TimeAxis),
+    (c, axis, map): (&Common<'_>, &TimeAxis, Result<Option<&Arc<ClockMap>>, LaneError>),
     lane: IconAsk<'_>,
     row: &mut LaneBody,
 ) -> Result<(), LaneError> {
@@ -533,14 +534,15 @@ pub(crate) fn lay_out_icon_row(
         return Ok(());
     }
     let clock = described.clocks.values().find(|k| k.key() == facts.clock).ok_or(LaneError::NoClock)?;
-    lay_out_icons(store, readers, (c, axis, clock), lane, row)
+    let through = map?.map(|m| LaneMap { map: m, axis_clock: c.frame.clock });
+    lay_out_icons(store, readers, (c, axis, clock, through), lane, row)
 }
 
 /// Lays out one icon of `lane`'s track into `body`, what it shows with the cursor at `tick` of its clock (TL-390).
 pub(crate) fn lay_out_icon_at(
     store: &Store,
     readers: &mut Readers,
-    along: (&Common<'_>, &TimeAxis, &Clock),
+    (c, axis, clock): (&Common<'_>, &TimeAxis, &Clock),
     lane: IconAsk<'_>,
     tick: Tick,
     body: &mut LaneBody,
@@ -551,18 +553,16 @@ pub(crate) fn lay_out_icon_at(
     if let LaneBody::Icons(alone) = body {
         alone.only = Some(tick);
     }
-    lay_out_icons(store, readers, along, lane, body)
+    lay_out_icons(store, readers, (c, axis, clock, None), lane, body)
 }
 
-/// Why a lane drawn through a clock map has no icons.
-const ICONS_OTHER_CLOCK: &str = "clock map: no icons";
-
 /// Lays out the icon lane of `facts`, a series or an events track, `across_px` thick, into `body` (TL-162, TL-203): its renderer
-/// the one the frame's decoders give it, a series on the shared range `value` read on that range.
+/// the one the frame's decoders give it, a series on the shared range `value` read on that range. A track on another clock
+/// than its axis' is drawn through the map given (TL-391).
 fn lay_out_icons(
     store: &Store,
     readers: &mut Readers,
-    (c, axis, clock): (&Common<'_>, &TimeAxis, &Clock),
+    (c, axis, clock, map): (&Common<'_>, &TimeAxis, &Clock, Option<LaneMap<'_>>),
     (facts, across_px, value, readout): IconAsk<'_>,
     body: &mut LaneBody,
 ) -> Result<(), LaneError> {
@@ -593,6 +593,7 @@ fn lay_out_icons(
     let input = IconLaneInput {
         axis,
         clock,
+        map,
         across_px,
         cursor,
         end: run_end(readers, c, (facts, main)),
@@ -607,6 +608,8 @@ fn lay_out_icons(
         }
         _ => read_states(store, readers, own, |layers, states| lane.layout_states(layers, &input, states))?,
     }
+    // the inputs are read at the lane's ticks
+    let cursor = cursor.and_then(|at| map.map_or(Some(at), |m| m.track_tick(at)));
     let mut lost = None;
     for (k, (input_track, bound)) in inputs.iter().enumerate() {
         let Some(f) = bound.and_then(|id| c.tracks.stored(id)) else {
@@ -642,10 +645,6 @@ fn lay_out_icons(
         lane.renderer = Some(renderer);
     }
     lane.take_note();
-    // TODO(TL-391): read the track's ticks through its route to the axis' clock
-    if facts.clock != axis.anchor().clock && lane.only.is_none() {
-        lost = Some(ICONS_OTHER_CLOCK.to_owned());
-    }
     if lost.is_some() {
         lane.note = lost;
     }
@@ -709,11 +708,11 @@ fn bind_inputs(
 
 /// Reads the events track of `facts`, of states or not, through `read`, its labels and categories from its decoder in
 /// `decoders`, its numbers from the fields at `paths`.
-fn read_states(
+fn read_states<E: Into<LaneError>>(
     store: &Store,
     readers: &mut Readers,
     (facts, decoders, paths): (&TrackFacts, &Arc<Decoders>, &[String]),
-    read: impl FnOnce(EventLayers<'_, '_>, IconStates<'_>) -> Result<(), eventfull_store::StoreError>,
+    read: impl FnOnce(EventLayers<'_, '_>, IconStates<'_>) -> Result<(), E>,
 ) -> Result<(), LaneError> {
     let fields = readers.field_reads(store, facts, (paths, decoders))?;
     let numbers = |layer: usize, payload: &[u8], out: &mut Vec<f64>| {
@@ -731,7 +730,7 @@ fn read_states(
         EventLayers::Many(reads),
         IconStates { look: &look, category: &category, numbers: &numbers, unknown },
     )
-    .map_err(LaneError::from)
+    .map_err(Into::into)
 }
 
 /// Whether the events track `facts` draws packet rows: as `look` says, by its decoder when automatic.

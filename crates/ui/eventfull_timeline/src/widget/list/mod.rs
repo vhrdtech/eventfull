@@ -20,8 +20,8 @@ use egui::{Context, FontId};
 use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_store::LaneTrack;
 use eventfull_store::{
-    Apart, Came, Catalogue, FieldFacts, LayerPlace, Missed, ReadView, RunOpener, Store, StoreError, Subscription, TrackFacts, TrackShape,
-    Tracks,
+    Apart, Came, Catalogue, FieldFacts, LayerPlace, Missed, ReadView, RouteRefused, RunOpener, Store, StoreError, Subscription, TrackFacts,
+    TrackShape, Tracks,
 };
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, Tick, TickSpan};
 use eventfull_view::decode::{Decoders, LayerDecoders};
@@ -1135,6 +1135,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         };
         // a lane of the view's group on another clock is drawn through its route to the view's clock
         let to = if ask.clock.is_none() { r.clock.key() } else { facts.clock };
+        let route = routes.get(tracks.clock_graph(), facts.run, facts.clock, to);
         if ask.icons_px > 0.0 && tracks.field(ask.track).is_none() {
             let row = list.icon_rows.entry(ask.track).or_default();
             // without the lane's clock the data row shows why; the icon row stays empty
@@ -1142,7 +1143,8 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
                 Ok(on) => {
                     let remote = remotes.as_deref_mut().and_then(|kept| kept.rows.get_mut(&ask.track));
                     let lane = (facts, f64::from(ask.icons_px), value, ask.readout);
-                    if keep_icon_row(store, readers, (&common, on, counts(ask, r, &list.clocks)), lane, (row, remote)) {
+                    let along = (&common, on, counts(ask, r, &list.clocks), route);
+                    if keep_icon_row(store, readers, along, lane, (row, remote)) {
                         list.pending |= is_pending(row, None);
                         list.range_waits |= is_range_waiting(row);
                     }
@@ -1152,7 +1154,6 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         } else {
             list.icon_rows.remove(&ask.track);
         }
-        let route = routes.get(tracks.clock_graph(), facts.run, facts.clock, to);
         // a lane of one run alone waits for that run, not for the track's others
         let stored = tracks.stored(ask.track).filter(|_| ask.track.run.is_none());
         let waiting = stored.map_or_else(Vec::new, |f| readers.waiting(f.lane()).to_vec());
@@ -1226,17 +1227,19 @@ fn runs_wait((catalogue, missed): (&Catalogue, Option<Missed>), epoch: &Epoch) -
     catalogue.missed().max(missed).max(lanes)
 }
 
-/// Lays the icon row of `lane` out into `row` along `on`, which counts `clock`, through what is kept of it over files of
-/// another PC. The lane under it says what is not here. Whether the row is laid out anew, nothing of it away.
+/// Lays the icon row of `lane` out into `row` along `on`, which counts `clock`, a track on another clock drawn through
+/// its route `map`, and through what is kept of it over files of another PC. The lane under it says what is not here. Whether the row is laid out anew, nothing of it away.
 fn keep_icon_row(
     store: &Store,
     readers: &mut Readers,
-    (common, on, clock): (&Common<'_>, &TimeAxis, &Clock),
+    (common, on, clock, map): (&Common<'_>, &TimeAxis, &Clock, Result<Option<&Arc<ClockMap>>, RouteRefused>),
     lane: IconAsk<'_>,
     (row, remote): (&mut LaneBody, Option<&mut RemoteLane>),
 ) -> bool {
     let opened = readers.away();
-    let mut lay = |on: &TimeAxis, row: &mut LaneBody, _: Option<&Extents>| lay_out_icon_row(store, readers, (common, on), lane, row);
+    let mut lay = |on: &TimeAxis, row: &mut LaneBody, _: Option<&Extents>| {
+        lay_out_icon_row(store, readers, (common, on, map.map_err(LaneError::Route)), lane, row)
+    };
     let laid = match remote {
         Some(remote) => remote.lay_out((on, clock), row, (opened, Waits::default()), &mut lay).map(|away| away.is_none()),
         None => lay(on, row, None).map(|()| true),

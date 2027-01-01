@@ -5,13 +5,14 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use eventfull_store::{NumberBufs, PieceSources, StoreError};
-use eventfull_time::{Clock, ClockMap, FloatSecs, Rounding, Tick, TickSpan};
+use eventfull_time::{Clock, ClockMap, Rounding, Tick, TickSpan};
 
+use super::through::Along;
 use super::{IconRenderer, IconSource, IconTrack, IconValue};
-use crate::events::{EventLayers, known_from, value_category};
-use crate::frames::along_of;
+use crate::events::{EventLaneError, EventLayers, known_from, value_category};
+use crate::lane_map::Unplaced;
 use crate::series::{RangeRule, SeriesChains, SeriesLaneError, SeriesTrack, ValueScale, held_values, next_values};
-use crate::{AxisMove, Text, Texts, TimeAxis};
+use crate::{AxisMove, LaneMap, Text, Texts, TimeAxis};
 
 /// The smallest side of an icon, in points, however thin the lane.
 pub const ICON_MIN_PX: f64 = 10.0;
@@ -29,11 +30,14 @@ pub const ICON_ROOM_MAX_PX: f64 = 4.0 * ICON_MAX_PX;
 pub struct IconLaneInput<'a> {
     /// The view's axis.
     pub axis: &'a TimeAxis,
-    /// The track's clock, the axis' clock.
+    /// The track's clock: the axis' clock, or the source of [Self::map].
     pub clock: &'a Clock,
+    /// The map from the track's clock to the axis' clock, when they differ: a route of the store's clock graph. A lane needs a
+    /// two-way map, as an event lane does; where it puts no tick of the track, no icon is drawn.
+    pub map: Option<LaneMap<'a>>,
     /// The lane's thickness across the axis, in points: an icon's side, within [ICON_MIN_PX] and [ICON_MAX_PX].
     pub across_px: f64,
-    /// The cursor: the icon nearest it shows the value there, highlighted.
+    /// The cursor, on the axis' clock: the icon nearest it shows the value there, highlighted.
     pub cursor: Option<Tick>,
     /// Where the run ends on the track's clock, a live run's newest tick: the last sample or state holds up to it.
     /// None holds a series' last sample one period and a state to the window's end.
@@ -76,11 +80,12 @@ pub(super) struct Read {
     payload: Range<usize>,
 }
 
-/// One icon of a lane: a sample of its track at a multiple of the lane's step, or an item of an events track at its
+/// One icon of a lane: a sample of its track at a multiple of the lane's step on the axis' clock, or an item of an events track at its
 /// start (TL-203).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Icon {
-    /// The tick it samples, a multiple of the lane's step; an event's start.
+    /// The tick of its track it samples: a multiple of the lane's step, through a map the last tick that lands at or before one;
+    /// an event's start.
     pub tick: Tick,
     /// Where its centre lies along the axis, points: at its tick, past the window's ends for an icon cut by one.
     pub along: f64,
@@ -98,6 +103,8 @@ pub struct Icon {
     pub room_px: f64,
     /// Its place in the lane, for its inputs' reads.
     n: usize,
+    /// The first tick of its track the next sampled icon may hold, none where the track has none after it.
+    until: Option<Tick>,
     read: Option<Read>,
 }
 
@@ -107,7 +114,7 @@ pub struct Icon {
 pub struct IconLane {
     /// The icons, in time order.
     pub icons: Vec<Icon>,
-    /// The ticks between two icons: 1, 2 or 5 times a power of ten.
+    /// The ticks of the axis' clock between two icons: 1, 2 or 5 times a power of ten.
     pub step: i64,
     /// An icon's side, in points.
     pub side_px: f64,
@@ -267,8 +274,8 @@ impl IconLane {
         self.side_px = (input.across_px - 2.0 * ICON_GAP_PX).clamp(ICON_MIN_PX, ICON_MAX_PX);
     }
 
-    /// Places the icons over `input`'s window, their values not read: answers whether any is placed.
-    fn place(&mut self, input: &IconLaneInput<'_>) -> bool {
+    /// Places the icons over `input`'s window, their values not read: answers the cursor on the track's clock.
+    fn place(&mut self, input: &IconLaneInput<'_>) -> Result<Option<Tick>, Unplaced> {
         self.reset(input);
         if let Some(tick) = self.only {
             self.step = 1;
@@ -280,32 +287,33 @@ impl IconLane {
                 ordinals: 0..0,
                 room_px: 0.0,
                 n: 0,
+                until: Some(Tick(tick.0.saturating_add(1))),
                 read: None,
             });
             self.input_reads.resize(self.track.inputs.len(), None);
-            return true;
+            return Ok(None);
         }
-        let (axis, clock) = (input.axis, input.clock);
-        let Some(step) = step_ticks(axis, clock, self.side_px + ICON_GAP_PX) else {
-            return false;
+        let on = Along::new(input)?;
+        // in a hole of the map the track has no value for the icon at the cursor to show
+        let cursor = input.cursor.and_then(|c| on.at_or_before(c));
+        let Some(step) = step_ticks(input.axis, on.clock, self.side_px + ICON_GAP_PX) else {
+            return Ok(cursor);
         };
         self.step = step;
-        let anchor = axis.anchor();
-        let (Some(t0), Some(t1)) = (
-            anchor.tick_at(clock, axis.start(), Rounding::Floor),
-            anchor.tick_at(clock, axis.end(), Rounding::Ceil),
-        ) else {
-            return false;
+        let len = input.axis.len_px();
+        let (Some(t0), Some(t1)) = (on.tick_at(0.0, Rounding::Floor), on.tick_at(len, Rounding::Ceil)) else {
+            return Ok(cursor);
         };
         // an icon centred up to a step past either end shows in part
         let (k0, k1) = (t0.0.div_euclid(step), t1.0.div_euclid(step).saturating_add(1));
-        let nearest = input.cursor.map(|c| c.0.div_euclid(step) + i64::from(c.0.rem_euclid(step) * 2 >= step));
+        let nearest = input.cursor.filter(|_| cursor.is_some());
+        let nearest = nearest.map(|c| c.0.div_euclid(step) + i64::from(c.0.rem_euclid(step) * 2 >= step));
         for k in k0..=k1 {
             if self.icons.len() >= ICONS_MAX {
                 break;
             }
-            let Some(tick) = k.checked_mul(step).map(Tick) else { break };
-            let Some(along) = axis.offset_of(clock, tick).map(|s| along_of(axis, s)) else {
+            let Some(at) = k.checked_mul(step).map(Tick) else { break };
+            let Some((tick, along)) = on.at_or_before(at).zip(on.of_axis(at)) else {
                 continue;
             };
             let n = self.icons.len();
@@ -317,11 +325,12 @@ impl IconLane {
                 ordinals: 0..0,
                 room_px: 0.0,
                 n,
+                until: on.at_or_after(Tick(at.0.saturating_add(step))),
                 read: None,
             });
         }
         self.input_reads.resize(self.icons.len() * self.track.inputs.len(), None);
-        !self.icons.is_empty()
+        Ok(cursor)
     }
 
     /// The tick icon `i` reads at: its own, or the cursor's for the icon at the cursor; an event's icon its own.
@@ -336,21 +345,18 @@ impl IconLane {
     ///
     /// # Errors
     ///
-    /// The store failed a read; the lane is left without values.
+    /// The store failed a read, or the track's ticks don't place on the axis; the lane is left without values.
     pub fn layout_series<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         &mut self,
         chains: &C,
         track: &SeriesTrack,
         input: &IconLaneInput<'_>,
     ) -> Result<(), SeriesLaneError> {
-        let placed = self.place(input);
+        let cursor = self.place(input)?;
         series_facts(&mut self.track, track);
         self.range_unread |= !track.is_range_whole();
-        if !placed {
-            return Ok(());
-        }
         for i in 0..self.icons.len() {
-            let Some(t) = self.read_at(i, input.cursor) else { continue };
+            let Some(t) = self.read_at(i, cursor) else { continue };
             let mut read = self.read_series(chains, track, t, input.end)?;
             if input.smooth
                 && let Some(read) = &mut read
@@ -439,20 +445,17 @@ impl IconLane {
     ///
     /// # Errors
     ///
-    /// The store failed a read; the lane is left without values.
+    /// The store failed a read, or the track's ticks don't place on the axis; the lane is left without values.
     pub fn layout_states(
         &mut self,
         layers: EventLayers<'_, '_>,
         input: &IconLaneInput<'_>,
         states: IconStates<'_>,
-    ) -> Result<(), StoreError> {
-        let placed = self.place(input);
+    ) -> Result<(), EventLaneError> {
+        let cursor = self.place(input)?;
         self.track.source = IconSource::States;
-        if !placed {
-            return Ok(());
-        }
         for i in 0..self.icons.len() {
-            let Some(t) = self.read_at(i, input.cursor) else { continue };
+            let Some(t) = self.read_at(i, cursor) else { continue };
             let read = self.read_state(layers, t, input.end, states)?;
             if let Some(icon) = self.icons.get_mut(i) {
                 icon.read = read;
@@ -460,9 +463,14 @@ impl IconLane {
         }
         // the state in force at each icon and those that start before the next one
         let Some(first) = layers.first_ordinal() else { return Ok(()) };
+        let on = self.only.is_none().then(|| Along::new(input)).transpose()?;
         for icon in &mut self.icons {
             let held = layers.lower_bound(icon.tick.0.saturating_add(1))?.saturating_sub(1).max(first);
-            icon.ordinals = held..layers.lower_bound(icon.tick.0.saturating_add(self.step))?.max(held);
+            let end = match on {
+                Some(on) => on.stands_for(layers, held, (icon.tick, icon.until))?.end,
+                None => layers.lower_bound(icon.tick.0.saturating_add(1))?.max(held),
+            };
+            icon.ordinals = held..end;
         }
         Ok(())
     }
@@ -570,66 +578,70 @@ impl IconLane {
     ///
     /// # Errors
     ///
-    /// The store failed a read; the lane is left with the icons read before it.
+    /// The store failed a read, and the lane is left with the icons read before it; or the track's ticks don't place on the
+    /// axis.
     pub fn layout_events(
         &mut self,
         layers: EventLayers<'_, '_>,
         input: &IconLaneInput<'_>,
         states: IconStates<'_>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<(), EventLaneError> {
         self.reset(input);
         self.track.source = IconSource::Events;
         self.step = 0;
         if let Some(tick) = self.only {
-            return self.only_event(layers, (tick, input.end), states);
+            return Ok(self.only_event(layers, (tick, input.end), states)?);
         }
-        let (axis, clock) = (input.axis, input.clock);
+        let on = Along::new(input)?;
         let (half, pitch) = (self.side_px / 2.0, self.side_px + ICON_GAP_PX);
-        let anchor = axis.anchor();
-        let tick_at = |along: f64, r: Rounding| anchor.tick_at(clock, offset_past(axis, along), r);
         // an icon centred up to half its side past either end shows in part
-        let (Some(from), Some(last)) = (tick_at(-half, Rounding::Ceil), tick_at(axis.len_px() + half, Rounding::Floor)) else {
-            return Ok(());
-        };
+        let ends = (on.tick_at(-half, Rounding::Ceil), on.tick_at(input.axis.len_px() + half, Rounding::Floor));
+        let (Some(from), Some(last)) = ends else { return Ok(()) };
+        // the whole track lies before the window
+        let Some(from) = on.at_or_after(from) else { return Ok(()) };
+        let past = last.0.checked_add(1).and_then(|t| on.at_or_after(Tick(t)));
+        let cursor = input.cursor.and_then(|c| on.at_or_before(c));
         let end = layers.end_ordinal();
         let mut o = layers.lower_bound(from.0)?;
         let mut cursor_held = None;
         while o < end && self.icons.len() < ICONS_MAX {
             let Some(times) = layers.times(o)? else { break };
-            if times.start > last.0 {
+            let tick = Tick(times.start);
+            if past.is_some_and(|past| tick >= past) {
                 break;
             }
-            let tick = Tick(times.start);
-            let Some(along) = axis.offset_of(clock, tick).map(|s| along_of(axis, s)) else {
-                break;
+            let Some(along) = on.of_track(tick) else {
+                // the map puts the item nowhere, nor those up to its next segment
+                let Some((_, to)) = on.hole(tick, Tick(i64::MAX)) else { break };
+                o = layers.lower_bound(to.0)?.max(o + 1);
+                continue;
             };
-            let next = match tick_at(along + pitch, Rounding::Ceil) {
-                Some(t) => layers.lower_bound(t.0)?.max(o + 1),
-                None => end,
-            };
+            let until = on.tick_at(along + pitch, Rounding::Ceil).and_then(|t| on.at_or_after(t));
+            let stands = on.stands_for(layers, o + 1, (tick, until))?;
             let read = self.read_item(layers, (o, times.flags), (tick, tick), states)?;
             let n = self.icons.len();
-            if input.cursor.is_some_and(|c| times.start <= c.0 && c.0 <= times.end) {
+            if cursor.is_some_and(|c| times.start <= c.0 && c.0 <= times.end) {
                 cursor_held = Some(n);
             }
             self.icons.push(Icon {
                 tick,
                 along,
                 at_cursor: false,
-                folded: next - o - 1,
-                ordinals: o..next,
+                folded: stands.count,
+                ordinals: o..stands.end,
                 room_px: 0.0,
                 n,
+                until,
                 read: Some(read),
             });
-            o = next;
+            o = stands.next;
         }
         let alongs: Vec<f64> = self.icons.iter().map(|i| i.along).skip(1).collect();
         for (icon, next) in self.icons.iter_mut().zip(alongs.into_iter().map(Some).chain([None])) {
             let room = next.map_or(ICON_ROOM_MAX_PX, |next| next - icon.along - pitch);
             icon.room_px = room.clamp(0.0, ICON_ROOM_MAX_PX);
         }
-        let cursor_along = input.cursor.and_then(|c| axis.offset_of(clock, c)).map(|s| along_of(axis, s));
+        let cursor_along = input.cursor.and_then(|c| on.of_axis(c));
         let in_square = cursor_along.and_then(|c| {
             let near = self.icons.iter().filter(|i| (i.along - c).abs() <= half);
             near.min_by(|a, b| (a.along - c).abs().total_cmp(&(b.along - c).abs())).map(|i| i.n)
@@ -668,6 +680,7 @@ impl IconLane {
             ordinals: o..after,
             room_px: 0.0,
             n: 0,
+            until: None,
             read: Some(read),
         });
         self.input_reads.resize(self.track.inputs.len(), None);
@@ -730,18 +743,6 @@ impl IconLane {
 /// Tick `t` of the lane's clock on an input's: the input's last tick not after it.
 fn onto(through: Option<&ClockMap>, t: Tick) -> Option<Tick> {
     through.map_or(Some(t), |map| map.segment_at(t)?.map(t, Rounding::Floor))
-}
-
-/// The time from the axis' anchor at `along`, past the window's ends at its scale.
-fn offset_past(axis: &TimeAxis, along: f64) -> FloatSecs {
-    let per = axis.s_per_px();
-    if along < 0.0 {
-        axis.start() + FloatSecs::of(along * per)
-    } else if along > axis.len_px() {
-        axis.end() + FloatSecs::of((along - axis.len_px()) * per)
-    } else {
-        axis.offset_through(along)
-    }
 }
 
 /// Fills in what `it` takes from series `track`: its element and values per sample, and its range where none is

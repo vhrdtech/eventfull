@@ -14,8 +14,8 @@ use eventfull_view::icons::LaneForm;
 use eventfull_view::series::CursorReadout;
 use exact_units::{Magnitude, Ratio64};
 
-use crate::orientation::{NEAR, icons, tumble, tumble_by};
-use crate::widget::{State, card_up, models_asked, note_models, settle, until};
+use crate::orientation::{NEAR, icons, tumble, tumble_by, turns};
+use crate::widget::{State, card_up, menu_click, models_asked, note_models, open_menu, settle, until};
 
 /// A model at least this wide is the card's: the lane's icons are smaller.
 const CARD_MIN_PX: f32 = 120.0;
@@ -294,23 +294,62 @@ fn through_a_clock_map_the_model_stands_as_the_track_does_there() {
     }
 }
 
+/// Through a clock map a lane and an icon row draw their icons where the view's clock has the track's ticks, each with the value
+/// there, and none in a hole of the map (TL-391).
 #[test]
-fn a_lane_through_a_clock_map_says_why_it_has_no_icons() {
+fn through_a_clock_map_a_lane_draws_its_icons() {
     for form in [LaneForm::Icons, LaneForm::IconsAndData] {
-        let (h, _) = on_sensor(Some(&placed()), form);
-        // the series' lane and the struct's
-        assert_eq!(h.query_all_by_label_contains("clock map: no icons").count(), 2, "{form:?}");
+        let (h, tracks) = on_sensor(Some(&placed()), form);
+        for (track, is_series) in [(tracks.quaternion, true), (tracks.items, false)] {
+            let t = h.state().timeline.as_ref().expect("timeline");
+            let lane = if is_series && form == LaneForm::IconsAndData {
+                t.icon_row(track).expect("a row of icons")
+            } else {
+                icons(&h, track).expect("an icon lane")
+            };
+            assert!(lane.icons.len() > 5, "{track:?} as {form:?}: {}", lane.icons.len());
+            let width = f64::from(t.lane_rect(track).expect("on screen").width());
+            let (mut before, mut after) = (0, 0);
+            for icon in &lane.icons {
+                // the window is the view's first 10 s; the sensor's tick is a microsecond
+                let view_s = icon.along / width * 10.0;
+                let own_s = icon.tick.0 as f64 / 1e6;
+                assert!((view_s - own_s - 1.0).abs() < 1e-3, "{track:?}: {own_s} s drawn at {view_s} s");
+                assert!(!(4.0..6.0).contains(&own_s), "{track:?}: none in the hole: {own_s} s");
+                if own_s < 4.0 {
+                    before += 1;
+                } else {
+                    after += 1;
+                }
+                let value = lane.value(icon);
+                let value = value.as_ref().filter(|v| !is_series || v.held <= icon.tick);
+                assert!(value.is_some() || own_s < 0.0 || own_s > 9.0, "{track:?}: a value at {own_s} s");
+            }
+            assert!(before > 1 && after > 1, "{track:?}: on both sides of the hole");
+        }
+        assert_eq!(h.query_all_by_label_contains("clock map").count(), 0, "{form:?}: no word of a fault");
     }
-    let (h, _) = on_sensor(None, LaneForm::Icons);
-    assert_eq!(h.query_all_by_label_contains("clock map: no icons").count(), 0, "icons on a clock of its own");
 }
 
+/// A lane's icons read the tracks beside it at their own ticks, the one at the cursor at the cursor's (TL-391).
 #[test]
-#[ignore = "TL-391: an icon lane reads no route to the view's clock, so it places no icon"]
-fn through_a_clock_map_a_lane_draws_its_icons() {
-    let (h, tracks) = on_sensor(Some(&placed()), LaneForm::Icons);
-    for track in [tracks.quaternion, tracks.items] {
-        assert!(icons(&h, track).expect("an icon lane").icons.len() > 5, "{track:?}");
+fn through_a_clock_map_icons_read_the_tracks_beside_theirs() {
+    let (mut h, tracks) = on_sensor(Some(&placed()), LaneForm::Auto);
+    let [roll, ..] = tracks.angles;
+    open_menu(&mut h, roll);
+    menu_click(&mut h, "Orientation");
+    // 2.13 s of the sensor's, on a sample between two icons
+    h.state_mut().view.set_cursor(Some(Tick(SENSOR_AT + 2_130_000_000)));
+    settle(&mut h, 8);
+    let all = turns(&h, roll);
+    assert!(all.len() > 5, "{} turns", all.len());
+    let lane = icons(&h, roll).expect("an icon lane");
+    let at_cursor = lane.at_cursor().expect("one at the cursor");
+    assert_eq!(lane.value(at_cursor).map(|v| v.tick), Some(Tick(2_130_000)));
+    for (t, got) in all {
+        let read = if t == at_cursor.tick.0 { 2_130_000 } else { t };
+        let off = got.angle_to(turn(turn_at(read * 1000)));
+        assert!(off < NEAR, "at {t}: {off} rad off");
     }
 }
 

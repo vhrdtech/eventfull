@@ -77,6 +77,7 @@ fn series_lane((run, track): &(SeriesRun, SeriesTrack), by: &Arc<OrientationIcon
     let input = IconLaneInput {
         axis: &a,
         clock: run.clock(),
+        map: None,
         across_px: 40.0,
         cursor: cursor.map(Tick),
         end: None,
@@ -176,6 +177,7 @@ fn a_struct_draws_what_the_series_draws() {
     let input = IconLaneInput {
         axis: &a,
         clock: &clock,
+        map: None,
         across_px: 40.0,
         cursor: None,
         end: None,

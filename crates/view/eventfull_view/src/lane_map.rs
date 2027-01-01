@@ -1,6 +1,6 @@
 //! The map a lane on another clock than its axis' is drawn through (CORE-28).
 
-use eventfull_time::{Affine, Clock, ClockMap, FloatSecs, Rounding, Tick, TickSpan};
+use eventfull_time::{Affine, Clock, ClockMap, FloatSecs, MapSegment, Rounding, Tick, TickSpan};
 
 use crate::axis::TimeAxis;
 
@@ -20,6 +20,53 @@ impl LaneMap<'_> {
         let held = self.map.segment_at(t);
         held.and_then(|s| axis.anchor().affine(self.axis_clock, s)).map_or(f64::NAN, |aff| aff.x(t))
     }
+
+    /// The last tick of the track that lands at or before tick `t` of the axis' clock: what a lane holds there. None where no
+    /// segment lands, and for a one-way map, whose ticks may land there twice.
+    pub fn track_tick(&self, t: Tick) -> Option<Tick> {
+        let s = self.segments_to(t)?.0.last()?;
+        back(s, t, Rounding::Floor).filter(|a| s.contains(*a))
+    }
+
+    /// The first tick of the track that lands at or after tick `t` of the axis' clock; none where the map ends before, and
+    /// for a one-way map.
+    pub(crate) fn track_tick_from(&self, t: Tick) -> Option<Tick> {
+        let (to, after) = self.segments_to(t)?;
+        let inside = to.last().and_then(|s| back(s, t, Rounding::Ceil).filter(|a| s.contains(*a)));
+        inside.or_else(|| after.first().map(MapSegment::a0))
+    }
+
+    /// The first stretch of the track's ticks from `from` up to `until` that no segment holds, its end not in it.
+    pub(crate) fn hole(&self, from: Tick, until: Tick) -> Option<(Tick, Tick)> {
+        let segments = self.map.segments();
+        let (to, after) = segments.split_at_checked(segments.partition_point(|s| s.a0() <= from))?;
+        let mut at = from;
+        if let Some(s) = to.last().filter(|s| s.contains(from)) {
+            at = s.a1()?;
+        }
+        for s in after {
+            if at >= until || s.a0() > at {
+                break;
+            }
+            at = s.a1()?;
+        }
+        let next = after.iter().map(MapSegment::a0).find(|a0| *a0 > at);
+        (at < until).then(|| (at, next.map_or(until, |a0| a0.min(until))))
+    }
+
+    /// The segments of a two-way map that start at or before tick `t` of the axis' clock, and those after it.
+    fn segments_to(&self, t: Tick) -> Option<(&[MapSegment], &[MapSegment])> {
+        let segments = self.map.segments();
+        // a two-way map rises from segment to segment
+        segments
+            .split_at_checked(segments.partition_point(|s| s.b0() <= t))
+            .filter(|_| !self.map.is_one_way())
+    }
+}
+
+/// The tick of `s`' source on its line at tick `t` of its target, inside the segment or not.
+fn back(s: &MapSegment, t: Tick, r: Rounding) -> Option<Tick> {
+    MapSegment::new(s.b0(), None, s.a0(), s.slope().recip(), 0)?.map_line(t, r)
 }
 
 /// Why a lane's ticks do not land on its axis.
