@@ -249,7 +249,7 @@ impl Look {
         let c = self.link.take();
         let (now, peak) = memory::now_and_peak();
         println!(
-            "{name:<14} {:>10.2} {:>9} {:>8} {:>12} {:>9.0} {now:>8.0} {peak:>8.0}",
+            "{name:<14} {:>10.3} {:>9} {:>8} {:>12} {:>9.0} {now:>8.0} {peak:>8.0}",
             c.bytes as f64 / 1e6,
             c.requests,
             c.ranges,
