@@ -30,8 +30,12 @@ use crate::live::{Live, Woken, request};
 const NAME: &str = "decoder";
 /// The ticks between two items; a tick is 1 ns.
 const PERIOD: i64 = 10;
-/// The ticks that the rule keeps of the newest data, and those before and after an error.
-const AGE: u64 = 20_000;
+/// The ticks that the rule keeps of the newest data. A piece of the track is as long, and the rule lets go of
+/// 8 at once (`DROP_BATCH_PIECES`), so a recording has more pieces than that before anything goes.
+const AGE: u64 = 5000;
+/// The items of a recording of which the rule lets some go.
+const LONG: i64 = 8000;
+/// The ticks kept before and after an error.
 const BEFORE: i64 = 1000;
 const AFTER: i64 = 2000;
 /// More than any judge here leaves waiting.
@@ -221,13 +225,13 @@ impl InApp {
 fn an_error_of_a_job_keeps_the_data_around_it() {
     let mut data = Data::new(rule(WAIT, true));
     let mut job = InApp::begin(&data);
-    for to in (500..=8000).step_by(500) {
+    for to in (500..=LONG).step_by(500) {
         data.push_to(to, &[(1000, ERROR), (1700, WARNING)]);
         assert!(job.go().is_none(), "the recording goes on");
     }
     assert_eq!(data.kept(), [around(1000)]);
     assert!(data.lost_some(), "the window moved on");
-    let behind = 8000 * PERIOD - data.mark().expect("a mark").0;
+    let behind = LONG * PERIOD - data.mark().expect("a mark").0;
     assert!((BEFORE..BEFORE + 10 * PERIOD).contains(&behind), "the margin before the next error: {behind}");
 
     data.push_to(8010, &[(8005, ERROR)]);
@@ -243,7 +247,7 @@ fn an_error_of_a_job_keeps_the_data_around_it() {
 fn data_waits_for_a_slow_job() {
     let mut data = Data::new(rule(WAIT, true));
     let mut job = InApp::begin(&data);
-    data.push_to(8000, &[(1000, ERROR)]);
+    data.push_to(LONG, &[(1000, ERROR)]);
     assert!(!data.lost_some(), "it was not looked at");
     assert!(data.now().waiting > Bytes::new(0), "and the state says so");
     assert!(job.go().is_none(), "the recording goes on");
@@ -261,7 +265,7 @@ fn a_job_that_hangs_holds_no_more_than_the_rule_allows() {
     data.push_to(500, &[]);
     assert!(job.go().is_none(), "the recording goes on");
     let mark = data.mark();
-    data.push_to(8000, &[]);
+    data.push_to(LONG, &[]);
     assert!(data.now().unjudged > Bytes::new(0), "what went before it was looked at is counted");
     assert!(data.lost_some(), "the recording goes on without it");
     drop(job);
@@ -295,7 +299,7 @@ fn a_job_that_fails_leaves_its_mark_to_the_next() {
 fn a_rule_without_margins_keeps_nothing() {
     let mut data = Data::new(rule(WAIT, false));
     let mut job = InApp::begin(&data);
-    for to in (500..=8000).step_by(500) {
+    for to in (500..=LONG).step_by(500) {
         data.push_to(to, &[(1000, ERROR)]);
         assert!(job.go().is_none(), "the recording goes on");
     }
@@ -312,7 +316,7 @@ fn a_killed_program_misses_no_error() {
         let mut data = Data::new(rule(WAIT, true));
         let into = output();
         let runs = data.runs(&into);
-        let asked = RequestOwned { on: vec![true, false, false], ..request("judge", &runs, None) };
+        let asked = RequestOwned { on: vec![true; 3], ..request("judge", &runs, None) };
         let plan = Plan { is_live: true, ..Plan::default() };
         let started = Arc::default();
         let place = Place::Program(Trials::new(Arc::clone(&started)));
@@ -326,7 +330,7 @@ fn a_killed_program_misses_no_error() {
         bench.signal("KILL");
         bench.worked(1, 640).await;
         assert!(data.now().judges.iter().all(|judge| !judge.is_lost), "the same job is at work");
-        for to in (1000..=8000).step_by(1000) {
+        for to in (1000..=LONG).step_by(1000) {
             data.push_to(to, &[]);
             bench.worked(1, to.unsigned_abs()).await;
         }
