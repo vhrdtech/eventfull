@@ -67,6 +67,7 @@ fn series_lane(track: &SeriesTrack, axis: &TimeAxis, (cursor, end): (Option<i64>
     let input = IconLaneInput {
         axis,
         clock: run.clock(),
+        map: None,
         across_px: ACROSS_PX,
         cursor: cursor.map(Tick),
         end: end.map(Tick),
@@ -208,6 +209,7 @@ fn a_state_icon_shows_the_state_at_its_tick() {
     let input = IconLaneInput {
         axis: &a,
         clock: run.clock(),
+        map: None,
         across_px: 24.0,
         cursor: None,
         end: Some(Tick(6 * S)),
@@ -487,6 +489,7 @@ fn a_renderer_reads_its_other_tracks_at_each_icons_tick() {
     let input = IconLaneInput {
         axis: &a,
         clock: position.clock(),
+        map: None,
         across_px: ACROSS_PX,
         cursor: Some(Tick(cursor)),
         end: None,
@@ -570,6 +573,7 @@ fn a_poses_box_spans_its_x_and_y_only() {
         let input = IconLaneInput {
             axis: &a,
             clock: run.clock(),
+            map: None,
             across_px: ACROSS_PX,
             cursor: None,
             end: None,
@@ -606,6 +610,7 @@ fn a_state_icon_in_a_gap_between_runs_shows_nothing() {
     let input = IconLaneInput {
         axis: &a,
         clock: &clock,
+        map: None,
         across_px: 24.0,
         cursor: Some(Tick(5 * S / 2)),
         end: Some(Tick(2 * S)),

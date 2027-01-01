@@ -91,6 +91,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** `IconLaneInput::map` and `SeriesLaneError::OneWay` are new; `IconLane::layout_states` and `layout_events` return `EventLaneError` (TL-391).
 - **Breaking:** event and packet lanes, icons and `TrackValues` of `eventfull_view` read `JoinedReads`; `JoinedReads::alone` wraps a run (TL-388).
 - **Breaking:** `Timeline::selected` and `set_selected` name the item by an `ItemRef`, its run with it (TL-388).
 - **Breaking:** `ItemPart::late`, `StoreFacts::late` and `HeadState::LateLeft` are new; literals and matches add them (TL-388).
@@ -136,6 +137,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- Lanes and rows of icons draw tracks on another clock through its map to the view's (TL-391).
 - zbus 6.12 replaces 6.11, whose deadlock could stop the sound card reservation from answering other programs (AUD-10).
 - Cards state times on an unmapped lane group's own clock; pins and flags land on the item there (TL-392).
 - A test harness waits for its device when it drops: a test that ended mid-shader could crash its process (TL-75).

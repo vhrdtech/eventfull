@@ -2274,7 +2274,7 @@ checked against the code on 3 Dec 2026.
     route (`eventfull_timeline/src/lane/routes.rs`; CORE-28).
   - Where: `eventfull_view::lanes`.
   - Tested: `eventfull_timeline/tests/ui/media.rs`, `hosts.rs`.
-  - Open: packet and icon lanes through a route (they refuse another clock); a separator with drag
+  - Open: packet lanes through a route (they refuse another clock); a separator with drag
     handles between domains; tracks kept in their domain; a clock's tracks highlighted.
 - 🚧 **TL-24 comments-annotations**
   - User items at an instant or range (notes, flags, labels, grades) and drawings (strokes, shapes, arrows) (API-5,
@@ -4144,9 +4144,13 @@ checked against the code on 3 Dec 2026.
   - After a lost graphics device the app makes new `GpuLanes` and hands in the same `Model` again.
   - Where: `eventfull_gpu/src/models.rs`; `eventfull_timeline/src/models.rs` (`ModelProvider`), `widget/turns.rs`, `widget/list/turns.rs`, `card/lane.rs`; `eventfull_view/src/icons/lane.rs` (`IconLane::only`); gallery page A tumbling body.
   - Tested: `eventfull_gpu/tests/it/models.rs`; timeline `tests/ui/orientation_card.rs`.
-- 🐛 **TL-391 mapped-icons-missing**
-  - A lane in the view's group whose track is on another clock with a map to the view's draws no icons (TL-162, TL-203), and its icon row (TL-186) is empty. `lay_out_icons` passes no route, and `IconLane::place` finds no tick of that clock on the axis. The lane's head says so. The card over an orientation works there (TL-390).
-  - Where: `eventfull_timeline/src/lane/layout.rs` (`lay_out_icons`), `eventfull_view/src/icons/lane.rs`; ignored test `through_a_clock_map_a_lane_draws_its_icons` in timeline `tests/ui/orientation_card.rs`.
+- ✅ **TL-391 mapped-icons**
+  - A lane in the view's group whose track is on another clock draws its icons through the map to the view's clock: a lane of icons (TL-162), of an events track's items (TL-203), and the icon row (TL-186).
+  - Sampled icons stand at round times of the view's clock, as those of every other lane. Each holds the last tick of its track at or before it. An item's icon stands where the map puts the item's start. Inputs are read at the icon's own tick.
+  - In a hole of the map no icon stands, and with the cursor there none shows a value. An icon does not count the items the map puts nowhere. Its ordinals may span them where it also stands for items after the hole.
+  - A one-way map may show one time twice, so the lane says that instead of drawing icons, as an event lane does.
+  - Where: `eventfull_view/src/icons/through.rs`, `icons/lane.rs`, `lane_map.rs` (`LaneMap::track_tick`); `eventfull_timeline/src/lane/layout.rs` (`lay_out_icons`).
+  - Tested: view `tests/it/icons_through.rs`; timeline `tests/ui/orientation_card.rs`.
 - ✅ **TL-392 own-clock-card-time**
   - In a lane group on a clock of its own (TL-23), the card over an item or a group and the pinned card (TL-352) state times on that clock: 7 s of a 1 MHz clock reads as 7 s. They state no distance from the cursor, which has no tick on that clock.
   - A pin's line leads to the item where the group draws it, and Go to brings it back. A flag or marker put on an item there is anchored to the item, its tick where the item is drawn on the view's clock.

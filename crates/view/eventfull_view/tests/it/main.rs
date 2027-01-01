@@ -37,6 +37,7 @@ mod histogram_track;
 mod holes;
 mod host;
 mod icons;
+mod icons_through;
 mod input;
 mod inspect_overview;
 mod inspect_time;

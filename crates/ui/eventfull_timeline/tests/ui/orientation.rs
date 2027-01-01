@@ -66,7 +66,7 @@ pub(crate) fn icons<'h>(h: &'h Harness<'_, State>, track: TrackId) -> Option<&'h
 }
 
 /// The turn of each model the lane of `track` draws, by its tick.
-fn turns(h: &Harness<'_, State>, track: TrackId) -> Vec<(i64, Turn)> {
+pub(crate) fn turns(h: &Harness<'_, State>, track: TrackId) -> Vec<(i64, Turn)> {
     let lane = icons(h, track).expect("an icon lane");
     let renderer = lane.renderer.as_ref().expect("a renderer");
     let none = Rgba::rgb(0, 0, 0);
