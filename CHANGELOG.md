@@ -35,6 +35,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A series of bits read as a signal answers columns and the next and previous change from its bit summaries (CORE-276).
 - `BankSignals::def`: what a bank's definition says: names, scopes, widths; its signals now say how early a change may lie (CORE-284).
 - `ColumnsFill::pass_end` and `take`, `columns_by_changes`, `next_change_by_changes`, `prev_change_by_changes` in `eventfull_signal` (CORE-276).
+- `eventfull_signal_view`: digital signals laid out as lanes without egui: levels, buses with values, strips of many signals (TL-394).
+- `LaneView::logic`: a view lane gives a signal lane it laid out; the widget and `GpuLanes` draw it (TL-394).
+- `Texts::push_with` writes a text in place (TL-394).
 - `ChainReader::visit_bits` gives a series' packed bits in place; `Store::may_grow` says whether a run may get more data (CORE-274).
 - `eventfull_camera_in`: a camera input contract with cameras, formats, controls, marked frames, typed refusals and a fake camera (CAM-1).
 - `eventfull_camera_v4l2`: cameras on 64-bit Linux through Video4Linux, not yet run on a real camera (CAM-2).
@@ -94,6 +97,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Breaking: `surface::Body` has `Logic`, a signal lane; surface providers that match every body take it (TL-394).
 - **Breaking:** `IconLaneInput::map` and `SeriesLaneError::OneWay` are new; `IconLane::layout_states` and `layout_events` return `EventLaneError` (TL-391).
 - **Breaking:** event and packet lanes, icons and `TrackValues` of `eventfull_view` read `JoinedReads`; `JoinedReads::alone` wraps a run (TL-388).
 - **Breaking:** `Timeline::selected` and `set_selected` name the item by an `ItemRef`, its run with it (TL-388).

@@ -13,6 +13,7 @@
 
 use egui::{Painter, Rect, Ui};
 use eventfull_core::{ClockKey, ItemRef, TrackId};
+use eventfull_signal_view::LogicLane;
 use eventfull_store::LaneTrack;
 use eventfull_store::{Store, Tracks};
 use eventfull_time::{Tick, TickSpan};
@@ -144,6 +145,12 @@ pub trait LaneView: Send {
     /// through the surface provider, its labels over it and over what [Self::paint] drew. None by default: the view
     /// paints all of its body itself.
     fn events(&self) -> Option<(&EventLane, Option<Focus>)> {
+        None
+    }
+
+    /// The signal lane it laid out in [Self::paint] (TL-394): the widget draws it in the body through the surface
+    /// provider, its texts over it. None by default.
+    fn logic(&self) -> Option<&LogicLane> {
         None
     }
 

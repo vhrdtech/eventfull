@@ -4165,6 +4165,11 @@ checked against the code on 3 Dec 2026.
   - `a_coarse_block_says_so_and_becomes_exact` had the same fault, and a busy PC could make its blocks exact before its first look.
   - Now the tests open in their own window (`Both::far_in`), and the link stands still until the coarse picture was looked at.
   - Where: `eventfull_timeline/tests/ui/remote.rs`.
+- 🚧 **TL-394 signal-lanes**
+  - Digital signals (CORE-274) draw as lanes of logic levels: 0 and 1 as a line with a filled 1, Z as a line at mid height, X and U hatched, weak levels lighter. A signal of several wires is a bus: a band with its value, in hex, binary or decimal, or by the names its definition gives.
+  - A lane reads the signal by tiles of 256 columns, from summaries once a column holds more than a tick, and keeps them: a pan reads what comes into view. Columns with several changes draw as one busy stretch; an X or a Z in any of them is a mark at least 3 points long. What is not known is a gap with its reason, never a 0.
+  - Where: `eventfull_signal_view`; painters in `eventfull_timeline/src/logic.rs` and `eventfull_gpu/src/logic.rs`.
+  - Tested: `eventfull_signal_view/tests/it/`.
 - ✅ **TL-203 event-icons**
   - An events track of no states draws as icons (TL-162) and as icons and data (TL-186): an icon at each item's start, a span's or an instant's, drawn by the renderer registered for its label or item type, else the state's swatch. A donation's coin sits at the donation.
   - Icons never overlap: an item starting within an icon's side and gap after the icon before it takes none of its own; that icon counts it (`Icon::folded`) and shows a faint second frame behind it. The lane reads one item per icon, at most `ICONS_MAX`, however many the window holds.

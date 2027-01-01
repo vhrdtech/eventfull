@@ -24,6 +24,7 @@
 mod beams;
 mod draw;
 mod events;
+mod logic;
 mod models;
 mod packets;
 pub mod pictures;
@@ -178,6 +179,7 @@ fn draw(batch: &mut Batch, theme: &Theme, surface: &Surface<'_>, ppp: f32) {
         ),
         Body::Series(lane) => series::draw(batch, (&f, surface.clip), theme, (lane, surface.layer), ppp),
         Body::Packets(lane) => packets::draw(batch, &f, theme, (lane, surface.layer.colour.map(|h| h.colour), surface.filter), ppp),
+        Body::Logic(lane) => logic::draw(batch, &f, theme, (lane, surface.layer.colour.map(|h| h.colour)), ppp),
         // icons are drawn by their renderers through egui's painter (TL-162), turned models among them as textures of
         // [models::Models] (TL-390), a heat map as egui's texture (TL-223);
         // pictures are textures of their own, drawn by GpuPictures (TL-38)

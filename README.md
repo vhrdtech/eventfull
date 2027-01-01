@@ -67,6 +67,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_export`](crates/view/eventfull_export) | view | Comment threads of an eventfull project written as Markdown, CSV and JSON, and time-only threads read from CSV |
 | [`eventfull_query`](crates/view/eventfull_query) | view | Typed questions over an eventfull project or a single tape, with serialisable answers: what it holds, how it was made, what is stale and why |
 | [`eventfull_query_mcp`](crates/view/eventfull_query_mcp) | view | eventfull_query's questions as MCP tools over any byte stream, for agents |
+| [`eventfull_signal_view`](crates/view/eventfull_signal_view) | view | Digital signals as lanes, without egui: logic levels, buses with their values, scopes folded into a strip, jumps between changes |
 | [`eventfull_view`](crates/view/eventfull_view) | view | The view model of eventfull without egui: view state, a shared view context, the saved layout, rows, commands and edit intents |
 | [`eventfull_audio_alsa`](crates/media/eventfull_audio_alsa) | media | ALSA hw: capture behind eventfull's audio input contract: the card's own formats only, xruns as gaps, the device reservation; shared capture through the desktop's sound server (Linux) |
 | [`eventfull_audio_out`](crates/media/eventfull_audio_out) | media | Sound out for eventfull's player through cpal: the device's play position as the player's clock, its rate and channels, a lost device |

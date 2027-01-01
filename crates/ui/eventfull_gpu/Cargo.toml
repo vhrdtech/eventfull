@@ -20,6 +20,7 @@ egui = { workspace = true }
 egui-wgpu = { workspace = true }
 eventfull_orientation = { workspace = true, features = ["std"] }
 eventfull_picture = { workspace = true }
+eventfull_signal_view = { workspace = true }
 eventfull_timeline = { workspace = true }
 eventfull_view = { workspace = true }
 # Marks of the bodies filled and of the upload

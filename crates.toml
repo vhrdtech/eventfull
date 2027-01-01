@@ -312,6 +312,11 @@ eventfull_query = { layer = "view", wasm = true, desc = "Typed questions over an
 eventfull_query_mcp = { layer = "view", desc = "eventfull_query's questions as MCP tools over any byte stream, for agents", deps = [
     "eventfull_query",
 ] }
+eventfull_signal_view = { layer = "view", wasm = true, desc = "Digital signals as lanes, without egui: logic levels, buses with their values, scopes folded into a strip, jumps between changes", deps = [
+    "eventfull_signal",
+    "eventfull_time",
+    "eventfull_view",
+] }
 eventfull_view = { layer = "view", desc = "The view model of eventfull without egui: view state, a shared view context, the saved layout, rows, commands and edit intents", deps = [
     "eventfull_core",
     "eventfull_field",
@@ -590,6 +595,7 @@ eventfull_table_program = { layer = "modules", desc = "The main of a step or rea
 eventfull_gpu = { layer = "ui", wasm = true, desc = "The timeline's lane bodies drawn on the GPU: a surface provider on ve_gpu's wgpu batch", deps = [
     "eventfull_orientation",
     "eventfull_picture",
+    "eventfull_signal_view",
     "eventfull_timeline",
     "eventfull_view",
 ] }
@@ -606,6 +612,9 @@ eventfull_table = { layer = "ui", desc = "The instance table of eventfull: an ev
 eventfull_timeline = { layer = "ui", desc = "egui painters of the eventfull timeline: ruler, event and series rows, and the theme", deps = [
     "eventfull_core",
     "eventfull_orientation",
+    "eventfull_signal",
+    "eventfull_signal_store",
+    "eventfull_signal_view",
     "eventfull_spread",
     "eventfull_store",
     "eventfull_time",

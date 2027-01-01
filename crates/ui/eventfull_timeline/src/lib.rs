@@ -23,6 +23,7 @@ mod inspector;
 pub mod kept;
 pub mod lane;
 pub mod lane_view;
+pub mod logic;
 pub mod marks;
 pub mod models;
 pub mod overlay;

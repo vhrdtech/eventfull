@@ -288,6 +288,7 @@ fn lane_text(host: &Host, track: eventfull_core::TrackId) -> String {
         (Some(Body::Packets(l)), _) => format!("{} rows, {} groups", l.rows.len(), l.groups.len()),
         (Some(Body::Icons(l)), _) => format!("{} icons", l.icons.len()),
         (Some(Body::Pictures(l)), _) => format!("{} tiles", l.tiles.len()),
+        (Some(Body::Logic(l)), _) => format!("{} pieces, {} marks", l.pieces().len(), l.marks().len()),
         (Some(Body::Heatmap(l)), _) => format!("{} columns, {} rows", l.columns, l.rows),
         (None, Some(e)) => format!("not laid out: {e}"),
         (None, None) => "not on screen".to_owned(),
