@@ -16,6 +16,7 @@ fn op() -> impl Strategy<Value = BankOp> {
         1 => (0u8..4, any::<bool>()).prop_map(|(skip, compact)| BankOp::Reopen { skip, compact }),
         1 => Just(BankOp::Spill),
         2 => any::<u8>().prop_map(|chunks| BankOp::Quiet { chunks }),
+        2 => (any::<u8>(), 0u8..32).prop_map(|(back, len)| BankOp::Keep { back, len }),
         3 => Just(BankOp::Read),
         1 => Just(BankOp::Kill),
     ]
@@ -53,6 +54,7 @@ fn every_operation_leaves_a_bank_whole() {
         BankOp::Restart { skip: 0 },
         BankOp::Restart { skip: 9 },
         BankOp::Cut,
+        BankOp::Keep { back: 2, len: 9 },
         BankOp::Quiet { chunks: 63 },
         BankOp::Reopen { skip: 0, compact: false },
         BankOp::Spill,
@@ -62,6 +64,6 @@ fn every_operation_leaves_a_bank_whole() {
     .into_iter()
     .flat_map(around)
     .collect();
-    let gone = check_banks_seen(&ops).expect("as the model");
-    assert!(gone > 100, "the rule let go of something: {gone}");
+    let seen = check_banks_seen(&ops).expect("as the model");
+    assert!(seen.gone_to > 100 && seen.holes > 1, "the rule let go on both sides of what is kept: {seen:?}");
 }

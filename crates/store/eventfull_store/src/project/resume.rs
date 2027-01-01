@@ -91,13 +91,7 @@ pub(crate) fn recover(project: &Arc<ProjectInner>, id: RunId) -> Result<Vec<Stor
             continue;
         };
         // the window is the writer's, never recorded: a recovered run's open items are sealed by its end alone
-        let rules = TrackRules {
-            window: 0,
-            ordered: false,
-            puts: false,
-            logs: true,
-            first_piece: None,
-        };
+        let rules = TrackRules { window: 0, ordered: false, puts: false, logs: true, gone: None };
         let live = shared.live.add_track(def.clone(), kind, track, clock_key(&shared, def), rules);
         if let Err(why) = take_open(&live, &items) {
             // the track's logged items are lost; what its chunks hold stays
@@ -196,8 +190,8 @@ pub(crate) fn reopen(
                     ordered: !shared.unordered && !state,
                     puts: state,
                     logs: stream.is_none() && pieces.is_none(),
-                    first_piece: match &pieces {
-                        Some((own, _)) => Some(Arc::clone(&own.home.first_piece)),
+                    gone: match &pieces {
+                        Some((own, _)) => Some(Arc::clone(&own.home.gone)),
                         None => stream.is_some().then(Arc::default),
                     },
                 };
@@ -357,7 +351,7 @@ fn own_again(
     project.take_rules(key);
     let bytes = told.piece_bytes();
     let scope = (Scope::Pieces(def.number.get()), number_in(read, TrackId(key.1))?, shared.producer());
-    let mut chain = Chain::resume_memory(home.tapes.clone(), scope, key, &shared.options, bytes)?;
+    let mut chain = Chain::resume_memory(home.tapes.behind_holes()?, scope, key, &shared.options, bytes)?;
     chain.set_piece_bytes(bytes);
     {
         let mut core = shared.core();
@@ -378,7 +372,7 @@ fn take(
     how: Retake,
 ) -> Result<Option<Taken>, StoreError> {
     let cache = crate::live::ChunkCache::process();
-    let reader = match (project.path(), project.ring()) {
+    let mut reader = match (project.path(), project.ring()) {
         (Some(path), _) => RunReader::open_project(path, id, ReadMode::Prefix, (&project.open_files(), &cache), &verdicts, true)?,
         (None, Some(ring)) => {
             let (tapes, own) = (ring.tapes.clone(), ring.own().pieces_of(id));
@@ -387,6 +381,11 @@ fn take(
         }
         (None, None) => return Err(StoreError::Runs(RunRefused::NotFound { run: id })),
     };
+    // what a keep rule let go of is no data of the run, also where its bytes are still in a file
+    if let Some(state) = project.run(id) {
+        reader.set_rule_holes(&state);
+        reader.leave_out_gone()?;
+    }
     // a recovery leaves a stream file that doesn't read as a hole; a reopen would write on past it
     if how == Retake::Reopen && !reader.failed.is_empty() {
         return Err(StoreError::Runs(RunRefused::Unreadable { run: id }));
@@ -576,6 +575,8 @@ fn sealed_list<P: crate::PieceSources>(
             None,
         );
     }
+    let front = reader.dropped(track)?.map(|d| (d.items.end, d.last_tick_dropped));
+    list.taken_up(front, reader.holes_with_ticks(track)?);
     Ok(list)
 }
 

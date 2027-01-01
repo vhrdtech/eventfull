@@ -780,8 +780,8 @@ impl EventsKind {
     pub(crate) fn start(self, shared: &Arc<Shared>, def: &TrackDefOwned, window: u32, out: EventsOut) -> Result<EventsWriter, StoreError> {
         let Self { kind, stored, state, unordered } = self;
         let own = matches!(out, EventsOut::Own(_));
-        let first_piece = match &out {
-            EventsOut::Own(own) => Some(own.home.first_piece()),
+        let gone = match &out {
+            EventsOut::Own(own) => Some(own.home.gone()),
             EventsOut::Shared(_) => None,
         };
         let id = crate::describe::track_def_id(def).0;
@@ -793,7 +793,7 @@ impl EventsKind {
             ordered: !unordered && !state,
             puts: state,
             logs: !own,
-            first_piece,
+            gone,
         };
         let live = shared.live.add_track(def.clone(), kind, TrackId(id), clock, rules);
         let t = EventTrack {

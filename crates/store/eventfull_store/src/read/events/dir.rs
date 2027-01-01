@@ -7,6 +7,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::error::StoreError;
+use crate::keep_hole::Gone;
 use crate::live::{ChunkCache, ChunkKey};
 use crate::marks::Marks;
 use crate::read::ChunkRef;
@@ -271,6 +272,14 @@ impl EventDir<'_> {
         match self {
             Self::Whole { dir, .. } => dir.dropped(),
             Self::Paged(p) => p.dir.dropped(),
+        }
+    }
+
+    /// The items a keep rule let go of with pieces behind the first one held.
+    pub(crate) fn holes(&self) -> &Gone {
+        match self {
+            Self::Whole { dir, .. } => dir.holes(),
+            Self::Paged(p) => p.dir.gone_between(),
         }
     }
 
@@ -570,6 +579,9 @@ impl ChunkDir for EventDir<'_> {
     }
     fn dropped(&self) -> u64 {
         Self::dropped(self)
+    }
+    fn holes(&self) -> &Gone {
+        Self::holes(self)
     }
     fn largest(&self) -> u64 {
         match self {

@@ -58,6 +58,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `KeptStretch::instead_of` names the stretch that gives its place at 4096 of them; a late item keeps its own (CORE-277).
 - `Holes`: a track's holes found by item number or by tick; holes of late items may overlap in time (CORE-277).
 - `RunState::keep` tells a run's rules, kept stretches, holes with their reasons, and what was not kept (CORE-277).
+- A keep rule lets go of pieces behind a kept stretch or behind data from before the rule too (CORE-277).
+- `KeepRule::kept_max` is enforced: further stretches are not kept, or the oldest go, as the rule says (CORE-277).
+- `dropped_between` of `ChainReader`, `EventReads`, `TrackSnapshot` and `EventCount` tells the holes between held items (CORE-277).
+- `KeepState::held_by`: the ticks each kept stretch holds of a track, and what asked for it (CORE-277).
 - `Now::utc`, `Linked::with_opens`: a source built into the app gets the time of day and what was opened (MOD-30).
 - A project on another PC fetches exact ranges, many in one request: its first look needs far fewer bytes (CORE-247).
 - `StoreFile::bring_exact` asks for named ranges in one request; `StoreFile::is_here` says whether bytes are here (CORE-247).
@@ -107,6 +111,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `Refused::Bank`, `CodecError::Levels` and `CodecError::LevelsRead` are new; exhaustive matches add them (CORE-284).
 - A column of a signal may count changes within one tick, also where the tick ends as it began (CORE-274).
 - A project states core wire `w4.24` once a track had a keep rule; older builds refuse it (CORE-277).
+- **Breaking:** `PieceSources` has `held`, `Rescanned` and `EventCount` a field `dropped_between`: pieces may lack between others (CORE-277).
+- **Breaking:** `Gone` has the variant `KeepRule`; exhaustive matches add it (CORE-277).
+- A chain read from a file counts what a keep rule let go of as dropped, not as lost (CORE-277).
 - **Breaking:** `menu_entries` takes `AppRuns`: pass `AppRuns::default().with_calls()` with a host for calls, else the default (MOD-31).
 - **Breaking:** a shape with `Runs::Call` is refused unless it serves `eventfull_call_api`: add it to `serves` (MOD-31).
 - A button that is on is turned round: its ink becomes the ground, in both themes (TL-321).

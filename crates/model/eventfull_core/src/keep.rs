@@ -51,8 +51,8 @@ pub const KEEP_RULES_MAX: usize = 256;
 /// piece being written and one more: the oldest is held whole while a part of it is in the window. Pieces count with the
 /// definitions each starts with. A track's late items are held by the same rule apart from it, so it may take twice that.
 ///
-/// So far a kept stretch keeps what came after it too, and [Self::kept_max] is not enforced: the writer's store tells which tracks
-/// hold more than this.
+/// Kept stretches are held by whole pieces, which [Self::kept_max] counts: one at the edge of it may be kept in part. What was
+/// recorded before the track's rule is in none of these bounds, as no rule covers it.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
 pub struct KeepRule {
     pub window: KeepWindow,

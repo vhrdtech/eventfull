@@ -1216,14 +1216,14 @@ pub(crate) fn index_at(path: &std::path::Path, open: &Arc<OpenFiles>, newest: bo
     kept(&id, || ProjectIndex::read_file(&files.open(0)?)).ok()
 }
 
-/// The index of each source of `sources` from the first held on that is a piece file, as the process holds it or reads it
+/// The index of each source held of `sources` that is a piece file, as the process holds it or reads it
 /// now; None for one that isn't, or that a reader is to read itself and say why it doesn't read.
 pub(crate) fn indexes_of(sources: &impl PieceSources, newest: bool) -> Vec<Option<Arc<ProjectIndex>>> {
     let index = |i: usize| {
         let file = sources.file(i)?;
         kept(&file.id_now(sources.path(i)?, newest)?, || ProjectIndex::read_file(&file)).ok()
     };
-    (sources.first()..sources.count()).map(index).collect()
+    sources.held().into_iter().flatten().map(index).collect()
 }
 
 #[cfg(test)]
