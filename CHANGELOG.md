@@ -92,6 +92,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Opening a gathered project of many runs over a link fetches a third less, in half the round trips (CORE-248).
 - **Breaking:** `IconLaneInput::map` and `SeriesLaneError::OneWay` are new; `IconLane::layout_states` and `layout_events` return `EventLaneError` (TL-391).
 - **Breaking:** event and packet lanes, icons and `TrackValues` of `eventfull_view` read `JoinedReads`; `JoinedReads::alone` wraps a run (TL-388).
 - **Breaking:** `Timeline::selected` and `set_selected` name the item by an `ItemRef`, its run with it (TL-388).

@@ -6,16 +6,20 @@ use std::sync::mpsc::sync_channel;
 use std::time::Duration;
 
 use eventfull_remote_store::LONG;
-use eventfull_store::{FileSystem, Follow, Missed, ReadView, ReadWait, Refused, Store, StoreError, StoreFiles};
+use eventfull_store::{FileSystem, Follow, Missed, ReadView, ReadWait, Refused, Store, StoreError, StoreFiles, StoreOptions};
 use ww_tape_remote::BLOCK_LEN;
 
-use crate::project::{closed, noise, one_run, packets_id, writer_in};
+use crate::project::{closed, gathering, many_chunks, noise, one_run, packets_id, writer_in};
 use crate::reads::{all_paths, items, same};
 use crate::{PROJECT, SHOWN, World, here, open, options, shown, until_told};
 
 /// Most blocks an opening of a project with one closed run may fetch: 4 of each of its three files. It reads the first
 /// block of a file, its index at the end, and definitions, which may lie in a block beside each.
 const OPENING_BLOCKS_MAX: u64 = 12;
+
+/// Chunks of each run of a project whose lists of them are most of its indexes, and its pieces, a run in each.
+const CHUNKS: u64 = 3_000;
+const PIECES: u64 = 6;
 
 /// While the link is down, what was read before reads on, and what was not is an error of the link each time it is asked
 /// for. Once the link is back the same store gives everything: no damage was kept.
@@ -280,4 +284,29 @@ fn places_apart_are_asked_for_at_once() {
     }
     assert_eq!(w.home.given().len(), 4, "nothing is fetched twice");
     drop(asked);
+}
+
+/// An opening of a gathered project fetches of each older piece its ends and what its index says of the definitions there:
+/// neither where the chunks lie nor the slots of the state, which the newest piece carries.
+#[test]
+fn an_opening_leaves_the_lists_of_chunks_unread() {
+    let (w, ()) = World::new(|folder| {
+        let options = StoreOptions { project: gathering(), ..StoreOptions::deterministic() };
+        let store = Store::open(&folder.join(PROJECT), options).expect("open to write");
+        for seed in 0..PIECES {
+            many_chunks(&store, seed, CHUNKS);
+            store.project().cut().expect("cut");
+        }
+        store.close().expect("close the project");
+    });
+    let store = w.remote();
+    assert_eq!(store.project().state().runs.len() as u64, PIECES);
+    let given = w.home.given();
+    let bytes: u64 = given.iter().map(|(_, r)| r.end - r.start).sum();
+    // the block at each end of the file comes whole
+    let older = bytes.saturating_sub(2 * BLOCK_LEN.get()) / PIECES;
+    assert!(
+        older < BLOCK_LEN.get() / 2,
+        "an opening fetched {older} bytes of each older piece, {bytes} in all: {given:?}"
+    );
 }

@@ -1629,11 +1629,15 @@ checked against the code on 3 Dec 2026.
   - An attachment's part that is away is not called damaged, and the same `BlobReader` gives it once it came.
   - Measured by the bench `remote-look`: bytes, requests and round trips of each step of a look at 1 GiB, eight tracks.
   - With `RUNS=` the bench looks at a gathered project of many runs over `LANES=` lanes. 1,070 runs, 130 lanes and 4 pieces, 1.27 GB:
-    the opening fetches 25.4 MB in 66 round trips, the first lane 1.5 MB, all lanes 0.1 MB. Of the opening 12.8 MB are indexes and
-    7.9 MB definitions. Each run holds its record 6 times, once in each of its describe items.
+    the opening fetches 17.6 MB in 27 round trips (25.4 MB in 66 before the reads named in CORE-248), the first lane 1.1 MB, all
+    lanes 0.2 MB. Of the opening 9.3 MB are indexes, 8.2 MB of them the entries of definitions, and 5.7 MB definitions. Each run
+    holds its record 6 times, once in each of its describe items.
 - ✅ **CORE-248 open-from-a-few-blocks**
   - A project in one file opens from its newest piece where that carries the whole state with every run closed: the
     entries, live logs and definitions of the pieces before are not read. Of those, an opening reads the index alone.
+  - Over a link it asks for the parts of the indexes it needs, of every piece at once: not where chunks and the older pieces'
+    state slots lie (`read/project_index/index_ahead.rs`). Of the two copies of a definition it reads the last alone, and the
+    other where that one is damaged. The slots come from the newest piece where it carries them all (`keys_at_in_order`).
   - The close of an open that wrote makes such a piece when that saves enough (a gather): it cuts, which carries the state's
     slots, and puts every definition in force beside them. `ProjectOptions::gather` says when: 32 MiB passed over since the
     last, and 4 times what it writes, so a file grows by a quarter at most. With a run open it does nothing.

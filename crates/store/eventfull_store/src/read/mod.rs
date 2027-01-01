@@ -2375,6 +2375,8 @@ pub(crate) enum CopiesRead {
     First,
     /// Each: ww_tape's follower and its resumed writer take the last ones
     All,
+    /// The last alone, which the follower takes too
+    Last,
 }
 
 /// Where the blocks an open reads of piece `info` lie in its source, by the piece's index entries `entries`: those of
@@ -2387,10 +2389,23 @@ pub(crate) fn opened_blocks<'a>(
 ) -> Vec<Range<u64>> {
     let mut out: Vec<Range<u64>> = Vec::new();
     let mut said = BTreeMap::new();
+    let entries: Vec<&IndexEntry> = entries.into_iter().collect();
+    // where the last copy of each definition lies
+    let mut last = BTreeMap::new();
+    if matches!(copies, CopiesRead::Last) {
+        let states = entries.iter().filter_map(|e| Some((e.offset, e.state()?)));
+        last.extend(states.map(|(offset, s)| ((s.slot, s.hash), offset)));
+    }
     for e in entries {
         let is_state = e.track_id == ww_tape::index::STATE_TRACK_ID;
         let mut first = |s: ww_tape::StateEntry| {
-            s.slot.is_definition() && (said.insert(s.slot, s.hash) != Some(s.hash) || matches!(copies, CopiesRead::All))
+            let is_new = said.insert(s.slot, s.hash) != Some(s.hash);
+            let is_read = match copies {
+                CopiesRead::First => is_new,
+                CopiesRead::All => true,
+                CopiesRead::Last => last.get(&(s.slot, s.hash)) == Some(&e.offset),
+            };
+            s.slot.is_definition() && is_read
         };
         let read = matches!(e.kind, BlockKind::Records | BlockKind::KeyedPuts) && (!is_state || e.state().is_none_or(&mut first));
         let start = info.start.saturating_add(e.offset);

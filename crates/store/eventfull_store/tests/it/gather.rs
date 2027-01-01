@@ -493,6 +493,35 @@ fn a_gathered_project_shows_the_same_state_and_checks_whole() {
     assert_eq!(checked.verdict(), Verdict::Whole, "{checked:?}");
 }
 
+/// A sector lost anywhere in the piece a gather made hides nothing: each definition is there twice, and the older pieces hold
+/// what was gathered. An opening reads the last copy of each alone, and the other where that one doesn't read.
+#[test]
+fn a_gathered_project_shows_the_same_whichever_sector_of_its_newest_piece_is_lost() {
+    const SECTOR: usize = 4 << 10;
+    let root = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(root.path());
+    let project = common::project_with(root.path(), never());
+    let runs: Vec<RunId> = (0..12).map(|seed| add_run(&project, seed)).collect();
+    edit(&project, 3);
+    project.close().expect("closed");
+    assert_eq!(ProjectFile::gather_at(&path, always()).expect("gathered"), Gathered::Done);
+    let read = |path: &Path| {
+        let store = Store::open_read(path, StoreOptions::deterministic(), Follow::OnRefresh).expect("a store");
+        let digests = runs.iter().map(|run| store.track_digest(*run, id(&voltage())).expect("the run's samples read"));
+        (digests.collect::<Vec<_>>(), store.project().state())
+    };
+    let want = read(&path);
+    let bytes = std::fs::read(&path).expect("read");
+    let newest = common::piece_spans(&path).pop().expect("a piece");
+    for (n, at) in (newest.start as usize..newest.end as usize).step_by(SECTOR).enumerate() {
+        let mut hurt = bytes.clone();
+        hurt[at..(at + SECTOR).min(newest.end as usize)].fill(0);
+        let copy = path.with_file_name(format!("lost-{n}.wwt"));
+        std::fs::write(&copy, hurt).expect("written");
+        assert_eq!(read(&copy), want, "the sector at byte {at} of {newest:?}");
+    }
+}
+
 /// An undo and a redo take back entries of before one gather and of before two, as they do in a file never gathered.
 #[test]
 fn undo_and_redo_reach_past_two_gathers() {
