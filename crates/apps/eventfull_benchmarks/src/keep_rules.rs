@@ -8,7 +8,7 @@
 //! entry of its own.
 
 use std::hint::black_box;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eventfull_core::{
     Actor, ActorId, CallOwned, DROP_BATCH_TIME, DropWhyOwned, DroppedOwned, DroppedSpan, Ends, EntryRef, EventsDef, FactRef, KeepRule,
@@ -99,12 +99,13 @@ impl Model {
     }
 }
 
-fn mean_ns(mut ask: impl FnMut(u64) -> Result<(), Failed>) -> Result<f64, Failed> {
+/// The mean time of [QUESTIONS] calls of `ask`.
+fn mean(mut ask: impl FnMut(u64) -> Result<(), Failed>) -> Result<Duration, Failed> {
     let start = Instant::now();
     for i in 0..u64::from(QUESTIONS) {
         ask(i)?;
     }
-    Ok(start.elapsed().as_secs_f64() * 1e9 / f64::from(QUESTIONS))
+    Ok(start.elapsed() / QUESTIONS)
 }
 
 fn holes() -> Result<(), Failed> {
@@ -115,37 +116,41 @@ fn holes() -> Result<(), Failed> {
         let holes = of(&m)?;
         // spread over all of the run
         let at = |i: u64| Tick((i.wrapping_mul(7919) % (count * 20)).cast_signed());
-        let tick = mean_ns(|i| {
+        let tick = mean(|i| {
             black_box(holes.at_tick(at(i)));
             Ok(())
         })?;
-        let item = mean_ns(|i| {
+        let item = mean(|i| {
             black_box(holes.at_item(i.wrapping_mul(7919) % (count * 2)));
             Ok(())
         })?;
-        let range = mean_ns(|i| {
+        let range = mean(|i| {
             let start = at(i);
             let span = TickSpan::new(start, Tick(start.0 + 200)).ok_or("in order")?;
             black_box(holes.ticks_in(span));
             Ok(())
         })?;
-        let dropped = mean_ns(|i| m.drop(count + i))?;
+        let dropped = mean(|i| m.drop(count + i))?;
         println!(
-            "{count:>7} holes: at a tick {tick:6.0}, at an item {item:6.0}, ticks of ten holes {range:6.0}, a Dropped with its held check {dropped:6.0}"
+            "{count:>7} holes: at a tick {:6}, at an item {:6}, ticks of ten holes {:6}, a Dropped with its held check {:6}",
+            tick.as_nanos(),
+            item.as_nanos(),
+            range.as_nanos(),
+            dropped.as_nanos()
         );
     }
     Ok(())
 }
 
-/// Seconds of processor time the process took so far, all its threads.
-fn cpu_secs() -> Result<f64, Failed> {
+/// Processor time the process took so far, all its threads.
+fn processor_time() -> Result<Duration, Failed> {
     // Linux counts it in hundredths of a second for programs
     const TICKS_PER_SEC: f64 = 100.0;
     let stat = std::fs::read_to_string("/proc/self/stat")?;
     let after = stat.rsplit(')').next().ok_or("a process name")?;
     let fields: Vec<&str> = after.split_whitespace().collect();
     let of = |i: usize| -> Result<f64, Failed> { Ok(fields.get(i).ok_or("a field")?.parse()?) };
-    Ok((of(11)? + of(12)?) / TICKS_PER_SEC)
+    Ok(Duration::from_secs_f64((of(11)? + of(12)?) / TICKS_PER_SEC))
 }
 
 /// Seconds of wall and of processor time to push [BYTES] into a project in memory of `bound`, one series in `chain`.
@@ -167,14 +172,14 @@ fn push(bound: MemoryBound, (chain, rule): (SeriesChain, Option<u64>), summaries
         let (run, track) = (w.id(), eventfull_store::describe::track_def_id(&def(shape, summaries)));
         w.project().call(CallOwned::SetKeepRule(SetKeepRule { run, track, rule: Some(window_of(bytes)) }))?;
     }
-    let (start, cpu) = (Instant::now(), cpu_secs()?);
+    let (start, cpu) = (Instant::now(), processor_time()?);
     let mut done = 0;
     while done < BYTES {
         s.push_samples(batch)?;
         done += size_of_val(batch);
     }
     drop(s);
-    let took = (start.elapsed().as_secs_f64(), cpu_secs()? - cpu);
+    let took = (start.elapsed().as_secs_f64(), processor_time()?.saturating_sub(cpu).as_secs_f64());
     w.close(CloseAs::Closed)?;
     Ok(took)
 }
@@ -224,7 +229,7 @@ fn late() -> Result<(), Failed> {
     println!(
         "== late items: {entries} entries, {} holes, {bytes} bytes: {each} bytes an entry, {} KiB a day at one each batch time",
         holes.len(),
-        each * a_day >> 10
+        (each * a_day) >> 10
     );
     Ok(())
 }

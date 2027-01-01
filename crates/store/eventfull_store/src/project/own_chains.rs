@@ -166,7 +166,7 @@ pub(crate) struct OwnChains {
     chains: BTreeMap<OwnKey, OwnChain>,
     /// Bytes a piece is cut at where no rule says less or more
     piece_bytes: u64,
-    /// How many let no piece go for now: a save, or a move into a file, which stays
+    /// How many hold every piece at the moment: a save, or a move into a file, which stays
     pauses: u32,
     /// The chains of each run that moved into the project's, with the pieces that went from them before
     moved: BTreeMap<RunId, u64>,

@@ -25,7 +25,7 @@ use exact_units::{Bytes as ByteCount, Nanos};
 use crate::drive::{host, options, record, track_def};
 use crate::ops::Bytes;
 
-/// Items of the track, one each [CELLS] ticks: before each lie two ticks that may go without an item.
+/// Items of the track, one each 3 ticks: before each lie two ticks that may go without an item.
 pub const KEEP_ITEMS: u8 = 64;
 
 /// Ticks from one item to the next. Each is a cell of the model: two without an item, then the item.

@@ -58,7 +58,7 @@ pub enum KeptBy {
 pub struct KeepRuleSet {
     /// The entry that set it: what undoes it.
     pub entry: EntryRef,
-    /// What stays at the front of the track, so that the rule lets go of nothing for now and the track grows on; None for a
+    /// What stays at the front of the track, so that the rule lets go of nothing yet and the track grows on; None for a
     /// rule that takes effect. Say it to the person who set the rule.
     pub kept_by: Option<KeptBy>,
 }
