@@ -84,6 +84,15 @@ impl Both {
         h
     }
 
+    /// [Self::far_with], opened in `window`: no byte is asked for another view before it, one a busy PC may still fetch.
+    fn far_in(&self, options: TimelineOptions, window: (f64, f64)) -> Harness<'static, State> {
+        let mut sample = SampleStore::short(2).expect("a sample store");
+        sample.store = self.far_store();
+        let mut state = state_of(sample);
+        show_in(&mut state, window);
+        harness_sized(state, options, SIZE)
+    }
+
     /// The project opened over the link.
     fn far_store(&self) -> Arc<Store> {
         let name = self.near.project_path().file_name().expect("a name");
@@ -141,10 +150,14 @@ fn until_told<T>(store: &Store, mut look: impl FnMut() -> Option<T>) -> T {
     }
 }
 
-fn show(h: &mut Harness<'_, State>, (start, span): (f64, f64)) {
-    let view = &mut h.state_mut().view;
-    let window = Window::new(view.window().anchor(), FloatSecs::of(start), FloatSecs::of(span)).expect("a window");
-    view.set_window(window).expect("shown");
+fn show(h: &mut Harness<'_, State>, window: (f64, f64)) {
+    show_in(h.state_mut(), window);
+}
+
+/// [show] of a state no harness draws yet.
+fn show_in(state: &mut State, (start, span): (f64, f64)) {
+    let window = Window::new(state.view.window().anchor(), FloatSecs::of(start), FloatSecs::of(span)).expect("a window");
+    state.view.set_window(window).expect("shown");
 }
 
 /// Steps until the timeline asks for no frame of its own accord.
@@ -920,7 +933,11 @@ fn refined(h: &mut Harness<'_, State>) {
 #[test]
 fn a_coarse_block_says_so_and_becomes_exact() {
     let b = bursty();
-    let mut h = b.far();
+    // the first picture fetched by a timeline that refines nothing, then the link stands still: no time comes before the look
+    let mut first = b.far_in(TimelineOptions { refine_bytes: 0, ..TimelineOptions::default() }, BURSTY_WINDOW);
+    first_look(&b, &mut first, BURSTY_WINDOW);
+    b.home.shut();
+    let mut h = far_over(Arc::clone(&first.state().sample.store));
     first_look(&b, &mut h, BURSTY_WINDOW);
     let coarse = events(&h, b.track);
     let blocks = &h.state().timeline.as_ref().expect("a timeline").lane_coarse(b.track);
@@ -929,6 +946,7 @@ fn a_coarse_block_says_so_and_becomes_exact() {
     assert!(is_refining(&h), "and is not the last word");
     assert!(drawn_in_pause(&coarse) > 0.0, "the pause is not known yet");
 
+    b.home.open_gate();
     refined(&mut h);
     let exact = events(&h, b.track);
     assert_eq!(exact.coarse, [], "nothing is coarse any more");
@@ -947,7 +965,7 @@ fn the_budget_of_a_view_bounds_what_is_made_exact() {
     let b = bursty();
     let none = TimelineOptions { refine_bytes: 0, ..TimelineOptions::default() };
     let start = bytes_given(&b);
-    let mut h = b.far_with(none);
+    let mut h = b.far_in(none, BURSTY_WINDOW);
     first_look(&b, &mut h, BURSTY_WINDOW);
     let picture = bytes_given(&b) - start;
     refined(&mut h);
@@ -958,7 +976,7 @@ fn the_budget_of_a_view_bounds_what_is_made_exact() {
     let some = TimelineOptions { refine_bytes: 400_000, ..TimelineOptions::default() };
     // the first picture is in the cache by now: what is fetched is the budget's
     let start = bytes_given(&b);
-    let mut h = b.far_with(some);
+    let mut h = b.far_in(some, BURSTY_WINDOW);
     first_look(&b, &mut h, BURSTY_WINDOW);
     refined(&mut h);
     let left = events(&h, b.track).coarse;

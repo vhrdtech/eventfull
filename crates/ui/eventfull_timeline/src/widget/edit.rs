@@ -663,12 +663,9 @@ impl Editing {
     }
 }
 
-/// Where a key's edit lands this frame: the selection's range, the hovered item, the cursor.
-pub(super) fn target(view: &ViewState, hovered: Option<(LaneTrack, eventfull_core::RunId, &eventfull_store::ItemTimes)>) -> Target {
-    let item = hovered.and_then(|(track, run, i)| {
-        let span = TickSpan::new(Tick(i.start), Tick(i.end.max(i.start)))?;
-        Some((ItemRef { run, track: track.track, ordinal: i.ordinal }, span))
-    });
+/// Where a key's edit lands this frame: the selection's range, the hovered `item` with its span on the view's clock, the
+/// cursor.
+pub(super) fn target(view: &ViewState, item: Option<(ItemRef, TickSpan)>) -> Target {
     Target { cursor: view.cursor(), range: view.selection().range(), item }
 }
 

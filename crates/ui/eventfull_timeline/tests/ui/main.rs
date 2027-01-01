@@ -57,6 +57,7 @@ mod no_data;
 mod organize;
 mod orientation;
 mod orientation_card;
+mod own_clock;
 mod pair;
 mod pinned;
 mod project_colours;
