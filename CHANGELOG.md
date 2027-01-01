@@ -116,6 +116,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- zbus 6.12 replaces 6.11, whose deadlock could stop the sound card reservation from answering other programs (AUD-10).
 - A module's report that arrives together with the answer of its call is shown, not dropped (MOD-10).
 - ww_tape 0.37.0: a file whose close or index a crash or lost sector damaged reads and resumes (CORE-63).
 - Opening, following or measuring a project while another process compacts it always ends, and reads the compacted project whole (CORE-281).
