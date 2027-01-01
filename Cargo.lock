@@ -4261,6 +4261,7 @@ dependencies = [
  "eventfull_histogram",
  "eventfull_look",
  "eventfull_matches",
+ "eventfull_module_api",
  "eventfull_orientation",
  "eventfull_picture",
  "eventfull_rate",

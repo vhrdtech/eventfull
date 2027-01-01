@@ -31,6 +31,10 @@ impl Absence {
             Self::Hole(HoleKind::Pruned) => "pruned",
             Self::Hole(HoleKind::Gap) => "gap",
             Self::Hole(HoleKind::Evicted) => "dropped",
+            Self::Hole(HoleKind::PastWindow) => "past the window",
+            Self::Hole(HoleKind::Unjudged) => "not judged",
+            Self::Hole(HoleKind::KeptFull) => "no room to keep",
+            Self::Hole(HoleKind::LetGo) => "let go",
         }
     }
 }

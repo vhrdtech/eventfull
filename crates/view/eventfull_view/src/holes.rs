@@ -6,10 +6,15 @@
 //! Holes of one kind closer than [HOLE_JOIN_PX] are one mark: a lane draws a bounded number of them however many the
 //! track holds.
 
+use eventfull_core::KeepWindow;
 use eventfull_store::{Hole, HoleWhy, KeepHoleWhy, Missed, Missing};
 use eventfull_time::{FloatSecs, Tick, TickSpan};
+use exact_units::Bytes;
 
+use crate::amount::Size;
 use crate::axis::TimeAxis;
+use crate::keep::keep_name;
+use crate::time_text::duration_of;
 
 /// Holes of one kind nearer than this, in points, are drawn as one mark.
 pub const HOLE_JOIN_PX: f64 = 1.0;
@@ -27,13 +32,32 @@ pub enum HoleKind {
     Pruned,
     /// The run recorded nothing here.
     Gap,
-    /// The data was dropped: by a memory bound, or by the track's keep rule.
+    /// A memory bound dropped the data, or a keep rule for a reason of a newer build.
     Evicted,
+    /// A keep rule let the data go: it was past the window, and no kept stretch held it (CORE-277).
+    PastWindow,
+    /// A keep rule let the data go before every judge had looked at it.
+    Unjudged,
+    /// The data was to be kept, and the kept stretches held all they may.
+    KeptFull,
+    /// The data was kept, and went for a newer stretch.
+    LetGo,
 }
 
 impl HoleKind {
     /// Every kind, in the order of the enum.
-    pub const ALL: [Self; 6] = [Self::Missing, Self::Backfill, Self::Damaged, Self::Pruned, Self::Gap, Self::Evicted];
+    pub const ALL: [Self; 10] = [
+        Self::Missing,
+        Self::Backfill,
+        Self::Damaged,
+        Self::Pruned,
+        Self::Gap,
+        Self::Evicted,
+        Self::PastWindow,
+        Self::Unjudged,
+        Self::KeptFull,
+        Self::LetGo,
+    ];
 
     /// The kind of a hole for `why`.
     pub fn of(why: &HoleWhy) -> Self {
@@ -43,7 +67,14 @@ impl HoleKind {
             HoleWhy::Damaged(_) => Self::Damaged,
             HoleWhy::Pruned => Self::Pruned,
             HoleWhy::Gap => Self::Gap,
-            HoleWhy::Evicted(_) | HoleWhy::Dropped(_) => Self::Evicted,
+            HoleWhy::Evicted(_) => Self::Evicted,
+            HoleWhy::Dropped(h) => match h.why {
+                KeepHoleWhy::PastWindow(_) => Self::PastWindow,
+                KeepHoleWhy::Unjudged(_) => Self::Unjudged,
+                KeepHoleWhy::KeptFull(_) => Self::KeptFull,
+                KeepHoleWhy::LetGo(_) => Self::LetGo,
+                _ => Self::Evicted,
+            },
         }
     }
 
@@ -56,6 +87,10 @@ impl HoleKind {
             Self::Pruned => "Pruned",
             Self::Gap => "Gap",
             Self::Evicted => "Dropped",
+            Self::PastWindow => "Past the window",
+            Self::Unjudged => "Not judged",
+            Self::KeptFull => "No room to keep",
+            Self::LetGo => "Kept, then let go",
         }
     }
 }
@@ -126,14 +161,46 @@ pub fn why_text(why: &HoleWhy) -> String {
         HoleWhy::Gap => "The run recorded nothing here.".to_owned(),
         HoleWhy::Evicted(_) => "The oldest data was dropped to stay within the memory bound.".to_owned(),
         HoleWhy::Dropped(h) => match h.why {
-            KeepHoleWhy::PastWindow(_) => "The track's keep rule let it go: it was past the window.",
-            KeepHoleWhy::Unjudged(_) => "The track's keep rule let it go before every judge had looked at it.",
-            KeepHoleWhy::KeptFull(_) => "It was to be kept, but the track's keep rule had no room left for that.",
-            KeepHoleWhy::LetGo(_) => "It was kept, and the track's keep rule let it go for something newer.",
-            _ => "The track's keep rule let it go.",
-        }
-        .to_owned(),
+            KeepHoleWhy::PastWindow(w) => past_window_text(&w),
+            KeepHoleWhy::Unjudged(max) => unjudged_text(max, &[]),
+            KeepHoleWhy::KeptFull(max) => format!("Not kept: {} of kept data is the limit.", Size(max.get())),
+            KeepHoleWhy::LetGo(max) => {
+                format!("It was kept, and went for a newer stretch: {} of kept data is the limit.", Size(max.get()))
+            }
+            _ => "The track's keep rule let it go.".to_owned(),
+        },
     }
+}
+
+/// What a track keeps by `window`: "1 min", "300 MB", "10 min or 300 MB".
+pub fn window_text(window: &KeepWindow) -> String {
+    let age = window.age.map(|a| duration_of(i128::from(a.get()), 1_000_000_000).brief().to_string());
+    let bytes = window.bytes.map(|b| Size(b.get()).to_string());
+    match (age, bytes) {
+        (Some(age), Some(bytes)) => format!("{age} or {bytes}"),
+        (Some(one), None) | (None, Some(one)) => one,
+        (None, None) => String::new(),
+    }
+}
+
+fn past_window_text(window: &KeepWindow) -> String {
+    let newest = window_text(window);
+    match window.bytes {
+        None => format!("Older than {newest}, not kept. No kept stretch held it."),
+        Some(_) => format!("Not among the newest {newest}, not kept. No kept stretch held it."),
+    }
+}
+
+/// Why data went unseen once `max` waited, naming the `judges` that were behind, as a run's entries have their names.
+/// None of them for "every judge".
+pub fn unjudged_text(max: Bytes<u64>, judges: &[String]) -> String {
+    let names: Vec<String> = judges.iter().map(|name| keep_name(name)).collect();
+    let (who, had) = match names.as_slice() {
+        [] => ("every judge".to_owned(), "had"),
+        [one] => (one.clone(), "had"),
+        [rest @ .., last] => (format!("{} and {last}", rest.join(", ")), "had all"),
+    };
+    format!("Dropped before {who} {had} looked at it: more than {} waited.", Size(max.get()))
 }
 
 /// What a run that gives nothing lacks, after "the run".

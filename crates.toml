@@ -324,6 +324,7 @@ eventfull_view = { layer = "view", desc = "The view model of eventfull without e
     "eventfull_field",
     "eventfull_look",
     "eventfull_matches",
+    "eventfull_module_api",
     "eventfull_orientation",
     "eventfull_picture",
     "eventfull_show_api",

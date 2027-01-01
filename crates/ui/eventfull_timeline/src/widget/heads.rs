@@ -42,6 +42,8 @@ pub(super) struct HeadRow {
     pub(super) facts: Option<Rect>,
     /// Its facts say first that no icon fits its track.
     pub(super) no_icon: bool,
+    /// The sign of its keep rule; none without a rule or the room for it.
+    pub(super) keep: Option<Rect>,
     /// Its scale; none for a lane without one.
     pub(super) scale: Option<Rect>,
     /// The parts with a tooltip of their own: the badge, the rail of a project or of an unsaved run.

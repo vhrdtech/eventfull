@@ -12,7 +12,7 @@ use eventfull_view::series::{AutoRange, Channels, CursorReadout, Digits, DigitsF
 use eventfull_view::snap::CursorSnap;
 use eventfull_view::{
     ArgKind, CARD_ACTS_MAX, COMMANDS, CardAct, Command, CommandArg, CommandEnv, CommandError, CommandHistory, Direction, GroupKeyOwned,
-    LaneDef, LayoutOwned, Selection, ViewState, apply,
+    KeepAct, LaneDef, LayoutOwned, Selection, ViewState, apply,
 };
 
 use crate::{close, item, span, view};
@@ -91,6 +91,8 @@ fn ids_are_unique_and_parse_back() {
         Command::PinCard,
         Command::CloseCard,
         Command::GoToCard,
+        Command::KeepSelection,
+        Command::KeepJustHappened,
         Command::NextItem,
         Command::PreviousItem,
         Command::NextError,
@@ -542,6 +544,22 @@ fn the_card_commands_wait_for_the_timeline_in_order() {
         v.ask_card(CardAct::CloseLast);
     }
     assert_eq!(v.take_card_acts(), [CardAct::CloseLast; CARD_ACTS_MAX], "the oldest went");
+}
+
+/// TL-395: what is to be kept waits on the view for its timeline, each once, and is no layout change.
+#[test]
+fn the_keep_commands_wait_for_the_timeline_each_once() {
+    let env = Env::new();
+    let mut v = view(0.0, 1.0);
+    let mut layout = LayoutOwned::new("x");
+    let mut history = CommandHistory::new();
+    for id in ["keep.just_happened", "keep.selection", "keep.just_happened"] {
+        let cmd = Command::from_id(id, Vec::new()).expect("listed");
+        apply(&cmd, &mut v, &mut layout, &mut history, &env).expect("runs");
+    }
+    assert_eq!(v.take_keep_acts(), [KeepAct::JustHappened, KeepAct::Selection]);
+    assert!(v.take_keep_acts().is_empty(), "taken once");
+    assert!(!history.can_undo(), "no layout change");
 }
 
 /// `lanes.sync_lock` turns a lane's sync lock off and on (TL-165); undo takes it back.

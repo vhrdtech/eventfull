@@ -56,6 +56,7 @@ mod keep_kills;
 mod keep_middle;
 mod keep_window;
 mod keeps;
+mod kept;
 mod keyed;
 mod last_tick;
 mod late_items;

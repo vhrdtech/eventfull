@@ -94,6 +94,8 @@ mod input;
 pub mod inspect;
 mod intent;
 pub mod jump;
+/// What a keep rule does to a lane: its window's edge, its kept stretches, its sign and how to keep by hand (CORE-277).
+pub mod keep;
 pub mod known_types;
 pub mod lane_card;
 mod lane_map;
@@ -145,7 +147,7 @@ pub use axis::{
 pub use axis_move::AxisMove;
 pub use command::{
     ArgKind, CARD_ACTS_MAX, COMMANDS, CardAct, Command, CommandArg, CommandEnv, CommandError, CommandHistory, CommandSpec, Direction,
-    HISTORY_MAX, apply,
+    HISTORY_MAX, KeepAct, apply,
 };
 pub use context::{Highlight, Hover, Shared, Skim, ViewContext, ViewId, ViewLink};
 pub use digits::group_digits;

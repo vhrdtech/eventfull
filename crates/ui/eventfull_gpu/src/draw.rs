@@ -3,6 +3,7 @@
 
 use egui::{Color32, Pos2, Rect, Stroke};
 use eventfull_timeline::frame::Frame;
+use eventfull_timeline::holes::Lean;
 use eventfull_view::Orientation;
 use ve_gpu::{Axis, Batch, Dash, Hatch, LineStyle, RectStyle};
 
@@ -92,6 +93,15 @@ pub(crate) enum Slant {
 }
 
 impl Slant {
+    /// Those of a hole's hatch that leans `lean`.
+    pub(crate) fn of(lean: Lean) -> &'static [Self] {
+        match lean {
+            Lean::Rising => &[Self::Rising],
+            Lean::Falling => &[Self::Falling],
+            Lean::Crossed => &[Self::Rising, Self::Falling],
+        }
+    }
+
     /// How much `y` adds to `x` along a line's normal: lines are where `x + k y` is constant.
     fn k(self) -> f32 {
         match self {

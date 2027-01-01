@@ -46,6 +46,7 @@ mod join;
 mod judge;
 mod keep_around;
 mod keep_hole;
+mod kept;
 mod kept_timeline;
 mod kinds;
 pub mod layout;
@@ -136,6 +137,7 @@ pub use item_name::{ItemName, ProvisionalItem, Resolved};
 pub use judge::{JUDGE_OUTPUTS_MAX, Judge, JudgeNotice, JudgeNoticeWhat, KeepAsk, KeepNow, Kept, Undeleted};
 pub use keep_around::{AroundFlags, AroundItem, AroundItems, AroundJudge, AroundNow, JOINED_MAX};
 pub use keep_hole::{KeepHole, KeepHoleWhy};
+pub use kept::KeptSpanOf;
 pub use lineage::{JoinBatch, JoinCursor, RunProgress, Stale, StaleInput};
 pub use live::{
     CHUNK_TIMES_BYTES_DEFAULT, ChunkCache, ChunkList, ChunkLoc, Count, Dropped, FolderPieces, ItemCounts, LiveRun, LiveTrack, MemoryHome,

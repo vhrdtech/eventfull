@@ -7,7 +7,6 @@ use egui::{Color32, Rect, Stroke};
 use eventfull_timeline::events::{dropped_solid_end, over_at};
 use eventfull_timeline::filter::not_judged_line;
 use eventfull_timeline::frame::Frame;
-use eventfull_timeline::holes::Lean;
 use eventfull_timeline::series::layer_colour;
 use eventfull_timeline::surface::{Layer, Spotlight, dimmed, highlighted};
 use eventfull_timeline::theme::{CATEGORIES, Colors, Theme, VerdictThemes};
@@ -292,11 +291,9 @@ pub(crate) fn holes(b: &mut Batch, f: &Frame, theme: &Theme, holes: &[HoleMark],
             fill(b, r, 0.0, l.fill);
         }
         if let Some((lean, colour)) = l.hatch {
-            let slant = match lean {
-                Lean::Rising => Slant::Rising,
-                Lean::Falling => Slant::Falling,
-            };
-            hatch(b, r, hatch_anchor(f, (along0, along1), band, ppp), slant, colour, ppp);
+            for slant in Slant::of(lean) {
+                hatch(b, r, hatch_anchor(f, (along0, along1), band, ppp), *slant, colour, ppp);
+            }
         }
         if let Some(colour) = l.edges {
             let stroke = Stroke::new(theme.sizes.hairline_px, colour);

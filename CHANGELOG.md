@@ -21,6 +21,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Judges' marks outlast a restart; `Store::let_judge_go` lets go of a saved judge by its name (CORE-277).
 - `NoJudge::TooManyOutputs`, `NoKeepRule::NothingOnDisk` and `Refused::TwoPlaces`; an exhaustive match adds them (CORE-277).
 - `Store::keep_now` tells piece files whose delete failed, as `Undeleted` (CORE-277).
+- `Store::hole_judges` names the judges that were behind when an item went unseen (TL-395).
+- `Store::keep_rule`, `kept_spans`, `kept_stretch` and `rule_gone_to` read a track's keep rule without a copy of its state (TL-395).
+- `Store::keep_by_hand` keeps stretches of several tracks as one; `Store::hold_kept` lets a stretch go, undoable (TL-395).
+- `eventfull_view::keep` has the texts of a keep rule's sign, settings and kept stretches for an app's own dialog (TL-395).
+- `Store::is_kept_full` tells that kept data of a track went, or was refused, at the limit of its rule (TL-395).
+- A lane shows kept stretches as bars; a click goes to the item, a right click lets one go (TL-395).
+- A lane under a keep rule shows where its window ends; its head has a sign with the rule (TL-395).
+- `keep.just_happened` (Shift+K) and `keep.selection` keep data by hand, also from the selection's menu (TL-395).
+- `Timeline::keep_selection`, `keep_what_happened` and `let_kept_go` do it for a host; `TimelineResponse::edit` tells the entry (TL-395).
 - `Timeline::items_under_pointer` names the items under the pointer and says when a read is out (TL-364).
 - `GpuLanes::set_track_model` names a model for one track, so tracks of one label can differ (TL-390).
 - **Breaking:** `ModelAsk` has a `track` field; a host that builds one states it (TL-390).
@@ -137,6 +146,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** `HoleKind` has `PastWindow`, `Unjudged`, `KeptFull` and `LetGo` in place of `Evicted` for keep rules (TL-395).
+- **Breaking:** `holes::Lean` has `Crossed`, a hatch that leans both ways; an own painter draws it (TL-395).
+- **Breaking:** `Command`, `HeadIcon`, `LaneHead` and `PaintedHead` grow for keep rules; exhaustive uses add it (TL-395).
+- Each reason of a keep rule's hole has its own pattern and card, with the rule's limit and the judges behind (TL-395).
 - VCD export takes up to 1024 signals instead of 64 (CORE-232).
 - Breaking: `ViewInfo` gains `path` and `own_group`, `ViewCx` gains `clock`, `own`, `cursor` and `signals`; literals set them (TL-394).
 - Breaking: `surface::Body` has `Logic`, a signal lane; surface providers that match every body take it (TL-394).

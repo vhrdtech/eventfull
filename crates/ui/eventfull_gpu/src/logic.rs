@@ -6,7 +6,6 @@
 use egui::{Color32, Stroke};
 use eventfull_signal_view::{LogicLane, LogicPiece, LogicRowArea, Look, MarkKind};
 use eventfull_timeline::frame::Frame;
-use eventfull_timeline::holes::Lean;
 use eventfull_timeline::logic::{BAND_ALPHA, GapCause, MIXED_ALPHA, WEAK_ALPHA, hole_of, mark_colour};
 use eventfull_timeline::theme::Theme;
 use eventfull_view::Orientation;
@@ -127,8 +126,9 @@ impl Pen<'_> {
             },
         );
         if let Some((lean, colour)) = look.hatch {
-            let slant = if lean == Lean::Rising { Slant::Rising } else { Slant::Falling };
-            hatch(b, area, hatch_anchor(self.f, reach, band, self.ppp), slant, colour, self.ppp);
+            for slant in Slant::of(lean) {
+                hatch(b, area, hatch_anchor(self.f, reach, band, self.ppp), *slant, colour, self.ppp);
+            }
         }
         if let Some(colour) = look.edges {
             for at in [reach.0, reach.1] {

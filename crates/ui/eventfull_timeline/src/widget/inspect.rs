@@ -78,7 +78,7 @@ impl Timeline {
 
     /// `tick` of the clock `from`, of the data of `run`, on the clock `to`; None where no map leads there or none holds
     /// the tick.
-    fn on_clock(&self, (run, from, tick): (RunId, ClockKey, Tick), to: ClockKey) -> Option<Tick> {
+    pub(super) fn on_clock(&self, (run, from, tick): (RunId, ClockKey, Tick), to: ClockKey) -> Option<Tick> {
         if from == to {
             return Some(tick);
         }

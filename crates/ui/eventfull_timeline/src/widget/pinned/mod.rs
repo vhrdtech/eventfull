@@ -19,7 +19,7 @@ use egui::{
     pos2, vec2,
 };
 use eventfull_core::{ItemRef, RunId};
-use eventfull_store::{ItemTimes, LaneTrack};
+use eventfull_store::{HoleWhy, ItemTimes, LaneTrack};
 use eventfull_time::{Clock, ClockKey, FloatSecs, Rounding, Tick, TickSpan};
 use eventfull_view::absence::Absence;
 use eventfull_view::arrange::{Area, Arrangement, Slot, SlotKind};
@@ -611,7 +611,12 @@ impl Timeline {
         if let Some(span) = p.span().and_then(|s| self.on_view(p, s, view)) {
             view.reveal(span).ok();
         }
-        let Some(slot) = self.slot_of(p.track, a).filter(|s| !s.pinned) else {
+        self.bring_lane(p.track, a);
+    }
+
+    /// Scrolls the lanes to that of `track` where it is not wholly in view.
+    pub(super) fn bring_lane(&mut self, track: LaneTrack, a: &Arrangement) {
+        let Some(slot) = self.slot_of(track, a).filter(|s| !s.pinned) else {
             return;
         };
         // a lane wholly in view stays where it is
@@ -720,15 +725,17 @@ impl Timeline {
             return Some(Absence::Hole(HoleKind::Missing).word());
         };
         let run = p.run?;
-        let mut gone: Vec<TickSpan> = self.store.evicted(run, p.track.track).iter().map(|e| e.span).collect();
-        gone.extend(self.store.dropped_by_rules(run, p.track.track).iter().map(|h| h.span));
+        let evicted = self.store.evicted(run, p.track.track).into_iter().map(|e| (e.span, HoleKind::Evicted));
+        let by_rules = self.store.dropped_by_rules(run, p.track.track).into_iter();
+        let mut gone: Vec<(TickSpan, HoleKind)> = evicted.collect();
+        gone.extend(by_rules.map(|h| (h.span, HoleKind::of(&HoleWhy::Dropped(h)))));
         // most runs drop nothing: no map is looked up for them
         if gone.is_empty() {
             return None;
         }
         let at = self.mapped(p, facts.clock, p.last?)?;
-        let dropped = gone.iter().any(|s| s.start() <= at && at < s.end());
-        dropped.then(|| Absence::Hole(HoleKind::Evicted).word())
+        let (_, kind) = gone.iter().find(|(s, _)| s.start() <= at && at < s.end())?;
+        Some(Absence::Hole(*kind).word())
     }
 }
 

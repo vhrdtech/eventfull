@@ -763,6 +763,12 @@ impl ListLayout {
         self.reads.clone()
     }
 
+    /// Gives each run the track of `facts` shows to `f`, with the run's place on the track's clock where it counts another
+    /// ([Readers::each_run]).
+    pub(crate) fn each_run(&self, facts: &TrackFacts, f: &mut dyn FnMut(RunId, Option<&LayerPlace>)) {
+        self.epoch.with_dependent(|_, readers| readers.each_run(facts, f));
+    }
+
     /// How many changes of the store were taken in: what was read at another count may be old.
     pub(crate) fn changes(&self) -> u64 {
         self.changes

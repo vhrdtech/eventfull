@@ -8,7 +8,7 @@
 //! | A drag on the lanes with a shape tool | draws the shape; it selects the items whose marks it covers |
 //! | A drag from inside the selected shape | moves it along time; it selects the items it covers there (TL-295) |
 //! | Escape, a click on an empty place of a lane, the × on the selection's chip | clears the selection |
-//! | A right click on the selection, or on its chip | opens its menu: the host's entries, comment or the host's own in its place (TL-365), play, loop, zoom, copy, clear |
+//! | A right click on the selection, or on its chip | opens its menu: the host's entries, comment or the host's own in its place (TL-365), play, loop, zoom, copy, keep by a keep rule (TL-395), clear |
 //!
 //! The keys are the input map's (`select.range` .. `select.stroke`, `select.clear`): a host moves them there. A shape
 //! keeps its outline in time and in fractions of its lanes, or values on a series lane, so a comment on it shows it
@@ -23,7 +23,8 @@ use eventfull_view::shape::{Across, SelectTool, Shape, ShapePiece, meets_rect};
 use eventfull_view::{Orientation, SELECTION_ITEMS_MAX, Selection, Speed, TimeAxis, ViewState, WindowError};
 
 use super::heads::LaneAction;
-use super::{Timeline, window};
+use super::keep::keep_labels;
+use super::{EditEvent, Timeline, window};
 use crate::frame::{Frame, PixelGrid};
 use crate::lane::layout::LaneBody;
 use crate::theme::Theme;
@@ -75,6 +76,8 @@ enum Chosen {
     Zoom(TickSpan),
     Copy,
     Clear,
+    Keep,
+    KeepJustHappened,
 }
 
 /// What the shape tools did this frame.
@@ -86,6 +89,8 @@ pub(super) struct ShapeFrame {
     pub(super) action: Option<String>,
     /// A play from the menu changed the transport.
     pub(super) transport: bool,
+    /// What the menu kept by hand (TL-395).
+    pub(super) edit: Option<EditEvent>,
 }
 
 impl Timeline {
@@ -301,7 +306,7 @@ impl Timeline {
     pub(super) fn selection_menu(
         &mut self,
         ui: &Ui,
-        (area, w): (&egui::Response, &window::WindowResponse),
+        (area, w, on_bar): (&egui::Response, &window::WindowResponse, bool),
         view: &mut ViewState,
         (origin, a, axis): (Pos2, &Arrangement, &TimeAxis),
         can_comment: bool,
@@ -309,12 +314,15 @@ impl Timeline {
         let mut out = ShapeFrame::default();
         let secondary = ui.input(|i| i.pointer.secondary_clicked());
         let on_chip = w.tools.chip_menu;
+        // a bar over a kept stretch has a menu of its own (TL-395)
         let on_lanes = secondary
+            && !on_bar
             && window::hover_pos(ui).is_some_and(|p| {
                 window::rect(origin, a.lanes_area()).contains(p) && over_selection((view, &self.shown.tracks), (origin, a, axis), p)
             });
         let open = on_chip || on_lanes;
-        let (host, instead) = (&self.shapes.actions, &self.shapes.comment_entries);
+        let this = &*self;
+        let (host, instead) = (&this.shapes.actions, &this.shapes.comment_entries);
         let picked = Popup::menu(area)
             .id(area.id.with("eventfull-selection-menu"))
             .open_memory(open.then_some(SetOpenCommand::Bool(true)))
@@ -327,7 +335,8 @@ impl Timeline {
                     Some(own) => CommentEntry::Host(own(view.selection())),
                     None => CommentEntry::BuiltIn { can_comment },
                 };
-                menu(ui, view, &entries, &comment)
+                let keeps = (this.keep_selection_off(view.selection()), this.just_happened_off());
+                menu(ui, view, (&entries, &comment), keeps)
             })
             .and_then(|r| r.inner);
         match picked {
@@ -356,6 +365,8 @@ impl Timeline {
                 view.select(Selection::default());
                 out.selected = true;
             }
+            Some(Chosen::Keep) => out.edit = Some(self.keep_selection(view)),
+            Some(Chosen::KeepJustHappened) => out.edit = Some(self.keep_what_happened()),
         }
         Ok(out)
     }
@@ -370,8 +381,14 @@ enum CommentEntry {
 }
 
 /// The selection's menu: the host's `entries`, in their submenus as a lane's menu shows them (TL-226), then
-/// `comment` and the built-in ones, each disabled saying why when it does nothing.
-fn menu(ui: &mut Ui, view: &ViewState, entries: &[LaneAction], comment: &CommentEntry) -> Option<Chosen> {
+/// `comment` and the built-in ones, each disabled saying why when it does nothing: of keeping it and of keeping what just
+/// happened `keeps` says why.
+fn menu(
+    ui: &mut Ui,
+    view: &ViewState,
+    (entries, comment): (&[LaneAction], &CommentEntry),
+    keeps: (Option<&str>, Option<&str>),
+) -> Option<Chosen> {
     let selection = view.selection();
     let host: Vec<&LaneAction> = entries.iter().collect();
     let mut chosen = super::lane_menu::entries(ui, &host, 0).map(Chosen::Host);
@@ -394,11 +411,13 @@ fn menu(ui: &mut Ui, view: &ViewState, entries: &[LaneAction], comment: &Comment
             chosen = super::lane_menu::entries(ui, &own, 0).map(Chosen::Host).or(chosen);
         }
     }
-    let built_in: [(&str, Option<&str>, Option<Chosen>); 5] = [
+    let built_in: [(&str, Option<&str>, Option<Chosen>); 7] = [
         (menu_labels::PLAY, range.is_none().then_some(no_range), range.map(Chosen::Play)),
         (if looping { menu_labels::STOP_LOOP } else { menu_labels::LOOP }, loop_off, Some(Chosen::Loop)),
         (menu_labels::ZOOM, range.is_none().then_some(no_range), range.map(Chosen::Zoom)),
         (menu_labels::COPY, range.is_none().then_some(no_range), Some(Chosen::Copy)),
+        (keep_labels::KEEP_SELECTION, keeps.0, Some(Chosen::Keep)),
+        (keep_labels::JUST_HAPPENED, keeps.1, Some(Chosen::KeepJustHappened)),
         (menu_labels::CLEAR, None, Some(Chosen::Clear)),
     ];
     for (label, off, then) in built_in {
@@ -413,7 +432,7 @@ fn menu(ui: &mut Ui, view: &ViewState, entries: &[LaneAction], comment: &Comment
 }
 
 /// A built-in entry of the menu, disabled saying why while `off`; whether it was clicked.
-fn built_in_entry(ui: &mut Ui, label: &str, off: Option<&str>) -> bool {
+pub(super) fn built_in_entry(ui: &mut Ui, label: &str, off: Option<&str>) -> bool {
     let resp = ui.add_enabled(off.is_none(), Button::new(label));
     match off {
         Some(why) => resp.on_disabled_hover_text(why),

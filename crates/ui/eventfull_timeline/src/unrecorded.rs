@@ -67,6 +67,10 @@ pub(crate) fn hatch(painter: &Painter, r: Rect, lean: Lean, stroke: Stroke) {
     let (from, to) = match lean {
         Lean::Rising => (r.bottom(), r.top()),
         Lean::Falling => (r.top(), r.bottom()),
+        Lean::Crossed => {
+            hatch(painter, r, Lean::Rising, stroke);
+            return hatch(painter, r, Lean::Falling, stroke);
+        }
     };
     let mut x = ((r.left() - h) / HATCH_STEP_PX).floor() * HATCH_STEP_PX;
     while x <= r.right() {
