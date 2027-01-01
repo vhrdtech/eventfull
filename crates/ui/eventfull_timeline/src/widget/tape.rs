@@ -19,7 +19,7 @@ use crate::lane::routes::Routes;
 pub(crate) struct TapeFinder {
     /// The view's clock it was found on.
     on: Option<ClockKey>,
-    /// A project call, a run or a catalogue change happened since.
+    /// A project call that touched a track, a run or a catalogue change happened since.
     due: bool,
     /// A run being written held nothing when it was found: its first items say where it starts.
     waiting: bool,
@@ -31,7 +31,12 @@ pub(crate) struct TapeFinder {
 impl TapeFinder {
     /// Takes in what the store changed, the catalogue `moved` among it.
     pub(crate) fn changed(&mut self, moved: bool, changes: &[Change]) {
-        self.due |= moved || self.waiting || changes.iter().any(|c| !matches!(c, Change::Track { .. } | Change::Covered { .. }));
+        let may_move = |c: &Change| match c {
+            Change::Track { .. } | Change::Covered { .. } => false,
+            Change::Project { tracks, .. } => !tracks.is_none(),
+            Change::Run { .. } => true,
+        };
+        self.due |= moved || self.waiting || changes.iter().any(may_move);
     }
 
     /// Has the tape found again: a read of the last look lacked bytes of another PC that came since.

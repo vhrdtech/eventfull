@@ -437,9 +437,9 @@ impl PacketReader {
         self.apply(&changes)
     }
 
-    /// Read the store again as `changes` ask: the tracks where a change concerns them, a run or the project; the keys
-    /// anew after a run's or the project's change, which may be a cut, else only those added since are listed. Whether a track
-    /// grew. After an error the next look reads every track: the changes are not told twice.
+    /// Read the store again as `changes` ask: the tracks where a change concerns them or a run; the keys anew after a run's
+    /// change or one of the project that touched a track read, which may be a cut, else only those added since are listed.
+    /// Whether a track grew. After an error the next look reads every track: the changes are not told twice.
     fn apply(&mut self, changes: &[Change]) -> Result<bool, PacketTrackError> {
         let (mut touched, mut keys_grew, mut whole) = (false, false, self.unread);
         for change in changes {
@@ -451,7 +451,10 @@ impl PacketReader {
                         keys_grew |= keys;
                     }
                 }
-                Change::Run { .. } | Change::Project { .. } => whole = true,
+                Change::Run { .. } => whole = true,
+                Change::Project { tracks, .. } => {
+                    whole |= self.lanes.iter().any(|l| tracks.has(l.file.place().1) || l.keys.is_some_and(|k| tracks.has(k)));
+                }
                 Change::Covered { .. } => {}
             }
         }

@@ -164,6 +164,8 @@ pub(crate) struct Runs {
     apart: Apart,
     /// Each grid track of more than one layer: its layers' runs and the ticks each owns (TL-255).
     grids: BTreeMap<LaneTrack, Vec<GridLayer>>,
+    /// The tracks opened here, shown by a put or not.
+    tracks: BTreeSet<TrackId>,
     /// The tracks a put shows; each other one is its run alone.
     put: BTreeSet<LaneTrack>,
     /// The tracks of runs being written whose every put ends: they stopped before their run (TL-370).
@@ -366,6 +368,7 @@ impl Runs {
     /// Takes what `timeline` says of the track of `f`: its stretches, holes, grid layers, the places of the runs of
     /// `pinned`, and the spans it recorded nothing to read (TL-277). Answers the closed runs its lane reads.
     fn track(&mut self, store: &Store, (f, timeline): (&TrackFacts, Option<&Timeline>), pinned: &BTreeSet<RunId>) -> Vec<RunId> {
+        self.tracks.insert(f.id);
         let mut want: Vec<RunId> = Vec::new();
         let mut unread: Vec<TickSpan> = Vec::new();
         if !f.live {
@@ -572,13 +575,13 @@ impl Runs {
         out.extend(unread.iter().map(|s| Reach { from: from(s.start().0), to: known(s.end().0), live: false }));
     }
 
-    /// Whether `changes` touch a run opened here, its files moved, give a layer its first item, or the project took a
-    /// call: the epoch ends.
+    /// Whether `changes` touch a run opened or being written here, its files moved, give a layer its first item, or the
+    /// project took a call that touched a track opened here: the epoch ends.
     pub(crate) fn touched(&self, changes: &[Change]) -> bool {
         changes.iter().any(|c| match c {
             Change::Track { run, track, .. } => self.open.contains_key(run) || self.waits.contains(&(*run, *track)),
-            Change::Run { run, .. } => self.open.contains_key(run),
-            Change::Project { .. } => true,
+            Change::Run { run, .. } => self.open.contains_key(run) || self.live.contains(run),
+            Change::Project { tracks, .. } => self.tracks.iter().any(|t| tracks.has(*t)),
             Change::Covered { .. } => false,
         })
     }

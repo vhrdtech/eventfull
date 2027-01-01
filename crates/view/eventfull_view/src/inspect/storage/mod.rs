@@ -228,7 +228,7 @@ impl StorageReader {
                 self.held.remove(run);
             }
         }
-        if !self.held.is_empty() && changes.iter().any(|c| matches!(c, Change::Project { .. })) {
+        if !self.held.is_empty() && changes.iter().any(|c| matches!(c, Change::Project { tracks, .. } if tracks.has(track))) {
             let state = store.project().state();
             let pruned = |run: &RunId| state.runs.get(run).is_some_and(|r| r.pruned.contains_key(&track));
             self.held.retain(|run, held| held.chain_of(track).is_pruned() == pruned(run));
