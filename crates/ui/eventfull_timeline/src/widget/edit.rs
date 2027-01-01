@@ -19,8 +19,8 @@ use eventfull_time::{Rounding, Tick, TickSpan};
 use eventfull_view::clips::Edge;
 use eventfull_view::comments::Written;
 use eventfull_view::edit::{
-    ClipWrite, ClipWriter, Conflict, EditCommand, EditError, EditKeys, Editor, Gesture, Handle, KeyChord, Pick, SNAP_PX, ShownItem, Snap,
-    Target, UserPayload,
+    ClipWrite, ClipWriter, Conflict, EditCommand, EditError, EditKeys, Editor, Gesture, Handle, KeyChord, PathWriter, Pick, SNAP_PX,
+    ShownItem, Snap, Target, UserPayload,
 };
 use eventfull_view::{Orientation, TimeAxis, ViewState};
 
@@ -47,7 +47,7 @@ pub enum EditEvent {
     Conflict,
     /// A key bound to a host's own command was pressed: the host makes its edit ([Timeline::edit](super::Timeline::edit)).
     Host(&'static str),
-    /// A comment's change went to the host's comment writer: the threads show it once the project holds it.
+    /// A change went to the host's own writer: the timeline shows it once the project holds it.
     Sent,
 }
 
@@ -60,19 +60,31 @@ impl EditEvent {
         }
     }
 
-    /// Puts what `asked` says of the numbers of `track` into the project of `store`, in one entry an undo takes back (TL-389).
-    pub(super) fn of_convention(store: &Store, track: TrackId, asked: ConventionAsked) -> Self {
+    /// Puts what `asked` says of the numbers of `track` into the project of `store`, in one entry an undo takes back, or
+    /// gives it to `writer`, the host's (TL-389).
+    pub(super) fn of_convention(
+        store: &Store,
+        writer: Option<&mut (dyn PathWriter + 'static)>,
+        (track, asked): (TrackId, ConventionAsked),
+    ) -> Self {
         let now = store.path_value(&eventfull_orientation::path_of(track));
         let edit = match asked {
             ConventionAsked::Keep(convention) => convention.put(track, now.as_ref()).map(Some),
             ConventionAsked::Drop => TrackOrientationsOwned::remove(track, now.as_ref()),
         };
-        match edit {
-            Ok(Some(edit)) => match store.edit_paths(vec![edit]) {
-                Ok(at) => Self::Made(at),
-                Err(e) => Self::Refused(e.to_string()),
-            },
-            Ok(None) => Self::Refused("the track has no convention to take away".to_owned()),
+        let edit = match edit {
+            Ok(Some(edit)) => edit,
+            Ok(None) => return Self::Refused("the track has no convention to take away".to_owned()),
+            Err(e) => return Self::Refused(e.to_string()),
+        };
+        let written = match writer {
+            Some(w) => w.write(store, edit),
+            None => store.edit_paths(vec![edit]).map(Written::Made).map_err(EditError::from),
+        };
+        match written {
+            Ok(Written::Made(at)) => Self::Made(at),
+            Ok(Written::Sent) => Self::Sent,
+            Err(EditError::Conflict) => Self::Conflict,
             Err(e) => Self::Refused(e.to_string()),
         }
     }

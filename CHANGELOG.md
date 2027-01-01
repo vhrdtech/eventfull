@@ -72,6 +72,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_orientation`: how a track's numbers say an orientation, saved at `settings/orientation/TRACK`, and its turn (TL-389).
 - A filter's path names a place in an array or tuple (`q.0`); short arrays are listed too (TL-389).
 - A lane's menu draws a series, a struct's items or several tracks as an orientation, kept with the track (TL-389).
+- `Timeline::set_path_writer` and `PathWriter`: a host writes the menu's orientation choice itself, under its person's undo (TL-389).
 - A track's info says its orientation's convention in words; a lane's head tells a wrong length (TL-389).
 - `IconPainter::model` draws a named model turned; its default body draws three axes, so painters need no change (TL-389).
 - `OrientationIcon` and `orientation_parts` in `eventfull_view::icons` draw orientations outside the timeline too (TL-389).
