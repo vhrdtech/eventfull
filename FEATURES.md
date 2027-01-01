@@ -312,6 +312,10 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-232 export-vcd**
   - Levels of digital signals as a value change dump for GTKWave, Surfer and PulseView. Not recorded is `x`, and the last
     time of the file is the end of the span.
+  - Up to 1024 signals, as many as a track of levels has in the export contract.
+  - A bank of digital signals (CORE-284) is the format `vcd-signals` over recorded blocks (`ShapeKind::SignalBlocks`): its
+    scopes, vectors, `x` and `z`; `L`, `H`, `W`, `U` and `-` as the nearest of the four, named in the losses.
+  - One bank per export. Names of values, types of signals and other kinds of scopes are not written, and are named so.
   - Where: `crates/modules/eventfull_export_vcd`.
   - Tested: `eventfull_export_vcd/tests/it/`.
 - ✅ **CORE-233 export-mf4**

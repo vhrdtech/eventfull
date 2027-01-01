@@ -487,6 +487,7 @@ eventfull_export_text = { layer = "modules", wasm = true, desc = "CSV and tab-se
 ] }
 eventfull_export_vcd = { layer = "modules", wasm = true, desc = "A value change dump for the exports of eventfull: the levels of digital signals for waveform viewers", deps = [
     "eventfull_export_module",
+    "eventfull_feed_api",
 ] }
 eventfull_export_xlsx = { layer = "modules", wasm = true, desc = "XLSX for the exports of eventfull: a table as a sheet of numbers, its facts on a sheet of their own, streamed", deps = [
     "eventfull_export_module",

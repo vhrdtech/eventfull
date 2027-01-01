@@ -46,7 +46,11 @@ pub fn check_module(module: &dyn ExportModuleDyn) {
     let cx = CallContext::local();
     let (shape, formats) = block_on(shown(module, &cx));
     for info in &formats {
-        for takes in info.takes.iter().filter(|takes| takes.shape != ShapeKind::SampleBlocks) {
+        for takes in info
+            .takes
+            .iter()
+            .filter(|takes| !matches!(takes.shape, ShapeKind::SampleBlocks | ShapeKind::SignalBlocks))
+        {
             Checked { module, cx: &cx, order: order(&shape, info), takes: *takes }.all();
         }
     }

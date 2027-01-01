@@ -2,8 +2,10 @@
 
 use eventfull_export_api::{
     AxisOwned, BLOCK_BYTES_MAX, COLUMNS_MAX, ChannelOwned, Clock, FACTS_MAX, FactOwned, FormatInfoOwned, FrameGrid, INPUTS_MAX, Kind,
-    Place, Ratio, RecordedOwned, RequestOwned, ScalarOwned, ShapeKind, ShapeOwned, Stored, TRACKS_MAX, TrackOwned,
+    Place, Ratio, RecordedInput, RecordedOwned, RequestOwned, ScalarOwned, ShapeKind, ShapeOwned, Stored, TRACKS_MAX, TrackOwned,
 };
+
+use ww_tape::bank::BANK_SIGNALS_MAX;
 
 use crate::{Result, unfit};
 
@@ -47,6 +49,7 @@ const fn name(kind: ShapeKind) -> &'static str {
         ShapeKind::Levels => "digital signals",
         ShapeKind::Grid => "values over time and another axis",
         ShapeKind::SampleBlocks => "recorded samples",
+        ShapeKind::SignalBlocks => "recorded digital signals",
         ShapeKind::Unknown(_) => "this kind of data",
     }
 }
@@ -57,6 +60,10 @@ fn check_track(track: &TrackOwned, n: u16) -> Result<()> {
     let Clock { ticks_per_second, .. } = track.clock;
     above_zero(ticks_per_second, place, "clock")?;
     let parts = track.shape.parts();
+    // a bank has limits of its own, far above those of columns
+    if let ShapeOwned::SignalBlocks { signals, picked, inputs, .. } = &track.shape {
+        return bank(*signals, picked, inputs, place);
+    }
     if parts == 0 || parts > COLUMNS_MAX {
         return Err(unfit(place, format!("A track has 1 to {COLUMNS_MAX} columns, channels or signals, not {parts}.")));
     }
@@ -114,6 +121,29 @@ fn recorded(of: &RecordedOwned, (channels, stored): (usize, Stored), place: Plac
     }
     if of.inputs.iter().any(|input| input.first_item >= input.end_item) {
         return Err(unfit(place, "A part of a run holds no samples."));
+    }
+    Ok(())
+}
+
+/// Whether the signals `picked` of a bank of `signals`, from the parts of runs `inputs`, can be read.
+fn bank(signals: u32, picked: &[u32], inputs: &[RecordedInput], place: Place) -> Result<()> {
+    if usize::try_from(signals).map_or(true, |signals| signals == 0 || signals > BANK_SIGNALS_MAX) {
+        return Err(unfit(place, format!("A bank has 1 to {BANK_SIGNALS_MAX} signals, not {signals}.")));
+    }
+    if !picked.is_sorted_by(|a, b| a < b) || picked.last().is_some_and(|last| *last >= signals) {
+        return Err(unfit(place, "The signals to write are not among those of the bank, each once and in order."));
+    }
+    runs(inputs, place)
+}
+
+/// Whether the parts of runs `inputs` can be read.
+fn runs(inputs: &[RecordedInput], place: Place) -> Result<()> {
+    if inputs.is_empty() || inputs.len() > INPUTS_MAX {
+        let reason = format!("The data comes from 1 to {INPUTS_MAX} parts of runs, not {}. Choose a shorter span.", inputs.len());
+        return Err(unfit(place, reason));
+    }
+    if inputs.iter().any(|input| input.first_item >= input.end_item) {
+        return Err(unfit(place, "A part of a run holds nothing to take."));
     }
     Ok(())
 }

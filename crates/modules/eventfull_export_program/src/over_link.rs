@@ -8,7 +8,7 @@ use std::time::Duration;
 use eventfull_export_api::{BlockOwned, ExportErrorOwned, ExportModule, JobId, RequestOwned, StepOwned, VerdictOwned, job_of};
 use eventfull_export_module::{Items, Module, ReadFault, items};
 use eventfull_feed::{FeedReader, News, ReadItems, Receiver};
-use eventfull_feed_api::{AttachOwned, AttachedOwned, FeedErrorOwned, Limits};
+use eventfull_feed_api::{AttachOwned, AttachedOwned, FeedErrorOwned, Limits, WantedOwned};
 use eventfull_module::feed::{FeedModule, Feeds, ModuleCarrier};
 use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
@@ -106,6 +106,9 @@ impl FeedModule for Inputs {
             return Err(FeedErrorOwned::Bad("an attach brings one input of an export".into()));
         };
         let limits = Limits::DEFAULT;
+        // the signals picked of a bank; none of them is named for anything else
+        let wanted = self.module.wanted(job, input).zip(request.inputs.first());
+        let wanted = wanted.map(|(signals, of)| WantedOwned { track: of.track, signals }).into_iter().collect();
         let mut receiver = Receiver::new(limits);
         let go_on = receiver.begin_inputs(&request.inputs);
         let items = Flowing {
@@ -115,7 +118,7 @@ impl FeedModule for Inputs {
         };
         let fed = self.module.feed(job, input, Box::new(items));
         fed.map_err(|e| FeedErrorOwned::Refused(e.to_string()))?;
-        Ok(AttachedOwned { go_on, limits, wanted: vec![] })
+        Ok(AttachedOwned { go_on, limits, wanted })
     }
 }
 

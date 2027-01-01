@@ -5,9 +5,9 @@ use eventfull_module_api::GroupValue;
 use eventfull_module_api::GroupValueOwned;
 use shrink_wrap::prelude::*;
 
-use crate::Recorded;
 #[cfg(feature = "std")]
 use crate::RecordedOwned;
+use crate::{Recorded, RecordedInput};
 
 /// An export to write.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, PartialEq))]
@@ -174,6 +174,20 @@ pub enum Shape<'i> {
         missing: Option<u64>,
         /// Where in the feed they are.
         recorded: Recorded<'i>,
+    },
+    /// Signals of a bank of digital signals, taken as recorded blocks over the feed. Names, scopes, widths and names of
+    /// values come with the bank's definition there.
+    SignalBlocks {
+        /// How many signals the bank has.
+        signals: u32,
+        /// The signals to write, by their number in the bank, rising; none for all of them.
+        picked: RefVec<'i, u32>,
+        /// The tick the last levels hold to. No change after it is written.
+        end: i64,
+        /// The parts of runs, one after the other in time, their items the changes of the bank. At most
+        /// [INPUTS_MAX](crate::INPUTS_MAX). A closed run is taken whole with an end item of `u64::MAX`: an end at its last
+        /// change would leave out how long the levels held after it.
+        inputs: RefVec<'i, RecordedInput>,
     },
 }
 

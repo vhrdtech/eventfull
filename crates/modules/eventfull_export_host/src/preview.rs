@@ -70,7 +70,7 @@ impl First {
             ShapeOwned::Levels { changes, .. } => *changes = all,
             ShapeOwned::Grid { steps, .. } => *steps = all,
             // recorded blocks have no preview: their files are not for reading
-            ShapeOwned::SampleBlocks { .. } | ShapeOwned::Unknown(_) => {}
+            ShapeOwned::SampleBlocks { .. } | ShapeOwned::SignalBlocks { .. } | ShapeOwned::Unknown(_) => {}
         }
         Ok(Self { track, blocks, losses })
     }

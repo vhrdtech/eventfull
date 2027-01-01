@@ -2765,7 +2765,9 @@ version = "0.133.0"
 dependencies = [
  "eventfull_export_module",
  "eventfull_export_testkit",
+ "eventfull_feed_api",
  "vcd",
+ "ww_tape",
 ]
 
 [[package]]

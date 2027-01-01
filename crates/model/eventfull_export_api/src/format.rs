@@ -55,6 +55,8 @@ pub enum ShapeKind {
     Grid,
     /// Channels sampled at one rate, taken as the blocks they were recorded in over the feed.
     SampleBlocks,
+    /// Signals of a bank, taken as the blocks they were recorded in over the feed.
+    SignalBlocks,
 }
 
 /// How a format is shown before the export.

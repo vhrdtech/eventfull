@@ -162,6 +162,21 @@ impl Module {
         fed.unwrap_or(Err(ExportErrorOwned::NoJob))
     }
 
+    /// The signals that input `input` of the export `job` takes of its bank, for [Attached::wanted] of a feed that brings
+    /// it. None where it takes all: also where more are picked than one attach can name, and the format picks then.
+    ///
+    /// [Attached::wanted]: eventfull_feed_api::Attached
+    pub fn wanted(&self, job: JobId, input: u32) -> Option<Vec<u32>> {
+        let wanted = self.jobs.step(job.0, |running| {
+            let wanted = match running {
+                Running::Blocks(work) => work.wanted(input),
+                Running::Columns(_) => None,
+            };
+            (wanted, true)
+        });
+        wanted.flatten()
+    }
+
     /// The next bytes of an export over recorded blocks, as `give` of the contract, which waits for as long as they take.
     /// This one answers without them once `patience` is over; it is asked for its end only when it is this call's turn.
     ///
@@ -190,7 +205,7 @@ impl Module {
             .find(|format| format.info().id == request.format)
             .ok_or(ExportErrorOwned::NoFormat)?;
         request::check(&format.info(), request)?;
-        let is_block = |track: &TrackOwned| track.shape.kind() == Some(ShapeKind::SampleBlocks);
+        let is_block = |track: &TrackOwned| matches!(track.shape.kind(), Some(ShapeKind::SampleBlocks | ShapeKind::SignalBlocks));
         if request.tracks.iter().any(|track| is_block(track) != matches!(format, Any::Blocks(_))) {
             return Err(failed("The format lists a kind of track that it was not made for."));
         }
